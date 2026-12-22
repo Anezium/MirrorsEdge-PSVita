@@ -1,6 +1,7 @@
 // Pawn physics and rotation (movement.h): the APawn walking/falling pass over
 // the level collision world.
 #include "movement.h"
+#include "bound_reads.h"
 #include "me_parkour.h"
 #include "me_trace.h"
 #include "me_world.h"
@@ -28,8 +29,10 @@
 
 namespace amr {
 #ifdef __vita__
+bool me_names_slow = false;
 bool me_mover_slow = false;
 #else
+bool me_names_slow = std::getenv("ME_NAMES_SLOW") != nullptr;
 bool me_mover_slow = std::getenv("ME_MOVER_SLOW") != nullptr;
 #endif
 
@@ -1608,18 +1611,65 @@ Vec3 slide_velocity(World& w, Object* pawn, float dt) {
 // another edge before its caller releases the current sweep (0205684C).
 int td_fall_depth = 0;
 
+struct PawnReads {
+    explicit PawnReads(Class* cls) : type(cls) {}
+    Class* type;
+    bound::Byte physics{type, "Physics"};
+    bound::Link controller{type, "Controller"};
+    bound::Vector location{type, "Location"};
+    bound::Vector velocity{type, "Velocity"};
+    bound::Vector floor{type, "Floor"};
+    bound::Flag b_collide_world{type, "bCollideWorld"};
+    bound::Link base{type, "Base"};
+    bound::Flag b_hard_attach{type, "bHardAttach"};
+    bound::Link base_skel_component{type, "BaseSkelComponent"};
+    bound::Scalar this_tick{type, "ThisTick"};
+    bound::Vector acceleration{type, "Acceleration"};
+    bound::Flag b_force_rm_velocity{type, "bForceRMVelocity"};
+    bound::Flag b_force_regular_velocity{type, "bForceRegularVelocity"};
+    bound::Vector rm_velocity{type, "RMVelocity"};
+    bound::Scalar desired_speed{type, "DesiredSpeed"};
+    bound::Flag b_is_crouched{type, "bIsCrouched"};
+    bound::Scalar crouched_pct{type, "CrouchedPct"};
+    bound::Flag b_is_walking{type, "bIsWalking"};
+    bound::Scalar walking_pct{type, "WalkingPct"};
+    bound::Scalar accel_rate{type, "AccelRate"};
+    bound::Flag b_force_max_accel{type, "bForceMaxAccel"};
+    bound::Rotation rotation{type, "Rotation"};
+    bound::Flag b_force_max_accel_one_frame{type, "bForceMaxAccelOneFrame"};
+    bound::Scalar braking_friction_strength{type, "BrakingFrictionStrength"};
+    bound::Byte movement_state{type, "MovementState"};
+    bound::Scalar min_walk_friction_modify{type, "MinWalkFrictionModify"};
+    bound::Scalar max_walk_friction_modify{type, "MaxWalkFrictionModify"};
+    bound::Link physics_volume{type, "PhysicsVolume"};
+    bound::Scalar ground_speed{type, "GroundSpeed"};
+    bound::Vector relative_location{type, "RelativeLocation"};
+    bound::Flag b_force_floor_check{type, "bForceFloorCheck"};
+    bound::Flag b_can_jump{type, "bCanJump"};
+    bound::Flag b_can_walk_off_ledges{type, "bCanWalkOffLedges"};
+    bound::Flag b_just_teleported{type, "bJustTeleported"};
+    bound::Scalar target_mesh_translation_z{type, "TargetMeshTranslationZ"};
+    bound::Flag b_wants_to_crouch{type, "bWantsToCrouch"};
+    bound::Flag b_can_crouch{type, "bCanCrouch"};
+    bound::Flag b_try_to_uncrouch{type, "bTryToUncrouch"};
+    bound::Scalar uncrouch_time{type, "UncrouchTime"};
+    bound::Scalar avg_physics_time{type, "AvgPhysicsTime"};
+    bound::Link pending_touch{type, "PendingTouch"};
+};
+
 struct TdPhysics {
     World& w;
     Object* pawn;
     PawnShape shape;
     PawnMovementInfo& info;
+    std::shared_ptr<const PawnReads> fields = bound::bind<PawnReads>(w, pawn, me_names_slow);
 
-    uint8_t mode() const { return w.get_byte(pawn, "Physics"); }
-    Object* controller() const { return w.get_object(pawn, "Controller"); }
+    uint8_t mode() const { return fields->physics(w, pawn); }
+    Object* controller() const { return fields->controller(w, pawn); }
     Object* current() const { return me_current_move(w, pawn); }
-    Vec3 loc() const { return w.get_vec(pawn, "Location"); }
-    Vec3 velocity() const { return w.get_vec(pawn, "Velocity"); }
-    Vec3 floor() const { return w.get_vec(pawn, "Floor"); }
+    Vec3 loc() const { return fields->location(w, pawn); }
+    Vec3 velocity() const { return fields->velocity(w, pawn); }
+    Vec3 floor() const { return fields->floor(w, pawn); }
     Vec3 extent() const { return {shape.radius, shape.radius, shape.half_height}; }
     bool player() const { return pawn->is_a(movement_classes(w).player); }
     static bool stationary(Vec3 v) {
@@ -1638,7 +1688,7 @@ struct TdPhysics {
     SweepHit move(Vec3 d, unsigned flags = 0) {
         auto pos = loc();
         SweepHit h{};
-        auto* geometry = w.get_bool(pawn,"bCollideWorld") ? movement_collision_for(pos) : nullptr;
+        auto* geometry = fields->b_collide_world(w, pawn) ? movement_collision_for(pos) : nullptr;
         if (!trace_move(w, geometry, pawn, pos, d, shape, &h, true, flags)) {
             h.time = 1;
             h.location = vadd(pos, d);
@@ -1651,8 +1701,8 @@ struct TdPhysics {
         // 00C120AB returns early for a zero delta. 00C12BF8..C86 refreshes the
         // offset from Base after any other move. SetBase leaves it alone.
         if (d.x != 0 || d.y != 0 || d.z != 0) {
-            auto* base = w.get_object(pawn, "Base");
-            if (base && !w.get_bool(pawn, "bHardAttach") && !w.get_object(pawn, "BaseSkelComponent"))
+            auto* base = fields->base(w, pawn);
+            if (base && !fields->b_hard_attach(w, pawn) && !fields->base_skel_component(w, pawn))
                 w.set_vec(pawn, "RelativeLocation", vsub(h.location, w.get_vec(base, "Location")));
         }
         if (move_trace()) trace_contact("td-move", 0, h, d, velocity());
@@ -1667,7 +1717,7 @@ struct TdPhysics {
         return h;
     }
     void rebase(const SweepHit& h) {
-        if (h.actor != w.get_object(pawn, "Base")) {
+        if (h.actor != fields->base(w, pawn)) {
             end_sweeps();
             pawn_set_slide_base(w, pawn, h.actor, h.normal);
         }
@@ -1693,31 +1743,31 @@ struct TdPhysics {
         // The TdBotPawn override (01233C10) supplies its own time and
         // walking friction before delegating to the same TdPawn calculation.
         if (pawn->is_a(movement_classes(w).bot)) {
-            dt = w.get_float(pawn,"ThisTick");
+            dt = fields->this_tick(w, pawn);
             if (dt == 0) return velocity();
             if (mode()==PHYS_Walking) friction = 8.f;
         }
-        auto v = velocity(), a = w.get_vec(pawn, "Acceleration");
+        auto v = velocity(), a = fields->acceleration(w, pawn);
         auto* mesh = pawn_component(w,pawn,"Mesh");
-        const bool force_rm = w.get_bool(pawn, "bForceRMVelocity");
-        const bool base = (!w.get_bool(pawn, "bForceRegularVelocity") &&
+        const bool force_rm = fields->b_force_rm_velocity(w, pawn);
+        const bool base = (!fields->b_force_regular_velocity(w, pawn) &&
             (force_rm || (mesh && w.get_byte(mesh, "RootMotionMode") != 2))) ||
             w.get_bool(controller(), "bPreciseDestination");
         if (base) {
             // 00EFC460 checks forced RM before consuming the mesh delta.
             w.set_vec(pawn,"AngularVelocity",{});
             const auto root = force_rm ? RootMotionDrive{} : take_root_motion(w, pawn, dt);
-            if (force_rm) v = w.get_vec(pawn, "RMVelocity");
+            if (force_rm) v = fields->rm_velocity(w, pawn);
             else if (root.accel_mode) {
                 v = vmul(root.translation,1.f/dt);
                 w.set_vec(pawn, "Acceleration", vmul(v, 1.f/dt));
             } else {
-                float modifier = w.get_object(pawn,"Controller") &&
+                float modifier = fields->controller(w, pawn) &&
                     controller()->is_a(movement_classes(w).controller) ?
-                    1.f : w.get_float(pawn,"DesiredSpeed");
-                if (w.get_bool(pawn,"bIsCrouched")) modifier *= w.get_float(pawn,"CrouchedPct");
-                else if (w.get_bool(pawn,"bIsWalking")) modifier *= w.get_float(pawn,"WalkingPct");
-                float rate = w.get_float(pawn,"AccelRate")*modifier;
+                    1.f : fields->desired_speed(w, pawn);
+                if (fields->b_is_crouched(w, pawn)) modifier *= fields->crouched_pct(w, pawn);
+                else if (fields->b_is_walking(w, pawn)) modifier *= fields->walking_pct(w, pawn);
+                float rate = fields->accel_rate(w, pawn)*modifier;
                 limit *= modifier;
                 if (root.velocity_mode) {
                     limit = root.magnitude;
@@ -1728,17 +1778,17 @@ struct TdPhysics {
                     if (std::abs(d.z)<=shape.half_height && d.x*d.x+d.y*d.y<=shape.radius*shape.radius) {
                         w.set_bool(controller(),"bPreciseDestination",false);
                         a = v = {};
-                    } else if (w.get_bool(pawn,"bForceMaxAccel")) {
+                    } else if (fields->b_force_max_accel(w, pawn)) {
                         const auto dir = me_safe_normal(d);
                         a = vmul(dir,rate);
                         v = vmul(dir,limit);
                     } else v = vmul(d,1.f/dt);
                 } else {
                     auto dir = me_safe_normal(a);
-                    if (w.get_bool(pawn,"bForceMaxAccel")) {
+                    if (fields->b_force_max_accel(w, pawn)) {
                         if (stationary(a)) {
                             if (stationary(v)) {
-                                const auto r = w.get_rot(pawn,"Rotation");
+                                const auto r = fields->rotation(w, pawn);
                                 float forward[3];
                                 rot_to_vector(r.pitch,r.yaw,forward);
                                 dir = {forward[0],forward[1],forward[2]};
@@ -1764,13 +1814,13 @@ struct TdPhysics {
             }
         } else {
             const float scale = me_move_speed_scale(w, pawn, current());
-            const float rate = w.get_float(pawn, "AccelRate")*scale;
+            const float rate = fields->accel_rate(w, pawn)*scale;
             limit *= scale;
-            if (w.get_bool(pawn, "bForceMaxAccel") || w.get_bool(pawn, "bForceMaxAccelOneFrame")) {
+            if (fields->b_force_max_accel(w, pawn) || fields->b_force_max_accel_one_frame(w, pawn)) {
                 w.set_bool(pawn, "bForceMaxAccelOneFrame", false);
                 auto dir = stationary(a) ? v : a;
                 if (stationary(dir)) {
-                    const auto rot = w.get_rot(pawn, "Rotation");
+                    const auto rot = fields->rotation(w, pawn);
                     float x[3], y[3], z[3];
                     rot_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
                     dir = {x[0],x[1],x[2]};
@@ -1782,7 +1832,7 @@ struct TdPhysics {
                 if (brake && a.x == 0 && a.y == 0 && a.z == 0) {
                     const auto original = v;
                     Vec3 average{};
-                    const float strength = w.get_float(pawn, "BrakingFrictionStrength");
+                    const float strength = fields->braking_friction_strength(w, pawn);
                     for (float left = dt; left > 0;) {
                         const float step = std::min(.03f, left);
                         left -= step;
@@ -2123,28 +2173,28 @@ struct TdPhysics {
             return;
         }
         const auto old_floor = floor();
-        auto v = velocity(), a = w.get_vec(pawn,"Acceleration");
+        auto v = velocity(), a = fields->acceleration(w, pawn);
         const float heading = -vdot(me_safe_normal(old_floor,true),me_safe_normal(v,true));
         const float grade = float(heading*std::sqrt(1.L-std::clamp(old_floor.z*old_floor.z,0.f,1.f)));
-        const auto state = w.get_byte(pawn,"MovementState");
+        const auto state = fields->movement_state(w, pawn);
         const bool sliding = state == 16 || state == 38 || state == 48;
         const auto scale = w.get_float(pawn,sliding ?
             (heading >= 0 ? "UpwardSlideFrictionScale" : "DownwardSlideFrictionScale") :
             (heading >= 0 ? "UpwardWalkFrictionScale" : "DownwardWalkFrictionScale"));
         float factor = (1+scale*grade)*me_slide_friction(w,pawn);
-        if (!sliding) factor = std::clamp(factor,w.get_float(pawn,"MinWalkFrictionModify"),
-                                         w.get_float(pawn,"MaxWalkFrictionModify"));
+        if (!sliding) factor = std::clamp(factor,fields->min_walk_friction_modify(w, pawn),
+                                         fields->max_walk_friction_modify(w, pawn));
         v.z = a.z = 0;
         w.set_vec(pawn,"Velocity",v);
         w.set_vec(pawn,"Acceleration",a);
-        auto* volume = w.get_object(pawn,"PhysicsVolume");
+        auto* volume = fields->physics_volume(w, pawn);
         const float friction = object_float(w, volume,"GroundFriction",kDefaultGroundFriction);
-        const float speed = w.get_float(pawn,"GroundSpeed");
+        const float speed = fields->ground_speed(w, pawn);
         v = calc_velocity(dt,speed,friction*factor,true);
         v = vadd(v,vmul(vmul(w.get_vec(volume,"ZoneVelocity"),25),dt));
         v.z = 0;
         const auto start = loc();
-        auto* base = w.get_object(pawn,"Base");
+        auto* base = fields->base(w, pawn);
         bool checked_may_fall = false;
         const float max_step = max_step_height(w,pawn), drop = max_step+2;
         const float walkable = walkable_floor_z(w,pawn);
@@ -2199,17 +2249,17 @@ struct TdPhysics {
                 }
             }
             float distance = 2.4f;
-            auto* standing = w.get_object(pawn,"Base");
+            auto* standing = fields->base(w, pawn);
             if (standing && standing!=w.world_info() && !w.get_bool(standing,"bCollideActors"))
                 w.set_bool(pawn,"bForceFloorCheck",true);
             const auto offset = vsub(loc(),w.get_vec(standing,"Location"));
-            const auto relative = w.get_vec(pawn,"RelativeLocation");
+            const auto relative = fields->relative_location(w, pawn);
             if (support.actor) {
                 // 012BFA16 reuses the final StepUp contact, including its material.
                 support.time = .1f;
             } else if (still && standing && w.get_bool(standing,"bWorldGeometry") &&
                        offset.x==relative.x && offset.y==relative.y && offset.z==relative.z &&
-                       !w.get_bool(pawn,"bForceFloorCheck")) {
+                       !fields->b_force_floor_check(w, pawn)) {
                 support = {true,.1f,loc(),floor(),standing};
             } else {
                 w.set_bool(pawn,"bForceFloorCheck",false);
@@ -2226,7 +2276,7 @@ struct TdPhysics {
                 support = move(vsub(vmul(n,max_step*n.z),{0,0,max_step}));
                 w.set_vec(pawn,"Floor",support.normal);
                 rebase(support);
-            } else if (support.time < 1 && (support.actor != w.get_object(pawn,"Base") || distance > 2.4f)) {
+            } else if (support.time < 1 && (support.actor != fields->base(w, pawn) || distance > 2.4f)) {
                 move({0,0,-std::max(0.f,distance-2.15f)});
                 rebase(support);
             } else if (distance < 1.9f) move({0,0,2.15f-distance});
@@ -2248,15 +2298,15 @@ struct TdPhysics {
             // TdBotPawn. bCollideWorld gates MoveActor (00C122F1/232B),
             // not the independent 20DF floor check at 012BFC5E.
             auto* c = controller();
-            const bool may_fall = !checked_may_fall && c && w.get_bool(pawn,"bCanJump") &&
+            const bool may_fall = !checked_may_fall && c && fields->b_can_jump(w, pawn) &&
                 w.vm().is_event_probed(c,may_fall_name()) &&
                 w.vm().find_function(c,may_fall_name());
             if (may_fall) { checked_may_fall = true; w.event(c,"MayFall"); }
-            const bool can_jump = w.get_bool(pawn,"bCanJump");
-            const bool revert = can_jump ? !w.get_bool(pawn,"bCanWalkOffLedges") &&
-                (w.get_bool(pawn,"bIsWalking") || w.get_bool(pawn,"bIsCrouched")) :
+            const bool can_jump = fields->b_can_jump(w, pawn);
+            const bool revert = can_jump ? !fields->b_can_walk_off_ledges(w, pawn) &&
+                (fields->b_is_walking(w, pawn) || fields->b_is_crouched(w, pawn)) :
                 base && (w.get_bool(base,"bCollideActors") || base == w.world_info());
-            if (!checked_may_fall && revert && !w.get_bool(pawn,"bJustTeleported")) {
+            if (!checked_may_fall && revert && !fields->b_just_teleported(w, pawn)) {
                 w.set_vec(pawn,"Velocity",{});
                 w.set_vec(pawn,"Acceleration",{});
                 pawn_revert_slide_move(w,pawn,start);
@@ -2277,7 +2327,7 @@ struct TdPhysics {
             if (mode() == PHYS_Walking) {
                 actor_set_physics(w,pawn,PHYS_Falling);
                 if (!pawn->is_a(movement_classes(w).bot) ||
-                    ((distance>36 || support.normal.z<walkable) && w.get_byte(pawn,"MovementState")!=77))
+                    ((distance>36 || support.normal.z<walkable) && fields->movement_state(w, pawn)!=77))
                     me_walk_off_ledge(w,pawn);
             }
             return dispatch(left,iteration);
@@ -2285,14 +2335,14 @@ struct TdPhysics {
         if (mode() == PHYS_Walking) {
             const auto displacement = vsub(loc(),start);
             if (std::abs(displacement.z)>4 && std::abs(displacement.z)<=max_step) {
-                const float target = w.get_float(pawn,"TargetMeshTranslationZ");
+                const float target = fields->target_mesh_translation_z(w, pawn);
                 for (auto* field : {"Mesh1p","Mesh3p"}) if (auto* mesh = pawn_component(w,pawn,field)) {
                     auto t = w.get_vec(mesh,"Translation");
                     t.z = std::clamp(t.z-displacement.z,target-24,target+24);
                     w.set_vec(mesh,"Translation",t);
                 }
             }
-            v = w.get_bool(pawn,"bJustTeleported") ? velocity() : vmul(displacement,1.f/dt);
+            v = fields->b_just_teleported(w, pawn) ? velocity() : vmul(displacement,1.f/dt);
             v.z = 0;
             w.set_vec(pawn,"Velocity",v);
         }
@@ -2424,14 +2474,14 @@ struct TdPhysics {
     void perform(float dt) {
         check_world(); // 00B9F810
         if (!w.is_live(pawn)) return;
-        if (!w.get_object(pawn,"PhysicsVolume")) actor_refresh_destination_zone(w,pawn);
+        if (!fields->physics_volume(w, pawn)) actor_refresh_destination_zone(w,pawn);
         w.set_float(pawn,"OldZ",loc().z);
         const auto old = velocity();
         if (mode()==1) {
-            if (w.get_bool(pawn,"bWantsToCrouch") && w.get_bool(pawn,"bCanCrouch")) {
-                if (!w.get_bool(pawn,"bIsCrouched")) crouch(true);
-                else if (w.get_bool(pawn,"bTryToUncrouch")) {
-                    const float left = w.get_float(pawn,"UncrouchTime")-dt;
+            if (fields->b_wants_to_crouch(w, pawn) && fields->b_can_crouch(w, pawn)) {
+                if (!fields->b_is_crouched(w, pawn)) crouch(true);
+                else if (fields->b_try_to_uncrouch(w, pawn)) {
+                    const float left = fields->uncrouch_time(w, pawn)-dt;
                     w.set_float(pawn,"UncrouchTime",left);
                     // 00EFAE09..16 compares zero to left, JBE skips the clear at equality.
                     if (left<0) {
@@ -2440,22 +2490,22 @@ struct TdPhysics {
                     }
                 }
             }
-        } else if (mode()!=2 && w.get_bool(pawn,"bIsCrouched")) crouch(false);
+        } else if (mode()!=2 && fields->b_is_crouched(w, pawn)) crouch(false);
         dispatch(dt,0);
         // Both Td vtables resolve +3E0(dt,&old) to RET 8 at 00EF9180.
         const bool gravity = mode()==1 || mode()==2;
         w.set_bool(pawn,"bSimulateGravity",gravity);
-        if (w.get_bool(pawn,"bIsCrouched") && !(gravity && w.get_bool(pawn,"bWantsToCrouch"))) crouch(false);
+        if (fields->b_is_crouched(w, pawn) && !(gravity && fields->b_wants_to_crouch(w, pawn))) crouch(false);
         if (auto* c = controller()) {
             w.set_float(c,"MoveTimer",w.get_float(c,"MoveTimer")-dt);
             if (mode()!=10 && mode()!=7) rotation(dt,old);
         }
-        w.set_float(pawn,"AvgPhysicsTime",w.get_float(pawn,"AvgPhysicsTime")*.8f+dt*.2f);
-        if (auto* head = w.get_object(pawn,"PendingTouch")) {
+        w.set_float(pawn,"AvgPhysicsTime",fields->avg_physics_time(w, pawn)*.8f+dt*.2f);
+        if (auto* head = fields->pending_touch(w, pawn)) {
             w.event_parms(head,"PostTouch",[&](Function* fn,uint8_t* args) {
                 fill_object_parm(fn,args,"Other",pawn);
             });
-            if ((head = w.get_object(pawn,"PendingTouch"))) {
+            if ((head = fields->pending_touch(w, pawn))) {
                 w.set_object(pawn,"PendingTouch",w.get_object(head,"PendingTouch"));
                 w.set_object(head,"PendingTouch",nullptr);
             }
@@ -3747,25 +3797,27 @@ void tick_alice_special_move(World& world, Object* pawn, float dt) {
 
 float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
     if (!pawn || !pawn->props || dt <= 0.f) return 0.f;
-    const uint8_t physics = w.get_byte(pawn, "Physics");
     if (w.linker().profile() == GameProfile::MirrorsEdge && pawn->is_a(movement_classes(w).pawn)) {
+        const auto fields = bound::bind<PawnReads>(w, pawn, me_names_slow);
+        const uint8_t physics = fields->physics(w, pawn);
         ++g_move_tick;
         const auto shape = pawn_shape(w,pawn);
         auto& info = g_pawn_info[pawn];
         info.wall_hits = 0;
-        const auto start = w.get_vec(pawn,"Location");
-        TdPhysics td{w,pawn,shape,info};
+        const auto start = fields->location(w, pawn);
+        TdPhysics td{w,pawn,shape,info,fields};
         if (iterations) td.dispatch(dt,iterations);
         else td.perform(dt);
         // SkillRoll.StartMove enables RMM_Accel. Consume the masked slot's
         // displacement during ProcessRootMotion, before CalcCamera samples
         // Mesh1p.EyeJoint. A post-world move leaves the eye one stride behind.
-        if (!iterations && w.is_live(pawn) && w.get_byte(pawn, "MovementState") == 91)
+        if (!iterations && w.is_live(pawn) && fields->movement_state(w, pawn) == 91)
             MeParkourInput::apply_skill_roll(w, pawn);
         if (w.is_live(pawn) && (physics == 1 || physics == 2 || physics == 12 || physics == 13))
             tick_actor_collision(w,pawn);
-        return w.is_live(pawn) ? vlen(vsub(w.get_vec(pawn,"Location"),start)) : 0.f;
+        return w.is_live(pawn) ? vlen(vsub(fields->location(w, pawn),start)) : 0.f;
     }
+    const uint8_t physics = w.get_byte(pawn, "Physics");
     const bool floating = physics == PHYS_Float;
     const bool sliding = physics == PHYS_Slide;
     if (physics != PHYS_Walking && physics != PHYS_Falling && !floating && !sliding) return 0.f;

@@ -28,6 +28,9 @@ namespace amr {
 class World;
 class Linker;
 
+// A/B control for movement and firing property reads.
+extern bool me_names_slow;
+
 // A/B control for the walking solver's read-only groups of queries.
 extern bool me_mover_slow;
 

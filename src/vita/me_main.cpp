@@ -822,6 +822,8 @@ int main() {
                        : ("ME profile defaults (" + profile_error + ")"));
     {
         SceIoStat mode_stat{};
+        amr::me_names_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
         experiments.path_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/path_slow.flag", &mode_stat) == 0;
         amr::me_path_slow = experiments.path_slow;
         amr::me_skel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_slow.flag", &mode_stat) == 0;
