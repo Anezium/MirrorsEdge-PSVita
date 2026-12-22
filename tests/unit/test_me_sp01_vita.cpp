@@ -3110,6 +3110,11 @@ struct LedgeStage {
         w.set_vec(pawn, "Velocity", {});
         w.set_vec(pawn, "Acceleration", {});
         w.set_float(pawn, "EnterFallingHeight", to.z);
+        // The police of the checkpoint keep shooting. A death would respawn her in the middle of a case.
+        if (auto* health = w.prop_of(pawn, "Health")) {
+            const int32_t full = 100;
+            std::memcpy(pawn->props + health->offset, &full, sizeof full);
+        }
     }
     // A longer press would tuck her legs in the air.
     void let_go() {
