@@ -1,0 +1,74 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <string>
+
+namespace amr {
+
+// One gate per chapter, owned by the game thread. Workers return tickets to
+// the owner, never call the gate. Use the canonical package name from the
+// streaming level. Repeated demand shares a ticket until cancel or release.
+// The display can service entries() even while gameplay waits for a level.
+// At a frame boundary, publish only when the game requests visibility and
+// both payloads are complete. Published means resident, not always visible:
+// hiding a loaded level does not release it. Cancel failed/pending loads,
+// release published ones on unload. The renderer must still fence GPU use.
+class LevelStreamGate {
+public:
+    using Ticket = uint64_t;
+    struct Entry {
+        std::string level;
+        bool game_ready = false;
+        bool display_ready = false;
+        bool published = false;
+    };
+
+    Ticket request(const std::string& level) {
+        if (level.empty()) return 0;
+        for (const auto& pair : entries_)
+            if (pair.second.level == level) return pair.first;
+        entries_.emplace(++last_, Entry{level});
+        return last_;
+    }
+
+    bool game_ready(Ticket ticket) { return mark(ticket, &Entry::game_ready); }
+    bool display_ready(Ticket ticket) { return mark(ticket, &Entry::display_ready); }
+
+    bool ready(Ticket ticket) const {
+        auto it = entries_.find(ticket);
+        return it != entries_.end() && it->second.game_ready && it->second.display_ready;
+    }
+
+    bool publish(Ticket ticket) {
+        auto it = entries_.find(ticket);
+        if (it == entries_.end() || it->second.published || !ready(ticket)) return false;
+        it->second.published = true;
+        return true;
+    }
+
+    bool release(Ticket ticket) { return remove(ticket, true); }
+    bool cancel(Ticket ticket) { return remove(ticket, false); }
+
+    const std::map<Ticket, Entry>& entries() const { return entries_; }
+
+private:
+    bool mark(Ticket ticket, bool Entry::*field) {
+        auto it = entries_.find(ticket);
+        if (it == entries_.end() || it->second.*field) return false;
+        it->second.*field = true;
+        return true;
+    }
+
+    bool remove(Ticket ticket, bool published) {
+        auto it = entries_.find(ticket);
+        if (it == entries_.end() || it->second.published != published) return false;
+        entries_.erase(it);
+        return true;
+    }
+
+    Ticket last_ = 0;
+    std::map<Ticket, Entry> entries_;
+};
+
+} // namespace amr
