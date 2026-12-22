@@ -11,8 +11,8 @@ All 13 checkpoints activated in order with zero deaths. The alternate
 ChaseFlyby start is outside this route. Exit 1 records six missing actions
 in E7, three AIImmobile, one TdAIStasis and two TdSetCrowdVelDamping.
 The maximum stall was 110 simulation ticks (3666 ms rounded down) approaching
-the E6 lift on line 188. Around frames 13035?13140 the pawn edged sideways
-at y=48306?48315. The counter resets when distance to the current target
+the E6 lift on line 188. Around frames 13035 to 13140 the pawn edged sideways
+at y=48306 to 48315. The counter resets when distance to the current target
 improves by more than five units or the step ends. Deliberate waits do not
 count. Frame presentation gaps and elapsed host time are separate metrics.
 
@@ -126,6 +126,8 @@ line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
 ## Host memory snapshots
 
 See [Flight heap growth](FLIGHT_HEAP.md) for the original baseline and object owners.
+Use the [console allocation limit](FLIGHT_HEAP.md#host-allocation-limit-for-flight)
+to record per-zone peaks and fail when a request would exceed the budget.
 
 Set `ME_ROUTE_HEAP=1` for one run. The host writes `TABLE.heap.tsv` beside each
 run table after startup and each committed zone change. Unset the variable to

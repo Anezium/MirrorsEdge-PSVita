@@ -2,6 +2,7 @@
 #include "me_host_audio.h"
 #include "me_route_heap.h"
 #include "me_route_draws.h"
+#include "me_route_limit.h"
 #include "vita/scene_file.h"
 #include <fstream>
 #include <cstdio>
@@ -70,6 +71,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     route::Report report(table.get(),30,steps,start);
     RouteHeap heap(table_path);
     RouteDraws draws(table_path);
+    RouteLimit limit(table_path);
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
@@ -84,13 +86,14 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     watch_actions(report,game,std::getenv("ME_ROUTE_AI_TRACE") ? trace_action : nullptr);
     w.filter_static_ticks(true);
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
-    const bool capture = draws.enabled();
+    const bool capture = draws.enabled() || limit.enabled();
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     int line = -1, move = -1;
     for (int frame = 0; ; ++frame) {
         if (game.pending_zone_swap()) {
             int zone = game.target_zone_index();
+            if (limit.enabled()) limit.sample(frame,game.active_zone_index(),game.story().active_checkpoint(),zone);
             std::vector<SceneBinding> rows;
             if (!load_scene_bindings(game.zone_scene_path(zone),&rows,&why) ||
                 !game.commit_zone_swap(zone,SceneBindingPlan(rows),why)) throw std::runtime_error(why);
@@ -103,6 +106,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         heap.sample(w,frame,game.active_zone_index());
         auto v = observe(game);
         auto pad = controls(player.tick(v));
+        limit.sample(frame,game.active_zone_index(),v.checkpoint,-1,player.done());
         record(report,game,v,player);
         if (frame%15 == 0 || player.line()!=line || move!=v.move || player.done()) {
             line = player.line();
