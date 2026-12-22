@@ -42,6 +42,8 @@ class FlightDepartures(unittest.TestCase):
                 arrivals = re.findall(r"^stream owner f(\d+) (\S+) arrival ", result.stderr, re.M)
                 self.assertEqual(arrivals, re.findall(r"^stream slice f(\d+) (\S+) publication ", result.stderr, re.M))
                 self.assertTrue(arrivals)
+                reads = re.findall(r"^stream owner f\d+ (\S+) arrival reads=(\d+) bytes=(\d+) ", result.stderr, re.M)
+                self.assertEqual(reads, [(name, "0", "0") for _, name in arrivals])
                 bound = re.findall(r"^stream collision (\S+) bound$", result.stderr, re.M)
                 self.assertEqual(bound, [name for _, name in arrivals])
                 self.assertEqual(len(clear), 7)

@@ -438,6 +438,7 @@ private:
 
     std::unordered_map<const uint8_t*, PreparedTag> prepared_tags_;
     friend class Linker;
+    friend class AsyncPackageLoader;
     size_t link_slot_ = SIZE_MAX;
     std::string name_;
     Name fname_;

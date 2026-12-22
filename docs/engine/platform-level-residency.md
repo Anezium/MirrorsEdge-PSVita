@@ -302,6 +302,13 @@ current free slots. A miss takes the ordinary route. The authored request and
 visibility visits still control admission. The Flight departure test exercises
 all eight Office clears between readiness and the first transfer.
 
+Once private component references resolve, the reader gets the offsets and
+sizes of local mover and breakable meshes. The second batch shares the
+32 MiB allowance. It checks the source version and reads no live objects.
+The normal material and collision parsers still run after admission, using
+the original package for any missing range. A cancelled read owns its bytes
+until the worker finishes.
+
 The body reader uses its remaining 32 MiB allowance for the first staged ALC3
 and its volume image when present. It validates the bytes without a live linker.
 At admission the game recomputes the identity and binds group indices only on

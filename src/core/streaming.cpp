@@ -8,6 +8,7 @@
 #include "audio_runtime.h"
 #include "animtree.h"
 #include "particle_life.h"
+#include "particle_source.h"
 #include "movement.h"
 #include "level_collision.h"
 
@@ -953,10 +954,10 @@ Streaming* g_streaming = nullptr;
 // those providers cancels the private graph before its first live edit.
 struct Streaming::Slice {
     enum Phase { Read, Shells, Outers, Paths, Imports, Classes, Fields, Layout,
-                 Instantiate, Gather, Ready, Components, Collision, Startup, Visible };
+                 Instantiate, Gather, Meshes, Ready, Components, Collision, Startup, Visible };
     static const char* label(Phase phase) {
         constexpr const char* labels[] = {"read_names", "shells", "outers", "paths", "imports",
-            "classes", "fields", "layout", "instantiate", "gather", "ready", "components", "collision", "startup", "visible"};
+            "classes", "fields", "layout", "instantiate", "gather", "meshes", "ready", "components", "collision", "startup", "visible"};
         return labels[phase];
     }
     Phase phase = Read;
@@ -970,6 +971,8 @@ struct Streaming::Slice {
     ArrivalProfile profile;
     bool prediction = false, admitted = false;
     std::vector<Object*> capture, providers;
+    std::vector<size_t> meshes;
+    size_t mesh_budget = 0;
     const Class* interp = nullptr;
     const Class* level = nullptr;
     std::shared_ptr<PrivateCollision> collision;
@@ -1042,7 +1045,6 @@ void Streaming::prepare_next() {
         ahead_->index = target_;
         ahead_->revision = lk_.binding_revision();
         ahead_->prediction = true;
-        ahead_->interp = lk_.find_class("Engine.InterpActor");
         ahead_->level = lk_.find_class("Engine.Level");
         package_diagnostics_.push_back(format("stream ahead f%d %s begin", frame_, row.package.c_str()));
     }
@@ -1318,6 +1320,9 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
             }
             job.incoming = std::move(read.package);
             job.collision = std::move(read.collision);
+            job.interp = lk_.find_class("Engine.InterpActor");
+            if (job.collision && read.resident < AsyncPackageLoader::kBudget)
+                job.mesh_budget = AsyncPackageLoader::kBudget - size_t(read.resident);
             why = read.error;
             job.started = false;
             package_diagnostics_.push_back(format("stream worker f%d %s bytes=%llu read_us=%llu prepare_us=%llu collision_us=%llu",
@@ -1374,6 +1379,14 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
                 until_check = phase == Slice::Instantiate ? 8 : 32;
             }
             if (deadline) --until_check;
+            if (phase == Slice::Meshes) {
+                if (!job.started && !job.meshes.empty())
+                    job.started = package_worker_->start_meshes(pkg, job.meshes, job.mesh_budget);
+                if (job.started && !package_worker_->poll_meshes(pkg, job.prediction)) break;
+                job.started = false;
+                job.next();
+                continue;
+            }
             const size_t count = phase == Slice::Imports ? link.imports.size() : exports.size();
             if (job.cursor == count) {
                 if (phase == Slice::Imports && job.pass < 7 && job.progress) {
@@ -1469,6 +1482,20 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
                 if (o->kind == ObjKind::Object) job.inst->ensure(o, 0);
                 break;
             case Slice::Gather:
+                // Component references are now resolved. Only copy local
+                // export indices. The worker never sees an object pointer.
+                if (job.mesh_budget && o->kind == ObjKind::Object && o->props) {
+                    const auto stage = [&](Object* mesh) {
+                        if (mesh && mesh->package == &pkg && mesh->export_index >= 0)
+                            job.meshes.push_back(size_t(mesh->export_index));
+                    };
+                    if (job.interp && o->is_a(job.interp)) {
+                        auto* part = apt::property(o, "StaticMeshComponent").object();
+                        if (!part) part = apt::property(o, "CollisionComponent").object();
+                        stage(apt::property(part, "StaticMesh").object());
+                    }
+                    if (has_native_collision_inputs(o)) visit_breakable_collision_meshes(o, stage);
+                }
                 // Record native work in export order. Execute it only after
                 // admission, when its object and component owners are live.
                 if (job.prediction && o->kind == ObjKind::Object &&

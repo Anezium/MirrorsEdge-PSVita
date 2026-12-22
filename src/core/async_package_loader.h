@@ -28,6 +28,9 @@ public:
     bool start_bodies(const std::string& level, const std::string& path,
                       const CollisionFiles& collision = {});
     bool poll_bodies(const std::string& level, unsigned& units, Result& result, bool speculative = false);
+    // Follow-up reads after private instancing has resolved component references.
+    bool start_meshes(const Package& package, const std::vector<size_t>& indices, size_t budget);
+    bool poll_meshes(Package& package, bool speculative);
     void release_cancelled();
     void cancel(const std::string& level);
 private:
