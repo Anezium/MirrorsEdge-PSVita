@@ -112,12 +112,13 @@ void Linker::lowered_path(const Object* o, std::string* out) {
     for (int i = depth - 1; i >= 0; --i) {
         if (!out->empty()) out->push_back('.');
         const Name name = chain[i]->name;
-        const auto append = [&](const std::string& part) {
-            for (char c : part) out->push_back(c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c);
-        };
-        if (!name.number && name.index < names().size()) append(names().text(name.index));
-        else append(names().str(name));
+        if (!name.number && name.index < names().size()) out->append(names().text(name.index));
+        else out->append(names().str(name));
     }
+    // Append each component in bulk. Fold ASCII in one contiguous pass,
+    // preserving the exact name spelling rules for numbered and invalid names.
+    for (char& c : *out)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
 }
 
 bool Object::is_a(const Class* c) const {
