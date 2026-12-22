@@ -753,7 +753,8 @@ TEST(me_flight_lift_arrival_accounting) {
     pad.buttons = MeCross;
     CHECK(session.tick_pad(pad));
     pad.buttons = 0;
-    for (int i = 0; i < 360 && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
+    const int limit = story.streaming->sliced() ? 1500 : 360;
+    for (int i = 0; i < limit && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
     CHECK_EQ(session.target_zone_index(), 2);
     amrtest::trace_arrivals(story);
 
@@ -945,7 +946,10 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         check_clips();
         if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("office exit f%d\n", w.frame());
         w.set_vec(pawn(), "Location", {3488, 896, 13120});
-        for (int i = 0; i < 120 && !session.pending_zone_swap(); ++i) tick();
+        // Seven hides and seven arrivals alone require 144 frames on
+        // the PC visit grid, before package work or IO can add any wait.
+        const int timeout = story.streaming->sliced() ? 900 : 120;
+        for (int i = 0; i < timeout && !session.pending_zone_swap(); ++i) tick();
         swap(4, 95);
         amrtest::trace_arrivals(story);
         CHECK(story.active_checkpoint() == "After_Office");
@@ -3099,6 +3103,13 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             else w.kismet()->notify_touch(
                 w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
             settle(300);
+            // Do not trigger the next exchange with the previous one still
+            // pending. Keep the same idle input while the loader catches up.
+            if (story.streaming->sliced()) {
+                for (int i = 0; i < 1500 && (!story.streaming->level_visible(step.visible) ||
+                     !story.streaming->arrivals_idle() || !story.streaming->state().plan().empty()); ++i)
+                    settle(1);
+            }
             std::printf("    %s: %zu levels\n", at.c_str(), story.streaming->loaded_levels().size());
             CHECK(story.streaming->level_visible(step.visible));
             if (step.gone) CHECK(!story.streaming->level_loaded(step.gone));

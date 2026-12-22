@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "linker.h"
+#include "level_stream_gate.h"
 #include "async_package_loader.h"
 #include "vm.h"
 #include "checkpoint_store.h"
@@ -255,10 +256,14 @@ public:
     // Zero retains the synchronous story transaction, including checkpoint setup.
     void set_slice_units(unsigned units) { slice_units_ = units; }
     bool sliced() const { return slice_units_ && arrivals_.prepare && stock_kismet_actions_; }
+    // Bind the display's chapter gate before the first live demand. A host
+    // without scenery uses the same protocol with immediate display readiness.
+    void set_display_gate(LevelStreamGate& gate) { gate_ = &gate; }
+    void set_package_files(const std::map<std::string, std::string>& files);
     bool visit_stream_action(bool unload, bool ready);
     bool aborted() const { return aborted_; }
     bool arrivals_idle() const {
-        return !updating_ && !draining_ && !committing_ && tickets_.empty() &&
+        return !slice_ && !updating_ && !draining_ && !committing_ && tickets_.empty() &&
                preloaded_.empty() && !queue_.busy() && callback_requests_.empty();
     }
     // Check an entire Continue before changing even its first request.
@@ -318,6 +323,8 @@ public:
 private:
     friend class Linker;
     static bool register_exports(Linker&, std::unique_ptr<Package>, std::vector<Object*>*, std::string*);
+    static bool bind_import(Linker&, size_t index, size_t i, bool batch, bool last,
+                            bool& synthesized_function, const Linker* base);
     static bool bind_exports(Linker&, size_t index, bool batch);
     static void link_fields(Linker&, size_t index, bool synthesized_function);
     struct Ticket {
@@ -328,6 +335,18 @@ private:
     ArrivalHooks arrivals_;
     unsigned slice_units_ = 0;
     StreamVisits visits_;
+    struct Slice;
+    std::unique_ptr<Slice> slice_;
+    LevelStreamGate host_gate_;
+    LevelStreamGate* gate_ = &host_gate_;
+    std::map<std::string, std::string, AsciiCaseInsensitiveLess> files_;
+    std::map<size_t, LevelStreamGate::Ticket> resident_;
+    void cancel_slice();
+    void update_slice(std::vector<StreamingState::Action>& actions);
+    void transfer_slice();
+    void publish_slice();
+    void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
+
     uint64_t arrival_revision_ = 0;
     std::vector<Ticket> tickets_;
     struct CallbackRequest {

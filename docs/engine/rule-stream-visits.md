@@ -18,6 +18,8 @@ Opt in with a nonzero work allowance. Replan in descriptor order after the world
 
 The existing worker can also prepare raw export bodies with its own name table. The owner consumes local name records incrementally, then rebinds the file and blob. A cancellation discards the whole unlinked package.
 
+The game thread prepares the next requested package against a private linker. It predicts the final free-list slots before transcoding, validates the binding revision and slot order again on transfer, and discards the private graph on cancellation. Host replays without a display mark the display half ready. A device must bind the display owner's gate.
+
 ## Why it is safe
 A clear runs with the actor and sequence walks closed. Only unload visits consume the five counts. The zero setting keeps the previous order. Checkpoint setup and explicit drains remain synchronous.
 

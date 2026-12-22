@@ -424,7 +424,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -441,6 +441,7 @@ void batch_case(BatchCase mode) try {
     World world(rt.linker, *rt.vm);
     std::string why;
     if (!world.adopt_levels(levels, &why)) throw std::runtime_error(why);
+    LevelStreamGate gate;
     Streaming stream(rt.linker, *rt.vm, world);
     if (!stream.initialize(levels, &why)) throw std::runtime_error(why);
     stream.set_loader([&](const std::string& name, std::string* error) {
@@ -473,6 +474,78 @@ void batch_case(BatchCase mode) try {
     auto* descriptor = map_export(world, 1091);
     CHECK(stream.descriptor_level(descriptor) == stream.state().find(resident));
     CHECK(stream.level_visible(resident));
+    if (mode == BatchCase::Slice) {
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(211);
+        stream.set_display_gate(gate);
+        const auto initial_slots = rt.linker.objects();
+        const auto initial_packages = rt.linker.packages().size();
+        const auto initial_actors = world.actors();
+        const auto revision = rt.linker.binding_revision();
+        const auto path = first + ".TheWorld.PersistentLevel";
+        const auto* original = rt.linker.find(path);
+        int frame = 0, prepares = 0, finishes = 0;
+        stream.set_arrival_hooks({
+            [&](const Levels&) { ++prepares; },
+            [&](const Levels&) { ++finishes; },
+            ignore
+        });
+        auto private_state = [&] {
+            CHECK_EQ(rt.linker.packages().size(), initial_packages);
+            CHECK_EQ(rt.linker.binding_revision(), revision);
+            CHECK(rt.linker.find(path) == original);
+            CHECK(rt.linker.objects() == initial_slots);
+            CHECK(world.actors() == initial_actors);
+            CHECK(!stream.level_loaded(first) && !stream.level_visible(first));
+            CHECK(stream.navigation(first).expired());
+            CHECK(!prepares && !finishes);
+        };
+        // Restart independently at every private pass, including the wait
+        // after game readiness. No worker timing is required in this fixture.
+        for (const char* phase : {"read_names", "shells", "outers", "paths", "imports", "classes",
+                                  "fields", "layout", "instantiate", "gather", "ready", "publish"}) {
+            CHECK(stream.request(first, true));
+            const bool publish = std::string(phase) == "publish";
+            bool seen = false;
+            for (int attempt = 0; attempt < 400; ++attempt) {
+                stream.tick(++frame);
+                if (gate.entries().empty()) throw std::runtime_error("missing level ticket");
+                const auto& entry = gate.entries().begin()->second;
+                if (entry.game_ready) {
+                    seen = publish || std::string(phase) == "ready";
+                    break;
+                }
+                const auto lines = stream.activation_report();
+                if (std::any_of(lines.rbegin(), lines.rend(), [&](const auto& line) {
+                        return line.find("stream slice f" + std::to_string(frame) + " " + first + " " +
+                                         phase + " ") == 0;
+                    })) { seen = true; break; }
+            }
+            if (!seen) throw std::runtime_error(std::string("missing step ") + phase);
+            private_state();
+            const auto ticket = gate.entries().begin()->first;
+            if (publish) {
+                CHECK(gate.display_ready(ticket));
+                for (int i = 0; i < 80 && !stream.level_visible(first); ++i) stream.tick(++frame);
+                CHECK(stream.level_visible(first) && gate.entries().at(ticket).published);
+                CHECK_EQ(prepares, 1);
+                CHECK_EQ(finishes, 1);
+                CHECK(rt.linker.find(path) != original);
+                CHECK(stream.release_request(first));
+                for (int i = 0; i < 15 && stream.level_loaded(first); ++i) stream.tick(++frame);
+                CHECK(!stream.level_loaded(first));
+                CHECK(gate.entries().empty());
+            } else {
+                CHECK(stream.release_request(first));
+                stream.tick(++frame);
+                CHECK(gate.entries().empty());
+                CHECK(!gate.display_ready(ticket));
+                private_state();
+            }
+        }
+        CHECK(stream.arrivals_idle());
+        return;
+    }
     if (mode == BatchCase::Flags) {
         stream.enable_package_worker(plain, "");
         stream.set_deferred(true);
@@ -1274,6 +1347,7 @@ TEST(me_campaign_exchange_cancel) { exchange(Exchange::Cancel, 30); }
 TEST(me_campaign_exchange_cancel_linked) { exchange(Exchange::CancelLinked, 60); }
 TEST(me_campaign_exchange_bad_image) { exchange(Exchange::BadImage, 60); }
 TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingCollision, 30); }
+TEST(me_campaign_slice_private_until_display) { batch_case(BatchCase::Slice); }
 TEST(me_campaign_batch_flush_queued) { batch_case(BatchCase::Flush); }
 TEST(me_campaign_batch_mixed_callbacks) { batch_case(BatchCase::Mixed); }
 TEST(me_campaign_batch_mixed_throw) { batch_case(BatchCase::MixedThrow); }

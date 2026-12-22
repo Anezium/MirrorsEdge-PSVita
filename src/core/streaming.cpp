@@ -148,7 +148,8 @@ ObjKind kind_of_class_name(const std::string& c, PropKind* pk) {
 // 4/8/12/16-byte subobject template record on components.
 class StreamInstancer {
 public:
-    StreamInstancer(Linker& lk, StreamingStats* stats) : lk_(lk), stats_(stats) {}
+    StreamInstancer(Linker& lk, StreamingStats* stats, const Package* local = nullptr)
+        : lk_(lk), stats_(stats), local_(local) {}
 
     bool ensure(Object* o, int depth);
     int objects() const { return objects_; }
@@ -163,6 +164,7 @@ private:
 
     Linker& lk_;
     StreamingStats* stats_;
+    const Package* local_;
     struct CopyOp {
         Property* property;
         int32_t offset;
@@ -180,6 +182,7 @@ bool StreamInstancer::ensure(Object* o, int depth) {
     // storage: rebuilding an archetype from a released package would replace
     // its values with defaults.
     if (o->props) return true;
+    if (local_ && o->package != local_) return false;
     auto it = state_.find(o);
     if (it != state_.end()) return it->second == 2 && o->props != nullptr;
     if (depth > 40) return false;
@@ -730,6 +733,71 @@ bool Streaming::register_exports(Linker& lk, std::unique_ptr<Package> p,
     return true;
 }
 
+bool Streaming::bind_import(Linker& lk, size_t index, size_t i, bool batch, bool last,
+                            bool& synthesized_function, const Linker* base) {
+    auto* pkg = lk.packages_[index].get();
+    auto& L = lk.links_[index];
+    if (L.imports[i]) return false;
+    const ImportEntry& im = pkg->imports()[i];
+    const std::string path = pkg->path_of(-int32_t(i) - 1);
+    Object* o = base ? base->find_import(*pkg, im, path) : nullptr;
+    if (!o) o = lk.find_import(*pkg, im, path);
+    // A startup import may have left a synthesized object first in
+    // the path bucket. Prefer an actual matching export in the batch.
+    if (batch && im.outer < 0 && o && o->synthesized) {
+        size_t count = 0;
+        auto candidates = lk.by_path_.lookup(NameTable::lower(path), &count);
+        for (size_t j = 0; j < count; ++j) {
+            auto* candidate = candidates[j];
+            if (!candidate->package || candidate->export_index < 0 || candidate->name != im.name) continue;
+            const auto cls = candidate->package->exports()[candidate->export_index].class_index;
+            if ((cls ? candidate->package->index_name(cls) : names().make("Class")) != im.class_name) continue;
+            o = candidate;
+            break;
+        }
+    }
+    if (!o && im.outer == 0) {
+        const std::string k = NameTable::lower(path);
+        auto it = lk.package_objects_.find(k);
+        if (it != lk.package_objects_.end()) {
+            o = it->second;
+        } else {
+            Object* po = lk.make_object(ObjKind::Package, PropKind::None);
+            po->name = im.name;
+            lk.package_objects_[k] = po;
+            lk.by_path_.add(k, po);
+            o = po;
+        }
+    }
+    if (!o) {
+        Object* outer = im.outer < 0 ? L.imports[size_t(-im.outer - 1)] : nullptr;
+        if (outer) {
+            PropKind pk;
+            const ObjKind kind = kind_of_class_name(names().str(im.class_name), &pk);
+            synthesized_function |= kind == ObjKind::Function;
+            o = lk.make_object(kind, pk);
+            o->name = im.name;
+            o->outer = outer;
+            o->synthesized = true;
+            o->parsed = true;
+            if (kind == ObjKind::Class) {
+                auto* c = static_cast<Class*>(o);
+                c->intrinsic = true;
+                c->linked = true;
+            }
+            lk.by_path_.add(NameTable::lower(path), o);
+            ++lk.stats_.imports_synthesized;
+        }
+    }
+    if (!o && last) {
+        ++lk.stats_.imports_unresolved;
+        lk.error(pkg->name() + ": streamed unresolved import " + path + " (" +
+              names().str(im.class_name) + ")");
+    }
+    L.imports[i] = o;
+    return o != nullptr;
+}
+
 bool Streaming::bind_exports(Linker& lk, size_t index, bool batch) {
     auto* pkg = lk.packages_[index].get();
     auto& L = lk.links_[index];
@@ -741,64 +809,7 @@ bool Streaming::bind_exports(Linker& lk, size_t index, bool batch) {
         bool progress = false;
         const bool last = pass == 7;
         for (size_t i = 0; i < pkg->imports().size(); ++i) {
-            if (L.imports[i]) continue;
-            const ImportEntry& im = pkg->imports()[i];
-            const std::string path = pkg->path_of(-int32_t(i) - 1);
-            Object* o = lk.find_import(*pkg, im, path);
-            // A startup import may have left a synthesized object first in
-            // the path bucket. Prefer an actual matching export in the batch.
-            if (batch && im.outer < 0 && o && o->synthesized) {
-                size_t count = 0;
-                auto candidates = lk.by_path_.lookup(NameTable::lower(path), &count);
-                for (size_t j = 0; j < count; ++j) {
-                    auto* candidate = candidates[j];
-                    if (!candidate->package || candidate->export_index < 0 || candidate->name != im.name) continue;
-                    const auto cls = candidate->package->exports()[candidate->export_index].class_index;
-                    if ((cls ? candidate->package->index_name(cls) : names().make("Class")) != im.class_name) continue;
-                    o = candidate;
-                    break;
-                }
-            }
-            if (!o && im.outer == 0) {
-                const std::string k = NameTable::lower(path);
-                auto it = lk.package_objects_.find(k);
-                if (it != lk.package_objects_.end()) {
-                    o = it->second;
-                } else {
-                    Object* po = lk.make_object(ObjKind::Package, PropKind::None);
-                    po->name = im.name;
-                    lk.package_objects_[k] = po;
-                    lk.by_path_.add(k, po);
-                    o = po;
-                }
-            }
-            if (!o) {
-                Object* outer = im.outer < 0 ? L.imports[size_t(-im.outer - 1)] : nullptr;
-                if (outer) {
-                    PropKind pk;
-                    const ObjKind kind = kind_of_class_name(names().str(im.class_name), &pk);
-                    synthesized_function |= kind == ObjKind::Function;
-                    o = lk.make_object(kind, pk);
-                    o->name = im.name;
-                    o->outer = outer;
-                    o->synthesized = true;
-                    o->parsed = true;
-                    if (kind == ObjKind::Class) {
-                        auto* c = static_cast<Class*>(o);
-                        c->intrinsic = true;
-                        c->linked = true;
-                    }
-                    lk.by_path_.add(NameTable::lower(path), o);
-                    ++lk.stats_.imports_synthesized;
-                }
-            }
-            if (!o && last) {
-                ++lk.stats_.imports_unresolved;
-                lk.error(pkg->name() + ": streamed unresolved import " + path + " (" +
-                      names().str(im.class_name) + ")");
-            }
-            if (o) progress = true;
-            L.imports[i] = o;
+            progress |= bind_import(lk, index, i, batch, last, synthesized_function, nullptr);
         }
         if (!progress && !last) pass = 6;
     }
@@ -869,6 +880,383 @@ namespace {
 Streaming* g_streaming = nullptr;
 }
 
+// The shadow linker owns every shell, property buffer and path until the
+// publication visit. Imports may borrow immutable providers. A change to
+// those providers cancels the private graph before its first live edit.
+struct Streaming::Slice {
+    enum Phase { Read, Shells, Outers, Paths, Imports, Classes, Fields, Layout,
+                 Instantiate, Gather, Ready, Startup, Visible };
+    static const char* label(Phase phase) {
+        constexpr const char* labels[] = {"read_names", "shells", "outers", "paths", "imports",
+            "classes", "fields", "layout", "instantiate", "gather", "ready", "startup", "visible"};
+        return labels[phase];
+    }
+    Phase phase = Read;
+    size_t index = 0, cursor = 0;
+    unsigned pass = 0;
+    bool started = false, progress = false, synthesized = false;
+    bool visible = false, rebound = false;
+    uint64_t revision = 0, waiting = 0;
+    LevelStreamGate::Ticket gate = 0;
+    Linker shadow;
+    Linker::ExportKinds kinds;
+    Object* root = nullptr;
+    Class* meta = nullptr;
+    StreamingStats stats;
+    std::unique_ptr<StreamInstancer> inst;
+    Preload pre;
+    std::unique_ptr<Package> incoming;
+    std::string path_key;
+    void next() { cursor = 0; phase = Phase(phase + 1); }
+};
+
+void Streaming::set_package_files(const std::map<std::string, std::string>& files) {
+    if (slice_) throw std::logic_error("active level reader");
+    files_.clear();
+    files_.insert(files.begin(), files.end());
+    package_worker_ = std::make_unique<AsyncPackageLoader>("", "");
+}
+
+void Streaming::log_slice(const char* step, const std::string& name, unsigned units, uint64_t start) {
+    auto line = format("stream slice f%d %s %s units=%u us=%llu", frame_, name.c_str(), step, units,
+                       (unsigned long long)(wall_us() - start));
+#ifdef __vita__
+    std::printf("%s\n", line.c_str());
+#endif
+    package_diagnostics_.push_back(std::move(line));
+}
+
+void Streaming::cancel_slice() {
+    if (!slice_) return;
+    auto& job = *slice_;
+    const auto& row = state_.levels()[job.index];
+    if (job.started && package_worker_) package_worker_->cancel(row.package);
+    gate_->cancel(job.gate);
+    state_.unloaded(job.index);
+    write_flags(job.index);
+    slice_.reset();
+}
+
+void Streaming::transfer_slice() {
+    auto& job = *slice_;
+    auto& src = job.shadow;
+    const auto& name = state_.levels()[job.index].package;
+    if (job.revision != lk_.binding_revision()) throw std::runtime_error("changed providers: " + name);
+    if (job.rebound) {
+        std::string why;
+        if (!lk_.relink_detached_package(std::move(job.incoming), job.revision, &job.pre.objects, &why))
+            throw std::runtime_error(name + ": " + why);
+        StreamInstancer inst(lk_, &job.stats);
+        for (auto* object : job.pre.objects)
+            if (object && object->kind == ObjKind::Object) inst.ensure(object, 0);
+        gather_actors(job.pre);
+        job.pre.navigation = compile_navigation(*job.pre.package);
+        if (!job.pre.level || job.stats.tags_failed) throw std::runtime_error("invalid reattachment " + name);
+    } else {
+        // IDs were predicted in allocation order. Never install a bytecode
+        // operand against a free list that has changed during preparation.
+        for (size_t i = 0; i < src.owned_.size(); ++i) {
+            const size_t free = lk_.free_object_ids_.size();
+            const auto id = i < free ? lk_.free_object_ids_[free-1-i] : lk_.objects_.size() + i - free;
+            if (src.owned_[i]->id != id) throw std::runtime_error("stale level slot plan: " + name);
+        }
+        // Only now may a synthesized function update a live outer's dispatch.
+        if (src.links_[0].has_fields || job.synthesized) src.build_function_tables();
+        for (auto& pair : src.natives_) lk_.natives_.emplace(pair);
+        for (auto& pair : src.package_objects_) lk_.package_objects_.emplace(pair);
+        lk_.add_package(std::move(src.packages_[0]));
+        lk_.links_.back() = std::move(src.links_[0]);
+        lk_.owned_.reserve(lk_.owned_.size() + src.owned_.size());
+        for (auto& owned : src.owned_) {
+            auto* object = owned.get();
+            lk_.allocate_object_id(object);
+            Linker::lowered_path(object, &job.path_key);
+            lk_.by_path_.add(job.path_key, object);
+        }
+        for (auto& owned : src.owned_) lk_.owned_.push_back(std::move(owned));
+        src.owned_.clear();
+        lk_.last_outer_ = lk_.last_child_ = nullptr;
+        ++lk_.binding_revision_;
+        auto& dst = lk_.stats_;
+        const auto& s = src.stats();
+        dst.exports += s.exports;
+        dst.imports += s.imports;
+        dst.imports_synthesized += s.imports_synthesized;
+        dst.fields_parsed += s.fields_parsed;
+        dst.functions += s.functions;
+        dst.states += s.states;
+        dst.classes += s.classes;
+        dst.scripts += s.scripts;
+        dst.scripts_ok += s.scripts_ok;
+        dst.script_bytes_disk += s.script_bytes_disk;
+        dst.script_bytes_mem += s.script_bytes_mem;
+    }
+    stats_.objects += job.stats.objects;
+    stats_.tags_parsed += job.stats.tags_parsed;
+}
+
+void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
+    using Kind = StreamingState::ActionKind;
+    if (slice_) {
+        const auto& row = state_.levels()[slice_->index];
+        if (!state_.wants_loaded(row.name) || slice_->visible != state_.wants_visible(row.name) ||
+            slice_->revision != lk_.binding_revision() || !gate_->entries().count(slice_->gate)) {
+            cancel_slice();
+            actions = state_.plan();
+        }
+    }
+    visits_.begin_tick();
+    auto load = std::find_if(actions.begin(), actions.end(), [](const auto& a) { return a.kind == Kind::kLoad; });
+    const auto index = load == actions.end() ? state_.size() : load->index;
+    visits_.select(actions);
+    if (!actions.empty() && actions.front().kind != Kind::kLoad) {
+        // Never allow private references to outlive their providers.
+        if (actions.front().kind == Kind::kUnload && slice_ && slice_->phase != Slice::Read)
+            cancel_slice();
+        return;
+    }
+    actions.clear();
+    if (!slice_) {
+        if (index == state_.size()) return;
+        auto& job = *(slice_ = std::make_unique<Slice>());
+        const auto& row = state_.levels()[index];
+        job.index = index;
+        job.visible = state_.wants_visible(row.name);
+        job.revision = lk_.binding_revision();
+        job.gate = gate_->request(row.package);
+#ifndef __vita__
+        if (gate_ == &host_gate_) gate_->display_ready(job.gate);
+#else
+        if (gate_ == &host_gate_) throw std::runtime_error("sliced streaming requires a chapter display gate");
+#endif
+        state_.begin_action({index, Kind::kLoad});
+    }
+    auto& job = *slice_;
+    const auto& row = state_.levels()[job.index];
+    const auto& name = row.package;
+    const auto start = wall_us();
+    const auto step = job.phase;
+    unsigned units = slice_units_;
+    auto& src = job.shadow;
+    if (job.phase == Slice::Read) {
+        std::string why;
+        if (!files_.empty()) {
+            auto path = files_.find(name);
+            if (path == files_.end()) throw std::runtime_error("unstaged package " + name);
+            if (!job.started) {
+                job.started = package_worker_->start_bodies(name, path->second);
+                return;
+            }
+            AsyncPackageLoader::Result read;
+            if (!job.started || !package_worker_->poll_bodies(name, units, read)) {
+                if (units != slice_units_) log_slice("names", name, slice_units_ - units, start);
+                return;
+            }
+            job.incoming = std::move(read.package);
+            why = read.error;
+            job.started = false;
+            package_diagnostics_.push_back(format("stream worker f%d %s bytes=%llu read_us=%llu prepare_us=%llu",
+                frame_, name.c_str(), (unsigned long long)read.bytes, (unsigned long long)read.read_us,
+                (unsigned long long)read.parse_us));
+        } else if (loader_) job.incoming = loader_(name, &why);
+        if (!job.incoming || compare_package_names(job.incoming->name(), name) != 0 ||
+            (retention_ && !retention_->validate(*job.incoming, why)))
+            throw std::runtime_error("streaming package " + name + ": " + why);
+        if (lk_.package_detached(job.incoming->name())) {
+            job.rebound = true;
+            for (const auto& p : lk_.packages())
+                if (p->name() == job.incoming->name()) job.pre.package = p.get();
+            job.phase = Slice::Ready;
+        } else {
+            const auto key = NameTable::lower(job.incoming->name());
+            for (const auto& p : lk_.packages())
+                if (NameTable::lower(p->name()) == key) throw std::runtime_error("duplicate package " + name);
+            if (job.incoming->summary().is_me() != lk_.packages().front()->summary().is_me())
+                throw std::runtime_error("different package profile " + name);
+            if (!lk_.particle_directory_.empty()) throw std::runtime_error("private particle image unsupported");
+            job.pre.package = job.incoming.get();
+            src.add_package(std::move(job.incoming));
+            const auto existing = lk_.package_objects_.find(key);
+            if (existing != lk_.package_objects_.end()) job.root = existing->second;
+            else {
+                job.root = src.make_object(ObjKind::Package, PropKind::None);
+                job.root->name = job.pre.package->fname();
+                src.package_objects_[key] = job.root;
+                src.by_path_.add(key, job.root);
+            }
+            job.meta = lk_.find_class("Core.Class");
+            src.links_[0].exports.resize(job.pre.package->exports().size());
+            src.links_[0].imports.resize(job.pre.package->imports().size());
+            src.stats_.exports = int(src.links_[0].exports.size());
+            src.stats_.imports = int(src.links_[0].imports.size());
+            job.next();
+        }
+    }
+    if (job.phase != Slice::Ready) {
+        auto& pkg = *job.pre.package;
+        auto& link = src.links_[0];
+        auto& exports = link.exports;
+        while (units && job.phase < Slice::Ready) {
+            const auto phase = job.phase;
+            const size_t count = phase == Slice::Imports ? link.imports.size() : exports.size();
+            if (job.cursor == count) {
+                if (phase == Slice::Imports && job.pass < 7 && job.progress) {
+                    job.cursor = 0;
+                    job.progress = false;
+                    ++job.pass;
+                    continue;
+                }
+                if (phase == Slice::Imports) {
+                    if (std::find(link.imports.begin(), link.imports.end(), nullptr) != link.imports.end())
+                        throw std::runtime_error("unresolved imports: " + name);
+                    // Transcoded scripts store final slot numbers, never private ordinals.
+                    const auto free = lk_.free_object_ids_.size();
+                    for (size_t i = 0; i < src.owned_.size(); ++i)
+                        src.owned_[i]->id = i < free ? lk_.free_object_ids_[free-1-i] :
+                            uint32_t(lk_.objects_.size() + i - free);
+                } else if (phase == Slice::Layout) {
+                    if (link.has_fields) src.link_inner_props();
+                    if (!src.errors_.empty() || src.stats_.fields_failed || src.stats_.scripts_failed)
+                        throw std::runtime_error(src.errors_.empty() ? "bad fields " + name : src.errors_.front());
+                    job.inst = std::make_unique<StreamInstancer>(src, &job.stats, &pkg);
+                } else if (phase == Slice::Gather) {
+                    if (!job.pre.level || job.stats.tags_failed) throw std::runtime_error("invalid level " + name);
+                    job.pre.objects = exports;
+                    job.pre.navigation = compile_navigation(pkg);
+                }
+                job.next();
+                continue;
+            }
+            --units;
+            size_t i = job.cursor++;
+            if (phase == Slice::Imports) {
+                job.progress |= bind_import(src, 0, i, true, job.pass == 7, job.synthesized, &lk_);
+                continue;
+            }
+            const auto& ex = pkg.exports()[i];
+            Object*& o = exports[i];
+            switch (phase) {
+            case Slice::Shells: {
+                PropKind pk;
+                auto kind = job.kinds.get(pkg, i, &pk);
+                link.has_fields |= kind != ObjKind::Object && kind != ObjKind::Package;
+                o = src.make_object(kind, pk);
+                o->name = ex.name;
+                o->flags = ex.object_flags;
+                o->package = &pkg;
+                o->export_index = int32_t(i);
+                break;
+            }
+            case Slice::Outers:
+                if (ex.outer > 0) o->outer = exports.at(size_t(ex.outer - 1));
+                else if (!(o->kind == ObjKind::Package && !ex.outer && ex.forced_export())) o->outer = job.root;
+                break;
+            case Slice::Paths:
+                if (ex.outer >= 0) {
+                    Linker::lowered_path(o, &job.path_key);
+                    src.by_path_.add(job.path_key, o);
+                }
+                break;
+            case Slice::Classes: {
+                if (ex.outer < 0) o->outer = src.resolve(&pkg, ex.outer);
+                auto* cls = ex.class_index ? src.resolve(&pkg, ex.class_index) : job.meta;
+                if (!cls || cls->kind != ObjKind::Class) throw std::runtime_error("unresolved class " + o->path());
+                o->cls = static_cast<Class*>(cls);
+                o->archetype = src.resolve(&pkg, ex.archetype);
+                break;
+            }
+            case Slice::Fields:
+                if (o->is_field()) {
+                    if (src.parse_field(&pkg, i, o)) ++src.stats_.fields_parsed;
+                    else ++src.stats_.fields_failed;
+                }
+                break;
+            case Slice::Layout:
+                if (o->kind == ObjKind::Class || o->kind == ObjKind::State ||
+                    o->kind == ObjKind::ScriptStruct || o->kind == ObjKind::Function) {
+                    auto* s = static_cast<Struct*>(o);
+                    if (s->parsed && !s->linked && !src.link_struct(s))
+                        throw std::runtime_error("failed layout " + o->path());
+                }
+                break;
+            case Slice::Instantiate:
+                if (o->kind == ObjKind::Object) job.inst->ensure(o, 0);
+                break;
+            case Slice::Gather:
+                if (!job.pre.level && o->cls && o->cls->path() == "Engine.Level") job.pre.level = o;
+                if (o->kind == ObjKind::Object && o->props && o->cls &&
+                    !(o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) &&
+                    world_.actor_class() && o->is_a(world_.actor_class())) job.pre.actors.push_back(o);
+                break;
+            default: throw std::logic_error("unexpected level phase");
+            }
+        }
+    }
+    if (step != Slice::Ready) log_slice(Slice::label(step), name, slice_units_ - units, start);
+    if (job.phase != Slice::Ready) return;
+    gate_->game_ready(job.gate);
+    if (!visits_.eligible()) return;
+    if (!gate_->ready(job.gate)) {
+        if (!job.waiting) job.waiting = wall_us();
+        return;
+    }
+    if (job.waiting) {
+        auto line = format("stream wait f%d %s display_ms=%.3f", frame_,
+            name.c_str(), double(wall_us() - job.waiting) / 1000.);
+        package_diagnostics_.push_back(line);
+        std::printf("%s\\n", line.c_str());
+    }
+    publish_slice();
+    visits_.consume();
+}
+
+void Streaming::publish_slice() {
+    auto& job = *slice_;
+    const size_t index = job.index;
+    const auto& row = state_.levels()[index];
+    const auto& name = row.package;
+    const auto start = wall_us();
+    ScopedFlag commit(committing_);
+    transfer_slice();
+    auto& pre = preloaded_[row.name] = std::move(job.pre);
+    // Keep the existing fatal rollback path for exceptions after a linker
+    // change. Cancellation is only allowed before the first live edit.
+    tickets_.push_back({index, job.visible, nullptr});
+    auto after = wall_us();
+    log_slice("transfer", name, unsigned(pre.objects.size()), start);
+    world_.capture_level_actor_arrays(pre.objects, !retention_);
+    if (retention_) retention_->stage(lk_, *pre.package);
+    const ArrivalHooks::Levels levels{pre.package->name()};
+    try {
+        arrivals_.prepare(levels);
+        log_slice("collision", name, unsigned(pre.objects.size()), after);
+        after = wall_us();
+        if (!gate_->publish(job.gate)) throw std::runtime_error("lost display gate: " + name);
+        resident_[index] = job.gate;
+        objects_[row.name].level = pre.level;
+        write_flags(index);
+        if (!adopt_preloaded(index)) throw std::logic_error("duplicate level adoption");
+        arrivals_.finish(levels);
+        log_slice("startup", name, unsigned(pre.actors.size()), after);
+        after = wall_us();
+        if (auto* k = world_.kismet()) {
+            ArrivalZone registration(ArrivalPhase::Kismet);
+            k->add_level_package(name, pre.objects);
+        }
+        log_slice("kismet", name, unsigned(pre.objects.size()), after);
+    } catch (...) {
+        arrivals_.discard(levels);
+        throw;
+    }
+    state_.loaded(index, job.visible);
+    write_flags(index);
+    ++stats_.loaded;
+    emit(frame_, index, true, job.visible);
+    log_slice("publication", name, unsigned(pre.objects.size()), start);
+    release_arrivals();
+    slice_.reset();
+}
+
 Streaming::Streaming(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) {
     bind();
 }
@@ -877,7 +1265,7 @@ void Streaming::enable_package_worker(const std::string& directory, const std::s
     note("async package stage2 private tables/body/tag headers; semantic values/link/activation remain owner; readiness barriers retained");
 }
 std::unique_ptr<Package> Streaming::load_package(const std::string& name, std::string* error) {
-    if (!package_worker_) return loader_(name, error);
+    if (!package_worker_ || !files_.empty()) return loader_(name, error);
     auto result = package_worker_->take(name);
     *error = result.error;
     package_diagnostics_.push_back(format("package timeline f%d %s read_us=%llu parse_excluding_read_us=%llu idle_us=%llu overlap_us=%llu request_us=%llu start_us=%llu finish_us=%llu take_us=%llu",
@@ -914,12 +1302,14 @@ bool Streaming::load_asset_package(const std::string& name) {
 bool Streaming::queue_asset_package(const std::string& name, std::function<void(bool)> completion) {
     if (!loader_) return false;
     for (const auto& pending : pending_assets_) if (pending.first == name) return false;
-    if (package_worker_) package_worker_->prefetch(name);
+    if (package_worker_ && files_.empty()) package_worker_->prefetch(name);
     pending_assets_.emplace_back(name, std::move(completion));
     return true;
 }
 
 Streaming::~Streaming() {
+    if (slice_) cancel_slice();
+    for (auto& pair : resident_) gate_->release(pair.second);
     if (g_streaming == this) g_streaming = nullptr;
 }
 
@@ -1241,6 +1631,7 @@ std::vector<Streaming::Coverage> Streaming::coverage_at(const Vec3& point) const
 void Streaming::begin_checkpoint_restore(const std::vector<CheckpointLevelState>& rows,
                                           const Vec3& location,
                                           const std::vector<std::string>& loaded_order) {
+    if (slice_) cancel_slice();
     if (!tickets_.empty()) cancelled_ = true;
     checkpoint_boot_ = true;
     checkpoint_loaded_order_ = loaded_order;
@@ -1363,6 +1754,10 @@ void Streaming::tick(int frame) {
         // A linked field can be referenced by VM layouts. Never tear it
         // out in isolation or resume latent actions against a broken graph.
         aborted_ = true;
+        if (slice_) {
+            if (tickets_.empty()) cancel_slice();
+            else slice_.reset();
+        }
         ++stats_.failed;
         callback_requests_.clear();
         queue_.reset();
@@ -1544,6 +1939,7 @@ void Streaming::commit_arrivals() {
 void Streaming::update_streaming(int frame) {
     frame_ = frame;
     // Keep requests queued by a completion for the next streaming tick.
+    if (slice_ && (frame == 0 || draining_ || checkpoint_boot_ || !pending_assets_.empty())) cancel_slice();
     auto assets = std::move(pending_assets_);
     pending_assets_.clear();
     for (auto& pending : assets) pending.second(load_asset_package(pending.first));
@@ -1561,8 +1957,7 @@ void Streaming::update_streaming(int frame) {
     }
     const bool slicing = sliced() && frame > 0 && !draining_ && !checkpoint_boot_;
     if (slicing) {
-        visits_.begin_tick();
-        visits_.select(actions);
+        update_slice(actions);
     } else if (sliced()) visits_ = {};
     if (checkpoint_boot_) {
         auto rank = [&](const StreamingState::Action& a) {
@@ -1653,7 +2048,7 @@ void Streaming::update_streaming(int frame) {
     }
     callback_requests_.clear();
     for (size_t i = 0; i < state_.size(); ++i) write_flags(i);
-    if (package_worker_) activation_us_.push_back({frame, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+    if (package_worker_ && files_.empty()) activation_us_.push_back({frame, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - activation_begin).count()), activation_work_ != work_begin});
 }
 
@@ -2035,7 +2430,7 @@ bool Streaming::apply_request(const std::string& name, bool visible, bool count)
     if (count) ++stats_.requests;
     if (!state_.request(name, visible)) return false;
     const auto& package = state_.find(name)->package;
-    if (package_worker_) package_worker_->prefetch(package);
+    if (package_worker_ && files_.empty()) package_worker_->prefetch(package);
     if (auto* forest = level_collision_world(); forest && forest->async_loader)
         forest->async_loader->prefetch(package);
     return true;
@@ -2295,6 +2690,11 @@ bool Streaming::preflight_unload(const std::string& package, std::string& error)
 }
 
 void Streaming::publish_unload(size_t index) {
+    auto ticket = resident_.find(index);
+    if (ticket != resident_.end()) {
+        gate_->release(ticket->second);
+        resident_.erase(ticket);
+    }
     const auto& l = state_.levels()[index];
     state_.unloaded(index);
     startup_levels_.erase(std::remove_if(startup_levels_.begin(), startup_levels_.end(),
@@ -2309,7 +2709,9 @@ void Streaming::clear_member(size_t index) {
     auto& entry = objects_.at(state_.levels()[index].name);
     entry.level = nullptr;
     if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
+    const auto start = wall_us();
     unload_level(index, nullptr);
+    log_slice("clear", state_.levels()[index].package, 1, start);
 }
 
 void Streaming::unload_level(size_t index, Collection* batch) {
