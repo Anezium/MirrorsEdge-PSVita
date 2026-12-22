@@ -1,4 +1,5 @@
 #include "core/perf.h"
+#include "../../tools/me_host_display.h"
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -3030,6 +3031,23 @@ TEST(me_flight_every_checkpoint_lives_a_minute) {
         if (point.name == "ChaseFlyby") continue;  // no zone is staged for it
         Sp01VitaSession session;
         flight_at(session, data, stage, point.name);
+        HostDisplay display;
+        display.open("SP01b");
+        if (display.enabled) {
+            CHECK(display.frame(session));
+            const auto& zone = campaign::chapter_for_id("SP01b")->zones[point.zone];
+            for (const auto& level : display.resident.directory().levels) {
+                if (!level.vertices.bytes) continue;
+                bool expected = std::find(zone.begin(), zone.end(), level.name) != zone.end();
+                const auto& visible = display.resident.visible();
+                bool present = std::any_of(visible.begin(), visible.end(), [&](const auto* c) {
+                    return &display.resident.directory().levels[c->level] == &level;
+                });
+                if (present != expected) std::printf("    %s: %s visibility %d expected %d\n",
+                    point.name.c_str(), level.name, present, expected);
+                CHECK(present == expected);
+            }
+        }
         for (int tick = 0; tick < 60 * 30; ++tick) idle_tick(session, tick);
         std::printf("    %s: ok\n", point.name.c_str());
         check_no_script_gap(session.story().scene.world);
@@ -3053,9 +3071,12 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         flight_at(session, data, stage, at);
         auto& story = session.story();
         auto& w = story.scene.world;
+        HostDisplay display;
+        display.open("SP01b");
         auto settle = [&](int ticks) {
             for (int i = 0; i < ticks; ++i) {
-                take_zone_swap(session, at);
+                if (display.enabled) display.frame(session);
+                else take_zone_swap(session, at);
                 idle_tick(session, i);
             }
         };

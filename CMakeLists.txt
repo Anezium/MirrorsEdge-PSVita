@@ -763,6 +763,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_transfer.cpp)
   add_test(NAME test_me_transfer COMMAND amr_unit_tests me_transfer_)
   add_executable(me_pad_bench EXCLUDE_FROM_ALL tools/me_pad_bench.cpp src/vita/me_audio_bridge.cpp
+    src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
     src/vita/camera.cpp src/vita/npc_cull.cpp)
   target_link_libraries(me_pad_bench PRIVATE amr_core amr_skin Threads::Threads)
