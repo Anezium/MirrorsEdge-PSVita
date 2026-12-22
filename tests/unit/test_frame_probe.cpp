@@ -1,0 +1,73 @@
+#include "test.h"
+#include "temp_dir.h"
+#include "vita/frame_probe.h"
+#include <cstring>
+#include <fstream>
+#include <iterator>
+using namespace amr::vita;
+
+namespace {
+struct Chunk {
+    uint32_t records, lost;
+    std::string scene, checkpoint;
+    std::vector<FrameRecord> frames;
+};
+std::vector<Chunk> read(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    const std::string b(std::istreambuf_iterator<char>(in), {});
+    std::vector<Chunk> out;
+    for (size_t at = 0; at < b.size();) {
+        if (b.size() - at < 128 || b.compare(at, 4, "MEFP")) throw std::runtime_error("bad chunk");
+        uint32_t h[4];
+        std::memcpy(h, b.data() + at + 4, sizeof h);
+        CHECK_EQ(h[0], 1u);
+        CHECK_EQ(h[1], uint32_t(sizeof(FrameRecord)));
+        Chunk c{h[2], h[3], b.data() + at + 20, b.data() + at + 84, {}};
+        c.frames.resize(c.records);
+        std::memcpy(c.frames.data(), b.data() + at + 128, c.records * sizeof(FrameRecord));
+        at += 128 + c.records * sizeof(FrameRecord);
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+}  // namespace
+
+TEST(frame_probe_writes_each_frame_once_across_scenes) {
+    amrtest::TempDir dir("me-probe-XXXXXX");
+    const auto path = dir.path + "/frames.bin";
+    FrameProbe probe;
+    probe.reserve(8);
+    for (uint32_t i = 1; i <= 5; ++i) probe.begin()->tick = i;
+    CHECK(probe.write(path, "ux0:data/me/sp01b/E2/scene/Office.vsc", "Office", 3));
+    CHECK(probe.write(path, "x", "y", 3));  // nothing new, no chunk
+    probe.at(3)->draw = 77;                 // still open: not in the file yet
+    CHECK(probe.write(path, "E3.vsc", "Office_AfterCS", probe.count()));
+    const auto chunks = read(path);
+    CHECK_EQ(chunks.size(), 2u);
+    CHECK(chunks[0].scene == "Office.vsc" && chunks[0].checkpoint == "Office" && chunks[0].lost == 0);
+    CHECK_EQ(chunks[0].frames.size(), 3u);
+    CHECK_EQ(chunks[1].frames.size(), 2u);
+    CHECK_EQ(chunks[1].frames[0].tick, 4u);
+    CHECK_EQ(chunks[1].frames[0].draw, 77u);
+}
+
+TEST(frame_probe_keeps_the_last_frames_and_counts_the_lost_ones) {
+    amrtest::TempDir dir("me-probe-XXXXXX");
+    const auto path = dir.path + "/frames.bin";
+    FrameProbe probe;
+    probe.reserve(8);
+    for (uint32_t i = 1; i <= 21; ++i) probe.begin()->tick = i;
+    CHECK(!probe.at(12) && probe.at(13)->tick == 14);
+    CHECK(probe.write(path, "a", "", probe.count()));
+    const auto chunks = read(path);
+    CHECK_EQ(chunks.size(), 1u);
+    CHECK_EQ(chunks[0].lost, 13u);
+    CHECK_EQ(chunks[0].frames.size(), 8u);
+    for (uint32_t i = 0; i < 8; ++i) CHECK_EQ(chunks[0].frames[i].tick, 14 + i);
+}
+
+TEST(frame_probe_off_records_nothing) {
+    FrameProbe probe;
+    CHECK(!probe.begin() && !probe.at(0) && probe.count() == 0);
+    CHECK(probe.write("/nonexistent/frames.bin", "a", "", 1));
+}

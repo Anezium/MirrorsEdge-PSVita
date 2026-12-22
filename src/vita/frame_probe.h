@@ -1,0 +1,46 @@
+// One fixed record per presented frame, kept in memory reserved at boot.
+// Nothing is formatted or written while the game plays: the records go to a
+// file when the pause menu opens and when a scene ends.
+// tools/frame_probe.py reads the file.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+namespace amr { namespace vita {
+
+struct FrameRecord {
+    uint64_t start;      // process time, microseconds; the durations below too
+    uint32_t interval;   // until the next frame starts, 0 for the last of a scene
+    uint32_t tick, join, snapshot;                       // game thread
+    uint32_t world, anim, script, collision, kismet, audio;  // inside tick
+    uint32_t skin, prepare, wait, draw;                  // render thread
+    uint32_t gpu_vertex, gpu_fragment;                   // submission to completion
+    float x, y, z;                                       // pawn
+    uint32_t triangles;
+    uint16_t draws, flags;
+    uint32_t frame;      // in this scene, from 1
+};
+static_assert(sizeof(FrameRecord) == 96, "tools/frame_probe.py reads this layout");
+
+class FrameProbe {
+public:
+    enum Flags : uint16_t { Paused = 1, Replay = 2 };
+    static constexpr size_t kFrames = 32768;  // 18 minutes at 30 FPS, 3 MB
+
+    void reserve(size_t frames) { records_.assign(frames, FrameRecord{}); }
+    bool on() const { return !records_.empty(); }
+    // Null when the probe is off. The oldest record goes first when full.
+    FrameRecord* begin() { return on() ? &(slot(count_++) = FrameRecord{}) : nullptr; }
+    FrameRecord* at(uint64_t index) {
+        return on() && index < count_ && count_ - index <= records_.size() ? &slot(index) : nullptr;
+    }
+    uint64_t count() const { return count_; }
+    // Append the records before `end` that are not in the file yet.
+    bool write(const std::string& path, const std::string& scene, const std::string& checkpoint, uint64_t end);
+
+private:
+    FrameRecord& slot(uint64_t index) { return records_[size_t(index % records_.size())]; }
+    std::vector<FrameRecord> records_;
+    uint64_t count_ = 0, written_ = 0;
+};
+} }

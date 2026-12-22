@@ -292,3 +292,17 @@ att12): Alice's body 3.12 ms (56%), her four London outfit pieces 0.43 ms (8%), 
 1.98 ms (36%), from 49.2 us of host Release work per frame (89x). The body is the expensive half
 because its positions take the actor matrix after the palette (two `mat4_point`s per vertex, which
 the byte-identity rule keeps separate); precombining them would halve it but changes the rounding.
+
+## Frame records of the Mirror's Edge build
+
+Every run on the console records every frame: the real interval, the time of each stage on both
+threads, the GPU completion times, the pawn position and the draw count (`src/vita/frame_probe.h`).
+A record is 96 bytes in memory reserved at boot; the last 32768 frames are kept (18 minutes at
+30 FPS). Nothing is formatted or written while the game plays: the records go to
+`ux0:data/me/frames/<date>.bin` when the pause menu opens and when a scene ends. Quitting with the
+PS button without opening the pause menu loses the frames since the last write.
+
+`python tools/frame_probe.py RUN.bin` prints the rate, the percentiles, the share of late frames
+and the mean of each stage per scene; `--worst 20` lists the slowest frames with their position and
+`--csv` exports all of them. An empty `ux0:data/me/frames.off` turns the probe off, to measure what
+the record itself costs.

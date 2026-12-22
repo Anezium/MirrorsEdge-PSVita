@@ -16,6 +16,7 @@
 #include "core/me_world.h"
 #include "core/perf.h"
 #include "vita/frame_pipeline.h"
+#include "vita/frame_probe.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_characters.h"
 #include "vita/me_hud_gxm.h"
@@ -115,6 +116,16 @@ bool set_scene_sampling_mode(LogFn log) {
     if (rc < 0) log_line(log, "pad: analog failed 0x%08X", unsigned(rc));
     return rc >= 0;
 }
+
+#ifdef ME_VITA
+// Observed completion of the frame that the renderer has just waited for.
+static void gpu_cost(const Renderer& renderer, FrameRecord& cost) {
+    const auto& gpu = renderer.gpu_timing();
+    if (!gpu.valid()) return;
+    cost.gpu_vertex = uint32_t(gpu.vertex_ms() * 1000.);
+    cost.gpu_fragment = uint32_t(gpu.fragment_ms() * 1000.);
+}
+#endif
 
 int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stats) {
     const bool scripted = !options.views.empty();
@@ -338,16 +349,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
     perf::RootTick phases{};
     uint64_t swap_trigger = 0, banner_end = 0;
-    // Keep diagnostics off the critical path. A pad replay has a bounded
-    // length, so the owner can write to a stable slot without a queue or
-    // logging while the next frame is running on the simulation thread.
-    struct ReplayCost {
-        uint64_t start;
-        uint32_t tick, join, snapshot, skin, prepare, wait, draw;
-        uint32_t world, anim, script, collision, kismet, audio;
+    // Diagnostics stay off the critical path: both lanes write to a stable
+    // slot of the probe, without a queue or logging.
+    FrameProbe no_probe;
+    FrameProbe& probe = live_me && options.frame_probe ? *options.frame_probe : no_probe;
+    const uint64_t probe_first = probe.count();
+    auto save_probe = [&](uint64_t end) {
+        const auto checkpoint = options.me_sp01 ? options.me_sp01->story().active_checkpoint() : std::string();
+        if (!probe.write(options.frame_probe_path, options.scene_path, checkpoint, end))
+            log_line(log, "frame probe: cannot write %s", options.frame_probe_path.c_str());
     };
-    std::vector<ReplayCost> costs;
-    if (options.me_replay && log) costs.resize(cadence_frames);
     perf::RootTick previous_phases{};
     uint64_t tick_us = 0, sync_us = 0, skin_us = 0, draw_us = 0, join_us = 0;
     uint64_t draw_sel_us = 0, draw_lod_us = 0, draw_sort_us = 0, draw_submit_us = 0, draw_end_us = 0;
@@ -445,7 +456,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         last = tick;
 
 #ifdef ME_VITA
-        ReplayCost* cost = size_t(frames) < costs.size() ? &costs[frames] : nullptr;
+        FrameRecord* const last_cost = frames ? probe.at(probe.count() - 1) : nullptr;
+        FrameRecord* const cost = live_me ? probe.begin() : nullptr;
+        if (cost) {
+            cost->start = tick;
+            cost->frame = uint32_t(frames + 1);
+        }
+        if (last_cost) last_cost->interval = uint32_t(tick - last_cost->start);
         if (live_me) {
             if (cost) previous_phases = phases;
             if (frames) record_interval(wall_ms);
@@ -527,6 +544,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             render_owner.wait();
             const auto joined = now_us();
             join_us += joined - simulated;
+            // The game stands still here. The frame before this one gets its
+            // GPU times later, so it stays for the next write.
+            if (cost && paused && !was_paused && frames) save_probe(probe.count() - 2);
             if (options.me_sp01_zone_swap && options.me_sp01) {
                 // Capture the Kismet request on the last rendered frame
                 // before streaming clears the first set of actors. Keep
@@ -562,7 +582,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 }
             }
             if (cost) {
-                cost->start = tick;
+                cost->flags = uint16_t((paused || menu != MeHudMenu::None ? FrameProbe::Paused : 0) |
+                                       (options.me_replay ? FrameProbe::Replay : 0));
                 cost->tick = uint32_t(simulated - tick);
                 cost->join = uint32_t(joined - simulated);
                 auto us = [&](perf::RootPhase p) {
@@ -702,6 +723,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
             last_position = pos;
             have_position = pawn != nullptr;
+            if (cost) {
+                cost->x = pos.x;
+                cost->y = pos.y;
+                cost->z = pos.z;
+            }
             if (move != previous_move) {
                 log_line(log, "%s move frame=%d state=%d eye=%.1f,%.1f,%.1f buttons=%u ign=%u "
                               "pawn=%.1f,%.1f,%.1f stick=%d,%d look=%d,%d",
@@ -764,7 +790,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
         if (hud) {
             if (cost) cost->snapshot = uint32_t(now_us() - tick) - cost->tick - cost->join;
-            render_owner.submit([cost, &renderer, &cast, &hud_stream, &skin_us, &draw_us,
+            render_owner.submit([cost, last_cost, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, &sp01_skin_slots, camera, frames] {
                 const unsigned slot = unsigned(frames) & 1u;
@@ -791,6 +817,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 const auto prepared_at = cost ? now_us() : 0;
                 renderer.wait_previous_frame();
                 previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
+                if (last_cost) gpu_cost(renderer, *last_cost);
                 if (!hud_stream.flush()) throw std::runtime_error("ME HUD update failed");
                 const auto draw_start = now_us();
                 renderer.draw_frame(camera, nullptr);
@@ -801,6 +828,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     cost->prepare = uint32_t(prepared_at - skinned_at);
                     cost->wait = uint32_t(draw_start - prepared_at);
                     cost->draw = uint32_t(submitted_at - draw_start);
+                    cost->draws = uint16_t(rs.scene_draws);
+                    cost->triangles = uint32_t(rs.scene_triangles);
                 }
                 const auto dp = renderer.last_draw_phases();
                 draw_sel_us += dp.select;
@@ -852,6 +881,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             (options.me_exit_action && *options.me_exit_action == MeHudAction::Restart)))
             renderer.show_loading(*options.loading_frame, hud->state().language == MeHudLanguage::FRA);
         banner_end = now_us();
+        if (auto* cost = frames ? probe.at(probe_first + uint64_t(frames) - 1) : nullptr) gpu_cost(renderer, *cost);
         if (frames) record_interval(double(banner_end - last) / 1000.);
         log_line(log, "%s input fixed=%d clipped_ms=%.2f stationary=%u longest_s=%.3f pawn=%.2f,%.2f,%.2f",
                  live_tag, fixed_frames, clipped_ms, stationary, stalls.longest,
@@ -905,8 +935,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
     // Both lanes have joined. Keep the report out of the measured
     // duration, including when a replay was interrupted by the user.
-    for (size_t i = 0; i < costs.size() && i < size_t(frames); ++i) {
-        const auto& c = costs[i];
+    save_probe(probe.count());
+    for (size_t i = 0; options.me_replay && i < size_t(frames); ++i) {
+        const auto* record = probe.at(probe_first + i);
+        if (!record) continue;
+        const auto& c = *record;
         log_line(log, "ME costs_us %u %llu %u %u %u %u %u %u %u %u %u %u %u %u %u",
                  unsigned(i + 1), (unsigned long long)c.start, c.tick, c.join, c.snapshot,
                  c.skin, c.prepare, c.wait, c.draw, c.world, c.anim, c.script, c.collision,

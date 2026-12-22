@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Read the frame records that the Vita build writes to ux0:data/me/frames.
+
+    python tools/frame_probe.py RUN.bin [RUN.bin ...]     summary per scene
+    python tools/frame_probe.py --csv OUT.csv RUN.bin     every frame
+    python tools/frame_probe.py --worst 20 RUN.bin        slowest frames, with position
+
+Layout: src/vita/frame_probe.h. Paused frames are left out of the summary.
+"""
+import argparse
+import csv
+import statistics
+import struct
+import sys
+
+HEADER = struct.Struct("<4sIIII64s44s")
+RECORD = struct.Struct("<Q16I3fI2HI")
+FIELDS = ("start interval tick join snapshot world anim script collision kismet audio skin prepare wait draw "
+          "gpu_vertex gpu_fragment x y z triangles draws flags frame").split()
+PAUSED, REPLAY = 1, 2
+STAGES = "tick world anim script collision kismet audio join snapshot skin prepare wait draw gpu_vertex gpu_fragment".split()
+BUDGET_US = 1e6 / 30
+# Vsync waits put a steady 30 FPS frame a few microseconds either side of the budget.
+LATE_US = BUDGET_US + 1000
+
+
+def read(path):
+    """The chunks of one run: one per scene, more when the pause menu opened."""
+    data = open(path, "rb").read()
+    chunks, at = [], 0
+    while at < len(data):
+        if len(data) - at < HEADER.size:
+            raise ValueError(f"{path}: truncated header at {at}")
+        magic, version, size, count, lost, scene, checkpoint = HEADER.unpack_from(data, at)
+        if magic != b"MEFP" or version != 1 or size != RECORD.size:
+            raise ValueError(f"{path}: not a version 1 frame record at {at}")
+        at += HEADER.size
+        if len(data) - at < count * size:
+            raise ValueError(f"{path}: truncated records at {at}")
+        rows = [dict(zip(FIELDS, r)) for r in RECORD.iter_unpack(data[at:at + count * size])]
+        at += count * size
+        chunks.append(dict(scene=scene.split(b"\0")[0].decode(), checkpoint=checkpoint.split(b"\0")[0].decode(),
+                           lost=lost, rows=rows))
+    return chunks
+
+
+def percentile(values, p):
+    values = sorted(values)
+    return values[min(len(values) - 1, int(len(values) * p / 100))]
+
+
+def played(rows):
+    return [r for r in rows if r["interval"] and not r["flags"] & PAUSED]
+
+
+def summary(rows):
+    intervals = [r["interval"] for r in rows]
+    out = dict(frames=len(rows), fps=1e6 * len(rows) / sum(intervals),
+               late=100 * sum(i > LATE_US for i in intervals) / len(rows))
+    for name, p in (("p50", 50), ("p95", 95), ("p99", 99)):
+        out[name] = percentile(intervals, p) / 1000
+    out["max"] = max(intervals) / 1000
+    out["stages"] = {s: statistics.fmean(r[s] for r in rows) / 1000 for s in STAGES}
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("files", nargs="+")
+    parser.add_argument("--csv")
+    parser.add_argument("--worst", type=int, default=0)
+    args = parser.parse_args()
+    table = []
+    for path in args.files:
+        scenes = {}
+        for c in read(path):
+            scenes.setdefault((c["scene"], c["checkpoint"]), []).extend(c["rows"])
+            if c["lost"]:
+                print(f"{path}: {c['lost']} older frames were lost")
+        for (scene, checkpoint), rows in scenes.items():
+            table += [dict(file=path, scene=scene, checkpoint=checkpoint, **r) for r in rows]
+            rows = played(rows)
+            if not rows:
+                continue
+            s = summary(rows)
+            print(f"{path} {scene} {checkpoint}: {s['frames']} frames {s['fps']:.2f} FPS, late {s['late']:.1f} %, "
+                  f"ms p50 {s['p50']:.1f} p95 {s['p95']:.1f} p99 {s['p99']:.1f} max {s['max']:.1f}")
+            print("   mean ms " + " ".join(f"{k} {v:.2f}" for k, v in s["stages"].items()))
+            for r in sorted(rows, key=lambda r: -r["interval"])[:args.worst]:
+                print(f"   {r['interval'] / 1000:7.1f} ms frame {r['frame']} at {r['x']:.0f},{r['y']:.0f},{r['z']:.0f} "
+                      + " ".join(f"{k} {r[k] / 1000:.1f}" for k in STAGES if r[k] >= 1000) + f" draws {r['draws']}")
+    if args.csv:
+        with open(args.csv, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, ["file", "scene", "checkpoint", *FIELDS])
+            w.writeheader()
+            w.writerows(table)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
