@@ -1,4 +1,5 @@
 #include "core/collision_instanced.h"
+#include "core/pose_blocks.h"
 
 #include "core/collision_cook.h"
 #include "core/activation_bundle.h"
@@ -874,6 +875,34 @@ TEST(alc3_short_sweeps_project_each_shared_placement_in_its_own_frame) {
         }
         world.drop("stairs");
     }
+}
+
+TEST(alc3_pose_blocks_check_each_word_and_only_the_bound_flags) {
+    MoverPoseBlocks blocks;
+    std::array<uint8_t,65> a{}, c{};
+    const auto bind = [&](int local, unsigned flags) {
+        blocks.bind(1,13,33,37,49,1,13,25,local, (45u<<5)+1, (45u<<5)+2, flags);
+        blocks.capture(a.data(), c.data());
+    };
+    bind(29,(45u<<5)+3);
+    CHECK(blocks.matches(a.data(),c.data()));
+    auto change = [&](uint8_t& byte, uint8_t bit, bool expected) {
+        byte ^= bit;
+        CHECK_EQ(blocks.matches(a.data(),c.data()),expected);
+        byte ^= bit;
+    };
+    for (int i=1; i<25; ++i) change(a[i],128,false);
+    for (int i=33; i<61; ++i) change(a[i],128,false);
+    for (int i=1; i<41; ++i) change(c[i],128,false);
+    for (int bit=0; bit<8; ++bit) change(c[45],uint8_t(1u<<bit),bit==0 || bit>3);
+    change(a[30],1,true);
+    CHECK(!blocks.matches(nullptr,c.data()));
+    bind(30,(45u<<5)+3);
+    CHECK(!blocks.ready);
+    bind(29,(49u<<5)+3);
+    CHECK(!blocks.ready);
+    bind(29,UINT32_MAX);
+    CHECK(!blocks.ready);
 }
 
 TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {

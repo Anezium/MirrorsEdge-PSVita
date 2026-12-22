@@ -1,0 +1,49 @@
+---
+title: Compare a stationary mover by contiguous property blocks
+kind: perf
+scope: engine
+status: host-proven
+commits: [2293af2f]
+files: [src/core/pose_blocks.h, src/core/collision.cpp, tests/unit/test_level_collision.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+Most walking probes see the same door placement as the last sweep. Testing
+each property individually still cost a field read and a separate comparison.
+
+## Cause
+The live transform includes actor location and rotation, scales and pivot,
+component transforms and three packed absolute flags. Native code and scripts
+can write those fields directly, so a dirty counter cannot establish equality.
+
+## Change
+At class binding, verify 24 and 28 consecutive bytes on the actor, 40 on the
+component and a common flag word. Copy these bytes and the three masked bits
+after a full pose read. Compare the current buffers on each subsequent probe.
+Use pose_slow.flag or ME_POSE_SLOW to select the previous field checks.
+
+## Why it is safe
+Class changes invalidate the layout. Gaps, missing properties, partial
+transforms or split flag words use ordinary field comparisons. No pointer to
+a property buffer survives the call. A changed bit goes through the original
+field reads, including negative zero and changes to a masked flag.
+
+## Proof
+The new alc3_pose_blocks test changes every byte of the three blocks and each
+flag bit on unaligned data. Omitting the last word failed four checks.
+ME_CHECK_POSE compared 8865376 probes on the Office deaths replay and 10578558
+from Start to Plaza. Zero differences. All player observations and gameplay
+rows matched 6c9bc096 on both Mac host replays.
+
+## Gain
+Host, three paired Mac runs with the same game-thread instruction counter and
+pose capture as [the window comparison](perf-trace-window-leaves.md). Whole tick
+means in millions, each frame represented by its median across three passes,
+fell from 5.121 to 4.812 in the Office fight (6.03% fewer) and 5.932 to 5.550
+in the climb (6.43% fewer). The 22 slowest climb frames averaged 10.351 versus
+9.746. All three pairs improved both means. Vita time is unmeasured.
+
+## Limits and reuse
+The snapshot adds storage per bound moving component. Only use this for layouts
+checked at binding. Each transform still has to be read again outside a proven
+read-only batch. The host audit compares both positive and negative decisions.

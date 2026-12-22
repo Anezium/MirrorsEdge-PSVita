@@ -23,6 +23,7 @@
 // query code never touches packages.
 #include "collision.h"
 #include "collision_instanced.h"
+#include "pose_blocks.h"
 #include "me_navigation.h"
 #include <map>
 #include <stdexcept>
@@ -52,6 +53,11 @@
 #include "detmath.h"
 
 namespace amr {
+#ifdef __vita__
+bool pose_slow = false;
+#else
+bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
+#endif
 
 struct MeshData {
     bool simple_line = true, simple_box = true;
@@ -1045,6 +1051,7 @@ struct CollisionGeometry::InstancedMover {
     bool full_transform;
     mutable bool valid = false;
     mutable Pose pose;
+    mutable MoverPoseBlocks blocks;
     mutable uint64_t sweep_batch = 0;
     mutable alc3::Instance placed{};
 };
@@ -2072,6 +2079,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
     // Bind only layout. Matinee, VM writes and native movement can all change
     // the pose between two queries in the same tick, so read the live bytes.
     Class* owner_class = owner ? owner->cls : nullptr;
+    const bool rebind = mover.owner_class != owner_class || mover.component_class != mover.component->cls;
     if (mover.owner_class != owner_class) {
         mover.owner_class = owner_class;
         mover.location = offset(owner, "Location", PropKind::Struct, sizeof(Vec3));
@@ -2092,6 +2100,19 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
             mover.absolute_scale.bind(find_prop(mover.component, "AbsoluteScale"));
         }
     }
+    if (rebind && mover.full_transform)
+        mover.blocks.bind(mover.location, mover.rotation, mover.draw_scale, mover.draw_scale3d, mover.pivot,
+                          mover.translation, mover.component_rotation, mover.uniform_scale, mover.component_scale,
+                          mover.absolute_translation.binding, mover.absolute_rotation.binding, mover.absolute_scale.binding);
+    const auto* actor_data = owner ? owner->props : nullptr;
+    const auto* local_data = mover.component->props;
+    const bool fast = !pose_slow && mover.blocks.matches(actor_data, local_data);
+#ifndef __vita__
+    static const bool check = std::getenv("ME_CHECK_POSE") != nullptr;
+    if (fast && !check) return mover.placed;
+#else
+    if (fast) return mover.placed;
+#endif
     // Most movers are stationary. Compare the live fields in place before
     // constructing a 96-byte snapshot. Missing fields or property blocks
     // still go through the default-initialized snapshot below.
@@ -2118,15 +2139,36 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
         const auto& old = mover.pose;
         const auto* a = owner->props;
         const auto* c = mover.component->props;
-        if (same(a, mover.location, old.location) && same(a, mover.rotation, old.rotation) &&
+        const bool same_fields = same(a, mover.location, old.location) && same(a, mover.rotation, old.rotation) &&
             same(a, mover.draw_scale, old.draw_scale) && same(a, mover.draw_scale3d, old.draw_scale3d) &&
             same(c, mover.component_scale, old.component_scale) &&
             same(a, mover.pivot, old.pivot) &&
             (!mover.full_transform ||
              (same(c, mover.translation, old.translation) &&
               same(c, mover.component_rotation, old.component_rotation) &&
-              same(c, mover.uniform_scale, old.uniform_scale) && absolute_flags() == old.absolute)))
+              same(c, mover.uniform_scale, old.uniform_scale) && absolute_flags() == old.absolute));
+#ifndef __vita__
+        if (check && !pose_slow && mover.blocks.ready) {
+            struct Audit {
+                unsigned long long probes = 0, hits = 0, differences = 0;
+                ~Audit() {
+                    std::fprintf(stderr, "ME_CHECK_POSE probes=%llu hits=%llu differences=%llu\n",
+                                 probes,hits,differences);
+                }
+            };
+            static thread_local Audit audit;
+            ++audit.probes;
+            audit.hits += fast;
+            if (fast != same_fields) {
+                ++audit.differences;
+                throw std::logic_error("mover block comparison changed pose equality");
+            }
+        }
+#endif
+        if (same_fields) {
+            if (!pose_slow && !mover.blocks.ready) mover.blocks.capture(a,c);
             return mover.placed;
+        }
     }
     InstancedMover::Pose pose;
     const auto read = [](const uint8_t* props, int32_t field, auto& value) {
@@ -2148,6 +2190,8 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
             pose.absolute = absolute_flags();
         }
     }
+    if (pose_slow) mover.blocks.ready = false;
+    else mover.blocks.capture(actor_data, local_data);
     if (mover.valid && std::memcmp(&mover.pose, &pose, sizeof pose) == 0) return mover.placed;
 
     auto& instance = mover.placed;
