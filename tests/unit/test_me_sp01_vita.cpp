@@ -3690,6 +3690,64 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
     check_no_script_gap(w);
 }
 
+// A clip that comes back plays from its start, and a stride cycle from the
+// phase the move gives (TdAnimNodeSequence.OnBecomeRelevant). Read on the
+// first squad of the Plaza, who start, run, stop and turn.
+TEST(me_flight_policemen_clips_restart_when_they_come_back) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    Object* op = nullptr;
+    for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+             w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+        if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
+    if (!op) throw std::runtime_error("first squad");
+    CHECK(w.kismet()->activate_input(op, 0));
+    std::map<Object*, bool> before;
+    int plain = 0, stride = 0, late = 0, out_of_phase = 0;
+    for (int tick = 0; tick < 220; ++tick) {
+        game.ticks(1);
+        for (auto* bot : game.policemen()) {
+            auto* tree = animtree_runtime(w, w.get_object(bot, "Mesh"));
+            if (!tree) continue;
+            for (auto* node : animtree_nodes(*tree)) {
+                if (!node || !node->props || !apt::is_a(node, "TdAnimNodeSequence")) continue;
+                const bool now = w.get_bool(node, "bRelevant");
+                const auto old = before.find(node);
+                const bool back = now && old != before.end() && !old->second;
+                before[node] = now;
+                auto* clip = w.get_object(node, "AnimSeq");
+                if (!back || !clip || !w.get_bool(node, "bResetOnBecomeRelevant")) continue;
+                const float length = w.get_float(clip, "SequenceLength"), rate = w.get_float(node, "Rate");
+                const float at = w.get_float(node, "CurrentTime");
+                if (!w.get_bool(node, "bSynchronize") || w.get_name(node, "SynchGroupName") == Name{}) {
+                    if (rate <= 0.f) continue;
+                    ++plain;
+                    // At most the tick in which it came back has been played.
+                    late += at > w.get_float(node, "NormalizedStartPosition") * length + 2.f / 30.f * std::max(rate, 1.f) + .001f;
+                } else if (const float phase = w.get_float(bot, "OverrideSynchPosOffset"); phase != -1.f) {
+                    ++stride;
+                    const float gap = std::remainder(at - phase * length, length);
+                    out_of_phase += std::fabs(gap) > 2.f / 30.f * std::max(rate, 1.f) + .001f;
+                }
+            }
+        }
+    }
+    std::printf("    %d clips and %d strides came back: %d not from the start, %d out of phase\n", plain, stride, late, out_of_phase);
+    CHECK(plain > 10);
+    CHECK(stride > 2);
+    CHECK_EQ(late, 0);
+    CHECK_EQ(out_of_phase, 0);
+    check_no_script_gap(w);
+}
+
 // What a level collides with does not depend on the zone it is cooked for.
 TEST(me_flight_collision_is_the_same_in_every_zone) {
     const char* stage = std::getenv("ME_FLIGHT_STAGE");

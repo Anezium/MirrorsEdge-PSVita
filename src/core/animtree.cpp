@@ -3344,6 +3344,11 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
         const bool was_rel = im->node_relevant[i] != 0;
         bool lost = false;
         if (!was_rel && w > kPcEps) {
+            // +14c (00CEC560) runs before bRelevant is set. A clip that comes
+            // back plays from its start, and a stride cycle from the phase
+            // given by the move (OverrideSynchPosOffset). The native selectors
+            // below read node_just_became_relevant instead.
+            if (fields.td_sequence) im->world->event(node, "OnBecomeRelevant");
             im->node_relevant[i] = 1;
             im->node_just_became_relevant[i] = 1;
             write_bool(node, fields.relevant, true);
