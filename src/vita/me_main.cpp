@@ -407,13 +407,17 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     }
     log_phase(file, "boot_packages_ms", packages_start);
 #ifdef ME_AUTO_PLAYER
+    amr::vita::StreamWatch watch;
+    watch.open(AMR_VITA_DATA_ROOT "/flight.watch", file, session);
     std::unique_ptr<amr::vita::VitaRoute> driver;
     if (route_boot) {
         std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
         const auto path = route::read(input);
         if (path.front().name != spec.default_checkpoint) throw std::runtime_error("invalid route start");
         driver = std::make_unique<amr::vita::VitaRoute>(path);
-        driver->observe_actions(session);
+        driver->observe_actions(session, watch);
+    } else if (!watch.markers.empty()) {
+        session.story().set_action_observer([&](amr::Object* op, int pin) { watch.action(session, op, pin); });
     }
 #endif
     session.story().scene.world.filter_static_ticks(!experiments.tick_all);

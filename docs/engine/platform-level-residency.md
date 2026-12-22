@@ -250,6 +250,16 @@ claimed pool bytes and heap use. At exit stream_tick lists busy ticks with the w
 whole simulation time and streaming time. Match them to stream slice rows for the records
 processed per phase. A phase nested in a larger timer must not be added again.
 
+The trial uses the positive setting to enable slicing. The console targets the remainder of
+33.333 ms after the preceding tick's non-streaming work and a 3 ms reserve, clamped to 1 to
+18 ms. It converts the target to 512 through 8192 records using measured streaming time.
+Empty polls do not train the estimate. The allowance can double in one tick. This is a soft
+target. A transfer, field link, collision build or actor startup can still run over it. Host
+replays use a fixed allowance for repeatability. The QA file flight.watch identifies the lift
+ride, the two Kismet switch impulses, door opening and Office exit. stream_door reports time
+at the landing until the open action, including authored delays. stream_exit_ready ends on
+the first visible destination level. No marker sends a gameplay event.
+
 Compare the same route from Start through Plaza, then Continue backwards during a read. Record
 stream_memory before pools and after each publication, stream_pool rounded bytes, stream_chunk
 placement, stream_publish wait_ms and stream_restore_wait_ms. Each stream_shown reports the

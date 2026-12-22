@@ -308,7 +308,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  phase, rc, mem.size_cdram, mem.size_phycont, mem.size_user, unsigned(SceneStorage::active_blocks()));
         return rc < 0 ? 0 : mem.size_cdram;
     };
-    struct StreamWork { unsigned frame, world, tick, stream; };
+    ArrivalBudget budget;
+    struct StreamWork { unsigned frame, world, tick, stream, target, units; };
     std::vector<StreamWork> stream_work;
     struct Need { bool load = false, volume = false; uint64_t since = 0; };
     std::vector<Need> needs;
@@ -461,6 +462,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 log_line(log, "stream open failed: %s", renderer.error());
                 return 1;
             }
+            if (options.me_sp01->story().streaming->sliced())
+                options.me_sp01->story().streaming->set_slice_units(budget.units);
             if (!publish_levels(1, now_us()) ||
                 !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
             if (options.restore_started) log_line(log, "stream_restore_wait_ms=%.3f",
@@ -732,9 +735,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (streamed && !done) {
                 auto& story = options.me_sp01->story();
                 const auto work = unsigned((phases.ns[perf::RootStreaming] - previous_phases.ns[perf::RootStreaming])/1000);
-                if (work >= 1000 || !story.streaming->arrivals_idle())
+                const bool busy = !story.streaming->arrivals_idle();
+                if (work >= 1000 || busy)
                     stream_work.push_back({unsigned(frames+1), unsigned(story.scene.world.frame()),
-                                           unsigned(simulated-tick), work});
+                                           unsigned(simulated-tick), work, budget.target_us, budget.units});
+                if (!paused && story.streaming->sliced()) {
+                    budget.sample(unsigned(simulated-tick), work, busy);
+                    story.streaming->set_slice_units(budget.units);
+                }
                 if (!publish_levels(frames + 1, tick)) return 1;
             }
             if (!streamed && options.me_sp01_zone_swap && options.me_sp01) {
@@ -1089,8 +1097,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
     if (streamed && log) {
         for (const auto& w : stream_work)
-            log_line(log, "stream_tick frame=%u world=%u tick_us=%u streaming_us=%u",
-                     w.frame, w.world, w.tick, w.stream);
+            log_line(log, "stream_tick frame=%u world=%u tick_us=%u streaming_us=%u target_us=%u units=%u",
+                     w.frame, w.world, w.tick, w.stream, w.target, w.units);
         for (const auto& line : options.me_sp01->story().streaming->activation_report())
             if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload ")) log(line.c_str());
     }

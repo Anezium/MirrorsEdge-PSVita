@@ -80,7 +80,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     std::string why;
     if (!game.boot(opt,why)) throw std::runtime_error(why);
     auto& w = game.story().scene.world;
-    watch_actions(report,game,std::getenv("ME_ROUTE_AI_TRACE") ? trace_action : nullptr);
+    StreamWatch watch;
+    watch.open(std::getenv("ME_STREAM_WATCH"), stderr, game);
+    watch_actions(report,game,std::getenv("ME_ROUTE_AI_TRACE") ? trace_action : nullptr, &watch);
     w.filter_static_ticks(true);
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
     HostDisplay display;
@@ -112,6 +114,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             throw std::runtime_error("tick stopped: " + why);
         }
     }
+    if (std::getenv("AMR_TRACE_ARRIVALS"))
+        for (const auto& line : game.story().streaming->activation_report())
+            if (!line.compare(0, 7, "stream ")) std::fprintf(stderr, "%s\n", line.c_str());
     if (w.kismet()) for (const auto& cls : w.kismet()->stops())
         for (const auto& reason : cls.second) std::fprintf(stderr,"stop %d %s %s\n",
             reason.second,cls.first.c_str(),reason.first.c_str());
