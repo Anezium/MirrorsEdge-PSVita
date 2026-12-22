@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -1397,7 +1398,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // In the GOG authority tick (0x00b56360), state code, actor
         // timers and LifeSpan precede performPhysics. RMM_Accel still
         // defers movement until the animation tree extracts its delta.
-        auto pawn_physics = [&] {
+        auto pawn_physics = [&](float dt) {
             if ((roles & TickPawn) && iterating_me_actors_) {
                 // TickAuthoritative 00B5641E..643C skips +1E4 for None
                 // and simulated proxies. TickSpecial still runs below.
@@ -1418,7 +1419,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 tick_alice_special_move(*this, a, dt);
             }
         };
-        if (!iterating_me_actors_) pawn_physics();
+        if (!iterating_me_actors_) pawn_physics(dt);
         if (!is_live(a)) continue;
         try {
             perf::Zone z(perf::kState);
@@ -1450,9 +1451,18 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             std::memcpy(a->props + life_span_->offset, &life, 4);
             if (life <= 0.0001f) destroy(a);
         }
-        if (iterating_me_actors_ && is_live(a)) pawn_physics();
-        if ((roles & TickPawn) && iterating_me_actors_ && is_live(a))
-            me_tick_pawn_special(*this, a, dt);
+        // The PC game runs at 60 Hz. At 30 Hz a falling pawn drops 50 units
+        // between two ledge checks and misses grabs the PC makes, so the
+        // player's fall, its move and its timers advance in 60 Hz steps.
+        const bool falls = me_fall_step > 0.f && iterating_me_actors_ && (roles & TickPawn) && is_live(a) &&
+            local_player_ && get_object(local_player_->controller(), "Pawn") == a &&
+            (get_byte(a, "Physics") == PHYS_Falling || get_byte(a, "MovementState") == 14);
+        const int steps = falls ? std::clamp(int(std::ceil(dt / me_fall_step - .01f)), 1, 4) : 1;
+        for (int step = 0; step < steps && is_live(a); ++step) {
+            if (iterating_me_actors_) pawn_physics(dt / steps);
+            if ((roles & TickPawn) && iterating_me_actors_ && is_live(a))
+                me_tick_pawn_special(*this, a, dt / steps);
+        }
         if ((roles & TickPepperProjectile) && is_live(a))
             tick_pepper_projectile(*this, a, dt);
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with

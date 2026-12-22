@@ -43,6 +43,7 @@ def main():
     ap.add_argument("--map", default="Tutorial_p")
     ap.add_argument("--timeout", type=int, default=75)
     ap.add_argument("--no-fixed-step", action="store_true", help="control run: leave out -BENCHMARK")
+    ap.add_argument("--hz", type=int, default=30, help="fixed step rate; the console runs at 30")
     ap.add_argument("--extra", nargs="*", default=[], help="extra switches, without the leading dash")
     a = ap.parse_args()
     data = a.data.resolve()
@@ -60,7 +61,7 @@ def main():
     log = a.out.with_suffix(".log")
     env = dict(os.environ, ORACLE_DOCS=str(docs), ORACLE_LOG=str(log.resolve()),
                ORACLE_TAPE=str(a.tape.resolve()), ORACLE_TRACE=str(a.out.resolve()),
-               ORACLE_SHOTS=str(a.out.resolve().parent))
+               ORACLE_SHOTS=str(a.out.resolve().parent), ORACLE_HZ=str(a.hz))
     args = [a.map, "-nostartupmovies", "-nosound", "-unattended", "-WINDOWED", "-ResX=640", "-ResY=360"]
     if not a.no_fixed_step:
         args.append("-BENCHMARK")

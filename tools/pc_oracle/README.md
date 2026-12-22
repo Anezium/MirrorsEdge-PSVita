@@ -39,7 +39,7 @@ The retail game throws its command line away. The recorder puts ours back where
 
 ## How a run is made repeatable
 
-- **Time step:** `-BENCHMARK` makes the game use a constant 1/30 s.
+- **Time step:** `-BENCHMARK` makes the game use a constant 1/30 s. `--hz 60` steps like a faster PC; ledge grabs depend on it.
 - **Pose:** native `AActor::SetLocation`, plus direct writes of rotation,
   velocity and acceleration. A segment settles 45 ticks, then returns to the
   resting position with zero velocity.
