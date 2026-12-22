@@ -41,6 +41,46 @@
 
 using namespace amr::vita;
 
+TEST(me_scene_mover_neighbours_do_not_count_a_light_twice) {
+    const std::vector<std::vector<std::string>> zones{
+        {"Map", "Door", "Hall"}, {"Map", "Door", "Hall", "Window"}, {"Map", "Window", "Street"}};
+    const std::set<std::string> expected{"Map", "Door", "Hall", "Window"};
+    CHECK(amr::me::mover_levels(zones, "Door") == expected);
+}
+
+TEST(me_scene_flight_mover_vertices_match_across_zones) {
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) { amrtest::skip("ME_FLIGHT_STAGE is not set"); return; }
+    std::map<std::string, std::vector<SceneVertex>> reference;
+    size_t compared = 0;
+    for (unsigned zone = 0; zone < amr::campaign::chapter_for_id("sp01b")->zones.size(); ++zone) {
+        const auto path = std::string(stage) + "/E" + std::to_string(zone) + "/scene/Escape_p.vsc";
+        if (!std::filesystem::exists(path)) continue;  // A release can omit zone-only restores.
+        SceneData scene;
+        std::string error;
+        if (!load_scene_file(path, &scene, &error)) throw std::runtime_error(error);
+        std::map<std::string, std::vector<SceneVertex>> current;
+        for (const auto& d : scene.draws) {
+            if (d.binding_index < 0 || !(scene.materials.at(d.material_index).flags & kMaterialVertexLight)) continue;
+            const auto& binding = scene.bindings.at(d.binding_index);
+            auto& out = current[binding.level + "/" + binding.component];
+            const auto* start = scene.vertices.data() + d.first_vertex;
+            out.insert(out.end(), start, start + d.vertex_count);
+        }
+        for (auto& [name, vertices] : current) {
+            const auto [it, first] = reference.try_emplace(name, std::move(vertices));
+            if (first) continue;
+            const bool same = vertices.size() == it->second.size() &&
+                !std::memcmp(vertices.data(), it->second.data(), vertices.size() * sizeof(SceneVertex));
+            if (!same) std::printf("    %s changed %s\n", path.c_str(), name.c_str());
+            CHECK(same);
+            compared += vertices.size();
+        }
+    }
+    CHECK(compared > 0);
+    std::printf("    %zu repeated mover vertices compared\n", compared);
+}
+
 TEST(me_scene_campaign_sets_and_backdrops) {
     using amr::me::story_cook::Cook;
     CHECK(Cook::is_backdrop_texture("Escape_bac", "Other"));
