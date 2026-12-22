@@ -2,8 +2,61 @@
 // movement natives. The packages declare only what these paths read: Engine's
 // Actor/Pawn/Controller/LocalPlayer/PlayerInput/Camera classes, the two events
 // LocalPlayer calls on the controller, and a tiny level that holds the pawn.
+#include <stdexcept>
+
 #include "player_fixture.h"
 #include "core/streaming.h"
+#include "core/bound_reads.h"
+
+TEST(bound_reads_follow_class_and_level_unload) {
+    struct Reads {
+        explicit Reads(Class* cls) : speed(cls, "GroundSpeed") {}
+        bound::Scalar speed;
+    };
+    Synth s;
+    s.eng.add_class("Level", s.eng.imp("Core", "Class", "Object"), {}, {});
+    s.eng.add_class("Runner", s.object_cls, {{"GroundSpeed", s.eng.floatp}}, {});
+    Linker lk;
+    lk.add_package(Package::load("Engine", s.eng.b.build(), nullptr));
+    CHECK(lk.link());
+    Vm vm(lk);
+    World w(lk, vm);
+    Pkg room;
+    const int level = room.new_export(room.imp("Engine", "Class", "Level"), 0, "PersistentLevel");
+    const int actor = room.new_export(room.imp("Engine", "Class", "Actor"), level, "Visitor");
+    for (int id : {level, actor}) {
+        auto& body = room.b.body(id);
+        body.i32(0);
+        room.b.put_name(body, "None");
+    }
+    room.b.body(level).i32(level).i32(1).i32(actor);
+    std::vector<Object*> exports;
+    std::string error;
+    CHECK(lk.link_package(Package::load("Room", room.b.build(), &error), &exports, &error));
+    InstanceStats stats;
+    CHECK(instantiate_all(lk, &stats));
+    auto* runner = vm.new_object(lk.find_class("Engine.Runner"), nullptr, names().make("Runner0"));
+    auto* visitor = lk.find("Room.PersistentLevel.Visitor");
+    if (!runner || !visitor) throw std::runtime_error("missing test actors");
+    CHECK_EQ(w.adopt_streamed_level(visitor->outer, {visitor}), size_t(1));
+    w.set_float(runner, "GroundSpeed", 31.f);
+    w.set_float(visitor, "GroundSpeed", 52.f);
+    auto first = bound::bind<Reads>(w, runner, false);
+    auto other = bound::bind<Reads>(w, visitor, false);
+    CHECK(first->speed.prop && other->speed.prop && first->speed.prop->offset != other->speed.prop->offset);
+    CHECK_EQ(first->speed(w, runner), 31.f);
+    CHECK_EQ(other->speed(w, visitor), 52.f);
+    w.set_float(runner, "GroundSpeed", 63.f);
+    CHECK_EQ(first->speed(w, runner), 63.f);
+    CHECK(bound::bind<Reads>(w, runner, false) == first);
+    std::unordered_set<Object*> removed(exports.begin(), exports.end());
+    w.remove_level(removed);
+    CHECK(lk.unload_package("Room", removed));
+    auto next = bound::bind<Reads>(w, runner, false);
+    CHECK(next != first);
+    CHECK_EQ(next->speed(w, runner), 63.f);
+    CHECK_EQ(bound::bind<Reads>(w, runner, true)->speed(w, runner), 63.f);
+}
 
 TEST(player_creates_local_player_and_input) {
     Fixture f;

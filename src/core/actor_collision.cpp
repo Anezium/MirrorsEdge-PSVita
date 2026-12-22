@@ -25,6 +25,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -40,6 +41,12 @@
 #include "detmath.h"
 
 namespace amr {
+#ifdef __vita__
+bool me_skel_slow = false;
+#else
+bool me_skel_slow = std::getenv("ME_SKEL_SLOW") != nullptr;
+#endif
+
 const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {
     if (!model || !model->package || model->export_index < 0) return nullptr;
     const auto& bounds = model->package->actor_brush_bounds_;
@@ -337,6 +344,9 @@ std::set<Object*>& tracked_touching(World& w, Object* pawn) {
 VolumeSet& tracked_volumes(World& w, Object* pawn) {
     return g_volumes[{w.generation(), pawn}];
 }
+
+// Cooked physics setup geometry is shared by all instances of a mesh.
+std::map<Object*, float> g_body_reach;
 
 struct CachedVolumeShape {
     uint32_t world = 0;
@@ -2041,6 +2051,7 @@ bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
 }
 
 void actor_collision_release_world(const World& world) {
+    g_body_reach.clear();
     const uint32_t id = world.generation();
     bool dropped = false;
     for (auto it = g_touching.begin(); it != g_touching.end(); ) {
@@ -2095,6 +2106,7 @@ void actor_collision_reset() {
     g_touching.clear();
     g_volumes.clear();
     g_volume_shapes.clear();
+    g_body_reach.clear();
     ++g_volume_shape_generation;
     g_volume_class = nullptr;
     g_physics_volume_class = nullptr;
@@ -3181,6 +3193,42 @@ bool aggregate_line_check(apt::Value geom, const Mat4& bone, float scale,
     return best.hit && best.time < limit;
 }
 
+float body_reach(apt::Value bodies) {
+    float radius = 0.f;
+    for (int i = 0; i < bodies.array().num; ++i) {
+        auto* setup = bodies.element(i).object();
+        if (!setup || !setup->package) return -1.f;
+        const auto geom = apt::property(setup, "AggGeom");
+        if (geom.field("ConvexElems").array().num) return -1.f;
+        for (auto kind : {PhysicsElement::Box, PhysicsElement::Sphere, PhysicsElement::Sphyl}) {
+            const auto array = geom.field(kind == PhysicsElement::Box ? "BoxElems" :
+                kind == PhysicsElement::Sphere ? "SphereElems" : "SphylElems");
+            for (int j = 0; j < array.array().num; ++j) {
+                const auto elem = array.element(j);
+                const auto tm = elem.field("TM");
+                const auto center = tm.field("WPlane").as<Vec3>(PropKind::Struct);
+                Vec3 axes[3];
+                int n = 0;
+                for (auto key : {"XPlane", "YPlane", "ZPlane"}) {
+                    const auto v = tm.field(key).as<Vec3>(PropKind::Struct);
+                    if (!(std::fabs(dot3(v, v) - 1.f) < kTiny)) return -1.f;
+                    for (int k = 0; k < n; ++k)
+                        if (!(std::fabs(dot3(v, axes[k])) < kTiny)) return -1.f;
+                    axes[n++] = v;
+                }
+                auto dim = [&](const char* key) { return std::fabs(elem.field(key).as<float>(PropKind::Float)); };
+                const Vec3 box{dim("X"), dim("Y"), dim("Z")};
+                const float extent = kind == PhysicsElement::Box ? .5f * detmath::sqrt(dot3(box, box)) :
+                    dim("Radius") + (kind == PhysicsElement::Sphyl ? .5f * dim("Length") : 0.f);
+                const float distance = detmath::sqrt(dot3(center, center)) + extent;
+                if (!std::isfinite(distance)) return -1.f;
+                radius = std::max(radius, distance);
+            }
+        }
+    }
+    return radius;
+}
+
 // USkeletalMeshComponent::LineCheck -> UPhysicsAsset::LineCheck. The pawn's
 // movement cylinder does not bound the animated limbs.
 void skeletal_line_check(World& w, Object* actor, Object* component, const ActorLineTrace& script,
@@ -3189,31 +3237,83 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
     auto* mesh = w.get_object(component, "SkeletalMesh");
     if (!mesh || !apt::property(mesh, "bUseSimpleLineCollision").flag() ||
         (script.complex && apt::property(mesh, "PerPolyCollisionBones").array().num)) return;
-    const auto bodies = apt::property(w.get_object(component, "PhysicsAsset"), "BodySetup");
+    auto* asset = w.get_object(component, "PhysicsAsset");
+    const auto bodies = apt::property(asset, "BodySetup");
     if (!bodies.array().num) return;
     const Vec3 a = w.get_vec(actor, "DrawScale3D"), b = w.get_vec(component, "Scale3D");
     const float factor = w.get_float(actor, "DrawScale") * w.get_float(component, "Scale");
     const Vec3 scale = vmul({a.x*b.x, a.y*b.y, a.z*b.z}, factor);
     if (std::fabs(scale.x-scale.y) >= kTiny || std::fabs(scale.y-scale.z) >= kTiny) return;
     auto* tree = animtree_runtime(w, component);
-    AnimTreeRuntime::BoneMatrices pose;
-    if (!tree || !tree->bone_matrices(pose, true)) return;
-    for (int i = 0; i < bodies.array().num; ++i) {
-        auto* setup = bodies.element(i).object();
-        if (!apt::property(setup, "bBlockZeroExtent").flag()) continue;
-        const Name name = w.get_name(setup, "BoneName");
-        int index;
-        Mat4 bone;
-        if (!tree->find_bone_index(name, &index) || !pose.get(index, bone) || !remove_body_scale(bone))
-            continue;
-        if (!aggregate_line_check(apt::property(setup, "AggGeom"), bone, scale.x, start, end, best)) continue;
-        best.component = component;
-        best.bone_name = name;
-        best.item = i;
-        best.producer_phys_material = w.get_object(setup, "PhysMaterial");
-        best.source = CollisionSource::Synthetic;
-        if (best.time == 0.f) break;
+    if (!tree) return;
+    bool reject = false;
+    if (!me_skel_slow && asset->package && a.x == a.y && a.y == a.z &&
+        b.x == b.y && b.y == b.z && scale.x > 0.f) {
+        const float reach = tree->trace_reach(actor, mesh);
+        if (reach >= 0.f) {
+            auto [it, fresh] = g_body_reach.try_emplace(asset);
+            if (fresh) it->second = body_reach(bodies);
+            if (it->second >= 0.f) {
+                const auto shift = vsub(w.get_vec(component, "Translation"), w.get_vec(actor, "PrePivot"));
+                const auto at = w.get_vec(actor, "Location");
+                const float draw = std::fabs(a.x * w.get_float(actor, "DrawScale"));
+                // Allow for rotation, scale removal and float roundoff.
+                const float r = 1.f + 1.01f * (draw * detmath::sqrt(dot3(shift, shift)) +
+                                               scale.x * (reach + it->second));
+                auto outside = [r](float x, float y, float c) {
+                    return (x < c-r && y < c-r) || (x > c+r && y > c+r);
+                };
+                reject = outside(start.x,end.x,at.x) || outside(start.y,end.y,at.y) ||
+                         outside(start.z,end.z,at.z);
+            }
+        }
     }
+#ifndef __vita__
+    static const bool check = std::getenv("ME_CHECK_SKEL") != nullptr;
+    if (reject && !check) return;
+#else
+    if (reject) return;
+#endif
+    auto test = [&](CollisionHit& result) {
+        AnimTreeRuntime::BoneMatrices pose;
+        if (!tree->bone_matrices(pose, true)) return;
+        for (int i = 0; i < bodies.array().num; ++i) {
+            auto* setup = bodies.element(i).object();
+            if (!apt::property(setup, "bBlockZeroExtent").flag()) continue;
+            const Name name = w.get_name(setup, "BoneName");
+            int index;
+            Mat4 bone;
+            if (!tree->find_bone_index(name, &index) || !pose.get(index, bone) || !remove_body_scale(bone))
+                continue;
+            if (!aggregate_line_check(apt::property(setup, "AggGeom"), bone, scale.x, start, end, result)) continue;
+            result.component = component;
+            result.bone_name = name;
+            result.item = i;
+            result.producer_phys_material = w.get_object(setup, "PhysMaterial");
+            result.source = CollisionSource::Synthetic;
+            if (result.time == 0.f) break;
+        }
+    };
+#ifndef __vita__
+    if (reject) {
+        struct Audit {
+            unsigned long long rejected = 0, differences = 0;
+            ~Audit() {
+                std::fprintf(stderr, "ME_CHECK_SKEL rejected=%llu differences=%llu\n", rejected, differences);
+            }
+        };
+        static Audit audit;
+        ++audit.rejected;
+        CollisionHit shadow{};
+        test(shadow);
+        if (shadow.hit) {
+            ++audit.differences;
+            throw std::logic_error("skeletal trace skipped a hit: " + actor->path());
+        }
+        return;
+    }
+#endif
+    test(best);
 }
 
 // UCylinderComponent::LineCheck (GOG 0x00d33630). The bounding box only
@@ -3545,6 +3645,7 @@ void actor_collision_remove(World& world, const std::unordered_set<Object*>& rem
 }
 
 void actor_collision_forget_objects(const std::unordered_set<Object*>& removed) {
+    g_body_reach.clear();
     // The final unload set: objects Destroyed created are in it too. Walk the
     // small per-pawn sets, not the removal set (tens of thousands of objects).
     for (auto it = g_touching.begin(); it != g_touching.end(); ) {

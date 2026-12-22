@@ -18,13 +18,16 @@ A cooked collision world is static. A mover needs its matrix, inverse and bounds
 - Mover instances are listed when a level is adopted (`instanced_movers_` in `src/core/collision.cpp`), with
   the address of the collision flag they share. A disabled mover is skipped before its pose is read.
 - The packed inputs of the pose are kept. When the bits are equal, the matrix and bounds are reused.
-- During a single read-only walking step, a scope says that no script can run, and poses are not even
-  compared again (a262fef5).
+- The read-only scope in a262fef5 skips repeated pose comparisons. TdPhysics walking sweeps
+  bypassed that scope. They now use a [nearby mover batch](perf-walking-mover-window.md)
+  for each uninterrupted part of a walking substep (d2d81e03).
 - Moving brushes are refitted, not rebuilt.
 
 ## Why it is safe
-The comparison is on raw bits, so every writer is seen. The scope of a262fef5 must not contain anything that
-calls a script or moves an actor; the encroachment and touch code stays outside of it.
+The cache compares raw transform bits. The read-only scope excludes encroachment, touches and
+other calls that can run script or move an actor. The [walking batch](perf-walking-mover-window.md)
+also ends before native wall or bump callbacks and base changes. A callback can move a door
+even when it runs no script.
 
 ## Proof
 Unit tests on moving brushes and on movers disabled, moved and scaled between two sweeps; golden replay hashes

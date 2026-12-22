@@ -2,7 +2,9 @@
 // possessed bots and the helicopter, and ticking the world must stay free of
 // VM errors and missing natives. The test is gated on ME_SP01_DATA/STAGE like
 // the other SP01 receipts; without retail data it passes vacuously.
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <random>
 #include <cmath>
 #include <cstdlib>
@@ -652,6 +654,69 @@ TEST(me_sp01_bot_patrol_orders_and_visibility) {
     });
 }
 
+TEST(me_patrol_trace_outstretched_hand) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
+        patrol_ticks(s, 12);
+        auto* pawn = w.get_object(pt2(w, 8449), "ObjValue");
+        auto* mesh = w.get_object(pawn, "Mesh3p");
+        auto* tree = mesh ? animtree_runtime(w, mesh) : nullptr;
+        auto* slot = w.get_object(pawn, "CustomCannedNode3p");
+        if (!tree || !slot || !player) throw std::runtime_error("missing patrol");
+        auto* skeleton = w.get_object(mesh, "SkeletalMesh");
+        const auto bodies = apt::property(w.get_object(mesh, "PhysicsAsset"), "BodySetup");
+        const auto at = w.get_vec(pawn, "Location");
+        for (auto clip : {"SnatchFwd3", "SnatchFwd2"}) {
+            const float length = tree->play_custom_anim(slot, names().make(clip), 1, 0, -1, false, true, 0);
+            CHECK(length > 1.6f);
+            auto sample = [&](float t) {
+                CHECK(tree->set_position(tree->custom_sequence(slot), t, false));
+                tree->tick(0.f);
+            };
+            // Find the widest reach of either middle fingertip in this take.
+            float widest = 0.f, time = 0.f;
+            int item = -1;
+            Vec3 tip{};
+            for (int frame = 0; frame < length * 60.f; ++frame) {
+                sample(frame / 60.f);
+                for (int i : {6, 9}) {
+                    Vec3 p{};
+                    CHECK(tree->bone_transform(names().make(i == 6 ? "LeftHandMiddle3" : "RightHandMiddle3"),
+                                               0, &p, nullptr));
+                    const float x = p.x-at.x, y = p.y-at.y, z = p.z-at.z;
+                    const float d = x*x + y*y + z*z;
+                    if (d > widest) {
+                        widest = d;
+                        item = i;
+                        time = frame / 60.f;
+                        tip = p;
+                    }
+                }
+            }
+            if (item < 0) throw std::runtime_error("missing fingertip");
+            sample(time);
+            auto* setup = bodies.element(item).object();
+            const auto hand = w.get_name(setup, "BoneName");
+            const auto capsule = apt::property(setup, "AggGeom").field("SphylElems").element(0);
+            const auto offset = capsule.field("TM").field("WPlane").as<Vec3>(PropKind::Struct);
+            int index;
+            if (!tree->find_bone_index(hand, &index)) throw std::runtime_error("missing hand");
+            const auto center = mat4_point(tree->bone_matrix(index), offset);
+            // Fingers have no separate body. Shoot through the fingertip
+            // towards the hand capsule, starting beyond the fingers.
+            const Vec3 from{2*tip.x-center.x, 2*tip.y-center.y, 2*tip.z-center.z};
+            sample(time);
+            CHECK(tree->trace_reach(pawn, skeleton) > 0.f);
+            ActorLineTrace ray{player, ActorTraceTargets::Projectile};
+            ray.flags = retail_script_trace_flags(true, true, 0, false);
+            CollisionHit hit;
+            CHECK(actor_trace(w, player, from, center, {}, false, &hit, &ray));
+            CHECK(hit.actor == pawn && hit.component == mesh && hit.bone_name == hand);
+            CHECK_EQ(hit.item, item);
+        }
+    });
+}
+
 // Isolate the render/physics handoff from the paired attack and the AI.
 // The preceding controller-driven case covers combat selection. Both
 // takes must stay down after Custom_Canned has blended completely out.
@@ -737,6 +802,7 @@ static void disarmed_body_on_floor(CollisionSource source) {
             w.set_float(mesh, "PhysicsWeight", 1.f);
             CHECK(tree->stop_custom_anim(slot, .1f));
             tick(dt);
+            CHECK(tree->trace_reach(pawn, w.get_object(mesh, "SkeletalMesh")) < 0.f);
             CHECK_EQ(pose.size(), released.size());
             CHECK_NEAR(sample("Head"), before, .01f);
             float min_head = 1000.f, max_head = -1000.f, max_change = 0, prev = before;
@@ -787,6 +853,116 @@ TEST(me_sp01_bot_disarmed_body_sleeps_on_simple_box) {
 
 TEST(me_sp01_bot_disarmed_body_sleeps_on_mesh_triangles) {
     disarmed_body_on_floor(CollisionSource::StaticMesh);
+}
+
+// The PC releases a body from the pose of the previous tick. Its component
+// tick runs the nodes and their scripts first, then updates the bones, and a
+// released body no longer follows them. A bot that nothing drew or traced
+// must start from that same pose.
+TEST(me_sp01_bot_release_starts_from_the_pose_of_the_last_tick) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
+        patrol_ticks(s, 12);
+        constexpr float dt = 1.f / 30.f;
+        const auto clip = names().make("SnatchFwd3");
+        struct Bot {
+            Object *pawn, *mesh, *slot;
+            AnimTreeRuntime* tree;
+        };
+        auto bot = [&](int factory) {
+            Bot b{};
+            b.pawn = w.get_object(pt2(w, factory), "ObjValue");
+            if (!b.pawn) throw std::runtime_error("patrol cop was not spawned");
+            b.mesh = w.get_object(b.pawn, "Mesh3p");
+            b.slot = w.get_object(b.pawn, "CustomCannedNode3p");
+            b.tree = b.mesh ? animtree_runtime(w, b.mesh) : nullptr;
+            if (!b.tree || !b.slot) throw std::runtime_error("missing patrol cop");
+            // Fighting and disarmed cops ignore root motion. Only then is the
+            // pose left pending.
+            w.set_byte(b.mesh, "RootMotionMode", 2);
+            return b;
+        };
+        auto set_hp = [&](const Bot& b, int32_t hp) {
+            const auto* health = w.prop_of(b.pawn, "Health");
+            if (!health || health->pk != PropKind::Int) throw std::runtime_error("missing bot Health");
+            std::memcpy(b.pawn->props + health->offset, &hp, sizeof hp);
+        };
+        auto furthest = [&](const std::vector<BoneXform>& a, const std::vector<BoneXform>& b) {
+            CHECK(!a.empty() && a.size() == b.size());
+            float d = 0.f;
+            for (size_t i = 0; i < std::min(a.size(), b.size()); ++i)
+                d = std::max(d, std::hypot(a[i].pos.x - b[i].pos.x, a[i].pos.y - b[i].pos.y, a[i].pos.z - b[i].pos.z));
+            return d;
+        };
+        // Leave the bot one tick after `time`, with its pose still pending.
+        auto stand_at = [&](const Bot& b, float time) {
+            CHECK(b.tree->set_position(b.tree->custom_sequence(b.slot), time - dt, false));
+            b.tree->tick(dt);
+        };
+
+        // Health is gone before the tick that releases the body, as after a
+        // shot, a fall or a level script. Reading a bone first stands for a
+        // trace or a draw and must not change the start.
+        const auto shot = bot(8449);
+        for (bool seen : {true, false}) {
+            const float length = shot.tree->play_custom_anim(shot.slot, clip, 1, 0, -1, false, true, 0);
+            CHECK(length > 1.6f);
+            const float time = length * .4f;
+            std::vector<BoneXform> last, start;
+            stand_at(shot, time);
+            CHECK(shot.tree->render_bones(&last));
+            stand_at(shot, time);
+            if (seen) CHECK(shot.tree->bone_transform(names().make("Head"), 0, nullptr, nullptr));
+            set_hp(shot, 0);
+            w.set_float(shot.mesh, "PhysicsWeight", 1.f);
+            shot.tree->tick(dt);
+            CHECK(shot.tree->render_bones(&start));
+            const float moved = furthest(last, start);
+            std::printf("    released %s: %.3f from the last pose\n", seen ? "after a bone read" : "unseen", moved);
+            CHECK(moved < .01f);
+            set_hp(shot, 100);
+            w.set_float(shot.mesh, "PhysicsWeight", 0.f);
+            shot.tree->tick(dt);
+        }
+
+        // A disarmed cop dies in TdMove_Disarmed.OnCustomAnimEnd, which the
+        // nodes call. Health drops and the body is released in one tick.
+        const auto disarmed = bot(8463);
+        const auto moves = apt::property(disarmed.pawn, "Moves");
+        int state = -1;
+        for (int i = 0; i < moves.array().num; ++i)
+            if (apt::is_a(moves.element(i).object(), "TdMove_Disarmed")) state = i;
+        if (state < 0) throw std::runtime_error("missing disarmed move");
+        w.event_parms(disarmed.pawn, "SetMove", [&](Function* fn, uint8_t* parms) {
+            for (Property* p : fn->own_props)
+                if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Byte) {
+                    parms[p->offset] = uint8_t(state);
+                    break;
+                }
+        });
+        w.event_parms(moves.element(state).object(), "PlayDisarmStart", [&](Function* fn, uint8_t* parms) {
+            for (Property* p : fn->own_props)
+                if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Name) std::memcpy(parms + p->offset, &clip, sizeof clip);
+        });
+        CHECK_EQ(int(w.get_byte(disarmed.pawn, "MovementState")), state);
+        for (int i = 0; i < 15; ++i) disarmed.tree->tick(dt);  // blend in
+        auto* sequence = disarmed.tree->custom_sequence(disarmed.slot);
+        const float left = disarmed.tree->time_left(sequence);
+        const float end = w.get_float(sequence, "CurrentTime") + left;
+        CHECK(left > .5f);
+        std::vector<BoneXform> last, start;
+        stand_at(disarmed, end - .5f * dt);
+        CHECK(disarmed.tree->render_bones(&last));
+        stand_at(disarmed, end - .5f * dt);
+        CHECK(read_int_prop(w, disarmed.pawn, "Health") > 0);
+        disarmed.tree->tick(dt);
+        CHECK(read_int_prop(w, disarmed.pawn, "Health") <= 0);
+        CHECK(w.get_float(disarmed.mesh, "PhysicsWeight") >= 1.f);
+        CHECK(disarmed.tree->render_bones(&start));
+        const float moved = furthest(last, start);
+        std::printf("    released by the end of a disarm: %.3f from the last pose\n", moved);
+        CHECK(moved < .01f);
+    });
 }
 
 TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {

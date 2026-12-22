@@ -986,6 +986,13 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
         return world.trace({2030,0,10}, {2030,0,-10}, {1,1,1}, nullptr, .6f, true,
                            SweepContact::Blocking, nullptr, &batch);
     };
+    batch.nearby_movers = true;
+    batch.sweep_batch = world.next_sweep_batch();
+    // The first cast excludes the door. A cast outside that window must
+    // use every mover, even though its pose is still in the same batch.
+    CHECK(!world.trace({1030,0,10}, {1030,0,-10}, {1,1,1}, nullptr, .6f, true,
+                       SweepContact::Blocking, nullptr, &batch).hit);
+    CHECK_NEAR(probe().time, .45f, .001f);
     batch.sweep_batch = world.next_sweep_batch();
     CHECK_NEAR(probe().time, .45f, .001f);
     CHECK_NEAR(probe().time, .45f, .001f);

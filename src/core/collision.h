@@ -109,6 +109,9 @@ struct LineTraceQuery {
     // Nonzero only within one read-only group of character sweeps against
     // this world. Moving instance transforms cannot change inside the group.
     uint64_t sweep_batch = 0;
+    // The issuing walking step also guarantees no mover enable/disable
+    // or transform changes until it issues a new batch.
+    bool nearby_movers = false;
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
         return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));
     }
@@ -315,6 +318,13 @@ private:
     struct InstancedMover;
     std::vector<InstancedMover> instanced_movers_;
     std::vector<uint8_t> instanced_mover_mask_;
+    struct MoverWindow {
+        uint64_t batch = 0;
+        Vec3 lo{}, hi{};
+        std::vector<uint32_t> indices;
+        bool busy = false;
+    };
+    mutable MoverWindow mover_window_;
 
     struct Triangle {
         uint32_t v[3];   // indices into vertices_

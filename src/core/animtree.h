@@ -305,6 +305,8 @@ public:
         bool get(int32_t index, Mat4& result) const;
     };
     bool bone_matrices(BoneMatrices& out, bool sparse = false);
+    // Component-space radius of bone origins, negative if unbounded.
+    float trace_reach(Object* actor, Object* mesh);
     // Main-thread snapshot for rendering; workers must never enter the runtime.
     // Like skinned_vertices(), builds a missing pose, without caching skin data.
     // in_place suppresses baked Bip01 forward travel for physics locomotion,

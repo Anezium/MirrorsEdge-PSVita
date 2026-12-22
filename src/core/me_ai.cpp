@@ -1,6 +1,7 @@
 #include "me_ai.h"
 
 #include "actor_collision.h"
+#include "bound_reads.h"
 #include "audio_runtime.h"
 #include "linker.h"
 #include "me_navigation.h"
@@ -233,20 +234,42 @@ bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Obje
     return false;
 }
 
-bool suppression(World& w, Object* bot) {
+struct FireReads {
+    explicit FireReads(Class* cls) : type(cls) {}
+    Class* type;
+    bound::Flag enemy_visible{type, "EnemyVisible"};
+    bound::Flag fire_weapon{type, "FireWeapon"};
+    bound::Byte wanted_focus{type, "WantedFocus"};
+    bound::Flag is_in_cover{type, "IsInCover"};
+    bound::Vector last_actually_seen_location{type, "LastActuallySeenLocation"};
+    bound::Scalar enemy_not_visible_time_stamp{type, "EnemyNotVisibleTimeStamp"};
+    bound::Link my_template{type, "myTemplate"};
+    bound::Link my_pawn{type, "myPawn"};
+    bound::Flag b_force_fire{type, "bForceFire"};
+    bound::Scalar enemy_dot{type, "EnemyDot"};
+    bound::Scalar enemy_distance{type, "EnemyDistance"};
+    bound::Scalar keep_firing_time{type, "KeepFiringTime"};
+    bound::Scalar checked_blocking_pawn_time_stamp{type, "CheckedBlockingPawnTimeStamp"};
+    bound::Link ai_manager{type, "AIManager"};
+    bound::Link blocking_pawn{type, "BlockingPawn"};
+};
+
+bool suppression(World& w, Object* bot, const FireReads* fields) {
     // 011E9F80. Keep the two open time bounds: normal keep-firing and
     // directed suppression are separate decisions.
-    if (w.get_bool(bot, "EnemyVisible") || !w.get_bool(bot, "FireWeapon") ||
-        w.get_byte(bot, "WantedFocus") != 2 || w.get_bool(bot, "IsInCover")) return false;
-    const auto last = w.get_vec(bot, "LastActuallySeenLocation");
+    if (fields->enemy_visible(w, bot) || !fields->fire_weapon(w, bot) ||
+        fields->wanted_focus(w, bot) != 2 || fields->is_in_cover(w, bot)) return false;
+    const auto last = fields->last_actually_seen_location(w, bot);
     if (distance_sq(last, {}) == 0.f) return false;
-    const float age = w.get_float(w.world_info(), "TimeSeconds") - w.get_float(bot, "EnemyNotVisibleTimeStamp");
-    return age > .6f && age < w.get_float(w.get_object(bot, "myTemplate"), "SuppressionTime");
+    const float age = w.get_float(w.world_info(), "TimeSeconds") - fields->enemy_not_visible_time_stamp(w, bot);
+    return age > .6f && age < w.get_float(fields->my_template(w, bot), "SuppressionTime");
 }
 
 void td_suppression(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
-    if (result) put_bool(result, suppression(*vm.world, self));
+    if (!result) return;
+    const auto fields = bound::bind<FireReads>(*vm.world, self, me_names_slow);
+    put_bool(result, suppression(*vm.world, self, fields.get()));
 }
 
 // 01246E00 checks the two heights of each friendly pawn in manager order.
@@ -344,22 +367,23 @@ void td_proximity_shots(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
 }  // namespace
 
 void me_check_bot_fire(World& w, Object* bot) {
+    const auto fields = bound::bind<FireReads>(w, bot, me_names_slow);
     // 011EA200 uses the previous visibility and tracking data. Let the
     // pawn's scripted CheckFire decide when an actual burst can begin.
-    auto* pawn = w.get_object(bot, "myPawn");
-    auto* tmpl = w.get_object(bot, "myTemplate");
+    auto* pawn = fields->my_pawn(w, bot);
+    auto* tmpl = fields->my_template(w, bot);
     if (!pawn || !tmpl) return;
-    bool ok = w.get_bool(bot, "bForceFire");
+    bool ok = fields->b_force_fire(w, bot);
     bool can = ok;
     if (ok) {
         w.set_object(bot, "BlockingPawn", nullptr);
     } else {
         const float now = w.get_float(w.world_info(), "TimeSeconds");
-        const bool suppress = w.get_bool(tmpl, "CanUseSuppressionFire") && suppression(w, bot);
-        float dot = w.get_float(bot, "EnemyDot");
+        const bool suppress = w.get_bool(tmpl, "CanUseSuppressionFire") && suppression(w, bot, fields.get());
+        float dot = fields->enemy_dot(w, bot);
         if (suppress) {
             const auto from = w.get_vec(pawn, "Location");
-            const auto to = w.get_vec(bot, "LastActuallySeenLocation");
+            const auto to = fields->last_actually_seen_location(w, bot);
             const auto rot = w.get_rot(pawn, "Rotation");
             float forward[3];
             rot_to_vector(rot.pitch, rot.yaw, forward);
@@ -367,18 +391,18 @@ void me_check_bot_fire(World& w, Object* bot) {
             dot = d2 > 1.e-8f ? ((to.x-from.x)*forward[0] + (to.y-from.y)*forward[1] +
                                  (to.z-from.z)*forward[2]) / std::sqrt(d2) : 0.f;
         }
-        const bool angle = w.get_bool(bot, "IsInCover") || dot > w.get_float(tmpl, "CosHalfAttackAngle");
+        const bool angle = fields->is_in_cover(w, bot) || dot > w.get_float(tmpl, "CosHalfAttackAngle");
         auto* weapon = w.get_object(pawn, "Weapon");
-        const bool range = weapon && w.get_float(weapon, "WeaponRange") >= w.get_float(bot, "EnemyDistance");
-        bool line = w.get_bool(bot, "EnemyVisible") || suppress ||
-                    w.get_float(bot, "KeepFiringTime") + w.get_float(bot, "EnemyNotVisibleTimeStamp") > now;
+        const bool range = weapon && w.get_float(weapon, "WeaponRange") >= fields->enemy_distance(w, bot);
+        bool line = fields->enemy_visible(w, bot) || suppress ||
+                    fields->keep_firing_time(w, bot) + fields->enemy_not_visible_time_stamp(w, bot) > now;
         if (!line) {
             w.set_object(bot, "BlockingPawn", nullptr);
         } else {
-            if (now - w.get_float(bot, "CheckedBlockingPawnTimeStamp") > .5f)
-                w.set_object(bot, "BlockingPawn", blocking_pawn(w, w.get_object(bot, "AIManager"),
+            if (now - fields->checked_blocking_pawn_time_stamp(w, bot) > .5f)
+                w.set_object(bot, "BlockingPawn", blocking_pawn(w, fields->ai_manager(w, bot),
                                                                bot, w.get_bool(pawn, "bIsCrouched"), true));
-            line = !w.get_object(bot, "BlockingPawn");
+            line = !fields->blocking_pawn(w, bot);
         }
         w.set_bool(bot, "bIsWithinAttackAngle", angle);
         w.set_bool(bot, "bIsWithinFiringDistance", range);
@@ -389,7 +413,7 @@ void me_check_bot_fire(World& w, Object* bot) {
     w.set_bool(bot, "bCanFireFromHere", can);
     w.set_bool(bot, "bIsOkToFire", ok);
     bool fire = false;
-    if (ok && w.get_bool(bot, "FireWeapon"))
+    if (ok && fields->fire_weapon(w, bot))
         w.event_parms(bot, "AllowFire", {}, [&](Function* fn, const uint8_t* parms) {
             auto* p = fn->return_prop;
             fire = p && bool_get(p, parms + p->offset);

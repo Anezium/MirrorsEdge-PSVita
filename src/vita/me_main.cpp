@@ -16,6 +16,7 @@
 
 #include "core/actor_collision.h"
 #include "core/me_navigation.h"
+#include "core/movement.h"
 #include "core/me_parkour.h"
 #include "core/animtree.h"
 #include "core/body_blob.h"
@@ -821,8 +822,14 @@ int main() {
                        : ("ME profile defaults (" + profile_error + ")"));
     {
         SceIoStat mode_stat{};
+        amr::me_names_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
         experiments.path_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/path_slow.flag", &mode_stat) == 0;
         amr::me_path_slow = experiments.path_slow;
+        amr::me_skel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME skel_slow=%d\n", amr::me_skel_slow);
+        amr::me_mover_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;
         amr::teleport_full = experiments.teleport_full;
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;
