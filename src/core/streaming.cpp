@@ -194,7 +194,7 @@ private:
         ~Template() { if (!bytes.empty()) struct_destroy(cls, bytes.data()); }
         Template(const Template&) = delete;
         bool matches(const Object& o) const {
-            if (o.cls != cls || (o.lifetime & (kMayLeave | kHolder))) return false;
+            if (o.cls != cls || (o.lifetime & (kMayLeave | kMayDie | kHolder))) return false;
             if (bytes.empty() || !o.props) return bytes.empty() && !o.props;
             for (const auto* p : cls->all_props) {
                 if (p->offset < 0) continue;
@@ -219,7 +219,7 @@ bool StreamInstancer::ensure(Object* o, int depth) {
     // storage: rebuilding an archetype from a released package would replace
     // its values with defaults.
     if (predicting && o->package != local_) {
-        if ((o->lifetime & (kMayLeave | kHolder)) || (o->props && !o->cls))
+        if ((o->lifetime & (kMayLeave | kMayDie | kHolder)) || (o->props && !o->cls))
             throw std::runtime_error("transient template");
         templates_.try_emplace(o, *o);
     }
@@ -1162,8 +1162,9 @@ void Streaming::transfer_slice() {
             Linker::lowered_path(object, &job.path_key);
             lk_.by_path_.add(job.path_key, object);
         }
-        lk_.placeholders_.insert(lk_.placeholders_.end(), src.placeholders_.begin(), src.placeholders_.end());
         src.objects_.clear();
+        lk_.placeholders_.insert(lk_.placeholders_.end(), src.placeholders_.begin(), src.placeholders_.end());
+        src.placeholders_.clear();
         track_transfer(layouts_changed);
         lk_.last_outer_ = lk_.last_child_ = nullptr;
         ++lk_.binding_revision_;
@@ -1410,7 +1411,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
                 if (job.prediction && link.imports[i]) {
                     const auto* ref = link.imports[i];
                     job.providers[i] = lk_.find_import(pkg, pkg.imports()[i], pkg.path_of(-int32_t(i)-1));
-                    if (job.synthesized || (ref->lifetime & (kMayLeave | kHolder)))
+                    if (job.synthesized || (ref->lifetime & (kMayLeave | kMayDie | kHolder)))
                         throw std::runtime_error("transient import " + ref->path());
                 }
                 continue;
@@ -1566,6 +1567,7 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
                         if (!preflight_unload(prior.package, why)) throw std::runtime_error(why);
                     }
                     clear_member(job.pending_clear);
+                    level_left_ = true;
                 }
                 job.pending_clear = size_t(-1);
             }
@@ -1712,9 +1714,9 @@ bool Streaming::initialize(const std::vector<std::string>& startup_levels, std::
                 departing.push_back(package->name());
                 break;
             }
+    lk_.index_code(departing);
     lk_.track_departures(departing, vm_);
     lk_.defer_reclaim(lk_.tracks_departures());
-    lk_.index_code(departing);
     initialized_ = true;
     return true;
 }
@@ -2392,6 +2394,7 @@ void Streaming::update_streaming(int frame) {
             if (slicing) check.emplace(departures_[action.index], "preflight", ArrivalPhase::Unload);
             if (!preflight_unload(state_.levels()[action.index].package, why)) {
                 note(why);
+                settle_departures(false);
                 return;
             }
         }
@@ -2419,6 +2422,7 @@ void Streaming::update_streaming(int frame) {
     for (size_t pos = 0; pos < actions.size(); ++pos) {
         const auto& a = actions[pos];
         if (a.kind == StreamingState::ActionKind::kLoad) {
+            settle_departures(false);
             if (arrivals_.prepare) {
                 pos = stage_arrivals(actions, pos) - 1;
                 continue;
@@ -2439,6 +2443,7 @@ void Streaming::update_streaming(int frame) {
         } else if (a.kind == StreamingState::ActionKind::kUnload) {
             if (slicing) clear_member(a.index);
             else unload_level(a.index, grouped ? &batch : nullptr);
+            level_left_ |= !state_.is_loaded(state_.levels()[a.index].name);
         } else {
             if (arrivals_.prepare) state_.begin_action(a);
             const bool show = a.kind == StreamingState::ActionKind::kShow;
@@ -2452,6 +2457,7 @@ void Streaming::update_streaming(int frame) {
     if (slicing && !actions.empty() && actions.front().kind != StreamingState::ActionKind::kUnload)
         visits_.consume();
     if (!batch.packages.empty()) collect(batch);
+    settle_departures(slicing);
     if (!actions.empty()) package_diagnostics_.push_back(format(
         "stream actions f%d count=%u grouped=%d total_us=%llu", frame_, unsigned(actions.size()),
         int(grouped), (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
@@ -3123,6 +3129,17 @@ void Streaming::publish_unload(size_t index) {
         [&](const auto& name) { return compare_package_names(name, l.package) == 0; }), startup_levels_.end());
     write_flags(index);
     emit(frame_, index, false, false);
+}
+
+void Streaming::settle_departures(bool sliced) {
+    if (!level_left_) return;
+    // Hidden levels are cleared one per tick. The original collects once,
+    // after the last one.
+    if (sliced)
+        for (const auto& l : state_.levels())
+            if (l.loaded && !l.visible && !state_.wants_loaded(l.name)) return;
+    level_left_ = false;
+    if (unloaded_) unloaded_();
 }
 
 void Streaming::clear_member(size_t index) {

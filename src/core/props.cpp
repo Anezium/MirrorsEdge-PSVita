@@ -57,29 +57,6 @@ void ReferenceCleaner::append(Layout& out, const Property* field, size_t offset)
     }
 }
 
-template<class Byte, class Action>
-void ReferenceCleaner::scan(const Layout& layout, Byte* value, const Action& action) {
-    // All supported reference records begin with the object pointer.
-    // Interfaces and delegates must also lose the rest of the record.
-    for (const auto& ref : layout.refs) {
-        Object* target;
-        std::memcpy(&target, value + ref.offset, sizeof target);
-        if (target) action(target, value + ref.offset, ref.bytes);
-    }
-    for (const auto& field : layout.arrays) {
-        const auto& a = *reinterpret_cast<const ScriptArray*>(value + field.offset);
-        if (a.num <= 0 || !a.data) continue;
-        // Defer dynamic element layouts so a recursive TArray of its
-        // containing type terminates at the actual end of the data.
-        auto [it, inserted] = layouts_.try_emplace(field.inner);
-        if (inserted) append(it->second, field.inner, 0);
-        const auto& item = it->second;  // stays valid across nested rehashes
-        if (item.refs.empty() && item.arrays.empty()) continue;
-        for (int32_t i = 0; i < a.num; ++i)
-            scan(item, static_cast<Byte*>(a.data) + size_t(i) * field.stride, action);
-    }
-}
-
 const ReferenceCleaner::Layout& ReferenceCleaner::layout_for(const Struct* s) {
     auto [it, inserted] = layouts_.try_emplace(s);
     if (inserted)

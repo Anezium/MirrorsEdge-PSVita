@@ -61,6 +61,7 @@ constexpr uint32_t kManyPaths = 0x04000000;  // indexed under several paths: sea
 constexpr uint32_t kMayLeave = 0x08000000;   // can go with a streamed level, see departures.h
 constexpr uint32_t kHolder = 0x10000000;     // on the linker's list of holders
 constexpr uint32_t kLeft = 0x20000000;       // gone; only its memory is still there
+constexpr uint32_t kMayDie = 0x40000000;     // an actor made by script, or a part of one
 
 struct Object {
     ObjKind kind = ObjKind::Object;

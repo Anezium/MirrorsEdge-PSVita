@@ -19,6 +19,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -225,6 +226,10 @@ public:
     // Adds an asset; `encoded` must stay with the mixer (it moves it).
     void add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded = {});
     bool has_asset(const std::string& key) const;
+    // Frees the encoded data that `keep` refuses and that no voice reads, and
+    // reports each key. Call between ticks. Returns the bytes freed.
+    size_t release_assets(const std::function<bool(const AudioAsset&)>& keep,
+                          const std::function<void(const std::string&)>& freed);
     const AudioBank* bank() const { return bank_.get(); }
     size_t encoded_bytes() const;
     bool prefetch_finished() const;
@@ -234,6 +239,8 @@ public:
                   const Vec3* source, float volume = 1.0f, float pitch = 1.0f, bool ui = false,
                   bool ambient = false, AudioSubtitlePolicy subtitle = {});
     bool playing(uint32_t instance) const;
+    // Plays until somebody stops it.
+    bool endless(uint32_t instance) const;
     void stop(uint32_t instance);
     void fade(uint32_t instance, float duration, float target_volume);
     void fade_in(uint32_t instance, float duration, float target_volume);
@@ -495,6 +502,10 @@ public:
 
     void tick(float dt, bool paused = false);
     void remove_level(const std::unordered_set<Object*>& removed);
+    // Stops the sounds of these components that never end by themselves.
+    void stop_loops(const std::function<bool(Object*)>& component);
+    // What a sound that plays uses. It goes on after its actor is destroyed.
+    void visit_objects(const std::function<void(Object*)>& visit) const;
     void set_listener(const Vec3& position, float yaw, float pitch);
     void set_output_sink(AudioMixer::OutputSink sink, AudioMixer::OutputReserve reserve = {});
     // Game-thread notification; does not replace the mixer's finish callbacks.
@@ -541,6 +552,10 @@ public:
 
     // Read the chapter bank's ordered wave list for a direct start.
     bool preload_zone(unsigned zone);
+    // Frees each encoded wave of the packages in `left`, unless the package is
+    // linked again, a used cue of a loaded package names the wave or a voice
+    // plays it. The next request reads it again. Returns the bytes freed.
+    size_t release_waves(const std::unordered_set<std::string>& left);
 
     // The Engine.AudioDevice object Engine.Engine.GetAudioDevice hands out
     // while this runtime exists. The VM owns the object and the runtime is
@@ -670,6 +685,10 @@ void register_audio_natives(Vm& vm, World& world);  // natives_audio.cpp
 // Returns true for native v536 sound markers, including silent/disabled keys.
 bool audio_anim_notify(World& world, Object* owner, Object* component, Object* notify, Object* node, int key = 0);
 void audio_remove_level(const World& world, const std::unordered_set<Object*>& removed);
+// Frees the encoded sounds that only a zone that left could play.
+size_t audio_release_waves(const World& world, const std::unordered_set<std::string>& left);
+void audio_visit_objects(const World& world, const std::function<void(Object*)>& visit);
+void audio_stop_loops(const World& world, const std::function<bool(Object*)>& component);
 void audio_forget_native_objects(const std::unordered_set<Object*>& removed);
 void audio_poll_kismet();                           // natives_audio.cpp
 AudioRuntime* audio_instance();

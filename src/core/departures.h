@@ -7,8 +7,11 @@
 //
 // - kMayLeave marks the possible targets: exports of a streamed level, and VM
 //   objects that leave with their outer, their template or their pawn.
+// - kMayDie marks the others that can go in the middle of a session: an actor
+//   made by script and what it owns. World::collect_dead_actors frees them.
 // - A stored reference to a marked object puts the owner on the list, unless
-//   both belong to the same package and so leave together.
+//   both belong to the same package, or to the same actor, and so leave
+//   together.
 // - A store that cannot name its target (a whole array or struct) puts the
 //   owner on the list anyway. Each drop takes such owners off again.
 //
@@ -27,8 +30,25 @@ namespace amr {
 // Puts an object on the holder list of the linker that tracks departures.
 void remember_references(Object* owner);
 
-inline bool can_outlive(const Object* owner, const Object* target) {
+// The actor that owns an object marked kMayDie: the last one made by script
+// on the way out. Any other object made by script gives its own last outer.
+inline const Object* script_root(const Object* o) {
+    const Object* root = nullptr;
+    for (; o && !o->id; o = o->outer) root = o;
+    return root;
+}
+
+inline bool can_outlive_actor(const Object* owner, const Object* target) {
+    return (target->lifetime & kMayDie) && script_root(owner) != script_root(target);
+}
+
+inline bool can_outlive_level(const Object* owner, const Object* target) {
     return (target->lifetime & kMayLeave) && (owner->package != target->package || !target->package);
+}
+
+inline bool can_outlive(const Object* owner, const Object* target) {
+    return (target->lifetime & (kMayLeave | kMayDie)) &&
+           (can_outlive_level(owner, target) || can_outlive_actor(owner, target));
 }
 
 inline void note_reference(Object* owner, const Object* target) {

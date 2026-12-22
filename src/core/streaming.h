@@ -275,6 +275,9 @@ public:
     bool prepared() const;
     std::shared_ptr<PrivateCollision> take_collision(const std::string& name);
     bool visit_stream_action(bool unload, bool ready);
+    // Runs once for the levels that left together, after their collection and
+    // before the next arrival is read: the game can free what only they used.
+    void set_unloaded_hook(std::function<void()> hook) { unloaded_ = std::move(hook); }
     bool aborted() const { return aborted_; }
     bool arrivals_idle() const {
         return !slice_ && !updating_ && !draining_ && !committing_ && tickets_.empty() &&
@@ -374,6 +377,9 @@ private:
     void publish_slice(unsigned remaining, uint64_t deadline = 0);
     void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
 
+    std::function<void()> unloaded_;
+    bool level_left_ = false;  // since unloaded_ ran last
+    void settle_departures(bool sliced);
     uint64_t arrival_revision_ = 0;
     std::vector<Ticket> tickets_;
     struct CallbackRequest {

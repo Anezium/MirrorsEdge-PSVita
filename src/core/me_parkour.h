@@ -56,6 +56,8 @@ public:
     void update(uint32_t buttons, const std::function<void(const char*)>& send);
     bool tick(MeWorld& session, const PadSample& sample);
     static void apply_skill_roll(World& w, Object* pawn);
+    // The pawn whose checkpoint touches the next tick may still undo.
+    Object* checkpoint_pawn() const { return checkpoint_pawn_; }
 
 private:
     void apply_root_motion(World& w, Object* pawn);

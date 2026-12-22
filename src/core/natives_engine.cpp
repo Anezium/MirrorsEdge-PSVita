@@ -6682,6 +6682,7 @@ void n_MoveToward(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                        w.get_vec(goal, "Location"));
     auto& sf = vm.state_of(self);
     sf.latent_id = 0;
+    sf.latent_objects = {pawn, goal};
     sf.latent = [&w, pawn, goal](float dt) mutable {
         if (!w.is_live(pawn) || !w.is_live(goal)) return true;
         if (reached_destination_test(w, pawn, goal)) {
