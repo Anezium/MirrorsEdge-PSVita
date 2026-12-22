@@ -25,6 +25,11 @@ class FlightCheck(unittest.TestCase):
                 rows[1][field] = value
                 self.assertTrue(check(rows, points, reference, 2048), field)
         self.assertTrue(check(reference[::2], ["A", "C"]))
+        # A nearby checkpoint sample cannot substitute for the minute reading.
+        rows = [r.copy() for r in reference]
+        rows[1]["frame"] -= 1
+        rows.insert(2, dict(rows[1], frame=1801))
+        self.assertIn("missing minute at 1800", check(rows, points))
         self.assertTrue(check(reference[:-1], ["A", "B"]))
         self.assertTrue(check(reference, points, reference[:1]))
 

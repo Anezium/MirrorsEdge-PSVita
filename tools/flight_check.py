@@ -30,10 +30,16 @@ def check(rows, expected, reference=None, max_bytes=None):
     if rows[-1]["result"] != "pass":
         errors.append(f"no successful end at frame {rows[-1]['frame']}")
     previous = 0
+    hz = int(rows[0]["hz"])
+    minute = 60*hz
     for row in rows:
-        frame, hz = int(row["frame"]), int(row["hz"])
-        if hz <= 0 or frame < previous or frame-previous > hz*60:
-            errors.append(f"missing minute or reversed clock at {frame}")
+        frame = int(row["frame"])
+        if hz <= 0 or hz != int(row["hz"]) or frame < previous:
+            errors.append(f"invalid simulation clock at {frame}")
+        if frame > minute:
+            errors.append(f"missing minute at {minute}")
+        if frame >= minute and hz > 0:
+            minute = (frame//(60*hz)+1)*60*hz
         previous = frame
         for key in ("order_errors", "scripts", "natives", "actions", "streaming"):
             if int(row[key]) != 0:

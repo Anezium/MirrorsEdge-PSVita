@@ -54,7 +54,7 @@ def retail(out, legs, data, only):
     if only and only not in names[:-1]:
         raise ValueError("unknown or final checkpoint")
     missing = 0
-    with (out / f"{only or 'reference'}.tsv").open("w", encoding="utf-8", newline="") as file:
+    with (out / f"{only or 'reference'}.tsv").open("x", encoding="utf-8", newline="") as file:
         summary = csv.writer(file, delimiter="\t")
         summary.writerow(["from", "to", "attempts", "exit", "reference"])
         for begin, end in zip(names, names[1:]):
@@ -73,8 +73,8 @@ def retail(out, legs, data, only):
                 table = Path(str(trace)+".tsv")
                 if code == 0 and table.exists():
                     with table.open(encoding="utf-8") as rows:
-                        last = list(csv.DictReader(rows, delimiter="\t"))[-1]
-                    if last["result"] == "pass" and last["checkpoint"] == end:
+                        entries = list(csv.DictReader(rows, delimiter="\t"))
+                    if entries and entries[-1].get("result") == "pass" and entries[-1].get("checkpoint") == end:
                         break
             else:
                 missing += 1

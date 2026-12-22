@@ -23,6 +23,7 @@ def configure(config, work):
     build["run"] = (
         'export VITASDK="$HOME/vitasdk" PATH="$HOME/vitasdk/bin:$PATH"\n'
         'cmake -S "$SRC" -B "$WORK/vita" -G Ninja -DCMAKE_BUILD_TYPE=Release '
+        '-DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" '
         '-DME_VITA=ON -DME_AUTO_PLAYER=ON -DAMR_VITA_HEAP_MIB=272\n' + build["run"])
     config["pack"] += '\ncp "$SRC/tools/routes/flight.route" "$OUT/flight.route"'
     config.setdefault("env", {}).update(JOBS="2", TEST_JOBS="2")
