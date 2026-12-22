@@ -64,7 +64,8 @@ void log_line(LogFn log, const char* fmt, ...) {
 
 #ifdef ME_VITA
 bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Renderer& renderer,
-                  Camera& camera, LogFn log, size_t* sp01_last_resolved) {
+                  Camera& camera, LogFn log, size_t* sp01_last_resolved,
+                  FramePipeline* lane = nullptr, FrameRecord* cost = nullptr) {
     PlayerCameraPOV view;
     std::string error;
     if (options.me_sp01) {
@@ -72,7 +73,13 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
             log_line(log, "SP01 live view failed: %s", error.c_str());
             return false;
         }
-        const auto& bindings = options.me_sp01->sync_bindings(plan);
+        const auto* snapshot = lane ? options.me_sp01->capture_snapshot(plan, *lane, error, cost)
+                                    : &options.me_sp01->sync_bindings(plan);
+        if (!snapshot) {
+            log_line(log, "SP01 live pose capture failed: %s", error.c_str());
+            return false;
+        }
+        const auto& bindings = *snapshot;
         const size_t resolved = size_t(std::count_if(
             bindings.begin(), bindings.end(), [](const auto& b) { return b.resolved; }));
         if (sp01_last_resolved && resolved != *sp01_last_resolved) {
@@ -610,13 +617,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 cost->audio = us(perf::RootAudio);
             }
             const auto view_start = cost ? now_us() : 0;
-            if (!live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
-            if (cost) cost->bindings = uint32_t(now_us() - view_start);
+            if (!live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved,
+                              &render_owner.snapshot_lane(), cost)) return 1;
+            if (cost) {
+                // Charge only exposed view and binding time. Character work overlaps it.
+                const auto elapsed = uint32_t(now_us() - view_start);
+                const auto capture = cost->player + cost->guards + cost->props + cost->weapons;
+                cost->bindings = elapsed - std::min(elapsed, capture);
+            }
             if (options.me_sp01) {
-                if (!options.me_sp01->capture_characters(why, cost)) {
-                    snapshot_log("SP01 live pose capture failed: %s", why.c_str());
-                    return 1;
-                }
                 auto& sp01_cast = options.me_sp01->characters();
                 renderer.set_aircraft_surface(sp01_cast.aircraft());
                 for (; sp01_undrawn < sp01_cast.undrawn().size(); ++sp01_undrawn)

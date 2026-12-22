@@ -1,5 +1,6 @@
 #include "vita/me_sp01_vita.h"
 #include "vita/frame_probe.h"
+#include "vita/frame_pipeline.h"
 #include "core/me_audio_start.h"
 #include "core/perf.h"
 #include "vita/me_skin.h"
@@ -1478,10 +1479,37 @@ void Sp01VitaSession::poll_stream_events() {
 const std::vector<SceneBindingState>& Sp01VitaSession::sync_bindings(SceneBindingPlan& plan) {
     if (!story_ || !story_->streaming) throw std::logic_error("missing SP01 streaming world");
     const auto& states = plan.sync(story_->scene.world, &story_->streaming->state());
+    count_bindings(states);
+    return states;
+}
+
+const std::vector<SceneBindingState>* Sp01VitaSession::capture_snapshot(
+        SceneBindingPlan& plan, FramePipeline& render, std::string& error, FrameRecord* cost) {
+    if (!story_ || !story_->streaming) throw std::logic_error("missing SP01 streaming world");
+    auto& world = story_->scene.world;
+    const auto& stream = story_->streaming->state();
+    const std::vector<SceneBindingState>* states = nullptr;
+    // The previous draw has joined. No tick, streaming or linker changes
+    // until both readers finish. Only capture writes LastRenderTime.
+    render.submit([&] { states = plan.sync_bound(world, &stream); });
+    bool captured;
+    try {
+        captured = capture_characters(error, cost);
+    } catch (...) {
+        render.wait();
+        throw;
+    }
+    render.wait();
+    if (!captured) return nullptr;
+    if (!states) return &sync_bindings(plan);
+    count_bindings(*states);
+    return states;
+}
+
+void Sp01VitaSession::count_bindings(const std::vector<SceneBindingState>& states) {
     mover_bindings_ = states.size();
     resolved_movers_ = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.resolved; }));
     visible_movers_ = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.visible; }));
-    return states;
 }
 
 bool Sp01VitaSession::bindings_complete() const {

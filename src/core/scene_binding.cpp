@@ -193,15 +193,27 @@ void SceneBindingPlan::Target::bind(Object* a, Object* c) {
 
 void SceneBindingPlan::Target::update(const SceneBinding& binding, Object* a, Object* c,
                                       const StreamingState* stream, SceneBindingState& state) {
-    uint8_t live[40];
-    std::memcpy(live, a->props + location, 12);
-    std::memcpy(live + 12, a->props + rotation, 12);
-    std::memcpy(live + 24, a->props + scale, 4);
-    std::memcpy(live + 28, a->props + scale3d, 12);
-    if (!valid || std::memcmp(live, transform, sizeof live)) {
-        std::memcpy(transform, live, sizeof live);
-        float matrix[16];
-        actor_matrix(a, matrix);
+    struct Pose { Vec3 location; Rot3 rotation; float scale; Vec3 scale3d; } live;
+    static_assert(sizeof live == sizeof transform);
+    std::memcpy(&live.location, a->props + location, sizeof live.location);
+    std::memcpy(&live.rotation, a->props + rotation, sizeof live.rotation);
+    std::memcpy(&live.scale, a->props + scale, sizeof live.scale);
+    std::memcpy(&live.scale3d, a->props + scale3d, sizeof live.scale3d);
+    if (!valid || std::memcmp(&live, transform, sizeof live)) {
+        std::memcpy(transform, &live, sizeof live);
+        // Same columns and multiplication order as actor_matrix. Looking
+        // up fields by name here would touch game-thread caches.
+        float matrix[16] = {};
+        const auto& rot = live.rotation;
+        collision_rot_axes(rot.pitch, rot.yaw, rot.roll, matrix, matrix + 4, matrix + 8);
+        const float scales[] = {live.scale * live.scale3d.x, live.scale * live.scale3d.y,
+                                live.scale * live.scale3d.z};
+        for (int col = 0; col < 3; ++col)
+            for (int row = 0; row < 3; ++row) matrix[4 * col + row] *= scales[col];
+        matrix[12] = live.location.x;
+        matrix[13] = live.location.y;
+        matrix[14] = live.location.z;
+        matrix[15] = 1.f;
         state = {};
         state.resolved = scene_binding_delta(binding.baked_actor, matrix, state.delta);
         valid = true;
@@ -222,6 +234,15 @@ void SceneBindingPlan::Target::update(const SceneBinding& binding, Object* a, Ob
 }
 
 const std::vector<SceneBindingState>& SceneBindingPlan::sync(World& w, const StreamingState* stream) {
+    sync_impl(w, stream, false);
+    return states_;
+}
+
+const std::vector<SceneBindingState>* SceneBindingPlan::sync_bound(World& w, const StreamingState* stream) {
+    return sync_impl(w, stream, true) ? &states_ : nullptr;
+}
+
+bool SceneBindingPlan::sync_impl(World& w, const StreamingState* stream, bool bound_only) {
     const auto& actors = w.actors();
     const uint64_t actor_rev = w.actor_list_revision();
     const auto revision = w.linker().binding_revision();
@@ -237,10 +258,12 @@ const std::vector<SceneBindingState>& SceneBindingPlan::sync(World& w, const Str
         Object* c = nullptr;
         if (reuse && target.mesh >= 0 && a && a->props && a->cls && a->cls->id == target.actor_class)
             std::memcpy(&c, a->props + target.mesh, sizeof c);
+        if (bound_only && (!reuse || target.mesh < 0)) return false;
         if (reuse && target.mesh < 0) c = mesh_component(a);
         if (!c || c->outer != a || !matches_path(c, target.component_path) ||
             (target.mesh >= 0 && (!c->cls || c->cls->id != target.component_class ||
                                  !a->outer || !a->outer->package))) {
+            if (bound_only) return false;
             target.mesh = -1;
             states_[i] = {};
             target.component_path.clear();
@@ -267,6 +290,6 @@ const std::vector<SceneBindingState>& SceneBindingPlan::sync(World& w, const Str
     }
     generation_ = w.generation();
     revision_ = revision;
-    return states_;
+    return true;
 }
 }

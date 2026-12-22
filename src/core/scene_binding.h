@@ -34,7 +34,12 @@ public:
     explicit SceneBindingPlan(const std::vector<SceneBinding>& bindings);
     const std::vector<SceneBindingState>& sync(World& world, const StreamingState* streaming);
 
+    // While character capture owns the property caches, only use bound
+    // fields. On a miss the caller must join and run sync on the game thread.
+    const std::vector<SceneBindingState>* sync_bound(World& world, const StreamingState* streaming);
+
 private:
+    bool sync_impl(World& world, const StreamingState* streaming, bool bound_only);
     struct Flag {
         int32_t offset = 0;
         uint32_t mask = 0;

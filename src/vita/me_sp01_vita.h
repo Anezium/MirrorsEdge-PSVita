@@ -22,6 +22,7 @@
 
 namespace amr::vita {
 struct FrameRecord;
+class FramePipeline;
 
 // Immutable inputs for one render dispatch. NPCs skin into their CPU cache
 // before upload. A null palette means the cache already holds this pose.
@@ -320,6 +321,8 @@ public:
     // world and streaming state, and validates the loaded binding count instead
     // of SP00's fixed 29-mover gate.
     const std::vector<SceneBindingState>& sync_bindings(SceneBindingPlan& plan);
+    const std::vector<SceneBindingState>* capture_snapshot(SceneBindingPlan& plan, FramePipeline& render,
+                                                           std::string& error, FrameRecord* cost);
     bool bindings_complete() const;
     Sp01RenderZone active_zone() const {
         return active_zone_ == 2 ? Sp01RenderZone::Zone2 : Sp01RenderZone::Zone0;
@@ -383,6 +386,7 @@ private:
     size_t stream_cursor_ = 0;
     std::function<void(const StreamingEvent&)> stream_observer_;
     double hud_ms_ = 0;
+    void count_bindings(const std::vector<SceneBindingState>& states);
     size_t mover_bindings_ = 0, resolved_movers_ = 0, visible_movers_ = 0;
     size_t zone_mover_bindings_ = 0, zone_resolved_movers_ = 0;
     SwapTiming swap_timing_;

@@ -7,6 +7,8 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "vita/me_sp01_vita.h"
+#include "vita/frame_pipeline.h"
+#include "vita/frame_probe.h"
 #include "vita/me_pad_replay.h"
 #include "vita/me_pad.h"
 #include "vita/scene_file.h"
@@ -154,6 +156,7 @@ int main(int argc, char** argv) {
     if (report && !out) return fail("script profile");
     script_profile::Session scripts(out.get());
     perf::exclusive_on = bool(out);
+    FramePipeline render(true);
     int frame = 0;
     std::puts("frame,tick_us,bind_us,capture_us,skin_us,skinned,uploaded,movers,hash");
     while (frame < limit) {
@@ -165,7 +168,12 @@ int main(int argc, char** argv) {
         const double start = us();
         if (!session.tick_pad(sample)) return fail("tick");
         const double tick = us();
-        const auto& states = session.sync_bindings(plan);
+        FrameRecord cost{};
+        const auto* snapshot = session.capture_snapshot(plan, render, error, &cost);
+        if (!snapshot) return fail("capture");
+        const auto& states = *snapshot;
+        const double captured = us();
+        const double bound = captured - (cost.player + cost.guards + cost.props + cost.weapons);
         const size_t movers = states.size();
         if (check) {
             const auto reference = sync_scene_bindings(bindings, world, &session.story().streaming->state());
@@ -180,9 +188,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        const double bound = us();
-        if (!session.capture_characters(error)) return fail("capture");
-        const double captured = us();
+        const double skin = us();
         if (!ch.skin_multi(slot.arms.data(), slot.legs.data(), slots[0].outputs.data(),
                            slot.outputs.size(), &retained, slots[1].outputs.data())) return fail("skin");
         const double end = us();
@@ -220,7 +226,7 @@ int main(int argc, char** argv) {
         mix(&vel, 12);
         mix(&steps, 8);
         std::printf("%d,%.2f,%.2f,%.2f,%.2f,%zu,%zu,%zu,%016llx\n", ++frame, tick - start,
-                    bound - tick, captured - bound, end - captured, ch.last_npc_skin_vertices(),
+                    bound - tick, captured - bound, end - skin, ch.last_npc_skin_vertices(),
                     ch.last_npc_upload_vertices(), movers, static_cast<unsigned long long>(hash));
     }
     perf::exclusive_on = false;

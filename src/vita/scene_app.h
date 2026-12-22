@@ -35,6 +35,8 @@ class SceneFramePipeline {
     bool hold_first_;
 public:
     SceneFramePipeline(bool threaded, bool hold_first) : owner_(threaded), hold_first_(hold_first) {}
+    // Snapshot work must not consume the delayed first draw.
+    FramePipeline& snapshot_lane() { return owner_; }
     void submit(std::function<void()> draw) {
         if (std::exchange(hold_first_, false)) pending_ = std::move(draw);
         else owner_.submit(std::move(draw));
