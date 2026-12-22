@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "deploy"))
+import accept  # noqa: E402
 import install  # noqa: E402
 import release  # noqa: E402
 
@@ -184,6 +185,46 @@ class Deploy(unittest.TestCase):
         self.ftp.files["ux0:/app/X/eboot.bin"] = b"xyz"
         with self.assertRaisesRegex(release.Refused, "executable"):
             install.verify(self.console(), self.config)
+
+    def play(self, folder, build, **fps):
+        logs = self.root / folder
+        logs.mkdir(exist_ok=True)
+        for route, speed in fps.items():
+            (logs / (route.replace("_", "~") + ".log")).write_text(
+                f"build receipt: {build}\nscene frames 900 in 30 s, frame ms p99 40.0 max 50, {speed} fps\n")
+        return logs
+
+    def accept(self, logs, first=None):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return accept.accept(self.config, logs, first)
+
+    def test_a_slower_build_is_not_accepted(self):
+        self.config["accepted"] = (self.root / "accepted").as_posix()
+        one = self.release()["id"]
+        logs = self.play("one", one, roof=30, plaza=29)
+        with self.assertRaisesRegex(release.Refused, "--first"):
+            self.accept(logs)
+        self.accept(logs, "first build with a receipt")
+        self.commit("two")
+        two = self.release()["id"]
+        with self.assertRaisesRegex(release.Refused, "not a log of release"):
+            self.accept(logs)
+        with self.assertRaisesRegex(release.Refused, "plaza: route not played"):
+            self.accept(self.play("short", two, roof=30))
+        with self.assertRaisesRegex(release.Refused, "roof: fps 30 -> 28"):
+            self.accept(self.play("slow", two, roof=28, plaza=29))
+        # One bad pass of three is noise. The refused builds did not replace the reference.
+        done = self.accept(self.play("good", two, roof=30, roof_2=25, roof_3=30, plaza=29))
+        self.assertEqual(done["reference"], one)
+        self.assertEqual((self.root / "accepted/current").read_text(), two)
+
+    def test_an_actor_that_is_not_drawn_is_never_accepted(self):
+        self.config["accepted"] = (self.root / "accepted").as_posix()
+        logs = self.play("one", self.release()["id"], roof=30)
+        with open(logs / "roof.log", "a") as f:
+            f.write("SP01 cast not drawn: Office_Paper\n")
+        with self.assertRaisesRegex(release.Refused, "not drawn"):
+            self.accept(logs, "first")
 
 
 if __name__ == "__main__":

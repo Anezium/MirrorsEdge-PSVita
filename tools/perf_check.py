@@ -2,13 +2,14 @@
 
     python perf_check.py <logs of the reference build> <logs of the new build>
 
-Each folder holds one console log per route, named <route>.log. Exit code 1
-means the new build is slower, uses more memory, skipped an actor or missed a
-route. Exit code 2 is an input error. A single slow run may be noise: run the
+Each folder holds the console logs, named <route>.log, or <route>~<n>.log for
+more passes of the same route, whose median counts. Exit code 1 means the new
+build is slower, uses more memory, skipped an actor or missed a route. Exit code 2 is an input error. A single slow run may be noise: run the
 route again before calling it a regression, and keep the reason either way.
 """
 import argparse
 import re
+import statistics
 import sys
 from pathlib import Path
 
@@ -33,6 +34,37 @@ def read(path):
     return out
 
 
+def routes(folder):
+    """The median of the passes of each route, and every bad line of any pass."""
+    passes = {}
+    for path in sorted(folder.glob("*.log")):
+        run = read(path)
+        if run["fps"] is not None or run["bad"]:
+            passes.setdefault(path.stem.partition("~")[0], []).append(run)
+    out = {}
+    for route, runs in passes.items():
+        out[route] = {"bad": [b for run in runs for b in run["bad"]], "passes": len(runs)}
+        for name in MEASURES:
+            values = [run[name] for run in runs if run[name] is not None]
+            out[route][name] = statistics.median(values) if values else None
+    return out
+
+
+def check(reference, new):
+    """Problems, and the lines of the report, for two results of routes()."""
+    red, lines = [], []
+    for route, old in reference.items():
+        if old["fps"] is None:
+            continue
+        if route not in new:
+            red.append(f"{route}: route not played")
+            continue
+        r, more = compare(route, old, new[route])
+        red += r
+        lines += more
+    return red, lines
+
+
 def compare(route, old, new):
     red, lines = [f"{route}: {b}" for b in new["bad"]], []
     for name, (_, more, allowed, unit) in MEASURES.items():
@@ -55,22 +87,15 @@ def main(argv=None):
     p.add_argument("reference", type=Path)
     p.add_argument("new", type=Path)
     a = p.parse_args(argv)
-    routes = sorted(f for f in a.reference.glob("*.log") if read(f)["fps"] is not None) if a.reference.is_dir() else []
-    if not routes or not a.new.is_dir():
+    old = routes(a.reference) if a.reference.is_dir() else {}
+    if not old or not a.new.is_dir():
         print("error: no route log to compare", file=sys.stderr)
         return 2
-    red = []
-    for old in routes:
-        new = a.new / old.name
-        if not new.is_file():
-            red.append(f"{old.stem}: route not played")
-            continue
-        r, lines = compare(old.stem, read(old), read(new))
-        red += r
-        print("\n".join(lines))
+    red, lines = check(old, routes(a.new))
+    print("\n".join(lines))
     for line in red:
         print("RED", line)
-    print(f"{len(routes)} routes, {len(red)} red")
+    print(f"{len(old)} routes, {len(red)} red")
     return 1 if red else 0
 
 

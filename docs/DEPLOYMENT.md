@@ -5,7 +5,7 @@
 1. `git archive` of the commit; a working copy is never used.
 2. The build steps, the cook, the pack. The first failure stops the run. The cook is skipped when
    its tools, recipe and inputs are the same and its files are untouched.
-3. The gates, on the host: unit tests, retail-data tests, cook check, presence check.
+3. The gates, on the host: unit tests, retail-data tests, cook check, presence check, image check.
 4. The receipt, only if everything is green: commit, hash of each cook tool, results, hash of the
    manifest of every file.
 
@@ -16,6 +16,11 @@ without one holds an unfinished install and a second `install` completes it. The
 receipt id at the start of `boot.log`, which ties each log to a commit. `verify` checks that the
 console holds the release, for example after another build was measured. `--override REASON`
 installs without a receipt and keeps the reason on the console.
+
+`tools/deploy/accept.py CONFIG LOGS` is the last gate, for what only the console can measure. It takes
+the logs of the routes, refuses a log of another build, and compares speed, boot time, memory and
+missing actors with the last accepted release (`tools/perf_check.py`). An accepted release becomes the
+next reference. A pull request into main names the accepted receipt.
 
 The configuration is a JSON file outside the repository, since it names private paths:
 
@@ -28,6 +33,7 @@ The configuration is a JSON file outside the repository, since it names private 
 | `pack` | bash command that completes `out` |
 | `host`, `port`, `data`, `app` | console address and folders |
 | `protect` | folders under `data` that must not change, such as `save` |
+| `accepted` | folder of the accepted releases and their logs |
 | `host_only`, `once` | endings that stay on the host; patterns sent once when zones share a file |
 | `guard` | command that must succeed before anything is written to the console |
 
