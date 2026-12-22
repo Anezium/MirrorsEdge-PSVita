@@ -2565,3 +2565,59 @@ TEST(me_sp01_patrol_disarm_fire_and_drop) {
         patrol_weapon_run(data, stage, hz, 13, "RightUpLeg", 90, 10, false);
     }
 }
+
+// A SWAT bot at After_Office throws a grenade on its own while the player
+// stands still. ThrowGrenade is latent: the bot must wait for its animation,
+// release the grenade and go back to the fight, and the game must go on.
+TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    amr::vita::Sp01VitaOptions opt;
+    opt.chapter = "SP01b";
+    opt.language = "FRA";
+    opt.root = data;
+    opt.stage = stage;
+    amr::vita::Sp01VitaSession session;
+    std::string why;
+    if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("After_Office", why))
+        throw std::runtime_error("After_Office: " + why);
+    if (session.pending_zone_swap()) {
+        const int zone = session.target_zone_index();
+        std::vector<SceneBinding> bindings;
+        if (!load_scene_bindings(session.zone_scene_path(zone), &bindings, &why) ||
+            !session.commit_zone_swap(zone, SceneBindingPlan(bindings), why))
+            throw std::runtime_error(why);
+    }
+    auto& w = session.story().scene.world;
+    PadSample idle{};
+    idle.dt = 1.f / 30;
+    int entered = -1, left = -1, thrown = -1;
+    Object* thrower = nullptr;
+    for (int tick = 0; tick < 60 * 30 && (left < 0 || tick < left + 5 * 30); ++tick) {
+        if (!session.tick_pad(idle)) {
+            PlayerCameraPOV view;
+            session.player_view(view, why);
+            throw std::runtime_error("game stopped at tick " + std::to_string(tick) + ": " + why);
+        }
+        auto throwing = [&](Object* bot) {
+            const auto* state = w.script_state(bot);
+            return state && state->node && state->latent_id == 3056;
+        };
+        for (auto* actor : w.actors()) {
+            if (!w.is_live(actor)) continue;
+            if (!thrower && apt::is_a(actor, "TdAIController") && throwing(actor)) { thrower = actor; entered = tick; }
+            if (thrown < 0 && apt::is_a(actor, "TdProj_Grenade")) thrown = tick;
+        }
+        if (thrower && left < 0 && !throwing(thrower)) left = tick;
+    }
+    std::printf("    grenade: wait from tick %d to %d, released at %d\n", entered, left, thrown);
+    CHECK(entered >= 0);
+    CHECK(thrown > entered && left > thrown);
+    CHECK(left - entered < 10 * 30);
+    for (const auto& e : w.event_errors()) std::printf("    event %s\n", e.first.c_str());
+    for (const auto& n : w.vm().missing_natives()) std::printf("    missing %s\n", n.c_str());
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}

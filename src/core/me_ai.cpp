@@ -421,6 +421,29 @@ void me_tick_bot_sight(World& w, Object* bot) {
     }
 }
 
+namespace {
+
+// ThrowGrenade(): latent (PC 0x011ae080 -> 0x011e7d30, poll 0x011e7d40 / 3056).
+// The poll only asks GrenadeController.ThrowGrenadeTick, which turns the bot,
+// plays the throw animation and returns true once it has ended.
+void td_throw_grenade(Vm& vm, Frame& f, Object* bot, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto& sf = vm.state_of(bot);
+    sf.latent_id = 3056;
+    sf.latent = [&w, bot](float) {
+        bool done = false;
+        const bool ran = w.event_parms(w.get_object(bot, "GrenadeController"), "ThrowGrenadeTick", {},
+            [&](Function* fn, const uint8_t* parms) {
+                if (auto* p = fn->return_prop) done = bool_get(p, parms + p->offset);
+            });
+        // Without a controller, or after a script error, the bot must not wait forever.
+        return done || !ran;
+    };
+}
+
+}  // namespace
+
 void register_me_ai_natives(Vm& vm) {
     register_me_path_natives(vm);
     const struct { const char* path; NativeFn fn; } entries[] = {
@@ -430,6 +453,7 @@ void register_me_ai_natives(Vm& vm) {
         {"TdGame.TdBotPawn.CheckForProximityShots", td_proximity_shots},
         {"TdGame.TdPathLimits.Contains", td_path_limits_contains},
         {"TdGame.TdAIController.ClosestFriend", td_closest_friend},
+        {"TdGame.TdAIController.ThrowGrenade", td_throw_grenade},
         {"TdGame.TdAIController.OkToLaySuppressionFire", td_suppression},
         {"TdGame.TdAIController.FindGoodFiringPosition", td_firing_position},
         {"TdGame.TdAIController.SelectAdvancePoint", td_select_advance_point},
