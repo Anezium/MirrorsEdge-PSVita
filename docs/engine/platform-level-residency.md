@@ -61,6 +61,8 @@ visibility-only changes. All three regressions failed on bd482e6d. The fixed pat
 drawing the current level, avoid repeated I/O, retry the required level and reject an incomplete
 required read. A hidden owner must yield its slot and remain eligible for a later prediction.
 
+The [release recipe](../DEPLOYMENT.md) runs the full source check before issuing a
+receipt and again before installation. It also checks a cached cook and an override.
 Use a fresh sublevel cook of the same Flight stage. Set ME_FLIGHT_STAGE to the chapter
 directory. Include the route that misses both 2210 and 2214 in the first overlap row.
 Without it the welded layout ran out of contiguous space for Plaza art on one route.

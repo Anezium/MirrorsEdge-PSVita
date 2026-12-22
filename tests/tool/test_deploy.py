@@ -105,6 +105,61 @@ class Deploy(unittest.TestCase):
             if not kw:
                 install.verify(self.console(), self.config)
 
+    def flight(self):
+        checker = self.root / "repo/checker"
+        checker.write_text("""#!/bin/bash
+set -eu
+test "$1" = --check && test "$3" = --stage && test "$4" = SP01b || exit 2
+echo checked >> "$(dirname "$0")/checks"
+cmp "$2" "$5/E0/scene/Escape_p.vsc"
+""", encoding="utf-8")
+        self.commit()
+        self.config["build"][0]["run"] += (
+            '; cp "$SRC/checker" "$WORK/me_stream_pack"; chmod +x "$WORK/me_stream_pack"')
+        self.config["cook"]["tools"].append((self.root / "work/me_stream_pack").as_posix())
+        self.config["pack"] += ('; mkdir -p "$OUT/sp01b/E0/scene"; echo a > "$OUT/sp01b/E0/scene/Escape_p.vsc"; '
+                                'echo a > "$OUT/sp01b/levels.vlp"')
+
+    def test_flight_pack_is_checked_before_receipt_and_again_before_install(self):
+        self.flight()
+        self.release()
+        self.release()  # cached cook
+        self.install()
+        checks = self.root / "work/checks"
+        self.assertEqual(len(checks.read_text(encoding="utf-8").splitlines()), 4)
+        self.ftp.writes.clear()
+        (self.root / "out/sp01b/E0/scene/Escape_p.vsc").write_bytes(b"stale")
+        with self.assertRaisesRegex(release.Refused, "level pack check failed"):
+            self.install(override="without a receipt")
+        self.assertEqual(self.ftp.writes, [])
+        self.config["pack"] += '; echo stale > "$OUT/sp01b/levels.vlp"'
+        with self.assertRaisesRegex(release.Refused, "level pack check failed"):
+            self.release()
+        self.assertFalse((self.root / "work/receipt.json").exists())
+
+    def test_flight_checker_and_files_are_required(self):
+        self.flight()
+        self.release()
+        self.config["host_only"].append(".vsc")
+        with self.assertRaisesRegex(release.Refused, "would omit"):
+            self.install()
+        tool = self.root / "work/me_stream_pack"
+        tool.write_bytes(b"other")
+        with self.assertRaisesRegex(release.Refused, "differs from"):
+            self.install()
+        tool.unlink()
+        with self.assertRaisesRegex(release.Refused, "cook.tools"):
+            self.install(override="try without tool")
+        self.assertEqual(self.ftp.writes, [])
+
+    def test_zone_install_does_not_leave_an_unlisted_pack_active(self):
+        self.release()
+        self.ftp.folders.add("ux0:/data/me/sp01b")
+        self.ftp.files["ux0:/data/me/sp01b/levels.vlp"] = b"old"
+        with self.assertRaisesRegex(release.Refused, "would remain"):
+            self.install()
+        self.assertEqual(self.ftp.writes, [])
+
     def test_install_sends_the_difference_and_leaves_the_saves(self):
         self.release()
         self.install()

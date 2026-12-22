@@ -28,7 +28,8 @@ import sys
 import time
 from pathlib import Path
 
-from release import MANIFEST, RECEIPT, Refused, digests, identity, manifest_text, parse_manifest
+from release import (FLIGHT_PACK, MANIFEST, RECEIPT, Refused, check_level_pack, digests, identity,
+                     manifest_text, parse_manifest)
 
 EBOOT = "eboot.bin"
 
@@ -136,6 +137,13 @@ def load(config, override=""):
             raise Refused("the receipt was edited")
         if receipt["manifest_sha256"] != sha:
             raise Refused("the files are not the ones of the receipt")
+    check_level_pack(config, files, receipt)
+    if FLIGHT_PACK in files:
+        sent = set(shipped(files, config))
+        for name in files:
+            if name == FLIGHT_PACK or (name.startswith("sp01b/E") and name.endswith((".vsc", ".vsc.vsl"))):
+                if name not in sent:
+                    raise Refused("install would omit " + name)
     return out, files, text, receipt
 
 
@@ -172,7 +180,14 @@ def console_state(console):
     return parse_manifest(text.decode()), receipt
 
 
+def check_existing_pack(console, files):
+    # The game discovers a pack by its filename, even outside the manifest.
+    if FLIGHT_PACK not in files and console.size(FLIGHT_PACK) is not None:
+        raise Refused("a previous sp01b/levels.vlp would remain installed")
+
+
 def difference(console, out, files, config):
+    check_existing_pack(console, files)
     there, receipt = console_state(console)
     todo = [k for k in shipped(files, config) if
             there.get(k) != files[k] or console.size(k) != (out / k).stat().st_size]
@@ -238,6 +253,7 @@ def read_back(console, out, files, config):
 
 def adopt(console, config):
     out, files, text, receipt = load(config)
+    check_existing_pack(console, files)
     before = protected(console, config)
     read_back(console, out, files, config)
     if protected(console, config) != before:

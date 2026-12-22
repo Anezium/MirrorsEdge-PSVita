@@ -46,7 +46,31 @@ The configuration is a JSON file outside the repository, since it names private 
 | `host_only`, `once` | endings that stay on the host; patterns sent once when zones share a file |
 | `guard` | command that must succeed before anything is written to the console |
 
-Tests: `python tests/tool/test_deploy.py`.
+### Flight display packs
+
+Build the scene and stream tools under $WORK/host from the exported tree. Include
+me_stream_cook and me_stream_pack in cook.tools alongside the scene tools. For the
+Flight part of the cook use all nine restores, including E1. Set T to the legacy
+input and start with fresh output. Preserve the existing audio and character steps.
+
+    "$WORK/host/me_sp01_cook" "$T" "$OUT" --chapter sp01b --set E0,E1,E2,E3,E4,E5,E6,E7,E8 --shared-textures --only boot,collision,scene
+
+After assembling the stage, finish the pack command with
+
+    bash "$SRC/tools/deploy/pack_flight.sh" "$WORK/host" "$OUT/sp01b"
+
+This runs the [sublevel cook and overlap recipe](engine/platform-level-residency.md)
+in temporary storage and checks the resulting pack before replacing levels.vlp.
+For a release containing sp01b/levels.vlp, release.py and install.py both run
+
+    "$WORK/host/me_stream_pack" --check "$OUT/sp01b/levels.vlp" --stage SP01b "$OUT/sp01b" --cap 83886080
+
+This hashes each installed VSC even on a cached cook and under --override. A
+failure prevents a new receipt or any upload. Keep the pack and its VSC and VSL
+files together in the install. A zone-only install refuses to leave a previous
+pack active. It never removes such a file automatically.
+
+Run the deployment tests with python tests/tool/test_deploy.py.
 
 # Offline data staging and preflight
 
