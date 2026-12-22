@@ -160,6 +160,9 @@ line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
 
 ## Tick table
 
+Set `ME_ROUTE_SEED=N` to seed the random numbers before the first tick. A route has to pass on several seeds:
+the guards act otherwise on each.
+
 Set `ME_ROUTE_TICKS=1` to write `TABLE.ticks.csv` beside the run table: place, velocity, view, field of view,
 movement state and pad of every tick. The columns shared with the PC recorder have its names, so
 `tools/pc_oracle/diff.py` compares the two.
