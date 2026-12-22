@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -36,6 +37,8 @@ public:
     // normal loader open the asset. A successful transfer consumes the entry.
     bool take(const std::string& path, uint32_t bytes, std::vector<uint8_t>& output);
     void discard();
+    // Gives back the waves that nobody took and that `keep` refuses.
+    size_t release(const std::function<bool(const AudioAsset&)>& keep);
     bool finished() const;
     std::string summary() const;
 

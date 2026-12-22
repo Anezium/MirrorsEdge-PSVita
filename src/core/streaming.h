@@ -236,6 +236,9 @@ public:
         std::function<void(const Levels&)> prepare, finish, discard;
     };
     void set_arrival_hooks(ArrivalHooks hooks) { arrivals_ = std::move(hooks); }
+    // Runs once per visit in which a level left, after its collection and
+    // before anything arrives: the game can free what only that level used.
+    void set_unloaded_hook(std::function<void()> hook) { unloaded_ = std::move(hook); }
     bool aborted() const { return aborted_; }
     bool arrivals_idle() const {
         return !updating_ && !draining_ && !committing_ && tickets_.empty() &&
@@ -306,6 +309,7 @@ private:
         std::unique_ptr<Package> package;
     };
     ArrivalHooks arrivals_;
+    std::function<void()> unloaded_;
     uint64_t arrival_revision_ = 0;
     std::vector<Ticket> tickets_;
     struct CallbackRequest {

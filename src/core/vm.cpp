@@ -2702,6 +2702,30 @@ void Vm::invalidate_unload_caches() {
     length_inner_ = nullptr;
 }
 
+void Vm::visit_latent_objects(const Object* o, const std::function<void(Object*)>& visit) const {
+    for (const auto* frame = o->state; frame; frame = frame->next_owner)
+        if (frame->latent)
+            for (auto* held : frame->latent_objects) if (held) visit(held);
+}
+
+void Vm::free_objects(const std::unordered_set<Object*>& removed) {
+    for (const auto& entry : unload_listeners_) entry.second(removed);
+    for (Object* o : removed) forget_state(o);
+    prop_addr = nullptr; prop = nullptr; prop_object = nullptr;
+    length_target_ = nullptr;
+    length_inner_ = nullptr;
+    created_.erase(std::remove_if(created_.begin(), created_.end(), [&](const auto& o) {
+        if (!removed.count(o.get())) return false;
+        if (o->props) {
+            struct_destroy(o->cls, o->props);
+            std::free(o->props);
+            o->props = nullptr;
+            o->props_size = 0;
+        }
+        return true;
+    }), created_.end());
+}
+
 std::unordered_set<Object*> Vm::unload_objects(const std::unordered_set<Object*>& exports) {
     auto removed = unload_candidates(exports);
     for (const auto& entry : unload_listeners_) entry.second(removed);

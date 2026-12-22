@@ -9,6 +9,8 @@
 #include <fstream>
 #include <stdexcept>
 #include <sstream>
+#include <map>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -3497,6 +3499,263 @@ TEST(me_flight_lift_button_works_after_a_death_and_leads_to_the_plaza) {
         CHECK(streaming.level_visible("Escape_Plaza") && !streaming.level_loaded("Escape_St1"));
         CHECK(!streaming.stats().failed);
     });
+}
+
+namespace {
+
+Object* office_actor(World& w) {
+    for (Object* a : w.actors())
+        if (a && a->package && a->package->name() == "Escape_Off_Spt") return a;
+    throw std::runtime_error("no actor in the office");
+}
+
+Object* spawn_actor(World& w, const char* cls, Object* owner = nullptr) {
+    std::string why;
+    if (auto* a = w.spawn(w.linker().find_class(cls), owner, Name{}, {}, {}, nullptr, &why)) return a;
+    throw std::runtime_error("spawn: " + why);
+}
+
+// By name: a freed address can serve again.
+bool script_made(Sp01VitaSession& session, Name name) {
+    bool found = false;
+    session.runtime().vm->for_each_created([&](Object& o) { found |= o.name == name && o.outer && o.outer->cls &&
+        names().str(o.outer->cls->name) == "Level"; });
+    return found;
+}
+
+void die_once(Sp01VitaSession& session) {
+    CHECK(session.story().reload_last_checkpoint());
+    for (int tick = 0; tick < 5; ++tick) idle_tick(session, tick);
+}
+
+// What script made and still holds, and the actors that are alive.
+struct ScriptObjects {
+    size_t objects = 0, bytes = 0, actors = 0;
+    std::map<std::string, int> classes;
+    ScriptObjects(World& w, Vm& vm) : actors(w.actors().size()) {
+        vm.for_each_created([&](Object& o) {
+            ++objects;
+            bytes += sizeof o + size_t(o.props_size);
+            ++classes[o.cls->path()];
+        });
+    }
+    void print(const std::string& where) const {
+        std::printf("    %s: %zu actors, %zu script objects, %zu bytes\n", where.c_str(), actors, objects, bytes);
+    }
+};
+
+// The original keeps a few small actors that nobody destroys: the emitter for
+// slides of each pawn that ended, the AI teams of each start, and components
+// that script made in the persistent level. Everything else must stay flat; a
+// fight differs a little from one life to the next.
+void check_flat(const ScriptObjects& first, const ScriptObjects& last, size_t bytes) {
+    static const std::set<std::string> kept = {
+        "TdGame.TdEmitter", "Engine.ParticleSystemComponent", "Engine.SpriteComponent", "Engine.ArrowComponent",
+        "TdGame.AITeam", "TdGame.TdParticleSystemComponent"};
+    for (const auto& [name, count] : last.classes) {
+        const auto it = first.classes.find(name);
+        const int before = it == first.classes.end() ? 0 : it->second;
+        if (count <= before) continue;
+        std::printf("      %s: %d, then %d\n", name.c_str(), before, count);
+        if (!kept.count(name)) CHECK(count <= before + before / 20 + 1);
+    }
+    CHECK(last.actors <= first.actors + first.actors / 50);
+    CHECK(last.bytes <= first.bytes + bytes);
+}
+
+}  // namespace
+
+// What script makes for an actor of a level leaves with that level, without a
+// call to script.
+TEST(me_flight_spawned_actors_leave_with_their_level) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    Object* owner = office_actor(w);
+    Object* global = spawn_actor(w, "Engine.TeamInfo");
+    Object* local = spawn_actor(w, "Engine.TeamInfo", owner);
+    Object* child = spawn_actor(w, "Engine.TeamInfo", local);
+    CHECK(global->outer == w.world_info()->outer);
+    CHECK(local->outer == owner->outer && child->outer == owner->outer);
+    w.set_object(global, "Instigator", local);
+    // Controller.Destroyed ends its PlayerReplicationInfo.
+    Object* controller = spawn_actor(w, "Engine.AIController", owner);
+    Object* info = spawn_actor(w, "Engine.PlayerReplicationInfo");
+    w.set_object(controller, "PlayerReplicationInfo", info);
+    CHECK(controller->outer == owner->outer);
+    for (int tick = 0; tick < 5; ++tick) idle_tick(session, tick);
+    const Name made[] = {local->name, child->name, controller->name};
+    for (const auto& name : made) CHECK(script_made(session, name));
+    CHECK(w.get_object(global, "Instigator") == local);
+    die_once(session);
+    for (const auto& name : made) CHECK(!script_made(session, name));
+    CHECK(w.is_live(global) && !w.get_object(global, "Instigator"));
+    CHECK(w.is_live(info));
+    check_no_script_gap(w);
+}
+
+// A destroyed actor goes at the next collection of a level: its references
+// are None in a property, an array and a delegate. A part that something
+// alive still uses keeps it.
+TEST(me_flight_destroyed_actors_go_with_the_next_level) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    auto& vm = *session.runtime().vm;
+    const auto team = [&] { return spawn_actor(w, "Engine.TeamInfo"); };
+    Object *live = team(), *ended = team(), *used = team(), *user = team();
+    // An object of the first class that has such a property.
+    const auto holder = [&](PropKind kind) -> uint8_t* {
+        const auto* actor = w.linker().find_class("Engine.Actor");
+        for (Object* o : w.linker().objects()) {
+            if (!o || o->kind != ObjKind::Class || o->is_a(actor)) continue;
+            auto* c = static_cast<Class*>(o);
+            for (auto* p : c->all_props)
+                if (p->pk == kind && (kind != PropKind::Array || (prop_inner(p) && prop_inner(p)->pk == PropKind::Object)))
+                    return vm.new_object(c, live, Name{})->props + p->offset;
+        }
+        throw std::runtime_error("no class with such a property");
+    };
+    w.set_object(live, "Instigator", ended);
+    auto& list = *reinterpret_cast<ScriptArray*>(holder(PropKind::Array));
+    array_resize(list, 2, sizeof(Object*));
+    auto** items = static_cast<Object**>(list.data);
+    items[0] = ended;
+    items[1] = live;
+    auto& callback = *reinterpret_cast<ScriptDelegate*>(holder(PropKind::Delegate));
+    callback = {ended, names().make("Reset")};
+    Object* part = vm.new_object(used->cls, used, Name{});
+    w.set_object(user, "Instigator", part);
+    CHECK(w.destroy(ended) && w.destroy(used));
+    for (int tick = 0; tick < 5; ++tick) idle_tick(session, tick);
+    const Name gone = ended->name, held = used->name;
+    CHECK(script_made(session, gone) && script_made(session, held));
+    CHECK(w.get_object(live, "Instigator") == ended && items[0] == ended && callback.object == ended);
+
+    die_once(session);
+    CHECK(!script_made(session, gone));
+    CHECK(!w.get_object(live, "Instigator"));
+    CHECK(list.num == 2 && !items[0] && items[1] == live);
+    CHECK(!callback.object && callback.function == Name{});
+    CHECK(script_made(session, held) && w.get_object(user, "Instigator") == part && part->outer == used);
+    w.set_object(user, "Instigator", nullptr);
+    die_once(session);
+    CHECK(!script_made(session, held) && w.is_live(live) && w.is_live(user));
+    check_no_script_gap(w);
+}
+
+// The sounds of a zone leave with it. When the player goes back, the first
+// play reads each one again, as on the first visit.
+TEST(me_flight_sounds_of_a_zone_leave_and_come_back) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto* mix = audio_instance(*session.runtime().vm);
+    if (!mix || !mix->ready()) throw std::runtime_error("Flight mixer");
+    const auto read = [&] {
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!mix->mixer().prefetch_finished() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(mix->mixer().prefetch_finished());
+        return mix->mixer().encoded_bytes();
+    };
+    const auto go = [&](const std::string& point) {
+        std::string why;
+        if (!session.resume_checkpoint(point, why)) throw std::runtime_error(point + ": " + why);
+        take_zone_swap(session, point);
+        const auto bytes = read();
+        for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+        std::printf("    %s: %zu bytes of sound, %d reads outside the plan\n", point.c_str(), bytes,
+                    mix->stats().bank_fallback_reads);
+        return bytes;
+    };
+    const char* const ding = "Escape_Off_Spt.A_SP01B.Arriving_Elevators.Ding";
+    const auto play = [&] {
+        auto* cue = mix->find_cue(ding);
+        if (!cue) throw std::runtime_error("missing cue");
+        const int reads = mix->stats().bank_fallback_reads;
+        CHECK(mix->play_director_cue(cue, 1.f, 1.f) != 0);
+        return mix->stats().bank_fallback_reads - reads;
+    };
+    go("Office");
+    play();
+    CHECK_EQ(play(), 0);
+    const auto office = mix->mixer().encoded_bytes();
+    const auto avenue = go("Avenue");
+    CHECK(!mix->find_cue(ding));
+    // A voice that still played at the unload kept its wave until now.
+    const std::unordered_set<std::string> left = {"Escape_Off_Spt", "Escape_Off_Aud"};
+    CHECK(mix->release_waves(left) < 1024 * 1024);
+    CHECK_EQ(mix->release_waves(left), 0u);
+    CHECK_EQ(mix->release_waves({"Edge_SB01_Mus"}), 0u);  // still loaded
+    const int reads = mix->stats().bank_fallback_reads;
+    go("Office");
+    play();
+    CHECK(mix->stats().bank_fallback_reads > reads);
+    CHECK_EQ(play(), 0);
+    CHECK(mix->mixer().encoded_bytes() <= office + office / 10);
+    CHECK(avenue <= AudioPrefetch::kMaxBankWarm);
+    CHECK_EQ(mix->stats().errors, 0);
+    check_no_script_gap(session.story().scene.world);
+}
+
+// The levels with scripts load again after each death. The pawn that died,
+// the policemen, and the emitters and timers of these levels must go.
+TEST(me_flight_ten_deaths_keep_nothing) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    std::vector<ScriptObjects> after;
+    for (int death = 0; death < 10; ++death) {
+        for (int tick = 0; tick < 90; ++tick) idle_tick(session, tick);
+        CHECK(session.story().reload_last_checkpoint());
+        for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+        after.emplace_back(w, *session.runtime().vm);
+        after.back().print("death " + std::to_string(death + 1));
+    }
+    // A dead pawn is 0.2 MB and one more loop of wind.
+    check_flat(after[1], after.back(), 8 * 4096);
+    check_no_script_gap(w);
+}
+
+// The same zones again, in one session, end at the same size.
+TEST(me_flight_three_passes_keep_nothing) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    auto& w = session.story().scene.world;
+    std::vector<ScriptObjects> after;
+    for (int pass = 0; pass < 3; ++pass) {
+        for (const auto& point : campaign::chapter_for_id("SP01b")->checkpoints) {
+            if (point.name == "ChaseFlyby") continue;
+            std::string why;
+            if (!session.resume_checkpoint(point.name, why)) throw std::runtime_error(point.name + ": " + why);
+            take_zone_swap(session, point.name);
+            for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+        }
+        after.emplace_back(w, *session.runtime().vm);
+        after.back().print("pass " + std::to_string(pass + 1));
+    }
+    check_flat(after[1], after[2], 128 * 1024);
+    check_no_script_gap(w);
 }
 
 // A policeman stands between the player and the button. The movement trace

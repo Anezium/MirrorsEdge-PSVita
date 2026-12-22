@@ -223,6 +223,9 @@ public:
     // Clears the objects in `removed`. Returns true when the player lost its
     // engine object, controller or input, so the world must drop it.
     bool forget_unloaded_objects(const std::unordered_set<Object*>& removed);
+    void visit_objects(const std::function<void(Object*)>& visit) const {
+        for (auto* o : {object_, controller_, input_, camera_}) if (o) visit(o);
+    }
     int ticks() const { return ticks_; }
 
     // Raw input axes as the input device writes them before PlayerInput runs:

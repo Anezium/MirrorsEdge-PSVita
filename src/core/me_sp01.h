@@ -4,6 +4,7 @@
 #include <iosfwd>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -105,8 +106,11 @@ private:
     bool reload_script_levels(std::string& error);
     // Startup and Continue run ResetLevel on levels that have just arrived.
     bool script_levels_fresh_ = false;
+    bool reloading_scripts_ = false;
+    std::unordered_set<std::string> left_;  // packages of the levels that left
     void tutorial_action(Object* op, int input);
     void stream_changed(const StreamingEvent& change);
+    void levels_left();
     void publish_level(const std::string& name);
     void prepare_arrivals(const Levels& levels);
     void select_checkpoint(Object* start);
