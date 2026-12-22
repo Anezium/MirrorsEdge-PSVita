@@ -82,9 +82,9 @@ std::string me_weapon_file(Object* asset, const std::string& dir) {
 }
 
 bool load_me_weapon_mesh(World& w, Object* asset, const std::string& dir,
-                         AliceMesh& mesh, std::string& error) {
+                         AliceMesh& mesh, std::string& error, SkinLayout layout) {
     const auto file = me_weapon_file(asset, dir);
-    if (!load_alice_mesh(file, &mesh, &error, BindNormals::Authored)) return false;
+    if (!load_alice_mesh(file, &mesh, &error, BindNormals::Authored, layout)) return false;
     for (const auto& texture : mesh.textures) {
         VitaTextureChain chain;
         if (!scan_vita_texture_chain(dir + "/" + texture + ".vtex", &chain, &error)) return false;
@@ -181,6 +181,12 @@ Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& bo
 }
 
 void MeWeaponPose::prepare(const AliceMesh& mesh) {
+    if (!mesh.lines.empty()) {
+        bones.build(pose.size(), [&](size_t i) {
+            return mat4_mul(placement, mat4_mul(mat4_from_xform(pose[i]), mesh.bones[i].inv_bind));
+        });
+        return;
+    }
     build_palette(mesh, pose, placement, palette, normals);
 }
 

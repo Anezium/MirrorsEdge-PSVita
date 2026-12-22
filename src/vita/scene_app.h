@@ -71,6 +71,7 @@ struct SceneAppOptions {
     bool serial_lanes = false;
     bool snapshot_serial = false;
     bool skin_copy = false;
+    bool serial_list = false;  // build the scenery list after the skin
     MeHud* me_hud = nullptr;
     class MeAudioBridge* me_audio = nullptr;
     MeHudAction* me_exit_action = nullptr;

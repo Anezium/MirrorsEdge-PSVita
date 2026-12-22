@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "vita/alice_file.h"
+#include "vita/skin_kernel.h"
 #include "vita/skin_workers.h"
 
 namespace amr {
@@ -15,7 +16,8 @@ Object* me_weapon_mesh(World& world, const Class* bot_template, bool local);
 Object* me_weapon_mesh(World& world, const char* bot_template, bool local);
 std::string me_weapon_file(Object* asset, const std::string& dir);
 bool load_me_weapon_mesh(World& world, Object* asset, const std::string& dir,
-                         AliceMesh& mesh, std::string& error);
+                         AliceMesh& mesh, std::string& error,
+                         SkinLayout layout = SkinLayout::Split);
 
 // A single attachment in the current camera view. The actor can switch or
 // detach its mesh even while the owner's last skinned pose is retained.
@@ -24,8 +26,10 @@ struct MeWeaponPose {
     std::vector<BoneXform> pose;
     std::vector<Mat4> palette;
     std::vector<float> normals;
+    SkinPalette bones;  // instead of the two above when the mesh has lines
     Object* capture(World& world, Object* body, bool local, const Mat4& basis, bool refresh = true);
     void prepare(const AliceMesh& mesh);
+    Object* component() const { return component_; }
 private:
     Object* component_ = nullptr;
     Object* asset_ = nullptr;

@@ -40,6 +40,18 @@ class ProbeTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 frame_probe.read(path)
 
+    def test_bodies_and_places(self):
+        def row(flags, vertices, skin, prepare, draw, x):
+            return dict(flags=flags, skinned_vertices=vertices, skin=skin, prepare=prepare, draw=draw, x=x, y=0., z=0.)
+        rows = [row(3 << 8, 7157, 20000, 5000, 9000, 0.), row(3 << 8 | 1, 20000, 10000, 5000, 9000, 100.),
+                row(0, 7157, 3000, 5000, 6000, 900.), row(0, 7157 + 2 * 14201, 9000, 0, 6000, 901.)]
+        self.assertEqual([frame_probe.bodies(r) for r in rows], [3, 3, 0, 2])
+        none, two, three = frame_probe.by_bodies(rows)
+        self.assertEqual((none["bodies"], none["frames"], none["skin_list"]), (0, 1, 8.))
+        self.assertEqual((two["bodies"], two["work"], two["over"]), (2, 15., 0.))
+        self.assertEqual((three["skin_list"], three["work_p90"], three["over"]), (20., 34., 50.))
+        self.assertEqual(len(frame_probe.near(rows, (50., 0., 0.), 60)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

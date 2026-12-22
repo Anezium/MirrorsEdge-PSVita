@@ -219,7 +219,8 @@ public:
                            const std::vector<int>& instance_mesh,
                            const std::string& texture_dir, LogFn log,
                            const std::vector<size_t>& dynamic_capacity = {});
-    void set_npc_dynamic_mesh(size_t instance, int mesh);
+    // `keep_light` when only the level of detail changes: the character has not moved.
+    void set_npc_dynamic_mesh(size_t instance, int mesh, bool keep_light = false);
     void set_aircraft_surface(const MeAircraftSurface& surface) { aircraft_ = surface; }
     AliceDrawVertex* npc_vertices(size_t instance);
     size_t npc_vertex_capacity(size_t instance) const;
