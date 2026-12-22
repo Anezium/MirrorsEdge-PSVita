@@ -520,7 +520,10 @@ void batch_case(BatchCase mode) try {
         int frame = 0, first_bind = 0, steps = 0, finishes = 0;
         stream.set_arrival_hooks({
             [&](const Levels&) { CHECK(false); },
-            [&](const Levels&) { ++finishes; },
+            [&](const Levels&) {
+                CHECK_EQ(frame, first_bind + 11);
+                ++finishes;
+            },
             ignore,
             [&](const Levels&, uint64_t deadline) {
                 if (!steps) first_bind = frame;

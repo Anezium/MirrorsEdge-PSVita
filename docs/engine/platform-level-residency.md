@@ -359,7 +359,8 @@ A callback interval below 100 ms is a target. Game thread arrival and departure 
 
 A timed visit can yield while scanning exports, following the collision source
 graph, assembling the stable key, binding groups or finding movable instances.
-The visit resumes on the next tick. Its normal interval starts after completion.
+The visit resumes on the next tick. Its normal interval starts at the first
+call, so a short bind fills the gap before the next permitted startup.
 Only the owner reads live references. The admitted ticket excludes another
 transfer or clear. The main and volume images stay private until both are
 complete. A synchronous flush drains the same cursors. A stale key or bad

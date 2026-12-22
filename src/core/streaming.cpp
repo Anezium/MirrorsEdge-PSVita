@@ -1254,11 +1254,12 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     if (slice_ && slice_->phase > Slice::Ready) {
         actions.clear();
         visits_.begin_tick();
-        // Continue one visit across ticks. The next visit still waits
-        // for the original stride after the completed collision step.
-        if (slice_->binding || visits_.eligible()) {
+        // A paused bind belongs to the visit that started it. Its private
+        // work can fill the gap without resetting the public visit clock.
+        const bool resume = slice_->binding;
+        if (resume || visits_.eligible()) {
             publish_slice(slice_units_, deadline);
-            if (!slice_ || !slice_->binding) visits_.consume();
+            if (!resume || (visits_.eligible() && (!slice_ || !slice_->binding))) visits_.consume();
         }
         return;
     }
@@ -1356,7 +1357,7 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     }
     if (!units || expired(deadline)) return;
     publish_slice(units, deadline);
-    if (!slice_ || !slice_->binding) visits_.consume();
+    visits_.consume();
 }
 
 void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) {
@@ -1666,6 +1667,7 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             } else arrivals_.prepare(levels);
             log_slice("collision", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
+            if (deadline && !visits_.eligible()) remaining = 0;
             job.next();
         }
         if (job.phase == Slice::Startup && remaining) {
