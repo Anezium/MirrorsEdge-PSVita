@@ -47,6 +47,18 @@ Flight, from the start to the Plaza, one binary with and without the rule:
 - With the old behaviour and a random stream of its own for the prefab graphs, all 31 rows and all 3135 actions and
   events of the levels fall on the same frames as with the rule. So the shared random stream was the only effect.
 
+## Gain
+Counted on the Mac host on the same route, with the same rows on both sides. Mean of 500 ticks, instructions of the
+Kismet tick:
+
+| Zones | Old | New | Fewer |
+| --- | ---: | ---: | ---: |
+| Rooftops before the Office (no such graph) | 185,558 | 187,416 | none, noise of the count |
+| Office, f3500 to f6000 | 64,513 | 61,052 | 3,461 (5 %) |
+| From `Escape_R1` to the Plaza, f8500 to f16000 | 271,830 | 257,073 | 14,757 (5 %) |
+
+No effect on memory above the noise between two equal runs. Not measured on a console.
+
 ## Limits and reuse
 A route recorded before this change can play differently after the first level that holds such a graph.
 
