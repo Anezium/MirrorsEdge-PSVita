@@ -26,6 +26,7 @@ Read the five flags once at the data root next to `quality30.flag`. The boot log
 | `prop_full.flag` | Bypass the cached envelope and run the complete prop test. |
 | `serial_lanes.flag` | Run rendering and mover checks inline. The skin workers keep their normal dispatch. |
 | `snapshot_serial.flag` | Run only the mover checks inline. Rendering stays threaded unless serial_lanes is also set. |
+| `split_skin.flag` | Restore the 52-byte vertex, its kernel and the CPU copies of [the skin](perf-skin-lines.md). |
 
 The two-way property cache has no switch. Compare the builds before and after aaf30ed8 to isolate it.
 

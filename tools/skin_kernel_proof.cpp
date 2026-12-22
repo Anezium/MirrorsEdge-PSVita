@@ -1,14 +1,16 @@
 // The 52-byte and the 32-byte skin kernels on the same poses, byte for byte.
-//   skin_kernel_proof CHARACTERS_DIR [POSES]
+//   skin_kernel_proof CHARACTERS_DIR [POSES|- [PART PARTS]]
 // POSES is what me_auto_player writes with ME_ROUTE_POSES: every palette of a
 // played route. Meshes and clips the route does not show are then covered with
 // every clip of the folder that fits their skeleton, at 30 poses a second.
+// PART PARTS takes one pose in PARTS, so that several runs share the work.
 // Built for x86, arm64 and the console's ARMv7: docs/engine/perf-skin-lines.md.
 #include "vita/me_skin.h"
 #include "vita/skin_kernel.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -83,8 +85,11 @@ int main(int argc, char** argv) {
             if (!load_alice_anim(entry.path().string(), &clip, &error)) return 2;
         }
     }
+    const uint64_t parts = argc > 4 ? std::max(1, std::atoi(argv[4])) : 1, part = argc > 4 ? std::atoi(argv[3]) : 0;
+    uint64_t turn = 0;
+    const auto mine = [&] { return turn++ % parts == part; };
     std::vector<Mat4> palette;
-    if (argc > 2) {
+    if (argc > 2 && std::strcmp(argv[2], "-")) {
         std::FILE* in = std::fopen(argv[2], "rb");
         char magic[4];
         uint32_t count = 0, length = 0, bones = 0, id = 0;
@@ -103,6 +108,7 @@ int main(int argc, char** argv) {
             if (id >= named.size() || !number(in, &bones) || bones != named[id]->split.bones.size()) return 2;
             palette.resize(bones);
             if (std::fread(palette.data(), sizeof(Mat4), bones, in) != bones) return 2;
+            if (!mine()) continue;
             named[id]->compare(palette);
             ++named[id]->route;
         }
@@ -114,6 +120,7 @@ int main(int argc, char** argv) {
         std::vector<BoneXform> bind;
         for (const auto& bone : mesh.split.bones) bind.push_back(bone.ref);
         const auto at = [&](const std::vector<BoneXform>& local, int step) {
+            if (!mine()) return;
             const Mat4 world = alice_actor_matrix_scaled({float(step * 37 - 5000), float(9000 - step * 11), 12000.f},
                                                          step * 1777, step % 3 ? 1.f : 1.25f);
             alice_skin_palette(mesh.split, local, world, &palette);

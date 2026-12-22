@@ -126,6 +126,7 @@ TEST(me_skin_lines_match_the_split_kernel) {
                 for (size_t left = 1 + random() % 11; left && i < count; --left, ++i) {
                     auto& v = mesh.split.vertices[i];
                     v.pos = {real(-90, 90), random() % 9 ? real(-90, 90) : -0.f, real(-5, 190)};
+                    if (random() % 9 == 0) v.pos = {0.f, 0.f, 0.f};
                     v.u = uint16_t(random());
                     v.v = uint16_t(random());
                     unsigned rest = 255;
@@ -152,7 +153,7 @@ TEST(me_skin_lines_match_the_split_kernel) {
                 for (size_t b = 0; b < kBones; ++b) {
                     BoneXform x;
                     x.rot = quat_normalize({real(-1, 1), real(-1, 1), real(-1, 1), real(-1, 1)});
-                    x.pos = {real(-9000, 9000), real(-9000, 9000), pose % 5 ? real(-900, 900) : 0.f};
+                    x.pos = {real(-9000, 9000), real(-9000, 9000), pose % 5 ? real(-900, 900) : -0.f};
                     Mat4 m = mat4_from_xform(x);
                     const float actor = pose % 2 ? 1.25f : 1.f;
                     for (int c = 0; c < 12; ++c) m.m[c] *= actor;
