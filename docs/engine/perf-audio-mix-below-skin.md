@@ -3,7 +3,7 @@ title: Mix the sound below the threads that draw
 kind: perf
 scope: engine
 status: proposed
-commits: [pending]
+commits: [295ebd7b]
 files: [src/vita/me_audio_bridge.h, src/vita/me_audio_bridge.cpp, src/vita/scene_app.cpp, src/vita/me_main.cpp, tests/unit/test_me_vita_glue.cpp]
 games: [Mirror's Edge]
 ---
