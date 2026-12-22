@@ -7,6 +7,21 @@ inline uint64_t activation_clock() {
     return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
+// Scoped to a single startup retention pass. Mesh retention uses the same
+// encoder but never goes through the animation-tail operation.
+struct AnimationRetentionTiming {
+    uint64_t read_us = 0, compress_us = 0;
+    uint64_t reads = 0, compressions = 0;
+};
+inline thread_local AnimationRetentionTiming* animation_retention = nullptr;
+class AnimationRetentionScope {
+    AnimationRetentionTiming* previous_ = animation_retention;
+public:
+    explicit AnimationRetentionScope(AnimationRetentionTiming& times) { animation_retention = &times; }
+    ~AnimationRetentionScope() { animation_retention = previous_; }
+    AnimationRetentionScope(const AnimationRetentionScope&) = delete;
+    AnimationRetentionScope& operator=(const AnimationRetentionScope&) = delete;
+};
 struct ActivationTiming {
     uint64_t default_resets = 0;
     uint64_t defaults = 0, callbacks = 0, collision_wait = 0, collision_adopt = 0;

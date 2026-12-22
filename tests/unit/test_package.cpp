@@ -4,6 +4,7 @@
 
 #include <unistd.h>
 
+#include "core/activation_timing.h"
 #include "core/instance.h"
 #include "core/animtree.h"
 #include "core/collision.h"
@@ -694,7 +695,15 @@ TEST(native_retention_compressed_tail_preserves_offset_and_bytes) {
     CHECK(p->read_native_export(index, original, &error));
     if (original.size() <= prefix) return;
     NativeExportEncoder encoder;
-    CHECK(p->retain_native_tail(index, original, prefix, &encoder));
+    AnimationRetentionTiming times;
+    auto* previous = animation_retention;
+    {
+        AnimationRetentionScope scope(times);
+        CHECK(p->retain_native_tail(index, original, prefix, &encoder));
+    }
+    CHECK(animation_retention == previous);
+    CHECK_EQ(times.compressions, 1u);
+    CHECK_EQ(times.reads, 0u);  // the caller supplied the body
     CHECK(p->retained_native_export_bytes(index) > 0);
     CHECK(p->retained_native_export_bytes(index) < original.size() - prefix);
     p->release_bytes();
