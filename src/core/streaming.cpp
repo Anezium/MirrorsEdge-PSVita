@@ -1,3 +1,4 @@
+#include "arrival_timing.h"
 #include "activation_timing.h"
 #include "activation_bundle.h"
 // Level streaming (streaming.h).
@@ -1368,6 +1369,7 @@ size_t Streaming::stage_arrivals(const std::vector<StreamingState::Action>& acti
     for (auto& ticket : tickets_) {
         const auto& row = state_.levels()[ticket.index];
         std::string why;
+        ArrivalZone tables(ArrivalPhase::Link);
         if (loader_) ticket.package = load_package(row.package, &why);
         if (!ticket.package || compare_package_names(ticket.package->name(), row.package) != 0 ||
             (retention_ && !retention_->validate(*ticket.package, why)))
@@ -1388,6 +1390,7 @@ void Streaming::advance_arrivals(bool drain) {
 }
 
 void Streaming::commit_arrivals() {
+    ArrivalZone zone(ArrivalPhase::Link);
     const size_t first = lk_.packages().size();
     const auto before = lk_.stats();
     const auto errors_before = lk_.errors().size();
@@ -1428,6 +1431,7 @@ void Streaming::commit_arrivals() {
         lk_.stats().imports_unresolved != before.imports_unresolved)
         throw std::runtime_error(lk_.errors().size() > errors_before ? lk_.errors()[errors_before]
                                                                    : "failed story batch link");
+    ArrivalZone instances(ArrivalPhase::Instantiate);
     StreamInstancer inst(lk_, &stats_);
     for (const auto& ticket : tickets_) {
         const auto& row = state_.levels()[ticket.index];
@@ -1440,6 +1444,7 @@ void Streaming::commit_arrivals() {
         gather_actors(pre);
         if (!pre.level || stats_.tags_failed) throw std::runtime_error("invalid level " + row.name);
     }
+    ArrivalZone publication(ArrivalPhase::Other);
     const int actors_before = stats_.actors_added;
     try {
         arrivals_.prepare(levels);
@@ -1449,6 +1454,7 @@ void Streaming::commit_arrivals() {
             if (!adopt_preloaded(ticket.index)) throw std::logic_error("duplicate story adoption");
         arrivals_.finish(levels);
         if (auto* k = world_.kismet()) {
+            ArrivalZone registration(ArrivalPhase::Kismet);
             for (const auto& ticket : tickets_) {
                 const auto& row = state_.levels()[ticket.index];
                 k->add_level_package(row.package, preloaded_.at(row.name).objects);
@@ -1718,6 +1724,7 @@ void Streaming::gather_actors(Preload& pre) {
 }
 
 bool Streaming::adopt_preloaded(size_t index) {
+    ArrivalZone zone(ArrivalPhase::Instantiate);
     ActivationScope phases;
     const StreamingState::Level l = state_.levels()[index];
     auto it = preloaded_.find(l.name);
@@ -2012,6 +2019,17 @@ void Streaming::refresh_read_stats() {
     stats_.export_bytes = exports;
 }
 
+void Streaming::record_arrival(int frame, const ArrivalTiming& timing) {
+    using Phase = ArrivalPhase;
+    auto us = [&](Phase phase) { return static_cast<unsigned long long>(timing[phase]); };
+    package_diagnostics_.push_back(format(
+        "arrival owner f%d read_us=%llu decompress_us=%llu link_us=%llu instantiate_us=%llu "
+        "collision_us=%llu beginplay_us=%llu kismet_us=%llu unload_us=%llu gc_us=%llu other_us=%llu total_us=%llu",
+        frame, us(Phase::Read), us(Phase::Decompress), us(Phase::Link), us(Phase::Instantiate),
+        us(Phase::Collision), us(Phase::BeginPlay), us(Phase::Kismet), us(Phase::Unload), us(Phase::GC),
+        us(Phase::Other), static_cast<unsigned long long>(timing.total())));
+}
+
 std::vector<std::string> Streaming::activation_report() const {
     std::vector<std::string> lines = package_diagnostics_;
     if (package_worker_ && !activation_us_.empty()) {
@@ -2169,6 +2187,7 @@ void StreamingQueue::cancel(size_t index) {
 }
 
 void Streaming::collect(Collection& batch) {
+    ArrivalZone zone(ArrivalPhase::GC);
     const auto begin = wall_us();
     auto removed = vm_.unload_objects(batch.objects);
     batch.objects.clear();
@@ -2183,6 +2202,7 @@ void Streaming::collect(Collection& batch) {
 }
 
 bool Streaming::preflight_unload(const std::string& package, std::string& error) const {
+    ArrivalZone zone(ArrivalPhase::Unload);
     if (!arrivals_.prepare) return true;
     for (size_t i = 0; i < lk_.packages().size(); ++i) {
         const auto& name = lk_.packages()[i]->name();
@@ -2212,6 +2232,7 @@ void Streaming::publish_unload(size_t index) {
 }
 
 void Streaming::unload_level(size_t index, Collection* batch) {
+    ArrivalZone zone(ArrivalPhase::Unload);
     const uint64_t begin = wall_us();
     const auto l = state_.levels()[index];
     auto cancel = [&] {

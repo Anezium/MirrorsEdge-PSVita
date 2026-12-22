@@ -1,3 +1,4 @@
+#include "arrival_timing.h"
 #include "package.h"
 #include "activation_timing.h"
 
@@ -244,6 +245,7 @@ bool PackageFile::fill(uint64_t offset, size_t n) {
         window_.resize(n > context_->window ? kRunWindow : context_->window);
     // The game's packages are far below 2 GiB, so long holds the offset on the
     // Vita as well (32-bit long, no large-file offsets needed).
+    ArrivalZone read(ArrivalPhase::Read);
     ActivationCounter read_timer(&context_->io.read_us);
     // A valid window also records the current stdio cursor. Direct reads
     // invalidate it, so a contiguous refill can safely skip the seek.
@@ -287,6 +289,7 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
         const size_t prefix = contiguous ? size_t(end - offset) : 0;
         if (prefix) std::memcpy(dst, window_.data() + size_t(offset - window_off_), prefix);
         window_len_ = 0;
+        ArrivalZone read(ArrivalPhase::Read);
         ActivationCounter read_timer(&context_->io.read_us);
         if (!contiguous && std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
         const size_t got = std::fread(static_cast<uint8_t*>(dst) + prefix, 1, n - prefix, file_);
@@ -531,6 +534,7 @@ static std::unique_ptr<BodyBlob> open_body_blob(const Package& p, PackageLoadCon
     };
     if (!context.pack_id.empty()) return open();
     if (!p.summary().is_me()) return nullptr;
+    ArrivalZone stamp(ArrivalPhase::Read);
     const auto start = activation_clock();
     auto id = read_pack_stamp(path.substr(0, path.find_last_of("/\\:") + 1) + "me-boot.id");
     if (id.empty()) return nullptr;
@@ -1286,6 +1290,7 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
             bytes.clear();
             return fail("cannot allocate retained native export decoder");
         }
+        ArrivalZone decompress(ArrivalPhase::Decompress);
         const auto decoded = ZSTD_decompressDCtx(decoder.get(), bytes.data(), bytes.size(),
                                                 stored.data(), stored.size());
         if (!ZSTD_isError(decoded) && decoded == size - prefix) return true;

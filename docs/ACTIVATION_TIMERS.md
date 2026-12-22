@@ -51,3 +51,34 @@ Frame -3 is the pre-config baseline; -2 includes config/instantiation; -1 includ
 startup. This observes net writes, not identical-value stores or writes reverted
 within a tick; native-private state and unflagged shared objects require static
 review too. It is deliberately unsuitable as an immutable-default certificate.
+
+## Story batch arrivals
+
+For each story tick with a streaming event, the batch path appends one
+`arrival owner fN` sample to the activation report. N is the world frame.
+Every column is exclusive wall time in integer microseconds. The owner
+clock starts in Session::tick. A nested phase suspends its caller, including
+when a lazy body read interrupts instantiation. Threads doing concurrent
+work have their own inactive timer. No worker CPU time is added.
+
+| Column | Work |
+|---|---|
+| read | Package seek and read, sibling stamp, collision samples and payload reads on the owner |
+| decompress | AMB section decode including block checks and verbatim blocks, retained native Zstd decode |
+| link | Package open and table parsing outside timed reads, export registration, imports, fields and relink |
+| instantiate | Objects, defaults, actor arrays, navigation, mesh instances, retained animation and actor adoption |
+| collision | Source identity, validation, binding, volume bounds and attachment outside timed reads |
+| beginplay | Actor startup callback route |
+| kismet | Batch registration, level-loaded events and regular sequence tick |
+| unload | Preflight, field split, hide/drop teardown including sequence removal, outside collection |
+| gc | VM cleanup and linker collection including partial field-package collection |
+| other | Remaining work including simulation, publication and cast binding |
+
+On a zone swap the scene loop writes the whole report again. Run
+`python tools/arrival_timing.py session.log` on a complete instrumented run.
+It selects the final owner sample per swap and adds the difference from
+`arrival_tick_ms` to other. That includes input polling, audio, HUD, logging
+and swap detection. The scene frame restarts at each swap. Never add an
+earlier unload frame, nested diagnostic or display reload to an arrival.
+This assumes a swap driven by a streaming event on that tick. Do not use
+the join for a chapter exit, a manual restore or a truncated report.

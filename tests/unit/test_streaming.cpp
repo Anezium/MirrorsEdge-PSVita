@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/actor_collision.h"
+#include "core/arrival_timing.h"
 #include "core/checkpoint.h"
 #include "core/instance.h"
 #include "core/me_campaign.h"
@@ -34,6 +35,36 @@ bool has_action(const std::vector<StreamingState::Action>& actions, size_t index
 }
 
 }  // namespace
+
+TEST(streaming_arrival_accounts_nested_reads_once_and_restores_owner) {
+    using Phase = ArrivalPhase;
+    ArrivalTiming timing(100);
+    auto outer = timing.enter(Phase::Instantiate, 105);
+    auto nested = timing.enter(Phase::Read, 115);
+    timing.enter(nested, 132);
+    timing.enter(outer, 152);
+    timing.enter(Phase::Other, 160);
+    CHECK_EQ(timing[Phase::Instantiate], 30u);
+    CHECK_EQ(timing[Phase::Read], 17u);
+    CHECK_EQ(timing[Phase::Other], 13u);
+    uint64_t sum = 0;
+    for (auto part : timing.us) sum += part;
+    CHECK_EQ(sum, timing.total());
+    CHECK_EQ(sum, 60u);
+    CHECK(!arrival_timing);
+    {
+        ArrivalTick tick;
+        ArrivalZone zone(Phase::Unload);
+        try {
+            ArrivalTick inner;
+            ArrivalZone gc(Phase::GC);
+            throw 1;
+        } catch (int) {}
+        CHECK(arrival_timing == &tick.timing);
+        CHECK(tick.timing.phase == Phase::Unload);
+    }
+    CHECK(!arrival_timing);
+}
 
 TEST(streaming_initial_levels_start_loaded_and_visible) {
     StreamingState s;
