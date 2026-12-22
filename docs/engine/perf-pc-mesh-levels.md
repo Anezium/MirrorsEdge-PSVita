@@ -3,7 +3,7 @@ title: Draw distant characters with the lighter meshes of the PC game
 kind: perf
 scope: engine
 status: host-proven
-commits: [c3f81cf2, 8ceb3da9]
+commits: [c3f81cf2, 8ceb3da9, 95e141c7]
 files: [src/core/skelmesh.h, src/core/skelmesh.cpp, src/host/vsk_write.h, src/host/vsk_write.cpp, src/vita/alice_file.h, src/vita/alice_file.cpp, src/vita/me_mesh_level.h, src/vita/me_mesh_level.cpp, src/vita/me_sp01_vita.h, src/vita/me_sp01_vita.cpp, src/vita/render.h, src/vita/render.cpp, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/me_cook_characters.cpp, tools/me_level_pictures.cpp, tools/me_route_draws.h, tests/unit/test_me_mesh_level.cpp, tests/unit/test_me_level_file.cpp]
 games: [Mirror's Edge]
 ---
@@ -22,6 +22,7 @@ The PC rule, read in the retail executable (GOG 41238):
 1. `0x01091bf0` measures a sphere: `max(width/2 · Proj[0][0], height/2 · Proj[1][1]) · radius / max(depth, 1) · 0.003125`. It walks from the last level down to the first and takes the first whose threshold is above that size. The threshold is `LODInfo.DisplayFactor`, plus `LODHysteresis` for a level heavier than the one drawn.
 2. `0x00d1fb60` gives the radius. With a physics asset (`BoundsPreviewAsset` of the mesh, then `PhysicsAsset` of the component) it is half the diagonal of the box around every body in the current pose (`0x00bd7de0`, `0x00dd6960`, `0x00695b70`). Without one, it is the authored sphere of the mesh, moved with the root bone.
 3. A head follows the level of its body (`0x00d1db79`). `ForcedLodModel` is never set and `SkeletalMeshLODBias` is 0 (`0x00d1ddd0`).
+4. The pose does not depend on the level. A bone controller can stop at `IgnoreAtOrAboveLOD`, but its default is 1000 and none of the 641 packages of the campaign sets it.
 
 | Mesh | Vertices per level | Factors |
 | --- | --- | --- |
@@ -51,7 +52,10 @@ A pack without levels says so in its header, which was zero before, and loads as
 ## Proof
 
 - `me_mesh_level_follows_the_pc_table`: 960 choices for five fields of view and four radii, just before and after each threshold with and without hysteresis, against the rule written again in double precision.
-- `me_auto_player` on `flight.route`, levels against `ME_FULL_MESHES=1`, on arm64: the same 30 checkpoint rows, the same log of poses and inputs, the same 76,164 drawn rows. The 68,449 rows at the detailed level have the same bytes, among them 874 rifles held by a guard at a lighter level. The 7,715 others have fewer vertices.
+- `me_auto_player` on `flight.route`, Start to Plaza, levels against `ME_FULL_MESHES=1`, on x86-64: the same 30 checkpoint rows, the same log of poses and inputs, the same 76,223 drawn rows. The 68,595 rows at the detailed level have the same bytes, among them the rifles that a lighter guard holds. The 7,628 others have fewer vertices. Both vertex layouts give the same bytes.
+- `me_pad_bench`, 1,500 frames of the Office fight with a pad that walks and turns: the same state of the game on every frame, 63 changes of level on screen, and never a write to a stream that the picture before still reads. The streams hold the same bytes as with one whole bank a frame (`ME_SKIN_COPY=1`) and with the old layout. ThreadSanitizer reports nothing on 700 frames of it.
+- The seven detailed meshes of the release of 6e3babac and ours differ by the 16 header bytes that were spare.
+- Unit suite on the Mac with the levels in place: 1,167 pass, 5 fail. The same five, all in the tutorial, fail on two other branches of 6e3babac with the same data.
 - `me_level_pictures` draws each character just before and after its change, at the size it has on the console. The outline differs on 5 to 9 % of the pixels of a body, on none for the weapons. The PC shows the same meshes at the same size.
 - `tools/me_route_draws.h` writes the level, the radius and the size of every row in `TABLE.levels.tsv`.
 
@@ -67,8 +71,22 @@ The last line replays the camera and the guards that the PC recorder kept (sessi
 
 These are vertices, not milliseconds.
 
+The twelve lighter files hold 19,165 vertices. Heap peak per zone, measured as in [the 32-byte vertex](perf-skin-lines.md), in MiB:
+
+| Zone | Play, detailed | Play, levels | Exchange, detailed | Exchange, levels |
+| --- | --- | --- | --- | --- |
+| E0 | 163.5 | 164.7 | 198.5 | 199.8 |
+| E2 | 185.8 | 187.0 | 188.4 | 189.7 |
+| E3 | 183.0 | 184.2 | 188.1 | 189.4 |
+| E4 | 179.4 | 180.7 | 182.4 | 183.7 |
+| E5 | 174.8 | 176.1 | 177.6 | 178.9 |
+| E6 | 174.6 | 175.9 | 178.5 | 179.8 |
+| E7 | 174.6 | 175.9 | 186.0 | 187.3 |
+| E8 | 176.5 | 177.8 | none | none |
+
+That is 1.3 MiB more in every zone, no more than the 1.3 to 2.6 MiB that the 32-byte vertex gave back. The index buffers take 137 KiB more of uncached user memory, outside that heap. Video memory does not change: the levels use the textures of the detailed mesh.
+
 ## Limits and reuse
 
 - **Not proven: the physics asset of a weapon.** Its component names one (`PA_FNSCARL`, 80 units) that only the level packages export, and we did not prove that the PC finds it at load. We use it when our linker does, else the sphere of the mesh. It only moves the distance of the change: 1,716 units for a SCAR-L.
-- The PC also stops some bone controllers of a distant body (`IgnoreAtOrAboveLOD`). We do not.
 - The Alice builds do not use the levels.
