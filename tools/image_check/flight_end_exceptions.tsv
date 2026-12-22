@@ -6,6 +6,7 @@ r1_hall	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.168	the PC colour cur
 r1_hall	P_Generic.Doors.M_Doors_Generic_01	0.154	not examined
 r1_hall	P_Maintenance.PX_PlasticDivider_01.M_PlasticDividerPlastic_01	0.200	the PC colour curve raises contrast here; the check has no curve. With the curve (me_path_view) the mean is within 0.07 of the PC
 r1_white	P_Generic.Fences.M_FenceMetal_01	0.491	not examined
+r1_white	P_Generic.Fences.M_TestFence_01	0.244	the same mesh as on PC; its dark wire is paler there, blended with a floor brighter than white before the colour curve
 r1_white	i_Maintenance.MaintenancePipeLarge.MI_MaintenancePipeLarge_01_Black	0.236	the PC colour curve raises contrast here; the check has no curve
 r1_white	i_Office.BSPMaterials.MI_OfficeMetalWhite_01	0.222	not examined
 r1_white	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.178	the PC colour curve raises contrast here; the check has no curve

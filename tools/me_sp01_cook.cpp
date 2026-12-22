@@ -50,6 +50,7 @@
 #include "me_scene_writer.h"
 #include "me_sky.h"
 #include "me_strip_door.h"
+#include "me_wire_mesh.h"
 #include "vita/me_scene_material.h"
 #include "vita/scene_batch.h"
 
@@ -269,8 +270,7 @@ void pack_cutout(TextureData& color, const TextureData& mask, int channel, float
     uint8_t alpha[256];
     for (int i = 0; i < 256; ++i) {
         const float a = mask.srgb && channel != 3 ? std::pow(i / 255.f, 2.2f) : i / 255.f;
-        const float mapped = a < clip ? a / clip : 1 + (a - clip) / (1 - clip);
-        alpha[i] = uint8_t(std::lround(mapped * 7.5f));
+        alpha[i] = uint8_t(std::lround(graph::cutout_alpha(a, clip) * 15));
     }
     const int stride = color.format == TextureFormat::DXT1 ? 8 : 16;
     for (size_t level = 0; level < color.mips.size(); ++level) {
@@ -412,6 +412,19 @@ struct Cook {
     std::list<RenderMesh> door_meshes;  // a material slot may know its mesh by the address
     std::vector<std::pair<strip::Box, std::string>> replacements;
     int strip_doors = 0;
+    // A placed panel of a wire mesh. See emit_wire_meshes().
+    struct Panel {
+        Object* component;
+        Object* material;
+        const RenderMesh* mesh;
+        uint32_t first, count;
+        int section;
+        Transform pose;
+        std::optional<MeLightMap> light;  // on its vertices
+        strip::Box box;
+    };
+    std::map<std::string, std::vector<Panel>> panels;  // by level
+    bool joining = false;  // the next draw becomes a part of the last one
 
     static bool is_backdrop_texture(const std::string& package, const std::string& mat_name) {
         if (mat_name.compare(0, 16, "M_Advertisement.") == 0 ||
@@ -561,8 +574,14 @@ struct Cook {
                        const RenderMesh* mesh, unsigned first, unsigned count, graph::Vec factor, bool encoded, bool shaded) {
         const int cap = info.material && info.material->package &&
                         is_backdrop_texture(info.material->package->name(),name) ? max_backdrop : max_diffuse;
-        return graph::bake(p,[&](Object* tex) { return source(tex,cap); },
-                           cap,mesh,first,count,factor,encoded,shaded,least_emission,surface_light);
+        const auto run = [&](const graph::Program& program) {
+            return graph::bake(program,[&](Object* tex) { return source(tex,cap); },
+                               cap,mesh,first,count,factor,encoded,shaded,least_emission,surface_light);
+        };
+        auto out = run(p);
+        if (p.fades && mesh && out.valid)
+            graph::fade_mips(info.material,info.blend,graph::uv_length(*mesh,first,count,out.uv.channel)/out.uv.u,out,run);
+        return out;
     }
 
     // The other looks of the material in `slot` follow it. No draw uses them: the game swaps them in.
@@ -805,7 +824,7 @@ struct Cook {
                  unsigned first, unsigned count) {
         auto [entry, added] = materials.try_emplace(obj);
         auto& info = entry->second;
-        if (added) info = resolve_material(lk, obj);
+        if (added) info = resolve(obj);
         const bool loi = loi_actor && info.has_loi_strength && info.has_loi_color;
         if (loi) ++loi_draws;
         const auto ad = ad_material(info);
@@ -981,7 +1000,7 @@ struct Cook {
         const auto baked_it = baked_uv.find(draw.material_index);
         const auto coord = baked_it == baked_uv.end() ? info.coordinates_for_mesh(channels) : baked_it->second;
         const auto& p = programs.at(mat);
-        provenance << scene.draws.size() << '\t' << level << '\t'
+        provenance << scene.draws.size() - joining << '\t' << level << '\t'
                    << (mat && mat->package ? mat->package->name() : "-") << '\t'
                    << (mat ? mat->export_index+1 : 0) << '\t' << draw.material_index << '\t'
                    << coord.channel << '\t' << coord.u << '\t' << coord.v << '\t'
@@ -1046,7 +1065,7 @@ struct Cook {
     void caster(Object* mat, const std::vector<RenderVertex>& vertices, const std::vector<uint32_t>& indices,
                 size_t first, size_t count, const Transform* pose) {
         auto [it, fresh] = materials.try_emplace(mat);
-        if (fresh) it->second = resolve_material(lk, mat);
+        if (fresh) it->second = resolve(mat);
         if (!count || it->second.blend != MaterialBlend::Opaque) return;
         gathering->add(count, [&](size_t i) {
             const auto& p = vertices.at(indices.at(first + i)).pos;
@@ -1097,6 +1116,7 @@ struct Cook {
             for (const auto& v : mesh.vertices) box.add(pose.point(v.pos));
             replacements.emplace_back(box, obj->path());
         }
+        size_t waiting = 0;
         const bool loi_actor = flag(obj->outer, "bLOIObject");
         if (loi_actor) ++loi_actors;
         for (const auto& s : mesh.sections) {
@@ -1109,14 +1129,18 @@ struct Cook {
                 caster(mat, mesh.vertices, mesh.indices, s.first_index, s.index_count, &pose);
                 continue;
             }
-            if (campaign && s.index_count && (mobile || apt::is_a(mat, "MaterialInstance"))) {
-                mutable_draws << scene.draws.size() << '\t' << obj->package->name() << '\t'
-                              << obj->outer->export_index + 1 << '\t' << obj->outer->path() << '\t'
-                              << obj->export_index + 1 << '\t' << obj->path() << '\t' << s.source_index << '\t'
-                              << (mat && mat->package ? mat->package->name() : "-") << '\t'
-                              << (mat ? mat->export_index + 1 : 0) << '\t' << (mat ? mat->path() : "-")
-                              << '\t' << hidden_game << '\n';
+            const auto kind = light ? light->type : MeLightMap::Type::None;
+            if (!mobile && !loi_actor && s.index_count && kind != MeLightMap::Type::Atlas && wire_mesh(mat)) {
+                Panel panel{obj, mat, &mesh, s.first_index, s.index_count, s.source_index, pose, {}, {}};
+                if (kind == MeLightMap::Type::Vertex) panel.light = *light;
+                for (uint32_t i = 0; i < s.index_count; ++i)
+                    panel.box.add(pose.point(mesh.vertices[mesh.indices[s.first_index + i]].pos));
+                panels[obj->package->name()].push_back(std::move(panel));
+                ++waiting;
+                continue;
             }
+            if (campaign && s.index_count && (mobile || apt::is_a(mat, "MaterialInstance")))
+                list_mutable(obj, mat, s.source_index, hidden_game);
             RenderMesh local;
             const auto& src = dome_section_mesh(mat, mesh, local);
             const auto* used = light;
@@ -1145,7 +1169,7 @@ struct Cook {
             moving_light = nullptr;
         }
         if (gathering) return;
-        if (scene.draws.size() == first_draw) throw std::runtime_error(obj->path() + ": empty mesh");
+        if (scene.draws.size() == first_draw && !waiting) throw std::runtime_error(obj->path() + ": empty mesh");
         if (bound) {
             for (size_t j = first_draw; j < scene.draws.size(); ++j) {
                 scene.draws[j].binding_index = int32_t(scene.bindings.size());
@@ -1164,6 +1188,41 @@ struct Cook {
             ++atlas_lit;
         }
         ++placed;
+    }
+
+    void list_mutable(Object* obj, Object* mat, int section, bool hidden_game) {
+        mutable_draws << scene.draws.size() - joining << '\t' << obj->package->name() << '\t'
+                      << obj->outer->export_index + 1 << '\t' << obj->outer->path() << '\t'
+                      << obj->export_index + 1 << '\t' << obj->path() << '\t' << section << '\t'
+                      << (mat && mat->package ? mat->package->name() : "-") << '\t'
+                      << (mat ? mat->export_index + 1 : 0) << '\t' << (mat ? mat->path() : "-")
+                      << '\t' << hidden_game << '\n';
+    }
+
+    // One draw for each straight fence. See me_wire_mesh.h.
+    void emit_wire_meshes() {
+        if (!panels.empty() && !settable) settable = settable_scalars(lk);
+        for (const auto& [level, all] : panels) {
+            std::vector<strip::Box> boxes;
+            for (const auto& panel : all) boxes.push_back(panel.box);
+            const auto fences = wire::fences(boxes, [&](size_t i, size_t k) {
+                auto *a = all[i].material, *b = all[k].material;
+                return all[i].light.has_value() == all[k].light.has_value() &&
+                       (a == b || (!settable->count(a) && !settable->count(b) && programs.at(a).same(programs.at(b))));
+            });
+            for (const auto& fence : fences) {
+                for (const auto i : fence) {
+                    const auto& panel = all[i];
+                    joining = i != fence[0];
+                    if (campaign && apt::is_a(panel.material, "MaterialInstance"))
+                        list_mutable(panel.component, panel.material, panel.section, false);
+                    emit(level, panel.mesh->vertices, panel.mesh->indices, panel.first, panel.count,
+                         all[fence[0]].material, &panel.pose, panel.light ? &*panel.light : nullptr, panel.mesh->lightmap_channel, panel.mesh);
+                    if (std::exchange(joining, false)) wire::join_last_draw(scene);
+                }
+            }
+            std::cout << "wire meshes: " << level << " panels=" << all.size() << " draws=" << fences.size() << '\n';
+        }
     }
 
     // A placed skeletal actor of a PhysX group. Only the plastic strip doors become scenery: strip_doors() below.
@@ -1283,9 +1342,36 @@ struct Cook {
         moving_light = nullptr;
     }
 
+    // The PC blends a wire mesh that takes a coarser pattern with distance. As a cutout its thin wires are gone
+    // from the smaller mips, so blend it here too: fade_mips() puts the coarser pattern in them.
+    MaterialInfo resolve(Object* mat) {
+        auto info = resolve_material(lk, mat);
+        if (!mat || info.blend != MaterialBlend::Masked) return info;
+        auto* base = diffuse::Inputs(mat).base;
+        if (!base || value<uint8_t>(base, "BlendMode", PropKind::Byte) != uint8_t(MaterialBlend::Translucent)) return info;
+        graph::Settings settings;
+        settings.depth = 0;
+        auto mesh = graph::Compiler(mat, settings).compile(MaterialBlend::Translucent);
+        if (!mesh.complete() || !mesh.fades || mesh.alpha < 0 || !mesh.code[mesh.alpha].streams ||
+            (graph::streams(mesh, 4) & (graph::view_input | graph::vertex_input))) return info;
+        info.blend = MaterialBlend::Translucent;
+        info.opacity_texture = nullptr;
+        info.two_sided = flag(base, "TwoSided");
+        info.rule = "wire mesh";
+        programs.insert_or_assign(mat, std::move(mesh));
+        return info;
+    }
+
+    bool wire_mesh(Object* mat) {
+        auto [entry, added] = materials.try_emplace(mat);
+        if (added) entry->second = resolve(mat);
+        const auto it = programs.find(mat);
+        return it != programs.end() && it->second.fades;
+    }
+
     bool takes_light(Object* mat) {
         auto [entry, added] = materials.try_emplace(mat);
-        if (added) entry->second = resolve_material(lk, mat);
+        if (added) entry->second = resolve(mat);
         const auto blend = entry->second.blend;
         return mat && (blend == MaterialBlend::Opaque || blend == MaterialBlend::Masked) && !glows_only(mat);
     }
@@ -1296,7 +1382,7 @@ struct Cook {
         auto [it, fresh] = emitters.try_emplace(mat);
         if (fresh) {
             auto [entry, added] = materials.try_emplace(mat);
-            if (added) entry->second = resolve_material(lk, mat);
+            if (added) entry->second = resolve(mat);
             const auto blend = entry->second.blend;
             it->second = (blend == MaterialBlend::Opaque || blend == MaterialBlend::Masked) && diffuse::only_emits(mat);
         }
@@ -1572,6 +1658,7 @@ struct Cook {
 
     void finish(size_t map_count) {
         survey.run(stem, "scene", "strip doors", [&] { emit_strip_doors(); });
+        emit_wire_meshes();
         levels.close(); views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
                   << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
