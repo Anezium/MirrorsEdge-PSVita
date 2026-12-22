@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 32)
+## Optimisations (`perf`, 39)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -32,6 +32,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Bind particle fields once and never create names while looking up](perf-particle-bindings.md) | engine | host-proven | The particle clock runs for each component on each tick, and spent its time searching fields by name and sorting. |
 | [Cache function resolution per class, state and call site](perf-vm-call-caches.md) | engine | host-proven | Every virtual script call and every event searched its function by name through the state, its parents, then the class and its parents. |
 | [Check cooked files against samples of the source, not the whole source](perf-sampled-source-identity.md) | engine | host-proven | At boot the console hashed 328,815,694 bytes of packages, only to prove that the collision files were cooked from them. |
+| [Compose physics bones on demand for projectile traces](perf-projectile-pose.md) | engine | host-proven | On move30, 64 of 920 frames spent over 8 ms more in script on both wave 7 runs. |
 | [Cook the collision of each level offline, as instanced meshes](perf-instanced-level-collision.md) | engine | host-proven | Building the collision world at boot took 305.6 ms for one level and 3,155.7 ms for another on the host (3459acfa). |
 | [Cook the package bytes the parsers read into one blob](perf-package-body-blob.md) | engine | host-proven | Starting a level read the packages with thousands of small card reads: 3,543 reads and 33.61 MB for the nine startup packages of Alice, of which 12.26 MB were really used to create objects (6c35186a, 9c57c685). |
 | [Do no mixing work for silent voices and decode music ahead](perf-audio-mixer.md) | engine | host-proven | The software mixer was 6.161 ms of a 16.04 ms tick on the Vita (Alice L1, console run att12, cb498839). |
@@ -47,11 +48,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [Pack the sounds of a level in one bank and warm it in the background](perf-audio-bank.md) | engine | host-proven | Registering the sounds of a level took 3,795.505 ms on the Vita (direct start, build Q11), and a sound played for the first time stopped the game while its file was read. |
 | [Pack the textures of a scene in the GPU's own layout](perf-texture-pack.md) | engine | host-proven | A scene opened hundreds of small texture files and rearranged each one in memory order for the GPU while loading. |
 | [Per-struct property table and memoised names](perf-property-lookup-table.md) | engine | host-proven | Native code asked for script properties by name on every tick, and that lookup was most of the world tick. |
+| [Prefetch actors without changing callback order](perf-actor-prefetch.md) | engine | host-proven | The Rooftop tape ended with 4,414 actors. |
 | [Read the next zone while the current one is played](perf-scene-prefetch.md) | engine | host-proven | At a zone change the player waits for the scene file, its LOD file and its textures to be read from the card. |
 | [Rebuild the collision of a mover only when its transform bits change](perf-mover-collision-poses.md) | engine | host-proven | Doors, lifts and other `InterpActor` meshes must collide at their live position, and each sweep computed it. |
 | [Record every frame of a run in memory and write it outside of play](perf-frame-probe.md) | engine | host-proven | An average frame time does not show where a run was slow, and writing a log line per frame makes the run slower. |
 | [Remember where the drawn movers are in the actor list](perf-scene-binding-plan.md) | engine | host-proven | The renderer draws a static scene cooked offline, with matrices for the few parts that move. |
 | [Replace a hot script function by C++ only when its bytecode is recognised](perf-vm-verified-fast-bodies.md) | engine | host-proven | A few small script functions run hundreds of times per frame, for example the predicates that ask whether a bot is walking or whether input is ignored. |
+| [Reuse mover transforms and level indices](perf-mover-bindings.md) | engine | host-proven | E3 synchronizes 221 bindings every snapshot. |
 | [Reuse the static geometry found by nearby sweeps](perf-collision-sweep-reuse.md) | engine | host-proven | A walking pawn makes many short sweeps at almost the same place in one frame: move, step up, step down, floor check, camera. |
 | [Run the hot Core operators inside the interpreter](perf-vm-inline-operators.md) | engine | host-proven | A script expression such as `a * b` or `x < y` went through an indirect native call. |
 | [Skin characters on the CPU with NEON and several threads](perf-cpu-skinning.md) | engine | host-proven | The skinning of eight characters took 10.88 ms of a 28.39 ms frame on the Vita (Alice L1, 2aec9bc9). |
@@ -60,6 +63,10 @@ Inside a kind, what any UE3 game can use comes first.
 | [Split the static scene in clusters with simpler versions for far away](perf-scene-lod-clusters.md) | engine | host-proven | PC and Xbox levels draw too many triangles and too many separate objects for the Vita: 802,283 triangles in 788 draws for one view of Alice W1. |
 | [Unload a group of levels with one garbage collection](perf-level-unload-batch.md) | engine | host-proven | Leaving a zone freezes the game: at build Q12 the unload actions of Mirror's Edge took 2,707.248 ms, of which 1,835.829 ms were garbage collection (`q12-2a9307c/hardware-report.md`). |
 | [Do not skin characters that are out of view or did not move](perf-skin-only-what-changed.md) | engine-in-game-file | host-proven | Cinematics place many skeletal actors, and most of them are behind the camera or stand still. |
+| [Reject unchanged offscreen prop poses with a conservative sphere](perf-prop-pose-bounds.md) | engine-in-game-file | host-proven | Rooftop evaluated 14,584 prop poses in 970 frames, including static objects outside the camera. |
+| [Reuse guard weapon vertices across output slots](perf-guard-weapons.md) | engine-in-game-file | host-proven | E3 skinned 48,735 NPC and attachment vertices per frame on average. |
+| [Cook ordered audio warm plans for chapter zones](perf-zone-audio.md) | game | host-proven | The short E3 replay had no cold audio reads. |
+| [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 
 ## Behaviour of the original engine (`rule`, 15)
 
@@ -81,7 +88,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |
 | [Which cooked scene to draw when levels stay in memory](rule-zone-to-draw.md) | engine-in-game-file | host-proven | Each zone of a chapter has its own cooked scene. |
 
-## File formats (`format`, 6)
+## File formats (`format`, 7)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -91,6 +98,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [What every cooked file must say about its origin](format-cooked-file-identity.md) | engine | host-proven | A cooked file from yesterday's code or from another copy of the game loads without error and gives a wrong game. |
 | [Where the light maps of BSP surfaces are stored](format-bsp-light-maps.md) | engine | host-proven | Floors and walls made of BSP were white, because their surface record contains no light map. |
 | [Chapters read from a generated table](format-chapter-table.md) | engine-in-game-file | host-proven | Each chapter was written by hand in C++: about 100 lines of level, zone, checkpoint and unload names read from the packages. |
+| [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 
 ## Vita constraints (`platform`, 7)
 
@@ -104,7 +112,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Show frames with three buffers and wait for the GPU, not for the display queue](platform-presentation.md) | engine | vita-measured | Turning on vertical sync made every frame last two vblanks, even when the work took less than one. |
 | [Split the 365 MiB of the Vita between heap, GPU and system](platform-memory-budget.md) | engine | host-proven | A UE3 level fits while it is played but not while it is loaded, and an allocation can fail with 80 MiB free. |
 
-## Tried or studied, not kept (`rejected`, 9)
+## Tried or studied, not kept (`rejected`, 11)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -117,3 +125,5 @@ Inside a kind, what any UE3 game can use comes first.
 | [Reorder collision triangles or trees for the cache](rejected-collision-tree-reordering.md) | engine | rejected | Most of the collision time is the visit of level triangles: 52 of 54 queries per tick (`docs/ME_SIM_PERF.md`). |
 | [Skip the Kismet scan with simple write counters](rejected-kismet-scan-counters-v1.md) | engine | reverted | The scan of Kismet outputs runs on each tick, mostly for nothing. |
 | [Store the baked light maps in DXT formats](rejected-compressed-light-maps.md) | engine | rejected | Light maps in `RGB9E5` use 4 bytes per texel, 22,020,096 bytes for Alice L1 with its mips. |
+| [Reusing a placed prop bound across clip samples](rejected-prop-loop-bounds.md) | engine-in-game-file | rejected | Even a stationary prop can have a moving skeleton. |
+| [Warming all loaded cues exceeds the Flight budget](rejected-flight-all-cues.md) | game | rejected | Paper still has 18 bank fallbacks in the first 900 frames after warm-up. |

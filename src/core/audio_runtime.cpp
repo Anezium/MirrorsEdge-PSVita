@@ -3037,6 +3037,28 @@ bool AudioRuntime::preload_priority_cues(const std::set<std::string>& required,
     return warm_bank(std::move(keys), std::move(reserved), true);
 }
 
+bool AudioRuntime::preload_zone(unsigned zone) {
+    auto& bank = mixer_.bank_;
+    if (!ready_ || !bank) return false;
+    std::vector<std::string> keys;
+    if (!bank->cue("@warm." + std::to_string(zone), keys)) return false;
+    // Keep the cook's order, even when a previous level has already consumed
+    // part of the budget. A missed large wave leaves room for shorter ones.
+    mixer_.warm_.clear();
+    size_t available = AudioPrefetch::kMaxBankWarm;
+    available -= std::min(available, mixer_.encoded_bytes());
+    std::vector<AudioAsset> plan;
+    std::set<std::string> seen;
+    for (const auto& key : keys) {
+        AudioAsset asset;
+        if (loaded_assets_.count(key) || !bank->find(key, &asset) ||
+            asset.bytes > available || !seen.insert(key).second) continue;
+        available -= asset.bytes;
+        plan.push_back(std::move(asset));
+    }
+    return start_warm_plan(std::move(plan), true);
+}
+
 bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority) {
     std::sort(keys.begin(), keys.end());
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
@@ -3050,6 +3072,11 @@ bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string
         } else if (auto* a = asset_by_key(key)) plan.push_back(*a);
     }
     if (!AudioPrefetch::plan_bank(plan, required, mixer_.encoded_bytes())) return false;
+    return start_warm_plan(std::move(plan), priority);
+}
+
+bool AudioRuntime::start_warm_plan(std::vector<AudioAsset> plan, bool priority) {
+    auto& warm = mixer_.warm_;
     if (plan.empty()) return true;
     // Keep completed batches alive until playback takes their buffers. Only
     // one worker reads at a time. Legacy checkpoints retain inline fallback.

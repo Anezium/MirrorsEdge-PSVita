@@ -690,6 +690,7 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         opt.language = "FRA";
         opt.root = data;
         opt.stage = stage;
+        if (direct) opt.audio_checkpoint = "Office_AfterCS";
         Sp01VitaSession session;
         std::string why;
         const auto boot_before = body_blob_counters();
@@ -733,6 +734,32 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
             if (has_amb) CHECK(blobs.used > 0);
         }
         swap(direct ? 3 : 2, 221);
+        if (direct) {
+            auto* mix = audio_instance(*session.runtime().vm);
+            CHECK(mix && mix->mixer().bank());
+            std::vector<std::string> keys;
+            const bool cooked = mix->mixer().bank()->cue("@warm.3", keys);
+            if (std::getenv("ME_CHECK_ZONE_AUDIO")) CHECK(cooked);
+            if (cooked) {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (!mix->mixer().prefetch_finished() && std::chrono::steady_clock::now() < deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                CHECK(mix->mixer().prefetch_finished());
+                CHECK(mix->mixer().encoded_bytes() <= AudioPrefetch::kMaxBankWarm);
+                const auto reads = mix->stats().bank_fallback_reads;
+                // Exercise every variant without waiting for a random idle impact.
+                for (auto* cue : {
+                         "Escape_Off_Spt.A_Effects_Bullet_Impacts.Glass_Window.9mm_Glass_Window_Shatter_NoDebris",
+                         "Escape_Off_Spt.A_Props_Interactive.Doors.Door_Barge",
+                         "Escape_Off-R1_Slc.A_Props_Interactive.Doors.Door_Hit",
+                         "TdGame.A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
+                         "Edge_SB01_Mus.A_M_SP01B.Music.chase_01",
+                         "Edge_SB01_Mus.A_M_SP01B.Music.ambience_01"}) {
+                    CHECK(mix->preload_cue(mix->find_cue(cue)));
+                    CHECK_EQ(mix->stats().bank_fallback_reads, reads);
+                }
+            }
+        }
         CHECK(story.scene.collision.level("Escape_Off"));
         LevelCollisionProviders providers;
         for (size_t i = 0; i < lk.packages().size(); ++i)

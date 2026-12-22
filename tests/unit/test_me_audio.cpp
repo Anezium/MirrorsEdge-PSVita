@@ -1478,10 +1478,32 @@ TEST(me_audio_vap_warm_budget_applies_to_inline_worker_and_checkpoint_reloads) {
     first.waves = {0, 1, 2};
     second.path = "Second";
     second.waves = {0, 2, 3};
-    CHECK(audio_write_bank(path, assets, {first, second}, std::vector<uint8_t>(assets[0].bytes)));
+    AudioCueInfo zone;
+    zone.package = "@warm";
+    zone.path = "7";
+    zone.waves = {0, 2, 1, 3};
+    CHECK(audio_write_bank(path, assets, {first, second, zone}, std::vector<uint8_t>(assets[0].bytes)));
     Linker lk;
     Vm vm(lk);
     World world(lk, vm);
+    for (bool threaded : {false, true}) {
+        AudioRuntime runtime(lk, world, vm);
+        AudioRuntimeOptions opts;
+        opts.asset_dir = dir.path;
+        opts.threaded = threaded;
+        std::string error;
+        CHECK(runtime.initialize(opts, &error));
+        // Preserve the cooked order even when smaller alternatives would fit.
+        CHECK(runtime.preload_zone(7));
+        const size_t ordered = assets[0].bytes + assets[2].bytes;
+        CHECK_EQ(runtime.mixer().encoded_bytes(), ordered);
+        CHECK(!runtime.preload_zone(8));
+        CHECK_EQ(runtime.mixer().encoded_bytes(), ordered);
+        CHECK(runtime.preload_zone(7));
+        CHECK_EQ(runtime.mixer().encoded_bytes(), ordered);
+        runtime.shutdown_output();
+        CHECK_EQ(runtime.stats().errors, 0);
+    }
     for (bool threaded : {false, true}) {
         AudioRuntime runtime(lk, world, vm);
         AudioRuntimeOptions opts;

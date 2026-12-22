@@ -349,6 +349,9 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     const bool continues = !replay && next_spec && amr::me_chapter_for_id(next_spec->id, following) &&
                            has_chapter(chapters, following);
     boot.continue_to_next = continues;
+    const bool checkpoint_replay = replay && !replay->checkpoint().empty();
+    const auto checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
+    if (checkpoint_replay || resume) boot.audio_checkpoint = checkpoint;
     report(file, "Booting " + spec.title);
     boot.language = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
     std::string why;
@@ -363,8 +366,6 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     GeometryRead initial, next;
     const auto startup_path = session.zone_scene_path(0);
     const auto next_path = session.zone_scene_path(2);
-    const bool checkpoint_replay = replay && !replay->checkpoint().empty();
-    const auto checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
     // A prediction only. The session still decides which renderer to commit.
     const auto* restore = (checkpoint_replay || resume) ? spec.checkpoint(checkpoint) : nullptr;
     const int predicted = restore && (!prologue || restore->zone == 2) ? int(restore->zone) : 0;

@@ -83,6 +83,7 @@ int main(int argc, char** argv) {
     opt.root = argv[1];
     opt.stage = argv[2];
     opt.chapter = argv[3];
+    opt.audio_checkpoint = tape.checkpoint();
     opt.language = "FRA";
     std::string error;
     auto fail = [&](const char* step) {
