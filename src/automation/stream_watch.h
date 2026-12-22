@@ -56,6 +56,14 @@ struct StreamWatch {
     route::Pad drive(Sp01VitaSession& game, route::Player& player, const route::View& v) {
         auto& w = game.story().scene.world;
         auto& lk = w.linker();
+        if (log && !upper && player.step() && player.step()->op == "check") {
+            for (const auto& m : markers)
+                if (m.key == "upper_floor" && player.step()->name == m.package && v.z >= m.index) {
+                    upper = clock(w);
+                    std::fprintf(log,"stream_lift_wait_begin name=%s world=%d us=%llu z=%.1f\n",
+                                 m.package.c_str(),w.frame(),(unsigned long long)upper,v.z);
+                }
+        }
         if (log && !done && w.kismet() && w.kismet()->matinee()) {
             for (const auto& m : markers) {
                 if (m.key != "ride" && m.key != "door") continue;
@@ -89,6 +97,11 @@ struct StreamWatch {
         const auto* step = player.done() ? nullptr : player.step();
         const bool waiting = step && (step->op == "until" || step->op == "check" || step->op == "wait" ||
                                       step->op == "barge" || step->seconds == 60);
+        if (upper && !left && step && step->op == "enter") {
+            left = clock(w);
+            std::fprintf(log,"stream_lift_wait_end world=%d us=%llu ms=%.3f z=%.1f\n",w.frame(),
+                         (unsigned long long)left,(left-upper)/1000.,v.z);
+        }
         if (waiting && step == current && !(w.frame()%30) && step->seconds == 60) {
             for (auto* a : w.actors()) {
                 if (!w.is_live(a) || !apt::is_a(a,"TdBotPawn")) continue;
@@ -101,8 +114,8 @@ struct StreamWatch {
         if (current && current != step) {
             const auto t = clock(w);
             std::fprintf(log, "route_wait line=%d op=%s name=%s start=%d end=%d ms=%.3f xyz=%.1f,%.1f,%.1f "
-                         "result=%s\n",current->line,current->op.c_str(),current->name.c_str(),first,w.frame(),
-                         (t-began)/1000.,v.x,v.y,v.z,player.failure.empty() ? "ended" : "failed");
+                         "us=%llu result=%s\n",current->line,current->op.c_str(),current->name.c_str(),first,w.frame(),
+                         (t-began)/1000.,v.x,v.y,v.z,(unsigned long long)t,player.failure.empty() ? "ended" : "failed");
             current = nullptr;
         }
         if (!current && waiting) {
@@ -155,7 +168,7 @@ struct StreamWatch {
 private:
     const route::Step* current = nullptr;
     int first = 0;
-    uint64_t began = 0;
+    uint64_t began = 0, upper = 0, left = 0;
     bool joined_early = false, done = false;
 };
 

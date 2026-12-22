@@ -45,7 +45,7 @@ inline std::vector<Step> read(std::istream& file) {
             valid = s.name == "ground" || s.name == "hang" || s.name == "interact";
         }
         else {
-            valid = s.op == "run" || s.op == "jump" || s.op == "slide" ||
+            valid = s.op == "run" || s.op == "enter" || s.op == "jump" || s.op == "slide" ||
                     s.op == "climb" || s.op == "barge" || s.op == "die" || s.op == "fatal_jump";
             row >> s.x >> s.y >> s.z >> s.radius >> s.seconds;
             valid &= s.radius > 0 && s.radius < 5000 && std::isfinite(s.x+s.y+s.z);
@@ -149,7 +149,8 @@ public:
                 if (!expired) {
                     // Holding the planned hazard is progress until its deadline.
                     // Still fail an approach stuck outside the specified radius.
-                    if (dist <= s.radius || dist < best-5) { best = dist; stale = 0; }
+                    // Door traversal has a separate time limit and wait log.
+                    if (s.op == "enter" || dist <= s.radius || dist < best-5) { best = dist; stale = 0; }
                     else max_stale = std::max(max_stale, ++stale);
                     const float turn = std::remainder(std::atan2(dy,dx) - v.yaw * .00009587379924f, 6.283185307f);
                     Pad p;
