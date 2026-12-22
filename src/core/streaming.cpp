@@ -163,7 +163,12 @@ private:
 
     Linker& lk_;
     StreamingStats* stats_;
-    struct CopyOp { Property* property; int32_t offset; int32_t bytes; };
+    struct CopyOp {
+        Property* property;
+        int32_t offset;
+        int32_t bytes;
+        uint32_t mask = 0;
+    };
     std::unordered_map<const Struct*, std::vector<CopyOp>> copies_;
     std::unordered_map<Object*, int> state_;
     int objects_ = 0;
@@ -187,8 +192,8 @@ bool StreamInstancer::ensure(Object* o, int depth) {
 void StreamInstancer::copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t* dst,
                                 const uint8_t* src) {
     if (!src_cls || !dst_cls || !dst || !src) return;
-    // Compile consecutive scalar copies once per layout. Keep bool masks,
-    // arrays, structs, padding and all deep copies on their original path.
+    // Compile contiguous byte copies and packed bool masks once per layout.
+    // Leave padding untouched and use the property copier for owned values.
     if (src_cls == dst_cls) {
         auto [it, added] = copies_.try_emplace(src_cls);
         auto& plan = it->second;
@@ -198,25 +203,38 @@ void StreamInstancer::copy_from(const Struct* src_cls, const Struct* dst_cls, ui
                 const int32_t es = prop_element_stride(p);
                 if (es <= 0 || int64_t(p->offset) + int64_t(es) * std::max(p->array_dim, 1) >
                                dst_cls->props_size) continue;
-                switch (p->pk) {
-                case PropKind::Byte: case PropKind::Int: case PropKind::Float:
-                case PropKind::Name: case PropKind::Object: case PropKind::Class:
-                case PropKind::Component: case PropKind::Map:
-                    if (p->array_dim <= 1) {
-                        if (!plan.empty() && !plan.back().property &&
-                            plan.back().offset + plan.back().bytes == p->offset) plan.back().bytes += es;
-                        else plan.push_back({nullptr, p->offset, es});
-                        continue;
-                    }
-                    break;
-                default: break;
+                if (p->pk == PropKind::Bool && es == 4 && p->array_dim == 1) {
+                    const uint32_t mask = p->bool_mask ? p->bool_mask : 1u;
+                    if (!plan.empty() && plan.back().mask && plan.back().offset == p->offset)
+                        plan.back().mask |= mask;
+                    else plan.push_back({nullptr, p->offset, 0, mask});
+                    continue;
+                }
+                const auto* sub = p->pk == PropKind::Struct ? prop_struct_type(p) : nullptr;
+                const bool plain_struct = sub && sub->kind == ObjKind::ScriptStruct &&
+                    static_cast<const ScriptStruct*>(sub)->trivial_copy && sub->props_size == es;
+                const bool scalar = p->pk == PropKind::Byte || p->pk == PropKind::Int ||
+                    p->pk == PropKind::Float || p->pk == PropKind::Name || p->pk == PropKind::Object ||
+                    p->pk == PropKind::Class || p->pk == PropKind::Component || p->pk == PropKind::Map;
+                if (plain_struct || (scalar && p->array_dim <= 1)) {
+                    const int bytes = es * std::max(p->array_dim, 1);
+                    if (!plan.empty() && plan.back().bytes &&
+                        plan.back().offset + plan.back().bytes == p->offset) plan.back().bytes += bytes;
+                    else plan.push_back({nullptr, p->offset, bytes});
+                    continue;
                 }
                 plan.push_back({p, p->offset, 0});
             }
         }
         for (const auto& op : plan) {
             if (op.property) prop_copy(op.property, dst + op.offset, src + op.offset);
-            else std::memcpy(dst + op.offset, src + op.offset, size_t(op.bytes));
+            else if (op.mask) {
+                uint32_t from, to;
+                std::memcpy(&from, src + op.offset, sizeof from);
+                std::memcpy(&to, dst + op.offset, sizeof to);
+                to = (to & ~op.mask) | (from & op.mask);
+                std::memcpy(dst + op.offset, &to, sizeof to);
+            } else std::memcpy(dst + op.offset, src + op.offset, size_t(op.bytes));
         }
         return;
     }
