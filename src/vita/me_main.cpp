@@ -668,7 +668,8 @@ int main() {
     log("MEDG00001 boot v536/43");
     // Written by tools/deploy/install.py: ties this log to a commit.
     if (FILE* receipt = std::fopen(AMR_VITA_DATA_ROOT "/build.receipt", "rb")) {
-        char text[4096] = {};
+        char text[64] = {};  // the id is the last field
+        std::fseek(receipt, -long(sizeof text - 1), SEEK_END);
         const std::string body(text, std::fread(text, 1, sizeof text - 1, receipt));
         std::fclose(receipt);
         const auto id = body.rfind("\"id\": \"");
