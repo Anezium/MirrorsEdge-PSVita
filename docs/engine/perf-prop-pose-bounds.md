@@ -3,7 +3,7 @@ title: Reject unchanged offscreen prop poses with a conservative sphere
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [HEAD]
+commits: [b0fddcb9]
 files: [src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/npc_cull.cpp, src/vita/npc_cull.h]
 games: [Mirror's Edge]
 ---
