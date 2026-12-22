@@ -41,4 +41,13 @@ Frustum frustum_from_camera(const Camera& camera, float aspect);
 // True when any part of the sphere is inside the frustum.
 bool sphere_in_frustum(const Frustum& frustum, const Vec3& center, float radius);
 
+// A whole pose can be rejected only when every bone lies outside a
+// common plane. Retain the centre extrema to verify round-off at the edge.
+struct NpcPoseBounds {
+    Vec3 lo{}, hi{};
+    float radius = -1.f;
+    void include(const NpcSphere& bone);
+    bool outside(const Frustum& frustum) const;
+};
+
 } }  // namespace amr::vita

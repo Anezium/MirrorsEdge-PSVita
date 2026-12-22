@@ -83,6 +83,37 @@ Frustum frustum_from_camera(const Camera& camera, float aspect) {
     return f;
 }
 
+void NpcPoseBounds::include(const NpcSphere& bone) {
+    const auto& c = bone.center;
+    if (!std::isfinite(c.x) || !std::isfinite(c.y) || !std::isfinite(c.z) ||
+        !std::isfinite(bone.radius) || bone.radius < 0.f) {
+        radius = INFINITY;
+        return;
+    }
+    if (radius < 0.f) lo = hi = c;
+    lo = {std::min(lo.x, c.x), std::min(lo.y, c.y), std::min(lo.z, c.z)};
+    hi = {std::max(hi.x, c.x), std::max(hi.y, c.y), std::max(hi.z, c.z)};
+    radius = std::max(radius, bone.radius);
+}
+
+bool NpcPoseBounds::outside(const Frustum& frustum) const {
+    // The box diagonal plus the largest radius encloses all the spheres
+    // about lo. Twice the largest span bounds the diagonal (sqrt(3)).
+    const float span = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z});
+    if (radius < 0.f || !std::isfinite(radius) ||
+        sphere_in_frustum(frustum, lo, radius + 2.f * span)) return false;
+    // A computed plane need not be exactly unit length. Confirm with
+    // the same ordered float operations as sphere_in_frustum, maximizing
+    // each term independently. Tangency remains visible.
+    for (const auto& p : frustum.plane) {
+        const float distance = p[0] * (p[0] < 0 ? lo.x : hi.x) +
+                               p[1] * (p[1] < 0 ? lo.y : hi.y) +
+                               p[2] * (p[2] < 0 ? lo.z : hi.z) + p[3];
+        if (distance < -radius) return true;
+    }
+    return false;
+}
+
 bool sphere_in_frustum(const Frustum& frustum, const Vec3& center, float radius) {
     for (int i = 0; i < 6; ++i) {
         const float* p = frustum.plane[i];

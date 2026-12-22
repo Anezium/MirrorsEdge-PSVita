@@ -229,6 +229,9 @@ private:
         Object* component;
         int mesh;
         const CastActor* placed;
+        Mat4 last_frame;
+        NpcPoseBounds bounds;
+        std::vector<BoneXform> last_pose;
     };
     struct PropDraw {
         const Object* component = nullptr;

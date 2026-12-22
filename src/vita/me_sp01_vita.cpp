@@ -412,7 +412,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         }
         if (!binding && listed && listed->placed) {
             if (listed->rig >= 0 && npc_rigs_[size_t(listed->rig)].kind == Sp01NpcMeshKind::Prop)
-                props_.push_back({actor, any_component, listed->rig, listed});
+                props_.push_back({actor, any_component, listed->rig, listed, {}, {}, {}});
             else
                 note_undrawn(actor, any_mesh, "too large for a prop row");
             continue;
@@ -437,7 +437,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
                 continue;
             }
             if (kind == Sp01NpcMeshKind::Prop) {
-                props_.push_back({actor, any_component, slot, nullptr});
+                props_.push_back({actor, any_component, slot, nullptr, {}, {}, {}});
                 continue;
             }
             Sp01LiveNpc row{actor, any_component, slot, kind, Mat4{}, distance(actor)};
@@ -725,17 +725,23 @@ void Sp01VitaCharacters::note_undrawn(const Object* actor, const Object* mesh, c
 
 void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const Vec3& anchor) {
     std::array<bool, kMaxProps> kept{};
-    struct Shown { const PropActor* prop; float distance_sq; };
+    struct Shown { PropActor* prop; float distance_sq; };
     std::vector<Shown> added;
     const auto* cast = w.vm().me_state ? w.vm().me_state->matinee_cast : nullptr;
     // Builds the palette in prop_palette_. A bone moves the bind sphere of
     // the whole mesh, so the union of these spheres holds every vertex.
-    auto pose = [&](const PropActor& prop, float* distance_sq) {
+    auto pose = [&](PropActor& prop, float* distance_sq) {
         const auto& mesh = npcs[size_t(prop.mesh)];
         Mat4 frame;
         if (hidden_npc(w, prop.actor, prop.component)) return false;
+        const bool cacheable = frustum && (!prop.placed || prop.placed->clip < 0);
+        auto rejected = [&] {
+            return cacheable && prop.bounds.radius >= 0 &&
+                   !std::memcmp(&prop.last_frame, &frame, sizeof frame) && prop.bounds.outside(*frustum);
+        };
         if (const auto* own = prop.placed) {
             if (!animtree_mesh_matrix(w, prop.component, own->origin, own->rotation, frame)) return false;
+            if (rejected()) return false;
             if (own->clip >= 0) {
                 alice_pose(mesh, cast_clips_[size_t(own->clip)], float(w.time()) * own->rate, true, false, &prop_pose_);
             } else {
@@ -745,16 +751,28 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         } else {
             const auto* rig = cast ? cast->find(prop.component) : nullptr;
             if (!rig || !rig->mesh_matrix(w, frame) || rig->local_pose().size() != mesh.bones.size()) return false;
-            prop_pose_ = rig->local_pose();
+            const auto& local = rig->local_pose();
+            if (rejected() && prop.last_pose.size() == local.size() &&
+                !std::memcmp(prop.last_pose.data(), local.data(), local.size() * sizeof(BoneXform))) return false;
+            prop_pose_ = local;
         }
         alice_skin_palette(mesh, prop_pose_, frame, &prop_palette_);
         const auto& bounds = npc_rigs_[size_t(prop.mesh)].bounds;
         const auto p = npc_world_sphere(bounds, prop_palette_.front()).center;
         *distance_sq = (p.x-anchor.x)*(p.x-anchor.x) + (p.y-anchor.y)*(p.y-anchor.y) + (p.z-anchor.z)*(p.z-anchor.z);
         if (!frustum) return true;
+        NpcPoseBounds envelope;
         for (const auto& bone : prop_palette_) {
             const auto sphere = npc_world_sphere(bounds, bone);
             if (sphere_in_frustum(*frustum, sphere.center, sphere.radius)) return true;
+            if (cacheable) envelope.include(sphere);
+        }
+        // Only a full traversal proves the envelope. A placed looping clip
+        // changes independently of its placement and always takes the full path.
+        if (cacheable) {
+            prop.bounds = envelope;
+            prop.last_frame = frame;
+            if (!prop.placed) prop.last_pose = prop_pose_;
         }
         return false;
     };
@@ -772,7 +790,7 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         }
         w.set_float(prop.actor, "LastRenderTime", float(w.time()));
     };
-    for (const auto& prop : props_) {
+    for (auto& prop : props_) {
         float distance_sq = 0;
         if (!pose(prop, &distance_sq)) continue;
         // A visible prop keeps its row, and with it the light sampled there.

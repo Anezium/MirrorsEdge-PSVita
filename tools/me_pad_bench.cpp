@@ -115,11 +115,12 @@ int main(int argc, char** argv) {
         for (size_t size : ch.draw_capacities()) slot.rows.emplace_back(size);
         for (auto& row : slot.rows) slot.outputs.push_back(row.data());
     }
-    std::ofstream draws, trace;
+    std::ofstream draws, trace, props;
     if (argc == 7) {
         draws.open(std::string(argv[6]) + ".draws", std::ios::binary);
         trace.open(std::string(argv[6]) + ".trace");
-        if (!draws || !trace) return fail("proof files");
+        props.open(std::string(argv[6]) + ".props", std::ios::binary);
+        if (!draws || !trace || !props) return fail("proof files");
     }
     const bool check_audio = std::getenv("ME_CHECK_AUDIO") != nullptr;
     int cold = 0;
@@ -184,6 +185,17 @@ int main(int argc, char** argv) {
                 if (count > slot.rows[i].size()) return fail("draw capacity");
                 draws.write(reinterpret_cast<const char*>(slot.outputs[i]), count * sizeof(AliceDrawVertex));
             }
+            // Include both row ownership and offscreen actors. An extra
+            // LastRenderTime write can change gameplay even with identical pixels.
+            for (size_t i = Sp01VitaCharacters::kFirstProp; i < ch.kMaxDraws; ++i) {
+                const auto* component = ch.prop_component(i);
+                const uint32_t id = component ? component->id : UINT32_MAX;
+                props.write(reinterpret_cast<const char*>(&id), sizeof id);
+            }
+            for (auto* actor : world.actors()) {
+                const float time = world.get_float(actor, "LastRenderTime");
+                props.write(reinterpret_cast<const char*>(&time), sizeof time);
+            }
             if (auto* audio = audio_instance()) {
                 for (auto& line : audio->trace_lines()) trace << frame << ' ' << line << '\n';
                 audio->clear_trace();
@@ -204,7 +216,8 @@ int main(int argc, char** argv) {
     if (argc == 7) {
         draws.close();
         trace.close();
-        if (!draws || !trace) return fail("proof write");
+        props.close();
+        if (!draws || !trace || !props) return fail("proof write");
     }
     if (auto* audio = audio_instance())
         std::fprintf(stderr, "bank_fallback_reads=%d\n", audio->stats().bank_fallback_reads);
