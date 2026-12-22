@@ -7,32 +7,26 @@
 using namespace amr;
 using namespace amr::vita;
 
-int main(int argc, char** argv) try {
-    if (argc < 5 || argc > 6) throw std::runtime_error("usage: me_auto_player DATA STAGE ROUTE TABLE [FROM]");
-    std::ifstream file(argv[3]);
-    auto steps = route::read(file);
-    const std::string start = argc == 6 ? argv[5] : steps.front().name;
+// Keep independent sessions in one process for Continue, as the title screen does.
+static int run(const char* root, const char* stage, const std::vector<route::Step>& steps,
+               const std::string& table_path, const std::string& start, bool resume) {
     route::Player player(steps,30,start);
-    std::unique_ptr<FILE,decltype(&std::fclose)> table(std::fopen(argv[4],"w"),std::fclose);
+    std::unique_ptr<FILE,decltype(&std::fclose)> table(std::fopen(table_path.c_str(),"w"),std::fclose);
     if (!table) throw std::runtime_error("cannot open table");
     route::Report report(table.get(),30,steps,start);
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
     opt.chapter = "SP01b";
-    opt.root = argv[1];
-    opt.stage = argv[2];
+    opt.root = root;
+    opt.stage = stage;
+    if (resume) opt.audio_checkpoint = start;
     Sp01VitaSession game;
     std::string why;
-    if (!game.boot(opt,why) || !game.start(why) ||
-        (argc == 6 && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
+    if (!game.boot(opt,why)) throw std::runtime_error(why);
     auto& w = game.story().scene.world;
-    for (auto& cp : campaign::chapter_for_id(opt.chapter)->checkpoints) {
-        auto* obj = sp01::checkpoint(w,cp.name);
-        if (!obj) continue;
-        const auto p = w.get_vec(obj,"Location");
-        std::fprintf(stderr,"spawn %s %.0f %.0f %.0f %d\n",cp.name.c_str(),p.x,p.y,p.z,w.get_rot(obj,"Rotation").yaw);
-    }
+    w.filter_static_ticks(true);
+    if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
     int line = -1, move = -1;
     for (int frame = 0; ; ++frame) {
         if (game.pending_zone_swap()) {
@@ -63,7 +57,28 @@ int main(int argc, char** argv) try {
             reason.second,cls.first.c_str(),reason.first.c_str());
     if (!player.failure.empty()) std::fprintf(stderr,"%s\n",player.failure.c_str());
     for (const auto& name : report.moved) std::fprintf(stderr,"moved %s\n",name.c_str());
-    return report.failed(player) ? 1 : 0;
+    if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
+    return !player.failure.empty() ? 2 : report.failed(player) ? 1 : 0;
+}
+
+int main(int argc, char** argv) try {
+    if (argc != 5 && argc != 6 && !(argc == 8 && std::string(argv[5]) == "--continue"))
+        throw std::runtime_error("usage: me_auto_player DATA STAGE ROUTE TABLE [FROM | --continue AT EARLIER]");
+    std::ifstream file(argv[3]);
+    const auto steps = route::read(file);
+    if (argc != 8)
+        return run(argv[1],argv[2],steps,argv[4],argc == 6 ? argv[5] : steps.front().name,argc == 6);
+    auto find = [&](const std::string& name) {
+        return std::find_if(steps.begin(),steps.end(),[&](const auto& step) {
+            return step.op == "check" && step.name == name;
+        });
+    };
+    const auto at = find(argv[6]);
+    if (at == steps.end() || find(argv[7]) >= at) throw std::runtime_error("invalid Continue pair");
+    const int first = run(argv[1],argv[2],{steps.begin(),at+1},std::string(argv[4])+".before",
+                          steps.front().name,false);
+    if (first == 2) return first;
+    return std::max(first,run(argv[1],argv[2],steps,argv[4],argv[7],true));
 } catch (const std::exception& e) {
     std::fprintf(stderr,"%s\n",e.what());
     return 1;
