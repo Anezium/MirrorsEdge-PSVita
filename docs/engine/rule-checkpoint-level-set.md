@@ -3,7 +3,7 @@ title: The levels of a checkpoint are a set
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [d7ff662a]
+commits: [cc5076ab]
 files: [src/core/me_sp01.cpp]
 games: [Mirror's Edge]
 ---
