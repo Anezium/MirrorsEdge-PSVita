@@ -1,5 +1,6 @@
 #include "frame_timers.h"
 #include "me_navigation.h"
+#include "me_path_fields.h"
 
 #include "actor_collision.h"
 #include "linker.h"
@@ -170,13 +171,16 @@ Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start) {
     struct Candidate { Object* point; int distance_sq; };
     std::array<Candidate, 32> nearest;
     size_t count = 0;
+    path::Rows<path::Nearby> rows(me_path_slow);
+    const path::Nearby* row;
     for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;
-         node = w.get_object(node, "nextNavigationPoint")) {
-        const Vec3 n = w.get_vec(node, "Location");
+         node = row->next.link(w, node)) {
+        row = &rows(node);
+        const Vec3 n = row->position.location(w, node);
         const float dx = n.x-loc.x, dy = n.y-loc.y, dz = n.z-loc.z;
         const float d2 = dx*dx + dy*dy + dz*dz;
-        if (!(d2 <= 1200.f * 1200.f) || !w.is_live(node) || w.get_bool(node, "bBlocked") ||
-            (start && w.get_bool(node, "bDestinationOnly"))) continue;
+        if (!(d2 <= 1200.f * 1200.f) || !w.is_live(node) || row->blocked.flag(w, node) ||
+            (start && row->destination_only.flag(w, node))) continue;
         // Stationary spawns on a PathNode share its XY but differ in
         // centre height by the difference in the two capsule heights.
         if (slow && dx*dx + dy*dy <= shape.half_extent.x * shape.half_extent.x &&

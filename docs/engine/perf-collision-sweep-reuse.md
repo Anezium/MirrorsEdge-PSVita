@@ -3,7 +3,7 @@ title: Reuse the static geometry found by nearby sweeps
 kind: perf
 scope: engine
 status: host-proven
-commits: [966e03bf, 31e6f4c8, 1690ea3d, 5c7430e8, 928a8bb9, HEAD]
+commits: [966e03bf, 31e6f4c8, 1690ea3d, 5c7430e8, 928a8bb9, 2d5a7cb5]
 files: [src/core/level_collision.cpp, src/core/level_collision.h, src/core/collision.cpp, src/core/collision_instanced.h, src/core/movement.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---

@@ -1,0 +1,90 @@
+#pragma once
+
+#include "particle_source.h"
+#include "world.h"
+
+#include <cstring>
+#include <unordered_map>
+
+namespace amr::path {
+
+// Bind without interning optional names. Missing fields take the same named
+// access as the reference search, including the first use of a new name.
+struct Field {
+    const Property* prop;
+    const char* name;
+
+    Field(Class* cls, const char* key) : prop(apt::find_property(cls, key)), name(key) {}
+
+    template<class T>
+    T read(Object* o, PropKind kind) const {
+        T value{};
+        if (o->props && prop->pk == kind) std::memcpy(&value, o->props + prop->offset, sizeof value);
+        return value;
+    }
+    Vec3 location(World& w, Object* o) const {
+        return prop ? read<Vec3>(o, PropKind::Struct) : w.get_vec(o, name);
+    }
+    Object* link(World& w, Object* o) const {
+        if (!prop) return w.get_object(o, name);
+        return read<Object*>(o, prop->pk == PropKind::Component ? PropKind::Component : PropKind::Object);
+    }
+    bool flag(World& w, Object* o) const {
+        if (!prop) return w.get_bool(o, name);
+        return o->props && prop->pk == PropKind::Bool && bool_get(prop, o->props + prop->offset);
+    }
+    int32_t number(World& w, Object* o) const {
+        const auto* p = prop ? prop : w.prop_of(o, name);
+        int32_t n = 0;
+        if (p && o->props && p->pk == PropKind::Int) std::memcpy(&n, o->props + p->offset, sizeof n);
+        return n;
+    }
+
+    // Only search scratch. Collision and base links need other notifications.
+    void set_link(World& w, Object* o, Object* value) const {
+        if (!prop) return w.set_object(o, name, value);
+        if (o->props && (prop->pk == PropKind::Object || prop->pk == PropKind::Component))
+            std::memcpy(o->props + prop->offset, &value, sizeof value);
+    }
+    void set_flag(World& w, Object* o, bool value) const {
+        if (!prop) return w.set_bool(o, name, value);
+        if (!o->props || prop->pk != PropKind::Bool) return;
+        auto* addr = o->props + prop->offset;
+        if (bool_get(prop, addr) == value) return;
+        bool_set(prop, addr, value);
+        w.note_bool_store(prop);
+    }
+    void store(World& w, Object* o, int32_t n) const {
+        const auto* p = prop ? prop : w.prop_of(o, name);
+        if (p && o->props && p->pk == PropKind::Int) std::memcpy(o->props + p->offset, &n, sizeof n);
+    }
+};
+
+struct Nearby {
+    explicit Nearby(Object* o) : type(o ? o->cls : nullptr) {}
+    Class* type;
+    Field next{type, "nextNavigationPoint"};
+    Field position{type, "Location"};
+    Field blocked{type, "bBlocked"};
+    Field destination_only{type, "bDestinationOnly"};
+};
+
+// References must survive insertion while expanding a node of another class.
+// A null row type selects the original name lookups for the whole call.
+template<class Layout>
+class Rows {
+    bool slow_;
+    std::unordered_map<Class*, Layout> rows_;
+    const Layout* recent_ = nullptr;
+
+public:
+    explicit Rows(bool slow) : slow_(slow) {}
+    const Layout& operator()(Object* o) {
+        Class* type = slow_ || !o ? nullptr : o->cls;
+        if (!recent_ || recent_->type != type)
+            recent_ = &rows_.try_emplace(type, type ? o : nullptr).first->second;
+        return *recent_;
+    }
+};
+
+}  // namespace amr::path
