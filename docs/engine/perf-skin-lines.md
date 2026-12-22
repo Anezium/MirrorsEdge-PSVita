@@ -2,7 +2,7 @@
 title: Skin story characters from one 32-byte vertex
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [45cc5fec, 4ecee0d3]
 files: [src/vita/skin_kernel.h, src/vita/skin_kernel.cpp, src/vita/alice_file.h, src/vita/alice_file.cpp, src/vita/me_skin.h, src/vita/me_sp01_vita.h, src/vita/me_sp01_vita.cpp, src/vita/me_characters.h, src/vita/me_characters.cpp, src/vita/me_main.cpp, tools/skin_kernel_proof.cpp, tools/me_route_draws.h, tests/unit/test_me_skin_perf.cpp]
 games: [Mirror's Edge]
@@ -55,9 +55,17 @@ Three wrong ARMv7 kernels were all seen on one pose in 30: another weight order 
 | Scene | Host | Vita |
 | --- | --- | --- |
 | 4-vertex rigid loop, llvm-mca Cortex-A9 | 32.8 cycles per vertex | not measured |
-| Three guards | not measured | not measured |
+| Render thread, three guards, a third thread busy as in the game | not measured | 36.28 → 20.69 ms |
+| of which skinning | not measured | 26.47 → 10.95 ms |
+| Render thread, three guards, nothing else running | not measured | 28.09 → 18.96 ms |
+| Render thread, two guards, nothing else running | not measured | 22.66 → 18.61 ms |
+| Render thread, one guard, nothing else running | not measured | 18.20 → 18.22 ms |
 
-The review predicts −4 ms with three guards. That is a model, not a measure.
+Vita, 22 December 2026, 21:05, build c2bc2f55, clocks 444/222/222/166, no vertical sync: medians of the skinning bench of `me/gpu-skinning` (`tools/gpu_skin_bench.py`), kernels run there and back in one launch. The guards stand in the Office with a SCAR-L each. It is a fixed scene, not a played fight.
+
+With one guard the frame gains nothing, because the thread then waits 7 ms for the GPU. With three it no longer waits on either side: the frame is near the 18.7 ms that the GPU needs. The review predicted −4 ms.
+
+The bench held the first version of the kernel (45cc5fec). The second one (4ecee0d3), which gives the same bytes without the read of the flag, was not timed alone.
 
 Heap peak per zone on `flight.route`, `ME_ROUTE_LIMIT=measure`, in MiB of the console estimate of `docs/FLIGHT_HEAP.md`. "Exchange" is the peak while the next zone loads.
 
@@ -76,4 +84,4 @@ Video memory does not change: the output is still `AliceDrawVertex`, and `render
 
 ## Limits and reuse
 
-Each mesh loses 20 bytes per vertex and each bone of a live row gains 28 bytes. The kernel file is built with `-fno-schedule-insns` on the console: with it, GCC 15 keeps the palette in registers (113 instead of 124 instructions in the four-vertex loop). Check the disassembly after a compiler change. The proof says nothing about speed.
+Each mesh loses 20 bytes per vertex and each bone of a live row gains 28 bytes. The kernel file is built with `-fno-schedule-insns` on the console: with it, GCC 15 keeps the palette in registers (113 instead of 124 instructions in the four-vertex loop). Check the disassembly after a compiler change. On the console, the pictures of the two kernels differ by more than 8 of 255 on 111 pixels, all in the green counter that lies over the picture, top left ("12" against "2").

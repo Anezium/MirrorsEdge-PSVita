@@ -69,7 +69,7 @@ A pack without levels says so in its header, which was zero before, and loads as
 
 The last line replays the camera and the guards that the PC recorder kept (sessions 202832 and 204207), with our rule and our limit of three poses a frame. In that play 80 % of the guards in view are at the third level and 15 % at the first. Walls are not known there, so it counts guards that a wall hides.
 
-These are vertices, not milliseconds.
+These are vertices, not milliseconds. The console says how much is left to win: with [the 32-byte vertex](perf-skin-lines.md) and three guards, holding their poses saved 0.50 ms of the frame and removing the guards 2.04 ms (Office, build c2bc2f55, 22 December 2026). In that scene the levels cannot save more than those 2 ms. They free time on the skinning lane, and they draw what the PC draws.
 
 The twelve lighter files hold 19,165 vertices. Heap peak per zone, measured as in [the 32-byte vertex](perf-skin-lines.md), in MiB:
 
