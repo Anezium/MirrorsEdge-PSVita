@@ -13,7 +13,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-WEIGHT = {"absent": 1, "part": .6, "unknown": .4, "same": 0}
+GROUPS = {"A": "A. The player cannot go on, or the play differs", "B": "B. Seen or heard all the time", "C": "C. Detail"}
+WEIGHT = {"absent": 1, "part": .6, "unknown": .4, "verify": .4, "same": 0}
 
 
 def table(path):
@@ -97,8 +98,10 @@ def ranked(world, topics):
             if not (key.startswith(("hidden:", "native:")) and any(k.startswith(("class:", "action:", "kin:")) for k in t["keys"].split())):
                 chapters |= c
             objects += n
-        score = round(int(t["notice"]) ** 2 * len(chapters) * WEIGHT[t["state"]])
-        rows.append(dict(t, chapters=chapters, objects=objects, score=score))
+        # No name found is no proof: a script or a general path can do the work.
+        state = "verify" if t["basis"] == "name" and t["state"] != "same" else t["state"]
+        score = round(int(t["notice"]) ** 2 * len(chapters) * WEIGHT[state])
+        rows.append(dict(t, state=state, chapters=chapters, objects=objects, score=score))
     return sorted(rows, key=lambda r: (-r["score"], r["topic"])), stale
 
 
@@ -150,14 +153,16 @@ def main():
     rows, stale = ranked(world, topics)
     named = named_in_source(world, topics, HERE.parents[1])
     with open(a.reports / "ranked.tsv", "w", encoding="utf-8", newline="\n") as f:
-        f.write("rank\tscore\tstate\tnotice\ttopic\tchapters\tobjects\twhere\tplayer\tproof\tnamed_in_source\n")
+        f.write("rank\tgroup\tscore\tstate\tbasis\tnotice\ttopic\tchapters\tobjects\twhere\tplayer\tproof\tnamed_in_source\n")
         for i, r in enumerate(rows, 1):
-            f.write(f"{i}\t{r['score']}\t{r['state']}\t{r['notice']}\t{r['topic']}\t{len(r['chapters'])}\t{r['objects']}\t"
+            f.write(f"{i}\t{r['group']}\t{r['score']}\t{r['state']}\t{r['basis']}\t{r['notice']}\t{r['topic']}\t{len(r['chapters'])}\t{r['objects']}\t"
                     f"{' '.join(sorted(r['chapters']))}\t{r['player']}\t{r['proof']}\t{' '.join(named[r['topic']])}\n")
     with open(a.reports / "ranked.md", "w", encoding="utf-8", newline="\n") as f:
-        f.write("| # | State | What a player notices | Chapters | Placed |\n|---|---|---|---|---|\n")
-        for i, r in enumerate(rows, 1):
-            f.write(f"| {i} | {r['state']} | {r['player']} | {len(r['chapters'])} of 11 | {r['objects'] or ''} |\n")
+        for group, title in GROUPS.items():
+            f.write(f"\n## {title}\n\n| # | State | Proof | What a player notices | Chapters | Placed |\n|---|---|---|---|---|---|\n")
+            for i, r in enumerate(rows, 1):
+                if r["group"] == group:
+                    f.write(f"| {i} | {r['state']} | {r['basis']} | {r['player']} | {len(r['chapters'])} of 11 | {r['objects'] or ''} |\n")
     rest = sorted(unjudged(world, topics), key=lambda r: (r[0], r[2], -r[3], r[1]))
     with open(a.reports / "unjudged.tsv", "w", encoding="utf-8", newline="\n") as f:
         f.write("kind\tname\tstate\tchapters\tdetail\n")

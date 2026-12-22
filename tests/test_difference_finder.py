@@ -26,7 +26,7 @@ def world(**tables):
 
 
 def topic(**fields):
-    return dict({"topic": "t", "notice": "4", "state": "absent", "player": "p", "keys": "", "proof": "x"}, **fields)
+    return dict({"topic": "t", "notice": "4", "state": "absent", "basis": "both", "group": "B", "player": "p", "keys": "", "proof": "x"}, **fields)
 
 
 class Rank(unittest.TestCase):
@@ -74,7 +74,15 @@ class Register(unittest.TestCase):
         for t in self.topics.values():
             self.assertIn(t["state"], rank.WEIGHT, t["topic"])
             self.assertIn(t["notice"], "12345", t["topic"])
+            self.assertIn(t["group"], rank.GROUPS, t["topic"])
+            self.assertIn(t["basis"], ("run", "both", "source", "name"), t["topic"])
             self.assertTrue(t["player"] and t["keys"] and t["proof"], t["topic"])
+
+    def test_a_missing_name_alone_is_not_called_absent(self):
+        world = type("World", (), {"key": lambda self, key: ({"SP02", "SP08"}, 2)})()
+        topic = dict(self.topics["level fail"], state="absent", basis="name")
+        self.assertEqual(rank.ranked(world, [topic])[0][0]["state"], "verify")
+        self.assertEqual(rank.ranked(world, [dict(topic, basis="run")])[0][0]["state"], "absent")
 
     def test_the_plastic_strips_are_named_by_their_group(self):
         self.assertIn("PhysXOnly", self.topics["plastic strips and other PhysX objects"]["proof"])
