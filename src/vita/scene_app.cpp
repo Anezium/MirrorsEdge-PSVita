@@ -466,6 +466,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 log_line(log, "stream open failed: %s", renderer.error());
                 return 1;
             }
+            options.me_sp01->story().streaming->set_owner_log(log);
             if (options.me_sp01->story().streaming->sliced())
                 options.me_sp01->story().streaming->set_slice_units(budget.units);
             if (!publish_levels(1, now_us()) ||

@@ -258,6 +258,7 @@ bool PackageFile::fill(uint64_t offset, size_t n) {
         return false;
     }
     const size_t got = std::fread(window_.data(), 1, n, file_);
+    arrival_read(got);
     disk_ += uint64_t(got);
     context_->io.reads += 1;
     context_->io.disk_bytes += uint64_t(got);
@@ -296,6 +297,7 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
         ActivationCounter read_timer(&context_->io.read_us);
         if (!contiguous && std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
         const size_t got = std::fread(static_cast<uint8_t*>(dst) + prefix, 1, n - prefix, file_);
+        arrival_read(got);
         read_ += uint64_t(prefix + got);
         disk_ += uint64_t(got);
         context_->io.reads += 1;

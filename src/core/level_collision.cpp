@@ -30,7 +30,9 @@ namespace amr {
 namespace {
 size_t collision_read(void* data, size_t size, size_t count, FILE* file) {
     ArrivalZone read(ArrivalPhase::Read);
-    return std::fread(data, size, count, file);
+    const auto got = std::fread(data, size, count, file);
+    arrival_read(size * got);
+    return got;
 }
 
 uint64_t wall_us() {

@@ -37,6 +37,11 @@ class FlightDepartures(unittest.TestCase):
                 self.assertEqual(rows[-1]["checkpoint"], "Office_AfterCS")
                 clear = re.findall(r"^stream slice f(\d+) (\S+) clear ", result.stderr, re.M)
                 gc = re.findall(r"^unload GC f(\d+) packages=1 removed=(\d+) ", result.stderr, re.M)
+                owners = re.findall(r"^stream owner f(\d+) (\S+) departure .*longest=\S+ longest_us=\d+ read_us=\d+ ", result.stderr, re.M)
+                self.assertEqual(owners, clear)
+                arrivals = re.findall(r"^stream owner f(\d+) (\S+) arrival ", result.stderr, re.M)
+                self.assertEqual(arrivals, re.findall(r"^stream slice f(\d+) (\S+) publication ", result.stderr, re.M))
+                self.assertTrue(arrivals)
                 self.assertEqual(len(clear), 7)
                 self.assertEqual([frame for frame, _ in clear], [frame for frame, _ in gc])
                 return rows, clear, gc

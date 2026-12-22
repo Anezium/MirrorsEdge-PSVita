@@ -926,6 +926,7 @@ struct Streaming::Slice {
     uint64_t revision = 0, waiting = 0;
     LevelStreamGate::Ticket gate = 0;
     size_t pending_clear = size_t(-1);
+    ArrivalProfile profile;
     Linker shadow;
     Linker::ExportKinds kinds;
     Object* root = nullptr;
@@ -951,6 +952,17 @@ void Streaming::set_package_files(const std::map<std::string, std::string>& file
     files_.clear();
     files_.insert(files.begin(), files.end());
     package_worker_ = std::make_unique<AsyncPackageLoader>("", "");
+}
+
+void Streaming::report_owner(const char* event, size_t index, const ArrivalProfile& profile) {
+    const auto& sum = profile.sum;
+    auto line = format("stream owner f%d %s %s reads=%llu bytes=%llu longest=%s longest_us=%llu ",
+                       frame_, state_.levels()[index].package.c_str(), event,
+                       (unsigned long long)sum.card_reads, (unsigned long long)sum.card_bytes,
+                       profile.label, (unsigned long long)profile.longest) + describe(sum);
+    // Keep evidence of completed levels even when a later game tick aborts.
+    if (owner_log_) owner_log_(line.c_str());
+    else package_diagnostics_.push_back(std::move(line));
 }
 
 void Streaming::log_slice(const char* step, const std::string& name, unsigned units, uint64_t start) {
@@ -1106,6 +1118,10 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
     const auto start = wall_us();
     const auto step = job.phase;
     unsigned units = slice_units_;
+    std::optional<ArrivalBlock> work;
+    if (step < Slice::Ready)
+        work.emplace(job.profile, Slice::label(step),
+                     step == Slice::Instantiate ? ArrivalPhase::Instantiate : ArrivalPhase::Link);
     auto& src = job.shadow;
     if (job.phase == Slice::Read) {
         std::string why;
@@ -1262,6 +1278,7 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
             }
         }
     }
+    work.reset();
     if (step != Slice::Ready) log_slice(Slice::label(step), name, slice_units_ - units, start);
     if (job.phase != Slice::Ready) return;
     gate_->game_ready(job.gate);
@@ -1297,6 +1314,7 @@ void Streaming::publish_slice(unsigned remaining) {
         used += count;
     };
     if (job.phase == Slice::Ready) {
+        ArrivalBlock block(job.profile, "transfer", ArrivalPhase::Link);
         transfer_slice();
         auto& pre = preloaded_[row.name] = std::move(job.pre);
         tickets_.push_back({index, job.visible, nullptr});
@@ -1312,6 +1330,7 @@ void Streaming::publish_slice(unsigned remaining) {
     auto& pre = preloaded_.at(row.name);
     const ArrivalHooks::Levels levels{pre.package->name()};
     if (job.phase == Slice::Components && remaining) {
+        ArrivalBlock block(job.profile, "components", ArrivalPhase::Instantiate);
         const auto after = wall_us();
         const auto before = used;
         // The cooked actor array includes empty slots. Keep it intact and
@@ -1338,6 +1357,7 @@ void Streaming::publish_slice(unsigned remaining) {
     }
     try {
         if (job.phase == Slice::Collision && remaining) {
+            ArrivalBlock block(job.profile, "collision", ArrivalPhase::Collision);
             const auto after = wall_us();
             arrivals_.prepare(levels);
             log_slice("collision", name, unsigned(pre.objects.size()), after);
@@ -1350,12 +1370,16 @@ void Streaming::publish_slice(unsigned remaining) {
                 if (prior.loaded && !prior.visible && !state_.wants_loaded(prior.name)) {
                     std::string why;
                     const Linker::SharedPreflight once(lk_);
-                    if (!preflight_unload(prior.package, why)) throw std::runtime_error(why);
+                    {
+                        ArrivalBlock check(departures_[job.pending_clear], "preflight", ArrivalPhase::Unload);
+                        if (!preflight_unload(prior.package, why)) throw std::runtime_error(why);
+                    }
                     clear_member(job.pending_clear);
                 }
                 job.pending_clear = size_t(-1);
             }
             const auto after = wall_us();
+            ArrivalBlock block(job.profile, "startup", ArrivalPhase::BeginPlay);
             // The two callback passes form one indivisible retail operation.
             if (!adopt_preloaded(index)) throw std::logic_error("duplicate level adoption");
             arrivals_.finish(levels);
@@ -1364,6 +1388,7 @@ void Streaming::publish_slice(unsigned remaining) {
             job.next();
         }
         if (job.phase == Slice::Visible && remaining) {
+            ArrivalBlock block(job.profile, "kismet", ArrivalPhase::Kismet);
             const auto after = wall_us();
             if (auto* k = world_.kismet()) {
                 ArrivalZone registration(ArrivalPhase::Kismet);
@@ -1382,12 +1407,16 @@ void Streaming::publish_slice(unsigned remaining) {
     // A restore or release may supersede demand after table transfer.
     // Finish the admitted graph without flashing a revoked level.
     const bool visible = job.visible && state_.wants_loaded(row.name) && state_.wants_visible(row.name);
-    state_.loaded(index, visible);
-    write_flags(index);
-    ++stats_.loaded;
-    emit(frame_, index, true, visible);
+    {
+        ArrivalBlock block(job.profile, "publish", ArrivalPhase::Other);
+        state_.loaded(index, visible);
+        write_flags(index);
+        ++stats_.loaded;
+        emit(frame_, index, true, visible);
+        release_arrivals();
+    }
     log_slice("publication", name, used, start);
-    release_arrivals();
+    report_owner("arrival", index, job.profile);
     slice_.reset();
 }
 
@@ -2155,10 +2184,12 @@ void Streaming::update_streaming(int frame) {
         const Linker::SharedPreflight once(lk_);
         std::string why;
         for (const auto& action : actions) {
-            if ((action.kind == StreamingState::ActionKind::kUnload ||
-                 (slicing && action.kind == StreamingState::ActionKind::kHide &&
-                  !state_.wants_loaded(state_.levels()[action.index].name))) &&
-                !preflight_unload(state_.levels()[action.index].package, why)) {
+            if (action.kind != StreamingState::ActionKind::kUnload &&
+                !(slicing && action.kind == StreamingState::ActionKind::kHide &&
+                  !state_.wants_loaded(state_.levels()[action.index].name))) continue;
+            std::optional<ArrivalBlock> check;
+            if (slicing) check.emplace(departures_[action.index], "preflight", ArrivalPhase::Unload);
+            if (!preflight_unload(state_.levels()[action.index].package, why)) {
                 note(why);
                 return;
             }
@@ -2209,7 +2240,11 @@ void Streaming::update_streaming(int frame) {
             else unload_level(a.index, grouped ? &batch : nullptr);
         } else {
             if (arrivals_.prepare) state_.begin_action(a);
-            apply_visibility(a.index, a.kind == StreamingState::ActionKind::kShow);
+            const bool show = a.kind == StreamingState::ActionKind::kShow;
+            std::optional<ArrivalBlock> hide;
+            if (slicing && !show) hide.emplace(departures_[a.index], "hide", ArrivalPhase::Unload);
+            if (show) departures_.erase(a.index);
+            apply_visibility(a.index, show);
         }
     }
     clear.reset();
@@ -2896,7 +2931,13 @@ void Streaming::clear_member(size_t index) {
     entry.level = nullptr;
     if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
     const auto start = wall_us();
-    unload_level(index, nullptr);
+    auto& profile = departures_[index];
+    {
+        ArrivalBlock block(profile, "clear", ArrivalPhase::Unload);
+        unload_level(index, nullptr);
+    }
+    report_owner("departure", index, profile);
+    departures_.erase(index);
     log_slice("clear", state_.levels()[index].package, 1, start);
 }
 

@@ -31,6 +31,7 @@
 #include "linker.h"
 #include "level_stream_gate.h"
 #include "async_package_loader.h"
+#include "arrival_timing.h"
 #include "vm.h"
 #include "checkpoint_store.h"
 
@@ -320,6 +321,7 @@ public:
     std::vector<Coverage> coverage_at(const Vec3& point) const;
     void record_arrival(int frame, const struct ArrivalTiming& timing);
     std::vector<std::string> activation_report() const;
+    void set_owner_log(void (*log)(const char*)) { owner_log_ = log; }
     void record_publication(const std::string& detail) { package_diagnostics_.push_back(detail); }
     void print_summary() const;
     const std::vector<std::string>& log() const { return log_; }
@@ -444,6 +446,9 @@ private:
     struct ActivationSample { int frame; uint64_t us; bool work; };
     std::vector<ActivationSample> activation_us_;
     std::vector<std::string> package_diagnostics_;
+    void (*owner_log_)(const char*) = nullptr;
+    std::map<size_t, ArrivalProfile> departures_;
+    void report_owner(const char* event, size_t index, const ArrivalProfile& profile);
     uint64_t activation_work_ = 0;
     const NativeRetention* retention_ = nullptr; // Scenario owns it.
     bool release_packages_ = false;
