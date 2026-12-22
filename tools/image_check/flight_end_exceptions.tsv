@@ -21,7 +21,7 @@ r1_slc	P_SP01.BSPMaterials.M_M_BricksLarge_01_STRIPE	0.225	the PC colour curve r
 r1_slc	i_Maintenance.MaintenanceCeilingFrame.M_MaintenanceCeilingFrame_01	0.191	the PC colour curve raises contrast here; the check has no curve
 r1_slc	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.187	the PC colour curve raises contrast here; the check has no curve
 r1_slc	P_Maintenance.CardboardBoxes_01.M_CardboardBoxes_01	0.161	not examined
-r1_lift	P_Generic.Elevators.M_ElevatorFrame_01	0.546	brighter than the PC; cause not known
+r1_lift	P_Generic.Elevators.M_ElevatorFrame_01	0.299	the lift is open in the PC capture and shut in the scene
 r1_lift	P_Maintenance.FuseBox_01.M_FuseBox_01	0.293	not examined
 r1_lift	P_SP01.BSPMaterials.MI_M_BricksLarge_01_STRIPE_RED	0.283	the PC colour curve raises contrast here; the check has no curve
 r1_lift	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.239	the PC colour curve raises contrast here; the check has no curve

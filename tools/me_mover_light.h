@@ -5,6 +5,7 @@
 // DynamicLightEnvironment the lights are summed at the middle of the actor, one direction and one
 // strength each, and a light must reach that point. Without one each pixel is lit by itself. A light
 // that moves is never part of that sum: it lights each pixel, environment or not.
+// An environment can also glow by itself, and a cheap one keeps only the mean of its light.
 // The cook does this sum once, where the level places the actor, and stores it on the vertices.
 #include <algorithm>
 #include <array>
@@ -33,7 +34,13 @@ struct PlacedLight {
     bool movable = false;  // a lamp that rides with a lift: each point is lit by itself
 };
 
-struct LitActor { uint32_t channels = 0; bool environment = false; Vec3 centre{}; };
+struct LitActor {
+    uint32_t channels = 0;
+    bool environment = false;
+    Vec3 centre{};
+    Light3 glow{};  // AmbientGlow of its light environment: linear, from every side, with no lamp
+    bool mean = false;  // the environment makes neither a lamp nor a harmonic light: only its mean is left
+};
 
 inline float dot3(const Vec3& a, const Vec3& b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
 
@@ -62,17 +69,21 @@ inline bool meets(const PlacedLight& l, const LitActor& a) {
 template<class Clear>
 Light3 mover_light(const std::vector<PlacedLight>& lights, const LitActor& actor, const Vec3& at,
                    const Vec3& normal, const Clear& clear) {
-    Light3 sum{};
+    const float up = .5f+.5f*normal.z;
+    Light3 sum = actor.glow;
+    if (actor.mean) for (auto& x : sum) x *= up;
     for (const auto& l : lights) {
         if (!meets(l,actor)) continue;
+        const bool mean = actor.mean && !l.movable;
         const Vec3 point = actor.environment && !l.movable ? actor.centre : at;
         if (l.kind == PlacedLight::Kind::Sky) {
-            for (int k=0;k<3;++k) sum[k]+=l.color[k]*(.5f+.5f*normal.z)+l.lower[k]*(.5f-.5f*normal.z);
+            for (int k=0;k<3;++k)
+                sum[k]+=mean ? .5f*(l.color[k]+l.lower[k])*up : l.color[k]*up+l.lower[k]*(1-up);
             continue;
         }
         Vec3 from;
         const auto light = arriving(l,point,from);
-        const float facing = dot3(normal,from);
+        const float facing = mean ? .25f*up : dot3(normal,from);
         if (facing <= 0 || light[0]+light[1]+light[2] <= 0) continue;
         if (l.shadows && !clear(l,actor.centre)) continue;
         for (int k=0;k<3;++k) sum[k]+=light[k]*facing;

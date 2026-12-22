@@ -1099,6 +1099,11 @@ struct Cook {
         const auto* environment = value<Object*>(component, "LightEnvironment", PropKind::Component);
         if (!environment) environment = value<Object*>(component, "LightEnvironment", PropKind::Object);
         out.environment = environment && flag(environment, "bEnabled");
+        if (out.environment) {
+            const auto glow = value<std::array<float, 4>>(environment, "AmbientGlow", PropKind::Struct);
+            for (int k = 0; k < 3; ++k) out.glow[k] = std::max(0.f, glow[k]);
+            out.mean = !flag(environment, "bSynthesizePointLight") && !flag(environment, "bSynthesizeSHLight");
+        }
         Vec3 lo{INFINITY, INFINITY, INFINITY}, hi{-INFINITY, -INFINITY, -INFINITY};
         for (const auto& v : mesh.vertices) {
             const auto p = pose.point(v.pos);
@@ -1204,7 +1209,7 @@ struct Cook {
                 for (int k = 0; k < 3; ++k) most[k] = std::max(most[k], light[k]);
             }
             report << m.level << '\t' << m.path << '\t' << m.actor.centre.x << '\t' << m.actor.centre.y << '\t'
-                   << m.actor.centre.z << '\t' << m.actor.environment << '\t' << m.actor.channels << '\t' << lights.size()
+                   << m.actor.centre.z << '\t' << m.actor.environment + m.actor.mean << '\t' << m.actor.channels << '\t' << lights.size()
                    << '\t' << most[0] << '\t' << most[1] << '\t' << most[2] << '\n';
         }
     }

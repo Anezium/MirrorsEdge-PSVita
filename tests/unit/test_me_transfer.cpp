@@ -51,6 +51,18 @@ TEST(me_transfer_moving_door_is_lit_by_its_own_channel) {
     CHECK_EQ(me::mover_light({lamp}, door, {0, 100, 0}, {0, -1, 0}, open)[1], 0.f);
     sky.kind = PlacedLight::Kind::Sky; sky.composite = 32; sky.color = {.4f, .4f, .4f}; sky.lower = {.2f, 0, 0};
     CHECK_NEAR(me::mover_light({sky}, door, {}, {1, 0, 0}, shut)[0], .3, 1e-6);
+    // A light environment can glow by itself, the same on every side, with no lamp at all.
+    const me::LitActor glowing{32, true, {0, 0, 0}, {.8f, .7f, .4f}};
+    CHECK_NEAR(me::mover_light({}, glowing, {}, {0, 0, -1}, shut)[0], .8, 1e-6);
+    CHECK_NEAR(me::mover_light({sky}, glowing, {}, {1, 0, 0}, shut)[0], 1.1, 1e-6);
+    // A cheap environment keeps only the mean of its light, and gives it out like a sky.
+    me::LitActor cheap = glowing;
+    cheap.mean = true;
+    CHECK_NEAR(me::mover_light({sky}, cheap, {}, {0, 0, 1}, shut)[0], .8 + (.4 + .2)/2, 1e-6);
+    CHECK_NEAR(me::mover_light({sky}, cheap, {}, {1, 0, 0}, shut)[0], (.8 + (.4 + .2)/2)/2, 1e-6);
+    CHECK_NEAR(me::mover_light({sky}, cheap, {}, {0, 0, -1}, shut)[0], 0, 1e-6);
+    // A quarter of a lamp is its mean over all directions. The side that it comes from no longer counts.
+    CHECK_NEAR(me::mover_light({front}, cheap, {}, {0, 0, 1}, open)[0], .8 + 2*.5625/4, 1e-6);
     CHECK(me::crosses({0, 0, -1}, {0, 0, 1}, {-1, -1, 0}, {1, -1, 0}, {0, 1, 0}));
     CHECK(!me::crosses({0, 0, -1}, {0, 0, -.5f}, {-1, -1, 0}, {1, -1, 0}, {0, 1, 0}));
     CHECK(!me::crosses({3, 0, -1}, {3, 0, 1}, {-1, -1, 0}, {1, -1, 0}, {0, 1, 0}));

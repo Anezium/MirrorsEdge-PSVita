@@ -58,3 +58,6 @@ material fixes of `me/fix-flight-materials`. 73 of 139 surfaces were red, 56 of
 | Security camera | `cam12_180` | 0.390 | 0.067 |
 | Roof without light | `st1_roof` | 0.551 | 0.031 |
 | Frame of the lift door | `r1_lift` | 0.486 | 0.546 |
+
+The last row is not a fault of the doors: the lift is open in the capture and shut in the scene. It is .299 since moving
+meshes follow the mean of a cheap light environment.
