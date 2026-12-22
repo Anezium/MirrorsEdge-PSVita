@@ -13,6 +13,7 @@ completes it. Saves are never written; the install stops if they change.
 `--override REASON` accepts files without a receipt. The reason goes into the receipt.
 """
 import argparse
+import fnmatch
 import ftplib
 import hashlib
 import io
@@ -110,8 +111,20 @@ def load(config, override=""):
     return out, files, text, receipt
 
 
-def shipped(name, config):
-    return not name.endswith(tuple(config.get("host_only", [])))
+def shipped(files, config):
+    """The files that go to the console: no reports, and one copy of the packages that zones share."""
+    seen, names = {}, []
+    for name in sorted(files):
+        if name.endswith(tuple(config.get("host_only", []))):
+            continue
+        if any(fnmatch.fnmatch(name, p) for p in config.get("once", [])):
+            first = seen.setdefault(name.rpartition("/")[2], name)
+            if files[first] != files[name]:
+                raise Refused(f"{first} and {name} should be the same file")
+            if first != name:
+                continue
+        names.append(name)
+    return names
 
 
 def order(name):
@@ -133,8 +146,8 @@ def console_state(console):
 
 def difference(console, out, files, config):
     there, receipt = console_state(console)
-    todo = [k for k in files if shipped(k, config) and
-            (there.get(k) != files[k] or console.size(k) != (out / k).stat().st_size)]
+    todo = [k for k in shipped(files, config) if
+            there.get(k) != files[k] or console.size(k) != (out / k).stat().st_size]
     return sorted(todo, key=order), receipt
 
 

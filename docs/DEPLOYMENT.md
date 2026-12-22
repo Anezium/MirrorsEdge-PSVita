@@ -1,3 +1,38 @@
+# Release and install (Mirror's Edge)
+
+`tools/deploy/release.py CONFIG COMMIT` builds a console release:
+
+1. `git archive` of the commit; a working copy is never used.
+2. The build steps, the cook, the pack. The first failure stops the run. The cook is skipped when
+   its tools, recipe and inputs are the same and its files are untouched.
+3. The gates, on the host: unit tests, retail-data tests, cook check, presence check.
+4. The receipt, only if everything is green: commit, hash of each cook tool, results, hash of the
+   manifest of every file.
+
+`tools/deploy/install.py CONFIG install` sends the difference to the console and refuses files that
+the receipt does not describe. It reads back every file it sent. The console keeps
+`build.manifest` and `build.receipt`; the receipt is removed first and written last, so a console
+without one holds an unfinished install and a second `install` completes it. The game writes the
+receipt id at the start of `boot.log`, which ties each log to a commit. `verify` checks that the
+console holds the release, for example after another build was measured. `--override REASON`
+installs without a receipt and keeps the reason on the console.
+
+The configuration is a JSON file outside the repository, since it names private paths:
+
+| Key | Meaning |
+| --- | --- |
+| `repo`, `work`, `out` | repository, work folder (source, builds, logs, receipt), files to send |
+| `env` | variables for the steps, which also get `SRC`, `WORK`, `OUT` and `COMMIT` |
+| `build`, `gates` | lists of `{name, run}`; `run` is a bash command |
+| `cook` | `run`, `tools` (files whose hash decides whether to cook) and `inputs` |
+| `pack` | bash command that completes `out` |
+| `host`, `port`, `data`, `app` | console address and folders |
+| `protect` | folders under `data` that must not change, such as `save` |
+| `host_only`, `once` | endings that stay on the host; patterns sent once when zones share a file |
+| `guard` | command that must succeed before anything is written to the console |
+
+Tests: `python tests/tool/test_deploy.py`.
+
 # Offline data staging and preflight
 
 This document covers the host-only pack that has to exist before an AMR Vita

@@ -114,6 +114,14 @@ class Deploy(unittest.TestCase):
         self.install()
         self.assertFalse([w for w in self.ftp.writes if not w.rpartition("/")[2].startswith("build.")])
 
+    def test_a_package_shared_by_zones_goes_once(self):
+        files = {"sp/E2/a.upk": "1", "sp/E3/a.upk": "1", "sp/E3/b.upk": "2", "c.csv": "3"}
+        self.config["once"] = ["sp/E*.upk"]
+        self.assertEqual(install.shipped(files, self.config), ["sp/E2/a.upk", "sp/E3/b.upk"])
+        files["sp/E3/a.upk"] = "other"
+        with self.assertRaises(release.Refused):
+            install.shipped(files, self.config)
+
     def test_uncommitted_edits_are_not_built(self):
         (self.root / "repo/source.txt").write_text("edited")
         self.release()

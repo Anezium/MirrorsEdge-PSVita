@@ -666,6 +666,16 @@ int main() {
     std::setvbuf(file, log_buffer, _IOFBF, sizeof log_buffer);
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
+    // Written by tools/deploy/install.py: ties this log to a commit.
+    if (FILE* receipt = std::fopen(AMR_VITA_DATA_ROOT "/build.receipt", "rb")) {
+        char text[4096] = {};
+        const std::string body(text, std::fread(text, 1, sizeof text - 1, receipt));
+        std::fclose(receipt);
+        const auto id = body.rfind("\"id\": \"");
+        log("build receipt: " + (id == std::string::npos ? "unreadable" : body.substr(id + 7, 16)));
+    } else {
+        log("build receipt: none");
+    }
     // Every run records its frame times. frames.off is for measuring the
     // cost of the record itself.
     SceIoStat probe_stat{};
