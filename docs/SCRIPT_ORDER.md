@@ -66,3 +66,22 @@ names and class IDs. Addresses are deliberately excluded.
 The test actor_contacts_snapshot_and_departure_follow_object_order restores
 contacts in reverse order, including two spawned objects and two volumes.
 It checks both the saved arrays and the native callback sequence on removal.
+
+## Results on Apple Silicon
+
+The 0a8e543b Release executable ran five times using a fresh boot and
+collision cook. A diagnostic printed the world and first actor pointers at
+f579. Both addresses differed on every run. Each process reproduced every
+line of the first capture. The lift dispatch hashes at f579 and f581 were
+70671f5215aabdff and 75371f48986dc3e7.
+
+Relative to one stored 4c50ff62 capture, all 16 graph and actor digests
+and dispatch counts agree. Ten cumulative dispatch digests differ. The
+first changed observation in each path is the lift departure, Office
+respawn and R1 departure respectively. This comparison includes the
+stationary pawn rule from ae11bf2d. It does not isolate a single change.
+
+The contact test and the existing volume test passed. A private VM build
+that returned UINT32_MAX minus the linked slot reversed the ranks. The
+contact test then failed all three ordering checks for touches, volumes
+and the callback log.
