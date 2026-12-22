@@ -7,7 +7,8 @@
                                                     changes the engine and records nothing
 
 An engine change is one under src/core or in the shared part of src/vita. Such
-a commit touches an entry of docs/engine or says "Register: none, <reason>".
+a commit touches an entry of docs/engine or says "Register: none, <reason>". An entry
+written later repairs an omission when its `commits` name the commit.
 Merge commits are not checked: the commits they bring in are.
 Exit code 0 is good, 1 lists what to fix.
 """
@@ -151,8 +152,8 @@ def is_engine(path):
     return path.startswith("src/core/") or path.startswith("src/vita/") and not GAME_VITA.match(path)
 
 
-def unrecorded(root, base):
-    """Commits since base that change the engine and say nothing about it."""
+def unrecorded(root, base, named):
+    """Commits since base that change the engine, say nothing about it and that no entry names."""
     log = git(root, "rev-list", "--no-merges", "--reverse", base + "..HEAD")
     if log.returncode:
         return [f"cannot list the commits since {base}: {log.stderr.strip()}"]
@@ -161,7 +162,7 @@ def unrecorded(root, base):
         files = git(root, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", commit).stdout.splitlines()
         engine = [f for f in files if is_engine(f)]
         entry = any(f.startswith(PLACE + "/") and f != PLACE + "/README.md" for f in files)
-        if engine and not entry:
+        if engine and not entry and not any(commit.startswith(sha) for sha in named):
             subject, _, message = git(root, "log", "-1", "--format=%s%n%B", commit).stdout.partition("\n")
             if not NONE.search(message):
                 out.append(f"{commit[:8]} {subject}: changes {engine[0]} but no entry of {PLACE}, "
@@ -178,7 +179,7 @@ def main(argv=None, root=ROOT):
     if base:
         if not errors and (not readme.is_file() or readme.read_text(encoding="utf-8") != index(entries)):
             errors.append(f"{PLACE}/README.md is out of date: run python tools/engine_register.py")
-        errors += unrecorded(root, base)
+        errors += unrecorded(root, base, {sha for _, meta, _ in entries for sha in meta["commits"]})
     elif not errors:
         readme.write_text(index(entries), encoding="utf-8", newline="\n")
     print("\n".join(errors) if errors else f"engine register: {len(entries)} entries, good")
