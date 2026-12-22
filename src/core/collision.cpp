@@ -2204,10 +2204,14 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
             pose.absolute = absolute_flags();
         }
     }
-    if (pose_slow) mover.blocks.ready = false;
-    else mover.blocks.capture(actor_data, local_data);
-    if (mover.valid && std::memcmp(&mover.pose, &pose, sizeof pose) == 0) return mover.placed;
+    mover.blocks.ready = false;
+    if (mover.valid && std::memcmp(&mover.pose, &pose, sizeof pose) == 0) {
+        if (!pose_slow) mover.blocks.capture(actor_data, local_data);
+        return mover.placed;
+    }
 
+    // Neither comparison may reuse a placement while it is being rebuilt.
+    mover.valid = false;
     auto& instance = mover.placed;
     instance = instanced_->instances[mover.index];
     InstanceTransform transform;
@@ -2231,6 +2235,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
     instance.box = instance.project(instanced_->nodes[instanced_->meshes[instance.mesh()].node].box);
     std::memcpy(&mover.pose, &pose, sizeof pose);
     mover.valid = true;
+    if (!pose_slow) mover.blocks.capture(actor_data, local_data);
     return instance;
 }
 

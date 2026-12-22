@@ -3,7 +3,7 @@ title: Compare a stationary mover by contiguous property blocks
 kind: perf
 scope: engine
 status: host-proven
-commits: [2293af2f]
+commits: [83a3bb98]
 files: [src/core/pose_blocks.h, src/core/collision.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -19,7 +19,10 @@ can write those fields directly, so a dirty counter cannot establish equality.
 ## Change
 At class binding, verify 24 and 28 consecutive bytes on the actor, 40 on the
 component and a common flag word. Copy these bytes and the three masked bits
-after a full pose read. Compare the current buffers on each subsequent probe.
+only once the placement is complete. Clear both the block key and the full
+pose validity before rewriting a placement. A matching full pose can publish
+the key immediately before returning the existing placement. Compare the
+current buffers on each subsequent probe.
 Use pose_slow.flag or ME_POSE_SLOW to select the previous field checks.
 
 ## Why it is safe
