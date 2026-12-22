@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <stdexcept>
 #include <utility>
 
@@ -1591,37 +1592,40 @@ void Renderer::bind_airliner_trail(size_t material) {
 
 bool Renderer::bind_scene_textures(const SceneData& scene, const std::vector<std::string>& names,
                                     const std::vector<int>& slot_of_name) {
+    // Find each texture once. A streamed zone has about 1,900 users of 450 textures.
+    std::map<std::string, int> found;
+    for (size_t n = 0; n < names.size(); ++n) found.emplace(names[n], slot_of_name[n]);
+    std::vector<int> slots(scene.textures.size(), -1);
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const auto it = found.find(scene.textures[i]);
+        if (it != found.end()) slots[i] = it->second;
+    }
     material_texture_.assign(scene.materials.size(), -1);
     for (size_t m = 0; m < scene.materials.size(); ++m) {
         const int ti = scene.materials[m].texture_index;
         if (ti < 0 || size_t(ti) >= scene.textures.size()) continue;
-        for (size_t n = 0; n < names.size(); ++n) {
-            if (names[n] == scene.textures[size_t(ti)]) {
-                material_texture_[m] = slot_of_name[n];
-                // A constant Opacity pin replaces sampled alpha. Make a
-                // descriptor over the same bytes so other uses of the
-                // diffuse (including masked draws) keep their own alpha.
-                if (slot_of_name[n] >= 0 && (scene.materials[m].flags & kMaterialConstantOpacity)) {
-                    Texture view = textures_[size_t(slot_of_name[n])];
-                    auto format = sceGxmTextureGetFormat(&view.gxm);
-                    switch (format) {
-                    case SCE_GXM_TEXTURE_FORMAT_UBC1: format = SCE_GXM_TEXTURE_FORMAT_UBC1_1BGR; break;
-                    case SCE_GXM_TEXTURE_FORMAT_UBC2: format = SCE_GXM_TEXTURE_FORMAT_UBC2_1BGR; break;
-                    case SCE_GXM_TEXTURE_FORMAT_UBC3: format = SCE_GXM_TEXTURE_FORMAT_UBC3_1BGR; break;
-                    case SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_BGRA: format = SCE_GXM_TEXTURE_FORMAT_U8U8U8X8_BGR1; break;
-                    case SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB: format = SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1RGB; break;
-                    default: break;
-                    }
-                    if (sceGxmTextureSetFormat(&view.gxm, format) < 0) {
-                        error_ = "could not bind constant opacity: " + scene.materials[m].name;
-                        return false;
-                    }
-                    material_texture_[m] = int(textures_.size());
-                    textures_.push_back(view);
-                }
-                break;
-            }
+        const int slot = slots[size_t(ti)];
+        material_texture_[m] = slot;
+        // A constant Opacity pin replaces sampled alpha. Make a
+        // descriptor over the same bytes so other uses of the
+        // diffuse (including masked draws) keep their own alpha.
+        if (slot < 0 || !(scene.materials[m].flags & kMaterialConstantOpacity)) continue;
+        Texture view = textures_[size_t(slot)];
+        auto format = sceGxmTextureGetFormat(&view.gxm);
+        switch (format) {
+        case SCE_GXM_TEXTURE_FORMAT_UBC1: format = SCE_GXM_TEXTURE_FORMAT_UBC1_1BGR; break;
+        case SCE_GXM_TEXTURE_FORMAT_UBC2: format = SCE_GXM_TEXTURE_FORMAT_UBC2_1BGR; break;
+        case SCE_GXM_TEXTURE_FORMAT_UBC3: format = SCE_GXM_TEXTURE_FORMAT_UBC3_1BGR; break;
+        case SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_BGRA: format = SCE_GXM_TEXTURE_FORMAT_U8U8U8X8_BGR1; break;
+        case SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB: format = SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1RGB; break;
+        default: break;
         }
+        if (sceGxmTextureSetFormat(&view.gxm, format) < 0) {
+            error_ = "could not bind constant opacity: " + scene.materials[m].name;
+            return false;
+        }
+        material_texture_[m] = int(textures_.size());
+        textures_.push_back(view);
     }
 #ifdef ME_VITA
     for (size_t m = 0; m < scene.materials.size(); ++m)
@@ -1632,12 +1636,7 @@ bool Renderer::bind_scene_textures(const SceneData& scene, const std::vector<std
     for (size_t l = 0; l < scene.lightmaps.size(); ++l) {
         const int ti = scene.lightmaps[l].texture_index;
         if (ti < 0 || size_t(ti) >= scene.textures.size()) continue;
-        for (size_t n = 0; n < names.size(); ++n) {
-            if (names[n] == scene.textures[size_t(ti)]) {
-                lightmap_texture_[l] = slot_of_name[n];
-                break;
-            }
-        }
+        lightmap_texture_[l] = slots[size_t(ti)];
     }
     return true;
 }
