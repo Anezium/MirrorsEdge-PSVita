@@ -101,7 +101,8 @@ void render_log(const char* line) {
     else {
         std::fprintf(scene_log, "%s\n", line);
         if (!std::strncmp(line, "characters_ms=", 14) || !std::strncmp(line, "SP00 live frame ", 16) ||
-            !std::strncmp(line, "SP01 live frame ", 16) || std::strstr(line, "failed"))
+            !std::strncmp(line, "SP01 live frame ", 16) || !std::strncmp(line, "SP01 live checkpoint ", 21) ||
+            !std::strncmp(line, "SP00 live challenge ", 20) || std::strstr(line, "failed"))
             std::fflush(scene_log);
     }
 }
