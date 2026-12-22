@@ -56,13 +56,14 @@ void ReferenceCleaner::append(Layout& out, const Property* field, size_t offset)
     }
 }
 
-void ReferenceCleaner::scan(const Layout& layout, uint8_t* value, const RemovalFilter& dead) {
+template<class Byte, class Action>
+void ReferenceCleaner::scan(const Layout& layout, Byte* value, const Action& action) {
     // All supported reference records begin with the object pointer.
     // Interfaces and delegates must also lose the rest of the record.
     for (const auto& ref : layout.refs) {
         Object* target;
         std::memcpy(&target, value + ref.offset, sizeof target);
-        if (target && dead.contains(target)) std::memset(value + ref.offset, 0, ref.bytes);
+        if (target) action(target, value + ref.offset, ref.bytes);
     }
     for (const auto& field : layout.arrays) {
         const auto& a = *reinterpret_cast<const ScriptArray*>(value + field.offset);
@@ -74,16 +75,27 @@ void ReferenceCleaner::scan(const Layout& layout, uint8_t* value, const RemovalF
         const auto& item = it->second;  // stays valid across nested rehashes
         if (item.refs.empty() && item.arrays.empty()) continue;
         for (int32_t i = 0; i < a.num; ++i)
-            scan(item, static_cast<uint8_t*>(a.data) + size_t(i) * field.stride, dead);
+            scan(item, static_cast<Byte*>(a.data) + size_t(i) * field.stride, action);
     }
 }
 
-void ReferenceCleaner::clear(const Struct* s, uint8_t* value, const RemovalFilter& dead) {
-    if (!s || !value) return;
+const ReferenceCleaner::Layout& ReferenceCleaner::layout_for(const Struct* s) {
     auto [it, inserted] = layouts_.try_emplace(s);
     if (inserted)
         for (const auto* p : s->all_props) append(it->second, p, p->offset);
-    scan(it->second, value, dead);
+    return it->second;
+}
+
+void ReferenceCleaner::visit(const Struct* s, const uint8_t* value, const Visitor& visitor) {
+    if (s && value) scan(layout_for(s), value, [&](Object* target, const uint8_t*, size_t) {
+        visitor(target);
+    });
+}
+
+void ReferenceCleaner::clear(const Struct* s, uint8_t* value, const RemovalFilter& dead) {
+    if (s && value) scan(layout_for(s), value, [&](Object* target, uint8_t* slot, size_t bytes) {
+        if (dead.contains(target)) std::memset(slot, 0, bytes);
+    });
 }
 
 void ReferenceCleaner::clear(const Struct* s, uint8_t* value,
