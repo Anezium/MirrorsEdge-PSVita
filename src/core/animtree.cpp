@@ -138,7 +138,7 @@ Object* get_object(Object* o, const char* name) {
 }
 void write_object(Object* o, const Property* p, Object* v) {
     if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
-        std::memcpy(o->props + p->offset, &v, sizeof v);
+        store_reference(o, p->offset, v);
 }
 void set_object(Object* o, const char* name, Object* v) {
     write_object(o, prop(o, name), v);
@@ -197,7 +197,10 @@ int32_t read_int(Object* o, TickOffset<PropKind::Int> p) { return p.read(o, int3
 void write_int(Object* o, TickOffset<PropKind::Int> p, int32_t value) { p.write(o, value); }
 Name read_name(Object* o, TickOffset<PropKind::Name> p) { return p.read(o, Name{}); }
 Object* read_object(Object* o, TickOffset<PropKind::Object> p) { return p.read<Object*>(o, nullptr); }
-void write_object(Object* o, TickOffset<PropKind::Object> p, Object* value) { p.write(o, value); }
+void write_object(Object* o, TickOffset<PropKind::Object> p, Object* value) {
+    p.write(o, value);
+    note_reference(o, value);
+}
 
 ScriptArray* get_array(Object* o, const char* name) {
     return read_array(o, prop(o, name));
@@ -1801,6 +1804,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                 array_resize(*seq_arr, int32_t(matched.size()), sizeof(Object*));
                 if (!matched.empty() && seq_arr->data)
                     std::memcpy(seq_arr->data, matched.data(), matched.size() * sizeof(Object*));
+                for (Object* member : matched) note_reference(synch_node, member);
             }
         }
     }
@@ -3258,6 +3262,7 @@ void me_tick_synch_node(AnimTreeRuntime::Impl* im, size_t ni, float dt, float w)
                 }
             }
             std::memcpy(row + synch.master->offset, &master, sizeof master);
+            note_reference(node, master);
         }
         if (!master) continue;
         synch.indices[size_t(g)].master = m_ni;
@@ -5524,6 +5529,7 @@ void animtree_bind_blade_probe(Linker& lk, Object* component) {
         if (array_object(sets,i) == combat) return;
     array_resize(*sets,sets->num+1,sizeof(Object*));
     static_cast<Object**>(sets->data)[sets->num-1] = combat;
+    note_reference(component, combat);
     build_seq_associations(cache(lk), component);
 }
 

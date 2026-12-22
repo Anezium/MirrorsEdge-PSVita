@@ -776,6 +776,149 @@ TEST(streaming_linker_unload_preserves_survivors_in_a_large_removal_set) {
     }
 }
 
+namespace {
+// Two packages of plain objects, of which "Room" can leave, and VM objects
+// with one reference property.
+struct DepartureFixture {
+    Property ref;
+    Class holder;  // outlives the VM objects made from it
+    Linker lk;
+    Vm vm{lk};
+    std::vector<uint8_t> image;
+    std::vector<Object*> keep, room;
+    std::string error;
+
+    explicit DepartureFixture(Collector mode) {
+        ref.pk = PropKind::Object;
+        ref.array_dim = 1;
+        ref.elem_size = sizeof(Object*);
+        holder.linked = true;
+        holder.props_size = sizeof(Object*);
+        holder.all_props = {&ref};
+        CHECK(lk.link());
+        // Check mode tracks synthetic packages too, then the mode under test runs.
+        lk.set_collector(Collector::Check);
+        lk.track_departures({}, vm);
+        CHECK(lk.tracks_departures());
+        lk.set_collector(mode);
+        PkgBuilder b;
+        const int core = b.import("Core", "Package", 0, "Core");
+        const int cls = b.import("Core", "Class", core, "Object");
+        for (int i = 0; i < 8; ++i) {
+            const int e = b.add_export(cls, 0, 0, "Item" + std::to_string(i));
+            b.body(e).i32(0);
+            b.put_name(b.body(e), "None");
+        }
+        image = b.build();
+        CHECK(lk.link_package(Package::load("Keep", image, &error), &keep, &error, false));
+        load_room();
+    }
+    void load_room() {
+        room.clear();
+        CHECK(lk.link_package(Package::load("Room", image, &error), &room, &error));
+        CHECK_EQ(room.size(), 8u);
+    }
+    std::unordered_set<Object*> exports() const { return {room.begin(), room.end()}; }
+    Object* held(Object* owner) const {
+        Object* value;
+        std::memcpy(&value, owner->props, sizeof value);
+        return value;
+    }
+};
+}  // namespace
+
+TEST(streaming_departure_clears_reported_references_like_the_full_walk) {
+    for (const auto mode : {Collector::Indexed, Collector::Full, Collector::Check}) {
+        DepartureFixture t(mode);
+        Object* keeper = t.vm.new_object(&t.holder, nullptr, Name{});
+        Object* child = t.vm.new_object(&t.holder, t.room[1], Name{});
+        Object* grandchild = t.vm.new_object(&t.holder, child, Name{});
+        store_reference(keeper, 0, grandchild);
+        t.keep[2]->archetype = t.room[3];
+        note_reference(t.keep[2], t.room[3]);
+        t.keep[4]->archetype = t.keep[5];
+        note_reference(t.keep[4], t.keep[5]);
+        std::vector<uint32_t> ids;
+        for (auto* o : t.room) ids.push_back(o->id);
+
+        const auto removed = t.vm.unload_objects(t.exports());
+        CHECK_EQ(removed.size(), t.room.size() + 2);
+        CHECK(!t.held(keeper));
+        CHECK(t.lk.unload_package("Room", removed));
+        CHECK(!t.keep[2]->archetype);
+        CHECK(t.keep[4]->archetype == t.keep[5]);
+        if (mode != Collector::Full) CHECK_EQ(t.lk.holders(), 0u);
+        CHECK_EQ(t.lk.missed_references(), 0u);
+        CHECK_EQ(t.lk.departed_objects(), 0u);
+        for (const auto id : ids) CHECK(!t.lk.object(id));
+        CHECK(!t.lk.find("Room.Item3") && t.lk.find("Keep.Item3") == t.keep[3]);
+        // The slots return in the same order whatever the collector.
+        t.load_room();
+        for (size_t i = 0; i < ids.size(); ++i) CHECK_EQ(t.room[i]->id, ids[ids.size() - 1 - i]);
+    }
+}
+
+TEST(streaming_departure_check_catches_one_unreported_reference) {
+    const auto fails = [](DepartureFixture& t) {
+        try {
+            const auto removed = t.vm.unload_objects(t.exports());
+            t.lk.unload_package("Room", removed);
+        } catch (const std::logic_error&) {
+            return true;
+        }
+        return false;
+    };
+    {
+        DepartureFixture t(Collector::Check);
+        t.keep[2]->archetype = t.room[3];  // raw store, on purpose
+        CHECK(fails(t));
+        CHECK_EQ(t.lk.missed_references(), 1u);
+    }
+    {
+        DepartureFixture t(Collector::Check);
+        Object* keeper = t.vm.new_object(&t.holder, nullptr, Name{});
+        std::memcpy(keeper->props, &t.room[3], sizeof(Object*));
+        CHECK(fails(t));
+        CHECK_EQ(t.lk.missed_references(), 1u);
+    }
+    {
+        // The audit finds it before anything leaves.
+        DepartureFixture t(Collector::Check);
+        CHECK_EQ(t.lk.audit_holders(t.vm), 0u);
+        t.keep[2]->outer = t.room[3];
+        CHECK_EQ(t.lk.audit_holders(t.vm), 1u);
+        CHECK_EQ(t.lk.audit_holders(t.vm), 0u);
+    }
+}
+
+TEST(streaming_departure_clears_in_one_step_and_purges_later) {
+    DepartureFixture t(Collector::Indexed);
+    t.lk.defer_reclaim(true);
+    t.keep[2]->archetype = t.room[3];
+    note_reference(t.keep[2], t.room[3]);
+    Object* runtime = t.vm.new_object(&t.holder, t.room[0], Name{});
+    CHECK(runtime);
+    const size_t slots = t.lk.objects().size();
+    const uint32_t first = t.room[0]->id;
+    const auto removed = t.vm.unload_objects(t.exports());
+    t.lk.clear_departed({"Room"}, removed);
+    // Complete for everything that can look: no reference, path or slot.
+    CHECK(!t.keep[2]->archetype && !t.lk.find("Room.Item3") && !t.lk.object(first));
+    CHECK_EQ(t.lk.departed_objects(), t.room.size() + 1);
+    // No slot is given out again before the purge.
+    std::vector<Object*> second;
+    CHECK(t.lk.link_package(Package::load("Second", t.image, &t.error), &second, &t.error));
+    CHECK_EQ(t.lk.objects().size(), slots + second.size() + 1);  // and the package object
+    CHECK(!t.lk.object(first));
+    t.lk.purge_departed();
+    CHECK_EQ(t.lk.departed_objects(), t.room.size() + 1);
+    while (!t.lk.reclaim(0)) {}
+    CHECK_EQ(t.lk.departed_objects(), 0u);
+    t.load_room();
+    CHECK_EQ(t.lk.objects().size(), slots + second.size() + 1);  // and the package object
+    CHECK(t.lk.object(first) == t.room.back());
+}
+
 TEST(streaming_vm_collects_outer_closure_and_fixes_survivors) {
     Linker lk; Vm vm(lk); Object level;
     Property ref; ref.pk=PropKind::Object;ref.array_dim=1;ref.elem_size=sizeof(Object*);ref.offset=0;

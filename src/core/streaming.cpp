@@ -112,7 +112,9 @@ Object* get_object(Object* o, const char* name) {
 void set_object(Object* o, const char* name, Object* v) {
     if (!o || !o->props || !o->cls) return;
     Property* p = o->cls->find_prop(names().make(name));
-    if (p && p->pk == PropKind::Object) std::memcpy(o->props + p->offset, &v, sizeof v);
+    if (!p || p->pk != PropKind::Object) return;
+    std::memcpy(o->props + p->offset, &v, sizeof v);
+    note_reference(o, v);
 }
 Vec3 get_vec(Object* o, const char* name) {
     Vec3 v{};
@@ -172,6 +174,7 @@ private:
     std::unordered_map<const Struct*, std::vector<CopyOp>> copies_;
     std::unordered_map<Object*, int> state_;
     int objects_ = 0;
+    bool departing_ = false;  // the object being built took a reference that can leave first
 };
 
 bool StreamInstancer::ensure(Object* o, int depth) {
@@ -285,27 +288,34 @@ bool StreamInstancer::build(Object* o, int depth) {
     const bool is_cdo = (o->flags & RF_ClassDefaultObject) != 0;
     const Struct* src_cls = nullptr;
     const uint8_t* src = nullptr;
+    const Object* origin = nullptr;
     if (is_cdo) {
         Class* sup = cls->super_class();
         Object* base = sup ? sup->cdo : nullptr;
         if (base && base != o && ensure(base, depth + 1) && base->props) {
             src_cls = base->cls;
             src = base->props;
+            origin = base;
         }
     }
     if (!src && o->archetype && o->archetype != o && ensure(o->archetype, depth + 1) &&
         o->archetype->props) {
         src_cls = o->archetype->cls;
         src = o->archetype->props;
+        origin = o->archetype;
     }
     if (!src && cls->cdo && cls->cdo != o && ensure(cls->cdo, depth + 1) && cls->cdo->props) {
         src_cls = cls->cdo->cls;
         src = cls->cdo->props;
+        origin = cls->cdo;
     }
     reset_value(cls, buf, src_cls, src, true);  // calloc already zeroed the first candidate
     o->props = buf;
     o->props_size = size;
-    if (!parse_body(o, buf, src_cls, src)) return false;
+    departing_ = origin && ((origin->lifetime & kHolder) || can_outlive(o, origin));
+    const bool parsed = parse_body(o, buf, src_cls, src);
+    if (departing_) remember_references(o);
+    if (!parsed) return false;
     ++objects_;
     ++stats_->objects;
     return true;
@@ -319,6 +329,7 @@ bool StreamInstancer::parse_list(Object* o, size_t after, const Reader& body, ui
         t.seek(after + off);
         if (reset) reset_value(o->cls, buf, src_cls, src);
         const int tags = parse_tagged_properties(lk_, *o->package, t, o->cls, buf, &stats);
+        departing_ |= stats.departing;
         *end = t.pos();
         return tags;
     };
@@ -595,8 +606,8 @@ size_t StreamingQueue::tick() {
 // Incremental link for one streamed package (declared in linker.h)
 // ---------------------------------------------------------------------------
 bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* exports,
-                          std::string* error_out) {
-    if (!Streaming::register_exports(*this, std::move(p), exports, error_out)) return false;
+                          std::string* error_out, bool may_leave) {
+    if (!Streaming::register_exports(*this, std::move(p), exports, error_out, may_leave)) return false;
     const size_t index = packages_.size() - 1;
     const bool synthesized = Streaming::bind_exports(*this, index, false);
     Streaming::link_fields(*this, index, synthesized);
@@ -606,7 +617,8 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
 // The one-package path uses exactly the same two passes. For a live story
 // batch, register every shell before synthesizing any missing imports.
 bool Streaming::register_exports(Linker& lk, std::unique_ptr<Package> p,
-                                 std::vector<Object*>* exports, std::string* error_out) {
+                                 std::vector<Object*>* exports, std::string* error_out,
+                                 bool may_leave) {
     auto fail = [&](const std::string& why) {
         if (error_out) *error_out = why;
         return false;
@@ -639,6 +651,7 @@ bool Streaming::register_exports(Linker& lk, std::unique_ptr<Package> p,
         lk.by_path_.add(key, pkg_obj);
     }
 
+    L.may_leave = may_leave && lk.tracks_;
     Linker::ExportKinds kinds;
     L.exports.resize(pkg->exports().size());
     if (exports) exports->reserve(exports->size() + L.exports.size());
@@ -657,6 +670,7 @@ bool Streaming::register_exports(Linker& lk, std::unique_ptr<Package> p,
         o->flags = ex.object_flags;
         o->package = pkg;
         o->export_index = int32_t(e);
+        if (L.may_leave) o->lifetime |= kMayLeave;
         L.exports[e] = o;
         if (exports) exports->push_back(o);
     }
@@ -762,6 +776,7 @@ bool Streaming::bind_exports(Linker& lk, size_t index, bool batch) {
         const int32_t outer = pkg->exports()[e].outer;
         if (outer < 0 && L.exports[e]) {
             L.exports[e]->outer = L.imports[size_t(-outer - 1)];
+            note_reference(L.exports[e], L.exports[e]->outer);
             lk.by_path_.add(NameTable::lower(L.exports[e]->path()), L.exports[e]);
         }
     }
@@ -782,7 +797,9 @@ bool Streaming::bind_exports(Linker& lk, size_t index, bool batch) {
                 lk.error(o->path() + ": streamed class does not resolve to a Class");
         }
         o->archetype = lk.resolve(pkg, ex.archetype);
+        if (ex.archetype < 0) note_reference(o, o->archetype);
     }
+    if (lk.tracks_) for (const Object* o : L.imports) lk.note_import(index, o);
 
     return synthesized_function;
 }
@@ -810,7 +827,12 @@ void Streaming::link_fields(Linker& lk, size_t index, bool synthesized_function)
     // Instance-only packages cannot change existing struct layouts or add
     // function-table entries. A synthesized function import still can.
     if (L.has_fields) lk.link_inner_props();
-    if (L.has_fields || synthesized_function) lk.build_function_tables();
+    if (L.has_fields || synthesized_function) {
+        lk.build_function_tables();
+        lk.holder_layouts_.reset();
+        lk.owning_fields_.clear();
+    }
+    lk.note_scripts(index);
     // Reuse the vacated path pools across a group of level loads. Shrinking
     // after each one forces two whole-pool copies on the next insertion.
     if (lk.profile() != GameProfile::MirrorsEdge || lk.free_object_ids_.empty()) lk.by_path_.compact();
@@ -854,7 +876,7 @@ bool Streaming::load_asset_package(const std::string& name) {
     std::string error;
     auto pkg = load_package(name, &error);
     std::vector<Object*> exports;
-    if (!pkg || !lk_.link_package(std::move(pkg), &exports, &error)) {
+    if (!pkg || !lk_.link_package(std::move(pkg), &exports, &error, false)) {
         note("asset package " + name + ": " + error);
         return false;
     }
@@ -916,6 +938,15 @@ bool Streaming::initialize(const std::vector<std::string>& startup_levels, std::
         }
     }
     read_volumes();
+    std::vector<std::string> departing;
+    for (const auto& package : lk_.packages())
+        for (const auto& level : state_.levels())
+            if (compare_package_names(package->name(), level.package) == 0) {
+                departing.push_back(package->name());
+                break;
+            }
+    lk_.track_departures(departing, vm_);
+    lk_.defer_reclaim(lk_.tracks_departures());
     initialized_ = true;
     return true;
 }
@@ -1307,8 +1338,17 @@ void Streaming::set_start_view(const Vec3& loc) {
     has_start_view_ = true;
 }
 
+// Game thread time per tick for freeing departed objects.
+constexpr uint64_t kReclaimUs = 1000;
+
 void Streaming::tick(int frame) {
     if (!initialized_) return;
+    // Memory of what left in earlier ticks. Nothing refers to it any more.
+    lk_.reclaim(kReclaimUs);
+    if (lk_.collector() == Collector::Check && frame % 60 == 0) {
+        lk_.audit_holders(vm_);
+        lk_.require_exact();
+    }
     if (!arrivals_.prepare) return update_streaming(frame);
     if (aborted_) throw std::runtime_error("story streaming aborted; restart required");
     if (updating_) return;
@@ -1620,7 +1660,7 @@ void Streaming::write_flags(size_t index) {
     flag(refs_.unload_pending, false);
     flag(refs_.requested_unload, false);
     if (o->props && refs_.loaded_level && refs_.loaded_level->pk == PropKind::Object)
-        std::memcpy(o->props + refs_.loaded_level->offset, &it->second.level, sizeof(Object*));
+        store_reference(o, refs_.loaded_level->offset, it->second.level);
 }
 
 void Streaming::apply_visibility(size_t index, bool visible) {
@@ -2104,7 +2144,7 @@ void n_SetSkeletalMesh(Vm& vm, Frame& f, Object* self, uint8_t*) {
         for (const char* n : {"SkeletalMesh", "RefPoseSkelMesh"}) {
             Property* p = self->cls->find_prop(names().make(n));
             if (p && p->pk == PropKind::Object)
-                std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
+                store_reference(self, p->offset, mesh);
         }
     }
     if (vm.world)
@@ -2117,7 +2157,7 @@ void n_SetRefSkelMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (self && self->props && self->cls) {
         Property* p = self->cls->find_prop(names().make("RefPoseSkelMesh"));
         if (p && p->pk == PropKind::Object)
-            std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
+            store_reference(self, p->offset, mesh);
     }
     if (r) put_bool(r, true);
 }
@@ -2207,7 +2247,7 @@ void StreamingQueue::cancel(size_t index) {
 void Streaming::collect(Collection& batch) {
     ArrivalZone zone(ArrivalPhase::GC);
     const auto begin = wall_us();
-    auto removed = vm_.unload_objects(batch.objects);
+    auto removed = vm_.unload_objects(std::move(batch.objects));
     batch.objects.clear();
     const auto link_begin = wall_us();
     lk_.collect_unloaded_packages(batch.packages, removed);
@@ -2309,7 +2349,7 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     auto& entry = objects_[l.name];
     if (entry.streaming) set_bool(entry.streaming, "bHasUnloadRequestPending", true);
     cancel();
-    auto removed = world_.level_unload_candidates(exports);
+    auto removed = world_.level_unload_candidates(std::move(exports));
     const auto candidates = wall_us();
     // No actor tick or script stack is active here. All notifications run
     // while the object graph is still valid; collection follows callbacks.
@@ -2320,7 +2360,7 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     world_.remove_level(removed);
     const auto actors = wall_us();
     // Destroyed can construct level-owned subobjects; include those too.
-    removed = vm_.unload_candidates(removed);
+    removed = vm_.unload_candidates(std::move(removed));
     volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
         [&](const Volume& v) { return removed.count(v.actor); }), volumes_.end());
     clear_level();

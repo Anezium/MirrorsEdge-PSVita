@@ -149,8 +149,20 @@ public:
     // Object creation for EX_New and tests: allocates property storage and
     // copies the class defaults.
     Object* new_object(Class* cls, Object* outer, Name name);
-    std::unordered_set<Object*> unload_candidates(const std::unordered_set<Object*>& exports) const;
-    std::unordered_set<Object*> unload_objects(const std::unordered_set<Object*>& exports);
+    std::unordered_set<Object*> unload_candidates(std::unordered_set<Object*> exports) const;
+    std::unordered_set<Object*> unload_objects(std::unordered_set<Object*> exports);
+    // Departure tracking (departures.h). Call note_lifetime again after giving
+    // an object of new_object() another outer or archetype.
+    void note_lifetime(Object* object);
+    // Linker::track_departures starts this.
+    void track_departures();
+    // Around script that spawns what is given to a streamed level afterwards.
+    struct LeavingSpawn {
+        explicit LeavingSpawn(Vm& vm) : vm(vm) { ++vm.leaving_spawns_; }
+        ~LeavingSpawn() { --vm.leaving_spawns_; }
+        LeavingSpawn(const LeavingSpawn&) = delete;
+        Vm& vm;
+    };
     bool at_unload_safe_point() const { return !depth_ && !state_frame_ && !stack_top_; }
     void invalidate_unload_caches();
     // Called by unload_objects with the final set of objects that are about
@@ -246,6 +258,7 @@ public:
 
 private:
     friend Object::~Object();
+    friend class Linker;
     // Keep counters and native dispatch next to the VM's current lvalue,
     // before the large lookup caches (short addressing offsets on Thumb-2).
     VmStats stats_;
@@ -257,6 +270,7 @@ private:
     bool skipped_optional_ = false;
     StateFrame* state_frame_of(const Object* o) const;
     void forget_state(Object* o);
+    std::unordered_set<Object*> unload_unmarked(std::unordered_set<Object*> removed);
     const State* dispatch_state(const Object* o) const;
     Function* resolve_function(const Class* cls, const State* state, Name name) const;
     Function* virtual_function(Frame& f, Object* self, Name name, bool global_only);
@@ -305,6 +319,12 @@ private:
     std::vector<const Function*> native_fn_by_index_;
     std::unordered_map<Object*, StateFrame> states_;
     std::vector<std::unique_ptr<Object>> created_;
+    bool leaves(const Object* o) const;
+    std::vector<Object*> may_leave_;  // the created objects marked kMayLeave
+    int leaving_spawns_ = 0;
+    const Class* actor_class_ = nullptr;
+    const Class* controller_class_ = nullptr;
+    const Class* player_controller_class_ = nullptr;
     std::vector<uint8_t> stack_;
     size_t stack_top_ = 0;
     int depth_ = 0;

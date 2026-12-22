@@ -77,8 +77,13 @@ public:
     using Visitor = std::function<void(Object*)>;
     // Non-null targets only. Read the current values, including nested array contents.
     void visit(const Struct* s, const uint8_t* value, const Visitor& visitor);
-    void clear(const Struct* s, uint8_t* value, const RemovalFilter& dead);
+    size_t clear(const Struct* s, uint8_t* value, const RemovalFilter& dead);  // how many
     void clear(const Struct* s, uint8_t* value, const std::unordered_set<Object*>& removed);
+    // Clears what `owner` still holds of the objects marked kLeft. True when
+    // one of the references that remain can leave before the owner does.
+    bool clear_left(const Object* owner, const Struct* s, uint8_t* value);
+    // Forget the layouts when classes were added or laid out again.
+    void reset() { layouts_.clear(); }
 private:
     struct Reference { size_t offset, bytes; };
     struct Array { size_t offset; const Property* inner; int32_t stride; };

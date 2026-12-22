@@ -369,7 +369,7 @@ AttachmentRows rows(const AttachmentFields& item, const char* name) {
 void set_component(World& world, Object* owner, const char* name, Object* component) {
     const Property* field = world.prop_of(owner, name);
     if (field && field->pk == PropKind::Component)
-        std::memcpy(owner->props + field->offset, &component, sizeof component);
+        store_reference(owner, field->offset, component);
 }
 
 void n_CustomNPC(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
@@ -414,6 +414,7 @@ void n_CustomNPC(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         Object* component = kind == Body ? mesh : vm.new_object(component_class, pawn, Name{});
         if (!component) vm.fail(&f, "CustomNPC: failed to create skeletal mesh component");
         row.set("CurrentAttachmentMeshComponent", component);
+        note_reference(pawn, component);
         row.set("CurrentAttachmentMeshComponentIndex", index);
         world.set_object(component, "SkeletalMesh", skeletal_mesh);
 
@@ -430,6 +431,7 @@ void n_CustomNPC(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
                 if (materials.array.num > 0)
                     std::memcpy(dest.data, materials.array.data,
                                 size_t(materials.array.num) * sizeof(Object*));
+                remember_references(component);
             }
         }
         row.set("CurrentAttachmentMeshMaterialIndex", material_index);
@@ -467,6 +469,7 @@ void n_CustomNPC(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
             const int32_t next = components.num;
             array_resize(components, next + 1, sizeof(Object*));
             static_cast<Object**>(components.data)[next] = component;
+            note_reference(pawn, component);
             const Property* hidden = row.type->find_prop(names().make("bHiddenComponent"));
             world.set_bool(component, "HiddenGame", bool_get(hidden, row.data + hidden->offset));
         }

@@ -3270,7 +3270,7 @@ Object* AudioRuntime::create_component(Object* actor, Object* cue, bool play, bo
     Object* comp = vm_.new_object(comp_class, actor, names().make(name_buf));
     if (!comp) return nullptr;
     Property* sc = prop_of(comp, "SoundCue");
-    if (sc && comp->props) std::memcpy(comp->props + sc->offset, &cue, sizeof cue);
+    if (sc && comp->props) store_reference(comp, sc->offset, cue);
     if (location) {
         Property* lp = prop_of(comp, "ComponentLocation");
         if (lp && lp->pk == PropKind::Struct && comp->props) {

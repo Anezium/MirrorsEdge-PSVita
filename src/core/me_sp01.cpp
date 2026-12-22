@@ -347,6 +347,7 @@ void td_ai_team_member(Vm& vm, Frame& f, Object* self, uint8_t*) {
         const int32_t index = list.num;
         array_resize(list, index + 1, sizeof(Object*));
         static_cast<Object**>(list.data)[index] = controller;
+        note_reference(self, controller);
         if (!w.get_object(self, "Leader")) w.set_object(self, "Leader", controller);
         w.call_with_object(controller, names().make("OnNewTeam"), self, "OnNewTeam");
         w.call_with_object(self, names().make("OnMemberAdded"), controller, "OnMemberAdded");

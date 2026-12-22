@@ -116,6 +116,7 @@ void active_message(Vm& vm, Frame& frame, Object* weapon, uint8_t*) {
     const auto offset = queue.type->find_prop(names().make("MeleeAttackMsg"))->offset;
     record[offset] = uint8_t(Message::Active);
     std::memcpy(queue.append(Message::Active), record.data(), record.size());
+    remember_references(weapon);
 }
 
 void deactivate_message(Vm& vm, Frame& frame, Object* weapon, uint8_t*) {
@@ -591,6 +592,7 @@ bool dispatch_pawn_hit(World& world, Object* weapon, Object* owner, Object* targ
         array_resize(*list.array, i + 1, list.stride);
         row = list.item(i);
         write_field(list.type, row, "AttackActor", target);
+        note_reference(info, target);
     }
     write_field(list.type, row, "LeftTriggerCount", std::max(0, count - 1));
     write_field(list.type, row, "LeftRetriggerTime", world.get_float(weapon, "MeleeAttackRetriggerTime"));
@@ -1040,6 +1042,7 @@ void inspect_radius_pawns(World& world, Object* weapon, bool clock_bomb = false)
             array_resize(*list.array,index+1,list.stride);
             seen = list.item(index);
             write_field(list.type,seen,"AttackActor",target);
+            note_reference(world.get_object(weapon,"RadiusAttackActorList"),target);
         }
         write_field(list.type,seen,"LeftTriggerCount",std::max(0,count-1));
         write_field(list.type,seen,"LeftRetriggerTime",world.get_float(weapon,"RadiusDamageRetriggerTime"));
@@ -1265,6 +1268,7 @@ bool weapon_melee_notify(World& world, Object* pawn, Object* notify) {
                 bool_set(to, row + to->offset, bool_get(from, notify->props + from->offset));
             else
                 std::memcpy(row + to->offset, notify->props + from->offset, size_t(from->elem_size));
+            note_store(weapon, to, row + to->offset);
         }
     }
     trace(world, weapon, active ? "notify queues type 1" : "notify queues type 2");

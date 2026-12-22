@@ -3,9 +3,12 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
+#include <stdexcept>
 #include <string_view>
+#include <utility>
 
 #include "activation_timing.h"
 #include "cache_hash.h"
@@ -149,14 +152,30 @@ Property* Struct::find_prop(Name n) const {
     return nullptr;
 }
 
-Linker::Linker() { objects_.push_back(nullptr); }  // id 0 = None
 namespace {
 uint64_t g_linker_generation = 0;
+Collector g_collector = Collector::Indexed;
+
+Collector default_collector() {
+#ifndef __vita__
+    if (const char* mode = std::getenv("ME_GC")) {
+        if (!std::strcmp(mode, "full")) return Collector::Full;
+        if (!std::strcmp(mode, "check")) return Collector::Check;
+    }
+#endif
+    return g_collector;
 }
+}  // namespace
 uint64_t linker_generation() { return g_linker_generation; }
+void set_default_collector(Collector mode) { g_collector = mode; }
+
+Linker* Linker::tracker_ = nullptr;
+Linker::Linker() : collector_(default_collector()) { objects_.push_back(nullptr); }  // id 0 = None
 
 Linker::~Linker() {
+    if (tracker_ == this) tracker_ = nullptr;
     animation_cache_.reset();
+    reclaim(UINT64_MAX);
     // Destroy values while all class/struct layouts are still live. The
     // object shells are deleted in a separate pass.
     auto clear = [](Object* o) {
@@ -1459,8 +1478,9 @@ MemoryReport Linker::memory_report() const {
 }
 
 
-void PathIndex::remove(const std::unordered_set<Object*>& removed) {
-    if (removed.empty()) return;
+size_t PathIndex::remove(const std::unordered_set<Object*>& removed) {
+    if (removed.empty()) return 0;
+    size_t found = 0;
     const RemovalFilter dead(removed);
     for (size_t i = 0; i < entries_.size(); ++i) {
         Entry& e = entries_[i];
@@ -1473,6 +1493,7 @@ void PathIndex::remove(const std::unordered_set<Object*>& removed) {
             else list[live++] = o;
         }
         if (live == e.count) continue;
+        found += e.count - live;
         if (e.count > 1 && live < 2) {
             Object* last = live ? list[0] : nullptr;
             delete[] list;
@@ -1481,6 +1502,7 @@ void PathIndex::remove(const std::unordered_set<Object*>& removed) {
         e.count = live;
         if (!live) drop(i);
     }
+    return found;
 }
 
 namespace {
@@ -1689,12 +1711,12 @@ bool same_tables(const Package& a, const Package& b) {
 // Only missing instances are decoded. Startup instantiation would overwrite
 // live configured CDOs. Read from the incoming image, but resolve every index
 // through the original package and its temporarily staged export table.
-bool restore_instance(Linker& lk, Package& image, Object* o, int depth = 0) {
+bool restore_instance(Linker& lk, Package& image, Object* o, std::vector<Object*>& holders, int depth = 0) {
     if (!o || o->id || o->props || o->kind != ObjKind::Object || !o->cls ||
         !o->cls->linked || o->cls->intrinsic) return true;
     if (depth > 40 || (o->flags & RF_ClassDefaultObject)) return false;
     Object* base = o->archetype;
-    if (base && base->package == o->package && !restore_instance(lk, image, base, depth + 1))
+    if (base && base->package == o->package && !restore_instance(lk, image, base, holders, depth + 1))
         return false;
     if (!base || !base->props) base = o->cls->cdo;
     Reader body = image.export_reader(size_t(o->export_index));
@@ -1744,7 +1766,11 @@ bool restore_instance(Linker& lk, Package& image, Object* o, int depth = 0) {
         InstanceStats stats;
         if (parse_tagged_properties(lk, *o->package, r, o->cls, o->props, &stats) >= 0 &&
             !stats.tags_failed && !stats.unknown_props && !stats.size_mismatch &&
-            !stats.bad_array_index && !stats.unsupported_props) return true;
+            !stats.bad_array_index && !stats.unsupported_props) {
+            if (stats.departing || (base && ((base->lifetime & kHolder) || can_outlive(o, base))))
+                holders.push_back(o);
+            return true;
+        }
     }
     return false;
 }
@@ -1770,7 +1796,7 @@ bool Linker::preflight_field_detach(const std::string& name, FieldDetach& split,
     return detach_error(error, "no active package: " + name);
 }
 
-bool Linker::collect_detached_package(World& world, const std::string& name, std::string* error) {
+bool Linker::collect_detached_package(World& world, const std::string& name, std::string* error, bool purge) {
     if (&world.linker() != this || world.vm().world != &world || !world.vm().at_unload_safe_point())
         return detach_error(error, "field detach requires an idle owning VM");
     for (size_t i = 0; i < packages_.size(); ++i) {
@@ -1791,9 +1817,11 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         auto& link = links_[pkg->link_slot_];
         link.source_receipt = hash;
         link.detached = true;
-        by_path_.remove(split.pinned);
         ArrivalZone gc(ArrivalPhase::GC);
-        collect_unloaded_packages({name}, removed, pkg);
+        const std::vector<Object*> pinned(split.pinned.begin(), split.pinned.end());
+        by_path_.remove(pinned.data(), pinned.size());
+        clear_departed({name}, removed, pkg);
+        if (purge) purge_departed();
         auto& native = pkg->retained_native_exports_;
         for (auto it = native.begin(); it != native.end(); ) {
             if (!link.exports[it->first]) it = native.erase(it);
@@ -1912,8 +1940,9 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
         o->cls = static_cast<Class*>(cls);
         o->archetype = resolve(pkg, ex.archetype);
     }
+    std::vector<Object*> holders;
     for (const auto& o : fresh)
-        if (!restore_instance(*this, *incoming, o.get())) return rollback("invalid body " + o->path());
+        if (!restore_instance(*this, *incoming, o.get(), holders)) return rollback("invalid body " + o->path());
     if (!incoming->io_error().empty()) return rollback(incoming->io_error());
 
     // Keep the original Package, name map and retained native payloads. The
@@ -1929,7 +1958,19 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     pkg->release_bodies();
     for (auto& o : fresh) {
         o->id = allocate_object_id(o.get());
+        if (link.may_leave) o->lifetime |= kMayLeave;
         o.release();
+    }
+    if (tracks_) {
+        for (Object* o : holders) remember(o);
+        for (size_t i = 0; i < link.exports.size(); ++i) {
+            Object* o = link.exports[i];
+            if (!o || held[i]) continue;
+            const auto& ex = pkg->exports()[i];
+            if (ex.outer < 0) note_reference(o, o->outer);
+            if (ex.archetype < 0) note_reference(o, o->archetype);
+        }
+        for (Object* o : link.imports) note_import(pi, o);
     }
     link.detached = false;
     // Only repair holes. Existing imports can deliberately point at a
@@ -1938,7 +1979,10 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
         auto& table = links_[p].imports;
         const auto& source = *packages_[p];
         for (size_t i = 0; i < table.size(); ++i)
-            if (!table[i]) table[i] = find_import(source, source.imports()[i], source.path_of(-int32_t(i) - 1));
+            if (!table[i]) {
+                table[i] = find_import(source, source.imports()[i], source.path_of(-int32_t(i) - 1));
+                note_import(p, table[i]);
+            }
     }
     last_outer_ = last_child_ = nullptr;
     ++binding_revision_;
@@ -1965,32 +2009,192 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
     return true;
 }
 
-void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
-                                       const std::unordered_set<Object*>& removed, Package* retain) {
-    last_outer_ = last_child_ = nullptr;
-    by_path_.remove(removed);
-    const RemovalFilter dead(removed);
-    // VM-created objects can share IDs or be gone already. Classify live
-    // linker slots by pointer once, then use a dense mask for bytecode and
-    // recycling instead of building another hash set of all departing IDs.
-    std::vector<uint8_t> dead_ids(objects_.size());
-    ReferenceCleaner cleaner;
-    for (Object* o : objects_) {
-        if (!o) continue;
-        if (dead.contains(o)) {
-            dead_ids[o->id] = 1;
-            continue;
+// ---------------------------------------------------------------------------
+// Level departures (departures.h)
+// ---------------------------------------------------------------------------
+void remember_references(Object* owner) {
+    if (Linker::tracker_) Linker::tracker_->remember(owner);
+}
+
+void Linker::remember(Object* owner) {
+    if (!owner || (owner->lifetime & (kHolder | kLeft))) return;
+    owner->lifetime |= kHolder;
+    holders_.push_back(owner);
+    // Copies of a struct's defaults are not reported one by one.
+    if (owner->kind == ObjKind::ScriptStruct) stop_indexing(owner);
+}
+
+void Linker::stop_indexing(const Object* cause) {
+    if (unindexed_) return;
+    unindexed_ = true;
+    error("level drops walk every object: " + cause->path());
+    if (collector_ == Collector::Check) report_missed(cause, "lifetime");
+}
+
+void Linker::forget_holders() {
+    holders_.erase(std::remove_if(holders_.begin(), holders_.end(),
+        [](const Object* o) { return (o->lifetime & kLeft) != 0; }), holders_.end());
+}
+
+void Linker::note_import(size_t package, const Object* target) {
+    if (!tracks_ || !target) return;
+    // A placeholder stays for the session, its outer need not.
+    if (target->synthesized) note_reference(const_cast<Object*>(target), target->outer);
+    const Package* provider = target->package;
+    if (!(target->lifetime & kMayLeave) || !provider || provider == packages_[package].get()) return;
+    auto& uses = links_[package].uses;
+    if (std::find(uses.begin(), uses.end(), provider) == uses.end()) uses.push_back(provider);
+}
+
+namespace {
+bool has_script(const Object* o) {
+    return o->kind == ObjKind::Class || o->kind == ObjKind::State || o->kind == ObjKind::Function ||
+           o->kind == ObjKind::ScriptStruct;
+}
+
+// Offsets of the object constants in one script.
+template <class Action>
+void each_object_constant(Struct* s, const Action& action) {
+    ScriptVisitor visitor;
+    visitor.on_token = [&](int32_t at, uint8_t op) {
+        const size_t operand = size_t(at) + 1;
+        if (op == EX_ObjectConst && operand + script_ptr_size(s) <= s->script.size()) action(operand);
+    };
+    walk_script(*s, visitor, nullptr);
+}
+
+void sort_slots(std::vector<uint32_t>& ids) {
+    if (std::is_sorted(ids.begin(), ids.end())) return;
+    std::vector<uint32_t> bits(*std::max_element(ids.begin(), ids.end()) / 32 + 1);
+    for (auto id : ids) bits[id / 32] |= 1u << (id % 32);
+    ids.clear();
+    for (size_t word = 0; word < bits.size(); ++word)
+        for (uint32_t left = bits[word]; left; left &= left - 1)
+            ids.push_back(uint32_t(word * 32) + uint32_t(__builtin_ctz(left)));
+}
+}  // namespace
+
+void Linker::note_scripts(size_t package) {
+    if (!tracks_ || !links_[package].has_fields) return;
+    for (Object* o : links_[package].exports) {
+        if (!o || !has_script(o)) continue;
+        auto* s = static_cast<Struct*>(o);
+        if (!s->script.empty())
+            each_object_constant(s, [&](size_t at) { note_reference(o, object(mem_u32(s->script.data() + at))); });
+    }
+}
+
+bool Linker::holds_departing(Object* o) {
+    bool holds = false;
+    ReferenceCleaner::Visitor look = [&](Object* target) { holds |= can_outlive(o, target); };
+    for (Object* ref : {o->outer, o->archetype})
+        if (ref && !leaves_with(o, ref)) look(ref);
+    holder_layouts_.visit(o->cls, o->props, look);
+    if (!has_script(o)) return holds;
+    auto* s = static_cast<Struct*>(o);
+    if (!s->script.empty())
+        each_object_constant(s, [&](size_t at) {
+            if (auto* target = object(mem_u32(s->script.data() + at))) look(target);
+        });
+    if (o->kind == ObjKind::ScriptStruct)
+        if (auto& defaults = static_cast<ScriptStruct*>(s)->defaults; !defaults.empty())
+            holder_layouts_.visit(s, defaults.data(), look);
+    return holds;
+}
+
+void Linker::track_departures(const std::vector<std::string>& levels, Vm& vm) {
+    if (tracks_) return;
+    // Game code reports its stores; code of other games was not checked for it.
+    if (profile() != GameProfile::MirrorsEdge && collector_ != Collector::Check) return;
+    if (tracker_) {
+        tracker_->unindexed_ = true;
+        return;
+    }
+    tracker_ = this;
+    tracks_ = true;
+    actor_class_ = find_class("Engine.Actor");
+    for (const auto& name : levels)
+        for (size_t i = 0; i < packages_.size(); ++i) {
+            if (packages_[i]->name() != name) continue;
+            links_[i].may_leave = true;
+            for (Object* o : links_[i].exports) if (o) o->lifetime |= kMayLeave;
         }
-        cleaner.clear(o->cls, o->props, dead);
-        if (dead.contains(o->outer)) o->outer = nullptr;
-        if (o->archetype && dead.contains(o->archetype)) o->archetype = nullptr;
+    // From here every store is reported. Find those made before: by imports,
+    // and by the set-up of the world, which writes to levels only. Content
+    // packages are not read, that would cost as much as a full drop.
+    for (size_t i = 0; i < packages_.size(); ++i)
+        for (const Object* o : links_[i].imports) note_import(i, o);
+    vm.track_departures();
+    const Object* info = vm.world ? vm.world->world_info() : nullptr;
+    for (size_t i = 0; i < packages_.size(); ++i) {
+        const auto& link = links_[i];
+        if (link.uses.empty() && !link.may_leave && (!info || packages_[i].get() != info->package)) continue;
+        for (Object* o : link.exports) if (o && holds_departing(o)) remember(o);
+    }
+}
+
+bool Linker::clear_scripts(Struct* s) {
+    bool holds = false;
+    if (!s->script.empty())
+        each_object_constant(s, [&](size_t at) {
+            const Object* target = object(mem_u32(s->script.data() + at));
+            if (!target) return;
+            if (target->lifetime & kLeft) std::memset(s->script.data() + at, 0, script_ptr_size(s));
+            else holds |= can_outlive(s, target);
+        });
+    if (s->kind == ObjKind::ScriptStruct)
+        if (auto& defaults = static_cast<ScriptStruct*>(s)->defaults; !defaults.empty())
+            holds |= holder_layouts_.clear_left(s, s, defaults.data());
+    return holds;
+}
+
+bool Linker::clear_left(Object* o) {
+    bool holds = holder_layouts_.clear_left(o, o->cls, o->props);
+    for (Object** ref : {&o->outer, &o->archetype}) {
+        if (!*ref) continue;
+        if ((*ref)->lifetime & kLeft) *ref = nullptr;
+        else holds |= can_outlive(o, *ref) && !leaves_with(o, *ref);
+    }
+    if (has_script(o)) holds |= clear_scripts(static_cast<Struct*>(o));
+    return holds;
+}
+
+void Linker::clear_holders(bool vm_objects) {
+    size_t kept = 0;
+    for (Object* o : holders_) {
+        if (o->lifetime & kLeft) continue;
+        if ((o->id == 0) == vm_objects && !clear_left(o)) o->lifetime &= ~kHolder;
+        else holders_[kept++] = o;
+    }
+    holders_.resize(kept);
+}
+
+size_t Linker::sweep_references(const std::unordered_set<Object*>& removed,
+                                const std::vector<uint8_t>& dead_ids) {
+    size_t cleared = 0;
+    const RemovalFilter dead(removed);
+    ReferenceCleaner cleaner;
+    const bool check = collector_ == Collector::Check;
+    auto count = [&](const Object* owner, const char* what, size_t n) {
+        if (n && check) report_missed(owner, what);
+        cleared += n;
+    };
+    for (Object* o : objects_) {
+        if (!o || dead_ids[o->id]) continue;
+        count(o, "property", cleaner.clear(o->cls, o->props, dead));
+        if (dead.contains(o->outer)) {
+            o->outer = nullptr;
+            count(o, "outer", 1);
+        }
+        if (o->archetype && dead.contains(o->archetype)) {
+            o->archetype = nullptr;
+            count(o, "archetype", 1);
+        }
     }
     // Clear constants before recycling slots so a stale constant cannot
     // resolve to a reloaded object.
     for (Object* o : objects_) {
-        if (!o || dead_ids[o->id]) continue;
-        if (o->kind != ObjKind::Class && o->kind != ObjKind::State &&
-            o->kind != ObjKind::Function && o->kind != ObjKind::ScriptStruct) continue;
+        if (!o || dead_ids[o->id] || !has_script(o)) continue;
         auto* s = static_cast<Struct*>(o);
         // Most scripts have no constants naming departing exports. A raw
         // byte match can reject a script, never authorize a write: operands,
@@ -2003,81 +2207,217 @@ void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
             i = size_t(token - code.data()) + 1;
             const auto possible = mem_u32(token + 1);
             if (possible >= dead_ids.size() || !dead_ids[possible]) continue;
-            ScriptVisitor visitor;
-            visitor.on_token = [&](int32_t at, uint8_t op) {
-                const size_t operand = size_t(at) + 1;
-                if (op != EX_ObjectConst || operand + script_ptr_size(s) > code.size()) return;
-                const auto id = mem_u32(code.data() + operand);
-                if (id < dead_ids.size() && dead_ids[id])
-                    std::memset(s->script.data() + operand, 0, script_ptr_size(s));
-            };
-            walk_script(*s, visitor, nullptr);
+            each_object_constant(s, [&](size_t at) {
+                const auto id = mem_u32(code.data() + at);
+                if (id >= dead_ids.size() || !dead_ids[id]) return;
+                std::memset(s->script.data() + at, 0, script_ptr_size(s));
+                count(o, "script constant", 1);
+            });
             break;
         }
         if (o->kind == ObjKind::ScriptStruct) {
             auto* ss = static_cast<ScriptStruct*>(o);
-            if (!ss->defaults.empty()) cleaner.clear(ss, ss->defaults.data(), dead);
+            if (!ss->defaults.empty())
+                count(o, "struct default", cleaner.clear(ss, ss->defaults.data(), dead));
         }
     }
+    return cleared;
+}
+
+void Linker::report_missed(const Object* owner, const char* what) {
+    ++missed_;
+    const std::string line = "unreported reference: " + std::string(what) + " of " +
+        (owner ? (owner->cls ? names().str(owner->cls->name) + " " : std::string()) + owner->path()
+               : std::string("the linker"));
+    error(line);
+    if (missed_ <= 20) std::fprintf(stderr, "ME_GC: %s\n", line.c_str());
+}
+
+void Linker::require_exact() const {
+#ifndef __vita__
+    if (missed_) throw std::logic_error("ME_GC=check: " + std::to_string(missed_) + " unreported references");
+#endif
+}
+
+size_t Linker::audit_holders(const Vm& vm) {
+    if (!tracks_ || unindexed_) return 0;
+    const size_t before = missed_;
+    auto look = [&](Object* o) {
+        if (!o || (o->lifetime & kHolder) || !holds_departing(o)) return;
+        std::string what = "store";
+        if (o->cls && o->props)
+            for (const auto* p : o->cls->all_props) {
+                bool hit = false;
+                if (!holds_references(p)) continue;
+                Struct one;
+                one.all_props = {const_cast<Property*>(p)};
+                ReferenceCleaner().visit(&one, o->props, [&](Object* t) { hit |= can_outlive(o, t); });
+                if (hit) what = names().str(p->name);
+            }
+        report_missed(o, what.c_str());
+        remember(o);
+    };
+    for (Object* o : objects_) look(o);
+    for (const auto& o : vm.created_) look(o.get());
+    return missed_ - before;
+}
+
+void Linker::clear_departed(const std::vector<std::string>& names, const std::unordered_set<Object*>& removed,
+                            Package* retain) {
+    last_outer_ = last_child_ = nullptr;
+    std::vector<size_t> at(names.size(), SIZE_MAX);
+    for (size_t n = 0; n < names.size(); ++n)
+        for (size_t i = 0; i < packages_.size() && at[n] == SIZE_MAX; ++i)
+            if (packages_[i]->name() == names[n]) at[n] = i;
+
+    // The departing slots, per name. A package lists its own; the walk has to
+    // find them.
+    std::vector<std::vector<Object*>> dead(names.size());
+    const size_t expected = std::exchange(dropped_slots_, 0);
+    bool indexed = std::exchange(indexed_drop_, false);
+    size_t found = 0;
+    for (size_t n = 0; indexed && n < names.size(); ++n) {
+        indexed = at[n] != SIZE_MAX && links_[at[n]].may_leave;
+        if (!indexed) break;
+        const auto& exports = links_[at[n]].exports;
+        dead[n].reserve(exports.size());
+        for (size_t e = 0; e < exports.size(); ++e) {
+            if (e + 8 < exports.size()) __builtin_prefetch(exports[e + 8]);
+            if (exports[e] && (exports[e]->lifetime & kLeft)) dead[n].push_back(exports[e]);
+        }
+        found += dead[n].size();
+    }
+    indexed = indexed && found == expected;
+    if (indexed) {
+        clear_holders(false);
+        // Objects of the retained package were not reported among themselves.
+        if (retain)
+            for (Object* o : links_[retain->link_slot_].exports)
+                if (o && !(o->lifetime & kLeft)) clear_left(o);
+        for (const auto& group : dead) by_path_.remove(group.data(), group.size());
+    } else {
+        for (auto& group : dead) group.clear();
+        by_path_.remove(removed);
+        const RemovalFilter filter(removed);
+        // VM-created objects can share IDs or be gone already. Classify live
+        // linker slots by pointer once, then use a dense mask for bytecode and
+        // recycling instead of building another hash set of all departing IDs.
+        std::vector<uint8_t> dead_ids(objects_.size());
+        for (Object* o : objects_) if (o && filter.contains(o)) dead_ids[o->id] = 1;
+        sweep_references(removed, dead_ids);
+        for (size_t id = 0; id < objects_.size(); ++id) {
+            if (!dead_ids[id]) continue;
+            Object* o = objects_[id];
+            size_t group = 0;
+            if (names.size() > 1 && o->package) {
+                const auto it = std::find(names.begin(), names.end(), o->package->name());
+                if (it != names.end()) group = size_t(it - names.begin());
+            }
+            dead[group].push_back(o);
+            o->lifetime |= kLeft;
+        }
+        forget_holders();
+    }
+
     // Allocation pops from the back. Recycle in the exact order of serial
     // unloads, including omitted exports, even after a reload interleaves IDs.
-    std::vector<std::vector<uint32_t>> slots(names.size());
-    for (size_t id = 0; id < objects_.size(); ++id) {
-        if (!dead_ids[id]) continue;
-        auto& o = objects_[id];
-        size_t group = 0;
-        if (names.size() > 1 && o->package) {
-            const auto it = std::find(names.begin(), names.end(), o->package->name());
-            if (it != names.end()) group = size_t(it - names.begin());
-        }
-        slots[group].push_back(o->id);
-    }
+    std::vector<uint32_t> ids;
     for (size_t n = 0; n < names.size(); ++n) {
-        auto& ids = slots[n];
-        for (size_t i = 0; i < packages_.size(); ++i) {
-            if (packages_[i].get() == retain || packages_[i]->name() != names[n]) continue;
-            const auto& omitted = links_[i].omitted_ids;
-            if (!omitted.empty()) {
-                ids.insert(ids.end(), omitted.begin(), omitted.end());
-                std::sort(ids.begin(), ids.end());
-            }
-            break;
+        ids.clear();
+        for (Object* o : dead[n]) ids.push_back(o->id);
+        if (at[n] != SIZE_MAX && packages_[at[n]].get() != retain) {
+            const auto& omitted = links_[at[n]].omitted_ids;
+            ids.insert(ids.end(), omitted.begin(), omitted.end());
         }
-        free_object_ids_.insert(free_object_ids_.end(), ids.begin(), ids.end());
+        sort_slots(ids);
+        for (auto id : ids) objects_[id] = nullptr;
+        departed_ids_.insert(departed_ids_.end(), ids.begin(), ids.end());
+        departed_.insert(departed_.end(), dead[n].begin(), dead[n].end());
     }
+
+    if (retain)
+        for (Object*& o : links_[retain->link_slot_].exports)
+            if (o && (o->lifetime & kLeft)) o = nullptr;
     for (auto& l : links_) {
-        for (Object*& o : l.imports) if (dead.contains(o)) o = nullptr;
-        for (Object*& o : l.exports) if (dead.contains(o)) o = nullptr;
-    }
-    // Resolve owning fields once per departing class. The buffer is freed
-    // immediately, so scalar fields need neither a visit nor zero filling.
-    // Keep both object and property order identical to struct_destroy.
-    std::unordered_map<const Class*, std::vector<const Property*>> destructors;
-    for (const auto& group : slots) for (auto id : group) {
-        Object* o = objects_[id];
-        if (!o || !o->props) continue;
-        if (o->cls) {
-            auto [entry, added] = destructors.try_emplace(o->cls);
-            if (added)
-                for (auto* p : o->cls->all_props)
-                    if (prop_requires_destroy(p)) entry->second.push_back(p);
-            for (auto* p : entry->second) prop_destroy(p, o->props + p->offset);
+        bool affected = !indexed;
+        for (size_t n = 0; n < names.size(); ++n) {
+            if (at[n] == SIZE_MAX) continue;
+            const auto used = std::find(l.uses.begin(), l.uses.end(), packages_[at[n]].get());
+            if (used == l.uses.end()) continue;
+            affected = true;
+            if (*used != retain) l.uses.erase(used);
         }
-        std::free(o->props);
-        o->props = nullptr;
-        o->props_size = 0;
+        if (!affected) continue;
+        for (Object*& o : l.imports) if (o && (o->lifetime & kLeft)) o = nullptr;
     }
-    for (const auto& group : slots)
-        for (auto id : group) delete std::exchange(objects_[id], nullptr);
-    for (size_t i = packages_.size(); i-- > 0;) {
-        if (packages_[i].get() == retain) continue;
-        if (std::find(names.begin(), names.end(), packages_[i]->name()) == names.end()) continue;
+    std::sort(at.begin(), at.end());
+    for (size_t n = at.size(); n-- > 0;) {
+        const size_t i = at[n];
+        if (i == SIZE_MAX || packages_[i].get() == retain) continue;
+        departed_packages_.push_back(std::move(packages_[i]));
         links_.erase(links_.begin() + i);
         packages_.erase(packages_.begin() + i);
     }
     for (size_t i = 0; i < packages_.size(); ++i) packages_[i]->link_slot_ = i;
     g_linker_generation += names.size();
     binding_revision_ += names.size();
+
+    if (indexed && collector_ == Collector::Check) {
+        std::vector<uint8_t> dead_ids(objects_.size());
+        for (auto id : departed_ids_) dead_ids[id] = 1;
+        sweep_references(removed, dead_ids);
+        if (by_path_.remove(removed)) report_missed(nullptr, "path");
+        const RemovalFilter filter(removed);
+        for (const auto& l : links_)
+            for (const auto* table : {&l.imports, &l.exports})
+                for (Object* o : *table) if (o && filter.contains(o)) report_missed(o, "import or export");
+        for (Object* o : objects_) if (o && filter.contains(o)) report_missed(o, "slot");
+        require_exact();
+    }
+}
+
+void Linker::purge_departed() {
+    free_object_ids_.insert(free_object_ids_.end(), departed_ids_.begin(), departed_ids_.end());
+    departed_ids_.clear();
+    if (!defer_reclaim_ || collector_ == Collector::Check) reclaim(UINT64_MAX);
+}
+
+bool Linker::reclaim(uint64_t budget_us) {
+    if (departed_.empty() && departed_packages_.empty()) return true;
+    const bool all = budget_us == UINT64_MAX;
+    const uint64_t begin = all ? 0 : activation_clock();
+    auto spent = [&] { return !all && activation_clock() - begin >= budget_us; };
+    while (!departed_packages_.empty()) {
+        departed_packages_.pop_back();
+        if (spent()) return false;
+    }
+    for (size_t n = 1; !departed_.empty(); ++n) {
+        Object* o = departed_.back();
+        departed_.pop_back();
+        if (o->props) {
+            // Resolve owning fields once per class. The buffer is freed at
+            // once, so scalar fields need neither a visit nor zero filling.
+            if (o->cls) {
+                auto [entry, added] = owning_fields_.try_emplace(o->cls);
+                if (added)
+                    for (auto* p : o->cls->all_props)
+                        if (prop_requires_destroy(p)) entry->second.push_back(p);
+                for (auto* p : entry->second) prop_destroy(p, o->props + p->offset);
+            }
+            std::free(o->props);
+            o->props = nullptr;
+        }
+        delete o;
+        if (n % 16 == 0 && spent()) return false;
+    }
+    std::vector<Object*>().swap(departed_);
+    return true;
+}
+
+void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
+                                       const std::unordered_set<Object*>& removed, Package* retain) {
+    clear_departed(names, removed, retain);
+    purge_departed();
 }
 
 }  // namespace amr

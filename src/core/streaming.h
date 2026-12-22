@@ -297,7 +297,8 @@ public:
 
 private:
     friend class Linker;
-    static bool register_exports(Linker&, std::unique_ptr<Package>, std::vector<Object*>*, std::string*);
+    static bool register_exports(Linker&, std::unique_ptr<Package>, std::vector<Object*>*, std::string*,
+                                 bool may_leave = true);
     static bool bind_exports(Linker&, size_t index, bool batch);
     static void link_fields(Linker&, size_t index, bool synthesized_function);
     struct Ticket {

@@ -431,7 +431,10 @@ void kset_bool(Object* o, KFieldId field, bool v) {
     if (p && p->pk == PropKind::Bool && o->props) bool_set(p, o->props + p->offset, v);
 }
 void kset_object(Object* o, KFieldId field, Object* v) {
-    if (uint8_t* a = kaddr(o, field)) std::memcpy(a, &v, sizeof v);
+    if (uint8_t* a = kaddr(o, field)) {
+        std::memcpy(a, &v, sizeof v);
+        note_reference(o, v);
+    }
 }
 
 // The package name a LevelStreaming object loads.
@@ -917,6 +920,7 @@ void Kismet::register_event(Object* ev) {
                         array_resize(*arr, at + 1, es);
                         std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(at) * size_t(es),
                                     &ev, sizeof ev);
+                        note_reference(originator, ev);
                     }
                 }
             }
@@ -1593,6 +1597,7 @@ void Kismet::dispatch_action_handlers(Object* op) {
             auto& array = *reinterpret_cast<ScriptArray*>(op->props + field->offset);
             array_resize(array, 1, sizeof(Object*));
             std::memcpy(array.data, &actor, sizeof actor);
+            note_reference(op, actor);
             targets.push_back(actor);
             break;
         }
@@ -1927,6 +1932,7 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
         }
     }
 
+    if (copied) remember_references(op);
     Object* cue = next && next_type ? music_track_cue(next, next_type) : nullptr;
     if (!cue) {
         world_.set_float(op, "NextTrackToPlayAt", -1.f);
@@ -2567,6 +2573,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         if (cached) {
             array_resize(*cached, int32_t(pcs.size()), sizeof(Object*));
             if (!pcs.empty()) std::memcpy(cached->data, pcs.data(), pcs.size() * sizeof(Object*));
+            for (Object* pc : pcs) note_reference(op, pc);
         }
         for (Object* pc : pcs) set_client_camera_fade(pc, op, true);
         fire_output(op, 0);
@@ -2850,6 +2857,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             } else if (input_impulse(2)) values.clear();
             array_resize(field, int32_t(values.size()), sizeof(Object*));
             if (!values.empty()) std::memcpy(field.data, values.data(), values.size() * sizeof(Object*));
+            for (Object* value : values) note_reference(list, value);
             count += int32_t(values.size());
         }
         if (auto* p = world_.prop_of(op, "ListEntriesCount")) int_put(p, op->props, count);
@@ -3052,6 +3060,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 // aliases the source's ScriptArray buffers.
                 struct_destroy(ev->cls, dup->props);
                 struct_copy(ev->cls, dup->props, ev->props);
+                remember_references(dup);
                 kset_object(dup, KParentSequence, seq);
                 kset_object(dup, KOriginator, actor);
                 objects_of_[seq].append(dup);
@@ -3068,6 +3077,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                         array_resize(*sarr, at + 1, ses);
                         std::memcpy(static_cast<uint8_t*>(sarr->data) + size_t(at) * size_t(ses),
                                     &dup, sizeof dup);
+                        note_reference(seq, dup);
                     }
                 }
                 register_event(dup);
@@ -3093,6 +3103,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                         array_resize(*darr, at + 1, des);
                         std::memcpy(static_cast<uint8_t*>(darr->data) + size_t(at) * size_t(des),
                                     &dup, sizeof dup);
+                        note_reference(ev, dup);
                     }
                 }
                 ++made;
@@ -3250,7 +3261,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             array_resize(array, int32_t(configs.size()), sizeof(Object*));
             auto** items = static_cast<Object**>(array.data);
             for (size_t i = 0; i < configs.size(); ++i)
-                items[i] = configs[i] && configs[i]->is_a(world_.actor_class()) ? configs[i] : nullptr;
+                note_reference(op, items[i] = configs[i] && configs[i]->is_a(world_.actor_class())
+                                                  ? configs[i] : nullptr);
         }
         for (Object* target : var_objects(op, "Target")) {
             Object* receiver = target->is_a(world_.pawn_class()) ? world_.get_object(target, "Controller") : target;
@@ -3968,6 +3980,7 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
             const auto at = list.num;
             array_resize(list, at + 1, sizeof(Object*));
             if (list.num > at) static_cast<Object**>(list.data)[at] = spawned;
+            note_reference(op, spawned);
         }
     }
     if (spawned && factory->cls && factory->cls->path() == "TdGame.TdActorFactoryAI")
@@ -4137,6 +4150,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             if (template_cls && (!tmpl || tmpl->cls != template_cls)) {
                 tmpl = vm_.new_object(template_cls, factory, template_cls->name);
                 tmpl->outer = factory;
+                vm_.note_lifetime(tmpl);
                 world_.set_object(factory, "LastTemplate", tmpl);
             }
         }
@@ -4391,6 +4405,7 @@ void object_array_add_unique(Object* owner, const char* name, Object* value) {
     const int32_t at = arr->num;
     array_resize(*arr, at + 1, es);
     std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(at) * size_t(es), &value, sizeof value);
+    note_reference(owner, value);
 }
 
 bool object_array_remove(Object* owner, const char* name, Object* value) {
@@ -4444,12 +4459,16 @@ void Kismet::own_streamed_actor(Object* op, Object* actor) {
     while (level && level->is_a(seq_class_)) level = level->outer;
     if (world_.level_associated(level)) {
         actor->outer = level;
+        vm_.note_lifetime(actor);
         world_.set_object(actor, "Outer", level);
     }
 }
 
 void Kismet::activate_dummy(Object* op) {
-    call_event(op, "Activated");
+    {
+        Vm::LeavingSpawn scope(vm_);
+        call_event(op, "Activated");
+    }
     auto* dummy = world_.get_object(op, "DummyPawn");
     if (!world_.is_live(dummy)) return;
     dummy_actions_.insert(op); // Stop leaves a one-second tail after deactivation.
@@ -4584,6 +4603,7 @@ bool Kismet::crowd_update(Object* op, int input, float dt) {
         Object* agent = nullptr;
         // The cooked SpawnAgent selects the mesh, material, animation tree,
         // light environment and attachments and records the owning Spawner.
+        Vm::LeavingSpawn scope(vm_);
         if (!world_.event_parms(op, "SpawnAgent", [&](Function* fn, uint8_t* p) {
                 if (auto* arg = fn->find_prop(names().make("SpawnLoc")))
                     std::memcpy(p + arg->offset, &point, sizeof point);
@@ -4598,6 +4618,7 @@ bool Kismet::crowd_update(Object* op, int input, float dt) {
             break;
         }
         static_cast<Object**>(list->data)[at] = agent;
+        note_reference(op, agent);
         set_int_field(world_, op, "TotalSpawnNum", std::min(kint(op, KTotalSpawnNum), INT32_MAX - 1) + 1);
         for (auto* var : named_variables(op, "Crowd")) kset_object(var, KObjValue, agent);
     }
@@ -5513,6 +5534,7 @@ void Kismet::write_link_property(Object* op, Property* dst, const std::vector<Ob
             array_resize(*arr, int32_t(objs.size()), es);
             for (size_t i = 0; i < objs.size(); ++i)
                 std::memcpy(static_cast<uint8_t*>(arr->data) + i * size_t(es), &objs[i], sizeof(Object*));
+            for (Object* value : objs) note_reference(op, value);
         } else if (inner->pk == PropKind::Bool) {
             if (ints.empty()) return;
             array_resize(*arr, int32_t(ints.size()), es);
@@ -5520,8 +5542,7 @@ void Kismet::write_link_property(Object* op, Property* dst, const std::vector<Ob
                 bool_set(inner, static_cast<uint8_t*>(arr->data) + i * size_t(es), ints[i] != 0);
         }
     } else if (dst->pk == PropKind::Object && !objs.empty()) {
-        Object* v = objs.front();
-        std::memcpy(a, &v, sizeof v);
+        store_reference(op, dst->offset, objs.front());
     } else if (dst->pk == PropKind::Bool && !ints.empty()) {
         bool_set(dst, a, ints.front() != 0);
     } else if ((dst->pk == PropKind::Int || dst->pk == PropKind::Byte) && !ints.empty()) {
@@ -5683,6 +5704,7 @@ void Kismet::update_players_list(Object* var) {
     array_resize(*arr, int32_t(players.size()), es);
     for (size_t i = 0; i < players.size(); ++i)
         std::memcpy(static_cast<uint8_t*>(arr->data) + i * size_t(es), &players[i], sizeof(Object*));
+    for (Object* player : players) note_reference(var, player);
 }
 
 // ---------------------------------------------------------------------------

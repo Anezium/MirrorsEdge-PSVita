@@ -370,6 +370,7 @@ void touching_add(Object* a, Object* b) {
     array_resize(*arr, arr->num + 1, es);
     std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * size_t(es), &b,
                 sizeof b);
+    note_reference(a, b);
 }
 
 bool touching_remove(Object* a, Object* b) {

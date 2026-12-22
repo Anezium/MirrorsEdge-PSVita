@@ -351,6 +351,7 @@ bool start_patrol_animation(World& w, Object* action, Object* pawn) {
         const int idx = list.num;
         array_resize(list, idx + 1, sizeof(Object*));
         static_cast<Object**>(list.data)[idx] = set;
+        note_reference(mesh, set);
     }
     if (!place_animation_pawn(w, action, pawn)) return false;
     if (w.get_bool(action, "bDisableCollision")) bot_animation_collision(w, pawn, false);

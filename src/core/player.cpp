@@ -84,7 +84,7 @@ int32_t get_int_on(Object* o, const char* name) {
 void set_object_on(Object* o, const char* name, Object* v) {
     Property* p = prop_on(o, name);
     if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
-        std::memcpy(o->props + p->offset, &v, sizeof v);
+        store_reference(o, p->offset, v);
 }
 
 Object* get_object_on(Object* o, const char* name) {
@@ -696,7 +696,10 @@ ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
         // locomotion caps for live input too (original guest: run 400, walk150).
         if (world_.get_bool(pawn, "bInLondon")) {
             Object* archetype = world_.linker().find("CHAR_ArcheTypes.Archetype_AliceLondon");
-            if (archetype && archetype->props) pawn->archetype = archetype;
+            if (archetype && archetype->props) {
+                pawn->archetype = archetype;
+                vm_.note_lifetime(pawn);
+            }
             for (const char* field : {"MaxRunningSpeed", "MaxWalkingSpeed"}) {
                 const float value = get_float_on(archetype, field);
                 if (value > 0.f) set_float_on(pawn, field, value);
@@ -705,7 +708,7 @@ ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
         Property* vt = prop_on(camera_, "ViewTarget");
         if (vt && vt->ref) {
             Property* target = static_cast<Struct*>(vt->ref)->find_prop(names().make("Target"));
-            if (target) std::memcpy(camera_->props + vt->offset + target->offset, &pawn, sizeof pawn);
+            if (target) store_reference(camera_, vt->offset + target->offset, pawn);
         }
         world_.set_name(camera_, "CameraStyle", names().make("ThirdPerson"));
         world_.event(pawn, "ResetAliceCameraProperties");

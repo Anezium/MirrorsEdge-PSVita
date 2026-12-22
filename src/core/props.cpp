@@ -7,6 +7,7 @@
 // Copy operations are assignments into an already-valid destination: owned
 // storage in dst is released first, and dst == src is a no-op.
 #include "props.h"
+#include "departures.h"
 #include "removal_filter.h"
 
 #include <algorithm>
@@ -92,10 +93,55 @@ void ReferenceCleaner::visit(const Struct* s, const uint8_t* value, const Visito
     });
 }
 
-void ReferenceCleaner::clear(const Struct* s, uint8_t* value, const RemovalFilter& dead) {
+size_t ReferenceCleaner::clear(const Struct* s, uint8_t* value, const RemovalFilter& dead) {
+    size_t cleared = 0;
     if (s && value) scan(layout_for(s), value, [&](Object* target, uint8_t* slot, size_t bytes) {
-        if (dead.contains(target)) std::memset(slot, 0, bytes);
+        if (!dead.contains(target)) return;
+        std::memset(slot, 0, bytes);
+        ++cleared;
     });
+    return cleared;
+}
+
+bool ReferenceCleaner::clear_left(const Object* owner, const Struct* s, uint8_t* value) {
+    bool holds = false;
+    if (s && value) scan(layout_for(s), value, [&](Object* target, uint8_t* slot, size_t bytes) {
+        if (target->lifetime & kLeft) std::memset(slot, 0, bytes);
+        else holds |= can_outlive(owner, target);
+    });
+    return holds;
+}
+
+bool holds_references(const Property* p) {
+    if (!p || !can_reference(p->pk)) return false;
+    if (p->refers) return p->refers == 2;
+    p->refers = 2;  // also ends the recursion of a struct holding an array of itself
+    if (p->pk == PropKind::Array) {
+        if (!holds_references(prop_inner(p))) p->refers = 1;
+    } else if (p->pk == PropKind::Struct) {
+        p->refers = 1;
+        if (const auto* type = prop_struct_type(p))
+            for (const auto* sub : type->all_props)
+                if (sub != p && holds_references(sub)) p->refers = 2;
+    }
+    return p->refers == 2;
+}
+
+void note_store(Object* owner, const Property* p, const uint8_t* value) {
+    if (!owner || !p || (owner->lifetime & kHolder)) return;
+    switch (p->pk) {
+    case PropKind::Object: case PropKind::Component: case PropKind::Class:
+    case PropKind::Delegate: case PropKind::Interface: {
+        Object* target;
+        std::memcpy(&target, value, sizeof target);
+        note_reference(owner, target);
+        return;
+    }
+    case PropKind::Struct: case PropKind::Array:
+        if (holds_references(p)) remember_references(owner);
+        return;
+    default: return;
+    }
 }
 
 void ReferenceCleaner::clear(const Struct* s, uint8_t* value,

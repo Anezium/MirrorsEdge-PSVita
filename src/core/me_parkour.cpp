@@ -2854,6 +2854,7 @@ void set_checkpoint_touch(World& w, Object* actor, Object* other, bool inside) {
     if (inside) {
         array_resize(a, a.num + 1, sizeof(Object*));
         static_cast<Object**>(a.data)[index] = other;
+        note_reference(actor, other);
     } else {
         std::move(entries + index + 1, entries + a.num, entries + index);
         array_resize(a, a.num - 1, sizeof(Object*));
