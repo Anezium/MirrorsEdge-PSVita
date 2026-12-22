@@ -3039,6 +3039,140 @@ TEST(me_flight_big_jump_grabs_after_the_feet_clip_the_edge) {
     CHECK(lands.z > 10600);
 }
 
+// The hangs of Flight, and what a jump to a side or up does from each, as recorded in the PC game
+// at 60 Hz with the same inputs (2720 and 13043.7: one of the two press counts). A row with `moves`
+// false has no target: she climbs up instead.
+enum class LedgePush { Left, Right, Up };
+struct LedgeCase {
+    const char* checkpoint;
+    Vec3 hang;
+    int yaw;
+    LedgePush push;
+    bool moves;
+    Vec3 to{};        // where the hands arrive
+    float floor = 0;  // where she stands after the pull-up from there
+};
+
+struct LedgeRun {
+    bool hung = false, moved = false, arrived = false;
+    Vec3 to{};
+    float floor = 0;  // the height of the first tick on her feet after the pull-up
+};
+
+constexpr LedgeCase ledges[] = {
+    {"after_intro_flight", {15544.5f, -5409.0f, 11844.2f}, 16384, LedgePush::Left, false},
+    {"after_intro_flight", {15544.5f, -5409.0f, 11844.2f}, 16384, LedgePush::Right, false},
+    {"Office_AfterCS", {4097.3f, 2009.3f, 13059.7f}, 16384, LedgePush::Left, false},
+    {"Office_AfterCS", {4097.3f, 2009.3f, 13059.7f}, 16384, LedgePush::Right, false},
+    {"Office_AfterCS", {4097.3f, 2009.3f, 13059.7f}, 16384, LedgePush::Up, false},
+    {"Office_AfterCS", {4218.7f, 1535.0f, 13059.7f}, 49152, LedgePush::Left, false},
+    {"Office_AfterCS", {4218.7f, 1535.0f, 13059.7f}, 49152, LedgePush::Right, false},
+    {"After_Office", {3505.8f, 2065.3f, 13091.7f}, 16384, LedgePush::Left, true,
+     {3729.0f, 2065.0f, 12980.2f}},
+    {"After_Office", {3505.8f, 2065.3f, 13091.7f}, 16384, LedgePush::Right, true,
+     {3310.9f, 2065.0f, 13043.7f}, 13229.45f},
+    {"After_Office", {3505.8f, 2065.3f, 13091.7f}, 16384, LedgePush::Up, true,
+     {3505.8f, 2073.0f, 13204.2f}, 13275.19f},
+    {"After_Office", {3310.9f, 2065.0f, 13043.7f}, 32768, LedgePush::Left, false},
+    {"After_Office", {3310.9f, 2065.0f, 13043.7f}, 32768, LedgePush::Right, false},
+    {"After_Office", {2720.0f, 1763.0f, 13300.2f}, 49152, LedgePush::Left, false},
+    {"After_Office", {2720.0f, 1763.0f, 13300.2f}, 49152, LedgePush::Right, false},
+    {"Chase_SoftLanding", {7441.0f, 38042.4f, 3747.2f}, 0, LedgePush::Left, false},
+    {"Chase_SoftLanding", {7441.0f, 38042.4f, 3747.2f}, 0, LedgePush::Right, false},
+};
+
+// Hangs her at the ledge, then jumps with the stick held, as a player does. With two presses the
+// second one comes while the first transfer is still under way.
+LedgeRun ledge_run(Sp01VitaSession& session, const LedgeCase& at, Vec3 stand, int presses) {
+    auto& w = session.story().scene.world;
+    auto* pc = w.local_player()->controller();
+    auto* pawn = w.get_object(pc, "Pawn");
+    const auto place = [&] { return w.get_vec(pawn, "Location"); };
+    const auto state = [&] { return int(w.get_byte(pawn, "MovementState")); };
+    const auto tick = [&](int count, uint32_t buttons = 0, uint8_t lx = 128, uint8_t ly = 128) {
+        for (int i = 0; i < count; ++i) {
+            PadSample pad{};
+            pad.dt = 1.f / 30;
+            pad.buttons = buttons;
+            pad.lx = lx;
+            pad.ly = ly;
+            if (!session.tick_pad(pad)) throw std::runtime_error("game stopped");
+        }
+    };
+    const auto put = [&](Vec3 to) {
+        const Rot3 rot{0, at.yaw, 0};
+        for (auto* actor : {pawn, pc}) w.set_rot(actor, "Rotation", rot);
+        w.set_rot(pawn, "DesiredRotation", rot);
+        pawn_set_slide_base(w, pawn, nullptr, {0, 0, 1});
+        w.set_bool(pawn, "bJustTeleported", true);
+        w.set_vec(pawn, "Location", to);
+        w.set_vec(pawn, "Velocity", {});
+        w.set_vec(pawn, "Acceleration", {});
+        w.set_float(pawn, "EnterFallingHeight", to.z);
+    };
+    LedgeRun run;
+    // Let go of the ledge of the case before. A longer press would tuck her legs in the air.
+    if (state() == 3) tick(1, MeL2), tick(5);
+    for (int i = 0; i < 5 && (!i || state() != 1); ++i) put(stand), tick(60);
+    put({at.hang.x, at.hang.y, at.hang.z + 20});
+    tick(45);
+    run.hung = state() == 3 && std::fabs(place().z - at.hang.z) < 1.f;
+    if (!run.hung) return run;
+    const uint8_t lx = at.push == LedgePush::Left ? 0 : at.push == LedgePush::Right ? 255 : 128;
+    const uint8_t ly = at.push == LedgePush::Up ? 0 : 128;
+    int last = 3;
+    const auto watch = [&] {
+        if (last == 31 && state() != 31 && !run.arrived) run.arrived = true, run.to = place();
+        if (run.arrived && !run.floor && state() == 1) run.floor = place().z;
+        run.moved |= state() == 31;
+        last = state();
+    };
+    for (int i = 0; i < 60; ++i) {
+        const bool jump = i < 3 || (presses == 2 && i >= 14 && i < 17);
+        i < 30 ? tick(1, jump ? MeL1 : 0, lx, ly) : tick(1);
+        watch();
+    }
+    for (int i = 0; i < 90 && run.moved && !run.floor; ++i) {
+        i < 3 ? tick(1, MeL1, 128, 0) : tick(1);
+        watch();
+    }
+    return run;
+}
+
+TEST(me_flight_ledge_transfers) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    std::unique_ptr<Sp01VitaSession> session;
+    std::string checkpoint;
+    Vec3 stand{};
+    for (const auto& at : ledges) {
+        if (checkpoint != at.checkpoint) {
+            session = std::make_unique<Sp01VitaSession>();
+            flight_at(*session, data, stage, checkpoint = at.checkpoint);
+            for (int i = 0; i < 60; ++i) idle_tick(*session, i);
+            auto& w = session->story().scene.world;
+            stand = w.get_vec(w.get_object(w.local_player()->controller(), "Pawn"), "Location");
+            // The police shoot at this checkpoint. Wait in the vent above the ledges.
+            if (checkpoint == "After_Office") stand = {3234.8f, 2065.f, 13235.f};
+        }
+        for (int presses : {1, 2}) {
+            const auto r = ledge_run(*session, at, stand, presses);
+            std::printf("    %s %.1f %.1f %.1f %s %d: %s %.2f %.2f %.2f floor %.2f\n", at.checkpoint,
+                        double(at.hang.x), double(at.hang.y), double(at.hang.z),
+                        at.push == LedgePush::Left ? "left" : at.push == LedgePush::Right ? "right" : "up",
+                        presses, !r.hung ? "no hang" : r.moved ? "moved" : "stayed", double(r.to.x),
+                        double(r.to.y), double(r.to.z), double(r.floor));
+            CHECK(r.hung);
+            CHECK_EQ(r.moved, at.moves);
+            if (!at.moves) continue;
+            CHECK_NEAR(r.to.x, at.to.x, .3f);
+            CHECK_NEAR(r.to.y, at.to.y, .3f);
+            CHECK_NEAR(r.to.z, at.to.z, .3f);
+            if (at.floor) CHECK_NEAR(r.floor, at.floor, 2.f);
+        }
+    }
+}
+
 // Every checkpoint of Flight must live through a minute with its enemies
 // while the player does nothing: no stop, no script asking for a native that
 // does not exist. The grenade above stopped the game for want of this.
