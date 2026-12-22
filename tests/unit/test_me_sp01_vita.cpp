@@ -3213,6 +3213,67 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
     }
 }
 
+// Chase restores E5 directly. Playing from the office can also show E5
+// after the connector's twelve-second unload, before the next trigger.
+TEST(me_flight_chase_swaps_once_per_completed_exchange) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage || !data) { amrtest::skip("requires the Flight stage and data"); return; }
+    for (bool resume : {true, false}) {
+        const std::string start = resume ? "Chase" : "After_Office";
+        Sp01VitaSession session;
+        flight_at(session, data, stage, start);
+        auto& story = session.story();
+        auto& w = story.scene.world;
+        CHECK_EQ(session.active_zone_index(), resume ? 5 : 4);
+        std::vector<int> swaps;
+        auto frame = [&] {
+            idle_tick(session, w.frame());
+            if (!session.pending_zone_swap()) return;
+            swaps.push_back(session.target_zone_index());
+            take_zone_swap(session, start);
+        };
+        for (int i = 0; i < 30; ++i) frame();
+        CHECK(swaps.empty());
+        const struct { int volume, zone; const char* marker; } steps[] = {
+            {2284, 5, "Escape_Off-R1_Spt"},
+            {2214, 6, "Escape_R1-R2_Slc"},
+            {0, 7, "Escape_St1"},
+            {2216, 8, "Escape_Plaza"},
+        };
+        for (auto step : steps) {
+            if (resume && step.zone == 5) continue;
+            auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+            if (step.volume)
+                w.kismet()->notify_touch(w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
+            else CHECK(w.kismet()->send_remote(names().make("Avenue_Stream_Event"), pawn));
+            const auto& zone = campaign::chapter_for_id("SP01b")->zones.at(step.zone);
+            int visible = -1, complete = -1, committed = -1;
+            for (int i = 0; i < (step.zone == 5 ? 420 : 300); ++i) {
+                frame();
+                if (visible < 0 && story.streaming->level_visible(step.marker) == (step.zone != 5))
+                    visible = w.frame();
+                if (complete < 0 && visible >= 0 &&
+                    std::all_of(zone.begin()+1, zone.end(), [&](const auto& level) {
+                        return story.streaming->level_visible(level);
+                    })) complete = w.frame();
+                if (committed < 0 && session.active_zone_index() == step.zone) committed = w.frame();
+            }
+            std::printf("    %s E%d marker f%d complete f%d swap f%d\n",
+                        start.c_str(), step.zone, visible, complete, committed);
+            CHECK(visible >= 0);
+            // The avenue has two loads. #1445 brings St1 before #1447
+            // finishes its connector to the plaza. Both belong to E7.
+            CHECK_EQ(visible + (step.zone == 7 ? 2 : 0), complete);
+            CHECK_EQ(complete, committed);
+            CHECK_EQ(session.active_zone_index(), step.zone);
+        }
+        CHECK(swaps == (resume ? std::vector<int>{6,7,8} : std::vector<int>{5,6,7,8}));
+        CHECK(!story.streaming->stats().failed);
+        check_no_script_gap(w);
+    }
+}
+
 namespace {
 
 // The lift at the end of the rooftops of Flight, Escape_R1-St1_Spt. The poses
