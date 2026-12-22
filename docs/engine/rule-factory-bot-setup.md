@@ -81,21 +81,23 @@ The first difference in time is the first spawn. Factories 4 and 5 of `Escape_St
   policeman and now wait for his setup. Two audio cases met another random wave.
 
 ## Limits and reuse
-- The death at the Plaza is now 2.6 s later than on the PC on average, and was 1.3 s later before. It comes from the
-  second attack, after 26 s, which still differs. Closest approach of factory 4 before the death:
+- With this change alone the second attack stayed 3,500 units away and the player died 2.6 s later than on the PC. Done
+  since, in this order: `rule-combat-distances`, `rule-paths-between-level-parts`, `rule-bot-start-stop`,
+  `rule-clip-restart-on-relevance`, and the line trace of `rule-static-mesh-simple-collision`. All together, five seeds,
+  30 Hz, the player looking the way the one of the PC looks:
 
-| | PC, 5 seeds | Before, 18 | After, 18 |
-|---|---|---|---|
-| Policemen 1 and 2 | 403 to 1763 | 3179 to 3758 | 3542 to 3783 |
-| Policeman 3 | 6200 in all | 5900 to 6037 | 3625 to 3742, and 6239 once |
+| | PC | With all of them |
+|---|---|---|
+| Policemen 1 and 2, closest approach | 403 to 1763 | 61 to 407 |
+| Policeman 3, closest approach | 6283 | 6280 |
+| First melee hit, frame | 999 to 1041 | 1032 to 1070 |
+| Death, frame | 1108 to 1125 (three of five recordings last long enough) | 1182 to 1220 |
 
-  The third one never sees the player on the PC and stays behind. Here he now sees him at 4.47 s and follows.
-  The missing start of the walk, below, is a likely cause and is not proven.
-- Not done, seen on the same recordings:
-  1. A PC policeman starts with `MOVE_BotStartRunning` (43), about 30 ticks of root motion. Here nothing sends that
-     action, and `EnoughSpaceForStartMove` and `GetCurrentRouteDist` have no native.
-  2. `TdAIController.fPreferredCombatDistance` stays 0. On the PC it goes through 3400, 3000 and 1424.
-  3. The gunners of the ambush helicopter see the player and shoot on the PC. Here they never do.
+  The last hits still differ: after three blows the PC policemen shoot the player at close range (16 to 25 points), ours
+  give a fourth blow. The closest approach is counted until the death, which is later here.
+- The look matters: a policeman who is looked at walks (`UpdateWalking`). With the player looking elsewhere the first
+  blow came 5 s late, a fault of the test and not of the game.
+- The gunners of the ambush helicopter see the player and shoot on the PC. Here they never do.
 - `PS_Random` and `bCheckSpawnCollision` are not implemented. The PC action stays active until its dead reach
   `SpawnCount`; ours ends with the last spawn. `bForceStasis` does not stop a policeman here.
 - FindSpot is applied to the policemen of a factory only, not to every spawn.
