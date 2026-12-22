@@ -984,7 +984,8 @@ void route_probe(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (event == "SetInitialState") vm.world->set_bool(self,"bScriptInitialized",true);
     if (event == "PreBeginPlay" && route_destroy) {
         Object* doomed = route_destroy; route_destroy = nullptr;
-        vm.world->destroy(doomed);
+        auto* type = doomed->cls;
+                vm.world->destroy(doomed);
     }
     if (event == "PreBeginPlay" && self == route_spawn_on) {
         route_spawn_on = nullptr;
@@ -1466,4 +1467,49 @@ TEST(streaming_rejects_false_property_list_before_component_tags) {
     CHECK(world.get_object(component, "StaticMesh") == mesh);
     CHECK_EQ(stream.stats().tags_parsed, 2u);
     CHECK_EQ(stream.stats().tags_failed, 0u);
+}
+
+TEST(world_static_tick_snapshot_handles_callback_edits) {
+    for (bool filter : {false, true}) {
+        Fixture f;
+        CHECK(f.ok);
+        if (!f.ok) return;
+        auto& world = *f.world;
+        world.filter_static_ticks(filter);
+        static Object *first, *later, *doomed, *added;
+        static std::vector<Object*> order;
+        first = f.level_pawn_obj();
+        later = world.world_info();
+        auto* cls = f.lk.find_class("Engine.Actor");
+        doomed = world.spawn(cls, nullptr, {}, {}, {}, nullptr, nullptr);
+        added = nullptr;
+        CHECK(first && later && doomed);
+        if (!first || !later || !doomed) return;
+        world.set_bool(later, "bStatic", true);
+        CHECK(f.vm.register_native("Engine.Actor.Tick", [](Vm& vm, Frame& frame, Object* self, uint8_t*) {
+            vm.get_float(frame);
+            vm.finish(frame);
+            order.push_back(self);
+            if (self == first && !added) {
+                vm.world->set_bool(later, "bStatic", false);
+                auto* type = doomed->cls;
+                vm.world->destroy(doomed);
+                added = vm.world->spawn(type, nullptr, {}, {}, {}, nullptr, nullptr);
+            }
+        }));
+        order.clear();
+        world.tick(0.01f);
+        CHECK(added && order == std::vector<Object*>({first, later}));
+        order.clear();
+        world.tick(0.01f);
+        CHECK(order == std::vector<Object*>({first, later, added}));
+        world.set_bool(first, "bStatic", true);
+        order.clear();
+        world.tick(0.01f);
+        CHECK(order == std::vector<Object*>({later, added}));
+        world.set_bool(first, "bStatic", false);
+        order.clear();
+        world.tick(0.01f);
+        CHECK(order == std::vector<Object*>({first, later, added}));
+    }
 }

@@ -4,7 +4,7 @@ kind: perf
 scope: engine
 status: host-proven
 commits: [a95ec10d]
-files: [src/core/world.cpp, src/core/actor_collision.cpp, src/core/actor_prefetch.h]
+files: [src/core/world.cpp, src/core/actor_collision.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -17,7 +17,7 @@ Each actor visit chases the actor and property block before reading live flags. 
 
 ## Change
 
-Prefetch actor headers twelve slots ahead and property blocks six ahead. Test bCollideActors before the destination liveness test.
+The original loop prefetched actor headers twelve slots ahead and property blocks six ahead. The filtered tick list removes both prefetches. On Vita the first 32-byte line misses the props pointer at offset 52, and fetching it separately adds another dependent read. Test bCollideActors before the destination liveness test.
 
 ## Why it is safe
 

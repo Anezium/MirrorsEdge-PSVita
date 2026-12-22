@@ -5,7 +5,6 @@
 // ActorEnteredVolume/ActorLeavingVolume, PhysicsVolumeChange,
 // SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
 #include "actor_collision.h"
-#include "actor_prefetch.h"
 #include "animtree.h"
 #include "particle_source.h"
 #include "ue_math.h"
@@ -2506,7 +2505,6 @@ bool actor_destination_encroached(World& world, Object* actor, const Vec3& desti
     const auto actors = world.actors();
     std::vector<Object*> encroached;
     for (size_t i = 0; i < actors.size(); ++i) {
-        prefetch_actor(actors, i);
         Object* other = actors[i];
         if (!destination_pair(world, actor, other) || in_world_geometry(other)) continue;
         const auto candidate = actor_shape(world, other);
@@ -2605,7 +2603,6 @@ void actor_refresh_destination_touches(World& world, Object* actor) {
         }
     }
     for (size_t i = 0; i < actors.size(); ++i) {
-        prefetch_actor(actors, i);
         Object* other = actors[i];
         if (!world.is_live(actor)) return;
         if (!destination_pair(world, actor, other)) continue;

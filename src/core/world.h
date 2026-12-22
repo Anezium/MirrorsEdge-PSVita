@@ -139,6 +139,8 @@ public:
     // The actor loop's filters: live, not bStatic, not in a visibility-pending
     // streamed level and not tick-disabled. Components tick with their actor.
     bool ticks_actor(const Object* actor) const;
+    void filter_static_ticks(bool enabled) { filter_static_ = enabled; tick_dirty_ = true; }
+    void note_bool_store(const Property* p) { if (p == static_prop_) tick_dirty_ = true; }
 
     // The authoritative particle lifecycle (particle_life 1). Null when off.
     ParticleLife* particle_life() const { return particle_life_.get(); }
@@ -359,7 +361,10 @@ private:
     void refresh_property_cache();
     bool dispatch_event(Object* o, Function* fn, const char* name,
                         void (*fill)(Function*, uint8_t*, const void*), const void* arg);
-    std::vector<Object*> tick_list_;  // per-tick actor snapshot, kept for reuse
+    std::vector<Object*> tick_list_;  // full snapshot for the current iteration
+    std::vector<size_t> tick_indices_; // non-static slots in that same snapshot
+    uint64_t tick_revision_ = 0;
+    bool tick_dirty_ = true, filter_static_ = false;
     struct TickClassBinding { const Class* cls = nullptr; uint16_t roles = 0; };
     std::array<TickClassBinding, 128> tick_class_bindings_{};
     uint16_t tick_class_roles(const Class* cls);
