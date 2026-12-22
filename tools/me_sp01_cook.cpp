@@ -679,7 +679,18 @@ struct Cook {
                 if (!special && p.control_only(info.texture) && !info.opacity_texture) {
                     rule += " diagnostic=excluded-control-texture";
                     ++diagnostics;
-                } else mat.texture_index = texture(info, mat.name, ad);
+                } else {
+                    if (const char* why = graph::not_a_colour(special ? nullptr : info.texture)) {
+                        rule += std::string(" diagnostic=not-a-colour ") + why + ' ' + info.texture->path();
+                        ++diagnostics;
+                    }
+                    mat.texture_index = texture(info, mat.name, ad);
+                }
+            } else for (auto* t : p.rgb_inputs) {
+                const char* why = graph::not_a_colour(t);
+                if (!why || std::strcmp(why, "normal-map")) continue;  // a graph may tint with a mask
+                rule += " diagnostic=not-a-colour normal-map " + t->path();
+                ++diagnostics;
             }
             if (ad.mask) info.rule = "UV1 billboard colour, dirt, metal and emissive";
         }

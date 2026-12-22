@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <optional>
@@ -24,6 +25,22 @@ namespace diffuse {
 
 // Resolve the selected path of an instance, closest override first. Native
 // permutation tables are needed only if a switch is actually encountered.
+// Why a texture cannot be a colour, or null. The PC says it: a normal map has its own compression,
+// and data is stored without sRGB. The art also names its masks, gloss and occlusion by suffix.
+inline const char* not_a_colour(const Object* texture) {
+    if (!texture) return nullptr;
+    const auto packing = apt::property(texture,"CompressionSettings").as<uint8_t>(PropKind::Byte);
+    if (packing == 1 || packing == 3) return "normal-map";  // TC_Normalmap, TC_NormalmapAlpha
+    if (const auto srgb = apt::property(texture,"SRGB"); srgb.property && !srgb.flag()) return "linear-data";
+    auto name = names().str(texture->name);
+    std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c) { return char(std::tolower(c)); });
+    const auto at = name.rfind('_');
+    const auto suffix = at == std::string::npos ? std::string() : name.substr(at+1);
+    if (suffix == "n") return "normal-map";
+    for (const char* s : {"s","spec","m","mask","ao","o"}) if (suffix == s) return "mask";
+    return nullptr;
+}
+
 struct Inputs {
     Object* base;
     std::vector<Object*> instances;

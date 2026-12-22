@@ -1,0 +1,41 @@
+---
+title: Bake a material graph over the period of its slowest layer
+kind: rule
+scope: engine-in-game-file
+status: host-proven
+commits: [3a3f2750]
+files: [tools/me_diffuse_material.h, tools/me_sp01_cook.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+Walls lost their paint, floors showed stretched blocks, black pipes were white and blue statues were grey.
+
+## Cause
+The console draws one colour texture with one UV, so the cook evaluates the material graph into one image. Three kinds of
+graph were not handled:
+
+| Graph | What the cook did |
+|---|---|
+| A layer that repeats less than once per UV unit | baked one unit: a fifth of the paint mask, stretched over the wall |
+| A second UV on a surface without a mesh (BSP) | dropped the graph and took one of its textures |
+| Runner Vision parameters | did not translate the graph, took its first texture, and said nothing |
+
+## Change
+- The image covers the period of the slowest layer. The other layers make a whole number of turns in it, at most 6% off
+  their true rate. An axis along which nothing changes stays one unit long.
+- A layer on another UV becomes its mean colour: its tint stays, its pattern is lost.
+- Runner Vision graphs are translated with the vision off. The game still adds it at run time.
+- The report says `averaged-second-UV` and `not-a-colour` (a normal map, a mask or an occlusion map drawn as a colour), so
+  the [cook check](../../tools/cook_check/README.md) stops on a new case.
+
+## Why it is safe
+A graph whose layers all repeat a whole number of times takes the old path. A cutout that needs two UVs is still refused.
+
+## Proof
+Unit tests `me_material_graph_slow_mask_is_baked_over_its_own_period`, `..._second_uv_is_averaged_without_a_chart`,
+`..._runner_vision_keeps_the_authored_paint`, `..._names_a_texture_that_is_not_a_colour`. Captures of the PC game, see the
+numbers in [tools/image_check](../../tools/image_check/README.md).
+
+## Limits and reuse
+An image is at most 1024 texels long, so a wall with a slow mask has fewer texels per brick. Any UE3 game with layered
+materials has these cases.

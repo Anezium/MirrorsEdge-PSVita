@@ -336,7 +336,7 @@ TEST(me_material_graph_slow_mask_is_baked_over_its_own_period) {
     CHECK_EQ(out.image.width,16);
     CHECK(out.image.height>=64 && out.image.height<=128);
     const ads::Plane plane(out.image);
-    for (float v : {.1f,1.f,2.5f,3.4f,4.3f,5.f}) {  // away from the edge: BC1 blurs one block
+    for (float v : {.3f,1.f,2.5f,3.4f,4.3f,5.f}) {  // away from both edges: BC1 blurs one block
         const float turn=v*.19f;
         const float got=plane.sample(.25f*out.uv.u,v*out.uv.v,0);
         CHECK_NEAR(got,turn>=.75f ? 0 : 1,.05);
@@ -420,6 +420,30 @@ TEST(me_material_graph_runner_vision_keeps_the_authored_paint) {
     CHECK(out.valid);
     CHECK_NEAR(out.solid[0],0,1e-6);
     CHECK_NEAR(out.solid[1],.25,1e-6);
+}
+
+TEST(me_material_graph_names_a_texture_that_is_not_a_colour) {
+    auto texture=[](const char* name, uint8_t packing, bool srgb) {
+        auto t=std::make_unique<Expression>("Texture2D");
+        t->name=names().make(name);
+        t->field("CompressionSettings",PropKind::Byte,packing);
+        t->field("SRGB",PropKind::Bool,uint32_t(srgb));
+        t->fields.back().bool_mask=1;
+        return t;
+    };
+    auto why=[&](const char* name, uint8_t packing, bool srgb) {
+        const char* w=not_a_colour(texture(name,packing,srgb).get());
+        return std::string(w ? w : "colour");
+    };
+    CHECK(why("T_Wall_01_D",0,true)=="colour");
+    CHECK(why("T_CardboardBoxes_02_D_White",0,true)=="colour");
+    CHECK(why("T_Wall_01_D",1,true)=="normal-map");
+    CHECK(why("T_BarbedWire_01_N",0,true)=="normal-map");
+    CHECK(why("T_Data",0,false)=="linear-data");
+    // The statues of the Flight plaza were drawn with their occlusion.
+    CHECK(why("T_OfficeDoor_01_AO",0,true)=="mask");
+    CHECK(why("T_BricksLarge_01_M",0,true)=="mask");
+    CHECK(!not_a_colour(nullptr));
 }
 
 TEST(me_material_graph_solid_vertex_light_and_clipped_coverage) {
