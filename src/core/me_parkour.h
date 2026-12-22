@@ -53,13 +53,21 @@ public:
     MeParkourInput() = default;
     // Retain the parkour root tracks before MeWorld::prepare releases package bytes.
     explicit MeParkourInput(Linker& linker);
-    void update(uint32_t buttons, const std::function<void(const char*)>& send);
+    using Send = std::function<void(const char*)>;
+    void update(uint32_t buttons, const Send& send);
+    // PlayerInput.ResetInput: release every key the player holds. A button that
+    // is still down does nothing until it is pressed again.
+    void flush(const Send& send) { release(~0u, send); }
+    void flush(World& w, Object* controller);
+    // Continue the presses of another input without sending them again.
+    void take_keys(const MeParkourInput& other) { held_ = other.held_; down_ = other.down_; }
     bool tick(MeWorld& session, const PadSample& sample);
     static void apply_skill_roll(World& w, Object* pawn);
     // The pawn whose checkpoint touches the next tick may still undo.
     Object* checkpoint_pawn() const { return checkpoint_pawn_; }
 
 private:
+    void release(uint32_t buttons, const Send& send);
     void apply_root_motion(World& w, Object* pawn);
     void check_checkpoints(MeWorld& session, Object* pawn);
     struct CheckpointBrush {
@@ -79,7 +87,8 @@ private:
     std::unordered_map<Object*, Clip> roots_;
     Object* last_clip_ = nullptr;
     float last_time_ = 0;
-    uint32_t held_ = 0;
+    uint32_t down_ = 0;  // buttons of the last sample
+    uint32_t held_ = 0;  // those whose press was sent and whose release was not
 };
 
 void register_me_parkour_natives(World& world, Vm& vm);

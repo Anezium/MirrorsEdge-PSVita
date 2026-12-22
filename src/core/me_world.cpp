@@ -526,6 +526,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     register_me_gameplay_natives(*runtime_.vm);
     register_me_player_natives(*runtime_.vm);
     register_me_parkour_natives(world, *runtime_.vm);
+    state_.input = &input_;
     runtime_.vm->me_state = &state_;
     return true;
 }

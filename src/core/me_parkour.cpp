@@ -3149,15 +3149,33 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
     }
 }
 
-void MeParkourInput::update(uint32_t buttons, const std::function<void(const char*)>& send) {
-    const uint32_t released = held_ & ~buttons;
-    const uint32_t pressed = buttons & ~held_;
-    held_ = buttons;
-    for (const auto& b : bindings)
-        if (b.release && (released & b.button)) send(b.release);
-    for (const auto& b : bindings)
-        if (b.press && (pressed & b.button)) send(b.press);
+void MeParkourInput::release(uint32_t buttons, const Send& send) {
+    for (const auto& b : bindings) {
+        if (!(held_ & buttons & b.button)) continue;
+        held_ &= ~b.button;
+        if (b.release) send(b.release);
+    }
 }
+
+void MeParkourInput::update(uint32_t buttons, const Send& send) {
+    const uint32_t pressed = buttons & ~down_;
+    down_ = buttons;
+    release(~buttons, send);
+    for (const auto& b : bindings) {
+        if (!(pressed & b.button)) continue;
+        held_ |= b.button;
+        if (b.press) send(b.press);
+    }
+}
+
+static MeParkourInput::Send commands(World& w, Object* controller) {
+    return [&w, controller](const char* command) {
+        if (!player_script_exec(w, controller, command))
+            throw std::runtime_error(std::string("unhandled ME input: ") + command);
+    };
+}
+
+void MeParkourInput::flush(World& w, Object* controller) { release(~0u, commands(w, controller)); }
 
 bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
     auto& w = session.world;
@@ -3180,10 +3198,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
             player->set_axis("aLookUp", pad_binding_axis(sample.ry, false, .3f));
             if (sample.buttons & MeL1) player->set_axis("aUp", 100.f * dt);
         }
-        update(active ? sample.buttons : sample.buttons & MeStart, [&](const char* command) {
-            if (!player_script_exec(w, player->controller(), command))
-                throw std::runtime_error(std::string("unhandled ME input: ") + command);
-        });
+        update(active ? sample.buttons : sample.buttons & MeStart, commands(w, player->controller()));
         return true;
     });
     if (gameplay && pawn && w.is_live(pawn)) {

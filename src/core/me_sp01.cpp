@@ -1230,6 +1230,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     register_me_gameplay_natives(vm);
     register_me_player_natives(vm);
     register_me_parkour_natives(w, vm);
+    state_.input = &input_;
     vm.me_state = &state_;
     auto loader = [root, data_root = runtime_.data_root, spec = chapter_](
                       const std::string& requested, std::string* error) {
@@ -1755,8 +1756,6 @@ bool Session::finish_checkpoint_reload() {
     auto* info = w.world_info();
     if (!w.get_bool(info, "bReloadScriptLevels")) return false;
     w.set_bool(info, "bReloadScriptLevels", false);
-    held_ = 0;
-    input_.update(0, [](const char*) {});
     if (auto* audio = audio_instance(*runtime_.vm)) audio->invalidate_captions();
     if (hud_) {
         hud_->clear_prompt();
@@ -1885,13 +1884,11 @@ bool Session::tick(const PadSample& pad) {
     const auto first_change = changes.size();
     ArrivalTick tick;
     if (pt2_input_ && !scene.collision.level(chapter_->input_handoff_level)) {
+        pt2_input_->take_keys(input_);
         input_ = std::move(*pt2_input_);
         pt2_input_.reset();
-        // Preserve button edges across the handoff without replaying presses.
-        input_.update(held_, [](const char*) {});
     }
     const bool active = input_.tick(scene, pad);
-    held_ = active ? pad.buttons : pad.buttons & MeStart;
     if (scene.world.get_bool(scene.world.world_info(), "bReloadScriptLevels") && !finish_checkpoint_reload())
         return false;
     if (changes.size() > first_change && chapter_->id != "SP01a")

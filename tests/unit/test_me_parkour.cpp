@@ -1346,6 +1346,41 @@ TEST(me_parkour_routes_edges_not_repeats_and_pauses_on_release) {
     CHECK(events.size() == 5 && events.back() == "PauseGame");
 }
 
+TEST(me_parkour_flush_releases_every_key_once_and_waits_for_a_new_press) {
+    MeParkourInput input;
+    std::vector<std::string> events;
+    auto send = [&](const char* action) { events.emplace_back(action); };
+    input.update(MeL1 | MeL2, send);
+    events.clear();
+    input.flush(send);
+    CHECK(events == std::vector<std::string>({"StopJump", "StopCrouch"}));
+    events.clear();
+    input.flush(send);
+    input.update(MeL1 | MeL2, send);
+    input.update(MeL2, send);
+    CHECK(events.empty());
+    input.update(MeL1 | MeL2, send);
+    CHECK(events == std::vector<std::string>({"Jump"}));
+    events.clear();
+    input.update(0, send);
+    CHECK(events == std::vector<std::string>({"StopJump"}));
+    events.clear();
+    input.update(MeL2, send);
+    CHECK(events == std::vector<std::string>({"Crouch"}));
+}
+
+TEST(me_parkour_flush_inside_a_command_leaves_no_key_behind) {
+    MeParkourInput input;
+    std::vector<std::string> events;
+    std::function<void(const char*)> send = [&](const char* action) {
+        events.emplace_back(action);
+        if (events.size() == 1) input.flush(send);
+    };
+    input.update(MeL1 | MeL2, send);
+    input.update(0, send);
+    CHECK(events == std::vector<std::string>({"Jump", "StopJump", "Crouch", "StopCrouch"}));
+}
+
 TEST(me_parkour_combat_edges_use_exported_commands) {
     MeParkourInput input;
     std::vector<std::string> events;

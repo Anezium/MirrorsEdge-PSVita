@@ -92,7 +92,6 @@ private:
     size_t cast_attempts_ = 0;
     MeParkourInput input_;
     std::unique_ptr<MeParkourInput> pt2_input_;
-    uint32_t held_ = 0;
     std::unique_ptr<LocalPlayer> player_;
     std::unique_ptr<MeHud> hud_;
     Class* tutorial_messages_ = nullptr;
