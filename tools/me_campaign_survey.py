@@ -25,7 +25,8 @@ from pathlib import Path
 from me_chapter_table import describe, persistent_maps, table
 from me_sp01_graph import prepare_chapter
 
-MISSING = re.compile(r"unresolved import (\w+)\.")
+# The second form is a loose package that a chapter written in C++ asks for.
+MISSING = re.compile(r"unresolved import (\w+)\.|^(\w+): expected v536/43")
 
 
 def rows(path):
@@ -70,7 +71,7 @@ class Chapter:
         self.prepare()
         while True:
             found = [r for zone in range(self.zones) for r in self.cook(zone, "link")]
-            new = sorted({m for r in found for m in MISSING.findall(r[-1])} - set(self.assets))
+            new = sorted({name for r in found for m in MISSING.findall(r[-1]) for name in m if name} - set(self.assets))
             stopped = [r for r in found if r[2] == "stopped"]
             if stopped:
                 raise SystemExit(f"{self.name}: {stopped[0]}")

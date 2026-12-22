@@ -496,3 +496,46 @@ TEST(mesh_trace_retention_reads_only_needed_ranges_and_survives_release) {
         }
     }
 }
+TEST(mesh_pc_four_texture_channels) {
+    std::vector<uint8_t> bytes;
+    auto word = [&](uint32_t x) {
+        for (int i = 0; i < 4; ++i) bytes.push_back(uint8_t(x >> (8 * i)));
+    };
+    word(kPackageTag);
+    word(536 | (43 << 16));
+    bytes.resize(92, 0);
+    std::string why;
+    auto pkg = Package::load("Deck", std::move(bytes), &why);
+    CHECK(pkg);
+    if (!pkg) return;
+    for (uint32_t channels : {4u, 5u}) {
+        bytes.clear();
+        word(1);
+        bytes.resize(20, 0);
+        word(1);
+        for (auto x : {0, 1, 1, 1, 0, 1, 0, 2, 0, 0}) word(x);
+        for (auto x : {12, 6, 12, 6}) word(x);
+        bytes.resize(bytes.size() + 6 * 12, 0);
+        const uint32_t width = 12 + 4 * channels;
+        for (uint32_t x : {channels, width, 6u, 0u, width, 6u}) word(x);
+        for (uint32_t i = 0; i < 6; ++i) {
+            word(0); word(0); word(0xffffffff);
+            // U is the channel and V the vertex, in halves.
+            for (uint32_t c = 0; c < channels; ++c)
+                word(float_to_half(float(c)) | uint32_t(float_to_half(float(i % 3))) << 16);
+        }
+        for (auto x : {4, 6, 4, 6}) word(x);
+        bytes.resize(bytes.size() + 6 * 4, 0);
+        word(3); word(2); word(3);
+        bytes.insert(bytes.end(), {0, 0, 1, 0, 2, 0});
+        word(1);
+        bytes.resize(bytes.size() + 16, 0);
+        RenderMesh mesh;
+        const bool ok = read_static_mesh_lod0(bytes.data(), bytes.size(), 0, pkg.get(), nullptr, &mesh, &why);
+        CHECK_EQ(ok, channels == 4);
+        if (!ok) continue;
+        for (size_t i = 0; i < 3; ++i)
+            for (int c = 0; c < 4; ++c)
+                CHECK(mesh.uv(i, c) == (std::array<float, 2>{float(c), float(i)}));
+    }
+}

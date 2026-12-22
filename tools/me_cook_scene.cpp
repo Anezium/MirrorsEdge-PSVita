@@ -423,12 +423,16 @@ struct Cook {
                 vita::SceneVertex v;
                 v.x = pos.x; v.y = pos.y; v.z = pos.z;
                 const int uv = coord.channel;
-                v.u = float_to_half((uv == 0 ? src.u : uv == 1 ? src.u2 : mesh->uv3.at(id)[0]) * coord.u);
-                v.v = float_to_half((uv == 0 ? src.v : uv == 1 ? src.v2 : mesh->uv3.at(id)[1]) * coord.v);
+                // BSP has no RenderMesh, and never more than two channels.
+                const auto pair = [&](int c) {
+                    return c == 0 ? std::array{src.u, src.v} : c == 1 ? std::array{src.u2, src.v2} : mesh->uv(id, c);
+                };
+                v.u = float_to_half(pair(uv)[0] * coord.u);
+                v.v = float_to_half(pair(uv)[1] * coord.v);
                 if (vertex) vertex_light(v, *light, id, emission.at(draw.material_index));
                 else if (light && light->type == MeLightMap::Type::Atlas) {
-                    v.u2 = float_to_half(channel == 0 ? src.u : channel == 1 ? src.u2 : mesh->uv3.at(id)[0]);
-                    v.v2 = float_to_half(channel == 0 ? src.v : channel == 1 ? src.v2 : mesh->uv3.at(id)[1]);
+                    v.u2 = float_to_half(pair(channel)[0]);
+                    v.v2 = float_to_half(pair(channel)[1]);
                 }
                 scene.vertices.push_back(v);
             }

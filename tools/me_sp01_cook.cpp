@@ -719,12 +719,16 @@ struct Cook {
                 }
                 vita::SceneVertex v;
                 v.x = pos.x; v.y = pos.y; v.z = pos.z;
-                v.u = float_to_half((uv == 0 ? src.u : uv == 1 ? src.u2 : mesh->uv3.at(id)[0]) * coord.u);
-                v.v = float_to_half((uv == 0 ? src.v : uv == 1 ? src.v2 : mesh->uv3.at(id)[1]) * coord.v);
+                // BSP has no RenderMesh, and never more than two channels.
+                const auto pair = [&](int c) {
+                    return c == 0 ? std::array{src.u, src.v} : c == 1 ? std::array{src.u2, src.v2} : mesh->uv(id, c);
+                };
+                v.u = float_to_half(pair(uv)[0] * coord.u);
+                v.v = float_to_half(pair(uv)[1] * coord.v);
                 if (vertex) vertex_light(v, *light, id, emission.at(draw.material_index));
                 else if (light && light->type == MeLightMap::Type::Atlas) {
-                    v.u2 = float_to_half(channel == 0 ? src.u : channel == 1 ? src.u2 : mesh->uv3.at(id)[0]);
-                    v.v2 = float_to_half(channel == 0 ? src.v : channel == 1 ? src.v2 : mesh->uv3.at(id)[1]);
+                    v.u2 = float_to_half(pair(channel)[0]);
+                    v.v2 = float_to_half(pair(channel)[1]);
                 }
                 scene.vertices.push_back(v);
             }
@@ -875,9 +879,25 @@ struct Cook {
         std::printf("%s bindings=%zu material_lists=%d\n", label, scene.bindings.size(), override_lists);
         std::printf("%s slots=%d non_null=%d LOI actors=%d draws=%d\n",
                     label, override_slots, non_null_slots, loi_actors, loi_draws);
-        if (size_t(models) != map_count || num_views != 1 || !atlas_lit || !vertex_lit ||
-            !overrides || scene.bindings.empty() || !scene.masked_draws() || !loi_draws)
-            throw std::runtime_error("incomplete scene graph: " + stem);
+        // Every map has one BSP model, and the checkpoint one view.
+        if (size_t(models) != map_count || num_views != 1)
+            throw std::runtime_error("incomplete scene graph: " + stem + " models=" + std::to_string(models) + "/" +
+                                     std::to_string(map_count) + " views=" + std::to_string(num_views));
+        // Most zones have all of these. The end of Subway_p has no runner vision object, so a
+        // missing kind is not an error by itself. The chapters written in C++ have them all.
+        std::string without;
+        const std::pair<const char*, bool> kinds[] = {
+            {"light map atlas", atlas_lit}, {"vertex light", vertex_lit}, {"material override", overrides},
+            {"moving mesh", !scene.bindings.empty()}, {"masked material", scene.masked_draws()},
+            {"runner vision", loi_draws}};
+        for (const auto& [name, present] : kinds)
+            if (!present) without += (without.empty() ? "" : ", ") + std::string(name);
+        if (!without.empty()) {
+            std::cout << "scene without " << without << '\n';
+            if (survey) survey.add(stem, "content", stem, "scene without " + without);
+            else if (stem == "Edge_p" || stem == "Edge_Pt2" || stem == "Escape_p" || stem == "Stormdrain_p")
+                throw std::runtime_error("incomplete scene graph: " + stem + " without " + without);
+        }
         pages.bake(scene, dst);
         const auto& texture_dir = catalog.empty() ? dst : catalog;
         if (!catalog.empty()) intern_textures(dst, scene.textures, catalog);
@@ -944,7 +964,7 @@ struct Cook {
                   << " max_diffuse=" << max_diffuse << " max_backdrop=" << max_backdrop
                   << " dedup=" << texture_dedups << '\n';
         if (max_diffuse == 128 && gpu > 85u * 1024 * 1024)
-            throw std::runtime_error("static scene exceeds 85 MiB CDRAM budget");
+            throw std::runtime_error("static scene exceeds 85 MiB CDRAM budget: " + std::to_string(gpu >> 20) + " MiB");
         if (max_diffuse > 128 && gpu_user_vb > 85u * 1024 * 1024)
             throw std::runtime_error("HD texture+index CDRAM exceeds 85 MiB budget");
         std::printf("VSC1 vertices=%zu triangles=%zu draws=%zu textured=%zu batches=%zu materials=%zu "

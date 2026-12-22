@@ -244,11 +244,10 @@ struct Graphics {
         n.triangles += count / 3;
         if (!atlas) return;
         for (auto id : local) {
-            const auto& v = mesh->vertices.at(id);
             auto& dst = charts.vertices.emplace_back();
-            const int channel = mesh->lightmap_channel;
-            dst.u2 = float_to_half(channel == 0 ? v.u : channel == 1 ? v.u2 : mesh->uv3.at(id)[0]);
-            dst.v2 = float_to_half(channel == 0 ? v.v : channel == 1 ? v.v2 : mesh->uv3.at(id)[1]);
+            const auto uv = mesh->uv(id, mesh->lightmap_channel);
+            dst.u2 = float_to_half(uv[0]);
+            dst.v2 = float_to_half(uv[1]);
         }
     }
 

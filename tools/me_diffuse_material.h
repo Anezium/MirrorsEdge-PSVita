@@ -566,7 +566,8 @@ inline Streams vertex_uv(const RenderMesh& mesh, unsigned i) {
     Streams result{};
     result[0] = {v.u,v.v};
     result[1] = {v.u2,v.v2};
-    if (mesh.num_tex_coords >= 3) result[2] = mesh.uv3.at(i);
+    for (int k = 2; k < 4; ++k)
+        if (mesh.num_tex_coords > unsigned(k)) result[k] = mesh.uv(i,k);
     for (int k = 1; k < 4; ++k)
         result[k] = result[stream(k,mesh.num_tex_coords)];
     return result;
@@ -582,7 +583,8 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
     const size_t end = size_t(first)+count;
     for (size_t j=first; j<end; ++j) {
         const auto i = mesh.indices[j];
-        if (i >= mesh.vertices.size() || (mesh.num_tex_coords >= 3 && i >= mesh.uv3.size()) ||
+        if (i >= mesh.vertices.size() || (mesh.num_tex_coords >= 3 && i >= mesh.more_uvs[0].size()) ||
+            (mesh.num_tex_coords >= 4 && i >= mesh.more_uvs[1].size()) ||
             (colors && i >= mesh.vertex_colors.size())) return {};
         const auto uv = vertex_uv(mesh,i);
         for (auto x : uv[channel])
@@ -746,10 +748,9 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
     const bool vertex = used & vertex_input;
     if (vertex && (!mesh || p.emitter || mesh->vertex_colors.size()!=mesh->vertices.size())) return out;
     const bool mixed = vertex || (used & (used-1)) != 0;
-    if (used & 8u) return out; // RenderMesh currently retains at most three pairs.
-    for (int i=0;i<3;++i) if (used & (1u<<i)) out.uv.channel = i;
+    for (int i=0;i<4;++i) if (used & (1u<<i)) out.uv.channel = i;
     if (mixed) {
-        if (!mesh || mesh->lightmap_channel < 0 || mesh->lightmap_channel >= 3 ||
+        if (!mesh || mesh->lightmap_channel < 0 || mesh->lightmap_channel >= 4 ||
             unsigned(mesh->lightmap_channel) >= mesh->num_tex_coords) return out;
         out.uv.channel = mesh->lightmap_channel;
     }

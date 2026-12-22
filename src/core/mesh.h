@@ -80,11 +80,19 @@ struct RenderMesh {
     uint32_t num_tex_coords = 0;
     bool full_precision_uvs = false;
     bool ok = false;
-    // PC meshes may select channel 2 as their atlas UV. Do not expand the
-    // shared RenderVertex layout (also used for the console BSP).
-    std::vector<std::array<float, 2>> uv3;
+    // PC meshes have up to four channels, and may select channel 2 as their
+    // atlas UV. Do not expand the shared RenderVertex layout (also used for
+    // the console BSP): channels 2 and 3 are here.
+    std::array<std::vector<std::array<float, 2>>, 2> more_uvs;
     std::vector<uint32_t> vertex_colors;
     int32_t lightmap_channel = 0;
+
+    std::array<float, 2> uv(size_t vertex, int channel) const {
+        const auto& v = vertices.at(vertex);
+        if (channel == 0) return {v.u, v.v};
+        if (channel == 1) return {v.u2, v.v2};
+        return more_uvs.at(size_t(channel) - 2).at(vertex);
+    }
 };
 
 // Parses LOD0. `pos` points at the LOD count (after InternalVersion) inside one

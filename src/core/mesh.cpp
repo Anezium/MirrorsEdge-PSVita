@@ -471,7 +471,7 @@ bool me_lod(Reader& r, Package& pkg, Linker* lk, RenderMesh& mesh, std::string* 
     if (stride != 12 || !me_bulk(r, 12, count, positions) || count != stored)
         return fail("PC position stream");
     const auto channels = r.u32(), width = r.u32(), uv_count = r.u32(), full = r.u32();
-    if (!channels || channels > 3 || full > 1 || width != 12 + channels * (full ? 8 : 4) ||
+    if (!channels || channels > 4 || full > 1 || width != 12 + channels * (full ? 8 : 4) ||
         uv_count != stored || !me_bulk(r, width, count, attribs) || count != stored)
         return fail("PC attribute stream");
     if (r.u32() != 4 || r.u32() != stored || !me_bulk(r, 4, count, aux) || count != stored)
@@ -509,7 +509,7 @@ bool me_lod(Reader& r, Package& pkg, Linker* lk, RenderMesh& mesh, std::string* 
     mesh.full_precision_uvs = full != 0;
     mesh.vertices.assign(vertices, {});
     mesh.vertex_colors.resize(vertices);
-    mesh.uv3.resize(channels == 3 ? vertices : 0);
+    for (uint32_t c = 0; c < 2; ++c) mesh.more_uvs[c].resize(channels > c + 2 ? vertices : 0);
     auto basis = [&] {
         const auto bits = attribs.u32();
         auto unit = [&](int shift) { return float((bits >> shift) & 255) / 127.5f - 1.0f; };
@@ -542,7 +542,7 @@ bool me_lod(Reader& r, Package& pkg, Linker* lk, RenderMesh& mesh, std::string* 
             if (!std::isfinite(u) || !std::isfinite(w)) return fail("non-finite PC UV");
             if (c == 0) { v.u = u; v.v = w; }
             else if (c == 1) { v.u2 = u; v.v2 = w; }
-            else mesh.uv3[i] = {u, w};
+            else mesh.more_uvs[c - 2][i] = {u, w};
         }
     }
     mesh.ok = positions.ok() && attribs.ok() && indices.ok();
@@ -668,7 +668,7 @@ bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* er
         return me_lod(r, *mesh->package, &lk, *out, error,
                       mesh->package->exports()[mesh->export_index].serial_offset);
     }
-    out->uv3.clear();
+    for (auto& pairs : out->more_uvs) pairs.clear();
     out->vertex_colors.clear();
     const uint8_t* d = nullptr;
     size_t n = 0;
