@@ -1,0 +1,112 @@
+// The native flight of the pursuit helicopter. Its AI is script. The PC moves the aircraft in
+// TickSpecial, because Initialize puts it in PHYS_None.
+#include "me_helicopter.h"
+
+#include "natives_engine.h"
+#include "particle_source.h"
+#include "ue_math.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace amr {
+namespace {
+Vec3 plus(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 minus(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 times(Vec3 v, float s) { return {v.x * s, v.y * s, v.z * s}; }
+float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+float length(Vec3 v) { return std::sqrt(dot(v, v)); }
+Vec3 unit(Vec3 v) {
+    const float q = dot(v, v);
+    return q > 1.e-8f ? times(v, 1.f / std::sqrt(q)) : Vec3{};
+}
+Vec3 forward(Rot3 r) {
+    float out[3];
+    rot_to_vector(r.pitch, r.yaw, out);
+    return {out[0], out[1], out[2]};
+}
+int32_t yaw_of(Vec3 v) {
+    const float in[3] = {v.x, v.y, v.z};
+    int32_t out[3];
+    vector_to_rot(in, out);
+    return out[1];
+}
+float decay(float base, float dt) { return float(std::pow(double(base), double(dt))); }
+}  // namespace
+
+Vec3 MeHelicopterFlight::translate(float dt) {
+    const Vec3 gap = minus(wanted, location);
+    const float distance = length(gap);
+    const Vec3 dir = unit(gap);
+    if (hovering) {
+        const float damp = decay(.2f, dt);
+        velocity = times(velocity, damp);
+        acceleration = times(acceleration, damp);
+        if (distance > 500.f) {
+            acceleration = plus(acceleration, times(dir, 1500.f * dt));
+        } else if (distance > 200.f) {
+            acceleration = plus(acceleration, times(dir, 300.f * dt));
+        } else {
+            // On station the aircraft drifts along a slowly turning direction.
+            noise.pitch += int32_t(5000.f * dt);
+            noise.roll += int32_t(7000.f * dt);
+            acceleration = plus(acceleration, times(forward(noise), 100.f * dt));
+        }
+    } else {
+        // Speed away from the wanted direction is braked first. The force that is left pushes ahead.
+        const float ahead = dot(velocity, dir);
+        const Vec3 along = ahead > 0.f ? times(dir, ahead) : Vec3{};
+        const Vec3 lateral = minus(velocity, along);
+        const float brake = std::min(length(lateral) / max_velocity * 1.5f, 1.f);
+        acceleration = plus(acceleration, plus(times(unit(lateral), -dt * force * brake),
+                                               times(dir, dt * force * (1.f - brake))));
+        const float size = length(acceleration);
+        if (size > max_acceleration) acceleration = times(acceleration, max_acceleration / size);
+        velocity = plus(times(lateral, decay(.4f, dt)), times(along, decay(.85f, dt)));
+    }
+    velocity = plus(velocity, times(acceleration, dt));
+    if (length(velocity) > max_velocity) velocity = times(velocity, decay(.5f, dt));
+    return plus(location, times(velocity, dt));
+}
+
+void MeHelicopterFlight::turn(Vec3 before, float dt) {
+    Vec3 nose = forward(rotation);
+    nose.z = 0.f;
+    nose = unit(nose);
+    // The aircraft leans into its acceleration. On station it also shows the braking.
+    const Vec3 pull = hovering ? plus(times(minus(velocity, before), 1.5f / dt), acceleration) : acceleration;
+    const float pitch_arc = std::clamp((pull.x * nose.x + pull.y * nose.y) * .001f, -1.f, 1.f);
+    const float roll_arc = std::clamp((pull.x * nose.y - pull.y * nose.x) * .00166667f, -1.f, 1.f);
+    const int32_t pitch = int32_t(std::asin(pitch_arc) * -3000.f);
+    const int32_t roll = int32_t(std::asin(roll_arc) * -3500.f);
+
+    const int32_t bearing = yaw_of(minus(aim, location));
+    const int32_t right = bearing + 0x4000, left = bearing - 0x4000;
+    auto delta = [](int32_t to, int32_t from) { return int32_t(int16_t(uint16_t(to - from))); };
+    int32_t yaw = left;
+    if (side == 1) yaw = right;
+    else if (side == 4) yaw = std::abs(delta(right, rotation.yaw)) < std::abs(delta(left, rotation.yaw)) ? right : left;
+    else if (side != 0)
+        yaw = velocity.x == 0.f && velocity.y == 0.f && velocity.z == 0.f ? rotation.yaw : yaw_of(velocity);
+
+    const int32_t dp = delta(pitch, rotation.pitch), dr = delta(roll, rotation.roll);
+    int32_t dy = delta(yaw, rotation.yaw);
+    // Near a half turn it keeps the direction in which it already turns.
+    if (std::abs(dy) > 27000) dy = spin.yaw >= 0 ? std::abs(dy) : -std::abs(dy);
+
+    auto axis = [dt](int32_t& rate, int32_t error, float gain, float stiffness, double against) {
+        const int32_t target = int32_t(float(error) * .0002f * gain);
+        const int32_t push = std::clamp(int32_t(float(target - rate) * stiffness), -10000, 10000);
+        rate += int32_t(float(push) * dt);
+        const auto sign = [](int32_t v) { return (v > 0) - (v < 0); };
+        rate = int32_t(rate * std::pow(sign(rate) == sign(error) ? .8 : against, double(dt)));
+    };
+    axis(spin.pitch, dp, 5000.f, 5.f, .2);
+    axis(spin.yaw, dy, 10000.f, 1.3f, .1);
+    axis(spin.roll, dr, 10000.f, 8.f, .1);
+    rotation.pitch += int32_t(float(spin.pitch) * dt);
+    rotation.yaw += int32_t(float(spin.yaw) * dt);
+    rotation.roll += int32_t(float(spin.roll) * dt);
+}
+}  // namespace amr
