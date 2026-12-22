@@ -354,3 +354,27 @@ revision. The loader keeps the open package's file version through name relocati
 so a file-backed departure needs no whole-package read.
 
 A callback interval below 100 ms is a target. Game thread arrival and departure work can still block.
+
+### Binding the collision of an arriving level
+
+A timed visit can yield while scanning exports, following the collision source
+graph, assembling the stable key, binding groups or finding movable instances.
+The visit resumes on the next tick. Its normal interval starts at the first
+call, so a short bind fills the gap before the next permitted startup.
+Only the owner reads live references. The admitted ticket excludes another
+transfer or clear. The main and volume images stay private until both are
+complete. A synchronous flush drains the same cursors. A stale key or bad
+group still takes the checked file path.
+
+The host tests force expiry while building a key and binding an ALC3, then
+compare the key bytes and triangles with uninterrupted results. The campaign
+test holds the binding hook for four ticks and checks that no actor, loaded
+flag or visible flag escapes before the last call.
+
+### Transferring private paths
+
+Publication inserts each object in allocation order. An unambiguous entry
+with unchanged export names and local outers can reuse the private spelling
+and its hash. An imported outer, alias or synthesized object takes the full
+path walk. The live index owns its text before the private linker leaves.
+The transfer remains atomic because callbacks can resolve names immediately.
