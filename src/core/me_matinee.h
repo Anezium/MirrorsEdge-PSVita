@@ -96,7 +96,7 @@ public:
 
 private:
     std::map<Object*, MeMatineeActor> actors_;
-    std::vector<MeMatineeActor*> placement_order_;
+    std::vector<MeMatineeActor*> cast_order_, placement_order_;
     const MeMatineeActor* celeste_ = nullptr;
     const MeMatineeActor* player_track_ = nullptr;
     Object* player_mesh_ = nullptr;

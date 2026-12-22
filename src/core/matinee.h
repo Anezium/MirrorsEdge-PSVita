@@ -308,6 +308,7 @@ private:
     std::unordered_map<Object*, std::vector<Object*>> base_children_;
 
     std::map<Object*, Play> plays_;
+    std::vector<Object*> ordered_plays() const;
     struct AnimChannel { Object* op = nullptr; Object* track = nullptr; };
     std::map<Object*, AnimChannel> anim_channels_;
     std::vector<Play*> directors_; // stable map nodes, most recent start last

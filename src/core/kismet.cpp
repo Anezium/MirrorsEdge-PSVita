@@ -4479,7 +4479,8 @@ void Kismet::activate_dummy(Object* op) {
     call_event(op, "Activated");
     auto* dummy = world_.get_object(op, "DummyPawn");
     if (!world_.is_live(dummy)) return;
-    dummy_actions_.insert(op); // Stop leaves a one-second tail after deactivation.
+    if (std::find(dummy_actions_.begin(), dummy_actions_.end(), op) == dummy_actions_.end())
+        dummy_actions_.push_back(op); // Stop leaves a one-second tail after deactivation.
     world_.set_bool(dummy, "bHidden", true);
     own_streamed_actor(op, dummy);
     auto* manager = world_.get_object(dummy, "InvManager");
@@ -4507,7 +4508,8 @@ void Kismet::release_dummy(Object* op) {
 // PC 00fbe9f0. Stop preserves the population, so keep tracking stopped
 // actions too until their sequence leaves the world.
 void Kismet::crowd_start(Object* op) {
-    crowds_.insert(op);
+    if (std::find(crowds_.begin(), crowds_.end(), op) == crowds_.end())
+        crowds_.push_back(op);
     kset_bool(op, KbSpawningActive, true);
     set_int_field(world_, op, "TotalSpawnNum", 0);
     world_.set_float(op, "Remainder", float(core_natives_crt_rand()) / 32767.f);
@@ -5680,13 +5682,19 @@ std::vector<Object*> Kismet::linked_ops(Object* op, Class* want, bool recurse) {
 void Kismet::abort_for(Object* actor) {
     if (!actor) return;
     if (matinee_) matinee_->abort_for(actor);
-    for (auto& kv : active_ops_) {
-        for (size_t i = 0; i < kv.second.size();) {
-            Object* op = kv.second[i].op;
+    // Match the sequence tick and checkpoint walks. Deactivation may
+    // enqueue another operation, so never retain a vector iterator.
+    const auto sequences = sequences_;
+    for (auto* seq : sequences) {
+        auto it = active_ops_.find(seq);
+        if (it == active_ops_.end()) continue;
+        auto& ops = it->second;
+        for (size_t i = 0; i < ops.size();) {
+            Object* op = ops[i].op;
             if (op && kobject(op, KInstigator) == actor) {
                 trace("f" + std::to_string(frame_) + " abort " + op_label(op));
                 deactivate(op);
-                kv.second.erase(kv.second.begin() + long(i));
+                ops.erase(ops.begin() + long(i));
                 continue;
             }
             ++i;
@@ -6381,10 +6389,10 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
     if (r.word() != 2) throw std::runtime_error("unsupported Kismet checkpoint version");
     frame_ = int(r.count(INT32_MAX - 1));
     subtitles_.clear();
-    for (auto* op : dummy_actions_) release_dummy(op);
-    dummy_actions_.clear();
-    for (auto* op : crowds_) kill_agents(op);
-    crowds_.clear();
+    // A Destroyed callback can start a different action. Drain only the
+    // old list and leave new registrations attached to the live sequence.
+    for (auto* op : std::exchange(dummy_actions_, {})) release_dummy(op);
+    for (auto* op : std::exchange(crowds_, {})) kill_agents(op);
     if (matinee_) matinee_->checkpoint_clear();
     schedule_.clear();
     active_ops_.clear();
@@ -6485,16 +6493,17 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
     subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
         return removed.count(cue.source);
     }), subtitles_.end());
-    for (auto it = dummy_actions_.begin(); it != dummy_actions_.end();) {
-        if (!removed.count(*it)) { ++it; continue; }
-        release_dummy(*it);
-        it = dummy_actions_.erase(it);
-    }
-    for (auto it = crowds_.begin(); it != crowds_.end();) {
-        if (!removed.count(*it)) { ++it; continue; }
-        kill_agents(*it);
-        it = crowds_.erase(it);
-    }
+    // Keep survivor and callback order independent of allocation addresses.
+    // Never hold a vector iterator across a script call.
+    auto departing = [&](std::vector<Object*>& registered) {
+        std::vector<Object*> actions;
+        for (auto* op : registered) if (removed.count(op)) actions.push_back(op);
+        registered.erase(std::remove_if(registered.begin(), registered.end(),
+            [&](Object* op) { return removed.count(op); }), registered.end());
+        return actions;
+    };
+    for (auto* op : departing(dummy_actions_)) release_dummy(op);
+    for (auto* op : departing(crowds_)) kill_agents(op);
     // Persist only consumed one-shot touches wired straight to a Matinee.
     // Reusable triggers, remote events and unrelated pickup logic reset normally.
     for (auto* ev : events_) {
