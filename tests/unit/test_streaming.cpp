@@ -836,7 +836,7 @@ TEST(streaming_linker_unload_preserves_survivors_in_a_large_removal_set) {
     CHECK_EQ(drop.size(), keep.size());
     if (keep.size() != 128 || drop.size() != keep.size()) return;
 
-    std::unordered_set<Object*> removed(drop.begin(), drop.end());
+    ObjectSet removed(drop.begin(), drop.end());
     for (size_t i = 0; i < peers.size(); i += 2) removed.insert(&peers[i]);
     std::vector<uint32_t> ids;
     for (size_t i = 0; i < keep.size(); ++i) {
@@ -898,7 +898,7 @@ struct DepartureFixture {
         CHECK(lk.link_package(Package::load("Room", image, &error), &room, &error));
         CHECK_EQ(room.size(), 8u);
     }
-    std::unordered_set<Object*> exports() const { return {room.begin(), room.end()}; }
+    ObjectSet exports() const { return {room.begin(), room.end()}; }
     Object* held(Object* owner) const {
         Object* value;
         std::memcpy(&value, owner->props, sizeof value);

@@ -1166,7 +1166,7 @@ TEST(begin_route_retains_cooked_ordinals_after_release_and_recaptures_reload) {
         CHECK_EQ(world.actors().size(), size_t(2));
         CHECK(world.actors()[0] == (pass == 0 ? b : a));
         CHECK(world.actors()[1] == (pass == 0 ? a : b));
-        std::unordered_set<Object*> removed(exports.begin(), exports.end());
+        ObjectSet removed(exports.begin(), exports.end());
         world.remove_level(removed);
         CHECK(lk.unload_package("Room", removed));
         // Change the new package's order: retaining a cache keyed by a reused

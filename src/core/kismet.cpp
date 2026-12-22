@@ -6581,7 +6581,7 @@ void Kismet::visit_objects(const std::function<void(Object*)>& visit) const {
     matinee_->visit_objects(visit);
 }
 
-void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
+void Kismet::remove_level(const ObjectSet& removed) {
     subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
         return removed.count(cue.source);
     }), subtitles_.end());
@@ -6613,13 +6613,9 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
         }
         if (play && cinematic) spent_movie_touches_.insert(ev->path());
     }
-    if (!checkpoint_baselines_.empty())
-        for (auto* o : removed) checkpoint_baselines_.erase(o);
+    erase_keys(checkpoint_baselines_, removed);
     // A modded streamed package can define classes and property layouts.
-    if (!checkpoint_descriptors_.empty())
-        for (auto* o : removed)
-            if (o && o->kind == ObjKind::Class)
-                checkpoint_descriptors_.erase(static_cast<Class*>(o));
+    erase_keys(checkpoint_descriptors_, removed);
     if (removed.count(modal_.movie) || removed.count(modal_.action)) modal_ = {};
     gfx_closing_.erase(std::remove_if(gfx_closing_.begin(), gfx_closing_.end(),
         [&](const auto& entry) { return removed.count(entry.first); }), gfx_closing_.end());
@@ -6632,10 +6628,8 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
     for (Spawned& entry : spawned_)
         if (removed.count(entry.controller)) entry.controller = nullptr;
     matinee_->remove_level(removed);
-    for (auto* op : removed) {
-        if (bink_owner_ && op == bink_owner_) release_bink(op);
-        bink_actions_.erase(op);
-    }
+    if (bink_owner_ && removed.count(bink_owner_)) release_bink(bink_owner_);
+    erase_keys(bink_actions_, removed);
     for (auto& spawn : spawned_) {
         if (removed.count(spawn.pawn)) spawn.pawn = nullptr;
         if (removed.count(spawn.controller)) spawn.controller = nullptr;

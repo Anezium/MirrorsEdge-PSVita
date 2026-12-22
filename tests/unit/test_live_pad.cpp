@@ -384,7 +384,7 @@ TEST(live_pad_world_unload_clears_pressed_keys_and_rearms_replacement_player) {
     // a replacement LocalPlayer must require a physical release on its first
     // active sample.
     input1->outer = nullptr;  // keep PlayerInput alive while pc1 unloads
-    std::unordered_set<Object*> removed{pc1};
+    ObjectSet removed{pc1};
     f.world->remove_level(removed);
     f.vm.unload_objects(removed);
     CHECK(p1.player_camera() == nullptr);

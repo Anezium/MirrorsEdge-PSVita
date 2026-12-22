@@ -49,7 +49,7 @@ public:
     void compact();
     void remove(Object* const* objects, size_t count);
     // The same by looking at every entry. Only reads objects it finds there.
-    size_t remove(const std::unordered_set<Object*>& objects);
+    size_t remove(const ObjectSet& objects);
     struct Memory {
         uint64_t text = 0;
         uint64_t entries = 0;
@@ -222,14 +222,14 @@ public:
     bool package_has_metadata_dependency(size_t package_index) const {
         return links_[package_index].metadata_dependency;
     }
-    bool unload_package(const std::string& name, const std::unordered_set<Object*>& removed);
+    bool unload_package(const std::string& name, const ObjectSet& removed);
 
     // Opt-in level lifetime. packages() still owns the original backing and
     // reserves its name against duplicate link_package calls. Only active
     // exports participate in path lookup. resolve() keeps local indices valid.
     struct FieldDetach {
         size_t fields = 0;
-        std::unordered_set<Object*> pinned, removable;
+        ObjectSet pinned, removable;
     };
     bool package_detached(const std::string& name) const;
     bool preflight_field_detach(const std::string& name, FieldDetach& split, std::string* error) const;
@@ -259,7 +259,7 @@ public:
     // cost follows what leaves. The objects were given to Vm::unload_objects
     // before, which returned `removed`. With `retain` the package itself and
     // the exports that are not in `removed` stay.
-    void clear_departed(const std::vector<std::string>& names, const std::unordered_set<Object*>& removed,
+    void clear_departed(const std::vector<std::string>& names, const ObjectSet& removed,
                         Package* retain = nullptr);
     // The second returns the slots of all cleared packages to the allocator,
     // in the order of the clears, and lets their memory go. It can follow at
@@ -271,11 +271,14 @@ public:
     void defer_reclaim(bool on) { defer_reclaim_ = on; }
     size_t departed_objects() const { return departed_.size(); }
     size_t holders() const { return holders_.size(); }
+    // The holder list alone tells who refers to a level that leaves.
+    bool uses_index() const { return tracks_ && !unindexed_ && collector_ != Collector::Full; }
     // The list also has every reference to a destroyed actor (kMayDie).
     bool lists_dead_actors() const { return tracks_ && !unlisted_actors_ && collector_ != Collector::Full; }
     template<class Fn> void for_each_holder(Fn&& fn) const { for (Object* o : holders_) fn(o); }
-    // Collector::Check: `owner` refers to a destroyed actor and is not listed.
-    void report_unlisted(const Object* owner) { report_missed(owner, "destroyed actor"); }
+    // Collector::Check: `owner` refers to a destroyed actor or a leaving level
+    // and is not listed.
+    void report_unlisted(const Object* owner, const char* what = "destroyed actor") { report_missed(owner, what); }
     // References that no store reported, found by Collector::Check.
     size_t missed_references() const { return missed_; }
     // Walks everything and counts the holders missing from the list.
@@ -358,7 +361,7 @@ private:
     // Both steps at once. Streaming validates each instance-only package
     // before detaching its actors.
     void collect_unloaded_packages(const std::vector<std::string>& names,
-                                   const std::unordered_set<Object*>& removed,
+                                   const ObjectSet& removed,
                                    Package* retain = nullptr);
 
     // What the fields of one package name that is no field, and every object
@@ -368,6 +371,7 @@ private:
         std::string error;  // bytecode that cannot be read
         size_t fields = 0;
         const Object* unparsed = nullptr;
+        bool foreign = false;  // one of them can leave before the package does
     };
     struct MetadataWalk;
     struct PackageLinks {
@@ -392,6 +396,7 @@ private:
     bool omit_particle_export(PackageLinks& links, size_t index);
     MetadataRoots metadata_roots(const PackageLinks& links) const;
     const MetadataRoots& code_roots(size_t package) const;
+    void note_foreign_code(size_t package) const;
     std::shared_ptr<const MetadataWalk> walk_metadata() const;
     std::shared_ptr<const MetadataWalk> walk_near(const std::vector<uint8_t>& near) const;
     std::shared_ptr<const MetadataWalk> walk_for(size_t package) const;
@@ -432,7 +437,7 @@ private:
     bool clear_left(Object* o);
     bool clear_scripts(Struct* s);
     // The walk over all surviving slots. Returns the references it cleared.
-    size_t sweep_references(const std::unordered_set<Object*>& removed, const std::vector<uint8_t>& dead_ids);
+    size_t sweep_references(const ObjectSet& removed, const std::vector<uint8_t>& dead_ids);
     void report_missed(const Object* owner, const char* what);
     // For what the list cannot describe. Later drops walk everything.
     void stop_indexing(const Object* cause);
@@ -444,7 +449,6 @@ private:
         return with ? can_outlive_actor(o, ref) : can_outlive(o, ref);
     }
     void require_exact() const;
-    bool uses_index() const { return tracks_ && !unindexed_ && collector_ != Collector::Full; }
     void retire(Object* o) { departed_.push_back(o); }
 
     static Linker* tracker_;

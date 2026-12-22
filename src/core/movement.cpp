@@ -3897,6 +3897,7 @@ void set_pawn_kynapse_rotation(Object* pawn, bool enabled) {
 }
 
 void forget_pawn_movement(const Object* pawn) { g_pawn_info.erase(pawn); }
+void forget_pawn_movement(const ObjectSet& removed) { erase_keys(g_pawn_info, removed); }
 
 void set_pawn_use_desired_speed(Object* pawn, bool enabled) {
     if (pawn) g_pawn_info[pawn].use_desired_speed = enabled;
@@ -3930,7 +3931,7 @@ void remove_level_collision(const std::string& level) {
 
 void reset_pawn_movement() { g_pawn_info.clear(); }
 
-void forget_movement_objects(const std::unordered_set<Object*>& removed) {
+void forget_movement_objects(const ObjectSet& removed) {
     if (g_level_forest) g_level_forest->forget_objects(removed);
     if (g_level_world) g_level_world->geometry.remove_objects(removed);
     for (auto it = g_pawn_info.begin(); it != g_pawn_info.end(); ) {

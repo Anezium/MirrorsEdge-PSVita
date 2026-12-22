@@ -14,6 +14,7 @@
 namespace amr {
 
 class Vm;
+class ObjectSet;
 struct Object;
 
 // One GFxMovie's script-visible state.
@@ -56,7 +57,7 @@ int gfx_registered_count();
 GfxStats& gfx_stats();
 std::map<std::string, GfxMovieState>& gfx_movies();
 void gfx_reset();
-void gfx_forget_objects(const std::unordered_set<Object*>& removed);
+void gfx_forget_objects(const ObjectSet& removed);
 void gfx_clear_objects();
 
 // The movie a GFxMovie object plays: its MovieInfo asset path when it has one.

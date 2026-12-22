@@ -4294,7 +4294,7 @@ TEST(me_flight_a_level_leaves_without_a_script_call) {
     flight_at(session, data, stage, "Office");
     auto& w = session.story().scene.world;
     auto& vm = *session.runtime().vm;
-    std::unordered_set<Object*> exports;
+    ObjectSet exports;
     std::set<const Package*> levels;
     for (Object* a : w.actors())
         if (a && a->package && a->package != w.world_info()->package) levels.insert(a->package);

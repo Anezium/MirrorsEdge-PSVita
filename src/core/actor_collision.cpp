@@ -3596,7 +3596,7 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
 }
 
 
-void actor_collision_remove(World& world, const std::unordered_set<Object*>& removed) {
+void actor_collision_remove(World& world, const ObjectSet& removed) {
     // Snapshot only the affected pairs. Callbacks can edit both tables.
     // Collect volumes after UnTouch, as before.
     using Pair = std::pair<Object*, Object*>;
@@ -3645,7 +3645,7 @@ void actor_collision_remove(World& world, const std::unordered_set<Object*>& rem
     actor_collision_forget_objects(removed);
 }
 
-void actor_collision_forget_objects(const std::unordered_set<Object*>& removed) {
+void actor_collision_forget_objects(const ObjectSet& removed) {
     g_body_reach.clear();
     // The final unload set: objects Destroyed created are in it too. Walk the
     // small per-pawn sets, not the removal set (tens of thousands of objects).

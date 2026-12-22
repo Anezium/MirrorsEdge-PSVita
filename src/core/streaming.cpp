@@ -2255,7 +2255,7 @@ void Streaming::tick(int frame) {
         ++stats_.failed;
         callback_requests_.clear();
         queue_.reset();
-        std::unordered_set<Object*> exports;
+        ObjectSet exports;
         for (const auto& ticket : tickets_) {
             const auto& row = state_.levels()[ticket.index];
             // A throwing observer sees an already committed group.
@@ -3297,7 +3297,7 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     };
     // Both startup and incremental linkers retain the package export
     // table. Synthetic import placeholders have no owning package.
-    std::unordered_set<Object*> exports;
+    ObjectSet exports;
     const Package* linked = nullptr;
     for (size_t i = 0; i < lk_.packages().size(); ++i) {
         if (compare_package_names(lk_.packages()[i]->name(), l.package) != 0) continue;
@@ -3342,12 +3342,7 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     spent.lap(spent.candidates);
     // No actor tick or script stack is active here, and none starts. The
     // object graph stays valid until the collection.
-    if (Kismet* k = world_.kismet()) k->remove_level(removed);
-    spent.lap(spent.kismet);
-    actor_collision_remove(world_, removed);
-    spent.lap(spent.collision);
-    world_.remove_level(removed);
-    spent.lap(spent.world);
+    world_.release_level(removed, spent);
     // Include what the steps above gave to the level.
     removed = vm_.unload_candidates(std::move(removed));
     volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
@@ -3358,8 +3353,8 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     auto& garbage = batch ? *batch : single;
     // Linker collection uses the exact spelling from the loaded file.
     garbage.packages.push_back(linked->name());
-    if (garbage.objects.empty()) garbage.objects.swap(removed);
-    else garbage.objects.merge(removed);
+    if (garbage.objects.empty()) garbage.objects = std::move(removed);
+    else for (Object* o : removed) garbage.objects.insert(o);
     if (!batch) {
         uint64_t both = 0;
         collect(single, &spent);

@@ -1063,7 +1063,7 @@ bool LevelCollisionWorld::adopt(const std::string& name,std::unique_ptr<Collisio
     if(!geometry || level(name) || geometry->triangle_count()>size_t(INT32_MAX)-stats_.triangles)return false;
     levels_.push_back({name,std::move(geometry)});update_stats();return true;
 }
-void LevelCollisionWorld::forget_objects(const std::unordered_set<Object*>& removed) {
+void LevelCollisionWorld::forget_objects(const ObjectSet& removed) {
     for (auto& level : levels_) level.geometry->remove_objects(removed);
     update_stats();
 }

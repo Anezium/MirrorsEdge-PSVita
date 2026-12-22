@@ -278,7 +278,7 @@ public:
     // Synthetic geometry for tests and tools. finalize() must be called after
     // the last add_* and before a query; build() calls it itself.
     void clear();
-    void remove_objects(const std::unordered_set<Object*>& removed);
+    void remove_objects(const ObjectSet& removed);
     bool append_level(Linker& lk, const std::string& level, std::string* error);
     bool replace_static_mesh(Linker& lk, Object* component);
     void add_triangle(const Vec3& a, const Vec3& b, const Vec3& c, Object* actor = nullptr,

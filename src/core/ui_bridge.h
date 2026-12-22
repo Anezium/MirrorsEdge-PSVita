@@ -10,6 +10,7 @@ namespace amr {
 
 class World;
 struct ConfigDb;
+class ObjectSet;
 struct Object;
 struct Property;
 
@@ -36,7 +37,7 @@ public:
     bool movie_command(Object* movie, const char* command, std::string argument = {});
     bool set_variable(Object* movie, std::string_view name, int32_t value);
     Object* focused() const;
-    void remove(const std::unordered_set<Object*>& removed);
+    void remove(const ObjectSet& removed);
     void configure(const ConfigDb& config);
     void set_buttons(uint32_t held) { buttons_ = held; }
     void tick();

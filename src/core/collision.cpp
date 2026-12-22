@@ -3973,7 +3973,7 @@ size_t collision_collection_matrices(Object* collection_actor, std::vector<float
 }
 
 
-void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& removed) {
+void CollisionGeometry::remove_objects(const ObjectSet& removed) {
     mover_window_.batch = 0;
     sweep_cache_.reset();
     replacement_meshes_.erase(std::remove_if(replacement_meshes_.begin(), replacement_meshes_.end(),

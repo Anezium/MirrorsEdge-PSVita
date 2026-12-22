@@ -471,7 +471,7 @@ private:
     void load_level(size_t index);
     struct Collection {
         std::vector<std::string> packages;
-        std::unordered_set<Object*> objects;
+        ObjectSet objects;
     };
     void unload_level(size_t index, Collection* batch);
     void publish_unload(size_t index);

@@ -717,7 +717,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             npc_world_generation = world.generation();
             npcs.bind_logged = false;
             for (auto& inst : npcs.instances) inst.actor = nullptr;
-            world.add_unload_listener([&npcs](const std::unordered_set<Object*>& removed) {
+            world.add_unload_listener([&npcs](const ObjectSet& removed) {
                 for (NpcActorState& inst : npcs.instances) {
                     if (!inst.actor || !removed.count(inst.actor)) continue;
                     inst.actor = nullptr;

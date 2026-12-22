@@ -336,8 +336,8 @@ void audio_poll_kismet() {
 }
 
 
-void audio_forget_native_objects(const std::unordered_set<Object*>& removed) {
-    for (Object* o : removed) g_activate_counts.erase(o);
+void audio_forget_native_objects(const ObjectSet& removed) {
+    erase_keys(g_activate_counts, removed);
     g_poll_ops.clear(); g_poll_object_count = 0;
 }
 

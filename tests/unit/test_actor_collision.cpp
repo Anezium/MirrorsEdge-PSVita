@@ -1792,7 +1792,7 @@ TEST(touch_broadphase_matches_full_scan_for_volumes) {
         tick_and_log(f, pawn, log);
         put_vec(pawn, "Location", Vec3{50.f, 0.f, 78.f});
         tick_and_log(f, pawn, log);
-        std::unordered_set<Object*> removed{trigger_volume};
+        ObjectSet removed{trigger_volume};
         actor_collision_remove(w, removed);
         w.destroy(trigger_volume);
         tick_and_log(f, pawn, log);
@@ -1884,7 +1884,7 @@ void unload_and_reuse(Fixture& f, std::vector<std::string>& log, bool component)
     tick_and_log(f, pawn, log);
 
     // The notifications of Streaming::unload_level.
-    std::unordered_set<Object*> removed{volume};
+    ObjectSet removed{volume};
     actor_collision_remove(w, removed);
     w.remove_level(removed);
 

@@ -15,7 +15,6 @@
 #include "instance.h"
 #include "perf.h"
 #include "props.h"
-#include "removal_filter.h"
 #include "script.h"
 #include "world.h"
 
@@ -389,7 +388,7 @@ void PathIndex::drop(size_t entry) {
 }
 
 void PathIndex::remove(Object* const* objects, size_t count) {
-    std::unordered_set<Object*> many;
+    ObjectSet many;
     for (size_t i = 0; i < count; ++i) {
         Object* o = objects[i];
         const uint32_t ref = o->lifetime & kPathEntry;
@@ -1490,10 +1489,10 @@ MemoryReport Linker::memory_report() const {
 }
 
 
-size_t PathIndex::remove(const std::unordered_set<Object*>& removed) {
+size_t PathIndex::remove(const ObjectSet& removed) {
     if (removed.empty()) return 0;
     size_t found = 0;
-    const RemovalFilter dead(removed);
+    const ObjectSet& dead = removed;
     for (size_t i = 0; i < entries_.size(); ++i) {
         Entry& e = entries_[i];
         if (!e.count) continue;
@@ -1501,7 +1500,7 @@ size_t PathIndex::remove(const std::unordered_set<Object*>& removed) {
         uint32_t live = 0;
         for (uint32_t j = 0; j < e.count; ++j) {
             Object* o = list[j];
-            if (dead.contains(o)) o->lifetime &= ~(kPathEntry | kManyPaths);
+            if (dead.count(o)) o->lifetime &= ~(kPathEntry | kManyPaths);
             else list[live++] = o;
         }
         if (live == e.count) continue;
@@ -1662,11 +1661,19 @@ void Linker::index_code(const std::vector<std::string>& levels) {
     }
 }
 
+void Linker::note_foreign_code(size_t index) const {
+    auto& code = links_[index].code;
+    code.foreign = std::any_of(code.objects.begin(), code.objects.end(), [&](const Object* o) {
+        return (o->lifetime & kMayLeave) && o->package != packages_[index].get();
+    });
+}
+
 const Linker::MetadataRoots& Linker::code_roots(size_t index) const {
     const auto& link = links_[index];
     if (!link.code_read) {
         link.code = metadata_roots(link);
         link.code_read = true;
+        note_foreign_code(index);
     } else if (collector_ == Collector::Check && !link.permanent) {
         const auto now = metadata_roots(link);
         if (now.error != link.code.error || now.fields != link.code.fields ||
@@ -2137,7 +2144,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     const auto held = link.exports;
     auto old_imports = link.imports;
     std::vector<std::unique_ptr<Object>> fresh;
-    std::unordered_set<Object*> published;
+    ObjectSet published;
     auto rollback = [&](const std::string& why) {
         by_path_.remove(published);
         link.exports = held;
@@ -2290,7 +2297,7 @@ bool Linker::can_unload_package(const std::string& name) const {
     return found;
 }
 
-bool Linker::unload_package(const std::string& name, const std::unordered_set<Object*>& removed) {
+bool Linker::unload_package(const std::string& name, const ObjectSet& removed) {
     if (!can_unload_package(name)) return false;
     collect_unloaded_packages({name}, removed);
     return true;
@@ -2419,6 +2426,7 @@ void Linker::track_departures(const std::vector<std::string>& levels, Vm& vm) {
     for (size_t i = 0; i < packages_.size(); ++i)
         for (const Object* o : links_[i].imports) note_import(i, o);
     vm.track_departures();
+    for (size_t i = 0; i < packages_.size(); ++i) note_foreign_code(i);
     const Object* info = vm.world ? vm.world->world_info() : nullptr;
     for (size_t i = 0; i < packages_.size(); ++i) {
         const auto& link = links_[i];
@@ -2463,10 +2471,10 @@ void Linker::clear_holders(bool vm_objects) {
     holders_.resize(kept);
 }
 
-size_t Linker::sweep_references(const std::unordered_set<Object*>& removed,
+size_t Linker::sweep_references(const ObjectSet& removed,
                                 const std::vector<uint8_t>& dead_ids) {
     size_t cleared = 0;
-    const RemovalFilter dead(removed);
+    const ObjectSet& dead = removed;
     ReferenceCleaner cleaner;
     const bool check = collector_ == Collector::Check;
     auto count = [&](const Object* owner, const char* what, size_t n) {
@@ -2476,11 +2484,11 @@ size_t Linker::sweep_references(const std::unordered_set<Object*>& removed,
     for (Object* o : objects_) {
         if (!o || dead_ids[o->id]) continue;
         count(o, "property", cleaner.clear(o->cls, o->props, dead));
-        if (dead.contains(o->outer)) {
+        if (dead.count(o->outer)) {
             o->outer = nullptr;
             count(o, "outer", 1);
         }
-        if (o->archetype && dead.contains(o->archetype)) {
+        if (o->archetype && dead.count(o->archetype)) {
             o->archetype = nullptr;
             count(o, "archetype", 1);
         }
@@ -2556,7 +2564,7 @@ size_t Linker::audit_holders(const Vm& vm) {
     return missed_ - before;
 }
 
-void Linker::clear_departed(const std::vector<std::string>& names, const std::unordered_set<Object*>& removed,
+void Linker::clear_departed(const std::vector<std::string>& names, const ObjectSet& removed,
                             Package* retain) {
     last_outer_ = last_child_ = nullptr;
     std::vector<size_t> at(names.size(), SIZE_MAX);
@@ -2592,12 +2600,12 @@ void Linker::clear_departed(const std::vector<std::string>& names, const std::un
     } else {
         for (auto& group : dead) group.clear();
         by_path_.remove(removed);
-        const RemovalFilter filter(removed);
+        const ObjectSet& filter = removed;
         // VM-created objects can share IDs or be gone already. Classify live
         // linker slots by pointer once, then use a dense mask for bytecode and
         // recycling instead of building another hash set of all departing IDs.
         std::vector<uint8_t> dead_ids(objects_.size());
-        for (Object* o : objects_) if (o && filter.contains(o)) dead_ids[o->id] = 1;
+        for (Object* o : objects_) if (o && filter.count(o)) dead_ids[o->id] = 1;
         sweep_references(removed, dead_ids);
         for (size_t id = 0; id < objects_.size(); ++id) {
             if (!dead_ids[id]) continue;
@@ -2634,9 +2642,11 @@ void Linker::clear_departed(const std::vector<std::string>& names, const std::un
             if (o && (o->lifetime & kLeft)) o = nullptr;
     for (auto& l : links_) {
         // Its constant or default was cleared above.
-        auto& named = l.code.objects;
-        named.erase(std::remove_if(named.begin(), named.end(),
-            [](const Object* o) { return (o->lifetime & kLeft) != 0; }), named.end());
+        if (l.code.foreign || !indexed) {
+            auto& named = l.code.objects;
+            named.erase(std::remove_if(named.begin(), named.end(),
+                [](const Object* o) { return (o->lifetime & kLeft) != 0; }), named.end());
+        }
         bool affected = !indexed;
         for (size_t n = 0; n < names.size(); ++n) {
             if (at[n] == SIZE_MAX) continue;
@@ -2665,11 +2675,11 @@ void Linker::clear_departed(const std::vector<std::string>& names, const std::un
         for (auto id : departed_ids_) dead_ids[id] = 1;
         sweep_references(removed, dead_ids);
         if (by_path_.remove(removed)) report_missed(nullptr, "path");
-        const RemovalFilter filter(removed);
+        const ObjectSet& filter = removed;
         for (const auto& l : links_)
-            for (const auto* table : {&l.imports, &l.exports})
-                for (Object* o : *table) if (o && filter.contains(o)) report_missed(o, "import or export");
-        for (Object* o : objects_) if (o && filter.contains(o)) report_missed(o, "slot");
+            for (const auto* table : {&l.imports, &l.exports, &std::as_const(l.code.objects)})
+                for (Object* o : *table) if (o && filter.count(o)) report_missed(o, "import, export or code");
+        for (Object* o : objects_) if (o && filter.count(o)) report_missed(o, "slot");
         require_exact();
     }
 }
@@ -2713,7 +2723,7 @@ bool Linker::reclaim(uint64_t budget_us) {
 }
 
 void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
-                                       const std::unordered_set<Object*>& removed, Package* retain) {
+                                       const ObjectSet& removed, Package* retain) {
     clear_departed(names, removed, retain);
     purge_departed();
 }

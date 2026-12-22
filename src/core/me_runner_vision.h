@@ -17,7 +17,7 @@ class MeRunnerVision {
 public:
     void start(World& w, Object* controller);
     void level_added() { dirty_ = true; }
-    void remove(const std::unordered_set<Object*>& removed);
+    void remove(const ObjectSet& removed);
     void update(World& w, float dt);
 
     void add_group_member(Name group, Object* addon);

@@ -94,7 +94,7 @@ public:
              const std::string* next_startup_level = nullptr);
     bool replace_static_mesh(Linker& lk, Object* component);
     void drop(const std::string& level);
-    void forget_objects(const std::unordered_set<Object*>& removed);
+    void forget_objects(const ObjectSet& removed);
     bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*,
                         const Vec3* requested_delta = nullptr,
                         const LineTraceQuery* query = nullptr) override;

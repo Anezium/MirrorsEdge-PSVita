@@ -102,8 +102,8 @@ void actor_collision_release_world(const World& world);
 // Signals a write to a property the motion-candidate exclusions read
 // (CollideActors, bWorldGeometry, CollisionComponent). Rebuild on the next query.
 void actor_collision_note_write();
-void actor_collision_remove(World& world, const std::unordered_set<Object*>& removed);
-void actor_collision_forget_objects(const std::unordered_set<Object*>& removed);
+void actor_collision_remove(World& world, const ObjectSet& removed);
+void actor_collision_forget_objects(const ObjectSet& removed);
 // Binds the engine classes the pass tests (Volume, PhysicsVolume,
 // TriggerVolume) from the run's linker. install_level_collision calls it; a
 // test that builds a synthetic world calls it directly.
