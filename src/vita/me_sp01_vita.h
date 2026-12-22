@@ -103,6 +103,8 @@ enum class Sp01NpcMeshKind {
     Faith,
     Assault,
     Gunner,
+    HelicopterGunner,
+    PatrolCopRiot,  // the officer with a shotgun
     Cast,  // a character known only from cast.list
     Prop,  // a small object known only from cast.list
 };

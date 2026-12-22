@@ -4,7 +4,7 @@ kind: rule
 scope: engine-in-game-file
 status: host-proven
 commits: [6bda9ed0, b301045a, 194bab37, 06f364f1]
-files: [src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tools/presence_check/presence_check.py]
+files: [src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tests/unit/test_me_sp01_vita.cpp, tools/presence_check/presence_check.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -33,14 +33,23 @@ List of drawn meshes from the running PC game: with the old cook, the paper and 
 `cast.list`, nothing. Unit tests fail if the undrawn list is not empty.
 
 `me_flight_bot_without_a_cooked_mesh_is_reported` gives one policeman a body out of the pack and expects its line.
-`me_flight_bot_with_another_skeleton_is_reported` does the same with the wrong bones.
+`me_flight_shotgun_officer_is_drawn_with_his_own_bones` draws the officer, then swaps two bones and expects the line.
+
+PC reference of 2026-12-22: 14 drawn poses of the officers and 10 of the gunners, 88 matrices each. With these
+matrices the cooked meshes differ from the package meshes by 0.00006 units at most. With the bone order of the other
+patrol body, 85 vertices of the officer move, by up to 2.7 units.
 `me_flight_factory_bots_have_a_cooked_body` reads every AI factory of Flight E3 to E8 from the packages, met on the
 route or not, and asks for a cooked mesh with the same bones.
 
 ## Limits and reuse
 The rule is for every port: never filter by a list of names without a log. Limits of the present code: 40 props of
 1,200 vertices. The check compares names, not positions or counts.
-Two bodies of Flight are not cooked, and `me_flight_gunner_and_shotgun_bots_have_a_cooked_body` fails until they are:
-- the helicopter gunner (`SK_TKY_Cop_Support_LowPoly`, eleven actions in E4 to E8) has no mesh at all;
-- the officer with a shotgun (`SK_TKY_Cop_Patrol_PK`, one action in E7) maps to `cop-patrol.vsk`, which has the same
-  88 bones with the eye bones in another order. The renderer refuses it.
+Two bodies exist only in Flight. `me_cook_characters --bots <data> <zone> <characters>` reads the AI factories of one
+zone and writes them, and fails on a template it does not know. The zone E7 holds both:
+- the helicopter gunner (`SK_TKY_Cop_Support_LowPoly`, eleven actions in E4 to E8) as `cop-support.vsk`;
+- the officer with a shotgun (`SK_TKY_Cop_Patrol_PK`, one action in E7) as `cop-patrol-riot.vsk`. He has the 88 bones
+  of the other patrol body, six of them in another order, so one mesh cannot stand for the other.
+
+His template also names a separate head. The PC game does not draw it: the recorded component list of the two officers
+holds the body and the shotgun only. Do not add an asset because a template names it; look at what the PC draws.
+Their weapons (Remington 870 and FN Minimi) are not cooked yet.

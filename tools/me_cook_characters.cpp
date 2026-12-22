@@ -952,6 +952,41 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
     std::puts(cook.report.str().c_str());
 }
 
+// The bodies that the AI factories of one zone can create and that the --sp01
+// cook, which only sees the packages of Edge, does not write. Both are drawn as
+// one mesh: the PC game leaves out the head that the shotgun template names.
+void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& output) {
+    const std::map<std::string, std::string> files = {
+        {"TdGame.AITemplate_PatrolCop", ""}, {"TdGame.AITemplate_PatrolCop2", ""},
+        {"TdGame.AITemplate_PatrolCop3", ""}, {"TdGame.AITemplate_Assault", ""},
+        {"TdGame.AITemplate_Gunner", "cop-support.vsk"},
+        {"TdGame.AITemplate_PatrolCop_Remington", "cop-patrol-riot.vsk"},
+    };
+    MeRuntime runtime;
+    boot_cast(runtime, data, zone);
+    auto& lk = runtime.linker;
+    Cook cook(lk, data / "game/TdGame/CookedPC", output, 256, "Flight bots " + zone.string(), false);
+    std::set<Class*> seen;
+    for (Object* op : lk.objects()) {
+        if (!exported_asset(op) || (op->flags & RF_ClassDefaultObject) || !apt::is_a(op, "SeqAct_ActorFactory")) continue;
+        Object* factory = object_property(op, "Factory");
+        if (!factory || !apt::is_a(factory, "TdActorFactoryAI")) continue;
+        Class* type = td_factory_template(lk, op, factory);
+        const auto entry = files.find(type ? type->path() : "");
+        if (entry == files.end()) throw std::runtime_error(op->path() + ": no body for " + (type ? type->path() : "null"));
+        if (entry->second.empty() || !seen.insert(type).second) continue;
+        Part body{entry->second, template_asset(lk, type, "SkeletalMesh")};
+        cook.report << '\n' << type->path() << '\n';
+        cook.mesh(body);
+    }
+    cook.report << "\nmeshes=" << cook.meshes << " textures=" << cook.textures.size() << " VSK1=" << cook.mesh_bytes
+                << " VTX1=" << cook.texture_bytes << '\n';
+    std::ofstream report(output / "bots-report.txt");
+    report.exceptions(std::ios::badbit | std::ios::failbit);
+    report << cook.report.str();
+    std::puts(cook.report.str().c_str());
+}
+
 // Joins the cast-*.tsv tables of a characters directory into the cast.list the
 // game reads. Fails when an actor needs a mesh that was not cooked.
 void write_cast_list(const fs::path& dir) {
@@ -1006,6 +1041,10 @@ void configure_enemy_clips(Actor& actor) {
 int main(int argc, char** argv) try {
     if (argc == 5 && std::string(argv[1]) == "--cast") {
         cook_cast(argv[2], argv[3], argv[4]);
+        return 0;
+    }
+    if (argc == 5 && std::string(argv[1]) == "--bots") {
+        cook_bots(argv[2], argv[3], argv[4]);
         return 0;
     }
     if (argc == 3 && std::string(argv[1]) == "--cast-list") {
@@ -1090,6 +1129,7 @@ int main(int argc, char** argv) try {
         std::fprintf(stderr, "usage: me_cook_characters <data root> <output directory>\n"
                              "       me_cook_characters --sp00-weapons <data root> <output directory>\n"
                              "       me_cook_characters --cast <data root> <zone with plain/> <characters directory>\n"
+                             "       me_cook_characters --bots <data root> <zone with plain/> <characters directory>\n"
                              "       me_cook_characters --cast-list <characters directory with cast-*.tsv>\n"
                              "       me_cook_characters --sp01 <data root> <sp01 stage> <output directory>\n");
         return 2;

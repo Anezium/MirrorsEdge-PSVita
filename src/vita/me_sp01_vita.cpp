@@ -344,7 +344,10 @@ int Sp01VitaCharacters::bot_rig(const std::string& body, const std::string& head
     };
     // Kate shares a package prefix with male patrols.
     if (body == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female") return rig(Sp01NpcMeshKind::Kate);
-    if (body == "ch_tky_cop_patrol.sk_tky_cop_patrol" || body == "ch_tky_cop_patrol.sk_tky_cop_patrol_pk")
+    // Same bones as the other patrol body in another order, and another geometry.
+    if (body == "ch_tky_cop_patrol.sk_tky_cop_patrol_pk") return rig(Sp01NpcMeshKind::PatrolCopRiot);
+    if (body == "ch_tky_cop_support.sk_tky_cop_support_lowpoly") return rig(Sp01NpcMeshKind::HelicopterGunner);
+    if (body == "ch_tky_cop_patrol.sk_tky_cop_patrol")
         return rig(head.find("head_4") != std::string::npos ? Sp01NpcMeshKind::PatrolCopHead4 :
                    head.find("head_5") != std::string::npos ? Sp01NpcMeshKind::PatrolCopHead5 :
                                                               Sp01NpcMeshKind::PatrolCop);
@@ -594,6 +597,8 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         {Sp01NpcMeshKind::Faith, "faith-cinematic.vsk", nullptr, false},
         {Sp01NpcMeshKind::Assault, "cop-assault.vsk", "cop-assault-stand.van", false},
         {Sp01NpcMeshKind::Gunner, "cop-gunner.vsk", "cop-gunner-stand.van", false},
+        {Sp01NpcMeshKind::HelicopterGunner, "cop-support.vsk", nullptr, false},
+        {Sp01NpcMeshKind::PatrolCopRiot, "cop-patrol-riot.vsk", nullptr, false},
     };
     for (const Spec& spec : specs) {
         const bool mesh_file = file_present(dir + "/" + spec.mesh);
