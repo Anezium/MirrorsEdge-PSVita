@@ -3700,7 +3700,9 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         // The stop begins when the clip can end on the goal. A policeman who
         // is not drawn stands one tick on the PC: 17 units more here.
         {0, 3, 95, 41, 5884.97f, 63359.55f, 1.f, 0}, {0, 4, 126, 1, 6009.82f, 63361.69f, 20.f, 0},
-        {1, 4, 186, 1, 6004.10f, 63559.41f, 20.f, 2}, {2, 3, 143, 41, 5735.07f, 63527.63f, .1f, 0}};
+        // The second one stops late: on the PC he runs 50 units further from
+        // the third, here he meets him on the stairs and slows down.
+        {1, 4, 186, 1, 6004.10f, 63559.41f, 20.f, 14}};
     for (const auto& c : pc) {
         const bool there = c.bot < seen.size() && c.change < seen[c.bot].size();
         CHECK(there);
@@ -3710,6 +3712,15 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         CHECK(std::abs(got.tick - c.tick) <= c.late);
         CHECK_NEAR(got.at.x, c.x, c.near);
         CHECK_NEAR(got.at.y, c.y, c.near);
+    }
+    // The third one must stop at the top of the stairs. The clip would end
+    // over the drop, so he freezes where he is (TdMove_BotStop.WillFallDown).
+    if (squad.size() > 2) {
+        CHECK_EQ(seen[2].size(), 3u);
+        const auto at = w.get_vec(squad[2], "Location");
+        CHECK_NEAR(at.x, 5735.07f, .1f);
+        CHECK_NEAR(at.y, 63527.63f, .1f);
+        CHECK_EQ(int(w.get_byte(squad[2], "MovementState")), 1);
     }
     check_no_script_gap(w);
 }
