@@ -4,6 +4,7 @@
 #endif
 #include "core/vita_paths.h"
 #include "vita/scene_batch.h"
+#include "core/me_beam.h"
 #ifdef ME_VITA
 #include "vita/me_hud_gxm.h"
 #include "vita/scene_texture_stream.h"
@@ -1815,6 +1816,9 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     if (std::any_of(scene_materials_.begin(), scene_materials_.end(),
                     [](const SceneMaterial& m) { return m.has_depth_gain(); }) &&
         !create_haze_shader(log)) return false;
+    if (std::any_of(scene_materials_.begin(), scene_materials_.end(),
+                    [](const SceneMaterial& m) { return m.has_added_light(); }) &&
+        !create_light_shaders(log)) return false;
 #endif
     const auto buffers_start = sceKernelGetProcessTimeWide();
     for (const auto& material : scene_materials_) {
@@ -2227,6 +2231,85 @@ bool Renderer::create_haze_shader(LogFn log) {
         &blend, haze_.vertex.gxm, &haze_.fs);
     log_gxm(rc, "CreateFragmentProgram(tex_haze)", log);
     return rc >= 0;
+}
+
+bool Renderer::create_light_shaders(LogFn log) {
+    if (added_.fs[2]) return true;
+    if (!load_program("tex_beam_v", "app0:shaders", true, &added_.vertex, log)) return false;
+    const auto param = [](const Program& p, const char* name) { return sceGxmProgramFindParameterByName(p.gxm, name); };
+    SceGxmVertexAttribute a[4]{};
+    const struct { const char* name; unsigned offset; SceGxmAttributeFormat format; uint8_t count; } inputs[] = {
+        {"aPosition", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aRoom", 12, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
+        {"aFrame", 16, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}, {"aWalls", 20, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}};
+    for (int i = 0; i < 4; ++i) {
+        const auto* p = param(added_.vertex, inputs[i].name);
+        if (!p) { error_ = "missing beam vertex attribute"; return false; }
+        a[i].offset = uint16_t(inputs[i].offset);
+        a[i].format = inputs[i].format;
+        a[i].componentCount = inputs[i].count;
+        a[i].regIndex = sceGxmProgramParameterGetResourceIndex(p);
+    }
+    added_.wvp = param(added_.vertex, "wvp");
+    added_.camera = param(added_.vertex, "uCamera");
+    if (!added_.wvp || !added_.camera) { error_ = "missing beam vertex parameter"; return false; }
+    SceGxmVertexStream stream{};
+    stream.stride = kVertexStride;
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    int rc = added_.vs ? 0 : sceGxmShaderPatcherCreateVertexProgram(patcher_, added_.vertex.id, a, 4, &stream, 1, &added_.vs);
+    log_gxm(rc, "CreateVertexProgram(tex_beam)", log);
+    if (rc < 0) return false;
+    const char* names[] = {"tex_beam_f", "tex_beam_noise_f", "tex_add_f"};
+    for (int i = 0; i < 3; ++i) {
+        if (added_.fs[i]) continue;
+        auto& program = added_.fragment[i];
+        if (!load_program(names[i], "app0:shaders", false, &program, log)) return false;
+        const auto* tex = param(program, "tex");
+        added_.light[i] = param(program, "uLight");
+        if (i < 2) added_.fade[i] = param(program, "uFade");
+        if (i == 1) added_.scroll = param(program, "uScroll");
+        if (!tex || !added_.light[i] || (i < 2 && !added_.fade[i]) || (i == 1 && !added_.scroll)) {
+            error_ = std::string("missing parameter in ") + names[i];
+            return false;
+        }
+        added_.sampler[i] = sceGxmProgramParameterGetResourceIndex(tex);
+        // These programs read the frame and write the sum in its own format, so there is no blend unit in them.
+        rc = sceGxmShaderPatcherCreateFragmentProgram(
+            patcher_, program.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED, SCE_GXM_MULTISAMPLE_NONE, nullptr,
+            i < 2 ? added_.vertex.gxm : prog_tex_v_.gxm, &added_.fs[i]);
+        log_gxm(rc, "CreateFragmentProgram(added light)", log);
+        if (rc < 0) return false;
+    }
+    return true;
+}
+
+// Programs, uniforms and texture of an additive surface. `delta` moves it with its actor, or is null.
+bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const float* wvp, const float* delta,
+                                const Camera& camera, double seconds) {
+    if (!added_.fs[2]) return false;
+    const bool beam = material.is_beam();
+    const auto light = me::beam::unpack(material.flags);
+    const int kind = !beam ? 2 : light.kind == me::beam::Kind::Cone ? 0 : 1;
+    float moved[16];
+    if (delta) scene_matrix_multiply(wvp, delta, moved);
+    void *vertex = nullptr, *fragment = nullptr;
+    sceGxmSetVertexProgram(context_, beam ? added_.vs : vertex_program_);
+    sceGxmSetFragmentProgram(context_, added_.fs[kind]);
+    if (sceGxmReserveVertexDefaultUniformBuffer(context_, &vertex) < 0 || !vertex ||
+        sceGxmReserveFragmentDefaultUniformBuffer(context_, &fragment) < 0 || !fragment) return false;
+    sceGxmSetUniformDataF(vertex, beam ? added_.wvp : wvp_param_, 0, 16, delta ? moved : wvp);
+    float tint[4] = {0, 0, 0, light.strength};
+    for (int k = 0; k < 3; ++k) tint[k] = material.loi_color[k] * exposure_;
+    sceGxmSetUniformDataF(fragment, added_.light[kind], 0, 4, tint);
+    if (beam) {
+        me::beam::V3 eye{camera.x, camera.y, camera.z};
+        if (delta) eye = me::beam::eye_before(delta, eye);
+        const float place[4] = {eye[0], eye[1], eye[2], me::beam::room_span};
+        sceGxmSetUniformDataF(vertex, added_.camera, 0, 4, place);
+        sceGxmSetUniformDataF(fragment, added_.fade[kind], 0, 4, me::beam::fades(light).data());
+        if (kind == 1) sceGxmSetUniformDataF(fragment, added_.scroll, 0, 4, me::beam::scroll(seconds).data());
+    }
+    sceGxmSetFragmentTexture(context_, added_.sampler[kind], slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_);
+    return true;
 }
 
 bool Renderer::create_aircraft_shaders(LogFn log) {
@@ -3897,6 +3980,25 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
                 continue;
             }
+            if (material && material->has_added_light()) {
+                const size_t id = size_t(draw.material_index);
+                const bool moved = !qualification_ && draw.binding_index >= 0;
+                if (bind_added_light(*material, id < material_texture_.size() ? material_texture_[id] : -1, wvp,
+                                     moved ? scene_binding_states_[size_t(draw.binding_index)].delta : nullptr,
+                                     camera, double(t_draw0) / 1e6)) {
+                    sceGxmSetVertexStream(context_, 0,
+                        static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * kVertexStride);
+                    const void* first = use_u32_idx
+                        ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base) + draw.first_index)
+                        : static_cast<const void*>(index_base_ + draw.first_index);
+                    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, idx_fmt, first, draw.index_count);
+                    ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
+                    ++draw_calls_;
+                }
+                cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
+                cur_tex0 = cur_tex1 = nullptr;
+                continue;
+            }
 #endif
             const bool vertex_light = (flags & kMaterialVertexLight) != 0;
             const bool masked = (flags & kMaterialMasked) != 0;
@@ -4247,6 +4349,11 @@ void Renderer::shutdown() {
         if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);
         for (auto* program : {&haze_.vertex, &haze_.fragment})
             if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_, program->id);
+        for (auto* fragment : added_.fs)
+            if (fragment) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment);
+        if (added_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, added_.vs);
+        for (auto* program : {&added_.vertex, &added_.fragment[0], &added_.fragment[1], &added_.fragment[2]})
+            if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_, program->id);
         for (auto* fragment : air_.fs)
             if (fragment) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment);
         if (air_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, air_.vs);
@@ -4297,6 +4404,9 @@ void Renderer::shutdown() {
     std::free(haze_.vertex.data);
     std::free(haze_.fragment.data);
     haze_ = {};
+    std::free(added_.vertex.data);
+    for (auto& program : added_.fragment) std::free(program.data);
+    added_ = {};
     std::free(air_.vertex.data);
     std::free(air_.rotor.data);
     std::free(air_.glass.data);

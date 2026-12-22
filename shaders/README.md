@@ -13,6 +13,14 @@ Two Cg program pairs draw the level:
 | `tex_char_f.cg` | fragment | `tex_f` plus `uTransfer` (F32x4, `.w` = SRGB flag) and the level pass's Xbox PWL transfer |
 | `tex_haze_v.cg` | vertex | `aPosition`, `wvp`, `uGain` (F32x2: slope, start): linear gain of a haze card at the depth of the vertex |
 | `tex_haze_f.cg` | fragment | the same gain, encoded for the frame; blended with DST_COLOR, ONE so that a card can only brighten |
+| `tex_beam_v.cg` | vertex | `aPosition`, `aRoom`, `aFrame`, `aWalls` (packed by the cook, `src/core/me_beam.h`), `wvp`, `uCamera` (eye, units of a full room byte) |
+| `tex_beam_f.cg` | fragment | cone of light: `tex` (g = along the beam, a = round spot), `uLight` (colour times exposure), `uFade` |
+| `tex_beam_noise_f.cg` | fragment | shaft or card of light with moving noise: the same plus `uScroll`, `uLight.w` = strength |
+| `tex_add_f.cg` | fragment | additive surface with a baked colour, after `tex_v`: `tex`, `uLight` |
+
+The last three read the frame (`FRAGCOLOR`), add linear light and encode the sum. They write the format
+of the frame themselves, so they are created with `SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED` and no blend
+info. The compiler accepts them only with its extensions, see `shaders/tool/main.c`.
 
 The lit pair samples diffuse plus both coefficient atlases in one draw.
 Cooked colour and direction/3 scales arrive as float32 TEXCOORD2/3 varyings

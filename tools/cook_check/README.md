@@ -11,8 +11,8 @@ names the scene, the material and the reason. Exit code 2 is an input error.
 
 ## The list
 
-`known.tsv` holds the cases of the cook of 2026-12-22: 359
-entries in 11 scenes. It is debt, not approval: some entries may be visible bugs, and the image check still applies
+`known.tsv` holds the cases of the cook of 2026-12-22: 323
+entries in 10 scenes. It is debt, not approval: some entries may be visible bugs, and the image check still applies
 to them. The list should only shrink. When the check prints `better`, write the
 list again with `--freeze` in the same commit as the fix, so that the case
 cannot come back.
@@ -24,6 +24,7 @@ Some reasons name a surface that is cooked, with a known loss:
 | `averaged-second-UV` | a layer on another UV is a flat tint, its pattern is lost |
 | `averaged-slow-layer` | a large soft stain is a flat tint, so the detail stays sharp |
 | `not-a-colour` | a normal map, a mask or an occlusion map is drawn as the colour |
+| `additive-reflected-light-dropped` | additive glass only glows, the light it reflects is lost |
 | `no-light` | a solid lit surface has no light, so it is drawn at full brightness |
 
 ## What it does not prove

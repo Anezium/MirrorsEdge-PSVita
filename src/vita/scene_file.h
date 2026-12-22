@@ -20,6 +20,7 @@ struct SceneVertex {
     float x = 0, y = 0, z = 0;      // world position, UE units (cm), Z up
     uint16_t u = 0, v = 0;          // diffuse UV, half float bits
     // For kMaterialVertexLight the final eight bytes are RGBA halfs instead.
+    // A beam of light packs the last twelve its own way, see core/me_beam.h.
     uint8_t nx = 0, ny = 0, nz = 0; // packed normal, byte/127.5 - 1
     uint8_t reserved = 0;
     uint16_t u2 = 0, v2 = 0;        // second UV set (lightmap candidate)
@@ -88,6 +89,11 @@ struct SceneMaterial {
     bool has_depth_gain() const {
         return (flags & kMaterialModulate) && texture_index < 0 && has_base_tint();
     }
+    // An additive material the cook understood: its colour is linear light in
+    // the base tint. A beam (core/me_beam.h) also marks its vertices, whose last
+    // twelve bytes are then its own. Other additive ones keep the fixed dim tint.
+    bool has_added_light() const { return (flags & kMaterialAdditive) && has_base_tint(); }
+    bool is_beam() const { return has_added_light() && (flags & kMaterialVertexLight); }
     float base_color(int channel, bool textured) const {
         if (has_base_tint() && (textured || texture_index < 0)) return loi_color[channel];
         return textured ? 1.f : .1f;

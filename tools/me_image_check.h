@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/me_beam.h"
 #include "core/mesh.h"
 #include "core/texture.h"
 #include "vita/scene_file.h"
@@ -156,6 +157,19 @@ inline Frame shade(const vita::SceneData& scene, const TextureSource& texture, c
                         if (m.has_depth_gain()) {
                             layer.blend = '*';
                             for (float& v : layer.rgb) v = 1 + m.loi_color[0] * std::max(depth - m.loi_color[1], 0.f);
+                        } else if (m.is_beam()) {
+                            layer.blend = '+';
+                            const auto kind = beam::unpack(m.flags);
+                            const auto& image = texture(m.texture_index);
+                            const float light = beam::at_pixel(kind,
+                                [&](int j, int k) { return k == 0 ? p[j]->x : k == 1 ? p[j]->y : p[j]->z; },
+                                [&](int j) { return reinterpret_cast<const uint8_t*>(p[j]) + 12; }, w, cam.eye, depth,
+                                [&](int n, float u, float v) {
+                                    float s[4];
+                                    image.sample(u, v, s);
+                                    return s[kind.kind == beam::Kind::Cone && n ? 3 : 1];
+                                });
+                            for (int k = 0; k < 3; ++k) layer.rgb[k] = m.loi_color[k] * light;
                         } else {
                             float base[4] = {1, 1, 1, 1}, light[3] = {1, 1, 1};
                             const bool textured = m.texture_index >= 0;
@@ -179,7 +193,8 @@ inline Frame shade(const vita::SceneData& scene, const TextureSource& texture, c
                                 std::copy_n(s, 3, light);
                             }
                             for (int k = 0; k < 3; ++k)
-                                layer.rgb[k] = base[k] * m.base_color(k, textured) * m.diffuse_gain() * light[k];
+                                layer.rgb[k] = m.has_added_light() ? base[k] * m.loi_color[k] :
+                                               base[k] * m.base_color(k, textured) * m.diffuse_gain() * light[k];
                             if (m.flags & vita::kMaterialAdditive) layer.blend = '+';
                             else if (m.flags & vita::kMaterialModulate) layer.blend = '*';
                             else if (m.flags & vita::kMaterialTranslucent) {
