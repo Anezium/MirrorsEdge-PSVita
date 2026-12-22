@@ -263,6 +263,9 @@ public:
     bool owns_display_ticket(LevelStreamGate::Ticket ticket) const;
     void set_package_files(const std::map<std::string, std::string>& files);
     bool visit_stream_action(bool unload, bool ready);
+    // Runs once per visit in which a level left, after its collection and
+    // before anything arrives: the game can free what only that level used.
+    void set_unloaded_hook(std::function<void()> hook) { unloaded_ = std::move(hook); }
     bool aborted() const { return aborted_; }
     bool arrivals_idle() const {
         return !slice_ && !updating_ && !draining_ && !committing_ && tickets_.empty() &&
@@ -353,6 +356,7 @@ private:
     void publish_slice(unsigned remaining);
     void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
 
+    std::function<void()> unloaded_;
     uint64_t arrival_revision_ = 0;
     std::vector<Ticket> tickets_;
     struct CallbackRequest {

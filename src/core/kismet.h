@@ -162,6 +162,8 @@ public:
     void publish_variables(Object* op);
     void abort_for(Object* actor);
     void remove_level(const std::unordered_set<Object*>& removed);
+    // What a running action, Matinee or subtitle uses, beyond its properties.
+    void visit_objects(const std::function<void(Object*)>& visit) const;
     // A level that is loaded again after a death starts with fresh triggers.
     void forget_spent_touches(const std::vector<std::string>& packages);
     void update_players_list(Object* var);

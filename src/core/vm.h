@@ -88,8 +88,11 @@ struct StateFrame {
     // UE3 exposes the poll opcode to Controller.InLatentExecution.
     int32_t latent_id = 0;
     std::function<bool(float)> latent;
+    // What `latent` uses without a script property that names it.
+    std::array<Object*, 2> latent_objects{};
     void clear_latent() {
         latent = nullptr;
+        latent_objects = {};
         latent_id = 0;
     }
     std::vector<PushedState> stack;
@@ -166,6 +169,11 @@ public:
         LeavingSpawn(const LeavingSpawn&) = delete;
         Vm& vm;
     };
+    // Frees script-made objects that no survivor refers to. The listeners run
+    // first, as for an unload.
+    void free_objects(const std::unordered_set<Object*>& removed);
+    template <class Fn> void for_each_created(Fn&& fn) { for (const auto& o : created_) fn(*o); }
+    void visit_latent_objects(const Object* o, const std::function<void(Object*)>& visit) const;
     bool at_unload_safe_point() const { return !depth_ && !state_frame_ && !stack_top_; }
     void invalidate_unload_caches();
     // Called by unload_objects with the final set of objects that are about

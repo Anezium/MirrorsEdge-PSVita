@@ -2107,6 +2107,14 @@ void Matinee::print_summary() const {
 }
 
 
+void Matinee::visit_objects(const std::function<void(Object*)>& visit) const {
+    for (const auto& [op, play] : plays_) {
+        // A destroyed actor leaves its group, as when its level leaves.
+        visit(play.director);
+        for (const auto& group : play.groups) visit(group.anim_control);
+    }
+}
+
 void Matinee::remove_level(const std::unordered_set<Object*>& removed) {
     invalidate_base_cache();
     for (auto it = anim_channels_.begin(); it != anim_channels_.end();) {

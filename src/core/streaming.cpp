@@ -2177,9 +2177,15 @@ void Streaming::update_streaming(int frame) {
     const bool grouped = !slicing && !actions.empty() && !checkpoint_boot_ && !deferred_ &&
         std::any_of(unload_groups_.begin(), unload_groups_.end(), matches);
     Collection batch;
+    bool left = false;
+    const auto settle = [&] {
+        if (left && unloaded_) unloaded_();
+        left = false;
+    };
     for (size_t pos = 0; pos < actions.size(); ++pos) {
         const auto& a = actions[pos];
         if (a.kind == StreamingState::ActionKind::kLoad) {
+            settle();
             if (arrivals_.prepare) {
                 pos = stage_arrivals(actions, pos) - 1;
                 continue;
@@ -2200,6 +2206,7 @@ void Streaming::update_streaming(int frame) {
         } else if (a.kind == StreamingState::ActionKind::kUnload) {
             if (slicing) clear_member(a.index);
             else unload_level(a.index, grouped ? &batch : nullptr);
+            left |= !state_.is_loaded(state_.levels()[a.index].name);
         } else {
             if (arrivals_.prepare) state_.begin_action(a);
             apply_visibility(a.index, a.kind == StreamingState::ActionKind::kShow);
@@ -2208,6 +2215,7 @@ void Streaming::update_streaming(int frame) {
     if (slicing && !actions.empty() && actions.front().kind != StreamingState::ActionKind::kUnload)
         visits_.consume();
     if (!batch.packages.empty()) collect(batch);
+    settle();
     if (!actions.empty()) package_diagnostics_.push_back(format(
         "stream actions f%d count=%u grouped=%d total_us=%llu", frame_, unsigned(actions.size()),
         int(grouped), (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(

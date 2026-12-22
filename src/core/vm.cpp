@@ -2759,6 +2759,33 @@ void Vm::invalidate_unload_caches() {
     length_inner_ = nullptr;
 }
 
+void Vm::visit_latent_objects(const Object* o, const std::function<void(Object*)>& visit) const {
+    for (const auto* frame = o->state; frame; frame = frame->next_owner)
+        if (frame->latent)
+            for (auto* held : frame->latent_objects) if (held) visit(held);
+}
+
+void Vm::free_objects(const std::unordered_set<Object*>& removed) {
+    for (const auto& entry : unload_listeners_) entry.second(removed);
+    for (Object* o : removed) {
+        if (o->state) forget_state(o);
+        o->lifetime |= kLeft;
+    }
+    prop_addr = nullptr; prop = nullptr; prop_object = nullptr;
+    length_target_ = nullptr;
+    length_inner_ = nullptr;
+    const auto left = [](const auto& o) { return (o->lifetime & kLeft) != 0; };
+    lk_.forget_holders();
+    may_leave_.erase(std::remove_if(may_leave_.begin(), may_leave_.end(), left), may_leave_.end());
+    // The creation order stays. The memory goes like that of a level.
+    created_.erase(std::remove_if(created_.begin(), created_.end(), [&](auto& o) {
+        if (!left(o)) return false;
+        lk_.retire(o.release());
+        return true;
+    }), created_.end());
+    lk_.purge_departed();
+}
+
 std::unordered_set<Object*> Vm::unload_objects(std::unordered_set<Object*> exports) {
     auto removed = unload_candidates(std::move(exports));
     for (const auto& entry : unload_listeners_) entry.second(removed);
