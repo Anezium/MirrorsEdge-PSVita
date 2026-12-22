@@ -3,7 +3,7 @@ title: Look up music banks in linker slot order
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [HEAD]
+commits: [28a65baa]
 files: [src/core/kismet.cpp, src/core/kismet.h, src/vita/me_sp01_vita.cpp, tests/unit/test_kismet.cpp]
 games: [Mirror's Edge]
 ---

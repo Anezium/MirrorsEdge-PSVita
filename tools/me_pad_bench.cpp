@@ -1,6 +1,7 @@
 // Host replay of the Vita game, snapshot and two retained skin slots.
 // Compare CSV state columns across builds. Optional prefix writes raw draw rows
 // and the runtime trace for byte comparison, outside the timed regions.
+#include "core/animtree.h"
 #include "core/me_navigation.h"
 #include "core/actor_collision.h"
 #include "core/player.h"
@@ -98,7 +99,20 @@ int main(int argc, char** argv) {
         return fail("checkpoint");
     auto& world = session.story().scene.world;
     world.configure_touch_broadphase(TouchBroadphaseMode::On);
-    if (!session.load_characters(error)) return fail("characters");
+    const bool timers = std::getenv("ME_TIMERS");
+    const auto before = timers ? animtree_asset_memory(world.linker()).mesh : AnimAssetClassMemory{};
+    perf::FrameTimers boot{};
+    const auto begin_load = us();
+    {
+        perf::TickTimers scope(timers ? &boot : nullptr);
+        if (!session.load_characters(error)) return fail("characters");
+    }
+    if (timers) {
+        const double elapsed = us() - begin_load;
+        const auto after = animtree_asset_memory(world.linker()).mesh;
+        std::fprintf(stderr, "characters_us=%.2f mesh_us=%u decoded_meshes=%zu decoded_bytes=%zu\n",
+                     elapsed, boot.mesh, after.decoded - before.decoded, after.decoded_bytes - before.decoded_bytes);
+    }
     const bool check = std::getenv("ME_CHECK_BINDINGS") != nullptr;
     std::vector<SceneBinding> bindings;
     SceneBindingPlan plan({});
@@ -173,7 +187,6 @@ int main(int argc, char** argv) {
     if (std::getenv("ME_PROP_FULL")) ch.cache_prop_bounds(false);
     FramePipeline render(!std::getenv("ME_SERIAL_LANES") && !std::getenv("ME_SNAPSHOT_SERIAL"));
     int frame = 0;
-    const bool timers = std::getenv("ME_TIMERS");
     std::printf("frame,tick_us,bind_us,capture_us,skin_us,skinned,uploaded,movers,hash%s\n",
                 timers ? ",path,walk,destination,factory,mesh,music,bound,full,lane_wait,miss" : "");
     while (frame < limit) {

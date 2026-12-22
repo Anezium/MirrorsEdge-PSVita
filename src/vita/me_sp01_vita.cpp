@@ -22,6 +22,7 @@
 
 #include "core/animtree.h"
 #include "core/kismet.h"
+#include "core/particle_source.h"
 #include "core/me_matinee.h"
 #include "core/player.h"
 #include "core/world.h"
@@ -1979,12 +1980,43 @@ Sp01VitaTelemetry Sp01VitaSession::telemetry() const {
     return out;
 }
 
+namespace {
+// The checkpoint has already selected its levels. Only decode resident
+// factory assets. Loading another package here would change linker slots.
+void warm_bot_meshes(World& w) {
+    auto* k = w.kismet();
+    auto& lk = w.linker();
+    auto* factory_class = lk.find_class("TdGame.TdActorFactoryAI");
+    if (!k || !factory_class) return;
+    for (auto* sequence : k->sequences()) {
+        for (auto* op : k->sequence_objects(sequence)) {
+            auto* factory = apt::property(op, "Factory").object();
+            if (!factory || !factory->is_a(factory_class)) continue;
+            auto* type = apt::property(op, "BotTemplate").object();
+            if (!type) type = apt::property(factory, "Template").object();
+            if (!type || type->kind != ObjKind::Class) continue;
+            auto* defaults = static_cast<Class*>(type)->cdo;
+            for (const char* field : {"SkeletalMesh", "AdditionalSkeletalMesh"}) {
+                auto path = apt::property(defaults, field).as<ScriptArray>(PropKind::Str);
+                if (!path.data || path.num <= 1) continue;
+                auto* mesh = lk.find(str_get(path));
+                if (!mesh || !mesh->package || mesh->export_index < 0) continue;
+                if (mesh->package->released() &&
+                    !mesh->package->retained_native_export_bytes(size_t(mesh->export_index))) continue;
+                animtree_cached_mesh(lk, mesh);
+            }
+        }
+    }
+}
+} // namespace
+
 bool Sp01VitaSession::load_characters(std::string& error) {
     if (!started_) {
         error = "SP01 characters require a started story";
         return false;
     }
     if (!characters_.load(story_->scene.world, character_directory(), error)) return false;
+    warm_bot_meshes(story_->scene.world);
     if (auto* k = story_->scene.world.kismet()) k->prepare_music_banks();
     if (edge()) return true;
     auto valid = [](const AliceMesh& mesh) {
