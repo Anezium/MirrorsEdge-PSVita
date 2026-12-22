@@ -268,6 +268,11 @@ public:
     void add_collision_files(const std::string& level, AsyncPackageLoader::CollisionFiles paths) {
         collision_files_.emplace(level, std::move(paths));
     }
+    // A hint does not create a request, a ticket or a loaded level.
+    bool prepare_after(const std::string& visible, const std::string& target);
+    void set_preparation_units(unsigned units) { preparation_units_ = units; }
+    bool preparing() const { return bool(ahead_); }
+    bool prepared() const;
     std::shared_ptr<PrivateCollision> take_collision(const std::string& name);
     bool visit_stream_action(bool unload, bool ready);
     bool aborted() const { return aborted_; }
@@ -349,7 +354,14 @@ private:
     unsigned slice_units_ = 0, slice_us_ = 0;
     StreamVisits visits_;
     struct Slice;
-    std::unique_ptr<Slice> slice_;
+    std::unique_ptr<Slice> slice_, ahead_;
+    size_t trigger_ = size_t(-1), target_ = size_t(-1);
+    unsigned preparation_units_ = 128;
+    bool attempted_ = false;
+    void discard_preparation(const char* reason);
+    bool can_admit(const Slice& job) const;
+    void prepare_next();
+    void advance_private(Slice& job, unsigned& units, uint64_t deadline);
     LevelStreamGate host_gate_;
     LevelStreamGate* gate_ = &host_gate_;
     std::map<std::string, std::string, AsciiCaseInsensitiveLess> files_;

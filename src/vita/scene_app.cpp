@@ -747,6 +747,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (!paused && story.streaming->sliced()) {
                     budget.sample(unsigned(simulated-tick), work);
                     story.streaming->set_slice_time(budget.target_us);
+                    story.streaming->set_preparation_units(simulated - tick > 40000 ? 0 : 128);
                 }
                 if (!publish_levels(frames + 1, tick)) return 1;
             }

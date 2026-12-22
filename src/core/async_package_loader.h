@@ -27,7 +27,8 @@ public:
     // bodies, including fields, without interpreting a class on this thread.
     bool start_bodies(const std::string& level, const std::string& path,
                       const CollisionFiles& collision = {});
-    bool poll_bodies(const std::string& level, unsigned& units, Result& result);
+    bool poll_bodies(const std::string& level, unsigned& units, Result& result, bool speculative = false);
+    void release_cancelled();
     void cancel(const std::string& level);
 private:
     bool start(const std::string& level, const std::string& path, const CollisionFiles& collision = {});

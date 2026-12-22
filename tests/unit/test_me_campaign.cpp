@@ -6,6 +6,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 #include "core/anim.h"
 #include "core/animtree.h"
@@ -424,7 +425,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Ahead, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -478,6 +479,64 @@ void batch_case(BatchCase mode) try {
     auto* descriptor = map_export(world, 1091);
     CHECK(stream.descriptor_level(descriptor) == stream.state().find(resident));
     CHECK(stream.level_visible(resident));
+    if (mode == BatchCase::Ahead) {
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(512);
+        stream.set_display_gate(gate);
+        stream.set_package_files({{first, (fs::path(plain) / (first + ".upk")).string()}});
+        const auto initial_slots = rt.linker.objects();
+        const auto initial_actors = world.actors();
+        const auto requests = stream.stats().requests;
+        const auto revision = rt.linker.binding_revision();
+        auto isolated = [&] {
+            CHECK(stream.arrivals_idle() && gate.entries().empty());
+            CHECK(stream.stats().requests == requests);
+            CHECK(!stream.state().find(first)->pending);
+            CHECK(!stream.level_loaded(first) && !stream.level_visible(first));
+            CHECK(rt.linker.binding_revision() == revision);
+            CHECK(rt.linker.objects() == initial_slots);
+            CHECK(world.actors() == initial_actors);
+        };
+        CHECK(!stream.prepare_after("missing", first));
+        CHECK(stream.prepare_after(resident, first));
+        stream.set_preparation_units(0);
+        stream.tick(1);
+        CHECK(!stream.preparing());
+        stream.set_preparation_units(128);
+        stream.tick(2);
+        CHECK(stream.preparing());
+        isolated();
+        stream.settle_for_restore();
+        CHECK(!stream.preparing());
+        isolated();
+        int frame = 2;
+        auto wait_ready = [&] {
+            for (int i = 0; i < 2500 && !stream.prepared(); ++i) {
+                stream.tick(++frame);
+                if (i % 8 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+        wait_ready();
+        CHECK(stream.prepared());
+        isolated();
+        stream.settle_for_restore();
+        CHECK(!stream.preparing());
+        isolated();
+        wait_ready();
+        CHECK(stream.prepared());
+        isolated();
+        CHECK(stream.request(first, true));
+        stream.tick(++frame);
+        CHECK(!stream.preparing() && !gate.entries().empty());
+        CHECK(!stream.level_visible(first) && !stream.level_loaded(first));
+        CHECK(rt.linker.objects() == initial_slots);
+        for (const auto& pair : gate.entries()) gate.display_ready(pair.first);
+        for (int i = 0; i < 500 && !stream.level_visible(first); ++i) stream.tick(++frame);
+        CHECK(stream.level_visible(first));
+        CHECK(stream.stats().requests == requests + 1);
+        CHECK(rt.linker.objects().size() > initial_slots.size());
+        return;
+    }
     if (mode == BatchCase::Stress) {
         stream.set_stock_kismet_actions(true);
         stream.set_slice_units(4096);
@@ -1465,6 +1524,7 @@ TEST(me_campaign_exchange_cancel) { exchange(Exchange::Cancel, 30); }
 TEST(me_campaign_exchange_cancel_linked) { exchange(Exchange::CancelLinked, 60); }
 TEST(me_campaign_exchange_bad_image) { exchange(Exchange::BadImage, 60); }
 TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingCollision, 30); }
+TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
 TEST(me_campaign_slice_random_order) { batch_case(BatchCase::Stress); }
 TEST(me_campaign_slice_failed_read) { batch_case(BatchCase::ReadFailure); }
 TEST(me_campaign_slice_close_while_reading) { batch_case(BatchCase::Close); }

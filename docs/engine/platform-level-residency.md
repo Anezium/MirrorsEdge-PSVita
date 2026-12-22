@@ -275,6 +275,20 @@ stream_memory before pools and after each publication, stream_pool rounded bytes
 placement, stream_publish wait_ms and stream_restore_wait_ms. Each stream_shown reports the
 longest interval between successful display callbacks since the previous publication through the
 first shown frame of this one. Check the frame IDs and reject runs with presentation errors or drops.
+An optional `E0/stream-ahead.txt` with `Escape_Off-R1_Spt Escape_R1`
+starts one private read after the connector becomes visible. Remove the file
+to disable it. Preparation spends at most 128 records in an idle tick, and
+pauses after a tick above 40 ms. A hint has no display ticket or level request.
+Private names can be interned, but objects, collision, actor lists and script
+registrations stay outside the world. Checkpoint restore discards the hint.
+
+Only a complete image without code, class defaults or departing providers
+can survive an intervening clear. At demand the owner checks the copied
+external templates, resolves imports again if the linker changed, and assigns
+current free slots. A miss takes the ordinary route. The authored request and
+visibility visits still control admission. The Flight departure test exercises
+all eight Office clears between readiness and the first transfer.
+
 The body reader uses its remaining 32 MiB allowance for the first staged ALC3
 and its volume image when present. It validates the bytes without a live linker.
 At admission the game recomputes the identity and binds group indices only on

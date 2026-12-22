@@ -187,9 +187,7 @@ bool AsyncPackageLoader::start_bodies(const std::string& level, const std::strin
 }
 bool AsyncPackageLoader::start(const std::string& level, const std::string& path,
                                const CollisionFiles& collision) {
-    if (impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
-        impl_->wait(); impl_->result = {}; impl_->context.reset();
-    }
+    release_cancelled();
     if (impl_->pending) { ++impl_->busy_declines; return false; }
     if (!safe(level)) return false;
     impl_->body_path = path;
@@ -199,16 +197,26 @@ bool AsyncPackageLoader::start(const std::string& level, const std::string& path
     impl_->completed.store(false, std::memory_order_relaxed);
     impl_->published.store(true, std::memory_order_release); impl_->wake.post(); return true;
 }
-bool AsyncPackageLoader::poll_bodies(const std::string& level, unsigned& units, Result& result) {
+void AsyncPackageLoader::release_cancelled() {
+    if (impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
+        impl_->wait();
+        impl_->result = {};
+        impl_->transfer = {};
+        impl_->context.reset();
+    }
+}
+bool AsyncPackageLoader::poll_bodies(const std::string& level, unsigned& units, Result& result, bool speculative) {
     if (!impl_->pending || impl_->cancelled || impl_->level != level || impl_->body_path.empty()) return false;
 #ifndef __vita__
     // An unpaced simulation can otherwise spend hundreds of game ticks on
     // a few milliseconds of IO. Freeze simulated time at the read barrier.
     if (!impl_->completed.load(std::memory_order_acquire)) {
+        if (speculative) return false;
         impl_->done.wait();
         impl_->done.post();
     }
 #else
+    (void)speculative;
     if (!impl_->completed.load(std::memory_order_acquire)) return false;
 #endif
     auto& prepared = impl_->result;
