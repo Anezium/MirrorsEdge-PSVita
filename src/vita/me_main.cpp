@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <malloc.h>
 #include <memory>
@@ -33,6 +34,7 @@
 #include "vita/texture_pack.h"
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
+#include "vita/frame_probe.h"
 #include "vita/scene_app.h"
 #include "vita/scene_file.h"
 
@@ -44,6 +46,8 @@ unsigned int sceUserMainThreadStackSize = 1024u * 1024u;
 namespace {
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 FILE* scene_log = nullptr;
+amr::vita::FrameProbe frame_probe;
+std::string frame_probe_path;
 
 // Request the maximum application clocks. ScePower rejects a 222 MHz GPU
 // crossbar (rc -2144665600, left at 111); 166 is the highest accepted step.
@@ -399,6 +403,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
     amr::vita::SceneAppOptions options;
     options.loading_frame = &loading;
     options.me_replay = replay;
+    options.frame_probe = &frame_probe;
+    options.frame_probe_path = frame_probe_path;
     options.scene_path = startup_path;
     options.texture_dir = session.zone_texture_dir(0);
     options.qualification = false;
@@ -558,6 +564,8 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     amr::vita::SceneAppOptions options;
     options.loading_frame = &loading;
     options.me_replay = replay;
+    options.frame_probe = &frame_probe;
+    options.frame_probe_path = frame_probe_path;
     options.scene_path = std::string(root) + "/sp00/SP00.vsc";
     options.texture_dir = std::string(root) + "/sp00";
     options.qualification = !live;
@@ -658,6 +666,18 @@ int main() {
     std::setvbuf(file, log_buffer, _IOFBF, sizeof log_buffer);
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
+    // Every run records its frame times. frames.off is for measuring the
+    // cost of the record itself.
+    SceIoStat probe_stat{};
+    if (sceIoGetstat(AMR_VITA_DATA_ROOT "/frames.off", &probe_stat) != 0) {
+        sceIoMkdir(AMR_VITA_DATA_ROOT "/frames", 0777);
+        char name[32] = {};
+        const auto now = std::time(nullptr);
+        std::strftime(name, sizeof name, "%Y%m%d-%H%M%S", std::localtime(&now));
+        frame_probe_path = std::string(AMR_VITA_DATA_ROOT "/frames/") + name + ".bin";
+        frame_probe.reserve(amr::vita::FrameProbe::kFrames);
+        log("frame probe: " + frame_probe_path);
+    }
     amr::MeProfile profile = amr::default_me_profile();
     std::string profile_error;
     const bool loaded_profile = amr::load_me_profile(amr::kMeVitaSaveDir, profile, profile_error);
