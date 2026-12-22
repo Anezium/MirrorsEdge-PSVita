@@ -1,0 +1,173 @@
+// What the story chapters ask of the engine that the runtime does not have.
+//   me_gaps <data root> <ALC3 dir> <classes.tsv>
+// classes.tsv: chapter <tab> class <tab> objects. tools/me_campaign_gaps.py writes it and reads
+// the output:
+//   native <chapter> <missing native> <calling functions> <one caller>
+//   action <chapter> <Kismet class> <objects> <1 when a script runs its activation>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "core/me_runtime.h"
+#include "core/me_world.h"
+#include "core/props.h"
+#include "core/script.h"
+
+namespace {
+using namespace amr;
+
+struct Calls {
+    std::vector<const Function*> missing;
+    std::vector<Name> by_name;
+};
+
+struct Survey {
+    const Vm& vm;
+    const Linker& lk;
+    std::unordered_map<const Struct*, Calls> calls;
+
+    bool absent(const Function* fn) const {
+        return fn && (fn->func_flags & FUNC_Native) && !vm.native_of(fn);
+    }
+    const Calls& of(const Struct* node) {
+        auto [it, fresh] = calls.try_emplace(node);
+        if (!fresh || node->script.empty()) return it->second;
+        ScriptVisitor v;
+        v.on_function_ref = [&](int32_t, uint32_t id) {
+            const auto* fn = id < lk.objects().size() ? dynamic_cast<const Function*>(lk.objects()[id]) : nullptr;
+            if (absent(fn)) it->second.missing.push_back(fn);
+        };
+        v.on_native = [&](int32_t, int index) {
+            const auto found = lk.natives_by_index().find(index);
+            if (found != lk.natives_by_index().end() && absent(found->second))
+                it->second.missing.push_back(found->second);
+        };
+        v.on_virtual_call = [&](int32_t, Name name) { it->second.by_name.push_back(name); };
+        std::string error;
+        if (!walk_script(*node, v, &error))
+            std::fprintf(stderr, "%s: %s\n", node->path().c_str(), error.c_str());
+        return it->second;
+    }
+};
+
+// Classes that the defaults of an object name: controllers, weapons, moves, inventories.
+void default_classes(const Struct* type, const uint8_t* data, std::vector<const Class*>& out) {
+    if (!type || !data) return;
+    for (const auto* p : type->all_props) {
+        for (int i = 0; i < p->array_dim; ++i) {
+            const uint8_t* at = data + p->offset + size_t(i) * prop_element_stride(p);
+            const Property* item = p;
+            int count = 1;
+            if (p->pk == PropKind::Array) {
+                ScriptArray a;
+                std::memcpy(&a, at, sizeof a);
+                item = prop_inner(p);
+                at = static_cast<const uint8_t*>(a.data);
+                count = a.num;
+            }
+            for (int n = 0; item && n < count; ++n) {
+                const uint8_t* v = at + size_t(n) * prop_element_stride(item);
+                if (item->pk == PropKind::Struct) default_classes(prop_struct_type(item), v, out);
+                if (item->pk != PropKind::Class) continue;
+                Object* target;
+                std::memcpy(&target, v, sizeof target);
+                if (const auto* cls = dynamic_cast<const Class*>(target)) out.push_back(cls);
+            }
+        }
+    }
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc != 4) {
+        std::fprintf(stderr, "usage: me_gaps <data root> <ALC3 dir> <classes.tsv>\n");
+        return 2;
+    }
+    MeRuntime runtime;
+    if (!runtime.boot(argv[1], "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld)) return 1;
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(argv[2], why)) {  // registers the natives of the game
+        std::fprintf(stderr, "%s\n", why.c_str());
+        return 1;
+    }
+    const auto& lk = runtime.linker;
+    Survey survey{*runtime.vm, lk, {}};
+
+    std::unordered_map<std::string, const Class*> by_name;
+    std::unordered_map<uint64_t, std::vector<const Function*>> functions;
+    for (const auto* object : lk.objects()) {
+        if (const auto* cls = dynamic_cast<const Class*>(object)) by_name.emplace(names().str(cls->name), cls);
+        if (const auto* fn = dynamic_cast<const Function*>(object)) functions[name_key(fn->name)].push_back(fn);
+    }
+    std::map<std::string, std::vector<std::pair<std::string, int>>> chapters;
+    std::ifstream in(argv[3]);
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream row(line);
+        std::string chapter, cls;
+        int count = 0;
+        if (row >> chapter >> cls >> count) chapters[chapter].push_back({cls, count});
+    }
+    for (const auto& [chapter, placed] : chapters) {
+        std::vector<const Class*> todo;
+        for (const char* always : {"TdSPStoryGame", "TdPlayerController", "TdPlayerPawn", "TdSPHUD"})
+            if (by_name.count(always)) todo.push_back(by_name[always]);
+        for (const auto& [name, count] : placed) {
+            const auto found = by_name.find(name);
+            if (found == by_name.end()) continue;
+            todo.push_back(found->second);
+            if (name.rfind("Seq", 0) && name.rfind("Td", 0)) continue;
+            bool action = false, scripted = false;
+            for (const Struct* s = found->second; s; s = s->super) {
+                const auto parent = names().str(s->name);
+                action |= parent == "SequenceAction" || parent == "SequenceCondition";
+                if (parent == "SequenceAction" || parent == "SequenceCondition" || parent == "SequenceOp") break;
+                const auto& own = static_cast<const Class*>(s)->funcs;
+                scripted |= own.count(name_key(names().make("Activated"))) != 0;
+            }
+            if (action)
+                std::printf("action\t%s\t%s\t%d\t%d\n", chapter.c_str(), found->second->path().c_str(), count,
+                            int(scripted));
+        }
+        std::unordered_set<const Class*> seen;
+        std::map<std::string, std::set<std::string>> missing;
+        while (!todo.empty()) {
+            const auto* cls = todo.back();
+            todo.pop_back();
+            if (!seen.insert(cls).second) continue;
+            if (cls->super) todo.push_back(static_cast<const Class*>(cls->super));
+            if (cls->cdo) default_classes(cls, cls->cdo->props, todo);
+            auto visit = [&](const Struct* node) {
+                const auto& calls = survey.of(node);
+                for (const auto* fn : calls.missing) missing[fn->path()].insert(node->path());
+                // The receiver is unknown. Count a name only when no function of that name works.
+                for (const auto name : calls.by_name) {
+                    const auto found = functions.find(name_key(name));
+                    if (found == functions.end()) continue;
+                    bool all = true;
+                    for (const auto* fn : found->second) all &= survey.absent(fn);
+                    if (all) missing[found->second.front()->path()].insert(node->path());
+                }
+            };
+            for (const auto* object = cls->children; object; object = object->next) {
+                if (const auto* fn = dynamic_cast<const Function*>(object)) visit(fn);
+                if (const auto* state = dynamic_cast<const State*>(object); state && !dynamic_cast<const Class*>(object)) {
+                    visit(state);
+                    for (const auto* child = state->children; child; child = child->next)
+                        if (const auto* fn = dynamic_cast<const Function*>(child)) visit(fn);
+                }
+            }
+        }
+        for (const auto& [native, callers] : missing)
+            std::printf("native\t%s\t%s\t%zu\t%s\n", chapter.c_str(), native.c_str(), callers.size(),
+                        callers.begin()->c_str());
+        std::fprintf(stderr, "%s: %zu classes\n", chapter.c_str(), seen.size());
+    }
+    return 0;
+}
