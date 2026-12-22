@@ -79,7 +79,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 26)
+## Behaviour of the original engine (`rule`, 28)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -100,11 +100,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [A respawn loads the script levels again](rule-script-level-reload.md) | engine-in-game-file | host-proven | Flight, the lift after the rooftops. |
 | [A trace without the Pawns flag does not see pawns](rule-trace-pawns-flag.md) | engine-in-game-file | host-proven | Flight, the lift button. |
 | [Bake a material graph over the period of its slowest layer](rule-bake-material-graph.md) | engine-in-game-file | host-proven | Walls lost their paint, floors showed stretched blocks, black pipes were white and blue statues were grey. |
+| [Compute beams of light per pixel and add them to the decoded frame](rule-light-beams.md) | engine-in-game-file | host-proven | In the corridors and the office of Flight, pale wedges with hard diagonal edges hung in the air beside the lamps and over the doors. |
 | [Draw a lit surface black when no light reached it](rule-surface-without-light.md) | engine-in-game-file | host-proven | The outer walls and roofs of level rooms showed as a bright grey checkerboard, the default texture of the engine. |
 | [Draw every placed animated actor, and report the ones that cannot be drawn](rule-list-every-animated-actor.md) | engine-in-game-file | host-proven | Flags, hanging sheets, strip curtains and a sheet of paper were missing on the console, and nothing said so. |
 | [Give a moving mesh the lights of its channels at cook time](rule-moving-mesh-light.md) | engine-in-game-file | host-proven | Doors, lifts, cars and cameras were drawn at full brightness: a white door shone in a dark corridor. |
 | [Height above the floor, steps, ramps and base of a walking pawn](rule-walking-floor-and-steps.md) | engine-in-game-file | host-proven | Tests expected the pawn to stand exactly on the floor. |
 | [Let the player grab a ledge just after a push off an edge](rule-edge-push-grab.md) | engine-in-game-file | host-proven | At the big jump of Flight, a take-off slightly before the end of the roof makes Faith touch the parapet with her feet, slide off it and fall to her death without holding on. |
+| [Never let the colour grade curve go down](rule-grade-curve-never-falls.md) | engine-in-game-file | host-proven | On the roofs of Flight, bright walls and floors showed green, sky blue, turquoise, purple and yellow patches. |
 | [Read material parameters that have no name](rule-unnamed-material-parameter.md) | engine-in-game-file | host-proven | Lamps that are off glowed green-yellow, and lamps that are white were cyan. |
 | [Step the player's fall at 60 Hz when the console draws at 30](rule-fall-steps-60hz.md) | engine-in-game-file | host-proven | At the big jump of Flight, Faith fell along the parapet without grabbing it. |
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |

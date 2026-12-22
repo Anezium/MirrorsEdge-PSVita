@@ -3,7 +3,7 @@ title: Give a moving mesh the lights of its channels at cook time
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [3a3f2750]
+commits: [3a3f2750, 69a25140]
 files: [tools/me_mover_light.h, tools/me_sp01_cook.cpp, tools/me_lightmaps.h]
 games: [Mirror's Edge]
 ---

@@ -3,7 +3,7 @@ title: Compute beams of light per pixel and add them to the decoded frame
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: []
+commits: [85b834f5]
 files: [src/core/me_beam.h, tools/me_beam_material.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, src/vita/render.cpp, shaders/tex_beam_f.cg, shaders/tex_beam_noise_f.cg, shaders/tex_add_f.cg]
 games: [Mirror's Edge]
 ---
