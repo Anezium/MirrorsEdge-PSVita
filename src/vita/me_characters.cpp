@@ -3,8 +3,11 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstring>
+#include <dirent.h>
+#include <string_view>
 
 #include "core/animtree.h"
 #include "core/linker.h"
@@ -78,17 +81,50 @@ Object* me_weapon_mesh(World& w, const Class* bot, bool local) {
 }
 
 std::string me_weapon_file(Object* asset, const std::string& dir) {
-    return dir + "/weapon-" + asset->package->name() + "-" + std::to_string(asset->export_index + 1) + ".vsk";
+    return dir + "/" + MeWeaponExport{asset->package->name(), asset->export_index}.file();
 }
 
-bool load_me_weapon_mesh(World& w, Object* asset, const std::string& dir,
-                         AliceMesh& mesh, std::string& error, SkinLayout layout) {
-    const auto file = me_weapon_file(asset, dir);
-    if (!load_alice_mesh(file, &mesh, &error, BindNormals::Authored, layout)) return false;
+bool MeWeaponExport::is(const Object* asset) const {
+    return asset && asset->export_index == index && asset->package && asset->package->name() == package;
+}
+
+std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir) {
+    std::vector<MeWeaponExport> found;
+    DIR* files = opendir(dir.c_str());
+    if (!files) return found;
+    static constexpr std::string_view kPrefix = "weapon-", kSuffix = ".vsk";
+    while (const auto* entry = readdir(files)) {
+        const std::string_view name = entry->d_name;
+        if (name.size() <= kPrefix.size() + kSuffix.size() || name.substr(0, kPrefix.size()) != kPrefix ||
+            name.substr(name.size() - kSuffix.size()) != kSuffix) continue;
+        const auto stem = name.substr(kPrefix.size(), name.size() - kPrefix.size() - kSuffix.size());
+        const auto dash = stem.rfind('-');
+        int number = 0;
+        if (dash == stem.npos || !dash) continue;
+        const auto digits = stem.substr(dash + 1);
+        const auto end = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+        if (end.ec != std::errc() || end.ptr != digits.data() + digits.size() || number < 1) continue;  // weapon-....l1.vsk
+        found.push_back({std::string(stem.substr(0, dash)), number - 1});
+    }
+    closedir(files);
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.file() < b.file(); });
+    return found;
+}
+
+bool load_me_weapon_file(const std::string& dir, const std::string& file, AliceMesh& mesh, std::string& error,
+                         SkinLayout layout) {
+    if (!load_alice_mesh(dir + "/" + file, &mesh, &error, BindNormals::Authored, layout)) return false;
     for (const auto& texture : mesh.textures) {
         VitaTextureChain chain;
         if (!scan_vita_texture_chain(dir + "/" + texture + ".vtex", &chain, &error)) return false;
     }
+    return true;
+}
+
+bool load_me_weapon_mesh(World& w, Object* asset, const std::string& dir,
+                         AliceMesh& mesh, std::string& error, SkinLayout layout) {
+    const auto file = MeWeaponExport{asset->package->name(), asset->export_index}.file();
+    if (!load_me_weapon_file(dir, file, mesh, error, layout)) return false;
     // Reading a retained native export consumes its bytes. Share
     // this decode with the weapon's tree when the factory fires.
     const auto* rig = animtree_cached_mesh(w.linker(), asset);

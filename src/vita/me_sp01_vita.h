@@ -159,6 +159,9 @@ public:
     SkinLayout skin_layout() const { return skin_layout_; }
     // Before load(). Never read the lighter levels: every body keeps its detailed mesh.
     void full_meshes(bool enabled) { full_meshes_ = enabled; }
+    // Before load(). For a renderer that lives through several zones: every
+    // weapon of the pack is read at load(), and no row of `npcs` moves later.
+    void keep_weapons(bool enabled) { keep_weapons_ = enabled; }
     int draw_mesh(size_t slot) const;
     // The detailed mesh that `mesh`, as given by draw_mesh, is a level of.
     int base_mesh(int mesh) const;
@@ -173,7 +176,8 @@ public:
     bool load(World& world, const std::string& dir, std::string& error, const campaign::Levels* zone = nullptr);
     // The meshes of the armed templates stay for the whole chapter. A weapon that
     // only the bots of one zone hold comes and goes with that zone. Call this
-    // between two renderers: it changes the tail of `npcs`, the weapons and the levels.
+    // between two renderers: it changes the tail of `npcs`, the weapons and the
+    // levels. With keep_weapons() only the first call does.
     bool load_weapons(World& world, const std::string& dir, const campaign::Levels* zone, std::string& error);
     bool capture(World& world, FrameRecord* cost = nullptr);
     bool first_person_visible() const { return first_person_visible_; }
@@ -200,7 +204,7 @@ public:
                     const std::function<void()>* beside = nullptr);  // Sp01SkinBatch::run
     bool npc_available() const { return !npc_rigs_.empty(); }
     size_t npc_mesh_count() const { return npc_rigs_.size(); }
-    size_t weapon_mesh_count() const { return weapon_assets_.size(); }
+    size_t weapon_mesh_count() const { return weapon_exports_.size(); }
     size_t live_npc_count() const { return live_npcs_.size(); }
     size_t last_npc_skin_vertices() const { return last_npc_skin_vertices_; }
     size_t last_npc_bodies() const { return last_npc_bodies_; }  // drawn, skinned again or not
@@ -265,7 +269,8 @@ private:
     };
     std::array<WeaponCache, kMaxLiveBots> weapon_cache_;
     MeWeaponPose player_weapon_;
-    std::vector<Object*> weapon_assets_;
+    std::vector<MeWeaponExport> weapon_exports_;
+    bool keep_weapons_ = false;
     std::vector<const Object*> undrawn_weapons_;  // already in undrawn_
     std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};
     void capture_weapons(World& w, Object* player_mesh);

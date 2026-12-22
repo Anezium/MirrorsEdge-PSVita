@@ -415,6 +415,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         set_skin_impl(SkinImpl::Neon);
         if (options.me_sp01) {
             auto& sp01_cast = options.me_sp01->characters();
+            // The meshes go to the GPU once, and this renderer draws every zone.
+            sp01_cast.keep_weapons(streamed);
             if (sp01_cast.upper.vertices.empty() && !options.me_sp01->load_characters(why)) {
                 log_line(log, "SP01 characters load failed: %s", why.c_str());
                 return 1;

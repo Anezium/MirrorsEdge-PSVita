@@ -22,7 +22,7 @@ struct Sp01SkinPoses {
         out.open(path, std::ios::binary);
         std::vector<std::string> names{"faith-upper.vsk", "faith-lower.vsk"};
         for (const auto& rig : cast.npc_rigs_) names.push_back(rig.mesh_file);
-        for (auto* asset : cast.weapon_assets_) names.push_back(me_weapon_file(asset, ".").substr(2));
+        for (const auto& weapon : cast.weapon_exports_) names.push_back(weapon.file());
         out.write("ASP1", 4);
         number(uint32_t(names.size()));
         for (const auto& name : names) {

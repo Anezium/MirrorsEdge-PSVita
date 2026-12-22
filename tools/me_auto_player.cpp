@@ -166,6 +166,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     const bool capture = draws.enabled() || limit.enabled();
     if (std::getenv("ME_SPLIT_SKIN")) game.characters().skin_layout(SkinLayout::Split);
     if (std::getenv("ME_FULL_MESHES")) game.characters().full_meshes(true);
+    if (std::getenv("ME_LEVEL_PACK")) game.characters().keep_weapons(true);  // as the console does when it streams
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     SkipButton skip;

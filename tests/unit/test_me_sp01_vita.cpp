@@ -16,6 +16,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <unordered_set>
 #include <vector>
 
@@ -4694,11 +4696,15 @@ struct ShotgunOfficers {
     World* w = nullptr;
     std::string why;
 
-    ShotgunOfficers(const char* data, const char* stage, const char* point, const char* package, int action) {
+    ShotgunOfficers(const char* data, const char* stage, const char* point, const char* package, int action,
+                    bool one_renderer = false) {
         flight_at(session, data, stage, point);
         w = &session.story().scene.world;
+        session.characters().keep_weapons(one_renderer);
         if (!session.load_characters(why)) throw std::runtime_error(why);
-        if (!action) return;  // the level starts its own factory
+        if (action) start(package, action);  // else the level starts its own factory
+    }
+    void start(const char* package, int action) {
         Object* factory = nullptr;
         for (auto* o : w->linker().objects())
             if (o && o->export_index + 1 == action && o->package && o->package->name() == package) factory = o;
@@ -4908,6 +4914,46 @@ TEST(me_flight_shotgun_is_in_memory_only_in_its_zone) {
         CHECK_EQ(shotgun(), visit.zone == 7);
         // The rows are sized on the largest weapon, which is another one.
         CHECK(cast.draw_capacities() == rows);
+    }
+}
+
+// A renderer that streams the levels sends the meshes to the GPU once. The
+// shotgun must be among them before its zone, and no row may move after that.
+TEST(me_flight_weapons_keep_their_rows_for_one_renderer) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Chase_SolarPanels", "", 0, true);
+    auto& session = game.session;
+    auto& cast = session.characters();
+    auto rows = [&] {
+        std::vector<std::tuple<const void*, size_t, size_t>> out;
+        for (const auto& mesh : cast.npcs) out.push_back({mesh.indices.data(), mesh.vertices.size(), mesh.indices.size()});
+        return out;
+    };
+    const auto sent = rows();
+    const auto capacities = cast.draw_capacities();
+    CHECK_EQ(cast.weapon_mesh_count(), 3u);
+    ShotgunOfficers::lighter_weapons(cast);
+    const struct { const char* point; int zone; } visits[] = {{"Elev_R1-St1", 7}, {"Plaza", 8}, {"Avenue", 7}, {"After_Office", 4}};
+    for (const auto& visit : visits) {
+        if (!session.resume_checkpoint(visit.point, game.why)) throw std::runtime_error(game.why);
+        take_zone_swap(session, visit.point);
+        CHECK_EQ(session.active_zone_index(), visit.zone);
+        CHECK(rows() == sent);
+        CHECK(cast.draw_capacities() == capacities);
+        if (std::string_view(visit.point) != "Elev_R1-St1") continue;
+        // The mesh was read before its level. The level brings the skeleton.
+        game.start("Escape_St1_Spt", 14254);
+        const AliceMesh* gun = nullptr;
+        for (int i = 0; i < 60 && !gun; ++i) {
+            game.tick();
+            if (auto* bot = game.bot()) game.near_player(bot);
+            for (size_t slot = Sp01VitaCharacters::kPlayerWeapon + 1; slot < Sp01VitaCharacters::kFirstProp; ++slot)
+                if (!gun) gun = game.row(slot);
+        }
+        CHECK(gun && gun->vertices.size() == 3593);
+        CHECK(cast.undrawn().empty());
+        CHECK(rows() == sent);
     }
 }
 

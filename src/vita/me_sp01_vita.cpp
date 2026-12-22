@@ -486,6 +486,10 @@ template <class Visit> void each_bot_template(World& w, Visit visit) {
 
 bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const campaign::Levels* zone,
                                       std::string& error) {
+    if (keep_weapons_ && !weapon_exports_.empty()) {
+        undrawn_weapons_.clear();
+        return true;
+    }
     std::vector<Object*> wanted;
     auto want = [&](Object* asset) {
         if (asset && asset->package && asset->export_index >= 0 &&
@@ -507,21 +511,33 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
         for (const char* view : {"Mesh1p", "Mesh3p"})
             if (auto* mesh = apt::property(held, view).object()) want(w.get_object(mesh, "SkeletalMesh"));
 
+    std::vector<MeWeaponExport> exports;
+    for (const auto* asset : wanted) exports.push_back({asset->package->name(), asset->export_index});
+    if (keep_weapons_)
+        for (auto& cooked : me_cooked_weapons(dir))
+            if (std::none_of(wanted.begin(), wanted.end(), [&](const auto* asset) { return cooked.is(asset); }))
+                exports.push_back(std::move(cooked));
+
     const size_t rigs = npc_rigs_.size();
-    std::vector<AliceMesh> meshes(wanted.size());
-    std::vector<size_t> before(rigs + wanted.size());  // the row of each mesh until now
+    std::vector<AliceMesh> meshes(exports.size());
+    std::vector<size_t> before(rigs + exports.size());  // the row of each mesh until now
     for (size_t i = 0; i < before.size(); ++i) {
         before[i] = i;
         if (i < rigs) continue;
-        const auto known = std::find(weapon_assets_.begin(), weapon_assets_.end(), wanted[i - rigs]);
-        before[i] = rigs + size_t(known - weapon_assets_.begin());
-        if (known != weapon_assets_.end()) meshes[i - rigs] = std::move(npcs[before[i]]);
-        else if (!load_me_weapon_mesh(w, wanted[i - rigs], dir, meshes[i - rigs], error, skin_layout_)) return false;
+        const size_t weapon = i - rigs;
+        const auto known = std::find_if(weapon_exports_.begin(), weapon_exports_.end(), [&](const auto& e) {
+            return e.index == exports[weapon].index && e.package == exports[weapon].package;
+        });
+        before[i] = rigs + size_t(known - weapon_exports_.begin());
+        if (known != weapon_exports_.end()) meshes[weapon] = std::move(npcs[before[i]]);
+        else if (!(weapon < wanted.size() ? load_me_weapon_mesh(w, wanted[weapon], dir, meshes[weapon], error, skin_layout_)
+                                          : load_me_weapon_file(dir, exports[weapon].file(), meshes[weapon], error, skin_layout_)))
+            return false;
     }
     // The levels follow the weapons, so their rows move with the number of weapons.
     auto levels = std::move(levels_);
     std::vector<AliceMesh> lighter;
-    for (size_t i = rigs + weapon_assets_.size(); i < npcs.size(); ++i) lighter.push_back(std::move(npcs[i]));
+    for (size_t i = rigs + weapon_exports_.size(); i < npcs.size(); ++i) lighter.push_back(std::move(npcs[i]));
     const int first_lighter = int(npcs.size() - lighter.size());
     npcs.resize(rigs);
     for (auto& mesh : meshes) npcs.push_back(std::move(mesh));
@@ -533,11 +549,10 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
             if (known.first >= 0) known.first = int(npcs.size());
             for (size_t j = 0; j < known.rules.size(); ++j) npcs.push_back(std::move(lighter[size_t(from) + j]));
             levels_[i] = std::move(known);
-        } else if (!load_levels(i, i < rigs ? dir + "/" + npc_rigs_[i].mesh_file : me_weapon_file(wanted[i - rigs], dir),
-                                error)) return false;
+        } else if (!load_levels(i, dir + "/" + (i < rigs ? npc_rigs_[i].mesh_file : exports[i - rigs].file()), error)) return false;
     }
     npcs.shrink_to_fit();
-    weapon_assets_ = std::move(wanted);
+    weapon_exports_ = std::move(exports);
     undrawn_weapons_.clear();
     weapons_.fill({});
     for (auto& cache : weapon_cache_) cache = {};
@@ -549,7 +564,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     npcs.clear();
     npc_rigs_.clear();
     levels_.clear();
-    weapon_assets_.clear();
+    weapon_exports_.clear();
     weapons_.fill({});
     props_.clear();
     prop_draws_.fill({});
@@ -1121,9 +1136,9 @@ void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
                     bool refresh, uint64_t serial) {
         auto* asset = pose.capture(w, body, index == 0, basis, refresh);
         if (!asset) return;
-        auto found = std::find(weapon_assets_.begin(), weapon_assets_.end(), asset);
-        const size_t mesh = npc_rigs_.size() + size_t(found - weapon_assets_.begin());
-        const bool cooked = found != weapon_assets_.end();
+        auto found = std::find_if(weapon_exports_.begin(), weapon_exports_.end(), [&](const auto& e) { return e.is(asset); });
+        const size_t mesh = npc_rigs_.size() + size_t(found - weapon_exports_.begin());
+        const bool cooked = found != weapon_exports_.end();
         if (cooked && pose.pose.size() == npcs[mesh].bones.size()) {
             weapons_[index] = {&pose, int(mesh), serial};
         } else if (std::find(undrawn_weapons_.begin(), undrawn_weapons_.end(), asset) == undrawn_weapons_.end()) {
