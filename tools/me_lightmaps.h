@@ -46,6 +46,14 @@ inline float directional_light(const uint8_t samples[3], const float scales[][3]
     return result;
 }
 
+// The renderer shows a surface without any light at full brightness. The PC shows it black.
+inline MeLightMap black_light(size_t vertices) {
+    MeLightMap out;
+    out.type = MeLightMap::Type::Vertex;
+    out.directional.resize(vertices);
+    return out;
+}
+
 inline void vertex_light(vita::SceneVertex& v, const MeLightMap& lm, size_t index, float emission = 0.f) {
     // tex_vc_v expands this encoding for dynamic emission. Keep the exponent
     // fixed even if the user changes the final display gamma.

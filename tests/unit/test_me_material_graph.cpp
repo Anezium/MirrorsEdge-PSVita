@@ -422,6 +422,17 @@ TEST(me_material_graph_runner_vision_keeps_the_authored_paint) {
     CHECK_NEAR(out.solid[1],.25,1e-6);
 }
 
+TEST(me_material_graph_glow_without_a_colour_takes_no_light) {
+    Expression glow("MaterialExpressionConstant"), paint("MaterialExpressionConstant");
+    Expression screen("Material"), lamp("Material"), wall("Material"), nothing("Material");
+    screen.pin("EmissiveColor",&glow);
+    lamp.pin("EmissiveColor",&glow);
+    lamp.pin("DiffuseColor",&paint);
+    wall.pin("DiffuseColor",&paint);
+    CHECK(diffuse::only_emits(&screen));
+    CHECK(!diffuse::only_emits(&lamp) && !diffuse::only_emits(&wall) && !diffuse::only_emits(&nothing));
+}
+
 TEST(me_material_graph_names_a_texture_that_is_not_a_colour) {
     auto texture=[](const char* name, uint8_t packing, bool srgb) {
         auto t=std::make_unique<Expression>("Texture2D");
@@ -432,18 +443,19 @@ TEST(me_material_graph_names_a_texture_that_is_not_a_colour) {
         return t;
     };
     auto why=[&](const char* name, uint8_t packing, bool srgb) {
-        const char* w=not_a_colour(texture(name,packing,srgb).get());
+        const char* w=diffuse::not_a_colour(texture(name,packing,srgb).get());
         return std::string(w ? w : "colour");
     };
     CHECK(why("T_Wall_01_D",0,true)=="colour");
     CHECK(why("T_CardboardBoxes_02_D_White",0,true)=="colour");
+    CHECK(why("T_Painting_02_D_s",0,true)=="colour");
     CHECK(why("T_Wall_01_D",1,true)=="normal-map");
     CHECK(why("T_BarbedWire_01_N",0,true)=="normal-map");
     CHECK(why("T_Data",0,false)=="linear-data");
     // The statues of the Flight plaza were drawn with their occlusion.
     CHECK(why("T_OfficeDoor_01_AO",0,true)=="mask");
     CHECK(why("T_BricksLarge_01_M",0,true)=="mask");
-    CHECK(!not_a_colour(nullptr));
+    CHECK(!diffuse::not_a_colour(nullptr));
 }
 
 TEST(me_material_graph_solid_vertex_light_and_clipped_coverage) {

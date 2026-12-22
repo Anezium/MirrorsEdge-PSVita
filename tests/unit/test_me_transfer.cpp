@@ -49,6 +49,18 @@ TEST(me_transfer_moving_door_is_lit_by_its_own_channel) {
     CHECK(!me::crosses({3, 0, -1}, {3, 0, 1}, {-1, -1, 0}, {1, -1, 0}, {0, 1, 0}));
 }
 
+// The outer walls and roofs of the Flight plaza got no light when the level was built.
+TEST(me_transfer_surface_without_light_is_black) {
+    const auto dark = me::black_light(2);
+    vita::SceneVertex v;
+    v.nx = v.ny = v.nz = 255;
+    me::vertex_light(v, dark, 1);
+    uint16_t light[4];
+    std::memcpy(light, reinterpret_cast<const uint8_t*>(&v) + 16, sizeof light);
+    for (int c = 0; c < 3; ++c) CHECK_EQ(light[c], 0);
+    CHECK_EQ(light[3], float_to_half(1.f));
+}
+
 TEST(me_transfer_exposure_feedback_matches_pc_square_root_domain) {
     auto p = edge();
     MePostVolumeEvaluator camera;

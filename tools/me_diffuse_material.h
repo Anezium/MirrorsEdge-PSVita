@@ -37,6 +37,7 @@ inline const char* not_a_colour(const Object* texture) {
     const auto at = name.rfind('_');
     const auto suffix = at == std::string::npos ? std::string() : name.substr(at+1);
     if (suffix == "n") return "normal-map";
+    if (name.find("_d_") != std::string::npos) return nullptr;  // a size or a colour of a diffuse map
     for (const char* s : {"s","spec","m","mask","ao","o"}) if (suffix == s) return "mask";
     return nullptr;
 }
@@ -128,6 +129,13 @@ struct Inputs {
         return std::all_of(rgb.begin(), rgb.end(), [](float x) { return x >= 0 && std::isfinite(x); });
     }
 };
+
+// A material that has a glow and no colour. The PC draws the glow, and light changes nothing.
+inline bool only_emits(Object* material) {
+    const Inputs in(material);
+    return Inputs::pin(in.base, "EmissiveColor") && !Inputs::pin(in.base, "DiffuseColor") &&
+           !apt::property(in.base, "DiffuseColor").field("UseConstant").flag();
+}
 
 }  // namespace diffuse
 

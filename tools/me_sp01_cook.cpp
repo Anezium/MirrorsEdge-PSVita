@@ -296,6 +296,8 @@ struct Cook {
     fs::path catalog;
     bool campaign = false;
     std::vector<float> emission;
+    std::map<Object*, bool> emitters;
+    std::set<int> glowing_slots;
     std::map<Object*, graph::Program> programs;
     std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
@@ -623,13 +625,19 @@ struct Cook {
         const auto& p = prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
-        auto key = std::make_tuple(obj,lit,shaded || p.glow < 0,loi ? loi_actor : nullptr,used,mixed ? mesh : nullptr,mixed ? first : 0);
+        // The renderer shows a surface without light at full brightness.
+        const bool lightless = !lit && !shaded && !special && takes_light(obj);
+        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used,mixed ? mesh : nullptr,mixed ? first : 0);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
         if (ad.mask) ads.insert(obj);
         emission.push_back(ad.emission);
         bool compiled = false;
         std::string rule;
+        if (lightless) {
+            rule = " diagnostic=no-light";
+            ++diagnostics;
+        }
         const auto gain = info.blend == MaterialBlend::Modulate ? graph::depth_gain(p) : std::nullopt;
         if (roof) {
             Object *dirt = nullptr, *mask = nullptr;
@@ -671,7 +679,7 @@ struct Cook {
             mat.loi_color[1] = gain->start;
             char text[64];
             std::snprintf(text,sizeof text," depth gain %.4g from %.4g",gain->slope,gain->start);
-            rule = text;
+            rule += text;
         } else {
             if (!special && info.blend != MaterialBlend::Modulate)
                 compiled = lower(info,p,mesh,first,count,shaded,loi,mat,rule);
@@ -680,14 +688,14 @@ struct Cook {
                     rule += " diagnostic=excluded-control-texture";
                     ++diagnostics;
                 } else {
-                    if (const char* why = graph::not_a_colour(special ? nullptr : info.texture)) {
+                    if (const char* why = diffuse::not_a_colour(special ? nullptr : info.texture)) {
                         rule += std::string(" diagnostic=not-a-colour ") + why + ' ' + info.texture->path();
                         ++diagnostics;
                     }
                     mat.texture_index = texture(info, mat.name, ad);
                 }
             } else for (auto* t : p.rgb_inputs) {
-                const char* why = graph::not_a_colour(t);
+                const char* why = diffuse::not_a_colour(t);
                 if (!why || std::strcmp(why, "normal-map")) continue;  // a graph may tint with a mask
                 rule += " diagnostic=not-a-colour normal-map " + t->path();
                 ++diagnostics;
@@ -728,6 +736,7 @@ struct Cook {
               const Transform* pose, const MeLightMap* light = nullptr, int channel = 0,
               const RenderMesh* mesh = nullptr, Object* loi_actor = nullptr) {
         if (!count) return;
+        if (glows_only(mat)) light = nullptr;
         const bool vertex = light && light->type == MeLightMap::Type::Vertex;
         vita::SceneDraw draw;
         draw.flags = pose ? 0 : 1;
@@ -736,6 +745,7 @@ struct Cook {
         draw.index_count = count;
         draw.material_index = material(mat, vertex, light && light->type != MeLightMap::Type::None,
                                        loi_actor, mesh, first, count);
+        if (glows_only(mat)) glowing_slots.insert(draw.material_index);
         const auto& info = materials.at(mat);
         // PC BSP vertices also carry UV1 (FVert shadow-map coordinates).
         // The Plaza B_C_06 diffuse parameters explicitly select that pair.
@@ -859,8 +869,7 @@ struct Cook {
             Mover mover;
             MeLightMap dark;
             if (mobile && s.index_count && (!light || light->type == MeLightMap::Type::None) && takes_light(mat)) {
-                dark.type = MeLightMap::Type::Vertex;
-                dark.directional.resize(src.vertices.size());
+                dark = black_light(src.vertices.size());
                 used = &dark;
                 mover = {lit_actor(obj, mesh, pose), scene.vertices.size(), {}, obj->package->name(), obj->path()};
                 emitted_normals = &mover.normals;
@@ -879,10 +888,14 @@ struct Cook {
             }
             scene.bindings.push_back(std::move(binding));
         }
-        if (light && light->type == MeLightMap::Type::Atlas) {
+        auto glows = [&](const vita::SceneDraw& d) { return glowing_slots.count(d.material_index) != 0; };
+        if (light && light->type == MeLightMap::Type::Atlas &&
+            !std::all_of(scene.draws.begin() + first_draw, scene.draws.end(), glows)) {
             prepare_planes(*light);
             pages.bind_mesh(scene, *light, asset->path() + " UV" + std::to_string(channel) + " " + obj->path(),
                             first_vertex, first_draw, emission);
+            for (size_t j = first_draw; j < scene.draws.size(); ++j)
+                if (glows(scene.draws[j])) scene.draws[j].lightmap_index = -1;
             ++atlas_lit;
         }
         ++placed;
@@ -892,7 +905,20 @@ struct Cook {
         auto [entry, added] = materials.try_emplace(mat);
         if (added) entry->second = resolve_material(lk, mat);
         const auto blend = entry->second.blend;
-        return mat && (blend == MaterialBlend::Opaque || blend == MaterialBlend::Masked);
+        return mat && (blend == MaterialBlend::Opaque || blend == MaterialBlend::Masked) && !glows_only(mat);
+    }
+
+    // A solid surface that only emits: a light map would dim it.
+    bool glows_only(Object* mat) {
+        if (!mat) return false;
+        auto [it, fresh] = emitters.try_emplace(mat);
+        if (fresh) {
+            auto [entry, added] = materials.try_emplace(mat);
+            if (added) entry->second = resolve_material(lk, mat);
+            const auto blend = entry->second.blend;
+            it->second = (blend == MaterialBlend::Opaque || blend == MaterialBlend::Masked) && diffuse::only_emits(mat);
+        }
+        return it->second;
     }
 
     LitActor lit_actor(Object* component, const RenderMesh& mesh, const Transform& pose) const {
@@ -1059,10 +1085,15 @@ struct Cook {
             std::string why;
             if (!load_bsp(lk, obj, &bsp, &why)) throw std::runtime_error(obj->path() + ": " + why);
             BspLighting lighting(lk, obj, bsp, [&](const MeLightMap& light) { prepare_planes(light); });
+            // No light reached these faces when the level was built. The PC draws them black.
+            const auto dark = black_light(bsp.vertices.size());
             for (const auto& d : bsp.draws) {
+                const auto* light = &lighting.lights.at(d.node);
+                if (light->type == MeLightMap::Type::None && takes_light(d.material)) light = &dark;
                 emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count,
-                     d.material, nullptr, &lighting.lights.at(d.node), 1);
+                     d.material, nullptr, light, 1);
                 auto& draw = scene.draws.back();
+                if (light->type != MeLightMap::Type::Atlas || glows_only(d.material)) continue;
                 draw.lightmap_index = lighting.binding(pages, scene, d.node, emission.at(draw.material_index));
             }
             ++models;
