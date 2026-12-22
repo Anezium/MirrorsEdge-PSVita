@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
+#include <thread>
 
 namespace amr::vita {
 static std::mutex port;
@@ -120,6 +121,18 @@ int main(int argc, char** argv) {
         trace.open(std::string(argv[6]) + ".trace");
         if (!draws || !trace) return fail("proof files");
     }
+    const bool check_audio = std::getenv("ME_CHECK_AUDIO") != nullptr;
+    int cold = 0;
+    if (check_audio) {
+        auto* audio = audio_instance();
+        if (!audio) return fail("missing audio");
+        const auto deadline = us() + 5000000;
+        while (!audio->mixer().prefetch_finished() && us() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!audio->mixer().prefetch_finished() || audio->mixer().encoded_bytes() > 16u * 1024 * 1024)
+            return fail("bank warm-up");
+        cold = audio->stats().bank_fallback_reads;
+    }
     MePad<Pad> input;
     MeProfile profile;
     Pad pad;
@@ -195,5 +208,7 @@ int main(int argc, char** argv) {
     }
     if (auto* audio = audio_instance())
         std::fprintf(stderr, "bank_fallback_reads=%d\n", audio->stats().bank_fallback_reads);
+    if (check_audio && (!audio_instance() || audio_instance()->stats().bank_fallback_reads != cold))
+        return fail("cold audio after warm-up");
     return frame && world.event_errors().empty() ? 0 : fail("replay");
 }

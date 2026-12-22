@@ -1399,6 +1399,12 @@ TEST(me_audio_flight_start_elevator_office_share_one_packed_bank) {
         CHECK(audio.preload_priority_cues({bed, intro}, {foot, intro}));
         wait();
         const auto start = audio.mixer().encoded_bytes();
+        CHECK(audio.preload_priority_cues({foot}, {}, true));
+        wait();
+        CHECK(audio.mixer().encoded_bytes() < start);
+        CHECK(audio.preload_priority_cues({bed, intro}, {foot}, true));
+        wait();
+        CHECK_EQ(audio.mixer().encoded_bytes(), start);
         CHECK(audio.preload_priority_cues({film, kate, bed}, {button, motor, foot, intro, tv}));
         wait();
         const auto reserved = audio.mixer().encoded_bytes();

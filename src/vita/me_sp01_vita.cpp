@@ -1193,6 +1193,64 @@ bool Sp01VitaCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, Alic
 }
 
 namespace {
+// A restored Flight checkpoint has its own resident levels. Give their
+// cues the budget that the skipped roof and elevator would have used.
+void warm_flight_checkpoint(AudioRuntime& mix, unsigned zone) {
+    if (zone != 3 && zone != 8) return;
+    std::set<std::string> required, optional;
+    auto add = [](auto& labels, std::initializer_list<const char*> names) {
+        for (auto* name : names) labels.emplace(name);
+    };
+    add(required, {
+        "TdGame.A_Bodyfalls.Faith.Death_Fall",
+        "TdGame.A_Bodyfalls.Faith.Death_Impact",
+        "TdGame.A_Character_Effects.Movement.RunWind",
+        "TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk",
+    });
+    add(optional, {
+        "TdGame.A_Material_Footstep.Concrete._01_Female_FootStepSneak",
+        "TdGame.A_Material_Footstep.Concrete._03_Female_FootStepRun",
+        "TdGame.A_Character_Female_01.Cloth.Walk",
+        "TdGame.A_Character_Female_01.Cloth.Run",
+        "TdGame.A_Character_Female_01.Cloth.Crouch",
+    });
+    if (zone == 8) {
+        required.emplace("Edge_SB02_Mus.A_M_SP01B.Music.combat_01");
+        add(optional, {
+            "Escape_Plaza_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_02",
+            "Escape_Plaza_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_03",
+            "Escape_Plaza_Spt.A_SP01B.Trains.subway",
+            "Escape_Plaza_Spt.A_SP04.Trains.Rumble",
+            "Escape_Plaza_Spt.A_SP04.Trains.Tracks_Sparks",
+            "Escape_Plaza_Spt.A_SP04.Trains.Wheel_Squeak",
+            "Escape_Plaza_Spt.A_SP04.Trains.Wheels",
+            "Escape_Plaza_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_16_2_Merc_Cue",
+            "Escape_St1-Plaza_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_01",
+            "Escape_St1-Plaza_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_02",
+            "Escape_St1-Plaza_Slc.A_Prop_StreetSweeper.A_Prop_StreetSweeper",
+            "Escape_St1-Plaza_Spt.A_Props_Interactive.MetalGate.Moving",
+            "Escape_St1-Plaza_Spt.A_Props_Interactive.MetalGate.Stop",
+            "Escape_St1-Plaza_Spt.A_VO_AI_RadioChatter_L3_Cue.Single.A_VO_AI_RadioChatter_Nonsense_Long_3_Cue",
+        });
+    } else {
+        add(optional, {
+            "Escape_Off_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
+            "Escape_Off_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
+            "Escape_Off_Aud.A_Prop_Server.A_Prop_DesktopCPU",
+            "Escape_Off_Aud.A_Prop_Vend.A_Prop_Vend",
+            "Escape_Off_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_02",
+            "Escape_Off-R1_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_01",
+            "Escape_Off-R1_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_02",
+            "Escape_Off_Spt.A_Props_Interactive.Elevator.Elevator_Open",
+            "Escape_Off_Spt.A_Props_Interactive.Elevator.Elevator_Close",
+            "Escape_Off_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_2_4_Faith_Cue",
+            "Escape_Off_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_3_1_Swat_Cue",
+            "Escape_Off_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_5_2_Merc_Cue",
+        });
+    }
+    mix.preload_priority_cues(required, optional, true);
+}
+
 bool warm_flight(AudioRuntime& mix) {
     // One bank plan reserves the film before optional ambience can consume
     // its space. VAP1 indexes cues even before their levels have arrived.
@@ -1373,6 +1431,10 @@ bool Sp01VitaSession::resume_checkpoint(const std::string& name, std::string& er
         }
         if (!story_->resume_checkpoint(name, error)) return false;
         if (!edge()) {
+            if (chapter_->id == "SP01b" && !name.empty()) {
+                if (auto* mix = audio_instance(*runtime_.vm))
+                    warm_flight_checkpoint(*mix, chapter_->checkpoint(name)->zone);
+            }
             poll_stream_events();
             return true;
         }

@@ -1833,10 +1833,26 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
             if (!bank && accept_bank(variable)) break;
         const Name wanted_bank = world_.get_name(op, "TrackBankName");
         if (!bank && !wanted_bank.none()) {
+            // Layouts are stable for this scan. Never retain a bank or a
+            // property across streaming changes, or reorder duplicate names.
+            struct Fields { Class* type; Property* name; Property* tracks; };
+            Fields fields[64]{};
             for (Object* candidate : lk_.objects()) {
-                if (!candidate || !candidate->props) continue;
-                const Name var_name = world_.get_name(candidate, "VarName");
-                if (var_name == wanted_bank && accept_bank(candidate)) break;
+                if (!candidate || !candidate->props || !candidate->cls) continue;
+                auto& row = fields[(uintptr_t(candidate->cls) >> 4) & 63];
+                if (row.type != candidate->cls) {
+                    row.type = candidate->cls;
+                    row.tracks = world_.prop_of(candidate, "MusicTrackBank");
+                    row.name = row.tracks && row.tracks->pk == PropKind::Array
+                        ? world_.prop_of(candidate, "VarName") : nullptr;
+                }
+                if (!row.name || row.name->pk != PropKind::Name) continue;
+                Name value;
+                std::memcpy(&value, candidate->props + row.name->offset, sizeof value);
+                if (value != wanted_bank) continue;
+                bank = candidate;
+                bank_prop = row.tracks;
+                break;
             }
         }
         const std::string wanted_type = linked_string("TrackTypeToFadeTo");

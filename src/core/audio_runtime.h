@@ -530,9 +530,10 @@ public:
     void preload_optional_cues(std::set<std::string> labels);
     // Packed chapter plans reserve every required cue (including all music
     // and localized variants) before optional foley. False means no new plan
-    // was scheduled. Retry after an in-flight worker finishes.
+    // was scheduled. Retry after an in-flight worker finishes. During
+    // checkpoint loading only, replace can retire unused intro reservations.
     bool preload_priority_cues(const std::set<std::string>& required,
-                               const std::set<std::string>& optional);
+                               const std::set<std::string>& optional, bool replace = false);
 
     // The Engine.AudioDevice object Engine.Engine.GetAudioDevice hands out
     // while this runtime exists. The VM owns the object and the runtime is
