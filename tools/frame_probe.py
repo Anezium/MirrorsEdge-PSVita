@@ -5,10 +5,12 @@
     python tools/frame_probe.py --csv OUT.csv RUN.bin     every frame
     python tools/frame_probe.py --worst 20 RUN.bin        slowest frames, with position
 
+Display stats use the matching .log beside the capture or one level above frames/.
 Layout: src/vita/frame_probe.h. Paused frames are left out of the summary.
 """
 import argparse
 import csv
+from pathlib import Path
 import statistics
 import struct
 import sys
@@ -46,6 +48,32 @@ def read(path):
         chunks.append(dict(scene=scene.split(b"\0")[0].decode(), checkpoint=checkpoint.split(b"\0")[0].decode(),
                            lost=lost, rows=rows))
     return chunks
+
+
+def cadence(lines):
+    """Count complete display intervals, never bridging a gap or scene reset."""
+    previous = None
+    frames = missed = lost = elapsed = 0
+    for line in lines:
+        if not line.startswith("render cadence "):
+            continue
+        for token in line.split()[2:]:
+            try:
+                frame, blank, time = map(int, token.split(","))
+            except ValueError:
+                previous = None
+                continue
+            if previous and frame == previous[0] + 1 and blank > previous[1] and time > previous[2]:
+                frames += 1
+                elapsed += time - previous[2]
+                extra = blank - previous[1] - 2
+                if extra > 0:
+                    missed += 1
+                    lost += extra
+            previous = frame, blank, time
+    if frames:
+        return dict(frames=frames, missed=missed, percent=100 * missed / frames,
+                    lost=lost, fps=1e6 * frames / elapsed)
 
 
 def percentile(values, p):
@@ -100,6 +128,16 @@ def main():
             for r in sorted(rows, key=lambda r: -r["interval"])[:args.worst]:
                 print(f"   {r['interval'] / 1000:7.1f} ms frame {r['frame']} at {r['x']:.0f},{r['y']:.0f},{r['z']:.0f} "
                       + " ".join(f"{k} {r[k] / 1000:.1f}" for k in STAGES + SNAPSHOT if r.get(k, 0) >= 1000) + f" draws {r['draws']}")
+        log = Path(path).with_suffix(".log")
+        if not log.exists() and log.parent.name == "frames":
+            log = log.parent.parent / log.name
+        if log.is_file():
+            with log.open(encoding="utf-8", errors="replace") as f:
+                display = cadence(f)
+            if display:
+                print(f"   display {display['fps']:.2f} FPS, shown > 2 vblanks "
+                      f"{display['missed']}/{display['frames']} ({display['percent']:.2f} %), "
+                      f"vblanks lost {display['lost']}")
     if args.csv:
         with open(args.csv, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, ["file", "scene", "checkpoint", *FIELDS])
