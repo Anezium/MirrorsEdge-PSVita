@@ -4071,7 +4071,10 @@ void n_SetFocalPoint(Vm& vm, Frame& f, Object* self, uint8_t*) {
         if (uint8_t* p = field("CachedBaseRotation")) std::memcpy(p, &br, sizeof br);
         if (uint8_t* p = field("CachedTransPosition")) std::memcpy(p, &fp, sizeof fp);
     }
-    if (uint8_t* p = field("Base")) std::memcpy(p, &base, sizeof base);
+    if (uint8_t* p = field("Base")) {
+        std::memcpy(p, &base, sizeof base);
+        note_reference(self, base);
+    }
     if (uint8_t* p = field("Position")) std::memcpy(p, &position, sizeof position);
 }
 
@@ -6043,7 +6046,7 @@ void set_based_position(Object* o, const char* name, Object* base, const Vec3& p
     uint8_t* at = o->props + p->offset;
     if (Property* b = s->find_prop(names().make("Base")))
         if (b->pk == PropKind::Object || b->pk == PropKind::Component)
-            std::memcpy(at + b->offset, &base, sizeof base);
+            store_reference(o, p->offset + b->offset, base);
     if (Property* q = s->find_prop(names().make("Position")))
         if (q->pk == PropKind::Struct) std::memcpy(at + q->offset, &pos, 12);
 }

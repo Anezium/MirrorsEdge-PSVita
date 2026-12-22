@@ -552,7 +552,7 @@ void set_view_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
         }
         // ACamera::AssignViewTarget (0x00e70ba0) resets the lens and
         // notifies the new target before ending the previous view.
-        std::memcpy(current + actor->offset, &target, sizeof target);
+        store_reference(camera, vt->offset + actor->offset, target);
         auto* pov = field(type, "POV", PropKind::Struct);
         auto* fov = field(prop_struct_type(pov), "FOV", PropKind::Float);
         auto* aspect = field(type, "AspectRatio", PropKind::Float);
