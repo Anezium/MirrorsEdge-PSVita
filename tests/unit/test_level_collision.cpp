@@ -725,6 +725,39 @@ TEST(alc3_short_sweeps_preserve_rank_and_read_live_filters) {
                       SweepContact::Clearance, &delta).hit);
 }
 
+TEST(alc3_sweep_memo_isolated_by_level_and_cleared_on_slot_reuse) {
+    Linker linker;
+    LevelCollisionWorld world;
+    auto floor = [&](const char* name, float z) {
+        CollisionGeometry flat;
+        flat.add_triangle({-8,-8,z}, {8,-8,z}, {0,8,z});
+        flat.finalize();
+        File file;
+        std::string error;
+        CHECK(flat.save_level_instanced(file.path, linker, key, {}, &error));
+        auto level = std::make_unique<CollisionGeometry>();
+        CHECK(level->load_level_cooked(file.path, linker, key, {}, &error, 3));
+        CHECK(world.adopt(name, std::move(level)));
+    };
+    auto drop = [&] {
+        return world.trace({0,0,10}, {0,0,-10}, {1,1,1}, nullptr, .6f, true, SweepContact::Blocking, nullptr);
+    };
+    // Same query and placement index. Only the owning level differs.
+    floor("low", 0);
+    floor("high", 3);
+    const auto high = drop();
+    CHECK(high.hit && high.triangle == 1);
+    CHECK_EQ(drop().time, high.time);
+    world.drop("high");
+    const auto low = drop();
+    CHECK(low.hit && low.time > high.time);
+    world.drop("low");
+    floor("replacement", 5);  // Reuses level slot zero with the same sweep key.
+    const auto replacement = drop();
+    CHECK(replacement.hit && replacement.triangle == 0 && replacement.time < high.time);
+    CHECK_EQ(drop().time, replacement.time);
+}
+
 TEST(alc3_short_sweeps_project_each_shared_placement_in_its_own_frame) {
     Linker linker;
     LevelCollisionWorld world;

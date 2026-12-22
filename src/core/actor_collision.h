@@ -28,6 +28,8 @@
 
 namespace amr {
 
+inline bool teleport_full = false;  // Boot experiment for destination scans.
+
 class World;
 class Linker;
 class TouchBroadphase;

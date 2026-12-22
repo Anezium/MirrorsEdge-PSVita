@@ -3,6 +3,7 @@
 // VM errors and missing natives. The test is gated on ME_SP01_DATA/STAGE like
 // the other SP01 receipts; without retail data it passes vacuously.
 #include <chrono>
+#include <random>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -1122,6 +1123,7 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
         };
         w.set_vec(pawn, "Velocity", {});
         w.set_object(bot, "PathLimits", nullptr);
+        // Compare every write for successful, failed and trivial searches.
         for (auto r : routes) {
             auto* start = pt2(w, r.start);
             auto* goal = pt2(w, r.end);
@@ -1129,8 +1131,18 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
             w.set_vec(pawn, "Location", from);
             me_set_bot_anchor(w, pawn, start);
             w.set_object(bot, "MoveGoal", goal);
+            auto* transient = w.prop_of(start, "TransientCost");
+            CHECK(transient && transient->pk == PropKind::Int);
+            int32_t extra = 27;
+            if (r.start == 7717 && r.end == 7845)
+                std::memcpy(start->props + transient->offset, &extra, sizeof extra);
             auto* first = start == goal ? bot_query<Object*>(w, bot, "FindPathTo", from) :
                                           bot_query<Object*>(w, bot, "FindPathToward", goal);
+            if (r.start == 7717 && r.end == 7845) {
+                CHECK_EQ(read_int_prop(w, start, "TransientCost"), 0);
+                CHECK_EQ(read_int_prop(w, start, "Cost"), read_int_prop(w, start, "ExtraCost") +
+                         read_int_prop(w, start, "FearCost") + extra);
+            }
             auto cache = apt::property(bot, "RouteCache");
             std::printf("    route %d->%d first=%d hops=%d weight=%.0f radius=%.0f\n",
                         r.start, r.end, first ? first->export_index + 1 : 0, cache.array().num,
@@ -2367,5 +2379,233 @@ TEST(me_sp01_kismet_ai_flight_chase) {
             CHECK(!w.get_object(fire, "DummyPawn"));
             CHECK(!w.is_live(active) && !w.is_live(inv) && !w.is_live(weapon));
         }
+    });
+}
+
+namespace {
+
+void patrol_path_case(const std::function<void(World&, Object*, Object*, Object*)>& run) {
+    if (!std::getenv("ME_SP01_DATA") && !std::getenv("ME_SP01_STAGE")) {
+        amrtest::skip("requires SP01 patrol data");
+        return;
+    }
+    patrol_case([&](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        if (!pawn || !bot || !player) throw std::runtime_error("missing patrol actors");
+        run(w, pawn, bot, player);
+    });
+}
+
+}  // namespace
+
+TEST(me_sp01_bot_walk_refreshes_actor_blockers) {
+    patrol_path_case([](World& w, Object* pawn, Object* bot, Object* player) {
+        auto* start = w.linker().find("Edge_Pt2_Spt.TheWorld.PersistentLevel.PathNode_232");
+        if (!start) throw std::runtime_error("missing patrol walk start");
+
+        // The player cylinder is an actor blocker. Moving it leaves the
+        // level geometry and both endpoints of this walk unchanged.
+        const auto from = w.get_vec(start, "Location");
+        const Vec3 goal{from.x + 200.f, from.y, from.z};
+        w.set_vec(pawn, "Velocity", {});
+        w.set_vec(pawn, "Location", from);
+        w.set_bool(player, "bCollideActors", true);
+        w.set_bool(player, "bBlockActors", true);
+        auto* component = w.get_object(player, "CollisionComponent");
+        w.set_bool(component, "CollideActors", true);
+        w.set_bool(component, "BlockActors", true);
+        w.set_bool(component, "BlockNonZeroExtent", true);
+        const auto home = w.get_vec(player, "Location");
+        CHECK(me_bot_point_reachable(w, bot, goal));
+        w.set_vec(player, "Location", {from.x + 100.f, from.y, from.z});
+        CHECK(!me_bot_point_reachable(w, bot, goal));
+        w.set_vec(player, "Location", home);
+        CHECK(me_bot_point_reachable(w, bot, goal));
+    });
+}
+
+TEST(me_sp01_bot_rejects_proscribed_reach_spec) {
+    patrol_path_case([](World& w, Object* pawn, Object* bot, Object*) {
+        auto* start = pt2(w, 7800);
+        auto* goal = pt2(w, 7652);
+        auto* spec = pt2(w, 7953);
+        CHECK(apt::is_a(spec, "ProscribedReachSpec"));
+        CHECK(apt::property(spec, "End").field("Nav").object() == goal);
+
+        const auto links = apt::property(start, "PathList");
+        bool linked = false;
+        for (int i = 0; i < links.array().num; ++i)
+            if (links.element(i).object() == spec) linked = true;
+        CHECK(linked);
+
+        // These nodes have different network IDs. Admit the search and
+        // satisfy the movement checks so only the spec class bars the link.
+        auto set_int = [&](Object* o, const char* name, int32_t value) {
+            auto* p = w.prop_of(o, name);
+            if (!p || p->pk != PropKind::Int) throw std::runtime_error(name);
+            std::memcpy(o->props + p->offset, &value, sizeof value);
+        };
+        set_int(bot, "PathNetworkMask", 0);
+        set_int(spec, "CollisionRadius", 300);
+        set_int(spec, "CollisionHeight", 300);
+        set_int(spec, "MaxLandingVelocity", 0);
+        set_int(spec, "reachFlags", 1);
+        set_int(spec, "Distance", 10);
+        w.set_bool(pawn, "bCanWalk", true);
+        w.set_vec(pawn, "Velocity", {});
+        w.set_vec(pawn, "Location", w.get_vec(start, "Location"));
+        me_set_bot_anchor(w, pawn, start);
+        w.set_object(bot, "MoveGoal", goal);
+        w.set_object(bot, "PathLimits", nullptr);
+        CHECK(!bot_query<Object*>(w, bot, "FindPathToward", goal));
+        CHECK_EQ(apt::property(bot, "RouteCache").array().num, 0);
+    });
+}
+
+TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        if (!pawn || !bot) throw std::runtime_error("missing patrol bot");
+        std::vector<Object*> nodes, movers;
+        std::unordered_map<Class*, int> kinds;
+        for (auto* p = w.get_object(w.world_info(), "NavigationPointList"); p;
+             p = w.get_object(p, "nextNavigationPoint")) {
+            nodes.push_back(p);
+            ++kinds[p->cls];
+        }
+        auto* interp = w.linker().find_class("Engine.InterpActor");
+        for (auto* a : w.actors())
+            if (a && a->is_a(interp)) movers.push_back(a);
+        std::printf("    nodes %zu movers %zu:", nodes.size(), movers.size());
+        for (auto& k : kinds)
+            std::printf(" %s=%d", k.first->path().c_str(), k.second);
+        std::printf("\n");
+        CHECK(!nodes.empty() && !movers.empty());
+        if (nodes.empty() || movers.empty()) return;
+        std::mt19937 rng(3);
+        auto pick = [&](int n) { return int(rng() % uint32_t(n)); };
+        w.set_vec(pawn, "Velocity", {});
+        size_t found = 0, reach = 0, near = 0, changed = 0;
+        auto snap = [&] {
+            std::vector<uint8_t> b;
+            auto add = [&](Object* o) { b.insert(b.end(), o->props, o->props + o->props_size); };
+            for (auto* n : nodes)
+                add(n);
+            add(bot);
+            add(pawn);
+            auto cache = apt::property(bot, "RouteCache");
+            for (int i = 0; i < cache.array().num; ++i) {
+                auto* o = cache.element(i).object();
+                auto* c = reinterpret_cast<uint8_t*>(&o);
+                b.insert(b.end(), c, c + sizeof o);
+            }
+            return b;
+        };
+        auto cache_prop = w.prop_of(bot, "RouteCache");
+        for (int i = 0; i < 1500; ++i) {
+            auto* start = nodes[size_t(pick(int(nodes.size())))];
+            auto* goal = nodes[size_t(pick(int(nodes.size())))];
+            if (pick(3)) { // a near goal gives more successful routes
+                for (int t = 0; t < 40; ++t) {
+                    auto* g = nodes[size_t(pick(int(nodes.size())))];
+                    auto a = w.get_vec(g, "Location"), b = w.get_vec(start, "Location");
+                    if (std::fabs(a.x - b.x) + std::fabs(a.y - b.y) < 2500.f) {
+                        goal = g;
+                        break;
+                    }
+                }
+            }
+            const auto from = w.get_vec(start, "Location");
+            w.set_vec(pawn, "Location", from);
+            me_set_bot_anchor(w, pawn, start);
+            w.set_object(bot, "MoveGoal", goal);
+            for (int n = pick(6); n-- > 0;) {
+                auto* x = nodes[size_t(pick(int(nodes.size())))];
+                for (const char* f : {"TransientCost", "FearCost", "ExtraCost"}) {
+                    auto* p = w.prop_of(x, f);
+                    int32_t v = pick(3000);
+                    if (p && p->pk == PropKind::Int) std::memcpy(x->props + p->offset, &v, 4);
+                }
+                w.set_bool(x, "bTransientEndPoint", pick(6) == 0);
+                w.set_bool(x, "bBlocked", pick(8) == 0);
+            }
+            w.set_bool(bot, "bUseSaferPaths", pick(2));
+            // Preserve the live allocation when resetting the route array.
+            std::vector<std::vector<uint8_t>> save;
+            for (auto* n : nodes)
+                save.emplace_back(n->props, n->props + n->props_size);
+            const std::vector<uint8_t> bot_start(bot->props, bot->props + bot->props_size);
+            const std::vector<uint8_t> pawn_start(pawn->props, pawn->props + pawn->props_size);
+            const bool toward = start != goal && pick(2);
+            auto call = [&] {
+                return toward ? bot_query<Object*>(w, bot, "FindPathToward", goal)
+                              : bot_query<Object*>(w, bot, "FindPathTo", w.get_vec(goal, "Location"));
+            };
+            me_path_slow = true;
+            auto* a = call();
+            auto sa = snap();
+            for (size_t n = 0; n < nodes.size(); ++n)
+                std::memcpy(nodes[n]->props, save[n].data(), save[n].size());
+            auto& cache = *reinterpret_cast<ScriptArray*>(bot->props + cache_prop->offset);
+            const auto storage = cache;
+            std::memcpy(bot->props, bot_start.data(), bot_start.size());
+            cache = storage; // The search clears this before reading it.
+            std::memcpy(pawn->props, pawn_start.data(), pawn_start.size());
+            me_path_slow = false;
+            auto* b = call();
+            auto sb = snap();
+            // RouteCache's own header may hold another capacity or address.
+            const size_t at = sa.size();
+            size_t base = 0;
+            for (auto* n : nodes)
+                base += n->props_size;
+            CHECK(a == b && sa.size() == sb.size());
+            if (sa.size() == sb.size()) {
+                std::memset(sa.data() + base + cache_prop->offset, 0, sizeof(ScriptArray));
+                std::memset(sb.data() + base + cache_prop->offset, 0, sizeof(ScriptArray));
+                const bool same = sa == sb;
+                CHECK(same);
+                if (!same)
+                    for (size_t n = 0; n < at; ++n)
+                        if (sa[n] != sb[n]) {
+                            std::printf("    i %d byte %zu base %zu\n", i, n, base);
+                            break;
+                        }
+            }
+            found += a != nullptr;
+            // Walk probe, doors moved between the calls and put back.
+            const auto g = w.get_vec(goal, "Location");
+            Vec3 to{from.x + float(pick(1200) - 600), from.y + float(pick(1200) - 600), from.z};
+            if (pick(3) == 0) to = g;
+            Object* m = movers.empty() ? nullptr : movers[size_t(pick(int(movers.size())))];
+            const auto home = m ? w.get_vec(m, "Location") : Vec3{};
+            uint8_t before = 2;
+            for (int pass = 0; pass < 3; ++pass) {
+                if (m && pass == 1) {
+                    w.set_vec(m, "Location", {(from.x + to.x) / 2, (from.y + to.y) / 2, from.z});
+                    ++near;
+                }
+                if (m && pass == 2) w.set_vec(m, "Location", home);
+                me_path_slow = true;
+                const bool x = me_bot_point_reachable(w, bot, to);
+                me_path_slow = false;
+                const bool y = me_bot_point_reachable(w, bot, to);
+                CHECK(x == y);
+                reach += x;
+                if (pass == 0)
+                    before = x;
+                else if (pass == 1)
+                    changed += before != uint8_t(x);
+            }
+        }
+        CHECK(found && changed);
+        std::printf("    paths %zu/1500 reach %zu/4500 moved %zu flipped by a mover %zu\n", found, reach,
+                    near, changed);
     });
 }

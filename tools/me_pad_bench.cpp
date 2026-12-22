@@ -1,6 +1,8 @@
 // Host replay of the Vita game, snapshot and two retained skin slots.
 // Compare CSV state columns across builds. Optional prefix writes raw draw rows
 // and the runtime trace for byte comparison, outside the timed regions.
+#include "core/animtree.h"
+#include "core/me_navigation.h"
 #include "core/actor_collision.h"
 #include "core/player.h"
 #include "core/script_profile.h"
@@ -97,7 +99,20 @@ int main(int argc, char** argv) {
         return fail("checkpoint");
     auto& world = session.story().scene.world;
     world.configure_touch_broadphase(TouchBroadphaseMode::On);
-    if (!session.load_characters(error)) return fail("characters");
+    const bool timers = std::getenv("ME_TIMERS");
+    const auto before = timers ? animtree_asset_memory(world.linker()).mesh : AnimAssetClassMemory{};
+    perf::FrameTimers boot{};
+    const auto begin_load = us();
+    {
+        perf::TickTimers scope(timers ? &boot : nullptr);
+        if (!session.load_characters(error)) return fail("characters");
+    }
+    if (timers) {
+        const double elapsed = us() - begin_load;
+        const auto after = animtree_asset_memory(world.linker()).mesh;
+        std::fprintf(stderr, "characters_us=%.2f mesh_us=%u decoded_meshes=%zu decoded_bytes=%zu\n",
+                     elapsed, boot.mesh, after.decoded - before.decoded, after.decoded_bytes - before.decoded_bytes);
+    }
     const bool check = std::getenv("ME_CHECK_BINDINGS") != nullptr;
     std::vector<SceneBinding> bindings;
     SceneBindingPlan plan({});
@@ -165,20 +180,27 @@ int main(int argc, char** argv) {
     if (report && !out) return fail("script profile");
     script_profile::Session scripts(out.get());
     perf::exclusive_on = bool(out);
+    me_path_slow = std::getenv("ME_PATH_SLOW");
+    teleport_full = std::getenv("ME_TELEPORT_FULL");
     const bool copy = std::getenv("ME_SKIN_COPY");
     if (std::getenv("ME_TICK_ALL")) world.filter_static_ticks(false);
     if (std::getenv("ME_PROP_FULL")) ch.cache_prop_bounds(false);
     FramePipeline render(!std::getenv("ME_SERIAL_LANES") && !std::getenv("ME_SNAPSHOT_SERIAL"));
     int frame = 0;
-    std::puts("frame,tick_us,bind_us,capture_us,skin_us,skinned,uploaded,movers,hash");
+    std::printf("frame,tick_us,bind_us,capture_us,skin_us,skinned,uploaded,movers,hash%s\n",
+                timers ? ",path,walk,destination,factory,mesh,music,bound,full,lane_wait,miss" : "");
     while (frame < limit) {
         float dt = 1.f / 30;
         if (!input.input.poll(pad, [&](Pad* p, int) { return int(tape.next(*p, dt)); })) break;
         if (argc == 7 && audio_instance()) audio_instance()->set_trace(true);
         auto sample = input.gameplay(dt, false, false, &profile);
         auto& slot = slots[frame & 1];
+        FrameRecord cost{};
         const double start = us();
-        if (!session.tick_pad(sample)) return fail("tick");
+        {
+            perf::TickTimers scope(timers ? &cost.timers : nullptr);
+            if (!session.tick_pad(sample)) return fail("tick");
+        }
         const double tick = us();
         if (check && frame == limit / 2 && !bindings.empty()) {
             // Simulate replacing the draw list mid-route. The render lane
@@ -187,7 +209,6 @@ int main(int argc, char** argv) {
             if (plan.sync_bound(world, &session.story().streaming->state()))
                 return fail("expected binding miss");
         }
-        FrameRecord cost{};
         const auto* snapshot = session.capture_snapshot(plan, render, error, &cost);
         if (!snapshot) return fail("capture");
         const auto& states = *snapshot;
@@ -261,9 +282,15 @@ int main(int argc, char** argv) {
         mix(&pos, 12);
         mix(&vel, 12);
         mix(&steps, 8);
-        std::printf("%d,%.2f,%.2f,%.2f,%.2f,%zu,%zu,%zu,%016llx\n", ++frame, tick - start,
+        std::printf("%d,%.2f,%.2f,%.2f,%.2f,%zu,%zu,%zu,%016llx", ++frame, tick - start,
                     bound - tick, captured - bound, end - skin, ch.last_npc_skin_vertices(),
                     ch.last_npc_upload_vertices(), movers, static_cast<unsigned long long>(hash));
+        if (timers) {
+            const auto& t = cost.timers;
+            std::printf(",%u,%u,%u,%u,%u,%u,%u,%u,%u,%d", t.path, t.walk, t.destination, t.factory,
+                        t.mesh, t.music, t.bound, t.full, t.lane_wait, int(bool(cost.flags & FrameProbe::BoundMiss)));
+        }
+        std::putchar('\n');
     }
     perf::exclusive_on = false;
     if (!scripts.finish()) return fail("profile write");

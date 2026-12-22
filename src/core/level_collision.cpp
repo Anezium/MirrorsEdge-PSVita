@@ -1090,6 +1090,7 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
             if (!projections_) projections_ = std::make_unique<alc3::ProjectionCache>();
             for (size_t i = 0; i < win->used; ++i) {
                 const auto& r = win->ranges[i];
+                projections_->level = r.level;
                 visit(*levels_[r.level].geometry, r.base, win->indices.data() + r.first, r.count);
             }
             return best;
