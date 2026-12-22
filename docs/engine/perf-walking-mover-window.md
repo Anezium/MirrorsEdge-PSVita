@@ -43,9 +43,16 @@ the callback. The live ALC3 mover test missed the door when forced to reuse a di
 Both pass, as does the equal-rank and nested-filter test.
 
 ## Gain
-Host Apple Silicon, process instructions including replay logging over frames 7000?7050, one
+Host Apple Silicon, process instructions including replay logging over frames 7000 through 7050, one
 pass. Flight fell from 1,085,007,845 to 1,070,918,215 and Office from 948,013,809 to
 938,005,989. Vita timing is pending.
+
+Private counters on the subsequent skeletal trace replay found 6,028 to 3,886
+mover visits and 3,491 to 2,246 pose reads per tick outside the climb in E3
+(1,677 ticks). In the climb (37 ticks at x 4100 to 4250, y 2000 to 2520,
+z 13000 to 13420) visits fell from 8,093 to 4,710 and pose reads from
+4,688 to 2,719. Renewing after wall and bump events accounted for 477
+of the remaining pose reads per tick there.
 
 ## Limits and reuse
 Cook the new core once. Compare the same Office climb with and without mover_slow.flag in

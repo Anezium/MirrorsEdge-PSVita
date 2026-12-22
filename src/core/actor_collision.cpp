@@ -3296,9 +3296,9 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
 #ifndef __vita__
     if (reject) {
         struct Audit {
-            size_t rejected = 0, differences = 0;
+            unsigned long long rejected = 0, differences = 0;
             ~Audit() {
-                std::fprintf(stderr, "ME_CHECK_SKEL rejected=%zu differences=%zu\n", rejected, differences);
+                std::fprintf(stderr, "ME_CHECK_SKEL rejected=%llu differences=%llu\n", rejected, differences);
             }
         };
         static Audit audit;

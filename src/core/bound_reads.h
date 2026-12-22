@@ -20,9 +20,9 @@ inline bool checking() {
 
 inline void compare(const char* name, bool equal) {
     struct Audit {
-        size_t reads = 0, differences = 0;
+        unsigned long long reads = 0, differences = 0;
         ~Audit() {
-            std::fprintf(stderr, "ME_CHECK_NAMES reads=%zu differences=%zu\n", reads, differences);
+            std::fprintf(stderr, "ME_CHECK_NAMES reads=%llu differences=%llu\n", reads, differences);
         }
     };
     static Audit audit;

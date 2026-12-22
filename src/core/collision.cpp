@@ -2422,9 +2422,9 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         static const bool check = std::getenv("ME_CHECK_MOVERS") != nullptr;
         if (check && cache && !build) {
             struct Audit {
-                size_t poses = 0, casts = 0, misses = 0;
+                unsigned long long poses = 0, casts = 0, misses = 0;
                 ~Audit() {
-                    std::fprintf(stderr, "ME_CHECK_MOVERS casts=%zu poses=%zu differences=%zu\n",
+                    std::fprintf(stderr, "ME_CHECK_MOVERS casts=%llu poses=%llu differences=%llu\n",
                                  casts, poses, misses);
                 }
             };
