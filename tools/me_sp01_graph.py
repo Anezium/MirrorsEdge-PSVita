@@ -44,7 +44,7 @@ def strings(data):
 
 
 class Graph:
-    def __init__(self, path):
+    def __init__(self, path, strict=True):
         self.name = path.stem
         self.pkg = read_package(path)
         self.kind = {i: self.pkg.class_name(e) for i, e in enumerate(self.pkg.exports, 1)}
@@ -64,8 +64,9 @@ class Graph:
                        for i in objects(self.nodes[world]["StreamingLevels"])}
         self.descriptors = {i: self.name_of(self.nodes[i]["PackageName"])
                             for i in self.of_type("LevelStreamingKismet")}
-        check(set(self.levels.values()) == set(self.descriptors.values()),
-              "unaccounted streaming package")
+        # Levels that WorldInfo lists and no descriptor names, or the reverse.
+        self.unaccounted = sorted(set(self.levels.values()) ^ set(self.descriptors.values()))
+        check(not strict or not self.unaccounted, "unaccounted streaming package")
         self.incoming = defaultdict(list)
         for i, node in self.nodes.items():
             for output in self.structs(node.get("OutputLinks")):
