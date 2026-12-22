@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "deploy"))
@@ -114,6 +115,16 @@ class Deploy(unittest.TestCase):
         self.ftp.writes.clear()
         self.install()
         self.assertFalse([w for w in self.ftp.writes if not w.rpartition("/")[2].startswith("build.")])
+
+    def test_a_size_that_lags_is_not_a_short_write(self):
+        self.release()
+        real, asked = self.ftp.size, []
+        self.ftp.size = lambda path: asked.append(path) or real(path) - (asked.count(path) < 3)
+        with unittest.mock.patch("time.sleep"):
+            self.install()
+            self.ftp.size = lambda path: real(path) - 1
+            with self.assertRaises(release.Refused):
+                self.console().put("short.txt", b"data")
 
     def test_adopt_reads_every_file_and_sends_none(self):
         self.release()

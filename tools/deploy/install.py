@@ -103,8 +103,13 @@ class Console:
         self.ensure(parent)
         self.ftp.storbinary("STOR " + self.path(name), io.BytesIO(data), blocksize=65536)
         self.folder(parent)[last] = len(data)
-        if self.ftp.size(self.path(name)) != len(data):
-            raise Refused(f"{name}: short write")
+        # The server answers before the file is closed: the size may lag for a moment.
+        for wait in (0, .5, 1, 2, 4, None):
+            if self.ftp.size(self.path(name)) == len(data):
+                return
+            if wait is None:
+                raise Refused(f"{name}: short write")
+            time.sleep(wait)
 
     def delete(self, name):
         if self.size(name) is not None:
