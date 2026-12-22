@@ -121,6 +121,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
     const bool capture = draws.enabled() || limit.enabled();
     if (std::getenv("ME_SPLIT_SKIN")) game.characters().skin_layout(SkinLayout::Split);
+    if (std::getenv("ME_FULL_MESHES")) game.characters().full_meshes(true);
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     MappedStreams streams;

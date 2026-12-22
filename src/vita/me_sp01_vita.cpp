@@ -569,6 +569,10 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
             weapon_assets_.push_back(asset);
         }
     }
+    std::vector<std::string> files;
+    for (const auto& rig : npc_rigs_) files.push_back(dir + "/" + rig.mesh_file);
+    for (auto* asset : weapon_assets_) files.push_back(me_weapon_file(asset, dir));
+    if (!load_levels(files, error)) return false;
 
     bind_npcs(w, true);
     auto* component = first_person(w);
@@ -588,6 +592,63 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     }
     workers_ = std::make_unique<SkinWorkers>(2);
     return true;
+}
+
+// A cooked mesh says how many levels the package holds. Packs from before the
+// levels say none. A level that is announced and absent is an error.
+bool Sp01VitaCharacters::load_levels(const std::vector<std::string>& files, std::string& error) {
+    levels_.assign(files.size(), {});
+    for (size_t i = 0; i < files.size() && !full_meshes_; ++i) {
+        const int count = npcs[i].levels;
+        if (count > 1) levels_[i].first = int(npcs.size());
+        for (int level = 1; level < count; ++level) {
+            const auto file = alice_level_file(files[i], level);
+            auto& mesh = npcs.emplace_back();
+            if (!load_alice_mesh(file, &mesh, &error, BindNormals::Authored, skin_layout_)) return false;
+            const auto& full = npcs[i];
+            // One pose drives every level, and a row has room for the detailed one.
+            if (mesh.level != level || mesh.levels != count || mesh.vertices.size() > full.vertices.size() ||
+                !std::equal(mesh.bones.begin(), mesh.bones.end(), full.bones.begin(), full.bones.end(),
+                            [](const AliceBone& a, const AliceBone& b) {
+                                return a.name == b.name && a.parent == b.parent &&
+                                       !std::memcmp(&a.inv_bind, &b.inv_bind, sizeof a.inv_bind);
+                            })) {
+                error = "not a level of its mesh: " + file;
+                return false;
+            }
+            levels_[i].rules.push_back(mesh.rule);
+        }
+    }
+    return true;
+}
+
+// The bounds of USkeletalMeshComponent (PC 0x00d1fb60).
+void Sp01VitaCharacters::measure(World& w, Level& level, Object* component, int mesh,
+                                 const std::vector<BoneXform>& pose, const Mat4& placement) const {
+    if (level.component != component) level = {}, level.component = component;
+    if (levels_[size_t(mesh)].first < 0) return;
+    auto* asset = w.get_object(component_mesh(w, component), "BoundsPreviewAsset");
+    if (!asset) asset = w.get_object(component, "PhysicsAsset");
+    if (level.physics.asset() != asset) level.physics.read(asset, npcs[size_t(mesh)]);
+    if (!level.physics.bounds(pose, placement, &level.bounds))
+        level.bounds = me_mesh_bounds(npcs[size_t(mesh)], pose, placement);
+}
+
+bool Sp01VitaCharacters::choose_level(Level& level, int mesh) const {
+    const auto& rules = levels_[size_t(mesh)].rules;
+    if (!rules.empty() && !(level.bounds.radius > 0)) return false;  // no pose yet, nothing is drawn
+    const int next = rules.empty() || !(level_view_.screen > 0) ? 0 :
+        me_choose_level(me_level_size(level.bounds, level_view_), level.drawn, rules.data(), int(rules.size()));
+    const bool changed = next != level.drawn;
+    level.drawn = next;
+    return changed;
+}
+
+int Sp01VitaCharacters::base_mesh(int mesh) const {
+    for (size_t i = 0; i < levels_.size(); ++i)
+        if (levels_[i].first >= 0 && mesh >= levels_[i].first && mesh < levels_[i].first + int(levels_[i].rules.size()))
+            return int(i);
+    return mesh;
 }
 
 // cast.list names the cooked mesh of every cinematic actor of the chapter:
@@ -793,6 +854,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     PlayerCameraPOV view;
     const bool camera = player && player->camera_pov(&view);
     Frustum frustum{};
+    level_view_ = {};
     if (camera) {
         Camera eye;
         // Use the prologue sky distance. A near-plane change must not
@@ -801,6 +863,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         eye.zfar = 1000000.f;
         camera_set_view(eye, view.location, view.rotation, view.fov, 960.f / 544.f);
         frustum = frustum_from_camera(eye, 960.f / 544.f);
+        level_view_ = LevelView::from(eye, 544.f);
     }
     std::array<bool, kMaxLiveNpcs> due{};
     std::array<const MeMatineeActor*, kMaxLiveNpcs> staged{};
@@ -963,6 +1026,25 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         runtime.needs_refresh = false;
         runtime.pose_serial = ++pose_serial_;
         runtime.next_capture = now + (row.distance_sq <= kSp01NpcMidSq ? 1.0 / 15 : 1.0 / 8);
+        runtime.gun_serial = runtime.pose_serial;
+        runtime.relevel = false;
+        if (levels_[size_t(row.mesh)].first >= 0) {
+            level_pose_ = runtime.pose;
+            for (size_t bone = 0; !runtime.component_pose && bone < level_pose_.size(); ++bone)
+                if (cooked.bones[bone].parent >= 0)
+                    level_pose_[bone] = xform_mul(level_pose_[size_t(cooked.bones[bone].parent)], level_pose_[bone]);
+            measure(w, runtime.body, row.component, row.mesh, level_pose_, row.placement);
+        }
+    }
+    for (size_t i = 0; i < live_npcs_.size(); ++i) {
+        auto& row = live_npcs_[i];
+        auto& runtime = npc_runtime_[i];
+        if (!row.visible) continue;
+        if (choose_level(runtime.body, row.mesh) && !runtime.selected) {
+            runtime.pose_serial = ++pose_serial_;
+            runtime.relevel = true;
+        }
+        row.level = runtime.body.drawn;
     }
     if (cost) cost->guards = lap();
     capture_props(w, camera ? &frustum : nullptr, anchor);
@@ -990,14 +1072,21 @@ void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
         const auto& row = live_npcs_[i];
         auto& runtime = npc_runtime_[i];
         if (!row.visible || !runtime.component_pose || !row.component || row.matinee) continue;
-        bind(index, runtime.weapon, row.component, row.placement, runtime.selected, runtime.pose_serial);
-        if (weapons_[index].pose) ++index;
+        bind(index, runtime.weapon, row.component, row.placement, runtime.selected, runtime.gun_serial);
+        auto& draw = weapons_[index];
+        if (!draw.pose) continue;
+        if (runtime.selected)
+            measure(w, runtime.gun, draw.pose->component(), draw.mesh, draw.pose->pose, draw.pose->placement);
+        if (choose_level(runtime.gun, draw.mesh) && !runtime.selected) draw.serial = runtime.gun_serial = ++pose_serial_;
+        draw.mesh = level_mesh(draw.mesh, runtime.gun.drawn);
+        ++index;
     }
 }
 
 int Sp01VitaCharacters::draw_mesh(size_t slot) const {
     if (slot < kMaxLiveNpcs)
-        return slot < live_npcs_.size() && live_npcs_[slot].visible ? live_npcs_[slot].mesh : -1;
+        return slot < live_npcs_.size() && live_npcs_[slot].visible
+            ? level_mesh(live_npcs_[slot].mesh, live_npcs_[slot].level) : -1;
     if (slot < kFirstProp) return weapons_[slot - kPlayerWeapon].mesh;
     return slot < kMaxDraws ? prop_draws_[slot - kFirstProp].mesh : -1;
 }
@@ -1005,7 +1094,7 @@ int Sp01VitaCharacters::draw_mesh(size_t slot) const {
 std::vector<size_t> Sp01VitaCharacters::draw_capacities() const {
     if (npcs.empty()) return {};
     size_t body = 0, weapon = 0, prop = 0;
-    for (size_t i = 0; i < npcs.size(); ++i) {
+    for (size_t i = 0; i < levels_.size(); ++i) {  // no level is larger than its detailed mesh
         auto& size = i >= npc_rigs_.size() ? weapon : npc_rigs_[i].kind == Sp01NpcMeshKind::Prop ? prop : body;
         size = std::max(size, npcs[i].vertices.size());
     }
@@ -1039,7 +1128,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     const SkinPalette* const player = lines ? &bones_ : nullptr;
     segments[count++] = {&upper, &palette_, &normals_, arms, nullptr, player};
     segments[count++] = {&parts[0], &palette_, &normals_, legs, nullptr, player};
-    std::array<NpcRuntime*, kNpcSkinBudget> dirty;
+    std::array<NpcRuntime*, kMaxLiveNpcs> dirty;
     size_t dirty_count = 0;
     std::array<AliceDrawVertex*, kMaxDraws> streams{};
     auto destination = [&](size_t i, uint64_t pose) {
@@ -1052,7 +1141,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         Sp01LiveNpc& row = live_npcs_[i];
         if (!row.visible) continue;
         if (row.mesh < 0 || size_t(row.mesh) >= npcs.size() || i >= npc_runtime_.size()) return false;
-        AliceMesh& mesh = npcs[size_t(row.mesh)];
+        AliceMesh& mesh = npcs[size_t(level_mesh(row.mesh, row.level))];
         NpcRuntime& runtime = npc_runtime_[i];
         if (runtime.pose.empty() || runtime.pose_serial == 0) continue;
         ++last_npc_bodies_;
@@ -1062,14 +1151,15 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         }
         const bool update = runtime.selected && runtime.skinned_serial != runtime.pose_serial;
         if (lines && !update && runtime.bones.bones.size() != mesh.bones.size()) return false;
-        auto* out = destination(i, update ? 0 : runtime.skinned_serial);
+        const bool relevel = !update && runtime.relevel;
+        auto* out = destination(i, update || relevel ? 0 : runtime.skinned_serial);
         if (!out) return false;
-        if (retained && !update && runtime.skinned_serial &&
+        if (retained && !update && !relevel && runtime.skinned_serial &&
             retained->rows[i].output == out && retained->rows[i].serial == runtime.skinned_serial) continue;
         last_npc_upload_vertices_ += mesh.vertices.size();
         // Without a CPU copy, a pose that needs another stream is skinned
         // again from the bones it was first skinned with.
-        if (update || lines) last_npc_skin_vertices_ += mesh.vertices.size();
+        if (update || relevel || lines) last_npc_skin_vertices_ += mesh.vertices.size();
         if (update) {
             const auto bone_matrix = [&](size_t bone) {
                 return mat4_mul(row.placement, mat4_mul(mat4_from_xform(runtime.pose[bone]), mesh.bones[bone].inv_bind));
@@ -1086,11 +1176,11 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
                 if (lines) runtime.bones.build(palette);
                 else me_skin::normal_palette(palette, runtime.normals);
             }
-            dirty[dirty_count++] = &runtime;
         }
+        if (update || relevel) dirty[dirty_count++] = &runtime;
         if (lines) {
             segments[count++] = {&mesh, nullptr, nullptr, out, nullptr, &runtime.bones};
-        } else if (update) {
+        } else if (update || relevel) {
             segments[count++] = {&mesh, &runtime.palette, &runtime.normals, out, runtime.cached.data()};
         } else {
             segments[count++] = {&mesh, nullptr, nullptr, out, runtime.cached.data()};
@@ -1139,7 +1229,10 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     }
     Sp01SkinBatch batch{segments.data(), count};
     batch.run(*workers_, beside);
-    for (size_t i = 0; i < dirty_count; ++i) dirty[i]->skinned_serial = dirty[i]->pose_serial;
+    for (size_t i = 0; i < dirty_count; ++i) {
+        dirty[i]->skinned_serial = dirty[i]->pose_serial;
+        dirty[i]->relevel = false;
+    }
     // Publish only after both lanes have written the entire row. A
     // retained GPU hit can still refer to an older CPU cache occupant.
     for (size_t i = kPlayerWeapon + 1; !lines && !alternate && i < guns; ++i) {

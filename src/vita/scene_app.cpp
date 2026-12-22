@@ -690,7 +690,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                         if (mesh >= 0) {
                             const auto* prop = sp01_cast.prop_component(i);
                             if (sp01_npc_meshes[i] != mesh || sp01_props[i] != prop) {
-                                renderer.set_npc_dynamic_mesh(i, mesh);
+                                const bool same = sp01_npc_meshes[i] >= 0 && sp01_props[i] == prop &&
+                                    sp01_cast.base_mesh(sp01_npc_meshes[i]) == sp01_cast.base_mesh(mesh);
+                                renderer.set_npc_dynamic_mesh(i, mesh, same);
                                 sp01_npc_meshes[i] = mesh;
                                 sp01_props[i] = prop;
                             }

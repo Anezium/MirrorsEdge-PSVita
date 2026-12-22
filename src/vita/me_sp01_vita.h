@@ -18,6 +18,7 @@
 #include "vita/me_audio_bridge.h"
 #include "vita/me_aircraft.h"
 #include "vita/me_characters.h"
+#include "vita/me_mesh_level.h"
 #include "vita/npc_cull.h"
 
 namespace amr::vita {
@@ -130,6 +131,7 @@ struct Sp01LiveNpc {
     bool live_pose = false;
     bool fallback_pose = false;
     bool matinee = false;
+    int level = 0;  // of `mesh`, as the distance asks
 };
 
 // SP01 first-person and NPC rig capture. Faith remains required once load() is
@@ -155,7 +157,11 @@ public:
     // CPU copy of every skinned body. Both layouts give the same picture.
     void skin_layout(SkinLayout layout) { skin_layout_ = layout; }
     SkinLayout skin_layout() const { return skin_layout_; }
+    // Before load(). Never read the lighter levels: every body keeps its detailed mesh.
+    void full_meshes(bool enabled) { full_meshes_ = enabled; }
     int draw_mesh(size_t slot) const;
+    // The detailed mesh that `mesh`, as given by draw_mesh, is a level of.
+    int base_mesh(int mesh) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
     const Object* prop_component(size_t slot) const;
     // Bots and cinematic actors with a mesh that this pack cannot draw, one line each.
@@ -205,7 +211,8 @@ public:
     std::vector<uint8_t> visible;
 
 private:
-    friend struct Sp01SkinPoses;  // tools/me_route_draws.h records the palettes
+    friend struct Sp01SkinPoses;  // tools/me_route_draws.h records the palettes and the levels
+    friend struct Sp01LevelTrace;
     struct NpcRig {
         Sp01NpcMeshKind kind;
         std::string mesh_file;
@@ -214,6 +221,14 @@ private:
         bool has_anim = false;
         int glass_bone = -1;
         NpcSphere bounds;  // bind pose, props only
+    };
+    // Bounds of what is drawn and its level. A pose that waits for its turn
+    // keeps its bounds, and still changes level when the camera moves.
+    struct Level {
+        const Object* component = nullptr;
+        MePhysicsBounds physics;
+        NpcSphere bounds;
+        int drawn = 0;
     };
     struct NpcRuntime {
         std::vector<BoneXform> pose;
@@ -228,6 +243,9 @@ private:
         bool selected = false;
         bool needs_refresh = true;
         bool component_pose = false;
+        Level body, gun;
+        uint64_t gun_serial = 0;
+        bool relevel = false;  // the same bones move another level
     };
 
     struct WeaponDraw {
@@ -244,6 +262,21 @@ private:
     std::vector<Object*> weapon_assets_;
     std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};
     void capture_weapons(World& w, Object* player_mesh);
+
+    // npcs holds the rigs, the weapons, then the lighter levels of both.
+    struct MeshLevels {
+        int first = -1;  // level 1
+        std::vector<AliceLevelRule> rules;
+    };
+    std::vector<MeshLevels> levels_;
+    LevelView level_view_;
+    std::vector<BoneXform> level_pose_;
+    bool full_meshes_ = false;
+    bool load_levels(const std::vector<std::string>& files, std::string& error);
+    int level_mesh(int mesh, int level) const { return level ? levels_[size_t(mesh)].first + level - 1 : mesh; }
+    void measure(World& w, Level& level, Object* component, int mesh, const std::vector<BoneXform>& pose,
+                 const Mat4& placement) const;
+    bool choose_level(Level& level, int mesh) const;
 
     // One line of cast.list. No Matinee moves a placed actor: it loops its
     // own clip, and the mesh import basis comes from the list.

@@ -79,6 +79,7 @@ int main(int argc, char** argv) {
     perf::FrameTimers boot{};
     const auto begin_load = us();
     if (std::getenv("ME_SPLIT_SKIN")) session.characters().skin_layout(SkinLayout::Split);
+    if (std::getenv("ME_FULL_MESHES")) session.characters().full_meshes(true);
     {
         perf::TickTimers scope(timers ? &boot : nullptr);
         if (!session.load_characters(error)) return fail("characters");

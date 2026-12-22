@@ -28,6 +28,7 @@ Read the flags once at the data root next to `quality30.flag`. The boot log alwa
 | `snapshot_serial.flag` | Run only the mover checks inline. Rendering stays threaded unless serial_lanes is also set. |
 | `split_skin.flag` | Restore the 52-byte vertex, its kernel and the CPU copies of [the skin](perf-skin-lines.md). |
 | `serial_list.flag` | Build [the scenery list](perf-scenery-list-lane.md) after the skin, on the render thread. |
+| `full_meshes.flag` | Draw every guard with its detailed mesh, whatever [the distance](perf-pc-mesh-levels.md). |
 | `audio_low.flag` | Turns something new **on**: [mix the sound below the threads that draw](perf-audio-mix-below-skin.md). |
 
 The two-way property cache has no switch. Compare the builds before and after aaf30ed8 to isolate it.

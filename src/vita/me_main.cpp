@@ -60,7 +60,7 @@ struct Experiments {
     bool fall_frame;
     bool edge_evade;
     bool scene_blocks;
-    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, audio_low;
+    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, audio_low, full_meshes;
 } experiments{};
 
 // Request the maximum application clocks. ScePower rejects a 222 MHz GPU
@@ -418,6 +418,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     session.characters().cache_prop_bounds(!experiments.prop_full);
     session.characters().skin_layout(experiments.split_skin ? amr::vita::SkinLayout::Split
                                                             : amr::vita::SkinLayout::Lines);
+    session.characters().full_meshes(experiments.full_meshes);
     session.audio().mix_below_skin(experiments.audio_low);
     report(file, "Starting " + spec.persistent + "/" + spec.default_checkpoint);
     const auto start = sceKernelGetProcessTimeWide();
@@ -845,11 +846,12 @@ int main() {
         experiments.split_skin = sceIoGetstat(AMR_VITA_DATA_ROOT "/split_skin.flag", &mode_stat) == 0;
         experiments.serial_list = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_list.flag", &mode_stat) == 0;
         experiments.audio_low = sceIoGetstat(AMR_VITA_DATA_ROOT "/audio_low.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d path_slow=%d teleport_full=%d fall_frame=%d edge_evade=%d scene_blocks=%d split_skin=%d serial_list=%d audio_low=%d\n",
+        experiments.full_meshes = sceIoGetstat(AMR_VITA_DATA_ROOT "/full_meshes.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d path_slow=%d teleport_full=%d fall_frame=%d edge_evade=%d scene_blocks=%d split_skin=%d serial_list=%d audio_low=%d full_meshes=%d\n",
                      experiments.tick_all, experiments.skin_copy, experiments.prop_full,
                      experiments.serial_lanes, experiments.snapshot_serial, experiments.path_slow, experiments.teleport_full,
                      experiments.fall_frame, experiments.edge_evade, experiments.scene_blocks, experiments.split_skin,
-                     experiments.serial_list, experiments.audio_low);
+                     experiments.serial_list, experiments.audio_low, experiments.full_meshes);
         std::fflush(file);
         if (sceIoGetstat(AMR_VITA_DATA_ROOT "/quality30.flag", &mode_stat) == 0) {
             profile.perf_mode = amr::MePerfMode::Quality30;

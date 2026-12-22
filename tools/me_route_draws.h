@@ -58,6 +58,41 @@ struct Sp01SkinPoses {
     }
 };
 
+// The level of every body and weapon drawn, with what the choice was made from.
+struct Sp01LevelTrace {
+    std::ofstream out;
+    void open(const std::string& path) {
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out.open(path);
+        out << "frame\tslot\tmesh\tlevel\tdrawn_mesh\tvertices\tradius\tdepth\tsize\tphysics\tserial\n";
+    }
+    void sample(const Sp01VitaCharacters& cast, int frame) {
+        const auto row = [&](size_t slot, int mesh, const Sp01VitaCharacters::Level& level, uint64_t serial) {
+            if (cast.levels_[size_t(mesh)].first < 0 || !serial) return;
+            const auto& view = cast.level_view_;
+            const Vec3 at = level.bounds.center;
+            const float depth = (at.x-view.eye.x)*view.forward.x + (at.y-view.eye.y)*view.forward.y + (at.z-view.eye.z)*view.forward.z;
+            const int drawn = cast.draw_mesh(slot);
+            out << frame << '\t' << slot << '\t' << mesh << '\t' << level.drawn << '\t' << drawn << '\t'
+                << (drawn >= 0 ? cast.npcs[size_t(drawn)].vertices.size() : 0) << '\t' << level.bounds.radius << '\t' << depth << '\t'
+                << me_level_size(level.bounds, view) << '\t' << (level.physics.asset() ? level.physics.asset()->path() : "-") << '\t' << serial << '\n';
+        };
+        for (size_t i = 0; i < cast.live_npcs_.size(); ++i)
+            if (cast.live_npcs_[i].visible)
+                row(i, cast.live_npcs_[i].mesh, cast.npc_runtime_[i].body, cast.npc_runtime_[i].skinned_serial);
+        size_t gun = cast.kPlayerWeapon + 1;
+        for (size_t i = 0; i < cast.live_npcs_.size(); ++i) {
+            const auto& body = cast.live_npcs_[i];
+            const auto& runtime = cast.npc_runtime_[i];
+            if (!body.visible || gun >= cast.kFirstProp) continue;
+            const auto& draw = cast.weapons_[gun - cast.kPlayerWeapon];
+            if (!draw.pose || draw.pose != &runtime.weapon) continue;
+            row(gun, cast.base_mesh(draw.mesh), runtime.gun, draw.serial);
+            ++gun;
+        }
+    }
+};
+
 // Drive the same pose capture, row selection and skinning as scene_app.
 // Check independently of the cast filters. A missing rig, a hidden flag
 // or a full slot array must not remove the actor from the expected set.
@@ -68,6 +103,7 @@ class RouteDraws {
     std::vector<AliceDrawVertex*> outputs;
     std::ofstream skin;
     Sp01SkinPoses poses;
+    Sp01LevelTrace levels;
     int missing = 0, checked = 0;
     // One line per drawn row: two builds or layouts agree when the files do.
     void digest(int frame, int slot, int mesh, const std::vector<AliceDrawVertex>& row, size_t count) {
@@ -87,6 +123,7 @@ public:
         out.open(table+".draws.tsv");
         skin.exceptions(std::ios::failbit | std::ios::badbit);
         skin.open(table+".skin.tsv");
+        levels.open(table+".levels.tsv");
         skin << "frame\tslot\tmesh\tvertices\thash\n";
         out << "frame\tzone\tpawn\tx\ty\tz\tslot\tmesh\tserial\tlevel_visible\thidden\tskeletal_mesh\tresult\n";
     }
@@ -106,6 +143,7 @@ public:
         if (!cast.skin_multi(arms.data(),legs.data(),outputs.data(),outputs.size()))
             throw std::runtime_error("draw audit failed to skin cast");
         poses.sample(cast);
+        levels.sample(cast,frame);
         digest(frame,-2,0,arms,arms.size());
         digest(frame,-1,0,legs,legs.size());
         for (size_t i = 0; i < buffers.size(); ++i)

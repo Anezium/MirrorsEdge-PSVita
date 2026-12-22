@@ -183,7 +183,8 @@ endif()
 # Render-only workers are also linked by the real-data host proof/benchmark.
 set(AMR_SKIN_WORKERS 3 CACHE STRING "Skin participants including main (1..3)")
 add_library(amr_skin STATIC src/vita/skin_workers.cpp)
-target_sources(amr_skin PRIVATE src/vita/frame_pipeline.cpp src/vita/frame_probe.cpp src/vita/skin_kernel.cpp)
+target_sources(amr_skin PRIVATE src/vita/frame_pipeline.cpp src/vita/frame_probe.cpp src/vita/skin_kernel.cpp
+               src/vita/me_mesh_level.cpp)
 target_link_libraries(amr_skin PUBLIC amr_core)
 target_compile_definitions(amr_skin PUBLIC AMR_SKIN_WORKERS=${AMR_SKIN_WORKERS})
 if(AMR_VITA)
@@ -519,6 +520,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_skin_neon.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_skin_perf.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_level_file.cpp src/host/vsk_write.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_mesh_level.cpp)
   target_compile_definitions(amr_unit_tests PRIVATE
     AMR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_qualification.cpp)
@@ -781,6 +783,8 @@ else()
   target_link_libraries(me_pad_bench PRIVATE amr_core amr_skin Threads::Threads)
   add_executable(skin_kernel_proof EXCLUDE_FROM_ALL tools/skin_kernel_proof.cpp)
   target_link_libraries(skin_kernel_proof PRIVATE amr_core amr_skin)
+  add_executable(me_level_pictures EXCLUDE_FROM_ALL tools/me_level_pictures.cpp src/vita/camera.cpp)
+  target_link_libraries(me_level_pictures PRIVATE amr_core amr_skin)
 
   # Includes the host port stub and the production SP01 adapter used by
   # the bank tests. Keep focused sanitizer builds independent of the suite.

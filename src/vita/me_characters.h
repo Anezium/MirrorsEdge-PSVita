@@ -28,6 +28,7 @@ struct MeWeaponPose {
     SkinPalette bones;  // instead of the two above when the mesh has lines
     Object* capture(World& world, Object* body, bool local, const Mat4& basis, bool refresh = true);
     void prepare(const AliceMesh& mesh);
+    Object* component() const { return component_; }
 private:
     Object* component_ = nullptr;
     Object* asset_ = nullptr;
