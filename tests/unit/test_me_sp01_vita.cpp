@@ -3140,6 +3140,55 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
 
 namespace {
 
+// Names of the voice waves that play, from the mixer events.
+struct Voices {
+    AudioRuntime& audio;
+    std::map<uint32_t, std::string> live;
+    explicit Voices(Sp01VitaSession& session) : audio(*audio_instance(*session.runtime().vm)) {
+        audio.set_voice_observer([this](const AudioMixer::Event& e) {
+            if (e.kind != AudioMixer::Event::Kind::Start) live.erase(e.instance);
+            else if (e.wave.find("A_VO") != e.wave.npos) live[e.instance] = e.wave;
+            if (std::getenv("AMR_TRACE_VOICES") && e.wave.find("A_VO") != e.wave.npos)
+                std::printf("voice f%d kind=%d i%u %s\n", audio.world().frame(), int(e.kind), e.instance, e.wave.c_str());
+        });
+    }
+    ~Voices() { audio.set_voice_observer({}); }
+    bool has(const char* part) const {
+        return std::any_of(live.begin(), live.end(), [&](const auto& v) { return v.second.find(part) != std::string::npos; });
+    }
+};
+
+}  // namespace
+
+// Kismet plays the dialogue of the intro next to its Matinee. PC 0x011c3910 fades it in half a
+// second when the player skips, and the subtitle goes with the voice.
+TEST(me_flight_skip_ends_the_voices_and_subtitles) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    Sp01VitaOptions opt;
+    opt.chapter = "SP01b";
+    opt.language = "FRA";
+    opt.root = data;
+    opt.stage = stage;
+    std::string why;
+    if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why))
+        throw std::runtime_error(why);
+    Voices voices(session);
+    const auto& text = session.hud()->state().subtitle;
+    int now = 0;
+    for (; now < 1200 && (!voices.has("SP01_2_1_1_Faith") || text.empty()); ++now) idle_tick(session, now);
+    CHECK(voices.has("SP01_2_1_1_Faith") && !text.empty());
+    session.press_hud(MeHudKey::Select);
+    idle_tick(session, now);
+    CHECK(voices.has("SP01_2_1_1_Faith"));  // a fade, not a cut
+    for (int i = 0; i < 17; ++i) idle_tick(session, now);
+    CHECK(!voices.has("SP01_2_1_1_Faith") && !voices.has("SP01_2_1_2_Merc"));
+    CHECK(text.empty());
+}
+
+namespace {
+
 // The lift at the end of the rooftops of Flight, Escape_R1-St1_Spt. The poses
 // and ticks are those of the PC tapes of docs/engine/rule-script-level-reload.md.
 struct FlightLift {
