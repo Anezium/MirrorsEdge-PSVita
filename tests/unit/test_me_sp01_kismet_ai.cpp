@@ -2602,9 +2602,20 @@ TEST(me_sp01_kismet_ai_flight_helicopter_flies_its_air_route) {
         w.set_object(pilot, "Player", game.pawn);
         w.set_bool(w.get_object(game.pawn, "Controller"), "bGodMode", true);
         std::set<Object*> goals;
-        float top = 0.f, step = 0.f;
+        float top = 0.f, step = 0.f, lean = 0.f, off_seat = 0.f;
         int still = 0;
         Vec3 last = w.get_vec(heli, "Location");
+        // The crew sits in the doors: a fixed place and yaw in the frame of the aircraft.
+        std::vector<std::pair<Object*, Vec3>> crew;
+        std::vector<int> yaws;
+        for (int i = 0; i < 2; ++i) {
+            auto* gunner = apt::property(heli, "Seats").element(i).field("StoragePawn").object();
+            CHECK(w.is_live(gunner) && w.get_object(gunner, "Base") == heli);
+            if (!w.is_live(gunner)) return;
+            crew.push_back({gunner, w.get_vec(gunner, "RelativeLocation")});
+            yaws.push_back(w.get_rot(gunner, "RelativeRotation").yaw);
+        }
+        CHECK(std::abs(std::abs(int16_t(yaws[0] - yaws[1])) - 0x8000) < 0x2000);
         for (int i = 0; i < 900; ++i) {
             w.set_vec(game.pawn, "Location", i >= 10 && i < 15 ? open : roof);
             CHECK(session.tick(pad));
@@ -2614,6 +2625,17 @@ TEST(me_sp01_kismet_ai_flight_helicopter_flies_its_air_route) {
             step = std::max(step, gap(at, last));
             top = std::max(top, gap(w.get_vec(heli, "Velocity"), {}));
             last = at;
+            const Rot3 pose = w.get_rot(heli, "Rotation");
+            lean = std::max(lean, float(std::abs(int16_t(pose.roll)) + std::abs(int16_t(pose.pitch))));
+            for (size_t k = 0; k < crew.size(); ++k) {
+                const auto turn = quat_from_rot(pose);
+                const Vec3 arm = quat_rotate(turn, crew[k].second);
+                off_seat = std::max(off_seat, gap(w.get_vec(crew[k].first, "Location"),
+                                                  {at.x + arm.x, at.y + arm.y, at.z + arm.z}));
+                const Vec3 looks = quat_rotate(quat_from_rot(w.get_rot(crew[k].first, "Rotation")), {1, 0, 0});
+                const Vec3 door = quat_rotate(turn, quat_rotate(quat_from_rot({0, yaws[k], 0}), {1, 0, 0}));
+                CHECK(gap(looks, door) < .01f);
+            }
             if (auto* goal = w.get_object(pilot, "BestAttackNode"))
                 if (gap(at, w.get_vec(goal, "Location")) < 1000.f) goals.insert(goal);
         }
@@ -2622,6 +2644,8 @@ TEST(me_sp01_kismet_ai_flight_helicopter_flies_its_air_route) {
         CHECK(still <= 11);
         CHECK(top > 400.f && top <= 2050.f);
         CHECK(step < 2050.f / 30 + 1.f);
+        CHECK(lean > 1000.f);
+        CHECK(off_seat < .5f);
         CHECK(!w.native_gaps().count("TdVehicle_Helicopter.moveToward"));
     });
 }

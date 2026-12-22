@@ -854,8 +854,11 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
         if (const auto* children = object_array(actor, "Attached"); children && children->num > 0) {
             const auto* begin = static_cast<Object* const*>(children->data);
             const std::vector<Object*> based(begin, begin + children->num);
+            const bool helicopter = me_is_helicopter(world, actor);
             for (Object* child : based) {
                 if (!child || child == actor || world.get_object(child, "Base") != actor) continue;
+                // Its flight step puts the crew in place after the turn (me_helicopter.cpp).
+                if (helicopter && world.get_bool(child, "bHardAttach")) continue;
                 const Vec3 origin = world.get_vec(child, "Location");
                 far_move_actor(world, child, {origin.x + (destination.x - before.x),
                                                origin.y + (destination.y - before.y),

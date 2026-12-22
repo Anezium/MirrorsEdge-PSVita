@@ -2,7 +2,10 @@
 // TickSpecial, because Initialize puts it in PHYS_None.
 #include "me_helicopter.h"
 
+#include "actor_collision.h"
+#include "animtree.h"
 #include "natives_engine.h"
+#include "particle_image.h"
 #include "particle_source.h"
 #include "ue_math.h"
 
@@ -33,6 +36,26 @@ int32_t yaw_of(Vec3 v) {
     return out[1];
 }
 float decay(float base, float dt) { return float(std::pow(double(base), double(dt))); }
+
+// The gunners sit in the two doors: script attaches them to the body with a place and a yaw
+// (TdPawn.SetAsGunner). They turn and lean with it, and touch nothing on the way.
+void carry_crew(World& w, Object* heli) {
+    const auto attached = apt::property(heli, "Attached");
+    const int count = attached.array().num;
+    if (count <= 0) return;
+    const Vec3 at = w.get_vec(heli, "Location");
+    const Quat turn = quat_from_rot(w.get_rot(heli, "Rotation"));
+    for (int i = 0; i < count; ++i) {
+        auto* rider = attached.element(i).object();
+        if (!w.is_live(rider) || w.get_object(rider, "Base") != heli || !w.get_bool(rider, "bHardAttach")) continue;
+        w.set_vec(rider, "Location", plus(at, quat_rotate(turn, w.get_vec(rider, "RelativeLocation"))));
+        w.set_rot(rider, "Rotation",
+                  rot_from_quat(quat_mul(turn, quat_from_rot(w.get_rot(rider, "RelativeRotation")))));
+        actor_refresh_collision_components(rider);
+    }
+}
+
+void fly(World& w, Object* heli, float dt);
 }  // namespace
 
 Vec3 MeHelicopterFlight::translate(float dt) {
@@ -111,6 +134,12 @@ void MeHelicopterFlight::turn(Vec3 before, float dt) {
 }
 
 void me_tick_helicopter(World& w, Object* heli, float dt) {
+    fly(w, heli, dt);
+    if (w.is_live(heli)) carry_crew(w, heli);
+}
+
+namespace {
+void fly(World& w, Object* heli, float dt) {
     // APawn::TickSpecial counts the move timer of a pawn without physics.
     if (auto* bot = w.get_object(heli, "Controller"); bot && w.get_byte(heli, "Physics") == 0)
         w.set_float(bot, "MoveTimer", w.get_float(bot, "MoveTimer") - dt);
@@ -143,4 +172,5 @@ void me_tick_helicopter(World& w, Object* heli, float dt) {
     w.set_rot(heli, "RotationVelocity", flight.spin);
     w.set_rot(heli, "HoveringNoiceDirection", flight.noise);
 }
+}  // namespace
 }  // namespace amr
