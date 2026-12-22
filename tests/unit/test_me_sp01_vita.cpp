@@ -40,6 +40,7 @@
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/scene_app.h"
+#include "read_progress.h"
 
 using namespace amr;
 using namespace amr::vita;
@@ -2006,6 +2007,8 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     CHECK(audio->cold_waves().empty());
     CHECK(resident > 0);
     CHECK_EQ(audio->stats().requests, 0);
+    // A planned wave still on its way counts as read late on a busy machine.
+    CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
     if (!session.finish_pt2_probe(why)) throw std::runtime_error(why);
     // Only the waves of one step may be read late, all in the tick of the step.
     // The music, the ambience and every other sound were warm.
