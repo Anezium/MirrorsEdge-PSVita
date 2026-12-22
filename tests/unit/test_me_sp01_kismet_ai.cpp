@@ -2022,6 +2022,37 @@ TEST(me_sp01_kismet_ai_flight_office) {
     });
 }
 
+// GOG 41238, 01bPlaza_Tunnels, frames 68 and 169 activate these two
+// actions. At frame 300 every linked officer has completed all five setup
+// phases with the assault template and a loaded SCAR-L.
+TEST(me_sp01_kismet_ai_flight_plaza_inventory) {
+    flight_world(8, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto tunnel = [&](int id) { return flight_export(w, "Escape_St1-Plaza_Spt", id); };
+        for (int id : {5025, 5026}) {
+            auto* op = tunnel(id);
+            auto* factory = w.get_object(op, "Factory");
+            CHECK(apt::property(op, "BotTemplate").object() == w.linker().find_class("TdGame.AITemplate_Default"));
+            CHECK(!apt::property(factory, "Template").object());
+            CHECK(k.linked_object_values(op, "RecycleBot 1").empty());
+            CHECK(k.activate_input(op, 0));
+        }
+        for (int i = 0; i < 120; ++i) k.tick(1.f / 30);
+        for (int id : {5194, 5196, 5198, 5174, 5175, 5176}) {
+            auto* pawn = w.get_object(tunnel(id), "ObjValue");
+            if (!w.is_live(pawn)) throw std::runtime_error("missing Plaza assault pawn");
+            auto* ctrl = w.get_object(pawn, "Controller");
+            auto* tmpl = w.get_object(ctrl, "myTemplate");
+            auto* weapon = w.get_object(pawn, "Weapon");
+            CHECK(tmpl && tmpl->cls == w.linker().find_class("TdGame.AITemplate_Assault"));
+            CHECK_EQ(read_int_prop(w, pawn, "SetupTemplateCount"), 5);
+            CHECK(weapon && apt::type_name(weapon) == "TdWeapon_AssaultRifle_FNSCARL");
+            if (weapon) CHECK_EQ(read_int_prop(w, weapon, "AmmoCount"), 30);
+        }
+    });
+}
+
 TEST(me_sp01_kismet_ai_flight_crowds) {
     flight_world(0, [](sp01::Session& session, const GameStartup&) {
         auto& w = session.scene.world;

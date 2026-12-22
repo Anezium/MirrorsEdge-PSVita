@@ -4002,6 +4002,13 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     return done;
 }
 
+// Both the reuse check and fresh creation resolve the exact placeholder
+// class. Explicit specializations (including subclasses) stay as authored.
+static Class* td_bot_template(Linker& lk, Class* type) {
+    return type && type == lk.find_class("TdGame.AITemplate_Default")
+               ? lk.find_class("TdGame.AITemplate_Assault") : type;
+}
+
 // PC 0125B82D. A recycle link is a single-use input, including a rejected
 // candidate. Health does not determine eligibility. RecycleBot itself has
 // separate provisions for a corpse and for a living pawn with inventory.
@@ -4014,8 +4021,7 @@ Object* Kismet::take_recycle_bot(Object* op, Class*& template_class) {
     if (!var || !kprop(var, KObjValue)) return nullptr;
     auto* pawn = kobject(var, KObjValue);
     kset_object(var, KObjValue, nullptr);
-    if (template_class && template_class == lk_.find_class("TdGame.AITemplate_Default"))
-        template_class = lk_.find_class("TdGame.AITemplate_Assault");
+    template_class = td_bot_template(lk_, template_class);
     if (!template_class || !pawn || !pawn->is_a(lk_.find_class("TdGame.TdBotPawn")) ||
         !world_.is_live(pawn)) return nullptr;
     auto* ctrl = world_.get_object(pawn, "myController");
@@ -4152,13 +4158,15 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
         Object* tmpl = nullptr;
         Object* pawn = nullptr;
         if (td_ai) {
-            Object* template_class_obj = object_ref(world_, op, "BotTemplate");
-            if (!template_class_obj) template_class_obj = object_ref(world_, factory, "Template");
-            Class* template_cls = template_class_obj && template_class_obj->kind == ObjKind::Class
-                                      ? static_cast<Class*>(template_class_obj)
-                                      : nullptr;
+            auto* template_cls = class_field(op, "BotTemplate");
             pawn = take_recycle_bot(op, template_cls);
             recycled = pawn != nullptr;
+            if (!recycled) {
+                // GOG 0124b2c2..0124b325: the factory override takes priority
+                // over the action, even when there is no RecycleBot link.
+                if (auto* override_cls = class_field(factory, "Template")) template_cls = override_cls;
+                template_cls = td_bot_template(lk_, template_cls);
+            }
             tmpl = recycled ? world_.get_object(world_.get_object(pawn, "myController"), "myTemplate")
                             : object_ref(world_, factory, "LastTemplate");
             if (template_cls && (!tmpl || tmpl->cls != template_cls)) {
