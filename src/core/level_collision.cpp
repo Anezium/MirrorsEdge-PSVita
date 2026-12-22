@@ -1,3 +1,4 @@
+#include "arrival_timing.h"
 #include "activation_timing.h"
 #include "activation_bundle.h"
 #include "level_collision.h"
@@ -28,6 +29,11 @@
 
 namespace amr {
 namespace {
+size_t collision_read(void* data, size_t size, size_t count, FILE* file) {
+    ArrivalZone read(ArrivalPhase::Read);
+    return std::fread(data, size, count, file);
+}
+
 using FileVersion = LevelCollisionSourceHashes::Version;
 uint64_t wall_us() {
     return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -143,7 +149,7 @@ bool fingerprint(const std::string& path, uint64_t size, std::string& result, ui
     const auto last = size - n;
     for (auto offset : {uint64_t(0), last / 2, last}) {
         if (std::fseek(f.get(), long(offset), SEEK_SET)) return false;
-        if (std::fread(block, 1, n, f.get()) != n) return false;
+        if (collision_read(block, 1, n, f.get()) != n) return false;
         sha.update(block, n);
         bytes += n;
         if (!last) break;
@@ -274,14 +280,17 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
     if (fd<0) return false;
     auto close=[&]{sceIoClose(fd);};
     auto snapshot=[&](FileVersion& v){return sceIoGetstatByFd(fd,&info)>=0 && version_of(info,v);};
-    auto read=[&](uint8_t* b, size_t n){return int64_t(sceIoRead(fd,b,n));};
+    auto read=[&](uint8_t* b, size_t n){
+        ArrivalZone io_read(ArrivalPhase::Read);
+        return int64_t(sceIoRead(fd,b,n));
+    };
 #else
     auto* file=std::fopen(path.c_str(),"rb");
     if (!file) return false;
     auto close=[&]{std::fclose(file);};
     auto snapshot=[&](FileVersion& v){return !fstat(fileno(file),&info) && version_of(info,v);};
     auto read=[&](uint8_t* b, size_t n)->int64_t {
-        const auto count=std::fread(b,1,n,file);
+        const auto count=collision_read(b,1,n,file);
         return std::ferror(file) ? -1 : int64_t(count);
     };
 #endif
@@ -569,12 +578,12 @@ bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key) 
     std::unique_ptr<FILE, decltype(close)> f(std::fopen(path.c_str(), "rb"), close);
     uint8_t bytes[4096];
     if (!f || key.empty() || !native_little() ||
-        std::fread(bytes, 1, header_size, f.get()) != header_size ||
+        collision_read(bytes, 1, header_size, f.get()) != header_size ||
         std::memcmp(bytes, "ALC3", 4) || !alc3::valid_version(3, u32(bytes + 4)) ||
         u32(bytes + 12) != key.size()) return false;
     for (size_t i = 0; i < key.size(); i += sizeof bytes) {
         const auto n = std::min(sizeof bytes, key.size() - i);
-        if (std::fread(bytes, 1, n, f.get()) != n || std::memcmp(bytes, key.data() + i, n))
+        if (collision_read(bytes, 1, n, f.get()) != n || std::memcmp(bytes, key.data() + i, n))
             return false;
     }
     return true;
@@ -599,7 +608,7 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
     uint8_t h[header_size];
     if(!f && !image)return fail("file absent");
     if(image){if(image_bytes<header_size)return fail("image header");std::memcpy(h,image.get(),header_size);}
-    if(!native_little() || (!image && std::fread(h,1,header_size,f.get())!=header_size) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) ||
+    if(!native_little() || (!image && collision_read(h,1,header_size,f.get())!=header_size) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) ||
        !alc3::valid_version(format, u32(h+4))) return fail("header/version");
     const bool terrain = u32(h+4) == alc3::kTerrainVersion;
     const uint32_t total=u32(h+8),nk=u32(h+12),nv=u32(h+16),nt=u32(h+20),ng=u32(h+24),nn=u32(h+28);
@@ -623,7 +632,7 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
         b=level_block_.get();std::memcpy(b,h,header_size);
         for(size_t at=image_bytes ? total : header_size;at<total;) {
             size_t count=std::min(size_t(total)-at,size_t(64*1024));
-            if(std::fread(b+at,1,count,f.get())!=count)return fail("truncated payload");at+=count;
+            if(collision_read(b+at,1,count,f.get())!=count)return fail("truncated payload");at+=count;
         }
         const uint64_t read_done=cost ? clock() : 0;
         if(cost)cost->read_allocate_us=read_done-begin;

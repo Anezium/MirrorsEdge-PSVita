@@ -1,3 +1,4 @@
+#include "arrival_timing.h"
 #include "activation_timing.h"
 #include "world.h"
 #include "script_profile.h"
@@ -814,6 +815,7 @@ void World::native_begin(Object* a) {
 }
 
 void World::route_level(Object* level) {
+    ArrivalZone callbacks(ArrivalPhase::BeginPlay);
     ActivationCounter timer(activation_timing ? &activation_timing->callbacks : nullptr);
     auto index = [&]() {
         for (size_t i = 0; i < level_routes_.size(); ++i)
@@ -907,6 +909,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         actor_classes_.clear();
         ++added;
         if (begun_play_ && !original_begin_route) {
+            ArrivalZone callbacks(ArrivalPhase::BeginPlay);
             ActivationCounter timer(activation_timing ? &activation_timing->callbacks : nullptr);
             if (particle_life_) particle_life_->begin_actor(a);
             event(a, "PreBeginPlay");
@@ -1282,7 +1285,10 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
 #ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::Kismet);
 #endif
-        kismet_tick(*this, dt);
+        {
+            ArrivalZone kismet(ArrivalPhase::Kismet);
+            kismet_tick(*this, dt);
+        }
         // Keep the attached pawn, its mesh, view and the other actors on
         // the same Matinee sample. PlayerTick needs the new base rotation.
         if (vm_.me_state && vm_.me_state->matinee_cast)
@@ -1881,6 +1887,7 @@ std::unordered_set<Object*> World::detach_level_objects(const std::unordered_set
     remove_level(removed);
     // Destroyed may have added owned objects. Notify listeners while the
     // complete graph (including every property layout) is still accessible.
+    ArrivalZone gc(ArrivalPhase::GC);
     removed = vm_.unload_objects(level_unload_candidates(removed));
     props_.clear();
     for (auto& entry : prop_of_cache_) entry = {};

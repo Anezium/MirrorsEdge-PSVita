@@ -1,3 +1,4 @@
+#include "arrival_timing.h"
 #include "package_load_context.h"
 
 #include <algorithm>
@@ -331,6 +332,7 @@ bool BodyBlob::decode_section(int index) {
         return false;
     }
     counters.read_us[index] += now() - t_read;
+    ArrivalZone decompress(ArrivalPhase::Decompress);
     const uint64_t t_decode = now();
     sec.data.resize(sec.raw_len);
     size_t at = 0;

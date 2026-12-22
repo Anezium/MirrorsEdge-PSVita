@@ -19,6 +19,7 @@
 #include "core/particle_source.h"
 #include "synthetic_package.h"
 #include "test.h"
+#include "arrival_trace.h"
 
 using namespace amr;
 using namespace amr::campaign;
@@ -830,12 +831,14 @@ void ride(sp01::Session& session, const GameStartup& game, PadSample pad, int hz
     const auto events = session.changes.size();
     int drops = 0, loads = 0, joins = 0, opens = 0, exits = 0, started = -1, joined = -1;
     session.set_action_observer([&](Object* node, int pin) {
+        amrtest::trace_action(w, node, pin);
         if (node == map_export(w, 1442) && pin == 1) ++drops;
         if (node == map_export(w, 1443) && pin == 0) ++loads;
         if (node == join && ++joins == 2) joined = w.frame();
         if (node == open) { CHECK_EQ(joins, 2); ++opens; }
         if (node == enter && pin == 1) ++exits;
     });
+    if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("button f%d\n", w.frame());
     pad.buttons = MeCross;
     CHECK(session.tick(pad));
     pad.buttons = 0;
@@ -995,6 +998,7 @@ void traverse(int hz, bool cold) try {
     CHECK_EQ(session.scene.collision.size(), after.size());
     for (const auto& level : after) CHECK(session.scene.collision.level(level));
     verify("Escape_R1_Spt");
+    amrtest::trace_arrivals(session);
     std::string why;
     if (!session.resume_checkpoint("Office", why)) throw std::runtime_error(why);
     CHECK(session.active_checkpoint() == "Office");

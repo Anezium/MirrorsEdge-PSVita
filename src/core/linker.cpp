@@ -1,3 +1,4 @@
+#include "arrival_timing.h"
 #include "linker.h"
 
 #include <algorithm>
@@ -1777,6 +1778,7 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         link.source_receipt = hash;
         link.detached = true;
         by_path_.remove(split.pinned);
+        ArrivalZone gc(ArrivalPhase::GC);
         collect_unloaded_packages({name}, removed, pkg);
         auto& native = pkg->retained_native_exports_;
         for (auto it = native.begin(); it != native.end(); ) {

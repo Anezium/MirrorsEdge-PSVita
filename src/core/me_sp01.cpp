@@ -1,3 +1,4 @@
+#include "arrival_timing.h"
 #include "me_sp01.h"
 
 #include <algorithm>
@@ -1399,6 +1400,7 @@ void Session::stream_changed(const StreamingEvent& change) {
 }
 
 void Session::prepare_arrivals(const Levels& levels) {
+    ArrivalZone instances(ArrivalPhase::Instantiate);
     attached_arrivals_.clear();
     cast_attempts_ = 0;
     auto& w = scene.world;
@@ -1428,6 +1430,7 @@ void Session::prepare_arrivals(const Levels& levels) {
               [](const Object* a, const Object* b) { return a->id < b->id; });
     instance_me_meshes(w, inherited);
     retain_story_animations(lk, levels);
+    ArrivalZone collision(ArrivalPhase::Collision);
     std::vector<PreparedCollision> images;
     for (const auto& name : levels)
         images.push_back(read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_, &providers));
@@ -1753,6 +1756,8 @@ bool Session::advance_to_playable_start(std::string& error) {
 bool Session::tick(const PadSample& pad) {
     if (streaming && streaming->aborted()) return false;
     if (!player_ || scene.world.local_player() != player_.get()) throw std::logic_error("no active player");
+    const auto first_change = changes.size();
+    ArrivalTick tick;
     if (pt2_input_ && !scene.collision.level(chapter_->input_handoff_level)) {
         input_ = std::move(*pt2_input_);
         pt2_input_.reset();
@@ -1763,6 +1768,8 @@ bool Session::tick(const PadSample& pad) {
     held_ = active ? pad.buttons : pad.buttons & MeStart;
     if (scene.world.get_bool(scene.world.world_info(), "bReloadScriptLevels") && !finish_checkpoint_reload())
         return false;
+    if (changes.size() > first_change && chapter_->id != "SP01a")
+        streaming->record_arrival(changes.back().frame, tick.finish());
     return active;
 }
 

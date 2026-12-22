@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <sstream>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -31,6 +32,7 @@
 #include "core/ue_math.h"
 #include "temp_dir.h"
 #include "test.h"
+#include "arrival_trace.h"
 #include "host/me_aircraft.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/scene_file.h"
@@ -707,6 +709,80 @@ TEST(me_sp01_vita_flight_office) {
     }
 }
 
+// Replay the same interior button as me_campaign_traverse_30 on the staged
+// adapter so the body blobs and source receipts match the other arrivals.
+TEST(me_flight_lift_arrival_accounting) {
+    const auto* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) {
+        amrtest::skip("requires the Flight stage");
+        return;
+    }
+    const auto* data = std::getenv("ME_SP01_DATA");
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaOptions opt;
+    opt.chapter = "SP01b";
+    opt.language = "FRA";
+    opt.root = data;
+    opt.stage = stage;
+    Sp01VitaSession session;
+    std::string why;
+    if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why))
+        throw std::runtime_error(why);
+    auto& story = session.story();
+    auto& w = story.scene.world;
+    if (std::getenv("AMR_TRACE_ARRIVALS"))
+        story.set_action_observer([&](Object* node, int pin) { amrtest::trace_action(w, node, pin); });
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    for (int i = 0; i < 1200 && story.active_checkpoint() == "Start"; ++i) CHECK(session.tick_pad(pad));
+    CHECK(story.active_checkpoint() == "after_intro_flight");
+    auto bridge = [&](int id) {
+        for (const auto& pkg : w.linker().packages())
+            if (pkg->name() == "Escape_Intro-Off_Spt") return w.linker().resolve(pkg.get(), id);
+        throw std::runtime_error("missing lift package");
+    };
+    auto* pc = w.local_player()->controller();
+    auto* pawn = w.get_object(pc, "Pawn");
+    auto loc = w.get_vec(bridge(2922), "Location");
+    loc.y += 50;
+    loc.z = w.get_vec(bridge(1094), "Location").z + 93.2f;
+    w.set_vec(pawn, "Location", loc);
+    w.set_rot(pawn, "Rotation", {0, -16384, 0});
+    w.set_rot(pc, "Rotation", w.get_rot(pawn, "Rotation"));
+    if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("button f%d\n", w.frame());
+    pad.buttons = MeCross;
+    CHECK(session.tick_pad(pad));
+    pad.buttons = 0;
+    for (int i = 0; i < 360 && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
+    CHECK_EQ(session.target_zone_index(), 2);
+    amrtest::trace_arrivals(story);
+
+    // One departure followed by one arrival, with no phase counted twice.
+    std::vector<std::string> frames;
+    for (const auto& line : story.streaming->activation_report()) {
+        if (line.compare(0, 14, "arrival owner ")) continue;
+        std::istringstream row(line.substr(14));
+        std::string frame, field;
+        row >> frame;
+        frames.push_back(frame);
+        uint64_t sum = 0;
+        for (const auto* key : {"read", "decompress", "link", "instantiate", "collision",
+                                "beginplay", "kismet", "unload", "gc", "other", "total"}) {
+            const auto prefix = std::string(key) + "_us=";
+            if (!(row >> field) || field.compare(0, prefix.size(), prefix))
+                throw std::runtime_error("bad arrival field: " + line);
+            const auto value = std::stoull(field.substr(prefix.size()));
+            if (prefix == "total_us=") CHECK_EQ(value, sum);
+            else sum += value;
+        }
+    }
+    CHECK_EQ(frames.size(), 2u);
+    if (frames.size() == 2) {
+        CHECK(frames.front() != frames.back());
+        CHECK(frames.back() == "f" + std::to_string(w.frame()));
+    }
+}
+
 TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
     const auto* stage = std::getenv("ME_FLIGHT_STAGE");
     if (!stage || !std::filesystem::exists(std::string(stage) + "/E3/zone.levels")) return;
@@ -815,6 +891,10 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
             std::printf("    Direct E3 221 bindings, arrival AMB1=%llu\n", (unsigned long long)blobs.used);
             continue;
         }
+        if (std::getenv("AMR_TRACE_ARRIVALS")) {
+            std::printf("office f%d\n", w.frame());
+            story.set_action_observer([&](Object* node, int pin) { amrtest::trace_action(w, node, pin); });
+        }
         // Enter the authored trigger, then let the film and its completion
         // graph run. No synthetic remote event or manual spawn.
         for (int i = 0; i < 255; ++i) tick();
@@ -843,9 +923,11 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         CHECK(story.active_checkpoint() == "Office_AfterCS");
         for (int i = 0; i < 60; ++i) tick();
         check_clips();
+        if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("office exit f%d\n", w.frame());
         w.set_vec(pawn(), "Location", {3488, 896, 13120});
         for (int i = 0; i < 120 && !session.pending_zone_swap(); ++i) tick();
         swap(4, 95);
+        amrtest::trace_arrivals(story);
         CHECK(story.active_checkpoint() == "After_Office");
         CHECK(lk.package_detached("Escape_Off_Spt"));
         // E4 spawns AITemplate_Gunner whose SK_TKY_Cop_Support_LowPoly lives as
@@ -2977,6 +3059,10 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
                 idle_tick(session, i);
             }
         };
+        if (std::getenv("AMR_TRACE_ARRIVALS")) {
+            std::printf("after office f%d\n", w.frame());
+            story.set_action_observer([&](Object* node, int pin) { amrtest::trace_action(w, node, pin); });
+        }
         // Persistent volumes and the elevator event, docs/ME_SP01.md.
         const struct { int volume; const char* event; const char* visible; const char* gone; } steps[] = {
             {2284, nullptr, "Escape_Off-R1_Spt", nullptr},
@@ -2987,6 +3073,7 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         settle(30);
         for (const auto& step : steps) {
             at = step.event ? step.event : "volume " + std::to_string(step.volume);
+            if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("input f%d %s\n", w.frame(), at.c_str());
             auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
             if (step.event) CHECK(w.kismet()->send_remote(names().make(step.event), pawn));
             else w.kismet()->notify_touch(
@@ -2996,6 +3083,7 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             CHECK(story.streaming->level_visible(step.visible));
             if (step.gone) CHECK(!story.streaming->level_loaded(step.gone));
         }
+        amrtest::trace_arrivals(story);
         CHECK(!story.streaming->stats().failed);
         check_no_script_gap(w);
     } catch (const std::exception& e) {

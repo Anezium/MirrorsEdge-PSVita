@@ -289,6 +289,7 @@ public:
         bool visible = false;
     };
     std::vector<Coverage> coverage_at(const Vec3& point) const;
+    void record_arrival(int frame, const struct ArrivalTiming& timing);
     std::vector<std::string> activation_report() const;
     void record_publication(const std::string& detail) { package_diagnostics_.push_back(detail); }
     void print_summary() const;
