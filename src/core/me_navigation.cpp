@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <cstdint>
+#include <unordered_map>
 
 namespace amr {
 namespace {
@@ -43,6 +44,99 @@ Object* level_list_start(Object* level, const std::vector<Object*>& starts,
         }
     }
     return nullptr;
+}
+
+// A path between two streamed parts of a level is cooked with an empty end
+// and the identifier of the node it leads to. PC 00B844B0 fills these ends
+// when a part arrives; 00EB5DC0 collects them, only on the marked nodes.
+using Guid = std::array<uint32_t, 4>;
+struct GuidHash {
+    size_t operator()(const Guid& id) const { return id[0] ^ id[1] * 31u ^ id[2] * 131u ^ id[3] * 1031u; }
+};
+
+struct CrossingFields {
+    explicit CrossingFields(Object* o)
+        : type(o ? o->cls : nullptr), crosses(type, "bHasCrossLevelPaths"), next(type, "nextNavigationPoint"),
+          links(apt::find_property(type, "PathList")), id(apt::find_property(type, "NavGuid")) {}
+
+    Class* type;
+    path::Field crosses, next;
+    const Property *links, *id;
+};
+
+template<class Visit>
+void each_node(World& w, Visit visit) {
+    path::Rows<CrossingFields> rows(false);
+    for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;) {
+        const auto& row = rows(node);
+        visit(node, row);
+        node = row.next.link(w, node);
+    }
+}
+
+// Visit the end of every path of the marked nodes that has an identifier.
+template<class Visit>
+void each_crossing(World& w, Visit visit) {
+    each_node(w, [&](Object* node, const CrossingFields& row) {
+        if (!row.links || !node->props || !row.crosses.flag(w, node)) return;
+        const apt::Value list{row.links, node->props + row.links->offset};
+        for (int i = 0, n = list.array().num; i < n; ++i) {
+            auto* spec = list.element(i).object();
+            if (!spec || !spec->props) continue;
+            const auto* end = apt::find_property(spec->cls, "End");
+            const auto* type = end ? prop_struct_type(end) : nullptr;
+            const auto* nav = apt::find_property(type, "Nav");
+            const auto* key = apt::find_property(type, "Guid");
+            if (!nav || !key) continue;
+            Guid id;
+            std::memcpy(id.data(), spec->props + end->offset + key->offset, sizeof id);
+            if (id != Guid{}) visit(spec->props + end->offset + nav->offset, id);
+        }
+    });
+}
+
+void link_crossings(World& w) {
+    std::unordered_map<Guid, std::vector<uint8_t*>, GuidHash> open;
+    each_crossing(w, [&](uint8_t* nav, const Guid& id) {
+        Object* target;
+        std::memcpy(&target, nav, sizeof target);
+        if (!target) open[id].push_back(nav);
+    });
+    if (open.empty()) return;
+    each_node(w, [&](Object* node, const CrossingFields& row) {
+        if (!row.id || !node->props) return;
+        Guid id;
+        std::memcpy(id.data(), node->props + row.id->offset, sizeof id);
+        const auto found = open.find(id);
+        if (found == open.end()) return;
+        for (auto* nav : found->second) std::memcpy(nav, &node, sizeof node);
+        open.erase(found);
+    });
+}
+
+// 00FA4E70. A controller drops its anchor and its whole route when one of
+// their nodes leaves, and its script goes on as if the move had ended.
+void forget_nodes(World& w, Object* bot, const std::unordered_set<Object*>& removed) {
+    auto gone = [&](Object* o) { return o && removed.count(o); };
+    auto* pawn = w.get_object(bot, "Pawn");
+    if (pawn && w.is_live(pawn)) {
+        if (gone(w.get_object(pawn, "Anchor"))) me_set_bot_anchor(w, pawn, nullptr);
+        if (gone(w.get_object(pawn, "LastAnchor"))) w.set_object(pawn, "LastAnchor", nullptr);
+    }
+    bool stop = false;
+    if (const auto* p = apt::find_property(bot->cls, "RouteCache"); p && bot->props) {
+        auto& route = *reinterpret_cast<ScriptArray*>(bot->props + p->offset);
+        for (int i = 0; i < route.num && !stop; ++i) stop = gone(static_cast<Object**>(route.data)[i]);
+        if (stop) array_resize(route, 0, sizeof(Object*));
+    }
+    if (gone(w.get_object(bot, "MoveTarget"))) {
+        w.set_object(bot, "MoveTarget", nullptr);
+        stop = true;
+    }
+    for (const char* field : {"CurrentPath", "NextRoutePath"})
+        if (auto* spec = w.get_object(bot, field); gone(spec) || (spec && gone(w.get_object(spec, "Start"))))
+            w.set_object(bot, field, nullptr);
+    if (stop) const_cast<Vm&>(w.vm()).state_of(bot).clear_latent();
 }
 }  // namespace
 
@@ -83,11 +177,22 @@ void me_link_navigation(World& w, Object* level, const std::vector<Object*>& act
     if (tail) {
         w.set_object(tail, "nextNavigationPoint", old);
         w.set_object(w.world_info(), "NavigationPointList", starts.front());
+        link_crossings(w);
     }
 }
 
 void me_unlink_navigation(World& w, const std::unordered_set<Object*>& removed) {
     if (!w.world_info() || removed.empty()) return;
+    const auto* controller = w.linker().find_class("Engine.Controller");
+    for (auto* a : w.actors())
+        if (a && !removed.count(a) && controller && a->is_a(controller) && w.is_live(a)) forget_nodes(w, a, removed);
+    each_crossing(w, [&](uint8_t* nav, const Guid&) {
+        Object* target;
+        std::memcpy(&target, nav, sizeof target);
+        if (!target || !removed.count(target)) return;
+        target = nullptr;
+        std::memcpy(nav, &target, sizeof target);
+    });
     // 00B82D20. Unlink before VM reference cleanup would cut the chain
     // shared by the remaining levels. A batch can span several levels.
     auto* owner = w.world_info();

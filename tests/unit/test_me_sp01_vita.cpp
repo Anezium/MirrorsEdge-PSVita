@@ -23,6 +23,7 @@
 #include "core/level_collision.h"
 #include "core/me_sp01.h"
 #include "core/me_matinee.h"
+#include "core/me_navigation.h"
 #include "core/particle_source.h"
 #include "core/me_parkour.h"
 #include "core/me_save.h"
@@ -3452,6 +3453,103 @@ TEST(me_flight_plaza_policemen_keep_the_distance_of_their_weapon) {
     for (float kept : seen) std::printf("    keeps %.0f\n", double(kept));
     CHECK(seen.count(3000.f) && seen.count(3400.f));
     check_no_script_gap(w);
+}
+
+// The two halves of the Plaza are two streamed parts. A path from one to the
+// other is cooked with an empty end and the identifier of its node.
+TEST(me_flight_plaza_paths_join_the_streamed_parts) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    using Id = std::array<uint32_t, 4>;
+    auto id_of = [](const apt::Value& v) {
+        Id id{};
+        const char* part[] = {"A", "B", "C", "D"};
+        for (int i = 0; i < 4; ++i) id[i] = uint32_t(v.field(part[i]).as<int32_t>(PropKind::Int));
+        return id;
+    };
+    struct Count { int joined = 0, open = 0, wrong = 0; };
+    auto count = [&] {
+        std::map<Id, Object*> nodes;
+        std::vector<Object*> list;
+        for (auto* n = w.get_object(w.world_info(), "NavigationPointList"); n; n = w.get_object(n, "nextNavigationPoint")) {
+            list.push_back(n);
+            const auto id = id_of(apt::property(n, "NavGuid"));
+            if (id != Id{}) nodes[id] = n;
+        }
+        Count c;
+        for (auto* n : list) {
+            auto paths = apt::property(n, "PathList");
+            for (int i = 0; i < paths.array().num; ++i) {
+                auto end = apt::property(paths.element(i).object(), "End");
+                const auto id = id_of(end.field("Guid"));
+                if (id == Id{}) continue;
+                auto* to = end.field("Nav").object();
+                const auto known = nodes.find(id);
+                if (to) ++c.joined;
+                else if (known != nodes.end()) ++c.open;
+                if (to && (known == nodes.end() || known->second != to)) ++c.wrong;
+            }
+        }
+        return c;
+    };
+    auto node = [&](const char* path) {
+        for (auto* a : w.actors()) if (a && w.is_live(a) && a->path() == path) return a;
+        throw std::runtime_error(path);
+    };
+    auto leads_to = [&](Object* from, Object* to) {
+        auto paths = apt::property(from, "PathList");
+        for (int i = 0; i < paths.array().num; ++i)
+            if (apt::property(paths.element(i).object(), "End").field("Nav").object() == to) return true;
+        return false;
+    };
+    auto* west = node("Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.PathNode_245");
+    auto* east = node("Escape_Plaza_Spt.TheWorld.PersistentLevel.PathNode_243");
+    const auto start = count();
+    std::printf("    %d paths join two parts, %d open\n", start.joined, start.open);
+    CHECK(start.joined > 0);
+    CHECK_EQ(start.open, 0);
+    CHECK_EQ(start.wrong, 0);
+    CHECK(leads_to(west, east) && leads_to(east, west));
+
+    // A policeman on his way when the other half goes: his route ends, and
+    // the paths open again until it is back.
+    Object* op = nullptr;
+    for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+             w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+        if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
+    if (!op) throw std::runtime_error("first squad");
+    CHECK(w.kismet()->activate_input(op, 0));
+    game.ticks(30);
+    const auto squad = game.policemen();
+    CHECK(!squad.empty());
+    if (squad.empty()) return;
+    auto* bot = squad.front();
+    auto* ai = w.get_object(bot, "Controller");
+    auto& route = *reinterpret_cast<ScriptArray*>(ai->props + w.prop_of(ai, "RouteCache")->offset);
+    array_resize(route, 2, sizeof(Object*));
+    static_cast<Object**>(route.data)[0] = west;
+    static_cast<Object**>(route.data)[1] = east;
+    w.set_object(ai, "MoveTarget", east);
+    std::unordered_set<Object*> gone;
+    std::vector<Object*> actors;
+    for (auto* a : w.actors()) if (a && a->outer == east->outer) { gone.insert(a); actors.push_back(a); }
+    me_unlink_navigation(w, gone);
+    CHECK_EQ(apt::property(ai, "RouteCache").array().num, 0);
+    CHECK(!w.get_object(ai, "MoveTarget"));
+    CHECK(!leads_to(west, east));
+    CHECK_EQ(count().wrong, 0);
+    me_link_navigation(w, east->outer, actors);
+    CHECK(leads_to(west, east) && leads_to(east, west));
+    CHECK_EQ(count().joined, start.joined);
+    CHECK_EQ(count().open, 0);
 }
 
 // What a level collides with does not depend on the zone it is cooked for.
