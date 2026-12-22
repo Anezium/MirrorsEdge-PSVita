@@ -1,7 +1,7 @@
 // The plastic strip doors: the one PhysX extra that the port draws. The PC adds these cloth actors to a level
 // only when PhysX is on (actor group PhysXOnly), and the port answers that PhysX is off. The player looks
 // through these doors at the policemen, so the cook puts them in the scene at rest, without a cloth solver.
-// See docs/engine/plastic-strip-doors.md.
+// See docs/engine/rule-plastic-strip-doors.md.
 #pragma once
 
 #include <algorithm>

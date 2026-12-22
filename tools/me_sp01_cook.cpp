@@ -1217,14 +1217,14 @@ struct Cook {
                 // The export order, not the order of the pointers.
                 std::map<size_t, const std::vector<size_t>*> parts;
                 for (const auto& [_, members] : groups) parts.emplace(members.front(), &members);
-                for (const auto& [_, members] : parts) emit_strips(level, actors, shapes, *members);
+                for (const auto& [_, members] : parts) emit_strips(level, actors, shapes, *members, parts.size() > 1);
                 ++strip_doors;
             }
         }
     }
 
     void emit_strips(const std::string& level, const std::vector<Hanging>& actors, const std::vector<strip::Cloth>& shapes,
-                     const std::vector<size_t>& members) {
+                     const std::vector<size_t>& members, bool stained) {
         auto* mat = actors[members[0]].material;
         auto& door = door_meshes.emplace_back();
         door.num_tex_coords = std::min(actors[members[0]].mesh->num_uv_sets, 2u);
@@ -1272,8 +1272,12 @@ struct Cook {
         }
         std::cout << "strip door " << component->path() << " draw=" << scene.draws.size() << " actors=" << members.size()
                   << " vertices=" << door.vertices.size() << " triangles=" << door.indices.size() / 3 << '\n';
+        // The player walks through a door, and the bright rims of the strips are thin: twice the usual size.
+        // The images of a door with a stain are large already.
+        const int usual = std::exchange(max_diffuse, stained ? max_diffuse : 2 * max_diffuse);
         emit(level, door.vertices, door.indices, 0, uint32_t(door.indices.size()), mat, &in_place,
              lit ? &dark : nullptr, 0, &door);
+        max_diffuse = usual;
         if (lit) movers.push_back(std::move(mover));
         emitted_normals = nullptr;
         moving_light = nullptr;
