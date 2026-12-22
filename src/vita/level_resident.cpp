@@ -410,10 +410,15 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         if (it == by_name_.end()) { why = "unknown display level " + key; return false; }
         wanted[it->second] = 2;
     }
-    bool changing = false, demand = false;
+    // Music and script levels have nothing to draw. They must not stop the GPU or bind the scene again.
+    bool moving = false, changing = false, demand = false;
     for (unsigned i = 0; i < wanted.size(); ++i) {
-        if ((wanted[i] == 2) != bool(chunks_[i] && chunks_[i]->visible)) changing = true;
-        if (wanted[i] == 2 && !chunks_[i] && dir_.levels[i].vertices.bytes) demand = true;
+        const bool drawn = dir_.levels[i].vertices.bytes;
+        if ((wanted[i] == 2) != bool(chunks_[i] && chunks_[i]->visible)) {
+            moving = true;
+            changing |= drawn;
+        }
+        if (wanted[i] == 2 && !chunks_[i] && drawn) demand = true;
     }
     // A visibility change alone does not need the reader.
     if (job_ && (wanted[job_->level] != 1 || demand || done_.load())) {
@@ -437,7 +442,7 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         if (!wanted[i]) remove(i);
         else if (wanted[i] == 1) chunks_[i]->visible = false;
     }
-    if (changing) {
+    if (moving) {
         for (unsigned i = 0; i < wanted.size(); ++i) {
             if (wanted[i] != 2 || chunks_[i]) continue;
             if (!start(i, why)) {
@@ -467,9 +472,9 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
                 c.published = true;
             }
             c.visible = true;
-            if (dir_.levels[i].vertices.bytes) visible_.push_back(&c);
+            if (changing && dir_.levels[i].vertices.bytes) visible_.push_back(&c);
         }
-        ++generation_;
+        if (changing) ++generation_;
     }
     if (!job_) {
         for (unsigned i = 0; i < wanted.size(); ++i) {

@@ -192,6 +192,22 @@ TEST(level_resident_demand_takes_the_place_of_a_prediction) {
     CHECK(d.drawn() == Names{"Real"});
 }
 
+// A publication waits for the GPU and binds every material again. Music has no material.
+TEST(level_resident_a_level_without_scenery_publishes_nothing) {
+    Pack pack({{"Here", 0, small}, {"Music", 0, 0}});
+    Display d(pack);
+    CHECK(d.settle({"Here"}, {}));
+    const auto generation = d.resident.generation(), fences = d.fences;
+    CHECK(d.settle({"Here", "Music"}, {}));
+    CHECK_EQ(d.resident.gate().entries().size(), 2u);
+    CHECK(d.drawn() == Names{"Here"});
+    CHECK(d.settle({"Here"}, {}));
+    CHECK_EQ(d.resident.gate().entries().size(), 1u);
+    CHECK(d.drawn() == Names{"Here"});
+    CHECK_EQ(d.resident.generation(), generation);
+    CHECK_EQ(d.fences, fences);
+}
+
 // Kismet moves levels one after another. A level that is hidden, or one without scenery, needs no
 // read: the bytes already in flight must not start again from the first byte.
 TEST(level_resident_a_change_without_a_read_keeps_the_prediction) {
