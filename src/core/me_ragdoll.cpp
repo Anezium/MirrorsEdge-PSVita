@@ -205,7 +205,9 @@ void MeRagdoll::Body::support(Object* pawn, Vec3 origin) {
     start.z += 24.f;
     end.z -= 96.f;
     SweepHit hit{};
-    if (me_trace::world_ray(pawn, start, end, 0x20086, hit) && std::abs(hit.normal.z) > .1f) {
+    // Forced complex bypasses BodySetup, including streets made of boxes.
+    // Use the ordinary world groups so triangle floors also remain eligible.
+    if (me_trace::world_ray(pawn, start, end, 0x86, hit) && std::abs(hit.normal.z) > .1f) {
         floor = sub(hit.location, origin);
         normal = hit.normal.z < 0.f ? mul(hit.normal, -1) : hit.normal;
     } else {
