@@ -60,6 +60,21 @@ inline void vertex_light(vita::SceneVertex& v, const MeLightMap& lm, size_t inde
     std::memcpy(reinterpret_cast<uint8_t*>(&v) + 16, color, sizeof color);
 }
 
+// One axis of a chart: source texels lo..hi become `count` texels of a packed page, with a border.
+// `step` source texels share a packed one when the chart is larger than a page: the towers of
+// Scraper_p tile their light channel 8 by 35 times, so one placement reads several pages of light.
+struct ChartAxis {
+    int lo, count, step;
+    ChartAxis(int first, int last, int texels) : lo(first), count((last - first + texels) / texels + 2), step(texels) {}
+    // Packed coordinate = source coordinate / step + bias, both in texels with centers at .5.
+    float bias() const { return 1 - float(lo) / step; }
+    int source(int packed, int size) const {
+        const int at = lo + std::clamp(packed - 1, 0, count - 3) * step + step / 2;
+        // A texture address wraps by default. Only a chart larger than a page needs it.
+        return step > 1 ? ((at % size) + size) % size : std::clamp(at, 0, size - 1);
+    }
+};
+
 // Repack only the sampled portions of the three directional pages. Charts
 // sharing a source page have independent scales, including at their borders.
 class LightPages {
@@ -70,7 +85,8 @@ class LightPages {
     struct Chart {
         const Image* planes[3];
         float scales[3][3];
-        int left, top, w, h;
+        std::vector<ChartAxis> axes;
+        int w, h;
         size_t binding;
         float emission = 0.f;
     };
@@ -104,18 +120,19 @@ class LightPages {
 
     const Image* plane(Object* obj) {
         const auto key = asset_name(obj);
-        auto [it, added] = images_.try_emplace(key);
-        if (added) {
+        auto it = images_.find(key);
+        if (it == images_.end()) {
             TextureData tex;
             std::string why;
             if (!read_vita_texture((dir_ / key).string(), &tex, &why) || tex.mips.empty() || tex.srgb)
                 throw std::runtime_error(key + ": expected linear lightmap " + why);
             const auto& mip = tex.mips[tex.mips.size() > 1 ? 1 : 0];
-            auto& image = it->second;
+            Image image;
             image.w = mip.width;
             image.h = mip.height;
             if (!decode_texture_mip(mip, tex.format, &image.rgba, &why))
                 throw std::runtime_error(key + ": " + why);
+            it = images_.emplace(key, std::move(image)).first;
         }
         return &it->second;
     }
@@ -151,21 +168,23 @@ public:
                 hi[k] = std::max(hi[k], int(std::floor(x)) + 1);
             }
         }
-        chart.left = lo[0]; chart.top = lo[1];
-        chart.w = hi[0] - lo[0] + 3;
-        chart.h = hi[1] - lo[1] + 3;
+        int step = 1;
+        do chart.axes = {{lo[0], hi[0], step}, {lo[1], hi[1], step}};
+        while (std::max(chart.axes[0].count, chart.axes[1].count) > side && step++ < 8);
+        chart.w = chart.axes[0].count;
+        chart.h = chart.axes[1].count;
         if (chart.w > side || chart.h > side || chart.w < 4 || chart.h < 4)
-            throw std::runtime_error(name + ": invalid lightmap footprint " + std::to_string(chart.left) +
-                "," + std::to_string(chart.top) + " " + std::to_string(chart.w) + "x" + std::to_string(chart.h));
+            throw std::runtime_error(name + ": invalid lightmap footprint " + std::to_string(lo[0]) +
+                "," + std::to_string(lo[1]) + " " + std::to_string(chart.w) + "x" + std::to_string(chart.h));
         chart.binding = scene.lightmaps.size();
         charts_.push_back(chart);
         vita::SceneLightmap binding;
         binding.name = name;
         binding.flags = 2;
         for (int k = 0; k < 2; ++k) {
-            const float ratio = float(k ? height : width) / side;
+            const float ratio = float(k ? height : width) / side / step;
             binding.uv_scale[k] = lm.uv_scale[k] * ratio;
-            binding.uv_bias[k] = lm.uv_bias[k] * ratio + float(1 - lo[k]) / side;
+            binding.uv_bias[k] = lm.uv_bias[k] * ratio + chart.axes[k].bias() / side;
         }
         scene.lightmaps.push_back(binding);
         return int(chart.binding);
@@ -211,8 +230,7 @@ public:
             const auto& src = *chart.planes[0];
             for (int y = 0; y < chart.h; ++y) {
                 for (int x = 0; x < chart.w; ++x) {
-                    const int sx = std::clamp(chart.left + std::clamp(x - 1, 0, chart.w - 3), 0, src.w - 1);
-                    const int sy = std::clamp(chart.top + std::clamp(y - 1, 0, chart.h - 3), 0, src.h - 1);
+                    const int sx = chart.axes[0].source(x, src.w), sy = chart.axes[1].source(y, src.h);
                     float rgb[3];
                     for (int k = 0; k < 3; ++k) {
                         uint8_t samples[3];

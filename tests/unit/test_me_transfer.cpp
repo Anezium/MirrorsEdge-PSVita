@@ -185,6 +185,32 @@ TEST(me_transfer_directional_planes_vertex_atlas_and_emission) {
     }
 }
 
+TEST(me_transfer_light_chart_axis_keeps_every_sampled_texel) {
+    // Within a page: one texel each, a border on both sides, clamped at the edges of the source.
+    const me::ChartAxis one(5, 20, 1);
+    CHECK_EQ(one.count, 18);
+    CHECK_EQ(one.bias(), -4.f);
+    for (int k = 1; k <= 16; ++k) CHECK_EQ(one.source(k, 1024), 4 + k);
+    CHECK_EQ(one.source(0, 1024), 5);
+    CHECK_EQ(one.source(17, 1024), 20);
+    CHECK_EQ(me::ChartAxis(-1, 6, 1).source(0, 1024), 0);
+
+    // S_SP09_ElevatorTower_02: 2,271 texels with the border, from 1,757 before the page.
+    const int lo = -1757, hi = 511;
+    CHECK_EQ(me::ChartAxis(lo, hi, 1).count, 2271);
+    const me::ChartAxis tall(lo, hi, 3);
+    CHECK(tall.count <= 1024);
+    for (int x = lo; x <= hi; ++x) {
+        const float at = (x + .5f) / 3 + tall.bias();
+        const int packed = int(std::floor(at));
+        CHECK(packed >= 1 && packed <= tall.count - 2);
+        const int source = tall.source(packed, 1024);
+        const int wrapped = ((x % 1024) + 1024) % 1024;
+        const int apart = std::abs(source - wrapped);
+        CHECK(std::min(apart, 1024 - apart) <= 1);
+    }
+}
+
 TEST(me_transfer_render_owner_never_reads_the_world) {
     // The render job overlaps the next simulation tick. An unusable VM would
     // crash here if the adaptation half followed it.

@@ -819,9 +819,19 @@ struct Cook {
         std::string why;
         for (int i = 0; i < 3; ++i) {
             auto* plane = light.planes[i];
-            if (planes.insert(plane).second &&
-                !write_vita_texture(source(plane, 0), (assets / asset_name(plane)).string(), &why))
-                throw std::runtime_error(why);
+            if (!planes.insert(plane).second) continue;
+            // Zones of a chapter cook at the same time and share the planes. A rename never
+            // shows another process half a file.
+#ifdef _WIN32
+            const int id = _getpid();
+#else
+            const int id = getpid();
+#endif
+            const auto path = assets / asset_name(plane);
+            auto part = path;
+            part += "." + std::to_string(id);
+            if (!write_vita_texture(source(plane, 0), part.string(), &why)) throw std::runtime_error(why);
+            fs::rename(part, path);
         }
     }
 
