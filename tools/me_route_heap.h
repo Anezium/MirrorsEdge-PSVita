@@ -38,7 +38,14 @@ public:
             if (script && o.outer) {
                 owner = o.outer->cls ? names().str(o.outer->cls->name) : "?";
                 const Object* outer = o.outer;
-                while (outer && !outer->package) outer = outer->outer;
+                while (outer && !outer->package) {
+                    if (actor && outer->is_a(actor)) {
+                        if (outer != o.outer) owner += "/" + names().str(outer->cls->name);
+                        if (apt::property(outer,"bDeleteMe").flag()) owner += "(deleted)";
+                        else if (live.count(outer)) owner += "(live)";
+                    }
+                    outer = outer->outer;
+                }
                 if (outer) owner += "@" + outer->package->name();
             } else if (o.package) owner = o.package->name();
             auto& row = rows[{script ? "vm" : "linker",cls,owner}];

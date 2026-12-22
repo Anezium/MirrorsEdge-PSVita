@@ -81,14 +81,14 @@ time limits are in simulated seconds. The first and last operations must be
 The game performs respawns. A planned fatal leg is consumed once. Two retries
 are allowed after unexpected deaths, which still count against a pass. A
 checkpoint event and a target's capture radius are independent. The usual roof
-line does not enter the alternate ChaseFlyby start or activate RPA_Lower.
+line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
 
 ## Host memory snapshots
 
 Set `ME_ROUTE_HEAP=1` for one run. The host writes `TABLE.heap.tsv` beside each
 run table after startup and each committed zone change. Unset the variable to
 disable the extra work. Rows group allocations by class and package for linker
-objects, and by class and immediate outer class with owning package for VM
+objects, and by class and immediate outer class, enclosing actor and owning package for VM
 objects. Bytes cover the object structure, property buffer and owned array
 and string payloads. Deleted actors can still have storage. The separate live
 and deleted actor columns distinguish those from active actors and templates.
