@@ -25,6 +25,28 @@
 using namespace amr;
 using namespace amr::campaign;
 
+TEST(me_campaign_inherited_valve_clip_survives_startup) {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) {
+        amrtest::skip("valve fixture requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        return;
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, chapter_for_map("Escape_p")->zones.front(), "INT");
+    auto& lk = rt.linker;
+    auto* clip = lk.find("AS_Valve.AS_Valve.AnimSequence_1");
+    CHECK(clip && clip->package);
+    if (!clip || !clip->package) return;
+    // No valve event in the opening level. Only the class default names the clip.
+    sp01::retain_story_animations(lk, {});
+    clip->package->release_bytes();
+    CHECK(clip->package->released());
+    std::string why;
+    CHECK(animtree_cached_sequence(lk, clip, why) != nullptr);
+    CHECK(take_native_export_errors().empty());
+}
+
 TEST(me_campaign_late_animation_survives_release_and_retry) {
     amrtest::Pkg engine, late;
     const auto object = engine.imp("Core", "Class", "Object");

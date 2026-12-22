@@ -1112,6 +1112,10 @@ void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates*
             collect(part, "AnimSets", keep_set);
         }
     };
+    // A later zone's TdUsed can be the first event to reference a valve.
+    // Its component inherits clips from TdGame, released at startup.
+    if (const auto* valve = lk.find_class("TdGame.TdValveSkeletalMeshActor"); valve && valve->cdo)
+        component(apt::property(valve->cdo, "SkeletalMeshComponent").object());
     auto scan = [&](Object* o) {
         if (!o || !o->props || !o->cls || o->kind != ObjKind::Object) return;
         // Script selects these by name, even in maps with no local bot class.

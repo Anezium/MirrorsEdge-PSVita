@@ -275,6 +275,11 @@ stream_memory before pools and after each publication, stream_pool rounded bytes
 placement, stream_publish wait_ms and stream_restore_wait_ms. Each stream_shown reports the
 longest interval between successful display callbacks since the previous publication through the
 first shown frame of this one. Check the frame IDs and reject runs with presentation errors or drops.
+
+The valve class default names an inherited component even before the first
+interaction streams in. Retain its mesh and animation sets before releasing
+TdGame. The campaign test decodes the clip after the source package closes.
+
 The worker also stages animation tails, skeletal meshes, brush models and the
 start of the native actor array. It compresses one candidate at a time in its
 private name context. Only the live template and sequence selection can retain
