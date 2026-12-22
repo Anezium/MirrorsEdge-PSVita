@@ -6,6 +6,8 @@
 #ifdef ME_VITA
 #include <malloc.h>
 #include <psp2/kernel/sysmem.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
 #else
 #include <unistd.h>
 #endif
@@ -58,7 +60,11 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
     for (const auto& e : w.event_errors()) r.scripts += e.second;
     r.natives = int(w.vm().missing_natives().size());
     if (w.kismet()) for (const auto& cls : w.kismet()->stops())
-        for (const auto& reason : cls.second) r.actions += reason.second;
+        for (const auto& reason : cls.second)
+            // Stops also include unconnected outputs and partially simulated effects.
+            if (reason.first.rfind("action ",0) == 0 &&
+                reason.first.find(" is not simulated") != std::string::npos)
+                r.actions += reason.second;
     const auto& stats = game.story().streaming->stats();
     r.streaming = stats.failed + stats.tags_failed;
 #ifdef ME_VITA
@@ -66,6 +72,12 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
     mem.size = sizeof mem;
     if (sceKernelGetFreeMemorySize(&mem) == 0) r.cdram = mem.size_cdram;
     r.memory = r.heap = mallinfo().uordblks;
+#elif defined(__APPLE__)
+    mach_task_basic_info_data_t info{};
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                  reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS)
+        r.memory = info.resident_size;
 #else
     std::ifstream status("/proc/self/statm");
     long long pages;

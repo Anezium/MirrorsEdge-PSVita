@@ -8,7 +8,7 @@ using namespace amr;
 using namespace amr::vita;
 
 // Keep independent sessions in one process for Continue, as the title screen does.
-static int run(const char* root, const char* stage, const std::vector<route::Step>& steps,
+static int run(const std::string& chapter, const char* root, const char* stage, const std::vector<route::Step>& steps,
                const std::string& table_path, const std::string& start, bool resume) {
     route::Player player(steps,30,start);
     std::unique_ptr<FILE,decltype(&std::fclose)> table(std::fopen(table_path.c_str(),"w"),std::fclose);
@@ -17,7 +17,7 @@ static int run(const char* root, const char* stage, const std::vector<route::Ste
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
-    opt.chapter = "SP01b";
+    opt.chapter = chapter;
     opt.root = root;
     opt.stage = stage;
     if (resume) opt.audio_checkpoint = start;
@@ -62,12 +62,18 @@ static int run(const char* root, const char* stage, const std::vector<route::Ste
 }
 
 int main(int argc, char** argv) try {
+    std::string chapter = "SP01b";
+    if (argc > 2 && std::string(argv[1]) == "--chapter") {
+        chapter = argv[2];
+        argc -= 2;
+        argv += 2;
+    }
     if (argc != 5 && argc != 6 && !(argc == 8 && std::string(argv[5]) == "--continue"))
-        throw std::runtime_error("usage: me_auto_player DATA STAGE ROUTE TABLE [FROM | --continue AT EARLIER]");
+        throw std::runtime_error("usage: me_auto_player [--chapter ID] DATA STAGE ROUTE TABLE [FROM | --continue AT EARLIER]");
     std::ifstream file(argv[3]);
     const auto steps = route::read(file);
     if (argc != 8)
-        return run(argv[1],argv[2],steps,argv[4],argc == 6 ? argv[5] : steps.front().name,argc == 6);
+        return run(chapter,argv[1],argv[2],steps,argv[4],argc == 6 ? argv[5] : steps.front().name,argc == 6);
     auto find = [&](const std::string& name) {
         return std::find_if(steps.begin(),steps.end(),[&](const auto& step) {
             return step.op == "check" && step.name == name;
@@ -75,10 +81,10 @@ int main(int argc, char** argv) try {
     };
     const auto at = find(argv[6]);
     if (at == steps.end() || find(argv[7]) >= at) throw std::runtime_error("invalid Continue pair");
-    const int first = run(argv[1],argv[2],{steps.begin(),at+1},std::string(argv[4])+".before",
+    const int first = run(chapter,argv[1],argv[2],{steps.begin(),at+1},std::string(argv[4])+".before",
                           steps.front().name,false);
     if (first == 2) return first;
-    return std::max(first,run(argv[1],argv[2],steps,argv[4],argv[7],true));
+    return std::max(first,run(chapter,argv[1],argv[2],steps,argv[4],argv[7],true));
 } catch (const std::exception& e) {
     std::fprintf(stderr,"%s\n",e.what());
     return 1;
