@@ -48,6 +48,10 @@
 #define STB_VORBIS_HEADER_ONLY
 #include "../third_party/stb_vorbis.c"
 
+#ifdef __APPLE__
+extern char** environ;  // macOS declares it in no header
+#endif
+
 namespace fs = std::filesystem;
 namespace amr::me::story_cook {
 
