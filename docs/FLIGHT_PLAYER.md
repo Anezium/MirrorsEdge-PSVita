@@ -3,8 +3,18 @@
 The same controller reads a route at runtime on the host, Vita and GOG 41238.
 It observes the live pawn and checkpoint and supplies pad samples. It never sets
 a pose, issues script commands or requests a checkpoint during traversal.
-A route ending at the office proves only that prefix. The checked-in route
-continues to Plaza with experimental legs. A timeout is a failed attempt.
+The [Start to Plaza table](flight/start-plaza-42a62324.tsv) records the first
+continuous run with route 7bcce784 and engine 42a62324. On the Mac host,
+Plaza activated at frame 16692. The run ended at frame 16707 after 556.9
+simulated seconds and 31.28 wall seconds with heap snapshots enabled.
+All 13 checkpoints activated in order with zero deaths. The alternate
+ChaseFlyby start is outside this route. Exit 1 records six missing actions
+in E7, three AIImmobile, one TdAIStasis and two TdSetCrowdVelDamping.
+The maximum stall was 110 simulation ticks (3666 ms rounded down) approaching
+the E6 lift on line 188. Around frames 13035?13140 the pawn edged sideways
+at y=48306?48315. The counter resets when distance to the current target
+improves by more than five units or the step ends. Deliberate waits do not
+count. Frame presentation gaps and elapsed host time are separate metrics.
 
 ## Host
 
