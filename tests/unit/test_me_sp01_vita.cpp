@@ -2951,6 +2951,202 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
     }
 }
 
+namespace {
+
+// The lift at the end of the rooftops of Flight, Escape_R1-St1_Spt. The poses
+// and ticks are those of the PC tapes of docs/engine/rule-script-level-reload.md.
+struct FlightLift {
+    Sp01VitaSession& session;
+    World& w = session.story().scene.world;
+    Object* pc = w.local_player()->controller();
+    Object* squad = w.linker().find_class("TdGame.TdBotPawn_Assault");
+    int now = 0;
+
+    Object* pawn() const { return w.get_object(pc, "Pawn"); }
+    int move() const { return w.get_byte(pawn(), "MovementState"); }
+    void ticks(int count, uint32_t buttons = 0, bool forward = false) {
+        for (int i = 0; i < count; ++i, ++now) {
+            take_zone_swap(session, "lift");
+            PadSample pad{};
+            pad.dt = 1.f / 30;
+            pad.buttons = buttons;
+            if (forward) pad.ly = 0;
+            if (session.tick_pad(pad)) continue;
+            PlayerCameraPOV view;
+            std::string why;
+            session.player_view(view, why);
+            throw std::runtime_error("game stopped at tick " + std::to_string(now) + ": " + why);
+        }
+    }
+    void put(Vec3 at, int yaw) {
+        auto* p = pawn();
+        const Rot3 rot{0, yaw, 0};
+        w.set_rot(p, "Rotation", rot);
+        w.set_rot(p, "DesiredRotation", rot);
+        w.set_rot(pc, "Rotation", rot);
+        pawn_set_slide_base(w, p, nullptr, {0, 0, 1});
+        w.set_bool(p, "bJustTeleported", true);
+        w.set_vec(p, "Location", at);
+        w.set_vec(p, "Velocity", {});
+        w.set_vec(p, "Acceleration", {});
+    }
+    std::vector<Object*> policemen() const {
+        std::vector<Object*> out;
+        for (auto* a : w.actors())
+            if (w.is_live(a) && a->is_a(squad)) out.push_back(a);
+        return out;
+    }
+    Object* named(const std::string& path) const {
+        for (auto* a : w.actors())
+            if (w.is_live(a) && a->path() == path) return a;
+        throw std::runtime_error("missing " + path);
+    }
+    float door() const {
+        return w.get_vec(named("Escape_R1-St1_Spt.TheWorld.PersistentLevel.InterpActor_2"), "Location").x;
+    }
+    int fired(const std::string& path) const {
+        for (auto* e : w.kismet()->events())
+            if (e && e->path() == path) return apt::property(e, "TriggerCount").as<int32_t>(PropKind::Int);
+        throw std::runtime_error("missing " + path);
+    }
+    // Through the last door: the trigger calls the squad, the lift opens.
+    void corridor() {
+        put({8442, 43690, 3350}, 16384);
+        ticks(40, 0, true);
+        ticks(90);
+    }
+    void enter() {
+        put({8450, 48200, 3350}, 16384);
+        ticks(5);
+        put({8505, 48512, 3350}, 0);
+        ticks(5);
+    }
+    void die() {
+        auto* victim = pawn();
+        CHECK(w.event(victim, "Suicide"));
+        ticks(200);
+        CHECK(pawn() && pawn() != victim && w.is_live(pawn()));
+    }
+};
+
+const char* const kLiftTouch = "Escape_R1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_TdTouch_24";
+const char* const kLiftRemote = "Escape_R1-R2_Slc.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_RemoteEvent_11";
+const char* const kLiftButton = "Escape_R1-St1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_TdUsed_0";
+
+// One Flight session at the last checkpoint before the lift, or a skip.
+template <class Run>
+void at_flight_lift(Run run) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift lift{session};
+    lift.ticks(60);
+    run(lift);
+    check_no_script_gap(lift.w);
+}
+
+}  // namespace
+
+// The squad of the lift comes from one-shot events. The PC loads the script
+// levels again after a death, so it comes back each time the player does.
+TEST(me_flight_lift_squad_comes_back_after_a_death) {
+    at_flight_lift([](FlightLift& lift) {
+        // What the renderer keeps from frame to frame must follow the new objects.
+        auto& session = lift.session;
+        std::vector<SceneBinding> bindings;
+        std::string why;
+        if (!load_scene_bindings(session.zone_scene_path(session.target_zone_index()), &bindings, &why) ||
+            !session.load_characters(why)) throw std::runtime_error(why);
+        SceneBindingPlan plan(bindings);
+        const auto draw = [&] {
+            session.sync_bindings(plan);
+            CHECK(session.bindings_complete());
+            if (!session.capture_characters(why)) throw std::runtime_error(why);
+        };
+        for (int life = 0; life < 3; ++life) {
+            draw();
+            CHECK(lift.policemen().empty());
+            CHECK_NEAR(lift.door(), 8448.f, .5f);
+            CHECK_EQ(lift.fired(kLiftTouch), 0);
+            CHECK_EQ(lift.fired(kLiftRemote), 0);  // its level is not loaded again, script resets it
+            lift.corridor();
+            std::printf("    life %d: %zu policemen, door at %.1f\n", life, lift.policemen().size(), double(lift.door()));
+            CHECK_EQ(lift.policemen().size(), 3u);
+            CHECK_NEAR(lift.door(), 8374.6f, .5f);
+            CHECK_EQ(lift.fired(kLiftTouch), 1);
+            CHECK_EQ(lift.fired(kLiftRemote), 1);
+            draw();
+            lift.die();
+        }
+    });
+}
+
+// The player presses the button and dies in the lift. Its event is one-shot
+// too: without the reload the chapter could not go on.
+TEST(me_flight_lift_button_works_after_a_death_and_leads_to_the_plaza) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& streaming = *lift.session.story().streaming;
+        for (int life = 0; life < 2; ++life) {
+            lift.corridor();
+            lift.enter();
+            CHECK_EQ(lift.fired(kLiftButton), 0);
+            lift.ticks(3, MeCross);
+            lift.ticks(2);
+            std::printf("    life %d: move %d\n", life, lift.move());
+            CHECK_EQ(lift.move(), 39);
+            float widest = lift.door();
+            for (int i = 0; i < 100; ++i) {
+                lift.ticks(1);
+                widest = std::min(widest, lift.door());
+            }
+            CHECK_EQ(lift.fired(kLiftButton), 1);
+            // Matinee plays the opening backwards, from where it ended.
+            std::printf("    life %d: door from %.1f to %.1f\n", life, double(widest), double(lift.door()));
+            CHECK(widest > 8374.f);
+            CHECK_NEAR(lift.door(), 8448.f, .5f);
+            if (!life) lift.die();
+        }
+        int arrived = -1;
+        for (int i = 0; i < 60 * 30 && arrived < 0; ++i) {
+            lift.ticks(1);
+            if (streaming.level_visible("Escape_St1") && !streaming.level_loaded("Escape_R1")) arrived = i;
+        }
+        const auto at = lift.w.get_vec(lift.pawn(), "Location");
+        std::printf("    Avenue after %d ticks, player at %.0f %.0f %.0f\n", arrived, double(at.x), double(at.y),
+                    double(at.z));
+        CHECK(arrived >= 0);
+        CHECK(at.z > 4000.f);  // the lift took the player up
+        lift.w.kismet()->notify_touch(lift.w.linker().resolve(lift.w.world_info()->package, 2216), lift.pawn(), true);
+        lift.ticks(300);
+        CHECK(streaming.level_visible("Escape_Plaza") && !streaming.level_loaded("Escape_St1"));
+        CHECK(!streaming.stats().failed);
+    });
+}
+
+// A policeman stands between the player and the button. The movement trace
+// of the PC does not carry the Pawns flag, so it does not see him.
+TEST(me_flight_lift_button_works_with_a_policeman_at_it) {
+    at_flight_lift([](FlightLift& lift) {
+        lift.corridor();
+        lift.enter();
+        lift.ticks(3, MeCross);
+        const auto squad = lift.policemen();
+        CHECK(!squad.empty());
+        if (squad.empty()) return;
+        lift.w.set_vec(squad.front(), "Location", {8532, 48491, 3325.15f});
+        lift.w.set_vec(squad.front(), "Velocity", {});
+        lift.ticks(4);
+        CHECK_EQ(lift.move(), 39);
+        CHECK_EQ(lift.fired(kLiftButton), 0);
+        lift.ticks(40);
+        CHECK_EQ(lift.fired(kLiftButton), 1);
+    });
+}
+
 // What a level collides with does not depend on the zone it is cooked for.
 TEST(me_flight_collision_is_the_same_in_every_zone) {
     const char* stage = std::getenv("ME_FLIGHT_STAGE");
