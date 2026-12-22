@@ -3600,18 +3600,16 @@ TEST(me_flight_shotgun_is_in_the_hands_of_the_officer) {
     }
 }
 
-// On PC, from behind the officer: move 18 for 58 ticks, then the shotgun is in
-// Faith's hands. The same button drops it as a pickup with its five shells.
-TEST(me_flight_player_takes_and_drops_the_shotgun) {
-    const char *data, *stage;
-    if (!flight_data(data, stage)) return;
-    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+namespace {
+
+bool holds_shotgun(ShotgunOfficers& game) {
+    auto* gun = game.w->get_object(game.player(), "Weapon");
+    return gun && gun->cls->path() == kShotgunClass;
+}
+
+// From Elev_R1-St1. Returns the tick at which the shotgun is hers, or -1.
+int take_shotgun(ShotgunOfficers& game) {
     auto& w = *game.w;
-    auto& cast = game.session.characters();
-    auto armed = [&] {
-        auto* gun = w.get_object(game.player(), "Weapon");
-        return gun && gun->cls->path() == kShotgunClass;
-    };
     // The steps of the PC recording: the lift shaft starts the officers, they
     // come to the player, then she stands 75 units behind one of them.
     for (int i = 0; i < 30; ++i) game.tick();
@@ -3631,16 +3629,30 @@ TEST(me_flight_player_takes_and_drops_the_shotgun) {
             game.put(at, yaw);
         }
         game.tick(i % 12 < 3 ? MeTriangle : 0);
-        if (armed()) taken = i;
+        if (holds_shotgun(game)) taken = i;
     }
+    return taken;
+}
+
+}  // namespace
+
+// On PC, from behind the officer: move 18 for 58 ticks, then the shotgun is in
+// Faith's hands. The same button drops it as a pickup with its five shells.
+TEST(me_flight_player_takes_and_drops_the_shotgun) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    auto& cast = game.session.characters();
+    const int taken = take_shotgun(game);
     std::printf("    shotgun taken at tick %d\n", taken);
     CHECK_EQ(taken, 58);  // as on PC
     if (taken < 0) return;
     for (int i = 0; i < 30; ++i) game.tick();
     const auto* seen = game.row(Sp01VitaCharacters::kPlayerWeapon);
     CHECK(seen && seen->vertices.size() == 3593);
-    for (int i = 0; i < 60 && armed(); ++i) game.tick(i < 3 ? MeTriangle : 0);
-    CHECK(!armed());
+    for (int i = 0; i < 60 && holds_shotgun(game); ++i) game.tick(i < 3 ? MeTriangle : 0);
+    CHECK(!holds_shotgun(game));
     game.tick();
     CHECK(!game.row(Sp01VitaCharacters::kPlayerWeapon));
     const auto* pickup = w.linker().find_class("TdGame.TdPickup");
@@ -3648,6 +3660,56 @@ TEST(me_flight_player_takes_and_drops_the_shotgun) {
     for (auto* o : w.actors())
         if (w.is_live(o) && o->is_a(pickup)) shells = apt::property(o, "AmmoCount").as<int>(PropKind::Int);
     CHECK_EQ(shells, 5);
+    CHECK(cast.undrawn().empty());
+}
+
+// Avenue opens on Plaza while Faith still holds it. Its level leaves the game,
+// and the shotgun must stay in her hands and on the screen.
+TEST(me_flight_player_carries_the_shotgun_from_the_avenue_to_plaza) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    auto& cast = game.session.characters();
+    auto& streaming = *game.session.story().streaming;
+    CHECK(take_shotgun(game) >= 0);
+    if (!holds_shotgun(game)) return;
+    for (int i = 0; i < 30; ++i) game.tick();
+    auto* gun = w.get_object(game.player(), "Weapon");
+    auto rounds = [&] { return apt::property(gun, "AmmoCount").as<int>(PropKind::Int); };
+    const int before = rounds();
+    CHECK_EQ(before, 5);
+    const auto capacities = cast.draw_capacities();
+    // The start of 01bPlaza_Tunnels, in the slice that both zones share. It is
+    // inside volume 2216 of Escape_p, which asks for Plaza.
+    game.put({8414, 63276, 525.15f}, 0);
+    auto carried = [&](const char* where, int ticks) {
+        for (int i = 0; i < ticks; ++i) {
+            game.tick();
+            const auto* row = game.row(Sp01VitaCharacters::kPlayerWeapon);
+            if (row && row->vertices.size() == 3593 && w.get_object(game.player(), "Weapon") == gun) continue;
+            std::printf("    %s, tick %d: weapon %s, row %d\n", where, i, holds_shotgun(game) ? "held" : "lost", row != nullptr);
+            return false;
+        }
+        return true;
+    };
+    for (int i = 0; i < 300 && !game.session.pending_zone_swap(); ++i)
+        if (!carried("avenue", 1)) { CHECK(false); return; }
+    CHECK(streaming.level_visible("Escape_Plaza") && !streaming.level_loaded("Escape_St1_Spt"));
+    CHECK(carried("before the swap", 1));
+    CHECK_EQ(game.session.target_zone_index(), 8);
+    take_zone_swap(game.session, "Plaza");
+    CHECK_EQ(game.session.active_zone_index(), 8);
+    CHECK(cast.draw_capacities() == capacities);
+    CHECK(carried("plaza", 150));
+    CHECK(w.get_object(apt::property(gun, "Mesh").object(), "SkeletalMesh")->path() == kShotgun);
+    CHECK_EQ(rounds(), before);
+    if (const auto* row = game.row(Sp01VitaCharacters::kPlayerWeapon)) {
+        CHECK(!row->textures.empty());
+        for (const auto& name : row->textures)
+            CHECK(std::filesystem::exists(std::string(stage) + "/characters/" + name + ".vtex"));
+    }
+    for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
     CHECK(cast.undrawn().empty());
 }
 
