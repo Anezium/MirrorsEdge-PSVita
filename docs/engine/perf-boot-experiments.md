@@ -17,7 +17,7 @@ The tick list, upload policy, prop envelope and render worker affect different p
 
 ## Change
 
-Read the five flags once at the data root next to `quality30.flag`. The boot log always prints one `ME switches` line with all five values (0 absent, 1 present). With all flags absent the measurement build uses filtered ticks, independent row streams, prop bounds, threaded rendering and overlapping mover checks.
+Read the five flags once at the data root next to `quality30.flag`. The boot log always prints and immediately flushes one `ME experiments:` line with all five values (0 absent, 1 present). With all flags absent the measurement build uses filtered ticks, independent row streams, prop bounds, threaded rendering and overlapping mover checks.
 
 | Flag | Behaviour when present |
 | --- | --- |
@@ -35,7 +35,7 @@ Flags never change during a scene. The copy path alternates the whole frame bank
 
 ## Proof
 
-Run `me_pad_bench` with `ME_CHECK_BINDINGS=1` and a proof prefix. Compare defaults, `ME_SKIN_COPY=1` and `ME_SNAPSHOT_SERIAL=1` separately. All five tapes matched the reference hashes, mover states, vertices, prop rows, LastRenderTime and audio events. Compare the uploaded column on every frame against d53929b7. The copy path matched, including means of 67,041 on E3, 1,540 on Rooftop and 1,913 on Plaza. The snapshot lane test checks the thread used by each job and exception recovery. Vita cross-build passed.
+Run `me_pad_bench` with `ME_CHECK_BINDINGS=1` and a proof prefix. Compare defaults, `ME_SKIN_COPY=1` and `ME_SNAPSHOT_SERIAL=1` separately. All five tapes matched the reference hashes, mover states, vertices, prop rows, LastRenderTime and audio events. Compare the uploaded column on every frame against d53929b7. The copy path matched, including means of 67,041 on E3, 1,540 on Rooftop and 1,913 on Plaza. The snapshot lane test checks the thread used by each job and exception recovery. A host test of the boot logging block wrote all 32 combinations through a fully buffered stream and exited with _Exit. All 32 lines matched. The Vita cross-build passed and the ELF contains the same format string.
 
 ## Gain
 

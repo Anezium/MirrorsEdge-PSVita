@@ -704,12 +704,10 @@ int main() {
         experiments.prop_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/prop_full.flag", &mode_stat) == 0;
         experiments.serial_lanes = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_lanes.flag", &mode_stat) == 0;
         experiments.snapshot_serial = sceIoGetstat(AMR_VITA_DATA_ROOT "/snapshot_serial.flag", &mode_stat) == 0;
-        char switches[160];
-        std::snprintf(switches, sizeof switches,
-                      "ME switches tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d",
-                      experiments.tick_all, experiments.skin_copy, experiments.prop_full,
-                      experiments.serial_lanes, experiments.snapshot_serial);
-        log(switches);
+        std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d\n",
+                     experiments.tick_all, experiments.skin_copy, experiments.prop_full,
+                     experiments.serial_lanes, experiments.snapshot_serial);
+        std::fflush(file);
         if (sceIoGetstat(AMR_VITA_DATA_ROOT "/quality30.flag", &mode_stat) == 0) {
             profile.perf_mode = amr::MePerfMode::Quality30;
             log("ME video override: quality30.flag (960x544 @ 30 FPS)");
