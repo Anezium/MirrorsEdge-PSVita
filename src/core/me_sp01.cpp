@@ -1715,6 +1715,8 @@ bool Session::reload_script_levels(std::string& error) {
     once.reset();
     if (!kept.empty()) boot_log(runtime_.data_root, "script levels kept:" + kept);
     if (levels.empty()) return true;
+    // An exchange of zones can be under way. It goes on in slices.
+    const Streaming::Only only(*streaming, levels);
     if (!drop_levels(levels, error, true)) return false;
     const auto unloaded = unload.finish();
     ArrivalTick load;
@@ -1727,11 +1729,21 @@ bool Session::reload_script_levels(std::string& error) {
     return true;
 }
 
-bool Session::finish_checkpoint_reload() {
+Levels Session::missing_checkpoint_levels() {
+    Levels missing;
+    auto& w = scene.world;
+    auto* start = checkpoint(w, active_checkpoint());
+    if (!start) return missing;
+    for (const auto& level : restore_levels(w, start))
+        if (level != chapter_->persistent && streaming->state().wants_visible(level) && !streaming->level_visible(level))
+            missing.push_back(level);
+    return missing;
+}
+
+bool Session::finish_checkpoint_reload(bool wait) {
     auto& w = scene.world;
     auto* info = w.world_info();
     if (!w.get_bool(info, "bReloadScriptLevels")) return false;
-    w.set_bool(info, "bReloadScriptLevels", false);
     held_ = 0;
     input_.update(0, [](const char*) {});
     if (auto* audio = audio_instance(*runtime_.vm)) audio->invalidate_captions();
@@ -1740,7 +1752,22 @@ bool Session::finish_checkpoint_reload() {
         hud_->stop_subtitles();
         if (hud_->state().dying) hud_->checkpoint_blackout();
     }
+    // 0x011c6360 first finishes every pending level. The player only needs the
+    // levels of the checkpoint: the world waits for those, still flagged.
     std::string error;
+    if (!script_levels_fresh_ && streaming->sliced()) {
+        respawn_levels_ = missing_checkpoint_levels();
+        if (!respawn_levels_.empty()) {
+            if (wait) return true;
+            const auto late = std::exchange(respawn_levels_, {});
+            const Streaming::Only only(*streaming, late);
+            if (!load_levels(late, error)) {  // the wait gave up: all at once
+                boot_log(runtime_.data_root, "checkpoint levels: " + error);
+                return false;
+            }
+        }
+    }
+    w.set_bool(info, "bReloadScriptLevels", false);
     if (!script_levels_fresh_ && !reload_script_levels(error)) {
         boot_log(runtime_.data_root, "script level reload: " + error);
         return false;
@@ -1857,7 +1884,11 @@ bool Session::advance_to_playable_start(std::string& error) {
 }
 
 bool Session::awaits_levels() const {
-    return streaming && streaming->flush_pending() && !streaming->settled();
+    if (!streaming) return false;
+    if (streaming->flush_pending() && !streaming->settled()) return true;
+    return std::any_of(respawn_levels_.begin(), respawn_levels_.end(), [&](const auto& level) {
+        return streaming->state().wants_visible(level) && !streaming->level_visible(level);
+    });
 }
 
 // UGameEngine::Tick 0x00ecde90 flushes the levels that script waits for between
@@ -1868,7 +1899,8 @@ bool Session::awaits_levels() const {
 bool Session::hold_for_levels(float dt) {
     constexpr int limit = 60 * 30;  // about a minute, then play goes on without the levels
     auto& w = scene.world;
-    const bool wanted = streaming && streaming->flush_pending();
+    const bool flush = streaming && streaming->flush_pending();
+    const bool wanted = flush || !respawn_levels_.empty();
     const bool done = !awaits_levels();
     if (wanted && !hold_.since) {
         auto* pawn = w.get_object(player_->controller(), "Pawn");
@@ -1877,8 +1909,8 @@ bool Session::hold_for_levels(float dt) {
         std::snprintf(where, sizeof where, " at=%.0f,%.0f,%.0f frame=%d", double(at.x), double(at.y),
                       double(at.z), w.frame());
         hold_.since = activation_clock();
-        hold_.place = (blocking_action_.empty() ? "script" : blocking_action_) + " checkpoint=" +
-                      active_checkpoint() + where;
+        hold_.place = (!flush ? "respawn" : blocking_action_.empty() ? "script" : blocking_action_) +
+                      " checkpoint=" + active_checkpoint() + where;
         std::string missing;
         for (const auto& level : streaming->state().levels())
             if (streaming->state().wants_visible(level.name) && !level.visible) missing += " " + level.package;
@@ -1887,8 +1919,11 @@ bool Session::hold_for_levels(float dt) {
     if (hold_.since && (done || hold_.ticks == limit)) {
         boot_log(runtime_.data_root, "level wait ends " + hold_.place + " ticks=" + std::to_string(hold_.ticks) +
                  " ms=" + std::to_string((activation_clock() - hold_.since) / 1000) + (done ? "" : " GAVE UP"));
-        streaming->end_flush();
-        blocking_action_.clear();
+        if (flush) {
+            streaming->end_flush();
+            blocking_action_.clear();
+        }
+        respawn_levels_.clear();
         if (hud_) hud_->set_loading(false);
         hold_ = {};
     }
@@ -1898,6 +1933,8 @@ bool Session::hold_for_levels(float dt) {
     if (hud_) hud_->set_loading(true);
     {
         perf::RootZone<perf::RootStreaming> root;
+        std::optional<Streaming::Only> only;
+        if (!flush) only.emplace(*streaming, respawn_levels_);
         streaming->flush_step();
     }
     perf::RootZone<perf::RootAudio> audio;
@@ -1910,10 +1947,12 @@ bool Session::tick(const PadSample& pad) {
     if (!player_ || scene.world.local_player() != player_.get()) throw std::logic_error("no active player");
     const auto first_change = changes.size();
     ArrivalTick tick;
+    const bool respawns = !respawn_levels_.empty();
     if (hold_for_levels(pad.dt)) {
         if (changes.size() > first_change) streaming->record_arrival(changes.back().frame, tick.finish());
         return true;
     }
+    if (respawns && !finish_checkpoint_reload(false)) return false;
     me_tick_load_indicator(scene.world);
     if (pt2_input_ && !scene.collision.level(chapter_->input_handoff_level)) {
         input_ = std::move(*pt2_input_);

@@ -316,6 +316,18 @@ public:
     bool flush_pending() const { return flush_pending_; }
     bool settled() const;
     void flush_step();
+    // While it lives, a tick answers the requests of these levels only. The
+    // other requests stay, and go on in slices afterwards.
+    class Only {
+    public:
+        Only(Streaming& stream, const std::vector<std::string>& levels) : stream_(stream) { stream.only_ = &levels; }
+        ~Only() { stream_.only_ = nullptr; }
+        Only(const Only&) = delete;
+        Only& operator=(const Only&) = delete;
+
+    private:
+        Streaming& stream_;
+    };
     // Discard the previous route's requests before computing a new restore set.
     void settle_for_restore();
 
@@ -376,6 +388,7 @@ private:
     void release_arrivals();
     bool updating_ = false, draining_ = false, aborted_ = false;
     bool flush_pending_ = false;
+    const std::vector<std::string>* only_ = nullptr;
     bool cancelled_ = false, committing_ = false;
     size_t stage_arrivals(const std::vector<StreamingState::Action>& actions, size_t first);
     void advance_arrivals(bool drain);

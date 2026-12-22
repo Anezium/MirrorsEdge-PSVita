@@ -4108,3 +4108,82 @@ TEST(me_flight_block_equals_one_flush_before_chase) { block_equals_one_flush(kBl
 TEST(me_flight_block_equals_one_flush_before_the_lift) { block_equals_one_flush(kBlockPlaces[1]); }
 TEST(me_flight_block_equals_one_flush_above_the_lift) { block_equals_one_flush(kBlockPlaces[2]); }
 TEST(me_flight_block_equals_one_flush_at_plaza) { block_equals_one_flush(kBlockPlaces[3]); }
+
+
+// A death while the next zone arrives. The reload of the script levels must
+// not finish that arrival in one tick.
+TEST(me_flight_death_keeps_an_exchange_in_slices) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& stream = *lift.session.story().streaming;
+        stream.set_slice_units(512);
+        std::vector<std::string> asked, reloaded;
+        for (const auto& l : stream.state().levels())
+            if (!l.loaded && l.package.rfind("Escape_St1", 0) == 0) asked.push_back(l.package);
+        CHECK(asked.size() > 3);
+        for (const auto& name : asked) CHECK(stream.request(name, true));
+        lift.ticks(5);
+        CHECK(!stream.arrivals_idle());
+        const auto count = [&] {
+            return size_t(std::count_if(asked.begin(), asked.end(), [&](const auto& n) { return stream.level_loaded(n); }));
+        };
+        const auto script_object = [&] {
+            return lift.named("Escape_R1-St1_Spt.TheWorld.PersistentLevel.InterpActor_2")->id;
+        };
+        const auto old = script_object();
+        auto* victim = lift.pawn();
+        CHECK(lift.w.event(victim, "Suicide"));
+        size_t worst = 0, last = count();
+        int back = -1;
+        for (int i = 0; i < 200; ++i) {
+            lift.ticks(1);
+            const auto now = count();
+            worst = std::max(worst, now - last);
+            last = now;
+            if (back < 0 && lift.pawn() && lift.pawn() != victim && lift.w.is_live(lift.pawn())) back = i;
+        }
+        std::printf("    asked %zu, arrived %zu, most in one tick %zu, new pawn at tick %d\n", asked.size(), last, worst, back);
+        CHECK(worst <= 1);
+        CHECK(back >= 0);
+        CHECK(script_object() != old);  // the script levels were loaded again
+        for (int i = 0; i < 6000 && count() < asked.size(); ++i) lift.ticks(1);
+        CHECK_EQ(count(), asked.size());
+    });
+}
+
+// The PC respawns with every wanted level in place. We only wait for the
+// levels of the checkpoint: the player must have the floor to stand on.
+TEST(me_flight_respawn_waits_for_the_levels_of_its_checkpoint) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& stream = *lift.session.story().streaming;
+        stream.set_slice_units(512);
+        const std::vector<std::string> floor{"Escape_R1", "Escape_R1_Art"};
+        for (const auto& name : floor) CHECK(stream.release_request(name));
+        for (int i = 0; i < 200 && (stream.level_loaded(floor[0]) || stream.level_loaded(floor[1])); ++i) {
+            lift.w.set_vec(lift.pawn(), "Velocity", {});
+            lift.ticks(1);
+        }
+        for (const auto& name : floor) CHECK(!stream.level_loaded(name));
+        // Far enough in the death that the levels cannot arrive before its end.
+        auto* victim = lift.pawn();
+        CHECK(lift.w.event(victim, "Suicide"));
+        lift.ticks(60);
+        for (const auto& name : floor) CHECK(stream.request(name, true));
+        size_t worst = 0, last = 0;
+        int back = -1;
+        for (int i = 0; i < 3000 && back < 0; ++i) {
+            lift.ticks(1);
+            size_t now = 0;
+            for (const auto& name : floor) now += stream.level_loaded(name);
+            worst = std::max(worst, now - std::min(now, last));
+            last = now;
+            if (lift.pawn() && lift.pawn() != victim && lift.w.is_live(lift.pawn())) back = i;
+        }
+        std::printf("    new pawn after %d ticks, floor %zu of %zu, most in one tick %zu\n", back, last, floor.size(), worst);
+        CHECK(back >= 0);
+        for (const auto& name : floor) CHECK(stream.level_visible(name));
+        CHECK(worst <= 1);
+        const float z = lift.w.get_vec(lift.pawn(), "Location").z;
+        lift.ticks(90);
+        CHECK_NEAR(lift.w.get_vec(lift.pawn(), "Location").z, z, 60.f);
+    });
+}

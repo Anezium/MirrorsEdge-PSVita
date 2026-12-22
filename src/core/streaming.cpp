@@ -2141,6 +2141,10 @@ void Streaming::update_streaming(int frame) {
         if (!tickets_.empty()) advance_arrivals(true);
         actions = arrivals_.prepare ? state_.plan() : state_.update();
     }
+    if (only_)
+        actions.erase(std::remove_if(actions.begin(), actions.end(), [&](const auto& a) {
+            return find_package_name(*only_, state_.levels()[a.index].package) == only_->end();
+        }), actions.end());
     const bool slicing = sliced() && frame > 0 && !draining_ && !checkpoint_boot_;
     if (slicing) {
         update_slice(actions);
