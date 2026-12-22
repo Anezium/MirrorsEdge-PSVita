@@ -2,7 +2,7 @@
 title: Overlap bound mover checks with character capture
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [7ad09431, d2267eb9]
 files: [src/core/scene_binding.cpp, src/core/scene_binding.h, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/vita/scene_app.h, tools/me_pad_bench.cpp]
 games: [Mirror's Edge]
@@ -31,12 +31,14 @@ Run ME_CHECK_BINDINGS=1 me_pad_bench with the five wave5-props tapes and proof p
 
 | Scene | Host binding plus capture (us) | Vita |
 | --- | --- | --- |
-| Rooftop | 37.8 → 54.5 | not measured |
-| E3 | 95.1 → 109.5 | not measured |
+| Rooftop | 37.8 → 54.5 | snapshot 1.46 → 1.04 ms |
+| E3 | 95.1 → 109.5 | snapshot 3.85 → 3.05 ms |
 | Plaza | 53.7 → 76.6 | not measured |
-| Paper | 37.8 → 55.7 | not measured |
+| Paper | 37.8 → 55.7 | snapshot 1.86 → 1.21 ms |
 | move30 | 41.2 → 62.4 | not measured |
+
+Vita build 36b2457a, 2026-12-22, medians of the passes, 30 fps cap, read with `tools/frame_probe.py`. Positions, draws and triangles matched on every frame of all 30 passes. The Vita column compares `snapshot_serial.flag` (two passes) with no flag (three). FPS did not change. Late frames were 21.3 → 15.5% on E3 and 13.9 → 13.7% on Rooftop.
 
 ## Limits and reuse
 
-For the measurement build, compare no flag against `snapshot_serial.flag` while keeping the render owner threaded. Keep overlap as the shipping default only if the Vita `snapshot` column falls by at least 0.3 ms on both E3 and Rooftop. Without both measurements ship it off. Scheduling cost can exceed the overlap on host. Host times combine bind and capture columns using the median of three per-run frame medians. The frame probe now charges only exposed time to bindings. Re-cook data after changing core.
+Overlap is the default because the Vita `snapshot` column fell by at least 0.3 ms on both E3 (0.80) and Rooftop (0.42), the rule set before measuring. Measure again on another game: compare no flag against `snapshot_serial.flag` while keeping the render owner threaded. Scheduling cost can exceed the overlap on host. Host times combine bind and capture columns using the median of three per-run frame medians. The frame probe now charges only exposed time to bindings. Re-cook data after changing core.

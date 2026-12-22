@@ -47,6 +47,8 @@ Run `me_pad_bench` with `ME_CHECK_BINDINGS=1` and a proof prefix. Compare defaul
 | Paper | not measured | not measured |
 | move30 | not measured | not measured |
 
+Vita build 36b2457a, 2026-12-22, medians of the passes, 30 fps cap, read with `tools/frame_probe.py`. Positions, draws and triangles matched on every frame of all 30 passes. `snapshot_serial`, `skin_copy` and `tick_all` were each read back from the boot log and removed after use. Their results are in [the snapshot](perf-snapshot-bindings.md), [skin](perf-row-skin-streams.md) and [tick](perf-static-tick-list.md) entries. `prop_full` and `serial_lanes` have not been run on the Vita.
+
 ## Limits and reuse
 
-Restart after changing flags. The host checks the modes, not the Vita file system. For attribution change one switch at a time.
+Restart after changing flags. For attribution change one switch at a time.
