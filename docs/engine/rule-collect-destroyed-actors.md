@@ -58,6 +58,9 @@ The route takes the same path, with the same orders, enemies and doors.
 ## Limits and reuse
 The original also collects at intervals of its own. Here a destroyed actor waits for the next level that leaves.
 
+A one-shot sound of a destroyed actor plays to its end here. The original cuts it at the collection: the component of a
+destroyed actor counts as destroyed (0x010f4350) and its voice is stopped (0x00b70790, 0x00b6f130). Kept on purpose.
+
 Nobody destroys the slide emitter of a pawn that ended, in the original script either: 2.6 KB for each death. The AI
 teams made by Kismet stay too, about 0.1 MB for each pass through Flight with the emitters.
 
