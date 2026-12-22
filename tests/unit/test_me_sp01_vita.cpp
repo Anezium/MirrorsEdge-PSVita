@@ -2903,14 +2903,14 @@ void check_display_draws(const HostDisplay& display, const char* root) {
         reference.select(display.camera, 960, 960.f/544, 1.45f);
         budget -= std::min(budget, reference.upload(budget).bytes);
         CHECK(reference.selection() == chunk->stream.selection());
-        const auto* gpu = d.pools().address(levels::Index, l.indices);
+        const auto* gpu = d.pools().address(levels::Index, chunk->indices);
         for (auto draw : reference.draws()) {
             const auto& actual = display.draws().at(cursor++);
             CHECK(!std::memcmp(indices.data()+draw.first_index, gpu+2*draw.first_index, 2*draw.index_count));
             expected.update(indices.data()+draw.first_index, 2*draw.index_count);
             observed.update(gpu+2*draw.first_index, 2*draw.index_count);
-            draw.first_index += l.indices.start/2;
-            draw.first_vertex += l.vertices.start/sizeof(SceneVertex);
+            draw.first_index += chunk->indices.start/2;
+            draw.first_vertex += chunk->vertices.start/sizeof(SceneVertex);
             if (draw.binding_index >= 0) draw.binding_index += chunk->binding;
             if (draw.material_index >= 0) draw.material_index += chunk->material;
             if (draw.lightmap_index >= 0) draw.lightmap_index += chunk->light;

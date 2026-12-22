@@ -19,7 +19,7 @@ copies of that level, and the scene loader rebuilds the same HUD, rigs and textu
 After the [sublevel cook](format-sublevel-scenes.md), pack the reachable overlaps. VLP1 holds a
 directory, metadata, GPU-ready vertices, LOD groups, clusters, index words and exact-group flags,
 then GPU-ready textures. Its offsets are little endian and relative to the file or the named pool.
-Assign a range once per chunk or image. Only mutually exclusive lifetimes may share a range. A
+Assign a preferred range per chunk or image. Only mutually exclusive lifetimes may share a range. A
 reference count keeps each shared texture resident. The game supplies the names, visibility and
 predicted overlap. Flight predicts E2 from E0, E6 from E1 or E4 and otherwise the next set through E8.
 Volume 2214 can fire while the E4 connector still lives. E5 needs no new geometry after E4.
@@ -51,6 +51,11 @@ only conflicting hidden owners. Shared texture IDs keep their references. A visi
 that needs no geometry read leaves the worker running.
 
 ## Proof
+The synthetic alias test keeps two users of one planned slot visible, refuses a third when full and
+recovers all space on release. Flight tests compare vertices, LOD payloads and shared images to their
+file bytes after missing 2210, 2214 and both. A separate replay of 79 intermediate sets of the review
+failed on seven routes with fixed placement. The fallback passed all 79 with and without read-ahead.
+
 The generated packs in test_level_resident_faults exercise truncated reads, aliases and
 visibility-only changes. All three regressions failed on bd482e6d. The fixed path must keep
 drawing the current level, avoid repeated I/O, retry the required level and reject an incomplete
@@ -154,8 +159,12 @@ lower LOD differences are from locking neighbouring seams. The pack checks all 1
 against the locked chunks. Host placement at the estimated bank sizes reserves 81,264,640
 video, 19,922,944 contiguous and 39,755,776 user bytes plus the three thread stacks.
 
-A missed 2210 or 2214 can still leave levels whose fixed pack ranges overlap. The connector
-after a missed 2284 has its own range. Do not treat the packer's pair list as proof of all routes.
+Missing 2210 or 2214 can leave levels whose preferred ranges overlap. After retiring the previous
+frame, try the preferred range and evict conflicting predictions first. If two visible levels still
+need the same range, discard remaining guesses and take the first aligned hole in a single physical
+block. Keep the actual claims on the chunk and shared images until release. Log `stream_relocated`.
+The connector after a missed 2284 has its own range. A fragmented or genuinely full pool still
+fails the demand. Do not treat the pair list as proof of all routes.
 
 Compare the same route from Start through Plaza, then Continue backwards during a read. Record
 stream_memory before pools and after each publication, stream_pool rounded bytes, stream_chunk

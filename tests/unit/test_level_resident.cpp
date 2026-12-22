@@ -315,6 +315,66 @@ TEST(level_resident_flight_keeps_connector_after_missing_trigger_2284) {
     }
 }
 
+// Without 2210 the office stays through the street. Without 2214 the old
+// corridor remains and the next roof connection never arrives.
+TEST(level_resident_flight_keeps_neighbours_after_missing_2210_or_2214) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }
+    const auto& zones = amr::campaign::chapter_for_id("SP01b")->zones;
+    Host host;
+    Resident display(host);
+    std::string why;
+    if (!display.open(path, 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
+    const size_t blocks = host.count;
+    std::ifstream file(path, std::ios::binary);
+    std::vector<char> bytes;
+    auto compare = [&](Span source, const void* data) {
+        bytes.resize(source.bytes);
+        file.seekg(source.file);
+        file.read(bytes.data(), bytes.size());
+        CHECK(file && data && !std::memcmp(data, bytes.data(), bytes.size()));
+    };
+    for (unsigned misses : {1u, 2u, 3u}) {
+        for (unsigned zone : {7, 8}) {
+            auto visible = zones[zone];
+            if (misses & 1)
+                visible.insert(visible.end(), {"Escape_Intro-Off_Aud", "Escape_Intro-Off_Spt", "Escape_Off",
+                    "Escape_Off_Art", "Escape_Off_Aud", "Escape_Off_LW", "Escape_Off_Lgts", "Escape_Off_Spt"});
+            if (misses & 2) {
+                visible.erase(std::remove(visible.begin(), visible.end(), "Escape_R1-St1_Spt"), visible.end());
+                visible.erase(std::remove(visible.begin(), visible.end(), "Edge_SL01_Mus"), visible.end());
+                visible.insert(visible.end(), {"Escape_Off-R1_Aud", "Escape_Off-R1_Slc", "Escape_Off-R1_Slc_Lgts"});
+            } else if (zone == 8) visible.push_back("Edge_SL01_Mus");
+            const bool ok = display.update(visible, zone == 7 ? zones[8] : Resident::Names{}, [] {}, why);
+            if (!ok) std::printf("    missed=%u E%u: %s\n", misses, zone, why.c_str());
+            CHECK(ok);
+            if (!ok) break;
+            CHECK_EQ(host.count, blocks);
+            const auto& dir = display.directory();
+            const auto& pools = display.pools();
+            for (auto* c : display.visible()) {
+                const auto& l = dir.levels[c->level];
+                compare(l.vertices, pools.address(Vertex, c->vertices));
+                compare(l.lod, pools.address(Lod, c->lod));
+                for (unsigned i = 0; i < l.count; ++i) {
+                    const auto id = dir.refs[l.first + i];
+                    compare(dir.images[id].span, display.image_data(id));
+                }
+            }
+            for (const auto& level : display.directory().levels) {
+                if (!level.vertices.bytes) continue;
+                const bool expected = std::find(visible.begin(), visible.end(), level.name) != visible.end();
+                const bool drawn = std::any_of(display.visible().begin(), display.visible().end(), [&](auto* c) {
+                    return &display.directory().levels[c->level] == &level;
+                });
+                CHECK(drawn == expected);
+            }
+        }
+        display.clear([] {});
+        for (unsigned pool = 0; pool < PoolCount; ++pool) CHECK_EQ(display.pools().used(pool), 0u);
+    }
+}
+
 TEST(flight_display_predicts_without_showing_hidden_levels) {
     const auto& spec = *amr::campaign::chapter_for_id("SP01b");
     amr::StreamingState state;
@@ -387,7 +447,7 @@ TEST(level_resident_draws_and_textures_at_every_checkpoint) {
             if (!load_scene_file(vsc.string(), &raw, &why) ||
                 !batch_irradiance_scene(std::move(raw), &ref, &why, true)) throw std::runtime_error(why);
             CHECK(ref.vertices.size()*sizeof(SceneVertex) == l.vertices.bytes);
-            CHECK(!std::memcmp(ref.vertices.data(), pools.address(Vertex, l.vertices), l.vertices.bytes));
+            CHECK(!std::memcmp(ref.vertices.data(), pools.address(Vertex, c.vertices), l.vertices.bytes));
             CHECK(ref.draws.size() == c.scene.draws.size());
             CHECK(!std::memcmp(ref.draws.data(), c.scene.draws.data(), ref.draws.size()*sizeof(SceneDraw)));
             draws += ref.draws.size();
@@ -403,7 +463,7 @@ TEST(level_resident_draws_and_textures_at_every_checkpoint) {
                 CHECK(img.desc.format == t.format && img.desc.flags == t.flags && img.desc.levels == t.levels);
                 CHECK(img.desc.width == t.width && img.desc.height == t.height && img.desc.swizzled == t.swizzled);
                 CHECK(source.bytes.size() == img.span.bytes);
-                CHECK(!std::memcmp(source.bytes.data(), pools.address(img.light ? Light : Texture, img.span),
+                CHECK(!std::memcmp(source.bytes.data(), display.image_data(id),
                                    source.bytes.size()));
             };
             for (size_t i = 0; i < ref.materials.size(); ++i) {

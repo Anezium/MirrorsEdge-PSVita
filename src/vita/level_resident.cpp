@@ -167,6 +167,31 @@ bool Pools::claim(unsigned pool, Span s) {
     return true;
 }
 
+// A missed trigger can bring two levels with aliased offsets together. Keep the
+// directory alignments and never cross a light page or a physical LOD segment.
+bool Pools::claim_free(unsigned pool, Span& s) {
+    const uint32_t align = pool == Vertex ? 192 : pool == Index ? 16 : 64;
+    const auto& used = occupied_[pool];
+    for (const auto& block : blocks_) {
+        if (block.pool != pool) continue;
+        const uint32_t end = block.start + block.bytes;
+        auto it = used.lower_bound(block.start);
+        uint32_t at = block.start;
+        for (;;) {
+            at = (at + align - 1) / align * align;
+            const bool last = it == used.end() || it->first >= end;
+            const auto next = last ? end : it->first;
+            if (at <= next && s.bytes <= next - at) {
+                s.start = at;
+                return claim(pool, s);
+            }
+            if (last) break;
+            at = it++->second;
+        }
+    }
+    return false;
+}
+
 void Pools::release(unsigned pool, Span s) { occupied_[pool].erase(s.start); }
 
 size_t Pools::largest(unsigned pool) const {
@@ -215,8 +240,7 @@ bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights
     failed_.resize(dir_.levels.size());
     refs_.resize(dir_.images.size());
     for (unsigned i = 0; i < chunks_.size(); ++i) by_name_[dir_.levels[i].name] = i;
-    for (const auto& image : dir_.images)
-        texture_dst_.push_back(pools_.address(image.light ? Light : Texture, image.span));
+    image_spans_.resize(dir_.images.size());
     return true;
 }
 
@@ -236,16 +260,16 @@ bool Resident::load(Chunk& chunk) {
         return true;
     };
     std::vector<uint8_t> meta(l.metadata.bytes);
-    auto* lod = pools_.address(Lod, l.lod);
-    if (!read(l.metadata, meta.data()) || !read(l.vertices, pools_.address(Vertex, l.vertices)) ||
+    auto* lod = pools_.address(Lod, chunk.lod);
+    if (!read(l.metadata, meta.data()) || !read(l.vertices, pools_.address(Vertex, chunk.vertices)) ||
         !read(l.lod, lod)) return false;
     CacheHash hash;
     hash.update(meta.data(), meta.size());
     hash.update(lod, l.lod.bytes);
-    if (hash.digest() != l.checksum || !decode(dir_.header.version == '2', l, meta, lod, pools_.address(Index, l.indices), options_, chunk))
+    if (hash.digest() != l.checksum || !decode(dir_.header.version == '2', l, meta, lod, pools_.address(Index, chunk.indices), options_, chunk))
         return false;
     for (auto i : fresh_)
-        if (!read(dir_.images[i].span, texture_dst_[i])) return false;
+        if (!read(dir_.images[i].span, image_data(i))) return false;
     return true;
 }
 
@@ -264,7 +288,7 @@ int Resident::entry(unsigned, void* arg) {
 }
 #endif
 
-bool Resident::start(unsigned i, std::string& why) {
+bool Resident::start(unsigned i, std::string& why, bool fallback) {
     const auto& l = dir_.levels[i];
     auto chunk = std::make_unique<Chunk>();
     chunk->level = i;
@@ -277,18 +301,22 @@ bool Resident::start(unsigned i, std::string& why) {
     }
     fresh_.clear();
     std::vector<std::pair<unsigned, Span>> claimed;
-    auto claim = [&](unsigned pool, Span s) {
-        if (!pools_.claim(pool, s)) return false;
+    auto claim = [&](unsigned pool, Span& s) {
+        if (!pools_.claim(pool, s) && !(fallback && pools_.claim_free(pool, s))) return false;
         claimed.emplace_back(pool, s);
         return true;
     };
-    bool ok = claim(Vertex, l.vertices) && claim(Index, l.indices) && claim(Lod, l.lod);
+    chunk->vertices = l.vertices;
+    chunk->indices = l.indices;
+    chunk->lod = l.lod;
+    bool ok = claim(Vertex, chunk->vertices) && claim(Index, chunk->indices) && claim(Lod, chunk->lod);
     unsigned count = 0;
     while (ok && count < l.count) {
         const auto id = dir_.refs[l.first + count];
         const auto& img = dir_.images[id];
         if (!refs_[id]) {
-            if (!claim(img.light ? Light : Texture, img.span)) { ok = false; break; }
+            image_spans_[id] = img.span;
+            if (!claim(img.light ? Light : Texture, image_spans_[id])) { ok = false; break; }
             fresh_.push_back(id);
         }
         ++refs_[id];
@@ -301,6 +329,7 @@ bool Resident::start(unsigned i, std::string& why) {
         why = std::string("full display pool at ") + l.name;
         return false;
     }
+    if (fallback && log_) log_((std::string("stream_relocated level=") + l.name).c_str());
     job_ = chunk.get();
     chunks_[i] = std::move(chunk);
     read_error_.clear();
@@ -346,13 +375,14 @@ bool Resident::join(bool cancel, std::string& why) {
     if (log_) {
         unsigned light[3]{};
         for (unsigned j = 0; j < l.count; ++j) {
-            const auto& img = dir_.images[dir_.refs[l.first+j]];
-            if (img.light) light[unsigned(pools_.placement(Light, img.span))] += img.span.bytes;
+            const auto id = dir_.refs[l.first+j];
+            const auto& img = dir_.images[id];
+            if (img.light) light[unsigned(pools_.placement(Light, image_spans_[id]))] += img.span.bytes;
         }
         char line[256];
         std::snprintf(line, sizeof line, "stream_chunk level=%s lod=%u bank=%s light_cdram=%u "
                       "light_phycont=%u light_user=%u new_textures=%u", l.name, l.lod.bytes,
-                      bank(pools_.placement(Lod, l.lod)), light[0], light[1], light[2], unsigned(fresh_.size()));
+                      bank(pools_.placement(Lod, chunk->lod)), light[0], light[1], light[2], unsigned(fresh_.size()));
         log_(line);
     }
     return true;
@@ -362,16 +392,17 @@ void Resident::remove(unsigned i) {
     auto& chunk = chunks_[i];
     if (chunk->published) gate_.release(chunk->ticket);
     else gate_.cancel(chunk->ticket);
+    if (chunk->vertices.bytes) {
+        pools_.release(Vertex, chunk->vertices);
+        pools_.release(Index, chunk->indices);
+        pools_.release(Lod, chunk->lod);
+    }
     chunk.reset();
     const auto& l = dir_.levels[i];
-    if (!l.vertices.bytes) return;
-    pools_.release(Vertex, l.vertices);
-    pools_.release(Index, l.indices);
-    pools_.release(Lod, l.lod);
     for (unsigned j = 0; j < l.count; ++j) {
         const unsigned id = dir_.refs[l.first+j];
         const auto& img = dir_.images[id];
-        if (!--refs_[id]) pools_.release(img.light ? Light : Texture, img.span);
+        if (!--refs_[id]) pools_.release(img.light ? Light : Texture, image_spans_[id]);
     }
 }
 
@@ -379,12 +410,13 @@ bool Resident::share_memory(unsigned a, unsigned b) const {
     const auto meet = [](Span x, Span y) { return x.start < y.end() && y.start < x.end(); };
     const auto &l = dir_.levels[a], &r = dir_.levels[b];
     if (!l.vertices.bytes || !r.vertices.bytes) return false;
-    if (meet(l.vertices, r.vertices) || meet(l.indices, r.indices) || meet(l.lod, r.lod)) return true;
+    const auto& held = *chunks_[b];
+    if (meet(l.vertices, held.vertices) || meet(l.indices, held.indices) || meet(l.lod, held.lod)) return true;
     for (unsigned i = 0; i < l.count; ++i)
         for (unsigned j = 0; j < r.count; ++j) {
             const auto m = dir_.refs[l.first+i], n = dir_.refs[r.first+j];
             const auto &x = dir_.images[m], &y = dir_.images[n];
-            if (m != n && !x.light == !y.light && meet(x.span, y.span)) return true;
+            if (m != n && !x.light == !y.light && meet(x.span, image_spans_[n])) return true;
         }
     return false;
 }
@@ -454,7 +486,13 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
                     remove(j);
                     released = true;
                 }
-                if (!released || !start(i, why)) return false;
+                if (!released || !start(i, why)) {
+                    // The planned range still belongs to another visible level. Free the
+                    // remaining predictions before looking for a hole. Never move a live range.
+                    for (unsigned j = 0; j < wanted.size(); ++j)
+                        if (wanted[j] == 1 && chunks_[j]) remove(j);
+                    if (!start(i, why, true)) return false;
+                }
                 why.clear();
             }
             // Script-only levels finish in start(). Leave an unrelated read alone.
@@ -531,10 +569,9 @@ void Resident::upload(std::vector<SceneDraw>& draws, std::vector<float>& centers
     for (auto* c : visible_) {
         auto& stream = c->stream;
         budget -= std::min(budget, stream.upload(budget).bytes);
-        const auto& l = dir_.levels[c->level];
         for (auto d : stream.draws()) {
-            d.first_vertex += l.vertices.start / sizeof(SceneVertex);
-            d.first_index += l.indices.start / sizeof(uint16_t);
+            d.first_vertex += c->vertices.start / sizeof(SceneVertex);
+            d.first_index += c->indices.start / sizeof(uint16_t);
             if (d.material_index >= 0) d.material_index += c->material;
             if (d.binding_index >= 0) d.binding_index += c->binding;
             if (d.lightmap_index >= 0) d.lightmap_index += c->light;

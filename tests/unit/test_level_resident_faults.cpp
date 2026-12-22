@@ -192,6 +192,29 @@ TEST(level_resident_demand_takes_the_place_of_a_prediction) {
     CHECK(d.drawn() == Names{"Real"});
 }
 
+// Two visible levels can have the same planned ranges after a missed trigger. A guess
+// waits, but a demand may take the unused slot without moving the first level.
+TEST(level_resident_demand_uses_a_free_slot_until_release) {
+    Pack pack({{"Here", 0, small}, {"Detour", 0, small}, {"Next", 1, small}});
+    Display d(pack);
+    CHECK(d.settle({"Here"}, {"Detour"}));
+    CHECK_EQ(d.resident.reads(), 1u);
+    const auto* here = d.resident.visible().at(0);
+    if (!d.settle({"Here", "Detour"}, {})) { CHECK(false); return; }
+    CHECK_EQ(d.resident.reads(), 2u);
+    CHECK(here == d.resident.visible().at(0));
+    CHECK((d.drawn() == Names{"Here", "Detour"}));
+    const auto& pools = d.resident.pools();
+    CHECK_EQ(pools.used(Vertex), 2u * small);
+    CHECK_EQ(pools.used(Index), 12u);
+    CHECK(!d.update({"Here", "Detour", "Next"}, {}));
+    CHECK(d.why.find("full display pool") != std::string::npos);
+    d.resident.clear([] {});
+    for (unsigned pool = 0; pool < PoolCount; ++pool) CHECK_EQ(pools.used(pool), 0u);
+    CHECK(d.settle({"Here", "Next"}, {}));
+    CHECK_EQ(d.resident.reads(), 4u);
+}
+
 // A publication waits for the GPU and binds every material again. Music has no material.
 TEST(level_resident_a_level_without_scenery_publishes_nothing) {
     Pack pack({{"Here", 0, small}, {"Music", 0, 0}});

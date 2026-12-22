@@ -49,6 +49,7 @@ public:
     ~Pools();
     bool init(const Header& sizes, size_t video_limit, bool phy_lights, Log log);
     bool claim(unsigned pool, Span s);
+    bool claim_free(unsigned pool, Span& s);
     void release(unsigned pool, Span s);
     uint8_t* address(unsigned pool, Span s) const;
     size_t largest(unsigned pool) const;
@@ -68,6 +69,7 @@ struct Chunk {
     SceneData scene;
     SceneLodStream stream;
     uint32_t level = 0;
+    Span vertices, indices, lod;  // Actual claims. The on-disk directory keeps the preferred ranges.
     LevelStreamGate::Ticket ticket = 0;
     bool complete = false, published = false, visible = false;
     int material = 0, binding = 0, light = 0;
@@ -94,6 +96,9 @@ public:
     const auto& visible() const { return visible_; }
     const auto& directory() const { return dir_; }
     const auto& pools() const { return pools_; }
+    uint8_t* image_data(unsigned id) const {
+        return pools_.address(dir_.images[id].light ? Light : Texture, image_spans_[id]);
+    }
     size_t generation() const { return generation_; }
     size_t reads() const { return reads_; }
     bool pending() const { return job_ != nullptr; }
@@ -111,7 +116,7 @@ private:
     std::vector<Chunk*> visible_;
     std::vector<unsigned> refs_, fresh_;
     std::vector<uint8_t> failed_;  // predictions not to read again until they are demanded or dropped
-    std::vector<uint8_t*> texture_dst_;
+    std::vector<Span> image_spans_;  // One claim per shared image until its last owner leaves.
     std::map<std::string, unsigned> by_name_;
     size_t generation_ = 0, reads_ = 0;
     Chunk* job_ = nullptr;
@@ -122,7 +127,7 @@ private:
 #else
     std::thread worker_;
 #endif
-    bool start(unsigned i, std::string& why);
+    bool start(unsigned i, std::string& why, bool fallback = false);
     bool join(bool cancel, std::string& why);
     void remove(unsigned i);
     bool share_memory(unsigned a, unsigned b) const;

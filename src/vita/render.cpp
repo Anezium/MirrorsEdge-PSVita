@@ -1854,7 +1854,7 @@ bool Renderer::bind_levels(const SceneData& scene, const std::vector<unsigned>& 
         auto& tex = textures_[i];
         bool known = false;
         const auto format = vtex_format(t.format, &known);
-        auto* base = levels_->pools().address(image.light ? levels::Light : levels::Texture, image.span);
+        auto* base = levels_->image_data(ids[i]);
         if (!known || !base || !describe_texture(&tex, base, format, t.width, t.height, t.levels,
                                                 t.bytes, t.swizzled != 0, "levels", log_)) {
             error_ = "invalid level texture descriptor";
