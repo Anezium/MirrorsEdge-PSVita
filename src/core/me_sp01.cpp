@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <set>
@@ -1275,6 +1276,15 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
     state_.matinee_cast = matinee_cast_.get();
     if (chapter_->id != "SP01a") {
+        unsigned units = 0;
+#ifdef __vita__
+        std::ifstream setting(root + "/stream-units.txt");
+        if (!(setting >> units)) units = 0;
+#else
+        if (const char* setting = std::getenv("AMR_STREAM_UNITS"))
+            units = unsigned(std::strtoul(setting, nullptr, 10));
+#endif
+        streaming->set_slice_units(units);
         streaming->set_arrival_hooks({
             [this](const Levels& batch) { prepare_arrivals(batch); },
             [this](const Levels& batch) {

@@ -66,6 +66,31 @@ TEST(streaming_arrival_accounts_nested_reads_once_and_restores_owner) {
     CHECK(!arrival_timing);
 }
 
+TEST(streaming_departures_follow_descriptor_visits) {
+    StreamingState state;
+    StreamDepartures drops;
+    for (auto name : {"first", "second", "third"}) state.add_level(name, name, true);
+    for (auto name : {"third", "first", "second"}) state.release_request(name);
+    for (unsigned tick = 0; tick <= 29; ++tick) {
+        const bool gone = tick >= 24;
+        CHECK_EQ(drops.visit(true, gone), tick == 29);
+        CHECK_EQ(drops.counter(), gone ? 29 - tick : 0u);
+        CHECK(drops.visit(false, true));
+        CHECK(!drops.visit(false, false));
+        CHECK_EQ(drops.counter(), gone ? 29 - tick : 0u);
+        auto actions = state.plan();
+        CHECK_EQ(drops.select(actions), !gone);
+        const auto phase = tick % 11;
+        CHECK_EQ(actions.size(), size_t(!gone && phase < 2));
+        if (actions.empty()) continue;
+        auto a = actions.front();
+        CHECK_EQ(a.index, size_t(tick / 11));
+        CHECK(a.kind == (phase ? StreamingState::ActionKind::kUnload : StreamingState::ActionKind::kHide));
+        state.begin_action(a);
+        if (phase) state.unloaded(a.index);
+    }
+}
+
 TEST(streaming_initial_levels_start_loaded_and_visible) {
     StreamingState s;
     const size_t i = s.add_level("Chapter1_L1_Doctor_Ins", "Chapter1_L1_Doctor_Ins", true);

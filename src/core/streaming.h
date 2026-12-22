@@ -147,6 +147,18 @@ private:
     std::map<std::string, size_t, AsciiCaseInsensitiveLess> by_name_;
 };
 
+// End-of-world transitions run after this tick's latent action visits.
+class StreamDepartures {
+public:
+    using Action = StreamingState::Action;
+    bool select(std::vector<Action>& plan);
+    bool visit(bool unload, bool ready);
+    unsigned counter() const { return counter_; }
+
+private:
+    unsigned idle_ = 0, counter_ = 0;
+};
+
 struct StreamingEvent {
     int frame = 0;
     std::string level;    // the streaming level's PackageName
@@ -236,6 +248,10 @@ public:
         std::function<void(const Levels&)> prepare, finish, discard;
     };
     void set_arrival_hooks(ArrivalHooks hooks) { arrivals_ = std::move(hooks); }
+    // Zero retains the synchronous story transaction, including checkpoint setup.
+    void set_slice_units(unsigned units) { slice_units_ = units; }
+    bool sliced() const { return slice_units_ && arrivals_.prepare && stock_kismet_actions_; }
+    bool visit_stream_action(bool unload, bool ready);
     bool aborted() const { return aborted_; }
     bool arrivals_idle() const {
         return !updating_ && !draining_ && !committing_ && tickets_.empty() &&
@@ -306,6 +322,8 @@ private:
         std::unique_ptr<Package> package;
     };
     ArrivalHooks arrivals_;
+    unsigned slice_units_ = 0;
+    StreamDepartures departures_;
     uint64_t arrival_revision_ = 0;
     std::vector<Ticket> tickets_;
     struct CallbackRequest {

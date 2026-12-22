@@ -178,3 +178,27 @@ replays also passed on a new private Mac boot and collision cook with
 24/24 initial AMB1 hits. The longest of those 15 owner ticks was the
 R1 drop, 125.475 ms. GC at the Office film drop was 8.064 ms out of
 9.714 ms. The following Office connector arrival took 17.685 ms.
+
+## B4 departure contract for collection
+
+With a nonzero stream allowance, each loaded member incurs **one collection
+on its clear tick**. This includes the collection inside field detach for a
+field-bearing member. There is no batch sweep on hide, on arming, or on
+Finished. This does not change the existing Continue path. In the first
+flag-on Mac replay the clear ticks were as follows.
+
+| Action | Collections | First to last clear, inclusive |
+|---|---:|---|
+| 1442 | 7 | f579 to f645, stride 11 |
+| 1449 | 1 | f4198 |
+| 1440 | 7 | f4422 to f4488, stride 11 |
+| 1451 | 3 | f332 to f354, stride 11 |
+| 1450 | 1 | f392 |
+| 1446 | 13 | f754 to f886, stride 11 |
+| 1439 | 8 | f932 to f1009, stride 11 |
+
+The through-film replay still had Off_LW. The PC cold Office_AfterCS
+tape dropped six members. Count the resident members, not the action's
+array length. The 1442 counter was 5 at f646, reached 0 at f651 and
+activated 1443 on that frame. The load half of the overlap still used
+synchronous publication in this first measurement.

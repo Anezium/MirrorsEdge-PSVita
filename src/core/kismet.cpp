@@ -3333,6 +3333,7 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
                     ? loaded && (!visible || streaming->level_visible(name)) : !loaded;
                 if (!ready) break;
             }
+            if (multiple) ready = streaming->visit_stream_action(input == 1, ready);
         } else {
             ready = multiple && w2_multilevel_unload(op, input)
                 ? std::none_of(levels.begin(), levels.end(), [&](const std::string& name) {
@@ -3762,8 +3763,17 @@ void Kismet::tick_sequences(float dt) {
             if (!finished && update_kind(a.op) == KindCrowd) a.input = 3; // no pending impulse
             if (finished) {
                 trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
-                deactivate(a.op);
+                auto* completed = a.op;
+                deactivate(completed);
                 list.erase(list.begin() + long(i));
+                // A zero-delay successor can activate on the Finished visit.
+                // Only consume this op's impulses. Dispatch can grow list.
+                if (auto* stream = streaming_instance(); produced && stream && stream->sliced() &&
+                    update_kind(completed) == KindMultiLevelStreaming) {
+                    SequenceObjects finished_op;
+                    finished_op.append(completed);
+                    process_impulses(finished_op);
+                }
                 continue;
             }
             (void)produced;

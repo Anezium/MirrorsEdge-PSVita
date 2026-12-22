@@ -493,6 +493,46 @@ std::vector<StreamingState::Action> StreamingState::plan() const {
     return actions;
 }
 
+bool StreamDepartures::select(std::vector<Action>& plan) {
+    using Kind = StreamingState::ActionKind;
+    auto clear = std::find_if(plan.begin(), plan.end(), [](const auto& action) {
+        return action.kind == Kind::kUnload;
+    });
+    if (clear == plan.end()) {
+        idle_ = 0;
+        return false;
+    }
+    // Replan every tick. A show or renewed demand can reverse a pending hide.
+    // In all completed multi-member traces consecutive hides were 11 ticks
+    // apart. The clear follows the hide and nine intervening visits are idle.
+    if (idle_) {
+        --idle_;
+        plan.clear();
+    } else {
+        const bool hide = clear != plan.begin() && (clear - 1)->index == clear->index &&
+                          (clear - 1)->kind == Kind::kHide;
+        const Action next = hide ? *(clear - 1) : *clear;
+        if (!hide && clear + 1 != plan.end()) idle_ = 9;
+        plan.assign(1, next);
+    }
+    return true;
+}
+
+bool StreamDepartures::visit(bool unload, bool ready) {
+    if (!unload || !ready) return ready;
+    if (!counter_) counter_ = 5;
+    else --counter_;
+    return counter_ == 0;
+}
+
+bool Streaming::visit_stream_action(bool unload, bool ready) {
+    if (!sliced()) return ready;
+    const bool finished = departures_.visit(unload, ready);
+    if (unload && ready) package_diagnostics_.push_back(format(
+        "stream visit f%d unload counter=%u finished=%d", world_.frame(), departures_.counter(), int(finished)));
+    return finished;
+}
+
 bool StreamingState::sync_visibility(size_t index) {
     if (index >= levels_.size()) return false;
     Level& l = levels_[index];
@@ -1515,6 +1555,9 @@ void Streaming::update_streaming(int frame) {
         if (!tickets_.empty()) advance_arrivals(true);
         actions = arrivals_.prepare ? state_.plan() : state_.update();
     }
+    const bool slicing = sliced() && frame > 0 && !draining_ && !checkpoint_boot_;
+    if (slicing) departures_.select(actions);
+    else if (sliced()) departures_ = {};
     if (checkpoint_boot_) {
         auto rank = [&](const StreamingState::Action& a) {
             const auto& name = state_.levels()[a.index].package;
@@ -1529,7 +1572,9 @@ void Streaming::update_streaming(int frame) {
     if (arrivals_.prepare) {
         std::string why;
         for (const auto& action : actions) {
-            if (action.kind == StreamingState::ActionKind::kUnload &&
+            if ((action.kind == StreamingState::ActionKind::kUnload ||
+                 (slicing && action.kind == StreamingState::ActionKind::kHide &&
+                  !state_.wants_loaded(state_.levels()[action.index].name))) &&
                 !preflight_unload(state_.levels()[action.index].package, why)) {
                 note(why);
                 return;
@@ -1553,7 +1598,7 @@ void Streaming::update_streaming(int frame) {
         }
         return pos == actions.size();
     };
-    const bool grouped = !actions.empty() && !checkpoint_boot_ && !deferred_ &&
+    const bool grouped = !slicing && !actions.empty() && !checkpoint_boot_ && !deferred_ &&
         std::any_of(unload_groups_.begin(), unload_groups_.end(), matches);
     Collection batch;
     for (size_t pos = 0; pos < actions.size(); ++pos) {

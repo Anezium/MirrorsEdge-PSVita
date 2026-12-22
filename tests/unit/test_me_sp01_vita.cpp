@@ -776,6 +776,26 @@ TEST(me_flight_lift_arrival_accounting) {
             else sum += value;
         }
     }
+    if (story.streaming->sliced()) {
+        // Seven departures in descriptor order. The first is hidden on
+        // activation, each clear is one visit later, the successor six later.
+        CHECK(story.changes.size() >= 15);
+        const auto first = std::find_if(story.changes.begin(), story.changes.end(),
+            [](const auto& event) { return event.frame && !event.visible; });
+        if (story.changes.end() - first < 15) throw std::runtime_error("missing lift changes");
+        for (int i = 0; i < 7; ++i) {
+            const auto& hide = first[2*i];
+            const auto& clear = first[2*i + 1];
+            CHECK(hide.loaded && !hide.visible);
+            CHECK(!clear.loaded && !clear.visible);
+            CHECK(clear.package == hide.package);
+            CHECK_EQ(hide.frame, first->frame + 11*i);
+            CHECK_EQ(clear.frame, hide.frame + 1);
+        }
+        CHECK(first[14].frame >= first[13].frame + 6);
+        CHECK(frames.size() >= 15u);
+        return;
+    }
     CHECK_EQ(frames.size(), 2u);
     if (frames.size() == 2) {
         CHECK(frames.front() != frames.back());
