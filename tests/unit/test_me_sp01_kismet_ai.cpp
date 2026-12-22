@@ -2415,7 +2415,7 @@ TEST(me_sp01_bot_walk_refreshes_actor_blockers) {
         const auto home = w.get_vec(player, "Location");
         const Vec3 on_the_way{from.x + 100.f, from.y, from.z};
         std::string why;
-        auto* crate = w.spawn(w.linker().find_class("Engine.Trigger_Dynamic"), nullptr, {}, home, {}, nullptr, &why);
+        auto* crate = w.spawn(w.linker().find_class("TdGame.TdPickup"), nullptr, {}, home, {}, nullptr, &why);
         if (!crate) throw std::runtime_error("no plain blocker: " + why);
         for (auto* actor : {player, crate}) {
             w.set_bool(actor, "bCollideActors", true);
