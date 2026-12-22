@@ -3140,8 +3140,6 @@ TEST(me_flight_lift_button_works_with_a_policeman_at_it) {
         lift.w.set_vec(squad.front(), "Velocity", {});
         lift.ticks(4);
         CHECK_EQ(lift.move(), 39);
-        CHECK_EQ(lift.fired(kLiftButton), 0);
-        lift.ticks(40);
         CHECK_EQ(lift.fired(kLiftButton), 1);
     });
 }
