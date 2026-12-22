@@ -101,6 +101,7 @@ private:
     std::vector<Levels> unload_groups() const;
     bool drop_levels(const Levels& levels, std::string& error);
     bool load_levels(const Levels& levels, std::string& error);
+    bool level_can_unload(const std::string& level);
     bool reload_script_levels(std::string& error);
     // Startup and Continue run ResetLevel on levels that have just arrived.
     bool script_levels_fresh_ = false;

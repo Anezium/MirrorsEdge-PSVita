@@ -1648,16 +1648,33 @@ bool Session::load_levels(const Levels& levels, std::string& error) {
     return true;
 }
 
+// The linker cannot always give a level back: others may use its classes or
+// its metadata. Such a level stays, and the script reset does what it can.
+bool Session::level_can_unload(const std::string& level) {
+    std::string why;
+    if (!streaming->preflight_unload(level, why)) return false;
+    if (chapter_->id != "SP01a") return true;
+    const auto& lk = scene.world.linker();  // no detach of classes there
+    for (size_t i = 0; i < lk.packages().size(); ++i)
+        if (lk.packages()[i]->name() == level)
+            return !lk.package_has_fields(i) && !lk.package_has_metadata_dependency(i);
+    return false;
+}
+
 // UTdGameEngine::Tick 0x011c8150 answers bReloadScriptLevels with 0x011c6360:
 // it unloads every visible streaming level whose package name contains _Spt
 // or _Lw, in any case, and loads it again before the game resets the rest.
 bool Session::reload_script_levels(std::string& error) {
     Levels levels;
+    std::string kept;
     for (const auto& level : chapter_->sublevels) {
         const auto name = NameTable::lower(level);
-        if ((name.find("_spt") != name.npos || name.find("_lw") != name.npos) &&
-            streaming->level_visible(level)) levels.push_back(level);
+        if ((name.find("_spt") == name.npos && name.find("_lw") == name.npos) ||
+            !streaming->level_visible(level)) continue;
+        if (level_can_unload(level)) levels.push_back(level);
+        else kept += " " + level;
     }
+    if (!kept.empty()) boot_log(runtime_.data_root, "script levels kept:" + kept);
     if (levels.empty()) return true;
     const auto start = activation_clock();
     // One collection for the whole batch, as in the original.
@@ -1670,7 +1687,7 @@ bool Session::reload_script_levels(std::string& error) {
     const auto unloaded = activation_clock();
     scene.world.kismet()->forget_spent_touches(levels);
     if (!load_levels(levels, error)) return false;
-    streaming->record_publication("script levels reloaded count=" + std::to_string(levels.size()) +
+    boot_log(runtime_.data_root, "script levels reloaded count=" + std::to_string(levels.size()) +
         " unload_us=" + std::to_string(unloaded - start) +
         " load_us=" + std::to_string(activation_clock() - unloaded));
     return true;
