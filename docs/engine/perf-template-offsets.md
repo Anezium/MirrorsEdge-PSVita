@@ -3,7 +3,7 @@ title: Reuse ordered object offsets when copying animation trees
 kind: perf
 scope: engine
 status: host-proven
-commits: [HEAD]
+commits: [068b6d7f]
 files: [src/core/world.cpp, tests/unit/test_actor_collision.cpp]
 games: [Mirror's Edge]
 ---
