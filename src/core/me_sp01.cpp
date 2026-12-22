@@ -1709,6 +1709,10 @@ bool Session::reload_script_levels(std::string& error) {
         const auto name = NameTable::lower(level);
         if ((name.find("_spt") == name.npos && name.find("_lw") == name.npos) ||
             !streaming->level_visible(level)) continue;
+        // 0x011c6360 takes every visible level. There the restart comes after
+        // a fade and a death, so a level that has to leave is hidden by then.
+        // Here it can still be in the queue, and asking for it would keep it.
+        if (!streaming->state().wants_visible(level)) continue;
         if (level_can_unload(level)) levels.push_back(level);
         else kept += " " + level;
     }

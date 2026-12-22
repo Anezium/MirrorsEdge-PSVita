@@ -4187,3 +4187,35 @@ TEST(me_flight_respawn_waits_for_the_levels_of_its_checkpoint) {
         CHECK_NEAR(lift.w.get_vec(lift.pawn(), "Location").z, z, 60.f);
     });
 }
+
+// Script asked a level to leave and the player restarts before it is hidden.
+// It must still leave: on the PC the restart comes after its hide.
+TEST(me_flight_restart_does_not_bring_back_a_departing_script_level) {
+    for (const bool death : {false, true}) at_flight_lift([&](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(512);
+        std::vector<std::string> out;
+        for (const auto& l : stream.state().levels())
+            if (l.visible && l.kismet_load && !l.volume_load && l.package.rfind("Escape_R1_", 0) == 0) out.push_back(l.package);
+        const auto script = [](const std::string& name) {
+            return name.find("_Spt") != name.npos || name.find("_LW") != name.npos;
+        };
+        CHECK(std::count_if(out.begin(), out.end(), script) == 2);
+        if (death) {
+            CHECK(lift.w.event(lift.pawn(), "Suicide"));
+            lift.ticks(80);  // the respawn comes about ten ticks later
+        }
+        for (const auto& name : out) CHECK(stream.release_request(name));
+        lift.ticks(1);
+        CHECK(std::any_of(out.begin(), out.end(), [&](const auto& n) { return script(n) && stream.level_visible(n); }));
+        if (!death) CHECK(story.reload_last_checkpoint());
+        lift.ticks(200);
+        for (const auto& name : out) {
+            std::printf("    %s, %s: loaded %d, wanted %d\n", death ? "death" : "pause menu", name.c_str(),
+                        int(stream.level_loaded(name)), int(stream.state().wants_loaded(name)));
+            CHECK(!stream.level_loaded(name) && !stream.state().wants_loaded(name));
+        }
+        CHECK(stream.level_visible("Escape_R1-St1_Spt"));  // still wanted, loaded again
+    });
+}
