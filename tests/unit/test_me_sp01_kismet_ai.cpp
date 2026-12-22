@@ -655,8 +655,8 @@ TEST(me_sp01_bot_patrol_orders_and_visibility) {
 // Isolate the render/physics handoff from the paired attack and the AI.
 // The preceding controller-driven case covers combat selection. Both
 // takes must stay down after Custom_Canned has blended completely out.
-TEST(me_sp01_bot_disarmed_body_keeps_the_final_pose_and_settles) {
-    patrol_case([](World& w, sp01::Session& s, Object*) {
+static void disarmed_body_on_floor(CollisionSource source) {
+    patrol_case([source](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
         patrol_ticks(s, 12);
         auto* pawn = w.get_object(pt2(w, 8449), "ObjValue");
@@ -670,7 +670,28 @@ TEST(me_sp01_bot_disarmed_body_keeps_the_final_pose_and_settles) {
         const auto start = w.get_vec(pawn, "Location");
         const auto floor = start.z - 90.f;
         GeometryCollisionWorld ground;
-        ground.geometry.add_box({start.x, start.y, floor - 5.f}, {500, 500, 5});
+        // The world filter rejects ownerless static mesh groups.
+        Object* owner = nullptr;
+        for (auto* a : w.actors()) {
+            if (a && w.get_bool(a, "bWorldGeometry") && w.get_bool(a, "bCollideActors") &&
+                !w.get_bool(a, "bDeleteMe")) {
+                owner = a;
+                break;
+            }
+        }
+        if (!owner) throw std::runtime_error("missing world geometry owner");
+        if (source == CollisionSource::StaticMesh) {
+            const Vec3 a{start.x - 500, start.y - 500, floor};
+            const Vec3 b{start.x + 500, start.y - 500, floor};
+            const Vec3 c{start.x + 500, start.y + 500, floor};
+            const Vec3 d{start.x - 500, start.y + 500, floor};
+            ground.geometry.add_triangle(a, b, c, owner, nullptr, source);
+            ground.geometry.add_triangle(a, c, d, owner, nullptr, source);
+        } else {
+            // A synthetic group accepts complex rays. A BodySetup box does not.
+            ground.geometry.add_box({start.x, start.y, floor - 5.f}, {500, 500, 5},
+                                    owner, nullptr, source);
+        }
         ground.geometry.finalize();
         struct Restore {
             CollisionWorld* prev = collision_world();
@@ -754,6 +775,18 @@ TEST(me_sp01_bot_disarmed_body_keeps_the_final_pose_and_settles) {
             CHECK(sample("Head") > 100);
         }
     });
+}
+
+TEST(me_sp01_bot_disarmed_body_keeps_the_final_pose_and_settles) {
+    disarmed_body_on_floor(CollisionSource::Synthetic);
+}
+
+TEST(me_sp01_bot_disarmed_body_sleeps_on_simple_box) {
+    disarmed_body_on_floor(CollisionSource::Box);
+}
+
+TEST(me_sp01_bot_disarmed_body_sleeps_on_mesh_triangles) {
+    disarmed_body_on_floor(CollisionSource::StaticMesh);
 }
 
 TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
