@@ -984,8 +984,7 @@ void route_probe(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (event == "SetInitialState") vm.world->set_bool(self,"bScriptInitialized",true);
     if (event == "PreBeginPlay" && route_destroy) {
         Object* doomed = route_destroy; route_destroy = nullptr;
-        auto* type = doomed->cls;
-                vm.world->destroy(doomed);
+        vm.world->destroy(doomed);
     }
     if (event == "PreBeginPlay" && self == route_spawn_on) {
         route_spawn_on = nullptr;
@@ -1512,6 +1511,54 @@ TEST(world_static_tick_snapshot_handles_callback_edits) {
         world.tick(0.01f);
         CHECK(order == std::vector<Object*>({first, later, added}));
     }
+}
+
+namespace {
+void script_static(Vm& vm, Object* actor, bool value) {
+    const auto* prop = actor->cls->find_prop(names().make("bStatic"));
+    CHECK(prop && prop->pk == PropKind::Bool);
+    if (!prop || prop->pk != PropKind::Bool) return;
+    uint8_t code[4 + Linker::kScriptPtrSize] = {EX_LetBool, EX_BoolVariable, EX_InstanceVariable};
+    std::memcpy(code + 3, &prop->id, sizeof prop->id);
+    code[sizeof code - 1] = value ? EX_True : EX_False;
+    Frame frame;
+    frame.object = actor;
+    frame.code = code;
+    frame.code_size = sizeof code;
+    vm.step(frame, actor, nullptr);
+    CHECK_EQ(frame.ip, frame.code_size);
+    CHECK(vm.world->get_bool(actor, "bStatic") == value);
+}
+}
+
+TEST(world_static_tick_list_observes_script_stores) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& world = *f.world;
+    world.filter_static_ticks(true);
+    static Object *first, *later;
+    static std::vector<Object*> seen;
+    first = f.level_pawn_obj();
+    later = world.world_info();
+    CHECK(first && later);
+    if (!first || !later) return;
+    CHECK(f.vm.register_native("Engine.Actor.Tick", [](Vm& vm, Frame& frame, Object* self, uint8_t*) {
+        vm.get_float(frame);
+        vm.finish(frame);
+        seen.push_back(self);
+        if (self == first) script_static(vm, later, false);
+    }));
+    script_static(f.vm, first, true);
+    script_static(f.vm, later, true);
+    seen.clear();
+    world.tick(0.01f);
+    CHECK(seen.empty());
+    // The cached list is empty. The first store must rebuild it before
+    // dispatch, and the callback must unfreeze the later slot immediately.
+    script_static(f.vm, first, false);
+    world.tick(0.01f);
+    CHECK(seen == std::vector<Object*>({first, later}));
 }
 
 TEST(world_property_cache_rechecks_both_colliding_spellings) {

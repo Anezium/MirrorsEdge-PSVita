@@ -25,7 +25,7 @@ World::set_bool and VM bool assignment flag stores to Actor.bStatic. If a callba
 
 ## Proof
 
-Run amr_unit_tests world_static_tick_snapshot_handles_callback_edits in both modes. It passed. Compare every me_pad_bench frame against d53929b7 for roof30 (970), e3 (240), cp_plaza (900), paper (900) and move30 (920). State hashes matched. Vita cross-build passed. Times are medians of three per-run frame medians on a shared WSL host during concurrent builds.
+Run `amr_unit_tests world_static_tick_snapshot_handles_callback_edits` in both modes and `amr_unit_tests world_static_tick_list_observes_script_stores`. Both passed. The second test uses Vm::step with EX_LetBool to unfreeze the first actor before dispatch and a later actor during the callback, starting with an empty cached list. Removing the VM notification in a test build made the case fail. Compare every me_pad_bench frame against d53929b7 for roof30 (970), e3 (240), cp_plaza (900), paper (900) and move30 (920). State hashes matched. Vita cross-build passed. Times are medians of three per-run frame medians on a shared WSL host during concurrent builds.
 
 ## Gain
 
