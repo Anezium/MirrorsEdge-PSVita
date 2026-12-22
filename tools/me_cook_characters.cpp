@@ -326,6 +326,7 @@ struct Cook {
     int texture_cap = 512;
     int active_texture_cap = 512;
     bool allow_missing_diffuse = false;
+    bool lighter_levels = false;  // only the story characters choose a level
     std::string title;
     float max_delta = 0, max_quantization = 0, max_vertex_error = 0;
 
@@ -492,12 +493,29 @@ struct Cook {
         }
     }
 
-    void mesh(Part& part, Object* default_material = nullptr, Object* component = nullptr) {
+    // The geometry of one level with its attachments merged. An attachment is
+    // drawn at the level of its body (PC 0x00d1db79), or at its own last one.
+    SkelMesh geometry(const Part& part, Object* component, uint32_t level) {
         std::string error;
-        auto& source = part.source;
+        auto load = [&](Object* object, SkelMesh& out) {
+            if (!load_skeletal_mesh(lk, object, &out, &error)) return false;
+            const uint32_t own = std::min(level, out.levels - 1);
+            if (!own) return true;
+            if (!load_skeletal_mesh(lk, object, &out, &error, SkelPlatform::Xenon, own)) return false;
+            // The sections of a lighter level name their material through a table.
+            const auto map = apt::property(object, "LODInfo").element(int(own)).field("LODMaterialMap");
+            for (auto& section : out.sections) {
+                if (!map.array().num) break;
+                section.material_index = map.element(section.material_index).as<int32_t>(PropKind::Int, -1);
+                if (section.material_index < 0 || size_t(section.material_index) >= out.materials.size())
+                    throw std::runtime_error(object->path() + ": bad material of a level");
+                section.material = out.materials[size_t(section.material_index)];
+            }
+            return true;
+        };
+        SkelMesh source;
         if (!part.object) throw std::runtime_error(part.file + ": missing skeletal mesh object");
-        if (!load_skeletal_mesh(lk, part.object, &source, &error))
-            throw std::runtime_error(part.file + ": " + error);
+        if (!load(part.object, source)) throw std::runtime_error(part.file + ": " + error);
         // The proxy replaces only non-null component slots. Resolve before
         // choosing UV sets as well as before writing the material table.
         const auto overrides = apt::property(component, "Materials");
@@ -507,7 +525,7 @@ struct Cook {
         for (Object* attachment_object : part.attachments) {
             if (!attachment_object) throw std::runtime_error(part.file + ": missing attachment mesh object");
             SkelMesh attachment;
-            if (!load_skeletal_mesh(lk, attachment_object, &attachment, &error))
+            if (!load(attachment_object, attachment))
                 throw std::runtime_error(part.file + " attachment " + attachment_object->path() + ": " + error);
             bake_coordinates(attachment);
             bool same_frame = attachment.rot_origin[0] == source.rot_origin[0] &&
@@ -524,29 +542,55 @@ struct Cook {
                    << attachment.vertices.size() << " triangles=" << attachment.indices.size() / 3
                    << " merged_vertices=" << source.vertices.size() - before_vertices << '\n';
         }
+        return source;
+    }
+
+    void write(const SkelMesh& source, const Object* object, Object* default_material, const std::string& file,
+               const VitaMeshLevel& level, vita::AliceMesh& runtime) {
+        std::string error;
         std::vector<VitaMeshMaterial> table;
         // The PC skeletal proxy substitutes Engine.DefaultMaterial in an
         // empty slot. Keep both the slot and the triangles that use it.
         for (auto* obj : source.materials)
             table.push_back(material(obj ? obj : default_material));
-        const auto path = (dst / part.file).string();
-        auto& runtime = part.runtime;
-        if (!write_vita_mesh(source, table, path, &error) ||
+        const auto path = (dst / file).string();
+        if (!write_vita_mesh(source, table, path, &error, level) ||
             !vita::load_alice_mesh(path, &runtime, &error, vita::BindNormals::Authored)) throw std::runtime_error(error);
         if (runtime.bones.size() != source.bones.size() || runtime.indices != source.indices ||
-            runtime.skin_stream.size() != source.vertices.size() || runtime.sections.size() != source.sections.size())
+            runtime.skin_stream.size() != source.vertices.size() || runtime.sections.size() != source.sections.size() ||
+            runtime.level != level.level || runtime.levels != level.levels || runtime.rule.factor != level.factor)
             throw std::runtime_error("bad mesh round trip: " + path);
         for (size_t i = 0; i < source.vertices.size(); ++i) {
             const auto& a = source.vertices[i].normal;
             const auto& b = runtime.vertices[i].normal;
             if (std::abs(a.x-b.x) > .004f || std::abs(a.y-b.y) > .004f || std::abs(a.z-b.z) > .004f)
-                throw std::runtime_error(part.file + ": normal mismatch at vertex " + std::to_string(i));
+                throw std::runtime_error(file + ": normal mismatch at vertex " + std::to_string(i));
         }
         mesh_bytes += runtime.file_bytes;
+        report << file << " source=" << object->path() << " bones=" << source.bones.size() << " vertices=" << source.vertices.size()
+               << " triangles=" << source.indices.size()/3 << " sections=" << source.sections.size()
+               << " bytes=" << runtime.file_bytes;
+        if (level.level) report << " level=" << level.level << " below=" << level.factor << " hysteresis=" << level.hysteresis;
+        report << '\n';
+    }
+
+    void mesh(Part& part, Object* default_material = nullptr, Object* component = nullptr) {
+        part.source = geometry(part, component, 0);
+        const uint32_t count = lighter_levels ? part.source.levels : 1;
+        write(part.source, part.object, default_material, part.file, {0, uint16_t(count > 1 ? count : 0)}, part.runtime);
         ++meshes;
-        report << part.file << " source=" << part.object->path() << " bones=" << source.bones.size()
-               << " vertices=" << source.vertices.size() << " triangles=" << source.indices.size()/3
-               << " sections=" << source.sections.size() << " bytes=" << runtime.file_bytes << '\n';
+        // The lighter meshes that the package ships for a distant character.
+        const auto info = apt::property(part.object, "LODInfo");
+        for (uint32_t level = 1; level < count; ++level) {
+            const auto rule = info.element(int(level));
+            const auto factor = rule.field("DisplayFactor"), hysteresis = rule.field("LODHysteresis");
+            if (!factor.data || !hysteresis.data) throw std::runtime_error(part.object->path() + ": a level without LODInfo");
+            const auto light = geometry(part, component, level);
+            check_skeleton(part.source, light);
+            vita::AliceMesh runtime;
+            write(light, part.object, default_material, vita::alice_level_file(part.file, int(level)),
+                  {uint16_t(level), uint16_t(count), factor.as<float>(PropKind::Float), hysteresis.as<float>(PropKind::Float)}, runtime);
+        }
     }
 
     template<size_t N>
@@ -797,6 +841,7 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
     Kismet kismet(lk, *runtime.vm, world);
     Cook cook(lk, data / "game/TdGame/CookedPC", output, 256, "Matinee cast " + zone.string(), false);
     cook.allow_missing_diffuse = true;
+    cook.lighter_levels = true;
     auto* fallback = find_export_path(lk, "EngineMaterials.DefaultMaterial", "Engine");
     std::ofstream rows;
     rows.exceptions(std::ios::badbit | std::ios::failbit);
@@ -966,6 +1011,7 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
     boot_cast(runtime, data, zone);
     auto& lk = runtime.linker;
     Cook cook(lk, data / "game/TdGame/CookedPC", output, 256, "Flight bots " + zone.string(), false);
+    cook.lighter_levels = true;
     std::set<Class*> seen;
     for (Object* op : lk.objects()) {
         if (!exported_asset(op) || (op->flags & RF_ClassDefaultObject) || !apt::is_a(op, "SeqAct_ActorFactory")) continue;
@@ -1086,6 +1132,7 @@ int main(int argc, char** argv) try {
 
         Cook cook(runtime.linker, fs::path(data) / "game/TdGame/CookedPC", output, 256,
                   "SP01 GOG 41238 v536/43 LOD0 (host)");
+        cook.lighter_levels = true;
         cook.active_texture_cap = 512;
         cook.actor(faith);
         cook.actor(celeste);

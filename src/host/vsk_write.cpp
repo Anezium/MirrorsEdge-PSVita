@@ -39,7 +39,7 @@ void patch_u32(std::vector<uint8_t>* v, size_t at, uint32_t x) {
 }  // namespace
 
 bool write_vita_mesh(const SkelMesh& mesh, const std::vector<VitaMeshMaterial>& materials,
-                     const std::string& path, std::string* error) {
+                     const std::string& path, std::string* error, const VitaMeshLevel& level) {
     std::vector<uint8_t> out;
     std::vector<uint8_t> strings;
     std::map<std::string, uint32_t> string_offsets;
@@ -79,6 +79,13 @@ bool write_vita_mesh(const SkelMesh& mesh, const std::vector<VitaMeshMaterial>& 
     put_f32(&out, mesh.bounds_origin.z + mesh.bounds_extent.z);
     const size_t offset_pos = out.size();
     for (int i = 0; i < 8; ++i) put_u32(&out, 0);  // filled below
+    if (level.levels) {
+        put_u16(&out, level.level);
+        put_u16(&out, level.levels);
+        put_f32(&out, mesh.bounds_radius);
+        put_f32(&out, level.factor);
+        put_f32(&out, level.hysteresis);
+    }
     while (out.size() < header_size) out.push_back(0);
     const uint32_t bone_offset = uint32_t(out.size());
     std::vector<BoneXform> bind;

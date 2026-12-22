@@ -94,6 +94,11 @@ enum class SkinImpl { Scalar, Neon };
 void set_skin_impl(SkinImpl impl);
 SkinImpl skin_impl();
 
+// When a lighter level of a mesh is drawn, from the mesh's LODInfo.
+struct AliceLevelRule {
+    float factor = 0, hysteresis = 0;
+};
+
 struct AliceMesh {
     std::vector<AliceBone> bones;
     std::vector<AliceVertex> vertices;
@@ -103,6 +108,11 @@ struct AliceMesh {
     std::vector<std::string> textures;
     Vec3 bounds_min{0, 0, 0};
     Vec3 bounds_max{0, 0, 0};
+    // A mesh with lighter levels keeps each one in a file of its own. All zero
+    // in a mesh with a single level and in the packs cooked before the levels.
+    uint16_t level = 0, levels = 0;
+    float bounds_radius = 0;
+    AliceLevelRule rule;
     int root_bone = -1;        // "Bip01", whose baked translation is root motion
     std::vector<BoneXform> bind_world;  // filled by load_alice_mesh
     // Smooth bind-space normals, 4 bytes per vertex (nx, ny, nz, 0), packed the
@@ -314,6 +324,8 @@ inline void alice_skin_normal(const AliceVertex& v, const uint8_t* bind_normal, 
     *out_nz = uint8_t(nz);
 }
 
+// The file of a lighter level, beside the detailed one: body.vsk, body.l1.vsk, body.l2.vsk.
+std::string alice_level_file(const std::string& file, int level);
 // Reads and validates one VSK1 file. On failure sets *error and returns false.
 bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error,
                      BindNormals normals = BindNormals::Smooth, SkinLayout layout = SkinLayout::Split);

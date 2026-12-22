@@ -191,6 +191,10 @@ void alice_normal_palette(const std::vector<Mat4>& palette, std::vector<float>* 
     }
 }
 
+std::string alice_level_file(const std::string& file, int level) {
+    return file.substr(0, file.rfind('.')) + ".l" + std::to_string(level) + ".vsk";
+}
+
 bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error,
                      BindNormals normals, SkinLayout layout) {
     *out = AliceMesh{};
@@ -231,6 +235,12 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
     const uint32_t off_textures = rd32(d.data() + 80);
     const uint32_t off_strings = rd32(d.data() + 84);
     const uint32_t string_bytes = rd32(d.data() + 88);
+    if (header >= 112) {  // the spare words of older files are zero
+        out->level = rd16(d.data() + 92);
+        out->levels = rd16(d.data() + 94);
+        out->bounds_radius = rdf(d.data() + 96);
+        out->rule = {rdf(d.data() + 100), rdf(d.data() + 104)};
+    }
     const size_t strings_end = size_t(off_strings) + string_bytes;
     // String table offsets are relative to the pool start.
     auto pool_string = [&](uint32_t offset) {
