@@ -23,6 +23,7 @@
 // query code never touches packages.
 #include "collision.h"
 #include "collision_instanced.h"
+#include "me_navigation.h"
 #include <map>
 #include <stdexcept>
 
@@ -1045,21 +1046,8 @@ struct CollisionGeometry::InstancedMover {
 // The incoming time and rank matter: traversal prunes against the best hit
 // so far. No object or cooked-data addresses survive in these records.
 struct CollisionGeometry::SweepCache {
-    struct Key {
-        Vec3 start, dir, extent;
-        float min_z, best;
-        uint32_t best_rank, instance, eligible, mode;
-    };
-    static_assert(sizeof(Key) == 15 * sizeof(uint32_t), "compare exact query bits without padding");
-    struct Entry {
-        Key key{};
-        uint32_t rank = UINT32_MAX;
-        float time, depth;
-        Vec3 normal;
-        int32_t triangle, ordinal;
-        CollisionSource source;
-    };
-    Entry slots[64]{};
+    // The path_slow comparison retains the former per-geometry table.
+    std::unique_ptr<alc3::SweepMemo::Entry[]> original;
 
     // Keep a small working set of projected leaves per resident geometry.
     // These are static placement indices and copied bounds, never live poses.
@@ -2303,7 +2291,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
             return false;
         };
-        SweepCache::Entry* memo = nullptr;
+        alc3::SweepMemo::Entry* memo = nullptr;
         // Only the short-sweep window supplies projections. Its placements
         // are static and trace_level passes the requested motion as dir.
         // Multi-hit collectors and moving instances always visit the mesh.
@@ -2313,10 +2301,18 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             const uint32_t mode = (uint32_t(pc_brush) << 6) | (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
                 (uint32_t(reverse_pc_faces) << 2) | (uint32_t(pc_body) << 1) |
                 uint32_t(query && query->retail_kdop);
-            const SweepCache::Key key{start, dir, extent, min_z, best, best_rank, index, eligible, mode};
+            const auto level = projections->level;
+            const alc3::SweepMemo::Key key{start, dir, extent, min_z, best, best_rank, index, eligible, mode, level};
             const uint32_t hash = vertex_hash(float_bits(start.x), float_bits(start.y), float_bits(start.z)) ^
                                   (index * 0x9e3779b1u) ^ vertex_hash(float_bits(dir.x), float_bits(dir.y), float_bits(dir.z));
-            memo = &sweep_cache_->slots[hash >> 26];
+            if (me_path_slow) {
+                if (!sweep_cache_->original)
+                    sweep_cache_->original = std::make_unique<alc3::SweepMemo::Entry[]>(64);
+                memo = &sweep_cache_->original[hash >> 26];
+            } else {
+                if (!projections->sweeps) projections->sweeps = std::make_unique<alc3::SweepMemo>();
+                memo = &projections->sweeps->slots[(hash ^ (level * 0x85ebca6bu)) >> 23];
+            }
             // eligible is nonzero, so a zero-initialized key cannot match.
             if (std::memcmp(&memo->key, &key, sizeof key) == 0) {
                 if (memo->rank != UINT32_MAX) {
