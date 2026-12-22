@@ -1870,13 +1870,44 @@ TEST(me_cinematic_cast_flight_office_and_player) {
     Vec3 first{}, camera{};
     bool moved = false, camera_moved = false, visible = false;
     int paper_shown = 0, paper_drawn = 0;
-    float paper_reach = 1e9f;
     const auto* paper = rig(actor("Escape_Off_CS", 404));
+    // The paper in the PC game's memory while Faith picks it up: X axis,
+    // Z axis and position of its mesh in the world, every five frames.
+    const struct { int frame; Vec3 x, z, pos; } paper_pc[] = {
+        {3454, {-0.906f, 0.423f, -0.009f}, {-0.423f, -0.906f, 0.009f}, {3904, 8017.4f, 12832}},
+        {3459, {-0.907f, 0.422f, -0.009f}, {-0.422f, -0.907f, 0.008f}, {3904.1f, 8017.4f, 12832}},
+        {3464, {-0.907f, 0.422f, -0.01f}, {-0.422f, -0.907f, 0.007f}, {3904.1f, 8017.3f, 12832}},
+        {3469, {-0.907f, 0.422f, -0.01f}, {-0.422f, -0.907f, 0.007f}, {3903.9f, 8016.7f, 12832}},
+        {3474, {-0.907f, 0.422f, -0.01f}, {-0.334f, -0.704f, 0.626f}, {3904.2f, 8013.1f, 12832}},
+        {3479, {-0.909f, 0.39f, 0.147f}, {0.144f, -0.037f, 0.989f}, {3903.1f, 8011.5f, 12835}},
+        {3484, {-0.865f, 0.307f, 0.398f}, {0.381f, -0.116f, 0.917f}, {3900.1f, 8009.2f, 12842}},
+        {3489, {-0.524f, 0.412f, 0.746f}, {0.408f, -0.648f, 0.644f}, {3895.7f, 8006.8f, 12849}},
+        {3494, {-0.027f, 0.399f, 0.916f}, {0.797f, -0.545f, 0.261f}, {3889.8f, 8002.8f, 12860}},
+        {3499, {0.379f, 0.504f, 0.776f}, {0.913f, -0.341f, -0.225f}, {3887.5f, 7998.7f, 12868}},
+        {3504, {0.478f, 0.564f, 0.673f}, {0.865f, -0.17f, -0.472f}, {3883.4f, 7994.3f, 12871}},
+        {3509, {0.453f, 0.549f, 0.703f}, {0.849f, -0.023f, -0.528f}, {3879.2f, 7992.2f, 12873}},
+        {3514, {0.423f, 0.56f, 0.712f}, {0.834f, 0.066f, -0.548f}, {3874.9f, 7989.8f, 12874}},
+        {3519, {0.412f, 0.569f, 0.711f}, {0.816f, 0.117f, -0.566f}, {3871.1f, 7986.8f, 12875}},
+        {3524, {0.418f, 0.577f, 0.702f}, {0.792f, 0.147f, -0.592f}, {3867.2f, 7983.4f, 12876}},
+    };
+    size_t paper_checked = 0;
     for (; frame < 4300 && hidden < 0; ++frame) {
         if (frame == 255) w.set_vec(pawn, "Location", {5888,5696,12416});
         PlayerCameraPOV view;
         if (!session.tick_pad(pad) || !session.player_view(view, why)) throw std::runtime_error(why);
         if (frame == shown) CHECK(!w.get_bool(kate, "bHidden"));
+        for (const auto& pc_paper : paper_pc) {
+            if (pc_paper.frame != frame) continue;
+            BoneXform root_bone;
+            if (!paper || !paper->bone_transform(w, paper->mesh().bones.at(0).name, 0, root_bone))
+                throw std::runtime_error("the paper has no pose");
+            const auto x = quat_rotate(root_bone.rot, {1, 0, 0}), z = quat_rotate(root_bone.rot, {0, 0, 1});
+            CHECK_NEAR(x.x, pc_paper.x.x, .02f); CHECK_NEAR(x.y, pc_paper.x.y, .02f); CHECK_NEAR(x.z, pc_paper.x.z, .02f);
+            CHECK_NEAR(z.x, pc_paper.z.x, .02f); CHECK_NEAR(z.y, pc_paper.z.y, .02f); CHECK_NEAR(z.z, pc_paper.z.z, .02f);
+            CHECK(std::hypot(root_bone.pos.x-pc_paper.pos.x, root_bone.pos.y-pc_paper.pos.y,
+                             root_bone.pos.z-pc_paper.pos.z) < 2.f);
+            ++paper_checked;
+        }
         float position = 0;
         auto* track = matinee->anim_control(kate, position);
         if (start < 0 && track) start = frame;
@@ -1974,11 +2005,11 @@ TEST(me_cinematic_cast_flight_office_and_player) {
     CHECK_EQ(start, 283);
     CHECK_EQ(hidden, 4195);
     CHECK(moved && camera_moved && w.get_bool(kate, "bHidden"));
+    CHECK_EQ(paper_checked, std::size(paper_pc));
     if (cooked) {
         CHECK(visible);
-        std::printf("    Office paper shown=%d drawn=%d closest=%.1f\n", paper_shown, paper_drawn, paper_reach);
+        std::printf("    Office paper shown=%d drawn=%d\n", paper_shown, paper_drawn);
         CHECK(paper_drawn > 0);
-        CHECK(paper_reach < 100.f);  // in her hand
     }
 }
 #endif

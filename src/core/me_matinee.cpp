@@ -435,9 +435,13 @@ void MeMatineeActor::update(World& w) {
         auto& pose = pose_[i];
         pose = mesh_.bones[i].ref;
         const int track = key->bone_tracks[i];
+        // A prop can take its root from a child bone of the actor who holds it
+        // (the Office paper is track 74 of Faith's clip). Those keys are stored
+        // like any other child's, so the track decides, not our bone index.
+        const size_t stored = i == 0 ? size_t(std::max(track, 0)) : i;
         if (track >= 0)
             sample_track(sequence_->tracks[size_t(track)], time_, sequence_->length, looping_,
-                         &pose.pos, &pose.rot, sequence_->basis(i));
+                         &pose.pos, &pose.rot, sequence_->basis(stored));
     }
 
     // Both the optional look button and the scripted demonstration use
