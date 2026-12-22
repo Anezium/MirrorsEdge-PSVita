@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/difference_finder"))
+import pc_calls
 import pc_states
 import rank
 
@@ -53,6 +54,16 @@ class States(unittest.TestCase):
     def test_fields_and_events_of_a_decompiled_function(self):
         text = "{ if (this->LOIDisplayEffectTime < 0.0) { (*this->vtable->vf_0F4)(FName_PlayImpactEffects.Index); } this->Flags_44 = 1; }"
         self.assertEqual(pc_states.touched(text), ({"LOIDisplayEffectTime"}, {"PlayImpactEffects"}))
+
+
+class Calls(unittest.TestCase):
+    def test_a_function_is_red_only_when_the_pc_calls_it_and_we_lack_it(self):
+        row = lambda name, address, state: dict(zip(("class", "slot", "name", "address", "state", "missing"), ("A", "0x5b", name, address, state, "")))
+        states = [row("quiet", "1", "absent"), row("ours", "2", "named"), row("lacking", "3", "absent")]
+        run = [dict(zip(("class", "slot", "function", "loading", "playing", "first", "ticks"), ("B", "0x5b", f, "1", "40", "7", "20"))) for f in "23"]
+        out = pc_calls.join(states, {"start": run}, 20)
+        self.assertEqual([(r["group"], r["function"], r["per_second"], r["objects"]) for r in out],
+                         [("red", "A.lacking", 2, "B"), ("compare", "A.ours", 2, "B"), ("grey", "A.quiet", 0, "")])
 
 
 class Register(unittest.TestCase):
