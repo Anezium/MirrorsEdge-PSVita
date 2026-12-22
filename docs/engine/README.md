@@ -98,7 +98,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 48)
+## Behaviour of the original engine (`rule`, 49)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -132,6 +132,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A trace without the Pawns flag does not see pawns](rule-trace-pawns-flag.md) | engine-in-game-file | host-proven | Flight, the lift button. |
 | [Bake a material graph over the period of its slowest layer](rule-bake-material-graph.md) | engine-in-game-file | host-proven | Walls lost their paint, floors showed stretched blocks, black pipes were white and blue statues were grey. |
 | [Bake each look that a material can take in the game](rule-material-looks.md) | engine-in-game-file | host-proven | Flight, the first lift. |
+| [Bind and load a weapon that only one zone exports](rule-weapon-of-one-zone.md) | engine-in-game-file | host-proven | The officers of Flight E7 held an invisible shotgun, and nothing said so. |
 | [Compute beams of light per pixel and add them to the decoded frame](rule-light-beams.md) | engine-in-game-file | host-proven | In the corridors and the office of Flight, pale wedges with hard diagonal edges hung in the air beside the lamps and over the doors. |
 | [Draw a lit surface black when no light reached it](rule-surface-without-light.md) | engine-in-game-file | host-proven | The outer walls and roofs of level rooms showed as a bright grey checkerboard, the default texture of the engine. |
 | [Draw every animated actor and pawn, and report the ones that cannot be drawn](rule-list-every-animated-actor.md) | engine-in-game-file | host-proven | Flags, hanging sheets, strip curtains and a sheet of paper were missing on the console, and nothing said so. |

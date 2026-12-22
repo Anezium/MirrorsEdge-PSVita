@@ -23,6 +23,10 @@ inline constexpr const char* kArmedTemplates[] = {
     "TdGame.AITemplate_PatrolCop3", "TdGame.AITemplate_Assault",
 };
 
+// The mesh of the weapon that a bot template equips, in the view of its owner or
+// in the view of the others. Null while no level in memory exports it.
+Object* weapon_mesh(Linker& lk, const Class* bot_template, bool local);
+
 // SP00's sparring partner uses the same TdBotPawn and AI setup as story bots.
 void register_bot_natives(Vm& vm);
 void tick_bot_turn(World& w, Object* pawn, Object* move, float dt);

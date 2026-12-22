@@ -4361,6 +4361,230 @@ TEST(me_flight_shotgun_officer_is_drawn_with_his_own_bones) {
 
 namespace {
 
+constexpr const char* kShotgun = "WP_Remington870.SK_Remington870";
+constexpr const char* kShotgunClass = "TdSharedContent.TdWeapon_Shotgun_Remington870";
+
+// Flight at the first checkpoint of E7, with the officers of one factory.
+struct ShotgunOfficers {
+    Sp01VitaSession session;
+    World* w = nullptr;
+    std::string why;
+
+    ShotgunOfficers(const char* data, const char* stage, const char* point, const char* package, int action) {
+        flight_at(session, data, stage, point);
+        w = &session.story().scene.world;
+        if (!session.load_characters(why)) throw std::runtime_error(why);
+        if (!action) return;  // the level starts its own factory
+        Object* factory = nullptr;
+        for (auto* o : w->linker().objects())
+            if (o && o->export_index + 1 == action && o->package && o->package->name() == package) factory = o;
+        CHECK(factory && w->kismet()->activate_input(factory, 0));
+    }
+    Object* player() { return w->get_object(w->local_player()->controller(), "Pawn"); }
+    Object* bot() {
+        for (const auto& pair : w->kismet()->spawned())
+            if (w->is_live(pair.pawn) && apt::property(pair.pawn, "Health").as<int>(PropKind::Int) > 0) return pair.pawn;
+        return nullptr;
+    }
+    void tick(uint32_t buttons = 0) {
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        pad.buttons = buttons;
+        PlayerCameraPOV view;
+        if (!session.tick_pad(pad) || !session.player_view(view, why) || !session.capture_characters(why))
+            throw std::runtime_error(why);
+    }
+    void put(Vec3 at, int yaw) {
+        auto* p = player();
+        const Rot3 turn{0, yaw, 0};
+        for (const char* field : {"Rotation", "DesiredRotation"}) w->set_rot(p, field, turn);
+        w->set_rot(w->local_player()->controller(), "Rotation", turn);
+        pawn_set_slide_base(*w, p, nullptr, {0, 0, 1});
+        w->set_bool(p, "bJustTeleported", true);
+        w->set_vec(p, "Location", at);
+        w->set_vec(p, "Velocity", {});
+        w->set_vec(p, "Acceleration", {});
+        actor_set_physics(*w, p, 2);  // falling: the lift must let go of her
+    }
+    // Beside the player, where the capture does not ask for the camera.
+    void near_player(Object* bot) {
+        auto at = w->get_vec(player(), "Location");
+        at.x += 100;
+        w->set_vec(bot, "Location", at);
+    }
+    // The cooked mesh in one weapon row, or null.
+    const AliceMesh* row(size_t slot) {
+        const auto& cast = session.characters();
+        const int mesh = cast.draw_mesh(slot);
+        return mesh < 0 ? nullptr : &cast.npcs[size_t(mesh)];
+    }
+    static size_t weapons(Sp01VitaSession& game) {
+        return game.characters().npcs.size() - game.characters().npc_mesh_count();
+    }
+};
+
+bool flight_data(const char*& data, const char*& stage) {
+    data = std::getenv("ME_SP01_DATA");
+    stage = std::getenv("ME_FLIGHT_STAGE");
+    if (data && stage) return true;
+    std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+    return false;
+}
+
+}  // namespace
+
+// The shotgun is in the package of one zone. Its mesh must come with that zone,
+// go with it, and hang on the hand of the officer as in the PC game.
+TEST(me_flight_shotgun_is_in_the_hands_of_the_officer) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "Escape_St1_Spt", 14254);
+    auto& w = *game.w;
+    auto& cast = game.session.characters();
+    CHECK_EQ(ShotgunOfficers::weapons(game.session), 3u);
+    const AliceMesh* gun = nullptr;
+    Object* bot = nullptr;
+    for (int i = 0; i < 60 && !gun; ++i) {
+        game.tick();
+        if (!(bot = game.bot())) continue;
+        game.near_player(bot);
+        for (size_t slot = Sp01VitaCharacters::kPlayerWeapon + 1; slot < Sp01VitaCharacters::kFirstProp; ++slot)
+            if (!gun) gun = game.row(slot);
+    }
+    for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
+    CHECK(cast.undrawn().empty());
+    CHECK(gun && gun->vertices.size() == 3593);
+    if (!gun || !bot) return;
+
+    auto* body = w.get_object(bot, "Mesh3p");
+    auto* weapon = w.get_object(bot, "Weapon");
+    auto* mesh = apt::property(weapon, "Mesh").object();
+    CHECK(weapon->cls->path() == kShotgunClass);
+    CHECK(w.get_object(mesh, "SkeletalMesh")->path() == kShotgun);
+    CHECK(names().str(w.skeletal_attachment(mesh).socket) == "WeaponSocket");
+    auto* tree = animtree_runtime(w, body);
+    std::vector<BoneXform> bones;
+    int hand = -1;
+    CHECK(tree && tree->live_render_bones(&bones) && tree->find_bone_index(names().make("RightWeapon"), &hand));
+    MeWeaponPose held;
+    CHECK(held.capture(w, body, false, Mat4{}));
+    CHECK_EQ(hand, 55);
+    CHECK_EQ(held.pose.size(), 8u);
+    if (hand < 0 || held.pose.size() != 8) return;
+    // PC, 51 drawn poses of 2026-12-22: LocalToWorld of the shotgun over that of
+    // bone 55 is the identity, within 0.003 units. Its bones 0 to 6 never move.
+    const auto grip = mat4_mul(mat4_rigid_inverse(mat4_from_xform(bones[size_t(hand)])), held.placement);
+    for (int i = 0; i < 16; ++i) CHECK_NEAR(grip.m[i], Mat4{}.m[i], 1.e-4);
+    const Vec3 pc[] = {{0, 0, 0}, {0, 0, 0}, {0, -4.735f, 31.724f}, {0, -9.347f, 94.679f}, {0, -3.097f, 1.963f},
+                       {0, -5.339f, 63.168f}, {1.327f, -4.095f, 9.365f}};
+    for (size_t i = 0; i < 7; ++i) {
+        CHECK_NEAR(held.pose[i].pos.x, pc[i].x, 2.e-3);
+        CHECK_NEAR(held.pose[i].pos.y, pc[i].y, 2.e-3);
+        CHECK_NEAR(held.pose[i].pos.z, pc[i].z, 2.e-3);
+    }
+}
+
+// On PC, from behind the officer: move 18 for 58 ticks, then the shotgun is in
+// Faith's hands. The same button drops it as a pickup with its five shells.
+TEST(me_flight_player_takes_and_drops_the_shotgun) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    auto& cast = game.session.characters();
+    auto armed = [&] {
+        auto* gun = w.get_object(game.player(), "Weapon");
+        return gun && gun->cls->path() == kShotgunClass;
+    };
+    // The steps of the PC recording: the lift shaft starts the officers, they
+    // come to the player, then she stands 75 units behind one of them.
+    for (int i = 0; i < 30; ++i) game.tick();
+    game.put({15056, 54880, 928}, 16384);
+    for (int i = 0; i < 135; ++i) game.tick();
+    game.put({15500, 62250, 1400}, 16384);
+    for (int i = 0; i < 45; ++i) game.tick();
+    CHECK_EQ(w.kismet()->spawned().size(), 2u);
+    int taken = -1;
+    for (int i = 0; i < 300 && taken < 0; ++i) {
+        auto* bot = game.bot();
+        if (i % 12 == 0 && bot && w.get_byte(game.player(), "MovementState") == 1) {
+            const int yaw = w.get_rot(bot, "Rotation").yaw;
+            auto at = w.get_vec(bot, "Location");
+            at.x -= 75 * UeMath::get().cos_u(yaw);
+            at.y -= 75 * UeMath::get().sin_u(yaw);
+            game.put(at, yaw);
+        }
+        game.tick(i % 12 < 3 ? MeTriangle : 0);
+        if (armed()) taken = i;
+    }
+    std::printf("    shotgun taken at tick %d\n", taken);
+    CHECK_EQ(taken, 58);  // as on PC
+    if (taken < 0) return;
+    for (int i = 0; i < 30; ++i) game.tick();
+    const auto* seen = game.row(Sp01VitaCharacters::kPlayerWeapon);
+    CHECK(seen && seen->vertices.size() == 3593);
+    for (int i = 0; i < 60 && armed(); ++i) game.tick(i < 3 ? MeTriangle : 0);
+    CHECK(!armed());
+    game.tick();
+    CHECK(!game.row(Sp01VitaCharacters::kPlayerWeapon));
+    const auto* pickup = w.linker().find_class("TdGame.TdPickup");
+    int shells = -1;
+    for (auto* o : w.actors())
+        if (w.is_live(o) && o->is_a(pickup)) shells = apt::property(o, "AmmoCount").as<int>(PropKind::Int);
+    CHECK_EQ(shells, 5);
+    CHECK(cast.undrawn().empty());
+}
+
+// The other zones must not pay for it, and a second visit must find it again.
+TEST(me_flight_shotgun_is_in_memory_only_in_its_zone) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    std::string why;
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    auto& cast = session.characters();
+    const auto rows = cast.draw_capacities();
+    auto shotgun = [&] {
+        for (size_t i = cast.npc_mesh_count(); i < cast.npcs.size(); ++i)
+            if (cast.npcs[i].vertices.size() == 3593) return true;
+        return false;
+    };
+    const struct { const char* point; int zone; size_t weapons; } visits[] = {
+        {nullptr, 6, 2}, {"Elev_R1-St1", 7, 3}, {"Plaza", 8, 2}, {"Avenue", 7, 3}, {"After_Office", 4, 2}};
+    for (const auto& visit : visits) {
+        if (visit.point) {
+            if (!session.resume_checkpoint(visit.point, why)) throw std::runtime_error(why);
+            take_zone_swap(session, visit.point);
+        }
+        std::printf("    E%d weapons=%zu\n", session.active_zone_index(), ShotgunOfficers::weapons(session));
+        CHECK_EQ(session.active_zone_index(), visit.zone);
+        CHECK_EQ(ShotgunOfficers::weapons(session), visit.weapons);
+        CHECK_EQ(shotgun(), visit.zone == 7);
+        // The rows are sized on the largest weapon, which is another one.
+        CHECK(cast.draw_capacities() == rows);
+    }
+}
+
+// The FN Minimi of the helicopter gunner is not in the pack. The gunner is drawn
+// with empty hands, and the log must say so once.
+TEST(me_flight_weapon_without_a_cooked_mesh_is_reported) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "Escape_St1_Spt", 14256);
+    const auto& cast = game.session.characters();
+    for (int i = 0; i < 60; ++i) {
+        game.tick();
+        if (auto* bot = game.bot()) game.near_player(bot);
+    }
+    for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
+    CHECK_EQ(cast.undrawn().size(), 1u);
+    if (!cast.undrawn().empty())
+        CHECK(cast.undrawn().front() == "WP_FNMinimi.SK_FNMinimi TdSharedContent.TdWeapon_Machinegun_FNMinimi: no cooked weapon");
+}
+
+namespace {
+
 // One body that the factories of Flight E3 to E8 can create, read from the
 // packages alone: most of these actions are never met on the usual route.
 struct FactoryBody {

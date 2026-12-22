@@ -554,7 +554,63 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     visible.assign(std::max<size_t>(1, live_npcs_.size()), 0);
 }
 
-bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& error) {
+namespace {
+// Calls visit(action, template) for every AI factory in memory.
+template <class Visit> void each_bot_template(World& w, Visit visit) {
+    auto* k = w.kismet();
+    auto* factory_class = w.linker().find_class("TdGame.TdActorFactoryAI");
+    if (!k || !factory_class) return;
+    for (auto* sequence : k->sequences()) {
+        for (auto* op : k->sequence_objects(sequence)) {
+            auto* factory = apt::property(op, "Factory").object();
+            if (!factory || !factory->is_a(factory_class)) continue;
+            if (auto* type = td_factory_template(w.linker(), op, factory)) visit(op, type);
+        }
+    }
+}
+} // namespace
+
+bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const campaign::Levels* zone,
+                                      std::string& error) {
+    std::vector<Object*> wanted;
+    auto want = [&](Object* asset) {
+        if (asset && asset->package && asset->export_index >= 0 &&
+            std::find(wanted.begin(), wanted.end(), asset) == wanted.end() &&
+            file_present(me_weapon_file(asset, dir))) wanted.push_back(asset);
+    };
+    for (const auto* name : sp01::kArmedTemplates)
+        for (bool local : {true, false}) want(me_weapon_mesh(w, name, local));
+    each_bot_template(w, [&](const Object* op, const Class* type) {
+        // A level of the zone before can still be in memory.
+        if (zone && (!op->package || std::find(zone->begin(), zone->end(), op->package->name()) == zone->end())) return;
+        for (bool local : {true, false}) want(me_weapon_mesh(w, type, local));
+    });
+    // The player can carry a weapon out of its zone.
+    auto* player = w.local_player();
+    auto* pawn = player ? w.get_object(player->controller(), "Pawn") : nullptr;
+    auto* held = pawn ? w.get_object(pawn, "Weapon") : nullptr;
+    if (w.is_live(held))
+        for (const char* view : {"Mesh1p", "Mesh3p"})
+            if (auto* mesh = apt::property(held, view).object()) want(w.get_object(mesh, "SkeletalMesh"));
+
+    std::vector<AliceMesh> meshes(wanted.size());
+    for (size_t i = 0; i < wanted.size(); ++i) {
+        const auto known = std::find(weapon_assets_.begin(), weapon_assets_.end(), wanted[i]);
+        if (known != weapon_assets_.end())
+            meshes[i] = std::move(npcs[npc_rigs_.size() + size_t(known - weapon_assets_.begin())]);
+        else if (!load_me_weapon_mesh(w, wanted[i], dir, meshes[i], error)) return false;
+    }
+    npcs.resize(npc_rigs_.size());
+    for (auto& mesh : meshes) npcs.push_back(std::move(mesh));
+    npcs.shrink_to_fit();
+    weapon_assets_ = std::move(wanted);
+    undrawn_weapons_.clear();
+    weapons_.fill({});
+    for (auto& cache : weapon_cache_) cache = {};
+    return true;
+}
+
+bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& error, const campaign::Levels* zone) {
     parts.resize(1);
     npcs.clear();
     npc_rigs_.clear();
@@ -643,16 +699,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     if (npc_available()) visible.assign(1, 0);
     // Geometry is shared by export. Pose, ownership and visibility are
     // sampled from the live component on each pawn, including pickups.
-    std::set<Object*> seen;
-    for (const auto* name : sp01::kArmedTemplates) {
-        for (bool local : {true, false}) {
-            auto* asset = me_weapon_mesh(w, name, local);
-            if (!asset || !asset->package || asset->export_index < 0 || !seen.insert(asset).second ||
-                !file_present(me_weapon_file(asset, dir))) continue;
-            if (!load_me_weapon_mesh(w, asset, dir, npcs.emplace_back(), error)) return false;
-            weapon_assets_.push_back(asset);
-        }
-    }
+    if (!load_weapons(w, dir, zone, error)) return false;
 
     bind_npcs(w, true);
     auto* component = first_person(w);
@@ -1057,15 +1104,20 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
 
 void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
     weapons_.fill({});
-    if (weapon_assets_.empty()) return;
     auto bind = [&](size_t index, MeWeaponPose& pose, Object* body, const Mat4& basis,
                     bool refresh, uint64_t serial) {
         auto* asset = pose.capture(w, body, index == 0, basis, refresh);
         if (!asset) return;
         auto found = std::find(weapon_assets_.begin(), weapon_assets_.end(), asset);
-        if (found == weapon_assets_.end()) return;
         const size_t mesh = npc_rigs_.size() + size_t(found - weapon_assets_.begin());
-        if (pose.pose.size() == npcs[mesh].bones.size()) weapons_[index] = {&pose, int(mesh), serial};
+        const bool cooked = found != weapon_assets_.end();
+        if (cooked && pose.pose.size() == npcs[mesh].bones.size()) {
+            weapons_[index] = {&pose, int(mesh), serial};
+        } else if (std::find(undrawn_weapons_.begin(), undrawn_weapons_.end(), asset) == undrawn_weapons_.end()) {
+            undrawn_weapons_.push_back(asset);
+            note_undrawn(w.get_object(body->outer, "Weapon"), asset,
+                         cooked ? "another weapon skeleton" : "no cooked weapon");
+        }
     };
     if (first_person_visible_) bind(0, player_weapon_, player_mesh, placement_, true, ++pose_serial_);
     size_t index = 1;
@@ -1656,6 +1708,10 @@ bool Sp01VitaSession::pending_zone_swap() const {
     return chapter_transition_pending() || target_zone_index() != active_zone_;
 }
 
+const campaign::Levels* Sp01VitaSession::zone_levels(int zone) const {
+    return chapter_ && size_t(zone) < chapter_->zones.size() ? &chapter_->zones[size_t(zone)] : nullptr;
+}
+
 std::string Sp01VitaSession::zone_root(int zone) const {
     if (edge()) {
         if (!zone) return stage_;
@@ -1908,6 +1964,8 @@ bool Sp01VitaSession::commit_zone_swap(int zone, const SceneBindingPlan& plan, s
         return false;
     }
 
+    if (!characters_.upper.vertices.empty() &&
+        !characters_.load_weapons(story_->scene.world, character_directory(), zone_levels(zone), error)) return false;
     swap_timing_.validate_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - validate).count();
     std::string audio_error;
@@ -1981,28 +2039,18 @@ namespace {
 // The checkpoint has already selected its levels. Only decode resident
 // factory assets. Loading another package here would change linker slots.
 void warm_bot_meshes(World& w) {
-    auto* k = w.kismet();
     auto& lk = w.linker();
-    auto* factory_class = lk.find_class("TdGame.TdActorFactoryAI");
-    if (!k || !factory_class) return;
-    for (auto* sequence : k->sequences()) {
-        for (auto* op : k->sequence_objects(sequence)) {
-            auto* factory = apt::property(op, "Factory").object();
-            if (!factory || !factory->is_a(factory_class)) continue;
-            auto* type = td_factory_template(lk, op, factory);
-            if (!type) continue;
-            auto* defaults = type->cdo;
-            for (const char* field : {"SkeletalMesh", "AdditionalSkeletalMesh"}) {
-                auto path = apt::property(defaults, field).as<ScriptArray>(PropKind::Str);
-                if (!path.data || path.num <= 1) continue;
-                auto* mesh = lk.find(str_get(path));
-                if (!mesh || !mesh->package || mesh->export_index < 0) continue;
-                if (mesh->package->released() &&
-                    !mesh->package->retained_native_export_bytes(size_t(mesh->export_index))) continue;
-                animtree_cached_mesh(lk, mesh);
-            }
+    each_bot_template(w, [&](const Object*, const Class* type) {
+        for (const char* field : {"SkeletalMesh", "AdditionalSkeletalMesh"}) {
+            auto path = apt::property(type->cdo, field).as<ScriptArray>(PropKind::Str);
+            if (!path.data || path.num <= 1) continue;
+            auto* mesh = lk.find(str_get(path));
+            if (!mesh || !mesh->package || mesh->export_index < 0) continue;
+            if (mesh->package->released() &&
+                !mesh->package->retained_native_export_bytes(size_t(mesh->export_index))) continue;
+            animtree_cached_mesh(lk, mesh);
         }
-    }
+    });
 }
 } // namespace
 
@@ -2011,7 +2059,7 @@ bool Sp01VitaSession::load_characters(std::string& error) {
         error = "SP01 characters require a started story";
         return false;
     }
-    if (!characters_.load(story_->scene.world, character_directory(), error)) return false;
+    if (!characters_.load(story_->scene.world, character_directory(), error, zone_levels(active_zone_))) return false;
     warm_bot_meshes(story_->scene.world);
     if (auto* k = story_->scene.world.kismet()) k->prepare_music_banks();
     if (edge()) return true;

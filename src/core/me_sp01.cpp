@@ -1024,6 +1024,14 @@ LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapte
 }
 }  // namespace
 
+Object* weapon_mesh(Linker& lk, const Class* bot, bool local) {
+    const auto path = apt::property(bot ? bot->cdo : nullptr, "MainWeaponClass").as<ScriptArray>(PropKind::Str);
+    auto* type = path.data ? lk.find_class(str_get(path)) : nullptr;
+    auto* component = apt::property(type ? type->cdo : nullptr, local ? "Mesh1p" : "Mesh3p").object();
+    auto* mesh = animtree_loaded_mesh(lk, apt::property(component, "SkeletalMesh").object());
+    return mesh && mesh->package && mesh->export_index >= 0 ? mesh : nullptr;
+}
+
 void retain_story_animations(Linker& lk, const Levels& packages) {
     const auto* anim_set = lk.find_class("Engine.AnimSet");
     const auto* skel_mesh = lk.find_class("Engine.SkeletalMesh");
@@ -1032,6 +1040,8 @@ void retain_story_animations(Linker& lk, const Levels& packages) {
     const auto* weapon = lk.find_class("TdGame.TdWeapon");
     const auto* ai = lk.find_class("TdGame.AITemplate");
     const auto* factory = lk.find_class("Engine.ActorFactory");
+    const auto* action = lk.find_class("Engine.SeqAct_ActorFactory");
+    const auto* spawn = lk.find_class("TdGame.TdActorFactoryAI");
     const auto* group = lk.find_class("Engine.InterpGroup");
     const auto* play = lk.find_class("TdGame.SeqAct_TdAIPlayAnimation");
     const auto* add = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets");
@@ -1093,6 +1103,14 @@ void retain_story_animations(Linker& lk, const Levels& packages) {
         // Script selects these by name, even in maps with no local bot class.
         if (o->is_a(anim_set) && names().str(o->name).find("AS_AI") == 0) keep_set(o);
         if (o->is_a(group)) collect(o, "GroupAnimSets", keep_set);
+        // The weapon class is in a startup package, but its mesh can be an
+        // export of the level whose bots hold it.
+        if (action && spawn && o->is_a(action)) {
+            auto* maker = apt::property(o, "Factory").object();
+            if (!maker || !maker->is_a(spawn)) return;
+            for (bool local : {true, false}) keep_mesh(weapon_mesh(lk, td_factory_template(lk, o, maker), local));
+            return;
+        }
         if (o->is_a(play) || o->is_a(add)) {
             collect(o, "AnimationSets", keep_set);
             collect(o, "AdditionalAnimSets", keep_set);

@@ -1588,7 +1588,15 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         return im->init_ok;
     }
     im->init_done = true;
-    if (!im->component || !bind_skeleton(im, get_object(im->component, "SkeletalMesh"))) return false;
+    if (!im->component) return false;
+    auto* asset = get_object(im->component, "SkeletalMesh");
+    if (asset && asset->synthesized) {
+        // Only this instance changes. The unload of the level clears it, and
+        // the default stays ready for the next visit.
+        asset = animtree_loaded_mesh(im->world->linker(), asset);
+        im->world->set_object(im->component, "SkeletalMesh", asset);
+    }
+    if (!bind_skeleton(im, asset)) return false;
     if (!init_graph(im)) return false;
     bind_ignored_transforms(im);
     im->td_player = im->world->linker().profile() == GameProfile::MirrorsEdge &&
@@ -5437,6 +5445,12 @@ const AnimSequence* animtree_cached_sequence(Linker& lk, Object* clip, std::stri
     if (entry.ok) return &entry.seq;
     error = entry.error;
     return nullptr;
+}
+
+Object* animtree_loaded_mesh(const Linker& lk, Object* mesh) {
+    if (!mesh || !mesh->synthesized) return mesh;
+    auto* found = lk.find(mesh->path(), "SkeletalMesh");
+    return found && found->package && found->export_index >= 0 ? found : mesh;
 }
 
 const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh) {

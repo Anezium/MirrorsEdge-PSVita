@@ -9,6 +9,7 @@
 #include "core/animtree.h"
 #include "core/linker.h"
 #include "core/me_matinee.h"
+#include "core/me_sp01.h"
 #include "core/me_world.h"
 #include "core/particle_source.h"
 #include "core/player.h"
@@ -69,11 +70,11 @@ void MeCharacters::bind_celeste(World& w) {
 }
 
 Object* me_weapon_mesh(World& w, const char* bot_template, bool local) {
-    auto* bot = w.linker().find_class(bot_template);
-    const auto path = apt::property(bot ? bot->cdo : nullptr, "MainWeaponClass").as<ScriptArray>(PropKind::Str);
-    auto* type = path.data ? w.linker().find_class(str_get(path)) : nullptr;
-    auto* component = apt::property(type ? type->cdo : nullptr, local ? "Mesh1p" : "Mesh3p").object();
-    return w.get_object(component, "SkeletalMesh");
+    return me_weapon_mesh(w, w.linker().find_class(bot_template), local);
+}
+
+Object* me_weapon_mesh(World& w, const Class* bot, bool local) {
+    return sp01::weapon_mesh(w.linker(), bot, local);
 }
 
 std::string me_weapon_file(Object* asset, const std::string& dir) {

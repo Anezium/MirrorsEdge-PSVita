@@ -11,6 +11,7 @@ namespace amr {
 class World;
 namespace vita {
 
+Object* me_weapon_mesh(World& world, const Class* bot_template, bool local);
 Object* me_weapon_mesh(World& world, const char* bot_template, bool local);
 std::string me_weapon_file(Object* asset, const std::string& dir);
 bool load_me_weapon_mesh(World& world, Object* asset, const std::string& dir,

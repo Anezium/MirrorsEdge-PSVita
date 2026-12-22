@@ -52,4 +52,4 @@ zone and writes them, and fails on a template it does not know. The zone E7 hold
 
 His template also names a separate head. The PC game does not draw it: the recorded component list of the two officers
 holds the body and the shotgun only. Do not add an asset because a template names it; look at what the PC draws.
-Their weapons (Remington 870 and FN Minimi) are not cooked yet.
+The shotgun is cooked with them, the FN Minimi is not: see [the weapon of one zone](rule-weapon-of-one-zone.md).
