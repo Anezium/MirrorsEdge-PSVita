@@ -3,7 +3,7 @@ title: Flip each skinned row only when its pose changes
 kind: perf
 scope: engine
 status: host-proven
-commits: [HEAD]
+commits: [2d7d6f73]
 files: [src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/render.h, src/vita/skin_ring.cpp, src/vita/scene_app.cpp, tools/me_pad_bench.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -31,11 +31,11 @@ Run amr_unit_tests me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap. The test sa
 
 | Scene | Host skin (us) and uploaded vertices per frame | Vita |
 | --- | --- | --- |
-| Rooftop | 214.1 → 115.3, 1540.4 → 775.4 | not measured |
-| E3 | 972.2 → 537.1, 67040.6 → 33733.0 | not measured |
-| Plaza | 209.4 → 134.9, 1913.3 → 1034.2 | not measured |
-| Paper | 272.4 → 214.4, 6674.8 → 6668.7 | not measured |
-| move30 | 224.3 → 149.6, 5940.1 → 2992.9 | not measured |
+| Rooftop | 127.4 → 128.5, 1540.4 → 775.4 | not measured |
+| E3 | 404.3 → 370.4, 67040.6 → 33733.0 | not measured |
+| Plaza | 92.8 → 92.7, 1913.3 → 1034.2 | not measured |
+| Paper | 167.7 → 214.5, 6674.8 → 6668.7 | not measured |
+| move30 | 132.3 → 139.7, 5940.1 → 2992.9 | not measured |
 
 ## Limits and reuse
 

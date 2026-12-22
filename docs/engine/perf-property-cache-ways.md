@@ -3,7 +3,7 @@ title: Give hot property names two ways per set
 kind: perf
 scope: engine
 status: host-proven
-commits: [HEAD]
+commits: [aaf30ed8]
 files: [src/core/world.cpp, src/core/world.h, tests/unit/test_player.cpp]
 games: [Mirror's Edge]
 ---
@@ -31,11 +31,11 @@ Run amr_unit_tests world_property_cache_rechecks_both_colliding_spellings. It pa
 
 | Scene | Host hit rate and tick (us) | Vita |
 | --- | --- | --- |
-| Rooftop | 79.72% → 96.42%, 2106.8 → 2544.6 | not measured |
-| E3 | 79.61% → 97.04%, 2440.5 → 2111.6 | not measured |
-| Plaza | 83.40% → 96.43%, 1559.7 → 1756.8 | not measured |
-| Paper | 88.78% → 96.61%, 626.5 → 602.5 | not measured |
-| move30 | 77.78% → 97.55%, 1933.0 → 2295.7 | not measured |
+| Rooftop | 79.72% → 96.42%, 1292.1 → 1342.1 | not measured |
+| E3 | 79.61% → 97.04%, 1048.4 → 895.0 | not measured |
+| Plaza | 83.40% → 96.43%, 1053.9 → 764.0 | not measured |
+| Paper | 88.78% → 96.61%, 437.0 → 431.4 | not measured |
+| move30 | 77.78% → 97.55%, 1514.0 → 1396.5 | not measured |
 
 ## Limits and reuse
 

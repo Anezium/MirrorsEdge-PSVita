@@ -31,11 +31,11 @@ Run amr_unit_tests world_static_tick_snapshot_handles_callback_edits in both mod
 
 | Scene | Host tick (us) | Vita |
 | --- | --- | --- |
-| Rooftop | 2321.6 → 2106.8 | not measured |
-| E3 | 2428.1 → 2440.5 | not measured |
-| Plaza | 1938.0 → 1559.7 | not measured |
-| Paper | 650.2 → 626.5 | not measured |
-| move30 | 2109.8 → 1933.0 | not measured |
+| Rooftop | 1568.8 → 1292.1 | not measured |
+| E3 | 1185.4 → 1048.4 | not measured |
+| Plaza | 1111.5 → 1053.9 | not measured |
+| Paper | 470.6 → 437.0 | not measured |
+| move30 | 1652.3 → 1514.0 | not measured |
 
 ## Limits and reuse
 
