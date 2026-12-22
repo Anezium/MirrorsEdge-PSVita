@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from flight_check import check
+from flight_check import check, expected
 
 
 class FlightCheck(unittest.TestCase):
@@ -32,6 +32,13 @@ class FlightCheck(unittest.TestCase):
         self.assertIn("missing minute at 1800", check(rows, points))
         self.assertTrue(check(reference[:-1], ["A", "B"]))
         self.assertTrue(check(reference, points, reference[:1]))
+
+    def test_checkpoint_absent_after_a_resume(self):
+        lines = ["check A 1", "run 1 2 3 4 5", "check B 1", "check C 1 resumed  # lift", "check D 1"]
+        self.assertEqual(["A", "B", "C", "D"], expected(lines))
+        self.assertEqual(["A", "B", "C", "D"], expected(lines, "A"))
+        self.assertEqual(["B", "D"], expected(lines, "B"))
+        self.assertEqual(["C", "D"], expected(lines, "C"))
 
 
 if __name__ == "__main__":

@@ -29,16 +29,12 @@ def write(path, lines):
 
 
 def variants(out, legs):
-    # The long idle changes the guards at the first Chase door. Approach
-    # a little further left. Both routes still require a real door barge.
-    door = {"run 998 3708 12509 22 6": "run 988 3715 12509 22 6",
-            "barge 1106 4093 12513 100 4": "barge 1072 4093 12513 100 4"}
     roofs = []
     for name, leg in legs.items():
         roofs.append(leg[0])
         if name == "after_intro_flight":
             roofs.append("wait 600")
-        roofs.extend(door.get(step, step) for step in leg[1:])
+        roofs.extend(leg[1:])
     write(out / "roofs.route", roofs)
 
     # A safe position can leave the player alive. Keep the timeout, and
@@ -66,10 +62,7 @@ def variants(out, legs):
             raise ValueError(f"{name} has no approach to its planned hazard")
         steps = leg[:at] + hazard + leg[at:]
         deaths.extend(steps)
-        separate = steps + [legs[names[i+1]][0]]
-        if name == "Chase":
-            separate = [door.get(step, step) for step in separate]
-        write(out / f"death-E{zone}.route", separate)
+        write(out / f"death-E{zone}.route", steps + [legs[names[i+1]][0]])
     write(out / "deaths.route", deaths)
 
 

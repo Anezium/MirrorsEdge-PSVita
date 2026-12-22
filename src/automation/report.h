@@ -33,7 +33,7 @@ struct Report {
     int order = 0, frame = 0, zone = -1, hz;
     bool was_dead = false;
     long long memory = -1, cdram = -1, heap = -1, gap = -1;
-    std::string last;
+    std::string last, absent;
     std::vector<std::string> expected;
     size_t reached = 0;
     FILE* out;
@@ -46,6 +46,7 @@ struct Report {
         if (!out) throw std::runtime_error("cannot create route table");
         for (auto& s : steps) if (s.op == "check" && (s.name == start || !expected.empty()))
             expected.push_back(s.name);
+        absent = absent_after_resume(steps,start);
         std::fprintf(out,"frame\thz\tzone\tcheckpoint\tline\tx\ty\tz\tmove\torder_errors\tscripts\tnatives\tactions\tstreaming\tactors\tenemies\tdoors\tlifts\tmovers\tstalled_ms\tmemory_bytes\tdeaths\tplanned\tcdram_free\theap_used\tgap_us\thandled_actions\tmissing_draws\tresult\n");
     }
     void track(const std::string& name, std::string kind, Pose pose) {
@@ -63,6 +64,7 @@ struct Report {
     bool checkpoint(const std::string& cp) {
         if (cp.empty() || cp == last) return false;
         last = cp;
+        if (!absent.empty() && reached < expected.size() && expected[reached] == absent && cp != absent) ++reached;
         if (reached == expected.size() || cp != expected[reached]) ++order;
         else ++reached;
         return true;

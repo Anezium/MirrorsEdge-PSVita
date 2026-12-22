@@ -154,6 +154,32 @@ struct Body {
 };
 }  // namespace
 
+// A resume at A does not bring B. Any other run needs it.
+TEST(route_checkpoint_absent_after_a_resume) {
+    const std::string text = "check Z 1\ncheck A 1\ncheck B 1 resumed  # not after a resume\nwait 1\ncheck C 1\n";
+    for (const std::string start : {"Z", "A"}) {
+        std::istringstream file(text);
+        const auto steps = route::read(file);
+        FILE* out = std::tmpfile();
+        CHECK(out);
+        if (!out) return;
+        route::Report report(out,30,steps,start);
+        route::Player player(steps,30,start);
+        report.memory = report.actors = 1;
+        route::View view{0,0,0,0,1,false,start};
+        for (int i=0; i<200 && !player.done(); ++i) {
+            if (i == 2) view.checkpoint = "A";
+            if (i == 80) view.checkpoint = "C";
+            report.checkpoint(view.checkpoint);
+            player.tick(view);
+        }
+        CHECK(report.failed(player) == (start == "Z"));
+        CHECK(player.failure == (start == "Z" ? "timeout line 3" : ""));
+        std::fclose(out);
+    }
+    for (const char* bad : {"check A 1 later","check A","check A x","check A 1 resumed 2"}) CHECK(!accepts(bad));
+}
+
 TEST(route_skip_and_look_are_read) {
     for (const char* good : {"skip", "skip  # the first film", "look -80 90", "look 45 1  # up",
                              "look -80 60 100 200 -50 40", "event film 30"})

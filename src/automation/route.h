@@ -28,7 +28,19 @@ struct Step {
     std::string op, name;
     float x = 0, y = 0, z = 0, radius = 0, seconds = 0, pitch = 0;
     int line = 0;
+    bool resumed = false;  // check: the game does not award it after a resume at the check before
 };
+
+// The checkpoint that a run from this start may go without, or none.
+inline std::string absent_after_resume(const std::vector<Step>& steps, const std::string& start) {
+    const Step* before = nullptr;
+    for (const auto& s : steps) {
+        if (s.op != "check") continue;
+        if (before && before->name == start) return s.resumed ? s.name : "";
+        before = &s;
+    }
+    return "";
+}
 
 inline std::vector<Step> read(std::istream& file) {
     std::vector<Step> steps;
@@ -41,7 +53,12 @@ inline std::vector<Step> read(std::istream& file) {
         if (!(row >> s.op)) continue;
         bool valid = true;
         if (s.op == "wait" || s.op == "use" || s.op == "attack") row >> s.seconds;
-        else if (s.op == "check") row >> s.name >> s.seconds;
+        else if (s.op == "check") {
+            row >> s.name >> s.seconds;
+            std::string word;
+            if (row && row >> word) s.resumed = valid = word == "resumed";
+            else if (row.eof() && s.seconds > 0) row.clear();
+        }
         else if (s.op == "event") {
             row >> s.name >> s.seconds;
             valid = s.name == "ground" || s.name == "hang" || s.name == "interact" || s.name == "film";
@@ -80,6 +97,7 @@ class Player {
     int age = 0, phase = 0, hz, retries = 0, dead_ticks = 0, stale = 0;
     float best = 1e30f;
     bool dying = false;
+    std::string absent;
     std::vector<bool> died;
     void seek(size_t at) {
         cursor = at;
@@ -138,6 +156,7 @@ public:
         });
         if (it == path.end() || hz <= 0) throw std::runtime_error("invalid start or rate");
         cursor = restart = size_t(it - path.begin());
+        absent = absent_after_resume(path,start);
     }
     bool done() const { return cursor == path.size() || !failure.empty(); }
     int line() const { return cursor < path.size() ? path[cursor].line : 0; }
@@ -182,6 +201,7 @@ public:
                     seek(cursor+1);
                     continue;
                 }
+                if (expired && s.name == absent) { seek(cursor+1); continue; }
             } else if (s.op == "skip" || s.op == "look") {
                 Pad p;
                 if (s.op == "skip" ? skip(v,p) : look(s,v,p)) return failure.empty() ? p : Pad{};

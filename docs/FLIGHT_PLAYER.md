@@ -74,8 +74,9 @@ confirmed fatal path. A surviving pawn times out. Continue destroys the first
 story after reaching Plaza and starts another in the same process at
 01bPlaza_Tunnels. The first table has the extra suffix `.before`. No save is written.
 
-### History checks on 42a62324
+### History checks
 
+The first row was measured on 42a62324, the others on 7a61658c with today's route.
 The ordinary run is the baseline. The table below reports the terminal frame of
 each attempt. A failed hazard cannot satisfy the death requirement. Separate legs
 begin at the indicated checkpoint and stop at the next checkpoint. They are
@@ -84,24 +85,46 @@ independent measurements and do not establish an uninterrupted death run.
 | Variant | Frame | Observation |
 | --- | ---: | --- |
 | Continue from Plaza to 01bPlaza_Tunnels | 16707 then 843 | Six E7 actions in the first table. The second returned to Plaza with zero errors. |
-| Continue from Office_AfterCS to Office | 6412 after Continue | Timed out on the vent climb in E4 at (2909, 1943, 12924). |
-| Ten minutes on the roofs | 31524 | Timed out on the E6 lift approach at (8465, 48327, 3325). The same door was still blocked with a longer wait. |
+| Office_AfterCS | 9902 | Reached Plaza, no death. |
+| Ten minutes on the roofs | 34474 | Reached Plaza, no death. |
 | Deaths from Start | 3708 | Died on E0 frame 676, resumed at 708. Office's scripted sequence continued without a death on E2. |
 | E0 after_intro_flight | 1518 | Death 166, respawn 198, reached RPA_Lower. |
 | E2 Office | 1200 | Survived through the scripted scene. |
-| E3 Office_AfterCS | 2963 | Death 1173, respawn 1268, reached After_Office. |
+| E3 Office_AfterCS | 2954 | Death 1173, respawn 1268, reached After_Office. |
 | E4 After_Office | 810 | Survived in the vent. |
-| E5 Chase | 3528 | Death 1790, respawn 1822, reached Chase_SoftLanding. |
-| E6 Chase_SoftLanding | 1344 | Death 152, respawn 184, reached Chase_SolarPanels. |
-| E7 Avenue | 2903 | Death 542, respawn 574, reached 01bPlaza_Tunnels with six missing actions. |
-| E8 01bPlaza_Tunnels | 1109 | Survived in the subway corridor. |
+| E5 Chase | 3493 | Death 1746, respawn 1778, reached Chase_SoftLanding. |
+| E6 Chase_SoftLanding | 1345 | Death 152, respawn 184, reached Chase_SolarPanels. |
+| E7 Avenue | 2910 | Death 542, respawn 574, reached 01bPlaza_Tunnels with six missing actions. |
+| E8 01bPlaza_Tunnels | 2011 | Death 1073, respawn 1168, reached Plaza. |
 
 The generator places hazards at named approaches in the supplied Flight route.
 When changing the route, update the corresponding approach in the generator.
-The 600-second wait changes the run up to the Chase door. The roofs variant
-and the isolated E5 leg approach that door slightly farther left. With the
-ordinary targets the ten-minute variant stopped at that door on frame 27606.
-Neither changes the world, the checkpoint history or collision.
+
+A run from each checkpoint of the route to Plaza, on the same engine:
+
+| Start | Last frame | Deaths |
+| --- | ---: | --- |
+| Start | 16463 | 0 |
+| after_intro_flight | 15812 | 0 |
+| RPA_Lower | 15571 | 1, at the lift doors at the end of E6 |
+| Office | 14047 | 0 |
+| Office_AfterCS | 9902 | 0 |
+| After_Office | 8236 | 0 |
+| Chase | 7083 | 0 |
+| Chase_SoftLanding | 7613 | 2, at the same doors |
+| Chase_SolarPanels | 4287 | 0 |
+| Elev_R1-St1 | 4168 | 0 |
+| Avenue | 3187 | 0 |
+| 01bPlaza_Tunnels | 843 | 0 |
+
+At the end of E6 the route waits for a lift in front of policemen, which is not the
+way the level intends. Whether they hit her depends on the run.
+
+`tools/flight_entries.py` writes 20 ways into the vent of E4, from other drops and at
+other speeds. All 20 pass, 150 to 490 units/s in the corridor.
+
+The route goes straight at the first Chase door, so a run that gets there with
+other guards, such as the one with the 600-second wait, needs no targets of its own.
 
 ## Route grammar
 
@@ -112,6 +135,7 @@ time limits are in simulated seconds. The first and last operations must be
 | Operation | Meaning |
 | --- | --- |
 | `check NAME LIMIT` | Wait for that actual checkpoint. Establish the retry cursor. |
+| `check NAME LIMIT resumed` | The same, but a run that starts at the check just before goes on without it after the limit. For a checkpoint that the PC game does not award after a resume there. |
 | `event ground LIMIT`, `event hang LIMIT`, `event interact LIMIT` | Wait for movement state 1, 3 or 39. |
 | `event film LIMIT` | Wait for a film that the player may skip. |
 | `wait SECONDS`, `use SECONDS`, `attack SECONDS` | Idle or hold the indicated button. |

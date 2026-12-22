@@ -65,7 +65,7 @@ run 6690 1250 12813 100 5
 run 4350 1240 12813 95 8
 run 4340 1925 12813 75 4
 run 4130 1949 12813 75 4
-climb 4097 2100 12996 100 4
+climb 4097 2100 13060 100 4
 event hang 2
 wait 1
 climb 4097 2300 13184 250 5
@@ -83,25 +83,31 @@ check After_Office 15
 # Climb through the vent above the office.
 wait 2
 run 3505 2038 12813 25 4
-climb 3505 2230 12980 170 4
+climb 3505 2220 13091 165 6
 event hang 2
 wait 1
-climb 3505 2220 13091 165 3
-wait 1
-climb 3311 2062 13044 55 5
+climb 3311 2062 13044 40 5
 event hang 2
 wait 0.4
 climb 3311 2360 13229 325 5
 event ground 3
 run 3236 2065 13229 45 4
 climb 3209 2150 13283 55 4
-run 2710 2140 13283 50 4
-climb 2712 2058 13229 60 4
-run 2692 1881 13229 35 4
-climb 2683 1630 13300 150 4
+# Stop in the corridor, then again before the lip, so every entry gets to the lip
+# at the same pace. A jump that still carries speed runs along the end wall
+# instead, also in the PC game. A jump with the stick exactly sideways is a
+# dodge: climb presses again, and by then she faces the lip.
+run 2850 2140 13283 50 4
+wait 0.5
+run 2710 2140 13283 30 4
+wait 0.5
+climb 2690 1890 13229 40 4
+event ground 2
+# Keep clear of the corner: Faith cannot pull up left of x 2684.
+climb 2720 1630 13300 140 4
 event hang 2
 wait 1
-climb 2683 1400 13454 315 5
+climb 2720 1400 13454 315 5
 slide 2707 1520 13454 45 4
 slide 2416 1531 13458 55 5
 run 2318 1570 13510 40 4
@@ -118,8 +124,9 @@ wait 2
 run 840 1670 12509 55 3
 run 842 2160 12509 52 3
 run 910 3170 12509 95 4
-run 998 3708 12509 22 6
-barge 1106 4093 12513 100 4
+# Straight at the door: from the side she catches its frame.
+run 1003 3600 12509 25 4
+barge 1003 3960 12513 40 4
 run 1576 4176 12534 95 4
 climb 1710 4528 12021 145 5
 run 4097 11751 6397 220 15
@@ -164,7 +171,8 @@ climb 7230 34762 3658 85 5
 run 7240 36168 3661 30 5
 climb 7185 36955 3758 150 5
 run 7170 37497 3757 24 4
-run 7248 37650 3757 20 3
+run 7225 37570 3757 30 3
+run 7262 37650 3757 24 3
 climb 7501 38018 3929 100 5
 run 7920 37864 3900 65 4
 check Chase_SolarPanels 12
@@ -184,7 +192,6 @@ run 8450 43290 3325 45 4
 run 8445 43415 3325 24 3
 barge 8442 43790 3350 75 4
 run 8447 47950 3325 55 12
-wait 3
 run 8447 48512 3325 35 15
 wait .6
 run 8375 48518 3325 32 3
@@ -193,7 +200,8 @@ run 8545 48510 3325 35 3
 wait .5
 use 0.3
 check Elev_R1-St1 30
-check Avenue 35
+# The game does not award this one after a resume in the lift.
+check Avenue 35 resumed
 wait 5
 run 8445 48090 4253 45 4
 run 10160 48100 4253 75 5
