@@ -238,6 +238,35 @@ TEST(me_parkour_phase1a_natives_and_crouch_parity) {
         CHECK_EQ(feet, 0);
     }
 
+    // 2b. A jump off a wall measures the room above the pawn. The pawn overlaps the wall, and the
+    // overlap can report the back of it (StaticMeshActor_29 of Escape_St1): the wall is not a ceiling.
+    {
+        const int state = w.get_byte(pawn, "MovementState");
+        w.set_byte(pawn, "MovementState", 12);
+        SweepHit h{};
+        h.normal = {-1.f, 0.f, 0.f};
+        h.actor = hit_actor;
+        h.component = hit_comp;
+        mock.push_hit(h);       // the box, at once
+        mock.push_miss();       // no wall where the normal says
+        h.time = .5f;
+        mock.push_hit(h);       // it is on the other side, 30 units away
+        mock.push_miss();       // and nothing above the pawn, clear of the wall
+        bool blocked = true;
+        call_native(
+            *runtime.vm, move_walk, "MovementTrace",
+            [&](Function* fn, uint8_t* parms) {
+                put_field(fn, parms, "End", Vec3{0.f, 0.f, 100.f});
+                put_field(fn, parms, "Start", Vec3{0.f, 0.f, 0.f});
+                put_field(fn, parms, "Extent", Vec3{30.f, 30.f, 90.f});
+            },
+            [&](Function* fn, const uint8_t* parms) {
+                blocked = get_bool_field(fn, parms, "ReturnValue");
+            });
+        CHECK(!blocked);
+        w.set_byte(pawn, "MovementState", uint8_t(state));
+    }
+
     // 3. TestCanUnCrouch uses TdPawn CDO cylinder (H=90, R=30 -> End.z = S.z + 58),
     // NOT live crouched cylinder, and updates last_movement_trace_actor.
     {
