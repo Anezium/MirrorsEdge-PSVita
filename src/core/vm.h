@@ -152,6 +152,12 @@ public:
     // For ordering live snapshots only. Slot recycling and VM compaction
     // can change these ranks, so never store one in a persistent index.
     uint64_t object_order(const Object* object) const;
+#ifndef ME_VITA
+    // Script instances live outside the linker export table.
+    template<class Visitor> void visit_created(Visitor visit) const {
+        for (const auto& object : created_) if (object) visit(static_cast<const Object&>(*object));
+    }
+#endif
     std::unordered_set<Object*> unload_candidates(std::unordered_set<Object*> exports) const;
     std::unordered_set<Object*> unload_objects(std::unordered_set<Object*> exports);
     // Departure tracking (departures.h). Call note_lifetime again after giving
@@ -281,7 +287,7 @@ private:
     [[gnu::noinline]] void step_native(Frame& f, Object* ctx, uint8_t* result);
     [[gnu::noinline]] void step_cold(Frame& f, Object* ctx, uint8_t token, uint8_t* result);
     [[gnu::noinline]] uint8_t* unlinked_instance_operand(Frame& f, Object* ctx, const Property* p);
-    [[gnu::noinline]] void none_context(Frame& f, uint8_t* result);
+    [[gnu::noinline]] void none_context(Frame& f, uint8_t* result, int32_t receiver_ip);
     [[gnu::noinline]] void missing_assignment(Frame& f, Object* ctx);
     [[gnu::noinline]] void copy_struct_member(Frame& f, Object* ctx, uint8_t* result,
                                              const Struct* type, Property* member);

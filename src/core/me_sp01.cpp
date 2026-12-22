@@ -1207,8 +1207,12 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     input_ = MeParkourInput(lk);
     const auto preload_start = activation_clock();
     animtree_preload(lk);
+    AnimationRetentionTiming retention;
     const auto retain_start = activation_clock();
-    retain_story_animations(lk, {});
+    {
+        AnimationRetentionScope scope(retention);
+        retain_story_animations(lk, {});
+    }
     // Keep the root tracks before releasing package bytes, but not the
     // zipline and beam pointers that the first input tick caches from Pt1.
     if (!chapter_->input_handoff_level.empty()) pt2_input_ = std::make_unique<MeParkourInput>(input_);
@@ -1369,6 +1373,9 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         if (action_observer_) action_observer_(op, pin);
     });
     using std::to_string;
+    boot_log(runtime_.data_root, "retain_anim_read_us=" + to_string(retention.read_us) +
+             " retain_anim_compress_us=" + to_string(retention.compress_us) +
+             " reads=" + to_string(retention.reads) + " compressions=" + to_string(retention.compressions));
     boot_log(runtime_.data_root, "prepare_ms=" + to_string((activation_clock() - begin) / 1000) +
              " collision_ms=" + to_string((collision_end - collision_start) / 1000) +
              " adopt_us=" + to_string(collision_start - begin) +

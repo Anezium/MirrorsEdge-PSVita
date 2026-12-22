@@ -90,6 +90,8 @@ std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::str
     init_geometry_from_env(context);
     std::string dummy;
     std::string* err = error ? error : &dummy;
+    FileVersion version{};
+    if (!file_version(path, version)) version = {};
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) {
         *err = "cannot open " + path;
@@ -114,6 +116,7 @@ std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::str
     auto pf = std::unique_ptr<PackageFile>(new PackageFile(context));
     pf->file_ = f;
     pf->size_ = uint64_t(n);
+    pf->version_ = version;
     return pf;
 }
 
@@ -482,7 +485,10 @@ std::unique_ptr<Package> Package::load_file(const std::string& path, Mode mode,
         return nullptr;
     }
     auto p = load(base, std::move(bytes), err);
-    if (p) p->source_path_ = path;
+    if (p) {
+        p->source_path_ = path;
+        p->source_version_ = f->version();
+    }
     return p;
 }
 
@@ -514,6 +520,7 @@ std::unique_ptr<Package> Package::open_stream(const std::string& name, const std
     p->fname_ = context.names.make(name);
     p->mode_ = Mode::kStream;
     p->file_size_ = file->size();
+    p->source_version_ = file->version();
     p->file_ = std::move(file);
 
     std::string why;
@@ -559,6 +566,7 @@ std::unique_ptr<Package> Package::open_stream_raw(const std::string& name, const
     p->fname_ = context.names.make(name);
     p->mode_ = Mode::kStream;
     p->file_size_ = file->size();
+    p->source_version_ = file->version();
     p->file_ = std::move(file);
     uint64_t head = std::min<uint64_t>(p->file_size_, kSummaryBytes);
     std::vector<uint8_t> buf;
@@ -1243,7 +1251,12 @@ bool Package::retain_native_tail(size_t index, std::vector<uint8_t> cooked, size
     if (released_ || index >= exports_.size() || cooked.empty() ||
         cooked.size() != size_t(exports_[index].serial_size) || tail >= cooked.size()) return false;
     if (tail) cooked = std::vector<uint8_t>(cooked.begin() + tail, cooked.end());
-    if (encoder) encoder->compress_if_smaller(cooked, summary_.is_me() ? 1 : 3);
+    if (encoder) {
+        auto* times = animation_retention;
+        if (times) ++times->compressions;
+        ActivationCounter compress(times ? &times->compress_us : nullptr);
+        encoder->compress_if_smaller(cooked, summary_.is_me() ? 1 : 3);
+    }
     retained_native_exports_.try_emplace(index, RetainedNativeExport{std::move(cooked), tail});
     return true;
 }

@@ -179,6 +179,11 @@ enum class Collector : uint8_t {
 };
 // For linkers made afterwards. The host reads ME_GC=full|check as well.
 void set_default_collector(Collector mode);
+// A level that returns from the same file, with the same size and dates, is
+// not read again to compare its content. On for the console, where only an
+// install writes these files. Off on the host, which always compares.
+void trust_source_dates(bool on);
+bool source_dates_trusted();
 
 class Linker {
 public:

@@ -10,7 +10,7 @@ class VitaRoute {
     std::unique_ptr<FILE,decltype(&std::fclose)> output;
     route::Player player;
     StreamWatch* signals = nullptr;
-    route::Report report;
+    MeReport report;
     std::string capture;
     std::set<std::string> photographed;
 public:

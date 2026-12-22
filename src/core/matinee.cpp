@@ -1654,7 +1654,11 @@ void Matinee::update_tracks(Play* play, float time, float prev, bool jump, bool 
                             float simulation_dt) {
     if (!play) return;
     if (!play->sounds.empty()) {
-        if (jump || time < prev) stop_sounds(play, false);
+        // PC 0x00e4ed20: a jump starts nothing and stops nothing. The voice ends with the
+        // Matinee, unless bContinueSoundOnMatineeEnd lets it finish.
+        if (jump || time < prev) {
+            if (lk_.profile() != GameProfile::MirrorsEdge) stop_sounds(play, false);
+        }
         else if (simulation_dt > 0.f) play_sounds(play, time, prev, include_prev);
     }
     for (GroupInst& gi : play->groups) {
@@ -1992,7 +1996,7 @@ void Matinee::checkpoint_restore(Object* op, CheckpointReader& r) {
     // delivering historical event/audio keys.
 }
 
-bool Matinee::skippable_cutscenes(bool skip) {
+bool Matinee::skippable_cutscenes(bool skip, bool* seeked) {
     // TdPlayerController 0x011c3850 / 0x011c3910. A standalone world
     // accepts both server and client-only actions, including paused plays.
     std::vector<std::pair<Object*, float>> seeks;
@@ -2003,9 +2007,7 @@ bool Matinee::skippable_cutscenes(bool skip) {
         const float end = play.length - .01f;
         if (play.position < end) seeks.emplace_back(op, end);
     }
-    // Retire parallel Kismet dialogue before the seek can start new voices.
-    if (!seeks.empty() && lk_.profile() == GameProfile::MirrorsEdge)
-        if (auto* audio = audio_instance(vm_)) audio->invalidate_captions();
+    if (seeked) *seeked = !seeks.empty();
     // A seek can activate other actions. Don't retain a play iterator.
     for (const auto& [op, end] : seeks) set_position(op, end, true);
     return false;  // SkipCutscene returns false even when it did seek.

@@ -49,7 +49,8 @@ public:
     void checkpoint_restore(Object* op, CheckpointReader& r);
     void advance_for_skip(Object* op, float threshold);
     // Single-player TdPlayerController queries and executes the same set of plays.
-    bool skippable_cutscenes(bool skip);
+    // *seeked tells whether a cutscene was moved to its end.
+    bool skippable_cutscenes(bool skip, bool* seeked = nullptr);
     void set_position(Object* op, float position, bool jump);
     void stop_input(Object* op);
     void add_player_to_director_tracks(Object* op, Object* pc);

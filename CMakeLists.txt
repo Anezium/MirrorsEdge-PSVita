@@ -60,6 +60,7 @@ set(AMR_CORE_SOURCES
   src/core/collision_cook.cpp
   src/core/lz_block.cpp
   src/core/cache_hash.cpp
+  src/core/file_version.cpp
   src/core/actor_collision.cpp
   src/core/world.cpp
   src/core/kismet.cpp

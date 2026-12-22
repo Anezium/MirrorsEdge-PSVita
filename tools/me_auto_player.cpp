@@ -69,7 +69,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     route::Player player(steps,30,start);
     std::unique_ptr<FILE,decltype(&std::fclose)> table(std::fopen(table_path.c_str(),"w"),std::fclose);
     if (!table) throw std::runtime_error("cannot open table");
-    route::Report report(table.get(),30,steps,start);
+    MeReport report(table.get(),30,steps,start);
     RouteHeap heap(table_path);
     RouteDraws draws(table_path);
     RouteLimit limit(table_path);

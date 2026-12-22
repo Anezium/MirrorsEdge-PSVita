@@ -67,6 +67,13 @@ struct Report {
         else ++reached;
         return true;
     }
+    // Only spend a full census on frames that will produce a table row.
+    bool begin_frame(const View& v, int current_zone, bool done) {
+        const bool changed = checkpoint(v.checkpoint) || zone != current_zone || was_dead != v.dead;
+        zone = current_zone;
+        was_dead = v.dead;
+        return changed || done || !(frame % (60*hz));
+    }
     bool failed(const Player& p) const {
         return !p.done() || !p.failure.empty() || order || reached != expected.size() ||
                scripts > 0 || natives > 0 || actions > 0 || streaming > 0 || missing_draws > 0 || actors <= 0 ||

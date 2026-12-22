@@ -555,14 +555,45 @@ TEST(me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback) {
     world.set_bool(interp, "bIsSkippable", true);
     world.set_object(interp, "InterpData", data);
     for (auto* source : {cue, old_cue}) {
+        const std::string line = source == cue ? "Story" : "Legacy";
         k.matinee()->activate(interp, 0);
         CHECK(audio.play_director_cue(source, 1, 1));
         tick();
-        CHECK(text == (source == cue ? "Story" : "Legacy"));
+        CHECK(text == line);
         CHECK(k.matinee()->skippable_cutscenes(false));
-        k.matinee()->skippable_cutscenes(true);
-        CHECK(text.empty());
+        // The seek cuts no voice by itself, and a second skip has nothing to move.
+        bool seeked = false;
+        k.matinee()->skippable_cutscenes(true, &seeked);
+        CHECK(seeked && text == line);
+        k.matinee()->skippable_cutscenes(true, &seeked);
+        CHECK(!seeked);
         k.matinee()->detach(interp);
+        audio.stop_group({}, 0);
+    }
+    // StopSounds of the controller: a Kismet voice without a target is on it. Its line stays for
+    // the fade. The voices of other actors and of the Matinee go on.
+    auto* controller = make("Engine.Sequence");
+    auto* policeman = make("Engine.Sequence");
+    for (int fade = 0; fade < 2; ++fade) {
+        audio.kismet_play_sound(op);
+        auto* mine = audio.create_component(controller, old_cue, true, false, nullptr);
+        auto* theirs = audio.create_component(policeman, old_cue, true, false, nullptr);
+        const auto director = audio.play_director_cue(old_cue, 1, 1);
+        tick();
+        CHECK(text == "Story" && audio.component_is_playing(mine) && audio.component_is_playing(theirs));
+        audio.stop_controller_sounds(controller, names().make("Weapon"), 0);
+        tick();
+        CHECK(text == "Story" && audio.component_is_playing(mine));
+        audio.stop_controller_sounds(controller, {}, .5f * fade);
+        if (fade) {
+            for (int i = 0; i < 20; ++i) tick();
+            CHECK(text == "Story" && audio.component_is_playing(mine));
+            for (int i = 0; i < 7; ++i) tick();
+        }
+        CHECK(!audio.component_is_playing(mine) && audio.component_is_playing(theirs));
+        CHECK(text == "Legacy" && audio.mixer().playing(director));
+        audio.stop_group({}, 0);
+        CHECK(text.empty());
     }
     audio.stop_group({}, 0);
     std::filesystem::resize_file(path, 8);

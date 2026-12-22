@@ -109,6 +109,7 @@ bool me_receiver(const std::string& cls) {
            cls == "Engine.SeqAct_MakeNoise" || cls == "Engine.SeqAct_SetStaticMesh" ||
            cls == "Engine.SeqAct_AIAbortMoveToActor" || cls == "TdGame.SeqAct_SetHeliTarget" ||
            cls == "TdGame.SeqAct_AIFireAt" || cls == "TdGame.SeqAct_AIForceWalking" ||
+           cls == "TdGame.SeqAct_AIImmobile" || cls == "TdGame.SeqAct_TdAIStasis" ||
            cls == "TdGame.SeqAct_SetCombatRange" || cls == "TdGame.SeqAct_AIThrowGrenade" ||
            cls == "Engine.SeqAct_SetMaterial" || cls == "Engine.SeqAct_CauseDamage";
 }
@@ -2056,6 +2057,28 @@ void Kismet::trigger_subtitle(Object* op) {
     }
 }
 
+// GOG 0125ad60. Each linked agent selects a spawner. Keep repeated links
+// and list order because the shared random stream advances for each member.
+static void td_set_crowd_damping(World& w, Object* op, const std::vector<Object*>& targets) {
+    auto* agent_class = w.linker().find_class("Engine.CrowdAgent");
+    const float lo = w.get_float(op, "MinDamping");
+    const float hi = w.get_float(op, "MaxDamping");
+    for (auto* target : targets) {
+        if (!has_class(target, agent_class)) continue;
+        auto* spawner = w.get_object(target, "Spawner");
+        if (!spawner) continue;
+        w.set_float(spawner, "MaxVelDamping", hi);
+        w.set_float(spawner, "MinVelDamping", lo);
+        const auto list = apt::property(spawner, "SpawnedList");
+        for (int i = 0; i < list.array().num; ++i) {
+            auto* agent = list.element(i).object();
+            if (!agent) continue;
+            const float unit = float(core_natives_crt_rand()) * (1.f / 32767.f);
+            w.set_float(agent, "VelDamping", lo + (hi - lo) * unit);
+        }
+    }
+}
+
 void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
     const std::string cls = op->cls->path();
@@ -2069,6 +2092,10 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (input_index == 2) kill_agents(op);
             kset_bool(op, KbSpawningActive, false);
         }
+        return;
+    }
+    if (cls == "TdGame.SeqAct_TdSetCrowdVelDamping") {
+        td_set_crowd_damping(world_, op, linked_object_values(op, "Target"));
         return;
     }
     if (cls == "TdGame.SeqAct_TdTriggerSubtitle") {
@@ -4025,6 +4052,13 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     return done;
 }
 
+// Both the reuse check and fresh creation resolve the exact placeholder
+// class. Explicit specializations (including subclasses) stay as authored.
+static Class* td_bot_template(Linker& lk, Class* type) {
+    return type && type == lk.find_class("TdGame.AITemplate_Default")
+               ? lk.find_class("TdGame.AITemplate_Assault") : type;
+}
+
 // PC 0125B82D. A recycle link is a single-use input, including a rejected
 // candidate. Health does not determine eligibility. RecycleBot itself has
 // separate provisions for a corpse and for a living pawn with inventory.
@@ -4037,8 +4071,7 @@ Object* Kismet::take_recycle_bot(Object* op, Class*& template_class) {
     if (!var || !kprop(var, KObjValue)) return nullptr;
     auto* pawn = kobject(var, KObjValue);
     kset_object(var, KObjValue, nullptr);
-    if (template_class && template_class == lk_.find_class("TdGame.AITemplate_Default"))
-        template_class = lk_.find_class("TdGame.AITemplate_Assault");
+    template_class = td_bot_template(lk_, template_class);
     if (!template_class || !pawn || !pawn->is_a(lk_.find_class("TdGame.TdBotPawn")) ||
         !world_.is_live(pawn)) return nullptr;
     auto* ctrl = world_.get_object(pawn, "myController");
@@ -4175,13 +4208,15 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
         Object* tmpl = nullptr;
         Object* pawn = nullptr;
         if (td_ai) {
-            Object* template_class_obj = object_ref(world_, op, "BotTemplate");
-            if (!template_class_obj) template_class_obj = object_ref(world_, factory, "Template");
-            Class* template_cls = template_class_obj && template_class_obj->kind == ObjKind::Class
-                                      ? static_cast<Class*>(template_class_obj)
-                                      : nullptr;
+            auto* template_cls = class_field(op, "BotTemplate");
             pawn = take_recycle_bot(op, template_cls);
             recycled = pawn != nullptr;
+            if (!recycled) {
+                // GOG 0124b2c2..0124b325: the factory override takes priority
+                // over the action, even when there is no RecycleBot link.
+                if (auto* override_cls = class_field(factory, "Template")) template_cls = override_cls;
+                template_cls = td_bot_template(lk_, template_cls);
+            }
             tmpl = recycled ? world_.get_object(world_.get_object(pawn, "myController"), "myTemplate")
                             : object_ref(world_, factory, "LastTemplate");
             if (template_cls && (!tmpl || tmpl->cls != template_cls)) {

@@ -197,11 +197,11 @@ void set_audio_group_volume(Vm& vm, Frame& f, Object*, uint8_t*) {
     if (auto* audio = audio_instance(vm)) audio->set_group_volume(names().str(group), gain);
 }
 
-void stop_sounds(Vm& vm, Frame& f, Object*, uint8_t*) {
+void stop_sounds(Vm& vm, Frame& f, Object* controller, uint8_t*) {
     const float fade = vm.get_float(f);
     const auto group = vm.get_name(f);
     vm.finish(f);
-    if (auto* audio = audio_instance(vm)) audio->stop_group(group, fade);
+    if (auto* audio = audio_instance(vm)) audio->stop_controller_sounds(controller, group, fade);
 }
 
 void set_near_clip(Vm& vm, Frame& f, Object*, uint8_t*) {

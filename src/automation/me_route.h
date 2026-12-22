@@ -63,6 +63,46 @@ inline void watch_actions(route::Report& r, Sp01VitaSession& game, ActionTrace t
     });
 }
 
+// A door can open and close between rows. Follow only indexed movers on
+// ordinary ticks. Use their paths for the report, but avoid reconstructing
+// a path or inspecting a mesh while a mover stays at its previous pose.
+struct MeReport : route::Report {
+    using route::Report::Report;
+    struct Sample {
+        const Object* identity;
+        Pose pose;
+    };
+    std::vector<Sample> samples;
+
+    void movers(World& w, bool emit) {
+        size_t index = 0;
+        for (const char* path : {"Engine.InterpActor","TdGame.TdDoor"}) {
+            const auto* cls = w.linker().find_class(path);
+            if (!cls) continue;
+            size_t cursor = 0;
+            while (auto* a = w.next_actor_of_class(cls,&cursor)) {
+                if (!w.is_live(a)) continue;
+                const auto p = w.get_vec(a,"Location");
+                const auto q = w.get_rot(a,"Rotation");
+                const Pose pose{p.x,p.y,p.z,float(q.pitch),float(q.yaw),float(q.roll)};
+                // Slots can change during streaming. Never dereference a cached identity.
+                if (index == samples.size()) samples.push_back({});
+                auto& prior = samples[index++];
+                if (!emit && prior.identity == a && prior.pose == pose) continue;
+                prior = {a,pose};
+                const auto name = a->path();
+                // Establish the baseline on a report row, after streaming has
+                // placed newly arrived actors. Ignore their setup transforms.
+                if (moved.count(name) || (!emit && !initial.count(name))) continue;
+                auto* component = apt::property(a,"StaticMeshComponent").object();
+                auto* mesh = apt::property(component,"StaticMesh").object();
+                track(name,name + (mesh ? mesh->path() : ""),pose);
+            }
+        }
+        samples.resize(index);
+    }
+};
+
 inline void census(route::Report& r, Sp01VitaSession& game) {
     auto& w = game.story().scene.world;
     r.actors = r.enemies = r.scripts = r.actions = 0;
@@ -70,14 +110,6 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
         if (!w.is_live(a)) continue;
         ++r.actors;
         if (apt::is_a(a,"TdBotPawn") && apt::property(a,"Health").as<int>(PropKind::Int)>0) ++r.enemies;
-        if (!apt::is_a(a,"InterpActor") && !apt::is_a(a,"TdDoor")) continue;
-        auto* component = apt::property(a,"StaticMeshComponent").object();
-        auto* mesh = apt::property(component,"StaticMesh").object();
-        const auto pos = w.get_vec(a,"Location");
-        const auto rot = w.get_rot(a,"Rotation");
-        const auto path = a->path();
-        r.track(path,path + (mesh ? mesh->path() : ""),
-                {pos.x,pos.y,pos.z,float(rot.pitch),float(rot.yaw),float(rot.roll)});
     }
     for (const auto& e : w.event_errors()) r.scripts += e.second;
     r.natives = int(w.vm().missing_natives().size());
@@ -103,13 +135,13 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
 #endif
 }
 
-inline void record(route::Report& r, Sp01VitaSession& game, const route::View& v, const route::Player& p) {
-    const bool changed = r.checkpoint(v.checkpoint) || r.zone != game.active_zone_index();
-    r.zone = game.active_zone_index();
-    const bool emit = changed || p.done() || v.dead != r.was_dead || !(r.frame % (60*r.hz));
-    r.was_dead = v.dead;
-    if (emit || !(r.frame%10)) census(r,game);
-    if (emit) r.row(v,p,p.done());
+inline void record(MeReport& r, Sp01VitaSession& game, const route::View& v, const route::Player& p) {
+    const bool emit = r.begin_frame(v,game.active_zone_index(),p.done());
+    r.movers(game.story().scene.world,emit);
+    if (emit) {
+        census(r,game);
+        r.row(v,p,p.done());
+    }
     ++r.frame;
 }
 } // namespace amr::vita

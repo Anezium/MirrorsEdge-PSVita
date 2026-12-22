@@ -655,8 +655,8 @@ TEST(me_sp01_bot_patrol_orders_and_visibility) {
 // Isolate the render/physics handoff from the paired attack and the AI.
 // The preceding controller-driven case covers combat selection. Both
 // takes must stay down after Custom_Canned has blended completely out.
-TEST(me_sp01_bot_disarmed_body_keeps_the_final_pose_and_settles) {
-    patrol_case([](World& w, sp01::Session& s, Object*) {
+static void disarmed_body_on_floor(CollisionSource source) {
+    patrol_case([source](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
         patrol_ticks(s, 12);
         auto* pawn = w.get_object(pt2(w, 8449), "ObjValue");
@@ -670,7 +670,28 @@ TEST(me_sp01_bot_disarmed_body_keeps_the_final_pose_and_settles) {
         const auto start = w.get_vec(pawn, "Location");
         const auto floor = start.z - 90.f;
         GeometryCollisionWorld ground;
-        ground.geometry.add_box({start.x, start.y, floor - 5.f}, {500, 500, 5});
+        // The world filter rejects ownerless static mesh groups.
+        Object* owner = nullptr;
+        for (auto* a : w.actors()) {
+            if (a && w.get_bool(a, "bWorldGeometry") && w.get_bool(a, "bCollideActors") &&
+                !w.get_bool(a, "bDeleteMe")) {
+                owner = a;
+                break;
+            }
+        }
+        if (!owner) throw std::runtime_error("missing world geometry owner");
+        if (source == CollisionSource::StaticMesh) {
+            const Vec3 a{start.x - 500, start.y - 500, floor};
+            const Vec3 b{start.x + 500, start.y - 500, floor};
+            const Vec3 c{start.x + 500, start.y + 500, floor};
+            const Vec3 d{start.x - 500, start.y + 500, floor};
+            ground.geometry.add_triangle(a, b, c, owner, nullptr, source);
+            ground.geometry.add_triangle(a, c, d, owner, nullptr, source);
+        } else {
+            // A synthetic group accepts complex rays. A BodySetup box does not.
+            ground.geometry.add_box({start.x, start.y, floor - 5.f}, {500, 500, 5},
+                                    owner, nullptr, source);
+        }
         ground.geometry.finalize();
         struct Restore {
             CollisionWorld* prev = collision_world();
@@ -754,6 +775,18 @@ TEST(me_sp01_bot_disarmed_body_keeps_the_final_pose_and_settles) {
             CHECK(sample("Head") > 100);
         }
     });
+}
+
+TEST(me_sp01_bot_disarmed_body_keeps_the_final_pose_and_settles) {
+    disarmed_body_on_floor(CollisionSource::Synthetic);
+}
+
+TEST(me_sp01_bot_disarmed_body_sleeps_on_simple_box) {
+    disarmed_body_on_floor(CollisionSource::Box);
+}
+
+TEST(me_sp01_bot_disarmed_body_sleeps_on_mesh_triangles) {
+    disarmed_body_on_floor(CollisionSource::StaticMesh);
 }
 
 TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
@@ -2018,6 +2051,144 @@ TEST(me_sp01_kismet_ai_flight_office) {
             CHECK(apt::property(touch, "TouchedList").element(0).object() == pawn);
             CHECK(k.touch_check(touch, trigger, pawn, false));
             CHECK_EQ(apt::property(touch, "TouchedList").array().num, 0);
+        }
+    });
+}
+
+TEST(me_sp01_kismet_ai_flight_street_none_viewpoint) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) return;
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, campaign::chapter_for_map("Escape_p")->zones.at(7), "INT");
+    auto* cls = rt.linker.find_class("TdGame.TdAimBot");
+    auto* fn = rt.linker.find_function(cls, names().make("GetTargetViewpointLocation"));
+    // GOG 41238, Target.GetViewpointLocation() on the false arm of the
+    // conditional. The local Target is None. A PC Vector occupies 12 bytes.
+    if (!fn || fn->script.size() < 103 || fn->script[81] != EX_Context ||
+        fn->script[91] != EX_VirtualFunction) throw std::runtime_error("unexpected viewpoint expression");
+    std::vector<uint8_t> locals(fn->props_size);
+    Frame frame{};
+    frame.node = fn;
+    frame.object = cls->cdo;
+    frame.code = fn->script.data();
+    frame.code_size = int32_t(fn->script.size());
+    frame.locals = locals.data();
+    frame.ip = 81;
+    float result[] = {1, 2, 3, 4};
+    try {
+        rt.vm->step(frame, cls->cdo, reinterpret_cast<uint8_t*>(result));
+    } catch (const VmError& error) {
+        std::printf("    %s\n", error.message.c_str());
+        CHECK(false);
+        return;
+    }
+    CHECK_EQ(frame.ip, 102);
+    for (int i = 0; i < 3; ++i) CHECK_EQ(result[i], 0.f);
+    CHECK_EQ(result[3], 4.f);
+}
+
+// GOG 41238 script reference: invoking the two TdBotPawn handlers
+// directly on these targets with the matching input impulse gives the
+// flags below. AIImmobile leaves the pawn flag clear.
+TEST(me_sp01_kismet_ai_flight_street_receivers) {
+    flight_world(7, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto spt = [&](int id) { return flight_export(w, "Escape_St1_Spt", id); };
+        CHECK(k.activate_input(spt(14261), 0));
+        CHECK(k.activate_input(spt(14258), 0));
+        CHECK(k.activate_input(spt(14255), 0));
+        for (int i = 0; i < 120; ++i) k.tick(1.f / 30);
+        for (int id : {13905, 13906, 13907, 14285}) {
+            auto* op = spt(id);
+            auto targets = k.linked_object_values(op, "Target");
+            CHECK_EQ(targets.size(), id == 14285 ? 3u : 1u);
+            for (auto* p : targets)
+                if (!w.is_live(p)) throw std::runtime_error("street factory did not spawn a pawn");
+            for (int pin : {0, 1}) {
+                CHECK(k.activate_input(op, pin));
+                for (auto* p : targets) {
+                    auto* ai = w.get_object(p, "Controller");
+                    if (id != 14285) {
+                        CHECK(!w.get_bool(p, "bImmobile"));
+                        CHECK_EQ(w.get_bool(ai, "bIsImmobile"), pin == 0);
+                    } else {
+                        CHECK_EQ(w.get_bool(p, "bForceStasis"), pin == 0);
+                        CHECK_EQ(w.get_bool(p, "bStasis"), pin == 0);
+                    }
+                }
+                k.tick(1.f / 30);
+            }
+        }
+    });
+}
+
+// GOG 0125ae02..0125ae81 updates each associated spawner and consumes
+// one MSVCR80 rand result per non-null entry in SpawnedList order.
+TEST(me_sp01_kismet_ai_flight_street_damping) {
+    flight_world(7, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto lw = [&](int id) { return flight_export(w, "Escape_St1_LW", id); };
+        for (int id : {4612, 4613, 4614}) CHECK(k.activate_input(lw(id), 0));
+        for (int i = 0; i < 90; ++i) k.tick(1.f / 30);
+        for (int id : {4674, 4673}) {
+            auto* op = lw(id);
+            const float lo = id == 4674 ? .000060f : .00060f;
+            const float hi = id == 4674 ? .000064f : .00064f;
+            auto targets = k.linked_object_values(op, "Target");
+            CHECK_EQ(targets.size(), id == 4674 ? 1u : 2u);
+            uint32_t state = core_natives_crt_state();
+            CHECK(k.activate_input(op, 0));
+            for (auto* target : targets) {
+                if (!w.is_live(target)) throw std::runtime_error("street crowd did not spawn");
+                auto* spawner = w.get_object(target, "Spawner");
+                if (!spawner) throw std::runtime_error("missing crowd spawner");
+                CHECK_EQ(w.get_float(spawner, "MinVelDamping"), lo);
+                CHECK_EQ(w.get_float(spawner, "MaxVelDamping"), hi);
+                auto list = apt::property(spawner, "SpawnedList");
+                CHECK(list.array().num > 0);
+                for (int i = 0; i < list.array().num; ++i) {
+                    auto* agent = list.element(i).object();
+                    if (!agent) continue;
+                    state = 214013u * state + 2531011u;
+                    const float u = float((state >> 16) & 32767) * (1.f / 32767.f);
+                    CHECK_EQ(w.get_float(agent, "VelDamping"), lo + (hi - lo) * u);
+                }
+            }
+            CHECK_EQ(core_natives_crt_state(), state);
+        }
+    });
+}
+
+// GOG 41238, 01bPlaza_Tunnels, frames 68 and 169 activate these two
+// actions. At frame 300 every linked officer has completed all five setup
+// phases with the assault template and a loaded SCAR-L.
+TEST(me_sp01_kismet_ai_flight_plaza_inventory) {
+    flight_world(8, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto tunnel = [&](int id) { return flight_export(w, "Escape_St1-Plaza_Spt", id); };
+        for (int id : {5025, 5026}) {
+            auto* op = tunnel(id);
+            auto* factory = w.get_object(op, "Factory");
+            CHECK(apt::property(op, "BotTemplate").object() == w.linker().find_class("TdGame.AITemplate_Default"));
+            CHECK(!apt::property(factory, "Template").object());
+            CHECK(k.linked_object_values(op, "RecycleBot 1").empty());
+            CHECK(k.activate_input(op, 0));
+        }
+        for (int i = 0; i < 120; ++i) k.tick(1.f / 30);
+        for (int id : {5194, 5196, 5198, 5174, 5175, 5176}) {
+            auto* pawn = w.get_object(tunnel(id), "ObjValue");
+            if (!w.is_live(pawn)) throw std::runtime_error("missing Plaza assault pawn");
+            auto* ctrl = w.get_object(pawn, "Controller");
+            auto* tmpl = w.get_object(ctrl, "myTemplate");
+            auto* weapon = w.get_object(pawn, "Weapon");
+            CHECK(tmpl && tmpl->cls == w.linker().find_class("TdGame.AITemplate_Assault"));
+            CHECK_EQ(read_int_prop(w, pawn, "SetupTemplateCount"), 5);
+            CHECK(weapon && apt::type_name(weapon) == "TdWeapon_AssaultRifle_FNSCARL");
+            if (weapon) CHECK_EQ(read_int_prop(w, weapon, "AmmoCount"), 30);
         }
     });
 }

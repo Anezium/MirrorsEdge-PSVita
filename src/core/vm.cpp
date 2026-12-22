@@ -1807,6 +1807,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     case EX_Context:
     case EX_ClassContext: {
         Object* nc = nullptr;
+        const int32_t receiver_ip = f.ip;
         prop = nullptr;
         step(f, ctx, reinterpret_cast<uint8_t*>(&nc));
         if (t == EX_ClassContext && nc && nc->kind != ObjKind::Class) fail(&f, "class context is not a class");
@@ -1814,7 +1815,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             f.ip += pc_script(f.node) ? 4 : 2 + Linker::kScriptPtrSize + 1;
             step(f, t == EX_ClassContext ? static_cast<Class*>(nc)->cdo : nc, result);
         } else {
-            none_context(f, result);
+            none_context(f, result, receiver_ip);
         }
         return;
     }
@@ -1969,7 +1970,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
 
 // PRE_ITERATOR / POST_ITERATOR: `advance` fills the loop variables and
 // returns false when the iteration is over.
-void Vm::none_context(Frame& f, uint8_t* result) {
+void Vm::none_context(Frame& f, uint8_t* result, int32_t receiver_ip) {
     warn(f, std::string("Accessed None") + (prop ? " '" + names().str(prop->name) + "'" : ""));
     read_u16(f);  // stored skip: not reliable in this game's bytecode, see below
     const bool pc = pc_script(f.node);
@@ -1982,6 +1983,16 @@ void Vm::none_context(Frame& f, uint8_t* result) {
         const auto tok = f.code[f.ip];
         if (tok == EX_InstanceVariable || tok == EX_DefaultVariable || tok == EX_FinalFunction)
             field = lk_.object(mem_u32(f.code + f.ip + 1));
+        // A virtual call carries a name. With a direct object variable the
+        // declared receiver class still supplies its signature when None.
+        // Nested expressions may leave prop pointing at an unrelated value.
+        if (tok == EX_VirtualFunction && f.ip + 9 <= f.code_size && prop &&
+            prop->pk == PropKind::Object && prop->ref && prop->ref->kind == ObjKind::Class) {
+            const auto receiver = f.code[receiver_ip];
+            if (receiver == EX_LocalVariable || receiver == EX_InstanceVariable ||
+                receiver == EX_DefaultVariable || receiver == EX_LocalOutVariable)
+                field = lk_.find_function(static_cast<Class*>(prop->ref), mem_name(f.code + f.ip + 1));
+        }
     }
     // The compiler's skip disagrees with the sub-expression size in 421 of
     // 22,174 contexts of the game (docs/KNOWN_DIVERGENCES.md), so skip the

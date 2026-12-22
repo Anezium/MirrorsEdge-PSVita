@@ -26,6 +26,7 @@ void logf(const char* fmt, ...) {
 
 namespace {
 std::string g_shot_dir;
+int32_t g_look = INT32_MIN;
 struct Step { std::string op, label; float v[12]{}; int n = 0; };
 std::vector<Step> g_tape;
 size_t g_step;
@@ -365,6 +366,18 @@ void status(const char* why) {
          v.x, v.y, v.z, at<uint8_t>(g_pawn, o.physics), at<uint8_t>(g_pawn, o.state), at<uint8_t>(g_pc, o.ignore_move),
          at<Rot>(g_pawn, o.rot).yaw, n.physics_dt, cw);
 }
+// The view of the frame that was just simulated: PlayerCamera.CameraCache is a time stamp, then
+// the location, the rotation and the field of view.
+void log_camera(const Step& s) {
+    const int camera = g_ref.prop(g_pc, "PlayerCamera");
+    Obj* view = camera < 0 ? nullptr : at<Obj*>(g_pc, camera);
+    const int cache = view ? g_ref.prop(view, "CameraCache") : -1;
+    if (cache < 0) return;
+    const auto& p = at<Vec>(view, cache + 4); const auto& r = at<Rot>(view, cache + 16); const auto& l = at<Vec>(g_pawn, o.loc);
+    logf("camera %s %d frame %u at (%.6g %.6g %.6g) from pawn (%.6g %.6g %.6g) rot %d %d %d fov %.6g move %d", s.label.c_str(),
+         g_in_step, g_frame, p.x, p.y, p.z, p.x - l.x, p.y - l.y, p.z - l.z, r.pitch, r.yaw, r.roll,
+         at<float>(view, cache + 28), at<uint8_t>(g_pawn, o.state));
+}
 [[noreturn]] void finish(int code) {
     logf("done code %d", code);
     if (g_trace) fclose(g_trace);
@@ -430,6 +443,10 @@ void before_tick() {
             if (!g_in_step) logf("eye %.6g", eye < 0 ? 0.f : at<float>(g_pawn, eye));
             if (g_in_step + 4 == int(s.v[5])) request_shot((g_shot_dir + s.label + ".bmp").c_str());
             break;
+        } else if (s.op == "look") {        // look - pitch: hold this view pitch while the tape goes on
+            g_look = s.v[0] > -7.f ? int32_t(s.v[0] * 10430.378f) : INT32_MIN;
+        } else if (s.op == "snap") {        // snap name: a picture of the next frame, without a pause
+            request_shot((g_shot_dir + s.label + ".bmp").c_str());
         } else if (s.op == "status") status(s.label.c_str());
         else if (s.op == "call") {          // the pawn may be gone afterwards
             if (!call_script(s.label.c_str())) ++g_failed_places;
@@ -447,6 +464,7 @@ void before_tick() {
         ++g_step; g_in_step = 0;
     }
     if (g_step >= g_tape.size()) finish(g_failed_places ? 83 : 0);
+    if (g_look != INT32_MIN) at<Rot>(g_pc, o.view).pitch = g_look;
     const Step& s = g_tape[g_step];
     g_override = s.op == "ticks" || s.op == "until" || s.op == "pad";  // <op> label count forward strafe [axis limit sign]
     g_pad = s.op == "pad";
@@ -466,6 +484,7 @@ void after_tick(float dt) {
         return;
     }
     sample(s, g_in_step, dt);
+    if (g_look != INT32_MIN || s.op == "shot") log_camera(s);
     ++g_in_step;
     const auto& l = at<Vec>(g_pawn, o.loc);
     const bool until = s.op == "until";     // until label max forward strafe movement_state

@@ -25,14 +25,40 @@ struct MePostSettings {
         // defines the result while the interpolated bounds cross.
         return std::min(high, std::max(low, x));
     }
+};
 
-    // FTdToneMappingPixelShader samples a 16-entry point table at x * 15/16.
-    // The last entry represents the endpoint, not another interpolation pair.
+// The curve on the screen. The PC repairs the blended pairs before each upload
+// (012D304C..012D3250): no segment may go below the highest start so far.
+// Authored curves do fall: the roofs of Flight go from .98 to 0 before white.
+class MePostCurve {
+public:
+    explicit MePostCurve(const MePostSettings& s) {
+        for (int k = 0; k < 3; ++k) {
+            float top = 0;
+            for (int i = 0; i < segments; ++i) {
+                const float x0 = i * (1.f / segments), x1 = (i + 1) * (1.f / segments);
+                float& m = slope_[i][k] = s.slope[i][k];
+                float& b = intercept_[i][k] = s.intercept[i][k];
+                const float start = m * x0 + b, end = m * x1 + b;
+                top = std::max(top, start);
+                if (top <= start && top <= end) continue;
+                m = std::max(0.f, end - top) / (x1 - x0);
+                b = top - m * x0;
+            }
+        }
+    }
+
+    // FTdToneMappingPixelShader point samples 16 texels at x * 15/16. The PC
+    // copies texel 14 into texel 15 (012D3322), so the last stored pair is never seen.
     float evaluate(float x, int channel) const {
         x = std::isfinite(x) ? std::clamp(x, 0.f, 1.f) : 0.f;
-        const int i = int(x * segments);
-        return std::clamp(slope[i][channel] * x + intercept[i][channel], 0.f, 1.f);
+        const int i = std::min(int(x * segments), segments - 1);
+        return std::clamp(slope_[i][channel] * x + intercept_[i][channel], 0.f, 1.f);
     }
+
+private:
+    static constexpr int segments = MePostSettings::segments;
+    float slope_[segments][3], intercept_[segments][3];
 };
 
 struct MePost : MePostSettings {
