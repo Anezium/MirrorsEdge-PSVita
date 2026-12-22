@@ -59,17 +59,16 @@ public:
         enabled = true;
     }
 
-    bool frame(Sp01VitaSession& session) {
+    bool frame(Sp01VitaSession& session, bool commit = true) {
         if (!enabled) return false;
         const auto& spec = *campaign::chapter_for_id("SP01b");
-        const auto& state = session.story().streaming->state();
         const int zone = session.target_zone_index();
         const size_t before = resident.generation();
         std::string why;
-        if (request_.sample(spec, state, zone) || resident.completed()) {
-            if (!resident.update(request_.visible, request_.ahead, [] {}, why)) throw std::runtime_error(why);
+        if (request_.sample(spec, session, resident) || resident.completed()) {
+            if (!resident.update(request_.visible, request_.ahead, [] {}, why, request_.requests)) throw std::runtime_error(why);
             if (before != resident.generation()) resident.assemble(scene, textures_);
-            if (zone != session.active_zone_index() &&
+            if (commit && zone != session.active_zone_index() &&
                 !session.commit_zone_swap(zone, SceneBindingPlan(scene.bindings), why))
                 throw std::runtime_error(why);
         }

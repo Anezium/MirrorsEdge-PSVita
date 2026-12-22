@@ -847,7 +847,10 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         auto& story = session.story();
         auto& w = story.scene.world;
         auto& lk = w.linker();
+        HostDisplay display;
+        display.open("SP01b", stage);
         auto swap = [&](int zone, size_t count) {
+            display.frame(session, false);
             CHECK(session.pending_zone_swap() && session.target_zone_index() == zone);
             std::vector<SceneBinding> rows;
             if (!load_scene_bindings(session.zone_scene_path(zone), &rows, &why))
@@ -865,6 +868,7 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
             PlayerCameraPOV view;
             if (!session.tick_pad(idle) || !session.player_view(view, why))
                 throw std::runtime_error(story.active_checkpoint() + ": " + why);
+            display.frame(session, false);
         };
         const auto before = body_blob_counters();
         if (!session.resume_checkpoint(direct ? "Office_AfterCS" : "Office", why))
@@ -3187,14 +3191,36 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
     if (!stage) { amrtest::skip("set ME_FLIGHT_STAGE for the live zone route"); return; }
     if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
     std::string at;
-    for (bool missed : {false, true}) try {
-        at = "after_intro_flight";
+    // Bits 0, 1, 2 omit 2284, 2210 and 2214. Restore either during a private
+    // Plaza read or after transfer while gameplay is still integrating actors.
+    std::vector<int> routes{0, 1};
+    if (std::getenv("ME_JOIN_ROUTES")) routes = {14, 22, 6, 7, 2, 3, 4, 5, 0, 1};
+    for (int missed : routes) try {
         Sp01VitaSession session;
-        flight_at(session, data, stage, at);
+        HostDisplay display;
+        display.open("SP01b", stage);
+        at = "after_intro_flight";
+        if (missed < 2) flight_at(session, data, stage, at);
+        else {
+            Sp01VitaOptions opt;
+            opt.chapter = "SP01b";
+            opt.language = "FRA";
+            opt.root = data;
+            opt.stage = stage;
+            std::string why;
+            if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why))
+                throw std::runtime_error(why);
+            if (!display.enabled || !session.story().streaming->sliced())
+                throw std::runtime_error("ME_JOIN_ROUTES requires ME_LEVEL_PACK and AMR_STREAM_UNITS");
+            for (int i = 0; i < 1200 && session.story().active_checkpoint() == "Start"; ++i) {
+                display.frame(session);
+                idle_tick(session, i);
+            }
+            CHECK(session.story().active_checkpoint() == at);
+        }
         auto& story = session.story();
         auto& w = story.scene.world;
-        HostDisplay display;
-        display.open("SP01b", std::getenv("ME_FLIGHT_STAGE"));
+        bool saw_private = false, restored = false;
         std::vector<int> swaps;
         auto settle = [&](int ticks) {
             for (int i = 0; i < ticks; ++i) {
@@ -3202,8 +3228,36 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
                     swaps.push_back(session.target_zone_index());
                     std::printf("    %s swap E%d to E%d\n", at.c_str(), session.active_zone_index(), swaps.back());
                 }
-                if (display.enabled) display.frame(session);
-                else take_zone_swap(session, at);
+                if (display.enabled) {
+                    const bool changed = display.frame(session);
+                    const auto& gate = display.resident.gate();
+                    if (story.streaming->sliced()) {
+                        for (const auto& pair : gate.entries()) {
+                            CHECK(story.streaming->owns_display_ticket(pair.first));
+                            const auto& entry = pair.second;
+                            if (!entry.published) {
+                                saw_private = true;
+                                CHECK(!story.streaming->level_visible(entry.level));
+                            } else CHECK(entry.game_ready && entry.display_ready);
+                        }
+                    }
+                    if (changed) {
+                        size_t expected = 0;
+                        for (const auto& l : display.resident.directory().levels) {
+                            if (!l.vertices.bytes) continue;
+                            const bool shown = std::string(l.name) == "Escape_p" || story.streaming->level_visible(l.name);
+                            expected += shown;
+                            const auto& visible = display.resident.visible();
+                            CHECK(shown == std::any_of(visible.begin(), visible.end(), [&](const auto* c) {
+                                return &display.resident.directory().levels[c->level] == &l && c->complete && c->published;
+                            }));
+                        }
+                        CHECK_EQ(expected, display.resident.visible().size());
+                        SceneBindingPlan bindings(display.scene.bindings);
+                        session.sync_bindings(bindings);
+                        CHECK(session.bindings_complete());
+                    }
+                } else take_zone_swap(session, at);
                 idle_tick(session, i);
             }
         };
@@ -3229,15 +3283,40 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         CHECK_EQ(session.active_zone_index(), 2);
         CHECK(story.active_checkpoint() == "Office");
         for (const auto& step : steps) {
-            if (missed && step.volume == 2284) continue;
+            if (((missed & 1) && step.volume == 2284) || ((missed & 4) && step.volume == 2214)) continue;
             at = step.event ? step.event : "volume " + std::to_string(step.volume);
             if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("input f%d %s\n", w.frame(), at.c_str());
             auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
-            if (step.volume == 2210)
+            if (step.volume == 2210) {
+                // Leave the Office firefight even when skipping the touch.
                 w.set_vec(pawn, "Location", w.get_vec(w.linker().resolve(w.world_info()->package, 2068), "Location"));
+                if (missed & 2) continue;
+            }
             if (step.event) CHECK(w.kismet()->send_remote(names().make(step.event), pawn));
             else w.kismet()->notify_touch(
                 w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
+            if (missed >= 8 && step.volume == 2216) {
+                auto& gate = display.resident.gate();
+                for (int i = 0; i < 1500 && !restored; ++i) {
+                    settle(1);
+                    LevelStreamGate::Ticket pending = 0;
+                    for (const auto& pair : gate.entries()) {
+                        const auto& entry = pair.second;
+                        if (entry.level == "Escape_Plaza" && entry.published == bool(missed & 16) &&
+                            !story.streaming->level_visible(entry.level)) pending = pair.first;
+                    }
+                    if (!pending) continue;
+                    std::string why;
+                    if (!session.resume_checkpoint("Chase_SoftLanding", why)) throw std::runtime_error(why);
+                    settle(10);
+                    CHECK(!gate.entries().count(pending));
+                    CHECK(story.active_checkpoint() == "Chase_SoftLanding");
+                    CHECK(!story.streaming->level_loaded("Escape_Plaza"));
+                    restored = true;
+                }
+                CHECK(restored);
+                break;
+            }
             settle(step.zone < 4 ? 30 : 300);
             // Do not trigger the next exchange with the previous one still
             // pending. Keep the same idle input while the loader catches up.
@@ -3254,14 +3333,21 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             }
             std::printf("    %s: %zu levels\n", at.c_str(), story.streaming->loaded_levels().size());
             CHECK(story.streaming->level_visible(step.visible));
-            if (step.gone) CHECK(story.streaming->level_loaded(step.gone) == (missed && step.volume == 2214));
+            if (missed < 2 && step.gone) CHECK(story.streaming->level_loaded(step.gone) == (missed && step.volume == 2214));
             std::printf("    missed=%d active=E%d expected=E%d connector=%d music=%d\n",
                         missed, session.active_zone_index(), step.zone,
                         story.streaming->level_visible("Escape_Off-R1_Spt"),
                         story.streaming->level_loaded("Edge_SL01_Mus"));
-            CHECK_EQ(session.active_zone_index(), step.zone);
+            if (missed < 2) CHECK_EQ(session.active_zone_index(), step.zone);
         }
-        CHECK((swaps == std::vector<int>{2,3,4,6,7,8}));
+        if (display.enabled && story.streaming->sliced()) CHECK(saw_private);
+        if (missed < 2) CHECK((swaps == std::vector<int>{2,3,4,6,7,8}));
+        else if (!restored) {
+            CHECK(story.streaming->level_visible("Escape_Plaza"));
+            CHECK(story.streaming->level_visible("Escape_Off") == bool(missed & 2));
+            CHECK(story.streaming->level_visible("Escape_Off-R1_Slc") == bool(missed & 4));
+        }
+        std::printf("    route=%d private=%d restored=%d ticks=%d\n", missed, saw_private, restored, w.frame());
         amrtest::trace_arrivals(story);
         CHECK(!story.streaming->stats().failed);
         check_no_script_gap(w);

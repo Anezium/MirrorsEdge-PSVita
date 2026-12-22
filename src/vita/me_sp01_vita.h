@@ -361,6 +361,10 @@ public:
     bool capture_characters(std::string& error, FrameRecord* cost = nullptr);
 
     MeRuntime& runtime() { return runtime_; }
+    void connect_display(std::shared_ptr<LevelStreamGate> gate) {
+        story_->streaming->set_display_gate(*gate);
+        display_gate_ = std::move(gate);
+    }
     sp01::Session& story() { return *story_; }
     MeHud* hud() { return story_ ? story_->hud() : nullptr; }
     MeAudioBridge& audio() { return audio_; }
@@ -373,6 +377,8 @@ public:
 private:
     MeRuntime runtime_;
     sp01::Levels levels_;
+    // The renderer can go away first. Streaming still releases its tickets at shutdown.
+    std::shared_ptr<LevelStreamGate> display_gate_;
     std::unique_ptr<sp01::Session> story_;
     MeAudioBridge audio_;
     Sp01VitaCharacters characters_;

@@ -105,6 +105,7 @@ struct Display {
     Resident resident{heap};
     std::string why;
     size_t fences = 0;
+    Resident::Requests requests;
 
     explicit Display(const Pack& pack) {
         SceneLodOptions o;
@@ -112,7 +113,7 @@ struct Display {
         if (!resident.open(pack.path.string(), 4*MiB, false, o, nullptr, why)) throw std::runtime_error(why);
     }
     bool update(const Names& visible, const Names& ahead) {
-        return resident.update(visible, ahead, [this] { ++fences; }, why);
+        return resident.update(visible, ahead, [this] { ++fences; }, why, requests);
     }
     // One frame after another until no prediction is left, as scene_app does.
     bool settle(const Names& visible, const Names& ahead) {
@@ -129,6 +130,79 @@ struct Display {
         return names;
     }
 };
+
+TEST(level_resident_sliced_arrival_keeps_hidden_bytes_until_release) {
+    Pack pack({{"Here", 0, small}, {"Guess", 1, small}, {"Real", 1, small}});
+    Display d(pack);
+    auto gate = d.resident.share_gate();
+    CHECK(d.settle({"Here"}, {"Guess"}));
+    const auto id = gate->request("Real");
+    d.requests = {{"Real", id}};
+    CHECK(d.settle({"Here"}, {"Guess"}));
+    CHECK(gate->entries().at(id).display_ready && !gate->ready(id));
+    CHECK(!gate->publish(id));
+    CHECK(!d.update({"Here", "Real"}, {}));
+    CHECK(d.drawn() == Names{"Here"});
+    CHECK(gate->game_ready(id) && gate->publish(id));
+    CHECK(d.settle({"Here"}, {})); // The game is still integrating actors.
+    CHECK(d.drawn() == Names{"Here"});
+    CHECK(d.settle({"Here", "Real"}, {}));
+    CHECK_EQ(d.resident.visible().at(1)->ticket, id);
+    const auto fences = d.fences;
+    CHECK(d.settle({"Here"}, {"Guess"}));
+    CHECK_EQ(d.fences, fences+1);
+    CHECK(gate->entries().at(id).published);
+    CHECK_EQ(d.resident.pools().used(Vertex), 2u*small);
+    CHECK(d.settle({"Here", "Real"}, {}));
+    CHECK_EQ(d.resident.reads(), 3u);
+    CHECK(gate->release(id));
+    d.requests.clear();
+    CHECK(d.settle({"Here"}, {}));
+    CHECK_EQ(d.resident.pools().used(Vertex), size_t(small));
+    CHECK_EQ(d.fences, fences+3);
+}
+
+TEST(level_resident_sliced_prediction_and_continue_use_live_tickets) {
+    Pack pack({{"Here", 0, small}, {"Next", 1, small}});
+    Display d(pack);
+    auto gate = d.resident.share_gate();
+    CHECK(d.settle({"Here"}, {"Next"}));
+    auto id = gate->request("Next");
+    d.requests = {{"Next", id}};
+    CHECK(gate->game_ready(id));
+    CHECK(d.settle({"Here"}, {}));
+    CHECK(gate->ready(id));
+    CHECK_EQ(d.resident.reads(), 2u);
+    CHECK(gate->cancel(id));
+    id = gate->request("Next");
+    d.requests = {{"Next", id}};
+    CHECK(d.update({"Here"}, {}));
+    CHECK(d.resident.pending());
+    CHECK(gate->cancel(id));
+    const auto next = gate->request("Next");
+    d.requests = {{"Next", next}};
+    CHECK(d.settle({"Here"}, {}));
+    CHECK(!gate->display_ready(id));
+    CHECK(gate->game_ready(next) && gate->publish(next));
+    CHECK(d.settle({"Here", "Next"}, {}));
+    CHECK_EQ(d.resident.visible().at(1)->ticket, next);
+    CHECK_EQ(d.resident.reads(), 4u);
+}
+
+TEST(level_resident_sliced_required_read_reports_failure_to_owner) {
+    Pack pack({{"Here", 0, small}, {"Next", 1, small}});
+    Display d(pack);
+    auto gate = d.resident.share_gate();
+    fs::resize_file(pack.path, pack.ends[0]);
+    CHECK(d.settle({"Here"}, {"Next"}));
+    const auto id = gate->request("Next");
+    d.requests = {{"Next", id}};
+    CHECK(!d.settle({"Here"}, {"Next"}));
+    CHECK(d.why.find("Next") != std::string::npos);
+    CHECK(gate->entries().count(id) && !gate->entries().at(id).display_ready);
+    CHECK(gate->cancel(id));
+    CHECK(d.drawn() == Names{"Here"});
+}
 
 // The next zone is only a guess. A card error, or a file handle lost while the console sleeps,
 // must not stop a game that still has everything it draws.

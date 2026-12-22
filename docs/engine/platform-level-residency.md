@@ -4,7 +4,7 @@ kind: platform
 scope: engine
 status: host-proven
 commits: [4cfd54b0, 09688499, 2293c895, eb8bc3e3]
-files: [src/vita/level_pack.h, src/vita/level_resident.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tools/me_stream_pack.cpp, tests/unit/test_level_resident.cpp, tests/unit/test_level_resident_faults.cpp]
+files: [src/vita/level_pack.h, src/vita/level_resident.h, src/vita/level_resident.cpp, src/vita/me_level_display.h, src/vita/me_sp01_vita.h, src/vita/me_main.cpp, tools/me_host_display.h, tests/unit/test_me_sp01_vita.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tools/me_stream_pack.cpp, tests/unit/test_level_resident.cpp, tests/unit/test_level_resident_faults.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -50,6 +50,21 @@ hidden level can also own a requested slot. After the fence, retry a failed clai
 only conflicting hidden owners. Shared texture IDs keep their references. A visibility change
 that needs no geometry read leaves the worker running.
 
+### Joint game and display publication
+
+For sliced arrivals the story and renderer share one chapter gate. The host samples it at the
+same boundary as the console, after the previous submission joins. A ticket can appear or
+disappear with no visibility change. The display reads it ahead of predictions and marks the
+payload ready after the reader joins. Boot and speculative reads use local tickets. A completed
+guess can donate its bytes to a game request, never its publication. A real read failure names
+the package and stops the trial.
+
+The game publishes after both halves are ready. Keep the display allocation through actor
+integration and any later hide. Draw only when the game sets visibility. On release or Continue,
+cancel stale reads and retire submitted geometry before freeing the spans. The session retains
+the gate through story teardown. The zone renderer uses synchronous loading even if the trial
+file is present.
+
 ## Proof
 The synthetic alias test keeps two users of one planned slot visible, refuses a third when full and
 recovers all space on release. Flight tests compare vertices, LOD payloads and shared images to their
@@ -77,6 +92,21 @@ export ME_LEVEL_PACK="$PWD/levels.vlp" ME_LEVEL_CHUNKS="$PWD/chunks"
 ./amr_unit_tests --no-skip level_resident
 ./amr_unit_tests --no-skip flight_display
 ```
+
+To exercise joint publication use ME_SP01_DATA and the matching nine-zone stage above.
+Run the same cases without AMR_STREAM_UNITS and ME_JOIN_ROUTES for the synchronous control.
+
+```sh
+export ME_GC=check AMR_STREAM_UNITS=8192 ME_JOIN_ROUTES=1
+./amr_unit_tests --no-skip me_flight_story_streams_each_zone_from_the_one_before
+./amr_unit_tests --no-skip me_sp01_vita_flight_pope_exit_and_direct_restore
+```
+
+The extended route starts in the intro and omits combinations of touches 2210, 2284 and 2214.
+It compares the visible list with the streaming table, checks bindings, and exercises Continue
+with the two Office triggers missed. The Office case follows the cutscene, death, respawn, exit
+and return. The synthetic sliced tests cover a prediction taking a required slot, failure,
+same-name cancellation, hidden residency and GPU retirement without game files.
 
 An overlap row accepts a zone number or the exact package name in the chapter. Missing
 trigger 2284 can leave Escape_Off-R1_Spt visible as far as the avenue. The earlier 6+7
@@ -192,6 +222,14 @@ The full Heat video set needs 89,391,104 bytes after rounding. Without the flag 
 renderer retains 1 MiB spare, so it needs at least 90,439,680 free video bytes to keep
 everything there. With 85,983,232 free, uncapped Heat takes 84,148,224 video and 19,922,944
 contiguous. Check the real banks before changing any cap.
+
+For the Flight VLP3 joint trial, use levels_phy.flag and put 8192 in sp01b/E0/stream-units.txt.
+The display reader and both pipeline stacks add 655,360 bytes to the user column. With
+27,262,976 contiguous bytes, the host admission check needs at least 55,836,672 video bytes at
+58,298,368 user bytes, 59,244,544 at 57,688,064 or 76,021,760 at 37,953,536. With no contiguous
+bank and 58,298,368 user bytes, it needs 80,216,064 video bytes. These are first fits with one
+free span per bank. Use the actual before_pools counts and reject an over-budget pack. Check
+the newlib heap separately for private game arrivals. The package worker starts before the sample.
 
 Compare the same route from Start through Plaza, then Continue backwards during a read. Record
 stream_memory before pools and after each publication, stream_pool rounded bytes, stream_chunk

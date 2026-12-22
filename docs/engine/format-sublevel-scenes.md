@@ -4,7 +4,7 @@ kind: format
 scope: engine
 status: host-proven
 commits: [fd7369ad, 5f66c082]
-files: [src/vita/level_stream_gate.h, tools/scene_chunk_cook.h, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py, tools/scene_lod_build.cpp, src/vita/scene_lod.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_pack.h, tests/unit/test_scene_lod.cpp]
+files: [src/core/level_stream_gate.h, tools/scene_chunk_cook.h, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py, tools/scene_lod_build.cpp, src/vita/scene_lod.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_pack.h, tests/unit/test_scene_lod.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem

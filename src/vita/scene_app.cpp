@@ -310,11 +310,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         auto& resident = *renderer.resident();
         const int zone = session.target_zone_index();
         const int from = session.active_zone_index();
-        const bool changed = display.sample(*flight, session.story().streaming->state(), zone);
+        const bool changed = display.sample(*flight, session, resident);
         if (!changed && !resident.completed()) return true;
         const auto start = now_us();
         const auto before = resident.generation();
-        if (!resident.update(display.visible, display.ahead, [&] { renderer.wait_previous_frame(); }, why)) {
+        if (!resident.update(display.visible, display.ahead, [&] { renderer.wait_previous_frame(); },
+                             why, display.requests)) {
             log_line(log, "stream read failed: %s", why.c_str());
             return false;
         }

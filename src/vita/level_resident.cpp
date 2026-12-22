@@ -291,14 +291,15 @@ int Resident::entry(unsigned, void* arg) {
 }
 #endif
 
-bool Resident::start(unsigned i, std::string& why, bool fallback) {
+bool Resident::start(unsigned i, std::string& why, LevelStreamGate::Ticket request, bool fallback) {
     const auto& l = dir_.levels[i];
     auto chunk = std::make_unique<Chunk>();
     chunk->level = i;
-    chunk->ticket = gate_.request(l.name);
+    chunk->game_owned = request != 0;
+    chunk->ticket = request ? request : local_.request(l.name);
     if (!l.vertices.bytes) {
         chunk->complete = true;
-        gate_.display_ready(chunk->ticket);
+        (request ? *chapter_ : local_).display_ready(chunk->ticket);
         chunks_[i] = std::move(chunk);
         return true;
     }
@@ -328,7 +329,7 @@ bool Resident::start(unsigned i, std::string& why, bool fallback) {
     if (!ok) {
         for (auto& pair : claimed) pools_.release(pair.first, pair.second);
         for (unsigned j = 0; j < count; ++j) --refs_[dir_.refs[l.first+j]];
-        gate_.cancel(chunk->ticket);
+        if (!request) local_.cancel(chunk->ticket);
         why = std::string("full display pool at ") + l.name;
         return false;
     }
@@ -374,7 +375,7 @@ bool Resident::join(bool cancel, std::string& why) {
         return cancel;
     }
     chunk->complete = true;
-    gate_.display_ready(chunk->ticket);
+    (chunk->game_owned ? *chapter_ : local_).display_ready(chunk->ticket);
     if (log_) {
         unsigned light[3]{};
         for (unsigned j = 0; j < l.count; ++j) {
@@ -393,8 +394,10 @@ bool Resident::join(bool cancel, std::string& why) {
 
 void Resident::remove(unsigned i) {
     auto& chunk = chunks_[i];
-    if (chunk->published) gate_.release(chunk->ticket);
-    else gate_.cancel(chunk->ticket);
+    if (!chunk->game_owned) {
+        if (chunk->published) local_.release(chunk->ticket);
+        else local_.cancel(chunk->ticket);
+    }
     if (chunk->vertices.bytes) {
         pools_.release(Vertex, chunk->vertices);
         pools_.release(Index, chunk->indices);
@@ -434,35 +437,63 @@ void Resident::clear(const Retire& retire) {
     ++generation_;
 }
 
-bool Resident::update(const Names& visible, const Names& ahead, const Retire& retire, std::string& why) {
-    std::vector<uint8_t> wanted(chunks_.size());
+bool Resident::update(const Names& visible, const Names& ahead, const Retire& retire, std::string& why,
+                      const Requests& requests) {
+    enum Need : uint8_t { None, Guess, Arrival, Show };
+    std::vector<Need> wanted(chunks_.size());
+    std::vector<LevelStreamGate::Ticket> tickets;
+    if (!requests.empty()) tickets.resize(chunks_.size());
+    auto ticket = [&](unsigned i) { return tickets.empty() ? LevelStreamGate::Ticket{} : tickets[i]; };
     for (auto& key : ahead) {
         auto it = by_name_.find(key);
-        if (it != by_name_.end()) wanted[it->second] = 1;
+        if (it != by_name_.end()) wanted[it->second] = Guess;
+    }
+    for (const auto& request : requests) {
+        auto it = by_name_.find(request.first);
+        if (it == by_name_.end() || !chapter_ || !chapter_->entries().count(request.second) ||
+            tickets[it->second]) {
+            why = "invalid display request " + request.first;
+            return false;
+        }
+        wanted[it->second] = Arrival;
+        tickets[it->second] = request.second;
     }
     for (auto& key : visible) {
         auto it = by_name_.find(key);
         if (it == by_name_.end()) { why = "unknown display level " + key; return false; }
-        wanted[it->second] = 2;
+        const auto id = ticket(it->second);
+        if (id && !chapter_->entries().at(id).published) {
+            why = "unpublished display level " + key;
+            return false;
+        }
+        wanted[it->second] = Show;
     }
-    // Music and script levels have nothing to draw. They must not stop the GPU or bind the scene again.
-    bool moving = false, changing = false, demand = false;
+    // Continue may cancel and request the same package again between two frames.
+    auto stale = [&](unsigned i) {
+        return chunks_[i] && chunks_[i]->game_owned && chunks_[i]->ticket != ticket(i);
+    };
+    bool moving = false, changing = false, demand = false, arrival = false;
     for (unsigned i = 0; i < wanted.size(); ++i) {
         const bool drawn = dir_.levels[i].vertices.bytes;
-        if ((wanted[i] == 2) != bool(chunks_[i] && chunks_[i]->visible)) {
+        const bool shown = chunks_[i] && chunks_[i]->visible;
+        if ((wanted[i] == Show) != shown || (shown && stale(i))) {
             moving = true;
             changing |= drawn;
         }
-        if (wanted[i] == 2 && !chunks_[i] && drawn) demand = true;
+        if (drawn && (!chunks_[i] || stale(i))) {
+            demand |= wanted[i] == Show;
+            arrival |= wanted[i] == Arrival;
+        }
     }
-    // A visibility change alone does not need the reader.
-    if (job_ && (wanted[job_->level] != 1 || demand || done_.load())) {
+    if (job_) {
         const unsigned level = job_->level;
-        const bool cancel = !wanted[level] || (wanted[level] == 1 && !done_.load());
-        if (!join(cancel, why)) {
-            // The read began as a prediction. If it became visible while
-            // in flight, the required loop below gets one fresh attempt.
-            failed_[level] = wanted[level] == 1;
+        const auto need = wanted[level];
+        const bool cancel = stale(level) || !need || (need == Guess && (demand || arrival) && !done_.load());
+        const bool required = job_->game_owned;
+        if ((cancel || need == Show || demand || done_.load()) && !join(cancel, why)) {
+            if (required) return false;
+            // A promoted guess gets one fresh required read.
+            failed_[level] = need == Guess;
             if (log_) log_(("stream_prediction_failed " + why).c_str());
             why.clear();
         }
@@ -472,42 +503,52 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         visible_.clear();
     }
     for (unsigned i = 0; i < wanted.size(); ++i) {
-        if (wanted[i] != 1) failed_[i] = false;
+        if (wanted[i] != Guess) failed_[i] = false;
         if (!chunks_[i]) continue;
-        if (!wanted[i]) remove(i);
-        else if (wanted[i] == 1) chunks_[i]->visible = false;
+        if (!wanted[i] || stale(i)) { remove(i); continue; }
+        auto& c = *chunks_[i];
+        if (wanted[i] != Show) c.visible = false;
+        // Adopt a finished prediction without reading it twice. Only the game
+        // marks its half ready, publishes the ticket and eventually releases it.
+        if (ticket(i) && !c.game_owned && c.complete) {
+            if (c.published) local_.release(c.ticket);
+            else local_.cancel(c.ticket);
+            c.game_owned = true;
+            c.ticket = ticket(i);
+            c.published = false;
+            chapter_->display_ready(c.ticket);
+        }
     }
+    auto required_read = [&](unsigned i) {
+        if (start(i, why, ticket(i))) return true;
+        // Only guesses may relinquish a slot. Hidden game residents still own theirs.
+        bool released = false;
+        for (unsigned j = 0; j < wanted.size(); ++j) {
+            if (wanted[j] != Guess || !chunks_[j] || !share_memory(i, j)) continue;
+            remove(j);
+            released = true;
+        }
+        if (!released || !start(i, why, ticket(i))) {
+            for (unsigned j = 0; j < wanted.size(); ++j)
+                if (wanted[j] == Guess && chunks_[j]) remove(j);
+            if (!start(i, why, ticket(i), true)) return false;
+        }
+        why.clear();
+        return true;
+    };
     if (moving) {
         for (unsigned i = 0; i < wanted.size(); ++i) {
-            if (wanted[i] != 2 || chunks_[i]) continue;
-            if (!start(i, why)) {
-                // Check texture aliases only on a failed claim. The previous
-                // frame has retired, so a hidden owner can relinquish its slot.
-                bool released = false;
-                for (unsigned j = 0; j < wanted.size(); ++j) {
-                    if (wanted[j] != 1 || !chunks_[j] || !share_memory(i, j)) continue;
-                    remove(j);
-                    released = true;
-                }
-                if (!released || !start(i, why)) {
-                    // The planned range still belongs to another visible level. Free the
-                    // remaining predictions before looking for a hole. Never move a live range.
-                    for (unsigned j = 0; j < wanted.size(); ++j)
-                        if (wanted[j] == 1 && chunks_[j]) remove(j);
-                    if (!start(i, why, true)) return false;
-                }
-                why.clear();
-            }
-            // Script-only levels finish in start(). Leave an unrelated read alone.
+            if (wanted[i] != Show || chunks_[i]) continue;
+            if (!required_read(i)) return false;
             if (job_ && job_->level == i && !join(false, why)) return false;
         }
         for (unsigned i = 0; i < wanted.size(); ++i) {
-            if (wanted[i] != 2) continue;
+            if (wanted[i] != Show) continue;
             auto& c = *chunks_[i];
             if (!c.published) {
-                gate_.game_ready(c.ticket);
-                if (!c.complete || !gate_.publish(c.ticket)) {
-                    why = "incomplete display publication";
+                if (!c.game_owned) local_.game_ready(c.ticket);
+                if (!c.complete || (!c.game_owned && !local_.publish(c.ticket))) {
+                    why = std::string("incomplete display publication at ") + dir_.levels[i].name;
                     return false;
                 }
                 c.published = true;
@@ -519,8 +560,14 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
     }
     if (!job_) {
         for (unsigned i = 0; i < wanted.size(); ++i) {
-            if (wanted[i] != 1 || chunks_[i] || failed_[i]) continue;
-            // A prediction that conflicts waits. It must never evict a visible span.
+            if (wanted[i] != Arrival || chunks_[i]) continue;
+            if (!required_read(i)) return false;
+            if (job_) break;
+        }
+    }
+    if (!job_) {
+        for (unsigned i = 0; i < wanted.size(); ++i) {
+            if (wanted[i] != Guess || chunks_[i] || failed_[i]) continue;
             std::string deferred;
             if (!start(i, deferred)) continue;
             if (job_) break;

@@ -424,6 +424,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
             return false;
         }
     } else initial.start(file, session.zone_scene_path(predicted), true);
+    // A zone swap has no per-level display owner, even with the trial file installed.
+    if (!streamed) session.story().streaming->set_slice_units(0);
     if (!session.start(why)) {
         report(file, "SP01 start failed: " + why);
         return false;

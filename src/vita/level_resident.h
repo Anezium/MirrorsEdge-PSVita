@@ -72,6 +72,7 @@ struct Chunk {
     Span vertices, indices, lod;  // Actual claims. The on-disk directory keeps the preferred ranges.
     LevelStreamGate::Ticket ticket = 0;
     bool complete = false, published = false, visible = false;
+    bool game_owned = false;
     int material = 0, binding = 0, light = 0;
 };
 
@@ -81,6 +82,7 @@ struct Chunk {
 class Resident {
 public:
     using Names = std::vector<std::string>;
+    using Requests = std::vector<std::pair<std::string, LevelStreamGate::Ticket>>;
     using Retire = std::function<void()>;
     explicit Resident(Allocator& allocator) : pools_(allocator) {}
     ~Resident();
@@ -88,7 +90,8 @@ public:
               const SceneLodOptions& options, Log log, std::string& why);
     // Call after the render owner has joined. retire() fences submitted GPU
     // work before any published range can be released or overwritten.
-    bool update(const Names& visible, const Names& ahead, const Retire& retire, std::string& why);
+    bool update(const Names& visible, const Names& ahead, const Retire& retire, std::string& why,
+                const Requests& requests = {});
     void clear(const Retire& retire);
     void assemble(SceneData& scene, std::vector<unsigned>& textures);
     void select(const Camera& camera, float pixels, float aspect, float bias);
@@ -103,7 +106,11 @@ public:
     size_t reads() const { return reads_; }
     bool pending() const { return job_ != nullptr; }
     bool completed() const { return job_ && done_.load(); }
-    LevelStreamGate& gate() { return gate_; }
+    LevelStreamGate& gate() { return chapter_ ? *chapter_ : local_; }
+    std::shared_ptr<LevelStreamGate> share_gate() {
+        if (!chapter_) chapter_ = std::make_shared<LevelStreamGate>();
+        return chapter_;
+    }
 
 private:
     Directory dir_;
@@ -111,7 +118,10 @@ private:
     std::string path_, read_error_;
     SceneLodOptions options_;
     Log log_ = nullptr;
-    LevelStreamGate gate_;
+    // Boot loads and guesses have no game owner. Their publication must
+    // never satisfy a later game request for the same package.
+    LevelStreamGate local_;
+    std::shared_ptr<LevelStreamGate> chapter_;
     std::vector<std::unique_ptr<Chunk>> chunks_;
     std::vector<Chunk*> visible_;
     std::vector<unsigned> refs_, fresh_;
@@ -127,7 +137,7 @@ private:
 #else
     std::thread worker_;
 #endif
-    bool start(unsigned i, std::string& why, bool fallback = false);
+    bool start(unsigned i, std::string& why, LevelStreamGate::Ticket request = 0, bool fallback = false);
     bool join(bool cancel, std::string& why);
     void remove(unsigned i);
     bool share_memory(unsigned a, unsigned b) const;
