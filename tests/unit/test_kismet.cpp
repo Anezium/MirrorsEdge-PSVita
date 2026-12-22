@@ -3,6 +3,7 @@
 // level integration case that runs the two level-loaded events.
 //
 // Cases using retail packages skip when they are unavailable.
+#include <random>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -1526,4 +1527,111 @@ TEST(kismet_gfx_actions_and_commands_use_the_exact_movie_instance) {
     CHECK(str_get(*reinterpret_cast<ScriptArray*>(text->props + Builder::prop(text, "StrValue")->offset)).empty());
     for (int i = 0; i < 15; ++i) world.ui().tick();
     CHECK(world.ui().focused() == nullptr);
+}
+
+TEST(kismet_music_bank_randomized_slot_reuse) {
+    std::mt19937 rng(7);
+    auto pick = [&](int n) { return int(rng() % uint32_t(n)); };
+    size_t hits = 0, lookups = 0;
+    for (int round = 0; round < 300; ++round) {
+        Property tracks, wrong, name, late;
+        tracks.name = names().make("MusicTrackBank");
+        tracks.pk = PropKind::Array;
+        wrong.name = tracks.name;
+        wrong.pk = PropKind::Int;
+        name.name = names().make("VarName");
+        name.pk = PropKind::Name;
+        name.offset = 0;
+        late.name = name.name;
+        late.pk = PropKind::Name;
+        late.offset = 8;
+        Class cls[5];
+        cls[0].own_props = {&tracks, &name};
+        cls[1].own_props = {&name};
+        cls[2].own_props = {&wrong, &name};
+        cls[3].own_props = {&tracks};
+        cls[4].own_props = {&tracks, &late};
+        const Name pool[] = {names().make("A"), names().make("B"), names().make("C"), Name{}};
+        struct Obj {
+            Object o;
+            Name n[4];
+        };
+        std::vector<std::unique_ptr<Obj>> own;
+        std::vector<Object*> slots{nullptr};
+        std::vector<uint32_t> free_ids;
+        uint64_t rev = 1, gen = 1;
+        MusicBankIndex index;
+        auto add = [&] {
+            own.push_back(std::make_unique<Obj>());
+            auto& b = *own.back();
+            b.o.cls = pick(12) ? &cls[pick(3) ? 1 : pick(5)] : nullptr;
+            for (auto& n : b.n)
+                n = pool[pick(4)];
+            b.o.props = pick(8) ? reinterpret_cast<uint8_t*>(b.n) : nullptr;
+            if (free_ids.empty())
+                slots.push_back(&b.o);
+            else {
+                slots[free_ids.back()] = &b.o;
+                free_ids.pop_back();
+            }
+        };
+        for (int step = 0; step < 60; ++step) {
+            switch (pick(5)) {
+            case 0:
+                for (int n = pick(20); n-- > 0;)
+                    add();
+                ++rev;
+                break; // link
+            case 1:
+                for (size_t i = 1; i < slots.size(); ++i) // unload
+                    if (slots[i] && !pick(3)) {
+                        slots[i] = nullptr;
+                        free_ids.push_back(uint32_t(i));
+                    }
+                ++rev;
+                ++gen;
+                break;
+            case 2:
+                for (int n = pick(5); n-- > 0;)
+                    add();
+                ++rev;
+                ++gen;
+                break; // detached relink
+            case 3:
+                if (!own.empty()) {
+                    auto& b = *own[size_t(pick(int(own.size())))];
+                    b.n[pick(4)] = pool[pick(4)];
+                    if (!pick(3)) b.o.props = b.o.props ? nullptr : reinterpret_cast<uint8_t*>(b.n);
+                }
+                break;
+            default:
+                break;
+            }
+            if (pick(3)) continue; // several changes between lookups
+            const Name wanted = pool[pick(3)];
+            Object* expect = nullptr;
+            for (auto* o : slots) {
+                if (!o || !o->props || !o->cls) continue;
+                auto* t = o->cls->find_prop(tracks.name);
+                if (!t || t->pk != PropKind::Array) continue;
+                auto* p = o->cls->find_prop(name.name);
+                if (!p || p->pk != PropKind::Name) continue;
+                Name v;
+                std::memcpy(&v, o->props + p->offset, sizeof v);
+                if (v == wanted) {
+                    expect = o;
+                    break;
+                }
+            }
+            ++lookups;
+            hits += expect != nullptr;
+            CHECK(index.find(slots, rev, gen, wanted) == expect);
+        }
+        for (auto& b : own) {
+            b->o.props = nullptr;
+            b->o.cls = nullptr;
+        }
+    }
+    CHECK(hits > 0);
+    std::printf("    lookups %zu hits %zu\n", lookups, hits);
 }
