@@ -736,7 +736,7 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         const auto& mesh = npcs[size_t(prop.mesh)];
         Mat4 frame;
         if (hidden_npc(w, prop.actor, prop.component)) return false;
-        const bool cacheable = frustum && (!prop.placed || prop.placed->clip < 0);
+        const bool cacheable = cache_prop_bounds_ && frustum && (!prop.placed || prop.placed->clip < 0);
         auto rejected = [&] {
             return cacheable && prop.bounds.radius >= 0 &&
                    !std::memcmp(&prop.last_frame, &frame, sizeof frame) && prop.bounds.outside(*frustum);

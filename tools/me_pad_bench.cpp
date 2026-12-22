@@ -156,7 +156,10 @@ int main(int argc, char** argv) {
     if (report && !out) return fail("script profile");
     script_profile::Session scripts(out.get());
     perf::exclusive_on = bool(out);
-    FramePipeline render(true);
+    const bool copy = std::getenv("ME_SKIN_COPY");
+    if (std::getenv("ME_TICK_ALL")) world.filter_static_ticks(false);
+    if (std::getenv("ME_PROP_FULL")) ch.cache_prop_bounds(false);
+    FramePipeline render(!std::getenv("ME_SERIAL_LANES"));
     int frame = 0;
     std::puts("frame,tick_us,bind_us,capture_us,skin_us,skinned,uploaded,movers,hash");
     while (frame < limit) {
@@ -189,8 +192,9 @@ int main(int argc, char** argv) {
             }
         }
         const double skin = us();
-        if (!ch.skin_multi(slot.arms.data(), slot.legs.data(), slots[0].outputs.data(),
-                           slot.outputs.size(), &retained, slots[1].outputs.data())) return fail("skin");
+        if (!ch.skin_multi(slot.arms.data(), slot.legs.data(), copy ? slot.outputs.data() : slots[0].outputs.data(),
+                           slot.outputs.size(), copy ? nullptr : &retained,
+                           copy ? nullptr : slots[1].outputs.data())) return fail("skin");
         const double end = us();
         if (argc == 7) {
             for (size_t i = 0; i < slot.rows.size(); ++i) {
@@ -199,7 +203,7 @@ int main(int argc, char** argv) {
                 if (mesh < 0) continue;
                 const size_t count = ch.npcs.at(mesh).vertices.size();
                 if (count > slot.rows[i].size()) return fail("draw capacity");
-                draws.write(reinterpret_cast<const char*>(retained.rows[i].output), count * sizeof(AliceDrawVertex));
+                draws.write(reinterpret_cast<const char*>(copy ? slot.outputs[i] : retained.rows[i].output), count * sizeof(AliceDrawVertex));
             }
             // Include both row ownership and offscreen actors. An extra
             // LastRenderTime write can change gameplay even with identical pixels.

@@ -62,6 +62,8 @@ struct SceneAppOptions {
     class FrameProbe* frame_probe = nullptr;
     std::string frame_probe_path;
     class Sp01VitaSession* me_sp01 = nullptr;
+    bool serial_lanes = false;
+    bool skin_copy = false;
     MeHud* me_hud = nullptr;
     class MeAudioBridge* me_audio = nullptr;
     MeHudAction* me_exit_action = nullptr;

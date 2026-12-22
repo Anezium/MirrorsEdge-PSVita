@@ -48,6 +48,9 @@ constexpr const char* root = AMR_VITA_DATA_ROOT;
 FILE* scene_log = nullptr;
 amr::vita::FrameProbe frame_probe;
 std::string frame_probe_path;
+struct Experiments {
+    bool tick_all, skin_copy, prop_full, serial_lanes;
+} experiments{};
 
 // Request the maximum application clocks. ScePower rejects a 222 MHz GPU
 // crossbar (rc -2144665600, left at 111); 166 is the highest accepted step.
@@ -339,6 +342,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
         return false;
     }
     log_phase(file, "boot_packages_ms", packages_start);
+    session.story().scene.world.filter_static_ticks(!experiments.tick_all);
+    session.characters().cache_prop_bounds(!experiments.prop_full);
     report(file, "Starting " + spec.persistent + "/" + spec.default_checkpoint);
     const auto start = sceKernelGetProcessTimeWide();
     GeometryRead initial, next;
@@ -403,6 +408,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
     log_phase(file, "start_ms", start);
     const auto video = amr::me_perf_video_mode(profile.perf_mode);
     amr::vita::SceneAppOptions options;
+    options.serial_lanes = experiments.serial_lanes;
+    options.skin_copy = experiments.skin_copy;
     options.loading_frame = &loading;
     options.me_replay = replay;
     options.frame_probe = &frame_probe;
@@ -564,6 +571,8 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         return false;
     }
     amr::vita::SceneAppOptions options;
+    options.serial_lanes = experiments.serial_lanes;
+    options.skin_copy = experiments.skin_copy;
     options.loading_frame = &loading;
     options.me_replay = replay;
     options.frame_probe = &frame_probe;
@@ -601,6 +610,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     if (live) {
         initial.start(file, options.scene_path, true);
         session = std::make_unique<amr::MeWorld>(runtime);
+        session->world.filter_static_ticks(!experiments.tick_all);
         const char* audio_lang = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
         if (!audio.init(std::string(root) + "/audio/" + audio_lang) &&
             (profile.language != amr::MeHudLanguage::INT || !audio.init(std::string(root) + "/audio/FRA"))) {
@@ -687,6 +697,10 @@ int main() {
                        : ("ME profile defaults (" + profile_error + ")"));
     {
         SceIoStat mode_stat{};
+        experiments.tick_all = sceIoGetstat(AMR_VITA_DATA_ROOT "/tick_all.flag", &mode_stat) == 0;
+        experiments.skin_copy = sceIoGetstat(AMR_VITA_DATA_ROOT "/skin_copy.flag", &mode_stat) == 0;
+        experiments.prop_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/prop_full.flag", &mode_stat) == 0;
+        experiments.serial_lanes = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_lanes.flag", &mode_stat) == 0;
         if (sceIoGetstat(AMR_VITA_DATA_ROOT "/quality30.flag", &mode_stat) == 0) {
             profile.perf_mode = amr::MePerfMode::Quality30;
             log("ME video override: quality30.flag (960x544 @ 30 FPS)");

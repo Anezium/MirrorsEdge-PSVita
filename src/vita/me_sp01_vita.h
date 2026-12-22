@@ -138,6 +138,7 @@ public:
     static constexpr size_t kMaxProps = 40;
     static constexpr size_t kPropVertices = 1200;
     static constexpr size_t kMaxDraws = kFirstProp + kMaxProps;
+    void cache_prop_bounds(bool enabled) { cache_prop_bounds_ = enabled; }
     int draw_mesh(size_t slot) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
     const Object* prop_component(size_t slot) const;
@@ -249,6 +250,7 @@ private:
         std::vector<float> normals;
         uint64_t serial = 0;
     };
+    bool cache_prop_bounds_ = true;
     std::vector<PropActor> props_;
     std::array<PropDraw, kMaxProps> prop_draws_;
     std::vector<Mat4> prop_palette_;
