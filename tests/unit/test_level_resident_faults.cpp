@@ -100,6 +100,58 @@ struct Pack {
     ~Pack() { std::error_code ignored; fs::remove(path, ignored); }
 };
 
+// A zone may still own its LOD indices after the scene has moved to the
+// renderer. The display pack must wait for that owner to retire.
+TEST(level_resident_waits_for_the_zone_lod_reserve) {
+    Pack pack({{"Here", 0, small}});
+    struct Banks : Heap {
+        size_t contiguous = 0;
+        bool take(Block& b) override {
+            if (b.memory == Memory::Contiguous) contiguous += b.reserved();
+            CHECK_EQ(SceneStorage::active_blocks(), 0u);
+            return Heap::take(b);
+        }
+        void give(Block& b) override {
+            if (b.memory == Memory::Contiguous) contiguous -= b.reserved();
+            Heap::give(b);
+        }
+    } banks;
+    struct Restore {
+        SceneStorage::Hooks saved = SceneStorage::hooks();
+        ~Restore() { SceneStorage::hooks() = saved; }
+    } restore;
+    static void* zone;
+    SceneStorage::hooks().block = [](ScenePool pool, size_t bytes, int* id) -> void* {
+        if (pool != ScenePool::Phycont || zone || bytes > 26*MiB) return nullptr;
+        *id = 1;
+        return zone = ::operator new(bytes);
+    };
+    SceneStorage::hooks().release = [](int) { ::operator delete(zone); zone = nullptr; };
+    SceneLodOptions o;
+    o.enabled = o.index16 = o.index_cdram = true;
+    std::string why;
+    {
+        Resident resident(banks);
+        auto open = [&] { return resident.open(pack.path.string(), 4*MiB, true, o, nullptr, why); };
+        {
+            SceneLods lods;
+            lods.indices = SceneArray<uint32_t>(SceneAllocator<uint32_t>(SceneFallback::Reserve));
+            lods.indices.resize(18*MiB / sizeof(uint32_t));
+            SceneLods displayed = std::move(lods);
+            CHECK(displayed.indices.data() == zone);
+            CHECK_EQ(SceneStorage::active_blocks(), 1u);
+            CHECK(!open());
+            CHECK(why == "zone arrays still own kernel blocks");
+            CHECK_EQ(banks.contiguous, 0u);
+        }
+        CHECK(!zone);
+        CHECK_EQ(SceneStorage::active_blocks(), 0u);
+        CHECK(open());
+        CHECK_EQ(banks.contiguous, MiB);
+    }
+    CHECK_EQ(banks.contiguous, 0u);
+}
+
 TEST(level_resident_boot_uses_zones_for_obsolete_or_truncated_packs) {
     Pack pack({{"Here", 0, small}});
     std::string why;
