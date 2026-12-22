@@ -14,54 +14,6 @@
 #include "world.h"
 
 namespace amr {
-// The PC AnimTree reader accepts Float96 and Fixed48. Boat's Matinee
-// routes also use uniform Fixed32. Keep those decoded clips with the level
-// binding and use the shared quaternion decoder for the packed 11/11/10 keys.
-bool me_read_fixed32(AnimSequenceSource source, AnimSequence& sequence, std::string& error) {
-    auto fail = [&]() {
-        error = "invalid v536 Fixed32 stream for " + sequence.name;
-        return false;
-    };
-    sequence = std::move(source.metadata);
-    if (source.package_version != 536 || sequence.key_format || sequence.trans_format != kAcfNone ||
-        sequence.rot_format != kAcfFixed32NoW || sequence.track_count <= 0 ||
-        size_t(sequence.track_count) != source.track_offsets.size()/4 || source.track_offsets.size()%4) return fail();
-    Reader body(source.cooked.data(), source.cooked.size(), false);
-    body.seek(source.tail);
-    const auto bytes = body.u32();
-    if (!body.ok() || bytes != body.remaining()) return fail();
-    Reader r(body.here(), bytes, false);
-    sequence.compressed_bytes = bytes;
-    sequence.tracks.resize(sequence.track_count);
-    for (size_t i = 0; i < sequence.tracks.size(); ++i) {
-        auto& track = sequence.tracks[i];
-        const auto* offsets = source.track_offsets.data() + 4*i;
-        const int np = offsets[1], nq = offsets[3];
-        if (size_t(offsets[0]) != r.pos() || np <= 0 || np > sequence.num_frames ||
-            size_t(np) > r.remaining()/12) return fail();
-        track.pos.resize(np);
-        for (auto& v : track.pos) {
-            v = {r.f32(), r.f32(), r.f32()};
-            if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) return fail();
-        }
-        if (size_t(offsets[2]) != r.pos() || nq <= 0 || nq > sequence.num_frames) return fail();
-        if (nq == 1) {
-            const float x = r.f32(), y = r.f32(), z = r.f32();
-            if (!(x*x + y*y + z*z <= 1.001f)) return fail();
-            track.rot.push_back(decode_quat_float96no(x,y,z));
-        } else {
-            r.skip(24); // multi-key rotation range
-            if (size_t(nq) > r.remaining()/4) return fail();
-            track.rot.resize(nq);
-            for (auto& q : track.rot) q = decode_quat_fixed32no(r.u32());
-        }
-        sequence.key_bytes += size_t(np)*12 + (nq == 1 ? 12 : size_t(nq)*4);
-    }
-    if (!r.ok() || r.remaining()) return fail();
-    sequence.pc_keys = sequence.ok = true;
-    return true;
-}
-
 Object* me_matinee_clip(Object* group, Name name, const Object* mesh) {
     const bool first_person = me_first_person_rig(mesh);
     const auto sets = apt::property(group, "GroupAnimSets");
@@ -309,19 +261,8 @@ bool MeMatineeActor::prepare_track(Linker& lk, Object* track, const std::vector<
             error = "missing sequence " + names().str(name);
             return false;
         }
-        const AnimSequence* decoded = nullptr;
-        if (apt::property(clip, "RotationCompressionFormat").as<uint8_t>(PropKind::Byte) == kAcfFixed32NoW) {
-            auto& local = fixed32_clips_[clip];
-            if (!local.ok) {
-                AnimSequenceSource source;
-                if (!prepare_anim_sequence(clip, &source, &error) ||
-                    !me_read_fixed32(std::move(source), local, error)) return false;
-            }
-            decoded = &local;
-        } else {
-            decoded = animtree_cached_sequence(lk, clip, error);
-            if (!decoded) return false;
-        }
+        const AnimSequence* decoded = animtree_cached_sequence(lk, clip, error);
+        if (!decoded) return false;
         const auto& sequence = *decoded;
         const auto bones = apt::property(clip->outer, "TrackBoneNames");
         if (bones.array().num != int(sequence.tracks.size())) {

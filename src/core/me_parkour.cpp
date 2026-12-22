@@ -2736,7 +2736,7 @@ MeParkourInput::MeParkourInput(Linker& linker) {
         AnimSequence seq;
         std::string why;
         if (!load_anim_sequence(o, &seq, &why) || seq.tracks.empty() || seq.tracks[0].rot.empty())
-            throw std::runtime_error("cannot read parkour root: " + why);
+            throw std::runtime_error("cannot read parkour root " + o->path() + ": " + why);
         roots_.emplace(o, Clip{std::move(seq.tracks[0]), seq.length});
     }
     animtree_retain_native_assets(linker, weapon_clips, "TdMove_Disarm", true);

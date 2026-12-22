@@ -3,7 +3,7 @@ title: Which cooked scene to draw when levels stay in memory
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: []
+commits: [7bc60a33]
 files: [src/vita/me_sp01_vita.cpp, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---

@@ -19,7 +19,6 @@ bool me_first_person_rig(const Object* mesh);
 Object* me_matinee_clip(Object* group, Name name, const Object* mesh);
 bool me_transparent_rig(Object* component, size_t material_count);
 
-bool me_read_fixed32(AnimSequenceSource source, AnimSequence& sequence, std::string& error);
 // Clamp empty or over-trimmed ranges to a single non-looping pose.
 float me_clip_time(float first, float last, float elapsed, bool reverse, bool& looping);
 
@@ -60,7 +59,6 @@ private:
         bool looping = false, reverse = false;
     };
     bool prepare_track(Linker& lk, Object* track, const std::vector<Object*>& channels, std::string& error);
-    std::map<Object*, AnimSequence> fixed32_clips_;
     Object* component_ = nullptr;
     std::string level_;
     const Object* mesh_asset_ = nullptr;

@@ -399,14 +399,15 @@ bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::st
 // Check every offset against the cursor: a wrong codec must not silently read
 // keys from the next track, even when both arrays fit in the export.
 static bool read_pc_tracks(const AnimSequenceSource& source, AnimSequence* out, std::string* error) {
-    auto fail = [&](const char* why) {
+    auto fail = [&](const std::string& why) {
         out->error = why;
         if (error) *error = why;
         return false;
     };
     if (out->key_format || out->trans_format != kAcfNone ||
-        (out->rot_format != kAcfFixed48NoW && out->rot_format != kAcfFloat96NoW))
-        return fail("unsupported v536 animation format");
+        (out->rot_format != kAcfFixed48NoW && out->rot_format != kAcfFixed32NoW && out->rot_format != kAcfFloat96NoW))
+        return fail("unsupported v536 animation format: keys " + std::to_string(out->key_format) + ", translation " +
+                    std::to_string(out->trans_format) + ", rotation " + std::to_string(out->rot_format));
     out->pc_keys = true;
     Reader body(source.cooked.data(), source.cooked.size(), false);
     body.seek(source.tail);
@@ -432,12 +433,14 @@ static bool read_pc_tracks(const AnimSequenceSource& source, AnimSequence* out, 
         if (nq <= 0 || nq > out->num_frames || size_t(offsets[2]) != r.pos())
             return fail("bad v536 rotation offset");
         if (nq > 1) r.skip(24);
-        const bool fixed = nq > 1 && out->rot_format == kAcfFixed48NoW;
-        const size_t stride = fixed ? 6 : 12;
+        const int32_t format = nq > 1 ? out->rot_format : kAcfFloat96NoW;
+        const size_t stride = size_t(key_size(format, true));
         if (!r.ok() || size_t(nq) > r.remaining() / stride) return fail("bad v536 rotation span");
         track.rot.reserve(size_t(nq));
         for (int32_t k = 0; k < nq; ++k) {
-            if (fixed) {
+            if (format == kAcfFixed32NoW) {
+                track.rot.push_back(decode_quat_fixed32no(r.u32()));
+            } else if (format == kAcfFixed48NoW) {
                 const uint16_t x = r.u16(), y = r.u16(), z = r.u16();
                 track.rot.push_back(decode_quat_fixed48no(x, y, z));
             } else {

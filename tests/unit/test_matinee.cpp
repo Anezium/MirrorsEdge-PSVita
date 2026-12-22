@@ -1744,18 +1744,18 @@ TEST(matinee_me_fixed32_stream) {
     word((2046u << 21) | (1023u << 10) | 511u);
     AnimSequence decoded;
     std::string error;
-    if (!me_read_fixed32(source, decoded, error)) { CHECK(false); return; }
+    if (!read_anim_sequence(source, &decoded, &error)) { CHECK(false); return; }
     CHECK(decoded.ok && decoded.pc_keys && decoded.compressed_bytes == 44);
     CHECK(near(decoded.tracks.at(0).pos.at(0).x, 1.f));
     CHECK(near(decoded.tracks.at(0).rot.at(0).w, 1.f));
     CHECK(near(decoded.tracks.at(0).rot.at(1).x, 1.f));
     source.track_offsets[2] = 8;
-    CHECK(!me_read_fixed32(source, decoded, error));
+    CHECK(!read_anim_sequence(source, &decoded, &error));
     source.track_offsets[2] = 12;
     source.cooked.pop_back();
-    CHECK(!me_read_fixed32(source, decoded, error));
+    CHECK(!read_anim_sequence(source, &decoded, &error));
     source.track_offsets.clear();
-    CHECK(!me_read_fixed32(source, decoded, error));
+    CHECK(!read_anim_sequence(source, &decoded, &error));
 }
 
 TEST(matinee_me_transparency_requires_all_slots_and_driver_follows_mesh) {
