@@ -3,7 +3,7 @@ title: Draw distant characters with the lighter meshes of the PC game
 kind: perf
 scope: engine
 status: host-proven
-commits: [c3f81cf2, 8ceb3da9, 95e141c7]
+commits: [c3f81cf2, 8ceb3da9, 95e141c7, 01c87a72]
 files: [src/core/skelmesh.h, src/core/skelmesh.cpp, src/host/vsk_write.h, src/host/vsk_write.cpp, src/vita/alice_file.h, src/vita/alice_file.cpp, src/vita/me_mesh_level.h, src/vita/me_mesh_level.cpp, src/vita/me_sp01_vita.h, src/vita/me_sp01_vita.cpp, src/vita/render.h, src/vita/render.cpp, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/me_cook_characters.cpp, tools/me_level_pictures.cpp, tools/me_route_draws.h, tests/unit/test_me_mesh_level.cpp, tests/unit/test_me_level_file.cpp]
 games: [Mirror's Edge]
 ---
@@ -31,10 +31,11 @@ The PC rule, read in the retail executable (GOG 41238):
 | Patrol in riot gear | 6,930 / 2,484 / 797 | 0.30 / 0.15 |
 | SCAR-L | 6,425 / 2,094 | 0.07 |
 | Colt 1911 | 2,728 / 841 | 0.04 |
+| Remington 870 | 3,593 / 1,022 | 0.09 |
 
 The hysteresis is 0.02 everywhere, so it only delays the return from the third level to the first. Guards use `CH_TKY_Cop_SWAT.Male3p_Physics`: 107 units of radius standing, 96 to 118 over the route. A guard therefore changes near 535 and 1,070 units with a field of view of 90 degrees.
 
-The cook writes each level of the package beside the detailed mesh (`cop-swat.l1.vsk`). `Sp01VitaCharacters` loads them after the rigs and the weapons. The bounds are measured with each new pose, the level is chosen every frame, and a level that changes between two poses skins the kept bones again. No mesh is ours: a mesh with one level, such as the player, Kate or the helicopter's gunner, stays as it is.
+The cook writes each level of the package beside the detailed mesh (`cop-swat.l1.vsk`). `Sp01VitaCharacters` loads them after the rigs and the weapons, and moves them when [the weapons of a zone](rule-weapon-of-one-zone.md) come or go. The bounds are measured with each new pose, the level is chosen every frame, and a level that changes between two poses skins the kept bones again. No mesh is ours: a mesh with one level, such as the player, Kate or the helicopter's gunner, stays as it is.
 
 `full_meshes.flag` at the data root never loads the levels.
 
@@ -53,6 +54,8 @@ A pack without levels says so in its header, which was zero before, and loads as
 
 - `me_mesh_level_follows_the_pc_table`: 960 choices for five fields of view and four radii, just before and after each threshold with and without hysteresis, against the rule written again in double precision.
 - `me_auto_player` on `flight.route`, Start to Plaza, levels against `ME_FULL_MESHES=1`, on x86-64: the same 30 checkpoint rows, the same log of poses and inputs, the same 76,223 drawn rows. The 68,595 rows at the detailed level have the same bytes, among them the rifles that a lighter guard holds. The 7,628 others have fewer vertices. Both vertex layouts give the same bytes.
+- The same comparison on the batch of 23 December (0be46da7), where an officer with the Remington appears: 32 equal checkpoint rows, the same log, 77,376 rows, of which 69,396 have the same bytes and 7,980 are lighter. The Remington is at its second level on its 467 rows.
+- `me_flight_shotgun_is_in_memory_only_in_its_zone` goes E6, E7, E8, E7, E4. After each change, every lighter mesh still follows its detailed one.
 - `me_pad_bench`, 1,500 frames of the Office fight with a pad that walks and turns: the same state of the game on every frame, 63 changes of level on screen, and never a write to a stream that the picture before still reads. The streams hold the same bytes as with one whole bank a frame (`ME_SKIN_COPY=1`) and with the old layout. ThreadSanitizer reports nothing on 700 frames of it.
 - The seven detailed meshes of the release of 6e3babac and ours differ by the 16 header bytes that were spare.
 - Unit suite on the Mac with the levels in place: 1,167 pass, 5 fail. The same five, all in the tutorial, fail on two other branches of 6e3babac with the same data.
@@ -71,7 +74,7 @@ The last line replays the camera and the guards that the PC recorder kept (sessi
 
 These are vertices, not milliseconds. The console says how much is left to win: with [the 32-byte vertex](perf-skin-lines.md) and three guards, holding their poses saved 0.50 ms of the frame and removing the guards 2.04 ms (Office, build c2bc2f55, 22 December 2026). In that scene the levels cannot save more than those 2 ms. They free time on the skinning lane, and they draw what the PC draws.
 
-The twelve lighter files hold 19,165 vertices. Heap peak per zone, measured as in [the 32-byte vertex](perf-skin-lines.md), in MiB:
+The twelve lighter files of that measure hold 19,165 vertices. The Remington adds 1,022 in E7 alone. Heap peak per zone, measured as in [the 32-byte vertex](perf-skin-lines.md), in MiB:
 
 | Zone | Play, detailed | Play, levels | Exchange, detailed | Exchange, levels |
 | --- | --- | --- | --- | --- |
