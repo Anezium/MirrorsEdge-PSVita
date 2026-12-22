@@ -98,6 +98,12 @@ private:
     CheckpointObserver checkpoint_observer_;
     ActionObserver action_observer_;
     bool finish_checkpoint_reload();
+    std::vector<Levels> unload_groups() const;
+    bool drop_levels(const Levels& levels, std::string& error);
+    bool load_levels(const Levels& levels, std::string& error);
+    bool reload_script_levels(std::string& error);
+    // Startup and Continue run ResetLevel on levels that have just arrived.
+    bool script_levels_fresh_ = false;
     void tutorial_action(Object* op, int input);
     void stream_changed(const StreamingEvent& change);
     void publish_level(const std::string& name);

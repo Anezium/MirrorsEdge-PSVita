@@ -1259,16 +1259,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         throw std::runtime_error("unexpected story streaming directory size");
     for (const auto& level : chapter_->sublevels)
         if (!streaming->state().find(level)) throw std::runtime_error("missing streaming level " + level);
-    // StreamingState publishes hide/drop pairs in WorldInfo order, even
-    // when the action lists its targets in a different order.
-    auto groups = chapter_->unload_groups;
-    for (auto& group : groups) {
-        Levels ordered;
-        for (const auto& level : chapter_->sublevels)
-            if (contains(group, level)) ordered.push_back(level);
-        group = std::move(ordered);
-    }
-    streaming->set_unload_groups(std::move(groups));
+    streaming->set_unload_groups(unload_groups());
     matinee_cast_ = std::make_unique<MeMatineeCast>();
     for (const auto& level : levels)
         if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
@@ -1589,6 +1580,102 @@ GameStartup Session::start() {
     return game;
 }
 
+std::vector<Levels> Session::unload_groups() const {
+    // StreamingState publishes hide/drop pairs in WorldInfo order, even
+    // when the action lists its targets in a different order.
+    auto groups = chapter_->unload_groups;
+    for (auto& group : groups) {
+        Levels ordered;
+        for (const auto& level : chapter_->sublevels)
+            if (contains(group, level)) ordered.push_back(level);
+        group = std::move(ordered);
+    }
+    return groups;
+}
+
+bool Session::drop_levels(const Levels& levels, std::string& error) {
+    if (levels.empty()) return true;
+    for (const auto& level : levels)
+        if (!streaming->preflight_unload(level, error)) return false;
+    for (const auto& level : levels) {
+        if (!streaming->release_request(level)) {
+            error = "could not request unload of " + level;
+            return false;
+        }
+    }
+    streaming->tick(0);
+    // A field-bearing package can remain pinned even after release.
+    // Never link the arriving set against a partially unloaded world.
+    for (const auto& level : levels) {
+        if (streaming->level_loaded(level) || scene.collision.level(level) || scene.volumes.level(level)) {
+            error = "failed to unload " + level;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Session::load_levels(const Levels& levels, std::string& error) {
+    bool requested = false;
+    for (const auto& level : levels) {
+        if (level == chapter_->persistent || streaming->level_visible(level)) continue;
+        if (!streaming->request(level, true)) {
+            error = "could not request " + level;
+            return false;
+        }
+        requested = true;
+    }
+    if (requested) {
+        error = "streaming failed";
+        streaming->tick(0);
+        streaming->flush_checkpoint();
+        streaming->tick(0);
+        if (streaming->stats().failed || streaming->stats().tags_failed) return false;
+    }
+    for (const auto& level : levels) {
+        if (level != chapter_->persistent && !streaming->level_visible(level)) {
+            error = "missing level " + level;
+            return false;
+        }
+        if (!scene.collision.level(level)) {
+            if (chapter_->id != "SP01a") {
+                error = "missing collision " + level;
+                return false;
+            }
+            publish_level(level);
+        }
+    }
+    return true;
+}
+
+// UTdGameEngine::Tick 0x011c8150 answers bReloadScriptLevels with 0x011c6360:
+// it unloads every visible streaming level whose package name contains _Spt
+// or _Lw, in any case, and loads it again before the game resets the rest.
+bool Session::reload_script_levels(std::string& error) {
+    Levels levels;
+    for (const auto& level : chapter_->sublevels) {
+        const auto name = NameTable::lower(level);
+        if ((name.find("_spt") != name.npos || name.find("_lw") != name.npos) &&
+            streaming->level_visible(level)) levels.push_back(level);
+    }
+    if (levels.empty()) return true;
+    const auto start = activation_clock();
+    // One collection for the whole batch, as in the original.
+    auto groups = unload_groups();
+    groups.push_back(levels);
+    streaming->set_unload_groups(std::move(groups));
+    const bool dropped = drop_levels(levels, error);
+    streaming->set_unload_groups(unload_groups());
+    if (!dropped) return false;
+    const auto unloaded = activation_clock();
+    scene.world.kismet()->forget_spent_touches(levels);
+    if (!load_levels(levels, error)) return false;
+    streaming->record_publication("script levels reloaded count=" + std::to_string(levels.size()) +
+        " unload_us=" + std::to_string(unloaded - start) +
+        " load_us=" + std::to_string(activation_clock() - unloaded));
+    return true;
+}
+
 bool Session::finish_checkpoint_reload() {
     auto& w = scene.world;
     auto* info = w.world_info();
@@ -1601,6 +1688,11 @@ bool Session::finish_checkpoint_reload() {
         hud_->clear_prompt();
         hud_->stop_subtitles();
         if (hud_->state().dying) hud_->checkpoint_blackout();
+    }
+    std::string error;
+    if (!script_levels_fresh_ && !reload_script_levels(error)) {
+        boot_log(runtime_.data_root, "script level reload: " + error);
+        return false;
     }
     auto* game = w.get_object(info, "Game");
     if (!w.event(game, "OnScriptLevelsReloaded")) return false;
@@ -1665,57 +1757,16 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
     Levels outgoing;
     for (const auto& level : chapter_->sublevels)
         if (!contains(expected, level) && streaming->level_loaded(level)) outgoing.push_back(level);
-    if (!outgoing.empty()) {
-        for (const auto& level : outgoing)
-            if (!streaming->preflight_unload(level, error)) return false;
-        for (const auto& level : outgoing) {
-            if (!streaming->release_request(level)) {
-                error = "Story checkpoint could not request unload of " + level;
-                return false;
-            }
-        }
-        streaming->tick(0);
-        // A field-bearing package can remain pinned even after release.
-        // Never link the arriving set against a partially unloaded world.
-        for (const auto& level : outgoing) {
-            if (streaming->level_loaded(level) || scene.collision.level(level) || scene.volumes.level(level)) {
-                error = "Story checkpoint failed to unload " + level;
-                return false;
-            }
-        }
-    }
-    bool requested = false;
-    for (const auto& level : expected) {
-        if (level == chapter_->persistent || streaming->level_visible(level)) continue;
-        if (!streaming->request(level, true)) {
-            error = "Story checkpoint could not request " + level;
-            return false;
-        }
-        requested = true;
-    }
-    if (requested) {
-        error = "Story checkpoint streaming failed";
-        streaming->tick(0);
-        streaming->flush_checkpoint();
-        streaming->tick(0);
-        if (streaming->stats().failed || streaming->stats().tags_failed) return false;
-    }
-    for (const auto& level : expected) {
-        if (level != chapter_->persistent && !streaming->level_visible(level)) {
-            error = "Story checkpoint missing level " + level;
-            return false;
-        }
-        if (!scene.collision.level(level)) {
-            if (chapter_->id != "SP01a") {
-                error = "Story checkpoint missing collision " + level;
-                return false;
-            }
-            publish_level(level);
-        }
+    if (!drop_levels(outgoing, error) || !load_levels(expected, error)) {
+        error = "Story checkpoint: " + error;
+        return false;
     }
     if (chapter_->intro_event.empty()) clear_checkpoint_impulses(w);
     select_checkpoint(target);
-    if (!reload_last_checkpoint() || active_checkpoint() != cp->name) {
+    script_levels_fresh_ = true;
+    const bool reset = reload_last_checkpoint();
+    script_levels_fresh_ = false;
+    if (!reset || active_checkpoint() != cp->name) {
         error = "Story checkpoint reload failed";
         return false;
     }
@@ -1742,7 +1793,10 @@ bool Session::advance_to_playable_start(std::string& error) {
     for (int i = 0; i < 120; ++i) {
         if (!tick(pad) || streaming->stats().failed || streaming->stats().tags_failed) break;
         if (active_checkpoint() != chapter_->playable_checkpoint || scene.collision.level(chapter_->intro_level)) continue;
-        if (reload_last_checkpoint()) return true;
+        script_levels_fresh_ = true;
+        const bool reset = reload_last_checkpoint();
+        script_levels_fresh_ = false;
+        if (reset) return true;
         break;
     }
     error = w.event_errors().empty() ? "failed to reach " + chapter_->playable_checkpoint
