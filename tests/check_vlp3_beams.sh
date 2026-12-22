@@ -18,11 +18,18 @@ git -C "$root" archive "$writer" \
     | tar -xf - -C "$tmp"
 
 link=(-Wl,--gc-sections)
-if [[ $(uname) == Darwin ]]; then link=(-Wl,-dead_strip -L/opt/homebrew/lib); fi
+if [[ $(uname) == Darwin ]]; then link=(-Wl,-dead_strip); fi
+# Use the host build's codecs, including LZO only when configured.
+while IFS='=' read -r key value; do
+    case "$key" in
+        ME_LZO_LIBRARY:FILEPATH|AMR_LZ4_LIBRARY:FILEPATH|AMR_ZSTD_LIBRARY:FILEPATH)
+            if [[ -f $value ]]; then link+=("$value"); fi ;;
+    esac
+done < "$build/CMakeCache.txt"
 "${CXX:-c++}" -std=c++17 -O1 -fvisibility=hidden -ffunction-sections -fdata-sections \
     -I"$tmp/tools" -I"$tmp/src" -I"$root/src" -I"$root/src/core" -I"$root/tools" \
     -I"$build/generated" -I/opt/homebrew/include \
     "$root/tests/vlp3_beams.cpp" "$tmp/src/vita/scene_lod.cpp" \
     "$root/src/vita/scene_file.cpp" "$root/src/vita/scene_batch.cpp" \
-    "$build/libamr_core.a" "${link[@]}" -llzo2 -lz -llz4 -lzstd -o "$tmp/check"
+    "$build/libamr_core.a" "${link[@]}" -lz -o "$tmp/check"
 "$tmp/check" "$tmp/chunk" "$@"

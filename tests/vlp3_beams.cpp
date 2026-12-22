@@ -18,8 +18,8 @@ size_t check_chunk(const fs::path& path, const fs::path& scratch) {
     if (!load_scene_file(path.string(), &original, &why) ||
         !load_scene_lods(path.string()+".vsl", path.string(), original, &lod, &why))
         throw std::runtime_error(why);
-    if (std::none_of(original.materials.begin(), original.materials.end(),
-                     [](const SceneMaterial& m) { return m.is_beam(); })) return 0;
+    const bool beams = std::any_of(original.materials.begin(), original.materials.end(),
+                                   [](const SceneMaterial& m) { return m.is_beam(); });
 
     // The texture directory and pool placement are independent of vertex packing.
     Pack writer;
@@ -90,7 +90,7 @@ size_t check_chunk(const fs::path& path, const fs::path& scratch) {
             }
         }
     }
-    if (!corners) throw std::runtime_error("beam scene had no packed beam corners");
+    if (beams && !corners) throw std::runtime_error("beam scene had no packed beam corners");
     return corners;
 }
 }
