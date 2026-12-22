@@ -1,0 +1,262 @@
+// Split a shared-texture campaign cook into independently resident sublevels.
+#include "core/me_campaign.h"
+#include "me_scene_writer.h"
+#include "scene_chunk_cook.h"
+#include "scene_lod_cook.h"
+
+#include <fstream>
+#include <iostream>
+#include <sstream>
+
+namespace {
+using namespace amr;
+using namespace amr::vita;
+using namespace amr::vita::chunk;
+using Chunks = std::map<std::string, Chunk>;
+
+Sha256Digest digest(const fs::path& path) {
+    Sha256Digest hash;
+    uint64_t size;
+    require(sha256_file(path.string(), &size, &hash), "cannot read " + path.string());
+    return hash;
+}
+
+void bounds(SceneData& scene) {
+    for (const auto& d : scene.draws) {
+        auto b = scene_draw_bounds(scene, d);
+        for (int k = 0; k < 3; ++k) {
+            scene.bounds_min[k] = d.first_vertex ? std::min(b.lo[k], scene.bounds_min[k]) : b.lo[k];
+            scene.bounds_max[k] = d.first_vertex ? std::max(b.hi[k], scene.bounds_max[k]) : b.hi[k];
+        }
+    }
+}
+
+void extract(const fs::path& root, const fs::path& out, const std::string& zone,
+             const Levels& levels, Chunks& chunks) {
+    auto dir = root / zone;
+    require(campaign::read_chapter_levels((dir / "zone.levels").string()) == levels,
+            zone + " restore set mismatch");
+    dir /= "scene";
+    SceneData src;
+    std::string error, line;
+    if (!load_scene_file((dir / (levels.front() + ".vsc")).string(), &src, &error))
+        throw std::runtime_error(error);
+    std::ifstream csv(dir / "source-map.csv");
+    require(std::getline(csv, line) && line == "first_index,index_count,level", "bad source map");
+    std::map<std::string, Extract> parts;
+    for (const auto& level : levels) parts.try_emplace(level);
+    for (const auto& d : src.draws) {
+        require(bool(std::getline(csv, line)), zone + " missing draw owner");
+        std::istringstream row(line);
+        std::string level;
+        char a, b;
+        unsigned first, count;
+        require((row >> first >> a >> count >> b) && a == ',' && b == ',' &&
+                first == d.first_index && count == d.index_count &&
+                std::getline(row, level) && parts.count(level), zone + " invalid owner " + line);
+        parts.at(level).append(src, d);
+    }
+    require(!std::getline(csv, line) && csv.eof(), zone + " bad source map length");
+
+    std::map<int, TextureData> images;
+    for (auto& pair : parts) {
+        const auto& level = pair.first;
+        auto& chunk = pair.second.chunk;
+        auto& scene = chunk.scene;
+        const auto file = out / (level + ".vsc");
+        if (!scene.draws.empty()) {
+            bounds(scene);
+            repack(chunk, src, root / "textures", out / "textures", images);
+        }
+        // Every occurrence must yield the same local draw order, geometry,
+        // bindings, materials and chart data, including content-addressed names.
+        auto old = chunks.find(level);
+        if (old != chunks.end()) {
+            require(old->second.scene.draws.empty() == scene.draws.empty(), zone + " changed " + level);
+            if (scene.draws.empty()) continue;
+            const auto temp = out / "compare.tmp";
+            me::write_scene(temp, scene);
+            require(digest(file) == digest(temp), zone + " changed " + level);
+            fs::remove(temp);
+        } else {
+            if (!scene.draws.empty()) me::write_scene(file, scene);
+            chunks.emplace(level, std::move(chunk));
+        }
+    }
+}
+
+void finish(const fs::path& root, const fs::path& out, const std::string& level, Chunk& c,
+            std::map<std::string, size_t>& sizes) {
+    auto& scene = c.scene;
+    if (scene.draws.empty()) return;
+    const auto file = (out / (level + ".vsc")).string();
+    SceneData checked;
+    std::string why;
+    if (!load_scene_file(file, &checked, &why)) throw std::runtime_error(why);
+    SceneLods lods, reread;
+    lods.levels.push_back(level);
+    cook_scene_lods(scene, std::vector<uint32_t>(scene.indices.size() / 3), 2048.f, lods, c.seams);
+    if (!write_scene_lods(file + ".vsl", file, lods, &why) ||
+        !load_scene_lods(file + ".vsl", file, checked, &reread, &why))
+        throw std::runtime_error(why);
+    c.lod_bytes = reread.file_bytes;
+    for (const auto& name : scene.textures) {
+        if (sizes.count(name)) continue;
+        require(name.size() == 69 && name.substr(64) == ".vtex" &&
+                name.find_first_not_of("0123456789abcdef") == 64, "expected shared texture");
+        auto path = out / "textures" / name;
+        if (!c.lights.count(name)) fs::copy_file(root / "textures" / name, path);
+        require(sha256_hex(digest(path)) + ".vtex" == name, "bad texture " + name);
+        VitaTextureChain chain;
+        if (!scan_vita_texture_chain(path.string(), &chain, &why)) throw std::runtime_error(why);
+        sizes[name] = vita_texture_scene_arena_bytes(chain, true);
+    }
+}
+
+// Re-run the zone simplifier twice. Its only changed input is the extra
+// vertex locks. Compare all three index streams and geometric errors, not
+// group numbers or atlas slots, which are local to the new files.
+void verify_lods(const fs::path& root, const fs::path& out, const std::string& zone,
+                 const Levels& levels, const Chunks& chunks) {
+    auto dir = root / zone / "scene";
+    auto file = (dir / (levels.front() + ".vsc")).string();
+    SceneData scene;
+    SceneLods source;
+    std::string why;
+    if (!load_scene_file(file, &scene, &why) || !load_scene_lods(file + ".vsl", file, scene, &source, &why))
+        throw std::runtime_error(why);
+    std::vector<uint32_t> ids(scene.indices.size() / 3);
+    std::vector<uint8_t> seams(scene.vertices.size());
+    std::ifstream csv(dir / "source-map.csv");
+    std::string line;
+    std::getline(csv, line);
+    std::map<std::string, std::vector<size_t>> owners;
+    for (size_t i = 0; i < scene.draws.size(); ++i) {
+        require(bool(std::getline(csv, line)), "missing source draw");
+        auto level = line.substr(line.rfind(',') + 1);
+        auto& draws = owners[level];
+        const auto& chunk = chunks.at(level);
+        const auto& local = chunk.scene.draws.at(draws.size());
+        const auto& d = scene.draws.at(i);
+        std::copy_n(chunk.seams.begin() + local.first_vertex, d.vertex_count, seams.begin() + d.first_vertex);
+        draws.push_back(i);
+    }
+    auto same = [](const SceneLods& a, const SceneLods& b, size_t i, size_t j, uint32_t av, uint32_t bv) {
+        const auto& x = a.clusters.at(i);
+        const auto& y = b.clusters.at(j);
+        for (int k = 0; k < 3; ++k) {
+            if (x.error[k] != y.error[k] || x.count[k] != y.count[k]) return false;
+            for (unsigned p = 0; p < x.count[k]; ++p)
+                if (a.indices.at(x.first[k]+p) - av != b.indices.at(y.first[k]+p) - bv) return false;
+        }
+        return true;
+    };
+    SceneLods original, locked;
+    cook_scene_lods(scene, ids, 2048.f, original);
+    cook_scene_lods(scene, ids, 2048.f, locked, seams);
+    require(original.clusters.size() == source.clusters.size() &&
+            locked.clusters.size() == source.clusters.size(), zone + " changed cluster count");
+    std::vector<std::vector<size_t>> clusters(scene.draws.size());
+    for (size_t i = 0; i < source.clusters.size(); ++i) {
+        require(same(source, original, i, i, 0, 0), zone + " source LOD not reproducible");
+        clusters.at(source.clusters[i].draw).push_back(i);
+    }
+    for (const auto& pair : owners) {
+        const auto& c = chunks.at(pair.first);
+        const auto path = (out / (pair.first + ".vsc")).string();
+        SceneLods part;
+        if (!load_scene_lods(path + ".vsl", path, c.scene, &part, &why)) throw std::runtime_error(why);
+        size_t local = 0;
+        for (size_t draw = 0; draw < pair.second.size(); ++draw) {
+            size_t src = pair.second[draw];
+            for (size_t i : clusters[src]) {
+                require(part.clusters.at(local).draw == draw &&
+                        same(locked, part, i, local, scene.draws[src].first_vertex,
+                             c.scene.draws[draw].first_vertex), zone + " unexplained LOD " + std::to_string(src));
+                ++local;
+            }
+        }
+        require(local == part.clusters.size(), "extra cluster");
+    }
+}
+
+void print(std::ostream& out, const std::string& name, const Cost& c) {
+    auto block = [](size_t bytes) { return (bytes + 262143) / 262144 * 262144; };
+    const size_t aligned = block(c.indices) + block(c.textures) + block(c.lightmaps);
+    out << name << '\t' << c.vertices << '\t' << c.indices << '\t' << c.textures << '\t'
+        << c.lightmaps << '\t' << c.cdram() << '\t' << aligned << '\t' << c.lod << '\n';
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    using namespace amr::vita::chunk;
+    if (argc < 5) {
+        std::cerr << "usage: me_stream_cook <chapter> <stage> <new directory> <overlap>... [--verify]\n"
+                     "Include one overlap per transition, e.g. 0+2 2+3. Restores are automatic.\n";
+        return 2;
+    }
+    const auto* spec = amr::campaign::chapter_for_id(argv[1]);
+    require(spec, "unknown chapter");
+    const fs::path root(argv[2]), out(argv[3]);
+    require(fs::create_directories(out), "output must be a new directory");
+    fs::create_directory(out / "textures");
+    std::vector<Levels> sets = spec->zones;
+    Levels names;
+    Chunks chunks;
+    for (size_t i = 0; i < spec->zones.size(); ++i) {
+        names.push_back("E" + std::to_string(i));
+        extract(root, out, names.back(), sets[i], chunks);
+    }
+    const bool verify = std::string(argv[argc-1]) == "--verify";
+    for (int i = 4; i < argc - int(verify); ++i) {
+        std::istringstream row(argv[i]);
+        std::set<std::string> levels;
+        std::string label;
+        unsigned id;
+        for (;;) {
+            require(bool(row >> id) && id < spec->zones.size(), "invalid overlap");
+            levels.insert(sets[id].begin(), sets[id].end());
+            label += (label.empty() ? "" : "+") + names[id];
+            if (row.eof()) break;
+            require(row.get() == '+', "invalid separator");
+        }
+        sets.emplace_back(levels.begin(), levels.end());
+        names.push_back(label);
+    }
+    lock_seams(chunks, sets);
+    std::ofstream report(out / "bytes.tsv");
+    report.exceptions(std::ios::failbit | std::ios::badbit);
+    const char* header = "set\tvertices\tindices\ttextures\tlightmaps\tcdram\tcdram_aligned\tlod_file\n";
+    report << header;
+    std::cout << header;
+    std::map<std::string, size_t> sizes;
+    auto emit = [&](const std::string& name, const Cost& c) {
+        print(report, name, c);
+        print(std::cout, name, c);
+    };
+    for (auto& pair : chunks) {
+        finish(root, out, pair.first, pair.second, sizes);
+        emit(pair.first, cost({pair.first}, chunks, sizes));
+    }
+    Cost peaks;
+    for (size_t i = 0; i < sets.size(); ++i) {
+        const auto c = cost(sets[i], chunks, sizes);
+        emit(names[i], c);
+        peaks.vertices = std::max(peaks.vertices, c.vertices);
+        peaks.indices = std::max(peaks.indices, c.indices);
+        peaks.textures = std::max(peaks.textures, c.textures);
+        peaks.lightmaps = std::max(peaks.lightmaps, c.lightmaps);
+        peaks.lod = std::max(peaks.lod, c.lod);
+    }
+    emit("pool_max", peaks);
+    report.close();
+    if (verify)
+        for (size_t i = 0; i < spec->zones.size(); ++i) {
+            verify_lods(root, out, names[i], sets[i], chunks);
+            std::cerr << names[i] << " LOD verified with and without neighbour locks\n";
+        }
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr << "me_stream_cook: " << e.what() << '\n';
+    return 1;
+}
