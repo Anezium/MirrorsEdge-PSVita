@@ -145,7 +145,10 @@ the last 3,276,800 lightmap bytes to user RAM leaves 21 MiB in contiguous RAM an
 
 ## Limits and reuse
 Install levels.vlp in the sp01b directory. No pack or a zones.flag at the data root selects the
-old path. Keep the existing game packages, banks and staged scenes for validation and comparison.
+old path. A malformed pack or a mismatched stage at boot also selects the zone renderer.
+Look for 'stream open failed' and 'using zones' in the log. This choice happens before allocation.
+A required read failure during play still stops submission. Keep the existing game packages,
+banks and staged scenes for validation and comparison.
 The default reserves 1 MiB from the CDRAM free count after HUD and rig uploads. Place whole
 lightmap pages in video memory, then contiguous memory, then user memory. With levels_phy.flag
 or levels_user.flag at the data root, cap the same video budget at 80 MiB. The user flag routes
