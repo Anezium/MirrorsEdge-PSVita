@@ -73,6 +73,32 @@ TEST(unload_keys_rejects_required_actor_before_mutation) {
     f.vm.remove_unload_listener(token);
 }
 
+// Jacknife's sluice valve: a default reaches an actor of a level that stays,
+// and a scripted move gave that actor an animation node at run time.
+TEST(unload_keys_detaches_past_a_live_actor_of_another_level) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* leaving = f.level_pawn_obj();
+    const auto name = leaving->package->name();
+    auto* cdo = f.lk.find_class("Engine.Pawn")->cdo;
+    auto* used = f.make("Engine.Pawn");
+    auto* node = f.vm.new_object(used->cls, used, Name{});
+    CHECK(!node->id && node->outer == used);
+    f.world->set_object(cdo, "Owner", used);
+    f.world->set_object(used, "Owner", node);
+    // The node may even point into the level that leaves: that is cleaned.
+    f.world->set_object(node, "Owner", leaving);
+    Linker::FieldDetach split;
+    std::string why;
+    CHECK(f.lk.preflight_field_detach(name, split, &why));
+    CHECK(split.removable.count(leaving) && !split.pinned.count(leaving));
+    // An instance that goes with the leaving level is still refused.
+    f.world->set_object(cdo, "Owner", f.vm.new_object(used->cls, leaving, Name{}));
+    CHECK(!f.lk.preflight_field_detach(name, split, &why));
+    CHECK(why.find(leaving->path()) != std::string::npos);
+}
+
 namespace {
 uint64_t live_bytes(const Linker& lk) {
 #ifdef AMR_DETACH_ASAN_HEAP
@@ -298,6 +324,88 @@ TEST(unload_keys_retail_field_lifetime) {
                     c.name, c.cycles, split.fields, pinned.size(), collected.size(),
                     (unsigned long long)baseline, (unsigned long long)peak);
     }
+}
+
+// The console trusts the size and dates of the file that supplied a level.
+// Another file, or a file written since, costs a read of the whole package.
+TEST(unload_keys_relink_reads_a_changed_source_only) {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) return amrtest::skip("retail detach requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+    const std::string name = "Escape_Off-R1_Spt";
+    MeRuntime rt;
+    auto& lk = rt.linker;
+    const auto& levels = campaign::chapter_for_id("SP01b")->zones.at(3);
+    sp01::boot(rt, data, plain, levels, "INT");
+    World world(lk, *rt.vm);
+    std::string why;
+    if (!world.adopt_levels({levels.front(), name}, &why)) throw std::runtime_error(why);
+    const Package* pkg = nullptr;
+    for (const auto& p : lk.packages()) if (p->name() == name) pkg = p.get();
+    CHECK(pkg && pkg->source_version() != FileVersion{});
+    const auto original = pkg->source_path();
+    const auto size = pkg->file_size();
+    auto pattern = (std::filesystem::temp_directory_path() / "amr-relink-XXXXXX").string();
+    CHECK(mkdtemp(pattern.data()) != nullptr);
+    const std::filesystem::path dir = pattern, copy = dir / (name + ".upk");
+    std::filesystem::copy_file(original, copy);
+
+    uint64_t read = 0;
+    auto detach = [&]() {
+        const auto before = package_disk_bytes();
+        CHECK(lk.collect_detached_package(world, name, &why));
+        CHECK_EQ(package_disk_bytes(), before);
+    };
+    auto relink = [&](const std::string& path) {
+        std::vector<Object*> table;
+        auto image = Package::load_file(path, Package::Mode::kStream, &why);
+        const auto before = package_disk_bytes();
+        const bool ok = lk.relink_detached_package(std::move(image), lk.binding_revision(), &table, &why);
+        read = package_disk_bytes() - before;
+        if (!ok) {
+            CHECK(why.find("changed package") != std::string::npos && lk.package_detached(name));
+            return false;
+        }
+        Object* level = nullptr;
+        std::vector<Object*> actors;
+        for (auto* o : table) {
+            if (o->is_a(lk.find_class("Engine.Level"))) level = o;
+            if (o->props && o->is_a(lk.find_class("Engine.Actor"))) actors.push_back(o);
+        }
+        world.adopt_streamed_level(level, actors);
+        return true;
+    };
+    const bool trusted = source_dates_trusted();
+    CHECK(!trusted);  // the host always compares
+    detach();
+    CHECK(relink(original));
+    const auto strict = read;
+    trust_source_dates(true);
+    detach();
+    CHECK(relink(original));
+    const auto bodies = read;
+    CHECK(bodies < size && strict >= 2 * size);
+    detach();
+    CHECK(relink(copy.string()));  // another file with the same content
+    CHECK(read >= size);
+    detach();
+    CHECK(relink(copy.string()));
+    CHECK(read < size);
+    detach();
+    {
+        std::fstream file(copy, std::ios::in | std::ios::out | std::ios::binary);
+        file.seekg(-1, std::ios::end);
+        const char last = char(file.get());
+        file.seekp(-1, std::ios::end);
+        file.put(char(last ^ 1));
+    }
+    CHECK(!relink(copy.string()));  // same path and size, written since
+    CHECK(relink(original));
+    trust_source_dates(trusted);
+    std::printf("    %s size=%llu compared=%llu trusted=%llu\n", name.c_str(), (unsigned long long)size,
+                (unsigned long long)strict, (unsigned long long)bodies);
+    std::filesystem::remove(copy);
+    std::filesystem::remove(dir);
 }
 
 namespace {

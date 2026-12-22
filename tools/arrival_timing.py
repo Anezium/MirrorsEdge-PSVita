@@ -7,7 +7,7 @@ import re
 import sys
 
 
-PHASES = "read decompress link instantiate collision beginplay kismet unload gc other".split()
+PHASES = "read decompress link instantiate collision beginplay kismet unload detach gc other".split()
 SWAP = re.compile(r"zone swap triggered at frame=(\d+) arrival_tick_ms=([\d.]+)")
 OWNER = re.compile(r"arrival owner f(\d+) (.+)")
 
@@ -28,7 +28,7 @@ def arrivals(lines):
         match = OWNER.search(line)
         if match and swap:
             fields = dict(re.findall(r"(\w+)_us=(\d+)", match[2]))
-            row = int(match[1]), [int(fields[p]) for p in PHASES], int(fields["total"])
+            row = int(match[1]), [int(fields.get(p, 0)) for p in PHASES], int(fields["total"])
     if swap:
         yield reconcile(swap, row, previous)
 

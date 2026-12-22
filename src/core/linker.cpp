@@ -436,6 +436,7 @@ void Linker::create_shells() {
             PropKind pk;
             ObjKind k = kinds.get(*p, e, &pk);
             L.has_fields |= k != ObjKind::Object && k != ObjKind::Package;
+            L.has_defaults |= (p->exports()[e].object_flags & RF_ClassDefaultObject) != 0;
             Object* o = make_object(k, pk);
             const ExportEntry& ex = p->exports()[e];
             o->name = ex.name;
@@ -636,6 +637,7 @@ void Linker::resolve_imports() {
                     o->outer = outer;
                     o->synthesized = true;
                     o->parsed = true;
+                    placeholders_.push_back(o);
                     if (k == ObjKind::Class) {
                         auto* c = static_cast<Class*>(o);
                         c->intrinsic = true;
@@ -1448,48 +1450,14 @@ void PathIndex::remove(const std::unordered_set<Object*>& removed) {
 
 namespace {
 
-// The cleaner and this read-only walk use the same host representation.
-// In particular the first word of a delegate/interface is its UObject.
-template<class Visit>
-void visit_value(const Property* p, const uint8_t* data, Visit& visit) {
-    const int stride = prop_element_stride(p);
-    if (stride <= 0) return;
-    for (int i = 0; i < p->array_dim; ++i, data += stride) {
-        switch (p->pk) {
-        case PropKind::Object: case PropKind::Component: case PropKind::Class:
-        case PropKind::Interface: case PropKind::Delegate: {
-            Object* ref;
-            std::memcpy(&ref, data, sizeof ref);
-            visit(ref);
-            break;
-        }
-        case PropKind::Struct:
-            if (const auto* type = prop_struct_type(p))
-                for (auto* sub : type->all_props) visit_value(sub, data + sub->offset, visit);
-            break;
-        case PropKind::Array: {
-            ScriptArray a;
-            std::memcpy(&a, data, sizeof a);
-            const auto* inner = prop_inner(p);
-            if (!inner || !a.data) break;
-            const int step = prop_element_stride(inner);
-            if (step <= 0) break;
-            for (int j = 0; j < a.num; ++j)
-                visit_value(inner, static_cast<const uint8_t*>(a.data) + size_t(j) * step, visit);
-            break;
-        }
-        default: break;
-        }
-    }
-}
-
-template<class Visit>
-bool visit_metadata(const Linker& lk, Object* o, Visit& visit) {
+// Only cache offsets within this walk. Preflight and detach must each
+// observe current references, including mutations by destruction callbacks.
+bool visit_metadata(const Linker& lk, Object* o, ReferenceCleaner& layout,
+                    const ReferenceCleaner::Visitor& visit) {
     visit(o->outer);
     visit(o->cls);
     visit(o->archetype);
-    if (o->props && o->cls)
-        for (auto* p : o->cls->all_props) visit_value(p, o->props + p->offset, visit);
+    if (o->props && o->cls) layout.visit(o->cls, o->props, visit);
     for (auto* frame = o->state; frame; frame = frame->next_owner) {
         visit(frame->state);
         visit(frame->node);
@@ -1515,8 +1483,7 @@ bool visit_metadata(const Linker& lk, Object* o, Visit& visit) {
     for (const auto& slot : s->prop_index) visit(slot.prop);
     if (o->kind == ObjKind::ScriptStruct) {
         const auto& buf = static_cast<ScriptStruct*>(s)->defaults;
-        if (!buf.empty())
-            for (auto* p : s->all_props) visit_value(p, buf.data() + p->offset, visit);
+        if (!buf.empty()) layout.visit(s, buf.data(), visit);
     } else if (o->kind == ObjKind::Function) {
         visit(static_cast<Function*>(s)->return_prop);
     } else {
@@ -1550,92 +1517,194 @@ bool detach_error(std::string* error, const std::string& why) {
     return false;
 }
 
-// Traverse from all fields: a different provider's script or defaults
-// can require an asset in this package even without an import by path.
-bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& split,
-                 std::unordered_set<Package*>* dependencies, std::string* error) {
-    const auto* actor = lk.find_class("Engine.Actor");
-    const auto* level = lk.find_class("Engine.Level");
-    const auto* sequence = lk.find_class("Engine.SequenceObject");
-    const auto* world = lk.find_class("Engine.World");
-    std::vector<uint8_t> seen(lk.objects().size());
-    std::vector<Object*> work;
-    Object* unsafe = nullptr;
-    auto pin = [&](Object* o) {
-        if (!o) return;
-        if (lk.object(o->id) != o) {
-            unsafe = o;  // VM instances cannot be immutable dependencies.
-            return;
-        }
-        if (seen[o->id]) return;
-        seen[o->id] = 1;
-        if (o->package == &package && o->kind == ObjKind::Object &&
-            !(o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) &&
-            (o->is_a(actor) || o->is_a(level) || o->is_a(sequence) || o->is_a(world))) {
-            // Sequence templates beneath a CDO need not have archetype flags.
-            auto* owner = o->outer;
-            while (owner && !(owner->flags & RF_ClassDefaultObject)) owner = owner->outer;
-            if (!owner) {
-                unsafe = o;
-                return;
-            }
-        }
-        if (o->package == &package) split.pinned.insert(o);
-        work.push_back(o);
+// What plays in a level is not metadata, wherever a default points to it.
+// It is cleaned like every survivor, so nothing behind it is required.
+struct Playing {
+    const Class* actor, *level, *sequence, *world;
+    explicit Playing(const Linker& lk)
+        : actor(lk.find_class("Engine.Actor")), level(lk.find_class("Engine.Level")),
+          sequence(lk.find_class("Engine.SequenceObject")), world(lk.find_class("Engine.World")) {}
+    bool operator()(const Object* o) const {
+        if (!o->id) return true;
+        if (o->kind != ObjKind::Object || (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) ||
+            !(o->is_a(actor) || o->is_a(level) || o->is_a(sequence) || o->is_a(world))) return false;
+        // Sequence templates beneath a CDO need not have archetype flags.
+        const auto* owner = o->outer;
+        while (owner && !(owner->flags & RF_ClassDefaultObject)) owner = owner->outer;
+        return !owner;
+    }
+};
+
+}  // namespace
+
+// Everything that classes require: a different provider's script or defaults
+// can require an asset in a package even without an import by path.
+struct Linker::MetadataWalk {
+    struct Edge { const Object* from; const Object* to; };
+    enum : uint8_t { kUnseen, kRequired, kPlaying };
+    std::vector<uint8_t> state;      // by slot, fields left out: all of them are required
+    std::vector<uint8_t> packages;   // by link slot: has a required object that is no field
+    std::unordered_map<const Package*, Edge> playing;  // found in a level, and from where
+    std::string error;
+    bool requires(const Object* o) const { return o->is_field() || state[o->id] == kRequired; }
+};
+
+Linker::MetadataRoots Linker::metadata_roots(const PackageLinks& links) const {
+    MetadataRoots roots;
+    if (!links.has_fields && !links.has_defaults) return roots;
+    ReferenceCleaner layout;
+    std::unordered_set<Object*> found;
+    const ReferenceCleaner::Visitor add = [&](Object* o) {
+        if (o && !o->is_field() && found.insert(o).second) roots.objects.push_back(o);
     };
-    for (auto* o : lk.objects()) {
+    for (Object* o : links.exports) {
         if (!o) continue;
         if (o->is_field()) {
-            if (o->package == &package) {
-                ++split.fields;
-                if (!o->parsed) return detach_error(error, "unparsed field: " + o->path());
-            }
-            pin(o);
+            if (visit_metadata(*this, o, layout, add)) continue;
+            roots.error = "invalid metadata bytecode: " + o->path();
+            break;
         }
         // Default subobjects need not occur in the tagged property list.
         for (auto* owner = o; owner && owner->kind == ObjKind::Object; owner = owner->outer) {
             if (owner->flags & RF_ClassDefaultObject) {
-                pin(o);
+                add(o);
                 break;
             }
         }
     }
-    if (!split.fields) return detach_error(error, "no field exports: " + package.name());
-    if (unsafe) return detach_error(error, "unsafe metadata root: " + unsafe->path());
-    while (!work.empty()) {
+    return roots;
+}
+
+void Linker::index_code(const std::vector<std::string>& levels) {
+    ArrivalZone zone(ArrivalPhase::Detach);
+    for (size_t i = 0; i < packages_.size(); ++i) {
+        auto& link = links_[i];
+        if (link.permanent || std::find(levels.begin(), levels.end(), packages_[i]->name()) != levels.end()) continue;
+        link.code = metadata_roots(link);
+        link.permanent = true;
+    }
+}
+
+std::shared_ptr<const Linker::MetadataWalk> Linker::walk_metadata() const {
+    if (shared_walk_) return shared_walk_;
+    auto walk = std::make_shared<MetadataWalk>();
+    walk->state.resize(objects_.size());
+    walk->packages.resize(packages_.size());
+    const Playing plays(*this);
+    ReferenceCleaner layouts;
+    std::vector<Object*> work;
+    const Object* from = nullptr;
+    const ReferenceCleaner::Visitor pin = [&](Object* o) {
+        if (!o || o->is_field() || (o->id && walk->state[o->id])) return;
+        if (plays(o)) {
+            if (o->id) walk->state[o->id] = MetadataWalk::kPlaying;
+            const Object* owner = o;
+            while (owner && !owner->id) owner = owner->outer;
+            if (owner && owner->package) walk->playing.try_emplace(owner->package, MetadataWalk::Edge{from, o});
+            return;
+        }
+        walk->state[o->id] = MetadataWalk::kRequired;
+        if (o->package) walk->packages[o->package->link_slot_] = 1;
+        work.push_back(o);
+    };
+    for (const auto& link : links_) {
+        MetadataRoots now;
+        if (!link.permanent) now = metadata_roots(link);
+        const auto& roots = link.permanent ? link.code : now;
+        for (auto* o : roots.objects) pin(o);
+        if (walk->error.empty()) walk->error = roots.error;
+    }
+    for (const auto* o : placeholders_) if (o->is_field()) pin(o->outer);
+    while (!work.empty() && walk->error.empty()) {
         Object* o = work.back();
         work.pop_back();
-        if (!visit_metadata(lk, o, pin))
-            return detach_error(error, "invalid metadata bytecode: " + o->path());
-        if (unsafe)
-            return detach_error(error, "unsafe metadata reference from " + o->path() + " to " + unsafe->path());
+        from = o;
+        const auto* code = o->cls ? o->cls->package : nullptr;
+        visit_metadata(*this, o, code && links_[code->link_slot_].permanent ? code_layouts_ : layouts, pin);
     }
-    for (Object* o : lk.objects())
-        if (o && o->package == &package && !seen[o->id]) split.removable.insert(o);
+    if (shared_preflights_) shared_walk_ = walk;
+    return walk;
+}
 
-    // The global walk above protects incoming references to this package.
-    // Only outgoing edges of its actual pins justify holding other packages.
+// What makes the package safe to detach, or null with the reason.
+std::shared_ptr<const Linker::MetadataWalk> Linker::detach_walk(size_t index, size_t* fields,
+                                                                std::string* error) const {
+    ArrivalZone zone(ArrivalPhase::Detach);
+    const auto& package = *packages_[index];
+    size_t count = 0;
+    auto refuse = [&](const std::string& why) {
+        detach_error(error, why);
+        return nullptr;
+    };
+    for (const auto* o : links_[index].exports) {
+        if (!o || !o->is_field()) continue;
+        ++count;
+        if (!o->parsed) return refuse("unparsed field: " + o->path());
+    }
+    if (fields) *fields = count;
+    if (!count) return refuse("no field exports: " + package.name());
+    auto walk = walk_metadata();
+    if (!walk->error.empty()) return refuse(walk->error);
+    if (const auto it = walk->playing.find(&package); it != walk->playing.end())
+        return refuse("unsafe metadata reference from " +
+            (it->second.from ? it->second.from->path() : std::string("code")) + " to " + it->second.to->path());
+    return walk;
+}
+
+bool Linker::field_split(size_t index, FieldDetach& split, std::unordered_set<Package*>* dependencies,
+                         std::string* error) const {
+    const auto walk = detach_walk(index, &split.fields, error);
+    if (!walk) return false;
+    ArrivalZone zone(ArrivalPhase::Detach);
+    const auto& package = *packages_[index];
+    const auto& exports = links_[index].exports;
+    for (auto* o : exports)
+        if (o) (walk->requires(o) ? split.pinned : split.removable).insert(o);
+
+    // The walk above protects incoming references to this package. Only
+    // outgoing edges of its actual pins justify holding other packages, and
+    // only one that may leave, has no classes and is not held yet.
+    bool open = false;
+    for (size_t i = 0; dependencies && i < packages_.size(); ++i)
+        open |= i != index && walk->packages[i] && !links_[i].permanent && !links_[i].has_fields &&
+                !links_[i].metadata_dependency;
+    if (!open) return true;
     // Follow the same validated graph, including transitive foreign edges.
-    if (dependencies) {
-        std::fill(seen.begin(), seen.end(), 0);
-        auto hold = [&](Object* o) {
-            if (!o || seen[o->id]) return;
-            seen[o->id] = 1;
-            if (o->package && o->package != &package) dependencies->insert(o->package);
-            work.push_back(o);
-        };
-        for (auto* o : split.pinned) hold(o);
-        while (!work.empty()) {
-            auto* o = work.back();
-            work.pop_back();
-            if (!visit_metadata(lk, o, hold))
-                return detach_error(error, "invalid dependency bytecode: " + o->path());
-        }
+    const Playing plays(*this);
+    ReferenceCleaner layout;
+    std::vector<uint8_t> seen(objects_.size());
+    std::vector<Object*> work;
+    ReferenceCleaner::Visitor hold = [&](Object* o) {
+        if (!o || (o->id && seen[o->id]) || plays(o)) return;
+        seen[o->id] = 1;
+        if (o->package && o->package != &package) dependencies->insert(o->package);
+        work.push_back(o);
+    };
+    for (auto* o : split.pinned) hold(o);
+    while (!work.empty()) {
+        auto* o = work.back();
+        work.pop_back();
+        if (!visit_metadata(*this, o, layout, hold))
+            return detach_error(error, "invalid dependency bytecode: " + o->path());
     }
     return true;
 }
 
+bool Linker::can_detach(const std::string& name, std::string* error) const {
+    for (size_t i = 0; i < packages_.size(); ++i) {
+        if (packages_[i]->name() != name || links_[i].detached) continue;
+        const auto walk = detach_walk(i, nullptr, error);
+        if (!walk) return false;
+        for (const auto* o : links_[i].exports) if (o && !walk->requires(o)) return true;
+        return detach_error(error, "no removable exports: " + name);
+    }
+    return detach_error(error, "no active package: " + name);
+}
+
+namespace {
+
 bool receipt(const Package& p, uint64_t& value) {
+    // A whole package is megabytes of card reads. See same_source.
     CacheHash hash;
     if (!p.bytes().empty()) {
         hash.update(p.bytes().data(), p.bytes().size());
@@ -1681,6 +1750,29 @@ bool same_tables(const Package& a, const Package& b) {
             x.serial_offset != y.serial_offset || x.export_flags != y.export_flags) return false;
     }
     return true;
+}
+
+#ifdef __vita__
+bool g_source_dates = true;
+#else
+bool g_source_dates = false;
+#endif
+
+// Same bytes behind both images. A trusted file that was not written since
+// needs no read. Anything else compares the whole content.
+bool same_source(const Package& held, const Package& incoming, uint64_t& receipt_of_held) {
+    const auto& version = held.source_version();
+    const bool from_file = version != FileVersion{};
+    if (g_source_dates && from_file && version == incoming.source_version() &&
+        held.source_path() == incoming.source_path()) return true;
+    if (!receipt_of_held) {
+        // The content is still the one that was linked only while the file is.
+        FileVersion now{};
+        if (!from_file || !file_version(held.source_path(), now) || now != version ||
+            !receipt(held, receipt_of_held)) return false;
+    }
+    uint64_t hash = 0;
+    return receipt(incoming, hash) && hash == receipt_of_held;
 }
 
 // Only missing instances are decoded. Startup instantiation would overwrite
@@ -1759,13 +1851,16 @@ bool Linker::preflight_field_detach(const std::string& name, FieldDetach& split,
     for (size_t i = 0; i < packages_.size(); ++i) {
         if (packages_[i]->name() != name || links_[i].detached) continue;
         FieldDetach candidate;
-        if (!field_split(*this, *packages_[i], candidate, nullptr, error)) return false;
+        if (!field_split(i, candidate, nullptr, error)) return false;
         if (candidate.removable.empty()) return detach_error(error, "no removable exports: " + name);
         split = std::move(candidate);
         return true;
     }
     return detach_error(error, "no active package: " + name);
 }
+
+void trust_source_dates(bool on) { g_source_dates = on; }
+bool source_dates_trusted() { return g_source_dates; }
 
 bool Linker::collect_detached_package(World& world, const std::string& name, std::string* error) {
     if (&world.linker() != this || world.vm().world != &world || !world.vm().at_unload_safe_point())
@@ -1775,11 +1870,13 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         if (pkg->name() != name || links_[i].detached) continue;
         FieldDetach split;
         std::unordered_set<Package*> dependencies;
-        if (!field_split(*this, *pkg, split, &dependencies, error)) return false;
+        if (!field_split(i, split, &dependencies, error)) return false;
         if (profile() != GameProfile::MirrorsEdge || split.removable.count(world.world_info()))
             return detach_error(error, "expected a streamed ME sublevel: " + name);
+        // An image from memory leaves with its bytes: read its receipt now.
         uint64_t hash = links_[i].source_receipt;
-        if (!hash && !receipt(*pkg, hash)) return detach_error(error, "missing source receipt: " + name);
+        if (!hash && pkg->source_version() == FileVersion{} && !receipt(*pkg, hash))
+            return detach_error(error, "missing source receipt: " + name);
         auto removed = world.detach_level_objects(split.removable);
         if (removed.empty()) return detach_error(error, "no removable objects at this safe point: " + name);
         // Keep required foreign providers alive for this session. A provider
@@ -1813,8 +1910,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
         return detach_error(error, "no detached package: " + name);
     auto& link = links_[pi];
     auto* pkg = packages_[pi].get();
-    uint64_t hash;
-    if (!same_tables(*pkg, *incoming) || !receipt(*incoming, hash) || hash != link.source_receipt)
+    if (!same_tables(*pkg, *incoming) || !same_source(*pkg, *incoming, link.source_receipt))
         return detach_error(error, "changed package requires a clean session: " + name);
 
     // Stage without allocating any IDs. A failed parse must leave the free
@@ -1920,6 +2016,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     pkg->bytes_ = std::move(incoming->bytes_);
     pkg->retained_native_exports_.merge(incoming->retained_native_exports_);
     pkg->source_path_ = incoming->source_path_;
+    pkg->source_version_ = incoming->source_version_;
     pkg->io_error_.clear();
     pkg->released_ = false;
     pkg->reread_bytes_ = 0;
@@ -2043,6 +2140,10 @@ void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
         free_object_ids_.insert(free_object_ids_.end(), ids.begin(), ids.end());
     }
     for (auto& l : links_) {
+        // Its constant or default was cleared above.
+        auto& named = l.code.objects;
+        named.erase(std::remove_if(named.begin(), named.end(),
+            [&](Object* o) { return dead.contains(o); }), named.end());
         for (Object*& o : l.imports) if (dead.contains(o)) o = nullptr;
         for (Object*& o : l.exports) if (dead.contains(o)) o = nullptr;
     }

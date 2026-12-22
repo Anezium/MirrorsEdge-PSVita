@@ -13,6 +13,7 @@
 #include "objects.h"
 #include "package.h"
 #include "particle_image.h"
+#include "props.h"
 
 namespace amr {
 
@@ -142,6 +143,12 @@ struct LinkerExtension {
 
 class World;
 
+// A level that returns from the same file, with the same size and dates, is
+// not read again to compare its content. On for the console, where only an
+// install writes these files. Off on the host, which always compares.
+void trust_source_dates(bool on);
+bool source_dates_trusted();
+
 class Linker {
 public:
     Linker();
@@ -187,6 +194,8 @@ public:
     };
     bool package_detached(const std::string& name) const;
     bool preflight_field_detach(const std::string& name, FieldDetach& split, std::string* error) const;
+    // The same answer without the two sets.
+    bool can_detach(const std::string& name, std::string* error) const;
     // At a streaming safe point, after cancelling pending adoption. Runs the
     // world/VM notifications before recycling slots. Caller owns stream flags.
     bool collect_detached_package(World& world, const std::string& name, std::string* error);
@@ -195,6 +204,21 @@ public:
     bool relink_detached_package(std::unique_ptr<Package> incoming, uint64_t expected_revision,
                                  std::vector<Object*>* exports,
                                  std::string* error);
+
+    // Every level but `levels` stays for the session. What the code of the
+    // others names is then read once, not at each preflight and detach.
+    void index_code(const std::vector<std::string>& levels);
+    // While one lives, preflights share one walk of the metadata. Only for a
+    // stretch that runs no script and drops nothing.
+    class SharedPreflight {
+    public:
+        explicit SharedPreflight(Linker& lk) : lk_(lk) { ++lk_.shared_preflights_; }
+        ~SharedPreflight() { if (!--lk_.shared_preflights_) lk_.shared_walk_.reset(); }
+        SharedPreflight(const SharedPreflight&) = delete;
+        SharedPreflight& operator=(const SharedPreflight&) = delete;
+    private:
+        Linker& lk_;
+    };
 
     // Changes when a link/unlink can affect reflected lookups, including misses.
     uint64_t binding_revision() const { return binding_revision_; }
@@ -262,20 +286,35 @@ private:
                                    const std::unordered_set<Object*>& removed,
                                    Package* retain = nullptr);
 
+    // What the fields of one package name that is no field, and every object
+    // beneath a class default. Neither changes once the package is linked.
+    struct MetadataRoots {
+        std::vector<Object*> objects;
+        std::string error;  // bytecode that cannot be read
+    };
+    struct MetadataWalk;
     struct PackageLinks {
         std::vector<Object*> exports;
         std::vector<Object*> imports;
         std::shared_ptr<const apt::Image> particles;
         std::vector<uint32_t> omitted_ids;
         bool has_fields = false;
+        bool has_defaults = false;        // exports a class default
         bool detached = false;
         bool metadata_dependency = false;
+        bool permanent = false;           // index_code() read it into `code`
         uint64_t source_receipt = 0;
+        MetadataRoots code;
     };
 
     bool open_particle_image(const Package& package, PackageLinks& links, std::string* error);
     uint32_t allocate_object_id(Object* object);
     bool omit_particle_export(PackageLinks& links, size_t index);
+    MetadataRoots metadata_roots(const PackageLinks& links) const;
+    std::shared_ptr<const MetadataWalk> walk_metadata() const;
+    std::shared_ptr<const MetadataWalk> detach_walk(size_t package, size_t* fields, std::string* error) const;
+    bool field_split(size_t package, FieldDetach& split, std::unordered_set<Package*>* dependencies,
+                     std::string* error) const;
     Object* make_object(ObjKind kind, PropKind pk);
     void create_shells();
     static void lowered_path(const Object* o, std::string* out);
@@ -308,6 +347,10 @@ private:
     std::unordered_map<int, Function*> natives_;
     LinkStats stats_;
     uint64_t binding_revision_ = 0;
+    int shared_preflights_ = 0;
+    mutable std::shared_ptr<const MetadataWalk> shared_walk_;
+    mutable ReferenceCleaner code_layouts_;     // of classes that stay
+    std::vector<Object*> placeholders_;         // what packages import and none exports
     // Export relationships are fixed between link/unload passes. Cache the
     // last child lookup, including a mesh with no exported BodySetup.
     mutable const Object* last_outer_ = nullptr;

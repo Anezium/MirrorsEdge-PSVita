@@ -20,6 +20,8 @@ Put an ArrivalTick around the game update and an ArrivalZone around each phase. 
 microseconds to its predecessor on entry and restores that predecessor on exit. This excludes nested reads
 and decoding from link and instance costs. Emit one sample per tick with membership or visibility changes.
 Use [the log reader](../../tools/arrival_timing.py) to add the scene loop remainder to other.
+A respawn prints the same phases twice: `script levels reloaded ... drop` for the levels that leave and `... load` for
+their return. `detach_us` is the question which objects of a level with classes stay.
 
 ## Why it is safe
 Each thread has its own pointer. Scopes restore it on exceptions. Scheduling, callbacks and data ownership
