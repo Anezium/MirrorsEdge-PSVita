@@ -10,6 +10,7 @@ class VitaRoute {
     std::unique_ptr<FILE,decltype(&std::fclose)> output;
     route::Player player;
     MeReport report;
+    bool pictures = false;
     std::string capture;
     std::set<std::string> photographed;
 public:
@@ -17,6 +18,11 @@ public:
         : output(std::fopen(AMR_VITA_DATA_ROOT "/flight.tsv","w"),std::fclose),
           player(steps,30,steps.front().name),
           report(output.get(),30,steps,steps.front().name) {
+        // Reading back the display queue and writing a PPM stalls the timed route.
+        if (auto* flag = std::fopen(AMR_VITA_DATA_ROOT "/flight-pictures.flag", "rb")) {
+            pictures = true;
+            std::fclose(flag);
+        }
         route_active = true;
     }
     ~VitaRoute() { route_active = false; }
@@ -34,7 +40,7 @@ public:
             route_gap = 0;
         }
         report.gap = route_gap.load();
-        if (!v.checkpoint.empty() && photographed.insert(v.checkpoint).second) {
+        if (pictures && !v.checkpoint.empty() && photographed.insert(v.checkpoint).second) {
             if (v.checkpoint.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
                 != std::string::npos) throw std::runtime_error("invalid capture name");
             capture = AMR_VITA_DATA_ROOT "/flight-" + v.checkpoint + ".ppm";
