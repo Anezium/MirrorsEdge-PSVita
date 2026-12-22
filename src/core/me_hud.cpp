@@ -19,7 +19,7 @@ uint32_t caption_ms(double seconds) {
     return uint32_t(std::max(1., std::round(seconds * 1000.)));
 }
 
-enum Label { Pause, Resume, Checkpoint, Restart, Language, Quit, Main, Training, Prologue, Objectives };
+enum Label { Pause, Resume, Checkpoint, Restart, Language, Quit, Main, Training, Prologue, Objectives, Loading };
 
 const char* default_label(Label id, MeHudLanguage language) {
     const bool fr = language == MeHudLanguage::FRA;
@@ -34,6 +34,7 @@ const char* default_label(Label id, MeHudLanguage language) {
         case Training: return fr ? "ENTRAÎNEMENT" : "TRAINING";
         case Prologue: return fr ? "LE FIL" : "THE EDGE";
         case Objectives: return fr ? "OBJECTIFS" : "OBJECTIVES";
+        case Loading: return fr ? "CHARGEMENT DU NIVEAU" : "LOADING LEVEL";
     }
     return "";
 }
@@ -123,6 +124,7 @@ void MeHud::load_catalog(const ConfigDb& db, MeHudLanguage language) {
     label(Training, "TrainingArea UIDataProvider_TdMaps", "MapName", "TdGame");
     label(Prologue, "SP01a UIDataProvider_TdMaps", "MapName", "TdGame");
     label(Objectives, "TdTrainingChallenges", "TitleText");
+    label(Loading, "TdUIScene_LoadIndicator", "LoadingLevelMessage", "TdGame");
     for (size_t i = 0; i < c.challenges.size(); ++i) {
         const auto section = "CHALLENGE" + std::to_string(i + 1) + " UIDataProvider_TdTutorialChallenge";
         if (const auto* s = db.section("TdGame", section))
@@ -356,6 +358,10 @@ void MeHud::stop_subtitles() {
     subtitle_key_.clear();
     state_.subtitle.clear();
     position_ = duration_ = state_.subtitle_ms = 0;
+}
+
+void MeHud::tick_loading(uint32_t elapsed_ms) {
+    state_.save_spin_deg = std::fmod(state_.save_spin_deg + elapsed_ms * 0.18f, 360.0f);
 }
 
 void MeHud::tick(uint32_t elapsed_ms) {
@@ -886,9 +892,10 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         }
     };
     auto toast = [&] {
-        if (!state_.save_toast_ms) return;
+        if (!state_.save_toast_ms && !state_.loading) return;
         const bool fr = state_.language == MeHudLanguage::FRA;
-        const auto text = letters(fr ? "SAUVEGARDE..." : "SAVING...");
+        const auto text = letters(state_.loading ? catalogs_[int(state_.language)].labels[Loading]
+                                                 : fr ? "SAUVEGARDE..." : "SAVING...");
         const int width = int(text.size()) * 12 + 28;
         const int x = 960 - 24 - width;
         rect(x, 16, width, 34, ink);
@@ -1319,14 +1326,17 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
     };
 
     auto save_toast = [&] {
-        if (!state_.save_toast_ms) return;
-        ui_emit_fill(pack, out, 742, 16, 194, 42, ink);
-        ui_emit_fill(pack, out, 742, 16, 4, 42, red);
-        ui_emit_sprite(pack, out, MeUiSpriteId::SavingRing, 752, 23, 28, 28, white,
+        if (!state_.save_toast_ms && !state_.loading) return;
+        const std::string text = state_.loading ? catalogs_[int(state_.language)].labels[Loading]
+                                                : fr ? "SAUVEGARDE..." : "SAVING...";
+        const float x = state_.loading
+            ? std::min(742.f, 922.f - 48.f - ui_text_width(pack, *small_bold, buttons, text, small_scale)) : 742.f;
+        ui_emit_fill(pack, out, x, 16, 936.f - x, 42, ink);
+        ui_emit_fill(pack, out, x, 16, 4, 42, red);
+        ui_emit_sprite(pack, out, MeUiSpriteId::SavingRing, x + 10, 23, 28, 28, white,
                        state_.save_spin_deg);
-        ui_emit_sprite(pack, out, MeUiSpriteId::SavingArrow, 752, 23, 28, 28, white);
-        ui_emit_text(pack, out, *small_bold, buttons, fr ? "SAUVEGARDE..." : "SAVING...",
-                     790, 27, small_scale, white);
+        ui_emit_sprite(pack, out, MeUiSpriteId::SavingArrow, x + 10, 23, 28, 28, white);
+        ui_emit_text(pack, out, *small_bold, buttons, text, x + 48, 27, small_scale, white);
     };
 
     if (state_.menu == MeHudMenu::Main) {
@@ -1446,10 +1456,11 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         ui_emit_fill(pack, out, 477, 269, 6, 6, ui_rgba(8, 22, 35, 130));
         ui_emit_fill(pack, out, 478, 270, 4, 4, color);
     }
-    save_toast();
+    if (!state_.loading) save_toast();
     draw_player_effects(state_, [&](int x, int y, int w, int h, uint32_t color) {
         ui_emit_fill(pack, out, x, y, w, h, color);
     });
+    if (state_.loading) save_toast();  // above the black of a respawn
     return true;
 }
 

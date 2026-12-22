@@ -28,6 +28,11 @@ public:
     bool done() const { return player.done(); }
     bool passed() const { return !report.failed(player) && capture.empty() && !std::ferror(output.get()); }
     PadSample next(Sp01VitaSession& game) {
+        if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
+            PadSample idle{};
+            idle.dt = 1.f / 30;
+            return idle;
+        }
         const auto v = observe(game);
         auto pad = controls(signals->drive(game, player, v));
         if (report.zone != game.active_zone_index()) {

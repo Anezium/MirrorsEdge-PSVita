@@ -26,6 +26,11 @@ bool me_player_input_action(World& world, Object* op);
 uint32_t me_hud_milliseconds(double seconds);
 void me_tutorial_message_action(World& world, MeHud& hud, Object* op, int input);
 bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu);
+// TdPlayerController.IsLoadingLevel: a wanted level is not visible yet.
+bool me_loading_level(World& world);
+// The native Tick of TdUIScene_LoadIndicator (GOG 0x0129f3c0). It alone gives
+// the controls back after TdHUD.NotifyDiskAccess(true, 10).
+void me_tick_load_indicator(World& world);
 void me_walk_off_ledge(World& w, Object* pawn);
 float me_move_speed_scale(World& w, Object* pawn, Object* move);
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 velocity, Vec3 acceleration,
@@ -49,6 +54,7 @@ struct MeNativeState {
     MeRunnerVision runner_vision;
     Object* scene_client = nullptr;
     Object* tutorial_message = nullptr;
+    Object* load_indicator = nullptr;
     Object* last_movement_trace_actor = nullptr;
     float near_clip = 10.f;
     double hit_flash_time = -1.0;

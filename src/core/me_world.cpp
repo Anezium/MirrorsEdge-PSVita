@@ -142,6 +142,54 @@ void close_scene(Vm& vm, Frame& f, Object* client, uint8_t* result) {
     if (result) std::memcpy(result, &closed, sizeof closed);
 }
 
+// GOG 0x011e6740. The client has one place for this scene, outside the scene
+// stack: when it is taken, the caller gets the scene that is there. MeHud draws
+// the panel, so one object that script can write to is enough for the session.
+void open_disk_access_scene(Vm& vm, Frame& f, Object* client, uint8_t* result) {
+    auto* source = vm.get_object(f);
+    Object* unused = nullptr;
+    auto* opened = vm.get_ref(f, reinterpret_cast<uint8_t*>(&unused));
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* scene = w.get_object(client, "DiskAccessScene");
+    if (!scene) {
+        auto& kept = state(vm, f).load_indicator;
+        if (!kept) {
+            auto* type = source ? source->cls : vm.linker().find_class("TdGame.TdUIScene_LoadIndicator");
+            if (type) kept = vm.new_object(type, client, names().make("TdDiskAccessIndicator"));
+            if (kept) w.set_object(kept, "SceneClient", client);
+        }
+        scene = kept;
+        w.set_object(client, "DiskAccessScene", scene);
+    }
+    if (opened) put_object(opened, scene);
+    if (result) put_bool(result, scene != nullptr);
+}
+
+// GOG 0x011e6810 answers true with or without a scene.
+void close_disk_access_scene(Vm& vm, Frame& f, Object* client, uint8_t* result) {
+    vm.finish(f);
+    vm.world->set_object(client, "DiskAccessScene", nullptr);
+    if (result) put_bool(result, true);
+}
+
+// GOG 0x00c58f90: without an index, the player of the scene, else the first one.
+// We have one player, so an index can only be 0.
+void player_owner(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    int32_t index = vm.get_int(f);
+    if (!vm.last_parm_given()) index = -1;
+    vm.finish(f);
+    auto* player = vm.world->local_player();
+    if (result) put_object(result, player && (index == -1 || index == 0) ? player->object() : nullptr);
+}
+
+// GOG 0x011c2b20 raises the priority of the PC loader thread. Script cannot
+// see it, and a held world already gives the whole frame to the levels.
+void enable_high_priority_loading(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.get_bool(f);
+    vm.finish(f);
+}
+
 template<bool MeNativeState::Tilt::*option>
 void tilt_option(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool requested = vm.get_bool(f);
@@ -311,6 +359,10 @@ void register_me_pc_startup_natives(Vm& vm) {
         {"Engine.UIScene.GetPreviousScene", previous_scene},
         {"Engine.UISceneClient.InitializeScene", initialize_scene},
         {"Engine.UISceneClient.CloseScene", close_scene},
+        {"Engine.UIScreenObject.GetPlayerOwner", player_owner},
+        {"TdGame.TdGameUISceneClient.OpenDiskAccessScene", open_disk_access_scene},
+        {"TdGame.TdGameUISceneClient.CloseDiskAccessScene", close_disk_access_scene},
+        {"TdGame.TdPlayerController.EnableHighPrioLoading", enable_high_priority_loading},
         {"Engine.GameInfo.IsPhysXEnhanced", physx_enhanced},
         {"Engine.WorldInfo.GetModifiedPostProcessSettings", modified_post},
         {"TdGame.TdPlayerController.SetNearClippingPlane", set_near_clip},
@@ -551,6 +603,22 @@ bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu) {
     if (!world.get_bool(pc, "bCinematicMode")) return false;
     if (!world.event(pc, "SkipCutscene")) throw std::runtime_error("cutscene skip failed");
     return world.get_byte(pc, "bIgnoreButtonInput") != 0;
+}
+
+void me_tick_load_indicator(World& world) {
+    const auto* state = world.vm().me_state;
+    auto* scene = state && state->scene_client ? world.get_object(state->scene_client, "DiskAccessScene") : nullptr;
+    if (!scene || !world.get_bool(scene, "bIsLoadingLevel")) return;
+    auto* pc = world.get_object(scene, "PlayerController");
+    if (!pc || me_loading_level(world)) return;
+    if (!world.event_parms(world.get_object(pc, "myHUD"), "NotifyDiskAccess", [](Function* fn, uint8_t* args) {
+        auto* access = fn->find_prop(names().make("IsAccessing"));
+        auto* type = fn->find_prop(names().make("AccessType"));
+        if (!access || access->pk != PropKind::Bool || !type || type->pk != PropKind::Byte)
+            throw std::runtime_error("invalid disk access ABI");
+        bool_set(access, args + access->offset, false);
+        args[type->offset] = 10;
+    })) throw std::runtime_error("could not release the player after a level load");
 }
 
 uint32_t me_hud_milliseconds(double seconds) {

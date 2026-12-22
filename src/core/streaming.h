@@ -154,6 +154,8 @@ public:
     void begin_tick();
     bool eligible() const { return eligible_; }
     void consume();
+    // A flush visits the levels without the stride (GOG 0x00b8bb10, flag 0x01ffbca8).
+    void skip_wait() { wait_ = 0; }
     void select(std::vector<Action>& plan);
     bool visit(bool unload, bool ready);
     unsigned counter() const { return counter_; }
@@ -305,6 +307,15 @@ public:
     const std::vector<std::string>& checkpoint_startup_levels() const { return startup_levels_; }
     void end_checkpoint_restore(const std::vector<CheckpointLevelState>& requests);
     void flush_checkpoint();
+    // A flush that script asks for while levels arrive in slices. The PC does
+    // it between two world ticks and blocks. The owner of the session gives
+    // the same result: it leaves the world alone and calls flush_step once per
+    // frame until nothing is left to load, show or hide.
+    void request_flush() { flush_pending_ = true; }
+    void end_flush() { flush_pending_ = false; }
+    bool flush_pending() const { return flush_pending_; }
+    bool settled() const;
+    void flush_step();
     // Discard the previous route's requests before computing a new restore set.
     void settle_for_restore();
 
@@ -364,6 +375,7 @@ private:
     bool apply_request(const std::string& name, bool visible, bool count);
     void release_arrivals();
     bool updating_ = false, draining_ = false, aborted_ = false;
+    bool flush_pending_ = false;
     bool cancelled_ = false, committing_ = false;
     size_t stage_arrivals(const std::vector<StreamingState::Action>& actions, size_t first);
     void advance_arrivals(bool drain);

@@ -108,6 +108,12 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             if (!game.capture_characters(why)) throw std::runtime_error(why);
             draws.sample(game,frame);
         }
+        if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
+            PadSample idle{};
+            idle.dt = 1.f / 30;
+            if (!game.tick_pad(idle)) throw std::runtime_error("tick stopped while the levels arrive");
+            continue;
+        }
         report.missing_draws = draws.missing_count();
         heap.sample(w,frame,game.active_zone_index());
         auto v = observe(game);

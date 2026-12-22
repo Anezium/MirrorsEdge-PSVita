@@ -1804,6 +1804,19 @@ void Streaming::settle_for_restore() {
     if (slice_) tick(0);
 }
 
+bool Streaming::settled() const {
+    if (!arrivals_idle()) return false;
+    // A hidden level that waits for the collector blocks nobody.
+    for (const auto& action : state_.plan())
+        if (action.kind != StreamingState::ActionKind::kUnload) return false;
+    return true;
+}
+
+void Streaming::flush_step() {
+    visits_.skip_wait();
+    tick(world_.frame());
+}
+
 void Streaming::flush_checkpoint() {
     if (arrivals_.prepare) {
         if (updating_) return;  // BeginPlay and event sinks may themselves flush.

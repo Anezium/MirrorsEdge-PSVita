@@ -3914,3 +3914,197 @@ TEST(me_flight_collision_is_the_same_in_every_zone) {
     std::printf("    %zu files, %zu levels\n", files, first.size());
     CHECK(files > first.size());
 }
+
+namespace {
+
+// What a player or a script can see of the world, one line per object. Two
+// sessions that did the same thing give the same lines.
+std::vector<std::string> world_lines(World& w) {
+    std::vector<std::string> out;
+    char line[512];
+    std::snprintf(line, sizeof line, "world frame %d time %.6f", w.frame(), w.time());
+    out.push_back(line);
+    auto* pc = w.local_player()->controller();
+    std::snprintf(line, sizeof line, "controls locked move %d look %d buttons %d", int(w.get_byte(pc, "bIgnoreMoveInput")),
+                  int(w.get_byte(pc, "bIgnoreLookInput")), int(w.get_byte(pc, "bIgnoreButtonInput")));
+    out.push_back(line);
+    const auto vec = [&](Object* a, const char* name) {
+        const Vec3 v = w.prop_of(a, name) ? w.get_vec(a, name) : Vec3{};
+        std::snprintf(line, sizeof line, " %.4f,%.4f,%.4f", double(v.x), double(v.y), double(v.z));
+        return std::string(line);
+    };
+    for (auto* a : w.actors()) {
+        if (!w.is_live(a)) continue;
+        const Rot3 r = w.get_rot(a, "Rotation");
+        std::snprintf(line, sizeof line, " %d,%d,%d physics %d", r.pitch, r.yaw, r.roll, int(w.get_byte(a, "Physics")));
+        const std::string turn = line;
+        out.push_back(a->path() + vec(a, "Location") + vec(a, "Velocity") + turn +
+                      (a->state && a->state->node ? " state " + a->state->node->path() : ""));
+    }
+    for (auto* e : w.kismet()->events())
+        if (e && e->props)
+            out.push_back(e->path() + " count " + std::to_string(
+                apt::property(e, "TriggerCount").as<int32_t>(PropKind::Int)));
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+size_t differences(const std::vector<std::string>& a, const std::vector<std::string>& b, int show) {
+    std::vector<std::string> only;
+    std::set_symmetric_difference(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(only));
+    for (size_t i = 0; i < only.size() && int(i) < show; ++i) std::printf("    differs: %s\n", only[i].c_str());
+    return only.size();
+}
+
+// The four places of Flight where script waits for the levels ahead:
+// SeqAct_TdBlockWhileLoading in Escape_p, each behind one trigger.
+struct BlockPlace {
+    const char* what;
+    const char* action;
+    const char* event;
+    const char* from;  // the checkpoint before it
+    int next;          // the zone that should have arrived there
+};
+const BlockPlace kBlockPlaces[] = {
+    {"drop before Chase", "SeqAct_TdBlockWhileLoading_2", "SeqEvent_TdTouch_2", "Office_AfterCS", 4},
+    {"corridor before the second lift", "SeqAct_TdBlockWhileLoading_4", "SeqEvent_TdTouch_4", "Chase", 6},
+    {"top of the second lift", "SeqAct_TdBlockWhileLoading_0", "SeqEvent_TdTouch_7", "Chase_SolarPanels", 7},
+    {"entrance of Plaza", "SeqAct_TdBlockWhileLoading_1", "SeqEvent_TdTouch_3", "Avenue", 8},
+};
+
+// Put the player on the trigger while the levels of the next zone arrive.
+struct BlockedPlayer {
+    FlightLift lift;
+    World& w = lift.w;
+    Streaming& stream = *lift.session.story().streaming;
+    std::vector<std::string> asked;
+    int locks = 0;  // of the buttons, before the trigger
+
+    BlockedPlayer(Sp01VitaSession& session, const BlockPlace& place, int before) : lift{session} {
+        stream.set_slice_units(512);
+        lift.ticks(30);
+        const auto& zone = campaign::chapter_for_id("SP01b")->zones.at(place.next);
+        for (const auto& level : zone)
+            if (stream.has_level(level) && !stream.state().wants_loaded(level)) {
+                CHECK(stream.request(level, true));
+                asked.push_back(level);
+            }
+        CHECK(!asked.empty());
+        lift.ticks(before);
+        const std::string root = "Escape_p.TheWorld.PersistentLevel.Main_Sequence.";
+        Object* trigger = nullptr;
+        for (auto* e : w.kismet()->events())
+            if (e && e->path() == root + place.event) trigger = w.get_object(e, "Originator");
+        CHECK(trigger != nullptr);
+        const Vec3 at = w.get_vec(trigger, "Location");
+        lift.put({at.x, at.y, at.z}, 16384);
+        locks = buttons_locked();
+        w.kismet()->notify_touch(trigger, lift.pawn(), true);
+    }
+    int buttons_locked() const { return w.get_byte(lift.pc, "bIgnoreButtonInput"); }
+    size_t missing() const {
+        return size_t(std::count_if(asked.begin(), asked.end(), [&](const auto& l) { return !stream.level_visible(l); }));
+    }
+};
+
+}  // namespace
+
+// The player reaches the next zone before its levels. The PC blocks there
+// (0x00ecde90): no game time passes until they are all in. We must give the
+// same, but in slices, and give the controls back.
+TEST(me_flight_block_while_loading_holds_the_world_in_slices) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("set ME_SP01_DATA and ME_FLIGHT_STAGE");
+        return;
+    }
+    for (const auto& place : kBlockPlaces) {
+        Sp01VitaSession session;
+        flight_at(session, data, stage, place.from);
+        BlockedPlayer p(session, place, 5);
+        const size_t before = p.missing();
+        CHECK(before > 0);
+        p.lift.ticks(1);  // the trigger fires in this tick
+        const int frame = p.w.frame();
+        const double time = p.w.time();
+        const Vec3 at = p.w.get_vec(p.lift.pawn(), "Location");
+        CHECK(p.missing());
+        CHECK_EQ(p.buttons_locked(), p.locks + 1);
+        int held = 0;
+        size_t worst = 0, last = p.missing();
+        while (p.missing() && held < 3000) {
+            p.lift.ticks(1, 0, true);
+            ++held;
+            const size_t now = p.missing();
+            worst = std::max(worst, last - now);
+            last = now;
+            CHECK_EQ(p.w.frame(), frame);
+            CHECK_EQ(p.w.time(), time);
+            const Vec3 still = p.w.get_vec(p.lift.pawn(), "Location");
+            CHECK(still.x == at.x && still.y == at.y && still.z == at.z);
+        }
+        std::printf("    %s: %zu levels missing, world held for %d ticks, most levels in one tick %zu\n",
+                    place.what, before, held, worst);
+        CHECK_EQ(p.missing(), 0u);
+        CHECK_EQ(worst, 1u);
+        p.lift.ticks(1);
+        CHECK_EQ(p.w.frame(), frame + 1);
+        CHECK_EQ(p.buttons_locked(), p.locks);
+        p.lift.ticks(60);
+        CHECK_EQ(p.w.frame(), frame + 61);
+        check_no_script_gap(p.w);
+    }
+}
+
+namespace {
+
+// The same place, once with the levels in slices and once with the whole
+// flush between two world ticks, as the PC does it. Script and the player
+// must not see a difference, then or later.
+void block_equals_one_flush(const BlockPlace& place) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("set ME_SP01_DATA and ME_FLIGHT_STAGE");
+        return;
+    }
+    const auto run = [&](bool slices) {
+        core_natives_seed(20081111);
+        Sp01VitaSession session;
+        flight_at(session, data, stage, place.from);
+        BlockedPlayer p(session, place, 5);
+        p.lift.ticks(1);
+        CHECK(p.missing());
+        if (!slices) {
+            p.stream.flush_checkpoint();
+            CHECK_EQ(p.missing(), 0u);
+        }
+        std::vector<std::vector<std::string>> out;
+        int seen = p.w.frame();
+        for (int i = 0; i < 3000 && out.size() < 150; ++i) {
+            p.lift.ticks(1, 0, out.size() > 20);
+            if (p.w.frame() == seen) continue;
+            seen = p.w.frame();
+            out.push_back(world_lines(p.w));
+        }
+        CHECK_EQ(out.size(), 150u);
+        return out;
+    };
+    const auto sliced = run(true), whole = run(false);
+    size_t different = 0, first = 0, lines = 0;
+    for (size_t i = 0; i < sliced.size(); ++i) {
+        lines += whole[i].size();
+        const auto n = differences(sliced[i], whole[i], different ? 0 : 8);
+        if (n && !different) first = i + 1;
+        different += n;
+    }
+    std::printf("    %s: %zu ticks, %zu lines compared, %zu differ, first at tick %zu\n", place.what, sliced.size(),
+                lines, different, first);
+    CHECK_EQ(different, 0u);
+}
+
+}  // namespace
+
+TEST(me_flight_block_equals_one_flush_before_chase) { block_equals_one_flush(kBlockPlaces[0]); }
+TEST(me_flight_block_equals_one_flush_before_the_lift) { block_equals_one_flush(kBlockPlaces[1]); }
+TEST(me_flight_block_equals_one_flush_above_the_lift) { block_equals_one_flush(kBlockPlaces[2]); }
+TEST(me_flight_block_equals_one_flush_at_plaza) { block_equals_one_flush(kBlockPlaces[3]); }

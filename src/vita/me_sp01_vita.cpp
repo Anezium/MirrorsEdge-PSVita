@@ -1439,7 +1439,9 @@ void Sp01VitaSession::tick_hud(float dt) {
 bool Sp01VitaSession::tick_pad(const PadSample& sample) {
     if (!started_ || !audio_.start_live_output()) return false;
     const bool active = story_->tick(sample);
-    if (active) tick_hud(sample.dt);
+    if (story_->world_held()) {
+        if (auto* target = hud()) target->tick_loading(uint32_t(sample.dt * 1000.f));
+    } else if (active) tick_hud(sample.dt);
     poll_stream_events();
     return active;
 }

@@ -3664,9 +3664,12 @@ void Kismet::flush_level_streaming() {
     // Publishing or unloading a level can invalidate the current sequence walk.
     // Finish that walk first, without spending another simulation frame.
     if (flushing_) return;
+    auto* stream = streaming_instance();
+    // The PC only marks the world here and flushes after its tick
+    // (0x00fa7490, 0x00ecde90). With slices the session does that.
+    if (stream && stream->sliced()) return stream->request_flush();
     if (ticking_) { flush_requested_ = true; return; }
     flush_requested_ = false;
-    auto* stream = streaming_instance();
     if (!stream) return;
     struct Reset { bool& flag; ~Reset() { flag = false; } } reset{flushing_};
     flushing_ = true;

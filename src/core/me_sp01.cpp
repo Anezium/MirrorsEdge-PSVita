@@ -1359,6 +1359,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 op->cls->name == names().make("SeqAct_DisableLoadFromLastCheckpoint") ||
                 op->cls->name == names().make("SeqAct_TdCheckpoint"))
                 actions.emplace_back(op->export_index + 1, pin);
+            if (op->cls->name == names().make("SeqAct_TdBlockWhileLoading")) blocking_action_ = op->path();
             if (op->cls->name == names().make("SeqAct_TdCheckpoint")) {
                 auto targets = scene.world.kismet()->linked_object_values(op, "Checkpoint");
                 if (targets.size() != 1 || !targets.front()) throw std::runtime_error("invalid checkpoint link");
@@ -1564,6 +1565,8 @@ MeHud& Session::enable_hud(MeHudLanguage language) {
 
 MeHudAction Session::press_hud(MeHudKey key) {
     if (!hud_ || !player_) throw std::logic_error("no active story HUD");
+    // The PC reads no key while it blocks on its levels.
+    if (hold_.active && hud_->state().menu == MeHudMenu::None) return MeHudAction::None;
     if (me_cutscene_menu(scene.world, key, hud_->state().menu)) return MeHudAction::None;
     if (key == MeHudKey::Start && hud_->state().menu == MeHudMenu::None)
         hud_->set_checkpoint_available(!active_checkpoint().empty());
@@ -1853,11 +1856,65 @@ bool Session::advance_to_playable_start(std::string& error) {
     return false;
 }
 
+bool Session::awaits_levels() const {
+    return streaming && streaming->flush_pending() && !streaming->settled();
+}
+
+// UGameEngine::Tick 0x00ecde90 flushes the levels that script waits for between
+// two world ticks. The PC blocks there, so no game time passes: neither script
+// nor the player can tell how long it took. The console needs seconds. It gives
+// each frame one slice and leaves the world as it is. The menu and the sound
+// wait too, as they do on a pause.
+bool Session::hold_for_levels(float dt) {
+    constexpr int limit = 60 * 30;  // about a minute, then play goes on without the levels
+    auto& w = scene.world;
+    const bool wanted = streaming && streaming->flush_pending();
+    const bool done = !awaits_levels();
+    if (wanted && !hold_.since) {
+        auto* pawn = w.get_object(player_->controller(), "Pawn");
+        const Vec3 at = w.is_live(pawn) ? w.get_vec(pawn, "Location") : Vec3{};
+        char where[96];
+        std::snprintf(where, sizeof where, " at=%.0f,%.0f,%.0f frame=%d", double(at.x), double(at.y),
+                      double(at.z), w.frame());
+        hold_.since = activation_clock();
+        hold_.place = (blocking_action_.empty() ? "script" : blocking_action_) + " checkpoint=" +
+                      active_checkpoint() + where;
+        std::string missing;
+        for (const auto& level : streaming->state().levels())
+            if (streaming->state().wants_visible(level.name) && !level.visible) missing += " " + level.package;
+        boot_log(runtime_.data_root, "level wait begins " + hold_.place + " missing=" + missing);
+    }
+    if (hold_.since && (done || hold_.ticks == limit)) {
+        boot_log(runtime_.data_root, "level wait ends " + hold_.place + " ticks=" + std::to_string(hold_.ticks) +
+                 " ms=" + std::to_string((activation_clock() - hold_.since) / 1000) + (done ? "" : " GAVE UP"));
+        streaming->end_flush();
+        blocking_action_.clear();
+        if (hud_) hud_->set_loading(false);
+        hold_ = {};
+    }
+    if (!hold_.since) return false;
+    hold_.active = true;
+    ++hold_.ticks;
+    if (hud_) hud_->set_loading(true);
+    {
+        perf::RootZone<perf::RootStreaming> root;
+        streaming->flush_step();
+    }
+    perf::RootZone<perf::RootAudio> audio;
+    audio_tick(dt, true);
+    return true;
+}
+
 bool Session::tick(const PadSample& pad) {
     if (streaming && streaming->aborted()) return false;
     if (!player_ || scene.world.local_player() != player_.get()) throw std::logic_error("no active player");
     const auto first_change = changes.size();
     ArrivalTick tick;
+    if (hold_for_levels(pad.dt)) {
+        if (changes.size() > first_change) streaming->record_arrival(changes.back().frame, tick.finish());
+        return true;
+    }
+    me_tick_load_indicator(scene.world);
     if (pt2_input_ && !scene.collision.level(chapter_->input_handoff_level)) {
         input_ = std::move(*pt2_input_);
         pt2_input_.reset();

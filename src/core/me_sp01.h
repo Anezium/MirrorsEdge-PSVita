@@ -56,6 +56,10 @@ public:
     bool resume_checkpoint(const std::string& name, std::string& error);
     bool reload_last_checkpoint();
     bool tick(const PadSample& pad);
+    // The next tick will give its time to the levels and leave the world alone.
+    bool awaits_levels() const;
+    // The last tick did.
+    bool world_held() const { return hold_.active; }
     bool player_view(PlayerCameraPOV& view, std::string& error) const;
     MeHudLiveTelemetry hud_telemetry();
     float near_clip() const { return state_.near_clip; }
@@ -105,6 +109,14 @@ private:
     bool reload_script_levels(std::string& error);
     // Startup and Continue run ResetLevel on levels that have just arrived.
     bool script_levels_fresh_ = false;
+    struct Hold {
+        bool active = false;
+        int ticks = 0;
+        uint64_t since = 0;
+        std::string place;
+    } hold_;
+    std::string blocking_action_;
+    bool hold_for_levels(float dt);
     void tutorial_action(Object* op, int input);
     void stream_changed(const StreamingEvent& change);
     void publish_level(const std::string& name);
