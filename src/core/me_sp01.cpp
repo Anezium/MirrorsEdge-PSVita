@@ -295,6 +295,33 @@ void td_ai_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     me_find_bot_anchor(*vm.world, self);
 }
 
+// PointInside of an attack node (0123C690) and of a sniper spot (0123C7A0): a
+// vertical slab around the node, cut to a ring and to a sector facing its
+// rotation. The angle is the full opening, in degrees.
+template<bool sniper>
+void td_point_inside(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 point{};
+    vm.get_struct(f, &point, sizeof point);
+    vm.finish(f);
+    auto& w = *vm.world;
+    const auto at = w.get_vec(self, "Location");
+    const float x = point.x - at.x, y = point.y - at.y, distance = detmath::sqrt(x*x + y*y);
+    const float half = w.get_float(self, "AttackVolumeHeight") * .5f;
+    bool inside = distance <= w.get_float(self, "AttackVolumeRadius") &&
+                  (!sniper || distance >= w.get_float(self, "AttackVolumeInnerRadius")) &&
+                  point.z <= at.z + half && point.z >= at.z - half;
+    if (inside) {
+        const auto rotation = w.get_rot(self, "Rotation");
+        float facing[3];
+        rot_to_vector(rotation.pitch, rotation.yaw, facing);
+        const float scale = distance > 1e-4f ? 1.f / distance : 0.f;
+        const float dot = std::clamp((facing[0]*x + facing[1]*y) * scale, -1.f, 1.f);
+        inside = detmath::acos(dot) <=
+            w.get_float(self, "AttackVolumeAngle") * (3.14159265f / 180.f) * .5f;
+    }
+    if (result) put_bool(result, inside);
+}
+
 // AITeam holds one controller per member. The script callback on the
 // controller leaves its old team, so do not pre-assign Team here.
 template<bool add>
@@ -683,6 +710,12 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAIController.RemoveFromTimeline", empty_no_parm_native},
         {"TdGame.TdAIController.SetBestAnchor", td_ai_best_anchor<false>},
         {"TdGame.TdAIController.UpdateAnchor", td_ai_best_anchor<true>},
+        // 011E8010, 011E8020 and 011E8030 only return: these bots do not walk.
+        {"TdGame.TdAI_HeliSniper.UpdateAnchor", empty_no_parm_native},
+        {"TdGame.TdAI_Gunner.UpdateAnchor", empty_no_parm_native},
+        {"TdGame.TdAI_Tutorial.UpdateAnchor", empty_no_parm_native},
+        {"TdGame.TdAttackPathNode.PointInside", td_point_inside<false>},
+        {"TdGame.TdSniperSpot.PointInside", td_point_inside<true>},
         {"TdGame.TdAIController.SetMoveTarget", td_ai_set_move_target},
         {"TdGame.TdAIController.IsWalkingToNode", td_ai_is_walking_to_node},
         {"TdGame.TdWeapon.LOINotify", td_weapon_loi_notify},
