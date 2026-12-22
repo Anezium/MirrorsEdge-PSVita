@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -354,6 +355,8 @@ struct Cook {
     std::map<Object*, graph::Program> programs;
     std::optional<SettableScalars> settable;
     float least_emission = 0;  // what the other looks of the surface need
+    float surface_light = .5f;  // the light that the image is exact at
+    std::function<float()> moving_light;  // the light of the moving section that is cooked now
     int looks = 0;
     std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
@@ -534,7 +537,7 @@ struct Cook {
         const int cap = info.material && info.material->package &&
                         is_backdrop_texture(info.material->package->name(),name) ? max_backdrop : max_diffuse;
         return graph::bake(p,[&](Object* tex) { return source(tex,cap); },
-                           cap,mesh,first,count,factor,encoded,shaded,least_emission);
+                           cap,mesh,first,count,factor,encoded,shaded,least_emission,surface_light);
     }
 
     // The other looks of the material in `slot` follow it. No draw uses them: the game swaps them in.
@@ -789,6 +792,7 @@ struct Cook {
                 states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi);
                 least_emission = 0;
                 if (!states.empty() && p.glow >= 0) {
+                    if (lit && moving_light) surface_light = moving_light();
                     const bool encoded = lit || loi;
                     float most = bake(info,p,mat.name,mesh,first,count,graph::scalar(1),encoded,shaded).emission;
                     for (const auto& s : states)
@@ -844,6 +848,7 @@ struct Cook {
         scene.materials.push_back(std::move(mat));
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
         least_emission = 0;
+        surface_light = .5f;
         return it->second;
     }
 
@@ -1005,12 +1010,22 @@ struct Cook {
                 used = &dark;
                 mover = {lit_actor(obj, mesh, pose), scene.vertices.size(), {}, obj->package->name(), obj->path()};
                 emitted_normals = &mover.normals;
+                moving_light = [&] {
+                    std::vector<Vec3> at, normals;
+                    for (uint32_t i = s.first_index; i < s.first_index + s.index_count; ++i) {
+                        const auto& v = src.vertices[src.indices[i]];
+                        at.push_back(pose.point(v.pos));
+                        normals.push_back(pose.normal(v.normal));
+                    }
+                    return typical_light(mover, at, normals);
+                };
             }
             if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
             emit(obj->package->name(), src.vertices, src.indices, s.first_index, s.index_count,
                  mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
             if (emitted_normals) movers.push_back(std::move(mover));
             emitted_normals = nullptr;
+            moving_light = nullptr;
         }
         if (gathering) return;
         if (scene.draws.size() == first_draw) throw std::runtime_error(obj->path() + ": empty mesh");
@@ -1111,6 +1126,49 @@ struct Cook {
         target.lights.push_back(l);
     }
 
+    // The light at a point of a moving mesh, and how many lights share a channel with it.
+    std::function<Light3(const Vec3&, const Vec3&)> mover_lights(const Mover& m, size_t& met) const {
+        std::vector<const MoverLights*> sources;
+        if (chapter) {
+            for (const auto& name : chapter->neighbours.at(m.level))
+                sources.push_back(&chapter->maps.at(name));
+        } else sources.push_back(&local);
+        std::vector<PlacedLight> lights;
+        for (const auto* source : sources)
+            for (const auto& light : source->lights)
+                if (meets(light, m.actor)) lights.push_back(light);
+        met = lights.size();
+        return [sources, lights = std::move(lights), actor = m.actor,
+                seen = std::map<const PlacedLight*, bool>{}](const Vec3& at, const Vec3& normal) mutable {
+            auto clear = [&](const PlacedLight& l, const Vec3& centre) {
+                auto [it, fresh] = seen.try_emplace(&l);
+                if (fresh) {
+                    const auto far = l.kind == PlacedLight::Kind::Directional
+                        ? Vec3{centre.x-l.direction.x*1e5f, centre.y-l.direction.y*1e5f, centre.z-l.direction.z*1e5f} : l.origin;
+                    it->second = std::none_of(sources.begin(), sources.end(),
+                                              [&](const auto* src) { return src->blocked(centre, far); });
+                }
+                return it->second;
+            };
+            return mover_light(lights, actor, at, normal, clear);
+        };
+    }
+
+    // The light of the side that the lamps reach. A cook of one map does not know all its lamps yet.
+    float typical_light(const Mover& m, const std::vector<Vec3>& at, const std::vector<Vec3>& normals) const {
+        if (!chapter) return .5f;
+        size_t met = 0;
+        const auto shine = mover_lights(m, met);
+        float sum = 0, squares = 0;
+        for (size_t i = 0; i < at.size(); ++i) {
+            const auto c = shine(at[i], normals[i]);
+            const float light = (c[0] + c[1] + c[2]) / 3;
+            sum += light;
+            squares += light * light;
+        }
+        return sum > 0 ? std::clamp(squares / sum, .1f, 4.f) : .5f;
+    }
+
     // Light the moving meshes. A wall between the light and the middle of the actor hides it.
     void light_movers() {
         if (movers.empty()) return;
@@ -1137,35 +1195,17 @@ struct Cook {
         } else inventory << local.placed_lights.str();
         report << "level\tcomponent\tx\ty\tz\tenvironment\tchannels\tlights\tred\tgreen\tblue\n";
         for (const auto& m : movers) {
-            std::vector<const MoverLights*> sources;
-            if (chapter) {
-                for (const auto& name : chapter->neighbours.at(m.level))
-                    sources.push_back(&chapter->maps.at(name));
-            } else sources.push_back(&local);
-            std::vector<PlacedLight> lights;
-            for (const auto* source : sources)
-                for (const auto& light : source->lights)
-                    if (meets(light, m.actor)) lights.push_back(light);
-            std::map<const PlacedLight*, bool> seen;
-            auto clear = [&](const PlacedLight& l, const Vec3& at) {
-                auto [it, fresh] = seen.try_emplace(&l);
-                if (fresh) {
-                    const auto far = l.kind == PlacedLight::Kind::Directional
-                        ? Vec3{at.x-l.direction.x*1e5f, at.y-l.direction.y*1e5f, at.z-l.direction.z*1e5f} : l.origin;
-                    it->second = std::none_of(sources.begin(), sources.end(),
-                                              [&](const auto* src) { return src->blocked(at, far); });
-                }
-                return it->second;
-            };
+            size_t met = 0;
+            const auto shine = mover_lights(m, met);
             Light3 most{};
             for (size_t i = 0; i < m.normals.size(); ++i) {
                 auto& v = scene.vertices.at(m.first_vertex + i);
-                const auto light = mover_light(lights, m.actor, {v.x, v.y, v.z}, m.normals[i], clear);
+                const auto light = shine({v.x, v.y, v.z}, m.normals[i]);
                 add_vertex_light(v, light);
                 for (int k = 0; k < 3; ++k) most[k] = std::max(most[k], light[k]);
             }
             report << m.level << '\t' << m.path << '\t' << m.actor.centre.x << '\t' << m.actor.centre.y << '\t'
-                   << m.actor.centre.z << '\t' << m.actor.environment << '\t' << m.actor.channels << '\t' << lights.size()
+                   << m.actor.centre.z << '\t' << m.actor.environment << '\t' << m.actor.channels << '\t' << met
                    << '\t' << most[0] << '\t' << most[1] << '\t' << most[2] << '\n';
         }
     }

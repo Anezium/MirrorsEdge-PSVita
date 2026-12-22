@@ -989,8 +989,9 @@ inline std::optional<DepthGain> depth_gain(const Program& p) {
 // The renderer draws base * (light + emission). Fit D*light + E to it: exact
 // under a middling light, and everywhere when E has the hue of D.
 // `least` is an emission that another look of the same surface needs: they share the light map.
-inline float fit_emission(std::vector<float>& base, const std::vector<float>& glow, bool shaded, float least = 0) {
-    constexpr float light = .5f, most = 8;
+inline float fit_emission(std::vector<float>& base, const std::vector<float>& glow, bool shaded, float least = 0,
+                          float light = .5f) {
+    constexpr float most = 8;
     float d=0, e=0, peak=0;
     for (size_t i=0;i<base.size();++i) {
         d+=base[i]; e+=glow[i];
@@ -1012,7 +1013,7 @@ inline float fit_emission(std::vector<float>& base, const std::vector<float>& gl
 template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
-            bool shaded = true, float least_emission = 0) {
+            bool shaded = true, float least_emission = 0, float light = .5f) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1145,7 +1146,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         }
     }
     if (p.glow >= 0) {
-        out.emission=fit_emission(rgb,glow,shaded,least_emission);
+        out.emission=fit_emission(rgb,glow,shaded,least_emission,light);
         std::copy_n(rgb.begin(),3,out.solid.begin());
         for (auto& c : rgb) c=std::min(c,1.f);
     }

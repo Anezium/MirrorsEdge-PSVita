@@ -189,6 +189,16 @@ TEST(me_material_graph_glow_is_added_to_the_light) {
         CHECK_NEAR(d[0]*(light+amount),.2f*light+.3f,.02f);
         CHECK_NEAR(d[1]*(light+amount),.4f*light+.6f,.04f);
     }
+    // Two looks of a button with one emission: a bright glow, a weak one, and metal that does not
+    // glow. All are exact at the light of the place.
+    const float bright=fit_emission(d={.7f,0,0,.6f,.6f,.6f},{1.05f,0,0,0,0,0},true,0,.69f);
+    std::vector<float> weak{.7f,0,0,.6f,.6f,.6f};
+    const float same=fit_emission(weak,{.14f,0,0,0,0,0},true,bright,.69f);
+    CHECK_NEAR(same,bright,1e-6f);
+    CHECK_NEAR(d[0]*(.69f+bright),.7f*.69f+1.05f,1e-5f);
+    CHECK_NEAR(weak[0]*(.69f+bright),.7f*.69f+.14f,1e-5f);
+    CHECK_NEAR(weak[3]*(.69f+bright),.6f*.69f,1e-5f);
+    CHECK_NEAR(d[3],weak[3],1e-6f);
 }
 
 TEST(me_material_graph_atlas_and_vertex_light_agree) {
