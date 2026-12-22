@@ -2382,6 +2382,89 @@ TEST(me_sp01_kismet_ai_flight_chase) {
     });
 }
 
+namespace {
+
+void patrol_path_case(const std::function<void(World&, Object*, Object*, Object*)>& run) {
+    if (!std::getenv("ME_SP01_DATA") && !std::getenv("ME_SP01_STAGE")) {
+        amrtest::skip("requires SP01 patrol data");
+        return;
+    }
+    patrol_case([&](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        if (!pawn || !bot || !player) throw std::runtime_error("missing patrol actors");
+        run(w, pawn, bot, player);
+    });
+}
+
+}  // namespace
+
+TEST(me_sp01_bot_walk_refreshes_actor_blockers) {
+    patrol_path_case([](World& w, Object* pawn, Object* bot, Object* player) {
+        auto* start = w.linker().find("Edge_Pt2_Spt.TheWorld.PersistentLevel.PathNode_232");
+        if (!start) throw std::runtime_error("missing patrol walk start");
+
+        // The player cylinder is an actor blocker. Moving it leaves the
+        // level geometry and both endpoints of this walk unchanged.
+        const auto from = w.get_vec(start, "Location");
+        const Vec3 goal{from.x + 200.f, from.y, from.z};
+        w.set_vec(pawn, "Velocity", {});
+        w.set_vec(pawn, "Location", from);
+        w.set_bool(player, "bCollideActors", true);
+        w.set_bool(player, "bBlockActors", true);
+        auto* component = w.get_object(player, "CollisionComponent");
+        w.set_bool(component, "CollideActors", true);
+        w.set_bool(component, "BlockActors", true);
+        w.set_bool(component, "BlockNonZeroExtent", true);
+        const auto home = w.get_vec(player, "Location");
+        CHECK(me_bot_point_reachable(w, bot, goal));
+        w.set_vec(player, "Location", {from.x + 100.f, from.y, from.z});
+        CHECK(!me_bot_point_reachable(w, bot, goal));
+        w.set_vec(player, "Location", home);
+        CHECK(me_bot_point_reachable(w, bot, goal));
+    });
+}
+
+TEST(me_sp01_bot_rejects_proscribed_reach_spec) {
+    patrol_path_case([](World& w, Object* pawn, Object* bot, Object*) {
+        auto* start = pt2(w, 7800);
+        auto* goal = pt2(w, 7652);
+        auto* spec = pt2(w, 7953);
+        CHECK(apt::is_a(spec, "ProscribedReachSpec"));
+        CHECK(apt::property(spec, "End").field("Nav").object() == goal);
+
+        const auto links = apt::property(start, "PathList");
+        bool linked = false;
+        for (int i = 0; i < links.array().num; ++i)
+            if (links.element(i).object() == spec) linked = true;
+        CHECK(linked);
+
+        // These nodes have different network IDs. Admit the search and
+        // satisfy the movement checks so only the spec class bars the link.
+        auto set_int = [&](Object* o, const char* name, int32_t value) {
+            auto* p = w.prop_of(o, name);
+            if (!p || p->pk != PropKind::Int) throw std::runtime_error(name);
+            std::memcpy(o->props + p->offset, &value, sizeof value);
+        };
+        set_int(bot, "PathNetworkMask", 0);
+        set_int(spec, "CollisionRadius", 300);
+        set_int(spec, "CollisionHeight", 300);
+        set_int(spec, "MaxLandingVelocity", 0);
+        set_int(spec, "reachFlags", 1);
+        set_int(spec, "Distance", 10);
+        w.set_bool(pawn, "bCanWalk", true);
+        w.set_vec(pawn, "Velocity", {});
+        w.set_vec(pawn, "Location", w.get_vec(start, "Location"));
+        me_set_bot_anchor(w, pawn, start);
+        w.set_object(bot, "MoveGoal", goal);
+        w.set_object(bot, "PathLimits", nullptr);
+        CHECK(!bot_query<Object*>(w, bot, "FindPathToward", goal));
+        CHECK_EQ(apt::property(bot, "RouteCache").array().num, 0);
+    });
+}
+
 TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));

@@ -27,6 +27,8 @@ Keep every search and every sweep. No script runs between the walk sweeps. Bindi
 
 ME_CHECK_PATH=1 saves the original node bytes, runs the named search, restores and compares the selected node and every written node block after the bound search. The retail directed route test passed including transient cost consumption. The randomized test also compares 1,500 routes and 4,500 reachability probes, including moved doors. Both modes matched all 3,930 frames against aeb0ff5f with ME_CHECK_BINDINGS=1 and byte comparisons of draws, trace and props. Vita cross-build passed.
 
+Two SP01 regression tests isolate the actor list and link class checks. Moving the player cylinder into and out of a clear walk catches a blocker list retained across walks. Allowing the two networks to connect and making link 7953 otherwise walkable catches a search that ignores `ProscribedReachSpec`.
+
 ## Gain
 
 Host Plaza 796–899, medians of three alternating runs of me_pad_bench with ME_TIMERS=1. The first implementation reduced search from 143 to 106 µs and walk from 152 to 135.5 µs. Independent review measured 137 to 101 and 147 to 132 respectively. That left most of the tail cost. Vita not measured.
@@ -37,4 +39,8 @@ A second five-run comparison pinned to cores 4, 12 and 14 gave 197.5 to 142 µs 
 
 ## Limits and reuse
 
-No result survives the call. If the walk ever dispatches script, split the batch there. Re-cook after core changes.
+The `path_slow.flag` switch restores the original 64-row table for all short sweeps, including player movement. Use the `path` and `walk` timer columns to judge navigation because the total tick also includes those player sweeps.
+
+The replay map has no node with `SpecialMoveCost`, so the replays do not cover the special-move cost calculation.
+
+The field bindings and actor list expire at the end of each call. If the walk ever dispatches script, split the batch there. Re-cook after core changes.
