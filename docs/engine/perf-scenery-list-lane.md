@@ -3,7 +3,7 @@ title: Build the scenery list on the second skinning lane
 kind: perf
 scope: engine
 status: host-proven
-commits: [pending]
+commits: [f2800822]
 files: [src/vita/me_sp01_vita.h, src/vita/me_sp01_vita.cpp, src/vita/scene_app.h, src/vita/scene_app.cpp, src/vita/me_main.cpp, tests/unit/test_scene_lod_stream.cpp]
 games: [Mirror's Edge]
 ---
@@ -46,4 +46,4 @@ The review predicts −3.5 ms on skin plus list. That is a model, not a measure.
 
 ## Limits and reuse
 
-In the frame probe, `skin` now holds both jobs and `prepare` is close to zero. Compare `skin` plus `prepare`. Give this job only work that shares nothing with the skin.
+In the frame probe, `skin` now holds both jobs and `prepare` is close to zero. Compare `skin` plus `prepare`, which `tools/frame_probe.py` prints as `skin+list`. Give this job only work that shares nothing with the skin.

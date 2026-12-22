@@ -1008,7 +1008,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
                                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
                                     NpcSkinSlot* retained, AliceDrawVertex* const* alternate,
                                     const std::function<void()>* beside) {
-    last_npc_skin_vertices_ = 0;
+    last_npc_skin_vertices_ = last_npc_bodies_ = 0;
     last_npc_upload_vertices_ = 0;
     if (!arms || !legs || pose_.empty() || !workers_) return false;
     const bool lines = skin_layout_ == SkinLayout::Lines;
@@ -1044,6 +1044,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         AliceMesh& mesh = npcs[size_t(row.mesh)];
         NpcRuntime& runtime = npc_runtime_[i];
         if (runtime.pose.empty() || runtime.pose_serial == 0) continue;
+        ++last_npc_bodies_;
         if (!lines && runtime.cached.size() != mesh.vertices.size()) {
             runtime.cached.resize(mesh.vertices.size());
             runtime.skinned_serial = 0;

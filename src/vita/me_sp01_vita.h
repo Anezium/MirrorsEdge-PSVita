@@ -187,6 +187,7 @@ public:
     size_t npc_mesh_count() const { return npc_rigs_.size(); }
     size_t live_npc_count() const { return live_npcs_.size(); }
     size_t last_npc_skin_vertices() const { return last_npc_skin_vertices_; }
+    size_t last_npc_bodies() const { return last_npc_bodies_; }  // drawn, skinned again or not
     size_t last_npc_upload_vertices() const { return last_npc_upload_vertices_; }
     uint64_t npc_skin_serial(size_t index) const { return npc_runtime_[index].skinned_serial; }
     const Sp01LiveNpc& live_npc(size_t index) const { return live_npcs_[index]; }
@@ -290,7 +291,7 @@ private:
     std::vector<Sp01LiveNpc> live_npcs_;
     std::vector<NpcRuntime> npc_runtime_;
     size_t npc_cursor_ = 0;
-    size_t last_npc_skin_vertices_ = 0;
+    size_t last_npc_skin_vertices_ = 0, last_npc_bodies_ = 0;
     size_t last_npc_upload_vertices_ = 0;
     uint64_t pose_serial_ = 0;
     bool first_person_visible_ = false;

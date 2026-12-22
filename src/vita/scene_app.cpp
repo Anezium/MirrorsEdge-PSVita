@@ -893,6 +893,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                                    sp01->characters().parts[0].vertices.size() +
                                    sp01->characters().last_npc_skin_vertices())
                         : uint32_t(cast.skinned_vertices());
+                    if (sp01)
+                        cost->flags |= uint16_t(std::min<size_t>(255, sp01->characters().last_npc_bodies())
+                                                << FrameProbe::kBodyShift);
+                    // With the list beside it, skin holds both and prepare is near zero.
                     cost->skin = uint32_t(skinned_at - skin_start);
                     cost->prepare = uint32_t(prepared_at - skinned_at);
                     cost->wait = uint32_t(draw_start - prepared_at);
