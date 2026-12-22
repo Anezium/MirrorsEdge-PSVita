@@ -2022,6 +2022,39 @@ TEST(me_sp01_kismet_ai_flight_office) {
     });
 }
 
+TEST(me_sp01_kismet_ai_flight_street_none_viewpoint) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) return;
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, campaign::chapter_for_map("Escape_p")->zones.at(7), "INT");
+    auto* cls = rt.linker.find_class("TdGame.TdAimBot");
+    auto* fn = rt.linker.find_function(cls, names().make("GetTargetViewpointLocation"));
+    // GOG 41238, Target.GetViewpointLocation() on the false arm of the
+    // conditional. The local Target is None. A PC Vector occupies 12 bytes.
+    if (!fn || fn->script.size() < 103 || fn->script[81] != EX_Context ||
+        fn->script[91] != EX_VirtualFunction) throw std::runtime_error("unexpected viewpoint expression");
+    std::vector<uint8_t> locals(fn->props_size);
+    Frame frame{};
+    frame.node = fn;
+    frame.object = cls->cdo;
+    frame.code = fn->script.data();
+    frame.code_size = int32_t(fn->script.size());
+    frame.locals = locals.data();
+    frame.ip = 81;
+    float result[] = {1, 2, 3, 4};
+    try {
+        rt.vm->step(frame, cls->cdo, reinterpret_cast<uint8_t*>(result));
+    } catch (const VmError& error) {
+        std::printf("    %s\n", error.message.c_str());
+        CHECK(false);
+        return;
+    }
+    CHECK_EQ(frame.ip, 102);
+    for (int i = 0; i < 3; ++i) CHECK_EQ(result[i], 0.f);
+    CHECK_EQ(result[3], 4.f);
+}
+
 // GOG 41238 script reference: invoking the two TdBotPawn handlers
 // directly on these targets with the matching input impulse gives the
 // flags below. AIImmobile leaves the pawn flag clear.
