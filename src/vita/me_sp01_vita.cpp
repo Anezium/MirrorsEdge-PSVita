@@ -22,6 +22,7 @@
 
 #include "core/animtree.h"
 #include "core/kismet.h"
+#include "core/me_helicopter.h"
 #include "core/particle_source.h"
 #include "core/me_matinee.h"
 #include "core/player.h"
@@ -333,6 +334,14 @@ const std::string& Sp01VitaCharacters::npc_mesh_name(size_t mesh) const {
     return mesh < npc_rigs_.size() ? npc_rigs_[mesh].mesh_file : empty;
 }
 
+// The aircraft of the news (Edge) and that of the police (Flight) are two bodies of one kind.
+int Sp01VitaCharacters::helicopter_rig(const std::string& body) const {
+    const char* file = body == "swat_blackhawk.sk_swat_blackhawk_01" ? "helicopter-swat.vsk" : "helicopter.vsk";
+    for (size_t i = 0; i < npc_rigs_.size(); ++i)
+        if (npc_rigs_[i].kind == Sp01NpcMeshKind::Helicopter && npc_rigs_[i].mesh_file == file) return int(i);
+    return -1;
+}
+
 // The cooked rig of a bot, from its body and separate head, in lower case.
 // -1 when this pack has no mesh for it.
 int Sp01VitaCharacters::bot_rig(const std::string& body, const std::string& head) const {
@@ -495,7 +504,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         Sp01NpcMeshKind kind = Sp01NpcMeshKind::Helicopter;
         int slot = -1;
         if (heli_actor) {
-            slot = slot_for(kind);
+            slot = helicopter_rig(mesh_path);
         } else {
             auto* head = mesh_path.rfind("ch_tky_cop_patrol.", 0) ? nullptr : patrol_head_component(w, actor, component);
             slot = bot_rig(mesh_path, lower_path(component_mesh(w, head)));
@@ -590,6 +599,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         // The two authored flight paths are Matinee tracks. Applying
         // either track to a factory spawn adds the cinematic offset.
         {Sp01NpcMeshKind::Helicopter, "helicopter.vsk", nullptr, false},
+        {Sp01NpcMeshKind::Helicopter, "helicopter-swat.vsk", nullptr, false},
         {Sp01NpcMeshKind::Bag, "bag.vsk", nullptr, false},
         {Sp01NpcMeshKind::Pigeon, "pigeon.vsk", nullptr, false},
         {Sp01NpcMeshKind::Kate, "kate.vsk", nullptr, false},
@@ -981,7 +991,23 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         // GetHumanTarget (needed for live disarm targeting on Vita).
         w.set_float(row.actor, "LastRenderTime", float(now));
 
-        if (row.kind == Sp01NpcMeshKind::Helicopter) aircraft_.update(now);
+        if (row.kind == Sp01NpcMeshKind::Helicopter)
+            aircraft_.update(now, npc_mesh_name(size_t(row.mesh)) == "helicopter-swat.vsk" ? 2. : 3.);
+        // A flying helicopter crosses up to 250 units between two poses. It and its gunners keep
+        // their vertices and move with the aircraft on every frame.
+        row.carried = false;
+        if (!row.matinee && (row.kind == Sp01NpcMeshKind::Helicopter ||
+                             me_is_helicopter(w, w.get_object(row.actor, "Base")))) {
+            const Vec3 at = w.get_vec(row.actor, "Location");
+            const Rot3 rot = w.get_rot(row.actor, "Rotation");
+            if (runtime.selected) {
+                runtime.skin_at = at;
+                runtime.skin_rot = rot;
+            } else {
+                row.carry = rigid_carry(runtime.skin_at, runtime.skin_rot, at, rot);
+                row.carried = true;
+            }
+        }
         if (!runtime.selected) continue;
         row.live_pose = row.fallback_pose = false;
         AliceMesh& cooked = npcs[size_t(row.mesh)];
@@ -1023,9 +1049,11 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         }
 
         bool placed = staged[i] != nullptr;
-        // The level has already decoded this skeleton for Matinee. Reuse
-        // its import frame, never the pose or location of the film actor.
-        if (vehicle && !staged[i] && cast) live_mesh = cast->bind_mesh(asset);
+        // A flying aircraft has no pose of its own, but its mesh lies on its side without the import frame.
+        Vec3 origin{};
+        Rot3 import{};
+        if (vehicle && !staged[i] && animtree_mesh_import(w.linker(), asset, &origin, &import))
+            placed = animtree_mesh_matrix(w, row.component, origin, import, row.placement);
         if (live_mesh) {
             const auto* mr = live_mesh->rot_origin;
             placed = animtree_mesh_matrix(w, row.component, live_mesh->mesh_origin, {mr[0], mr[1], mr[2]}, row.placement);
@@ -1074,8 +1102,23 @@ void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
         auto& runtime = npc_runtime_[i];
         if (!row.visible || !runtime.component_pose || !row.component || row.matinee) continue;
         bind(index, runtime.weapon, row.component, row.placement, runtime.selected, runtime.pose_serial);
-        if (weapons_[index].pose) ++index;
+        if (weapons_[index].pose) weapons_[index++].row = i;
     }
+}
+
+Mat4 rigid_carry(Vec3 from, const Rot3& from_rot, Vec3 to, const Rot3& to_rot) {
+    const Quat q = quat_from_rot(from_rot);
+    BoneXform motion;
+    motion.rot = quat_mul(quat_from_rot(to_rot), {-q.x, -q.y, -q.z, q.w});
+    const Vec3 turned = quat_rotate(motion.rot, from);
+    motion.pos = {to.x - turned.x, to.y - turned.y, to.z - turned.z};
+    return mat4_from_xform(motion);
+}
+
+const Mat4* Sp01VitaCharacters::draw_carry(size_t slot) const {
+    if (slot >= kFirstProp) return nullptr;
+    const size_t row = slot < kMaxLiveNpcs ? slot : weapons_[slot - kPlayerWeapon].row;
+    return row < live_npcs_.size() && live_npcs_[row].carried ? &live_npcs_[row].carry : nullptr;
 }
 
 int Sp01VitaCharacters::draw_mesh(size_t slot) const {

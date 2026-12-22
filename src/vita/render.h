@@ -227,6 +227,8 @@ public:
     // Per-row draw gate, one byte per manifest row: the game loop skins a row
     // and sets 1, culls it and sets 0. Rows are never drawn stale.
     void set_npc_visible(const std::vector<uint8_t>& visible);
+    // Moves the world space vertices of a row at draw time. Null draws them where they are.
+    void set_npc_carry(size_t instance, const Mat4* carry);
     void set_character_visible(bool visible) { character_visible_ = visible; }
     // The baked-irradiance probe grid the character lights sample, or null when
     // the deploy has no irradiance.probes file.
@@ -714,6 +716,7 @@ private:
     std::vector<size_t> npc_instance_capacity_;
     size_t npc_dynamic_start_ = 0;
     std::vector<uint8_t> npc_instance_visible_;
+    std::vector<std::pair<bool, Mat4>> npc_carry_;
     size_t npc_vertex_bytes_ = 0;
     // Character lighting: the baked-irradiance probe grid, one light per NPC
     // instance and one for Alice/the outfit.

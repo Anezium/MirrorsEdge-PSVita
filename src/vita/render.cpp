@@ -2540,6 +2540,7 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
                   unsigned(tex_bytes));
     if (log) log(line);
     npc_lights_.assign(npc_instance_vertices_.size(), CharacterLight{});
+    npc_carry_.assign(npc_instance_vertices_.size(), {});
     npc_lights_ready_.assign(npc_instance_vertices_.size(), 0);
     return true;
 }
@@ -2564,6 +2565,12 @@ void Renderer::set_npc_visible(const std::vector<uint8_t>& visible) {
     npc_instance_visible_.assign(npc_instance_vertices_.size(), 0);
     const size_t n = std::min(visible.size(), npc_instance_visible_.size());
     for (size_t i = 0; i < n; ++i) npc_instance_visible_[i] = visible[i] ? 1 : 0;
+}
+
+void Renderer::set_npc_carry(size_t instance, const Mat4* carry) {
+    if (instance >= npc_carry_.size()) return;
+    npc_carry_[instance].first = carry != nullptr;
+    if (carry) npc_carry_[instance].second = *carry;
 }
 
 void Renderer::collect_presents() {
@@ -4196,6 +4203,19 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const CharacterLight& light =
                 instance < npc_lights_.size() ? npc_lights_[instance] : character_light_;
             sceGxmSetVertexStream(context_, 0, npc_instance_vertices_[instance]);
+            float moved[16];
+            const float* view = wvp;
+            Camera eye = camera;
+            if (npc_carry_[instance].first) {
+                // The vertices are where the skin was made: bring the picture and the eye there.
+                const float* c = npc_carry_[instance].second.m;
+                scene_matrix_multiply(wvp, c, moved);
+                view = moved;
+                const float d[] = {camera.x - c[12], camera.y - c[13], camera.z - c[14]};
+                eye.x = c[0] * d[0] + c[1] * d[1] + c[2] * d[2];
+                eye.y = c[4] * d[0] + c[5] * d[1] + c[6] * d[2];
+                eye.z = c[8] * d[0] + c[9] * d[1] + c[10] * d[2];
+            }
             for (int pass = 0; pass < 2; ++pass) {
                 for (const AliceSection& section : nm.sections) {
                     const AliceMaterial* material = nullptr;
@@ -4211,7 +4231,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                         slot = nm.material_texture[size_t(section.material)];
 #ifdef ME_VITA
                     if (flags & (kMeAircraftGlass | kMeRotorPan | kMeRotorSpin)) {
-                        if (bind_aircraft_surface(flags, slot, wvp, camera)) {
+                        if (bind_aircraft_surface(flags, slot, view, eye)) {
                             sceGxmSetCullMode(context_, character_cull(flags));
                             sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                                        nm.indices + section.first_index, section.index_count);
@@ -4221,7 +4241,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                         continue;
                     }
 #endif
-                    set_character_uniforms(wvp, light);
+                    set_character_uniforms(view, light);
                     unsigned sampler = char_light_ ? char_texture_unit_ : texture_unit_;
 #ifdef ME_VITA
                     const bool shadow = translucent && section.material == nm.eye_shadow;

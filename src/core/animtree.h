@@ -219,6 +219,8 @@ void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& o
 // Decode once, sharing the tree cache even if no live component exists yet.
 // The pointer expires when its level or the linker's cache is released.
 const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh);
+// The frame in which a mesh was imported (Origin and RotOrigin), without its vertices.
+bool animtree_mesh_import(Linker& lk, Object* mesh, Vec3* origin, Rot3* rotation);
 void animtree_bind_blade_probe(Linker& lk, Object* component);
 // Diagnostics for the unit tests: the tree runtimes `world` owns, and the
 // linker itself when it holds a decoded cache (null when it holds none).

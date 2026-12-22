@@ -13,10 +13,11 @@ struct MeAircraftSurface {
     Mat4 glass_bone;
     std::array<float, 4> tail{}, main{};
 
-    void update(double seconds) {
+    // The coordinates of the main rotor turn at the Speed of its material.
+    void update(double seconds, double speed) {
         const double u = -.5 * seconds;
         tail = {1.f, 0.f, float(u - std::floor(u)), 0.f};
-        main = {float(std::cos(3. * seconds)), float(std::sin(3. * seconds)), 0.f, 0.f};
+        main = {float(std::cos(speed * seconds)), float(std::sin(speed * seconds)), 0.f, 0.f};
     }
 };
 

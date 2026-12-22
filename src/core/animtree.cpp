@@ -311,6 +311,8 @@ struct MeshEntry {
 };
 
 struct SocketSkeleton {
+    Vec3 origin{};
+    Rot3 rotation{};
     std::vector<BoneXform> bind_pose;
     std::map<std::string,size_t> bones;
     struct Socket { size_t bone; BoneXform relative; };
@@ -5411,6 +5413,8 @@ const SocketSkeleton* particle_socket_skeleton(Linker& lk, Object* mesh) {
     else if (anim.lk && load_skeletal_bind_pose(*anim.lk,mesh,&skeleton,nullptr)) source = &skeleton;
     if (!source) return &result;
 
+    result.origin = source->mesh_origin;
+    result.rotation = {source->rot_origin[0], source->rot_origin[1], source->rot_origin[2]};
     skel_bind_world(*source,&result.bind_pose);
     for (size_t i = 0; i < source->bones.size(); ++i)
         result.bones.emplace(source->bones[i].name,i);
@@ -5443,6 +5447,15 @@ const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh) {
     MeshEntry* entry = nullptr;
     if (!apt::is_a(mesh, "SkeletalMesh") || !ensure_mesh(cache(lk), mesh, &entry)) return nullptr;
     return &entry->mesh;
+}
+
+bool animtree_mesh_import(Linker& lk, Object* mesh, Vec3* origin, Rot3* rotation) {
+    if (!apt::is_a(mesh, "SkeletalMesh")) return false;
+    const auto& skeleton = *particle_socket_skeleton(lk, mesh);
+    if (skeleton.bind_pose.empty()) return false;
+    *origin = skeleton.origin;
+    *rotation = skeleton.rotation;
+    return true;
 }
 
 void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects) {
