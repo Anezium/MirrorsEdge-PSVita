@@ -146,10 +146,34 @@ struct Cook {
     TerrainInput terrain;
 };
 
+// All resident geometries share one table. The level slot is valid only
+// within the current set of trace windows, like the projection pointers.
+// Like the trace windows, only the simulation thread may access this cache.
+struct SweepMemo {
+    struct Key {
+        Vec3 start, dir, extent;
+        float min_z, best;
+        uint32_t best_rank, instance, eligible, mode, level;
+    };
+    static_assert(sizeof(Key) == 16 * sizeof(uint32_t), "compare exact query bits without padding");
+    struct Entry {
+        Key key{};
+        uint32_t rank = UINT32_MAX;
+        float time, depth;
+        Vec3 normal;
+        int32_t triangle, ordinal;
+        CollisionSource source;
+    };
+    std::array<Entry, 512> slots{};
+};
+static_assert(sizeof(SweepMemo) <= 56 * 1024, "one sweep table per collision world");
+
 // Scratch for short movement sweeps in a single LevelCollisionWorld.
 // Only immutable cooked placements are keys. Dropping or replacing any
 // resident geometry invalidates the entire table before reuse.
 struct ProjectionCache {
+    uint32_t level = 0;
+    std::unique_ptr<SweepMemo> sweeps;
     struct Bounds {
         const Instance* instance = nullptr;
         const Box* local = nullptr;

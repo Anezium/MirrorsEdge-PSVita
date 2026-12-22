@@ -1,5 +1,6 @@
 // Skeletal mesh decoder: see skelmesh.h for the serialised layout and
 // docs/SKELETAL.md for the inventory and the visual check.
+#include "frame_timers.h"
 #include "core/skelmesh.h"
 
 #include <algorithm>
@@ -865,6 +866,7 @@ static void mark_root_motion_bone(const Object* mesh, SkelMesh* out) {
 
 static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string* error,
                            bool bones_only, SkelPlatform platform) {
+    perf::FrameTimer timer(&perf::FrameTimers::mesh);
     out->ok = false;
     if (!mesh || !mesh->package || mesh->export_index < 0) {
         out->error = "not a package export";

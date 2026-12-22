@@ -3,6 +3,8 @@
 // the volume pass (ActorEnteredVolume/ActorLeavingVolume/PhysicsVolumeChange),
 // the blocking-actor sweep and the actor part of Trace/TraceActors.
 // Packages are hand-built (tests/unit/pkg_builder.h); no game data is read.
+#include <algorithm>
+#include <random>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -206,6 +208,13 @@ void log_event(const char* what, Object* self, Object* other) {
                         (other ? names().str(other->name) : "-"));
 }
 
+void n_veto(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    g_last_other = vm.get_object(f);
+    vm.finish(f);
+    vm.world->set_vec(self, "Location", {123.f, 0.f, 0.f});
+    if (result) put_bool(result, true);
+}
+
 void n_touch(Vm& vm, Frame& f, Object* self, uint8_t*) {
     g_last_other = vm.get_object(f);
     vm.get_object(f);
@@ -273,14 +282,12 @@ struct Synth {
             level_pawns_only_trigger = 0, level_brush_stream = 0, level_interp_actor = 0,
             level_kactor = 0, level_kasset = 0;
 
-    Synth() {
+    explicit Synth(bool bare = false) {
         const int32_t core_obj = eng.imp("Core", "Class", "Object");
         vec = eng.add_struct("Vector", {eng.floatp, eng.floatp, eng.floatp});
         rot = eng.add_struct("Rotator", {eng.intp, eng.intp, eng.intp});
         touch_inner = eng.add_prop(0, "TouchingInner", eng.objp);
-        actor = eng.add_class(
-            "Actor", core_obj,
-            {
+        std::vector<PropSpec> fields{
                 {"Location", eng.structp, 0, vec},
                 {"Rotation", eng.structp, 0, rot},
                 {"Velocity", eng.structp, 0, vec},
@@ -310,8 +317,12 @@ struct Synth {
                 {"Player", eng.objp},
                 {"Floor", eng.structp, 0, vec},
                 {"Base", eng.objp},
-            },
+            };
+        if (bare) fields.erase(std::remove_if(fields.begin(), fields.end(), [](const PropSpec& x) {
+            std::string n = x.name; return n == "CollisionRadius" || n == "CollisionHeight" || n == "Brush"; }), fields.end());
+        actor = eng.add_class("Actor", core_obj, fields,
             {
+                {"EncroachingOn", {{"Other", eng.objp, PARM}, {"ReturnValue", eng.boolp, RET}}},
                 {"Touch", {{"Other", eng.objp, PARM}, {"OtherComp", eng.compp, PARM},
                            {"HitLocation", eng.structp, PARM, vec}, {"HitNormal", eng.structp, PARM, vec}}},
                 {"UnTouch", {{"Other", eng.objp, PARM}, {"OtherComp", eng.compp, PARM},
@@ -327,7 +338,13 @@ struct Synth {
         // The Touching array's inner property is declared above.
         pawn = eng.add_class("Pawn", actor, {}, {});
         trigger = eng.add_class("Trigger", actor, {}, {});
-        volume = eng.add_class("Volume", actor, {},
+        if (bare) {
+            eng.add_class("Sized", actor, {{"CollisionRadius", eng.floatp}, {"CollisionHeight", eng.floatp}}, {});
+            eng.add_class("StaticMeshComponent", core_obj, {{"StaticMesh", eng.objp}}, {});
+            eng.add_class("BoxComponent", core_obj, {{"BoxExtent", eng.structp, 0, vec}}, {});
+            eng.add_class("SkeletalMeshComponent", core_obj, {{"X", eng.floatp}}, {});
+        }
+        volume = eng.add_class("Volume", actor, bare ? std::vector<PropSpec>{{"Brush", eng.objp}} : std::vector<PropSpec>{},
                                {{"ActorEnteredVolume", {{"Other", eng.objp, PARM}}},
                                 {"ActorLeavingVolume", {{"Other", eng.objp, PARM}}}});
         trigger_volume = eng.add_class("TriggerVolume", volume, {}, {});
@@ -395,7 +412,7 @@ struct Fixture {
     InstanceStats inst;
     bool ok = false;
 
-    Fixture() {
+    explicit Fixture(bool bare = false) : s(bare) {
         lk.add_package(Package::load("Engine", s.eng.b.build(), nullptr));
         lk.add_package(Package::load("Chapter1_L1_P", s.level.b.build(), nullptr));
         lk.link();
@@ -405,6 +422,7 @@ struct Fixture {
         world = std::make_unique<World>(lk, vm);
         world->register_natives();
         register_engine_actor_natives(vm, *world);
+        vm.register_native("Engine.Actor.EncroachingOn", n_veto);
         vm.register_native("Engine.Actor.Touch", n_touch);
         vm.register_native("Engine.Actor.UnTouch", n_untouch);
         vm.register_native("Engine.Actor.PostTouch", n_post_touch);
@@ -590,6 +608,55 @@ TEST(actor_volume_enter_leave_and_physics_volume) {
     current = nullptr;
     if (pp) std::memcpy(&current, pawn->props + pp->offset, sizeof current);
     CHECK(current == nullptr);
+}
+
+TEST(actor_collision_destination_callbacks_keep_snapshot_order) {
+    for (bool full : {false, true}) {
+        teleport_full = full;
+        Fixture f;
+        CHECK(f.ok);
+        auto& w = *f.world;
+        w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+        reset_counters();
+        auto* pawn = f.by_name("ThePawn");
+        auto spawn = [&] {
+            auto* a = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {}, {}, {}, nullptr, nullptr);
+            f.component(a, 20.f, 20.f);
+            put_bool(a, "bCollideActors", true);
+            return a;
+        };
+        f.component(pawn, 20.f, 20.f);
+        put_bool(pawn, "bCollideActors", true);
+        auto* first = spawn();
+        auto* removed = spawn();
+        auto* later = spawn();
+        put_vec(later, "Location", {500.f, 0.f, 0.f});
+        put_bool(later, "bCollideActors", false);
+        std::vector<Object*> seen;
+        Object* added = nullptr;
+        g_touch_hook = [&](Object* self, Object* other) {
+            if (self != pawn) return;
+            seen.push_back(other);
+            if (other != first) return;
+            put_vec(later, "Location", {});
+            put_bool(later, "bCollideActors", true);
+            w.destroy(removed);
+            added = spawn();
+        };
+        actor_refresh_destination_touches(w, pawn);
+        g_touch_hook = nullptr;
+        CHECK(added && seen == std::vector<Object*>({first, later}));
+        put_vec(later, "Location", {500.f, 0.f, 0.f});
+        actor_refresh_destination_touches(w, pawn);
+        CHECK_EQ(array_count(later, "Touching"), 0);
+        CHECK_EQ(array_count(added, "Touching"), 1);
+        put_bool(pawn, "bBlockActors", true);
+        put_bool(first, "bBlockActors", true);
+        CHECK(actor_destination_encroached(w, pawn, {}));
+        CHECK(g_last_other == first);
+        CHECK_EQ(get_vec(pawn, "Location").x, 0.f);
+    }
+    teleport_full = false;
 }
 
 TEST(actor_collision_destination_contact_resamples_live_cylinder) {
@@ -1050,6 +1117,24 @@ TEST(actor_collision_template_remaps_shared_components_and_self_references) {
     std::memcpy(refs, cloned.data, sizeof refs);
     CHECK(refs[0] == copy && refs[1] == instance && !refs[2]);
     CHECK(w.get_object(model, "CollisionComponent") == child);
+
+    // The second instance has another length and a child reachable only
+    // through the array. Preserve both the alias and the original template.
+    auto* sibling = f.component(model, 7.f, 14.f);
+    array_resize(items, 2, sizeof(Object*));
+    Object* pair[] = {child, sibling};
+    std::memcpy(items.data, pair, sizeof pair);
+    auto* next = w.new_subobject(model->cls, nullptr, model);
+    w.instance_template_children(next, model);
+    const auto& changed = *reinterpret_cast<ScriptArray*>(next->props + touching->offset);
+    CHECK_EQ(changed.num, 2);
+    if (changed.num != 2) return;
+    std::memcpy(pair, changed.data, sizeof pair);
+    CHECK(pair[0] && pair[1]);
+    if (!pair[0] || !pair[1]) return;
+    CHECK(pair[0] != copy && pair[0] != child && pair[0]->outer == next);
+    CHECK(pair[1] != sibling && pair[1] == w.get_object(next, "CollisionComponent"));
+    CHECK(pair[0] != pair[1] && pair[0]->name == child->name && pair[1]->name == sibling->name);
 }
 
 TEST(actor_collision_append_preserves_class_cursor_and_idle_lifespan) {
@@ -1893,4 +1978,156 @@ TEST(actor_collision_parent_pose_remap) {
     CHECK(!matrices.get(1, result));
     CHECK(!matrices.get(2, result));
     CHECK(!matrices.get(3, result));
+}
+
+namespace {
+std::function<bool(Object*, Object*)> g_encroach_hook;
+void n_encroach_hook(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    auto* o = vm.get_object(f);
+    vm.finish(f);
+    const bool v = g_encroach_hook && g_encroach_hook(self, o);
+    if (result) amr::put_bool(result, v);
+}
+} // namespace
+TEST(actor_collision_destination_randomized_callbacks) {
+    size_t total = 0, vetoes = 0;
+    for (int bare = 0; bare < 2; ++bare)
+        for (uint32_t seed = 1; seed <= 400; ++seed) {
+            std::vector<std::string> logs[2];
+            for (int full = 0; full < 2; ++full) {
+                teleport_full = full;
+                Fixture f(bare);
+                CHECK(f.ok);
+                f.world->configure_touch_broadphase(TouchBroadphaseMode::Check);
+                f.vm.register_native("Engine.Actor.EncroachingOn", n_encroach_hook);
+                auto& w = *f.world;
+                reset_counters();
+                auto& log = logs[full];
+                std::mt19937 rng(seed);
+                auto pick = [&](int n) { return int(rng() % uint32_t(n)); };
+                std::map<Object*, int> id;
+                auto put_obj = [&](Object* o, const char* n, Object* v) { w.set_object(o, n, v); };
+                auto* model = f.lk.find("Chapter1_L1_P.TestBrush");
+                auto comp = [&](Object* a) {
+                    static const char* kinds[] = {"Engine.CylinderComponent", "Engine.StaticMeshComponent",
+                                                  "Engine.BoxComponent", "Engine.SkeletalMeshComponent",
+                                                  "Engine.BrushComponent"};
+                    int k = pick(6);
+                    Class* c = k < 5 ? f.lk.find_class(kinds[k]) : nullptr;
+                    Object* o = c ? f.vm.new_object(c, a, Name{}) : nullptr;
+                    if (o) {
+                        put_float(o, "CollisionRadius", pick(5) ? 20.f + pick(30) : 0.f);
+                        put_float(o, "CollisionHeight", 20.f + pick(30));
+                        put_vec(o, "BoxExtent", {20.f + pick(30), 20.f, pick(6) ? 30.f : 0.f});
+                        if (pick(4)) put_obj(o, "Brush", model);
+                    }
+                    put_obj(a, "CollisionComponent", o);
+                };
+                auto mutate = [&](Object* a) {
+                    put_vec(a, "Location", {float(pick(200) - 100), float(pick(200) - 100), float(pick(60))});
+                    put_bool(a, "bCollideActors", pick(5) != 0);
+                    put_bool(a, "bBlockActors", pick(2) != 0);
+                    put_bool(a, "bWorldGeometry", pick(8) == 0);
+                    put_float(a, "CollisionRadius", pick(3) ? 0.f : 25.f);
+                    put_float(a, "CollisionHeight", pick(3) ? 0.f : 25.f);
+                    if (pick(3) == 0) put_obj(a, "Brush", pick(2) ? model : nullptr);
+                };
+                static const char* types[] = {"Engine.Trigger",
+                                              "Engine.Pawn",
+                                              "Engine.TriggerVolume",
+                                              "Engine.PhysicsVolume",
+                                              "Engine.InterpActor",
+                                              "Engine.KActor",
+                                              "Engine.LevelStreamingVolume",
+                                              "Engine.Sized",
+                                              "Engine.Trigger_PawnsOnly"};
+                auto spawn = [&] {
+                    Class* c = f.lk.find_class(types[pick(9)]);
+                    if (!c) c = f.lk.find_class("Engine.Trigger");
+                    auto* a = w.spawn(c, nullptr, {}, {}, {}, nullptr, nullptr);
+                    if (!a) return a;
+                    id[a] = int(id.size());
+                    comp(a);
+                    mutate(a);
+                    return a;
+                };
+                for (auto* a : w.actors())
+                    if (a) {
+                        id[a] = int(id.size());
+                        if (pick(2)) {
+                            comp(a);
+                            mutate(a);
+                        }
+                    }
+                auto* pawn = f.by_name("ThePawn");
+                f.component(pawn, 34.f, 40.f);
+                put_bool(pawn, "bCollideActors", true);
+                for (int i = 0; i < 25; ++i)
+                    spawn();
+                int budget = 40;
+                auto disturb = [&](const char* what, Object* self, Object* other) {
+                    log.push_back(std::string(what) + " " + std::to_string(id[self]) + " " +
+                                  std::to_string(id[other]));
+                    if (budget-- <= 0) return;
+                    for (int n = pick(4); n-- > 0;) {
+                        const auto list = w.actors();
+                        auto* a = list[size_t(pick(int(list.size())))];
+                        if (!a || !w.is_live(a)) continue;
+                        switch (pick(7)) {
+                        case 0:
+                            spawn();
+                            break;
+                        case 1:
+                            if (a != pawn) w.destroy(a);
+                            break;
+                        case 2:
+                            comp(a);
+                            break;
+                        case 3:
+                            put_bool(a, "bCollideActors", pick(2));
+                            break;
+                        case 4:
+                            if (a != pawn) put_obj(a, "Base", pick(2) ? pawn : nullptr);
+                            break;
+                        default:
+                            mutate(a);
+                            break;
+                        }
+                    }
+                };
+                g_touch_hook = [&](Object* s, Object* o) { disturb("t", s, o); };
+                g_encroach_hook = [&](Object* s, Object* o) {
+                    disturb("e", s, o);
+                    bool v = pick(5) == 0;
+                    vetoes += v;
+                    return v;
+                };
+                for (int step = 0; step < 6; ++step) {
+                    if (!w.is_live(pawn)) break;
+                    Vec3 to{float(pick(120) - 60), float(pick(120) - 60), float(pick(40))};
+                    put_bool(pawn, "bBlockActors", pick(3) != 0);
+                    const bool stop = actor_destination_encroached(w, pawn, to);
+                    log.push_back("r" + std::to_string(stop));
+                    if (pick(4) == 0) f.component(pawn, 34.f, pick(3) ? 40.f : 0.f);
+                    if (!stop) put_vec(pawn, "Location", to);
+                    actor_refresh_destination_touches(w, pawn);
+                    std::string touching = "T";
+                    for (auto* a : w.actors())
+                        if (a) touching += " " + std::to_string(array_count(a, "Touching"));
+                    log.push_back(touching + " u" + std::to_string(g_untouch) + " n" +
+                                  std::to_string(g_entered) + " l" + std::to_string(g_left));
+                }
+                log.push_back("rng " + std::to_string(rng()));
+                g_touch_hook = nullptr;
+                g_encroach_hook = nullptr;
+                total += log.size();
+            }
+            if (logs[0] != logs[1]) {
+                std::printf("    seed %u bare %d differs\n", seed, bare);
+            }
+            CHECK(logs[0] == logs[1]);
+        }
+    teleport_full = false;
+    CHECK(vetoes > 0);
+    std::printf("    log lines %zu vetoes %zu\n", total, vetoes);
 }

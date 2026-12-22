@@ -661,45 +661,91 @@ namespace {
 // Animation graph templates contain large arrays of scalars and vectors.
 // Only object/component slots participate in instancing. Keep the exact
 // depth-first property order (including cycles through already cloned nodes).
-template<class Remap>
-void remap_template_field(const Property* p, uint8_t* value, Remap& remap) {
-    if (p->pk != PropKind::Object && p->pk != PropKind::Component &&
-        p->pk != PropKind::Struct && p->pk != PropKind::Array) return;
-    const int stride = p->array_dim > 1 ? prop_element_stride(p) : 0;
-    for (int i = 0; i < p->array_dim; ++i, value += stride) {
-        if (p->pk == PropKind::Struct) {
-            auto* type = static_cast<ScriptStruct*>(prop_struct_type(p));
-            if (type && !type->trivial_copy)
-                for (auto* field : type->all_props)
-                    remap_template_field(field, value + field->offset, remap);
-        } else if (p->pk == PropKind::Array) {
-            auto* inner = prop_inner(p);
-            if (!inner || (inner->pk != PropKind::Object && inner->pk != PropKind::Component &&
-                           inner->pk != PropKind::Array && inner->pk != PropKind::Struct)) continue;
-            const auto& array = *reinterpret_cast<const ScriptArray*>(value);
-            const int step = prop_element_stride(inner);
-            if (step > 0)
-                for (int j = 0; j < array.num; ++j)
-                    remap_template_field(inner, static_cast<uint8_t*>(array.data) + size_t(j) * step, remap);
-        } else {
-            Object* original;
-            std::memcpy(&original, value, sizeof original);
-            if (!original) continue;
-            Object* copy = remap(remap, original);
-            if (copy != original) std::memcpy(value, &copy, sizeof copy);
+// Flatten fixed offsets only. A dynamic array keeps its element descriptor
+// and is traversed from the current instance at the point it occurs.
+struct TemplateSlots {
+    struct Slot {
+        size_t offset;
+        const Property* element;
+        int stride;
+    };
+    using List = std::vector<Slot>;
+    uint32_t owner = 0;
+    uint64_t revision = 0;
+    std::unordered_map<const Struct*, List> layouts;
+    std::unordered_map<const Property*, List> elements;
+
+    void append(List& slots, const Property* p, size_t offset) {
+        if (p->pk != PropKind::Object && p->pk != PropKind::Component &&
+            p->pk != PropKind::Struct && p->pk != PropKind::Array) return;
+        const int stride = p->array_dim > 1 ? prop_element_stride(p) : 0;
+        for (int i = 0; i < p->array_dim; ++i, offset += stride) {
+            if (p->pk == PropKind::Object || p->pk == PropKind::Component) {
+                slots.push_back({offset, nullptr, 0});
+            } else if (p->pk == PropKind::Struct) {
+                auto* type = static_cast<ScriptStruct*>(prop_struct_type(p));
+                if (type && !type->trivial_copy)
+                    for (const auto& field : layout(type))
+                        slots.push_back({offset + field.offset, field.element, field.stride});
+            } else if (p->pk == PropKind::Array) {
+                auto* inner = prop_inner(p);
+                if (!inner || (inner->pk != PropKind::Object && inner->pk != PropKind::Component &&
+                               inner->pk != PropKind::Array && inner->pk != PropKind::Struct)) continue;
+                const int step = prop_element_stride(inner);
+                if (step > 0) slots.push_back({offset, inner, step});
+            }
         }
     }
-}
+
+    const List& layout(const Struct* type) {
+        auto [it, fresh] = layouts.try_emplace(type);
+        auto& slots = it->second;  // References survive nested map insertions.
+        if (fresh)
+            for (auto* field : type->all_props) append(slots, field, field->offset);
+        return slots;
+    }
+
+    template<class Remap>
+    void visit(const List& slots, uint8_t* base, Remap& remap) {
+        for (const auto& slot : slots) {
+            auto* value = base + slot.offset;
+            if (slot.element) {
+                const auto& array = *reinterpret_cast<const ScriptArray*>(value);
+                if (array.num <= 0) continue;
+                auto [it, fresh] = elements.try_emplace(slot.element);
+                auto& nested = it->second;
+                if (fresh) append(nested, slot.element, 0);
+                if (!nested.empty())
+                    for (int j = 0; j < array.num; ++j)
+                        visit(nested, static_cast<uint8_t*>(array.data) + size_t(j) * slot.stride, remap);
+            } else {
+                Object* original;
+                std::memcpy(&original, value, sizeof original);
+                if (!original) continue;
+                Object* copy = remap(remap, original);
+                if (copy != original) std::memcpy(value, &copy, sizeof copy);
+            }
+        }
+    }
+};
 }  // namespace
 
 void World::instance_template_children(Object* instance, Object* model, const Class* child_class) {
     if (!instance || !model) return;
     std::unordered_map<Object*, Object*> instances;
     for (Object* base = model; base && instances.emplace(base, instance).second; base = base->archetype) {}
-    auto visit = [](Object* object, auto& remap) {
+    // Only immutable descriptors cross calls. Drop all of them before
+    // touching a different world or a changed set of linked packages.
+    static thread_local TemplateSlots slots;
+    if (slots.owner != generation_ || slots.revision != lk_.binding_revision()) {
+        slots.layouts.clear();
+        slots.elements.clear();
+        slots.owner = generation_;
+        slots.revision = lk_.binding_revision();
+    }
+    auto visit = [&](Object* object, auto& remap) {
         if (object->cls && object->props)
-            for (auto* field : object->cls->all_props)
-                remap_template_field(field, object->props + field->offset, remap);
+            slots.visit(slots.layout(object->cls), object->props, remap);
     };
     auto remap = [&](auto& self, Object* ref) -> Object* {
         if (auto it = instances.find(ref); it != instances.end()) return it->second;

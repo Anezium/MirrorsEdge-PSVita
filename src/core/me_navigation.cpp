@@ -1,4 +1,6 @@
+#include "frame_timers.h"
 #include "me_navigation.h"
+#include "me_path_fields.h"
 
 #include "actor_collision.h"
 #include "linker.h"
@@ -169,13 +171,16 @@ Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start) {
     struct Candidate { Object* point; int distance_sq; };
     std::array<Candidate, 32> nearest;
     size_t count = 0;
+    path::Rows<path::Nearby> rows(me_path_slow);
+    const path::Nearby* row;
     for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;
-         node = w.get_object(node, "nextNavigationPoint")) {
-        const Vec3 n = w.get_vec(node, "Location");
+         node = row->next.link(w, node)) {
+        row = &rows(node);
+        const Vec3 n = row->position.location(w, node);
         const float dx = n.x-loc.x, dy = n.y-loc.y, dz = n.z-loc.z;
         const float d2 = dx*dx + dy*dy + dz*dz;
-        if (!(d2 <= 1200.f * 1200.f) || !w.is_live(node) || w.get_bool(node, "bBlocked") ||
-            (start && w.get_bool(node, "bDestinationOnly"))) continue;
+        if (!(d2 <= 1200.f * 1200.f) || !w.is_live(node) || row->blocked.flag(w, node) ||
+            (start && row->destination_only.flag(w, node))) continue;
         // Stationary spawns on a PathNode share its XY but differ in
         // centre height by the difference in the two capsule heights.
         if (slow && dx*dx + dy*dy <= shape.half_extent.x * shape.half_extent.x &&
@@ -215,14 +220,19 @@ float planar_sq(Vec3 a, Vec3 b) {
 // Walking branch of pointReachable. Keep every sweep on a temporary
 // position. A path query must not move the pawn, change Base, or fire Touch.
 bool can_walk_to(World& w, Object* controller, Object* pawn, Vec3 goal) {
+    perf::FrameTimer timer(&perf::FrameTimers::walk);
     const Vec3 size = actor_shape(w, pawn).half_extent;
     const float step = w.get_float(pawn, "MaxStepHeight");
     const float floor_z = w.get_float(pawn, "WalkableFloorZ");
     if (size.x <= 0.f || size.z <= 0.f || step <= 0.f) return false;
     Vec3 pos = w.get_vec(pawn, "Location");
     SweepHit hit;
+    // No script or motion between these probes. A later call gets a new batch.
+    me_trace::WalkBlockers blockers;
+    const uint64_t batch = me_path_slow ? 0 : collision_world()->next_sweep_batch();
     auto sweep = [&](Vec3 to) {
-        const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit);
+        const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, false, false,
+                                                    SweepContact::Any, batch, me_path_slow ? nullptr : &blockers);
         pos = blocked ? hit.location : to;
         return blocked;
     };

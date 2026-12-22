@@ -950,6 +950,33 @@ TEST(me_sp01_vita_zone_swap_contract_is_closed_without_story) {
     CHECK(!session.telemetry().pending_zone_swap);
 }
 
+TEST(me_sp01_vita_warms_factory_meshes) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("Rooftop_Action", why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto& lk = w.linker();
+    const auto slots = lk.objects().size();
+    const auto actors = w.actors();
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    CHECK_EQ(lk.objects().size(), slots);
+    CHECK(w.actors() == actors);
+    const auto loaded = animtree_asset_memory(lk).mesh.decoded;
+    CHECK(animtree_cached_mesh(lk, lk.find("CH_TKY_Cop_Patrol.SK_TKY_Cop_Patrol")));
+    CHECK_EQ(animtree_asset_memory(lk).mesh.decoded, loaded);
+}
+
 TEST(me_sp01_vita_adapter_boots_edge_start_on_host) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
