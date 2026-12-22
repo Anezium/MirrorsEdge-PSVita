@@ -574,6 +574,19 @@ void batch_case(BatchCase mode) try {
             CHECK(stream.navigation(first).expired());
             CHECK(!prepares && !finishes);
         };
+        // A cap larger than the entire package cannot override a short deadline.
+        stream.set_slice_units(1u << 20);
+        stream.set_slice_time(1);
+        CHECK(stream.request(first, true));
+        stream.tick(++frame);
+        private_state();
+        CHECK(!gate.entries().empty() && !gate.entries().begin()->second.game_ready);
+        CHECK_EQ(stream.slice_units(), 1u << 20);
+        CHECK(stream.release_request(first));
+        stream.tick(++frame);
+        CHECK(gate.entries().empty());
+        stream.set_slice_units(211);
+        stream.set_slice_time(0);
         // Restart independently at every private pass, including the wait
         // after game readiness. No worker timing is required in this fixture.
         for (const char* phase : {"read_names", "shells", "outers", "paths", "imports", "classes",

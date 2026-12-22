@@ -255,6 +255,8 @@ public:
     void set_arrival_hooks(ArrivalHooks hooks) { arrivals_ = std::move(hooks); }
     // Zero retains the synchronous story transaction, including checkpoint setup.
     void set_slice_units(unsigned units) { slice_units_ = units; }
+    unsigned slice_units() const { return slice_units_; }
+    void set_slice_time(unsigned microseconds) { slice_us_ = microseconds; }
     bool sliced() const { return slice_units_ && arrivals_.prepare && stock_kismet_actions_; }
     // Bind the display's chapter gate before the first live demand. A host
     // without scenery uses the same protocol with immediate display readiness.
@@ -344,7 +346,7 @@ private:
         std::unique_ptr<Package> package;
     };
     ArrivalHooks arrivals_;
-    unsigned slice_units_ = 0;
+    unsigned slice_units_ = 0, slice_us_ = 0;
     StreamVisits visits_;
     struct Slice;
     std::unique_ptr<Slice> slice_;
@@ -357,7 +359,7 @@ private:
     void update_slice(std::vector<StreamingState::Action>& actions);
     void transfer_slice();
     void track_transfer(bool layouts_changed);
-    void publish_slice(unsigned remaining);
+    void publish_slice(unsigned remaining, uint64_t deadline = 0);
     void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
 
     uint64_t arrival_revision_ = 0;

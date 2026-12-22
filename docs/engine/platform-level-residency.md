@@ -250,12 +250,12 @@ claimed pool bytes and heap use. At exit stream_tick lists busy ticks with the w
 whole simulation time and streaming time. Match them to stream slice rows for the records
 processed per phase. A phase nested in a larger timer must not be added again.
 
-The trial uses the positive setting to enable slicing. The initial allowance of 512
-records is independent of the renderer's video memory limit. The console targets the remainder of
-33.333 ms after the preceding tick's non-streaming work and a 3 ms reserve, clamped to 1 to
-18 ms. It converts the target to 512 through 8192 records using measured streaming time.
-Empty polls do not train the estimate. The allowance can double in one tick. This is a soft
-target. A transfer, field link, collision build or actor startup can still run over it. Host
+The positive integer in stream-units.txt caps records per private tick. The console
+also checks the clock every 32 records, every eight during instancing, and between
+publication steps. The time target is the remainder of 33.333 ms after the preceding
+tick's non-streaming work and a 3 ms reserve, clamped to 1 to 18 ms. No minimum
+record count overrides the deadline. The transfer, field link, collision bind and
+actor startup are indivisible and can still exceed either limit. Host
 replays use a fixed allowance for repeatability. The QA file flight.watch identifies the lift
 ride, the two Kismet switch impulses, door opening and Office exit. stream_door reports time
 at the landing until the open action, including authored delays. stream_exit_ready ends on

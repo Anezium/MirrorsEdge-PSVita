@@ -1073,13 +1073,18 @@ void Streaming::transfer_slice() {
     stats_.tags_parsed += job.stats.tags_parsed;
 }
 
+static bool expired(uint64_t deadline) {
+    return deadline && activation_clock() >= deadline;
+}
+
 void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
+    const auto deadline = slice_us_ ? activation_clock() + slice_us_ : 0;
     using Kind = StreamingState::ActionKind;
     if (slice_ && slice_->phase > Slice::Ready) {
         actions.clear();
         visits_.begin_tick();
         if (visits_.eligible()) {
-            publish_slice(slice_units_);
+            publish_slice(slice_units_, deadline);
             visits_.consume();
         }
         return;
@@ -1142,9 +1147,16 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
                 return;
             }
             AsyncPackageLoader::Result read;
-            if (!package_worker_->poll_bodies(name, units, read)) {
-                if (units != slice_units_) log_slice("names", name, slice_units_ - units, start);
-                return;
+            for (;;) {
+                const auto count = deadline ? std::min(units, 32u) : units;
+                auto batch = count;
+                const bool ready = package_worker_->poll_bodies(name, batch, read);
+                units -= count - batch;
+                if (ready) break;
+                if (batch == count || !units || expired(deadline)) {
+                    if (units != slice_units_) log_slice("names", name, slice_units_ - units, start);
+                    return;
+                }
             }
             job.incoming = std::move(read.package);
             job.collision = std::move(read.collision);
@@ -1191,8 +1203,14 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
         auto& pkg = *job.pre.package;
         auto& link = src.links_[0];
         auto& exports = link.exports;
+        unsigned until_check = 0;
         while (units && job.phase < Slice::Ready) {
             const auto phase = job.phase;
+            if (deadline && !until_check) {
+                if (units != slice_units_ && expired(deadline)) break;
+                until_check = phase == Slice::Instantiate ? 8 : 32;
+            }
+            if (deadline) --until_check;
             const size_t count = phase == Slice::Imports ? link.imports.size() : exports.size();
             if (job.cursor == count) {
                 if (phase == Slice::Imports && job.pass < 7 && job.progress) {
@@ -1303,12 +1321,12 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
         package_diagnostics_.push_back(line);
         std::printf("%s\n", line.c_str());
     }
-    if (!units) return;
-    publish_slice(units);
+    if (!units || expired(deadline)) return;
+    publish_slice(units, deadline);
     visits_.consume();
 }
 
-void Streaming::publish_slice(unsigned remaining) {
+void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
     auto& job = *slice_;
     const size_t index = job.index;
     const auto& row = state_.levels()[index];
@@ -1321,6 +1339,7 @@ void Streaming::publish_slice(unsigned remaining) {
     unsigned used = 0;
     auto debit = [&](unsigned count) {
         remaining -= std::min(count, remaining);
+        if (expired(deadline)) remaining = 0;
         used += count;
     };
     if (job.phase == Slice::Ready) {
@@ -1353,7 +1372,7 @@ void Streaming::publish_slice(unsigned remaining) {
                 auto* o = pre.objects[job.cursor++];
                 batch.push_back(o);
                 if (o && o->cls && o->is_a(world_.actor_class())) ++actors;
-            } while (job.cursor < pre.objects.size() && actors < 50 && batch.size() < 256 &&
+            } while (job.cursor < pre.objects.size() && actors < 50 && batch.size() < (deadline ? 32u : 256u) &&
                      batch.size() < remaining);
             world_.capture_level_actor_arrays(batch, !retention_);
             debit(unsigned(batch.size()));

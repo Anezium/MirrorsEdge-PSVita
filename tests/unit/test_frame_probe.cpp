@@ -9,19 +9,16 @@ using namespace amr::vita;
 
 TEST(frame_probe_arrival_budget_leaves_room_and_always_progresses) {
     ArrivalBudget b;
-    for (int i = 0; i < 10; ++i) b.sample(13000, 0, false);
+    b.sample(13000, 0);
     CHECK_EQ(b.target_us, 17333u);
-    CHECK(b.units >= 4096 && b.units <= 8192);
-    b.sample(33000, 20000, true);
+    b.sample(33000, 20000);
     CHECK_EQ(b.target_us, 17333u);
-    b.sample(33000, 1000, false);
+    b.sample(33000, 1000);
     CHECK_EQ(b.target_us, 1000u);
-    CHECK_EQ(b.units, 512u);
-    b.sample(1000000, 900000, true);
-    CHECK_EQ(b.units, 512u);
-    for (int i = 0; i < 30; ++i) b.sample(600, 500, true);
+    b.sample(1000000, 900000);
+    CHECK_EQ(b.target_us, 1000u);
+    b.sample(600, 500);
     CHECK_EQ(b.target_us, 18000u);
-    CHECK_EQ(b.units, 8192u);
 }
 
 TEST(frame_probe_demand_measures_early_late_and_cancelled_loads) {
