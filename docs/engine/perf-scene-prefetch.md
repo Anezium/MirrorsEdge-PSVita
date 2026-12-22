@@ -3,7 +3,7 @@ title: Read the next zone while the current one is played
 kind: perf
 scope: engine
 status: host-proven
-commits: [9b59992e, 45108fc5, 70c6ab87, 0e8a85ec]
+commits: [9b59992e, 45108fc5, 70c6ab87, 0e8a85ec, 7d795aca]
 files: [src/vita/scene_prefetch.h, src/vita/me_main.cpp, src/vita/scene_texture_stream.cpp]
 games: [Mirror's Edge]
 ---
