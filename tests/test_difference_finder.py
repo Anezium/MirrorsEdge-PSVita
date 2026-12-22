@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/difference_finder"))
+import chapter_proof
 import pc_calls
 import pc_states
 import rank
@@ -64,6 +65,44 @@ class Calls(unittest.TestCase):
         out = pc_calls.join(states, {"start": run}, 20)
         self.assertEqual([(r["group"], r["function"], r["per_second"], r["objects"]) for r in out],
                          [("red", "A.lacking", 2, "B"), ("compare", "A.ours", 2, "B"), ("grey", "A.quiet", 0, "")])
+
+
+class Proof(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+
+    def write(self, name, *rows):
+        path = self.dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join("\t".join(r) for r in rows) + "\n", encoding="utf-8")
+        return path
+
+    def test_a_component_of_the_pc_finds_its_materials_in_our_cooked_level(self):
+        self.write("cook/E2/scene/components.tsv", ("draw", "component", "material"), ("0", "A.Level.Actor_1.Mesh_7", "Screens.MI_Fade"), ("1", "A.Level.Actor_2.Mesh_8", "Walls.M_White"))
+        self.write("cook/E2/scene/material-graph.tsv", ("draw", "reflection", "recipe_v1"),
+                   ("0", "0", "graph EmissiveColor: unsupported MaterialExpressionCosine"), ("1", "1", "DiffuseColor: Timer#4=T_Runtime"))
+        survey = self.write("survey.tsv", ("zone", "kind", "object", "reason"), ("SP01b E2", "material", "Walls.M_White", "diagnostic=unrepresentable-UV-or-value"),
+                            ("SP02 A0", "material", "Screens.MI_Fade", "diagnostic=unrepresentable-UV-or-value"))
+        cook = chapter_proof.Cook(self.dir / "cook", survey, "SP01b")
+        row = {"component": "a.level.actor_1.mesh_7", "materials": "-", "radius": "50", "distance": "100"}
+        self.assertEqual(cook.of(row), {"mi_fade"})
+        self.assertEqual((cook.moves, cook.mirrors, set(cook.limits)), ({"mi_fade": "Cosine"}, {"m_white"}, {"m_white"}))
+        self.assertEqual(list(chapter_proof.seen_by(cook, {"v1": [row], "v2": []}, lambda m, r: m & cook.moves.keys())), ["v1"])
+
+    def test_bullets_are_counted_where_the_ammunition_goes_down(self):
+        play = self.write("2026_1_Start/play.csv", ("tick,checkpoint",), ("1,-",), ("2,-",), ("3,Chase",), ("4,Chase",))
+        guard = lambda tick, ammo: ("B", tick, "Bot_0", *["0"] * 18, ammo, "100", "Attack", "-", "-", "-")
+        self.write("2026_1_Start/play.csv.bots", guard("1", "12"), guard("2", "10"), guard("3", "30"), guard("4", "29"))
+        self.assertEqual(chapter_proof.shots([play])[0], {"Start": 2, "Chase": 1})
+
+    def test_the_echo_changes_with_the_volume_of_the_highest_priority(self):
+        head = ("class", "name", "priority", "enabled", "reverb")
+        self.write("M.Office.v00.within.tsv", head, ("TdReverbVolume", "a", "1", "1", "10"), ("TdReverbVolume", "b", "2", "1", "6"), ("BlockingVolume", "c", "9", "1", "-1"))
+        self.write("M.Office.v01.within.tsv", head, ("TdReverbVolume", "b", "2", "1", "6"))
+        self.write("M.Chase.v00.within.tsv", head)
+        self.assertEqual(chapter_proof.echoes(self.dir, ["M.Office.v00", "M.Office.v01", "M.Chase.v00"]), [("Office", "Hallway"), ("Chase", "Default")])
 
 
 class Register(unittest.TestCase):
