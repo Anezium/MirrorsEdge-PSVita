@@ -18,7 +18,9 @@ void me_unlink_navigation(World& w, const std::unordered_set<Object*>& removed);
 
 void me_set_bot_anchor(World& w, Object* pawn, Object* node);
 void me_find_bot_anchor(World& w, Object* controller);
-Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start);
+Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start, float* away = nullptr);
+Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& route);
+bool me_bot_clear_way(World& w, Object* pawn, Vec3 to);
 bool me_inside_path_limits(World& w, Object* limits, Vec3 pos);
 void register_me_path_natives(Vm& vm);
 void me_start_move_toward(Vm& vm, Object* controller, Object* pawn, Object* goal,

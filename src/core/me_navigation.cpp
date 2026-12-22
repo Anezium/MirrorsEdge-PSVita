@@ -231,7 +231,121 @@ void me_set_bot_anchor(World& w, Object* pawn, Object* node) {
 }
 
 namespace {
-bool clear_to_node(Object* pawn, Vec3 from, Vec3 to, float from_height, float to_height) {
+float dot(Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
+Vec3 minus(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 along(Vec3 from, Vec3 dir, float t) { return {from.x + dir.x*t, from.y + dir.y*t, from.z + dir.z*t}; }
+
+// ANavigationPoint::IsUsableAnchorFor and its overrides: never a checkpoint,
+// a cover link, a teleporter or a crowd node, a move node only if skippable.
+bool never_anchor(Object* o) {
+    for (const char* cls : {"TdCheckpoint", "TdPlaceableCheckpoint", "CoverLink", "Teleporter", "TdCrowdPathNode"})
+        if (apt::is_a(o, cls)) return true;
+    return false;
+}
+
+struct AnchorFields : path::Nearby {
+    explicit AnchorFields(Object* o) : Nearby(o), never(o && never_anchor(o)), move(o && apt::is_a(o, "TdMoveNode")) {}
+    bool never, move;
+    path::Field skippable{type, "bIsSkippable"};
+    path::Field flying{type, "bFlyingPreferred"};
+    path::Field source_only{type, "bSourceOnly"};
+    path::Field make_source{type, "bMakeSourceOnly"};
+    path::Field special{type, "bSpecialMove"};
+    const Property* links = apt::find_property(type, "PathList");
+
+    apt::Value paths(Object* node) const {
+        if (!type) return apt::property(node, "PathList");
+        return {links, links && node->props ? node->props + links->offset : nullptr};
+    }
+};
+
+struct Near {
+    Object* node;
+    const AnchorFields* row;
+    Vec3 at;
+    float distance_sq;
+};
+
+// The nodes of the navigation octree (00EC3340) around a pawn. A link can
+// reach him from a node that far away: paths are at most 1200 units long.
+struct Octree {
+    World& w;
+    Object* pawn;
+    Vec3 at, half;
+    path::Rows<AnchorFields> rows{me_path_slow};
+    path::Rows<path::SpecFields> specs{me_path_slow};
+    std::vector<Near> near;
+
+    Octree(World& world, Object* who, Vec3 loc)
+        : w(world), pawn(who), at(loc), half(actor_shape(world, who).half_extent) {
+        for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;) {
+            const auto& row = rows(node);
+            const Vec3 to = row.position.location(w, node), d = minus(to, at);
+            const float d2 = dot(d, d);
+            if (d2 <= 1300.f * 1300.f && w.is_live(node)) near.push_back({node, &row, to, d2});
+            node = row.next.link(w, node);
+        }
+    }
+
+    // 00EAEC30, and 01239F60 for a move node.
+    bool usable(Object* node, const AnchorFields& row) const {
+        if (row.type ? row.never : never_anchor(node)) return false;
+        if (row.type ? row.move : apt::is_a(node, "TdMoveNode")) return row.skippable.flag(w, node);
+        return !row.blocked.flag(w, node) && (!row.flying.flag(w, node) || w.get_bool(pawn, "bCanFly"));
+    }
+    bool from_here(Object* node, const AnchorFields& row, bool start) const {
+        return start ? !row.destination_only.flag(w, node)
+                     : !row.source_only.flag(w, node) && !row.make_source.flag(w, node);
+    }
+
+    // A link enters the octree with a box as wide as itself (00FA1520), once
+    // for both directions, unless its two ends touch. The exact test is
+    // 00FA0820: the pawn against the slab along the line.
+    template<class Visit>
+    void links(Visit visit) {
+        for (size_t i = 0; i < near.size(); ++i) {
+            const auto from = near[i];
+            const auto list = from.row->paths(from.node);
+            for (int k = 0, count = list.array().num; k < count; ++k) {
+                auto* spec = list.element(k).object();
+                if (!spec) continue;
+                const auto& edge = specs(spec);
+                const float radius = float(edge.radius.number(w, spec));
+                const int cooked = edge.distance.number(w, spec);
+                const float reach = float(cooked) + 2.f * (radius + half.x) + half.z;
+                if (from.distance_sq > reach * reach || !edge.octree.flag(w, spec)) continue;
+                auto* to = edge.target(spec);
+                if (!to || to->outer != from.node->outer) continue;
+                const Vec3 end = rows(to).position.location(w, to), way = minus(end, from.at);
+                const Vec3 a = actor_shape(w, from.node).half_extent, b = actor_shape(w, to).half_extent;
+                const float length = std::sqrt(dot(way, way));
+                if (!(length > a.x + b.x)) continue;
+                const Vec3 dir{way.x / length, way.y / length, way.z / length};
+                const float side_x = std::fabs(dir.y * radius), side_y = std::fabs(dir.x * radius);
+                const float height = 2.f * edge.height.number(w, spec);
+                const auto apart = [](float lo, float hi, float c, float h) { return lo > c + h || c - h > hi; };
+                if (apart(std::min(from.at.x, end.x) - side_x, std::max(from.at.x, end.x) + side_x, at.x, half.x) ||
+                    apart(std::min(from.at.y, end.y) - side_y, std::max(from.at.y, end.y) + side_y, at.y, half.y) ||
+                    apart(std::min(from.at.z - a.z, end.z - b.z),
+                          std::max(from.at.z - a.z, end.z - b.z) + height, at.z, half.z)) continue;
+                const float t = dot(minus(at, from.at), dir);
+                const Vec3 foot = along(from.at, dir, t);
+                const float part = cooked ? t * t / (float(cooked) * float(cooked)) : 0.f;
+                const float floor_z = foot.z - (a.z + part * (b.z - a.z));
+                const float x = at.x - foot.x, y = at.y - foot.y, room = radius + half.x;
+                if (apart(floor_z, floor_z + height, at.z, half.z) || x*x + y*y > room * room) continue;
+                if (auto* back = path::reach_spec(to, from.node); back && specs(back).octree.flag(w, back)) {
+                    size_t first = 0;
+                    while (first < near.size() && near[first].node != to) ++first;
+                    if (first < i) continue;  // the other direction holds the place
+                }
+                if (visit(from, spec, edge, to, end, foot)) return;
+            }
+        }
+    }
+};
+
+bool clear_ray(Object* pawn, Vec3 from, Vec3 to) {
     auto* geometry = collision_world();
     if (!geometry) return false;
     ActorLineTrace policy{pawn, ActorTraceTargets::World};
@@ -240,13 +354,14 @@ bool clear_to_node(Object* pawn, Vec3 from, Vec3 to, float from_height, float to
     const auto filter = blocking_volume_trace_filter(pawn, policy.flags);
     query.filter = &filter;
     SweepHit hit;
-    auto clear = [&] {
-        return !geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
-    };
-    if (clear()) return true;
+    return !geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+}
+
+bool clear_to_node(Object* pawn, Vec3 from, Vec3 to, float from_height, float to_height) {
+    if (clear_ray(pawn, from, to)) return true;
     from.z += from_height;
     to.z += to_height;
-    return clear();
+    return clear_ray(pawn, from, to);
 }
 
 }  // namespace
@@ -265,47 +380,101 @@ bool me_inside_path_limits(World& w, Object* limits, Vec3 pos) {
     return dx*dx + dy*dy < radius*radius;
 }
 
-// 011E7F00 requests a start anchor at the pawn's own position. Use the
-// linked nodes for the local-overlap and nearby point portions of 00FB2340.
-// A sight line alone is insufficient to jump the actor across a gap, so
+// 011E91F0. Two rays, one along each side of the pawn.
+bool me_bot_clear_way(World& w, Object* pawn, Vec3 to) {
+    const Vec3 at = w.get_vec(pawn, "Location"), way = minus(to, at);
+    const float length = std::sqrt(dot(way, way)), radius = actor_shape(w, pawn).half_extent.x;
+    const float s = length > 1.e-4f ? radius / length : 0.f;
+    const Vec3 side{way.y * s, -way.x * s, way.z * s};
+    return clear_ray(pawn, minus(at, side), minus(to, side)) &&
+           clear_ray(pawn, along(at, side, 1.f), along(to, side, 1.f));
+}
+
+// Part of 011ECF30: the nearest node of a route at the end of a link he
+// stands on.
+Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& route) {
+    Object* found = nullptr;
+    Octree tree(w, pawn, w.get_vec(pawn, "Location"));
+    tree.links([&](const Near&, Object*, const path::SpecFields&, Object* to, Vec3, Vec3) {
+        for (auto* node : route)
+            if (node == to && !w.get_bool(node, "bNeedsVelocityToTrigger")) found = node;
+        return found != nullptr;
+    });
+    return found;
+}
+
+// 00FB2340. The node of a place: the node he stands on, when he is slow, else
+// the nearer end of a link he stands on, else the nearest node in sight. A
+// sight line alone is insufficient to jump the actor across a gap, so
 // acquisition changes only the anchor and never the pawn transform.
-Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start) {
-    const auto shape = actor_shape(w, pawn);
+Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away) {
+    Octree tree(w, pawn, loc);
     const auto v = w.get_vec(pawn, "Velocity");
-    const bool slow = !start || v.x*v.x + v.y*v.y <= 310.f * 310.f;
-    struct Candidate { Object* point; int distance_sq; };
+    if (away) *away = 0.f;
+    Object* best = nullptr;
+    float closest = INFINITY;
+    if (v.x*v.x + v.y*v.y <= 310.f * 310.f) {
+        for (const auto& n : tree.near) {
+            if (n.distance_sq >= closest) continue;
+            const Vec3 d = minus(n.at, loc), size = actor_shape(w, n.node).half_extent;
+            if (std::fabs(d.x) > size.x + tree.half.x || std::fabs(d.y) > size.y + tree.half.y ||
+                std::fabs(d.z) > size.z + tree.half.z) continue;
+            if (!tree.usable(n.node, *n.row) || !tree.from_here(n.node, *n.row, start)) continue;
+            best = n.node;
+            closest = n.distance_sq;
+        }
+        if (best) return best;
+    }
+    const int flags = path::capabilities(w, pawn), fall = path::fall_speed(w, pawn);
+    tree.links([&](const Near& from, Object* spec, const path::SpecFields& edge, Object* to, Vec3 end, Vec3 foot) {
+        const auto& row = tree.rows(to);
+        if (row.special.flag(w, to) || row.destination_only.flag(w, to) ||
+            edge.radius.number(w, spec) < int(tree.half.x) || edge.height.number(w, spec) < int(tree.half.z) ||
+            (edge.flags.number(w, spec) & ~flags) || edge.landing.number(w, spec) > fall) return false;
+        auto offer = [&](Object* node, const AnchorFields& fields, float d2) {
+            if (!(closest > d2) || (start && !fields.paths(node).array().num) || !clear_ray(pawn, loc, foot)) return;
+            best = node;
+            closest = d2;
+        };
+        const Vec3 d = minus(end, loc);
+        const float to_end = dot(d, d);
+        if (std::fabs(from.at.z - loc.z) < 60.f && to_end > from.distance_sq && tree.usable(from.node, *from.row)) {
+            auto* back = path::reach_spec(to, from.node);
+            if (back && tree.specs(back).octree.flag(w, back)) {
+                offer(from.node, *from.row, from.distance_sq);
+                return false;
+            }
+        }
+        if (std::fabs(d.z) < 60.f && closest > to_end && tree.usable(to, row)) offer(to, row, to_end);
+        return false;
+    });
+    if (best) {
+        if (away) *away = std::sqrt(closest);
+        return best;
+    }
+    struct Candidate { const Near* point; int distance_sq; };
     std::array<Candidate, 32> nearest;
     size_t count = 0;
-    path::Rows<path::Nearby> rows(me_path_slow);
-    const path::Nearby* row;
-    for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;
-         node = row->next.link(w, node)) {
-        row = &rows(node);
-        const Vec3 n = row->position.location(w, node);
-        const float dx = n.x-loc.x, dy = n.y-loc.y, dz = n.z-loc.z;
-        const float d2 = dx*dx + dy*dy + dz*dz;
-        if (!(d2 <= 1200.f * 1200.f) || !w.is_live(node) || row->blocked.flag(w, node) ||
-            (start && row->destination_only.flag(w, node))) continue;
-        // Stationary spawns on a PathNode share its XY but differ in
-        // centre height by the difference in the two capsule heights.
-        if (slow && dx*dx + dy*dy <= shape.half_extent.x * shape.half_extent.x &&
-            std::fabs(dz) <= shape.half_extent.z) return node;
-        const auto dist = int(d2);
+    for (const auto& n : tree.near) {
+        if (!(n.distance_sq <= 1200.f * 1200.f) || !tree.usable(n.node, *n.row) ||
+            !tree.from_here(n.node, *n.row, start)) continue;
+        const auto dist = int(n.distance_sq);
         size_t i = count;
         while (i && dist < nearest[i - 1].distance_sq) {
             if (i < nearest.size()) nearest[i] = nearest[i - 1];
             --i;
         }
         if (i < nearest.size()) {
-            nearest[i] = {node, dist};
+            nearest[i] = {&n, dist};
             if (count < nearest.size()) ++count;
         }
     }
     // 00FB0540 tries the centre ray, then a ray between the two tops.
     for (size_t i = 0; i < count; ++i) {
-        auto* node = nearest[i].point;
-        if (clear_to_node(pawn, loc, w.get_vec(node, "Location"), shape.half_extent.z,
-                          actor_shape(w, node).half_extent.z)) return node;
+        const auto& n = *nearest[i].point;
+        if (!clear_to_node(pawn, loc, n.at, tree.half.z, actor_shape(w, n.node).half_extent.z)) continue;
+        if (away) *away = std::sqrt(n.distance_sq);
+        return n.node;
     }
     return nullptr;
 }
