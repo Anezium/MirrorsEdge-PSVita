@@ -1778,8 +1778,18 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     for (int i = 0; i < 120; ++i) CHECK(session.tick_pad(pad));
     if (!session.load_characters(why) || !session.capture_characters(why)) throw std::runtime_error(why);
     const auto characters = std::filesystem::path(stage) / "scene" / "characters";
-    CHECK_EQ(session.characters().npc_mesh_count(), 6u + std::filesystem::exists(characters / "bag.vsk")
-                                                       + std::filesystem::exists(characters / "pigeon.vsk"));
+    // The other cinematic actors and the flags have their own files, in cast.list.
+    std::set<std::string> cast;
+    std::ifstream list(characters / "cast.list");
+    for (std::string line; std::getline(list, line);) {
+        std::istringstream row(line);
+        std::string level, id, file, mesh, type;
+        for (auto* cell : {&level, &id, &file, &mesh, &type}) std::getline(row, *cell, '\t');
+        const bool rig = mesh.rfind("CH_", 0) == 0 || mesh.rfind("VH_", 0) == 0 || mesh.rfind("Bag.", 0) == 0;
+        if (type == "placed" || !rig) cast.insert(file);
+    }
+    CHECK_EQ(session.characters().npc_mesh_count(), 6u + cast.size() +
+        std::filesystem::exists(characters / "bag.vsk") + std::filesystem::exists(characters / "pigeon.vsk"));
     CHECK_EQ(session.characters().live_npc_count(), 10u);
     auto* pc = w.local_player()->controller();
     auto* before = w.get_object(pc, "Pawn");
