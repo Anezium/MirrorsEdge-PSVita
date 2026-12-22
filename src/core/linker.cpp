@@ -1656,6 +1656,7 @@ void Linker::index_code(const std::vector<std::string>& levels) {
 
 std::shared_ptr<const Linker::MetadataWalk> Linker::walk_metadata() const {
     if (shared_walk_) return shared_walk_;
+    ++stats_.metadata_walks;
     auto walk = std::make_shared<MetadataWalk>();
     walk->state.resize(objects_.size());
     walk->packages.resize(packages_.size());
@@ -1944,6 +1945,7 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         FieldDetach split;
         std::unordered_set<Package*> dependencies;
         if (!field_split(i, split, &dependencies, error)) return false;
+        shared_walk_.reset();
         if (profile() != GameProfile::MirrorsEdge || split.removable.count(world.world_info()))
             return detach_error(error, "expected a streamed ME sublevel: " + name);
         // An image from memory leaves with its bytes: read its receipt now.

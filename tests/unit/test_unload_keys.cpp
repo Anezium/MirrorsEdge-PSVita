@@ -354,7 +354,11 @@ TEST(unload_keys_relink_reads_a_changed_source_only) {
     uint64_t read = 0;
     auto detach = [&]() {
         const auto before = package_disk_bytes();
+        const auto walks = lk.stats().metadata_walks;
+        Linker::SharedPreflight once(lk);
+        CHECK(lk.can_detach(name, &why));
         CHECK(lk.collect_detached_package(world, name, &why));
+        CHECK_EQ(lk.stats().metadata_walks, walks + 1);
         CHECK_EQ(package_disk_bytes(), before);
     };
     auto relink = [&](const std::string& path, bool worker = false) {

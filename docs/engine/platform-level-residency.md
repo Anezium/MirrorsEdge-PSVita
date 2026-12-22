@@ -275,4 +275,10 @@ stream_memory before pools and after each publication, stream_pool rounded bytes
 placement, stream_publish wait_ms and stream_restore_wait_ms. Each stream_shown reports the
 longest interval between successful display callbacks since the previous publication through the
 first shown frame of this one. Check the frame IDs and reject runs with presentation errors or drops.
+A sliced script departure checks its references again after the hide tick. The clear
+shares that second metadata walk with the collector until the first world mutation.
+A class default can acquire a reference between ticks without changing the linker
+revision. The loader keeps the open package's file version through name relocation
+so a file-backed departure needs no whole-package read.
+
 A callback interval below 100 ms is a target. Game thread arrival and departure work can still block.

@@ -101,6 +101,7 @@ struct LinkStats {
     int imports = 0;
     int imports_unresolved = 0;
     int imports_synthesized = 0;   // native-only engine objects given placeholders
+    mutable uint32_t metadata_walks = 0;
     int fields_parsed = 0;
     int fields_failed = 0;         // body did not parse or did not end at SerialSize
     int functions = 0;
@@ -276,7 +277,8 @@ public:
     // others names is then read once, not at each preflight and detach.
     void index_code(const std::vector<std::string>& levels);
     // While one lives, preflights share one walk of the metadata. Only for a
-    // stretch that runs no script and drops nothing.
+    // stretch that runs no script. A final detach consumes the walk before
+    // touching world objects or notifying listeners.
     class SharedPreflight {
     public:
         explicit SharedPreflight(Linker& lk) : lk_(lk) { ++lk_.shared_preflights_; }

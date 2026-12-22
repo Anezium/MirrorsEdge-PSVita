@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
@@ -1348,6 +1349,7 @@ void Streaming::publish_slice(unsigned remaining) {
                 const auto& prior = state_.levels()[job.pending_clear];
                 if (prior.loaded && !prior.visible && !state_.wants_loaded(prior.name)) {
                     std::string why;
+                    const Linker::SharedPreflight once(lk_);
                     if (!preflight_unload(prior.package, why)) throw std::runtime_error(why);
                     clear_member(job.pending_clear);
                 }
@@ -2141,6 +2143,12 @@ void Streaming::update_streaming(int frame) {
             return rank(a) < rank(b);
         });
     }
+    // A sliced clear is one action without a script boundary. Keep its walk
+    // through field_split only. Even with the same binding revision, a tick
+    // after hide may have changed a reference on a class default.
+    std::optional<Linker::SharedPreflight> clear;
+    if (slicing && actions.size() == 1 && actions.front().kind == StreamingState::ActionKind::kUnload)
+        clear.emplace(lk_);
     // Story plans have not published their visibility changes yet. Reject
     // the whole plan before hiding a sibling or cancelling any worker.
     if (arrivals_.prepare) {
@@ -2204,6 +2212,7 @@ void Streaming::update_streaming(int frame) {
             apply_visibility(a.index, a.kind == StreamingState::ActionKind::kShow);
         }
     }
+    clear.reset();
     if (slicing && !actions.empty() && actions.front().kind != StreamingState::ActionKind::kUnload)
         visits_.consume();
     if (!batch.packages.empty()) collect(batch);
