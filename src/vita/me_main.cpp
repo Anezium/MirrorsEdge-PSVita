@@ -831,6 +831,8 @@ int main() {
         std::fprintf(file, "ME skel_slow=%d\n", amr::me_skel_slow);
         amr::me_mover_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
+        amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME travel_slow=%d\n", amr::travel_slow);
         amr::anyray_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/anyray_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME anyray_slow=%d\n", amr::anyray_slow);
         amr::pose_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_slow.flag", &mode_stat) == 0;

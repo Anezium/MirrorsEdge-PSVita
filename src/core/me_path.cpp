@@ -14,10 +14,17 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <cstdio>
+#include <optional>
 #include <queue>
 #include <stdexcept>
 
 namespace amr {
+#ifdef __vita__
+bool travel_slow = false;
+#else
+bool travel_slow = std::getenv("ME_TRAVEL_SLOW") != nullptr;
+#endif
 namespace {
 
 constexpr int kBlocked = 10000000;
@@ -169,6 +176,7 @@ struct Travel {
     int capabilities;
     bool safer;
     apt::Value old_path;
+    std::optional<path::TravelInputs> inputs;
 
     Travel(World& world, Object* who, Object* p, Object* start, Object* target, Vec3 finish)
         : w(world), bot(who), pawn(p), anchor(start), goal(target), limits(w.get_object(bot, "PathLimits")),
@@ -203,7 +211,9 @@ struct Travel {
         if (flags & ~capabilities) return kBlocked;
         const auto end = target.position.location(w, to);
         if (limits && !me_inside_path_limits(w, limits, end)) return kBlocked;
-        if (!safer) {
+        if (inputs) {
+            if (inputs->contains(spec)) return 1;
+        } else if (!safer) {
             for (int i = 0, n = old_path.array().num; i < n; ++i)
                 if (old_path.element(i).object() == spec) return 1;
         }
@@ -218,7 +228,7 @@ struct Travel {
         }
         if (end.z - origin.z > 200.f) total += edge.height_diff.number(w, spec);
         if (flags & 8) total += edge.jump.number(w, spec);
-        if (!safer && from == anchor && w.get_float(bot, "EnemyDistance") > 800.f) {
+        if (!safer && from == anchor && (inputs ? inputs->distance : w.get_float(bot, "EnemyDistance")) > 800.f) {
             const auto v = w.get_vec(pawn, "Velocity");
             const float walk = w.get_float(pawn, "AnimationWalkSpeed") + 5.f;
             if (v.x*v.x + v.y*v.y > walk*walk) {
@@ -228,10 +238,10 @@ struct Travel {
                     total += edge.direction_switch.number(w, spec);
             }
         }
-        if (!safer && w.get_bool(bot, "bAvoidPopulatedPaths") && w.get_object(bot, "Enemy")) {
+        if (inputs ? inputs->avoid : !safer && w.get_bool(bot, "bAvoidPopulatedPaths") && w.get_object(bot, "Enemy")) {
             const auto peers = apt::property(from, "Users");
-            const float margin = w.get_float(bot, "EnemyDistance2d") < 800.f ? 50.f : 400.f;
-            const float threshold = w.get_float(bot, "EnemyDistance") + margin;
+            const float threshold = inputs ? inputs->threshold : w.get_float(bot, "EnemyDistance") +
+                (w.get_float(bot, "EnemyDistance2d") < 800.f ? 50.f : 400.f);
             int others = 0;
             for (int i = 0, n = peers.array().num; i < n; ++i) {
                 auto* peer = peers.element(i).object();
@@ -239,7 +249,7 @@ struct Travel {
                     ++others;
             }
             if (others) {
-                float penalty = w.get_float(bot, "PopulatedPathsCost");
+                float penalty = inputs ? inputs->populated : w.get_float(bot, "PopulatedPathsCost");
                 if (!(penalty > 0.f)) penalty = w.get_float(spec, "UsageCost");
                 total += int64_t(float(total) * penalty * (1.f + .05f * (others - 1)));
             }
@@ -376,8 +386,9 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
     const int a = integer(w, start, "NetworkID"), b = integer(w, end, "NetworkID");
     if ((a & mask) != (b & mask) && a != -1 && b != -1) return nullptr;
     if (max_length <= 0 || max_length > kBlocked) max_length = kBlocked;
-    const Travel travel(w, bot, pawn, start, actor, finish);
     auto search = [&](bool slow, auto remember) -> Object* {
+        Travel travel(w, bot, pawn, start, actor, finish);
+        if (!slow && !travel_slow && !travel.safer) travel.inputs.emplace(w, bot, travel.old_path);
         path::Rows<NodeFields> nodes(slow);
         path::Rows<SpecFields> specs(slow);
         bool have_start = false, have_end = false;
@@ -448,8 +459,14 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
     };
     Object* best = nullptr;
 #ifndef __vita__
-    static const bool check = std::getenv("ME_CHECK_PATH");
+    static const bool check = std::getenv("ME_CHECK_PATH") || std::getenv("ME_CHECK_TRAVEL");
     if (check && !me_path_slow) {
+        struct Count {
+            unsigned long long searches = 0;
+            ~Count() { std::fprintf(stderr, "ME_CHECK_TRAVEL searches=%llu\n", searches); }
+        };
+        static thread_local Count count;
+        ++count.searches;
         // Only scalar node fields change in the search. Save even endpoints
         // reached by a link outside the world's navigation list.
         struct Copy { std::vector<uint8_t> before, after; };
