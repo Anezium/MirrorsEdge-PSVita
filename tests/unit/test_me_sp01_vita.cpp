@@ -3073,7 +3073,8 @@ TEST(me_flight_every_checkpoint_lives_a_minute) {
     if (!stage) return;
     if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
     for (const auto& point : campaign::chapter_for_id("SP01b")->checkpoints) try {
-        if (point.name == "ChaseFlyby") continue;  // no zone is staged for it
+        if (point.name == "ChaseFlyby" &&
+            !std::filesystem::exists(std::filesystem::path(stage) / "E1" / "zone.levels")) continue;
         Sp01VitaSession session;
         flight_at(session, data, stage, point.name);
         HostDisplay display;

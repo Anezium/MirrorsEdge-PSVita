@@ -1,9 +1,9 @@
 // Storage of the big scene arrays (vertices, indices, LOD indices). They use
 // the newlib heap. After a long session the heap can have 88 MB free and no
 // hole of 21 MB: such an array then takes a kernel block of its own, outside
-// the heap. The physically contiguous pool (26 MiB) comes first, because the
-// application uses it for nothing else; the user pool also has to hold the
-// next renderer. Free finds the owner by address, so a vector can be moved
+// the heap. The physically contiguous pool (26 MiB) comes first when
+// loading a zone. The alternative level renderer uses this pool only after
+// all zone arrays retire. Free finds the owner by address, so a vector can be moved
 // between threads and between owners.
 #pragma once
 #include <atomic>
@@ -42,6 +42,14 @@ public:
     static Hooks& hooks() {
         static Hooks active{heap_alloc, block_alloc, block_free};
         return active;
+    }
+
+    // Check at a renderer handover, after all zone prefetch jobs have
+    // joined. Count reservations too, without reading a moving slot's id.
+    static size_t active_blocks() {
+        size_t count = 0;
+        for (auto& slot : slots_) if (slot.base.load()) ++count;
+        return count;
     }
 
     // For a test on the console: the big arrays act as if the heap had no hole.

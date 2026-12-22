@@ -1231,6 +1231,7 @@ TEST(me_scene_storage_moves_and_frees_with_the_right_owner) {
         CHECK_EQ(memory.room[0], 0u);
         Array second(1 << 18, 2u);
         CHECK(same_owner(SceneStorage::owner(second), "user"));
+        CHECK_EQ(SceneStorage::active_blocks(), 3u);
         bool full = false;
         try { Array third(1 << 18, 3u); } catch (const std::bad_alloc&) { full = true; }
         CHECK(full && first.back() == 1u && second.back() == 2u);
@@ -1240,6 +1241,7 @@ TEST(me_scene_storage_moves_and_frees_with_the_right_owner) {
     Array strict{SceneAllocator<uint32_t>(SceneFallback::None)};
     small = std::move(strict);
     CHECK_EQ(memory.live, 0);
+    CHECK_EQ(SceneStorage::active_blocks(), 0u);
     bool refused = false;
     try { small.resize(2000); } catch (const std::bad_alloc&) { refused = true; }
     CHECK(refused && memory.live == 0);

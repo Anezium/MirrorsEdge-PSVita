@@ -38,7 +38,7 @@ directory must be new. For example, from a host build directory with `STAGE` poi
 and `SRC` to the source root, run
 
 ```sh
-./me_stream_cook SP01b "$STAGE" chunks 0+2 2+3 3+4 4+5 5+6 6+7 7+8 1+6 1+7 \
+./me_stream_cook SP01b "$STAGE" chunks 4+6 0+2 2+3 3+4 4+5 5+6 6+7 7+8 1+6 1+7 \
     0+2+3 2+3+4 3+4+5 4+5+6 5+6+7 6+7+8 1+8 6+7+4 --verify
 python3 "$SRC/tests/test_scene_chunks.py" "$STAGE" chunks Escape_p
 ```

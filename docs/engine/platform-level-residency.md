@@ -37,6 +37,13 @@ complete tickets after both payloads are ready. The last GPU use retires before 
 released or reused. A read or mapping failure stops the frame before submission. A Continue drains
 the previous renderer and reader before opening its replacement. No third zone is prefetched.
 
+The [zone fallback](platform-fragmented-heap.md) can occupy all 26 MiB of contiguous RAM
+with E3 vertices and indices. The streaming path skips both the startup geometry read and
+the speculative zone reads. Opening the fixed pools refuses any outstanding scene blocks
+after the prefetch join. The published memory line must report zero zone blocks. The two
+paths have mutually exclusive peaks. Combining the observed 26 MiB with the modeled
+25 MiB below would require 51 MiB and cannot work.
+
 ## Proof
 With the original Flight stage retained, create a new pack in a writable build directory.
 
@@ -55,12 +62,28 @@ against the source chunks. The route test checks largest free ranges after three
 cancels a read during a backward Continue. Run me_pad_bench with and without ME_LEVEL_PACK and
 compare frame numbers and gameplay hashes. Only Flight activates this path.
 
+The early live trace touched volume 2214 while the connector from E4 was still visible.
+Without the 4+6 overlap, Escape_R1-R2_Slc failed its claim. The overlap lets the same trace
+reach Plaza. Changing one vertex byte of the persistent level in a disposable copy failed
+the comparison at all 14 checkpoints. On the Mac the host ASan and UBSan run passed all
+six pool, visibility and residency cases. With E1 staged, all 14 checkpoints survived 1,800
+ticks each. Their initial camera selections, remapped draws and index slices matched the
+loose chunk VSLs for all 5,264 submitted draws. These are command inputs before GXM.
+
+Use matching VSC inputs for all sets. The reference stage omits E1. Combining its Linux
+scenes with a separately cooked Mac E1 failed the identical-chunk check for Escape_Off-R1_Bac.
+The comparison above uses the original Linux E1 alongside the matching staged scenes.
+No difference is ignored.
+
 ## Gain
 Host estimates for Flight use 39,644,976 vertex bytes, 7,014,272 index bytes, 9,498,976 diffuse
 bytes and 70,385,664 lightmap bytes. The E6 and E7 VSL inputs total 33,930,581 bytes. The packed
-LOD payload lives in a separate fixed pool. Its first 21 MiB use cached contiguous memory when
+LOD pool occupies 33,984,542 bytes outside the newlib heap. Its first 21 MiB use cached contiguous memory when
 available. The rest uses cached user memory. These figures exclude CPU bookkeeping and the reader
-stack. No frame time or bandwidth gain has been measured on Vita.
+stack. At the 80 MiB cap the host allocator modeled 22 blocks, 83,886,080 bytes of
+CDRAM, 26,214,400 bytes of contiguous RAM and 51,613,696 bytes of user RAM. Moving
+the last 3,276,800 lightmap bytes to user RAM leaves 21 MiB in contiguous RAM and
+54,890,496 bytes in user RAM. No frame time or bandwidth gain has been measured on Vita.
 
 ## Limits and reuse
 Install levels.vlp in the sp01b directory. No pack or a zones.flag at the data root selects the

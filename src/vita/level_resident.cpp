@@ -197,6 +197,10 @@ Resident::~Resident() {
 
 bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights,
                     const SceneLodOptions& options, Log log, std::string& why) {
+    if (SceneStorage::active_blocks()) {
+        why = "zone arrays still own kernel blocks";
+        return false;
+    }
     if (!options.enabled || !options.index16 || !dir_.open(path, why)) return false;
     path_ = path;
     log_ = log;

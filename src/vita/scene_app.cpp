@@ -299,8 +299,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         SceKernelFreeMemorySizeInfo mem{};
         mem.size = sizeof mem;
         const int rc = sceKernelGetFreeMemorySize(&mem);
-        log_line(log, "stream_memory phase=%s rc=%d cdram_free=%d phycont_free=%d user_free=%d",
-                 phase, rc, mem.size_cdram, mem.size_phycont, mem.size_user);
+        log_line(log, "stream_memory phase=%s rc=%d cdram_free=%d phycont_free=%d user_free=%d zone_blocks=%u",
+                 phase, rc, mem.size_cdram, mem.size_phycont, mem.size_user, unsigned(SceneStorage::active_blocks()));
         return rc < 0 ? 0 : mem.size_cdram;
     };
     auto publish_levels = [&](unsigned frame) {
