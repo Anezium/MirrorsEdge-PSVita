@@ -26,6 +26,10 @@ the logs of the routes, refuses a log of another build, and compares speed, boot
 missing actors with the last accepted release (`tools/perf_check.py`). An accepted release becomes the
 next reference. A pull request into main names the accepted receipt.
 
+`tools/replay_compare.py REFERENCE.bin RUN.bin` compares the frame records of one route on two builds: same
+position of the player, same draws and same triangles on every frame. For a change that must only make the
+game faster, any difference is a regression.
+
 The configuration is a JSON file outside the repository, since it names private paths:
 
 | Key | Meaning |
