@@ -51,7 +51,8 @@ struct AsyncPackageLoader::Impl {
     Signal wake, done;
     std::atomic<bool> stop{false}, published{false}, completed{false};
     bool pending = false, cancelled = false;
-    std::string directory, pack_id, level;
+    std::string directory, pack_id, level, body_path;
+    Package::NameTransfer transfer;
     size_t window, block;
     bool blobs;
     BundleConfig bundles=bundle_config();
@@ -112,9 +113,23 @@ struct AsyncPackageLoader::Impl {
         load.pack_id = pack_id;
         load.bundles = bundles;
         const auto begin = now();
-        result.package = Package::load_stream(directory + "/" + level + ".upk", &result.error, load);
+        const bool bodies = !body_path.empty();
+        result.package = Package::load_stream(bodies ? body_path : directory + "/" + level + ".upk",
+                                              &result.error, load);
         const auto opened = now(); result.open_us = opened - begin;
-        if (result.package && !result.package->prepare_tags(&result.error, kBudget)) result.package.reset();
+        if (result.package && bodies) {
+            auto& pkg = *result.package;
+            for (size_t i = 0; i < pkg.exports().size(); ++i) {
+                (void)pkg.export_reader(i);
+                if (!pkg.io_error().empty()) result.error = pkg.io_error();
+                if ((i % 64 == 63 || i + 1 == pkg.exports().size()) &&
+                    pkg.memory().total() + context->names.memory().total() > kBudget)
+                    result.error = "package body arena budget";
+                if (!result.error.empty()) { result.package.reset(); break; }
+            }
+        } else if (result.package && !result.package->prepare_tags(&result.error, kBudget)) {
+            result.package.reset();
+        }
         result.tags_us = now() - opened;
         result.read_us = load.io.read_us;
         result.parse_us = result.open_us + result.tags_us - std::min(result.open_us + result.tags_us, result.read_us);
@@ -146,18 +161,37 @@ bool AsyncPackageLoader::prefetch(const std::string& level, bool demand) {
     if (!demand) if (const char* enabled = std::getenv("AMR_ASYNC_PREFETCH"))
         if (std::string(enabled) == "0") return false;
 #endif
+    return start(level, {});
+}
+bool AsyncPackageLoader::start_bodies(const std::string& level, const std::string& path) {
+    return !path.empty() && start(level, path);
+}
+bool AsyncPackageLoader::start(const std::string& level, const std::string& path) {
     if (impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
         impl_->wait(); impl_->result = {}; impl_->context.reset();
     }
     if (impl_->pending) { ++impl_->busy_declines; return false; }
     if (!safe(level)) return false;
+    impl_->body_path = path;
+    impl_->transfer = {};
     impl_->result = {}; impl_->result.request_us=now(); impl_->level = level; impl_->pending = true; impl_->cancelled = false;
     impl_->completed.store(false, std::memory_order_relaxed);
     impl_->published.store(true, std::memory_order_release); impl_->wake.post(); return true;
 }
+bool AsyncPackageLoader::poll_bodies(const std::string& level, unsigned& units, Result& result) {
+    if (!impl_->pending || impl_->cancelled || impl_->level != level || impl_->body_path.empty() ||
+        !impl_->completed.load(std::memory_order_acquire)) return false;
+    auto& prepared = impl_->result;
+    if (prepared.package && !prepared.package->transfer_names(impl_->transfer, units)) return false;
+    impl_->wait();
+    result = std::move(prepared);
+    impl_->transfer = {};
+    impl_->context.reset();
+    return true;
+}
 AsyncPackageLoader::Result AsyncPackageLoader::take(const std::string& level) {
     const uint64_t begin = now();
-    if (impl_->pending && (impl_->level != level || impl_->cancelled)) {
+    if (impl_->pending && (impl_->level != level || impl_->cancelled || !impl_->body_path.empty())) {
         impl_->wait(); impl_->result = {}; impl_->context.reset();
     }
     if (!impl_->pending && !prefetch(level, true)) { Result r; r.error = "unsafe package name"; return r; }

@@ -70,6 +70,43 @@ TEST(async_package_cancel_shutdown_missing_and_fields_fail_closed) {
     f.write(true);
     { AsyncPackageLoader worker(f.dir, ""); auto r=worker.take("Level");CHECK(!r.package);CHECK(r.error.find("instance-only")!=std::string::npos); }
 }
+TEST(async_package_field_bodies_cancel_and_resume_names) {
+    Fixture f;
+    f.write(true);
+    AsyncPackageLoader worker(f.dir, "");
+    AsyncPackageLoader::Result result;
+    const auto path = f.dir + "/Level.upk";
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    auto poll = [&](unsigned& units) {
+        if (std::chrono::steady_clock::now() > until) throw std::runtime_error("worker timeout");
+        std::this_thread::yield();
+        return worker.poll_bodies("Level", units, result);
+    };
+    CHECK(worker.start_bodies("Level", path));
+    unsigned units = 1;
+    while (units) CHECK(!poll(units));
+    worker.cancel("Level");
+    CHECK(!poll(units));
+    CHECK(worker.start_bodies("Level", path + ".missing"));
+    while (!poll(units)) {}
+    CHECK(!result.package && !result.error.empty());
+    CHECK(worker.start_bodies("Level", path));
+    unsigned used = 0;
+    for (;;) {
+        units = 1;
+        const bool done = poll(units);
+        used += 1 - units;
+        if (done) break;
+    }
+    CHECK(used > 3);
+    CHECK(result.package && result.error.empty());
+    if (!result.package) return;
+    CHECK(result.package->body_bytes_loaded(0) > 0);
+    CHECK(names().str(result.package->exports()[0].name) == "DT_Private_Object");
+    CHECK(names().str(result.package->imports().back().name) == "Object");
+    CHECK(names().str(result.package->fname()) == "Level");
+}
+
 TEST(async_package_owner_names_and_profiling_during_worker_reads) {
     Fixture f;
     PkgBuilder builder;

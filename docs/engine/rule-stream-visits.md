@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: proposed
 commits: []
-files: [src/core/streaming.cpp, src/core/streaming.h, src/core/world.cpp, src/core/kismet.cpp]
+files: [src/core/streaming.cpp, src/core/streaming.h, src/core/world.cpp, src/core/kismet.cpp, src/core/async_package_loader.cpp, src/core/package.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -15,6 +15,8 @@ The synchronous path applies all hide and drop pairs before the actor walk and p
 
 ## Change
 Opt in with a nonzero work allowance. Replan in descriptor order after the world tick. Separate hide from clear, then arm a shared counter on the first ready unload visit. Dispatch a completed streaming action's own output before leaving the tick.
+
+The existing worker can also prepare raw export bodies with its own name table. The owner consumes local name records incrementally, then rebinds the file and blob. A cancellation discards the whole unlinked package.
 
 ## Why it is safe
 A clear runs with the actor and sequence walks closed. Only unload visits consume the five counts. The zero setting keeps the previous order. Checkpoint setup and explicit drains remain synchronous.
