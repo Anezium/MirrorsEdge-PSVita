@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 39)
+## Optimisations (`perf`, 44)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -40,11 +40,15 @@ Inside a kind, what any UE3 game can use comes first.
 | [Draw frame N on another thread while the game computes frame N+1](perf-frame-pipeline.md) | engine | vita-measured | Game tick, skinning, draw submission and the wait for the GPU ran one after the other on one core. |
 | [Evaluate the AnimTree from flat tables and bound fields](perf-animtree-flat-tables.md) | engine | host-proven | The player's AnimTree has 86 sequence nodes, of which about 2.5 are active, and three components tick per frame (`docs/ME_SIM_PERF.md`). |
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
+| [Flip each skinned row only when its pose changes](perf-row-skin-streams.md) | engine | host-proven | Guard weapon caching saved skin work but left the two frame banks receiving the same vertices. |
+| [Give hot property names two ways per set](perf-property-cache-ways.md) | engine | host-proven | Competing spellings evicted names before the next property lookup. |
 | [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md) | engine | vita-measured | The GPU shaded walls that are hidden behind other walls. |
 | [Index actors by their Base for Matinee moves](perf-matinee-base-lookup.md) | engine | host-proven | When Matinee moves an actor, everything standing on it must follow. |
 | [Index the actor list by class for foreach iterators](perf-actor-class-index.md) | engine | host-proven | `foreach AllActors` and `DynamicActors` read every actor of the level to return none or two. |
+| [Keep the non-static tick order between actor changes](perf-static-tick-list.md) | engine | host-proven | Thousands of static actors enter the snapshot each frame and fail the tick eligibility check. |
 | [Leave early in the actor tick loop](perf-actor-tick-loop.md) | engine | host-proven | The world tick called script `Tick`, state code and timers on every actor. |
 | [List at cook time the native assets that must outlive their package](perf-native-retention.md) | engine | host-proven | Package bytes are freed after loading to save memory, but some assets are decoded later, when gameplay first uses them: animations of enemies to spawn, breakable meshes, terrain. |
+| [Overlap bound mover checks with character capture](perf-snapshot-bindings.md) | engine | host-proven | After the render join, character capture waited for all mover checks to finish. |
 | [Pack the sounds of a level in one bank and warm it in the background](perf-audio-bank.md) | engine | host-proven | Registering the sounds of a level took 3,795.505 ms on the Vita (direct start, build Q11), and a sound played for the first time stopped the game while its file was read. |
 | [Pack the textures of a scene in the GPU's own layout](perf-texture-pack.md) | engine | host-proven | A scene opened hundreds of small texture files and rearranged each one in memory order for the GPU while loading. |
 | [Per-struct property table and memoised names](perf-property-lookup-table.md) | engine | host-proven | Native code asked for script properties by name on every tick, and that lookup was most of the world tick. |
@@ -57,6 +61,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Reuse mover transforms and level indices](perf-mover-bindings.md) | engine | host-proven | E3 synchronizes 221 bindings every snapshot. |
 | [Reuse the static geometry found by nearby sweeps](perf-collision-sweep-reuse.md) | engine | host-proven | A walking pawn makes many short sweeps at almost the same place in one frame: move, step up, step down, floor check, camera. |
 | [Run the hot Core operators inside the interpreter](perf-vm-inline-operators.md) | engine | host-proven | A script expression such as `a * b` or `x < y` went through an indirect native call. |
+| [Select performance comparisons at boot](perf-boot-experiments.md) | engine | host-proven | Separate Vita builds make it difficult to isolate individual changes on the same route. |
 | [Skin characters on the CPU with NEON and several threads](perf-cpu-skinning.md) | engine | host-proven | The skinning of eight characters took 10.88 ms of a 28.39 ms frame on the Vita (Alice L1, 2aec9bc9). |
 | [Snapshot the actors a moving pawn can hit, checked by one counter](perf-motion-candidates.md) | engine | host-proven | Each pawn sweep needs the short list of actors that can block it. |
 | [Sort opaque draws by GPU state and skip repeated binds](perf-gxm-state-sort.md) | engine | host-proven | A large scene has thousands of draws, 4,310 in one zone of Mirror's Edge, and each one set its programs, textures and uniforms again. |
@@ -112,11 +117,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [Show frames with three buffers and wait for the GPU, not for the display queue](platform-presentation.md) | engine | vita-measured | Turning on vertical sync made every frame last two vblanks, even when the work took less than one. |
 | [Split the 365 MiB of the Vita between heap, GPU and system](platform-memory-budget.md) | engine | host-proven | A UE3 level fits while it is played but not while it is loaded, and an allocation can fail with 80 MiB free. |
 
-## Tried or studied, not kept (`rejected`, 11)
+## Tried or studied, not kept (`rejected`, 13)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
+| [A boosted notification observer can preempt gameplay](rejected-gpu-observer-priority.md) | engine | rejected | The GPU completion timestamps include CPU scheduling latency. |
 | [A grid of actors for swept traces](rejected-actor-trace-grid.md) | engine | reverted | Each trace of the player tests the list of actors that may move, about 13 after filtering. |
+| [A pose counter misses direct property writes](rejected-mover-pose-counter.md) | engine | rejected | Each independent sweep checks the live pose of candidate movers. |
 | [Build Alice's collision from the simple shapes only](rejected-cooked-flags-collision.md) | engine | rejected | The collision of Alice W1 takes 103,758,124 bytes with one tree per level. |
 | [GPU skinning, poses or scripts on other threads, lower update rates](rejected-gpu-skinning-and-lower-rates.md) | engine | rejected | Animation, script and skinning are the largest parts of a frame, and these are the usual answers. |
 | [Play walk and run clips at the speed of the pawn](rejected-speed-matched-locomotion.md) | engine | reverted | The feet of the player slide: the run clip covers 245 units per second and the pawn runs at 585. |
