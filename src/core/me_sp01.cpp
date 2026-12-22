@@ -1198,11 +1198,13 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     {
         std::ifstream stamp(root + "/plain/me-boot.id");
         std::string pack_id;
-        if (std::getline(stamp, pack_id)) {
-            while (!pack_id.empty() && (pack_id.back() == '\r' || pack_id.back() == '\n'))
-                pack_id.pop_back();
-            if (zone_roots_.empty()) hashes_.open_me_sources(root, pack_id);
-            else hashes_.open_me_zones(zone_roots_, pack_id);
+        std::getline(stamp, pack_id);
+        while (!pack_id.empty() && (pack_id.back() == '\r' || pack_id.back() == '\n'))
+            pack_id.pop_back();
+        if (zone_roots_.empty()) hashes_.open_me_sources(root, pack_id);
+        else {
+            const auto warning = hashes_.open_me_zones(zone_roots_, pack_id);
+            if (!warning.empty()) boot_log(runtime_.data_root, warning);
         }
     }
     const auto collision_start = activation_clock();
@@ -1507,10 +1509,15 @@ void Session::prepare_arrivals(const Levels& levels) {
         auto prepared = streaming->take_collision(name);
         images.push_back(read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_,
                                         &providers, prepared));
-        if (prepared) {
-            const bool hit = prepared->bound && (!images.back().volumes ||
+        if (prepared || streaming->sliced()) {
+            const auto& cost = images.back().cost;
+            const bool hit = prepared && prepared->bound && (!images.back().volumes ||
                 (prepared->volumes && prepared->volumes->bound));
-            streaming->record_publication("stream collision " + name + (hit ? " bound" : " fallback"));
+            if (!hit || cost.package_bytes || cost.sample_bytes)
+                streaming->record_publication("stream collision " + name + " slow reads geometry=" +
+                    (hit ? "bound" : "fallback") + " hash_bytes=" + std::to_string(cost.package_bytes) +
+                    " sample_bytes=" + std::to_string(cost.sample_bytes));
+            else streaming->record_publication("stream collision " + name + " bound");
         }
     }
     w.capture_volume_model_bounds(volumes);

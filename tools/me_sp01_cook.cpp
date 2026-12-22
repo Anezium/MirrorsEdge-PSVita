@@ -1499,7 +1499,9 @@ void collisions(Linker& lk, const Levels& levels, const fs::path& dir, bool samp
     if (samples) {
         const auto index = dir.parent_path() / "alc3.sources";
         const auto tmp = index.string() + ".tmp";
-        std::ofstream(tmp, std::ios::binary).close();
+        // The row signatures already bind this revision. Print it too,
+        // so an obsolete stage can name its cooker without a package read.
+        std::ofstream(tmp, std::ios::binary) << "@" << body_blob_revision() << "\n";
         for (const auto& pkg : lk.packages()) {
             if (!sources.count(pkg->name())) continue;
             LevelCollisionIdentity::Cost cost;

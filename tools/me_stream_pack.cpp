@@ -1,6 +1,8 @@
 // Lay out the restore sets and the allowed prefetch pairs once, on the host.
 // A span never moves at runtime, even after an interrupted load or a restore.
 #include "core/me_campaign.h"
+#include "core/level_collision.h"
+#include "core/native_retention.h"
 #include "packed_image.h"
 #include "scene_weld.h"
 #include "level_budget.h"
@@ -20,6 +22,37 @@ namespace fs = std::filesystem;
 using namespace amr;
 using namespace amr::vita;
 using namespace amr::vita::levels;
+
+// Use the runtime's merged index. An obsolete index leaves the geometry
+// usable but makes every new arrival hash its entire package on the owner.
+void check_collision_sources(const campaign::ChapterSpec& spec, const std::string& stage) {
+    std::vector<std::string> dirs(spec.zones.size());
+    for (size_t i = 0; i < dirs.size(); ++i) {
+        const auto dir = stage + "/E" + std::to_string(i);
+        if (i && !fs::exists(dir + "/zone.levels") && !fs::exists(dir + "/scene/" + spec.persistent + ".vsc"))
+            continue;
+        dirs[i] = dir;
+    }
+    LevelCollisionSourceHashes hashes;
+    const auto warning = hashes.open_me_zones(dirs, read_pack_stamp(dirs.at(0) + "/plain/me-boot.id"));
+    if (!warning.empty()) throw std::runtime_error(warning);
+    for (size_t i = 0; i < dirs.size(); ++i) {
+        if (dirs[i].empty()) continue;
+        for (const auto& level : spec.zones[i]) {
+            const auto file = dirs[i] + "/plain/" + level + ".upk";
+            LevelCollisionIdentity::Cost cost;
+            uint64_t size = 0;
+            Sha256Digest digest;
+            if (!hashes.hash(file, &size, &digest, cost, false) || !cost.sample_hits)
+                throw std::runtime_error("alc3.sources misses " + file + " (slow reads)");
+            const auto base = dirs[i] + "/collision/" + level;
+            if (!fs::is_regular_file(base + ".alc") ||
+                (std::find(spec.volume_levels.begin(), spec.volume_levels.end(), level) != spec.volume_levels.end() &&
+                 !fs::is_regular_file(base + ".volumes.alc")))
+                throw std::runtime_error("missing collision for " + base);
+        }
+    }
+}
 
 struct Placement {
     uint64_t sets;
@@ -344,6 +377,7 @@ int main(int argc, char** argv) try {
         if (!d.open(argv[2], why)) throw std::runtime_error(why);
         if (!stage.empty() && !d.matches(stage, spec->persistent, spec->zones.size(), why, true))
             throw std::runtime_error(why);
+        if (!stage.empty()) check_collision_sources(*spec, stage);
         check_banks(d.header, profile);
         return 0;
     }

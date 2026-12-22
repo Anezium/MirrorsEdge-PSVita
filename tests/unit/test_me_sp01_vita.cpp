@@ -511,6 +511,19 @@ TEST(me_sp01_vita_collision_zone_sources_fail_closed) {
     CHECK_EQ(hash().package_bytes, 6u);
     std::ofstream(b + "/alc3.sources") << "truncated";
     CHECK_EQ(hash().package_bytes, 6u);
+    LevelCollisionSourceHashes check;
+    const auto index = b + "/alc3.sources";
+    std::ofstream(index) << "@" << other << "\n";
+    CHECK(LevelCollisionSourceHashes::append_sample(index, source, full));
+    const auto warning = check.open_me_zones({a, b}, pack);
+    CHECK(warning.find("expected=") != std::string::npos);
+    CHECK(warning.find("found=" + other) != std::string::npos);
+    CHECK(warning.find("slow reads") != std::string::npos);
+    CHECK_EQ(hash().package_bytes, 6u);
+    std::ofstream(index) << "@" << body_blob_revision() << "\n";
+    CHECK(LevelCollisionSourceHashes::append_sample(index, source, full));
+    CHECK(check.open_me_zones({a, b}, pack).empty());
+    CHECK_EQ(hash().sample_hits, 1u);
 }
 
 TEST(me_sp01_vita_collision_variant_key) {
@@ -566,6 +579,7 @@ TEST(me_sp01_vita_flight_office) {
             std::ifstream original(cook / "alc3.sources");
             std::unordered_set<std::string> expected;
             for (std::string row; std::getline(original, row); ) {
+                if (row.size() == 65 && row.front() == '@') continue;
                 if (row.size() != 192) throw std::runtime_error("Malformed Flight source record");
                 expected.insert(row.substr(64, 64));
             }

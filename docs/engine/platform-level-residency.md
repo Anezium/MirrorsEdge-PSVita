@@ -315,6 +315,16 @@ At admission the game recomputes the identity and binds group indices only on
 an exact key match. Missing images, budget misses and different field roots
 use the usual checked load. The worker reports its separate collision time.
 
+A geometry bind can succeed even when a stale source index forces a full
+package hash. The chapter cooker prints the revision after an @ on the
+first line of alc3.sources. Every row still checks against the runtime
+revision. Older headerless indices keep the same checks. For those files
+the diagnostic labels the adjacent Core.amb revision when available.
+The release pack check opens every installed zone index with the runtime
+reader and checks coverage of the level files. Missing or stale indices,
+strict overrides and missing geometry reject a timed stage. The game keeps
+its normal fallback and records slow reads in the boot log.
+
 Each sliced publication and clear emits one `stream owner` line. Exclusive
 microseconds exclude intervening ticks and worker time. Reads and bytes cover
 package and collision payload reads on the game thread. The longest block is
