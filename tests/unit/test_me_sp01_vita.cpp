@@ -2852,6 +2852,51 @@ void flight_at(Sp01VitaSession& session, const char* data, const char* stage, co
     take_zone_swap(session, point);
 }
 
+// Replay the same camera from the ordinary loose sidecars. Verify the final
+// draw list after offset remapping and the exact GPU-visible index slices.
+void check_display_draws(const HostDisplay& display, const char* root) {
+    const auto& d = display.resident;
+    size_t cursor = 0, budget = SceneLodStream::kFrameBytes;
+    for (auto* chunk : d.visible()) {
+        const auto& l = d.directory().levels[chunk->level];
+        const std::string file = std::string(root) + "/" + l.name + ".vsc";
+        SceneData scene;
+        SceneLods lod;
+        std::string why;
+        if (!load_scene_file(file, &scene, &why) ||
+            !load_scene_lods(file + ".vsl", file, scene, &lod, &why)) throw std::runtime_error(why);
+        std::vector<float> centers;
+        for (auto& draw : scene.draws) {
+            double x = 0, y = 0, z = 0;
+            for (size_t j = 0; j < draw.vertex_count; ++j) {
+                const auto& v = scene.vertices[draw.first_vertex + j];
+                x += v.x;
+                y += v.y;
+                z += v.z;
+            }
+            for (double value : {x,y,z}) centers.push_back(float(value/draw.vertex_count));
+        }
+        SceneLodStream reference;
+        std::vector<uint16_t> indices(scene.indices.size());
+        CHECK(reference.reset(lod, scene.draws, &centers, display.options, indices.data(), 2*indices.size()));
+        reference.select(display.camera, 960, 960.f/544, 1.45f);
+        budget -= std::min(budget, reference.upload(budget).bytes);
+        CHECK(reference.selection() == chunk->stream.selection());
+        const auto* gpu = d.pools().address(levels::Index, l.indices);
+        for (auto draw : reference.draws()) {
+            const auto& actual = display.draws().at(cursor++);
+            CHECK(!std::memcmp(indices.data()+draw.first_index, gpu+2*draw.first_index, 2*draw.index_count));
+            draw.first_index += l.indices.start/2;
+            draw.first_vertex += l.vertices.start/sizeof(SceneVertex);
+            if (draw.binding_index >= 0) draw.binding_index += chunk->binding;
+            if (draw.material_index >= 0) draw.material_index += chunk->material;
+            if (draw.lightmap_index >= 0) draw.lightmap_index += chunk->light;
+            CHECK(!std::memcmp(&actual, &draw, sizeof draw));
+        }
+    }
+    CHECK(cursor == display.draws().size());
+}
+
 void idle_tick(Sp01VitaSession& session, int tick) {
     PadSample idle{};
     idle.dt = 1.f / 30;
@@ -3035,6 +3080,8 @@ TEST(me_flight_every_checkpoint_lives_a_minute) {
         display.open("SP01b");
         if (display.enabled) {
             CHECK(display.frame(session));
+            if (const auto* chunks = std::getenv("ME_LEVEL_CHUNKS")) check_display_draws(display, chunks);
+            std::printf("    %s: %zu submitted draws\n", point.name.c_str(), display.draws().size());
             const auto& zone = campaign::chapter_for_id("SP01b")->zones[point.zone];
             for (const auto& level : display.resident.directory().levels) {
                 if (!level.vertices.bytes) continue;

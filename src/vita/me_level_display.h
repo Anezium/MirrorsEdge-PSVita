@@ -36,7 +36,7 @@ struct FlightDisplay {
             if (previous[i] == 2) visible.push_back(keys[i]);
             if (previous[i] == 1) ahead.push_back(keys[i]);
         }
-        const unsigned next = zone == 0 ? 2 : zone == 1 ? 6 : unsigned(zone + 1);
+        const unsigned next = zone == 0 ? 2 : (zone == 1 || zone == 4) ? 6 : unsigned(zone + 1);
         if (next < chapter.zones.size()) {
             const auto& preload = chapter.zones[next];
             ahead.insert(ahead.end(), preload.begin(), preload.end());

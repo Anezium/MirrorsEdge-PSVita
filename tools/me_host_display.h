@@ -36,12 +36,15 @@ class HostDisplay {
 public:
     levels::Resident resident{memory_};
     SceneData scene;
+    SceneLodOptions options;
+    Camera camera{};
     bool enabled = false;
+    const auto& draws() const { return draws_; }
 
     void open(const std::string& chapter) {
         const auto* path = std::getenv("ME_LEVEL_PACK");
         if (chapter != "SP01b" || !path) return;
-        SceneLodOptions o;
+        auto& o = options;
         o.enabled = o.index16 = o.index_cdram = true;
         o.cull_pixels = 14;
         o.cull_min_distance = 2500;
@@ -69,7 +72,6 @@ public:
         }
         PlayerCameraPOV view;
         if (!session.player_view(view, why)) throw std::runtime_error(why);
-        Camera camera{};
         camera.znear = session.near_clip();
         camera.zfar = 1e6f;
         camera_set_view(camera, view.location, view.rotation, view.fov, 960.f/544);

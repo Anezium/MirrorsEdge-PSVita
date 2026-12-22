@@ -1,0 +1,78 @@
+---
+title: Keep display resources across sublevel changes
+kind: platform
+scope: engine
+status: host-proven
+commits: [4cfd54b0, 09688499, 2293c895, eb8bc3e3]
+files: [src/vita/level_pack.h, src/vita/level_resident.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tools/me_stream_pack.cpp, tests/unit/test_level_resident.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+Crossing a checkpoint can tear down the renderer and all persistent uploads. Even two adjacent
+scenes can exhaust video memory. A long session can leave too small a hole for a fresh LOD array.
+
+## Cause
+Several restore sets refer to the same sublevel. Their individual VSC and VSL files have separate
+copies of that level, and the scene loader rebuilds the same HUD, rigs and texture descriptors.
+
+## Change
+After the [sublevel cook](format-sublevel-scenes.md), pack the reachable overlaps. VLP1 holds a
+directory, metadata, GPU-ready vertices, LOD groups, clusters, index words and exact-group flags,
+then GPU-ready textures. Its offsets are little endian and relative to the file or the named pool.
+Assign a range once per chunk or image. Only mutually exclusive lifetimes may share a range. A
+reference count keeps each shared texture resident. The game supplies the names, visibility and
+predicted overlap. Flight predicts E2 from E0, E6 from E1 or E4 and otherwise the next set through E8.
+Volume 2214 can fire while the E4 connector still lives. E5 needs no new geometry after E4.
+
+One reader transfers at most 128 KiB per read to the final ranges. Only metadata and CPU selection
+state need separate allocations. The renderer builds descriptors and offsets for visible levels,
+keeps the existing HUD and cast, and maintains separate LOD history per chunk. The chapter mixer
+keeps its voices. No zone geometry prefetch, large scene-array fallback or texture staging runs
+alongside the level pools. A cold restore still reads the zone binding table for validation.
+
+## Why it is safe
+A prediction cannot show a level. The owner samples committed loaded and visible flags after the
+render thread joins, cancels superseded reads and waits for required ones. It publishes only
+complete tickets after both payloads are ready. The last GPU use retires before a visible range is
+released or reused. A read or mapping failure stops the frame before submission. A Continue drains
+the previous renderer and reader before opening its replacement. No third zone is prefetched.
+
+## Proof
+With the original Flight stage retained, create a new pack in a writable build directory.
+
+```sh
+./me_stream_pack SP01b chunks levels.vlp 4+6 0+2 2+3 3+4 4+5 5+6 6+7 7+8 1+6
+export ME_LEVEL_PACK="$PWD/levels.vlp" ME_LEVEL_CHUNKS="$PWD/chunks"
+./amr_unit_tests --no-skip level_pools
+./amr_unit_tests --no-skip level_resident
+./amr_unit_tests --no-skip flight_display
+```
+
+With ME_SP01_DATA and ME_FLIGHT_STAGE set, the Flight checkpoint and story tests also drive
+publication from live game state. The pack comparison shuffles restore and level order, comparing
+draws, transformed vertex bytes, bindings, material constants and referenced GPU texture bytes
+against the source chunks. The route test checks largest free ranges after three passes, then
+cancels a read during a backward Continue. Run me_pad_bench with and without ME_LEVEL_PACK and
+compare frame numbers and gameplay hashes. Only Flight activates this path.
+
+## Gain
+Host estimates for Flight use 39,644,976 vertex bytes, 7,014,272 index bytes, 9,498,976 diffuse
+bytes and 70,385,664 lightmap bytes. The E6 and E7 VSL inputs total 33,930,581 bytes. The packed
+LOD payload lives in a separate fixed pool. Its first 21 MiB use cached contiguous memory when
+available. The rest uses cached user memory. These figures exclude CPU bookkeeping and the reader
+stack. No frame time or bandwidth gain has been measured on Vita.
+
+## Limits and reuse
+Install levels.vlp in the sp01b directory. No pack or a zones.flag at the data root selects the
+old path. Keep the existing game packages, banks and staged scenes for validation and comparison.
+The default reserves 1 MiB from the CDRAM free count after HUD and rig uploads. Place whole
+lightmap pages in video memory, then contiguous memory, then user memory. With levels_phy.flag
+or levels_user.flag at the data root, cap the same video budget at 80 MiB. The user flag routes
+overflow lightmaps straight to user memory. It takes precedence if both flags exist.
+
+Compare the same route from Start through Plaza, then Continue backwards during a read. Record
+stream_memory before pools and after each publication, stream_pool rounded bytes, stream_chunk
+placement, stream_publish wait_ms and stream_restore_wait_ms. Each stream_shown reports the
+longest interval between successful display callbacks since the previous publication through the
+first shown frame of this one. Check the frame IDs and reject runs with presentation errors or drops.
+A callback interval below 100 ms is a target. Game thread arrival and departure work can still block.

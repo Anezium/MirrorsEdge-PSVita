@@ -3,7 +3,7 @@ title: Cook one display chunk per streaming level
 kind: format
 scope: engine
 status: host-proven
-commits: [51e06666, e81ffdd7]
+commits: [fd7369ad, 5f66c082]
 files: [src/core/level_stream_gate.h, tools/scene_chunk_cook.h, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py]
 games: [Mirror's Edge]
 ---
@@ -46,8 +46,8 @@ python3 "$SRC/tests/test_scene_chunks.py" "$STAGE" chunks Escape_p
 The Python comparison matched 40,729 source draws including materials, bindings, sampled chart regions and
 LOD0. It lists each changed LOD row (58 across 29 draws in this cook). The verification option recomputes
 each original zone twice, first with its original locks and then with only the extra seam locks. Both sets of
-indices and errors must match their respective files. This checks cooked data. Runtime visibility still needs
-a drawn-set comparison at each checkpoint.
+indices and errors must match their respective files. This checks cooked data. See [display residency](platform-level-residency.md)
+for the comparison after reading the pack.
 
 ## Limits and reuse
 The game supplies its restore sets and possible overlaps. Include levels retained by GPU work as well as
@@ -55,8 +55,13 @@ prefetch and cancellation. The report counts 24-byte vertices in user memory, 16
 two texture pools in CDRAM. Its aligned column rounds the latter three pools separately to 256 KiB. VSL file
 bytes are a separate figure. Metadata, allocation holes, in-flight scratch and GPU fences need runtime tests.
 
-The seven normal Flight overlaps peak at 83.25 MiB of aligned CDRAM for E6 plus E7. The owner's E6 log left
-45 MiB free with 38.25 MiB of scene textures and 4 MiB of indices allocated, giving an estimated 87.25 MiB
-after replacement. Starting an E4 Continue before E6 and E7 retire would require 88.50 MiB. Overlapping
-E6, E7 and E8 would take 107.25 MiB. These are stress cases, not observed gameplay. Cancel speculative work
-and wait for in-flight reads and the last GPU use before admitting a replacement that would exceed the pools.
+The seven normal Flight overlaps peak at 83.25 MiB of aligned image and index storage for E6 plus E7.
+The 45 MiB free in the E6 log was sampled before the HUD and cast. Adding the existing 38.25 MiB of
+scene textures and 4 MiB of indices, then subtracting the 2.25 MiB HUD block and the 0.5, 0.5 and 2 MiB
+cast blocks, gives **82 MiB as an upper estimate**. Holes, later effects or different asset versions can
+reduce this. The renderer measures the actual free count after persistent uploads and spills whole pages.
+
+Starting an E4 Continue before E6 and E7 retire would require 88.50 MiB. Overlapping E6, E7 and E8
+would take 107.25 MiB. Those are stress cases. Cancel speculative reads and retire the last GPU use
+before admitting a replacement. The 39,643,632 bytes of E6 plus E7 vertices alone exceed 26 MiB.
+The reader transfers each chunk in pieces of up to 128 KiB into a fixed user-memory vertex range.

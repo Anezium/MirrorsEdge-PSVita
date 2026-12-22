@@ -165,6 +165,7 @@ TEST(level_resident_flight_three_runs_and_continue) {
         for (size_t i = 0; i < 8; ++i) visit(route[i], route[i+1]);
         restore();
     }
+    visit(4,6);
     visit(6,7);
     auto impossible = spec.zones[6];
     for (int zone : {7, 8})
