@@ -39,4 +39,4 @@ Run amr_unit_tests world_property_cache_rechecks_both_colliding_spellings. It pa
 
 ## Limits and reuse
 
-Pointer layout affects conflicts. Timings are medians of three per-run frame medians on a shared WSL host with concurrent builds. Additional storage is 768 entries plus 512 victim indices per world. Re-cook data after changing core.
+Rooftop tick time rose by 50 us despite the hit-rate improvement. The apparent 27% Plaza reduction is likely affected by host noise. Neither timing establishes a device gain. Pointer layout affects conflicts. Timings are medians of three per-run frame medians on a shared WSL host with concurrent builds. Additional storage is 768 entries plus 512 victim indices per world. Re-cook data after changing core.

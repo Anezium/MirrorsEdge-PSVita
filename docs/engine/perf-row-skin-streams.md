@@ -3,7 +3,7 @@ title: Flip each skinned row only when its pose changes
 kind: perf
 scope: engine
 status: host-proven
-commits: [2d7d6f73]
+commits: [2d7d6f73, d2267eb9]
 files: [src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/render.h, src/vita/skin_ring.cpp, src/vita/scene_app.cpp, tools/me_pad_bench.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---

@@ -3,7 +3,7 @@ title: Keep the non-static tick order between actor changes
 kind: perf
 scope: engine
 status: host-proven
-commits: [8ff05f80]
+commits: [8ff05f80, f5dde69d]
 files: [src/core/world.cpp, src/core/world.h, src/core/vm.cpp, src/core/actor_collision.cpp, tests/unit/test_player.cpp]
 games: [Mirror's Edge]
 ---

@@ -3,7 +3,7 @@ title: Overlap bound mover checks with character capture
 kind: perf
 scope: engine
 status: host-proven
-commits: [7ad09431]
+commits: [7ad09431, d2267eb9]
 files: [src/core/scene_binding.cpp, src/core/scene_binding.h, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/vita/scene_app.h, tools/me_pad_bench.cpp]
 games: [Mirror's Edge]
 ---
