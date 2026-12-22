@@ -79,7 +79,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 26)
+## Behaviour of the original engine (`rule`, 27)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -109,6 +109,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Step the player's fall at 60 Hz when the console draws at 30](rule-fall-steps-60hz.md) | engine-in-game-file | host-proven | At the big jump of Flight, Faith fell along the parapet without grabbing it. |
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |
 | [Which cooked scene to draw when levels stay in memory](rule-zone-to-draw.md) | engine-in-game-file | host-proven | Each zone of a chapter has its own cooked scene. |
+| [A fresh TdActorFactoryAI spawn resolves the default template to Assault](rule-default-assault.md) | game | host-proven | At 01bPlaza_Tunnels six officers spawned without weapons. |
 
 ## File formats (`format`, 8)
 
