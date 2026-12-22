@@ -1044,6 +1044,7 @@ struct Cook {
         l.channels = lighting_channels(c);
         l.composite = lighting_channels(c, true);
         l.shadows = flag(c, "CastShadows") && flag(c, "CastStaticShadows");
+        l.movable = apt::is_a(actor, "PointLightMovable") || apt::is_a(actor, "SpotLightMovable");
         auto& target = gathering ? *gathering : local;
         target.placed_lights << actor->path() << '\t' << apt::type_name(c) << '\t' << l.origin.x << '\t' << l.origin.y
                       << '\t' << l.origin.z << '\t' << l.radius << '\t' << l.falloff << '\t' << l.channels << '\t'

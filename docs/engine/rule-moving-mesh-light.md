@@ -21,6 +21,7 @@ new shader and no work for the console.
 |---|---|
 | Which light meets which mesh? | a common lighting channel; the art gives a door a channel and two lights of its own |
 | With a light environment (`bEnabled`) | `CompositeDynamic` stands for `Dynamic`; strength and direction are taken once, at the middle of the actor, and a wall in between hides the light |
+| A light that moves (`PointLightMovable`, the lamp of a lift) | it stays out of that sum: plain channels, and each point is lit by itself |
 | Without one | plain channels, and each point is lit by itself |
 | Strength | `(1 - d^2 / r^2) ^ falloff`, cone squared for a spot, times colour (sRGB) and brightness |
 | Sky light | upper and lower colour, mixed by the height of the normal |

@@ -3,7 +3,8 @@
 //
 // The PC lights them while it runs. A lighting channel decides which lights meet which mesh. With a
 // DynamicLightEnvironment the lights are summed at the middle of the actor, one direction and one
-// strength each, and a light must reach that point. Without one each pixel is lit by itself.
+// strength each, and a light must reach that point. Without one each pixel is lit by itself. A light
+// that moves is never part of that sum: it lights each pixel, environment or not.
 // The cook does this sum once, where the level places the actor, and stores it on the vertices.
 #include <algorithm>
 #include <array>
@@ -29,6 +30,7 @@ struct PlacedLight {
     uint32_t channels = 0;       // for a direct meeting
     uint32_t composite = 0;      // for a light environment: CompositeDynamic stands for Dynamic
     bool shadows = false;
+    bool movable = false;  // a lamp that rides with a lift: each point is lit by itself
 };
 
 struct LitActor { uint32_t channels = 0; bool environment = false; Vec3 centre{}; };
@@ -53,7 +55,7 @@ inline Light3 arriving(const PlacedLight& l, const Vec3& at, Vec3& from) {
 }
 
 inline bool meets(const PlacedLight& l, const LitActor& a) {
-    return ((a.environment ? l.composite : l.channels) & a.channels) != 0;
+    return ((a.environment && !l.movable ? l.composite : l.channels) & a.channels) != 0;
 }
 
 // `clear(from, to)` is true when nothing stands between two points.
@@ -61,9 +63,9 @@ template<class Clear>
 Light3 mover_light(const std::vector<PlacedLight>& lights, const LitActor& actor, const Vec3& at,
                    const Vec3& normal, const Clear& clear) {
     Light3 sum{};
-    const Vec3 point = actor.environment ? actor.centre : at;
     for (const auto& l : lights) {
         if (!meets(l,actor)) continue;
+        const Vec3 point = actor.environment && !l.movable ? actor.centre : at;
         if (l.kind == PlacedLight::Kind::Sky) {
             for (int k=0;k<3;++k) sum[k]+=l.color[k]*(.5f+.5f*normal.z)+l.lower[k]*(.5f-.5f*normal.z);
             continue;
