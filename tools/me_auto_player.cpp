@@ -124,6 +124,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     w.filter_static_ticks(true);
     w.report_native_gaps([](const std::string& gap) { std::fprintf(stderr,"%s\n",gap.c_str()); });
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
+    if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
     const bool capture = draws.enabled() || limit.enabled();
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());

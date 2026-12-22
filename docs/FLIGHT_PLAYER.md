@@ -65,6 +65,14 @@ passes the vents to After_Office. On the 07016c80 engine, deaths occurred at fra
 deaths, 9 enemies and a 2033 ms longest stall. Compare the events as well as the
 counts since a different combat outcome can change those times.
 
+Two more short routes, both repeatable on the host:
+
+- `tools/routes/flight-details.route`, for a recording with sound. It skips the first film, stands
+  still for 15 s, looks straight down standing and then running along the corridor to the first lift,
+  and presses the outside and inside buttons with 5 s after each. It ends in the office on frame 2554.
+- `tools/routes/flight-e6-straight.route`, from Chase_SolarPanels. It keeps the straight way to the
+  lift at the end of E6, in front of the policemen.
+
 The optional `--chapter ID` goes before the data root. A route must name
 checkpoints and use positions from that chapter. It supplies no route conversion.
 
@@ -151,6 +159,9 @@ checkpoint event and a target's capture radius are independent. The usual roof
 line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
 
 ## Tick table
+
+Set `ME_ROUTE_SEED=N` to seed the random numbers before the first tick. A route has to pass on several seeds:
+the guards act otherwise on each.
 
 Set `ME_ROUTE_TICKS=1` to write `TABLE.ticks.csv` beside the run table: place, velocity, view, field of view,
 movement state and pad of every tick. The columns shared with the PC recorder have its names, so
