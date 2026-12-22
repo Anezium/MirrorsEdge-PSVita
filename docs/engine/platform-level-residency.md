@@ -116,6 +116,11 @@ zero contiguous memory succeeded by placing all overflow in user RAM. The newlib
 is already outside the reported free counts. This check covers kernel banks only. Dynamic
 game and selection tables and reader metadata still need heap telemetry on the device.
 
+Script-only visibility changes update tickets without fencing or rebuilding the draw list.
+A binding pass now looks up each texture name once, keeping the first slot on duplicate names.
+Use `tools/me_stream_overlaps.py` on chapter packages to find exchanges outside the planned
+pairs. The tool approximates trigger reachability and lists live streaming volumes separately.
+
 ## Gain
 Host estimates for Flight use 39,644,976 vertex bytes, 7,014,272 index bytes, 9,498,976 diffuse
 bytes and 70,385,664 lightmap bytes. The E6 and E7 VSL inputs total 33,930,581 bytes. The packed
@@ -133,6 +138,14 @@ The default reserves 1 MiB from the CDRAM free count after HUD and rig uploads. 
 lightmap pages in video memory, then contiguous memory, then user memory. With levels_phy.flag
 or levels_user.flag at the data root, cap the same video budget at 80 MiB. The user flag routes
 overflow lightmaps straight to user memory. It takes precedence if both flags exist.
+
+For the first Flight VLP2 trial, stop at `stream_memory phase=before_pools` if
+`user_free` is below 40,414,603 bytes or `cdram_free` is below 58,984,896 bytes.
+These are independent stop limits from the host placement model. They do not guarantee that
+both banks can shrink together or that a fragmented bank can supply the requested blocks.
+Replay the actual free counts with `me_stream_pack --check` and check heap telemetry separately.
+A missed 2210 or 2214 can still leave levels whose fixed pack ranges overlap. The connector
+after a missed 2284 has its own range. Do not treat the packer's pair list as proof of all routes.
 
 Compare the same route from Start through Plaza, then Continue backwards during a read. Record
 stream_memory before pools and after each publication, stream_pool rounded bytes, stream_chunk
