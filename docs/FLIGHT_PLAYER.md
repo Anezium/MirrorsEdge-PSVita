@@ -85,6 +85,8 @@ line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
 
 ## Host memory snapshots
 
+See [Flight heap growth](FLIGHT_HEAP.md) for the original baseline and object owners.
+
 Set `ME_ROUTE_HEAP=1` for one run. The host writes `TABLE.heap.tsv` beside each
 run table after startup and each committed zone change. Unset the variable to
 disable the extra work. Rows group allocations by class and package for linker
