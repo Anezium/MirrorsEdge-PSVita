@@ -22,6 +22,7 @@
 
 namespace amr::vita {
 struct FrameRecord;
+class FramePipeline;
 
 // Immutable inputs for one render dispatch. NPCs skin into their CPU cache
 // before upload. A null palette means the cache already holds this pose.
@@ -139,6 +140,7 @@ public:
     static constexpr size_t kMaxProps = 40;
     static constexpr size_t kPropVertices = 1200;
     static constexpr size_t kMaxDraws = kFirstProp + kMaxProps;
+    void cache_prop_bounds(bool enabled) { cache_prop_bounds_ = enabled; }
     int draw_mesh(size_t slot) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
     const Object* prop_component(size_t slot) const;
@@ -152,18 +154,24 @@ public:
     bool first_person_visible() const { return first_person_visible_; }
     const MeAircraftSurface& aircraft() const { return aircraft_; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
-    // Owned by one retained output bank. Use a fresh slot if its storage
-    // is recycled or overwritten. Ordinary callers always receive a copy.
+    // With alternate storage, each row owns two streams. Only the last
+    // submitted stream may still be in flight. Reset on storage replacement.
     struct NpcSkinSlot {
         struct Row {
             AliceDrawVertex* output = nullptr;
             uint64_t serial = 0;
+
+            AliceDrawVertex* select(AliceDrawVertex* a, AliceDrawVertex* b, uint64_t pose) const {
+                if (!a || !b || a == b) return nullptr;
+                if (pose && pose == serial && (output == a || output == b)) return output;
+                return output == a ? b : a;
+            }
         };
         Row rows[kMaxDraws]{};
     };
     bool skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
-                    NpcSkinSlot* retained = nullptr);
+                    NpcSkinSlot* retained = nullptr, AliceDrawVertex* const* alternate = nullptr);
     bool npc_available() const { return !npc_rigs_.empty(); }
     size_t npc_mesh_count() const { return npc_rigs_.size(); }
     size_t live_npc_count() const { return live_npcs_.size(); }
@@ -244,6 +252,7 @@ private:
         std::vector<float> normals;
         uint64_t serial = 0;
     };
+    bool cache_prop_bounds_ = true;
     std::vector<PropActor> props_;
     std::array<PropDraw, kMaxProps> prop_draws_;
     std::vector<Mat4> prop_palette_;
@@ -316,6 +325,8 @@ public:
     // world and streaming state, and validates the loaded binding count instead
     // of SP00's fixed 29-mover gate.
     const std::vector<SceneBindingState>& sync_bindings(SceneBindingPlan& plan);
+    const std::vector<SceneBindingState>* capture_snapshot(SceneBindingPlan& plan, FramePipeline& render,
+                                                           std::string& error, FrameRecord* cost);
     bool bindings_complete() const;
     Sp01RenderZone active_zone() const {
         return active_zone_ == 2 ? Sp01RenderZone::Zone2 : Sp01RenderZone::Zone0;
@@ -379,6 +390,7 @@ private:
     size_t stream_cursor_ = 0;
     std::function<void(const StreamingEvent&)> stream_observer_;
     double hud_ms_ = 0;
+    void count_bindings(const std::vector<SceneBindingState>& states);
     size_t mover_bindings_ = 0, resolved_movers_ = 0, visible_movers_ = 0;
     size_t zone_mover_bindings_ = 0, zone_resolved_movers_ = 0;
     SwapTiming swap_timing_;

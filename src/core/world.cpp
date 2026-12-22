@@ -1,6 +1,5 @@
 #include "activation_timing.h"
 #include "world.h"
-#include "actor_prefetch.h"
 #include "script_profile.h"
 #include "core/sphinx/world_service.h"
 #include "actor_collision.h"
@@ -148,6 +147,7 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     life_span_ = pick("LifeSpan", PropKind::Float);
     timers_prop_ = prop("Timers");
     static_prop_ = pick("bStatic", PropKind::Bool);
+    filter_static_ = lk.profile() == GameProfile::MirrorsEdge;
     no_delete_prop_ = pick("bNoDelete", PropKind::Bool);
     Object* ts = lk.find("Engine.Actor.TimerData", "ScriptStruct");
     if (ts && ts->kind == ObjKind::ScriptStruct) {
@@ -180,8 +180,9 @@ void World::refresh_property_cache() {
     prop_generation_ = generation;
     prop_revision_ = revision;
     props_.clear();
-    for (auto& entry : prop_of_cache_)
-        for (auto& binding : entry.classes) binding = {};
+    for (auto& set : prop_of_cache_)
+        for (auto& entry : set.ways)
+            for (auto& binding : entry.classes) binding = {};
 }
 
 Property* World::prop(const char* name) {
@@ -211,7 +212,10 @@ Property* World::prop_of(Object* o, const char* name) {
     if (!o || !o->cls) return nullptr;
     refresh_property_cache();
     const uint32_t key = uint32_t(reinterpret_cast<uintptr_t>(name));
-    auto& e = prop_of_cache_[(key * 2654435761u) >> 24];
+    auto& set = prop_of_cache_[(key * 2654435761u) >> 23];
+    const unsigned way = set.ways[0].name == name ? 0 : set.ways[1].name == name ? 1 : set.victim;
+    set.victim = way ^ 1;
+    auto& e = set.ways[way];
     if (e.name != name || std::strcmp(e.text.c_str(), name) != 0) {
         e.name = name;
         e.text = name;
@@ -236,6 +240,7 @@ void World::set_bool(Object* o, const char* n, bool v) {
     if (!o || !o->props || !p || p->pk != PropKind::Bool) return;
     if (bool_get(p, o->props + p->offset) == v) return;
     bool_set(p, o->props + p->offset, v);
+    note_bool_store(p);
     // The touch and motion snapshots share these eligibility flags.
     static const uint32_t collide = names().make("CollideActors").index;
     static const uint32_t bcollide = names().make("bCollideActors").index;
@@ -1246,8 +1251,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
 #endif
         local_player_->tick(dt);
     };
-    // One snapshot per frame, as before; the buffer is reused so a tick does
-    // not allocate it again.
+    // Spawn and destruction invalidate the next snapshot. Never consult
+    // the changing live array while dispatching the current one.
     {
     perf::ExclusiveZone iteration(perf::kActorIteration);
     struct Iteration {
@@ -1255,7 +1260,19 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         ~Iteration() { active = false; }
     } iteration_scope{iterating_me_actors_};
     iterating_me_actors_ = lk_.profile() == GameProfile::MirrorsEdge;
-    tick_list_ = actors_;
+    if (!filter_static_ || tick_dirty_ || tick_revision_ != actor_list_revision_) {
+        tick_list_ = actors_;
+        tick_revision_ = actor_list_revision_;
+        tick_dirty_ = false;
+        if (filter_static_) {
+            tick_indices_.clear();
+            for (size_t i = 0; i < tick_list_.size(); ++i) {
+                auto* a = tick_list_[i];
+                if (a && a->props && (!static_prop_ || !bool_get(static_prop_, a->props + static_prop_->offset)))
+                    tick_indices_.push_back(i);
+            }
+        }
+    }
     if (fight_binding_revision_ != lk_.binding_revision()) {
         clock_bomb_class_ = lk_.find_class("AliceGame.AliceClonePawn");
         npc_projectile_class_ = lk_.find_class("AliceGame.NpcProjectile");
@@ -1267,8 +1284,14 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
+    size_t next = 0;
     for (size_t i = 0; i < tick_list_.size(); ++i) {
-        prefetch_actor(tick_list_, i);
+        // A callback can unfreeze a later actor. On such a store resume
+        // the full snapshot immediately after the last dispatched slot.
+        if (filter_static_ && !tick_dirty_) {
+            if (next == tick_indices_.size()) break;
+            i = tick_indices_[next++];
+        }
         Object* a = tick_list_[i];
         if (!is_live(a)) continue;
         // UE3's tickable actor list excludes bStatic, and its level filter

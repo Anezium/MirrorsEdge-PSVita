@@ -1467,3 +1467,125 @@ TEST(streaming_rejects_false_property_list_before_component_tags) {
     CHECK_EQ(stream.stats().tags_parsed, 2u);
     CHECK_EQ(stream.stats().tags_failed, 0u);
 }
+
+TEST(world_static_tick_snapshot_handles_callback_edits) {
+    for (bool filter : {false, true}) {
+        Fixture f;
+        CHECK(f.ok);
+        if (!f.ok) return;
+        auto& world = *f.world;
+        world.filter_static_ticks(filter);
+        static Object *first, *later, *doomed, *added;
+        static std::vector<Object*> order;
+        first = f.level_pawn_obj();
+        later = world.world_info();
+        auto* cls = f.lk.find_class("Engine.Actor");
+        doomed = world.spawn(cls, nullptr, {}, {}, {}, nullptr, nullptr);
+        added = nullptr;
+        CHECK(first && later && doomed);
+        if (!first || !later || !doomed) return;
+        world.set_bool(later, "bStatic", true);
+        CHECK(f.vm.register_native("Engine.Actor.Tick", [](Vm& vm, Frame& frame, Object* self, uint8_t*) {
+            vm.get_float(frame);
+            vm.finish(frame);
+            order.push_back(self);
+            if (self == first && !added) {
+                vm.world->set_bool(later, "bStatic", false);
+                auto* type = doomed->cls;
+                vm.world->destroy(doomed);
+                added = vm.world->spawn(type, nullptr, {}, {}, {}, nullptr, nullptr);
+            }
+        }));
+        order.clear();
+        world.tick(0.01f);
+        CHECK(added && order == std::vector<Object*>({first, later}));
+        order.clear();
+        world.tick(0.01f);
+        CHECK(order == std::vector<Object*>({first, later, added}));
+        world.set_bool(first, "bStatic", true);
+        order.clear();
+        world.tick(0.01f);
+        CHECK(order == std::vector<Object*>({later, added}));
+        world.set_bool(first, "bStatic", false);
+        order.clear();
+        world.tick(0.01f);
+        CHECK(order == std::vector<Object*>({first, later, added}));
+    }
+}
+
+namespace {
+void script_static(Vm& vm, Object* actor, bool value) {
+    const auto* prop = actor->cls->find_prop(names().make("bStatic"));
+    CHECK(prop && prop->pk == PropKind::Bool);
+    if (!prop || prop->pk != PropKind::Bool) return;
+    uint8_t code[4 + Linker::kScriptPtrSize] = {EX_LetBool, EX_BoolVariable, EX_InstanceVariable};
+    std::memcpy(code + 3, &prop->id, sizeof prop->id);
+    code[sizeof code - 1] = value ? EX_True : EX_False;
+    Frame frame;
+    frame.object = actor;
+    frame.code = code;
+    frame.code_size = sizeof code;
+    vm.step(frame, actor, nullptr);
+    CHECK_EQ(frame.ip, frame.code_size);
+    CHECK(vm.world->get_bool(actor, "bStatic") == value);
+}
+}
+
+TEST(world_static_tick_list_observes_script_stores) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& world = *f.world;
+    world.filter_static_ticks(true);
+    static Object *first, *later;
+    static std::vector<Object*> seen;
+    first = f.level_pawn_obj();
+    later = world.world_info();
+    CHECK(first && later);
+    if (!first || !later) return;
+    CHECK(f.vm.register_native("Engine.Actor.Tick", [](Vm& vm, Frame& frame, Object* self, uint8_t*) {
+        vm.get_float(frame);
+        vm.finish(frame);
+        seen.push_back(self);
+        if (self == first) script_static(vm, later, false);
+    }));
+    script_static(f.vm, first, true);
+    script_static(f.vm, later, true);
+    seen.clear();
+    world.tick(0.01f);
+    CHECK(seen.empty());
+    // The cached list is empty. The first store must rebuild it before
+    // dispatch, and the callback must unfreeze the later slot immediately.
+    script_static(f.vm, first, false);
+    world.tick(0.01f);
+    CHECK(seen == std::vector<Object*>({first, later}));
+}
+
+TEST(world_property_cache_rechecks_both_colliding_spellings) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* a = f.level_pawn_obj();
+    CHECK(a);
+    if (!a) return;
+    char storage[2048]{};
+    char* first = storage;
+    const auto set = [](const char* s) {
+        return (uint32_t(reinterpret_cast<uintptr_t>(s)) * 2654435761u) >> 23;
+    };
+    char* second = first + 16;
+    while (second < storage + sizeof storage - 16 && set(second) != set(first)) ++second;
+    CHECK(set(second) == set(first));
+    std::strcpy(first, "Location");
+    std::strcpy(second, "Velocity");
+    auto* location = a->cls->find_prop(names().make(first));
+    auto* velocity = a->cls->find_prop(names().make(second));
+    CHECK(location && velocity && location != velocity);
+    CHECK(f.world->prop_of(a, first) == location);
+    CHECK(f.world->prop_of(a, second) == velocity);
+    CHECK(f.world->prop_of(a, first) == location);
+    std::strcpy(second, "Missing");
+    CHECK(!f.world->prop_of(a, second));
+    std::strcpy(first, "Velocity");
+    CHECK(f.world->prop_of(a, first) == velocity);
+}

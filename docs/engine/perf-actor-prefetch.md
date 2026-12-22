@@ -4,7 +4,7 @@ kind: perf
 scope: engine
 status: host-proven
 commits: [a95ec10d]
-files: [src/core/world.cpp, src/core/actor_collision.cpp, src/core/actor_prefetch.h]
+files: [src/core/world.cpp, src/core/actor_collision.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -17,7 +17,7 @@ Each actor visit chases the actor and property block before reading live flags. 
 
 ## Change
 
-Prefetch actor headers twelve slots ahead and property blocks six ahead. Test bCollideActors before the destination liveness test.
+The original loop prefetched actor headers twelve slots ahead and property blocks six ahead. The filtered tick list removes both prefetches. On Vita the first 32-byte line misses the props pointer at offset 52, and fetching it separately adds another dependent read. Test bCollideActors before the destination liveness test.
 
 ## Why it is safe
 
@@ -44,6 +44,16 @@ collision flag changed twice.
 | E3 | 2134.38 → 1568.65 | not measured |
 | Plaza | 1392.22 → 1207.42 | not measured |
 | Paper | 564.31 → 550.70 | not measured |
+
+The following Vita measurements apply to the **whole round one branch** (9f443fd0 → 3dbbc851). They cannot isolate this change. Source logs are in `pt4-astra/devices/wave7-props/frames`, read with `tools/frame_probe.py`. Each build ran three passes except the two baseline move30 passes. Paper had three passes per build.
+
+| Route | FPS | Late frames | p95 ms | p99 ms |
+| --- | --- | --- | --- | --- |
+| E3 | 23.76 → 25.89 | 88 → 78% | 50.9 → 45.4 | 99 → 90 |
+| Rooftop | 27.97 → 28.57 | 34.6 → 23.5% | 44.7 → 43.1 | 58.7 → 56.8 |
+| Plaza | 28.29 → 28.76 | 24.3 → 22.2% | 43.9 → 42.3 | 65.8 → 46.4 |
+| Paper | 29.83 → 29.86 | 2.5 → 0.3% | 33.7 → 33.5 | 38.3 → 33.7 |
+| move30 | 29.08 → 29.31 | 17.5 → 12.9% | 43.0 → 41.6 | 50.6 → 49.0 |
 
 ## Limits and reuse
 

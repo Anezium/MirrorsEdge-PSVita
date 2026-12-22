@@ -6,9 +6,7 @@
 
 #include "perf.h"
 #include "ue_math.h"
-#ifdef AMR_FIGHT_DIAGNOSTICS
 #include "world.h"
-#endif
 
 #include <algorithm>
 #include <cmath>
@@ -1692,6 +1690,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         step(f, ctx, reinterpret_cast<uint8_t*>(&v));
         if (var && vp && vp->pk == PropKind::Bool) {
             bool_set(vp, var, v != 0);
+            if (world) world->note_bool_store(vp);
             note_collision_write(vp);
         } else if (!var) warn(f, "bool assignment through None");
         return;

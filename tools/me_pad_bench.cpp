@@ -7,6 +7,8 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "vita/me_sp01_vita.h"
+#include "vita/frame_pipeline.h"
+#include "vita/frame_probe.h"
 #include "vita/me_pad_replay.h"
 #include "vita/me_pad.h"
 #include "vita/scene_file.h"
@@ -62,7 +64,6 @@ struct Slot {
     std::vector<AliceDrawVertex> arms, legs;
     std::vector<std::vector<AliceDrawVertex>> rows;
     std::vector<AliceDrawVertex*> outputs;
-    Sp01VitaCharacters::NpcSkinSlot retained;
 };
 
 static double us() {
@@ -112,12 +113,22 @@ int main(int argc, char** argv) {
 
     auto& ch = session.characters();
     Slot slots[2];
+    Sp01VitaCharacters::NpcSkinSlot retained, copy_rows[2];
     for (auto& slot : slots) {
         slot.arms.resize(ch.upper.vertices.size());
         slot.legs.resize(ch.parts.at(0).vertices.size());
         for (size_t size : ch.draw_capacities()) slot.rows.emplace_back(size);
         for (auto& row : slot.rows) slot.outputs.push_back(row.data());
     }
+    // Model the preceding submission until the next skin has finished,
+    // including rows hidden on the new frame. Only enabled in proof mode.
+    struct InFlight {
+        const AliceDrawVertex* stream = nullptr;
+        std::vector<uint8_t> bytes;
+        bool drawn = false;
+    };
+    std::vector<InFlight> busy(argc == 7 ? slots[0].rows.size() : 0);
+    size_t bodies = 0, weapons = 0, props_drawn = 0, returns = 0;
     std::ofstream draws, trace, props;
     if (argc == 7) {
         draws.open(std::string(argv[6]) + ".draws", std::ios::binary);
@@ -154,6 +165,10 @@ int main(int argc, char** argv) {
     if (report && !out) return fail("script profile");
     script_profile::Session scripts(out.get());
     perf::exclusive_on = bool(out);
+    const bool copy = std::getenv("ME_SKIN_COPY");
+    if (std::getenv("ME_TICK_ALL")) world.filter_static_ticks(false);
+    if (std::getenv("ME_PROP_FULL")) ch.cache_prop_bounds(false);
+    FramePipeline render(!std::getenv("ME_SERIAL_LANES") && !std::getenv("ME_SNAPSHOT_SERIAL"));
     int frame = 0;
     std::puts("frame,tick_us,bind_us,capture_us,skin_us,skinned,uploaded,movers,hash");
     while (frame < limit) {
@@ -165,7 +180,19 @@ int main(int argc, char** argv) {
         const double start = us();
         if (!session.tick_pad(sample)) return fail("tick");
         const double tick = us();
-        const auto& states = session.sync_bindings(plan);
+        if (check && frame == limit / 2 && !bindings.empty()) {
+            // Simulate replacing the draw list mid-route. The render lane
+            // must decline the cold plan and the game thread must resolve it.
+            plan = SceneBindingPlan(bindings);
+            if (plan.sync_bound(world, &session.story().streaming->state()))
+                return fail("expected binding miss");
+        }
+        FrameRecord cost{};
+        const auto* snapshot = session.capture_snapshot(plan, render, error, &cost);
+        if (!snapshot) return fail("capture");
+        const auto& states = *snapshot;
+        const double captured = us();
+        const double bound = captured - (cost.player + cost.guards + cost.props + cost.weapons);
         const size_t movers = states.size();
         if (check) {
             const auto reference = sync_scene_bindings(bindings, world, &session.story().streaming->state());
@@ -180,20 +207,35 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        const double bound = us();
-        if (!session.capture_characters(error)) return fail("capture");
-        const double captured = us();
-        if (!ch.skin_multi(slot.arms.data(), slot.legs.data(), slot.outputs.data(),
-                           slot.outputs.size(), &slot.retained)) return fail("skin");
+        const double skin = us();
+        if (!ch.skin_multi(slot.arms.data(), slot.legs.data(), copy ? slot.outputs.data() : slots[0].outputs.data(),
+                           slot.outputs.size(), copy ? &copy_rows[frame & 1] : &retained,
+                           copy ? nullptr : slots[1].outputs.data())) return fail("skin");
         const double end = us();
         if (argc == 7) {
             for (size_t i = 0; i < slot.rows.size(); ++i) {
+                auto& row = busy[i];
+                if (row.stream && std::memcmp(row.stream, row.bytes.data(), row.bytes.size())) {
+                    std::fprintf(stderr, "in-flight overwrite frame=%d row=%zu\n", frame + 1, i);
+                    return 1;
+                }
+                const bool hidden = !row.stream;
+                row.stream = nullptr;
                 const int mesh = ch.draw_mesh(i);
                 draws.write(reinterpret_cast<const char*>(&mesh), sizeof mesh);
                 if (mesh < 0) continue;
                 const size_t count = ch.npcs.at(mesh).vertices.size();
                 if (count > slot.rows[i].size()) return fail("draw capacity");
-                draws.write(reinterpret_cast<const char*>(slot.outputs[i]), count * sizeof(AliceDrawVertex));
+                row.stream = copy ? slot.outputs[i] : retained.rows[i].output;
+                if (!row.stream) return fail("missing draw stream");
+                if (hidden && row.drawn) ++returns;
+                row.drawn = true;
+                if (i < ch.kPlayerWeapon) ++bodies;
+                else if (i < ch.kFirstProp) ++weapons;
+                else ++props_drawn;
+                row.bytes.resize(count * sizeof(AliceDrawVertex));
+                std::memcpy(row.bytes.data(), row.stream, row.bytes.size());
+                draws.write(reinterpret_cast<const char*>(row.bytes.data()), row.bytes.size());
             }
             // Include both row ownership and offscreen actors. An extra
             // LastRenderTime write can change gameplay even with identical pixels.
@@ -220,12 +262,14 @@ int main(int argc, char** argv) {
         mix(&vel, 12);
         mix(&steps, 8);
         std::printf("%d,%.2f,%.2f,%.2f,%.2f,%zu,%zu,%zu,%016llx\n", ++frame, tick - start,
-                    bound - tick, captured - bound, end - captured, ch.last_npc_skin_vertices(),
+                    bound - tick, captured - bound, end - skin, ch.last_npc_skin_vertices(),
                     ch.last_npc_upload_vertices(), movers, static_cast<unsigned long long>(hash));
     }
     perf::exclusive_on = false;
     if (!scripts.finish()) return fail("profile write");
     if (argc == 7) {
+        std::fprintf(stderr, "in-flight bodies=%zu weapons=%zu props=%zu returns=%zu\n",
+                     bodies, weapons, props_drawn, returns);
         draws.close();
         trace.close();
         props.close();

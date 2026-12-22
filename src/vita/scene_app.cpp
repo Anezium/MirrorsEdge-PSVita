@@ -64,7 +64,8 @@ void log_line(LogFn log, const char* fmt, ...) {
 
 #ifdef ME_VITA
 bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Renderer& renderer,
-                  Camera& camera, LogFn log, size_t* sp01_last_resolved) {
+                  Camera& camera, LogFn log, size_t* sp01_last_resolved,
+                  FramePipeline* lane = nullptr, FrameRecord* cost = nullptr) {
     PlayerCameraPOV view;
     std::string error;
     if (options.me_sp01) {
@@ -72,7 +73,13 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
             log_line(log, "SP01 live view failed: %s", error.c_str());
             return false;
         }
-        const auto& bindings = options.me_sp01->sync_bindings(plan);
+        const auto* snapshot = lane ? options.me_sp01->capture_snapshot(plan, *lane, error, cost)
+                                    : &options.me_sp01->sync_bindings(plan);
+        if (!snapshot) {
+            log_line(log, "SP01 live pose capture failed: %s", error.c_str());
+            return false;
+        }
+        const auto& bindings = *snapshot;
         const size_t resolved = size_t(std::count_if(
             bindings.begin(), bindings.end(), [](const auto& b) { return b.resolved; }));
         if (sp01_last_resolved && resolved != *sp01_last_resolved) {
@@ -251,7 +258,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     bool first_person_visible = true;
     bool showing_zone_load = false;
     size_t prefetch_packages = SIZE_MAX;
-    Sp01VitaCharacters::NpcSkinSlot sp01_skin_slots[2];
+    Sp01VitaCharacters::NpcSkinSlot sp01_skin_rows, copy_rows[2];
     std::vector<int> sp01_npc_meshes;
     std::vector<const Object*> sp01_props;
     size_t sp01_undrawn = 0;
@@ -392,8 +399,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     bool done = false;
 #ifdef ME_VITA
     // Destroy the owner first on every exit, including an exception from the VM.
-    SceneFramePipeline render_owner(live_me, options.me_sp01 &&
-        options.me_sp01->story().active_checkpoint() == "Rooftop_Action");
+    SceneFramePipeline render_owner(live_me && !options.serial_lanes, options.me_sp01 &&
+        options.me_sp01->story().active_checkpoint() == "Rooftop_Action", options.snapshot_serial);
     auto record_interval = [&](double ms) {
         if (frame_ms.size() < 4096) frame_ms.push_back(ms);
         else frame_ms[size_t(frames - 1) % frame_ms.size()] = ms;
@@ -610,13 +617,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 cost->audio = us(perf::RootAudio);
             }
             const auto view_start = cost ? now_us() : 0;
-            if (!live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
-            if (cost) cost->bindings = uint32_t(now_us() - view_start);
+            if (!live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved,
+                              &render_owner.snapshot_lane(), cost)) return 1;
+            if (cost) {
+                // Charge only exposed view and binding time. Character work overlaps it.
+                const auto elapsed = uint32_t(now_us() - view_start);
+                const auto capture = cost->player + cost->guards + cost->props + cost->weapons;
+                cost->bindings = elapsed - std::min(elapsed, capture);
+            }
             if (options.me_sp01) {
-                if (!options.me_sp01->capture_characters(why, cost)) {
-                    snapshot_log("SP01 live pose capture failed: %s", why.c_str());
-                    return 1;
-                }
                 auto& sp01_cast = options.me_sp01->characters();
                 renderer.set_aircraft_surface(sp01_cast.aircraft());
                 for (; sp01_undrawn < sp01_cast.undrawn().size(); ++sp01_undrawn)
@@ -783,7 +792,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (cost) cost->snapshot = uint32_t(now_us() - tick) - cost->tick - cost->join;
             render_owner.submit([cost, last_cost, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
-                                 sp01 = options.me_sp01, &sp01_skin_slots, camera, frames] {
+                                 sp01 = options.me_sp01, &sp01_skin_rows, &copy_rows,
+                                 copy = options.skin_copy, camera, frames] {
                 const unsigned slot = unsigned(frames) & 1u;
                 if (frames && !renderer.prepare_skin_slot(slot))
                     throw std::runtime_error("ME skin ring allocation failed");
@@ -793,10 +803,23 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     AliceDrawVertex* npc_out[Sp01VitaCharacters::kMaxDraws] = {};
                     const size_t npc_slots = std::min(renderer.npc_instance_count(),
                                                       Sp01VitaCharacters::kMaxDraws);
-                    for (size_t i = 0; i < npc_slots; ++i) npc_out[i] = renderer.npc_vertices(i);
+                    AliceDrawVertex* alternate[Sp01VitaCharacters::kMaxDraws] = {};
+                    if (copy) {
+                        for (size_t i = 0; i < npc_slots; ++i) npc_out[i] = renderer.npc_vertices(i);
+                    } else {
+                        for (size_t i = 0; i < npc_slots; ++i) {
+                            npc_out[i] = renderer.npc_skin_buffer(i, 0);
+                            alternate[i] = renderer.npc_skin_buffer(i, 1);
+                        }
+                    }
                     skinned = sp01->characters().skin_multi(
                         renderer.character_vertices(), renderer.character_part_vertices(0),
-                        npc_slots ? npc_out : nullptr, npc_slots, &sp01_skin_slots[slot]);
+                        npc_out, npc_slots, copy ? &copy_rows[slot] : &sp01_skin_rows,
+                        copy ? nullptr : alternate);
+                    if (!copy) {
+                        for (size_t i = 0; i < npc_slots; ++i)
+                            if (auto* out = sp01_skin_rows.rows[i].output) renderer.select_npc_buffer(i, out);
+                    }
                 } else {
                     skinned = cast.skin(renderer.character_vertices(), renderer.character_part_vertices(0),
                                         renderer.npc_vertices(0), renderer.npc_vertices(1), renderer.npc_vertices(2));

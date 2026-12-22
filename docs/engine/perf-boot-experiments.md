@@ -1,0 +1,52 @@
+---
+title: Select performance comparisons at boot
+kind: perf
+scope: engine
+status: host-proven
+commits: [77cb079d, d2267eb9]
+files: [src/vita/me_main.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/vita/scene_app.h, tools/me_pad_bench.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+
+Separate Vita builds make it difficult to isolate individual changes on the same route.
+
+## Cause
+
+The tick list, upload policy, prop envelope and render worker affect different phases. A serial renderer also serializes mover checks, so it cannot isolate snapshot overlap. Disabling retention entirely inflated uploads on routes with stationary rows.
+
+## Change
+
+Read the five flags once at the data root next to `quality30.flag`. The boot log always prints and immediately flushes one `ME experiments:` line with all five values (0 absent, 1 present). With all flags absent the measurement build uses filtered ticks, independent row streams, prop bounds, threaded rendering and overlapping mover checks.
+
+| Flag | Behaviour when present |
+| --- | --- |
+| `tick_all.flag` | Scan the full actor snapshot. The removed prefetch stays off. |
+| `skin_copy.flag` | Restore d53929b7 frame parity and a separate retained row table per bank. Skip uploads already current in that bank. |
+| `prop_full.flag` | Bypass the cached envelope and run the complete prop test. |
+| `serial_lanes.flag` | Run rendering and mover checks inline. The skin workers keep their normal dispatch. |
+| `snapshot_serial.flag` | Run only the mover checks inline. Rendering stays threaded unless serial_lanes is also set. |
+
+The two-way property cache has no switch. Compare the builds before and after aaf30ed8 to isolate it.
+
+## Why it is safe
+
+Flags never change during a scene. The copy path alternates the whole frame bank and passes its retained rows without alternate storage. The serial owner keeps the delayed first draw and the skin workers. There are no frame-time file reads.
+
+## Proof
+
+Run `me_pad_bench` with `ME_CHECK_BINDINGS=1` and a proof prefix. Compare defaults, `ME_SKIN_COPY=1` and `ME_SNAPSHOT_SERIAL=1` separately. All five tapes matched the reference hashes, mover states, vertices, prop rows, LastRenderTime and audio events. Compare the uploaded column on every frame against d53929b7. The copy path matched, including means of 67,041 on E3, 1,540 on Rooftop and 1,913 on Plaza. The snapshot lane test checks the thread used by each job and exception recovery. A host test of the boot logging block wrote all 32 combinations through a fully buffered stream and exited with _Exit. All 32 lines matched. The Vita cross-build passed and the ELF contains the same format string.
+
+## Gain
+
+| Scene | Host | Vita |
+| --- | --- | --- |
+| Rooftop | not measured | not measured |
+| E3 | not measured | not measured |
+| Plaza | not measured | not measured |
+| Paper | not measured | not measured |
+| move30 | not measured | not measured |
+
+## Limits and reuse
+
+Restart after changing flags. The host checks the modes, not the Vita file system. For attribution change one switch at a time.
