@@ -54,6 +54,11 @@ enum class PropKind : uint8_t {
 
 const char* prop_kind_name(PropKind k);
 
+// Bits of Object::lifetime. The low bits are the object's PathIndex entry
+// plus one, so its path leaves without a search over the surviving paths.
+constexpr uint32_t kPathEntry = 0x03ffffff;
+constexpr uint32_t kManyPaths = 0x04000000;  // indexed under several paths: search for them
+
 struct Object {
     ObjKind kind = ObjKind::Object;
     bool parsed = false;
@@ -70,6 +75,7 @@ struct Object {
     Object* archetype = nullptr;
     uint8_t* props = nullptr;      // property storage for instances, CDOs and archetypes
     StateFrame* state = nullptr;   // script state, created on demand
+    uint32_t lifetime = 0;         // the linker's bookkeeping, see kPathEntry
 
     bool is_field() const { return kind != ObjKind::Object && kind != ObjKind::Package; }
     std::string path() const;  // "Package.Outer.Name"

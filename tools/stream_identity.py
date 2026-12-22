@@ -6,6 +6,7 @@ staged replay environment. This only instruments copies in the build tree.
 Do not collect timings with the instrumented executable.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from difflib import unified_diff
 from pathlib import Path
 import shlex
@@ -66,8 +67,11 @@ def build(root):
 
 def capture(exe):
     rows = []
-    for case, frames in CASES:
-        run = subprocess.run([exe, case], stdout=subprocess.PIPE, text=True, check=True)
+    # The cases share nothing but the executable, so replay them side by side.
+    with ThreadPoolExecutor(len(CASES)) as pool:
+        runs = list(pool.map(lambda case: subprocess.run(
+            [exe, case[0]], stdout=subprocess.PIPE, text=True, check=True), CASES))
+    for (case, frames), run in zip(CASES, runs):
         values = [line for line in run.stdout.splitlines() if line.startswith("identity ")]
         if [int(v.split()[1]) for v in values] != frames:
             raise RuntimeError(f"Unexpected or missing membership ticks in {case}: {values}")

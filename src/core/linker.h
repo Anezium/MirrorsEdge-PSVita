@@ -20,9 +20,12 @@ enum class GameProfile { Alice, MirrorsEdge };
 
 // Case-insensitive dotted-path to objects index. The linker's own table, not a
 // gameplay map: keys are pooled once in lower-case and the table is
-// open-addressed, so a path costs its text plus 20 bytes instead of a node, a
+// open-addressed, so a path costs its text plus 24 bytes instead of a node, a
 // std::string and a vector per object. Most paths have exactly one object; the
 // duplicates (imports and synthesized placeholders) keep a small array.
+// Every indexed object remembers its entry, so removing some costs nothing for
+// the paths that stay. Text lives in fixed chunks, freed when their last path
+// goes, and entries are reused; neither is ever moved.
 class PathIndex {
 public:
     PathIndex() = default;
@@ -38,10 +41,12 @@ public:
     // The candidates for `path`, nullptr when unknown. The list stays valid
     // until the next add(), remove() or compact().
     Object* const* lookup(const std::string& path, size_t* count) const;
-    size_t size() const { return entries_.size(); }
+    size_t size() const { return entries_.size() - free_entries_; }
     // Gives the backing stores back their spare capacity (after a burst of
     // level packages has been indexed); the slot table keeps its load factor.
     void compact();
+    void remove(Object* const* objects, size_t count);
+    // The same by looking at every entry. Only reads objects it finds there.
     void remove(const std::unordered_set<Object*>& objects);
     struct Memory {
         uint64_t text = 0;
@@ -53,18 +58,40 @@ public:
     Memory memory() const;
 
 private:
-    struct Entry {
-        uint32_t text = 0;   // offset in text_
-        uint32_t count = 0;
-        Object* first = nullptr;
-        Object** more = nullptr;  // count > 1 only
+    static constexpr uint32_t kChunk = 16 * 1024;
+    static constexpr uint32_t kGone = UINT32_MAX;  // slot of a removed key inside a cluster
+    struct Chunk {
+        std::unique_ptr<char[]> data;
+        uint32_t size = 0, used = 0;
+        uint32_t live = 0;  // entries whose text is here
     };
-    size_t find_slot(const std::string& path, uint64_t hash) const;
+    struct Entry {
+        uint32_t text = 0;   // chunk * kChunk + offset
+        uint32_t hash = 0;
+        uint32_t count = 0;  // 0 = free
+        union {
+            Object* first = nullptr;
+            Object** more;       // count > 1 only
+            uint32_t next_free;  // count == 0 only: entry index + 1
+        };
+    };
+    static bool taken(uint32_t slot) { return slot && slot != kGone; }
+    const char* text(const Entry& e) const { return chunks_[e.text / kChunk].data.get() + e.text % kChunk; }
+    uint32_t store(const std::string& path);
+    // The slot of `path`, or the one an insertion would take.
+    size_t find_slot(const std::string& path, uint32_t hash) const;
     void rehash(size_t capacity);
+    void refer(Object* object, size_t entry);
+    void drop(size_t entry);
 
     std::vector<Entry> entries_;
-    std::vector<char> text_;
+    std::vector<Chunk> chunks_;
+    std::vector<uint32_t> empty_chunks_;
     std::vector<uint32_t> slots_;  // entry index + 1, 0 = empty
+    uint32_t free_entry_ = 0;      // entry index + 1
+    size_t free_entries_ = 0;
+    size_t gone_ = 0;              // kGone slots
+    uint32_t tail_ = UINT32_MAX;   // the chunk being filled
 };
 
 struct LinkStats {
@@ -296,8 +323,8 @@ private:
     std::string particle_directory_;
     std::vector<std::unique_ptr<Package>> packages_;
     std::vector<PackageLinks> links_;
-    std::vector<std::unique_ptr<Object>> owned_;
-    std::vector<Object*> objects_;
+    std::vector<std::unique_ptr<Class>> shims_;  // the only objects without a slot
+    std::vector<Object*> objects_;               // owns every other object
     std::vector<uint32_t> free_object_ids_;
     PathIndex by_path_;
     std::unordered_map<std::string, Object*> package_objects_;

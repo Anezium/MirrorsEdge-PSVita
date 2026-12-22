@@ -158,8 +158,9 @@ uint64_t linker_generation() { return g_linker_generation; }
 Linker::~Linker() {
     animation_cache_.reset();
     // Destroy values while all class/struct layouts are still live. The
-    // object shells are deleted in a separate pass by owned_'s destructor.
-    for (const auto& o : owned_) {
+    // object shells are deleted in a separate pass.
+    auto clear = [](Object* o) {
+        if (!o) return;
         if (o->props) {
             struct_destroy(o->cls, o->props);
             std::free(o->props);
@@ -167,18 +168,20 @@ Linker::~Linker() {
             o->props_size = 0;
         }
         if (o->kind == ObjKind::ScriptStruct) {
-            auto* ss = static_cast<ScriptStruct*>(o.get());
+            auto* ss = static_cast<ScriptStruct*>(o);
             if (!ss->defaults.empty()) struct_destroy(ss, ss->defaults.data());
         }
-    }
+    };
+    for (const auto& shim : shims_) clear(shim.get());
+    for (Object* o : objects_) clear(o);
+    for (Object* o : objects_) delete o;
     perf::native_slot.clear();
     ++g_linker_generation;
 }
 
 Class* Linker::own_class_shim(std::unique_ptr<Class> shim) {
-    Class* cls = shim.get();
-    owned_.push_back(std::move(shim));
-    return cls;
+    shims_.push_back(std::move(shim));
+    return shims_.back().get();
 }
 
 // ---------------------------------------------------------------------------
@@ -186,19 +189,19 @@ Class* Linker::own_class_shim(std::unique_ptr<Class> shim) {
 // ---------------------------------------------------------------------------
 namespace {
 
-uint64_t path_hash(std::string_view s) {
+uint32_t path_hash(std::string_view s) {
     uint64_t h = 1469598103934665603ull;  // FNV-1a
     for (char c : s) {
         h ^= uint64_t(static_cast<unsigned char>(c));
         h *= 1099511628211ull;
     }
-    return h;
+    return uint32_t(h);
 }
 
 }  // namespace
 
 PathIndex::~PathIndex() {
-    for (Entry& e : entries_) delete[] e.more;
+    for (Entry& e : entries_) if (e.count > 1) delete[] e.more;
 }
 
 void PathIndex::reserve(size_t paths) {
@@ -206,16 +209,21 @@ void PathIndex::reserve(size_t paths) {
     if (paths * 2 > slots_.size()) rehash(paths * 2);
 }
 
-// Reuse the miss slot for insertion. The table is always at most half full.
-size_t PathIndex::find_slot(const std::string& path, uint64_t hash) const {
+// At most half of the slots hold a key and a quarter remember a removed one,
+// so every probe ends.
+size_t PathIndex::find_slot(const std::string& path, uint32_t hash) const {
     const size_t mask = slots_.size() - 1;
-    size_t slot = hash & mask;
-    while (slots_[slot]) {
-        const Entry& e = entries_[slots_[slot] - 1];
-        if (std::strcmp(text_.data() + e.text, path.c_str()) == 0) break;
-        slot = (slot + 1) & mask;
+    size_t hole = SIZE_MAX;
+    for (size_t slot = hash & mask;; slot = (slot + 1) & mask) {
+        const uint32_t v = slots_[slot];
+        if (!v) return hole != SIZE_MAX ? hole : slot;
+        if (v == kGone) {
+            if (hole == SIZE_MAX) hole = slot;
+            continue;
+        }
+        const Entry& e = entries_[v - 1];
+        if (e.hash == hash && std::strcmp(text(e), path.c_str()) == 0) return slot;
     }
-    return slot;
 }
 
 void PathIndex::rehash(size_t capacity) {
@@ -223,50 +231,81 @@ void PathIndex::rehash(size_t capacity) {
     size_t cap = 1024;
     while (cap < capacity) cap *= 2;
     slots_.assign(cap, 0);
+    gone_ = 0;
     const size_t mask = cap - 1;
     for (size_t i = 0; i < entries_.size(); ++i) {
-        const uint64_t h = path_hash(text_.data() + entries_[i].text);
-        size_t probe = 0;
-        while (slots_[(h + probe) & mask] != 0) ++probe;
-        slots_[(h + probe) & mask] = uint32_t(i + 1);
+        if (!entries_[i].count) continue;
+        size_t slot = entries_[i].hash & mask;
+        while (slots_[slot]) slot = (slot + 1) & mask;
+        slots_[slot] = uint32_t(i + 1);
     }
+}
+
+uint32_t PathIndex::store(const std::string& path) {
+    const auto bytes = uint32_t(path.size() + 1);
+    if (tail_ == UINT32_MAX || chunks_[tail_].size - chunks_[tail_].used < bytes) {
+        if (empty_chunks_.empty()) {
+            tail_ = uint32_t(chunks_.size());
+            chunks_.emplace_back();
+        } else {
+            tail_ = empty_chunks_.back();
+            empty_chunks_.pop_back();
+        }
+        auto& fresh = chunks_[tail_];
+        fresh.size = std::max(kChunk, bytes);
+        fresh.data.reset(new char[fresh.size]);
+        fresh.used = 0;
+    }
+    auto& chunk = chunks_[tail_];
+    const uint32_t at = chunk.used;
+    std::memcpy(chunk.data.get() + at, path.c_str(), bytes);
+    chunk.used += bytes;
+    ++chunk.live;
+    return tail_ * kChunk + at;
+}
+
+void PathIndex::refer(Object* object, size_t entry) {
+    const auto ref = uint32_t(entry + 1);
+    const auto old = object->lifetime & kPathEntry;
+    if (!old) object->lifetime |= ref;
+    else if (old != ref) object->lifetime |= kManyPaths;
 }
 
 void PathIndex::add(const std::string& path, Object* object) {
     if (slots_.empty()) rehash(1);
-    const uint64_t hash = path_hash(path);
+    const uint32_t hash = path_hash(path);
     size_t slot = find_slot(path, hash);
-    if (slots_[slot]) {
-        Entry* e = &entries_[slots_[slot] - 1];
-        if (e->count == 1) {
-            Object** more = new Object*[2];
-            more[0] = e->first;
-            more[1] = object;
-            e->first = nullptr;
-            e->more = more;
-            e->count = 2;
-        } else {
-            Object** more = new Object*[e->count + 1];
-            for (uint32_t i = 0; i < e->count; ++i) more[i] = e->more[i];
-            more[e->count] = object;
-            delete[] e->more;
-            e->more = more;
-            ++e->count;
-        }
+    if (taken(slots_[slot])) {
+        Entry& e = entries_[slots_[slot] - 1];
+        Object** more = new Object*[e.count + 1];
+        std::copy_n(e.count == 1 ? &e.first : e.more, e.count, more);
+        more[e.count] = object;
+        if (e.count > 1) delete[] e.more;
+        e.more = more;
+        ++e.count;
+        refer(object, slots_[slot] - 1);
         return;
     }
-    if (entries_.size() * 2 >= slots_.size()) {
-        rehash((entries_.size() + 1) * 2);
+    if (size() * 2 >= slots_.size() || (size() + gone_) * 4 >= slots_.size() * 3) {
+        rehash((size() + 1) * 2);
         slot = find_slot(path, hash);
     }
-    Entry e;
-    e.text = uint32_t(text_.size());
+    size_t at = entries_.size();
+    if (free_entry_) {
+        at = free_entry_ - 1;
+        free_entry_ = entries_[at].next_free;
+        --free_entries_;
+    } else {
+        entries_.emplace_back();
+    }
+    Entry& e = entries_[at];
+    e.text = store(path);
+    e.hash = hash;
     e.count = 1;
     e.first = object;
-    text_.insert(text_.end(), path.begin(), path.end());
-    text_.push_back('\0');
-    entries_.push_back(e);
-    slots_[slot] = uint32_t(entries_.size());
+    if (slots_[slot] == kGone) --gone_;
+    slots_[slot] = uint32_t(at + 1);
+    refer(object, at);
 }
 
 void PathIndex::restore(const std::string& path, Object* object, Object* before) {
@@ -280,27 +319,90 @@ void PathIndex::restore(const std::string& path, Object* object, Object* before)
 Object* const* PathIndex::lookup(const std::string& path, size_t* count) const {
     if (slots_.empty()) return nullptr;
     const uint32_t index = slots_[find_slot(path, path_hash(path))];
-    if (!index) return nullptr;
+    if (!taken(index)) return nullptr;
     const Entry* e = &entries_[index - 1];
     if (count) *count = e->count;
     return e->count == 1 ? &e->first : e->more;
 }
 
+// Forget a key whose candidates are gone. Its slot may only become empty when
+// no longer probe runs through it.
+void PathIndex::drop(size_t entry) {
+    Entry& e = entries_[entry];
+    const size_t mask = slots_.size() - 1;
+    size_t slot = e.hash & mask;
+    while (slots_[slot] != entry + 1) slot = (slot + 1) & mask;
+    if (slots_[(slot + 1) & mask]) {
+        slots_[slot] = kGone;
+        ++gone_;
+    } else {
+        slots_[slot] = 0;
+        while (slots_[slot = (slot - 1) & mask] == kGone) {
+            slots_[slot] = 0;
+            --gone_;
+        }
+    }
+    const uint32_t index = e.text / kChunk;
+    Chunk& chunk = chunks_[index];
+    if (!--chunk.live) {
+        if (index == tail_) {
+            chunk.used = 0;
+        } else {
+            chunk.data.reset();
+            chunk.size = 0;
+            empty_chunks_.push_back(index);
+        }
+    }
+    e.count = 0;
+    e.next_free = free_entry_;
+    free_entry_ = uint32_t(entry + 1);
+    ++free_entries_;
+}
+
+void PathIndex::remove(Object* const* objects, size_t count) {
+    std::unordered_set<Object*> many;
+    for (size_t i = 0; i < count; ++i) {
+        Object* o = objects[i];
+        const uint32_t ref = o->lifetime & kPathEntry;
+        if (!ref) continue;
+        if (o->lifetime & kManyPaths) {
+            many.insert(o);
+            continue;
+        }
+        o->lifetime &= ~kPathEntry;
+        Entry& e = entries_[ref - 1];
+        if (e.count == 1) {
+            drop(ref - 1);
+            continue;
+        }
+        // Candidates keep their relative order.
+        Object** list = e.more;
+        const auto live = uint32_t(std::remove(list, list + e.count, o) - list);
+        if (live < 2) {
+            Object* last = live ? list[0] : nullptr;
+            delete[] list;
+            e.count = 1;
+            e.first = last;
+            if (!live) drop(ref - 1);
+        } else {
+            e.count = live;
+        }
+    }
+    if (!many.empty()) remove(many);
+}
+
 PathIndex::Memory PathIndex::memory() const {
     Memory m;
-    m.text = text_.capacity();
-    m.entries = entries_.capacity() * sizeof(Entry);
+    for (const Chunk& c : chunks_) m.text += c.size;
+    m.entries = entries_.capacity() * sizeof(Entry) + chunks_.capacity() * sizeof(Chunk) +
+                empty_chunks_.capacity() * sizeof(uint32_t);
     m.slots = slots_.capacity() * sizeof(uint32_t);
-    m.duplicates = 0;
     for (const Entry& e : entries_)
         if (e.count > 1) m.duplicates += uint64_t(e.count) * sizeof(Object*);
     return m;
 }
 
-void PathIndex::compact() {
-    text_.shrink_to_fit();
-    entries_.shrink_to_fit();
-}
+void PathIndex::compact() { entries_.shrink_to_fit(); }
 
 void Linker::error(const std::string& msg) {
     if (errors_.size() < 2000) errors_.push_back(msg);
@@ -335,8 +437,7 @@ Object* Linker::make_object(ObjKind kind, PropKind pk) {
     }
     o->kind = kind;
     o->id = allocate_object_id(o.get());
-    owned_.push_back(std::move(o));
-    return owned_.back().get();
+    return o.release();
 }
 
 uint32_t Linker::allocate_object_id(Object* object) {
@@ -419,7 +520,6 @@ void Linker::create_shells() {
     size_t count = 0;
     for (const auto& pkg : packages_) count += pkg->exports().size();
     objects_.reserve(objects_.size() + count + packages_.size());
-    owned_.reserve(owned_.size() + count + packages_.size());
     for (size_t pi = 0; pi < packages_.size(); ++pi) {
         Package* p = packages_[pi].get();
         // One package object per file.
@@ -1282,8 +1382,9 @@ MemoryReport Linker::memory_report() const {
         pr.scratch += m.scratch;
     }
     const std::string runtime_name = "<runtime>";
-    for (const auto& up : owned_) {
-        const Object* o = up.get();
+    std::vector<const Object*> all(objects_.begin(), objects_.end());
+    for (const auto& shim : shims_) all.push_back(shim.get());
+    for (const Object* o : all) {
         if (!o) continue;
         const std::string pkg = o->package ? o->package->name() : runtime_name;
         MemoryReport::Row& pr = row(pkg);
@@ -1339,7 +1440,7 @@ MemoryReport Linker::memory_report() const {
         }
     }
 
-    r.object_slots = owned_.capacity() * sizeof(std::unique_ptr<Object>) +
+    r.object_slots = shims_.capacity() * sizeof(std::unique_ptr<Class>) +
                      objects_.capacity() * sizeof(Object*) + free_object_ids_.capacity() * sizeof(uint32_t);
     {
         const PathIndex::Memory m = by_path_.memory();
@@ -1359,80 +1460,26 @@ MemoryReport Linker::memory_report() const {
 
 
 void PathIndex::remove(const std::unordered_set<Object*>& removed) {
-    if (removed.empty() || entries_.empty()) return;
+    if (removed.empty()) return;
     const RemovalFilter dead(removed);
-
-    // Keep insertion order, including the relative order of duplicate
-    // candidates. Reuse the pools, with one temporary word per old key.
-    std::vector<uint32_t> remap(entries_.size());
-    // Exports from one package usually occupy a contiguous range. Slide
-    // each run of surviving paths once, even when it contains many keys.
-    size_t kept = 0, bytes = 0, run = 0;
-    auto flush = [&](size_t end) {
-        const size_t len = end - run;
-        if (len && bytes != run) std::memmove(text_.data() + bytes, text_.data() + run, len);
-        bytes += len;
-    };
     for (size_t i = 0; i < entries_.size(); ++i) {
         Entry& e = entries_[i];
-        if (e.count == 1) {
-            if (dead.contains(e.first)) e.count = 0;
-        } else {
-            uint32_t live = 0;
-            for (uint32_t j = 0; j < e.count; ++j) {
-                if (!dead.contains(e.more[j])) e.more[live++] = e.more[j];
-            }
-            if (live != e.count) {
-                Object** old = e.more;
-                e.more = nullptr;
-                if (live == 1) e.first = old[0];
-                if (live > 1) {
-                    e.more = new Object*[live];
-                    std::copy_n(old, live, e.more);
-                }
-                delete[] old;
-                e.count = live;
-            }
+        if (!e.count) continue;
+        Object** list = e.count == 1 ? &e.first : e.more;
+        uint32_t live = 0;
+        for (uint32_t j = 0; j < e.count; ++j) {
+            Object* o = list[j];
+            if (dead.contains(o)) o->lifetime &= ~(kPathEntry | kManyPaths);
+            else list[live++] = o;
         }
-        if (!e.count) {
-            flush(e.text);
-            run = i + 1 < entries_.size() ? entries_[i + 1].text : text_.size();
-            continue;
+        if (live == e.count) continue;
+        if (e.count > 1 && live < 2) {
+            Object* last = live ? list[0] : nullptr;
+            delete[] list;
+            e.first = last;
         }
-        if (kept != i) {
-            e.text = uint32_t(bytes + (e.text - run));
-            entries_[kept] = e;
-        }
-        remap[i] = uint32_t(++kept);
-    }
-    if (kept == entries_.size()) return;
-    flush(text_.size());
-    entries_.resize(kept);
-    text_.resize(bytes);
-
-    // Start just past an empty slot so even a wrapping probe cluster is
-    // visited in order. Only keys after a hole in the same cluster need
-    // rehashing. Their new slots can never be ahead of the current slot.
-    const size_t mask = slots_.size() - 1;
-    size_t start = 0;
-    while (slots_[start]) ++start;  // load factor <= 0.5
-    bool hole = false;
-    for (size_t step = 1; step < slots_.size(); ++step) {
-        const size_t pos = (start + step) & mask;
-        if (!slots_[pos]) {
-            hole = false;
-            continue;
-        }
-        const uint32_t v = remap[slots_[pos] - 1];
-        slots_[pos] = v;
-        if (!v) {
-            hole = true;
-        } else if (hole) {
-            slots_[pos] = 0;
-            size_t dst = path_hash(text_.data() + entries_[v - 1].text) & mask;
-            while (slots_[dst]) dst = (dst + 1) & mask;
-            slots_[dst] = v;
-        }
+        e.count = live;
+        if (!live) drop(i);
     }
 }
 
@@ -1882,7 +1929,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     pkg->release_bodies();
     for (auto& o : fresh) {
         o->id = allocate_object_id(o.get());
-        owned_.push_back(std::move(o));
+        o.release();
     }
     link.detached = false;
     // Only repair holes. Existing imports can deliberately point at a
@@ -2002,18 +2049,13 @@ void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
         for (Object*& o : l.imports) if (dead.contains(o)) o = nullptr;
         for (Object*& o : l.exports) if (dead.contains(o)) o = nullptr;
     }
-    // Native class shims are owned but have no linker slot. Only consult
-    // the dense mask for registered objects, preserving destruction order.
-    auto departing = [&](Object* o) {
-        return o->id < objects_.size() && objects_[o->id] == o
-            ? dead_ids[o->id] != 0 : dead.contains(o);
-    };
     // Resolve owning fields once per departing class. The buffer is freed
     // immediately, so scalar fields need neither a visit nor zero filling.
     // Keep both object and property order identical to struct_destroy.
     std::unordered_map<const Class*, std::vector<const Property*>> destructors;
-    for (auto& o : owned_) {
-        if (!departing(o.get()) || !o->props) continue;
+    for (const auto& group : slots) for (auto id : group) {
+        Object* o = objects_[id];
+        if (!o || !o->props) continue;
         if (o->cls) {
             auto [entry, added] = destructors.try_emplace(o->cls);
             if (added)
@@ -2025,10 +2067,8 @@ void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
         o->props = nullptr;
         o->props_size = 0;
     }
-    owned_.erase(std::remove_if(owned_.begin(), owned_.end(),
-        [&](const auto& o) { return departing(o.get()); }), owned_.end());
     for (const auto& group : slots)
-        for (auto id : group) objects_[id] = nullptr;
+        for (auto id : group) delete std::exchange(objects_[id], nullptr);
     for (size_t i = packages_.size(); i-- > 0;) {
         if (packages_[i].get() == retain) continue;
         if (std::find(names.begin(), names.end(), packages_[i]->name()) == names.end()) continue;
