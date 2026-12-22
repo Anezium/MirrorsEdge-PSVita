@@ -7,6 +7,7 @@ as a deliberate choice. A difference between us and the PC does not belong here:
 | # | Bug | Kept or fixed | Decided |
 |---|---|---|---|
 | 1 | Slide stops on the spot after a springboard | Kept, as on the PC | Owner, 2026-12-22 |
+| 2 | No grab for 0.2 s after the feet clip a ledge (big jump of Flight) | Kept, as on the PC | Default, owner not asked yet |
 
 ## 1. Slide stops on the spot after a springboard
 
@@ -36,3 +37,21 @@ the slide is aborted on the next tick.
 
 **Possible fix.** Do not apply that brake while the active move is `TdMove_Slide`. It must have a
 switch that restores the PC behaviour, and be off in every comparison with the PC. Not written.
+
+## 2. No grab for 0.2 s after the feet clip a ledge
+
+**What the player sees.** At the big jump of Flight, a take-off slightly before the end of the roof makes
+Faith touch the parapet with her feet, slide off it and fall to her death without trying to hold on.
+
+**When.** After the last vault, take-offs between about x 9978 and 9928. Earlier (10060 to 10005) she grabs
+the parapet; later (from 9918) she lands on the roof.
+
+**Proof on the PC** (same build and checkpoint, stick input): the same take-offs die at 30, 60 and 120 fps.
+Tapes and traces: `pc-oracle/slide1222/nat*.txt` in the data folder.
+
+**Cause.** When a falling pawn touches an edge that is not a valid floor, the game moves it off the edge and
+sets `EvadeTimer` to 0.2 s. `TdMove_IntoGrab` refuses every ledge while that timer runs, and at that
+speed 0.2 s is 300 units of fall.
+
+**Possible fix.** Ignore `EvadeTimer` in the IntoGrab check when the pawn falls. It needs a switch, and must be
+off in every comparison with the PC. Not written.

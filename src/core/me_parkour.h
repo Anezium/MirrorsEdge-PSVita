@@ -25,6 +25,10 @@ float me_slide_friction(World& world, Object* pawn);
 void me_offset_mesh_xy(World& world, Object* pawn, Vec3 offset, bool world_space);
 void me_tick_pawn_special(World& world, Object* pawn, float dt);
 void me_tick_player_move(World& world, Object* pawn, float dt);
+// Longest step of the local player's fall, in seconds; 0 follows the frame.
+// The console sets 1/60: ledge grabs then work as on a PC at 60 Hz. The
+// default suits comparisons with recordings made at 30 Hz.
+inline float me_fall_step = 0.f;
 void me_advance_coil(World& world, Object* pawn, Object* move, float dt);
 void me_tick_bot_move(World& world, Object* pawn, float dt);
 

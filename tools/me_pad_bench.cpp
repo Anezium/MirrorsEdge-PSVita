@@ -3,6 +3,7 @@
 // and the runtime trace for byte comparison, outside the timed regions.
 #include "core/animtree.h"
 #include "core/me_navigation.h"
+#include "core/me_parkour.h"
 #include "core/actor_collision.h"
 #include "core/player.h"
 #include "core/script_profile.h"
@@ -182,6 +183,7 @@ int main(int argc, char** argv) {
     perf::exclusive_on = bool(out);
     me_path_slow = std::getenv("ME_PATH_SLOW");
     teleport_full = std::getenv("ME_TELEPORT_FULL");
+    me_fall_step = std::getenv("ME_FALL_FRAME") ? 0.f : 1.f / 60;
     const bool copy = std::getenv("ME_SKIN_COPY");
     if (std::getenv("ME_TICK_ALL")) world.filter_static_ticks(false);
     if (std::getenv("ME_PROP_FULL")) ch.cache_prop_bounds(false);
