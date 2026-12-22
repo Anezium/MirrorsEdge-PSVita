@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -40,6 +41,7 @@
 #include "me_ad_material.h"
 #include "me_diffuse_material.h"
 #include "me_lightmaps.h"
+#include "me_mover_light.h"
 #include "me_scene_writer.h"
 #include "me_sky.h"
 #include "vita/me_scene_material.h"
@@ -149,6 +151,18 @@ struct Transform {
     Vec3 point(const Vec3& p) const {
         auto axis = [&](int i) { return p.x*m[i] + p.y*m[i+4] + p.z*m[i+8] + m[i+12]; };
         return {axis(0), axis(1), axis(2)};
+    }
+    // A normal follows the cofactors, so an uneven scale keeps it square to the surface.
+    Vec3 normal(const Vec3& n) const {
+        float out[3], length = 0;
+        for (int k = 0; k < 3; ++k) {
+            const int a = (k+1)%3, b = (k+2)%3;
+            out[k] = n.x*(m[4+a]*m[8+b]-m[4+b]*m[8+a]) + n.y*(m[8+a]*m[b]-m[8+b]*m[a]) +
+                     n.z*(m[a]*m[4+b]-m[b]*m[4+a]);
+            length += out[k]*out[k];
+        }
+        length = (mirrored ? -1 : 1) * std::max(std::sqrt(length), 1e-20f);
+        return {out[0]/length, out[1]/length, out[2]/length};
     }
 };
 
@@ -286,6 +300,8 @@ struct Cook {
     fs::path catalog;
     bool campaign = false;
     std::vector<float> emission;
+    std::map<Object*, bool> emitters;
+    std::set<int> glowing_slots;
     std::map<Object*, graph::Program> programs;
     std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
@@ -303,6 +319,18 @@ struct Cook {
     int placed = 0, hidden = 0, absent = 0, overrides = 0, vertex_lit = 0, atlas_lit = 0;
     int models = 0, bsp_faces = 0, num_views = 0, override_lists = 0;
     int override_slots = 0, non_null_slots = 0, loi_actors = 0, loi_draws = 0;
+    // Moving meshes without a light map: lit in finish(), when every light and wall is known.
+    struct Mover {
+        LitActor actor;
+        size_t first_vertex;
+        std::vector<Vec3> normals;
+        std::string level, path;
+    };
+    std::vector<PlacedLight> lights;
+    std::vector<Mover> movers;
+    std::set<size_t> moving_draws;
+    std::vector<Vec3>* emitted_normals = nullptr;
+    std::ostringstream placed_lights;
 
     static bool is_backdrop_texture(const std::string& package, const std::string& mat_name) {
         if (mat_name.compare(0, 16, "M_Advertisement.") == 0 ||
@@ -444,7 +472,7 @@ struct Cook {
     }
 
     bool lower(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
-               unsigned first, unsigned count, bool shaded, vita::SceneMaterial& mat, std::string& rule) {
+               unsigned first, unsigned count, bool shaded, bool runner, vita::SceneMaterial& mat, std::string& rule) {
         if (!p.error.empty()) {
             ++diagnostics;
             rule += " diagnostic=" + p.error;
@@ -452,9 +480,8 @@ struct Cook {
         // Keep the existing paired near/far wire cutout, dynamic effects,
         // and simple colour/tint paths. A scalar edge is never a direct RGB sample.
         if (!p.complete() || (p.color < 0 && p.alpha < 0)) {
-            // Every simplified material says why. The runner colour path is
-            // the authored one, not a simplification.
-            if (p.error.empty() && !info.has_loi_strength) {
+            // Every simplified material says why.
+            if (p.error.empty()) {
                 ++diagnostics;
                 rule += p.code.empty() ? " diagnostic=blend-not-compiled" : " diagnostic=no-colour-input";
             }
@@ -473,6 +500,21 @@ struct Cook {
             ++diagnostics;
             rule += " diagnostic=cutout-by-texture-only";
             return false;
+        }
+        // The runner path already draws a plain texture, or a grey times it.
+        if (info.has_loi_strength && p.color >= 0 && p.glow < 0) {
+            const auto old = info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 2u);
+            auto plain = [&](int id) {
+                if (p.code[id].op == graph::Op::Mask && p.code[id].b == 7) id = p.code[id].a;
+                const auto& n = p.code[id];
+                if (n.op != graph::Op::Sample || p.textures[n.b] != info.texture) return false;
+                const auto& uv = p.code[n.a];
+                return uv.op == graph::Op::Coord && uv.a == old.channel && uv.value[0] == old.u && uv.value[1] == old.v;
+            };
+            const auto& root = p.code[p.color];
+            if (plain(p.color)) return false;
+            if (root.op == graph::Op::Multiply && me_runner_lighting(info).gain != 1.f &&
+                (plain(root.a) || plain(root.b))) return false;
         }
         const bool vertex_lit = mat.flags & vita::kMaterialVertexLight;
         graph::Vec factor = graph::scalar(1);
@@ -511,7 +553,7 @@ struct Cook {
         const int cap = info.material && info.material->package &&
                         is_backdrop_texture(info.material->package->name(),mat.name) ? max_backdrop : max_diffuse;
         auto out = graph::bake(p,[&](Object* tex) { return source(tex,cap); },
-                               cap,mesh,first,count,factor,vertex_lit,shaded);
+                               cap,mesh,first,count,factor,vertex_lit || runner,shaded);
         if (p.glow >= 0 && (!out.valid || (shaded && out.emission == 0))) {
             // Nothing to add, or the base colour alone may still fit the
             // UVs of this mesh.
@@ -521,7 +563,7 @@ struct Cook {
             }
             auto base = p;
             base.glow = -1;
-            return lower(info,base,mesh,first,count,shaded,mat,rule);
+            return lower(info,base,mesh,first,count,shaded,runner,mat,rule);
         }
         if (!out.valid) {
             ++diagnostics;
@@ -557,6 +599,10 @@ struct Cook {
             if (mat.opacity()>=.98f) rule += " opacity=saturated-authored";
             ++scalar_alpha;
         }
+        if (out.averaged) {
+            ++diagnostics;
+            rule += std::string(" diagnostic=averaged-") + out.averaged;
+        }
         return true;
     }
 
@@ -576,20 +622,26 @@ struct Cook {
         const bool special = roof || dome || ad.mask ||
                              mat.name == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail";
         auto [prog, compile] = programs.try_emplace(obj);
-        if (compile && !special && obj && !info.has_loi_strength &&
+        if (compile && !special && obj &&
             (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Translucent ||
              info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Modulate))
             prog->second = graph::Compiler(obj).compile(info.blend);
         const auto& p = prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
-        auto key = std::make_tuple(obj,lit,shaded || p.glow < 0,loi ? loi_actor : nullptr,used,mixed ? mesh : nullptr,mixed ? first : 0);
+        // The renderer shows a surface without light at full brightness.
+        const bool lightless = !lit && !shaded && !special && takes_light(obj);
+        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used,mixed ? mesh : nullptr,mixed ? first : 0);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
         if (ad.mask) ads.insert(obj);
         emission.push_back(ad.emission);
         bool compiled = false;
         std::string rule;
+        if (lightless) {
+            rule = " diagnostic=no-light";
+            ++diagnostics;
+        }
         const auto gain = info.blend == MaterialBlend::Modulate ? graph::depth_gain(p) : std::nullopt;
         if (roof) {
             Object *dirt = nullptr, *mask = nullptr;
@@ -631,15 +683,26 @@ struct Cook {
             mat.loi_color[1] = gain->start;
             char text[64];
             std::snprintf(text,sizeof text," depth gain %.4g from %.4g",gain->slope,gain->start);
-            rule = text;
+            rule += text;
         } else {
             if (!special && info.blend != MaterialBlend::Modulate)
-                compiled = lower(info,p,mesh,first,count,shaded,mat,rule);
+                compiled = lower(info,p,mesh,first,count,shaded,loi,mat,rule);
             if (!compiled) {
                 if (!special && p.control_only(info.texture) && !info.opacity_texture) {
                     rule += " diagnostic=excluded-control-texture";
                     ++diagnostics;
-                } else mat.texture_index = texture(info, mat.name, ad);
+                } else {
+                    if (const char* why = diffuse::not_a_colour(special ? nullptr : info.texture)) {
+                        rule += std::string(" diagnostic=not-a-colour ") + why + ' ' + info.texture->path();
+                        ++diagnostics;
+                    }
+                    mat.texture_index = texture(info, mat.name, ad);
+                }
+            } else for (auto* t : p.rgb_inputs) {
+                const char* why = diffuse::not_a_colour(t);
+                if (!why || std::strcmp(why, "normal-map")) continue;  // a graph may tint with a mask
+                rule += " diagnostic=not-a-colour normal-map " + t->path();
+                ++diagnostics;
             }
             if (ad.mask) info.rule = "UV1 billboard colour, dirt, metal and emissive";
         }
@@ -658,7 +721,9 @@ struct Cook {
         case MaterialBlend::Opaque: break;
         }
         vita::apply_me_opacity(mat, obj);
+        const uint32_t before = mat.flags;
         vita::apply_me_runner_lighting(mat, info);
+        if (compiled) mat.flags = (mat.flags & ~0xff0000u) | (before & 0xff0000u);  // the grey is in the image
         if (!compiled && !ad.mask) me::apply_diffuse_tint(mat, info);
         if (!compiled && info.blend==MaterialBlend::Translucent && p.alpha>=0)
             rule += " coverage=runtime-or-unbaked";
@@ -675,6 +740,7 @@ struct Cook {
               const Transform* pose, const MeLightMap* light = nullptr, int channel = 0,
               const RenderMesh* mesh = nullptr, Object* loi_actor = nullptr) {
         if (!count) return;
+        if (glows_only(mat)) light = nullptr;
         const bool vertex = light && light->type == MeLightMap::Type::Vertex;
         vita::SceneDraw draw;
         draw.flags = pose ? 0 : 1;
@@ -683,6 +749,7 @@ struct Cook {
         draw.index_count = count;
         draw.material_index = material(mat, vertex, light && light->type != MeLightMap::Type::None,
                                        loi_actor, mesh, first, count);
+        if (glows_only(mat)) glowing_slots.insert(draw.material_index);
         const auto& info = materials.at(mat);
         // PC BSP vertices also carry UV1 (FVert shadow-map coordinates).
         // The Plaza B_C_06 diffuse parameters explicitly select that pair.
@@ -727,14 +794,17 @@ struct Cook {
                 const auto pair = [&](int c) {
                     return c == 0 ? std::array{src.u, src.v} : c == 1 ? std::array{src.u2, src.v2} : mesh->uv(id, c);
                 };
-                v.u = float_to_half(pair(uv)[0] * coord.u);
-                v.v = float_to_half(pair(uv)[1] * coord.v);
+                const auto shift = mesh || uv ? std::array{0.f, 0.f}
+                                              : bsp_uv_shift(verts[indices[j - (j - first) % 3]], coord.u, coord.v);
+                v.u = float_to_half(pair(uv)[0] * coord.u - shift[0]);
+                v.v = float_to_half(pair(uv)[1] * coord.v - shift[1]);
                 if (vertex) vertex_light(v, *light, id, emission.at(draw.material_index));
                 else if (light && light->type == MeLightMap::Type::Atlas) {
                     v.u2 = float_to_half(pair(channel)[0]);
                     v.v2 = float_to_half(pair(channel)[1]);
                 }
                 scene.vertices.push_back(v);
+                if (emitted_normals) emitted_normals->push_back(pose ? pose->normal(src.normal) : src.normal);
             }
             scene.indices.push_back(uint16_t(index));
             if (pose && pose->mirrored && (j - first) % 3 == 2)
@@ -799,8 +869,20 @@ struct Cook {
             }
             RenderMesh local;
             const auto& src = dome_section_mesh(mat, mesh, local);
+            const auto* used = light;
+            Mover mover;
+            MeLightMap dark;
+            if (mobile && s.index_count && (!light || light->type == MeLightMap::Type::None) && takes_light(mat)) {
+                dark = black_light(src.vertices.size());
+                used = &dark;
+                mover = {lit_actor(obj, mesh, pose), scene.vertices.size(), {}, obj->package->name(), obj->path()};
+                emitted_normals = &mover.normals;
+            }
+            if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
             emit(obj->package->name(), src.vertices, src.indices, s.first_index, s.index_count,
-                 mat, &pose, light, channel, &src, loi_actor ? obj->outer : nullptr);
+                 mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
+            if (emitted_normals) movers.push_back(std::move(mover));
+            emitted_normals = nullptr;
         }
         if (scene.draws.size() == first_draw) throw std::runtime_error(obj->path() + ": empty mesh");
         if (bound) {
@@ -810,13 +892,168 @@ struct Cook {
             }
             scene.bindings.push_back(std::move(binding));
         }
-        if (light && light->type == MeLightMap::Type::Atlas) {
+        auto glows = [&](const vita::SceneDraw& d) { return glowing_slots.count(d.material_index) != 0; };
+        if (light && light->type == MeLightMap::Type::Atlas &&
+            !std::all_of(scene.draws.begin() + first_draw, scene.draws.end(), glows)) {
             prepare_planes(*light);
             pages.bind_mesh(scene, *light, asset->path() + " UV" + std::to_string(channel) + " " + obj->path(),
                             first_vertex, first_draw, emission);
+            for (size_t j = first_draw; j < scene.draws.size(); ++j)
+                if (glows(scene.draws[j])) scene.draws[j].lightmap_index = -1;
             ++atlas_lit;
         }
         ++placed;
+    }
+
+    bool takes_light(Object* mat) {
+        auto [entry, added] = materials.try_emplace(mat);
+        if (added) entry->second = resolve_material(lk, mat);
+        const auto blend = entry->second.blend;
+        return mat && (blend == MaterialBlend::Opaque || blend == MaterialBlend::Masked) && !glows_only(mat);
+    }
+
+    // A solid surface that only emits: a light map would dim it.
+    bool glows_only(Object* mat) {
+        if (!mat) return false;
+        auto [it, fresh] = emitters.try_emplace(mat);
+        if (fresh) {
+            auto [entry, added] = materials.try_emplace(mat);
+            if (added) entry->second = resolve_material(lk, mat);
+            const auto blend = entry->second.blend;
+            it->second = (blend == MaterialBlend::Opaque || blend == MaterialBlend::Masked) && diffuse::only_emits(mat);
+        }
+        return it->second;
+    }
+
+    LitActor lit_actor(Object* component, const RenderMesh& mesh, const Transform& pose) const {
+        LitActor out;
+        out.channels = lighting_channels(component);
+        const auto* environment = value<Object*>(component, "LightEnvironment", PropKind::Component);
+        if (!environment) environment = value<Object*>(component, "LightEnvironment", PropKind::Object);
+        out.environment = environment && flag(environment, "bEnabled");
+        Vec3 lo{INFINITY, INFINITY, INFINITY}, hi{-INFINITY, -INFINITY, -INFINITY};
+        for (const auto& v : mesh.vertices) {
+            const auto p = pose.point(v.pos);
+            lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+            hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+        }
+        out.centre = {(lo.x+hi.x)/2, (lo.y+hi.y)/2, (lo.z+hi.z)/2};
+        return out;
+    }
+
+    void place_light(Object* actor) {
+        auto* c = value<Object*>(actor, "LightComponent", PropKind::Component);
+        if (!c) c = value<Object*>(actor, "LightComponent", PropKind::Object);
+        if (!c || !flag(c, "bEnabled")) return;
+        using Kind = PlacedLight::Kind;
+        PlacedLight l;
+        if (apt::is_a(c, "SkyLightComponent")) l.kind = Kind::Sky;
+        else if (apt::is_a(c, "DirectionalLightComponent")) l.kind = Kind::Directional;
+        else if (apt::is_a(c, "SpotLightComponent")) l.kind = Kind::Spot;
+        else if (!apt::is_a(c, "PointLightComponent")) return;
+        // FColor is stored B, G, R, A and is an sRGB colour.
+        auto linear = [&](const char* colour, const char* brightness, Light3& out) {
+            const auto packed = value<std::array<uint8_t, 4>>(c, colour, PropKind::Struct);
+            for (int k = 0; k < 3; ++k)
+                out[k] = atlas_sample(packed[2-k]) * value<float>(c, brightness, PropKind::Float);
+        };
+        linear("LightColor", "Brightness", l.color);
+        if (l.kind == Kind::Sky) linear("LowerColor", "LowerBrightness", l.lower);
+        l.origin = value<Vec3>(actor, "Location", PropKind::Struct);
+        const auto rot = value<Rot3>(actor, "Rotation", PropKind::Struct);
+        float axis[3];
+        rot_to_vector(rot.pitch, rot.yaw, axis);
+        l.direction = {axis[0], axis[1], axis[2]};
+        l.radius = value<float>(c, "Radius", PropKind::Float);
+        l.falloff = value<float>(c, "FalloffExponent", PropKind::Float);
+        const float outer = std::clamp(value<float>(c, "OuterConeAngle", PropKind::Float), 0.f, 89.f);
+        const float inner = std::clamp(value<float>(c, "InnerConeAngle", PropKind::Float), 0.f, outer);
+        l.outer = std::cos(outer * 3.14159265f/180);
+        l.inner = std::cos(inner * 3.14159265f/180);
+        l.channels = lighting_channels(c);
+        l.composite = lighting_channels(c, true);
+        l.shadows = flag(c, "CastShadows") && flag(c, "CastStaticShadows");
+        placed_lights << actor->path() << '\t' << apt::type_name(c) << '\t' << l.origin.x << '\t' << l.origin.y
+                      << '\t' << l.origin.z << '\t' << l.radius << '\t' << l.falloff << '\t' << l.channels << '\t'
+                      << l.composite << '\t' << l.shadows << '\t' << l.color[0] << '\t' << l.color[1] << '\t'
+                      << l.color[2] << '\n';
+        lights.push_back(l);
+    }
+
+    // Light the moving meshes. A wall between the light and the middle of the actor hides it.
+    void light_movers() {
+        if (movers.empty()) return;
+        struct Caster { Vec3 lo, hi; size_t draw; };
+        std::vector<Caster> casters;
+        for (size_t i = 0; i < scene.draws.size(); ++i) {
+            const auto& d = scene.draws[i];
+            const auto flags = scene.materials.at(d.material_index).flags;
+            if (moving_draws.count(i) || flags & (vita::kMaterialMasked | vita::kMaterialTranslucent |
+                                                  vita::kMaterialAdditive | vita::kMaterialModulate)) continue;
+            Caster c{{INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY}, i};
+            for (size_t v = d.first_vertex; v < size_t(d.first_vertex) + d.vertex_count; ++v) {
+                const auto& p = scene.vertices[v];
+                c.lo = {std::min(c.lo.x, p.x), std::min(c.lo.y, p.y), std::min(c.lo.z, p.z)};
+                c.hi = {std::max(c.hi.x, p.x), std::max(c.hi.y, p.y), std::max(c.hi.z, p.z)};
+            }
+            casters.push_back(c);
+        }
+        auto blocked = [&](const Vec3& a, const Vec3& b) {
+            const float from[] = {a.x, a.y, a.z}, to[] = {b.x, b.y, b.z};
+            for (const auto& c : casters) {
+                float enter = 0, leave = 1;
+                const float lo[] = {c.lo.x, c.lo.y, c.lo.z}, hi[] = {c.hi.x, c.hi.y, c.hi.z};
+                for (int k = 0; k < 3; ++k) {
+                    const float d = to[k]-from[k];
+                    if (std::abs(d) < 1e-6f) {
+                        if (from[k] < lo[k] || from[k] > hi[k]) leave = -1;
+                        continue;
+                    }
+                    const float s = (lo[k]-from[k])/d, t = (hi[k]-from[k])/d;
+                    enter = std::max(enter, std::min(s, t));
+                    leave = std::min(leave, std::max(s, t));
+                }
+                if (enter > leave) continue;
+                const auto& d = scene.draws[c.draw];
+                auto at = [&](size_t i) {
+                    const auto& v = scene.vertices[d.first_vertex + scene.indices[i]];
+                    return Vec3{v.x, v.y, v.z};
+                };
+                for (size_t i = d.first_index; i < size_t(d.first_index) + d.index_count; i += 3)
+                    if (crosses(a, b, at(i), at(i+1), at(i+2))) return true;
+            }
+            return false;
+        };
+        std::ofstream report;
+        report.exceptions(std::ios::failbit | std::ios::badbit);
+        report.open(dst / "movers.tsv");
+        std::ofstream(dst / "lights.tsv") << "light\tclass\tx\ty\tz\tradius\tfalloff\tchannels\tcomposite\tshadows"
+                                             "\tred\tgreen\tblue\n" << placed_lights.str();
+        report << "level\tcomponent\tx\ty\tz\tenvironment\tchannels\tlights\tred\tgreen\tblue\n";
+        for (const auto& m : movers) {
+            std::map<const PlacedLight*, bool> seen;
+            auto clear = [&](const PlacedLight& l, const Vec3& at) {
+                auto [it, fresh] = seen.try_emplace(&l);
+                if (fresh) {
+                    const auto far = l.kind == PlacedLight::Kind::Directional
+                        ? Vec3{at.x-l.direction.x*1e5f, at.y-l.direction.y*1e5f, at.z-l.direction.z*1e5f} : l.origin;
+                    it->second = !blocked(at, far);
+                }
+                return it->second;
+            };
+            Light3 most{};
+            for (size_t i = 0; i < m.normals.size(); ++i) {
+                auto& v = scene.vertices.at(m.first_vertex + i);
+                const auto light = mover_light(lights, m.actor, {v.x, v.y, v.z}, m.normals[i], clear);
+                add_vertex_light(v, light);
+                for (int k = 0; k < 3; ++k) most[k] = std::max(most[k], light[k]);
+            }
+            const auto met = std::count_if(lights.begin(), lights.end(),
+                                           [&](const auto& l) { return meets(l, m.actor); });
+            report << m.level << '\t' << m.path << '\t' << m.actor.centre.x << '\t' << m.actor.centre.y << '\t'
+                   << m.actor.centre.z << '\t' << m.actor.environment << '\t' << m.actor.channels << '\t' << met
+                   << '\t' << most[0] << '\t' << most[1] << '\t' << most[2] << '\n';
+        }
     }
 
     void prepare_planes(const MeLightMap& light) {
@@ -845,16 +1082,22 @@ struct Cook {
         if (kind == names().make("StaticMeshComponent") && me_placed_actor(obj->outer) &&
             !(obj->flags & RF_ArchetypeObject)) component(obj);
         if (auto* inherited = me_inherited_mesh(obj)) component(inherited);
+        if (me_placed_actor(obj) && apt::is_a(obj, "Light")) place_light(obj);
         if (kind == names().make("Model") && obj->outer && obj->outer->cls &&
             obj->outer->cls->name == names().make("Level")) {
             BspMesh bsp;
             std::string why;
             if (!load_bsp(lk, obj, &bsp, &why)) throw std::runtime_error(obj->path() + ": " + why);
             BspLighting lighting(lk, obj, bsp, [&](const MeLightMap& light) { prepare_planes(light); });
+            // No light reached these faces when the level was built. The PC draws them black.
+            const auto dark = black_light(bsp.vertices.size());
             for (const auto& d : bsp.draws) {
+                const auto* light = &lighting.lights.at(d.node);
+                if (light->type == MeLightMap::Type::None && takes_light(d.material)) light = &dark;
                 emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count,
-                     d.material, nullptr, &lighting.lights.at(d.node), 1);
+                     d.material, nullptr, light, 1);
                 auto& draw = scene.draws.back();
+                if (light->type != MeLightMap::Type::Atlas || glows_only(d.material)) continue;
                 draw.lightmap_index = lighting.binding(pages, scene, d.node, emission.at(draw.material_index));
             }
             ++models;
@@ -912,6 +1155,7 @@ struct Cook {
             else if (stem == "Edge_p" || stem == "Edge_Pt2" || stem == "Escape_p" || stem == "Stormdrain_p")
                 throw std::runtime_error("incomplete scene graph: " + stem + " without " + without);
         }
+        light_movers();
         pages.bake(scene, dst);
         const auto& texture_dir = catalog.empty() ? dst : catalog;
         if (!catalog.empty()) intern_textures(dst, scene.textures, catalog);
