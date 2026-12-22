@@ -421,6 +421,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     if (live_me && options.me_textures && !options.me_next_textures.empty() &&
         options.me_textures->start(options.me_next_textures))
         log_line(log, "render: prefetching next zone textures");
+    if (options.me_scene_ready) *options.me_scene_ready = true;
 #endif
     unsigned long long last = now_us(), last_tick = last;
     const unsigned long long start = last;

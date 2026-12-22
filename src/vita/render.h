@@ -56,6 +56,11 @@ public:
     LoadingFrame& operator=(const LoadingFrame&) = delete;
     ~LoadingFrame() { if (uid_ >= 0) sceKernelFreeMemBlock(uid_); }
     bool ready() const { return uid_ >= 0; }
+    // A failed load leaves the frame without a renderer to adopt it.
+    void reset() {
+        if (uid_ >= 0) sceKernelFreeMemBlock(uid_);
+        uid_ = -1;
+    }
 };
 
 struct RenderStats {

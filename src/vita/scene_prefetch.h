@@ -2,6 +2,7 @@
 
 #include "vita/scene_lod.h"
 #include <chrono>
+#include <exception>
 #include <utility>
 
 namespace amr::vita {
@@ -95,5 +96,21 @@ private:
     SceneData scene_;
     SceneLods lods_;
 };
+
+// Runs the scene of a committed zone swap. A failure before `ready` is a load
+// failure, by return code or by exception: the caller goes back to the menu.
+// Later exceptions come from the game itself and still propagate.
+enum class SceneRun { Finished, LoadFailed, Failed };
+template<class Run> SceneRun run_swapped_scene(const bool& ready, std::string& why, Run&& run) {
+    try {
+        if (run() == 0) return SceneRun::Finished;
+        if (ready) return SceneRun::Failed;
+        why = "setup failed, see the lines above";
+    } catch (const std::exception& e) {
+        if (ready) throw;
+        why = e.what();
+    }
+    return SceneRun::LoadFailed;
+}
 
 }  // namespace amr::vita

@@ -1353,6 +1353,23 @@ TEST(me_scene_load_survives_a_fragmented_heap) {
     std::remove(path);
 }
 
+TEST(me_scene_failed_swap_load_goes_back_to_the_menu) {
+    bool ready = false;
+    std::string why;
+    CHECK(run_swapped_scene(ready, why, [] { return 0; }) == SceneRun::Finished);
+    CHECK(run_swapped_scene(ready, why, [] { return 1; }) == SceneRun::LoadFailed);
+    CHECK(!why.empty());
+    CHECK(run_swapped_scene(ready, why, []() -> int { throw std::bad_alloc(); }) == SceneRun::LoadFailed);
+    CHECK(why == std::bad_alloc().what());
+    // Once the scene runs, an error is not a load failure.
+    CHECK(run_swapped_scene(ready, why, [&] { ready = true; return 1; }) == SceneRun::Failed);
+    bool thrown = false;
+    try {
+        run_swapped_scene(ready, why, []() -> int { throw std::runtime_error("game"); });
+    } catch (const std::runtime_error&) { thrown = true; }
+    CHECK(thrown);
+}
+
 TEST(me_scene_flight_swaps_fit_without_a_heap_hole) {
     const char* stage = std::getenv("ME_FLIGHT_STAGE");
     if (!stage) { amrtest::skip("ME_FLIGHT_STAGE is not set"); return; }
