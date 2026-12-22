@@ -202,7 +202,7 @@ bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Obje
     const auto pos = w.get_vec(player, "Location");
     auto clear = [&](Vec3 to) {
         SweepHit hit;
-        return !me_trace::world_ray(bot, from, to, 0xa2286, hit) || hit.actor == player;
+        return !me_trace::world_ray(bot, from, to, 0xa2286, hit, player);
     };
     if (player == w.get_object(bot, "Enemy")) {
         auto target = w.get_vec(manager, "PlayerViewpointLocation");

@@ -2144,8 +2144,11 @@ void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const auto filter = blocking_volume_trace_filter(self);
     query.filter = filter ? &filter : nullptr;
     CollisionHit hit;
-    const bool blocked = trace_geometry(&hit, start, end, extent, nullptr, &query) ||
-                         actor_trace(w, self, start, end, extent, false, &hit, &script);
+    auto* geometry = collision_world();
+    const bool level = !extent.x && !extent.y && !extent.z
+        ? geometry && geometry->ray_blocked(start,end,&query,self,RayPurpose::Obstruction)
+        : trace_geometry(&hit,start,end,extent,nullptr,&query);
+    const bool blocked = level || actor_trace(w, self, start, end, extent, false, &hit, &script);
     log_trace_gap(vm, "Engine.Actor.FastTrace");
     if (r) put_bool(r, !blocked);
 }
@@ -6597,9 +6600,8 @@ void n_CanSeeByPoints(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.get_struct(f, &rotation, sizeof rotation);
     vm.finish(f);
     (void)rotation;
-    (void)self;
-    CollisionHit hit;
-    const bool blocked = trace_geometry(&hit, target, view, Vec3{0, 0, 0});
+    auto* geometry = collision_world();
+    const bool blocked = geometry && geometry->ray_blocked(target,view,nullptr,self,RayPurpose::Visibility);
     if (r) put_bool(r, !blocked);
     log_once(vm, "Engine.Controller.CanSeeByPoints",
              "the trace hits the level's world geometry only; nav-mesh fast visibility lines "

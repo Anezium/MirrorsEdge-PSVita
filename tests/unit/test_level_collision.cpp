@@ -709,6 +709,42 @@ TEST(alc3_clipped_window_keeps_boundaries_slivers_and_mirrored_ties) {
     }
 }
 
+TEST(alc3_obstacle_hint_retests_filters_and_dies_with_the_level) {
+    Linker linker;
+    LevelCollisionWorld world;
+    auto add = [&](float x) {
+        CollisionGeometry flat;
+        flat.add_triangle({x-5,-5,0}, {x+5,-5,0}, {x,5,0});
+        flat.finalize();
+        File file;
+        std::string error;
+        CHECK(flat.save_level_instanced(file.path, linker, key, {}, &error));
+        auto level = std::make_unique<CollisionGeometry>();
+        CHECK(level->load_level_cooked(file.path, linker, key, {}, &error, 3));
+        CHECK(world.adopt("wall",std::move(level)));
+    };
+    bool enabled = true;
+    CollisionActorFilter gate = [&](const Object*) { return enabled; };
+    LineTraceQuery query;
+    query.filter = &gate;
+    auto blocked = [&](float x) {
+        return world.ray_blocked({x,0,500},{x,0,-500},&query,nullptr,RayPurpose::Sight);
+    };
+    add(0);
+    CHECK(blocked(0));
+    CHECK(blocked(0));
+    CHECK(!blocked(200));
+    enabled = false;
+    CHECK(!blocked(0));
+    enabled = true;
+    CHECK(blocked(0));
+    world.drop("wall");
+    CHECK(!blocked(0));
+    add(200);
+    CHECK(!blocked(0));
+    CHECK(blocked(200));
+}
+
 TEST(alc3_short_sweeps_preserve_rank_and_read_live_filters) {
     Linker linker;
     LevelCollisionWorld world;
@@ -1047,6 +1083,13 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
                            SweepContact::Blocking);
     };
     CHECK(!drop().hit);
+    auto blocked = [&] {
+        return world.ray_blocked({2030,0,40},{2030,0,-40},nullptr,actor,RayPurpose::Visibility);
+    };
+    live_location.x = 2030.f;
+    CHECK(blocked());
+    live_location.x = 1030.f;
+    CHECK(!blocked());
     live_location.x = 2030.f;
     CHECK(drop().component == component);
     live_location.z = 0.f;

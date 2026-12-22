@@ -31,8 +31,10 @@
 namespace amr {
 #ifdef __vita__
 bool window_slow = false;
+bool anyray_slow = false;
 #else
 bool window_slow = std::getenv("ME_WINDOW_SLOW") != nullptr;
+bool anyray_slow = std::getenv("ME_ANYRAY_SLOW") != nullptr;
 #endif
 namespace {
 size_t collision_read(void* data, size_t size, size_t count, FILE* file) {
@@ -1016,6 +1018,7 @@ const CollisionGeometry* LevelCollisionWorld::level(const std::string& name) con
     for(const auto& e:levels_)if(e.name==name)return e.geometry.get();return nullptr;
 }
 void LevelCollisionWorld::clear_windows() {
+    ray_hints_.fill({});
     for (auto& level : levels_) level.geometry->clear_sweep_cache();
     windows_.clear();
     projections_.reset();
@@ -1174,6 +1177,73 @@ bool LevelCollisionWorld::sweep_cylinder(const Vec3& a,const Vec3& b,float r,flo
     sweep_hit(hit, out);
     return hit.hit;
 }
+bool LevelCollisionWorld::ray_blocked(const Vec3& a, const Vec3& b, const LineTraceQuery* query,
+                                       const Object* caller, RayPurpose purpose, const Object* target) {
+    auto nearest = [&] { return CollisionWorld::ray_blocked(a,b,query,caller,purpose,target); };
+    if (anyray_slow || !all_instanced_ || (query && query->hits)) return nearest();
+    perf::RootZone<perf::RootCollision> root;
+    perf::Zone zone(perf::kCollision);
+    const Vec3 d{b.x-a.x,b.y-a.y,b.z-a.z};
+    const uintptr_t key = reinterpret_cast<uintptr_t>(caller);
+    const size_t slot = ((key >> 5) ^ (unsigned(purpose)*19u)) % ray_hints_.size();
+    // A callback may run another query. Copy the hint and re-test the
+    // current geometry and filters before using it. No owning pointers.
+    const auto hint = ray_hints_[slot];
+    bool hinted = false;
+    auto cast = [&]() -> CollisionHit {
+        if (hint.key == key && hint.purpose == purpose && hint.level < levels_.size()) {
+            const auto& g = *levels_[hint.level].geometry;
+            if (hint.instance < g.instanced_->instance_count &&
+                (g.instanced_mover_mask_.empty() || !g.instanced_mover_mask_[hint.instance])) {
+                const auto hit = g.query_instanced(a,d,{},nullptr,-2.f,false,false,true,
+                    SweepContact::Any,nullptr,query,&hint.instance,1);
+                if (hit.hit) {
+                    hinted = true;
+                    return hit;
+                }
+            }
+        }
+        for (size_t i = 0; i < levels_.size(); ++i) {
+            const auto& g = *levels_[i].geometry;
+            uint32_t index = UINT32_MAX;
+            // Keep the normal per-level merge for extra dynamic colliders.
+            const auto hit = g.moving_brushes_.empty() && g.replacement_meshes_.empty()
+                ? g.query_instanced(a,d,{},nullptr,-2.f,false,false,true,SweepContact::Any,
+                                    nullptr,query,nullptr,0,nullptr,&index)
+                : g.line_trace(a,b,{},nullptr,-2.f,false,SweepContact::Any,nullptr,query);
+            if (!hit.hit) continue;
+            if (index != UINT32_MAX)
+                ray_hints_[slot] = {key,uint32_t(i),index,purpose};
+            return hit;
+        }
+        return {};
+    };
+    const auto hit = cast();
+    const bool blocked = target && hit.actor == target ? nearest() : hit.hit;
+#ifndef __vita__
+    static const bool check = std::getenv("ME_CHECK_ANYRAY") != nullptr;
+    if (check) {
+        struct Audit {
+            unsigned long long casts = 0, reused = 0, differences = 0;
+            ~Audit() {
+                std::fprintf(stderr, "ME_CHECK_ANYRAY casts=%llu hints=%llu differences=%llu\n",
+                             casts,reused,differences);
+            }
+        };
+        static thread_local Audit audit;
+        ++audit.casts;
+        audit.reused += hinted;
+        if (blocked != nearest()) {
+            ++audit.differences;
+            throw std::logic_error("visibility ray changed obstruction");
+        }
+    }
+#else
+    (void)hinted;
+#endif
+    return blocked;
+}
+
 bool LevelCollisionWorld::line_trace(const Vec3& a,const Vec3& b,const Vec3& ext,SweepHit* out,
                                      const Object* only,float z,bool cull,SweepContact contact,
                                      const LineTraceQuery* query) {

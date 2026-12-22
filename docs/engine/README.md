@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 57)
+## Optimisations (`perf`, 58)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -71,6 +71,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Snapshot the actors a moving pawn can hit, checked by one counter](perf-motion-candidates.md) | engine | host-proven | Each pawn sweep needs the short list of actors that can block it. |
 | [Sort opaque draws by GPU state and skip repeated binds](perf-gxm-state-sort.md) | engine | host-proven | A large scene has thousands of draws, 4,310 in one zone of Mirror's Edge, and each one set its programs, textures and uniforms again. |
 | [Split the static scene in clusters with simpler versions for far away](perf-scene-lod-clusters.md) | engine | host-proven | PC and Xbox levels draw too many triangles and too many separate objects for the Vita: 802,283 triangles in 788 draws for one view of Alice W1. |
+| [Stop visibility rays on the first accepted world obstacle](perf-any-ray.md) | engine | host-proven | Bot sight, CanSeeByPoints and zero-extent FastTrace only ask whether the world blocks a segment. |
 | [Unload a group of levels with one garbage collection](perf-level-unload-batch.md) | engine | host-proven | Leaving a zone freezes the game: at build Q12 the unload actions of Mirror's Edge took 2,707.248 ms, of which 1,835.829 ms were garbage collection (`q12-2a9307c/hardware-report.md`). |
 | [Bind navigation fields per search and group walking sweeps](perf-path-fields.md) | engine-in-game-file | vita-measured | One controller can retry a blocked route and walk probe every tick. |
 | [Bind repeated movement and firing reads by class](perf-native-field-reads.md) | engine-in-game-file | host-proven | Walking, velocity integration and bot fire decisions repeatedly resolve the same field names on the same pawn or controller. |

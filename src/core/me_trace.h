@@ -22,7 +22,8 @@ public:
                const ActorLineTrace& policy, CollisionHit* hit);
 };
 
-inline bool world_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit) {
+inline bool world_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit,
+                      const Object* sight_target = nullptr) {
     auto* geometry = collision_world();
     if (!geometry) return false;
     ActorLineTrace policy{source, ActorTraceTargets::World};
@@ -31,6 +32,7 @@ inline bool world_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepH
     auto query = policy.geometry_query();
     const auto filter = blocking_volume_trace_filter(source, flags);
     query.filter = &filter;
+    if (sight_target) return geometry->ray_blocked(from,to,&query,source,RayPurpose::Sight,sight_target);
     return geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
 }
 

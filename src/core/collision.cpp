@@ -2237,7 +2237,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                                                 bool any, SweepContact contact,
                                                 const Vec3* requested_delta, const LineTraceQuery* query,
                                                 const uint32_t* candidates, size_t candidate_count,
-                                                alc3::ProjectionCache* projections) const {
+                                                alc3::ProjectionCache* projections,
+                                                uint32_t* blocking_instance) const {
     const Vec3& motion = requested_delta ? *requested_delta : dir;
     const auto& view = *instanced_;
     if (candidates && !candidate_count && !view.tile_count && instanced_movers_.empty()) return {};
@@ -2305,6 +2306,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             best = time;
             best_rank = rank;
             hit = candidate;
+            if (any) return true;
         }
         return false;
     };
@@ -2473,12 +2475,16 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     if (candidates) {
         for (size_t i = 0; i < candidate_count; ++i)
             if (instance(view.instances[candidates[i]], false, i)) return hit;
+        if (any) return hit;  // A hint probes just one static instance.
     } else if (view.instance_count && visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, intersects,
             [&](uint32_t first, uint32_t count) {
                 for (uint32_t i = first; i < first + count; ++i) {
                     const uint32_t index = view.order[i];
                     if ((instanced_mover_mask_.empty() || !instanced_mover_mask_[index]) &&
-                        instance(view.instances[index])) return true;
+                        instance(view.instances[index])) {
+                        if (blocking_instance) *blocking_instance = index;
+                        return true;
+                    }
                 }
                 return false;
             })) return hit;

@@ -37,6 +37,8 @@ extern bool me_mover_slow;
 // One collision world query result. `location` is the centre of the swept box
 // at the contact, as CollisionHit defines it.
 using SweepHit = CollisionHit;
+enum class RayPurpose : unsigned { Sight, Visibility, Obstruction };
+extern bool anyray_slow;
 
 // The seam the pawn physics and the Actor trace natives share.
 class CollisionWorld {
@@ -59,6 +61,15 @@ public:
                             bool cull_backfaces = false,
                             SweepContact contact = SweepContact::Any,
                             const LineTraceQuery* query = nullptr) = 0;
+    // A caller that needs the point, normal or identity of the blocker
+    // must continue to use line_trace. Target preserves a visible endpoint
+    // for worlds that include actors in their nearest-hit result.
+    virtual bool ray_blocked(const Vec3& a, const Vec3& b, const LineTraceQuery* query,
+                             const Object*, RayPurpose, const Object* target = nullptr) {
+        SweepHit hit;
+        return line_trace(a,b,{},&hit,nullptr,-2.f,false,SweepContact::Any,query) &&
+               (!target || hit.actor != target);
+    }
     virtual const CollisionStats& stats() const = 0;
     virtual bool point_check(const Vec3& location, const Vec3& extent, SweepHit* hit,
                              bool complex) const {
