@@ -115,6 +115,31 @@ class Deploy(unittest.TestCase):
         self.install()
         self.assertFalse([w for w in self.ftp.writes if not w.rpartition("/")[2].startswith("build.")])
 
+    def test_adopt_reads_every_file_and_sends_none(self):
+        self.release()
+        self.install()
+        files = dict(self.ftp.files)
+        for name in (install.MANIFEST, install.RECEIPT):
+            del self.ftp.files["ux0:/data/me/" + name]
+        self.ftp.writes.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            install.adopt(self.console(), self.config)
+            install.verify(self.console(), self.config, full=True)
+        self.assertEqual(self.ftp.files, files)
+        self.assertEqual({w.rpartition("/")[2] for w in self.ftp.writes}, {install.MANIFEST, install.RECEIPT})
+        self.assertIn("2 files read back", out.getvalue())
+        # The same size with other bytes: only the full read-back sees it, and adopt writes nothing.
+        self.ftp.files["ux0:/data/me/sp/deep/a.amb"] = b"One"
+        self.ftp.writes.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            install.verify(self.console(), self.config)
+            for check in (lambda: install.adopt(self.console(), self.config),
+                          lambda: install.verify(self.console(), self.config, full=True)):
+                with self.assertRaises(release.Refused):
+                    check()
+        self.assertFalse(self.ftp.writes)
+
     def test_a_package_shared_by_zones_goes_once(self):
         files = {"sp/E2/a.upk": "1", "sp/E3/a.upk": "1", "sp/E3/b.upk": "2", "c.csv": "3"}
         self.config["once"] = ["sp/E*.upk"]

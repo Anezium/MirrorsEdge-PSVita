@@ -3,12 +3,17 @@
 
     python install.py CONFIG.json plan
     python install.py CONFIG.json install
-    python install.py CONFIG.json verify
+    python install.py CONFIG.json verify [--full]
+    python install.py CONFIG.json adopt
 
 Only files with a green receipt are sent (release.py). The console keeps the manifest and the
 receipt of what it holds, so an install sends the difference. The receipt goes away first and
 comes back last: a console without one holds an unfinished install, and running install again
 completes it. Saves are never written; the install stops if they change.
+
+`verify` compares the receipt, the sizes and the executable; with --full it reads every file back.
+`adopt` is for a console filled by other means: it reads every file back, and writes the manifest
+and the receipt only when all of them are the ones of the release. It sends nothing else.
 
 `--override REASON` accepts files without a receipt. The reason goes into the receipt.
 """
@@ -20,6 +25,7 @@ import io
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from release import MANIFEST, RECEIPT, Refused, digests, identity, manifest_text, parse_manifest
@@ -32,11 +38,14 @@ class Console:
 
     def __init__(self, config):
         self.config = config
+        self.connect()
+        self.listed = {}
+
+    def connect(self):
         self.ftp = ftplib.FTP()
-        self.ftp.connect(config["host"], config.get("port", 1337), timeout=30)
+        self.ftp.connect(self.config["host"], self.config.get("port", 1337), timeout=30)
         self.ftp.login()
         self.ftp.voidcmd("TYPE I")
-        self.listed = {}
 
     def path(self, name):
         assert ".." not in name and ":" not in name and not name.startswith("/"), name
@@ -65,6 +74,20 @@ class Console:
         data = io.BytesIO()
         self.ftp.retrbinary("RETR " + self.path(name), data.write, blocksize=65536)
         return data.getvalue()
+
+    def sha256(self, name, tries=3):
+        """Hash of a file, read without keeping it in memory. A dropped connection is opened again."""
+        while True:
+            tries -= 1
+            sha = hashlib.sha256()
+            try:
+                self.ftp.retrbinary("RETR " + self.path(name), sha.update, blocksize=262144)
+                return sha.hexdigest()
+            except (OSError, EOFError, ftplib.error_temp):
+                if not tries:
+                    raise
+                time.sleep(2)
+                self.connect()
 
     def ensure(self, folder):
         if folder in (self.config["app"], self.config["data"]):
@@ -190,7 +213,37 @@ def install(console, config, override=""):
           + (f", was {old['id']}" if old else ""))
 
 
-def verify(console, config):
+def read_back(console, out, files, config):
+    """Read every file of the release on the console, and refuse at the first difference."""
+    names = shipped(files, config)
+    wrong = [k for k in names if console.size(k) != (out / k).stat().st_size]
+    if wrong:
+        raise Refused(f"{len(wrong)} files have another size: " + ", ".join(wrong[:5]))
+    total, done, begin, shown = sum((out / k).stat().st_size for k in names), 0, time.monotonic(), 0
+    for i, name in enumerate(names, 1):
+        if console.sha256(name) != files[name]:
+            raise Refused("read-back differs: " + name)
+        done += (out / name).stat().st_size
+        if time.monotonic() - shown > 30:
+            shown = time.monotonic()
+            print(f"{i}/{len(names)} {done / 1e6:.0f}/{total / 1e6:.0f} MB, "
+                  f"{done / 1e6 / max(shown - begin, 1):.1f} MB/s", flush=True)
+    print(f"{len(names)} files read back, {total / 1e6:.0f} MB, all equal")
+
+
+def adopt(console, config):
+    out, files, text, receipt = load(config)
+    before = protected(console, config)
+    read_back(console, out, files, config)
+    if protected(console, config) != before:
+        raise Refused("a protected file changed")
+    console.delete(RECEIPT)
+    console.put(MANIFEST, text.encode())
+    console.put(RECEIPT, json.dumps(receipt).encode())
+    print("the console holds", receipt["id"])
+
+
+def verify(console, config, full=False):
     """The console holds exactly this release: the receipt, the executable and every size."""
     out, files, _, receipt = load(config)
     todo, there = difference(console, out, files, config)
@@ -200,18 +253,21 @@ def verify(console, config):
         raise Refused(f"{len(todo)} files differ: " + ", ".join(todo[:5]))
     if hashlib.sha256(console.get(EBOOT)).hexdigest() != files[EBOOT]:
         raise Refused("another executable is installed")
+    if full:
+        read_back(console, out, files, config)
     print("the console holds", receipt["id"])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("config")
-    parser.add_argument("action", choices=("plan", "install", "verify"))
+    parser.add_argument("action", choices=("plan", "install", "verify", "adopt"))
+    parser.add_argument("--full", action="store_true", help="verify: read every file back")
     parser.add_argument("--override", default="", metavar="REASON")
     a = parser.parse_args()
     config = json.loads(Path(a.config).read_text(encoding="utf-8"))
     try:
-        if a.action == "install" and config.get("guard"):
+        if a.action in ("install", "adopt") and config.get("guard"):
             # For example: is the console reserved for this work?
             if subprocess.run(["bash", "-c", config["guard"]]).returncode:
                 raise Refused("the guard command refused the console")
@@ -223,8 +279,10 @@ def main():
                   f"{sum((out / k).stat().st_size for k in todo) / 1e6:.0f} MB")
         elif a.action == "install":
             install(console, config, a.override)
+        elif a.action == "adopt":
+            adopt(console, config)
         else:
-            verify(console, config)
+            verify(console, config, a.full)
     except Refused as e:
         print("refused:", e, file=sys.stderr)
         return 1
