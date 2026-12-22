@@ -64,8 +64,12 @@ inline Column transform(const SkinBone& b, float32x2_t xy, float32x2_t zw, float
     return {vaddq_f32(p, vld1q_f32(b.position[3])), n};
 }
 
-template <bool kRegular>
-void skin_range(const SkinLine* v, const SkinBone* bones, AliceDrawVertex* dst, size_t count) {
+// True when a blended normal came near the short limit. The Cortex-A9 stops
+// for a value that goes from a vector register to the core, so the loop only
+// gathers the tests. The rare range that needs it is written once more with
+// kRepair, which looks at each vertex.
+template <bool kRegular, bool kRepair>
+bool skin_range(const SkinLine* v, const SkinBone* bones, AliceDrawVertex* dst, size_t count) {
     // vmla rounds twice on the Cortex-A9, and the build forbids contraction
     // elsewhere: each one is the separate multiply and add of the old kernel.
     const auto bias = vdupq_n_f32(128.f), minus_one = vdupq_n_f32(-1.f);
@@ -73,6 +77,7 @@ void skin_range(const SkinLine* v, const SkinBone* bones, AliceDrawVertex* dst, 
     auto* out = reinterpret_cast<uint8_t*>(dst);
     constexpr size_t kStride = sizeof(AliceDrawVertex);
     const SkinLine* const end = v + count;
+    auto short_normals = vdup_n_u32(0);
     while (v < end) {
         __builtin_prefetch(v + 6);
         size_t run = std::min(size_t(v->run), size_t(end - v));
@@ -180,23 +185,24 @@ void skin_range(const SkinLine* v, const SkinBone* bones, AliceDrawVertex* dst, 
             const auto d = vsubq_f32(normal, bias);
             const auto e = vmulq_f32(d, d);
             const auto length2 = vadd_f32(vpadd_f32(vget_low_f32(e), vget_low_f32(e)), vget_high_f32(e));
-            // Leaves the vector unit only for the few vertices near the limit.
             // The absolute compare is one vector instruction. GCC takes vclt apart.
             const auto near_limit = vcagt_f32(vdup_n_f32(kShortNormal * 1.05f), length2);
-            if (__builtin_expect(vget_lane_u32(near_limit, 0) != 0, 0))
+            if (!kRepair) short_normals = vorr_u32(short_normals, near_limit);
+            else if (vget_lane_u32(near_limit, 0))
                 pack_short_normal(reinterpret_cast<AliceDrawVertex*>(out), vgetq_lane_f32(d, 0),
                                   vgetq_lane_f32(d, 1), vgetq_lane_f32(d, 2));
         }
         ++v;
         out += kStride;
     }
+    return !kRepair && vget_lane_u32(short_normals, 0);
 }
 
 #else
 
 // The same operations one float at a time, for hosts without NEON.
-template <bool>
-void skin_range(const SkinLine* v, const SkinBone* bones, AliceDrawVertex* out, size_t count) {
+template <bool, bool>
+bool skin_range(const SkinLine* v, const SkinBone* bones, AliceDrawVertex* out, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         const auto& in = v[i];
         AliceDrawVertex d;
@@ -228,6 +234,7 @@ void skin_range(const SkinLine* v, const SkinBone* bones, AliceDrawVertex* out, 
         pack_short_normal(&d, n[0] - 128.f, n[1] - 128.f, n[2] - 128.f);
         out[i] = d;
     }
+    return false;
 }
 
 #endif
@@ -286,10 +293,14 @@ void SkinPalette::finish() {
 void skin_lines_range(const AliceMesh& mesh, const SkinPalette& palette, AliceDrawVertex* out,
                       size_t begin, size_t end) {
     const auto* lines = mesh.lines.data() + begin;
-    if (palette.regular && mesh.unit_normals)
-        skin_range<true>(lines, palette.bones.data(), out + begin, end - begin);
-    else
-        skin_range<false>(lines, palette.bones.data(), out + begin, end - begin);
+    const auto* bones = palette.bones.data();
+    const size_t count = end - begin;
+    if (palette.regular && mesh.unit_normals) {
+        if (skin_range<true, false>(lines, bones, out + begin, count))
+            skin_range<true, true>(lines, bones, out + begin, count);
+    } else if (skin_range<false, false>(lines, bones, out + begin, count)) {
+        skin_range<false, true>(lines, bones, out + begin, count);
+    }
 }
 
 }  // namespace amr::vita

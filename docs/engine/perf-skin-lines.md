@@ -21,6 +21,8 @@ Each vertex was read from two arrays, 48 bytes of packed vertex and 4 bytes of b
 
 The kernel has three paths. A run of four or more vertices on one bone is transformed four at a time. A single influence skips the blend. Two to four influences read only the weights they use. `SkinPalette` places both matrices of a bone in 128 bytes and proves once per pose that no bone shrinks a normal under the short limit, so rigid vertices skip that test.
 
+No loop reads a value back from a vector register to the core, which would stop a Cortex-A9 until the vector unit is done. The first version read one flag per blended vertex. The loop now gathers those tests, reads them once at the end of a range of at most 256 vertices, and writes the range again in the rare case where a normal is near the short limit.
+
 The CPU copy of a drawn row is gone. A row whose pose did not change is still not touched. If it needs another stream, it is skinned again from its saved bones.
 
 `split_skin.flag` at the data root restores the old layout, kernel and copies. SP00 and Alice keep the old layout.
@@ -43,6 +45,8 @@ Lines live in `AliceMesh` beside the vertices. They are built and freed at the s
 21 meshes appear on the route. The clips cover the 17 others.
 
 `flight.route` from Start to Plaza with both layouts (16,514 frames): the same 75,743 drawn rows with the same hash of every row, the same checkpoint table and the same log.
+
+The table holds for both versions, before and after the read of the flag left the loop. In 1 pose out of 15, 0.4 % of the vertices were written twice. The compiled loops hold no `vmov` to a core register and no `vmrs`.
 
 Three wrong ARMv7 kernels were all seen on one pose in 30: another weight order (3,134,145 vertices), no short normal test (780) and another rounding of the normal weights (21). Real data never has the −0 case, so `me_skin_lines_match_the_split_kernel` builds it, with runs of every length and alignment, blends that cancel and crushed bones.
 
