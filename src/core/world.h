@@ -243,6 +243,12 @@ public:
     void note_once(const std::string& text);
     const std::set<std::string>& notes() const { return notes_; }
 
+    // Native behaviour of the PC game that is missing here (me_native_gaps.cpp), once per function.
+    // The sink gets every later line, and first the ones that are already known.
+    void note_native_gap(const std::string& function, const std::string& what, const std::string& seen);
+    void report_native_gaps(std::function<void(const std::string&)> sink);
+    const std::map<std::string, std::string>& native_gaps() const { return native_gaps_; }
+
     // Property access by name on actors (cached per name).
     Property* prop(const char* name);
     // Same, on the object's own class (subclass properties such as
@@ -393,6 +399,9 @@ private:
     uint64_t slomo_submissions_ = 0;
     std::map<std::string, int> event_errors_;
     std::set<std::string> notes_;
+    std::map<std::string, std::string> native_gaps_;
+    std::function<void(const std::string&)> native_gap_sink_;
+    std::unordered_set<const Class*> gap_classes_;  // classes whose first tick has been examined
     double time_ = 0.0;
     int frame_ = 0;
     bool begun_play_ = false;

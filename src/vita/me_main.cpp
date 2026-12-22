@@ -407,6 +407,11 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         return false;
     }
     log_phase(file, "boot_packages_ms", packages_start);
+    // One line per native function of the PC game that is missing here, when an actor first needs it.
+    session.story().scene.world.report_native_gaps([file](const std::string& line) {
+        std::fprintf(file, "%s\n", line.c_str());
+        std::fflush(file);
+    });
 #ifdef ME_AUTO_PLAYER
     std::unique_ptr<amr::vita::VitaRoute> driver;
     if (route_boot) {

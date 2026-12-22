@@ -11,6 +11,7 @@
 #include "kismet.h"
 #include "matinee.h"
 #include "me_matinee.h"
+#include "me_native_gaps.h"
 #include "me_navigation.h"
 #include "me_parkour.h"
 #include "me_sp01.h"
@@ -939,6 +940,17 @@ void World::note_once(const std::string& text) {
     if (notes_.insert(text).second) vm_.log().push_back(text);
 }
 
+void World::note_native_gap(const std::string& function, const std::string& what, const std::string& seen) {
+    const auto [at, added] = native_gaps_.try_emplace(function, what + ", first on " + seen);
+    if (added && native_gap_sink_) native_gap_sink_("native gap: " + at->first + ": " + at->second);
+}
+
+void World::report_native_gaps(std::function<void(const std::string&)> sink) {
+    native_gap_sink_ = std::move(sink);
+    if (!native_gap_sink_) return;
+    for (const auto& [function, what] : native_gaps_) native_gap_sink_("native gap: " + function + ": " + what);
+}
+
 Object* World::next_actor_of_class(const Class* base, size_t* next) const {
     if (!base) return *next < actors_.size() ? actors_[(*next)++] : nullptr;
     auto it = actor_class_slots_.find(base);
@@ -1259,6 +1271,7 @@ uint16_t World::tick_class_roles(const Class* cls) {
         if (base == td_ai_controller_class_) roles |= TickTdAI;
     }
     entry = {cls, roles};
+    if (iterating_me_actors_ && gap_classes_.insert(cls).second) me_note_tick_gaps(*this, cls);
     return roles;
 }
 

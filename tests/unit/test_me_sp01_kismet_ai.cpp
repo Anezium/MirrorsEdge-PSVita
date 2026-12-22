@@ -169,6 +169,18 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     CHECK_EQ(live_count(w, "TdGame.TdAIController"), 18);
     CHECK(live_count(w, "TdGame.TdVehicle_Helicopter") >= 1);
     CHECK(live_count(w, "TdGame.TdAI_HeliController") >= 1);
+    // A live actor is not a working one. Each native tick of the PC game that is missing here is
+    // named once, with its address, whether the report starts before or after the first tick.
+    const auto& gaps = w.native_gaps();
+    CHECK(gaps.count("TdVehicle_Helicopter.TickSpecial"));
+    CHECK(gaps.at("TdVehicle_Helicopter.TickSpecial").rfind("PC 0122FB80, ", 0) == 0);
+    CHECK(!gaps.count("TdPawn.TickSpecial"));
+    std::vector<std::string> lines;
+    w.report_native_gaps([&](const std::string& line) { lines.push_back(line); });
+    CHECK_EQ(lines.size(), gaps.size());
+    for (int i = 0; i < 30; ++i) CHECK(session.tick(pad));
+    CHECK_EQ(lines.size(), gaps.size());
+    w.report_native_gaps(nullptr);
 
     // The cooked Pt2 graphs wire AIMoveToActor actions; verify activation,
     // LatentActors tracking, and Input 1 ("Abort") cancellation.
