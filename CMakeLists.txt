@@ -4,6 +4,7 @@ cmake_minimum_required(VERSION 3.16)
 # Vita build:                     cmake -S . -B build/vita -DAMR_VITA=ON  (needs VITASDK)
 option(AMR_VITA "Build the PS Vita app with VitaSDK" OFF)
 option(AMR_VITA_PS3_DATA "Use an isolated ux0:data/amr-ps3 installation on Vita" OFF)
+option(ME_AUTO_PLAYER "Enable file-driven Flight QA on Vita" OFF)
 option(ME_VITA "Build only the Mirror's Edge application with VitaSDK" OFF)
 if(ME_VITA)
   if(AMR_VITA_PS3_DATA)
@@ -209,6 +210,9 @@ if(AMR_VITA)
   if(ME_VITA)
     set(vita_app me_vita)
     add_executable(me_vita src/vita/me_main.cpp ${vita_scene_sources})
+    if(ME_AUTO_PLAYER)
+      target_compile_definitions(me_vita PRIVATE ME_AUTO_PLAYER=1)
+    endif()
     target_sources(me_vita PRIVATE src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp src/vita/audio_out.cpp)
     target_sources(me_vita PRIVATE src/vita/alice_file.cpp src/vita/me_characters.cpp)
     target_sources(me_vita PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/me_sp01_vita.cpp src/vita/texture_pack.cpp
@@ -517,7 +521,7 @@ else()
   add_test(NAME scene_material_classification COMMAND amr_unit_tests scene_material_opacity_only_rgb)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_skin_ring_layout.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp tests/unit/test_route.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_reference_stores.cpp)
   set_source_files_properties(tests/unit/test_reference_stores.cpp PROPERTIES
     COMPILE_DEFINITIONS AMR_BUILD_DIR="${CMAKE_BINARY_DIR}")
@@ -765,6 +769,11 @@ else()
   add_test(NAME me_captions COMMAND test_me_captions)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_transfer.cpp)
   add_test(NAME test_me_transfer COMMAND amr_unit_tests me_transfer_)
+  add_executable(me_auto_player tools/me_auto_player.cpp src/vita/me_audio_bridge.cpp
+    src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
+    src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
+    src/vita/camera.cpp src/vita/npc_cull.cpp)
+  target_link_libraries(me_auto_player PRIVATE amr_core amr_skin Threads::Threads)
   add_executable(me_pad_bench EXCLUDE_FROM_ALL tools/me_pad_bench.cpp src/vita/me_audio_bridge.cpp
     src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp

@@ -1,0 +1,151 @@
+#include "automation/me_route.h"
+#include "me_host_audio.h"
+#include "me_host_display.h"
+#include "me_route_heap.h"
+#include "vita/scene_file.h"
+#include <fstream>
+#include <cstdio>
+#include <cstdlib>
+
+using namespace amr;
+using namespace amr::vita;
+
+static void trace_inputs(World& world, Object* factory) {
+    auto* k = world.kismet();
+    std::map<Object*,std::vector<Object*>> incoming;
+    for (auto* seq : k->sequences()) for (auto* node : k->sequence_objects(seq))
+        if (node && node->props)
+            for (auto* dest : k->linked_ops(node,nullptr,false)) incoming[dest].push_back(node);
+    std::set<Object*> seen;
+    std::vector<Object*> stack{factory};
+    while (!stack.empty()) {
+        auto* current = stack.back();
+        stack.pop_back();
+        if (!seen.insert(current).second) continue;
+        auto* source = world.get_object(current,"Originator");
+        std::fprintf(stderr," upstream %s calls=%d triggers=%d enabled=%d open=%d event=%s source=%s\n",
+            current->path().c_str(),apt::property(current,"ActivateCount").as<int>(PropKind::Int),
+            apt::property(current,"TriggerCount").as<int>(PropKind::Int),world.get_bool(current,"bEnabled"),
+            world.get_bool(current,"bOpen"),names().str(world.get_name(current,"EventName")).c_str(),
+            source ? source->path().c_str() : "-");
+        for (auto* previous : incoming[current]) {
+            std::fprintf(stderr," wire %s -> %s\n",previous->path().c_str(),current->path().c_str());
+            stack.push_back(previous);
+        }
+    }
+}
+
+// Expensive optional graph audit for a no-target move. Only inspect links.
+static void trace_action(const route::Report& r, Sp01VitaSession& game, Object* op, int pin) {
+    auto& world = game.story().scene.world;
+    const auto cls = op->cls->path();
+    if (cls == "Engine.SeqAct_AIMoveToActor" && pin == 0) {
+        auto* k = world.kismet();
+        std::fprintf(stderr,"AI frame=%d E%d %s\n",r.frame,game.active_zone_index(),op->path().c_str());
+        for (const char* desc : {"Target","Targets"}) {
+            for (auto* v : k->variables_matching(op,nullptr,desc)) {
+                auto* value = world.get_object(v,"ObjValue");
+                std::fprintf(stderr," target %s %s\n",v->path().c_str(),value ? value->path().c_str() : "null");
+                for (auto* seq : k->sequences()) for (auto* node : k->sequence_objects(seq)) {
+                    if (!node || !node->cls || node==op) continue;
+                    const auto inputs = k->variables_matching(node,nullptr,"");
+                    if (std::find(inputs.begin(),inputs.end(),v)==inputs.end()) continue;
+                    std::fprintf(stderr," linked %s\n",node->path().c_str());
+                    if (!value && node->cls->path().find("Factory") != std::string::npos)
+                        trace_inputs(world,node);
+                }
+            }
+        }
+    }
+    if (cls.find("Factory")!=std::string::npos || cls.find("SpawnAI")!=std::string::npos)
+        std::fprintf(stderr,"factory frame=%d E%d %s pin=%d\n",r.frame,game.active_zone_index(),op->path().c_str(),pin);
+}
+
+// Keep independent sessions in one process for Continue, as the title screen does.
+static int run(const std::string& chapter, const char* root, const char* stage, const std::vector<route::Step>& steps,
+               const std::string& table_path, const std::string& start, bool resume) {
+    route::Player player(steps,30,start);
+    std::unique_ptr<FILE,decltype(&std::fclose)> table(std::fopen(table_path.c_str(),"w"),std::fclose);
+    if (!table) throw std::runtime_error("cannot open table");
+    route::Report report(table.get(),30,steps,start);
+    RouteHeap heap(table_path);
+    me_fall_step = 1.f/60;
+    me_edge_push_stops_grab = false;
+    Sp01VitaOptions opt;
+    opt.chapter = chapter;
+    opt.root = root;
+    opt.stage = stage;
+    if (resume) opt.audio_checkpoint = start;
+    Sp01VitaSession game;
+    std::string why;
+    if (!game.boot(opt,why)) throw std::runtime_error(why);
+    auto& w = game.story().scene.world;
+    watch_actions(report,game,std::getenv("ME_ROUTE_AI_TRACE") ? trace_action : nullptr);
+    w.filter_static_ticks(true);
+    if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
+    HostDisplay display;
+    display.open(chapter, stage);
+    int line = -1, move = -1;
+    for (int frame = 0; ; ++frame) {
+        if (display.enabled) display.frame(game);
+        else if (game.pending_zone_swap()) {
+            int zone = game.target_zone_index();
+            std::vector<SceneBinding> rows;
+            if (!load_scene_bindings(game.zone_scene_path(zone),&rows,&why) ||
+                !game.commit_zone_swap(zone,SceneBindingPlan(rows),why)) throw std::runtime_error(why);
+        }
+        heap.sample(w,frame,game.active_zone_index());
+        auto v = observe(game);
+        auto pad = controls(player.tick(v));
+        record(report,game,v,player);
+        if (frame%15 == 0 || player.line()!=line || move!=v.move || player.done()) {
+            line = player.line();
+            move = v.move;
+            std::fprintf(stderr,"%d E%d %s L%d %.1f %.1f %.1f yaw=%d m=%d dead=%d pad=%d,%d,%d,%u\n",
+                frame,game.active_zone_index(),v.checkpoint.c_str(),line,v.x,v.y,v.z,v.yaw,move,int(v.dead),
+                pad.lx,pad.ly,pad.rx,unsigned(pad.buttons));
+        }
+        if (player.done()) break;
+        if (!game.tick_pad(pad)) {
+            PlayerCameraPOV pov;
+            game.player_view(pov,why);
+            throw std::runtime_error("tick stopped: " + why);
+        }
+    }
+    if (w.kismet()) for (const auto& cls : w.kismet()->stops())
+        for (const auto& reason : cls.second) std::fprintf(stderr,"stop %d %s %s\n",
+            reason.second,cls.first.c_str(),reason.first.c_str());
+    if (!player.failure.empty()) std::fprintf(stderr,"%s\n",player.failure.c_str());
+    for (const auto& name : report.moved) std::fprintf(stderr,"moved %s\n",name.c_str());
+    if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
+    return !player.failure.empty() ? 2 : report.failed(player) ? 1 : 0;
+}
+
+int main(int argc, char** argv) try {
+    std::string chapter = "SP01b";
+    if (argc > 2 && std::string(argv[1]) == "--chapter") {
+        chapter = argv[2];
+        argc -= 2;
+        argv += 2;
+    }
+    if (argc != 5 && argc != 6 && !(argc == 8 && std::string(argv[5]) == "--continue"))
+        throw std::runtime_error("usage: me_auto_player [--chapter ID] DATA STAGE ROUTE TABLE [FROM | --continue AT EARLIER]");
+    std::ifstream file(argv[3]);
+    const auto steps = route::read(file);
+    if (argc != 8)
+        return run(chapter,argv[1],argv[2],steps,argv[4],argc == 6 ? argv[5] : steps.front().name,argc == 6);
+    auto find = [&](const std::string& name) {
+        return std::find_if(steps.begin(),steps.end(),[&](const auto& step) {
+            return step.op == "check" && step.name == name;
+        });
+    };
+    const auto at = find(argv[6]);
+    if (at == steps.end() || find(argv[7]) >= at) throw std::runtime_error("invalid Continue pair");
+    const int first = run(chapter,argv[1],argv[2],{steps.begin(),at+1},std::string(argv[4])+".before",
+                          steps.front().name,false);
+    if (first == 2) return first;
+    return std::max(first,run(chapter,argv[1],argv[2],steps,argv[4],argv[7],true));
+} catch (const std::exception& e) {
+    std::fprintf(stderr,"%s\n",e.what());
+    return 1;
+}

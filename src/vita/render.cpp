@@ -1,4 +1,7 @@
 #include "vita/render.h"
+#ifdef ME_AUTO_PLAYER
+#include "automation/present.h"
+#endif
 #include "core/vita_paths.h"
 #include "vita/scene_batch.h"
 #ifdef ME_VITA
@@ -83,6 +86,9 @@ void display_callback(const void* callback_data) {
         ? (data->vsync_interval > 1 ? sceDisplayWaitSetFrameBufMulti(data->vsync_interval)
                                     : sceDisplayWaitSetFrameBuf())
         : 0;
+#ifdef ME_AUTO_PLAYER
+    if (!set_rc && !wait_rc) route_present(unsigned(sceKernelGetProcessTimeWide()));
+#endif
     if (data->timing) {
         const unsigned vcount = unsigned(sceDisplayGetVcount());
         const auto us = data->cadence ? sceKernelGetProcessTimeWide() : 0;
