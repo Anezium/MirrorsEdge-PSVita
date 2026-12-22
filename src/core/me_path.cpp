@@ -79,6 +79,7 @@ void path_usage(World& w, Object* point, Object* user, bool join) {
         const int idx = users.num;
         array_resize(users, idx + 1, sizeof(Object*));
         static_cast<Object**>(users.data)[idx] = user;
+        note_reference(point, user);
         set_int(w, point, "UsageCount", usage + 1);
     } else if (usage > 0) {
         set_int(w, point, "UsageCount", usage - 1);
@@ -491,6 +492,7 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
     auto* node = first;
     for (int i = 0; i < count; ++i) {
         points[i] = node;
+        note_reference(bot, node);
         node = w.get_object(node, "nextOrdered");
     }
     w.set_object(bot, "RouteGoal", best);

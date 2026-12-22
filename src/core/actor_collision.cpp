@@ -377,6 +377,7 @@ void touching_add(Object* a, Object* b) {
     array_resize(*arr, arr->num + 1, es);
     std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * size_t(es), &b,
                 sizeof b);
+    note_reference(a, b);
 }
 
 bool touching_remove(Object* a, Object* b) {
@@ -2356,6 +2357,9 @@ PawnContacts actor_contacts(World& w, Object* pawn) {
     if (auto it = g_volumes.find({w.generation(), pawn}); it != g_volumes.end())
         for (const auto& entry : it->second)
             if (w.is_live(entry.first)) out.volumes.push_back(entry.first);
+    const auto less = [&](Object* a, Object* b) { return w.vm().object_order(a) < w.vm().object_order(b); };
+    std::sort(out.touching.begin(), out.touching.end(), less);
+    std::sort(out.volumes.begin(), out.volumes.end(), less);
     out.physics_volume = w.get_object(pawn, "PhysicsVolume");
     return out;
 }
@@ -2434,15 +2438,15 @@ void tick_actor_collision(World& w, Object* pawn) {
     if (index) touch_pairs(w, pawn, ps, touching, seen, IndexCursor(w, pawn, ps, false, touching, index));
     else touch_pairs(w, pawn, ps, touching, seen, ScanCursor(w));
     // Pairs that left the actor list or stopped colliding.
-    for (auto it = touching.begin(); it != touching.end();) {
-        Object* other = *it;
-        if (!in_list(seen, other)) {
-            const ActorShape os = actor_shape(w, other);
-            touch_end(w, pawn, other, ps, os);
-            it = touching.begin();
-            continue;
-        }
-        ++it;
+    const auto less = [&](Object* a, Object* b) { return w.vm().object_order(a) < w.vm().object_order(b); };
+    for (;;) {
+        // UnTouch may alter either side of another pair. Select again from
+        // live membership after dispatch, preserving the old recheck.
+        Object* leaving = nullptr;
+        for (auto* other : touching)
+            if (!in_list(seen, other) && (!leaving || less(other, leaving))) leaving = other;
+        if (!leaving) break;
+        touch_end(w, pawn, leaving, ps, actor_shape(w, leaving));
     }
 
     // 2. Volumes: ActorEnteredVolume/ActorLeavingVolume and PhysicsVolume.
@@ -2455,6 +2459,7 @@ void tick_actor_collision(World& w, Object* pawn) {
     seen.clear();
     for (const auto& entry : inside)
         if (!in_list(now, entry.first)) seen.push_back(entry.first);
+    std::sort(seen.begin(), seen.end(), less);
     for (Object* vol : seen) {
         w.event_parms(vol, "ActorLeavingVolume", [&](Function* fn, uint8_t* p) {
             fill_object(fn, p, "Other", pawn);
@@ -3492,37 +3497,50 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
 
 
 void actor_collision_remove(World& world, const std::unordered_set<Object*>& removed) {
-    const auto touching = g_touching;
-    for (const auto& kv : touching) {
-        if (kv.first.first != world.generation()) continue;
-        Object* pawn = kv.first.second;
-        for (Object* other : kv.second)
-            if (removed.count(pawn) || removed.count(other))
-                touch_end(world, pawn, other, actor_shape(world, pawn), actor_shape(world, other));
+    // Snapshot only the affected pairs. Callbacks can edit both tables.
+    // Collect volumes after UnTouch, as before.
+    using Pair = std::pair<Object*, Object*>;
+    std::vector<Pair> pairs;
+    auto sort_pairs = [&] {
+        std::sort(pairs.begin(), pairs.end(), [&](const Pair& a, const Pair& b) {
+            const auto& vm = world.vm();
+            if (a.first != b.first) return vm.object_order(a.first) < vm.object_order(b.first);
+            return vm.object_order(a.second) < vm.object_order(b.second);
+        });
+    };
+    for (const auto& [key, others] : g_touching) {
+        if (key.first != world.generation()) continue;
+        for (Object* other : others)
+            if (removed.count(key.second) || removed.count(other)) pairs.emplace_back(key.second, other);
     }
+    sort_pairs();
+    for (const auto& [pawn, other] : pairs)
+        touch_end(world, pawn, other, actor_shape(world, pawn), actor_shape(world, other));
     for (auto it = g_touching.begin(); it != g_touching.end(); )
         if (it->first.first == world.generation() && removed.count(it->first.second)) it = g_touching.erase(it);
         else ++it;
-    const auto volumes = g_volumes;
-    for (const auto& kv : volumes) {
-        if (kv.first.first != world.generation()) continue;
-        Object* pawn = kv.first.second;
-        for (const auto& entry : kv.second) {
-            Object* vol = entry.first;
-            if (!removed.count(pawn) && !removed.count(vol)) continue;
-            world.event_parms(vol, "ActorLeavingVolume", [&](Function* fn, uint8_t* p) {
-                fill_object(fn, p, "Other", pawn);
+    pairs.clear();
+    for (const auto& [key, volumes] : g_volumes) {
+        if (key.first != world.generation()) continue;
+        for (const auto& entry : volumes)
+            if (removed.count(key.second) || removed.count(entry.first)) pairs.emplace_back(key.second, entry.first);
+    }
+    sort_pairs();
+    for (const auto& pair : pairs) {
+        auto* pawn = pair.first;
+        auto* vol = pair.second;
+        world.event_parms(vol, "ActorLeavingVolume", [&](Function* fn, uint8_t* p) {
+            fill_object(fn, p, "Other", pawn);
+        });
+        if (world.get_object(pawn, "PhysicsVolume") == vol) {
+            if (resolves_pawn_zone(world, pawn))
+                world.call_with_object(vol, names().make("PawnLeavingVolume"), pawn, "PawnLeavingVolume");
+            world.set_object(pawn, "PhysicsVolume", nullptr);
+            world.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
+                fill_object(fn, p, "NewVolume", nullptr);
             });
-            if (world.get_object(pawn, "PhysicsVolume") == vol) {
-                if (resolves_pawn_zone(world, pawn))
-                    world.call_with_object(vol, names().make("PawnLeavingVolume"), pawn, "PawnLeavingVolume");
-                world.set_object(pawn, "PhysicsVolume", nullptr);
-                world.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
-                    fill_object(fn, p, "NewVolume", nullptr);
-                });
-            }
-            volume_end(world, pawn, vol);
         }
+        volume_end(world, pawn, vol);
     }
     actor_collision_forget_objects(removed);
 }

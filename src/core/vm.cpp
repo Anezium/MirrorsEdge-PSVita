@@ -250,6 +250,10 @@ Vm::~Vm() {
         o->props = nullptr;
         o->props_size = 0;
     }
+    if (!lk_.tracks_departures()) return;
+    for (const auto& o : created_) o->lifetime |= kLeft;
+    lk_.forget_holders();
+    lk_.unindexed_ = true;  // linker objects may still point at the objects freed here
 }
 
 // A cloned class has a new identity and no running script state.
@@ -518,6 +522,11 @@ void Vm::get_struct(Frame& f, void* out, size_t size) {
     skipped_optional_ = false;
     step(f, f.object, static_cast<uint8_t*>(out));
 }
+// The callee may store through this address without naming the owner.
+static inline void lend(Object* owner, const Property* p) {
+    if (owner && !(owner->lifetime & kHolder) && holds_references(p)) remember_references(owner);
+}
+
 uint8_t* Vm::get_ref(Frame& f, uint8_t* temp, Property** prop_out) {
     if (f.parm_buffer) {
         Property* p = next_buffer_parm(*this, f);
@@ -526,8 +535,10 @@ uint8_t* Vm::get_ref(Frame& f, uint8_t* temp, Property** prop_out) {
     }
     prop_addr = nullptr;
     prop = nullptr;
+    prop_object = nullptr;
     skipped_optional_ = false;
     step(f, f.object, temp);
+    if (prop_addr) lend(prop_object, prop);
     if (prop_out) *prop_out = prop;
     return prop_addr ? prop_addr : temp;
 }
@@ -651,6 +662,14 @@ bool Vm::is_event_probed(const Object* object, Name event) const {
     return !frame || !mask || state_probes(object, *frame, mask);
 }
 
+uint64_t Vm::object_order(const Object* object) const {
+    if (!object) return 0;
+    if (object->id) return object->id;
+    const auto it = std::find_if(created_.begin(), created_.end(),
+                                 [object](const auto& p) { return p.get() == object; });
+    return (uint64_t(1) << 32) + uint64_t(it - created_.begin());
+}
+
 Object* Vm::new_object(Class* cls, Object* outer, Name name) {
     if (!cls || !cls->linked || cls->intrinsic) fail(nullptr, "cannot instantiate class");
     auto o = std::make_unique<Object>();
@@ -666,7 +685,42 @@ Object* Vm::new_object(Class* cls, Object* outer, Name name) {
         for (Property* p : cls->all_props) prop_copy(p, o->props + p->offset, cls->cdo->props + p->offset);
     }
     created_.push_back(std::move(o));
+    note_lifetime(created_.back().get());
     return created_.back().get();
+}
+
+bool Vm::leaves(const Object* o) const {
+    return leaving_spawns_ || (o->outer && (o->outer->lifetime & kMayLeave)) ||
+           (o->archetype && (o->archetype->lifetime & kMayLeave)) ||
+           // An AI goes with its pawn (World::associate_spawned_controller).
+           (o->is_a(controller_class_) && !o->is_a(player_controller_class_));
+}
+
+void Vm::note_lifetime(Object* o) {
+    if (!lk_.tracks_departures() || !o) return;
+    // The values came from the archetype and point where its own do. An actor
+    // leaves with its archetype, so only what that one reported matters.
+    const Object* model = o->archetype;
+    if (model && ((model->lifetime & kHolder) || (can_outlive(o, model) && !o->is_a(actor_class_))))
+        remember_references(o);
+    if (o->id) return note_reference(o, o->outer);
+    if ((o->lifetime & kMayLeave) || !leaves(o)) return;
+    // Stores of a reference to this object were not reported until now.
+    if (created_.back().get() != o) lk_.stop_indexing(o);
+    o->lifetime |= kMayLeave;
+    may_leave_.push_back(o);
+}
+
+void Vm::track_departures() {
+    actor_class_ = lk_.find_class("Engine.Actor");
+    controller_class_ = lk_.find_class("Engine.Controller");
+    player_controller_class_ = lk_.find_class("Engine.PlayerController");
+    for (const auto& o : created_) {
+        if (!leaves(o.get())) continue;
+        o->lifetime |= kMayLeave;
+        may_leave_.push_back(o.get());
+    }
+    for (const auto& o : created_) if (lk_.holds_departing(o.get())) remember_references(o.get());
 }
 
 const State* Vm::dispatch_state(const Object* o) const {
@@ -1164,7 +1218,8 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
                 step(caller, caller.object, t.data());
                 // GPropAddr may be null for skipped optional out parms: use the local slot.
                 cur = prop_addr ? prop_addr : locals + p->offset;
-                if (!prop_addr) prop_copy(p, locals + p->offset, t.data());
+                if (prop_addr) lend(prop_object, p);
+                else prop_copy(p, locals + p->offset, t.data());
                 outs.push(p, cur);
             } else {
                 cur = locals + p->offset;
@@ -1671,11 +1726,13 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         }
         uint8_t* var = prop_addr;
         Property* let_prop = prop;
+        Object* let_owner = prop_object;
         if (!var) {
             missing_assignment(f, ctx);
             return;
         }
         step(f, ctx, var);
+        if (let_owner) note_store(let_owner, let_prop, var);
         if (let_prop && (let_prop->pk == PropKind::Object || let_prop->pk == PropKind::Component))
             note_collision_write(let_prop);
         return;
@@ -2012,6 +2069,7 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         prop = p;
         prop_addr = checked_prop_addr(d, p);
         prop_object = nullptr;
+        if (!result) lend(d, p);  // the assignment does not know this owner
         if (result) {
             if (prop_addr) copy_var(p, result, prop_addr);
             else zero_result(p, 0, result);
@@ -2199,8 +2257,10 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         auto* inner = static_cast<Property*>(ap->ref);
         prop = nullptr;
         prop_addr = nullptr;
+        prop_object = nullptr;
         step(f, ctx, nullptr);
         uint8_t* item = prop_addr;
+        if (item) lend(prop_object, prop);
         ++f.ip;  // index present flag (the expression is always serialized)
         prop = nullptr;
         prop_addr = nullptr;
@@ -2350,14 +2410,17 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
                 prop_copy(prop, o->props + prop->offset, archetype->props + prop->offset);
             }
             o->archetype = archetype;
+            note_lifetime(o);
         }
         // These cooked subobjects read the controller through reflected
         // Core.Object.Outer, not the native object header.
         if (!pc_script(f.node) && (o->is_a(lk_.find_class("Engine.CheatManager")) ||
                                   o->is_a(lk_.find_class("AliceGame.AlicePersistentDataManager"))))
             if (auto* property = o->cls->find_prop(names().make("Outer"));
-                property && property->pk == PropKind::Object)
+                property && property->pk == PropKind::Object) {
                 put_object(o->props + property->offset, outer);
+                note_reference(o, outer);
+            }
         if (result) put_object(result, o);
         return;
     }
@@ -2387,8 +2450,11 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
 void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     prop = nullptr;
     prop_addr = nullptr;
+    prop_object = nullptr;
     step(f, ctx, nullptr);
     Property* ap = prop;
+    if (prop_addr && (t == EX_DynArrayAdd || t == EX_DynArrayInsert || t == EX_DynArrayAddItem ||
+                      t == EX_DynArrayInsertItem)) lend(prop_object, ap);
     auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
     if (ap && ap->pk != PropKind::Array) fail(&f, "array operation on a non-array");
     Property* inner = ap ? static_cast<Property*>(ap->ref) : nullptr;
@@ -2638,18 +2704,28 @@ void Vm::primitive_cast(Frame& f, Object* ctx, uint8_t kind, uint8_t* result) {
 }
 
 
-std::unordered_set<Object*> Vm::unload_candidates(const std::unordered_set<Object*>& exports) const {
-    auto removed = exports;
+std::unordered_set<Object*> Vm::unload_candidates(std::unordered_set<Object*> removed) const {
     // Runtime subobjects inherit the lifetime of their outer, transitively.
     const Class* actor = lk_.find_class("Engine.Actor");
-    bool changed;
-    do {
-        changed = false;
-        for (const auto& o : created_)
-            if (removed.count(o->outer)
-                || (o->is_a(actor) && removed.count(o->archetype))
-            ) changed |= removed.insert(o.get()).second;
-    } while (changed);
+    auto grow = [&](const auto& objects) {
+        size_t before;
+        do {
+            before = removed.size();
+            for (const auto& o : objects)
+                if (removed.count(o->outer) || (o->is_a(actor) && removed.count(o->archetype)))
+                    removed.insert(&*o);
+        } while (removed.size() != before);
+    };
+    // Only marked objects can leave with a tracked level.
+    if (!removed.empty() && lk_.uses_index() && ((*removed.begin())->lifetime & kMayLeave)) {
+        grow(may_leave_);
+        if (lk_.collector() != Collector::Check) return removed;
+        const size_t indexed = removed.size();
+        grow(created_);
+        if (removed.size() != indexed) lk_.report_missed(*removed.begin(), "lifetime near");
+        return removed;
+    }
+    grow(created_);
     return removed;
 }
 
@@ -2683,13 +2759,69 @@ void Vm::invalidate_unload_caches() {
     length_inner_ = nullptr;
 }
 
-std::unordered_set<Object*> Vm::unload_objects(const std::unordered_set<Object*>& exports) {
-    auto removed = unload_candidates(exports);
+std::unordered_set<Object*> Vm::unload_objects(std::unordered_set<Object*> exports) {
+    auto removed = unload_candidates(std::move(exports));
     for (const auto& entry : unload_listeners_) entry.second(removed);
-    for (Object* o : removed) forget_state(o);
     prop_addr = nullptr; prop = nullptr; prop_object = nullptr;
+    size_t slots = 0;
+    bool indexed = !removed.empty() && lk_.uses_index();
+    for (Object* o : removed) {
+        if (o->state) forget_state(o);
+        indexed = indexed && (o->lifetime & kMayLeave);
+        slots += o->id != 0;
+    }
+    if (!indexed) removed = unload_unmarked(std::move(removed));
+    else {
+        std::unordered_set<Object*> gone;
+        for (Object* o : removed) {
+            o->lifetime |= kLeft;
+            if (!o->id) gone.insert(o);
+        }
+        lk_.clear_holders(true);
+        const auto left = [](const Object* o) { return (o->lifetime & kLeft) != 0; };
+        may_leave_.erase(std::remove_if(may_leave_.begin(), may_leave_.end(), left), may_leave_.end());
+        // The creation order stays. The memory goes with the linker's own.
+        const RemovalFilter dead(gone);
+        created_.erase(std::remove_if(created_.begin(), created_.end(), [&](auto& o) {
+            if (!dead.contains(o.get())) return false;
+            lk_.retire(o.release());
+            return true;
+        }), created_.end());
+        lk_.indexed_drop_ = true;
+        lk_.dropped_slots_ = slots;
+        if (lk_.collector() == Collector::Check) {
+            const RemovalFilter all(removed);
+            ReferenceCleaner cleaner;
+            for (auto& o : created_) {
+                if (cleaner.clear(o->cls, o->props, all)) lk_.report_missed(o.get(), "property");
+                if (removed.count(o->archetype)) lk_.report_missed(o.get(), "archetype");
+            }
+            lk_.require_exact();
+        }
+    }
+    return removed;
+}
+
+// The walk over every created object, for removals nobody tracked.
+std::unordered_set<Object*> Vm::unload_unmarked(std::unordered_set<Object*> removed) {
+    if (lk_.uses_index()) {
+        const auto complete = [&] {
+            const Class* actor = lk_.find_class("Engine.Actor");
+            size_t before = removed.size();
+            for (const auto& o : created_)
+                if (removed.count(o->outer) || (o->is_a(actor) && removed.count(o->archetype))) removed.insert(o.get());
+            return removed.size() == before;
+        };
+        while (!complete()) {}
+    }
     const RemovalFilter dead(removed);
     ReferenceCleaner cleaner;
+    if (lk_.tracks_departures()) {
+        for (auto& o : created_) if (dead.contains(o.get())) o->lifetime |= kLeft;
+        lk_.forget_holders();
+        may_leave_.erase(std::remove_if(may_leave_.begin(), may_leave_.end(),
+            [](const Object* o) { return (o->lifetime & kLeft) != 0; }), may_leave_.end());
+    }
     for (auto& o : created_) {
         if (removed.count(o.get())) {
             if (o->props) { struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr; o->props_size = 0; }

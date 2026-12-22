@@ -145,7 +145,7 @@ GameStartup start_game(World& world, Vm& vm, const std::string& options,
         Property* gp = wi->cls->find_prop(names().make("Game"));
         if (gp && gp->pk == PropKind::Object) {
             Object* game = out.game;
-            std::memcpy(wi->props + gp->offset, &game, sizeof game);
+            store_reference(wi, gp->offset, game);
         }
     }
     out.steps.push_back("WorldInfo.Game = " + out.game->path());

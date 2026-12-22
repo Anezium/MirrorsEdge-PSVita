@@ -34,6 +34,7 @@ struct InstanceStats {
     int unsupported_props = 0;  // Map and other kinds without a value parser
     int enum_value_missing = 0; // Byte tag naming a value the Enum does not have
     int subobject_preludes = 0; // tagged list started after a subobject template record
+    bool departing = false;     // read a reference to another package that can leave
     int64_t native_bytes = 0;   // bytes after the terminating None tag
     int failures = 0;
 

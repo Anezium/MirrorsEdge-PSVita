@@ -39,5 +39,6 @@ cookers. `docs/` holds one page per subsystem; start with `ME_SP01.md`, `MATINEE
 | --- | --- |
 | Unit and retail tests | gates of `tools/deploy/release.py` |
 | Simplified materials | `tools/cook_check/cook_check.py` |
+| Native stores of an object reference are reported | `tools/reference_stores.py build` (also a unit case) |
 | Everything the PC draws exists | `tools/presence_check/presence_check.py` |
 | What the next chapters lack | `tools/me_campaign_gaps.py` |

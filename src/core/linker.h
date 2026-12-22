@@ -10,9 +10,11 @@
 #include <unordered_set>
 #include <vector>
 
+#include "departures.h"
 #include "objects.h"
 #include "package.h"
 #include "particle_image.h"
+#include "props.h"
 
 namespace amr {
 
@@ -20,9 +22,12 @@ enum class GameProfile { Alice, MirrorsEdge };
 
 // Case-insensitive dotted-path to objects index. The linker's own table, not a
 // gameplay map: keys are pooled once in lower-case and the table is
-// open-addressed, so a path costs its text plus 20 bytes instead of a node, a
+// open-addressed, so a path costs its text plus 24 bytes instead of a node, a
 // std::string and a vector per object. Most paths have exactly one object; the
 // duplicates (imports and synthesized placeholders) keep a small array.
+// Every indexed object remembers its entry, so removing some costs nothing for
+// the paths that stay. Text lives in fixed chunks, freed when their last path
+// goes, and entries are reused; neither is ever moved.
 class PathIndex {
 public:
     PathIndex() = default;
@@ -38,11 +43,13 @@ public:
     // The candidates for `path`, nullptr when unknown. The list stays valid
     // until the next add(), remove() or compact().
     Object* const* lookup(const std::string& path, size_t* count) const;
-    size_t size() const { return entries_.size(); }
+    size_t size() const { return entries_.size() - free_entries_; }
     // Gives the backing stores back their spare capacity (after a burst of
     // level packages has been indexed); the slot table keeps its load factor.
     void compact();
-    void remove(const std::unordered_set<Object*>& objects);
+    void remove(Object* const* objects, size_t count);
+    // The same by looking at every entry. Only reads objects it finds there.
+    size_t remove(const std::unordered_set<Object*>& objects);
     struct Memory {
         uint64_t text = 0;
         uint64_t entries = 0;
@@ -53,18 +60,40 @@ public:
     Memory memory() const;
 
 private:
-    struct Entry {
-        uint32_t text = 0;   // offset in text_
-        uint32_t count = 0;
-        Object* first = nullptr;
-        Object** more = nullptr;  // count > 1 only
+    static constexpr uint32_t kChunk = 16 * 1024;
+    static constexpr uint32_t kGone = UINT32_MAX;  // slot of a removed key inside a cluster
+    struct Chunk {
+        std::unique_ptr<char[]> data;
+        uint32_t size = 0, used = 0;
+        uint32_t live = 0;  // entries whose text is here
     };
-    size_t find_slot(const std::string& path, uint64_t hash) const;
+    struct Entry {
+        uint32_t text = 0;   // chunk * kChunk + offset
+        uint32_t hash = 0;
+        uint32_t count = 0;  // 0 = free
+        union {
+            Object* first = nullptr;
+            Object** more;       // count > 1 only
+            uint32_t next_free;  // count == 0 only: entry index + 1
+        };
+    };
+    static bool taken(uint32_t slot) { return slot && slot != kGone; }
+    const char* text(const Entry& e) const { return chunks_[e.text / kChunk].data.get() + e.text % kChunk; }
+    uint32_t store(const std::string& path);
+    // The slot of `path`, or the one an insertion would take.
+    size_t find_slot(const std::string& path, uint32_t hash) const;
     void rehash(size_t capacity);
+    void refer(Object* object, size_t entry);
+    void drop(size_t entry);
 
     std::vector<Entry> entries_;
-    std::vector<char> text_;
+    std::vector<Chunk> chunks_;
+    std::vector<uint32_t> empty_chunks_;
     std::vector<uint32_t> slots_;  // entry index + 1, 0 = empty
+    uint32_t free_entry_ = 0;      // entry index + 1
+    size_t free_entries_ = 0;
+    size_t gone_ = 0;              // kGone slots
+    uint32_t tail_ = UINT32_MAX;   // the chunk being filled
 };
 
 struct LinkStats {
@@ -142,6 +171,15 @@ struct LinkerExtension {
 
 class World;
 
+// How a level drop finds the references to what leaves (departures.h).
+enum class Collector : uint8_t {
+    Indexed,  // ask the holders
+    Full,     // walk every surviving object, as before the holder list
+    Check,    // ask the holders, then walk everything and report what they missed
+};
+// For linkers made afterwards. The host reads ME_GC=full|check as well.
+void set_default_collector(Collector mode);
+
 class Linker {
 public:
     Linker();
@@ -167,8 +205,9 @@ public:
     // its shells and paths, resolves its imports against the loaded packages,
     // parses its field bodies and returns its exports in export order. Defined
     // in streaming.cpp so the streamed path shares this linker's object table.
+    // `may_leave` is false for packages that stay for the whole session.
     bool link_package(std::unique_ptr<Package> p, std::vector<Object*>* exports,
-                      std::string* error);
+                      std::string* error, bool may_leave = true);
     // Streaming packages contain instances only; field/code packages cannot be unloaded.
     bool can_unload_package(const std::string& name) const;
     // Lifetime holds can protect instance-only assets without turning them
@@ -189,12 +228,43 @@ public:
     bool preflight_field_detach(const std::string& name, FieldDetach& split, std::string* error) const;
     // At a streaming safe point, after cancelling pending adoption. Runs the
     // world/VM notifications before recycling slots. Caller owns stream flags.
-    bool collect_detached_package(World& world, const std::string& name, std::string* error);
+    // With `purge` false it stops after clear_departed().
+    bool collect_detached_package(World& world, const std::string& name, std::string* error, bool purge = true);
     // Capture binding_revision() when scheduling reload. A changed provider
     // set invalidates the request. Returns the full export-indexed table.
     bool relink_detached_package(std::unique_ptr<Package> incoming, uint64_t expected_revision,
                                  std::vector<Object*>* exports,
                                  std::string* error);
+
+    // --- Level departures (departures.h) ---
+    // Start keeping the holder list. `levels` are the packages already linked
+    // that can leave. Only one linker at a time keeps a list; any other uses
+    // the full walk.
+    void track_departures(const std::vector<std::string>& levels, Vm& vm);
+    bool tracks_departures() const { return tracks_; }
+    Collector collector() const { return collector_; }
+    void set_collector(Collector mode) { collector_ = mode; }
+    // A drop is two steps. The first is complete when it returns: no
+    // reference, path, slot or table names a departed object any more. Its
+    // cost follows what leaves. The objects were given to Vm::unload_objects
+    // before, which returned `removed`. With `retain` the package itself and
+    // the exports that are not in `removed` stay.
+    void clear_departed(const std::vector<std::string>& names, const std::unordered_set<Object*>& removed,
+                        Package* retain = nullptr);
+    // The second returns the slots of all cleared packages to the allocator,
+    // in the order of the clears, and lets their memory go. It can follow at
+    // once or after a group of clears. Slots stay out of use until then.
+    void purge_departed();
+    // Frees departed memory for about this long. True when nothing is left.
+    bool reclaim(uint64_t budget_us);
+    // With `on`, purge_departed leaves the memory to later reclaim() calls.
+    void defer_reclaim(bool on) { defer_reclaim_ = on; }
+    size_t departed_objects() const { return departed_.size(); }
+    size_t holders() const { return holders_.size(); }
+    // References that no store reported, found by Collector::Check.
+    size_t missed_references() const { return missed_; }
+    // Walks everything and counts the holders missing from the list.
+    size_t audit_holders(const Vm& vm);
 
     // Changes when a link/unlink can affect reflected lookups, including misses.
     uint64_t binding_revision() const { return binding_revision_; }
@@ -253,7 +323,10 @@ public:
 
 private:
     friend class Streaming;
-    // Streaming validates each instance-only package before detaching its actors.
+    friend class Vm;
+    friend void remember_references(Object* owner);
+    // Both steps at once. Streaming validates each instance-only package
+    // before detaching its actors.
     void collect_unloaded_packages(const std::vector<std::string>& names,
                                    const std::unordered_set<Object*>& removed,
                                    Package* retain = nullptr);
@@ -263,6 +336,8 @@ private:
         std::vector<Object*> imports;
         std::shared_ptr<const apt::Image> particles;
         std::vector<uint32_t> omitted_ids;
+        std::vector<const Package*> uses;  // packages that can leave and are imported from here
+        bool may_leave = false;
         bool has_fields = false;
         bool detached = false;
         bool metadata_dependency = false;
@@ -293,11 +368,51 @@ private:
     void link_inner_props();
     void build_function_tables();
 
+    void remember(Object* owner);
+    void forget_holders();  // drops those marked kLeft
+    void note_import(size_t package, const Object* target);
+    void note_scripts(size_t package);
+    // Any reference that can leave before its owner. Reads the whole object.
+    bool holds_departing(Object* o);
+    // Clears references to what is marked kLeft in the listed holders and
+    // takes the others off the list. The VM does its own objects first.
+    void clear_holders(bool vm_objects);
+    bool clear_left(Object* o);
+    bool clear_scripts(Struct* s);
+    // The walk over all surviving slots. Returns the references it cleared.
+    size_t sweep_references(const std::unordered_set<Object*>& removed, const std::vector<uint8_t>& dead_ids);
+    void report_missed(const Object* owner, const char* what);
+    // For what the list cannot describe. Later drops walk everything.
+    void stop_indexing(const Object* cause);
+    // A VM object goes with its outer, an actor with its archetype too.
+    bool leaves_with(const Object* o, const Object* ref) const {
+        return !o->id && (ref == o->outer || (ref == o->archetype && o->is_a(actor_class_)));
+    }
+    void require_exact() const;
+    bool uses_index() const { return tracks_ && !unindexed_ && collector_ != Collector::Full; }
+    void retire(Object* o) { departed_.push_back(o); }
+
+    static Linker* tracker_;
+    Collector collector_;
+    bool tracks_ = false;
+    bool unindexed_ = false;       // something the list cannot describe: walk instead
+    bool indexed_drop_ = false;    // set by Vm::unload_objects for the clear that follows
+    size_t dropped_slots_ = 0;     // linker objects in that drop
+    bool defer_reclaim_ = false;
+    size_t missed_ = 0;
+    const Class* actor_class_ = nullptr;
+    std::vector<Object*> holders_;
+    ReferenceCleaner holder_layouts_;
+    std::vector<Object*> departed_;
+    std::vector<std::unique_ptr<Package>> departed_packages_;
+    std::vector<uint32_t> departed_ids_;
+    std::unordered_map<const Class*, std::vector<const Property*>> owning_fields_;
+
     std::string particle_directory_;
     std::vector<std::unique_ptr<Package>> packages_;
     std::vector<PackageLinks> links_;
-    std::vector<std::unique_ptr<Object>> owned_;
-    std::vector<Object*> objects_;
+    std::vector<std::unique_ptr<Class>> shims_;  // the only objects without a slot
+    std::vector<Object*> objects_;               // owns every other object
     std::vector<uint32_t> free_object_ids_;
     PathIndex by_path_;
     std::unordered_map<std::string, Object*> package_objects_;

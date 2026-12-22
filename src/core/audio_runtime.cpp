@@ -3270,7 +3270,7 @@ Object* AudioRuntime::create_component(Object* actor, Object* cue, bool play, bo
     Object* comp = vm_.new_object(comp_class, actor, names().make(name_buf));
     if (!comp) return nullptr;
     Property* sc = prop_of(comp, "SoundCue");
-    if (sc && comp->props) std::memcpy(comp->props + sc->offset, &cue, sizeof cue);
+    if (sc && comp->props) store_reference(comp, sc->offset, cue);
     if (location) {
         Property* lp = prop_of(comp, "ComponentLocation");
         if (lp && lp->pk == PropKind::Struct && comp->props) {
@@ -3297,11 +3297,16 @@ Object* AudioRuntime::create_component(Object* actor, Object* cue, bool play, bo
 
 Object* AudioRuntime::pooled_component(Object* actor, Object* cue, const Vec3* location) {
     if (!ready_ || !cue) return nullptr;
-    for (auto& [object, state] : components_) {
+    Object* pooled = nullptr;
+    for (const auto& [object, state] : components_) {
         if (!state.pooled || state.owner != actor || state.cue != cue) continue;
+        if (!pooled || world_.vm().object_order(object) < world_.vm().object_order(pooled)) pooled = object;
+    }
+    if (pooled) {
+        auto& state = components_.at(pooled);
         state.use_location = location != nullptr;
         if (location) state.location = *location;
-        return object;
+        return pooled;
     }
     Object* component = create_component(actor, cue, false, location != nullptr, location);
     if (component) components_.at(component).pooled = true;

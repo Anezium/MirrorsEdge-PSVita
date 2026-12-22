@@ -1,4 +1,4 @@
-#include "vita/level_stream_gate.h"
+#include "core/level_stream_gate.h"
 #include "test.h"
 
 TEST(level_stream_gate_requires_both_payloads_in_either_order) {

@@ -380,6 +380,7 @@ void register_body_hit(World& world, Object* projectile, const AttackRows& rows,
         array_resize(*rows.array, index + 1, rows.stride);
         entry = rows.at(index);
         write_field(rows.type, entry, "AttackActor", target);
+        note_reference(world.get_object(projectile, "RangeAttackActorList"), target);
     }
     write_field(rows.type, entry, "LeftTriggerCount", count > 0 ? count - 1 : 0);
     write_field(rows.type, entry, "LeftRetriggerTime", world.get_float(projectile, "RadiusAttackRetrigerTime"));

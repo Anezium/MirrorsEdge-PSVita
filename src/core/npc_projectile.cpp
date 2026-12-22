@@ -182,6 +182,7 @@ void register_pawn_hit(World& world, Object* projectile, const Tracker& tracker,
         array_resize(*tracker.array,i+1,tracker.stride);
         entry = tracker.item(i);
         set(tracker.type,entry,"AttackActor",target);
+        note_reference(world.get_object(projectile,"RangeAttackActorList"),target);
         set(tracker.type,entry,"LeftTriggerCount",read<int32_t>(projectile,"RadiusAttackMaxTriggerCount",1));
     }
     set(tracker.type,entry,"LeftTriggerCount",get<int32_t>(tracker.type,entry,"LeftTriggerCount")-1);

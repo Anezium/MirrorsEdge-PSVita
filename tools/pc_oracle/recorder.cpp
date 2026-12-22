@@ -250,7 +250,7 @@ bool send_button(const std::string& button, bool down) {
     using InputKeyFn = int(__thiscall*)(Obj*, int, Name, int, float, int);
     const auto* table = *reinterpret_cast<uint32_t**>(g_input);
     if (table[kInputKey] != kPlayerInputKey) return logf("unexpected InputKey %08x", table[kInputKey]), false;
-    for (int i = 0; i < int(std::size(kButtons)); ++i) {
+    for (int i = 0; i < int(sizeof kButtons / sizeof *kButtons); ++i) {
         if (button != kButtons[i].name) continue;
         const Name key = g_ref.find_name(kButtons[i].key);
         if (key.index < 0) return logf("no key name %s", kButtons[i].key), false;
@@ -459,6 +459,8 @@ std::wstring env(const wchar_t* name) {
     return v;
 }
 
+#include "stream_order.inl"
+
 void __fastcall on_tick(void* self, void*, float dt) {
     ++g_frame;
     // -BENCHMARK steps by 1/30 s, like the console; ORACLE_HZ gives the rate of a faster PC
@@ -481,8 +483,10 @@ void __fastcall on_tick(void* self, void*, float dt) {
     }
     const bool live = g_pc != nullptr;
     n = {};
+    if (live) stream_order::observe(true);
     if (live) before_tick();  // script run by a button press is noted in this tick's row
     real_tick(self, dt);
+    if (live) stream_order::observe(false);
     if (live && at<Obj*>(g_pc, o.pawn) == g_pawn) after_tick(dt);
     if (!g_watch.empty()) watch();
 }

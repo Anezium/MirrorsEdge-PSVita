@@ -74,8 +74,16 @@ void struct_destroy(const Struct* s, uint8_t* value);
 class RemovalFilter;
 class ReferenceCleaner {
 public:
-    void clear(const Struct* s, uint8_t* value, const RemovalFilter& dead);
+    using Visitor = std::function<void(Object*)>;
+    // Non-null targets only. Read the current values, including nested array contents.
+    void visit(const Struct* s, const uint8_t* value, const Visitor& visitor);
+    size_t clear(const Struct* s, uint8_t* value, const RemovalFilter& dead);  // how many
     void clear(const Struct* s, uint8_t* value, const std::unordered_set<Object*>& removed);
+    // Clears what `owner` still holds of the objects marked kLeft. True when
+    // one of the references that remain can leave before the owner does.
+    bool clear_left(const Object* owner, const Struct* s, uint8_t* value);
+    // Forget the layouts when classes were added or laid out again.
+    void reset() { layouts_.clear(); }
 private:
     struct Reference { size_t offset, bytes; };
     struct Array { size_t offset; const Property* inner; int32_t stride; };
@@ -84,7 +92,9 @@ private:
         std::vector<Array> arrays;
     };
     static void append(Layout& out, const Property* field, size_t offset);
-    void scan(const Layout& layout, uint8_t* value, const RemovalFilter& dead);
+    const Layout& layout_for(const Struct* s);
+    template<class Byte, class Action>
+    void scan(const Layout& layout, Byte* value, const Action& action);
     std::unordered_map<const Object*, Layout> layouts_;
 };
 

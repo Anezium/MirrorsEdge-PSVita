@@ -775,7 +775,8 @@ TEST(me_flight_lift_arrival_accounting) {
     CHECK(story.active_checkpoint() == "after_intro_flight");
     press_intro_lift_button(session);
     pad.buttons = 0;
-    for (int i = 0; i < 360 && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
+    const int limit = story.streaming->sliced() ? 1500 : 360;
+    for (int i = 0; i < limit && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
     CHECK_EQ(session.target_zone_index(), 2);
     amrtest::trace_arrivals(story);
 
@@ -797,6 +798,26 @@ TEST(me_flight_lift_arrival_accounting) {
             if (prefix == "total_us=") CHECK_EQ(value, sum);
             else sum += value;
         }
+    }
+    if (story.streaming->sliced()) {
+        // Seven departures in descriptor order. The first is hidden on
+        // activation, each clear is one visit later, the successor six later.
+        CHECK(story.changes.size() >= 15);
+        const auto first = std::find_if(story.changes.begin(), story.changes.end(),
+            [](const auto& event) { return event.frame && !event.visible; });
+        if (story.changes.end() - first < 15) throw std::runtime_error("missing lift changes");
+        for (int i = 0; i < 7; ++i) {
+            const auto& hide = first[2*i];
+            const auto& clear = first[2*i + 1];
+            CHECK(hide.loaded && !hide.visible);
+            CHECK(!clear.loaded && !clear.visible);
+            CHECK(clear.package == hide.package);
+            CHECK_EQ(hide.frame, first->frame + 11*i);
+            CHECK_EQ(clear.frame, hide.frame + 1);
+        }
+        CHECK(first[14].frame >= first[13].frame + 6);
+        CHECK(frames.size() >= 15u);
+        return;
     }
     CHECK_EQ(frames.size(), 2u);
     if (frames.size() == 2) {
@@ -947,8 +968,12 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         check_clips();
         if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("office exit f%d\n", w.frame());
         w.set_vec(pawn(), "Location", {3488, 896, 13120});
-        for (int i = 0; i < 120 && !session.pending_zone_swap(); ++i) tick();
+        // Seven hides and seven arrivals alone require 144 frames on
+        // the PC visit grid, before package work or IO can add any wait.
+        const int timeout = story.streaming->sliced() ? 900 : 120;
+        for (int i = 0; i < timeout && !session.pending_zone_swap(); ++i) tick();
         swap(4, 95);
+        if (story.streaming->sliced()) tick(); // observe the load's Finished visit
         amrtest::trace_arrivals(story);
         CHECK(story.active_checkpoint() == "After_Office");
         CHECK(lk.package_detached("Escape_Off_Spt"));
@@ -3198,6 +3223,9 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         settle(30);
         press_intro_lift_button(session);
         settle(360);
+        if (story.streaming->sliced()) {
+            for (int i = 0; i < 1500 && session.active_zone_index() != 2; ++i) settle(1);
+        }
         CHECK_EQ(session.active_zone_index(), 2);
         CHECK(story.active_checkpoint() == "Office");
         for (const auto& step : steps) {
@@ -3211,6 +3239,19 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             else w.kismet()->notify_touch(
                 w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
             settle(step.zone < 4 ? 30 : 300);
+            // Do not trigger the next exchange with the previous one still
+            // pending. Keep the same idle input while the loader catches up.
+            if (story.streaming->sliced()) {
+                // Finished can launch a successor on the next visit. Count
+                // the quiet ticks already spent inside the fixed window.
+                auto settled = [&] {
+                    return story.streaming->level_visible(step.visible) && story.streaming->arrivals_idle() &&
+                           story.streaming->state().plan().empty() && !story.changes.empty() &&
+                           story.changes.back().frame + 2 <= w.frame();
+                };
+                for (int i = 0; i < 1500 && !settled(); ++i) settle(1);
+                CHECK(settled());
+            }
             std::printf("    %s: %zu levels\n", at.c_str(), story.streaming->loaded_levels().size());
             CHECK(story.streaming->level_visible(step.visible));
             if (step.gone) CHECK(story.streaming->level_loaded(step.gone) == (missed && step.volume == 2214));
@@ -3436,6 +3477,49 @@ TEST(me_flight_display_keeps_visible_levels_through_respawn) {
         CHECK(lift.pawn() && lift.pawn() != victim && lift.w.is_live(lift.pawn()));
         CHECK_EQ(lift.fired(kLiftTouch), 0);
         CHECK(before == last);
+    });
+}
+
+TEST(me_flight_continue_during_private_load) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(32);
+        const std::string level = "Escape_St1_Art";
+        CHECK(stream.request(level, true));
+        CHECK(stream.request("Escape_St1_Bac", true));
+        lift.ticks(3);
+        CHECK(!stream.arrivals_idle());
+        std::string error;
+        if (!lift.session.resume_checkpoint("Chase_SoftLanding", error)) throw std::runtime_error(error);
+        CHECK(story.active_checkpoint() == "Chase_SoftLanding");
+        lift.ticks(5);
+        CHECK(stream.arrivals_idle() && !stream.stats().failed);
+        for (const std::string name : {level, std::string("Escape_St1_Bac")}) {
+            CHECK(!stream.level_loaded(name) && !stream.state().wants_loaded(name));
+            CHECK(!story.scene.collision.level(name));
+        }
+    });
+}
+
+TEST(me_flight_death_during_private_load) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(32);
+        const std::string level = "Escape_St1_Art";
+        CHECK(!stream.level_loaded(level));
+        CHECK(stream.request(level, true));
+        lift.ticks(3);
+        CHECK(stream.state().find(level)->pending && !stream.level_visible(level));
+        lift.die();
+        CHECK(!stream.aborted() && !stream.stats().failed);
+        CHECK(lift.pawn() && lift.w.is_live(lift.pawn()));
+        CHECK_EQ(story.scene.collision.level(level) != nullptr, stream.level_loaded(level));
+        CHECK(stream.release_request(level));
+        lift.ticks(15);
+        CHECK(!stream.level_loaded(level) && !stream.state().find(level)->pending);
+        CHECK(!story.scene.collision.level(level));
     });
 }
 

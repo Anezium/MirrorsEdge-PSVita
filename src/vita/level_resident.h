@@ -10,7 +10,7 @@
 #include <thread>
 #endif
 
-#include "vita/level_stream_gate.h"
+#include "core/level_stream_gate.h"
 #include "vita/level_pack.h"
 #include "vita/scene_lod_stream.h"
 

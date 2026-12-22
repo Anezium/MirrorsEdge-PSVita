@@ -28,7 +28,7 @@ Object* get_object(Object* o, const char* name) {
 void set_object(Object* o, const char* name, Object* v) {
     if (Property* p = prop(o, name))
         if ((p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
-            std::memcpy(o->props + p->offset, &v, sizeof v);
+            store_reference(o, p->offset, v);
 }
 AnimTreeRuntime* runtime(Vm& vm, Object* self) {
     if (!vm.world) return nullptr;

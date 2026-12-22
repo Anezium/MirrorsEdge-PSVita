@@ -273,7 +273,7 @@ bool checkpoint_place_pawn(World& world, const CheckpointStart& start, Object* p
             if (why) *why = "the pawn has no Mesh component property";
             return false;
         }
-        std::memcpy(pawn->props + mesh->offset, &london_component, sizeof london_component);
+        store_reference(pawn, mesh->offset, london_component);
         // The projection installs the London form on a pawn spawned from the
         // Wonderland CDO. Do not retain the old form's permission-backup gate.
         world.set_bool(pawn, "bArchetypeWonderLand",

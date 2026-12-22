@@ -86,6 +86,7 @@ void init_moves(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         world.set_object(move, "PawnOwner", pawn);
         if (bot) world.set_object(move, "BotOwner", pawn);
         slots[i] = move;
+        note_reference(pawn, move);
     }
 }
 
@@ -551,7 +552,7 @@ void set_view_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
         }
         // ACamera::AssignViewTarget (0x00e70ba0) resets the lens and
         // notifies the new target before ending the previous view.
-        std::memcpy(current + actor->offset, &target, sizeof target);
+        store_reference(camera, vt->offset + actor->offset, target);
         auto* pov = field(type, "POV", PropKind::Struct);
         auto* fov = field(prop_struct_type(pov), "FOV", PropKind::Float);
         auto* aspect = field(type, "AspectRatio", PropKind::Float);
@@ -1039,6 +1040,7 @@ void maintain_enemies(Vm& vm, Frame& f, Object* pc, uint8_t*) {
         std::memmove(list.at(next+1), list.at(next), size_t(i-next) * list.stride);
         std::memset(list.at(next), 0, list.stride);
         std::memcpy(list.at(next) + enemy->offset, &actor, sizeof actor);
+        note_reference(pc, actor);
     }
     if (list.values.num) {
         if (next < 0 || next >= list.values.num) next = 0;

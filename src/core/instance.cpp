@@ -118,6 +118,14 @@ bool keeps_inherited_fields(const Property* property, const Struct* type) {
             property->name.index == names().find("RateScale"));
 }
 
+// Only an import can name an object of another package.
+Object* read_object(Ctx& c, Reader& r) {
+    const int32_t index = r.i32();
+    Object* o = c.lk.resolve(&c.pkg, index);
+    if (index < 0 && o && (o->lifetime & kMayLeave) && o->package != &c.pkg) c.st->departing = true;
+    return o;
+}
+
 // One value of property `pr` at `dst`. tag_size is the enclosing tag's Size for
 // the top-level value and -1 for values nested in an array or a binary struct.
 bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32_t tag_size) {
@@ -169,20 +177,20 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
     case PropKind::Object:
     case PropKind::Class:
     case PropKind::Component: {
-        Object* o = c.lk.resolve(&c.pkg, r.i32());
+        Object* o = read_object(c, r);
         std::memcpy(dst, &o, sizeof o);
         return r.ok();
     }
     case PropKind::Interface: {
         ScriptInterface si;
-        si.object = c.lk.resolve(&c.pkg, r.i32());
+        si.object = read_object(c, r);
         si.iface = nullptr;
         std::memcpy(dst, &si, sizeof si);
         return r.ok();
     }
     case PropKind::Delegate: {
         ScriptDelegate d;
-        d.object = c.lk.resolve(&c.pkg, r.i32());
+        d.object = read_object(c, r);
         d.function = c.pkg.read_name(r);
         std::memcpy(dst, &d, sizeof d);
         return r.ok();

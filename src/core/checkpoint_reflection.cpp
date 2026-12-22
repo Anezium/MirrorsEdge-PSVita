@@ -286,6 +286,7 @@ void checkpoint_read_fields(CheckpointReader& r, Object* o,
         if (const auto* p = o->cls->find_prop(names().make(field))) {
             CheckpointReader props{blob};
             checkpoint_read_property(props, p, o->props + p->offset, resolve);
+            note_store(o, p, o->props + p->offset);
             props.end();
         }
     }
