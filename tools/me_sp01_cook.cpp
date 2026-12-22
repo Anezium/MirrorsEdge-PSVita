@@ -424,7 +424,15 @@ struct Cook {
         }
         // Keep the existing paired near/far wire cutout, dynamic effects,
         // and simple colour/tint paths. A scalar edge is never a direct RGB sample.
-        if (!p.complete() || (p.color < 0 && p.alpha < 0)) return false;
+        if (!p.complete() || (p.color < 0 && p.alpha < 0)) {
+            // Every simplified material says why. The runner colour path is
+            // the authored one, not a simplification.
+            if (p.error.empty() && !info.has_loi_strength) {
+                ++diagnostics;
+                rule += p.code.empty() ? " diagnostic=blend-not-compiled" : " diagnostic=no-colour-input";
+            }
+            return false;
+        }
         if ((graph::streams(p,4) & graph::view_input) || p.emitter) {
             ++diagnostics;
             rule += p.emitter ? " diagnostic=runtime-emitter" : " diagnostic=runtime-view";
@@ -434,7 +442,11 @@ struct Cook {
         // It has full coverage. Keep the dedicated wire and authored cutout
         // paths, but never let a stale mask selector expose packed RGB.
         if (p.masked && p.alpha < 0 &&
-            (info.opacity_texture || !p.control_only(info.texture))) return false;
+            (info.opacity_texture || !p.control_only(info.texture))) {
+            ++diagnostics;
+            rule += " diagnostic=cutout-by-texture-only";
+            return false;
+        }
         const bool vertex_lit = mat.flags & vita::kMaterialVertexLight;
         graph::Vec factor = graph::scalar(1);
         if (p.color >= 0 && p.alpha < 0 && p.glow < 0 && info.blend == MaterialBlend::Opaque) {
