@@ -51,6 +51,29 @@
 namespace fs = std::filesystem;
 namespace amr::me::story_cook {
 
+// Survey mode: write each problem as "zone level kind object reason" and go on.
+// The files of such a cook are not complete and are never installed.
+struct Survey {
+    std::ofstream file;
+    std::string zone;
+
+    explicit operator bool() const { return file.is_open(); }
+    void add(const std::string& level, const char* kind, const std::string& object, std::string why) {
+        std::replace(why.begin(), why.end(), '\n', ' ');
+        std::replace(why.begin(), why.end(), '\t', ' ');
+        file << zone << '\t' << level << '\t' << kind << '\t' << object << '\t' << why << std::endl;
+    }
+    // Run one part of the cook. Outside a survey an error stops the cook.
+    template<class Step>
+    bool run(const std::string& level, const char* kind, const std::string& object, const Step& step) {
+        if (!*this) { step(); return true; }
+        try { step(); return true; }
+        catch (const std::exception& e) { add(level, kind, object, e.what()); }
+        return false;
+    }
+};
+Survey survey;
+
 // Intern the final VTX1 file, including its header, addressing and mip layout.
 // Leave all local slot numbers (including Beast page indices) intact.
 std::string intern_texture(const fs::path& scene, const std::string& name, const fs::path& catalog) {
@@ -952,6 +975,7 @@ struct Cook {
 namespace {
 using namespace amr;
 using sp01::Levels;
+using me::story_cook::survey;
 
 void require(bool ok, const std::string& why) {
     if (!ok) throw std::runtime_error(why);
@@ -1092,7 +1116,7 @@ void collisions(Linker& lk, const Levels& levels, const fs::path& dir, bool samp
     std::set<std::string> sources;
     uint64_t bytes = 0, resident = 0;
     size_t blockers = 0, instances = 0, triggers = 0, trigger_tris = 0;
-    for (const auto& level : levels) {
+    for (const auto& level : levels) survey.run(level, "collision", level, [&] {
         std::string why;
         LevelCollisionIdentity id;
         if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3))
@@ -1113,12 +1137,14 @@ void collisions(Linker& lk, const Levels& levels, const fs::path& dir, bool samp
         const auto file = (dir / (level + ".alc")).string();
         if (!scene.cook_level_instanced(file, lk, level, id.key, id.sources, &why) ||
             scene.stats().bad_exports || scene.stats().missing_meshes)
-            throw std::runtime_error(level + ": incomplete collision " + why);
+            throw std::runtime_error(level + ": incomplete collision " + why + " bad_exports=" +
+                                     std::to_string(scene.stats().bad_exports) + " missing_meshes=" +
+                                     std::to_string(scene.stats().missing_meshes));
         verify(file, scene);
         blockers += scene.stats().brush_models;
         instances += scene.stats().mesh_instances;
         if (!brushes.build_me_volumes(lk, level, &why)) throw std::runtime_error(why);
-        if (!brushes.triangle_count()) continue;
+        if (!brushes.triangle_count()) return;
         me_volume_key(id.key);
         const auto volumes = (dir / (level + ".volumes.alc")).string();
         if (!brushes.save_level_instanced(volumes, lk, id.key, id.sources, &why))
@@ -1126,7 +1152,8 @@ void collisions(Linker& lk, const Levels& levels, const fs::path& dir, bool samp
         verify(volumes, brushes);
         triggers += brushes.stats().brush_models;
         trigger_tris += brushes.triangle_count();
-    }
+        if (survey) survey.add(level, "volumes", level, std::to_string(brushes.triangle_count()) + " triangles");
+    });
     if (samples) {
         const auto index = dir.parent_path() / "alc3.sources";
         const auto tmp = index.string() + ".tmp";
@@ -1214,7 +1241,8 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
                           limit, start, stem, story, catalog);
     for (size_t n = 0; n < lk.packages().size(); ++n) {
         if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
-        for (auto* obj : lk.package_exports(n)) cook.collect(obj);
+        for (auto* obj : lk.package_exports(n))
+            survey.run(lk.packages()[n]->name(), "scene", obj ? obj->path() : "", [&] { cook.collect(obj); });
     }
     cook.finish(levels.size());
 }
@@ -1348,8 +1376,8 @@ void audio(const fs::path& data, const fs::path& input, const fs::path& boot_sta
 int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] "
-                     "[--only boot,collision,scene[,audio]] [--zone z0|pt2|all | "
-                     "--chapter sp01a|sp01b|sp02 [--set E0,E2|checkpoint] [--shared-textures]]\n";
+                     "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
+                     "--chapter id [--set E0,E2|checkpoint] [--shared-textures]]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -1367,12 +1395,21 @@ int main(int argc, char** argv) try {
         if (key == "--max-diffuse" && (value == "128" || value == "256" || value == "512")) limit = std::stoi(value);
         else if (key == "--only") {
             for (const auto& task : split_list(value)) {
-                require(task == "boot" || task == "collision" || task == "scene" || task == "audio",
+                require(task == "boot" || task == "link" || task == "collision" || task == "scene" || task == "audio",
                         "invalid task: " + task);
                 tasks.insert(task);
             }
         }
         else if (key == "--chapter") chapter = value;
+        else if (key == "--chapters") {
+            std::ifstream table(value);
+            require(bool(table), "cannot read " + value);
+            campaign::add_chapters(table);
+        }
+        else if (key == "--survey") {
+            me::story_cook::survey.file.open(value);
+            require(bool(me::story_cook::survey), "cannot write " + value);
+        }
         else if (key == "--set") sets = value;
         else if (key == "--zone" && (value == "z0" || value == "pt2" || value == "all")) zone = value;
         else throw std::runtime_error("invalid option: " + key + " " + value);
@@ -1393,10 +1430,18 @@ int main(int argc, char** argv) try {
             const auto files = stage_set(data, input, dir, levels, packages, run("boot"), staged);
             const auto before = body_blob_counters();
             MeRuntime rt;
-            sp01::boot(rt, data.string(), files.string(), levels, "INT");
+            survey.zone = spec->id + " E" + std::to_string(set.zone);
+            if (!survey.run(levels.front(), "boot", set.checkpoint, [&] {
+                    sp01::boot(rt, data.string(), files.string(), levels, "INT");
+                })) {
+                for (const auto& why : rt.linker.errors()) survey.add(levels.front(), "link", "", why);
+                for (const auto& why : rt.instances.errors) survey.add(levels.front(), "instance", "", why);
+                continue;
+            }
             const auto blobs = body_blob_delta(before);
             if (run("boot"))
                 require(blobs.used == packages.size() && blobs.misses.empty(), "AMB1 readback: " + blobs.misses);
+            if (!run("collision") && !run("scene")) continue;  // "link" only loads the zone
             World world(rt.linker, *rt.vm);
             instance_me_meshes(world);
             std::string why;
@@ -1405,11 +1450,11 @@ int main(int argc, char** argv) try {
                 campaign::prepare_collision_cook(world);
                 collisions(rt.linker, levels, dir / "collision", true);
             }
-            if (run("scene")) {
+            if (run("scene")) survey.run(levels.front(), "scene", set.checkpoint, [&] {
                 cook_scene(rt, world, data, input, dir / "scene", levels, limit, set.checkpoint,
                            spec->persistent, true, shared ? root / "textures" : fs::path{});
                 lod(fs::absolute(argv[0]).parent_path(), dir / "scene", spec->persistent);
-            }
+            });
         }
         return 0;
     }

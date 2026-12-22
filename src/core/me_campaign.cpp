@@ -1,8 +1,10 @@
 #include "me_campaign.h"
 
 #include <algorithm>
+#include <deque>
 #include <fstream>
 #include <initializer_list>
+#include <sstream>
 #include <stdexcept>
 
 #include "names.h"
@@ -354,10 +356,15 @@ ChapterSpec jacknife() {
     return s;
 }
 
+// A deque: callers keep pointers to the chapters.
+std::deque<ChapterSpec>& chapters() {
+    static std::deque<ChapterSpec> all{edge(), flight(), jacknife()};
+    return all;
+}
+
 const ChapterSpec* lookup(const std::string& name, std::string ChapterSpec::*field) {
-    static const ChapterSpec chapters[]{edge(), flight(), jacknife()};
     const auto key = NameTable::lower(name);
-    for (const auto& chapter : chapters)
+    for (const auto& chapter : chapters())
         if (NameTable::lower(chapter.*field) == key) return &chapter;
     return nullptr;
 }
@@ -369,6 +376,79 @@ const ChapterSpec* chapter_for_id(const std::string& id) {
 
 const ChapterSpec* chapter_for_map(const std::string& persistent) {
     return lookup(persistent, &ChapterSpec::persistent);
+}
+
+void add_chapters(std::istream& table) {
+    std::deque<ChapterSpec> read;
+    int row = 0;
+    for (std::string line; std::getline(table, line);) {
+        ++row;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        Levels cells;  // names may hold spaces
+        std::istringstream split(line);
+        for (std::string cell; std::getline(split, cell, '\t');) cells.push_back(cell);
+        const auto bad = [&](const std::string& why) {
+            return std::runtime_error("chapter table line " + std::to_string(row) + ": " + why);
+        };
+        const auto number = [&](const std::string& text) {
+            if (text.empty() || text.size() > 6 || text.find_first_not_of("0123456789") != std::string::npos)
+                throw bad("expected a number: " + text);
+            return unsigned(std::stoul(text));
+        };
+        const auto& key = cells.front();
+        const Levels rest(cells.begin() + 1, cells.end());
+        if (key == "chapter") {
+            if (rest.size() != 4) throw bad("expected id, title, persistent map and zone count");
+            ChapterSpec next;
+            next.id = rest[0];
+            next.title = rest[1];
+            next.persistent = rest[2];
+            const auto zones = number(rest[3]);
+            if (!zones || zones > 64) throw bad("bad zone count");
+            next.zones.resize(zones, Levels{next.persistent});
+            read.push_back(std::move(next));
+            continue;
+        }
+        if (read.empty()) throw bad("expected a chapter first");
+        auto& spec = read.back();
+        const auto level = [&](const std::string& name) {
+            if (const auto* disk = spec.sublevel(name); disk && *disk == name) return name;
+            throw bad("unknown level " + name);
+        };
+        if (key == "level" && !rest.empty()) {
+            if (spec.sublevel(rest[0])) throw bad("duplicate level " + rest[0]);
+            spec.sublevels.push_back(rest[0]);
+            for (size_t i = 1; i < rest.size(); ++i) {
+                const auto zone = number(rest[i]);
+                if (zone >= spec.zones.size()) throw bad("no zone " + rest[i]);
+                spec.zones[zone].push_back(rest[0]);
+            }
+        } else if (key == "checkpoint" && rest.size() == 3) {
+            const auto zone = number(rest[1]);
+            if (zone >= spec.zones.size() || spec.checkpoint(rest[0])) throw bad("bad checkpoint " + rest[0]);
+            spec.checkpoints.push_back({rest[0], zone, int(number(rest[2]))});
+        } else if (key == "default" && rest.size() == 1) {
+            if (!spec.checkpoint(rest[0])) throw bad("unknown checkpoint " + rest[0]);
+            spec.default_checkpoint = spec.playable_checkpoint = rest[0];
+        } else if (key == "completion" && rest.size() == 2) {
+            spec.completion = {rest[0], rest[1]};
+        } else if (key == "unload" && !rest.empty()) {
+            spec.unload_groups.emplace_back();
+            for (const auto& name : rest) spec.unload_groups.back().push_back(level(name));
+        } else if (key == "asset" && rest.size() == 1) {
+            spec.assets.push_back(rest[0]);
+        } else if (key == "volumes" && rest.size() == 1) {
+            spec.volume_levels.push_back(level(rest[0]));
+        } else {
+            throw bad("unknown row " + line);
+        }
+    }
+    if (table.bad()) throw std::runtime_error("chapter table read failed");
+    for (const auto& spec : read)
+        if (spec.default_checkpoint.empty()) throw std::runtime_error(spec.id + ": no default checkpoint");
+    for (auto& spec : read)
+        if (!chapter_for_id(spec.id) && !chapter_for_map(spec.persistent)) chapters().push_back(std::move(spec));
 }
 
 const Checkpoint* ChapterSpec::checkpoint(const std::string& name) const {

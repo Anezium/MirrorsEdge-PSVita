@@ -3,6 +3,7 @@
 
     python tools/me_chapter_table.py MAPS_DIR            print a summary per chapter
     python tools/me_chapter_table.py MAPS_DIR --json F   write the descriptions
+    python tools/me_chapter_table.py MAPS_DIR --table F  write them for campaign::add_chapters
     python tools/me_chapter_table.py MAPS_DIR --check    compare with the hand-written chapters
 
 MAPS_DIR is TdGame/CookedPC/Maps of the installed game.
@@ -75,6 +76,26 @@ def describe(path):
                 outside=ordered(set(levels.values()) - set().union(*zones, *other)))
 
 
+def table(made, assets={}, volumes={}):
+    """The rows that campaign::add_chapters reads. Zone n is the same as in the description."""
+    out = []
+    folders = [c["folder"] for c in made.values()]
+    for name, c in made.items():
+        order = [n for n, d in made.items() if d["folder"] == c["folder"]].index(name)
+        chapter = c["folder"] + ("abcdef"[order] if folders.count(c["folder"]) > 1 else "")
+        zones = c["zones"] + c["other_zones"]
+        rows = [("chapter", chapter, name.removesuffix("_p"), name, len(zones))]
+        rows += [("level", level, *(z for z, names in enumerate(zones) if level in names)) for level in c["sublevels"]]
+        rows += [("checkpoint", p["name"], p["zone"], p["weight"]) for p in c["checkpoints"]]
+        rows.append(("default", c["default_checkpoint"] or c["checkpoints"][0]["name"]))
+        rows += [("completion", *end) for end in c["completion"][:1]]
+        rows += [("unload", *group["levels"]) for group in c["unload"] if group["levels"]]
+        rows += [("asset", a) for a in assets.get(name, ())]
+        rows += [("volumes", v) for v in volumes.get(name, ())]
+        out += ["\t".join(map(str, row)) + "\n" for row in rows]
+    return "".join(out)
+
+
 def written(source):
     """The chapters of me_campaign.cpp, in the same shape."""
     out = {}
@@ -127,6 +148,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("maps", type=Path)
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--table", type=Path)
     parser.add_argument("--check", action="store_true")
     a = parser.parse_args()
     made = {}
@@ -142,6 +164,8 @@ def main():
               + "".join(f"\n  problem: {p}" for p in c["problems"]))
     if a.json:
         a.json.write_text(json.dumps(made, indent=1), encoding="utf-8")
+    if a.table:
+        a.table.write_text(table({n: c for n, c in made.items() if c["checkpoints"]}), encoding="utf-8", newline="\n")
     if a.check:
         bad = 0
         for name, hand in written(SOURCE.read_text(encoding="utf-8")).items():

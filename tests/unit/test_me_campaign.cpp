@@ -249,6 +249,33 @@ TEST(me_campaign_story_chain_and_explicit_start) {
     CHECK(!chapter_for_map("Cranes_p") && !chapter_for_id("SP03"));
 }
 
+TEST(me_campaign_table_adds_chapters) {
+    auto add = [](const std::string& text) {
+        std::istringstream table(text);
+        try { add_chapters(table); } catch (const std::runtime_error&) { return false; }
+        return true;
+    };
+    const std::string head = "chapter\tSP77\tTest\tLoft_p\t2\nlevel\tLoft_A\t0\nlevel\tLoft_B\t0\t1\n";
+    const std::string rest = "checkpoint\tRoof Top\t1\t10\ndefault\tRoof Top\n";
+    CHECK(!add(head));                                     // no default checkpoint
+    CHECK(!add(head + "default\tMissing\n"));
+    CHECK(!add(head + "level\tloft_a\t1\n" + rest));       // same file twice
+    CHECK(!add(head + "level\tLoft_C\t2\n" + rest));       // no such zone
+    CHECK(!add(head + "unload\tLoft_C\n" + rest));
+    CHECK(!chapter_for_id("SP77"));                        // a bad table adds nothing
+    CHECK(add("# comment\r\n" + head + rest + "completion\tNext_p\tStart\nunload\tLoft_A\nasset\tFX\nvolumes\tLoft_B\n"));
+    const auto* spec = chapter_for_map("loft_P");
+    CHECK(spec && spec == chapter_for_id("sp77"));
+    CHECK(spec->zones == std::vector<Levels>({{"Loft_p", "Loft_A", "Loft_B"}, {"Loft_p", "Loft_B"}}));
+    CHECK(spec->checkpoint("roof top")->zone == 1 && spec->default_checkpoint == "Roof Top");
+    CHECK(spec->completion.map == "Next_p" && spec->unload_groups == std::vector<Levels>{{"Loft_A"}});
+    CHECK(spec->assets == Levels{"FX"} && spec->volume_levels == Levels{"Loft_B"});
+    // A written chapter keeps its description, and older pointers stay valid.
+    CHECK(add("chapter\tSP02\tOther\tOther_p\t1\ncheckpoint\tA\t0\t0\ndefault\tA\n"));
+    CHECK(chapter_for_id("SP02")->title == "Jacknife" && !chapter_for_map("Other_p"));
+    CHECK(spec == chapter_for_id("SP77"));
+}
+
 TEST(me_campaign_authored_sets_and_unloads) {
     auto verify = [](const char* id, size_t count, size_t groups, const std::vector<size_t>& sizes) {
         const auto& spec = *chapter_for_id(id);

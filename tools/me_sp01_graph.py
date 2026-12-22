@@ -285,17 +285,27 @@ def texture_view(source, dest):
         tmp.unlink(missing_ok=True)
 
 
-def prepare_chapter(data, dest, chapter):
-    """Expand the retail WorldInfo inventory. ChapterSpec selects ordered sets at cook time."""
+def prepare_chapter(data, dest, chapter, assets=()):
+    """Expand the retail WorldInfo inventory. ChapterSpec selects ordered sets at cook time.
+
+    chapter is an id such as sp01a, or the name of a persistent map. assets are the loose
+    packages that the levels need besides the startup ones."""
     cooked = data / "game/TdGame/CookedPC"
-    persistent = {"sp01a": "Edge_p", "sp01b": "Escape_p", "sp02": "Stormdrain_p"}[chapter]
-    root = cooked / "Maps" / chapter[:4].upper()
-    graph = Graph(root / (persistent + ".me1"))
+    persistent = {"sp01a": "Edge_p", "sp01b": "Escape_p", "sp02": "Stormdrain_p"}.get(chapter, chapter)
+    path, = (cooked / "Maps").glob(f"SP0*/{persistent}.me1")
+    root = path.parent
+    graph = Graph(path, strict=chapter != persistent)
     plain = dest / "plain"
     for script in ("Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame",
                    "TdSharedContent", "TdSpContent"):
         unpack(cooked / (script + ".u"), plain)
-    if chapter != "sp01a":
+    if chapter == persistent:
+        loose = {p.stem.lower(): p for p in cooked.rglob("*.upk")}
+        for name in assets:
+            unpack(loose[name.lower()], plain)
+            if name == "FX_TextureGeneric":
+                texture_view(plain / "FX_TextureGeneric.upk", dest)
+    elif chapter != "sp01a":
         unpack(cooked / "Effects/FX_TextureGeneric.upk", plain)
         texture_view(plain / "FX_TextureGeneric.upk", dest)
     if chapter == "sp02":

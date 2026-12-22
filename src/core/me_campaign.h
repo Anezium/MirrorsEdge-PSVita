@@ -42,6 +42,10 @@ struct ChapterSpec {
 const ChapterSpec* chapter_for_id(const std::string& id);
 const ChapterSpec* chapter_for_map(const std::string& persistent);
 
+// Add the chapters of a table written by tools/me_chapter_table.py --table. A chapter that this
+// file or an earlier table already describes keeps its first description.
+void add_chapters(std::istream& table);
+
 // Require a complete authored set. The file may list sublevels in any order.
 // Returned levels always follow WorldInfo order.
 const Levels& chapter_levels(const Levels& levels);
