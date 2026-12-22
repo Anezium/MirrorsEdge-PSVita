@@ -204,8 +204,8 @@ are **restore sets**, not a linear ordering of the nine rows.
 
 **R and P are incomplete**, not deployable. `Intro_Elevator_Checkpoint`
 unloads #1442 then loads #1443; `Office_Checkpoint_Event` #1449 -> #1448;
-volume #2210 #1440 -> #1441; trigger #2284 removes the AI connector (#1450);
-volume #2214 #1451 -> #1452 -> music #1444; `Avenue_Stream_Event` via delay
+volume #2210 #1440 -> #1441; trigger #2284 only sets a checkpoint;
+volume #2214 #1451 -> #1452 -> music #1444, then removes the AI connector (#1450); `Avenue_Stream_Event` via delay
 #1423 #1446 -> #1445 -> #1447; volume #2216 #1439 -> #1438.
 `Escape_Finished` #1503 -> #1491 selects `Stormdrain_p:Canals`.
 

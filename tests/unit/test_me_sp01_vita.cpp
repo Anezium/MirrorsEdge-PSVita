@@ -2687,9 +2687,9 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             }
         };
         // Persistent volumes and the elevator event, docs/ME_SP01.md.
-        const struct { int volume; const char* event; const char* arrives; const char* leaves; } steps[] = {
-            {2284, nullptr, nullptr, "Escape_Off-R1_Spt"},
-            {2214, nullptr, "Escape_R1-R2_Slc", "Escape_Off-R1_Slc"},
+        const struct { int volume; const char* event; const char* visible; const char* gone; } steps[] = {
+            {2284, nullptr, "Escape_Off-R1_Spt", nullptr},
+            {2214, nullptr, "Escape_R1-R2_Slc", "Escape_Off-R1_Spt"},
             {0, "Avenue_Stream_Event", "Escape_St1", "Escape_R1"},
             {2216, nullptr, "Escape_Plaza", "Escape_St1"},
         };
@@ -2702,8 +2702,8 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
                 w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
             settle(300);
             std::printf("    %s: %zu levels\n", at.c_str(), story.streaming->loaded_levels().size());
-            if (step.arrives) CHECK(story.streaming->level_visible(step.arrives));
-            CHECK(!story.streaming->level_loaded(step.leaves));
+            CHECK(story.streaming->level_visible(step.visible));
+            if (step.gone) CHECK(!story.streaming->level_loaded(step.gone));
         }
         CHECK(!story.streaming->stats().failed);
         check_no_script_gap(w);
