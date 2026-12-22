@@ -3267,6 +3267,55 @@ void at_flight_lift(Run run) {
 
 }  // namespace
 
+TEST(me_flight_display_keeps_visible_levels_through_respawn) {
+    if (!std::getenv("ME_LEVEL_PACK") || !std::getenv("ME_SP01_DATA") || !std::getenv("ME_FLIGHT_STAGE")) {
+        amrtest::skip("set ME_LEVEL_PACK, ME_SP01_DATA and ME_FLIGHT_STAGE for display respawn");
+        return;
+    }
+    at_flight_lift([](FlightLift& lift) {
+        auto& session = lift.session;
+        auto& streaming = *session.story().streaming;
+        HostDisplay display;
+        display.open("SP01b");
+        const auto& spec = *campaign::chapter_for_id("SP01b");
+        const auto& dir = display.resident.directory();
+        std::vector<LevelStreamGate::Ticket> last(dir.levels.size());
+        SceneBindingPlan plan({});
+        auto frame = [&] {
+            if (display.frame(session)) plan = SceneBindingPlan(display.scene.bindings);
+            session.sync_bindings(plan);
+            CHECK(session.bindings_complete());
+            std::vector<LevelStreamGate::Ticket> tickets(last.size());
+            for (const auto* c : display.resident.visible()) {
+                CHECK(c->published && c->complete);
+                tickets[c->level] = c->ticket;
+            }
+            for (size_t i = 0; i < tickets.size(); ++i) {
+                const auto& l = dir.levels[i];
+                if (!l.vertices.bytes) continue;
+                const bool expected = spec.persistent == l.name || streaming.level_visible(l.name);
+                CHECK(bool(tickets[i]) == expected);
+                if (expected && last[i]) CHECK_EQ(tickets[i], last[i]);
+            }
+            last.swap(tickets);
+            CHECK(!display.draws().empty());
+        };
+        lift.corridor();
+        CHECK_EQ(lift.fired(kLiftTouch), 1);
+        frame();
+        const auto before = last;
+        auto* victim = lift.pawn();
+        CHECK(lift.w.event(victim, "Suicide"));
+        for (int tick = 0; tick < 200; ++tick) {
+            idle_tick(session, tick);
+            frame();
+        }
+        CHECK(lift.pawn() && lift.pawn() != victim && lift.w.is_live(lift.pawn()));
+        CHECK_EQ(lift.fired(kLiftTouch), 0);
+        CHECK(before == last);
+    });
+}
+
 // The squad of the lift comes from one-shot events. The PC loads the script
 // levels again after a death, so it comes back each time the player does.
 TEST(me_flight_lift_squad_comes_back_after_a_death) {

@@ -73,6 +73,12 @@ requested draw without a visibility override. The missed-trigger test visits E4,
 E8 with the connector present. For VLP1 at an 80 MiB cap the modeled peaks are 83,886,080
 bytes in video memory, 26,214,400 contiguous and 51,994,624 user, up 380,928 user bytes.
 
+A scripted death reloads script objects, even for a visible level. In
+me_flight_display_keeps_visible_levels_through_respawn the player fires the lift trigger,
+dies and returns with a new pawn and a reset trigger. For 200 frames the host compares
+the visible levels with the published chunks, checks binding resolution and submitted
+geometry, and requires continuously visible levels to keep their tickets.
+
 With ME_SP01_DATA and ME_FLIGHT_STAGE set, the Flight checkpoint and story tests also drive
 publication from live game state. The pack comparison shuffles restore and level order, comparing
 draws, transformed vertex bytes, bindings, material constants and referenced GPU texture bytes
