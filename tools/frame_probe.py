@@ -17,11 +17,13 @@ import sys
 
 HEADER = struct.Struct("<4sIIII64s44s")
 V1 = struct.Struct("<Q16I3fI2HI")
-RECORD = struct.Struct("<Q16I3fI2HI8I")
+V2 = struct.Struct("<Q16I3fI2HI8I")
+RECORD = struct.Struct("<Q16I3fI2HI18I")
+TIMERS = "path walk destination factory mesh music view bound full lane_wait".split()
 SNAPSHOT = "bindings player guards props weapons hud logging".split()
 FIELDS = ("start interval tick join snapshot world anim script collision kismet audio skin prepare wait draw "
-          "gpu_vertex gpu_fragment x y z triangles draws flags frame").split() + SNAPSHOT + ["skinned_vertices"]
-PAUSED, REPLAY = 1, 2
+          "gpu_vertex gpu_fragment x y z triangles draws flags frame").split() + SNAPSHOT + ["skinned_vertices"] + TIMERS
+PAUSED, REPLAY, BOUND_MISS = 1, 2, 4
 STAGES = "tick world anim script collision kismet audio join snapshot skin prepare wait draw gpu_vertex gpu_fragment".split()
 BUDGET_US = 1e6 / 30
 # Vsync waits put a steady 30 FPS frame a few microseconds either side of the budget.
@@ -37,7 +39,7 @@ def read(path):
         if len(data) - at < HEADER.size:
             raise ValueError(f"{path}: truncated header at {at}")
         magic, version, size, count, lost, scene, checkpoint = HEADER.unpack_from(data, at)
-        layout = {1: V1, 2: RECORD}.get(version)
+        layout = {1: V1, 2: V2, 3: RECORD}.get(version)
         if magic != b"MEFP" or not layout or size != layout.size:
             raise ValueError(f"{path}: unsupported frame record v{version} size {size} at {at}")
         at += HEADER.size
@@ -93,7 +95,7 @@ def summary(rows):
         out[name] = percentile(intervals, p) / 1000
     out["max"] = max(intervals) / 1000
     out["stages"] = {s: statistics.fmean(r[s] for r in rows) / 1000 for s in STAGES}
-    for name in SNAPSHOT:
+    for name in SNAPSHOT + TIMERS:
         values = [r[name] for r in rows if name in r]
         if values:
             out["stages"][name] = statistics.fmean(values) / 1000
@@ -122,12 +124,15 @@ def main():
             print(f"{path} {scene} {checkpoint}: {s['frames']} frames {s['fps']:.2f} FPS, late {s['late']:.1f} %, "
                   f"ms p50 {s['p50']:.1f} p95 {s['p95']:.1f} p99 {s['p99']:.1f} max {s['max']:.1f}")
             print("   mean ms " + " ".join(f"{k} {v:.2f}" for k, v in s["stages"].items()))
+            probes = [r for r in rows if "bound" in r]
+            if probes:
+                print(f"   sync_bound misses {sum(bool(r['flags'] & BOUND_MISS) for r in probes)}")
             counts = [r["skinned_vertices"] for r in rows if "skinned_vertices" in r]
             if counts:
                 print(f"   skinned vertices mean {statistics.fmean(counts):.0f} peak {max(counts)}")
             for r in sorted(rows, key=lambda r: -r["interval"])[:args.worst]:
                 print(f"   {r['interval'] / 1000:7.1f} ms frame {r['frame']} at {r['x']:.0f},{r['y']:.0f},{r['z']:.0f} "
-                      + " ".join(f"{k} {r[k] / 1000:.1f}" for k in STAGES + SNAPSHOT if r.get(k, 0) >= 1000) + f" draws {r['draws']}")
+                      + " ".join(f"{k} {r[k] / 1000:.1f}" for k in STAGES + SNAPSHOT + TIMERS if r.get(k, 0) >= 1000) + f" draws {r['draws']}")
         log = Path(path).with_suffix(".log")
         if not log.exists() and log.parent.name == "frames":
             log = log.parent.parent / log.name

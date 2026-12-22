@@ -1,3 +1,4 @@
+#include "frame_timers.h"
 #include "me_navigation.h"
 
 #include "actor_collision.h"
@@ -215,6 +216,7 @@ float planar_sq(Vec3 a, Vec3 b) {
 // Walking branch of pointReachable. Keep every sweep on a temporary
 // position. A path query must not move the pawn, change Base, or fire Touch.
 bool can_walk_to(World& w, Object* controller, Object* pawn, Vec3 goal) {
+    perf::FrameTimer timer(&perf::FrameTimers::walk);
     const Vec3 size = actor_shape(w, pawn).half_extent;
     const float step = w.get_float(pawn, "MaxStepHeight");
     const float floor_z = w.get_float(pawn, "WalkableFloorZ");

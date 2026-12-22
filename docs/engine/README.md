@@ -93,7 +93,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |
 | [Which cooked scene to draw when levels stay in memory](rule-zone-to-draw.md) | engine-in-game-file | host-proven | Each zone of a chapter has its own cooked scene. |
 
-## File formats (`format`, 7)
+## File formats (`format`, 8)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -104,6 +104,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Where the light maps of BSP surfaces are stored](format-bsp-light-maps.md) | engine | host-proven | Floors and walls made of BSP were white, because their surface record contains no light map. |
 | [Chapters read from a generated table](format-chapter-table.md) | engine-in-game-file | host-proven | Each chapter was written by hand in C++: about 100 lines of level, zone, checkpoint and unload names read from the packages. |
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
+| [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 
 ## Vita constraints (`platform`, 7)
 

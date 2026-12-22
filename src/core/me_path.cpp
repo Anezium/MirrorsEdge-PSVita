@@ -1,5 +1,6 @@
 // Navigation for the v536 patrol controllers. A reach spec is directed.
 // Keep the script's RouteCache in travel order, separate from the open list.
+#include "frame_timers.h"
 #include "me_navigation.h"
 #include "me_bot_motion.h"
 
@@ -280,6 +281,7 @@ struct Pending {
 };
 
 Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_length, bool partial) {
+    perf::FrameTimer timer(&perf::FrameTimers::path);
     auto* pawn = w.get_object(bot, "Pawn");
     if (!pawn || !w.is_live(pawn)) return nullptr;
     w.set_bool(bot, "bPreparingMove", false);

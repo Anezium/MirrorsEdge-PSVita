@@ -69,9 +69,12 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
     PlayerCameraPOV view;
     std::string error;
     if (options.me_sp01) {
-        if (!options.me_sp01->player_view(view, error)) {
-            log_line(log, "SP01 live view failed: %s", error.c_str());
-            return false;
+        {
+            perf::FrameTimer timer(cost ? &cost->timers.view : nullptr);
+            if (!options.me_sp01->player_view(view, error)) {
+                log_line(log, "SP01 live view failed: %s", error.c_str());
+                return false;
+            }
         }
         const auto* snapshot = lane ? options.me_sp01->capture_snapshot(plan, *lane, error, cost)
                                     : &options.me_sp01->sync_bindings(plan);
@@ -93,11 +96,17 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
         camera.znear = options.me_sp01->near_clip();
     } else {
         auto& session = *options.me_world;
-        if (!session.player_view(view, error)) {
-            log_line(log, "SP00 live view failed: %s", error.c_str());
-            return false;
+        {
+            perf::FrameTimer timer(cost ? &cost->timers.view : nullptr);
+            if (!session.player_view(view, error)) {
+                log_line(log, "SP00 live view failed: %s", error.c_str());
+                return false;
+            }
         }
-        const auto& bindings = plan.sync(session.world, nullptr);
+        const auto& bindings = [&]() -> const auto& {
+            perf::FrameTimer timer(cost ? &cost->timers.full : nullptr);
+            return plan.sync(session.world, nullptr);
+        }();
         if (bindings.size() != 29 || std::any_of(bindings.begin(), bindings.end(),
                                                 [](const auto& binding) { return !binding.resolved; })) {
             log_line(log, "SP00 live unresolved or stale scene bindings (%u)", unsigned(bindings.size()));
@@ -507,6 +516,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 log_line(log, "%s live pause=%d", live_tag, int(paused));
             }
             const auto sample = live_pad.gameplay(dt, paused, was_paused, hud->profile());
+            perf::TickTimers timers(cost ? &cost->timers : nullptr);
             if (paused) {
                 hud_ms += double(sample.dt) * 1000.;
                 const auto elapsed = uint32_t(hud_ms);

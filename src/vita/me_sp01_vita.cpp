@@ -1491,17 +1491,28 @@ const std::vector<SceneBindingState>* Sp01VitaSession::capture_snapshot(
     const std::vector<SceneBindingState>* states = nullptr;
     // The previous draw has joined. No tick, streaming or linker changes
     // until both readers finish. Only capture writes LastRenderTime.
-    render.submit([&] { states = plan.sync_bound(world, &stream); });
+    render.submit([&] {
+        perf::FrameTimer timer(cost ? &cost->timers.bound : nullptr);
+        states = plan.sync_bound(world, &stream);
+    });
+    auto join = [&] {
+        perf::FrameTimer timer(cost ? &cost->timers.lane_wait : nullptr);
+        render.wait();
+    };
     bool captured;
     try {
         captured = capture_characters(error, cost);
     } catch (...) {
-        render.wait();
+        join();
         throw;
     }
-    render.wait();
+    join();
     if (!captured) return nullptr;
-    if (!states) return &sync_bindings(plan);
+    if (!states) {
+        if (cost) cost->flags |= FrameProbe::BoundMiss;
+        perf::FrameTimer timer(cost ? &cost->timers.full : nullptr);
+        return &sync_bindings(plan);
+    }
     count_bindings(*states);
     return states;
 }

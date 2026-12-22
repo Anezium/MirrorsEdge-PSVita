@@ -1,4 +1,4 @@
-"""Both frame probe formats can occur in an appended file."""
+"""Multiple frame probe formats can occur in an appended file."""
 import struct
 import sys
 import tempfile
@@ -24,8 +24,12 @@ class ProbeTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "probe.bin"
-            path.write_bytes(chunk(1, b"") + chunk(2, struct.pack("<8I", *range(100, 107), 81000)))
-            first, second = frame_probe.read(path)
+            path.write_bytes(chunk(1, b"") + chunk(2, struct.pack("<8I", *range(100, 107), 81000))
+                             + chunk(3, struct.pack("<18I", *range(18))))
+            first, second, third = frame_probe.read(path)
+            self.assertEqual(third["rows"][0]["path"], 8)
+            self.assertEqual(third["rows"][0]["lane_wait"], 17)
+            self.assertNotIn("path", second["rows"][0])
             a, b = first["rows"][0], second["rows"][0]
             self.assertEqual(a["frame"], 7)
             self.assertNotIn("props", a)

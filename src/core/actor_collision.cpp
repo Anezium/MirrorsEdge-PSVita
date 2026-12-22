@@ -4,6 +4,7 @@
 // AActor::EncroachingOn/EncroachedBy, AActor::TouchingActors, Volume.Encompasses,
 // ActorEnteredVolume/ActorLeavingVolume, PhysicsVolumeChange,
 // SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
+#include "frame_timers.h"
 #include "actor_collision.h"
 #include "animtree.h"
 #include "particle_source.h"
@@ -2496,6 +2497,7 @@ void resolve_pawn_zone(World& w, Object* pawn, const std::vector<Object*>& candi
 }  // namespace
 
 bool actor_destination_encroached(World& world, Object* actor, const Vec3& destination) {
+    perf::FrameTimer timer(&perf::FrameTimers::destination);
     if (!bool_prop(actor, CollideActors)) return false;
     const Vec3 origin = world.get_vec(actor, "Location");
     const auto rotation = world.get_rot(actor, "Rotation");
@@ -2585,6 +2587,7 @@ void actor_refresh_collision_components(Object* actor) {
 }
 
 void actor_refresh_destination_touches(World& world, Object* actor) {
+    perf::FrameTimer timer(&perf::FrameTimers::destination);
     auto shape = actor_shape(world, actor);
     if (!shape.valid()) shape.location = world.get_vec(actor, "Location");
     const auto actors = world.actors();

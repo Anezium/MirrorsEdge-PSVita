@@ -3,6 +3,7 @@
 //   its nested sequences, then the level-loaded event is checked;
 //   each frame: USequence::Update moves output-link impulses to the linked
 //   ops' inputs, then updates the active latent ops.
+#include "frame_timers.h"
 #include "kismet.h"
 
 #include <utility>
@@ -1833,6 +1834,7 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
             if (!bank && accept_bank(variable)) break;
         const Name wanted_bank = world_.get_name(op, "TrackBankName");
         if (!bank && !wanted_bank.none()) {
+            perf::FrameTimer timer(&perf::FrameTimers::music);
             // Layouts are stable for this scan. Never retain a bank or a
             // property across streaming changes, or reorder duplicate names.
             struct Fields { Class* type; Property* name; Property* tracks; };
@@ -4016,6 +4018,7 @@ void Kismet::td_spawn_published(Object* op, Object* pawn, bool recycled) {
 
 Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
                                      bool& recycled) {
+    perf::FrameTimer timer(&perf::FrameTimers::factory);
     const std::string fcls = factory->cls ? factory->cls->path() : std::string("?");
     const bool td_ai = fcls == "TdGame.TdActorFactoryAI";
     const bool td_heli = fcls == "TdGame.TdActorFactoryHelicopter";

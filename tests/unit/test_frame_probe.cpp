@@ -20,7 +20,7 @@ std::vector<Chunk> read(const std::string& path) {
         if (b.size() - at < 128 || b.compare(at, 4, "MEFP")) throw std::runtime_error("bad chunk");
         uint32_t h[4];
         std::memcpy(h, b.data() + at + 4, sizeof h);
-        CHECK_EQ(h[0], 2u);
+        CHECK_EQ(h[0], 3u);
         CHECK_EQ(h[1], uint32_t(sizeof(FrameRecord)));
         Chunk c{h[2], h[3], b.data() + at + 20, b.data() + at + 84, {}};
         c.frames.resize(c.records);
@@ -40,6 +40,7 @@ TEST(frame_probe_writes_each_frame_once_across_scenes) {
     for (uint32_t i = 1; i <= 5; ++i) probe.begin()->tick = i;
     CHECK(probe.write(path, "ux0:data/me/sp01b/E2/scene/Office.vsc", "Office", 3));
     CHECK(probe.write(path, "x", "y", 3));  // nothing new, no chunk
+    probe.at(3)->timers.lane_wait = 987;
     probe.at(3)->props = 123;
     probe.at(3)->skinned_vertices = 78000;
     probe.at(3)->draw = 77;                 // still open: not in the file yet
@@ -51,6 +52,7 @@ TEST(frame_probe_writes_each_frame_once_across_scenes) {
     CHECK_EQ(chunks[1].frames.size(), 2u);
     CHECK_EQ(chunks[1].frames[0].tick, 4u);
     CHECK_EQ(chunks[1].frames[0].draw, 77u);
+    CHECK_EQ(chunks[1].frames[0].timers.lane_wait, 987u);
     CHECK_EQ(chunks[1].frames[0].props, 123u);
     CHECK_EQ(chunks[1].frames[0].skinned_vertices, 78000u);
 }
@@ -74,4 +76,26 @@ TEST(frame_probe_off_records_nothing) {
     FrameProbe probe;
     CHECK(!probe.begin() && !probe.at(0) && probe.count() == 0);
     CHECK(probe.write("/nonexistent/frames.bin", "a", "", 1));
+}
+
+TEST(frame_probe_timers_unwind) {
+    using namespace amr::perf;
+    FrameTimers row{};
+    TickTimers outer(&row);
+    auto run = [](FrameTimers* current, bool fail) {
+        TickTimers scope(current);
+        FrameTimer timer(&FrameTimers::walk);
+        const auto start = bench_now();
+        while (bench_now() - start < 10000) {}
+        if (!fail) return;
+        throw 1;
+    };
+    run(&row, false);
+    CHECK(row.walk > 0);
+    const auto first = row.walk;
+    run(nullptr, false);
+    CHECK_EQ(row.walk, first);
+    try { run(&row, true); } catch (int) {}
+    CHECK(row.walk > first);
+    CHECK(tick_timers == &row);
 }
