@@ -49,16 +49,23 @@ class World:
                 if len(c) > 4 and c[2] == "material":
                     self.materials[c[4]][c[0].split()[0]] += 1
 
-    def climb(self, name, chapter):
+    def line(self, name):
         while name:
-            self.reach[name].add(chapter)
+            yield name
             name = self.up.get(name)
+
+    def climb(self, name, chapter):
+        for n in self.line(name):
+            self.reach[n].add(chapter)
 
     def key(self, key):
         """(chapters, objects) of one key of the register."""
         kind, name = key.split(":", 1)
         if kind in ("class", "action"):
             return {c for c, n in self.placed[name].items() if n}, sum(self.placed[name].values())
+        if kind == "kin":  # the class and every class made from it; the PC class list has no script-only class, so by name too
+            kin = [n for child, n in self.placed.items() if name in self.line(child) or child.startswith(name + "_")]
+            return {c for n in kin for c in n if n[c]}, sum(sum(n.values()) for n in kin)
         if kind == "native":
             if name not in self.missing:
                 raise KeyError(f"{key} has a handler now")
@@ -87,7 +94,7 @@ def ranked(world, topics):
                 stale.append(f"{t['topic']}: {e.args[0]}")
                 continue
             # A hidden function of a common class says nothing about where its effect shows when a placed class does.
-            if not (key.startswith(("hidden:", "native:")) and any(k.startswith(("class:", "action:")) for k in t["keys"].split())):
+            if not (key.startswith(("hidden:", "native:")) and any(k.startswith(("class:", "action:", "kin:")) for k in t["keys"].split())):
                 chapters |= c
             objects += n
         score = round(int(t["notice"]) ** 2 * len(chapters) * WEIGHT[t["state"]])
@@ -112,7 +119,7 @@ def named_in_source(world, topics, root):
         names = []
         for key in t["keys"].split():
             kind, name = key.split(":", 1)
-            while kind in ("class", "action") and name not in GENERIC:
+            while kind in ("class", "action", "kin") and name not in GENERIC:
                 if name in words and name not in names:
                     names.append(name)
                 name = world.up.get(name)

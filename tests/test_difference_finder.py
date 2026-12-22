@@ -79,6 +79,14 @@ class Register(unittest.TestCase):
     def test_the_plastic_strips_are_named_by_their_group(self):
         self.assertIn("PhysXOnly", self.topics["plastic strips and other PhysX objects"]["proof"])
 
+    def test_guards_count_where_they_are_placed_not_where_a_script_names_them(self):
+        world = rank.World.__new__(rank.World)
+        world.up = {}
+        world.placed = {"TdBotPawn": {"SP00": 0}, "TdBotPawn_RiotCop": {"SP04": 1, "SP05": 1}, "TdBotPawnNoPhysics": {"SP09": 1}}
+        world.placed = {k: rank.Counter(v) for k, v in world.placed.items()}
+        self.assertEqual(world.key("kin:TdBotPawn"), ({"SP04", "SP05"}, 2))
+        self.assertTrue(self.topics["riot guards"]["keys"].startswith("class:TdBotPawn_RiotCop"))
+
     @unittest.skipUnless(REPORTS, "ME_DIFFERENCE_REPORTS is not set")
     def test_the_helicopter_functions_come_out_as_absent(self):
         with open(Path(REPORTS) / "hidden.tsv", encoding="utf-8") as f:
