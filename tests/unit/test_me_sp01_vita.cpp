@@ -715,8 +715,9 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         LevelCollisionIdentity id;
         if (!level_collision_identity(lk, "Escape_Off", "", &id, &why, nullptr, 3, false, &providers))
             throw std::runtime_error(why);
-        CHECK(alc3_matches_key(opt.stage + "/E2/collision/Escape_Off.alc", id.key) == !direct);
-        CHECK(alc3_matches_key(opt.stage + "/E3/collision/Escape_Off.alc", id.key) == direct);
+        // The other levels around do not matter: either zone's file will do.
+        CHECK(alc3_matches_key(opt.stage + "/E2/collision/Escape_Off.alc", id.key));
+        CHECK(alc3_matches_key(opt.stage + "/E3/collision/Escape_Off.alc", id.key));
         auto clip = [&](int id) -> Object* {
             for (const auto& pkg : lk.packages())
                 if (pkg->name() == "Escape_Off_Spt") return lk.resolve(pkg.get(), id);
@@ -2569,6 +2570,16 @@ TEST(me_sp01_patrol_disarm_fire_and_drop) {
 namespace {
 
 // Flight, restored at a checkpoint with its zone committed.
+void take_zone_swap(Sp01VitaSession& session, const std::string& point) {
+    if (!session.pending_zone_swap()) return;
+    const int zone = session.target_zone_index();
+    std::vector<SceneBinding> bindings;
+    std::string why;
+    if (!load_scene_bindings(session.zone_scene_path(zone), &bindings, &why) ||
+        !session.commit_zone_swap(zone, SceneBindingPlan(bindings), why))
+        throw std::runtime_error(point + ": " + why);
+}
+
 void flight_at(Sp01VitaSession& session, const char* data, const char* stage, const std::string& point) {
     Sp01VitaOptions opt;
     opt.chapter = "SP01b";
@@ -2579,12 +2590,7 @@ void flight_at(Sp01VitaSession& session, const char* data, const char* stage, co
     if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
         !session.resume_checkpoint(point, why))
         throw std::runtime_error(point + ": " + why);
-    if (!session.pending_zone_swap()) return;
-    const int zone = session.target_zone_index();
-    std::vector<SceneBinding> bindings;
-    if (!load_scene_bindings(session.zone_scene_path(zone), &bindings, &why) ||
-        !session.commit_zone_swap(zone, SceneBindingPlan(bindings), why))
-        throw std::runtime_error(point + ": " + why);
+    take_zone_swap(session, point);
 }
 
 void idle_tick(Sp01VitaSession& session, int tick) {
@@ -2664,4 +2670,77 @@ TEST(me_flight_every_checkpoint_lives_a_minute) {
         std::printf("    %s: %s\n", point.name.c_str(), e.what());
         CHECK(false);
     }
+}
+
+// The story streams its zones in while the previous ones are still there, so
+// the levels around an arrival are never the ones it was cooked with. A
+// checkpoint loads a complete zone and does not show that.
+TEST(me_flight_story_streams_each_zone_from_the_one_before) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    std::string at = "After_Office";
+    try {
+        Sp01VitaSession session;
+        flight_at(session, data, stage, at);
+        auto& story = session.story();
+        auto& w = story.scene.world;
+        auto settle = [&](int ticks) {
+            for (int i = 0; i < ticks; ++i) {
+                take_zone_swap(session, at);
+                idle_tick(session, i);
+            }
+        };
+        // Persistent volumes and the elevator event, docs/ME_SP01.md.
+        const struct { int volume; const char* event; const char* arrives; const char* leaves; } steps[] = {
+            {2284, nullptr, nullptr, "Escape_Off-R1_Spt"},
+            {2214, nullptr, "Escape_R1-R2_Slc", "Escape_Off-R1_Slc"},
+            {0, "Avenue_Stream_Event", "Escape_St1", "Escape_R1"},
+            {2216, nullptr, "Escape_Plaza", "Escape_St1"},
+        };
+        settle(30);
+        for (const auto& step : steps) {
+            at = step.event ? step.event : "volume " + std::to_string(step.volume);
+            auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+            if (step.event) CHECK(w.kismet()->send_remote(names().make(step.event), pawn));
+            else w.kismet()->notify_touch(
+                w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
+            settle(300);
+            std::printf("    %s: %zu levels\n", at.c_str(), story.streaming->loaded_levels().size());
+            if (step.arrives) CHECK(story.streaming->level_visible(step.arrives));
+            CHECK(!story.streaming->level_loaded(step.leaves));
+        }
+        CHECK(!story.streaming->stats().failed);
+        check_no_script_gap(w);
+    } catch (const std::exception& e) {
+        std::printf("    %s: %s\n", at.c_str(), e.what());
+        CHECK(false);
+    }
+}
+
+// What a level collides with does not depend on the zone it is cooked for.
+TEST(me_flight_collision_is_the_same_in_every_zone) {
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    auto bytes = [](const std::filesystem::path& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    std::map<std::string, std::filesystem::path> first;
+    size_t files = 0;
+    for (int zone = 0; zone < 9; ++zone) {
+        const auto dir = std::filesystem::path(stage) / ("E" + std::to_string(zone)) / "collision";
+        if (!std::filesystem::exists(dir)) continue;
+        for (const auto& file : std::filesystem::directory_iterator(dir)) {
+            if (file.path().extension() != ".alc") continue;
+            ++files;
+            const auto [other, added] = first.emplace(file.path().filename().string(), file.path());
+            if (added || bytes(other->second) == bytes(file.path())) continue;
+            std::printf("    %s differs from %s\n", file.path().c_str(), other->second.c_str());
+            CHECK(false);
+        }
+    }
+    std::printf("    %zu files, %zu levels\n", files, first.size());
+    CHECK(files > first.size());
 }

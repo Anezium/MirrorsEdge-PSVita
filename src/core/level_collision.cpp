@@ -107,6 +107,17 @@ bool level_has_terrain(const Linker& lk, const std::string& level) {
         if (package->name() == level) return package_has_terrain(*package);
     return false;
 }
+// A sublevel's own classes are its level script. They cannot change what
+// another level collides with, unless that level refers to them.
+bool sibling_level(const Linker& lk, const Package& package, const std::string& level) {
+    if (lk.profile() != GameProfile::MirrorsEdge || package.name() == level) return false;
+    const Name world = names().make("World");
+    return std::any_of(package.exports().begin(), package.exports().end(), [&](const ExportEntry& entry) {
+        const uint32_t import = uint32_t(~entry.class_index);
+        return entry.class_index < 0 && import < package.imports().size() &&
+               package.imports()[import].name == world;
+    });
+}
 void sweep_hit(const CollisionHit& h,SweepHit* out) { if(out && h.hit) *out=h; }
 #define COUNTERS(X) X(levels) X(bsp_models) X(bsp_triangles) X(brush_models) X(brush_triangles) \
  X(mesh_instances) X(mesh_triangles) X(convex_hulls) X(convex_triangles) X(boxes) X(box_triangles) \
@@ -390,7 +401,8 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     const std::vector<Object*>* exports = nullptr;
     for (size_t i = 0; i < lk.packages().size(); ++i) {
         const auto& name = lk.packages()[i]->name();
-        if (!providers && lk.package_has_fields(i)) sources.insert(name);
+        if (!providers && lk.package_has_fields(i) && !sibling_level(lk, *lk.packages()[i], level))
+            sources.insert(name);
         if (name == level) {
             if (exports) return fail("ambiguous collision level: " + level);
             exports = &lk.package_exports(i);
@@ -404,7 +416,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
             while (i < lk.packages().size() && lk.packages()[i]->name() != provider) ++i;
             if (i == lk.packages().size() || !lk.package_has_fields(i))
                 return fail("invalid collision field provider: " + provider);
-            sources.insert(provider);
+            if (!sibling_level(lk, *lk.packages()[i], level)) sources.insert(provider);
         }
     }
     // Only the target package's linked exports seed the walk. Re-read live
@@ -433,6 +445,8 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
             ++out->cost.graph_objects;
             if (o->package && visited_packages.insert(o->package).second)
                 sources.insert(o->package->name());
+            if (o->cls && o->cls->package && visited_packages.insert(o->cls->package).second)
+                sources.insert(o->cls->package->name());
             if (!wide_indices && o->cls && o->cls->name == names_ref[0])
                 wide_indices = static_mesh_may_use_wide_indices(o);
             if (!o->cls || !o->props) continue;
