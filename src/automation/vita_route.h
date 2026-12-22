@@ -9,6 +9,7 @@ namespace amr::vita {
 class VitaRoute {
     std::unique_ptr<FILE,decltype(&std::fclose)> output;
     route::Player player;
+    StreamWatch* signals = nullptr;
     route::Report report;
     std::string capture;
     std::set<std::string> photographed;
@@ -20,12 +21,15 @@ public:
         route_active = true;
     }
     ~VitaRoute() { route_active = false; }
-    void observe_actions(Sp01VitaSession& game, StreamWatch& watch) { watch_actions(report,game,nullptr,&watch); }
+    void observe_actions(Sp01VitaSession& game, StreamWatch& watch) {
+        signals = &watch;
+        watch_actions(report,game,nullptr,&watch);
+    }
     bool done() const { return player.done(); }
     bool passed() const { return !report.failed(player) && capture.empty() && !std::ferror(output.get()); }
     PadSample next(Sp01VitaSession& game) {
         const auto v = observe(game);
-        auto pad = controls(player.tick(v));
+        auto pad = controls(signals->drive(game, player, v));
         if (report.zone != game.active_zone_index()) {
             if (report.zone >= 0) {
                 report.gap = route_gap.load();

@@ -39,7 +39,7 @@ inline std::vector<Step> read(std::istream& file) {
         if (!(row >> s.op)) continue;
         bool valid = true;
         if (s.op == "wait" || s.op == "use" || s.op == "attack") row >> s.seconds;
-        else if (s.op == "check") row >> s.name >> s.seconds;
+        else if (s.op == "check" || s.op == "until") row >> s.name >> s.seconds;
         else if (s.op == "event") {
             row >> s.name >> s.seconds;
             valid = s.name == "ground" || s.name == "hang" || s.name == "interact";
@@ -91,7 +91,10 @@ public:
     }
     bool done() const { return cursor == path.size() || !failure.empty(); }
     int line() const { return cursor < path.size() ? path[cursor].line : 0; }
-    Pad tick(const View& v) {
+    const Step* step() const { return cursor < path.size() ? &path[cursor] : nullptr; }
+    Pad tick(const View& v) { return tick(v, [](const std::string&) { return false; }); }
+    template<class Ready>
+    Pad tick(const View& v, Ready ready) {
         if (done()) return {};
         if (v.dead) {
             if (!dying) {
@@ -117,7 +120,9 @@ public:
         while (!done()) {
             const Step& s = path[cursor];
             const bool expired = age >= int(std::lround(s.seconds * hz));
-            if (s.op == "event") {
+            if (s.op == "until") {
+                if (ready(s.name)) { seek(cursor+1); continue; }
+            } else if (s.op == "event") {
                 const int state = s.name == "ground" ? 1 : s.name == "hang" ? 3 : 39;
                 if (v.move == state) { seek(cursor+1); continue; }
             } else if (s.op == "check") {

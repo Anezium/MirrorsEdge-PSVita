@@ -111,7 +111,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         report.missing_draws = draws.missing_count();
         heap.sample(w,frame,game.active_zone_index());
         auto v = observe(game);
-        auto pad = controls(player.tick(v));
+        auto pad = controls(watch.drive(game, player, v));
         limit.sample(frame,game.active_zone_index(),v.checkpoint,-1,player.done());
         record(report,game,v,player);
         if (frame%15 == 0 || player.line()!=line || move!=v.move || player.done()) {

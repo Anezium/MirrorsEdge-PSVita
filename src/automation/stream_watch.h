@@ -1,5 +1,9 @@
 #pragma once
 
+#include "automation/route.h"
+#include "core/particle_source.h"
+#include "core/kismet.h"
+#include "core/matinee.h"
 #include "core/player.h"
 #include "vita/me_sp01_vita.h"
 #include <cstdio>
@@ -47,6 +51,70 @@ struct StreamWatch {
         });
     }
 
+    // Interps bypass the queued action observer. Sample their actual plays
+    // without holding any object across an unload or Continue.
+    route::Pad drive(Sp01VitaSession& game, route::Player& player, const route::View& v) {
+        auto& w = game.story().scene.world;
+        auto& lk = w.linker();
+        if (log && !done && w.kismet() && w.kismet()->matinee()) {
+            for (const auto& m : markers) {
+                if (m.key != "ride" && m.key != "door") continue;
+                if ((m.key == "ride") == bool(ride)) continue;
+                const auto& packages = lk.packages();
+                for (size_t i = 0; i < packages.size(); ++i) {
+                    if (!packages[i] || packages[i]->name() != m.package) continue;
+                    const auto& objects = lk.package_exports(i);
+                    if (m.index <= 0 || size_t(m.index) > objects.size()) continue;
+                    auto* op = objects[m.index-1];
+                    if (op && w.kismet()->matinee()->wants_update(op)) {
+                        action(game, op, 0);
+                        if (m.key == "door" && !ride) done = true;
+                    }
+                    break;
+                }
+            }
+        }
+        auto ready = [&](const std::string& name) {
+            if (name == "door") return done;
+            if (name == "open_x") {
+                for (const auto& m : markers) if (m.key == name) {
+                    auto* a = lk.find(m.package);
+                    return a && w.is_live(a) && w.get_vec(a, "Location").x <= m.index;
+                }
+            }
+            return game.story().streaming->level_visible(name);
+        };
+        auto pad = player.tick(v, ready);
+        if (!log) return pad;
+        const auto* step = player.done() ? nullptr : player.step();
+        const bool waiting = step && (step->op == "until" || step->op == "check" || step->op == "wait" ||
+                                      step->op == "barge" || step->seconds == 60);
+        if (waiting && step == current && !(w.frame()%30) && step->seconds == 60) {
+            for (auto* a : w.actors()) {
+                if (!w.is_live(a) || !apt::is_a(a,"TdBotPawn")) continue;
+                const auto p = w.get_vec(a, "Location");
+                if (std::abs(p.x-v.x)<180 && std::abs(p.y-v.y)<180 && std::abs(p.z-v.z)<120)
+                    std::fprintf(log,"route_bot world=%d line=%d xyz=%.1f,%.1f,%.1f\n",
+                                 w.frame(), step->line, p.x, p.y, p.z);
+            }
+        }
+        if (current && current != step) {
+            const auto t = clock(w);
+            std::fprintf(log, "route_wait line=%d op=%s name=%s start=%d end=%d ms=%.3f xyz=%.1f,%.1f,%.1f "
+                         "result=%s\n",current->line,current->op.c_str(),current->name.c_str(),first,w.frame(),
+                         (t-began)/1000.,v.x,v.y,v.z,player.failure.empty() ? "ended" : "failed");
+            current = nullptr;
+        }
+        if (!current && waiting) {
+            current = step;
+            began = clock(w);
+            first = w.frame();
+            std::fprintf(log,"route_wait_begin line=%d world=%d us=%llu xyz=%.1f,%.1f,%.1f\n",
+                         step->line,first,(unsigned long long)began,v.x,v.y,v.z);
+        }
+        return pad;
+    }
+
     void action(Sp01VitaSession& game, Object* op, int pin) {
         if (!op || !op->package) return;
         for (const auto& m : markers) {
@@ -85,7 +153,10 @@ struct StreamWatch {
     }
 
 private:
-    bool joined_early = false;
+    const route::Step* current = nullptr;
+    int first = 0;
+    uint64_t began = 0;
+    bool joined_early = false, done = false;
 };
 
 } // namespace amr::vita
