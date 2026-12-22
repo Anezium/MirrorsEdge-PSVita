@@ -26,14 +26,16 @@ inline constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
 struct FrameRecord;
 class FramePipeline;
 
-// Immutable inputs for one render dispatch. NPCs skin into their CPU cache
-// before upload. A null palette means the cache already holds this pose.
+// Immutable inputs for one render dispatch. With `bones`, the lanes skin the
+// mesh's lines straight into `out`. Otherwise NPCs skin into their CPU cache
+// before upload, and a null palette means the cache already holds this pose.
 struct Sp01SkinSegment {
     const AliceMesh* mesh;
     const std::vector<Mat4>* palette;
     const std::vector<float>* normals;
     AliceDrawVertex* out;
     AliceDrawVertex* cache;
+    const SkinPalette* bones = nullptr;
 };
 
 struct Sp01SkinBatch {
@@ -41,6 +43,10 @@ struct Sp01SkinBatch {
     size_t count;
     std::atomic<size_t> next{0};
     void run_lane();
+    // Both lanes, then the join. `beside` is one job that shares nothing with
+    // the skin: the second lane runs it before its first chunk, or the calling
+    // lane after its last one when the second lane has not started by then.
+    void run(SkinWorkers& workers, const std::function<void()>* beside = nullptr);
 };
 
 // Retain the current scene while a streaming exchange is incomplete.
@@ -145,6 +151,10 @@ public:
     static constexpr size_t kPropVertices = 1200;
     static constexpr size_t kMaxDraws = kFirstProp + kMaxProps;
     void cache_prop_bounds(bool enabled) { cache_prop_bounds_ = enabled; }
+    // Before load(). Split keeps the 52-byte vertices, their kernel and the
+    // CPU copy of every skinned body. Both layouts give the same picture.
+    void skin_layout(SkinLayout layout) { skin_layout_ = layout; }
+    SkinLayout skin_layout() const { return skin_layout_; }
     int draw_mesh(size_t slot) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
     const Object* prop_component(size_t slot) const;
@@ -175,11 +185,13 @@ public:
     };
     bool skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
-                    NpcSkinSlot* retained = nullptr, AliceDrawVertex* const* alternate = nullptr);
+                    NpcSkinSlot* retained = nullptr, AliceDrawVertex* const* alternate = nullptr,
+                    const std::function<void()>* beside = nullptr);  // Sp01SkinBatch::run
     bool npc_available() const { return !npc_rigs_.empty(); }
     size_t npc_mesh_count() const { return npc_rigs_.size(); }
     size_t live_npc_count() const { return live_npcs_.size(); }
     size_t last_npc_skin_vertices() const { return last_npc_skin_vertices_; }
+    size_t last_npc_bodies() const { return last_npc_bodies_; }  // drawn, skinned again or not
     size_t last_npc_upload_vertices() const { return last_npc_upload_vertices_; }
     uint64_t npc_skin_serial(size_t index) const { return npc_runtime_[index].skinned_serial; }
     const Sp01LiveNpc& live_npc(size_t index) const { return live_npcs_[index]; }
@@ -193,6 +205,7 @@ public:
     std::vector<uint8_t> visible;
 
 private:
+    friend struct Sp01SkinPoses;  // tools/me_route_draws.h records the palettes
     struct NpcRig {
         Sp01NpcMeshKind kind;
         std::string mesh_file;
@@ -207,6 +220,7 @@ private:
         std::vector<Mat4> palette;
         std::vector<float> normals;
         std::vector<AliceDrawVertex> cached;
+        SkinPalette bones;  // of the pose in skinned_serial, to fill another stream
         MeWeaponPose weapon;
         uint64_t pose_serial = 0;
         uint64_t skinned_serial = 0;
@@ -255,9 +269,11 @@ private:
         int mesh = -1;
         std::vector<Mat4> palette;
         std::vector<float> normals;
+        SkinPalette bones;
         uint64_t serial = 0;
     };
     bool cache_prop_bounds_ = true;
+    SkinLayout skin_layout_ = SkinLayout::Lines;
     std::vector<PropActor> props_;
     std::array<PropDraw, kMaxProps> prop_draws_;
     std::vector<Mat4> prop_palette_;
@@ -280,7 +296,7 @@ private:
     std::vector<Sp01LiveNpc> live_npcs_;
     std::vector<NpcRuntime> npc_runtime_;
     size_t npc_cursor_ = 0;
-    size_t last_npc_skin_vertices_ = 0;
+    size_t last_npc_skin_vertices_ = 0, last_npc_bodies_ = 0;
     size_t last_npc_upload_vertices_ = 0;
     uint64_t pose_serial_ = 0;
     bool first_person_visible_ = false;
@@ -289,6 +305,7 @@ private:
     Mat4 placement_;
     std::vector<Mat4> palette_;
     std::vector<float> normals_;
+    SkinPalette bones_;
     std::unique_ptr<SkinWorkers> workers_;
     uint64_t revision_ = ~uint64_t(0);
     int npc_rescan_frames_ = 0;

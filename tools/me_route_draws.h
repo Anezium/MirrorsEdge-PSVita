@@ -3,9 +3,61 @@
 #include "core/particle_source.h"
 #include "core/player.h"
 #include "vita/me_sp01_vita.h"
+#include <cstring>
 #include <fstream>
 
 namespace amr::vita {
+// Every palette a run hands to the skin kernel, for tools/skin_kernel_proof.
+// The old layout keeps the matrices as the actors gave them, so it records.
+//   "ASP1", u32 meshes, { u32 length, name }, then { u32 mesh, u32 bones, Mat4[] }
+struct Sp01SkinPoses {
+    std::ofstream out;
+    std::array<uint64_t, Sp01VitaCharacters::kMaxDraws> serials{};
+    std::vector<Mat4> player;
+    void number(uint32_t v) { out.write(reinterpret_cast<const char*>(&v), sizeof v); }
+    void open(const char* path, const Sp01VitaCharacters& cast) {
+        if (cast.skin_layout() != SkinLayout::Split) throw std::runtime_error("ME_ROUTE_POSES needs ME_SPLIT_SKIN");
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out.open(path, std::ios::binary);
+        std::vector<std::string> names{"faith-upper.vsk", "faith-lower.vsk"};
+        for (const auto& rig : cast.npc_rigs_) names.push_back(rig.mesh_file);
+        for (auto* asset : cast.weapon_assets_) names.push_back(me_weapon_file(asset, ".").substr(2));
+        out.write("ASP1", 4);
+        number(uint32_t(names.size()));
+        for (const auto& name : names) {
+            number(uint32_t(name.size()));
+            out.write(name.data(), std::streamsize(name.size()));
+        }
+    }
+    void write(uint32_t mesh, const std::vector<Mat4>& palette) {
+        number(mesh);
+        number(uint32_t(palette.size()));
+        out.write(reinterpret_cast<const char*>(palette.data()), std::streamsize(palette.size() * sizeof(Mat4)));
+    }
+    void sample(const Sp01VitaCharacters& cast) {
+        if (!out.is_open()) return;
+        const auto& palette = cast.palette_;
+        if (player.size() != palette.size() || std::memcmp(player.data(), palette.data(), palette.size() * sizeof(Mat4))) {
+            player = palette;
+            write(0, palette);
+            write(1, palette);
+        }
+        const auto row = [&](size_t slot, int mesh, uint64_t serial, const std::vector<Mat4>& matrices) {
+            if (mesh < 0 || !serial || serials[slot] == serial) return;
+            serials[slot] = serial;
+            write(uint32_t(mesh) + 2, matrices);
+        };
+        for (size_t i = 0; i < cast.live_npcs_.size(); ++i)
+            if (cast.live_npcs_[i].visible)
+                row(i, cast.live_npcs_[i].mesh, cast.npc_runtime_[i].skinned_serial, cast.npc_runtime_[i].palette);
+        for (size_t i = 0; i < cast.weapons_.size(); ++i)
+            if (cast.weapons_[i].pose)
+                row(cast.kPlayerWeapon + i, cast.weapons_[i].mesh, cast.weapons_[i].serial, cast.weapons_[i].pose->palette);
+        for (size_t i = 0; i < cast.prop_draws_.size(); ++i)
+            row(cast.kFirstProp + i, cast.prop_draws_[i].mesh, cast.prop_draws_[i].serial, cast.prop_draws_[i].palette);
+    }
+};
+
 // Drive the same pose capture, row selection and skinning as scene_app.
 // Check independently of the cast filters. A missing rig, a hidden flag
 // or a full slot array must not remove the actor from the expected set.
@@ -14,12 +66,28 @@ class RouteDraws {
     std::vector<AliceDrawVertex> arms, legs;
     std::vector<std::vector<AliceDrawVertex>> buffers;
     std::vector<AliceDrawVertex*> outputs;
+    std::ofstream skin;
+    Sp01SkinPoses poses;
     int missing = 0, checked = 0;
+    // One line per drawn row: two builds or layouts agree when the files do.
+    void digest(int frame, int slot, int mesh, const std::vector<AliceDrawVertex>& row, size_t count) {
+        uint64_t hash = 1469598103934665603ull, word;
+        for (const auto *p = reinterpret_cast<const char*>(row.data()), *end = p + count * sizeof(AliceDrawVertex);
+             p != end; p += sizeof word) {
+            std::memcpy(&word, p, sizeof word);
+            hash = (hash ^ word) * 1099511628211ull;
+            hash ^= hash >> 29;
+        }
+        skin << frame << '\t' << slot << '\t' << mesh << '\t' << count << '\t' << hash << '\n';
+    }
 public:
     explicit RouteDraws(const std::string& table) {
         if (!std::getenv("ME_ROUTE_DRAWS")) return;
         out.exceptions(std::ios::failbit | std::ios::badbit);
         out.open(table+".draws.tsv");
+        skin.exceptions(std::ios::failbit | std::ios::badbit);
+        skin.open(table+".skin.tsv");
+        skin << "frame\tslot\tmesh\tvertices\thash\n";
         out << "frame\tzone\tpawn\tx\ty\tz\tslot\tmesh\tserial\tlevel_visible\thidden\tskeletal_mesh\tresult\n";
     }
     bool enabled() const { return out.is_open(); }
@@ -29,6 +97,7 @@ public:
         legs.resize(cast.parts.at(0).vertices.size());
         for (auto size : cast.draw_capacities()) buffers.emplace_back(size);
         for (auto& row : buffers) outputs.push_back(row.data());
+        if (const char* path = std::getenv("ME_ROUTE_POSES")) poses.open(path, cast);
     }
     void sample(Sp01VitaSession& game, int frame) {
         if (!enabled()) return;
@@ -36,6 +105,12 @@ public:
         auto& cast = game.characters();
         if (!cast.skin_multi(arms.data(),legs.data(),outputs.data(),outputs.size()))
             throw std::runtime_error("draw audit failed to skin cast");
+        poses.sample(cast);
+        digest(frame,-2,0,arms,arms.size());
+        digest(frame,-1,0,legs,legs.size());
+        for (size_t i = 0; i < buffers.size(); ++i)
+            if (const int mesh = cast.draw_mesh(i); mesh >= 0)
+                digest(frame,int(i),mesh,buffers[i],cast.npcs[size_t(mesh)].vertices.size());
         PlayerCameraPOV pov;
         std::string why;
         if (!game.player_view(pov,why)) throw std::runtime_error(why);

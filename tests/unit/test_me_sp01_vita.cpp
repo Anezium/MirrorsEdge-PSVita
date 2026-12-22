@@ -2114,7 +2114,7 @@ static void probe_sp01_ai_brushes(MeWorld& scene, Object* player, Object* bot) {
     w.set_bool(bot, "bIgnoreAIPawnBlockingVolumes", ignore);
 }
 
-TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
+static void factory_npcs(SkinLayout layout) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
     if (!data && !stage) return;
@@ -2163,11 +2163,19 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     pad.dt = 1.f / 60;
     for (int i = 0; i < 240; ++i) CHECK(session.tick_pad(pad));
 
+    const bool lines = layout == SkinLayout::Lines;
+    session.characters().skin_layout(layout);
     CHECK(session.load_characters(why));
     if (!why.empty()) return;
     CHECK(session.capture_characters(why));
     if (!why.empty()) return;
     auto& cast = session.characters();
+    for (const auto& mesh : cast.npcs) {
+        CHECK_EQ(mesh.lines.size(), lines ? mesh.vertices.size() : 0u);
+        CHECK_EQ(mesh.skin_stream.size(), lines ? 0u : mesh.vertices.size());
+        CHECK_EQ(mesh.bind_normals.size(), lines ? 0u : 4 * mesh.vertices.size());
+        CHECK(!lines || mesh.unit_normals);
+    }
     auto* bot_class = session.story().scene.world.linker().find_class("TdGame.TdBotPawn");
     auto* helicopter_class = session.story().scene.world.linker().find_class("TdGame.TdVehicle_Helicopter");
     size_t spawned_bots = 0, spawned_helicopters = 0;
@@ -2341,16 +2349,21 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         auto previous = npc_storage;
         for (auto& buffer : npc_storage) std::fill(buffer.begin(), buffer.end(), AliceDrawVertex{});
         CHECK(cast.skin_multi(arms.data(), legs.data(), npc_out.data(), npc_out.size()));
-        size_t changed = 0, vertices = 0;
+        size_t changed = 0, vertices = 0, repeated = 0;
         for (size_t i = 0; i < serial.size(); ++i) {
-            if (serial[i] == cast.npc_skin_serial(i)) continue;
+            if (serial[i] == cast.npc_skin_serial(i)) {
+                if (cast.live_npc(i).visible) repeated += npc_storage[i].size();
+                continue;
+            }
             ++changed;
             ++updates[i];
             vertices += npc_storage[i].size();
         }
         peak = std::max(peak, vertices);
         CHECK(changed <= 3);
-        CHECK_EQ(vertices, cast.last_npc_skin_vertices());
+        // This loop keeps no stream, so every row is written every frame:
+        // copied from the CPU cache, or skinned again when there is none.
+        CHECK_EQ(vertices + (lines ? repeated : 0), cast.last_npc_skin_vertices());
         CHECK(vertices <= 3 * max_vertices);
         for (auto i : squad) {
             const auto& row = cast.live_npc(i);
@@ -2380,7 +2393,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         auto& ptrs = visit & 1 ? other : npc_out;
         CHECK(cast.skin_multi(arms.data(), legs.data(), ptrs.data(), ptrs.size(), &bank));
         CHECK_EQ(cast.last_npc_upload_vertices(), visit < 2 ? uploaded : 0u);
-        CHECK_EQ(cast.last_npc_skin_vertices(), 0u);
+        CHECK_EQ(cast.last_npc_skin_vertices(), lines ? cast.last_npc_upload_vertices() : 0u);
     }
     // Changing the destination or advancing the pose must invalidate
     // stale contents. Compare the copied bytes to a clean CPU output.
@@ -2473,7 +2486,8 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
         CHECK_EQ(cast.last_npc_upload_vertices(), 0u);
         // Change just the weapon destinations, keeping the previous GPU
-        // bank untouched. Filling a second slot must not skin a second time.
+        // bank untouched. The second slot must hold the same bytes, from the
+        // CPU copy with the split layout.
         auto copies = attachments;
         for (size_t j = Cast::kPlayerWeapon + 1; j < Cast::kFirstProp; ++j) {
             std::fill(copies[j].begin(), copies[j].end(), AliceDrawVertex{});
@@ -2481,7 +2495,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         }
         auto next_bank = bank;
         CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &next_bank));
-        CHECK_EQ(cast.last_npc_skin_vertices(), 0u);
+        CHECK_EQ(cast.last_npc_skin_vertices(), lines ? cast.last_npc_upload_vertices() : 0u);
         CHECK(cast.last_npc_upload_vertices() > 0);
         for (size_t j = Cast::kPlayerWeapon + 1; j < Cast::kFirstProp; ++j) {
             const int mesh = cast.draw_mesh(j);
@@ -2841,6 +2855,9 @@ void patrol_weapon_run(const char* data, const char* stage, int hz, int item, co
 }
 
 }  // namespace
+
+TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) { factory_npcs(SkinLayout::Lines); }
+TEST(me_sp01_vita_factory_npcs_skin_from_the_split_layout) { factory_npcs(SkinLayout::Split); }
 
 TEST(me_sp01_patrol_disarm_fire_and_drop) {
     const char* data = std::getenv("ME_SP01_DATA");

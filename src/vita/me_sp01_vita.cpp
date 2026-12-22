@@ -128,100 +128,6 @@ bool pt1_only_map(const std::string& name) {
     return std::find(std::begin(names), std::end(names), name) != std::end(names);
 }
 
-// VSK validates every nonzero influence at load time. The padded normal
-// palette allows the fourth lane to overlap the following column.
-inline float32x4_t rotate_normal(const float* m, float x, float y, float z) {
-    auto n = vaddq_f32(vmulq_n_f32(vld1q_f32(m), x), vmulq_n_f32(vld1q_f32(m + 3), y));
-    return vaddq_f32(n, vmulq_n_f32(vld1q_f32(m + 6), z));
-}
-
-// Keep the SP01 output write-only. In particular, skin directly into
-// the NPC cache so it is still hot when the same lane uploads the chunk.
-void skin_sp01_range(const Sp01SkinSegment& s, size_t begin, size_t end) {
-    const auto& mesh = *s.mesh;
-    const auto& palette = *s.palette;
-    const auto& rot = *s.normals;
-    auto* dst = s.cache ? s.cache : s.out;
-    const size_t count = mesh.vertices.size();
-    if (skin_impl() != SkinImpl::Neon || mesh.skin_stream.size() != count ||
-        mesh.bones.size() != palette.size() || mesh.bind_normals.size() < count * 4 ||
-        rot.size() != palette.size() * 9 + 1) {
-        alice_skin_vertices_range(mesh, palette, rot, dst, begin, end);
-        return;
-    }
-    for (size_t i = begin; i < end; ++i) {
-        const auto& v = mesh.skin_stream[i];
-        const auto* bind = mesh.bind_normals.data() + 4 * i;
-        auto& out = dst[i];
-        const float bx = me_skin::kBindComponents[bind[0]];
-        const float by = me_skin::kBindComponents[bind[1]];
-        const float bz = me_skin::kBindComponents[bind[2]];
-        auto position = vdupq_n_f32(0.f);
-        auto normal = vdupq_n_f32(128.f);
-        if (v.weight[0] == 255 && v.total == 255) {
-            // All Colt vertices and about half the patrol vertices. Both
-            // factors are exactly one. Keep the initial add for signed zero.
-            const auto bone = v.bone[0];
-            position = vaddq_f32(position, skin_transform4(palette[bone], v.pos));
-            normal = vaddq_f32(normal, rotate_normal(rot.data() + 9 * bone, bx, by, bz));
-        } else if (v.total) {
-            int left = v.total;
-#if defined(__GNUC__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-            // Unrolling all four matrix pairs spills NEON registers to the
-            // stack on Cortex-A9. Only two are needed for most blends.
-#pragma GCC unroll 1
-#endif
-            for (int k = 0; k < 4 && left; ++k) {
-                const auto weight = v.weight[k];
-                if (!weight) continue;
-                left -= weight;
-                const auto bone = v.bone[k];
-                const auto p = skin_transform4(palette[bone], v.pos);
-                auto n = rotate_normal(rot.data() + 9 * bone, bx, by, bz);
-                // Position and normal factors round differently.
-                if (weight != v.total)
-                    n = vmulq_n_f32(n, kWeights.weight[weight] * kWeights.recip[v.total]);
-                position = vaddq_f32(position, vmulq_n_f32(p, v.factor[k]));
-                normal = vaddq_f32(normal, n);
-            }
-        } else {
-            out.x = v.pos.x; out.y = v.pos.y; out.z = v.pos.z;
-            out.u = v.u; out.v = v.v;
-            std::memcpy(&out.nx, bind, 3);
-            continue;
-        }
-#if !defined(AMR_NEON_PORTABLE) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-        // Pack the first 16 bytes into one write to the uncached ring.
-        // UVs are raw half bits. Leave reserved and the second UV untouched.
-        const uint32_t uv = v.u | (uint32_t(v.v) << 16);
-        auto head = vsetq_lane_u32(uv, vreinterpretq_u32_f32(position), 3);
-        std::memcpy(static_cast<void*>(&out), &head, sizeof head);
-        const float x = vgetq_lane_f32(normal, 0) - 128.f;
-        const float y = vgetq_lane_f32(normal, 1) - 128.f;
-        const float z = vgetq_lane_f32(normal, 2) - 128.f;
-#else
-        float xyz[4], n[4];
-        vst1q_f32(xyz, position);
-        vst1q_f32(n, normal);
-        out.x = xyz[0]; out.y = xyz[1]; out.z = xyz[2];
-        out.u = v.u; out.v = v.v;
-        const float x = n[0] - 128.f, y = n[1] - 128.f, z = n[2] - 128.f;
-#endif
-        if (x*x + y*y + z*z < .25f * 127.5f * 127.5f * kNormalHeadroom * kNormalHeadroom) {
-            alice_pack_normal(x, y, z, &out.nx, &out.ny, &out.nz);
-        } else {
-#if !defined(AMR_NEON_PORTABLE) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-            const auto bytes = vmovn_u32(vcvtq_u32_f32(normal));
-            out.nx = uint8_t(vget_lane_u16(bytes, 0));
-            out.ny = uint8_t(vget_lane_u16(bytes, 1));
-            out.nz = uint8_t(vget_lane_u16(bytes, 2));
-#else
-            out.nx = uint8_t(n[0]); out.ny = uint8_t(n[1]); out.nz = uint8_t(n[2]);
-#endif
-        }
-    }
-}
-
 // Envelopes in UE units about the animated root (pawn centre for cops).
 // Include the full rotor span, the furthest wing beat and the reach of
 // the handoff animation. The actors themselves still tick when off screen.
@@ -274,13 +180,21 @@ void Sp01SkinBatch::run_lane() {
         while (ticket < base + n) {
             const size_t begin = ticket - base;
             const size_t end = std::min(n, begin + chunk);
-            if (s.palette) skin_sp01_range(s, begin, end);
+            if (s.bones) skin_lines_range(*s.mesh, *s.bones, s.out, begin, end);
+            else if (s.palette)
+                me_skin::skin_split_range(*s.mesh, *s.palette, *s.normals, s.cache ? s.cache : s.out, begin, end);
             if (s.cache)
                 std::memcpy(s.out + begin, s.cache + begin, (end - begin) * sizeof(AliceDrawVertex));
             ticket = next.fetch_add(chunk, std::memory_order_relaxed);
         }
         base += (n + chunk - 1) / chunk * chunk;
     }
+}
+
+void Sp01SkinBatch::run(SkinWorkers& workers, const std::function<void()>* beside) {
+    std::atomic<bool> taken{!beside};
+    const auto once = [&] { if (!taken.exchange(true, std::memory_order_relaxed)) (*beside)(); };
+    workers.run_auxiliary([&] { run_lane(); once(); }, [&] { once(); run_lane(); });
 }
 
 bool chapter_live_flag_present(const std::string& root, const std::string& chapter) {
@@ -570,8 +484,10 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     npc_cursor_ = 0;
     last_npc_skin_vertices_ = 0;
     visible.clear();
-    if (!load_alice_mesh(dir + "/faith-upper.vsk", &upper, &error, BindNormals::Authored) ||
-        !load_alice_mesh(dir + "/faith-lower.vsk", &parts[0], &error, BindNormals::Authored)) return false;
+    const auto load_mesh = [&](const std::string& file, AliceMesh& mesh) {
+        return load_alice_mesh(dir + "/" + file, &mesh, &error, BindNormals::Authored, skin_layout_);
+    };
+    if (!load_mesh("faith-upper.vsk", upper) || !load_mesh("faith-lower.vsk", parts[0])) return false;
 
     struct Spec {
         Sp01NpcMeshKind kind;
@@ -613,7 +529,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         rig.kind = spec.kind;
         rig.mesh_file = spec.mesh;
         rig.anim_file = spec.anim ? spec.anim : "";
-        if (!load_alice_mesh(dir + "/" + spec.mesh, &npcs.back(), &error, BindNormals::Authored)) return false;
+        if (!load_mesh(spec.mesh, npcs.back())) return false;
         if (anim_file &&
             !load_alice_anim(dir + "/" + spec.anim, &rig.anim, &error)) return false;
         rig.has_anim = anim_file;
@@ -649,7 +565,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
             auto* asset = me_weapon_mesh(w, name, local);
             if (!asset || !asset->package || asset->export_index < 0 || !seen.insert(asset).second ||
                 !file_present(me_weapon_file(asset, dir))) continue;
-            if (!load_me_weapon_mesh(w, asset, dir, npcs.emplace_back(), error)) return false;
+            if (!load_me_weapon_mesh(w, asset, dir, npcs.emplace_back(), error, skin_layout_)) return false;
             weapon_assets_.push_back(asset);
         }
     }
@@ -705,7 +621,7 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
         auto entry = files.emplace(file, int(npc_rigs_.size()));
         if (entry.second) {
             AliceMesh cooked;
-            if (!load_alice_mesh(dir + "/" + file, &cooked, &error, BindNormals::Authored)) return false;
+            if (!load_alice_mesh(dir + "/" + file, &cooked, &error, BindNormals::Authored, skin_layout_)) return false;
             NpcRig rig;
             rig.kind = cooked.vertices.size() <= kPropVertices ? Sp01NpcMeshKind::Prop : Sp01NpcMeshKind::Cast;
             rig.mesh_file = file;
@@ -798,7 +714,8 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
             draw.component = prop.component;
             draw.mesh = prop.mesh;
             draw.palette.swap(prop_palette_);
-            me_skin::normal_palette(draw.palette, draw.normals);
+            if (skin_layout_ == SkinLayout::Lines) draw.bones.build(draw.palette);
+            else me_skin::normal_palette(draw.palette, draw.normals);
             draw.serial = ++pose_serial_;
         }
         w.set_float(prop.actor, "LastRenderTime", float(w.time()));
@@ -1100,19 +1017,28 @@ std::vector<size_t> Sp01VitaCharacters::draw_capacities() const {
 
 bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
-                                    NpcSkinSlot* retained, AliceDrawVertex* const* alternate) {
-    last_npc_skin_vertices_ = 0;
+                                    NpcSkinSlot* retained, AliceDrawVertex* const* alternate,
+                                    const std::function<void()>* beside) {
+    last_npc_skin_vertices_ = last_npc_bodies_ = 0;
     last_npc_upload_vertices_ = 0;
     if (!arms || !legs || pose_.empty() || !workers_) return false;
-    palette_.resize(pose_.size());
-    for (size_t i = 0; i < pose_.size(); ++i)
-        palette_[i] = mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
-    me_skin::normal_palette(palette_, normals_);
+    const bool lines = skin_layout_ == SkinLayout::Lines;
+    const auto player_bone = [&](size_t i) {
+        return mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
+    };
+    if (lines) {
+        bones_.build(pose_.size(), player_bone);
+    } else {
+        palette_.resize(pose_.size());
+        for (size_t i = 0; i < pose_.size(); ++i) palette_[i] = player_bone(i);
+        me_skin::normal_palette(palette_, normals_);
+    }
 
     std::array<Sp01SkinSegment, 2 + kMaxDraws> segments;
     size_t count = 0;
-    segments[count++] = {&upper, &palette_, &normals_, arms, nullptr};
-    segments[count++] = {&parts[0], &palette_, &normals_, legs, nullptr};
+    const SkinPalette* const player = lines ? &bones_ : nullptr;
+    segments[count++] = {&upper, &palette_, &normals_, arms, nullptr, player};
+    segments[count++] = {&parts[0], &palette_, &normals_, legs, nullptr, player};
     std::array<NpcRuntime*, kNpcSkinBudget> dirty;
     size_t dirty_count = 0;
     std::array<AliceDrawVertex*, kMaxDraws> streams{};
@@ -1129,29 +1055,43 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         AliceMesh& mesh = npcs[size_t(row.mesh)];
         NpcRuntime& runtime = npc_runtime_[i];
         if (runtime.pose.empty() || runtime.pose_serial == 0) continue;
-        if (runtime.cached.size() != mesh.vertices.size()) {
+        ++last_npc_bodies_;
+        if (!lines && runtime.cached.size() != mesh.vertices.size()) {
             runtime.cached.resize(mesh.vertices.size());
             runtime.skinned_serial = 0;
         }
         const bool update = runtime.selected && runtime.skinned_serial != runtime.pose_serial;
+        if (lines && !update && runtime.bones.bones.size() != mesh.bones.size()) return false;
         auto* out = destination(i, update ? 0 : runtime.skinned_serial);
         if (!out) return false;
         if (retained && !update && runtime.skinned_serial &&
             retained->rows[i].output == out && retained->rows[i].serial == runtime.skinned_serial) continue;
         last_npc_upload_vertices_ += mesh.vertices.size();
+        // Without a CPU copy, a pose that needs another stream is skinned
+        // again from the bones it was first skinned with.
+        if (update || lines) last_npc_skin_vertices_ += mesh.vertices.size();
         if (update) {
-            last_npc_skin_vertices_ += mesh.vertices.size();
-            runtime.palette.resize(mesh.bones.size());
-            if (runtime.component_pose) {
-                for (size_t bone = 0; bone < mesh.bones.size(); ++bone)
-                    runtime.palette[bone] = mat4_mul(row.placement, mat4_mul(mat4_from_xform(runtime.pose[bone]),
-                                                                           mesh.bones[bone].inv_bind));
+            const auto bone_matrix = [&](size_t bone) {
+                return mat4_mul(row.placement, mat4_mul(mat4_from_xform(runtime.pose[bone]), mesh.bones[bone].inv_bind));
+            };
+            if (lines && runtime.component_pose) {
+                runtime.bones.build(mesh.bones.size(), bone_matrix);
             } else {
-                alice_skin_palette(mesh, runtime.pose, row.placement, &runtime.palette);
+                auto& palette = lines ? palette_ : runtime.palette;
+                palette.resize(mesh.bones.size());
+                if (runtime.component_pose)
+                    for (size_t bone = 0; bone < mesh.bones.size(); ++bone) palette[bone] = bone_matrix(bone);
+                else
+                    alice_skin_palette(mesh, runtime.pose, row.placement, &palette);
+                if (lines) runtime.bones.build(palette);
+                else me_skin::normal_palette(palette, runtime.normals);
             }
-            me_skin::normal_palette(runtime.palette, runtime.normals);
-            segments[count++] = {&mesh, &runtime.palette, &runtime.normals, out, runtime.cached.data()};
             dirty[dirty_count++] = &runtime;
+        }
+        if (lines) {
+            segments[count++] = {&mesh, nullptr, nullptr, out, nullptr, &runtime.bones};
+        } else if (update) {
+            segments[count++] = {&mesh, &runtime.palette, &runtime.normals, out, runtime.cached.data()};
         } else {
             segments[count++] = {&mesh, nullptr, nullptr, out, runtime.cached.data()};
         }
@@ -1171,7 +1111,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         // The player gets a fresh pose every frame. Guard weapons can
         // outlive one GPU slot. Only copy from CPU-owned storage.
         AliceDrawVertex* cached = nullptr;
-        if (!alternate && i != kPlayerWeapon && weapon.serial) {
+        if (!lines && !alternate && i != kPlayerWeapon && weapon.serial) {
             auto& cache = weapon_cache_[i - kPlayerWeapon - 1];
             if (cache.serial == weapon.serial) {
                 segments[count++] = {&mesh, nullptr, nullptr, out, cache.vertices.data()};
@@ -1183,7 +1123,8 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         }
         weapon.pose->prepare(mesh);
         last_npc_skin_vertices_ += mesh.vertices.size();
-        segments[count++] = {&mesh, &weapon.pose->palette, &weapon.pose->normals, out, cached};
+        segments[count++] = {&mesh, &weapon.pose->palette, &weapon.pose->normals, out, cached,
+                             lines ? &weapon.pose->bones : nullptr};
     }
     for (size_t i = kFirstProp; i < draws; ++i) {
         const auto& prop = prop_draws_[i - kFirstProp];
@@ -1194,15 +1135,14 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         const auto& mesh = npcs[size_t(prop.mesh)];
         last_npc_skin_vertices_ += mesh.vertices.size();
         last_npc_upload_vertices_ += mesh.vertices.size();
-        segments[count++] = {&mesh, &prop.palette, &prop.normals, out, nullptr};
+        segments[count++] = {&mesh, &prop.palette, &prop.normals, out, nullptr, lines ? &prop.bones : nullptr};
     }
     Sp01SkinBatch batch{segments.data(), count};
-    auto run = [&] { batch.run_lane(); };
-    workers_->run_auxiliary(run, run);
+    batch.run(*workers_, beside);
     for (size_t i = 0; i < dirty_count; ++i) dirty[i]->skinned_serial = dirty[i]->pose_serial;
     // Publish only after both lanes have written the entire row. A
     // retained GPU hit can still refer to an older CPU cache occupant.
-    for (size_t i = kPlayerWeapon + 1; !alternate && i < guns; ++i) {
+    for (size_t i = kPlayerWeapon + 1; !lines && !alternate && i < guns; ++i) {
         const auto& weapon = weapons_[i - kPlayerWeapon];
         if (!weapon.pose || (retained && retained->rows[i].output == streams[i] &&
                              retained->rows[i].serial == weapon.serial)) continue;

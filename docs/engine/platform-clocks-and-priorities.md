@@ -19,7 +19,7 @@ Clocks and priorities have valid ranges that the SDK headers do not explain well
 - Render and skinning threads: priority 0x10000100, the same as the game thread.
 - Loaders, texture reads and save files: 0x10000110, lower. The range for applications is 64 to 191, and
   0x10000100 means 160, so an offset of 0x20 is refused (fca60485).
-- Audio mixing 0x58 and Vorbis decoding 0x60, higher than the game.
+- Audio mixing 0x58 and Vorbis decoding 0x60, higher than the game. Mirror's Edge decodes its music on the mixing thread. [An experiment](perf-audio-mix-below-skin.md) mixes at 0x10000108.
 - Three cores are available. Loaders use the third one (`SCE_KERNEL_CPU_MASK_USER_2`).
 
 ## Why it is safe
