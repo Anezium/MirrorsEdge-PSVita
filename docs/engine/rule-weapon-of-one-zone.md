@@ -3,7 +3,7 @@ title: Bind and load a weapon that only one zone exports
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [b1108e05]
+commits: [b1108e05, pending]
 files: [src/core/animtree.cpp, src/core/animtree.h, src/core/me_sp01.cpp, src/core/me_sp01.h, src/vita/me_characters.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -26,6 +26,9 @@ Three separate faults hid the Remington 870:
   the package frees them before the renderer reads them.
 - `load_weapons` runs at each zone change, between two renderers. It keeps the weapons of `kArmedTemplates`, adds
   those that the factories **of the zone to draw** equip, and frees the others. A weapon in the player's hands stays.
+- A renderer that streams the levels lives through the whole chapter and gets the meshes once. `keep_weapons` then
+  reads every `weapon-*.vsk` of the pack at the first load, and no row moves later. A weapon is known by its package and
+  its export number, not by its object: the object goes away with its level, and another one can take its address.
 - A visible weapon with no cooked mesh gives one `SP01 cast not drawn: ...: no cooked weapon` line.
 - `me_cook_characters --bots` writes the shotgun with the two bodies of the same zone.
 
@@ -44,9 +47,14 @@ port takes it at the same tick.
 - `me_flight_shotgun_is_in_the_hands_of_the_officer` checks the grip and the bones against the PC values.
 - `me_flight_player_takes_and_drops_the_shotgun` checks the hands of the player, then the pickup.
 - `me_flight_shotgun_is_in_memory_only_in_its_zone` goes E6, E7, E8, E7, E4 and counts the weapons.
+- `me_flight_weapons_keep_their_rows_for_one_renderer` reads the weapons in E6, goes to E7, E8, E7 and E4, and finds the
+  same rows each time. In E7 the officer holds the shotgun that was read before its level.
 - `me_flight_weapon_without_a_cooked_mesh_is_reported` expects the line for the FN Minimi.
 
 ## Limits and reuse
+With streaming, the shotgun is in memory in every zone: 148 KB of vertices with its lighter mesh, 23 KB of indices and
+175 KB of texture.
+
 The FN Minimi of the helicopter gunner is still not cooked, so its line is expected when a gunner is in view, and
 `tools/perf_check.py` fails on it. Its mesh is exported at startup, so it needs no binding. What is missing:
 - The cook: 10,748 vertices, one more mesh and its texture.
