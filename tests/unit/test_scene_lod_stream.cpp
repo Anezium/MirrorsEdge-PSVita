@@ -119,7 +119,25 @@ void exercise(bool merge, float extent, bool supplied_centers) {
     SceneLodStream stream, exact;
     CHECK(!exact.reset(f.lods, f.source, centers, opt, exact_gpu.data()+1, f.capacity*sizeof(T)-1));
     CHECK(exact.reset(f.lods, f.source, centers, opt, exact_gpu.data()+1, f.capacity*sizeof(T)));
-    CHECK(stream.reset(f.lods, f.source, centers, opt, gpu.data()+1, f.capacity*sizeof(T)));
+    // Give each slice a distinct base while retaining the original merge group.
+    // The absolute oracle above still selects and packs the same triangles.
+    auto slices = f.lods;
+    for (auto& c : slices.clusters) {
+        auto draw = f.source[c.draw];
+        draw.first_vertex = f.lods.indices[c.first[0]];
+        draw.vertex_count = 65536;
+        c.draw = uint32_t(f.source.size());
+        f.source.push_back(draw);
+    }
+    SceneLods compact;
+    compact.groups = f.lods.groups;
+    compact.exact_groups = f.lods.exact_groups;
+    std::string why;
+    std::vector<uint16_t> words;
+    CHECK(compact_scene_lods(slices, f.source, compact.clusters, words, &why));
+    CHECK(words.size() < f.lods.indices.size()/2);
+    compact.relative.assign(words.begin(), words.end());
+    CHECK(stream.reset(compact, f.source, centers, opt, gpu.data()+1, f.capacity*sizeof(T)));
     CHECK_EQ(stream.capacity_bytes(), f.capacity*sizeof(T));
     constexpr float aspect = 960.f/544.f;
     Camera cam;
@@ -226,7 +244,7 @@ namespace {
 // Compare absolute, oriented triangles per original material. Buckets can
 // leave gaps inside its slice and reorder opaque triangles, never lose them.
 void check_packed(const SceneLods& lods, const SceneLodStream& stream,
-                  const std::vector<uint16_t>& gpu) {
+                  const std::vector<uint16_t>& gpu, const std::vector<SceneDraw>* source = nullptr) {
     using Triangle = std::array<uint32_t, 3>;
     std::vector<std::vector<Triangle>> expected(lods.groups.size());
     std::vector<size_t> capacity(lods.groups.size());
@@ -240,8 +258,15 @@ void check_packed(const SceneLods& lods, const SceneLodStream& stream,
             continue;
         }
         for (uint32_t j = 0; j < c.count[l]; j += 3) {
-            const auto* t = lods.indices.data() + c.first[l] + j;
-            expected[c.group].push_back({t[0], t[1], t[2]});
+            const auto at = c.first[l] + j;
+            if (lods.relative.empty()) {
+                const auto* t = lods.indices.data() + at;
+                expected[c.group].push_back({t[0], t[1], t[2]});
+            } else {
+                const auto* t = lods.relative.data() + at;
+                const auto base = source->at(c.draw).first_vertex;
+                expected[c.group].push_back({base+t[0], base+t[1], base+t[2]});
+            }
         }
     }
     CHECK_EQ(missing, 0u);
@@ -420,7 +445,7 @@ void check_scene_turns(const std::string& path, Camera cam, bool prologue) {
         CHECK(false);
         return;
     }
-    check_packed(lods, stream, gpu);
+    check_packed(lods, stream, gpu, &scene.draws);
 
     constexpr float aspect = 960.f/544.f;
     const float yaw = cam.yaw;
@@ -434,7 +459,7 @@ void check_scene_turns(const std::string& path, Camera cam, bool prologue) {
         cam.yaw = yaw + angle * (3.14159265f/180.f);
         stream.select(cam, 960, aspect, opt.bias);
         exceeded_budget |= stream.upload().bytes > SceneLodStream::kFrameBytes;
-        check_packed(lods, stream, gpu);
+        check_packed(lods, stream, gpu, &scene.draws);
     }
     CHECK(exceeded_budget);
     if (!prologue) {
@@ -449,7 +474,7 @@ void check_scene_turns(const std::string& path, Camera cam, bool prologue) {
         camera_set_view(cam, {-8376.89746f,-3678.71851f,5949.76758f}, {60085,-4193,6}, 90, aspect);
         stream.select(cam, 960, aspect, 1.45f);
         CHECK(stream.upload().bytes < 560u * 1024);
-        check_packed(lods, stream, gpu);
+        check_packed(lods, stream, gpu, &scene.draws);
     }
 }
 

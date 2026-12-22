@@ -40,6 +40,7 @@ struct MeHudState {
     float reaction_ratio = 0.0f;
     bool enemy_targeted = false;
     float save_spin_deg = 0.0f;
+    bool loading = false;  // TdUIScene_LoadIndicator with LoadingLevelMessage
     std::string chapter_id;
 };
 
@@ -99,6 +100,9 @@ public:
     void set_reaction_ratio(float value);
     void set_enemy_targeted(bool value) { state_.enemy_targeted = value; }
     void set_save_spin_deg(float value) { state_.save_spin_deg = value; }
+    // The world stands still for the levels: only the ring of the panel moves.
+    void set_loading(bool on) { state_.loading = on; }
+    void tick_loading(uint32_t elapsed_ms);
     void set_chapter_id(std::string value) {
         state_.chapter_id = std::move(value);
         if (state_.menu == MeHudMenu::Objectives) refresh_menu();
@@ -123,7 +127,7 @@ public:
 
 private:
     struct Catalog {
-        std::array<std::string, 10> labels;
+        std::array<std::string, 11> labels;
         std::array<std::string, 4> challenges;
         ConfigSection tutorial, legacy, feedback, captions;
         ConfigFile voices;

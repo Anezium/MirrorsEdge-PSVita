@@ -2,6 +2,7 @@
 #include "temp_dir.h"
 #include "pkg_builder.h"
 #include "core/async_package_loader.h"
+#include "core/arrival_timing.h"
 #include "core/instance.h"
 #include "core/body_blob.h"
 #include "core/body_blob_cook.h"
@@ -105,6 +106,55 @@ TEST(async_package_field_bodies_cancel_and_resume_names) {
     CHECK(names().str(result.package->exports()[0].name) == "DT_Private_Object");
     CHECK(names().str(result.package->imports().back().name) == "Object");
     CHECK(names().str(result.package->fname()) == "Level");
+}
+
+TEST(async_package_selected_ranges_are_private_and_budgeted) {
+    Fixture f;
+    f.write();
+    AsyncPackageLoader worker(f.dir, "");
+    auto pkg = Package::load_file(f.dir + "/Level.upk", Package::Mode::kStream, nullptr);
+    CHECK(pkg != nullptr);
+    if (!pkg) return;
+    const auto& ex = pkg->exports().front();
+    const auto count = size_t(ex.serial_size);
+    std::vector<uint8_t> expected(count), bytes(count);
+    CHECK(pkg->read_range(ex.serial_offset, expected.data(), count));
+    CHECK(!worker.start_meshes(*pkg, {0}, count));
+    CHECK(worker.start_meshes(*pkg, {0, 0, SIZE_MAX}, count + 256));
+    CHECK(worker.poll_meshes(*pkg, false));
+    {
+        ArrivalTick tick;
+        const auto before = io_counters();
+        CHECK(pkg->read_range(ex.serial_offset, bytes.data(), count));
+        CHECK(bytes == expected);
+        CHECK_EQ(io_delta(before).requests, 0u);
+        CHECK_EQ(tick.finish().card_reads, 0u);
+    }
+    pkg->discard_staged_assets();
+    CHECK(worker.start_meshes(*pkg, {0}, count + 256));
+    worker.cancel("Level");
+    CHECK(!worker.poll_meshes(*pkg, false));
+    CHECK(worker.take("Level").package != nullptr);
+}
+
+// Escape_p names Escape_R1-R2_Slc_Lgts, its file is Escape_R1-R2_Slc_lgts. The
+// streaming cancels with the name of the map.
+TEST(async_package_cancel_frees_the_worker_under_the_name_of_the_map) {
+    Fixture f;
+    f.write();
+    AsyncPackageLoader worker(f.dir, "");
+    const auto path = f.dir + "/Level.upk";
+    auto pkg = Package::load_file(path, Package::Mode::kStream, nullptr);
+    CHECK(pkg != nullptr);
+    if (!pkg) return;
+    CHECK(worker.start_meshes(*pkg, {0}, 1u << 20));
+    worker.cancel("LEVEL");
+    bool started = false;
+    for (int i = 0; i < 2000 && !started; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        started = worker.start_bodies("Next", path);
+    }
+    CHECK(started);
 }
 
 TEST(async_package_owner_names_and_profiling_during_worker_reads) {

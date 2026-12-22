@@ -40,6 +40,7 @@
 #include "vita/render.h"
 #include "vita/scene_texture_stream.h"
 #include "vita/texture_pack.h"
+#include "vita/level_pack.h"
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
@@ -413,13 +414,17 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         std::fflush(file);
     });
 #ifdef ME_AUTO_PLAYER
+    amr::vita::StreamWatch watch;
+    watch.open(AMR_VITA_DATA_ROOT "/flight.watch", file, session);
     std::unique_ptr<amr::vita::VitaRoute> driver;
     if (route_boot) {
         std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
         const auto path = route::read(input);
         if (path.front().name != spec.default_checkpoint) throw std::runtime_error("invalid route start");
         driver = std::make_unique<amr::vita::VitaRoute>(path);
-        driver->observe_actions(session);
+        driver->observe_actions(session, watch);
+    } else if (!watch.markers.empty()) {
+        session.story().set_action_observer([&](amr::Object* op, int pin) { watch.action(session, op, pin); });
     }
 #endif
     session.story().scene.world.filter_static_ticks(!experiments.tick_all);
@@ -432,7 +437,24 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     // A prediction only. The session still decides which renderer to commit.
     const auto* restore = (checkpoint_replay || resume) ? spec.checkpoint(checkpoint) : nullptr;
     const int predicted = restore && (!prologue || restore->zone == 2) ? int(restore->zone) : 0;
-    initial.start(file, session.zone_scene_path(predicted), true);
+    SceIoStat marker{};
+    const std::string pack = boot.root + "/sp01b/levels.vlp";
+    bool streamed = false;
+    if (spec.id == "SP01b" && sceIoGetstat(pack.c_str(), &marker) == 0 &&
+        sceIoGetstat(AMR_VITA_DATA_ROOT "/zones.flag", &marker) < 0) {
+        std::string reason;
+        streamed = amr::vita::levels::use_level_pack(pack, boot.root + "/sp01b", spec.persistent,
+                                                     spec.zones.size(), reason);
+        if (!streamed) report(file, "stream open failed: " + reason + ", using zones");
+    }
+    if (!streamed) {
+        session.story().streaming->set_slice_units(0);
+        initial.start(file, session.zone_scene_path(predicted), true);
+    }
+    if (streamed && sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_sync.flag", &marker) == 0)
+        session.story().streaming->set_slice_units(0);
+    std::fprintf(file, "stream_mode pack=%d sliced=%d indexed_gc=%d\n", int(streamed),
+                 int(session.story().streaming->sliced()), int(!experiments.gc_full));
     if (!session.start(why)) {
         report(file, "SP01 start failed: " + why);
         return false;
@@ -506,8 +528,14 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.me_audio = &session.audio();
     options.me_sp01 = &session;
     amr::vita::SceneTextureStream textures;
-    options.me_textures = &textures;
-    if (!first_view_pending) {
+    if (streamed) {
+        options.level_pack = pack;
+        options.phy_lights = sceIoGetstat(AMR_VITA_DATA_ROOT "/levels_user.flag", &marker) < 0;
+        options.limit_video = !options.phy_lights ||
+            sceIoGetstat(AMR_VITA_DATA_ROOT "/levels_phy.flag", &marker) == 0;
+        if (resume || checkpoint_replay) options.restore_started = packages_start;
+    } else options.me_textures = &textures;
+    if (!streamed && !first_view_pending) {
         options.me_geometry = initial.join(file, "boot", startup_path);
         options.me_prefetch_geometry = [&] { next.start(file, next_path, false); };
         if (!next_path.empty() && next_path != startup_path) {
@@ -594,9 +622,9 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         // read against its actual path before opening any other scene.
         options.me_prefetch_geometry = {};
         if (next.worker && path != next_path) next.join(file, "discard", path);
-        const bool late = !first_view_pending && (!next.worker || next.scene_only);
+        const bool late = !streamed && !first_view_pending && (!next.worker || next.scene_only);
         if (late) next.start(file, path, false, true);
-        options.me_geometry = late ? nullptr : (first_view_pending ? initial : next).join(file, "swap", path);
+        options.me_geometry = (streamed || late) ? nullptr : (first_view_pending ? initial : next).join(file, "swap", path);
         const auto bindings_start = sceKernelGetProcessTimeWide();
         try {
             std::vector<amr::SceneBinding> bindings;

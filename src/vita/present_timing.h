@@ -1,7 +1,84 @@
 #pragma once
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <deque>
 
 namespace amr { namespace vita {
+// Leave time for work outside streaming. The record limit comes from the
+// trial file and stays independent of the previous phase's cost.
+struct ArrivalBudget {
+    unsigned target_us = 1000;
+
+    void sample(unsigned tick_us, unsigned stream_us) {
+        const auto rest = tick_us - std::min(tick_us, stream_us);
+        target_us = std::clamp(30333u - std::min(30333u, rest), 1000u, 18000u);
+    }
+};
+
+// A volume or checkpoint is an observable demand, not proof of a stalled pawn.
+// Match only the first demand to the first visibility of this residency.
+struct LevelDemand {
+    uint64_t request = 0, visible = 0, needed = 0;
+    bool reported = false;
+    bool observe(uint64_t tick, bool requested, bool shown, bool required) {
+        if (!requested && !shown && !required) {
+            *this = {};
+            return false;
+        }
+        if (requested && !request) request = tick;
+        if (shown && !visible) visible = tick;
+        if (required && !needed) needed = tick;
+        if (reported || !needed || !visible) return false;
+        reported = true;
+        return true;
+    }
+    int64_t margin() const { return int64_t(needed) - int64_t(visible); }
+};
+
+// Only the submission owner touches this queue. A new exchange can start
+// before the display callback has returned the previous zone's first frame.
+struct ZoneTimings {
+    struct Window {
+        unsigned first = 0, last = 0, slow50 = 0, slow100 = 0, worst = 0;
+        uint64_t request = 0, longest = 0;
+        int from = 0, to = 0;
+    };
+    std::deque<Window> pending;
+    uint64_t previous = 0;
+
+    void begin(unsigned frame, uint64_t tick) {
+        if (!pending.empty() && !pending.back().last) return;
+        pending.emplace_back();
+        pending.back().first = frame;
+        pending.back().request = tick;
+    }
+    void publish(unsigned frame, int from, int to, uint64_t tick) {
+        if (from == to) return;
+        begin(frame, tick);
+        auto& w = pending.back();
+        w.last = frame;
+        w.from = from;
+        w.to = to;
+    }
+    bool shown(unsigned frame, uint64_t flip, Window& result) {
+        const auto dt = previous && flip > previous ? flip-previous : 0;
+        previous = flip;
+        if (pending.empty() || frame < pending.front().first) return false;
+        auto& w = pending.front();
+        w.slow50 += dt > 50000;
+        w.slow100 += dt > 100000;
+        if (dt > w.longest) {
+            w.longest = dt;
+            w.worst = frame;
+        }
+        if (!w.last || frame < w.last) return false;
+        result = w;
+        pending.pop_front();
+        return true;
+    }
+};
+
 // Single display-callback producer, main-thread consumer. No allocation or file
 // I/O on the presentation thread. Queue pending <=2; drain once per game frame.
 struct PresentSample {

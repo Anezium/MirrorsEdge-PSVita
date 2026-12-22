@@ -1,5 +1,6 @@
 #include "automation/me_route.h"
 #include "me_host_audio.h"
+#include "me_host_display.h"
 #include "me_route_heap.h"
 #include "me_route_draws.h"
 #include "me_route_limit.h"
@@ -120,18 +121,23 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     std::string why;
     if (!game.boot(opt,why)) throw std::runtime_error(why);
     auto& w = game.story().scene.world;
-    watch_actions(report,game,std::getenv("ME_ROUTE_AI_TRACE") ? trace_action : nullptr);
+    StreamWatch watch;
+    watch.open(std::getenv("ME_STREAM_WATCH"), stderr, game);
+    watch_actions(report,game,std::getenv("ME_ROUTE_AI_TRACE") ? trace_action : nullptr, &watch);
     w.filter_static_ticks(true);
     w.report_native_gaps([](const std::string& gap) { std::fprintf(stderr,"%s\n",gap.c_str()); });
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
     if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
+    HostDisplay display;
+    display.open(chapter, stage);
     const bool capture = draws.enabled() || limit.enabled();
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     SkipButton skip;
     int line = -1, move = -1;
     for (int frame = 0; ; ++frame) {
-        if (game.pending_zone_swap()) {
+        if (display.enabled) display.frame(game);
+        else if (game.pending_zone_swap()) {
             int zone = game.target_zone_index();
             if (limit.enabled()) limit.sample(frame,game.active_zone_index(),game.story().active_checkpoint(),zone);
             std::vector<SceneBinding> rows;
@@ -142,10 +148,16 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             if (!game.capture_characters(why)) throw std::runtime_error(why);
             draws.sample(game,frame);
         }
+        if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
+            PadSample idle{};
+            idle.dt = 1.f / 30;
+            if (!game.tick_pad(idle)) throw std::runtime_error("tick stopped while the levels arrive");
+            continue;
+        }
         report.missing_draws = draws.missing_count();
         heap.sample(w,frame,game.active_zone_index());
         auto v = observe(game,player.needs_film());
-        const auto input = player.tick(v);
+        const auto input = watch.drive(game, player, v);
         skip.update(game,input.key);
         auto pad = controls(input);
         limit.sample(frame,game.active_zone_index(),v.checkpoint,-1,player.done());
@@ -165,6 +177,10 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             throw std::runtime_error("tick stopped: " + why);
         }
     }
+    if (std::getenv("AMR_TRACE_ARRIVALS"))
+        for (const auto& line : game.story().streaming->activation_report())
+            if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload "))
+                std::fprintf(stderr, "%s\n", line.c_str());
     if (w.kismet()) for (const auto& cls : w.kismet()->stops())
         for (const auto& reason : cls.second) std::fprintf(stderr,"stop %d %s %s\n",
             reason.second,cls.first.c_str(),reason.first.c_str());

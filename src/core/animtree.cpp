@@ -5966,7 +5966,7 @@ void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& ass
             const auto found = c.meshes.find(object);
             decoded = found != c.meshes.end() && found->second.ok;
         }
-        if (decoded) continue;
+        if (decoded || package.promote_native_asset(i)) continue;
         // A shared package released at startup cannot serve a streamed level's
         // reference later. Report the miss now instead of at first use.
         if (package.released()) {

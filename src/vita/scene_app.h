@@ -77,6 +77,9 @@ struct SceneAppOptions {
     bool* me_sp01_zone_swap = nullptr;
     bool* me_scene_ready = nullptr; // set once everything is loaded, before the first frame
     class SceneTextureStream* me_textures = nullptr;
+    std::string level_pack;
+    bool limit_video = false, phy_lights = true;
+    uint64_t restore_started = 0;
     class ScenePrefetch* me_geometry = nullptr;
     std::string me_next_textures;
     std::function<void()> me_prefetch_geometry;

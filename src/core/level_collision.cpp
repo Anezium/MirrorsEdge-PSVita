@@ -4,6 +4,7 @@
 #include "level_collision.h"
 #include "collision_instanced.h"
 #include "cache_hash.h"
+#include "body_blob.h"
 #include "collision_cook.h"
 #include "collision_revision.h"
 #include "linker.h"
@@ -38,7 +39,9 @@ bool anyray_slow = std::getenv("ME_ANYRAY_SLOW") != nullptr;
 namespace {
 size_t collision_read(void* data, size_t size, size_t count, FILE* file) {
     ArrivalZone read(ArrivalPhase::Read);
-    return std::fread(data, size, count, file);
+    const auto got = std::fread(data, size, count, file);
+    arrival_read(size * got);
+    return got;
 }
 
 uint64_t wall_us() {
@@ -147,9 +150,22 @@ bool LevelCollisionSourceHashes::append_sample(const std::string& index, const s
     return !std::fclose(f) && ok;
 }
 
-bool LevelCollisionSourceHashes::open_samples(const std::string& path) {
+bool LevelCollisionSourceHashes::open_samples(const std::string& path, std::string* revision) {
+    if (revision) revision->clear();
     std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(path.c_str(), "rb"), std::fclose);
     if (!f) return false;
+    // Legacy files start with a hexadecimal fingerprint. Never trust a
+    // matching header alone. Check every row against the compiled revision.
+    const int first = std::fgetc(f.get());
+    if (first == '@') {
+        char header[65];
+        if (std::fread(header, 1, sizeof header, f.get()) != sizeof header || header[64] != '\n')
+            return false;
+        const std::string found(header, 64);
+        if (!hex_text(found)) return false;
+        if (revision) *revision = found;
+        if (found != AMR_COLLISION_REVISION) return false;
+    } else if (first == EOF || std::ungetc(first, f.get()) == EOF) return false;
     decltype(samples_) parsed;
     char record[193];
     for (unsigned i = 0; i <= 1024; ++i) {
@@ -181,33 +197,70 @@ void LevelCollisionSourceHashes::open_me_sources(const std::string& directory, c
     else open_receipt(directory + "/alc3.receipt", pack);
 }
 
-void LevelCollisionSourceHashes::open_me_zones(const std::vector<std::string>& directories,
-                                                const std::string& pack) {
+std::string LevelCollisionSourceHashes::open_me_zones(const std::vector<std::string>& directories,
+                                                       const std::string& pack) {
     *this = {};
-    if (!hex_text(pack)) return;
+    auto problem = [](const std::string& dir, const char* cause, std::string found = {}) {
+        // Old indices have no printable revision. Report the adjacent
+        // body cook separately, without treating it as proof of the index.
+        if (found.empty()) {
+            const auto body = dir + "/plain/Core.amb";
+            std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(body.c_str(), "rb"), std::fclose);
+            char header[blobfmt::kOffPackId];
+            if (f && std::fread(header, 1, sizeof header, f.get()) == sizeof header &&
+                !std::memcmp(header, "AMB1", 4)) {
+                const std::string revision(header + blobfmt::kOffRevision, 64);
+                if (hex_text(revision)) found = revision + " (Core.amb)";
+            }
+        }
+        return "alc3.sources " + dir + " " + cause + " expected=" AMR_COLLISION_REVISION
+               " found=" + (found.empty() ? "unknown" : found) + " slow reads";
+    };
+    if (!hex_text(pack)) return problem(directories.empty() ? "." : directories.front(), "invalid pack id");
     FileVersion ignored{};
-    std::string receipt_dir;
+    std::string receipt_dir, warning;
     decltype(samples_) merged;
     for (const auto& dir : directories) {
         if (dir.empty()) continue;
-        if (file_version(dir + "/alc3.strict", ignored)) return;
+        if (file_version(dir + "/alc3.strict", ignored)) return problem(dir, "strict");
         if (receipt_dir.empty() && file_version(dir + "/alc3.receipt", ignored))
             receipt_dir = dir;
         const auto path = dir + "/alc3.sources";
-        if (!file_version(path, ignored)) continue;
+        if (!file_version(path, ignored)) {
+            if (warning.empty()) warning = problem(dir, "missing");
+            continue;
+        }
         // Never publish a partial index or fall back to a receipt after a
         // corrupt, stale or conflicting record in any participating zone.
         LevelCollisionSourceHashes zone;
-        if (!zone.open_samples(path)) return;
+        std::string revision;
+        if (!zone.open_samples(path, &revision)) return problem(dir, "invalid or stale", revision);
         merged.merge(zone.samples_);
-        if (merged.size() > 1024) return;
-        // Only duplicate fingerprints remain in zone after the node transfer.
+        if (merged.size() > 1024) return problem(dir, "too many samples", revision);
         for (const auto& row : zone.samples_)
-            if (merged.at(row.first) != row.second) return;
+            if (merged.at(row.first) != row.second) return problem(dir, "conflict", revision);
     }
     if (!merged.empty()) samples_ = std::move(merged);
     else if (!receipt_dir.empty())
         open_receipt(receipt_dir + "/alc3.receipt", read_pack_stamp(receipt_dir + "/plain/me-boot.id"));
+    return warning;
+}
+
+void PrivateCollision::sample_source(const Package& package) {
+    path = package.source_path();
+    const auto& original = package.source_version();
+    uint64_t bytes = 0;
+    FileVersion before{};
+    if (original == FileVersion{} || !file_version(path, before) || before != original ||
+        !fingerprint(path, original[0], sample, bytes) || !file_version(path, version) || version != before)
+        sample.clear();
+}
+
+void LevelCollisionSourceHashes::remember_sample(const std::string& path, const Version& version,
+                                                 const std::string& sample) {
+    if (sample.empty()) return;
+    auto match = samples_.find(sample);
+    if (match != samples_.end()) entries_[sha_text(path)] = {version, match->second, false, true};
 }
 
 bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, Sha256Digest* digest,
@@ -256,7 +309,9 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
     auto snapshot=[&](FileVersion& v){return sceIoGetstatByFd(fd,&info)>=0 && version_of(info,v);};
     auto read=[&](uint8_t* b, size_t n){
         ArrivalZone io_read(ArrivalPhase::Read);
-        return int64_t(sceIoRead(fd,b,n));
+        const auto count = sceIoRead(fd,b,n);
+        if (count > 0) arrival_read(size_t(count));
+        return int64_t(count);
     };
 #else
     auto* file=std::fopen(path.c_str(),"rb");
@@ -561,6 +616,42 @@ bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key) 
             return false;
     }
     return true;
+}
+
+bool PrivateCollision::prepare(const std::string& file, size_t& budget) {
+    std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(file.c_str(), "rb"), std::fclose);
+    uint8_t h[header_size];
+    if (!f || collision_read(h, 1, sizeof h, f.get()) != sizeof h || std::memcmp(h, "ALC3", 4) ||
+        !alc3::valid_version(3, u32(h + 4))) return false;
+    const auto bytes = u32(h + 8), keys = u32(h + 12);
+    const auto resident = uint64_t(bytes) + uint64_t(u32(h + 24))*CollisionGeometry::native_group_size();
+    const auto scratch = uint64_t(u32(h + 136))*4 + (uint64_t(u32(h + 20))+7)/8 + 8192;
+    if (!keys || keys > 2*1024*1024 || sizeof h + keys > bytes ||
+        resident + scratch + 2*keys + 65536 > budget) return false;
+    const size_t capacity = size_t(resident) + alignof(std::max_align_t);
+    auto data = std::make_unique<uint8_t[]>(capacity);
+    std::memcpy(data.get(), h, sizeof h);
+    for (size_t i = sizeof h; i < bytes;) {
+        const auto n = std::min<size_t>(bytes - i, 64*1024);
+        if (collision_read(data.get() + i, 1, n, f.get()) != n) return false;
+        i += n;
+    }
+    if (std::fgetc(f.get()) != EOF || std::ferror(f.get())) return false;
+    key.assign(data.get() + sizeof h, data.get() + sizeof h + keys);
+    auto image = std::make_unique<CollisionGeometry>();
+    std::string error;
+    if (!image->prepare_level_cooked(file, key, &error, nullptr, std::move(data), bytes, capacity, 3))
+        return false;
+    budget -= capacity + keys + 65536;
+    geometry = std::move(image);
+    return true;
+}
+
+std::unique_ptr<CollisionGeometry> PrivateCollision::bind(Linker& lk, const LevelCollisionIdentity& id) {
+    auto image = std::move(geometry);
+    if (!image || key != id.key || !image->bind_level_cooked(lk, id.sources, nullptr)) return {};
+    bound = true;
+    return image;
 }
 
 bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,

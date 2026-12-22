@@ -66,6 +66,34 @@ TEST(streaming_arrival_accounts_nested_reads_once_and_restores_owner) {
     CHECK(!arrival_timing);
 }
 
+TEST(streaming_owner_excludes_gaps_and_other_levels) {
+    ArrivalProfile arrival;
+    ArrivalTiming a(5);
+    a.enter(ArrivalPhase::Read, 5);
+    auto b = a;
+    b.enter(ArrivalPhase::Other, 20);
+    b.card_bytes = 40;
+    b.card_reads = 1;
+    arrival.add("first", a, b);
+    b.enter(ArrivalPhase::Link, 1000);
+    auto c = b;
+    c.enter(ArrivalPhase::Other, 1007);
+    arrival.add("second", b, c);
+    CHECK_EQ(arrival.sum.total(), 22u);
+    CHECK_EQ(arrival.sum[ArrivalPhase::Read], 15u);
+    CHECK_EQ(arrival.sum[ArrivalPhase::Link], 7u);
+    CHECK_EQ(arrival.sum.card_bytes, 40u);
+    CHECK_EQ(arrival.longest, 15u);
+    CHECK(std::string(arrival.label) == "first");
+    ArrivalProfile departure;
+    {
+        ArrivalBlock block(departure, "clear", ArrivalPhase::Unload);
+        arrival_read(7);
+    }
+    CHECK(!arrival_timing && departure.sum.card_bytes == 7 && departure.sum.card_reads == 1);
+    CHECK_EQ(arrival.sum.card_reads, 1u);
+}
+
 TEST(streaming_departures_follow_descriptor_visits) {
     StreamingState state;
     StreamVisits drops;

@@ -31,6 +31,7 @@
 #include "linker.h"
 #include "level_stream_gate.h"
 #include "async_package_loader.h"
+#include "arrival_timing.h"
 #include "vm.h"
 #include "checkpoint_store.h"
 
@@ -154,6 +155,8 @@ public:
     void begin_tick();
     bool eligible() const { return eligible_; }
     void consume();
+    // A flush visits the levels without the stride (GOG 0x00b8bb10, flag 0x01ffbca8).
+    void skip_wait() { wait_ = 0; }
     void select(std::vector<Action>& plan);
     bool visit(bool unload, bool ready);
     unsigned counter() const { return counter_; }
@@ -254,6 +257,8 @@ public:
     void set_arrival_hooks(ArrivalHooks hooks) { arrivals_ = std::move(hooks); }
     // Zero retains the synchronous story transaction, including checkpoint setup.
     void set_slice_units(unsigned units) { slice_units_ = units; }
+    unsigned slice_units() const { return slice_units_; }
+    void set_slice_time(unsigned microseconds) { slice_us_ = microseconds; }
     bool sliced() const { return slice_units_ && arrivals_.prepare && stock_kismet_actions_; }
     // Bind the display's chapter gate before the first live demand. A host
     // without scenery uses the same protocol with immediate display readiness.
@@ -262,6 +267,15 @@ public:
     // The display may have speculative requests in the same chapter gate.
     bool owns_display_ticket(LevelStreamGate::Ticket ticket) const;
     void set_package_files(const std::map<std::string, std::string>& files);
+    void add_collision_files(const std::string& level, AsyncPackageLoader::CollisionFiles paths) {
+        collision_files_.emplace(level, std::move(paths));
+    }
+    // A hint does not create a request, a ticket or a loaded level.
+    bool prepare_after(const std::string& visible, const std::string& target, bool paced = false);
+    void set_preparation_units(unsigned units) { preparation_units_ = units; }
+    bool preparing() const { return bool(ahead_); }
+    bool prepared() const;
+    std::shared_ptr<PrivateCollision> take_collision(const std::string& name);
     bool visit_stream_action(bool unload, bool ready);
     // Runs once for the levels that left together, after their collection and
     // before the next arrival is read: the game can free what only they used.
@@ -308,6 +322,27 @@ public:
     const std::vector<std::string>& checkpoint_startup_levels() const { return startup_levels_; }
     void end_checkpoint_restore(const std::vector<CheckpointLevelState>& requests);
     void flush_checkpoint();
+    // A flush that script asks for while levels arrive in slices. The PC does
+    // it between two world ticks and blocks. The owner of the session gives
+    // the same result: it leaves the world alone and calls flush_step once per
+    // frame until nothing is left to load, show or hide.
+    void request_flush() { flush_pending_ = true; }
+    void end_flush() { flush_pending_ = false; }
+    bool flush_pending() const { return flush_pending_; }
+    bool settled() const;
+    void flush_step();
+    // While it lives, a tick answers the requests of these levels only. The
+    // other requests stay, and go on in slices afterwards.
+    class Only {
+    public:
+        Only(Streaming& stream, const std::vector<std::string>& levels) : stream_(stream) { stream.only_ = &levels; }
+        ~Only() { stream_.only_ = nullptr; }
+        Only(const Only&) = delete;
+        Only& operator=(const Only&) = delete;
+
+    private:
+        Streaming& stream_;
+    };
     // Discard the previous route's requests before computing a new restore set.
     void settle_for_restore();
 
@@ -323,6 +358,7 @@ public:
     std::vector<Coverage> coverage_at(const Vec3& point) const;
     void record_arrival(int frame, const struct ArrivalTiming& timing);
     std::vector<std::string> activation_report() const;
+    void set_owner_log(void (*log)(const char*)) { owner_log_ = log; }
     void record_publication(const std::string& detail) { package_diagnostics_.push_back(detail); }
     void print_summary() const;
     const std::vector<std::string>& log() const { return log_; }
@@ -341,19 +377,27 @@ private:
         std::unique_ptr<Package> package;
     };
     ArrivalHooks arrivals_;
-    unsigned slice_units_ = 0;
+    unsigned slice_units_ = 0, slice_us_ = 0;
     StreamVisits visits_;
     struct Slice;
-    std::unique_ptr<Slice> slice_;
+    std::unique_ptr<Slice> slice_, ahead_;
+    struct Hint { size_t trigger, target; bool paced, attempted = false; };
+    std::vector<Hint> hints_;
+    unsigned preparation_units_ = 128;
+    void discard_preparation(const char* reason);
+    bool can_admit(const Slice& job) const;
+    void prepare_next();
+    void advance_private(Slice& job, unsigned& units, uint64_t deadline);
     LevelStreamGate host_gate_;
     LevelStreamGate* gate_ = &host_gate_;
     std::map<std::string, std::string, AsciiCaseInsensitiveLess> files_;
+    std::map<std::string, AsyncPackageLoader::CollisionFiles, AsciiCaseInsensitiveLess> collision_files_;
     std::map<size_t, LevelStreamGate::Ticket> resident_;
     void cancel_slice();
-    void update_slice(std::vector<StreamingState::Action>& actions);
+    void update_slice(std::vector<StreamingState::Action>& actions, bool held);
     void transfer_slice();
     void track_transfer(bool layouts_changed);
-    void publish_slice(unsigned remaining);
+    void publish_slice(unsigned remaining, uint64_t deadline = 0);
     void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
 
     std::function<void()> unloaded_;
@@ -370,6 +414,8 @@ private:
     bool apply_request(const std::string& name, bool visible, bool count);
     void release_arrivals();
     bool updating_ = false, draining_ = false, aborted_ = false;
+    bool flush_pending_ = false;
+    const std::vector<std::string>* only_ = nullptr;
     bool cancelled_ = false, committing_ = false;
     size_t stage_arrivals(const std::vector<StreamingState::Action>& actions, size_t first);
     void advance_arrivals(bool drain);
@@ -450,6 +496,9 @@ private:
     struct ActivationSample { int frame; uint64_t us; bool work; };
     std::vector<ActivationSample> activation_us_;
     std::vector<std::string> package_diagnostics_;
+    void (*owner_log_)(const char*) = nullptr;
+    std::map<size_t, ArrivalProfile> departures_;
+    void report_owner(const char* event, size_t index, const ArrivalProfile& profile);
     uint64_t activation_work_ = 0;
     const NativeRetention* retention_ = nullptr; // Scenario owns it.
     bool release_packages_ = false;

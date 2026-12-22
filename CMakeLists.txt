@@ -218,7 +218,7 @@ if(AMR_VITA)
     endif()
     target_sources(me_vita PRIVATE src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp src/vita/audio_out.cpp)
     target_sources(me_vita PRIVATE src/vita/alice_file.cpp src/vita/me_characters.cpp)
-    target_sources(me_vita PRIVATE src/vita/me_sp01_vita.cpp src/vita/texture_pack.cpp
+    target_sources(me_vita PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/me_sp01_vita.cpp src/vita/texture_pack.cpp
       src/vita/scene_texture_stream.cpp)
     target_compile_definitions(amr_core PUBLIC ME_VITA=1)
     target_compile_options(amr_core PRIVATE -ffunction-sections -fdata-sections)
@@ -774,10 +774,12 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_transfer.cpp)
   add_test(NAME test_me_transfer COMMAND amr_unit_tests me_transfer_)
   add_executable(me_auto_player tools/me_auto_player.cpp tools/me_route_limit.cpp src/vita/me_audio_bridge.cpp
+    src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
     src/vita/camera.cpp src/vita/npc_cull.cpp)
   target_link_libraries(me_auto_player PRIVATE amr_core amr_skin Threads::Threads)
   add_executable(me_pad_bench EXCLUDE_FROM_ALL tools/me_pad_bench.cpp src/vita/me_audio_bridge.cpp
+    src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
     src/vita/camera.cpp src/vita/npc_cull.cpp)
   target_link_libraries(me_pad_bench PRIVATE amr_core amr_skin Threads::Threads)
@@ -896,6 +898,11 @@ if(AMR_VITA)
   set_source_files_properties(src/vita/scene_lod_stream.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 else()
   add_executable(amr_scene_lod_build tools/scene_lod_build.cpp src/vita/scene_lod.cpp src/vita/scene_file.cpp src/vita/camera.cpp third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp)
+  add_executable(me_stream_cook tools/me_stream_cook.cpp src/vita/scene_lod.cpp src/vita/scene_file.cpp src/vita/camera.cpp third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp)
+  add_executable(me_stream_pack tools/me_stream_pack.cpp src/vita/level_pack.cpp
+    src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/scene_lod.cpp src/vita/camera.cpp src/vita/scene_batch.cpp)
+  target_link_libraries(me_stream_pack PRIVATE amr_core)
+  target_link_libraries(me_stream_cook PRIVATE amr_core)
   target_link_libraries(amr_scene_lod_build amr_core)
   add_executable(me_sp01_cook tools/me_sp01_cook.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp)
   target_link_libraries(me_sp01_cook PRIVATE amr_core)
@@ -905,7 +912,7 @@ else()
   add_executable(me_path_view tools/me_path_view.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/camera.cpp)
   target_link_libraries(me_path_view PRIVATE amr_core)
   target_sources(amr_unit_tests PRIVATE src/vita/texture_pack.cpp tests/unit/test_me_texture_pack.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
+  target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
     tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp

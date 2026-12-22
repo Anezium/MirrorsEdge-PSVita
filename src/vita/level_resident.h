@@ -1,0 +1,148 @@
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#ifndef __vita__
+#include <thread>
+#endif
+
+#include "core/level_stream_gate.h"
+#include "vita/level_pack.h"
+#include "vita/scene_lod_stream.h"
+
+namespace amr::vita::levels {
+
+using Log = void (*)(const char*);
+enum class Memory { Video, Contiguous, User };
+inline size_t level_video_limit(size_t available, size_t cap) {
+    return std::min(cap, available > MiB ? available - MiB : size_t(0));
+}
+
+struct Block {
+    unsigned pool, start, bytes;
+    Memory memory;
+    uint8_t* base = nullptr;
+    int id = -1;
+    unsigned reserved() const {
+        const unsigned alignment = memory == Memory::Video ? MiB/4 :
+                                   memory == Memory::Contiguous ? MiB : 4096;
+        return (bytes + alignment-1) & ~(alignment-1);
+    }
+};
+
+// One physical allocation per segment. A page is never split between banks.
+// Host tests inject allocation failure and count allocations after boot.
+struct Allocator {
+    virtual ~Allocator() = default;
+    virtual bool take(Block& block) = 0;
+    virtual void give(Block& block) = 0;
+};
+
+class Pools {
+public:
+    explicit Pools(Allocator& allocator) : allocator_(allocator) {}
+    Pools(const Pools&) = delete;
+    ~Pools();
+    bool init(const Header& sizes, size_t video_limit, bool phy_lights, Log log);
+    bool claim(unsigned pool, Span s);
+    bool claim_free(unsigned pool, Span& s);
+    void release(unsigned pool, Span s);
+    uint8_t* address(unsigned pool, Span s) const;
+    size_t largest(unsigned pool) const;
+    size_t used(unsigned pool) const;
+    Memory placement(unsigned pool, Span s) const;
+    const auto& blocks() const { return blocks_; }
+
+private:
+    bool allocate(unsigned pool, uint32_t first, uint32_t bytes, Memory memory);
+    const Block* find(unsigned pool, Span s) const;
+    Allocator& allocator_;
+    std::vector<Block> blocks_;
+    std::map<uint32_t, uint32_t> occupied_[PoolCount];
+};
+
+struct Chunk {
+    SceneData scene;
+    SceneLodStream stream;
+    uint32_t level = 0;
+    Span vertices, indices, lod;  // Actual claims. The on-disk directory keeps the preferred ranges.
+    LevelStreamGate::Ticket ticket = 0;
+    bool complete = false, published = false, visible = false;
+    bool game_owned = false;
+    int material = 0, binding = 0, light = 0;
+};
+
+// Only the game owner edits the directory, residency and publication state.
+// The one reader owns a pending chunk until joined. It writes exclusively
+// into preclaimed ranges and never dereferences game or graphics objects.
+class Resident {
+public:
+    using Names = std::vector<std::string>;
+    using Requests = std::vector<std::pair<std::string, LevelStreamGate::Ticket>>;
+    using Retire = std::function<void()>;
+    explicit Resident(Allocator& allocator) : pools_(allocator) {}
+    ~Resident();
+    bool open(const std::string& path, size_t video_limit, bool phy_lights,
+              const SceneLodOptions& options, Log log, std::string& why);
+    // Call after the render owner has joined. retire() fences submitted GPU
+    // work before any published range can be released or overwritten.
+    bool update(const Names& visible, const Names& ahead, const Retire& retire, std::string& why,
+                const Requests& requests = {});
+    void clear(const Retire& retire);
+    void assemble(SceneData& scene, std::vector<unsigned>& textures);
+    void select(const Camera& camera, float pixels, float aspect, float bias);
+    void upload(std::vector<SceneDraw>& draws, std::vector<float>& centers);
+    const auto& visible() const { return visible_; }
+    const auto& directory() const { return dir_; }
+    const auto& pools() const { return pools_; }
+    uint8_t* image_data(unsigned id) const {
+        return pools_.address(dir_.images[id].light ? Light : Texture, image_spans_[id]);
+    }
+    size_t generation() const { return generation_; }
+    size_t reads() const { return reads_; }
+    bool pending() const { return job_ != nullptr; }
+    bool completed() const { return job_ && done_.load(); }
+    LevelStreamGate& gate() { return chapter_ ? *chapter_ : local_; }
+    std::shared_ptr<LevelStreamGate> share_gate() {
+        if (!chapter_) chapter_ = std::make_shared<LevelStreamGate>();
+        return chapter_;
+    }
+
+private:
+    Directory dir_;
+    Pools pools_;
+    std::string path_, read_error_;
+    SceneLodOptions options_;
+    Log log_ = nullptr;
+    // Boot loads and guesses have no game owner. Their publication must
+    // never satisfy a later game request for the same package.
+    LevelStreamGate local_;
+    std::shared_ptr<LevelStreamGate> chapter_;
+    std::vector<std::unique_ptr<Chunk>> chunks_;
+    std::vector<Chunk*> visible_;
+    std::vector<unsigned> refs_, fresh_;
+    std::vector<uint8_t> failed_;  // predictions not to read again until they are demanded or dropped
+    std::vector<Span> image_spans_;  // One claim per shared image until its last owner leaves.
+    std::map<std::string, unsigned> by_name_;
+    size_t generation_ = 0, reads_ = 0;
+    Chunk* job_ = nullptr;
+    std::atomic<bool> cancel_{false}, done_{false};
+#ifdef __vita__
+    int worker_ = -1;
+    static int entry(unsigned, void*);
+#else
+    std::thread worker_;
+#endif
+    bool start(unsigned i, std::string& why, LevelStreamGate::Ticket request = 0, bool fallback = false);
+    bool join(bool cancel, std::string& why);
+    void remove(unsigned i);
+    bool share_memory(unsigned a, unsigned b) const;
+    void work();
+    bool load(Chunk& chunk);
+};
+
+} // namespace amr::vita::levels

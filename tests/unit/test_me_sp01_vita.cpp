@@ -1,4 +1,6 @@
 #include "core/perf.h"
+#include "vita/scene_batch.h"
+#include "../../tools/me_host_display.h"
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -513,6 +515,19 @@ TEST(me_sp01_vita_collision_zone_sources_fail_closed) {
     CHECK_EQ(hash().package_bytes, 6u);
     std::ofstream(b + "/alc3.sources") << "truncated";
     CHECK_EQ(hash().package_bytes, 6u);
+    LevelCollisionSourceHashes check;
+    const auto index = b + "/alc3.sources";
+    std::ofstream(index) << "@" << other << "\n";
+    CHECK(LevelCollisionSourceHashes::append_sample(index, source, full));
+    const auto warning = check.open_me_zones({a, b}, pack);
+    CHECK(warning.find("expected=") != std::string::npos);
+    CHECK(warning.find("found=" + other) != std::string::npos);
+    CHECK(warning.find("slow reads") != std::string::npos);
+    CHECK_EQ(hash().package_bytes, 6u);
+    std::ofstream(index) << "@" << body_blob_revision() << "\n";
+    CHECK(LevelCollisionSourceHashes::append_sample(index, source, full));
+    CHECK(check.open_me_zones({a, b}, pack).empty());
+    CHECK_EQ(hash().sample_hits, 1u);
 }
 
 TEST(me_sp01_vita_collision_variant_key) {
@@ -568,6 +583,7 @@ TEST(me_sp01_vita_flight_office) {
             std::ifstream original(cook / "alc3.sources");
             std::unordered_set<std::string> expected;
             for (std::string row; std::getline(original, row); ) {
+                if (row.size() == 65 && row.front() == '@') continue;
                 if (row.size() != 192) throw std::runtime_error("Malformed Flight source record");
                 expected.insert(row.substr(64, 64));
             }
@@ -856,7 +872,10 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         auto& story = session.story();
         auto& w = story.scene.world;
         auto& lk = w.linker();
+        HostDisplay display;
+        display.open("SP01b", stage);
         auto swap = [&](int zone, size_t count) {
+            display.frame(session, false);
             CHECK(session.pending_zone_swap() && session.target_zone_index() == zone);
             std::vector<SceneBinding> rows;
             if (!load_scene_bindings(session.zone_scene_path(zone), &rows, &why))
@@ -874,6 +893,7 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
             PlayerCameraPOV view;
             if (!session.tick_pad(idle) || !session.player_view(view, why))
                 throw std::runtime_error(story.active_checkpoint() + ": " + why);
+            display.frame(session, false);
         };
         const auto before = body_blob_counters();
         if (!session.resume_checkpoint(direct ? "Office_AfterCS" : "Office", why))
@@ -1965,7 +1985,7 @@ TEST(me_sp01_live_me_streaming_order_and_shared_collision) {
     SceneLods lods;
     CHECK(pending.take(path, false, scene, lods));
     CHECK_EQ(scene.bindings.size(), bindings.size());
-    CHECK(!lods.indices.empty() && !lods.clusters.empty());
+    CHECK((!lods.indices.empty() || !lods.relative.empty()) && !lods.clusters.empty());
     CHECK(!session.pending_zone_swap());
     CHECK(story.scene.collision.level("Edge_Pt1-Pt2_Slc") == bridge);
     CHECK(story.scene.volumes.level("Edge_Pt1-Pt2_Slc") == volumes);
@@ -2907,6 +2927,74 @@ void flight_at(Sp01VitaSession& session, const char* data, const char* stage, co
     take_zone_swap(session, point);
 }
 
+// Replay the same camera from the ordinary loose sidecars. Verify the final
+// draw list after offset remapping and the exact GPU-visible index slices.
+void check_display_draws(const HostDisplay& display, const char* root) {
+    amr::CacheHash expected, observed;
+    const auto& d = display.resident;
+    size_t cursor = 0, budget = SceneLodStream::kFrameBytes;
+    for (auto* chunk : d.visible()) {
+        const auto& l = d.directory().levels[chunk->level];
+        const std::string file = std::string(root) + "/" + l.name + ".vsc";
+        SceneData scene;
+        SceneLods lod;
+        std::string why;
+        if (!load_scene_file(file, &scene, &why) ||
+            !load_scene_lods(file + ".vsl", file, scene, &lod, &why)) throw std::runtime_error(why);
+        std::vector<float> centers;
+        for (auto& draw : scene.draws) {
+            double x = 0, y = 0, z = 0;
+            for (size_t j = 0; j < draw.vertex_count; ++j) {
+                const auto& v = scene.vertices[draw.first_vertex + j];
+                x += v.x;
+                y += v.y;
+                z += v.z;
+            }
+            for (double value : {x,y,z}) centers.push_back(float(value/draw.vertex_count));
+        }
+        SceneLodStream reference;
+        std::vector<uint16_t> indices(scene.indices.size());
+        CHECK(reference.reset(lod, scene.draws, &centers, display.options, indices.data(), 2*indices.size()));
+        reference.select(display.camera, 960, 960.f/544, 1.45f);
+        budget -= std::min(budget, reference.upload(budget).bytes);
+        CHECK(reference.selection() == chunk->stream.selection());
+        CHECK(reference.centers() == chunk->stream.centers());
+        SceneData mapped;
+        if (!batch_irradiance_scene(std::move(scene), &mapped, &why, true)) throw std::runtime_error(why);
+        const auto* vertex = d.pools().address(levels::Vertex, chunk->vertices);
+        const auto* gpu = d.pools().address(levels::Index, chunk->indices);
+        for (auto draw : reference.draws()) {
+            auto actual = display.draws().at(cursor++);
+            CHECK_EQ(actual.index_count, draw.index_count);
+            const auto base = actual.first_vertex - chunk->vertices.start/sizeof(SceneVertex);
+            for (unsigned j = 0; j < draw.index_count; ++j) {
+                const auto at = draw.first_index+j;
+                const auto& ref = mapped.vertices[draw.first_vertex+indices.at(at)];
+                uint16_t index;
+                std::memcpy(&index, gpu+2*at, sizeof index);
+                if (base+index >= chunk->vertices.bytes/sizeof ref ||
+                    std::memcmp(&ref, vertex+(base+index)*sizeof ref, sizeof ref))
+                    throw std::runtime_error("submitted corner mismatch " + file);
+                expected.update(&ref, sizeof ref);
+                observed.update(vertex+(base+index)*sizeof ref, sizeof ref);
+            }
+            draw.first_index += chunk->indices.start/2;
+            // Welding changes only the physical vertex addresses and counts.
+            actual.first_vertex = draw.first_vertex;
+            actual.vertex_count = draw.vertex_count;
+            if (draw.binding_index >= 0) draw.binding_index += chunk->binding;
+            if (draw.material_index >= 0) draw.material_index += chunk->material;
+            if (draw.lightmap_index >= 0) draw.lightmap_index += chunk->light;
+            CHECK(!std::memcmp(&actual, &draw, sizeof draw));
+            expected.update(&draw, sizeof draw);
+            observed.update(&actual, sizeof actual);
+        }
+    }
+    CHECK(cursor == display.draws().size());
+    CHECK(expected.digest() == observed.digest());
+    std::printf("    display_hash %zu %016llx\n", cursor, (unsigned long long)observed.digest());
+}
+
 void idle_tick(Sp01VitaSession& session, int tick) {
     PadSample idle{};
     idle.dt = 1.f / 30;
@@ -3289,6 +3377,25 @@ TEST(me_flight_every_checkpoint_lives_a_minute) {
         Sp01VitaSession session;
         flight_at(session, data, stage, point.name);
         CHECK_EQ(session.active_zone_index(), int(point.zone));
+        HostDisplay display;
+        display.open("SP01b", std::getenv("ME_FLIGHT_STAGE"));
+        if (display.enabled) {
+            CHECK(display.frame(session));
+            if (const auto* chunks = std::getenv("ME_LEVEL_CHUNKS")) check_display_draws(display, chunks);
+            std::printf("    %s: %zu submitted draws\n", point.name.c_str(), display.draws().size());
+            const auto& zone = campaign::chapter_for_id("SP01b")->zones[point.zone];
+            for (const auto& level : display.resident.directory().levels) {
+                if (!level.vertices.bytes) continue;
+                bool expected = std::find(zone.begin(), zone.end(), level.name) != zone.end();
+                const auto& visible = display.resident.visible();
+                bool present = std::any_of(visible.begin(), visible.end(), [&](const auto* c) {
+                    return &display.resident.directory().levels[c->level] == &level;
+                });
+                if (present != expected) std::printf("    %s: %s visibility %d expected %d\n",
+                    point.name.c_str(), level.name, present, expected);
+                CHECK(present == expected);
+            }
+        }
         for (int tick = 0; tick < 60 * 30; ++tick) idle_tick(session, tick);
         std::printf("    %s: ok\n", point.name.c_str());
         check_no_script_gap(session.story().scene.world);
@@ -3307,20 +3414,73 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
     if (!stage) { amrtest::skip("set ME_FLIGHT_STAGE for the live zone route"); return; }
     if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
     std::string at;
-    for (bool missed : {false, true}) try {
-        at = "after_intro_flight";
+    // Bits 0, 1, 2 omit 2284, 2210 and 2214. Restore either during a private
+    // Plaza read or after transfer while gameplay is still integrating actors.
+    std::vector<int> routes{0, 1};
+    if (std::getenv("ME_JOIN_ROUTES")) routes = {14, 22, 6, 7, 2, 3, 4, 5, 0, 1};
+    for (int missed : routes) try {
         Sp01VitaSession session;
-        flight_at(session, data, stage, at);
+        HostDisplay display;
+        display.open("SP01b", stage);
+        at = "after_intro_flight";
+        if (missed < 2) flight_at(session, data, stage, at);
+        else {
+            Sp01VitaOptions opt;
+            opt.chapter = "SP01b";
+            opt.language = "FRA";
+            opt.root = data;
+            opt.stage = stage;
+            std::string why;
+            if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why))
+                throw std::runtime_error(why);
+            if (!display.enabled || !session.story().streaming->sliced())
+                throw std::runtime_error("ME_JOIN_ROUTES requires ME_LEVEL_PACK and AMR_STREAM_UNITS");
+            for (int i = 0; i < 1200 && session.story().active_checkpoint() == "Start"; ++i) {
+                display.frame(session);
+                idle_tick(session, i);
+            }
+            CHECK(session.story().active_checkpoint() == at);
+        }
         auto& story = session.story();
         auto& w = story.scene.world;
+        bool saw_private = false, restored = false;
         std::vector<int> swaps;
         auto settle = [&](int ticks) {
             for (int i = 0; i < ticks; ++i) {
                 if (session.pending_zone_swap()) {
                     swaps.push_back(session.target_zone_index());
                     std::printf("    %s swap E%d to E%d\n", at.c_str(), session.active_zone_index(), swaps.back());
-                    take_zone_swap(session, at);
                 }
+                if (display.enabled) {
+                    const bool changed = display.frame(session);
+                    const auto& gate = display.resident.gate();
+                    if (story.streaming->sliced()) {
+                        for (const auto& pair : gate.entries()) {
+                            CHECK(story.streaming->owns_display_ticket(pair.first));
+                            const auto& entry = pair.second;
+                            if (!entry.published) {
+                                saw_private = true;
+                                CHECK(!story.streaming->level_visible(entry.level));
+                            } else CHECK(entry.game_ready && entry.display_ready);
+                        }
+                    }
+                    if (changed) {
+                        size_t expected = 0;
+                        for (const auto& l : display.resident.directory().levels) {
+                            if (!l.vertices.bytes) continue;
+                            const bool shown = std::string(l.name) == "Escape_p" || story.streaming->level_visible(l.name);
+                            expected += shown;
+                            const auto& visible = display.resident.visible();
+                            CHECK(shown == std::any_of(visible.begin(), visible.end(), [&](const auto* c) {
+                                return &display.resident.directory().levels[c->level] == &l && c->complete && c->published;
+                            }));
+                        }
+                        CHECK_EQ(expected, display.resident.visible().size());
+                        SceneBindingPlan bindings(display.scene.bindings);
+                        session.sync_bindings(bindings);
+                        CHECK(session.bindings_complete());
+                    }
+                } else take_zone_swap(session, at);
                 idle_tick(session, i);
             }
         };
@@ -3346,15 +3506,40 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         CHECK_EQ(session.active_zone_index(), 2);
         CHECK(story.active_checkpoint() == "Office");
         for (const auto& step : steps) {
-            if (missed && step.volume == 2284) continue;
+            if (((missed & 1) && step.volume == 2284) || ((missed & 4) && step.volume == 2214)) continue;
             at = step.event ? step.event : "volume " + std::to_string(step.volume);
             if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("input f%d %s\n", w.frame(), at.c_str());
             auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
-            if (step.volume == 2210)
+            if (step.volume == 2210) {
+                // Leave the Office firefight even when skipping the touch.
                 w.set_vec(pawn, "Location", w.get_vec(w.linker().resolve(w.world_info()->package, 2068), "Location"));
+                if (missed & 2) continue;
+            }
             if (step.event) CHECK(w.kismet()->send_remote(names().make(step.event), pawn));
             else w.kismet()->notify_touch(
                 w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
+            if (missed >= 8 && step.volume == 2216) {
+                auto& gate = display.resident.gate();
+                for (int i = 0; i < 1500 && !restored; ++i) {
+                    settle(1);
+                    LevelStreamGate::Ticket pending = 0;
+                    for (const auto& pair : gate.entries()) {
+                        const auto& entry = pair.second;
+                        if (entry.level == "Escape_Plaza" && entry.published == bool(missed & 16) &&
+                            !story.streaming->level_visible(entry.level)) pending = pair.first;
+                    }
+                    if (!pending) continue;
+                    std::string why;
+                    if (!session.resume_checkpoint("Chase_SoftLanding", why)) throw std::runtime_error(why);
+                    settle(10);
+                    CHECK(!gate.entries().count(pending));
+                    CHECK(story.active_checkpoint() == "Chase_SoftLanding");
+                    CHECK(!story.streaming->level_loaded("Escape_Plaza"));
+                    restored = true;
+                }
+                CHECK(restored);
+                break;
+            }
             settle(step.zone < 4 ? 30 : 300);
             // Do not trigger the next exchange with the previous one still
             // pending. Keep the same idle input while the loader catches up.
@@ -3371,20 +3556,88 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             }
             std::printf("    %s: %zu levels\n", at.c_str(), story.streaming->loaded_levels().size());
             CHECK(story.streaming->level_visible(step.visible));
-            if (step.gone) CHECK(story.streaming->level_loaded(step.gone) == (missed && step.volume == 2214));
+            if (missed < 2 && step.gone) CHECK(story.streaming->level_loaded(step.gone) == (missed && step.volume == 2214));
             std::printf("    missed=%d active=E%d expected=E%d connector=%d music=%d\n",
                         missed, session.active_zone_index(), step.zone,
                         story.streaming->level_visible("Escape_Off-R1_Spt"),
                         story.streaming->level_loaded("Edge_SL01_Mus"));
-            CHECK_EQ(session.active_zone_index(), step.zone);
+            if (missed < 2) CHECK_EQ(session.active_zone_index(), step.zone);
         }
-        CHECK((swaps == std::vector<int>{2,3,4,6,7,8}));
+        if (display.enabled && story.streaming->sliced()) CHECK(saw_private);
+        if (missed < 2) CHECK((swaps == std::vector<int>{2,3,4,6,7,8}));
+        else if (!restored) {
+            CHECK(story.streaming->level_visible("Escape_Plaza"));
+            CHECK(story.streaming->level_visible("Escape_Off") == bool(missed & 2));
+            CHECK(story.streaming->level_visible("Escape_Off-R1_Slc") == bool(missed & 4));
+        }
+        std::printf("    route=%d private=%d restored=%d ticks=%d\n", missed, saw_private, restored, w.frame());
         amrtest::trace_arrivals(story);
         CHECK(!story.streaming->stats().failed);
         check_no_script_gap(w);
     } catch (const std::exception& e) {
         std::printf("    %s: %s\n", at.c_str(), e.what());
         CHECK(false);
+    }
+}
+
+// Chase restores E5 directly. Playing from the office can also show E5
+// after the connector's twelve-second unload, before the next trigger.
+TEST(me_flight_chase_swaps_once_per_completed_exchange) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage || !data) { amrtest::skip("requires the Flight stage and data"); return; }
+    for (bool resume : {true, false}) {
+        const std::string start = resume ? "Chase" : "After_Office";
+        Sp01VitaSession session;
+        flight_at(session, data, stage, start);
+        auto& story = session.story();
+        auto& w = story.scene.world;
+        CHECK_EQ(session.active_zone_index(), resume ? 5 : 4);
+        std::vector<int> swaps;
+        auto frame = [&] {
+            idle_tick(session, w.frame());
+            if (!session.pending_zone_swap()) return;
+            swaps.push_back(session.target_zone_index());
+            take_zone_swap(session, start);
+        };
+        for (int i = 0; i < 30; ++i) frame();
+        CHECK(swaps.empty());
+        const struct { int volume, zone; const char* marker; } steps[] = {
+            {2284, 5, "Escape_Off-R1_Spt"},
+            {2214, 6, "Escape_R1-R2_Slc"},
+            {0, 7, "Escape_St1"},
+            {2216, 8, "Escape_Plaza"},
+        };
+        for (auto step : steps) {
+            if (resume && step.zone == 5) continue;
+            auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+            if (step.volume)
+                w.kismet()->notify_touch(w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
+            else CHECK(w.kismet()->send_remote(names().make("Avenue_Stream_Event"), pawn));
+            const auto& zone = campaign::chapter_for_id("SP01b")->zones.at(step.zone);
+            int visible = -1, complete = -1, committed = -1;
+            for (int i = 0; i < (step.zone == 5 ? 420 : 300); ++i) {
+                frame();
+                if (visible < 0 && story.streaming->level_visible(step.marker) == (step.zone != 5))
+                    visible = w.frame();
+                if (complete < 0 && visible >= 0 &&
+                    std::all_of(zone.begin()+1, zone.end(), [&](const auto& level) {
+                        return story.streaming->level_visible(level);
+                    })) complete = w.frame();
+                if (committed < 0 && session.active_zone_index() == step.zone) committed = w.frame();
+            }
+            std::printf("    %s E%d marker f%d complete f%d swap f%d\n",
+                        start.c_str(), step.zone, visible, complete, committed);
+            CHECK(visible >= 0);
+            // The avenue has two loads. #1445 brings St1 before #1447
+            // finishes its connector to the plaza. Both belong to E7.
+            CHECK_EQ(visible + (step.zone == 7 ? 2 : 0), complete);
+            CHECK_EQ(complete, committed);
+            CHECK_EQ(session.active_zone_index(), step.zone);
+        }
+        CHECK(swaps == (resume ? std::vector<int>{6,7,8} : std::vector<int>{5,6,7,8}));
+        CHECK(!story.streaming->stats().failed);
+        check_no_script_gap(w);
     }
 }
 
@@ -3712,6 +3965,55 @@ void at_flight_lift(Run run) {
 }
 
 }  // namespace
+
+TEST(me_flight_display_keeps_visible_levels_through_respawn) {
+    if (!std::getenv("ME_LEVEL_PACK") || !std::getenv("ME_SP01_DATA") || !std::getenv("ME_FLIGHT_STAGE")) {
+        amrtest::skip("set ME_LEVEL_PACK, ME_SP01_DATA and ME_FLIGHT_STAGE for display respawn");
+        return;
+    }
+    at_flight_lift([](FlightLift& lift) {
+        auto& session = lift.session;
+        auto& streaming = *session.story().streaming;
+        HostDisplay display;
+        display.open("SP01b", std::getenv("ME_FLIGHT_STAGE"));
+        const auto& spec = *campaign::chapter_for_id("SP01b");
+        const auto& dir = display.resident.directory();
+        std::vector<LevelStreamGate::Ticket> last(dir.levels.size());
+        SceneBindingPlan plan({});
+        auto frame = [&] {
+            if (display.frame(session)) plan = SceneBindingPlan(display.scene.bindings);
+            session.sync_bindings(plan);
+            CHECK(session.bindings_complete());
+            std::vector<LevelStreamGate::Ticket> tickets(last.size());
+            for (const auto* c : display.resident.visible()) {
+                CHECK(c->published && c->complete);
+                tickets[c->level] = c->ticket;
+            }
+            for (size_t i = 0; i < tickets.size(); ++i) {
+                const auto& l = dir.levels[i];
+                if (!l.vertices.bytes) continue;
+                const bool expected = spec.persistent == l.name || streaming.level_visible(l.name);
+                CHECK(bool(tickets[i]) == expected);
+                if (expected && last[i]) CHECK_EQ(tickets[i], last[i]);
+            }
+            last.swap(tickets);
+            CHECK(!display.draws().empty());
+        };
+        lift.corridor();
+        CHECK_EQ(lift.fired(kLiftTouch), 1);
+        frame();
+        const auto before = last;
+        auto* victim = lift.pawn();
+        CHECK(lift.w.event(victim, "Suicide"));
+        for (int tick = 0; tick < 200; ++tick) {
+            idle_tick(session, tick);
+            frame();
+        }
+        CHECK(lift.pawn() && lift.pawn() != victim && lift.w.is_live(lift.pawn()));
+        CHECK_EQ(lift.fired(kLiftTouch), 0);
+        CHECK(before == last);
+    });
+}
 
 TEST(me_flight_continue_during_private_load) {
     at_flight_lift([](FlightLift& lift) {
@@ -4802,6 +5104,191 @@ void restart_low(bool slide, bool death, bool still_held) {
     });
 }
 
+// What a player or a script can see of the world, one line per object. Two
+// sessions that did the same thing give the same lines.
+std::vector<std::string> world_lines(World& w) {
+    std::vector<std::string> out;
+    char line[512];
+    std::snprintf(line, sizeof line, "world frame %d time %.6f", w.frame(), w.time());
+    out.push_back(line);
+    auto* pc = w.local_player()->controller();
+    std::snprintf(line, sizeof line, "controls locked move %d look %d buttons %d", int(w.get_byte(pc, "bIgnoreMoveInput")),
+                  int(w.get_byte(pc, "bIgnoreLookInput")), int(w.get_byte(pc, "bIgnoreButtonInput")));
+    out.push_back(line);
+    const auto vec = [&](Object* a, const char* name) {
+        const Vec3 v = w.prop_of(a, name) ? w.get_vec(a, name) : Vec3{};
+        std::snprintf(line, sizeof line, " %.4f,%.4f,%.4f", double(v.x), double(v.y), double(v.z));
+        return std::string(line);
+    };
+    for (auto* a : w.actors()) {
+        if (!w.is_live(a)) continue;
+        const Rot3 r = w.get_rot(a, "Rotation");
+        std::snprintf(line, sizeof line, " %d,%d,%d physics %d", r.pitch, r.yaw, r.roll, int(w.get_byte(a, "Physics")));
+        const std::string turn = line;
+        out.push_back(a->path() + vec(a, "Location") + vec(a, "Velocity") + turn +
+                      (a->state && a->state->node ? " state " + a->state->node->path() : ""));
+    }
+    for (auto* e : w.kismet()->events())
+        if (e && e->props)
+            out.push_back(e->path() + " count " + std::to_string(
+                apt::property(e, "TriggerCount").as<int32_t>(PropKind::Int)));
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+size_t differences(const std::vector<std::string>& a, const std::vector<std::string>& b, int show) {
+    std::vector<std::string> only;
+    std::set_symmetric_difference(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(only));
+    for (size_t i = 0; i < only.size() && int(i) < show; ++i) std::printf("    differs: %s\n", only[i].c_str());
+    return only.size();
+}
+
+// The four places of Flight where script waits for the levels ahead:
+// SeqAct_TdBlockWhileLoading in Escape_p, each behind one trigger.
+struct BlockPlace {
+    const char* what;
+    const char* action;
+    const char* event;
+    const char* from;  // the checkpoint before it
+    int next;          // the zone that should have arrived there
+};
+const BlockPlace kBlockPlaces[] = {
+    {"drop before Chase", "SeqAct_TdBlockWhileLoading_2", "SeqEvent_TdTouch_2", "Office_AfterCS", 4},
+    {"corridor before the second lift", "SeqAct_TdBlockWhileLoading_4", "SeqEvent_TdTouch_4", "Chase", 6},
+    {"top of the second lift", "SeqAct_TdBlockWhileLoading_0", "SeqEvent_TdTouch_7", "Chase_SolarPanels", 7},
+    {"entrance of Plaza", "SeqAct_TdBlockWhileLoading_1", "SeqEvent_TdTouch_3", "Avenue", 8},
+};
+
+// Put the player on the trigger while the levels of the next zone arrive.
+struct BlockedPlayer {
+    FlightLift lift;
+    World& w = lift.w;
+    Streaming& stream = *lift.session.story().streaming;
+    std::vector<std::string> asked;
+    int locks = 0;  // of the buttons, before the trigger
+
+    BlockedPlayer(Sp01VitaSession& session, const BlockPlace& place, int before) : lift{session} {
+        stream.set_slice_units(512);
+        lift.ticks(30);
+        const auto& zone = campaign::chapter_for_id("SP01b")->zones.at(place.next);
+        for (const auto& level : zone)
+            if (stream.has_level(level) && !stream.state().wants_loaded(level)) {
+                CHECK(stream.request(level, true));
+                asked.push_back(level);
+            }
+        CHECK(!asked.empty());
+        lift.ticks(before);
+        const std::string root = "Escape_p.TheWorld.PersistentLevel.Main_Sequence.";
+        Object* trigger = nullptr;
+        for (auto* e : w.kismet()->events())
+            if (e && e->path() == root + place.event) trigger = w.get_object(e, "Originator");
+        CHECK(trigger != nullptr);
+        const Vec3 at = w.get_vec(trigger, "Location");
+        lift.put({at.x, at.y, at.z}, 16384);
+        locks = buttons_locked();
+        w.kismet()->notify_touch(trigger, lift.pawn(), true);
+    }
+    int buttons_locked() const { return w.get_byte(lift.pc, "bIgnoreButtonInput"); }
+    size_t missing() const {
+        return size_t(std::count_if(asked.begin(), asked.end(), [&](const auto& l) { return !stream.level_visible(l); }));
+    }
+};
+
+}  // namespace
+
+// The player reaches the next zone before its levels. The PC blocks there
+// (0x00ecde90): no game time passes until they are all in. We must give the
+// same, but in slices, and give the controls back.
+TEST(me_flight_block_while_loading_holds_the_world_in_slices) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("set ME_SP01_DATA and ME_FLIGHT_STAGE");
+        return;
+    }
+    for (const auto& place : kBlockPlaces) {
+        Sp01VitaSession session;
+        flight_at(session, data, stage, place.from);
+        BlockedPlayer p(session, place, 5);
+        const size_t before = p.missing();
+        CHECK(before > 0);
+        p.lift.ticks(1);  // the trigger fires in this tick
+        const int frame = p.w.frame();
+        const double time = p.w.time();
+        const Vec3 at = p.w.get_vec(p.lift.pawn(), "Location");
+        CHECK(p.missing());
+        CHECK_EQ(p.buttons_locked(), p.locks + 1);
+        int held = 0;
+        size_t worst = 0, last = p.missing();
+        while (p.missing() && held < 3000) {
+            p.lift.ticks(1, 0, true);
+            ++held;
+            const size_t now = p.missing();
+            worst = std::max(worst, last - now);
+            last = now;
+            CHECK_EQ(p.w.frame(), frame);
+            CHECK_EQ(p.w.time(), time);
+            const Vec3 still = p.w.get_vec(p.lift.pawn(), "Location");
+            CHECK(still.x == at.x && still.y == at.y && still.z == at.z);
+        }
+        std::printf("    %s: %zu levels missing, world held for %d ticks, most levels in one tick %zu\n",
+                    place.what, before, held, worst);
+        CHECK_EQ(p.missing(), 0u);
+        CHECK_EQ(worst, 1u);
+        p.lift.ticks(1);
+        CHECK_EQ(p.w.frame(), frame + 1);
+        CHECK_EQ(p.buttons_locked(), p.locks);
+        p.lift.ticks(60);
+        CHECK_EQ(p.w.frame(), frame + 61);
+        check_no_script_gap(p.w);
+    }
+}
+
+namespace {
+
+// The same place, once with the levels in slices and once with the whole
+// flush between two world ticks, as the PC does it. Script and the player
+// must not see a difference, then or later.
+void block_equals_one_flush(const BlockPlace& place) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("set ME_SP01_DATA and ME_FLIGHT_STAGE");
+        return;
+    }
+    const auto run = [&](bool slices) {
+        core_natives_seed(20081111);
+        Sp01VitaSession session;
+        flight_at(session, data, stage, place.from);
+        BlockedPlayer p(session, place, 5);
+        p.lift.ticks(1);
+        CHECK(p.missing());
+        if (!slices) {
+            p.stream.flush_checkpoint();
+            CHECK_EQ(p.missing(), 0u);
+        }
+        std::vector<std::vector<std::string>> out;
+        int seen = p.w.frame();
+        for (int i = 0; i < 3000 && out.size() < 150; ++i) {
+            p.lift.ticks(1, 0, out.size() > 20);
+            if (p.w.frame() == seen) continue;
+            seen = p.w.frame();
+            out.push_back(world_lines(p.w));
+        }
+        CHECK_EQ(out.size(), 150u);
+        return out;
+    };
+    const auto sliced = run(true), whole = run(false);
+    size_t different = 0, first = 0, lines = 0;
+    for (size_t i = 0; i < sliced.size(); ++i) {
+        lines += whole[i].size();
+        const auto n = differences(sliced[i], whole[i], different ? 0 : 8);
+        if (n && !different) first = i + 1;
+        different += n;
+    }
+    std::printf("    %s: %zu ticks, %zu lines compared, %zu differ, first at tick %zu\n", place.what, sliced.size(),
+                lines, different, first);
+    CHECK_EQ(different, 0u);
+}
+
 }  // namespace
 
 TEST(me_restart_from_the_menu_in_a_slide_stands_up) { restart_low(true, false, false); }
@@ -4809,3 +5296,183 @@ TEST(me_restart_from_the_menu_while_crouched_stands_up) { restart_low(false, fal
 TEST(me_restart_with_the_crouch_button_still_held) { restart_low(true, false, true); }
 TEST(me_death_in_a_slide_stands_up) { restart_low(true, true, false); }
 TEST(me_death_with_the_crouch_button_still_held) { restart_low(true, true, true); }
+
+TEST(me_flight_block_equals_one_flush_before_chase) { block_equals_one_flush(kBlockPlaces[0]); }
+TEST(me_flight_block_equals_one_flush_before_the_lift) { block_equals_one_flush(kBlockPlaces[1]); }
+TEST(me_flight_block_equals_one_flush_above_the_lift) { block_equals_one_flush(kBlockPlaces[2]); }
+TEST(me_flight_block_equals_one_flush_at_plaza) { block_equals_one_flush(kBlockPlaces[3]); }
+
+
+// A death while the next zone arrives. The reload of the script levels must
+// not finish that arrival in one tick.
+TEST(me_flight_death_keeps_an_exchange_in_slices) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& stream = *lift.session.story().streaming;
+        stream.set_slice_units(512);
+        std::vector<std::string> asked, reloaded;
+        for (const auto& l : stream.state().levels())
+            if (!l.loaded && l.package.rfind("Escape_St1", 0) == 0) asked.push_back(l.package);
+        CHECK(asked.size() > 3);
+        for (const auto& name : asked) CHECK(stream.request(name, true));
+        lift.ticks(5);
+        CHECK(!stream.arrivals_idle());
+        const auto count = [&] {
+            return size_t(std::count_if(asked.begin(), asked.end(), [&](const auto& n) { return stream.level_loaded(n); }));
+        };
+        const auto script_object = [&] {
+            return lift.named("Escape_R1-St1_Spt.TheWorld.PersistentLevel.InterpActor_2")->id;
+        };
+        const auto old = script_object();
+        auto* victim = lift.pawn();
+        CHECK(lift.w.event(victim, "Suicide"));
+        size_t worst = 0, last = count();
+        int back = -1;
+        for (int i = 0; i < 200; ++i) {
+            lift.ticks(1);
+            const auto now = count();
+            worst = std::max(worst, now - last);
+            last = now;
+            if (back < 0 && lift.pawn() && lift.pawn() != victim && lift.w.is_live(lift.pawn())) back = i;
+        }
+        std::printf("    asked %zu, arrived %zu, most in one tick %zu, new pawn at tick %d\n", asked.size(), last, worst, back);
+        CHECK(worst <= 1);
+        CHECK(back >= 0);
+        CHECK(script_object() != old);  // the script levels were loaded again
+        for (int i = 0; i < 6000 && count() < asked.size(); ++i) lift.ticks(1);
+        CHECK_EQ(count(), asked.size());
+    });
+}
+
+// The PC respawns with every wanted level in place. We only wait for the
+// levels of the checkpoint: the player must have the floor to stand on.
+TEST(me_flight_respawn_waits_for_the_levels_of_its_checkpoint) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& stream = *lift.session.story().streaming;
+        stream.set_slice_units(512);
+        const std::vector<std::string> floor{"Escape_R1", "Escape_R1_Art"};
+        for (const auto& name : floor) CHECK(stream.release_request(name));
+        for (int i = 0; i < 200 && (stream.level_loaded(floor[0]) || stream.level_loaded(floor[1])); ++i) {
+            lift.w.set_vec(lift.pawn(), "Velocity", {});
+            lift.ticks(1);
+        }
+        for (const auto& name : floor) CHECK(!stream.level_loaded(name));
+        // Far enough in the death that the levels cannot arrive before its end.
+        auto* victim = lift.pawn();
+        CHECK(lift.w.event(victim, "Suicide"));
+        lift.ticks(60);
+        for (const auto& name : floor) CHECK(stream.request(name, true));
+        size_t worst = 0, last = 0;
+        int back = -1;
+        for (int i = 0; i < 3000 && back < 0; ++i) {
+            lift.ticks(1);
+            size_t now = 0;
+            for (const auto& name : floor) now += stream.level_loaded(name);
+            worst = std::max(worst, now - std::min(now, last));
+            last = now;
+            if (lift.pawn() && lift.pawn() != victim && lift.w.is_live(lift.pawn())) back = i;
+        }
+        std::printf("    new pawn after %d ticks, floor %zu of %zu, most in one tick %zu\n", back, last, floor.size(), worst);
+        CHECK(back >= 0);
+        for (const auto& name : floor) CHECK(stream.level_visible(name));
+        CHECK(worst <= 1);
+        const float z = lift.w.get_vec(lift.pawn(), "Location").z;
+        lift.ticks(90);
+        CHECK_NEAR(lift.w.get_vec(lift.pawn(), "Location").z, z, 60.f);
+    });
+}
+
+// Script asked a level to leave and the player restarts before it is hidden.
+// It must still leave: on the PC the restart comes after its hide.
+TEST(me_flight_restart_does_not_bring_back_a_departing_script_level) {
+    for (const bool death : {false, true}) at_flight_lift([&](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(512);
+        std::vector<std::string> out;
+        for (const auto& l : stream.state().levels())
+            if (l.visible && l.kismet_load && !l.volume_load && l.package.rfind("Escape_R1_", 0) == 0) out.push_back(l.package);
+        const auto script = [](const std::string& name) {
+            return name.find("_Spt") != name.npos || name.find("_LW") != name.npos;
+        };
+        CHECK(std::count_if(out.begin(), out.end(), script) == 2);
+        if (death) {
+            CHECK(lift.w.event(lift.pawn(), "Suicide"));
+            lift.ticks(80);  // the respawn comes about ten ticks later
+        }
+        for (const auto& name : out) CHECK(stream.release_request(name));
+        lift.ticks(1);
+        CHECK(std::any_of(out.begin(), out.end(), [&](const auto& n) { return script(n) && stream.level_visible(n); }));
+        if (!death) CHECK(story.reload_last_checkpoint());
+        lift.ticks(200);
+        for (const auto& name : out) {
+            std::printf("    %s, %s: loaded %d, wanted %d\n", death ? "death" : "pause menu", name.c_str(),
+                        int(stream.level_loaded(name)), int(stream.state().wants_loaded(name)));
+            CHECK(!stream.level_loaded(name) && !stream.state().wants_loaded(name));
+        }
+        CHECK(stream.level_visible("Escape_R1-St1_Spt"));  // still wanted, loaded again
+    });
+}
+
+// The next zone is read ahead, before script asks for it. A death or a restart
+// drops that private work and starts it again. The levels that script released
+// at the same moment still leave.
+// A level with code is only half prepared: its objects wait without script.
+void interrupt_preparation(bool death, bool ready) {
+    for (const bool code : {false, true}) at_flight_lift([&](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(512);
+        std::map<std::string, std::string> files;
+        for (const auto& zone : std::filesystem::directory_iterator(std::getenv("ME_FLIGHT_STAGE")))
+            if (std::filesystem::is_directory(zone.path() / "plain"))
+                for (const auto& file : std::filesystem::directory_iterator(zone.path() / "plain"))
+                    if (file.path().extension() == ".upk") files.emplace(file.path().stem().string(), file.path().string());
+        stream.set_package_files(files);
+        const std::string trigger = "Escape_R1-St1_Spt", target = code ? "Escape_St1_Spt" : "Escape_St1_Art";
+        const std::vector<std::string> leaving{"Escape_R1_Spt", "Escape_R1_LW"};
+        const auto wait = [&](auto done) {
+            for (int i = 0; i < 4000 && !done(); ++i) lift.ticks(1);
+            CHECK(done());
+        };
+        const auto absent = [&] {
+            CHECK(!stream.level_loaded(target) && !stream.state().find(target)->pending);
+            CHECK(!stream.state().wants_loaded(target) && !story.scene.collision.level(target));
+        };
+        CHECK(!stream.level_loaded(target) && stream.level_visible(trigger));
+        CHECK(stream.prepare_after(trigger, target, code));
+        wait([&] { return ready ? stream.prepared() : stream.preparing(); });
+        if (!ready) lift.ticks(20);
+        auto* victim = lift.pawn();
+        if (death) {
+            CHECK(lift.w.event(victim, "Suicide"));
+            lift.ticks(80);  // the respawn comes about ten ticks later
+        }
+        CHECK(stream.preparing());
+        CHECK_EQ(stream.prepared(), ready);
+        for (const auto& name : leaving) {
+            CHECK(stream.level_visible(name));
+            CHECK(stream.release_request(name));
+        }
+        lift.ticks(1);
+        if (!death) CHECK(story.reload_last_checkpoint());
+        CHECK(stream.arrivals_idle());
+        absent();
+        lift.ticks(200);
+        CHECK(lift.pawn() && lift.pawn() != victim && lift.w.is_live(lift.pawn()));
+        for (const auto& name : leaving) CHECK(!stream.level_loaded(name) && !stream.state().wants_loaded(name));
+        absent();
+        // A level that leaves cancels an unfinished preparation. The arrival
+        // then reads from the start when script asks for it.
+        if (stream.preparing()) wait([&] { return stream.prepared(); });
+        else CHECK(death && !ready);
+        absent();
+        CHECK(stream.request(target, true));
+        wait([&] { return stream.level_visible(target); });
+        CHECK(!stream.preparing() && !stream.aborted() && !stream.stats().failed);
+        CHECK(code || story.scene.collision.level(target) != nullptr);
+    });
+}
+TEST(me_flight_death_before_the_preparation_is_ready) { interrupt_preparation(true, false); }
+TEST(me_flight_death_after_the_preparation_is_ready) { interrupt_preparation(true, true); }
+TEST(me_flight_restart_before_the_preparation_is_ready) { interrupt_preparation(false, false); }
+TEST(me_flight_restart_after_the_preparation_is_ready) { interrupt_preparation(false, true); }

@@ -1,5 +1,6 @@
 #include "vita/scene_lod_stream.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -99,8 +100,35 @@ struct SceneLodStream::View {
 bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& source,
                            const std::vector<float>* centers, const SceneLodOptions& options,
                            void* index_buffer, size_t index_bytes) {
+    return reset_view({{lods.groups.data(), lods.groups.size()},
+                       {lods.clusters.data(), lods.clusters.size()},
+                       {lods.indices.data(), lods.indices.size()},
+                       {lods.exact_groups.data(), lods.exact_groups.size()},
+                       {lods.relative.data(), lods.relative.size()}},
+                      source, centers, options, index_buffer, index_bytes);
+}
+
+bool SceneLodStream::reset_view(LodView lods, const std::vector<SceneDraw>& source,
+                           const std::vector<float>* centers, const SceneLodOptions& options,
+                           void* index_buffer, size_t index_bytes, std::vector<uint32_t> logical) {
     *this = SceneLodStream{};
-    lods_ = &lods;
+    if (!logical.empty()) {
+        if (logical.size() != source.size() || !lods.relative.size() || logical.front()) return false;
+        uint64_t next = 0;
+        for (size_t i = 0; i < source.size(); ++i) {
+            const auto& d = source[i];
+            const uint64_t end = uint64_t(logical[i]) + d.vertex_count;
+            if (next != d.first_vertex || !d.vertex_count || d.vertex_count > 65536 ||
+                end > UINT32_MAX || (i+1 < source.size() && end > logical[i+1])) return false;
+            next += d.vertex_count;
+        }
+        logical_ = std::move(logical);
+    }
+    lods_ = lods;
+    if (lods.relative.size()) {
+        bases_.reserve(source.size());
+        for (const auto& d : source) bases_.push_back(d.first_vertex);
+    }
     buffer_ = index_buffer;
     options_ = options;
     has_centers_ = centers != nullptr;
@@ -132,7 +160,7 @@ bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& 
         for (int l = 0; l < 3; ++l) {
             auto& r = ranges_[i][l];
             for (uint32_t j = 0; j < c.count[l]; j += 3) {
-                const auto* t = lods.indices.data() + c.first[l] + j;
+                const auto t = triangle(c, c.first[l] + j);
                 const uint32_t lo = std::min({t[0], t[1], t[2]});
                 const uint32_t hi = std::max({t[0], t[1], t[2]});
                 if (options.index16 && hi - lo > 65535) return fail();
@@ -219,7 +247,7 @@ void SceneLodStream::partition_groups() {
     // Within a window follow the existing BVH leaf order, cutting at 16 KiB
     // of LOD0 indices. An indivisible cluster may exceed that target.
     constexpr uint32_t limit = 16 * 1024 / sizeof(uint16_t);
-    bucket_.resize(lods_->clusters.size());
+    bucket_.resize(lods_.clusters.size());
     for (uint32_t j = 0; j < spatial_.size(); ++j) bucket_[spatial_[j]] = j;
     std::vector<Group> original;
     original.swap(groups_);
@@ -244,9 +272,9 @@ void SceneLodStream::partition_groups() {
                 part.draw = g.draw;
                 part.center = g.center;
                 do {
-                    part.capacity += lods_->clusters[*it].count[0];
+                    part.capacity += lods_.clusters[*it].count[0];
                     part.members.push_back(*it++);
-                } while (it != end && part.capacity + lods_->clusters[*it].count[0] <= limit);
+                } while (it != end && part.capacity + lods_.clusters[*it].count[0] <= limit);
             }
         }
     }
@@ -265,14 +293,14 @@ void SceneLodStream::partition_groups() {
             lo = std::min(lo, r.lo);
             hi = std::max(hi, r.hi);
         }
-        if (hi - lo <= 65535) g.fixed_base = lo;
+        if (hi - lo <= 65535) g.fixed_base = physical_base(lo);
     }
-    if (has_centers_) resident_.resize(lods_->clusters.size());
+    if (has_centers_) resident_.resize(lods_.clusters.size());
 }
 
 uint32_t SceneLodStream::build_node(uint32_t begin, uint32_t end) {
     const uint32_t index = uint32_t(nodes_.size());
-    const auto& clusters = lods_->clusters;
+    const auto& clusters = lods_.clusters;
     SceneBounds bounds = clusters[spatial_[begin]].bounds;
     for (uint32_t i = begin + 1; i < end; ++i) grow(bounds, clusters[spatial_[i]].bounds);
     nodes_.push_back({bounds, bounds_diam2(bounds), begin, end});
@@ -298,7 +326,7 @@ uint32_t SceneLodStream::build_node(uint32_t begin, uint32_t end) {
 void SceneLodStream::set_choice(uint32_t i, int8_t level) {
     const int old = desired_[i];
     if (old == level) return;
-    const auto& c = lods_->clusters[i];
+    const auto& c = lods_.clusters[i];
     auto& g = groups_[bucket_.empty() ? c.group : bucket_[i]];
     // Before the first selection, desired has no hysteresis but the pending
     // count and index totals are relative to the already resident LOD0.
@@ -349,7 +377,7 @@ void SceneLodStream::visit(uint32_t index, const View& view, unsigned planes) {
             if (!view.outside(leaf.bounds, remaining)) {
                 level = view.choose_leaf(leaf, prev);
                 if (node.tower_mask & (1u << (j - node.begin))) {
-                    const auto& c = lods_->clusters[leaf.cluster];
+                    const auto& c = lods_.clusters[leaf.cluster];
                     if (level < 0 && towers_[tower_by_draw_[c.draw]].protect) level = 2;
                     while (level > 0 && !c.count[level]) --level;
                 }
@@ -409,6 +437,40 @@ void SceneLodStream::select(const Camera& cam, float width, float aspect, float 
     }
 }
 
+void SceneLodStream::copy_range(const SceneLodCluster& c, uint32_t first, uint32_t n, uint32_t* dst) const {
+    if (!lods_.relative.size()) {
+        std::memcpy(dst, lods_.indices.data()+first, n*sizeof(uint32_t));
+        return;
+    }
+    const auto* src = lods_.relative.data()+first;
+    const auto base = bases_[c.draw];
+    for (uint32_t j = 0; j < n; ++j) dst[j] = base + src[j];
+}
+
+std::array<uint32_t,3> SceneLodStream::triangle(const SceneLodCluster& c, uint32_t first) const {
+    std::array<uint32_t,3> t;
+    if (logical_.empty()) copy_range(c, first, 3, t.data());
+    else for (unsigned j = 0; j < 3; ++j) t[j] = logical_[c.draw] + lods_.relative[first+j];
+    return t;
+}
+
+// U16 windows are chosen in the original draw intervals. Translate their
+// lower bound once per window. Removing the gaps can only shorten the span.
+uint32_t SceneLodStream::physical_base(uint32_t low) const {
+    if (logical_.empty()) return low;
+    const auto i = std::upper_bound(logical_.begin(), logical_.end(), low) - logical_.begin() - 1;
+    return bases_[i] + (low - logical_[i]);
+}
+
+void SceneLodStream::pack_range(const SceneLodCluster& c, uint32_t first, uint32_t n, uint32_t at, uint32_t base) {
+    if (!lods_.relative.size()) return pack(lods_.indices.data()+first, n, at, base);
+    if (!options_.index16) return copy_range(c, first, n, stage32_.data()+at);
+    auto* dst = stage16_.data()+at;
+    const auto* src = lods_.relative.data()+first;
+    const auto offset = bases_[c.draw] - base;
+    for (uint32_t j = 0; j < n; ++j) dst[j] = uint16_t(offset + src[j]);
+}
+
 void SceneLodStream::pack(const uint32_t* src, uint32_t count, uint32_t at, uint32_t base) {
     if (options_.index16) {
         auto* dst = stage16_.data() + at;
@@ -439,20 +501,20 @@ void SceneLodStream::windowed(Group& g) {
         for (auto i : g.members) {
             const int l = desired_[i];
             if (l < 0) continue;
-            const auto& c = lods_->clusters[i];
+            const auto& c = lods_.clusters[i];
             const auto r = ranges_[i][l];
             if (!c.count[l] || (!windows_.empty() && r.hi <= previous_end)) continue;
             highest = std::max(highest, r.hi);
             if (windows_.empty() || r.min_high > previous_end) low = std::min(low, r.lo);
             else for (uint32_t j = 0; j < c.count[l]; j += 3) {
-                const auto* t = lods_->indices.data() + c.first[l] + j;
+                const auto t = triangle(c, c.first[l] + j);
                 if (std::max({t[0],t[1],t[2]}) > previous_end)
                     low = std::min(low, std::min({t[0],t[1],t[2]}));
             }
         }
         if (low == UINT32_MAX) break;
         previous_end = std::min(uint64_t(low)+65535, uint64_t(UINT32_MAX));
-        windows_.push_back({low, uint32_t(previous_end)});
+        windows_.push_back({physical_base(low), uint32_t(previous_end)});
         if (previous_end >= highest) break;
     }
     // Most materials fit one U16 window. With renderer-supplied centers
@@ -464,8 +526,8 @@ void SceneLodStream::windowed(Group& g) {
         for (auto i : g.members) {
             const int l = desired_[i];
             if (l < 0) continue;
-            const auto& c = lods_->clusters[i];
-            pack(lods_->indices.data()+c.first[l], c.count[l], at, base);
+            const auto& c = lods_.clusters[i];
+            pack_range(c, c.first[l], c.count[l], at, base);
             at += c.count[l];
         }
         assert(at == g.wanted);
@@ -483,11 +545,11 @@ void SceneLodStream::windowed(Group& g) {
         for (auto i : g.members) {
             const int l = desired_[i];
             if (l < 0) continue;
-            const auto& c = lods_->clusters[i];
+            const auto& c = lods_.clusters[i];
             if (!c.count[l]) continue;
             auto run = [&](Window& w, uint32_t first, uint32_t n) {
                 if (write) {
-                    pack(lods_->indices.data()+first, n, w.next, w.base);
+                    pack_range(c, first, n, w.next, w.base);
                     w.next += n;
                     if (!has_centers_) for (uint32_t j = 0; j < n; j += 3)
                         for (int k = 0; k < 3; ++k) w.center[k] += (c.bounds.lo[k]+c.bounds.hi[k])*.5f;
@@ -497,7 +559,7 @@ void SceneLodStream::windowed(Group& g) {
             const auto w = window(r.hi);
             if (w == windows_.begin() || (w-1)->end < r.min_high) run(*w, c.first[l], c.count[l]);
             else for (uint32_t j = 0; j < c.count[l]; j += 3) {
-                const auto* t = lods_->indices.data() + c.first[l] + j;
+                const auto t = triangle(c, c.first[l] + j);
                 run(*window(std::max({t[0],t[1],t[2]})), c.first[l]+j, 3);
             }
         }
@@ -532,16 +594,19 @@ void SceneLodStream::sequential(Group& g) {
     if (options_.index16 && stage32_.size() < g.wanted) stage32_.resize(g.wanted);
     auto flush = [&] {
         if (!d.index_count) return;
-        if (options_.index16)
-            pack(stage32_.data()+d.first_index, d.index_count, d.first_index, vertices.lo);
-        emit(g, d, vertices, sum, d.index_count/3);
+        auto physical = vertices;
+        if (options_.index16) {
+            physical.lo = physical_base(vertices.lo);
+            pack(stage32_.data()+d.first_index, d.index_count, d.first_index, physical.lo);
+        }
+        emit(g, d, physical, sum, d.index_count/3);
         d.index_count = 0;
         std::fill_n(sum, 3, 0.f);
     };
     for (auto i : g.members) {
         const int l = desired_[i];
         if (l < 0) continue;
-        const auto& c = lods_->clusters[i];
+        const auto& c = lods_.clusters[i];
         if (!options_.merge && !g.exact) flush();
         if (d.index_count && !g.exact && options_.merge_extent > 0) {
             auto merged = bounds;
@@ -558,7 +623,7 @@ void SceneLodStream::sequential(Group& g) {
                 vertices.lo = std::min(vertices.lo, r.lo);
                 vertices.hi = std::max(vertices.hi, r.hi);
             }
-            std::memcpy(stage32_.data()+cursor, lods_->indices.data()+c.first[l]+j, n*sizeof(uint32_t));
+            copy_range(c, c.first[l]+j, n, stage32_.data()+cursor);
             d.index_count += n;
             cursor += n;
             if (!has_centers_) for (uint32_t t = 0; t < n; t += 3)
@@ -572,7 +637,7 @@ void SceneLodStream::sequential(Group& g) {
         };
         if (c.count[l] && fits(r)) append(0, c.count[l], r);
         else for (uint32_t j = 0; j < c.count[l]; j += 3) {
-            const auto* t = lods_->indices.data() + c.first[l] + j;
+            const auto t = triangle(c, c.first[l] + j);
             Range tri{std::min({t[0],t[1],t[2]}), std::max({t[0],t[1],t[2]})};
             if (!fits(tri)) flush();
             append(j, 3, tri);
@@ -602,7 +667,7 @@ size_t SceneLodStream::update_fixed_window(Group& g) {
     if (!append && g.resident_count && !g.appended) {
         while (first != g.members.end() && resident_[*first] == desired_[*first]) {
             const int l = desired_[*first];
-            if (l >= 0) prefix += lods_->clusters[*first].count[l];
+            if (l >= 0) prefix += lods_.clusters[*first].count[l];
             ++first;
         }
     }
@@ -613,8 +678,8 @@ size_t SceneLodStream::update_fixed_window(Group& g) {
         if (append && resident_[i] == l) continue;
         resident_[i] = desired_[i];
         if (l < 0) continue;
-        const auto& c = lods_->clusters[i];
-        pack(lods_->indices.data() + c.first[l], c.count[l], count, g.fixed_base);
+        const auto& c = lods_.clusters[i];
+        pack_range(c, c.first[l], c.count[l], count, g.fixed_base);
         count += c.count[l];
     }
     // Restoring a hidden slice without copying bytes preserves its order.

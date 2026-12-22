@@ -1,6 +1,7 @@
 #pragma once
 #include "core/particle_source.h"
 #include "automation/report.h"
+#include "automation/stream_watch.h"
 #include "core/kismet.h"
 #include <fstream>
 #ifdef ME_VITA
@@ -67,8 +68,10 @@ public:
 // Credit only the calls that have a dispatch path in this live session.
 // Keep the original Kismet stops intact for diagnostics.
 using ActionTrace = void (*)(const route::Report&,Sp01VitaSession&,Object*,int);
-inline void watch_actions(route::Report& r, Sp01VitaSession& game, ActionTrace trace = nullptr) {
-    game.story().set_action_observer([&r,&game,trace](Object* op, int pin) {
+inline void watch_actions(route::Report& r, Sp01VitaSession& game, ActionTrace trace = nullptr,
+                          StreamWatch* watch = nullptr) {
+    game.story().set_action_observer([&r,&game,trace,watch](Object* op, int pin) {
+        if (watch) watch->action(game, op, pin);
         auto& world = game.story().scene.world;
         const auto cls = op->cls->path();
         if (trace) trace(r,game,op,pin);

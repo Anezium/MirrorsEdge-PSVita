@@ -59,6 +59,7 @@ inline std::vector<Step> read(std::istream& file) {
             if (row && row >> word) s.resumed = valid = word == "resumed";
             else if (row.eof() && s.seconds > 0) row.clear();
         }
+        else if (s.op == "until") row >> s.name >> s.seconds;
         else if (s.op == "event") {
             row >> s.name >> s.seconds;
             valid = s.name == "ground" || s.name == "hang" || s.name == "interact" || s.name == "film";
@@ -75,7 +76,7 @@ inline std::vector<Step> read(std::istream& file) {
             }
         }
         else {
-            valid = s.op == "run" || s.op == "jump" || s.op == "slide" ||
+            valid = s.op == "run" || s.op == "enter" || s.op == "jump" || s.op == "slide" ||
                     s.op == "climb" || s.op == "barge" || s.op == "die" || s.op == "fatal_jump";
             row >> s.x >> s.y >> s.z >> s.radius >> s.seconds;
             valid &= s.radius > 0 && s.radius < 5000 && std::isfinite(s.x+s.y+s.z);
@@ -165,7 +166,10 @@ public:
         return !done() && (path[cursor].op == "skip" || path[cursor].name == "film" ||
                            (cursor+1 < path.size() && path[cursor+1].op == "skip"));
     }
-    Pad tick(const View& v) {
+    const Step* step() const { return cursor < path.size() ? &path[cursor] : nullptr; }
+    Pad tick(const View& v) { return tick(v, [](const std::string&) { return false; }); }
+    template<class Ready>
+    Pad tick(const View& v, Ready ready) {
         if (done()) return {};
         if (v.dead) {
             if (!dying) {
@@ -191,7 +195,9 @@ public:
         while (!done()) {
             const Step& s = path[cursor];
             const bool expired = age >= int(std::lround(s.seconds * hz));
-            if (s.op == "event") {
+            if (s.op == "until") {
+                if (ready(s.name)) { seek(cursor+1); continue; }
+            } else if (s.op == "event") {
                 const int state = s.name == "ground" ? 1 : s.name == "hang" ? 3 : 39;
                 if (s.name == "film" ? v.film : v.move == state) { seek(cursor+1); continue; }
             } else if (s.op == "check") {
@@ -223,7 +229,8 @@ public:
                 if (!expired) {
                     // Holding the planned hazard is progress until its deadline.
                     // Still fail an approach stuck outside the specified radius.
-                    if (dist <= s.radius || dist < best-5) { best = dist; stale = 0; }
+                    // Door traversal has a separate time limit and wait log.
+                    if (s.op == "enter" || dist <= s.radius || dist < best-5) { best = dist; stale = 0; }
                     else max_stale = std::max(max_stale, ++stale);
                     Pad p = toward(dx,dy,v.yaw);
                     if ((s.op == "jump" || s.op == "fatal_jump") && age < hz/2) p.key = Key::Jump;

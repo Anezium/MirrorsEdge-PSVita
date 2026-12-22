@@ -15,6 +15,7 @@
 #include "vita/me_pad_replay.h"
 #include "vita/me_pad.h"
 #include "vita/scene_file.h"
+#include "me_host_display.h"
 
 #include <chrono>
 #include <cstring>
@@ -101,6 +102,15 @@ int main(int argc, char** argv) {
         if (!bind(session.target_zone_index())) return fail("swap");
     if (!bind(session.active_zone_index())) return fail("bindings");
 
+    HostDisplay display;
+    display.open(opt.chapter, opt.stage);
+    auto publish = [&] {
+        if (display.frame(session)) {
+            bindings = display.scene.bindings;
+            plan = SceneBindingPlan(bindings);
+        }
+    };
+    publish();
     auto& ch = session.characters();
     Slot slots[2];
     Sp01VitaCharacters::NpcSkinSlot retained, copy_rows[2];
@@ -179,6 +189,7 @@ int main(int argc, char** argv) {
             if (!session.tick_pad(sample)) return fail("tick");
         }
         const double tick = us();
+        publish();
         if (check && frame == limit / 2 && !bindings.empty()) {
             // Simulate replacing the draw list mid-route. The render lane
             // must decline the cold plan and the game thread must resolve it.

@@ -166,13 +166,13 @@ bool MeHudGxm::sync(const MeHud& hud) {
 void MeHudGxm::stage(const MeHud& hud) {
     const auto& s = hud.state();
     const auto& d = displayed_;
-    const bool spin_same = !s.save_toast_ms ||
+    const bool spin_same = (!s.save_toast_ms && !s.loading) ||
         std::fabs(s.save_spin_deg - d.save_spin_deg) < 0.20f;
     if (displayed_valid_ && s.menu == d.menu && s.selection == d.selection &&
         s.reticle == d.reticle && s.language == d.language && s.title == d.title &&
         s.items == d.items && s.prompt == d.prompt && s.subtitle == d.subtitle &&
         s.objective == d.objective && s.checkpoint == d.checkpoint &&
-        (s.save_toast_ms != 0) == (d.save_toast_ms != 0) &&
+        (s.save_toast_ms != 0) == (d.save_toast_ms != 0) && s.loading == d.loading &&
         s.health_ratio == d.health_ratio && s.hit_flash == d.hit_flash &&
         s.death_fade == d.death_fade && s.dying == d.dying &&
         s.disarm_window == d.disarm_window &&

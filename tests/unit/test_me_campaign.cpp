@@ -6,6 +6,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 #include "core/anim.h"
 #include "core/animtree.h"
@@ -23,6 +24,28 @@
 
 using namespace amr;
 using namespace amr::campaign;
+
+TEST(me_campaign_inherited_valve_clip_survives_startup) {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) {
+        amrtest::skip("valve fixture requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        return;
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, chapter_for_map("Escape_p")->zones.front(), "INT");
+    auto& lk = rt.linker;
+    auto* clip = lk.find("AS_Valve.AS_Valve.AnimSequence_1");
+    CHECK(clip && clip->package);
+    if (!clip || !clip->package) return;
+    // No valve event in the opening level. Only the class default names the clip.
+    sp01::retain_story_animations(lk, {});
+    clip->package->release_bytes();
+    CHECK(clip->package->released());
+    std::string why;
+    CHECK(animtree_cached_sequence(lk, clip, why) != nullptr);
+    CHECK(take_native_export_errors().empty());
+}
 
 TEST(me_campaign_late_animation_survives_release_and_retry) {
     amrtest::Pkg engine, late;
@@ -198,10 +221,21 @@ TEST(me_campaign_aitemplate_cross_package_arrival_and_shadowing) {
 
     // Startup scan skips arriving packages; Arrival1 retains meshes, non-AS_AI
     // template sets, GroupAnimSets and SeqAct_TdAIPlayAnimation sets.
-    sp01::retain_story_animations(lk, {"Engine", "TdGame"});
+    sp01::StoryTemplates templates;
+    sp01::retain_story_animations(lk, {"Engine", "TdGame"}, &templates);
+    CHECK(!templates.paths.empty());
+    CHECK(pkg1.stage_native_assets(4*1024*1024) > 0);
+    CHECK_EQ(pkg2.stage_native_assets(32), 0u);
     CHECK_EQ(pkg1.retained_native_export_bytes(m1 - 1), 0u);
     CHECK_EQ(pkg1.retained_native_export_bytes(s1 - 1), 0u);
-    sp01::retain_story_animations(lk, {"Arrival1"});
+    AnimationRetentionTiming timed;
+    {
+        AnimationRetentionScope scope(timed);
+        sp01::retain_story_animations(lk, {"Arrival1"}, &templates);
+    }
+    CHECK_EQ(timed.reads, 0u);
+    CHECK_EQ(timed.compressions, 0u);
+    pkg1.discard_staged_assets();
     CHECK(pkg1.retained_native_export_bytes(m1 - 1) > 0);
     CHECK(pkg1.retained_native_export_bytes(h1 - 1) > 0);
     CHECK(pkg1.retained_native_export_bytes(s1 - 1) > 0);
@@ -211,7 +245,7 @@ TEST(me_campaign_aitemplate_cross_package_arrival_and_shadowing) {
     // Arrival2's forced copies are shadowed by Arrival1 in lk.find(), yet must
     // still be retained when Arrival2 is scanned so detaching Arrival1 is safe.
     CHECK_EQ(pkg2.retained_native_export_bytes(m2 - 1), 0u);
-    sp01::retain_story_animations(lk, {"Arrival2"});
+    sp01::retain_story_animations(lk, {"Arrival2"}, &templates);
     CHECK(pkg2.retained_native_export_bytes(m2 - 1) > 0);
     CHECK(pkg2.retained_native_export_bytes(h2 - 1) > 0);
     CHECK(pkg2.retained_native_export_bytes(s2 - 1) > 0);
@@ -424,7 +458,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Ahead, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -478,6 +512,79 @@ void batch_case(BatchCase mode) try {
     auto* descriptor = map_export(world, 1091);
     CHECK(stream.descriptor_level(descriptor) == stream.state().find(resident));
     CHECK(stream.level_visible(resident));
+    if (mode == BatchCase::Ahead || mode == BatchCase::Held || mode == BatchCase::HeldCold) {
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(512);
+        stream.set_display_gate(gate);
+        stream.set_package_files({{first, (fs::path(plain) / (first + ".upk")).string()}});
+        const auto initial_slots = rt.linker.objects();
+        const auto initial_actors = world.actors();
+        const auto requests = stream.stats().requests;
+        const auto revision = rt.linker.binding_revision();
+        auto isolated = [&] {
+            CHECK(stream.arrivals_idle() && gate.entries().empty());
+            CHECK(stream.stats().requests == requests);
+            CHECK(!stream.state().find(first)->pending);
+            CHECK(!stream.level_loaded(first) && !stream.level_visible(first));
+            CHECK(rt.linker.binding_revision() == revision);
+            CHECK(rt.linker.objects() == initial_slots);
+            CHECK(world.actors() == initial_actors);
+        };
+        CHECK(!stream.prepare_after("missing", first));
+        if (mode == BatchCase::HeldCold) {
+            CHECK(stream.request(first, true));
+            stream.tick(1);
+            stream.tick(1);
+            CHECK(!gate.entries().empty() && !gate.entries().begin()->second.game_ready);
+            return;
+        }
+        CHECK(stream.prepare_after(resident, first, mode == BatchCase::Held));
+        CHECK(!stream.prepare_after(resident, first));
+        stream.set_preparation_units(0);
+        stream.tick(1);
+        CHECK(!stream.preparing());
+        stream.set_preparation_units(128);
+        stream.tick(2);
+        CHECK(stream.preparing());
+        isolated();
+        stream.settle_for_restore();
+        CHECK(!stream.preparing());
+        isolated();
+        int frame = 2;
+        auto wait_ready = [&] {
+            for (int i = 0; i < 2500 && !stream.prepared(); ++i) {
+                stream.tick(++frame);
+                if (i % 8 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+        wait_ready();
+        CHECK(stream.prepared());
+        isolated();
+        stream.settle_for_restore();
+        CHECK(!stream.preparing());
+        isolated();
+        wait_ready();
+        CHECK(stream.prepared());
+        isolated();
+        CHECK(stream.request(first, true));
+        stream.tick(++frame);
+        CHECK(!stream.preparing() && !gate.entries().empty());
+        if (mode == BatchCase::Held && !gate.entries().empty()) {
+            // The first normal tick accounted for the request. Repeating
+            // this world frame means a flush. No record debt may remain.
+            CHECK(!gate.entries().begin()->second.game_ready);
+            stream.tick(frame);
+            CHECK(gate.entries().begin()->second.game_ready);
+        }
+        CHECK(!stream.level_visible(first) && !stream.level_loaded(first));
+        CHECK(rt.linker.objects() == initial_slots);
+        for (const auto& pair : gate.entries()) gate.display_ready(pair.first);
+        for (int i = 0; i < 500 && !stream.level_visible(first); ++i) stream.tick(++frame);
+        CHECK(stream.level_visible(first));
+        CHECK(stream.stats().requests == requests + 1);
+        CHECK(rt.linker.objects().size() > initial_slots.size());
+        return;
+    }
     if (mode == BatchCase::Stress) {
         stream.set_stock_kismet_actions(true);
         stream.set_slice_units(4096);
@@ -574,6 +681,19 @@ void batch_case(BatchCase mode) try {
             CHECK(stream.navigation(first).expired());
             CHECK(!prepares && !finishes);
         };
+        // A cap larger than the entire package cannot override a short deadline.
+        stream.set_slice_units(1u << 20);
+        stream.set_slice_time(1);
+        CHECK(stream.request(first, true));
+        stream.tick(++frame);
+        private_state();
+        CHECK(!gate.entries().empty() && !gate.entries().begin()->second.game_ready);
+        CHECK_EQ(stream.slice_units(), 1u << 20);
+        CHECK(stream.release_request(first));
+        stream.tick(++frame);
+        CHECK(gate.entries().empty());
+        stream.set_slice_units(211);
+        stream.set_slice_time(0);
         // Restart independently at every private pass, including the wait
         // after game readiness. No worker timing is required in this fixture.
         for (const char* phase : {"read_names", "shells", "outers", "paths", "imports", "classes",
@@ -1452,6 +1572,11 @@ TEST(me_campaign_exchange_cancel) { exchange(Exchange::Cancel, 30); }
 TEST(me_campaign_exchange_cancel_linked) { exchange(Exchange::CancelLinked, 60); }
 TEST(me_campaign_exchange_bad_image) { exchange(Exchange::BadImage, 60); }
 TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingCollision, 30); }
+TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
+TEST(me_campaign_held_flush_uses_prepared_level_immediately) {
+    batch_case(BatchCase::HeldCold);
+    batch_case(BatchCase::Held);
+}
 TEST(me_campaign_slice_random_order) { batch_case(BatchCase::Stress); }
 TEST(me_campaign_slice_failed_read) { batch_case(BatchCase::ReadFailure); }
 TEST(me_campaign_slice_close_while_reading) { batch_case(BatchCase::Close); }

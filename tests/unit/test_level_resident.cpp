@@ -1,0 +1,664 @@
+#include "core/me_campaign.h"
+#include "vita/level_resident.h"
+#include "vita/me_level_display.h"
+#include "vita/scene_batch.h"
+#include "../../tools/packed_image.h"
+#include "../../tools/scene_weld.h"
+#include "../../tools/level_budget.h"
+#include "test.h"
+
+#include <chrono>
+#include <cstring>
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <set>
+
+namespace {
+using namespace amr::vita;
+using namespace amr::vita::levels;
+
+struct Host : Allocator {
+    size_t count = 0, bytes[3]{}, physical_limit = 26*MiB;
+    bool take(Block& b) override {
+        if (b.memory == Memory::Contiguous && bytes[1]+b.reserved() > physical_limit) return false;
+        b.base = new uint8_t[b.reserved()];
+        ++count;
+        bytes[unsigned(b.memory)] += b.reserved();
+        return true;
+    }
+    void give(Block& b) override {
+        delete[] b.base;
+        bytes[unsigned(b.memory)] -= b.reserved();
+        --count;
+    }
+};
+
+TEST(level_pools_allow_whole_light_pages_in_either_overflow_bank) {
+    for (bool phy : {true, false}) {
+        Host host;
+        {
+            Pools pools(host);
+            Header h;
+            h.capacity[Index] = h.capacity[Texture] = 128;
+            h.capacity[Lod] = lod_split+4;
+            h.capacity[Light] = 4*page_size;
+            CHECK(pools.init(h, MiB/2 + page_size, phy, nullptr));
+            CHECK(pools.placement(Light, {0, page_size}) == Memory::Video);
+            CHECK(pools.placement(Light, {page_size, page_size}) ==
+                  (phy ? Memory::Contiguous : Memory::User));
+            CHECK(pools.placement(Light, {3*page_size, page_size}) == Memory::User);
+            CHECK(host.bytes[0] == MiB/2 + page_size);
+            CHECK(host.bytes[1] == lod_split + (phy ? 4 : 0)*MiB);
+            CHECK(host.bytes[2] == (phy ? 8 : 12)*MiB + 4096);
+            CHECK(!pools.claim(Light, {page_size - 16, 32}));
+        }
+        CHECK(!host.count);
+        Pools full(host);
+        Header h;
+        h.capacity[Index] = h.capacity[Texture] = 1;
+        CHECK(!full.init(h, MiB/2 - 1, true, nullptr));
+        CHECK(!host.count);
+    }
+}
+
+TEST(level_pools_admission_counts_holes_stack_reserve_and_zone_owners) {
+    Header h;
+    h.capacity[Vertex] = 39644976;
+    h.capacity[Index] = 7014272;
+    h.capacity[Texture] = 9498976;
+    h.capacity[Light] = 70385664;
+    h.capacity[Lod] = 33984542;
+    LevelBudget p;
+    p.free[0] = {82*MiB};
+    p.free[1] = {26*MiB};
+    p.free[2] = {55*MiB};
+    p.video_limit = 80*MiB;
+    auto fits = [&] {
+        BudgetAllocator memory(p);
+        Pools pools(memory);
+        if (!admit(h, p, memory, pools)) return false;
+        CHECK_EQ(memory.peak[0], 80*MiB);
+        if (p.phy_lights && p.free[1].front()) {
+            CHECK_EQ(memory.peak[1], 25*MiB);
+            CHECK_EQ(memory.largest(1), MiB);
+            CHECK_EQ(memory.peak[2], 51613696u);
+        } else if (p.free[1].front()) {
+            CHECK_EQ(memory.peak[1], 21*MiB);
+            CHECK_EQ(memory.peak[2], 54890496u);
+        } else {
+            CHECK_EQ(memory.peak[1], 0u);
+            CHECK_EQ(memory.peak[2], 54890496u + 21*MiB);
+        }
+        return true;
+    };
+    CHECK(fits());
+    p.phy_lights = false;
+    CHECK(fits());
+    p.phy_lights = true;
+    p.zone_blocks = 1;
+    CHECK(!fits());
+    p.zone_blocks = 0;
+    p.free[2] = {32*MiB, 23*MiB};
+    CHECK(!fits());
+    p.free[2] = {55*MiB};
+    p.free[1] = {0};
+    CHECK(!fits());
+    p.free[2] = {80*MiB};
+    CHECK(fits());
+    p.free[0] = {16*MiB};
+    CHECK(!fits());
+}
+
+TEST(level_pools_static_slots_recover_after_random_release) {
+    Host host;
+    host.physical_limit = 0;
+    {
+        Pools pools(host);
+        Header h;
+        for (auto& bytes : h.capacity) bytes = 65536;
+        CHECK(pools.init(h, MiB/2, true, nullptr));
+        CHECK(pools.placement(Light, {0, 256}) == Memory::User);
+        CHECK(pools.placement(Index, {0, 256}) == Memory::Video);
+        std::mt19937 rng(732);
+        std::vector<Span> spans;
+        for (unsigned p = 0; p < 65536; p += 4096) spans.push_back({p, 4096});
+        for (unsigned turn = 0; turn < 300; ++turn) {
+            for (unsigned i = 0; i < PoolCount; ++i) {
+                std::shuffle(spans.begin(), spans.end(), rng);
+                for (auto s : spans) CHECK(pools.claim(i, s));
+                CHECK(!pools.claim(i, {1, 8192}));
+                CHECK(pools.largest(i) == 0);
+                std::shuffle(spans.begin(), spans.end(), rng);
+                for (auto s : spans) pools.release(i, s);
+                CHECK(pools.largest(i) == 65536);
+                CHECK(!pools.used(i));
+            }
+        }
+    }
+    CHECK(host.count == 0);
+}
+
+SceneLodOptions options() {
+    SceneLodOptions o;
+    o.enabled = o.index16 = o.index_cdram = true;
+    o.cull_pixels = 14;
+    return o;
+}
+
+TEST(level_resident_weld_preserves_attribute_seams_and_window_endpoints) {
+    SceneData scene;
+    scene.vertices.resize(7);
+    scene.vertices[2].x = -0.f;
+    scene.vertices[3].u = 1;
+    scene.vertices[4].reserved = 1;
+    scene.vertices[5].v2 = 1;
+    scene.draws.resize(2);
+    scene.draws[0].vertex_count = 6;
+    scene.draws[1].first_vertex = 6;
+    scene.draws[1].vertex_count = 1;
+    SceneLods lod;
+    lod.groups = {0};
+    lod.indices = {0, 1, 2, 3, 4, 5, 6, 6, 6};
+    lod.clusters.resize(2);
+    lod.clusters[0].count[0] = 6;
+    lod.clusters[1].draw = 1;
+    lod.clusters[1].first[0] = 6;
+    lod.clusters[1].count[0] = 3;
+    std::vector<SceneVertex> vertices;
+    std::vector<SceneDraw> draws;
+    packing::weld(scene, lod, draws, vertices);
+    CHECK_EQ(vertices.size(), 6u);
+    CHECK_EQ(draws[1].first_vertex, 5u);
+    const uint32_t expected[] = {0,0,1,2,3,4,5,5,5};
+    CHECK(std::equal(lod.indices.begin(), lod.indices.end(), expected));
+    draws[1].first_vertex = 65535;
+    CHECK(!packing::window_endpoints(draws, lod)[0]);
+    draws[1].vertex_count = 2;
+    const auto protected_pair = packing::window_endpoints(draws, lod);
+    CHECK(protected_pair[0] && protected_pair[1]);
+    draws[1].first_vertex = 65536 + draws[0].vertex_count;
+    CHECK(!packing::window_endpoints(draws, lod)[0]);
+}
+
+TEST(level_resident_weld_keeps_separate_u16_windows) {
+    // Removing duplicates from an intervening draw puts the two triangles
+    // within physical U16 reach. The old window split must survive.
+    std::vector<SceneDraw> draws(3);
+    for (unsigned i = 0; i < draws.size(); ++i) {
+        draws[i].first_vertex = i*3;
+        draws[i].vertex_count = 3;
+    }
+    const uint32_t group = 0;
+    SceneLodCluster clusters[2]{};
+    clusters[0].count[0] = clusters[1].count[0] = 3;
+    clusters[1].draw = 2;
+    const uint16_t words[] = {2,0,1};
+    const LodView view{{&group,1},{clusters,2},{},{},{words,3}};
+    auto o = options();
+    o.merge = true;
+    for (float extent : {0.f, 1000.f}) {
+        o.merge_extent = extent;
+        SceneLodStream stream;
+        uint16_t indices[6]{};
+        CHECK(stream.reset_view(view, draws, nullptr, o, indices, sizeof indices));
+        CHECK_EQ(stream.draws().size(), 1u);
+        CHECK(stream.reset_view(view, draws, nullptr, o, indices, sizeof indices, {0,3,65539}));
+        CHECK_EQ(stream.draws().size(), 2u);
+        for (unsigned i = 0; i < 2; ++i) {
+            CHECK_EQ(stream.draws().at(i).first_vertex, i*6);
+            CHECK_EQ(stream.draws().at(i).index_count, 3u);
+            CHECK(!std::memcmp(indices+i*3, words, sizeof words));
+        }
+        CHECK(!stream.reset_view(view, draws, nullptr, o, indices, sizeof indices, {0,2,65539}));
+    }
+}
+
+TEST(level_resident_requires_matching_zone_digests) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!path || !stage) {
+        amrtest::skip("set ME_LEVEL_PACK and ME_FLIGHT_STAGE to check source identities");
+        return;
+    }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    Directory d;
+    std::string why;
+    if (!d.open(path, why) || !d.matches(stage, spec.persistent, spec.zones.size(), why, true))
+        throw std::runtime_error(why);
+    auto hash = d.checksum();
+    d.sources.front()[0] ^= 1;
+    CHECK(d.checksum() != hash);
+    CHECK(!d.matches(stage, spec.persistent, spec.zones.size(), why));
+    CHECK(why.find("cook mismatch") != std::string::npos && why.find("/E0/") != std::string::npos);
+    d.sources.clear();
+    CHECK(!d.matches(stage, spec.persistent, spec.zones.size(), why));
+}
+
+TEST(level_resident_every_lod_range_matches_original_sidecars) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    const char* root = std::getenv("ME_LEVEL_CHUNKS");
+    if (!path || !root) {
+        amrtest::skip("set ME_LEVEL_PACK and ME_LEVEL_CHUNKS for all LOD ranges");
+        return;
+    }
+    Directory dir;
+    std::string why;
+    if (!dir.open(path, why)) throw std::runtime_error(why);
+    std::ifstream pack(path, std::ios::binary);
+    uint64_t ranges = 0, indices = 0, stored = 0;
+    for (const auto& l : dir.levels) {
+        if (!l.vertices.bytes) continue;
+        const auto vsc = (std::filesystem::path(root) / (std::string(l.name)+".vsc")).string();
+        SceneData scene;
+        SceneLods ref;
+        if (!load_scene_file(vsc, &scene, &why) ||
+            !load_scene_lods(vsc+".vsl", vsc, scene, &ref, &why))
+            throw std::runtime_error(why);
+        SceneData mapped;
+        std::vector<SceneDraw> draws;
+        std::vector<SceneVertex> vertices;
+        if (dir.header.version == '3') {
+            if (!batch_irradiance_scene(std::move(scene), &mapped, &why, true)) throw std::runtime_error(why);
+            draws.resize(mapped.draws.size());
+            pack.seekg(l.metadata.file+16);
+            for (size_t j = 0; j < draws.size(); ++j) {
+                pack.read(reinterpret_cast<char*>(&draws[j]), sizeof(SceneDraw));
+                pack.seekg(12, std::ios::cur);
+                uint32_t logical;
+                pack.read(reinterpret_cast<char*>(&logical), sizeof logical);
+                CHECK_EQ(logical, mapped.draws[j].first_vertex);
+            }
+            vertices.resize(l.vertices.bytes/sizeof(SceneVertex));
+            pack.seekg(l.vertices.file);
+            if (!pack.read(reinterpret_cast<char*>(vertices.data()), l.vertices.bytes))
+                throw std::runtime_error("missing welded vertices " + vsc);
+        }
+        std::vector<uint8_t> data(l.lod.bytes);
+        pack.seekg(l.lod.file);
+        if (!pack.read(reinterpret_cast<char*>(data.data()), data.size()) ||
+            l.groups != ref.groups.size() || l.clusters != ref.clusters.size())
+            throw std::runtime_error("LOD table mismatch " + vsc);
+        CHECK(!std::memcmp(data.data(), ref.groups.data(), 4*l.groups));
+        CHECK(!std::memcmp(data.data()+data.size()-l.groups, ref.exact_groups.data(), l.groups));
+        auto* clusters = reinterpret_cast<const SceneLodCluster*>(data.data()+4*l.groups);
+        auto* local = reinterpret_cast<const uint16_t*>(clusters+l.clusters);
+        auto* absolute = reinterpret_cast<const uint32_t*>(clusters+l.clusters);
+        stored += l.words * (dir.header.version == '1' ? 4 : 2);
+        for (size_t i = 0; i < l.clusters; ++i) {
+            const auto& original = ref.clusters[i];
+            auto c = clusters[i];
+            for (int k = 0; k < 3; ++k) {
+                if (c.count[k] != original.count[k] || uint64_t(c.first[k])+c.count[k] > l.words)
+                    throw std::runtime_error("LOD count mismatch " + vsc);
+                for (unsigned j = 0; j < c.count[k]; ++j) {
+                    const auto n = c.first[k]+j;
+                    const auto v = ref.indices[original.first[k]+j];
+                    if (dir.header.version == '3') {
+                        const auto& d = draws.at(original.draw);
+                        if (local[n] >= d.vertex_count ||
+                            std::memcmp(&vertices.at(d.first_vertex+local[n]), &mapped.vertices[v], sizeof(SceneVertex)))
+                            throw std::runtime_error("LOD corner mismatch " + vsc);
+                    } else {
+                        const auto base = scene.draws.at(original.draw).first_vertex;
+                        if ((dir.header.version == '1' ? absolute[n] : base+local[n]) != v)
+                            throw std::runtime_error("LOD triangle mismatch " + vsc);
+                    }
+                }
+                c.first[k] = original.first[k];
+                ++ranges;
+                indices += c.count[k];
+            }
+            CHECK(!std::memcmp(&c, &original, sizeof c));
+        }
+    }
+    CHECK(indices > 0);
+    std::printf("    verified %llu ranges, %llu corners, %llu bytes encoded\n",
+                (unsigned long long)ranges, (unsigned long long)indices, (unsigned long long)stored);
+}
+
+TEST(level_resident_flight_three_runs_and_continue) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    std::string why;
+    Host host;
+    Resident display(host);
+    if (!display.open(path, 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
+    auto& pools = display.pools();
+    const auto count = host.count;
+    size_t largest[PoolCount];
+    for (unsigned p = 0; p < PoolCount; ++p) largest[p] = pools.largest(p);
+    size_t retirements = 0;
+    auto fence = [&] { ++retirements; };
+    auto restore = [&] {
+        display.clear(fence);
+        CHECK(display.gate().entries().empty());
+        CHECK(display.visible().empty());
+        for (unsigned p = 0; p < PoolCount; ++p) {
+            CHECK(pools.largest(p) == largest[p]);
+            CHECK(pools.used(p) == 0);
+        }
+    };
+    auto visit = [&](unsigned current, unsigned next, bool warm = true) {
+        const auto& visible = spec.zones[current];
+        if (!display.update(visible, spec.zones[next], fence, why)) throw std::runtime_error(why);
+        // Let every prediction finish to reach the simultaneous pool peak.
+        while (warm && display.pending()) {
+            while (!display.completed()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!display.update(visible, spec.zones[next], fence, why)) throw std::runtime_error(why);
+        }
+        if (warm)
+            for (const auto& key : spec.zones[next])
+                CHECK(display.gate().entries().at(display.gate().request(key)).display_ready);
+        const auto& d = display.directory();
+        size_t expected = 0;
+        for (const auto& l : d.levels)
+            if (l.vertices.bytes && std::find(visible.begin(), visible.end(), l.name) != visible.end())
+                ++expected;
+        CHECK(display.visible().size() == expected);
+        for (auto* chunk : display.visible()) {
+            CHECK(chunk->published && chunk->complete);
+            CHECK(std::find(visible.begin(), visible.end(), d.levels[chunk->level].name) != visible.end());
+        }
+        SceneData scene;
+        std::vector<unsigned> textures;
+        display.assemble(scene, textures);
+        std::vector<SceneDraw> draws;
+        std::vector<float> centers;
+        Camera camera{10732,27865,3115,0,0,1.03f,10,1e6f};
+        display.select(camera, 960, 960.f/544, 1.45f);
+        display.upload(draws, centers);
+        CHECK(centers.size() == draws.size()*3);
+        for (const auto& draw : draws) {
+            CHECK(draw.first_vertex < d.header.capacity[Vertex]/24);
+            CHECK(draw.first_index+draw.index_count <= d.header.capacity[Index]/2);
+            CHECK(draw.material_index < int(scene.materials.size()));
+            CHECK(draw.lightmap_index < int(scene.lightmaps.size()));
+            CHECK(draw.binding_index < int(scene.bindings.size()));
+        }
+        CHECK(host.count == count);
+    };
+    for (int run = 0; run < 3; ++run) {
+        const unsigned route[] = {0,2,3,4,5,6,7,8,8};
+        for (size_t i = 0; i < 8; ++i) visit(route[i], route[i+1]);
+        restore();
+    }
+    visit(4,6);
+    visit(6,7);
+    auto impossible = spec.zones[6];
+    for (int zone : {7, 8})
+        impossible.insert(impossible.end(), spec.zones[zone].begin(), spec.zones[zone].end());
+    CHECK(!display.update(impossible, {}, fence, why));
+    CHECK(why.find("full display pool") != std::string::npos);
+    CHECK(display.visible().empty());
+    restore();
+    visit(6,7,false);
+    CHECK(display.pending());
+    restore();
+    visit(4,4);
+    restore();
+    visit(1,6);
+    restore();
+    CHECK(retirements >= 27);
+    std::printf("    display reads=%zu fixed blocks=%zu video=%zu contiguous=%zu user=%zu\n",
+                display.reads(), count, host.bytes[0], host.bytes[1], host.bytes[2]);
+}
+
+TEST(level_resident_flight_keeps_connector_after_missing_trigger_2284) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    std::string why;
+    Host host;
+    Resident display(host);
+    if (!display.open(path, 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
+    for (unsigned zone : {4,6,7,8}) {
+        auto required = spec.zones[zone];
+        if (zone != 4) required.push_back("Escape_Off-R1_Spt");
+        auto ahead = spec.zones[zone == 4 ? 6 : std::min(zone+1, 8u)];
+        if (!display.update(required, ahead, [] {}, why)) throw std::runtime_error(why);
+        const auto& visible = display.visible();
+        for (const auto& level : display.directory().levels) {
+            if (!level.vertices.bytes || std::find(required.begin(), required.end(), level.name) == required.end())
+                continue;
+            CHECK(std::any_of(visible.begin(), visible.end(), [&](const Chunk* c) {
+                return &display.directory().levels[c->level] == &level;
+            }));
+        }
+    }
+}
+
+// Without 2210 the office stays through the street. Without 2214 the old
+// corridor remains and the next roof connection never arrives.
+TEST(level_resident_flight_keeps_neighbours_after_missing_2210_or_2214) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }
+    const auto& zones = amr::campaign::chapter_for_id("SP01b")->zones;
+    Host host;
+    Resident display(host);
+    std::string why;
+    if (!display.open(path, 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
+    const size_t blocks = host.count;
+    std::ifstream file(path, std::ios::binary);
+    std::vector<char> bytes;
+    auto compare = [&](Span source, const void* data) {
+        bytes.resize(source.bytes);
+        file.seekg(source.file);
+        file.read(bytes.data(), bytes.size());
+        CHECK(file && data && !std::memcmp(data, bytes.data(), bytes.size()));
+    };
+    for (unsigned misses : {1u, 2u, 3u}) {
+        for (unsigned zone : {7, 8}) {
+            auto visible = zones[zone];
+            if (misses & 1)
+                visible.insert(visible.end(), {"Escape_Intro-Off_Aud", "Escape_Intro-Off_Spt", "Escape_Off",
+                    "Escape_Off_Art", "Escape_Off_Aud", "Escape_Off_LW", "Escape_Off_Lgts", "Escape_Off_Spt"});
+            if (misses & 2) {
+                visible.erase(std::remove(visible.begin(), visible.end(), "Escape_R1-St1_Spt"), visible.end());
+                visible.erase(std::remove(visible.begin(), visible.end(), "Edge_SL01_Mus"), visible.end());
+                visible.insert(visible.end(), {"Escape_Off-R1_Aud", "Escape_Off-R1_Slc", "Escape_Off-R1_Slc_Lgts"});
+            } else if (zone == 8) visible.push_back("Edge_SL01_Mus");
+            const bool ok = display.update(visible, zone == 7 ? zones[8] : Resident::Names{}, [] {}, why);
+            if (!ok) std::printf("    missed=%u E%u: %s\n", misses, zone, why.c_str());
+            CHECK(ok);
+            if (!ok) break;
+            CHECK_EQ(host.count, blocks);
+            const auto& dir = display.directory();
+            const auto& pools = display.pools();
+            for (auto* c : display.visible()) {
+                const auto& l = dir.levels[c->level];
+                compare(l.vertices, pools.address(Vertex, c->vertices));
+                compare(l.lod, pools.address(Lod, c->lod));
+                for (unsigned i = 0; i < l.count; ++i) {
+                    const auto id = dir.refs[l.first + i];
+                    compare(dir.images[id].span, display.image_data(id));
+                }
+            }
+            for (const auto& level : display.directory().levels) {
+                if (!level.vertices.bytes) continue;
+                const bool expected = std::find(visible.begin(), visible.end(), level.name) != visible.end();
+                const bool drawn = std::any_of(display.visible().begin(), display.visible().end(), [&](auto* c) {
+                    return &display.directory().levels[c->level] == &level;
+                });
+                CHECK(drawn == expected);
+            }
+        }
+        display.clear([] {});
+        for (unsigned pool = 0; pool < PoolCount; ++pool) CHECK_EQ(display.pools().used(pool), 0u);
+    }
+}
+
+TEST(flight_display_predicts_without_showing_hidden_levels) {
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    amr::StreamingState state;
+    auto roof = state.add_level("Escape_R1", "Escape_R1", true);
+    auto street = state.add_level("Escape_ST1", "Escape_St1");
+    FlightDisplay display;
+    CHECK(display.sample(spec, state, 6));
+    CHECK(display.visible == (Resident::Names{"Escape_p", "Escape_R1"}));
+    CHECK(display.ahead == spec.zones[7]);
+    CHECK(!display.sample(spec, state, 6));
+    state.loaded(street, false);
+    CHECK(display.sample(spec, state, 6));
+    CHECK(display.visible.size() == 2);
+    state.loaded(street, true);
+    CHECK(display.sample(spec, state, 6));
+    CHECK(display.visible.size() == 3);
+    state.unloaded(roof);
+    CHECK(display.sample(spec, state, 7));
+    CHECK(display.visible == (Resident::Names{"Escape_p", "Escape_St1"}));
+    CHECK(display.ahead == spec.zones[8]);
+    CHECK(display.sample(spec, state, 8));
+    CHECK(display.ahead.empty());
+}
+
+// test_scene_chunks.py compares these source chunks against every zone.
+// Continue that comparison through packing, reading, and descriptor remaps.
+TEST(level_resident_draws_and_textures_at_every_checkpoint) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    const char* root = std::getenv("ME_LEVEL_CHUNKS");
+    if (!path || !root) {
+        amrtest::skip("set ME_LEVEL_PACK and ME_LEVEL_CHUNKS to compare resident draws");
+        return;
+    }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    Host host;
+    Resident display(host);
+    std::string why;
+    if (!display.open(path, 80*MiB, false, options(), nullptr, why)) throw std::runtime_error(why);
+    const auto& dir = display.directory();
+    const auto& pools = display.pools();
+    std::mt19937 rng(5731);
+    auto checkpoints = spec.checkpoints;
+    std::shuffle(checkpoints.begin(), checkpoints.end(), rng);
+    for (const auto& cp : checkpoints) {
+        auto zone = spec.zones[cp.zone];
+        std::shuffle(zone.begin(), zone.end(), rng);
+        Resident::Names active;
+        for (auto& level : zone) {
+            active.push_back(level);
+            if (!display.update(active, {}, [] {}, why)) throw std::runtime_error(why);
+        }
+        SceneData scene;
+        std::vector<unsigned> textures;
+        display.assemble(scene, textures);
+        size_t draws = 0;
+        for (const auto& key : zone) {
+            const auto vsc = std::filesystem::path(root) / (key+".vsc");
+            const auto& visible = display.visible();
+            auto it = std::find_if(visible.begin(), visible.end(), [&](const Chunk* c) {
+                return key == dir.levels[c->level].name;
+            });
+            if (!std::filesystem::exists(vsc)) {
+                CHECK(it == visible.end());
+                continue;
+            }
+            if (it == visible.end()) throw std::runtime_error("missing level " + key);
+            const auto& c = **it;
+            const auto& l = dir.levels[c.level];
+            SceneData raw, ref;
+            if (!load_scene_file(vsc.string(), &raw, &why) ||
+                !batch_irradiance_scene(std::move(raw), &ref, &why, true)) throw std::runtime_error(why);
+            CHECK(ref.draws.size() == c.scene.draws.size());
+            const auto* vertex = pools.address(Vertex, c.vertices);
+            uint32_t next = 0;
+            for (size_t i = 0; i < ref.draws.size(); ++i) {
+                auto src = ref.draws[i];
+                const auto& dst = c.scene.draws.at(i);
+                CHECK_EQ(next, dst.first_vertex);
+                CHECK(dst.vertex_count <= src.vertex_count);
+                std::set<std::array<uint8_t, sizeof(SceneVertex)>> unique;
+                for (unsigned j = 0; j < src.vertex_count; ++j) {
+                    const auto& v = ref.vertices[src.first_vertex+j];
+                    if (src.vertex_count != dst.vertex_count) {
+                        CHECK(dir.header.version == '3');
+                        std::array<uint8_t, sizeof(SceneVertex)> key;
+                        std::memcpy(key.data(), &v, key.size());
+                        if (!unique.insert(key).second) continue;
+                    }
+                    if (next >= l.vertices.bytes/sizeof v || std::memcmp(vertex+next*sizeof v, &v, sizeof v))
+                        throw std::runtime_error("resident vertex mismatch " + key);
+                    ++next;
+                }
+                CHECK_EQ(next, dst.first_vertex + dst.vertex_count);
+                src.first_vertex = dst.first_vertex;
+                src.vertex_count = dst.vertex_count;
+                CHECK(!std::memcmp(&src, &dst, sizeof src));
+            }
+            CHECK_EQ(next*sizeof(SceneVertex), l.vertices.bytes);
+            draws += ref.draws.size();
+            std::set<unsigned> checked;
+            auto image = [&](int local, int remapped) {
+                if (local < 0) { CHECK(remapped == -1); return; }
+                unsigned id = textures.at(remapped);
+                CHECK(dir.refs.at(l.first+local) == id);
+                if (!checked.insert(id).second) return;
+                const auto& img = dir.images.at(id);
+                const auto source = packing::prepare(std::filesystem::path(root) / "textures" / ref.textures.at(local));
+                const auto& t = source.texture;
+                CHECK(img.desc.format == t.format && img.desc.flags == t.flags && img.desc.levels == t.levels);
+                CHECK(img.desc.width == t.width && img.desc.height == t.height && img.desc.swizzled == t.swizzled);
+                CHECK(source.bytes.size() == img.span.bytes);
+                CHECK(!std::memcmp(source.bytes.data(), display.image_data(id),
+                                   source.bytes.size()));
+            };
+            for (size_t i = 0; i < ref.materials.size(); ++i) {
+                const auto& a = ref.materials[i];
+                const auto& b = scene.materials.at(c.material+i);
+                CHECK(a.flags == b.flags && a.name == b.name && a.runner_actor == b.runner_actor);
+                CHECK(!std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color));
+                image(a.texture_index, b.texture_index);
+            }
+            for (size_t i = 0; i < ref.lightmaps.size(); ++i)
+                image(ref.lightmaps[i].texture_index, scene.lightmaps.at(c.light+i).texture_index);
+            for (size_t i = 0; i < ref.bindings.size(); ++i) {
+                const auto& a = ref.bindings[i];
+                const auto& b = scene.bindings.at(c.binding+i);
+                CHECK(a.actor == b.actor && a.component == b.component && a.level == b.level);
+                CHECK(!std::memcmp(a.baked_actor, b.baked_actor, sizeof a.baked_actor));
+            }
+        }
+        std::printf("    %s E%u draws=%zu textures=%zu\n", cp.name.c_str(), unsigned(cp.zone), draws, textures.size());
+        std::shuffle(active.begin(), active.end(), rng);
+        while (!active.empty()) {
+            active.pop_back();
+            if (!display.update(active, {}, [] {}, why)) throw std::runtime_error(why);
+        }
+        for (unsigned i = 0; i < PoolCount; ++i) CHECK(!pools.used(i));
+    }
+}
+
+TEST(level_resident_short_read_never_publishes) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }
+    namespace fs = std::filesystem;
+    const auto file = fs::temp_directory_path() /
+        ("level-io-failure-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".vlp");
+    Directory d;
+    std::string why;
+    if (!d.open(path, why)) throw std::runtime_error(why);
+    {
+        std::ifstream in(path, std::ios::binary);
+        std::ofstream out(file, std::ios::binary);
+        std::vector<char> table(sizeof(Header) + d.levels.size()*sizeof(Level) +
+                                d.images.size()*sizeof(levels::Image) + d.refs.size()*4 + d.source_bytes());
+        in.read(table.data(), table.size());
+        out.write(table.data(), table.size());
+    }
+    fs::resize_file(file, d.header.bytes);
+    Host host;
+    Resident display(host);
+    if (!display.open(file.string(), 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
+    fs::resize_file(file, sizeof(Header));
+    CHECK(!display.update({d.levels.front().name}, {}, [] {}, why));
+    CHECK(!why.empty());
+    CHECK(display.visible().empty());
+    CHECK(display.gate().entries().empty());
+    for (unsigned i = 0; i < PoolCount; ++i) CHECK(display.pools().used(i) == 0);
+    fs::remove(file);
+}
+} // namespace

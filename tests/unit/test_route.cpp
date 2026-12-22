@@ -1,6 +1,31 @@
 #include "automation/report.h"
 #include "test.h"
 
+TEST(route_waits_for_observed_signal_and_accepts_it_on_the_deadline) {
+    std::istringstream input("check A 1\nuntil open 60\nrun 100 0 0 10 2\ncheck B 2\n");
+    const auto path = route::read(input);
+    route::View v{0,0,0,0,1,false,"A"};
+    route::Player ready(path,30,"A"), late(path,30,"A");
+    for (int i = 0; i < 1800; ++i) {
+        CHECK_EQ(ready.tick(v).ly,128);
+        late.tick(v);
+    }
+    CHECK(!late.done() && !ready.done() && !ready.max_stale);
+    CHECK(ready.tick(v,[](const std::string& name) { return name == "open"; }).ly < 5);
+    late.tick(v);
+    CHECK(late.failure == "timeout line 2");
+}
+
+TEST(route_enter_times_out_without_traversal_and_tracks_running_separately) {
+    std::istringstream input("check A 1\nenter 100 0 0 10 60\nrun 200 0 0 10 10\ncheck B 2\n");
+    route::Player p(route::read(input),30,"A");
+    route::View v{0,0,0,0,1,false,"A"};
+    for (int i=0; i<1800; ++i) CHECK(p.tick(v).ly < 5);
+    CHECK(!p.done() && !p.max_stale);
+    p.tick(v);
+    CHECK(p.failure == "timeout line 2");
+}
+
 TEST(route_steers_from_observation_and_requires_checkpoint) {
     std::istringstream file("check A 1\njump 100 0 0 10 1\ncheck B 1\n");
     route::Player p(route::read(file),30,"A");

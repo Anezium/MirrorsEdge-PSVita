@@ -27,6 +27,7 @@
 #include "vita/me_aircraft.h"
 #ifdef ME_VITA
 #include "vita/me_scene_material.h"
+#include "vita/level_resident.h"
 #endif
 #include "vita/camera.h"
 #include "vita/gpu_timing.h"
@@ -191,6 +192,14 @@ public:
     // Uploads the scene and reads "<texture_dir>/irradiance.probes" (written by
     // `amr_meshes --bake-irradiance`). Without that file the characters draw
     // unlit, exactly as before the character light existed.
+#ifdef ME_VITA
+    bool begin_levels(const SceneLodOptions& options, const std::string& texture_dir, LogFn log);
+    void begin_exchange(uint64_t tick) { zone_timings_.begin(frame_index_ + 1, tick); }
+    void mark_publication(int from, int to);
+    bool open_levels(const std::string& path, size_t video_limit, bool phy_lights);
+    bool bind_levels(const SceneData& scene, const std::vector<unsigned>& ids);
+    levels::Resident* resident() { return levels_.get(); }
+#endif
     bool upload_scene(SceneData scene, const std::string& texture_dir, LogFn log);
     // Render owner only. Retires the previous GPU use before releasing Alice
     // and invalidating the skin ring; NPC mesh/texture uploads survive.
@@ -659,6 +668,14 @@ private:
 
     MemBlock texture_mem_;
 #ifdef ME_VITA
+    ZoneTimings zone_timings_;
+    struct Publication { unsigned frame; int from, to; };
+    std::vector<Publication> publications_;
+    size_t publication_cursor_ = 0;
+    uint64_t previous_flip_ = 0, longest_flip_ = 0;
+    unsigned longest_frame_ = 0;
+    std::unique_ptr<levels::Allocator> level_allocator_;
+    std::unique_ptr<levels::Resident> levels_;
     MeAirlinerTrail airliner_trail_;
     MemBlock airliner_alpha_;
     int airliner_slot_ = -1;

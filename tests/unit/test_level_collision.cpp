@@ -624,6 +624,24 @@ TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
 
     const std::vector<std::string> sources{package->name()};
     CHECK(flat.save_level_instanced(cache.path, linker, key, sources, &error, &cook));
+    PrivateCollision candidate;
+    size_t budget = 32;
+    CHECK(!candidate.prepare(cache.path, budget));
+    CHECK_EQ(budget, 32u);
+    budget = 1024*1024;
+    CHECK(candidate.prepare(cache.path, budget));
+    CHECK(budget < 1024*1024);
+    LevelCollisionIdentity live;
+    live.sources = sources;
+    live.key = key;
+    live.key[0] ^= 1;
+    CHECK(!candidate.bind(linker, live));
+    CHECK(!candidate.bound && !candidate.geometry);
+    live.key = key;
+    CHECK(candidate.prepare(cache.path, budget));
+    auto worker = candidate.bind(linker, live);
+    CHECK(worker && candidate.bound);
+    CHECK(worker && flat.same_triangles(*worker, &error));
     CHECK(!packed.load_level_cooked(cache.path, linker, key, sources, &error));
     CHECK(packed.load_level_cooked(cache.path, linker, key, sources, &error, 3));
     CHECK(packed.is_instanced());

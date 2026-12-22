@@ -460,6 +460,33 @@ TEST(me_save_hud_immediate_persistence_and_toast) {
     CHECK_EQ(hud.state().save_toast_ms, 0u);
 }
 
+TEST(me_save_hud_level_loading_panel_turns_without_game_time) {
+    ConfigDb db;
+    MeProfile profile = default_me_profile();
+    MeHud hud(db, MeHudLanguage::FRA);
+    hud.bind_profile(&profile);
+    hud.enter_game();
+    std::vector<MeHudRect> without, with;
+    hud.draw(without);
+    hud.set_loading(true);
+    hud.tick_loading(100);
+    CHECK_NEAR(hud.state().save_spin_deg, 18.0, 0.0001);
+    hud.draw(with);
+    check_rects_in_bounds(with);
+    CHECK(with.size() > without.size());
+
+    vita::MeHudGxm stream;
+    CHECK(stream.init());
+    CHECK(stream.sync(hud));
+    const auto drawn = stream.batch_count();
+    hud.set_loading(false);
+    CHECK(stream.sync(hud));
+    CHECK(stream.batch_count() <= drawn);
+    hud.draw(with);
+    CHECK_EQ(with.size(), without.size());
+    stream.shutdown();
+}
+
 TEST(me_save_hud_main_options_pause_draw_and_gxm_capacity) {
     ConfigDb db;
     MeProfile profile = default_me_profile();

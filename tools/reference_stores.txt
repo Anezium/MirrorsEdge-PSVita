@@ -127,6 +127,7 @@ props.cpp | 1 | caller | if (st) struct_copy(st, dst, src);
 props.cpp | 1 | caller | prop_copy(p, dst + p->offset, src + p->offset);
 streaming.cpp | 1 | load | if (op.property) prop_copy(op.property, dst + op.offset, src + op.offset);
 streaming.cpp | 1 | load | prop_copy(p, dst + p->offset, src + p->offset);
+streaming.cpp | 1 | local | struct_copy(cls, bytes.data(), o.props);
 streaming.cpp | 1 | load | struct_copy(ss, buf + p->offset + size_t(i) * size_t(es), ss->defaults.data());
 ui_bridge.cpp | 1 | call | std::memcpy(data + p->offset, &source, sizeof source);
 vm.cpp | 1 | call | else prop_copy(p, locals + p->offset, t.data());

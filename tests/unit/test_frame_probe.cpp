@@ -1,10 +1,59 @@
 #include "test.h"
 #include "temp_dir.h"
 #include "vita/frame_probe.h"
+#include "vita/present_timing.h"
 #include <cstring>
 #include <fstream>
 #include <iterator>
 using namespace amr::vita;
+
+TEST(frame_probe_arrival_budget_leaves_room_and_always_progresses) {
+    ArrivalBudget b;
+    b.sample(13000, 0);
+    CHECK_EQ(b.target_us, 17333u);
+    b.sample(33000, 20000);
+    CHECK_EQ(b.target_us, 17333u);
+    b.sample(33000, 1000);
+    CHECK_EQ(b.target_us, 1000u);
+    b.sample(1000000, 900000);
+    CHECK_EQ(b.target_us, 1000u);
+    b.sample(600, 500);
+    CHECK_EQ(b.target_us, 18000u);
+}
+
+TEST(frame_probe_demand_measures_early_late_and_cancelled_loads) {
+    LevelDemand d;
+    CHECK(!d.observe(10, true, false, false));
+    CHECK(!d.observe(20, true, false, true));
+    CHECK(d.observe(60, true, true, true));
+    CHECK(d.request == 10 && d.margin() == -40);
+    CHECK(!d.observe(70, true, true, true));
+    CHECK(!d.observe(80, false, false, false));
+    CHECK(!d.observe(90, true, false, true));
+    CHECK(!d.observe(95, false, false, false));
+    CHECK(!d.observe(100, true, true, false));
+    CHECK(d.observe(120, true, true, true));
+    CHECK(d.request == 100 && d.margin() == 20);
+}
+
+TEST(frame_probe_zone_counts_only_request_through_first_flip) {
+    ZoneTimings times;
+    ZoneTimings::Window result;
+    times.begin(3, 210000);
+    times.begin(4, 280000);
+    times.publish(4, 0, 0, 280000);
+    times.publish(5, 0, 2, 380000);
+    times.publish(6, 2, 3, 500000);
+    CHECK(!times.shown(1, 1000, result));
+    CHECK(!times.shown(2, 201000, result));
+    CHECK(!times.shown(3, 251000, result));
+    CHECK(!times.shown(4, 351000, result));
+    CHECK(times.shown(5, 451001, result));
+    CHECK(result.first == 3 && result.request == 210000 && result.longest == 100001);
+    CHECK(result.worst == 5 && result.slow50 == 2 && result.slow100 == 1);
+    CHECK(times.shown(6, 500001, result));
+    CHECK(result.from == 2 && result.to == 3 && !result.slow50 && !result.slow100);
+}
 
 namespace {
 struct Chunk {

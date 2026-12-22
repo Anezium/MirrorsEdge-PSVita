@@ -1330,7 +1330,19 @@ void Sp01VitaSession::prepare_chapter_content() {
         for (const auto& level : zone) files.emplace(level, dir + "/plain/" + level + ".upk");
     }
     story_->prepare(levels_, zone_root(0), std::move(staged));
-    if (story_->streaming->sliced()) story_->streaming->set_package_files(files);
+    if (story_->streaming->sliced()) {
+        auto& stream = *story_->streaming;
+        stream.set_package_files(files);
+        std::ifstream hints(zone_root(0) + "/stream-ahead.txt");
+        std::string line;
+        while (std::getline(hints, line)) {
+            std::istringstream row(line);
+            std::string trigger, target, mode;
+            if (!(row >> trigger >> target)) continue;
+            if (row >> mode && mode != "paced") continue;
+            stream.prepare_after(trigger, target, mode == "paced");
+        }
+    }
     story_->streaming->set_loader([files = std::move(files), spec = chapter_, root = runtime_.data_root](
             const std::string& requested, std::string* error) {
         if (const auto* disk = spec->sublevel(requested)) {
@@ -1502,7 +1514,9 @@ void Sp01VitaSession::tick_hud(float dt) {
 bool Sp01VitaSession::tick_pad(const PadSample& sample) {
     if (!started_ || !audio_.start_live_output()) return false;
     const bool active = story_->tick(sample);
-    if (active) tick_hud(sample.dt);
+    if (story_->world_held()) {
+        if (auto* target = hud()) target->tick_loading(uint32_t(sample.dt * 1000.f));
+    } else if (active) tick_hud(sample.dt);
     poll_stream_events();
     return active;
 }

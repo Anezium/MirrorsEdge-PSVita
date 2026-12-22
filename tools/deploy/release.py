@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 RECEIPT, MANIFEST = "build.receipt", "build.manifest"
+FLIGHT_PACK = "sp01b/levels.vlp"
 
 
 class Refused(Exception):
@@ -90,6 +91,27 @@ def run(name, command, env, log_dir):
     return dict(name=name, command=command, seconds=seconds, log_sha256=digest(log))
 
 
+def check_level_pack(config, files, receipt):
+    """Check the final scene files even on a cached cook or a receipt override."""
+    if FLIGHT_PACK not in files:
+        return
+    pack = Path(config["out"]).expanduser() / FLIGHT_PACK
+    tools = [Path(p).expanduser() for p in config["cook"]["tools"] if Path(p).name == "me_stream_pack"]
+    if len(tools) != 1 or not tools[0].is_file():
+        raise Refused("Flight requires me_stream_pack in cook.tools")
+    tool = tools[0]
+    if not receipt.get("override") and receipt.get("tools", {}).get(tool.name) != digest(tool):
+        raise Refused("me_stream_pack differs from the release tool")
+    command = [str(tool.resolve()), "--check", str(pack), "--stage", "SP01b", str(pack.parent), "--cap", "83886080"]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True)
+    except OSError as e:
+        raise Refused(f"cannot check {pack}: {e}") from e
+    if result.returncode:
+        raise Refused(f"Flight level pack check failed: {result.stderr.strip() or result.stdout.strip()}")
+    print("ok  Flight level pack matches staged scenes", flush=True)
+
+
 def release(config, commit):
     work = Path(config["work"]).expanduser()
     out, logs, receipt_path = Path(config["out"]).expanduser(), work / "logs", work / "receipt.json"
@@ -131,6 +153,7 @@ def release(config, commit):
     receipt["steps"].append(run("pack", config["pack"], env, logs))
 
     files = digests(out)
+    check_level_pack(config, files, receipt)
     red = []
     with concurrent.futures.ThreadPoolExecutor(config.get("parallel_gates", 2)) as pool:
         jobs = [pool.submit(run, g["name"], g["run"], env, logs) for g in config["gates"]]

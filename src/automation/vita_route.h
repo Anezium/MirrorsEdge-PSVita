@@ -9,6 +9,7 @@ namespace amr::vita {
 class VitaRoute {
     std::unique_ptr<FILE,decltype(&std::fclose)> output;
     route::Player player;
+    StreamWatch* signals = nullptr;
     MeReport report;
     bool pictures = false;
     SkipButton skip;
@@ -27,12 +28,20 @@ public:
         route_active = true;
     }
     ~VitaRoute() { route_active = false; }
-    void observe_actions(Sp01VitaSession& game) { watch_actions(report,game); }
+    void observe_actions(Sp01VitaSession& game, StreamWatch& watch) {
+        signals = &watch;
+        watch_actions(report,game,nullptr,&watch);
+    }
     bool done() const { return player.done(); }
     bool passed() const { return !report.failed(player) && capture.empty() && !std::ferror(output.get()); }
     PadSample next(Sp01VitaSession& game) {
+        if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
+            PadSample idle{};
+            idle.dt = 1.f / 30;
+            return idle;
+        }
         const auto v = observe(game,player.needs_film());
-        const auto input = player.tick(v);
+        const auto input = signals->drive(game, player, v);
         skip.update(game,input.key);
         auto pad = controls(input);
         if (report.zone != game.active_zone_index()) {

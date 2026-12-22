@@ -1389,17 +1389,6 @@ uint64_t value_storage_bytes_for(const Struct* cls, const uint8_t* value) {
 
 }  // namespace
 
-#ifndef ME_VITA
-uint64_t Linker::instance_bytes(const Object& object) {
-    auto bytes = object_struct_bytes(&object);
-    if (object.props && object.cls) {
-        bytes += uint64_t(std::max({1, object.props_size, object.cls->props_size}));
-        bytes += value_storage_bytes_for(object.cls, object.props);
-    }
-    return bytes;
-}
-#endif
-
 MemoryReport Linker::memory_report() const {
     MemoryReport r;
     std::map<std::string, MemoryReport::Row> rows;
@@ -1667,6 +1656,7 @@ void Linker::index_code(const std::vector<std::string>& levels) {
 
 std::shared_ptr<const Linker::MetadataWalk> Linker::walk_metadata() const {
     if (shared_walk_) return shared_walk_;
+    ++stats_.metadata_walks;
     auto walk = std::make_shared<MetadataWalk>();
     walk->state.resize(objects_.size());
     walk->packages.resize(packages_.size());
@@ -1955,6 +1945,7 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         FieldDetach split;
         std::unordered_set<Package*> dependencies;
         if (!field_split(i, split, &dependencies, error)) return false;
+        shared_walk_.reset();
         if (profile() != GameProfile::MirrorsEdge || split.removable.count(world.world_info()))
             return detach_error(error, "expected a streamed ME sublevel: " + name);
         // An image from memory leaves with its bytes: read its receipt now.
@@ -2102,6 +2093,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     pkg->file_ = std::move(incoming->file_);
     pkg->bytes_ = std::move(incoming->bytes_);
     pkg->retained_native_exports_.merge(incoming->retained_native_exports_);
+    pkg->staged_assets_ = std::move(incoming->staged_assets_);
     pkg->source_path_ = incoming->source_path_;
     pkg->source_version_ = incoming->source_version_;
     pkg->io_error_.clear();
