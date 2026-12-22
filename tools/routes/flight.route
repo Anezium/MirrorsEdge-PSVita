@@ -80,7 +80,7 @@ run 3886 1185 13251 65 4
 climb 3810 1100 13442 70 4
 run 3500 945 13190 120 4
 check After_Office 15
-# From here on, provisional approaches for independent checkpoint runs.
+# Climb through the vent above the office.
 wait 2
 run 3505 2038 12813 25 4
 climb 3505 2230 12980 170 4

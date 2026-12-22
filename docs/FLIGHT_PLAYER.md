@@ -53,7 +53,8 @@ play_flight "$R" build/flight/office.tsv Office_AfterCS
 python3 tools/flight_runs.py build/flight
 play_flight build/flight/roofs.route build/flight/roofs.tsv
 play_flight build/flight/deaths.route build/flight/deaths.tsv
-play_flight "$R" build/flight/continue.tsv --continue Office_AfterCS Office
+play_flight "$R" build/flight/continue.tsv --continue Plaza 01bPlaza_Tunnels
+play_flight build/flight/death-E5.route build/flight/death-E5.tsv Chase
 ~~~
 
 For a short continuous regression through the office, use the same commands with
@@ -70,8 +71,37 @@ checkpoints and use positions from that chapter. It supplies no route conversion
 The roofs variant waits 600 simulated seconds at the first playable checkpoint.
 The death variant attempts one hazard per staged zone. Some zones have no
 confirmed fatal path. A surviving pawn times out. Continue destroys the first
-story after reaching Office_AfterCS and starts another in the same process at
-Office. The first table has the extra suffix `.before`. No save is written.
+story after reaching Plaza and starts another in the same process at
+01bPlaza_Tunnels. The first table has the extra suffix `.before`. No save is written.
+
+### History checks on 42a62324
+
+The ordinary run is the baseline. The table below reports the terminal frame of
+each attempt. A failed hazard cannot satisfy the death requirement. Separate legs
+begin at the indicated checkpoint and stop at the next checkpoint. They are
+independent measurements and do not establish an uninterrupted death run.
+
+| Variant | Frame | Observation |
+| --- | ---: | --- |
+| Continue from Plaza to 01bPlaza_Tunnels | 16707 then 843 | Six E7 actions in the first table. The second returned to Plaza with zero errors. |
+| Continue from Office_AfterCS to Office | 6412 after Continue | Timed out on the vent climb in E4 at (2909, 1943, 12924). |
+| Ten minutes on the roofs | 31524 | Timed out on the E6 lift approach at (8465, 48327, 3325). The same door was still blocked with a longer wait. |
+| Deaths from Start | 3708 | Died on E0 frame 676, resumed at 708. Office's scripted sequence continued without a death on E2. |
+| E0 after_intro_flight | 1518 | Death 166, respawn 198, reached RPA_Lower. |
+| E2 Office | 1200 | Survived through the scripted scene. |
+| E3 Office_AfterCS | 2963 | Death 1173, respawn 1268, reached After_Office. |
+| E4 After_Office | 810 | Survived in the vent. |
+| E5 Chase | 3528 | Death 1790, respawn 1822, reached Chase_SoftLanding. |
+| E6 Chase_SoftLanding | 1344 | Death 152, respawn 184, reached Chase_SolarPanels. |
+| E7 Avenue | 2903 | Death 542, respawn 574, reached 01bPlaza_Tunnels with six missing actions. |
+| E8 01bPlaza_Tunnels | 1109 | Survived in the subway corridor. |
+
+The generator places hazards at named approaches in the supplied Flight route.
+When changing the route, update the corresponding approach in the generator.
+The 600-second wait changes the run up to the Chase door. The roofs variant
+and the isolated E5 leg approach that door slightly farther left. With the
+ordinary targets the ten-minute variant stopped at that door on frame 27606.
+Neither changes the world, the checkpoint history or collision.
 
 ## Route grammar
 

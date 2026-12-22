@@ -29,24 +29,48 @@ def write(path, lines):
 
 
 def variants(out, legs):
-    roofs = "after_intro_flight"
-    lines = [line for name, leg in legs.items()
-             for line in ([leg[0], "wait 600", *leg[1:]] if name == roofs else leg)]
-    write(out / "roofs.route", lines)
-    # Attempts only. A timeout is a failure, even in a zone with no reachable hazard.
-    # After the game respawns, the one-shot leg is consumed. Never request Suicide.
+    # The long idle changes the guards at the first Chase door. Approach
+    # a little further left. Both routes still require a real door barge.
+    door = {"run 998 3708 12509 22 6": "run 988 3715 12509 22 6",
+            "barge 1106 4093 12513 100 4": "barge 1072 4093 12513 100 4"}
+    roofs = []
+    for name, leg in legs.items():
+        roofs.append(leg[0])
+        if name == "after_intro_flight":
+            roofs.append("wait 600")
+        roofs.extend(door.get(step, step) for step in leg[1:])
+    write(out / "roofs.route", roofs)
+
+    # A safe position can leave the player alive. Keep the timeout, and
+    # generate each stretch separately so a failure cannot hide later zones.
     hazards = {
-        roofs: "die 16500 -7600 12000 50 20",
-        "Office": "die 5800 5700 12381 50 40",
-        "Office_AfterCS": "die 5200 7000 12381 50 40",
-        "After_Office": "die 3500 1000 12813 50 40",
-        "Chase": "die 1050 3400 12509 50 40",
-        "Chase_SoftLanding": "die 12500 28000 3100 50 40",
-        "Avenue": "die 8450 51200 3300 50 40",
-        "01bPlaza_Tunnels": "die 8900 65500 528 50 40",
+        "after_intro_flight": (0, "", ["die 16500 -7600 12000 50 20"]),
+        "Office": (2, "", ["die 5800 5700 12381 50 40"]),
+        "Office_AfterCS": (3, "climb 8388 5985", ["die 8370 4900 12381 50 45"]),
+        "After_Office": (4, "wait 2", ["die 3500 1000 12813 50 25"]),
+        "Chase": (5, "run 10817 26743", ["die 11800 27850 3500 100 15"]),
+        "Chase_SoftLanding": (6, "wait 2", ["die 12500 28000 3100 50 20"]),
+        "Avenue": (7, "barge 10160 50310", ["run 10160 50553 4253 32 3",
+                                          "fatal_jump 10160 52100 528 120 12"]),
+        "01bPlaza_Tunnels": (8, "run 11341 64560", ["die 11341 66370 350 110 30"]),
     }
-    write(out / "deaths.route", [line for name, leg in legs.items()
-          for line in ([leg[0], hazards[name], *leg[1:]] if name in hazards else leg)])
+    deaths = []
+    names = list(legs)
+    for i, (name, leg) in enumerate(legs.items()):
+        if name not in hazards or i+1 == len(legs):
+            deaths.extend(leg)
+            continue
+        zone, anchor, hazard = hazards[name]
+        at = next((j+1 for j, step in enumerate(leg) if step.startswith(anchor)), None)
+        if at is None:
+            raise ValueError(f"{name} has no approach to its planned hazard")
+        steps = leg[:at] + hazard + leg[at:]
+        deaths.extend(steps)
+        separate = steps + [legs[names[i+1]][0]]
+        if name == "Chase":
+            separate = [door.get(step, step) for step in separate]
+        write(out / f"death-E{zone}.route", separate)
+    write(out / "deaths.route", deaths)
 
 
 def retail(out, legs, data, only):
