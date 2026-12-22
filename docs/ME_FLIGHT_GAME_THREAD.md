@@ -93,3 +93,88 @@ failed the staged collision identity check during setup.
 
 None of this bounds the game thread's longest slice. There is still a full
 departure or arrival in one game update. No device gain has been measured.
+
+## Why a 464-object drop still costs a full collection
+
+The owner reported 802 ms leaving the film for E3, including 717 ms in GC,
+then 1543 ms on arrival two ticks later. The arrival comprised 303 read,
+33 decompress, 386 link, 576 instantiate, 93 collision, 55 BeginPlay,
+62 Kismet and 35 other ms. The reported GC is 89% of that departure.
+These are device observations before this lane's optimizations. No
+hardware cache counters or before/after device measurements are available.
+The earlier 403 M to 382 M instruction result is for the much larger
+R1 drop at f754. It measures the linker portion across multiple collections.
+
+I isolated Streaming::collect at f4198 of the staged Office replay for
+the single Escape_Off_CS drop (#1449). Callgrind starts immediately before
+the GC timer and dumps immediately after collect_unloaded_packages returns.
+The pre-change translation units and the candidate used the same staged
+inputs and header revision for this profiling experiment. Both runs passed.
+The pre-collection counts were identical. The measured interval starts
+with cold simulated caches in each run. I used separate 32 KiB four-way
+instruction and data caches, a unified 1 MiB eight-way last level and
+64-byte lines throughout. This is a sensitivity experiment on x86-64.
+The counts cannot be converted into Vita stalls or bandwidth.
+
+| One Office film collection | Before | After |
+|---|---:|---:|
+| Whole collection instructions | 77,644,885 | 77,937,660 |
+| Linker instructions | 74,831,265 | 75,115,445 |
+| ReferenceCleaner::clear inclusive instructions | 42,285,079 | 42,542,437 |
+| PathIndex::remove inclusive instructions | 12,649,331 | 12,640,395 |
+| Simulated D1 read / write misses | 2,156,306 / 52,995 | 2,161,798 / 52,599 |
+| Simulated last-level data read / write misses | 1,746,687 / 36,840 | 1,749,180 / 38,995 |
+
+The candidate did 0.38% more instructions and missed the simulated last
+level on 0.26% more data accesses in this comparison. There is no evidence
+of improvement here. Roughly 109 MiB of last-level data line fills in
+either run illustrate the working-set problem. This excludes instruction
+fetches, writebacks and external I/O. It is not a measurement of bus traffic.
+
+Both runs removed 464 objects (0.30% of 156,407 live linker objects).
+The VM's final set was the same size as the input. One collection incurred
+all of the following work.
+
+1. PathIndex::remove walked 121,133 entries and repaired the open-addressed
+   slot table. It must preserve duplicate candidate order.
+2. Three passes over 156,408 slots classified removals and cleared references,
+   checked surviving code and defaults, then grouped recycled IDs in serial
+   order. There were 100,495 buffers before the drop, 52,253 fields and
+   14,488 class/state/function/struct candidates for bytecode inspection.
+   Empty scripts still have to be classified.
+3. Package bindings were checked across packages representing 8,119 imports
+   and 156,047 export records. VM references can point to already released
+   storage, so pointer identity must be safe to test without dereferencing it.
+4. Two passes over 156,407 ownership entries destroyed property buffers
+   and compacted the owning vector. The old struct_destroy cost under
+   0.45 M instructions here. Caching destructors attacks only that small
+   term, while the 42.5 M reference walk and 12.6 M path walk remain.
+
+A substantial reduction needs less work proportional to the surviving world.
+One possible direction is a per-provider index of incoming references,
+including imports, archetypes, outers, script operands and class defaults,
+plus dirty owner sets for runtime writes. Index array owners and rescan them
+when mutated. Pointers into array payloads go stale on resize. All native
+writes, VM stores, delegate changes, relinks and mutations in Destroyed
+would need coverage or a conservative scan fallback. Store package-local
+path handles and live slots so removal can repair only affected probe
+clusters and preserve duplicate order. Reclaim objects through their owner
+lists and recycle slots in the existing order. Validate against the full
+collector on each drop before trusting such an index. Measure index bytes
+and write costs as well as collections. This is a design constraint for
+the GC lane. No extra collection changes are made here.
+
+## Final host checks
+
+The Mac full suite reported 1104 pass, 467 skip, 49 absent and 5 fail out
+of 1625 names. All 1624 names shared with the supplied Mac baseline had
+the same verdict. The additional scene-storage case passed. The failures
+were me_controls_30fps_sp00_intro_and_gap, me_fall_death_sp00_first_gap,
+me_sp01_vita_rooftop_escape_after_intro, me_walking_sp00_plank_edge_and_railings
+and me_walking_sp00_sloped_roof. The 30 Hz, 60 Hz and cold E3 campaign
+traversals passed. The full suite used the owner's shared stage, which
+falls back to source for some old cook identities. All three adapter
+replays also passed on a new private Mac boot and collision cook with
+24/24 initial AMB1 hits. The longest of those 15 owner ticks was the
+R1 drop, 125.475 ms. GC at the Office film drop was 8.064 ms out of
+9.714 ms. The following Office connector arrival took 17.685 ms.
