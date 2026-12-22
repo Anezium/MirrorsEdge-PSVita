@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -1609,10 +1610,13 @@ std::vector<Levels> Session::unload_groups() const {
     return groups;
 }
 
-bool Session::drop_levels(const Levels& levels, std::string& error) {
+bool Session::drop_levels(const Levels& levels, std::string& error, bool checked) {
     if (levels.empty()) return true;
-    for (const auto& level : levels)
-        if (!streaming->preflight_unload(level, error)) return false;
+    if (!checked) {
+        const Linker::SharedPreflight once(scene.world.linker());
+        for (const auto& level : levels)
+            if (!streaming->preflight_unload(level, error)) return false;
+    }
     for (const auto& level : levels) {
         if (!streaming->release_request(level)) {
             error = "could not request unload of " + level;
@@ -1686,8 +1690,11 @@ bool Session::level_can_unload(const std::string& level) {
 // it unloads every visible streaming level whose package name contains _Spt
 // or _Lw, in any case, and loads it again before the game resets the rest.
 bool Session::reload_script_levels(std::string& error) {
+    ArrivalTick unload;
     Levels levels;
     std::string kept;
+    // level_can_unload has the answers of the preflight in drop_levels.
+    std::optional<Linker::SharedPreflight> once(std::in_place, scene.world.linker());
     for (const auto& level : chapter_->sublevels) {
         const auto name = NameTable::lower(level);
         if ((name.find("_spt") == name.npos && name.find("_lw") == name.npos) ||
@@ -1695,16 +1702,18 @@ bool Session::reload_script_levels(std::string& error) {
         if (level_can_unload(level)) levels.push_back(level);
         else kept += " " + level;
     }
+    once.reset();
     if (!kept.empty()) boot_log(runtime_.data_root, "script levels kept:" + kept);
     if (levels.empty()) return true;
-    const auto start = activation_clock();
-    if (!drop_levels(levels, error)) return false;
-    const auto unloaded = activation_clock();
+    if (!drop_levels(levels, error, true)) return false;
+    const auto unloaded = unload.finish();
+    ArrivalTick load;
     scene.world.kismet()->forget_spent_touches(levels);
     if (!load_levels(levels, error)) return false;
-    boot_log(runtime_.data_root, "script levels reloaded count=" + std::to_string(levels.size()) +
-        " unload_us=" + std::to_string(unloaded - start) +
-        " load_us=" + std::to_string(activation_clock() - unloaded));
+    const auto loaded = load.finish();
+    const auto line = "script levels reloaded count=" + std::to_string(levels.size());
+    boot_log(runtime_.data_root, line + " drop " + describe(unloaded));
+    boot_log(runtime_.data_root, line + " load " + describe(loaded));
     return true;
 }
 

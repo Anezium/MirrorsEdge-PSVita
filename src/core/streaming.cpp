@@ -713,6 +713,7 @@ bool Streaming::register_exports(Linker& lk, std::unique_ptr<Package> p,
         PropKind pk;
         const ObjKind kind = kinds.get(*pkg, e, &pk);
         L.has_fields |= kind != ObjKind::Object && kind != ObjKind::Package;
+        L.has_defaults |= (pkg->exports()[e].object_flags & RF_ClassDefaultObject) != 0;
         Object* o = lk.make_object(kind, pk);
         const ExportEntry& ex = pkg->exports()[e];
         o->name = ex.name;
@@ -796,6 +797,7 @@ bool Streaming::bind_import(Linker& lk, size_t index, size_t i, bool batch, bool
             o->outer = outer;
             o->synthesized = true;
             o->parsed = true;
+            lk.placeholders_.push_back(o);
             if (kind == ObjKind::Class) {
                 auto* c = static_cast<Class*>(o);
                 c->intrinsic = true;
@@ -1028,6 +1030,7 @@ void Streaming::transfer_slice() {
             Linker::lowered_path(object, &job.path_key);
             lk_.by_path_.add(job.path_key, object);
         }
+        lk_.placeholders_.insert(lk_.placeholders_.end(), src.placeholders_.begin(), src.placeholders_.end());
         src.objects_.clear();
         track_transfer(layouts_changed);
         lk_.last_outer_ = lk_.last_child_ = nullptr;
@@ -1205,6 +1208,7 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
                 PropKind pk;
                 auto kind = job.kinds.get(pkg, i, &pk);
                 link.has_fields |= kind != ObjKind::Object && kind != ObjKind::Package;
+                link.has_defaults |= (ex.object_flags & RF_ClassDefaultObject) != 0;
                 o = src.make_object(kind, pk);
                 o->name = ex.name;
                 o->flags = ex.object_flags;
@@ -1487,6 +1491,7 @@ bool Streaming::initialize(const std::vector<std::string>& startup_levels, std::
             }
     lk_.track_departures(departing, vm_);
     lk_.defer_reclaim(lk_.tracks_departures());
+    lk_.index_code(departing);
     initialized_ = true;
     return true;
 }
@@ -2139,6 +2144,7 @@ void Streaming::update_streaming(int frame) {
     // Story plans have not published their visibility changes yet. Reject
     // the whole plan before hiding a sibling or cancelling any worker.
     if (arrivals_.prepare) {
+        const Linker::SharedPreflight once(lk_);
         std::string why;
         for (const auto& action : actions) {
             if ((action.kind == StreamingState::ActionKind::kUnload ||
@@ -2654,15 +2660,19 @@ void Streaming::refresh_read_stats() {
     stats_.export_bytes = exports;
 }
 
-void Streaming::record_arrival(int frame, const ArrivalTiming& timing) {
+std::string describe(const ArrivalTiming& timing) {
     using Phase = ArrivalPhase;
     auto us = [&](Phase phase) { return static_cast<unsigned long long>(timing[phase]); };
-    package_diagnostics_.push_back(format(
-        "arrival owner f%d read_us=%llu decompress_us=%llu link_us=%llu instantiate_us=%llu "
-        "collision_us=%llu beginplay_us=%llu kismet_us=%llu unload_us=%llu gc_us=%llu other_us=%llu total_us=%llu",
-        frame, us(Phase::Read), us(Phase::Decompress), us(Phase::Link), us(Phase::Instantiate),
-        us(Phase::Collision), us(Phase::BeginPlay), us(Phase::Kismet), us(Phase::Unload), us(Phase::GC),
-        us(Phase::Other), static_cast<unsigned long long>(timing.total())));
+    return format(
+        "read_us=%llu decompress_us=%llu link_us=%llu instantiate_us=%llu collision_us=%llu beginplay_us=%llu "
+        "kismet_us=%llu unload_us=%llu detach_us=%llu gc_us=%llu other_us=%llu total_us=%llu",
+        us(Phase::Read), us(Phase::Decompress), us(Phase::Link), us(Phase::Instantiate),
+        us(Phase::Collision), us(Phase::BeginPlay), us(Phase::Kismet), us(Phase::Unload), us(Phase::Detach),
+        us(Phase::GC), us(Phase::Other), static_cast<unsigned long long>(timing.total()));
+}
+
+void Streaming::record_arrival(int frame, const ArrivalTiming& timing) {
+    package_diagnostics_.push_back(format("arrival owner f%d ", frame) + describe(timing));
 }
 
 std::vector<std::string> Streaming::activation_report() const {
@@ -2844,9 +2854,8 @@ bool Streaming::preflight_unload(const std::string& package, std::string& error)
         if (compare_package_names(name, package) != 0) continue;
         std::string why;
         if (lk_.package_has_fields(i)) {
-            Linker::FieldDetach split;
             if (!vm_.at_unload_safe_point()) why = "VM busy";
-            else if (lk_.preflight_field_detach(name, split, &why)) return true;
+            else if (lk_.can_detach(name, &why)) return true;
         } else if (lk_.package_has_metadata_dependency(i)) {
             why = "required by retained metadata";
         } else return true;
