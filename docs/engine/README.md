@@ -91,12 +91,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 38)
+## Behaviour of the original engine (`rule`, 40)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A BSP triangle may only move by whole repeats of its own texture](rule-bsp-texture-phase.md) | engine | host-proven | In the last corridor of Flight the red band at the foot of the walls was on top, and moved from wall to wall. |
 | [A destroyed actor is freed at the next collection](rule-collect-destroyed-actors.md) | engine | host-proven | A story played from its start to the Avenue lift stopped with `std::bad_alloc`. |
+| [A level leaves without a script call](rule-level-leaves-without-script.md) | engine | host-proven | A level that left called `Destroyed`, `LostChild`, `Detach` and `BaseChange` for each of its placed actors. |
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
 | [A spawned actor belongs to the level of its owner and leaves without a script call](rule-spawn-in-level-of-owner.md) | engine | host-proven | Memory grew with each death and each Continue, until the console refused an allocation in normal play. |
 | [A virtual call through a missing PC receiver still has a return type](rule-pc-none-virtual.md) | engine | host-proven | With the street officer and crowd actions enabled, a full Flight run failed on frame 14758 in TdAimBot.GetTargetViewpointLocation at bytecode offset 102. |
@@ -105,6 +106,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md) | engine | host-proven | Actors were started in an order that the original never uses, so an actor could look for another one that was not ready. |
 | [Dispatch callbacks in stable object and activation order](rule-script-order.md) | engine | host-proven | Two runs of the same host executable destroyed different crowd agents first on the same streaming tick. |
 | [Do not trust the stored skip length when a script calls on None](rule-bytecode-none-context.md) | engine | host-proven | After `None.Something`, the interpreter continued in the middle of another instruction. |
+| [Each component works on its own copy of the animation tree](rule-animtree-copy-per-component.md) | engine | host-proven | In Jacknife the unload of `Stormdrain_All-std_Slc_Spt` was refused after the player had used the first valve: "unsafe metadata reference". |
 | [How a Kismet impulse travels, and when delays and nested sequences fire](rule-kismet-impulse-order.md) | engine | host-proven | A prefab sequence fired "NPC Spawned", "NPC Dead" and "tutorial done" at the same moment, and saves did nothing. |
 | [How Matinee reads curves, fires events and gives back actors](rule-matinee-curves-and-events.md) | engine | host-proven | Event keys at time zero fired twice or never, and camera moves drifted from the original. |
 | [How the two games store directional light maps](rule-light-map-encoding.md) | engine | host-proven | Walls in shade received three to six times too much light, while bright walls looked right. |

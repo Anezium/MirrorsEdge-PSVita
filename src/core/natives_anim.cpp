@@ -529,13 +529,14 @@ Object* find_morph_node(Object* tree, Name wanted) {
 }
 
 // USkeletalMeshComponent::FindMorphNode: the component's live animation root,
-// cast to AnimTree. The port never instantiates the tree per component -- the
-// runtime binds the template object itself as `Animations` when it initialises
-// one -- so a component whose tree was not bound yet still resolves through its
-// AnimTreeTemplate.
+// cast to AnimTree. Script writes the weight of the node it gets, so make the
+// component's own copy of the tree first. A component without an actor has no
+// copy and resolves through its AnimTreeTemplate.
 void n_FindMorphNodeComp(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Name wanted = vm.get_name(f);
     vm.finish(f);
+    if (vm.linker().profile() == GameProfile::MirrorsEdge)
+        if (auto* rt = runtime(vm, self)) rt->graph_ready();
     Object* tree = get_object(self, "Animations");
     if (!tree) tree = get_object(self, "AnimTreeTemplate");
     if (Class* anim_tree = vm.linker().find_class("Engine.AnimTree"))

@@ -44,4 +44,4 @@ The Flight route from start to Plaza takes the same path, with the same orders, 
 
 ## Limits and reuse
 An actor that must survive the level of its maker must be spawned without an owner, as on the PC. The actors placed in
-a level still get the four events here when it leaves, which the original does not do.
+a level [leave in the same way](rule-level-leaves-without-script.md).

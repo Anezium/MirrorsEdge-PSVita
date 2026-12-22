@@ -1930,7 +1930,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         if (!sphinx_->active()) sphinx_.reset();
     }
     if (local_player_ && removed.count(local_player_->controller())) {
-        // Detach before Destroyed callbacks, but keep reachable until Vm::unload_objects
+        // Detach, but keep reachable until Vm::unload_objects
         // expands the final removal set (including controller-owned subobjects like camera_).
         pending_unload_player_ = local_player_;
         local_player_ = nullptr;
@@ -1946,14 +1946,11 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
     // (0x00b85110) ends the physics of the actors and takes the controllers
     // off their list; Destroyed, LostChild, Detach and BaseChange are only
     // called for DestroyActor (0x00c14120) and SetBase, and neither it nor the
-    // collection gets there. What script made (id 0) leaves in that way.
-    // The actors of the package still get these events here.
-    const auto list = actors_;
-    for (Object* a : list) {
+    // collection gets there. The Kismet event of a destroyed actor starts in
+    // DestroyActor too.
+    for (Object* a : actors_) {
         Object* base = get_object(a, "Base");
         if (base && (removed.count(a) || removed.count(base))) {
-            const bool tell = (removed.count(a) ? a : base)->id != 0;
-            if (tell) event(base, "Detach", fill_first_object, &a);
             Property* attached = prop_of(base, "Attached");
             if (attached && attached->pk == PropKind::Array && base->props) {
                 auto& list = *reinterpret_cast<ScriptArray*>(base->props + attached->offset);
@@ -1967,16 +1964,9 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
                 }
             }
             set_object(a, "Base", nullptr);
-            if (tell) event(a, "BaseChange");
         }
         if (!removed.count(a)) continue;
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
-        if (a->id) {
-            event(a, "Destroyed");
-            if (kismet_) kismet_->notify_destroyed(a);
-            if (Object* owner = get_object(a, "Owner"); is_live(owner))
-                event(owner, "LostChild", fill_first_object, &a);
-        }
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
         detach_actor_components(a);
@@ -1995,8 +1985,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
 }
 
 void World::forget_unloaded_objects(const std::unordered_set<Object*>& removed) {
-    // Detach and Destroyed have run. New level-owned objects created by those
-    // callbacks are included here, while their property storage is still valid.
+    // The final set, while the property storage is still valid.
     ui_.remove(removed);
     if (particle_life_) particle_life_->remove(removed);
     if (sphinx_) {

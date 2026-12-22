@@ -3985,6 +3985,75 @@ TEST(me_flight_spawned_actors_leave_with_their_level) {
     check_no_script_gap(w);
 }
 
+// Actors of a level that use the same animation tree each work on a copy. The
+// tree itself stays in its package for the next level, so it points to no one.
+TEST(me_flight_placed_actors_copy_their_animation_tree) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    const auto* mesh = w.linker().find_class("Engine.SkeletalMeshComponent");
+    const std::set<Object*> actors(w.actors().begin(), w.actors().end());
+    std::vector<Object*> placed;
+    Object* shared = nullptr;
+    for (Object* o : w.linker().objects()) {
+        if (!o || !o->package || !o->is_a(mesh) || !actors.count(o->outer)) continue;
+        placed.push_back(o);
+        if (!shared) shared = w.get_object(o, "AnimTreeTemplate");
+    }
+    CHECK(shared && placed.size() > 1);
+    std::set<Object*> seen;
+    for (Object* o : placed) {
+        // Flight has one such actor. Give the others the same tree.
+        w.set_object(o, "AnimTreeTemplate", shared);
+        auto* tree = animtree_runtime(w, o);
+        CHECK(tree->graph_ready() && w.get_object(o, "Animations") != shared);
+        for (Object* n : tree->nodes()) CHECK(!n->package && n != shared && seen.insert(n).second);
+    }
+    std::printf("    %zu actors, %zu nodes\n", placed.size(), seen.size());
+    for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+    for (Object* n : seen) CHECK(!w.get_object(n->archetype, "SkelComponent"));
+}
+
+// RemoveFromWorld (0x00b85110) tells no script: no Destroyed and LostChild
+// for an actor of the level, no Detach and BaseChange for what stands on it.
+TEST(me_flight_a_level_leaves_without_a_script_call) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    auto& vm = *session.runtime().vm;
+    std::unordered_set<Object*> exports;
+    std::set<const Package*> levels;
+    for (Object* a : w.actors())
+        if (a && a->package && a->package != w.world_info()->package) levels.insert(a->package);
+    for (Object* o : w.linker().objects()) if (o && levels.count(o->package)) exports.insert(o);
+    const auto removed = w.level_unload_candidates(exports);
+    // The level holds an actor with each kind of link that script hears about.
+    size_t actors = 0, based = 0, owned = 0, bodies = 0;
+    for (Object* a : w.actors()) {
+        const bool leaves = removed.count(a);
+        actors += leaves;
+        based += w.get_object(a, "Base") && (leaves || removed.count(w.get_object(a, "Base")));
+        owned += leaves && w.get_object(a, "Owner");
+        const auto* destroyed = leaves ? vm.find_function(a, names().make("Destroyed")) : nullptr;
+        bodies += destroyed && destroyed->outer != w.linker().find_class("Engine.Actor");
+    }
+    std::printf("    %zu actors leave, %zu links to a base, %zu owned, %zu with a Destroyed of their own\n",
+                actors, based, owned, bodies);
+    CHECK(actors && based && owned && bodies);
+    const auto calls = vm.stats().calls;
+    w.remove_level(removed);
+    CHECK_EQ(vm.stats().calls, calls);
+    for (Object* a : w.actors()) CHECK(!removed.count(a) && !removed.count(w.get_object(a, "Base")));
+}
+
 // A destroyed actor goes at the next collection of a level: its references
 // are None in a property, an array and a delegate. A part that something
 // alive still uses keeps it.

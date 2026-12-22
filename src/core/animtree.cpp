@@ -1486,10 +1486,13 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
         im->world->note_once("animtree: component has no AnimTreeTemplate");
         return false;
     }
-    // A spawned component must never write to another player's template.
+    // The template is shared by every actor with this tree and stays when
+    // their level leaves. As USkeletalMeshComponent::Attach (0x00d24ae0) and
+    // SetAnimTreeTemplate (0x00d246d0), work on a copy, whether script made
+    // the actor or a level placed it.
     Object* owner = im->component->outer;
     if (im->tree_root->cls && owner && owner->is_a(im->world->actor_class()) &&
-        !owner->package && !(owner->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) {
+        !(owner->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) {
         Object* instance = get_object(im->component, "Animations");
         if (!instance || instance->outer != im->component || instance->archetype != im->tree_root) {
             instance = im->world->new_subobject(im->tree_root->cls, im->component, im->tree_root);
