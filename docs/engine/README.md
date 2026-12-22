@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 57)
+## Optimisations (`perf`, 58)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -52,6 +52,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [List at cook time the native assets that must outlive their package](perf-native-retention.md) | engine | host-proven | Package bytes are freed after loading to save memory, but some assets are decoded later, when gameplay first uses them: animations of enemies to spawn, breakable meshes, terrain. |
 | [Measure retained animation reads and compression separately](perf-animation-retention-timing.md) | engine | host-proven | The startup retention phase includes selecting assets, reading animation bodies, retaining meshes, copying tails and compressing them. |
 | [Measure the whole arrival tick with exclusive streaming timers](perf-streaming-arrival-timing.md) | engine | host-proven | The frame that makes a level visible can take seconds, and a separate stall can occur several frames earlier. |
+| [Mix the sound below the threads that draw](perf-audio-mix-below-skin.md) | engine | proposed | The second skinning lane often starts late. |
 | [One walk of the class graph for all levels that leave together](perf-detach-shared-walk.md) | engine | host-proven | The script levels that leave after a death stopped the console for 15.4 and 10.2 s. |
 | [Overlap bound mover checks with character capture](perf-snapshot-bindings.md) | engine | vita-measured | After the render join, character capture waited for all mover checks to finish. |
 | [Pack the sounds of a level in one bank and warm it in the background](perf-audio-bank.md) | engine | host-proven | Registering the sounds of a level took 3,795.505 ms on the Vita (direct start, build Q11), and a sound played for the first time stopped the game while its file was read. |

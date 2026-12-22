@@ -14,6 +14,9 @@ struct MeAudioStats {
     uint64_t samples_mixed = 0;  // interleaved s16 samples, including ring drops
     uint64_t extra_frames = 0;   // stereo frames added at output, included in submitted frames
     int active_voices = 0;       // game-side estimate, not the mixer high-water mark
+    int mix_low_error = 0;       // first refusal of the lower priority, else 0
+    uint64_t low_mixes = 0;      // blocks mixed below the skin
+    bool mix_low = false;        // true only while such a block is mixed
 };
 
 // Owned by the mix worker. Only the PCM reaching the hardware clock can be
@@ -44,6 +47,13 @@ public:
     bool bind(Output output = Output::Immediate);
     // Called after offscreen startup, before the first live HUD or pad tick.
     bool start_live_output();
+    // Mix and decode music below the threads that draw. Call it before
+    // start_live_output. The port thread keeps its own priority, so the ring
+    // still drains on time while a mix waits for a core.
+    void mix_below_skin(bool on) { mix_below_skin_ = on; }
+    // Fewest frames the port had left when the mixer woke, since the last call.
+    // -1 when it did not wake.
+    int take_lowest_queue() { return int(lowest_queue_.exchange(kFullQueue, std::memory_order_relaxed)); }
     void set_paused(bool paused) { paused_ = paused; }
     bool paused() const { return paused_; }
     void set_master_volume(float gain);
@@ -59,7 +69,14 @@ private:
     AudioRuntimeOptions previous_;
     AudioRuntime* runtime_ = nullptr;
     AudioOutStats final_;
-    std::atomic<uint64_t> extra_frames_{0};
+    static constexpr uint32_t kFullQueue = UINT32_MAX;
+    void lower_mix();
+    void restore_mix();
+    std::atomic<uint64_t> extra_frames_{0}, low_mixes_{0};
+    std::atomic<uint32_t> lowest_queue_{kFullQueue};
+    std::atomic<int> mix_low_error_{0};
+    bool mix_below_skin_ = false;
+    std::atomic<bool> mix_low_{false};  // written by the mixer thread
     float gain_ = 1.f;
     bool paused_ = false;
     bool live_output_ = false;

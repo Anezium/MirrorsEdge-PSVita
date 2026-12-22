@@ -272,6 +272,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     int fixed_frames = 0;
     unsigned stationary = 0;
     std::string previous_prompt, previous_subtitle, prev_sp01_checkpoint;
+    uint64_t logged_underruns = audio_out_stats().underruns;
+    unsigned long long next_gap_log = 0;
     std::vector<uint8_t> sp00_visible;
     bool first_person_visible = true;
     bool showing_zone_load = false;
@@ -731,9 +733,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             hud->set_hit_flash(telemetry.hit_flash);
             hud->set_reaction_ratio(telemetry.reaction_active ? telemetry.reaction_ratio : 0.f);
             hud->set_enemy_targeted(telemetry.enemy_targeted);
+            bool log_audio = false;
             if (options.me_sp01 && !telemetry.active_checkpoint.empty() &&
                 telemetry.active_checkpoint != prev_sp01_checkpoint) {
                 prev_sp01_checkpoint = telemetry.active_checkpoint;
+                log_audio = true;
                 if (!paused && menu == MeHudMenu::None && options.me_prefetch_geometry &&
                     (prev_sp01_checkpoint == "After_Balance_Walk" || prev_sp01_checkpoint == "News_Chopper"))
                     options.me_prefetch_geometry();
@@ -745,6 +749,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     std::string save_err;
                     if (save_me_profile(hud->save_dir(), *prof, save_err)) hud->notify_saved(1200);
                 }
+            }
+            // Each checkpoint, and where a sound gap happens, at most every five seconds.
+            const auto sound = audio_out_stats();
+            if (log_audio || (sound.underruns != logged_underruns && joined >= next_gap_log)) {
+                next_gap_log = joined + 5000000ULL;
+                logged_underruns = sound.underruns;
+                snapshot_log("%s audio reserve frame=%d underruns=%llu shortage=%llu reprime=%llu dropped=%llu "
+                             "queued=%llu lowest=%d", live_tag, frames + 1, (unsigned long long)sound.underruns,
+                             (unsigned long long)sound.shortage_grains, (unsigned long long)sound.reprime_grains,
+                             (unsigned long long)sound.frames_dropped, (unsigned long long)sound.frames_queued,
+                             options.me_audio->take_lowest_queue());
             }
             hud_stream.stage(*hud);
             tick_us += simulated - tick;
@@ -1027,14 +1042,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const auto audio = options.me_audio->stats();
         const auto* mix = audio_instance();
         log_line(log, "%s audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "
-                      "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d extra=%llu",
+                      "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d extra=%llu "
+                      "lowest=%d low_mixes=%llu low_error=%d",
                  live_tag, audio.active_voices, (unsigned long long)audio.output.nonzero_grains,
                  (unsigned long long)audio.output.underruns, audio.output.output_errors,
                  (unsigned long long)audio.output.frames_queued,
                  (unsigned long long)audio.output.shortage_grains,
                  (unsigned long long)audio.output.reprime_grains,
                  mix ? mix->mixer().stats().voice_steals : 0, mix ? mix->stats().errors : 0,
-                 (unsigned long long)audio.extra_frames);
+                 (unsigned long long)audio.extra_frames, options.me_audio->take_lowest_queue(),
+                 (unsigned long long)audio.low_mixes, audio.mix_low_error);
     }
     for (size_t i = 0; options.me_replay && i < size_t(frames); ++i) {
         const auto* record = probe.at(probe_first + i);
