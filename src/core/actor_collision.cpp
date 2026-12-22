@@ -67,7 +67,7 @@ enum FieldId {
     BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, SkipAliceBlock, SkipNPCBlock,
     BlockingDesiredNPC, SkipDesiredVolumeBlock, PawnController, IsPlayer, BlockNPCOnly,
     Health, IgnoreAIBlocking, MovementState, BrushComponent, BrushAggGeom,
-    Rotation, DrawScale, DrawScale3D, PrePivot, PainCausing, FieldCount
+    Rotation, DrawScale, DrawScale3D, PrePivot, PainCausing, Stationary, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
@@ -126,7 +126,7 @@ const CollisionClass& collision_class(Class* cls) {
             "bSkipBlockingCheckWithAlice", "bSkipBlockingCheckWithOtherNPC",
             "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn", "Controller", "bIsPlayer", "bBlockNPCOnly",
             "Health", "bIgnoreAIPawnBlockingVolumes", "MovementState", "BrushComponent", "BrushAggGeom",
-            "Rotation", "DrawScale", "DrawScale3D", "PrePivot", "bPainCausing"
+            "Rotation", "DrawScale", "DrawScale3D", "PrePivot", "bPainCausing", "bStationary"
         };
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
@@ -718,6 +718,11 @@ bool projectile_target(Object* actor, const CollisionClass& cls, Object* compone
            (bool_prop(actor, cls.fields[BlockActors]) && trace_flag(component, ComponentBlocksActors));
 }
 
+// APawn::ShouldTrace (PC 0x00f2e070): the Others flag reaches only a stationary pawn.
+bool traced_as_other(Object* pawn, const CollisionClass& cls, uint32_t flags) {
+    return (flags & kTraceOthers) != 0 && bool_prop(pawn, cls.fields[Stationary]);
+}
+
 bool trace_actor_candidate(World& w, Object* other, Object* source, bool only_blocking,
                            const ActorLineTrace* script) {
     if (!other || other == source || !other->props || !other->cls || !w.is_live(other)) return false;
@@ -726,7 +731,7 @@ bool trace_actor_candidate(World& w, Object* other, Object* source, bool only_bl
     if (only_blocking && !bool_prop(other, cls.fields[BlockActors])) return false;
     if (!script) return !in_world_geometry(other, cls);
     if (cls.types[BlockingVolume]) return false;
-    if (script->skip_pawns && cls.types[Pawn]) return false;
+    if (script->skip_pawns && cls.types[Pawn] && !traced_as_other(other, cls, script->flags)) return false;
     // Reject non-targets before building their shapes. Physics volumes and
     // world geometry can pass accepts() independently of the target flags.
     // A null component leaves BlockActors permissive until the exact check.
@@ -850,8 +855,7 @@ bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource g
     if (!actor) return false;
     static const CollisionClass unbound;
     const auto& cls = actor->cls ? collision_class(actor->cls) : unbound;
-    // APawn::ShouldTrace (PC 0x00f2e070) answers only to its own flag.
-    if (skip_pawns && cls.types[Pawn]) return false;
+    if (skip_pawns && cls.types[Pawn] && !traced_as_other(actor, cls, flags)) return false;
     if (!td_volume_allows_trace(cls, actor, source, flags)) return false;
     if (cls.types[BlockingVolume] && bool_prop(actor, cls.fields[BlockingDesiredNPC]) &&
         skips_desired_blocking(source, source && source->cls ? &collision_class(source->cls) : nullptr))
