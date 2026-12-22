@@ -1,5 +1,9 @@
 // Per-tick recorder for the real MirrorsEdge.exe. All samples are taken on
 // the game thread, at the return of UTdGameEngine::Tick. See README.md.
+#define NOMINMAX
+#include "../../src/automation/route.h"
+#include <fstream>
+#include <memory>
 #include "engine.h"
 #include <cfloat>
 #include <cstdarg>
@@ -24,6 +28,9 @@ std::vector<Step> g_tape;
 size_t g_step;
 int g_in_step;
 FILE* g_trace;
+std::unique_ptr<route::Player> pilot;
+route::Pad controls;
+std::string route_start;
 
 Obj *g_pc, *g_pawn, *g_input;
 int g_failed_places;
@@ -113,6 +120,16 @@ DWORD WINAPI pad_state(DWORD user, void* out) {
     auto* s = static_cast<State*>(out);
     *s = {};
     s->packet = g_frame;
+    if (pilot) {
+        s->lx = SHORT((controls.lx-128)*256);
+        s->ly = SHORT((128-controls.ly)*256);
+        s->rx = SHORT((controls.rx-128)*256);
+        if (controls.key == route::Key::Jump) s->buttons = 0x0100;
+        if (controls.key == route::Key::Slide) s->lt = 255;
+        if (controls.key == route::Key::Use) s->buttons = 0x1000;
+        if (controls.key == route::Key::Attack) s->rt = 255;
+        return ERROR_SUCCESS;
+    }
     s->ly = SHORT(g_axis[0] * 32767);
     s->lx = SHORT(g_axis[1] * 32767);
     return ERROR_SUCCESS;
@@ -381,6 +398,50 @@ std::wstring env(const wchar_t* name) {
     return v;
 }
 
+// Route mode bypasses the tape interpreter completely, including pose and camera commands.
+std::string active_checkpoint() {
+    static Obj* manager;
+    static int offset = -1;
+    const auto& all = objects();
+    if (!manager && g_frame % 30 == 0) {
+        for (int i = 0; i < all.num; ++i) {
+            auto* obj = reinterpret_cast<Obj*>(all.data[i]);
+            if (!obj || g_ref.name_of(at<Obj*>(obj,g_ref.cls)) != "TdCheckpointManager" ||
+                g_ref.name_of(obj).rfind("Default__",0) == 0) continue;
+            const int field = g_ref.prop(obj,"ActiveCheckpoint");
+            if (field < 0 || !at<TArrayRaw>(obj,field).num) continue;
+            manager = obj;
+            offset = field;
+            break;
+        }
+    }
+    if (!manager) return {};
+    const auto& str = at<TArrayRaw>(manager,offset);
+    if (str.num < 2 || str.num > 64 || !readable(str.data,2*str.num)) return {};
+    const auto* p = reinterpret_cast<const wchar_t*>(str.data);
+    return std::string(p,p+str.num-1);
+}
+
+void drive_route() {
+    const auto& p = at<Vec>(g_pawn,o.loc);
+    const auto cp = active_checkpoint();
+    const int move = at<uint8_t>(g_pawn,o.state);
+    const int yaw = at<Rot>(g_pc,o.view).yaw;
+    const bool dead = at<int>(g_pawn,o.health) <= 0;
+    controls = pilot->tick({p.x,p.y,p.z,yaw,move,dead,cp});
+    static int last = -1;
+    if (last != pilot->line() || g_frame%60 == 0 || dead || pilot->done()) {
+        last = pilot->line();
+        logf("route frame=%u cp=%s line=%d pawn=%.1f,%.1f,%.1f yaw=%d move=%d deaths=%d",
+             g_frame,cp.c_str(),last,p.x,p.y,p.z,yaw,move,pilot->deaths);
+    }
+    if (pilot->done() || dead) {
+        logf("route stop %s",pilot->failure.c_str());
+        finish(dead ? 82 : pilot->failure.empty() ? 0 : 83);
+    }
+    g_pad = true;
+}
+
 void __fastcall on_tick(void* self, void*, float dt) {
     ++g_frame;
     // -BENCHMARK steps by 1/30 s, like the console; ORACLE_HZ gives the rate of a faster PC
@@ -399,13 +460,17 @@ void __fastcall on_tick(void* self, void*, float dt) {
     if (g_pc) {
         // A respawn or level change replaces the pawn; stop instead of
         // recording a different actor.
-        if (at<Obj*>(g_pc, o.pawn) != g_pawn) { logf("pawn replaced at frame %u", g_frame); g_pc = nullptr; if (g_step) finish(82); }
+        if (at<Obj*>(g_pc, o.pawn) != g_pawn) { logf("pawn replaced at frame %u", g_frame); g_pc = nullptr; if (g_step || pilot) finish(82); }
     }
     const bool live = g_pc != nullptr;
     n = {};
-    if (live) before_tick();  // script run by a button press is noted in this tick's row
+    if (live && pilot) drive_route();
+    else if (live) before_tick();  // script run by a button press is noted in this tick's row
     real_tick(self, dt);
-    if (live) after_tick(dt);
+    if (live && pilot) {
+        if (at<Obj*>(g_pc,o.pawn) != g_pawn) finish(82);
+        sample(Step{"route",std::to_string(pilot->line())},g_frame,dt);
+    } else if (live) after_tick(dt);
 }
 
 bool load_tape(const wchar_t* path) {
@@ -454,7 +519,14 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* e) {
 bool start() {
     g_log = _wfsopen(env(L"ORACLE_LOG").c_str(), L"w", _SH_DENYNO);
     if (!g_log || !install_guard() || !install_window_guard()) return false;
-    if (!load_tape(env(L"ORACLE_TAPE").c_str())) return logf("REFUSED: no tape"), false;
+    const auto start = env(L"ORACLE_ROUTE");
+    if (!start.empty()) {
+        try {
+            std::ifstream file(env(L"ORACLE_TAPE").c_str());
+            route_start.assign(start.begin(),start.end());
+            pilot = std::make_unique<route::Player>(route::read(file),60,route_start);
+        } catch (const std::exception& e) { logf("route: %s",e.what()); return false; }
+    } else if (!load_tape(env(L"ORACLE_TAPE").c_str())) return logf("REFUSED: no tape"), false;
     char dir[1024] = ""; GetEnvironmentVariableA("ORACLE_SHOTS", dir, 1024); g_shot_dir = std::string(dir) + "/";
     g_trace = _wfsopen(env(L"ORACLE_TRACE").c_str(), L"w", _SH_DENYNO);
     if (!g_trace) return false;
