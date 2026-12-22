@@ -3,7 +3,7 @@ title: Apply PrePivot before actor scale and rotation when placing brushes
 kind: rule
 scope: engine
 status: host-proven
-commits: [7cc64e71]
+commits: [c92d63be]
 files: [src/core/actor_collision.cpp, src/core/collision.cpp, src/core/collision.h, src/core/scene_binding.cpp]
 games: [Mirror's Edge]
 ---
@@ -23,7 +23,20 @@ and PrePivot (-448,15840,-19216). The corrected box centre is (8400,5440,12752).
 ## Change
 Share the shifted origin across actor placement and component composition. Use it for
 local hull tests too. Watch raw pivot stores in cached volume shapes and mover poses,
-and reindex a moved volume before searching the destination cells.
+and reindex a moved volume before searching the destination cells. The first volume query
+of each world tick checks all cached pivot values, even zeroes. A script can change a zero
+pivot, and Matinee movement of Location or Rotation does not imply a pivot change. No
+native gameplay writer of PrePivot was found. A raw write after the poll can take until the
+next tick to reach the grid. Direct shape lookups still validate their own cached pivot.
+The synthetic case writes the vector after a poll, queries the destination immediately,
+then advances a tick and sees the entry. Instrumenting the VM assignment path found
+zero PrePivot assignments through After_Office (8,175 frames). This observation covers
+the exercised Flight scripts only. A native raw write or a single field assignment
+through an alias can escape that measurement.
+
+During the continuous E3 walk there were 170 indexed volumes and 13,499 volume queries
+in 1,711 ticks (7.89 per tick, maximum 31). One poll per tick reduces the upper bound
+from 2,294,830 to 290,870 comparisons. The counts come from the host. Vita timing remains unmeasured.
 
 ## Why it is safe
 A zero pivot leaves the old arithmetic intact. Absolute translation still clears the parent

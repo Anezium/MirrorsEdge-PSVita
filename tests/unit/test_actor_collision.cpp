@@ -1340,10 +1340,16 @@ TEST(actor_brush_prepivot_rotates_scales_and_refreshes_cached_cells) {
     put_vec(pawn, "Location", {160, 200, 260});
     tick_actor_collision(w, pawn);
     CHECK_EQ(g_entered, 1);
-    put_vec(volume, "PrePivot", {1152, 20, 10});
+    put_vec(pawn, "Location", {160, -1848, 260});
     tick_actor_collision(w, pawn);
     CHECK_EQ(g_left, 1);
-    put_vec(pawn, "Location", {160, -1848, 260});
+    // Model a raw script store after the tick's poll. The individual
+    // bounds are current, but the new cell is first visited next tick.
+    put_vec(volume, "PrePivot", {1152, 20, 10});
+    CHECK_NEAR(actor_shape(w, volume).location.y, -1848.f, .01f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 1);
+    CHECK(w.tick(1.f / 30.f));
     tick_actor_collision(w, pawn);
     CHECK_EQ(g_entered, 2);
 }

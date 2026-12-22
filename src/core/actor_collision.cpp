@@ -1272,13 +1272,16 @@ public:
             // Map nodes survive insertions. sync() refreshes every binding after
             // an erase and discards the entire index on unload. Never prune
             // an uncached volume: its first visit establishes the legacy shape.
-            // Raw VM stores can change the pivot without moving the actor.
-            // Rebin before gathering, including volumes outside the old cells.
-            for (const uint32_t id : pivot_ids_) {
-                const auto& e = entries_[id];
-                if (e.volume && e.volume->pivot_changed(e.actor)) {
-                    cached_volume_shape(w, e.actor);
-                    refresh_volume(id);
+            // Poll raw stores on the first volume query of a world tick.
+            // Even a zero pivot can change outside the old grid cells.
+            if (pivot_frame_ != w.frame()) {
+                pivot_frame_ = w.frame();
+                for (const uint32_t id : pivot_ids_) {
+                    const auto& e = entries_[id];
+                    if (e.volume && e.volume->pivot_changed(e.actor)) {
+                        cached_volume_shape(w, e.actor);
+                        refresh_volume(id);
+                    }
                 }
             }
             const auto consider = [&](uint32_t id) {
@@ -1804,6 +1807,7 @@ private:
             touch_fallback_.clear();
             volume_fallback_.clear();
             pivot_ids_.clear();
+            pivot_frame_ = -1;
             touch_grid_.clear();
             volume_grid_.clear();
             map_.clear();
@@ -1868,6 +1872,7 @@ private:
     bool duplicate_ = false;
     std::vector<Entry> entries_;
     std::vector<uint32_t> free_ids_;
+    int pivot_frame_ = -1;
     int poll_frame_ = -1;
     uint64_t poll_epoch_ = 0;
     std::vector<Exclusion> exclusions_;
