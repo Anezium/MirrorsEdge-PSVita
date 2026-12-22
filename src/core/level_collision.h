@@ -36,8 +36,9 @@ public:
     // ME runtime only. The optional portable index maps sampled fingerprints
     // to the original, fully hashed cook inputs. Strict skips both disk caches.
     void open_me_sources(const std::string& directory, const std::string& pack);
-    void open_me_zones(const std::vector<std::string>& directories, const std::string& pack);
-    bool open_samples(const std::string& path);
+    // An empty diagnostic means every installed zone has a valid sample index.
+    std::string open_me_zones(const std::vector<std::string>& directories, const std::string& pack);
+    bool open_samples(const std::string& path, std::string* revision = nullptr);
     void remember_sample(const std::string& path, const Version& version, const std::string& sample);
     static bool append_sample(const std::string& index, const std::string& path,
                               const Sha256Digest& full);

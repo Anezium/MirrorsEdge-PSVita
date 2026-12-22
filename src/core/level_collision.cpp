@@ -4,6 +4,7 @@
 #include "level_collision.h"
 #include "collision_instanced.h"
 #include "cache_hash.h"
+#include "body_blob.h"
 #include "collision_cook.h"
 #include "collision_revision.h"
 #include "linker.h"
@@ -141,9 +142,22 @@ bool LevelCollisionSourceHashes::append_sample(const std::string& index, const s
     return !std::fclose(f) && ok;
 }
 
-bool LevelCollisionSourceHashes::open_samples(const std::string& path) {
+bool LevelCollisionSourceHashes::open_samples(const std::string& path, std::string* revision) {
+    if (revision) revision->clear();
     std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(path.c_str(), "rb"), std::fclose);
     if (!f) return false;
+    // Legacy files start with a hexadecimal fingerprint. Never trust a
+    // matching header alone. Check every row against the compiled revision.
+    const int first = std::fgetc(f.get());
+    if (first == '@') {
+        char header[65];
+        if (std::fread(header, 1, sizeof header, f.get()) != sizeof header || header[64] != '\n')
+            return false;
+        const std::string found(header, 64);
+        if (!hex_text(found)) return false;
+        if (revision) *revision = found;
+        if (found != AMR_COLLISION_REVISION) return false;
+    } else if (first == EOF || std::ungetc(first, f.get()) == EOF) return false;
     decltype(samples_) parsed;
     char record[193];
     for (unsigned i = 0; i <= 1024; ++i) {
@@ -175,33 +189,53 @@ void LevelCollisionSourceHashes::open_me_sources(const std::string& directory, c
     else open_receipt(directory + "/alc3.receipt", pack);
 }
 
-void LevelCollisionSourceHashes::open_me_zones(const std::vector<std::string>& directories,
-                                                const std::string& pack) {
+std::string LevelCollisionSourceHashes::open_me_zones(const std::vector<std::string>& directories,
+                                                       const std::string& pack) {
     *this = {};
-    if (!hex_text(pack)) return;
+    auto problem = [](const std::string& dir, const char* cause, std::string found = {}) {
+        // Old indices have no printable revision. Report the adjacent
+        // body cook separately, without treating it as proof of the index.
+        if (found.empty()) {
+            const auto body = dir + "/plain/Core.amb";
+            std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(body.c_str(), "rb"), std::fclose);
+            char header[blobfmt::kOffPackId];
+            if (f && std::fread(header, 1, sizeof header, f.get()) == sizeof header &&
+                !std::memcmp(header, "AMB1", 4)) {
+                const std::string revision(header + blobfmt::kOffRevision, 64);
+                if (hex_text(revision)) found = revision + " (Core.amb)";
+            }
+        }
+        return "alc3.sources " + dir + " " + cause + " expected=" AMR_COLLISION_REVISION
+               " found=" + (found.empty() ? "unknown" : found) + " slow reads";
+    };
+    if (!hex_text(pack)) return problem(directories.empty() ? "." : directories.front(), "invalid pack id");
     FileVersion ignored{};
-    std::string receipt_dir;
+    std::string receipt_dir, warning;
     decltype(samples_) merged;
     for (const auto& dir : directories) {
         if (dir.empty()) continue;
-        if (file_version(dir + "/alc3.strict", ignored)) return;
+        if (file_version(dir + "/alc3.strict", ignored)) return problem(dir, "strict");
         if (receipt_dir.empty() && file_version(dir + "/alc3.receipt", ignored))
             receipt_dir = dir;
         const auto path = dir + "/alc3.sources";
-        if (!file_version(path, ignored)) continue;
+        if (!file_version(path, ignored)) {
+            if (warning.empty()) warning = problem(dir, "missing");
+            continue;
+        }
         // Never publish a partial index or fall back to a receipt after a
         // corrupt, stale or conflicting record in any participating zone.
         LevelCollisionSourceHashes zone;
-        if (!zone.open_samples(path)) return;
+        std::string revision;
+        if (!zone.open_samples(path, &revision)) return problem(dir, "invalid or stale", revision);
         merged.merge(zone.samples_);
-        if (merged.size() > 1024) return;
-        // Only duplicate fingerprints remain in zone after the node transfer.
+        if (merged.size() > 1024) return problem(dir, "too many samples", revision);
         for (const auto& row : zone.samples_)
-            if (merged.at(row.first) != row.second) return;
+            if (merged.at(row.first) != row.second) return problem(dir, "conflict", revision);
     }
     if (!merged.empty()) samples_ = std::move(merged);
     else if (!receipt_dir.empty())
         open_receipt(receipt_dir + "/alc3.receipt", read_pack_stamp(receipt_dir + "/plain/me-boot.id"));
+    return warning;
 }
 
 void PrivateCollision::sample_source(const Package& package) {
