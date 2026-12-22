@@ -78,6 +78,7 @@ public:
                    s.shadows[k] == s.shadows[0];
         };
         const bool shared[] = {false, same_levels(1), same_levels(2)};
+        const MePostCurve curve(s);
         for (unsigned i = 0; i < size; ++i) {
             const float linear = xbox_gamma_to_linear_fast(float(i) / (size - 1)) * peak;
             float first = 0;
@@ -85,7 +86,7 @@ public:
                 const float x = shared[k] ? first :
                     std::pow(std::max(.0001f, me_level(s, linear, k)), 1.f / g);
                 if (k == 0) first = x;
-                data[i][k] = half(s.evaluate(x, k));
+                data[i][k] = half(curve.evaluate(x, k));
             }
             data[i][3] = half(1.f);
         }

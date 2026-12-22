@@ -1636,9 +1636,9 @@ TEST(me_post_applies_authored_channels_after_gamma_without_london_desaturation) 
         post.slope[i][1] = .5f;
         post.intercept[i][2] = .25f;
     }
-    post.intercept[15][2] = 1;
-    CHECK(post.evaluate(1, 2) == 1);
-    CHECK(post.evaluate(.999f, 2) == .25f);
+    post.intercept[15][2] = 1; // stored, but the PC never shows this pair
+    CHECK(amr::MePostCurve(post).evaluate(1, 2) == .25f);
+    CHECK(amr::MePostCurve(post).evaluate(.999f, 2) == .25f);
     PostLut lut;
     lut.build_me(post, 2.f);
     const float gray = xbox_linear_to_gamma_fast(.25f);

@@ -33,9 +33,10 @@ inline void me_grade(const MePostSettings& s, const float linear[3], float out[3
     float q[3];
     for (int k = 0; k < 3; ++k) q[k] = me_level(s, linear[k], k);
     const float gray = (q[0]*.3f + q[1]*.59f + q[2]*.11f) * s.desaturation;
+    const MePostCurve curve(s);
     for (int k = 0; k < 3; ++k) {
         const float value = q[k] * (1-s.desaturation) + gray;
-        out[k] = s.evaluate(std::pow(std::max(.0001f, value), 1.f/gamma), k);
+        out[k] = curve.evaluate(std::pow(std::max(.0001f, value), 1.f/gamma), k);
     }
 }
 
