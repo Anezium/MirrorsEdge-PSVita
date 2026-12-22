@@ -12,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -574,6 +575,43 @@ TEST(actor_touch_rejects_non_colliding_actor) {
     put_bool(trigger, "bCollideActors", false);
     actor_refresh_destination_touches(*f.world, pawn);
     CHECK_EQ(g_untouch, 2);
+}
+
+TEST(actor_contacts_snapshot_and_departure_follow_object_order) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    auto* a = f.by_name("Trigger_0");
+    auto* b = f.by_name("BrushTrigger_0");
+    auto* va = f.by_name("TriggerVolume_0");
+    auto* vb = f.by_name("PhysicsVolume_0");
+    if (!pawn || !a || !b || !va || !vb) throw std::runtime_error("missing contact fixture");
+    if (b->id < a->id) std::swap(a, b);
+    if (vb->id < va->id) std::swap(va, vb);
+    auto* first = w.spawn(a->cls, nullptr, {}, {9000, 0, 78}, {}, nullptr, nullptr);
+    auto* second = w.spawn(a->cls, nullptr, {}, {9200, 0, 78}, {}, nullptr, nullptr);
+    if (!first || !second) throw std::runtime_error("missing dynamic contact");
+    CHECK(f.vm.object_order(b) < f.vm.object_order(first));
+    CHECK(f.vm.object_order(first) < f.vm.object_order(second));
+    const std::vector<Object*> touches{a, b, first, second}, volumes{va, vb};
+    restore_actor_contacts(w, pawn, {{second, first, b, a}, {vb, va}, nullptr});
+    const auto saved = actor_contacts(w, pawn);
+    CHECK(saved.touching == touches);
+    CHECK(saved.volumes == volumes);
+    std::vector<std::string> log, expected;
+    for (auto* object : touches) {
+        expected.push_back("untouch " + names().str(object->name) + " ThePawn");
+        expected.push_back("untouch ThePawn " + names().str(object->name));
+    }
+    for (auto* vol : volumes) expected.push_back("left " + names().str(vol->name) + " ThePawn");
+    g_events = &log;
+    actor_collision_remove(w, {pawn});
+    g_events = nullptr;
+    CHECK(log == expected);
+    CHECK(actor_contacts(w, pawn).touching.empty());
+    CHECK(actor_contacts(w, pawn).volumes.empty());
 }
 
 TEST(actor_volume_enter_leave_and_physics_volume) {
