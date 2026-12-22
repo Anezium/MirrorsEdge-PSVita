@@ -1,3 +1,4 @@
+#include "temp_dir.h"
 #include "test.h"
 #include "vita/scene_lod.h"
 using namespace amr::vita;
@@ -6,7 +7,7 @@ TEST(lod_screen_error_has_hysteresis_and_protects_near_geometry){SceneLodCluster
 TEST(lod_plan_culls_and_submits_one_level_then_caches_selection){SceneLods l;l.groups={0};SceneLodCluster c;c.bounds={{100,-1,-1},{102,1,1}};c.first[0]=0;c.first[1]=3;c.first[2]=6;c.count[0]=c.count[1]=c.count[2]=3;l.indices={0,1,2,0,1,2,0,1,2};l.clusters={c};std::vector<SceneDraw>source(1),draws;std::vector<uint32_t>indices;std::vector<float>centers;std::vector<int>selection;Camera cam;CHECK(scene_lod_plan(l,source,cam,960,960.f/544,0,&selection,&draws,&indices,&centers));CHECK_EQ(indices.size(),3u);CHECK_EQ(draws.size(),1u);CHECK(!scene_lod_plan(l,source,cam,960,960.f/544,0,&selection,&draws,&indices,&centers));cam.yaw=3.14159265;CHECK(scene_lod_plan(l,source,cam,960,960.f/544,0,&selection,&draws,&indices,&centers));CHECK(indices.empty());}
 
 TEST(lod_sidecar_binds_source_and_rejects_corruption){
-    const std::string vsc="dm-lod-test-source.tmp",side=vsc+".vsl";{FILE*f=std::fopen(vsc.c_str(),"wb");CHECK(f);if(!f)return;std::fputs("source identity",f);std::fclose(f);}
+    amrtest::TempDir dir("amr-lod-XXXXXX");const std::string vsc=dir.path+"/source",side=vsc+".vsl";{FILE*f=std::fopen(vsc.c_str(),"wb");CHECK(f);if(!f)return;std::fputs("source identity",f);std::fclose(f);}
     SceneData data;data.vertices.resize(3);data.vertices[0].x=100;data.vertices[1].x=101;data.vertices[2].x=102;
     data.indices={0,1,2};SceneDraw draw;draw.vertex_count=3;draw.index_count=3;data.draws={draw};
     SceneLods l;l.levels={"Level"};l.groups={0};l.indices={0,1,2,0,1,2,0,1,2};SceneLodCluster c;c.bounds={{100,0,0},{102,0,0}};for(int k=0;k<3;++k){c.first[k]=k*3;c.count[k]=3;}l.clusters={c};
@@ -20,7 +21,8 @@ TEST(lod_sidecar_binds_source_and_rejects_corruption){
 }
 
 TEST(lod_live_verifies_structure_without_source_io_or_triangle_proof) {
-    const std::string source = "lod-live-source.tmp", path = source + ".vsl";
+    amrtest::TempDir dir("amr-lod-XXXXXX");
+    const std::string source = dir.path + "/source", path = source + ".vsl";
     FILE* f = std::fopen(source.c_str(), "wb");
     CHECK(f);
     if (!f) return;
