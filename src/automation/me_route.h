@@ -41,6 +41,25 @@ inline PadSample controls(route::Pad p) {
     }
     return pad;
 }
+// Session invokes this observer after its own checkpoint and HUD handlers.
+// Credit only the calls that have a dispatch path in this live session.
+// Keep the original Kismet stops intact for diagnostics.
+using ActionTrace = void (*)(const route::Report&,Sp01VitaSession&,Object*,int);
+inline void watch_actions(route::Report& r, Sp01VitaSession& game, ActionTrace trace = nullptr) {
+    game.story().set_action_observer([&r,&game,trace](Object* op, int pin) {
+        auto& world = game.story().scene.world;
+        const auto cls = op->cls->path();
+        if (trace) trace(r,game,op,pin);
+        if ((cls == "TdGame.SeqAct_TdCheckpoint" && op->package == world.world_info()->package) ||
+            (cls == "TdGame.SeqAct_TdLevelCompleted" && pin == 0 && op->package == world.world_info()->package) ||
+            ((cls == "TdGame.SeqAct_TdDisablePlayerInput" || cls == "TdGame.SeqAct_TdEnablePlayerInput") &&
+             game.story().hud() && op->props) ||
+            (cls == "TdGame.SeqAct_TdAIPlayAnimation" &&
+             (apt::is_a(op,"SeqAct_Latent") || world.get_bool(op,"bLatentExecution"))))
+            ++r.dispatched[cls];
+    });
+}
+
 inline void census(route::Report& r, Sp01VitaSession& game) {
     auto& w = game.story().scene.world;
     r.actors = r.enemies = r.scripts = r.actions = 0;
@@ -59,12 +78,7 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
     }
     for (const auto& e : w.event_errors()) r.scripts += e.second;
     r.natives = int(w.vm().missing_natives().size());
-    if (w.kismet()) for (const auto& cls : w.kismet()->stops())
-        for (const auto& reason : cls.second)
-            // Stops also include unconnected outputs and partially simulated effects.
-            if (reason.first.rfind("action ",0) == 0 &&
-                reason.first.find(" is not simulated") != std::string::npos)
-                r.actions += reason.second;
+    if (w.kismet()) r.action_counts(w.kismet()->stops());
     const auto& stats = game.story().streaming->stats();
     r.streaming = stats.failed + stats.tags_failed;
 #ifdef ME_VITA

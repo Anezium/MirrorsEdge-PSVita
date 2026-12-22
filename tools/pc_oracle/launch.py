@@ -40,6 +40,7 @@ def main():
     source = ap.add_mutually_exclusive_group(required=True)
     source.add_argument("--tape", type=Path)
     source.add_argument("--route", type=Path)
+    ap.add_argument("--watch-sequence", default="", help="log counters and object values in this sequence path")
     ap.add_argument("--checkpoint", help="start a route at this story checkpoint")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--mode", choices=("nullrhi", "d3d"), default="nullrhi")
@@ -68,7 +69,7 @@ def main():
     log = a.out.with_suffix(".log")
     env = dict(os.environ, ORACLE_DOCS=str(docs), ORACLE_LOG=str(log.resolve()),
                ORACLE_TAPE=str((a.tape or a.route).resolve()),
-               ORACLE_ROUTE=a.checkpoint if a.route else "", ORACLE_TRACE=str(a.out.resolve()),
+               ORACLE_SEQUENCE=a.watch_sequence, ORACLE_ROUTE=a.checkpoint if a.route else "", ORACLE_TRACE=str(a.out.resolve()),
                ORACLE_SHOTS=str(a.out.resolve().parent), ORACLE_HZ=str(a.hz))
     args = [a.map, "-nostartupmovies", "-nosound", "-unattended", "-WINDOWED", "-ResX=640", "-ResY=360"]
     if not a.no_fixed_step:

@@ -1,4 +1,4 @@
-#include "automation/route.h"
+#include "automation/report.h"
 #include "test.h"
 
 TEST(route_steers_from_observation_and_requires_checkpoint) {
@@ -46,4 +46,25 @@ TEST(route_events_need_the_observed_move_and_bad_lines_are_refused) {
         try { route::read(bad); } catch (const std::runtime_error&) { rejected = true; }
         CHECK(rejected);
     }
+}
+
+TEST(route_fallbacks_need_a_dispatch_for_each_handled_call) {
+    std::istringstream file("check A 1\ncheck B 2\n");
+    FILE* out = std::tmpfile();
+    CHECK(out);
+    if (!out) return;
+    route::Report report(out,30,route::read(file),"A");
+    std::map<std::string,std::map<std::string,int>> stops{
+        {"X",{{"action X is not simulated",5},{"output with no linked op",13}}},
+        {"Y",{{"action Y is not simulated",2}}},
+        {"Z",{{"latent action needs a system this runtime does not have",1}}}};
+    report.dispatched["X"] = 4;
+    report.dispatched["Other"] = 7;
+    report.action_counts(stops);
+    CHECK(report.actions == 4 && report.handled_actions == 4);
+    report.dispatched["X"] = 5;
+    report.dispatched["Y"] = 2;
+    report.action_counts(stops);
+    CHECK(report.actions == 1 && report.handled_actions == 7);
+    std::fclose(out);
 }

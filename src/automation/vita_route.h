@@ -20,6 +20,7 @@ public:
         route_active = true;
     }
     ~VitaRoute() { route_active = false; }
+    void observe_actions(Sp01VitaSession& game) { watch_actions(report,game); }
     bool done() const { return player.done(); }
     bool passed() const { return !report.failed(player) && capture.empty() && !std::ferror(output.get()); }
     PadSample next(Sp01VitaSession& game) {

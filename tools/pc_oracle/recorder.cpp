@@ -462,7 +462,51 @@ void retail_census() {
     if (GetProcessMemoryInfo(GetCurrentProcess(),&usage,sizeof usage)) r.memory = usage.WorkingSetSize;
 }
 
+// Read the reflected counters and object variables on each game tick. Re-scan
+// for streamed nodes once a second. Only retain an object while its slot agrees.
+void watch_sequence() {
+    static const auto request = env(L"ORACLE_SEQUENCE");
+    if (request.empty()) return;
+    static const std::string path = [] {
+        std::string text;
+        for (auto c : request) text.push_back(char(c));
+        return text;
+    }();
+    static const std::string leaf = path.substr(path.find_last_of('.')+1);
+    struct Node { Obj* object; int calls, triggers, value; std::string last; };
+    static std::map<int,Node> nodes;
+    const auto& all = objects();
+    if (nodes.empty() || !(g_frame%60)) {
+        const auto seq = g_ref.find_name(leaf.c_str());
+        for (int i=0; i<all.num; ++i) {
+            auto* obj = reinterpret_cast<Obj*>(all.data[i]);
+            auto* outer = obj ? at<Obj*>(obj,g_ref.outer) : nullptr;
+            if (!outer || at<Name>(outer,g_ref.name).index != seq.index || g_ref.path_of(outer)!=path)
+                continue;
+            const auto cls = g_ref.name_of(at<Obj*>(obj,g_ref.cls));
+            if (cls.rfind("SeqAct_",0)!=0 && cls.rfind("SeqEvent_",0)!=0 && cls != "SeqVar_Object") continue;
+            auto& node = nodes[i];
+            if (node.object != obj)
+                node = {obj,g_ref.prop(obj,"ActivateCount"),g_ref.prop(obj,"TriggerCount"),
+                        g_ref.prop(obj,"ObjValue"),{}};
+        }
+    }
+    for (auto& pair : nodes) {
+        auto& n = pair.second;
+        if (pair.first>=all.num || n.object!=reinterpret_cast<Obj*>(all.data[pair.first])) continue;
+        const int count = n.calls<0 ? -1 : at<int>(n.object,n.calls);
+        const int fires = n.triggers<0 ? -1 : at<int>(n.object,n.triggers);
+        std::string value = n.value<0 ? "-" : g_ref.path_of(at<Obj*>(n.object,n.value));
+        const auto state = std::to_string(count)+" triggers="+std::to_string(fires)+" value="+value;
+        if (state!=n.last) {
+            logf("watch frame=%u %s calls=%s",g_frame,g_ref.path_of(n.object).c_str(),state.c_str());
+            n.last = state;
+        }
+    }
+}
+
 void drive_route() {
+    watch_sequence();
     const auto& p = at<Vec>(g_pawn,o.loc);
     const auto cp = active_checkpoint();
     const int move = at<uint8_t>(g_pawn,o.state);
@@ -574,7 +618,7 @@ bool start() {
             pilot = std::make_unique<route::Player>(path,60,point);
             route_table = _wfsopen((env(L"ORACLE_TRACE")+L".tsv").c_str(),L"w",_SH_DENYNO);
             report = std::make_unique<route::Report>(route_table,60,path,point);
-            report->scripts = report->natives = report->actions = report->streaming = -1;
+            report->handled_actions = report->scripts = report->natives = report->actions = report->streaming = -1;
         } catch (const std::exception& e) { logf("route: %s",e.what()); return false; }
     } else if (!load_tape(env(L"ORACLE_TAPE").c_str())) return logf("REFUSED: no tape"), false;
     char dir[1024] = ""; GetEnvironmentVariableA("ORACLE_SHOTS", dir, 1024); g_shot_dir = std::string(dir) + "/";

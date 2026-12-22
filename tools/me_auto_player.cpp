@@ -3,9 +3,61 @@
 #include "vita/scene_file.h"
 #include <fstream>
 #include <cstdio>
+#include <cstdlib>
 
 using namespace amr;
 using namespace amr::vita;
+
+static void trace_inputs(World& world, Object* factory) {
+    auto* k = world.kismet();
+    std::map<Object*,std::vector<Object*>> incoming;
+    for (auto* seq : k->sequences()) for (auto* node : k->sequence_objects(seq))
+        if (node && node->props)
+            for (auto* dest : k->linked_ops(node,nullptr,false)) incoming[dest].push_back(node);
+    std::set<Object*> seen;
+    std::vector<Object*> stack{factory};
+    while (!stack.empty()) {
+        auto* current = stack.back();
+        stack.pop_back();
+        if (!seen.insert(current).second) continue;
+        auto* source = world.get_object(current,"Originator");
+        std::fprintf(stderr," upstream %s calls=%d triggers=%d enabled=%d open=%d event=%s source=%s\n",
+            current->path().c_str(),apt::property(current,"ActivateCount").as<int>(PropKind::Int),
+            apt::property(current,"TriggerCount").as<int>(PropKind::Int),world.get_bool(current,"bEnabled"),
+            world.get_bool(current,"bOpen"),names().str(world.get_name(current,"EventName")).c_str(),
+            source ? source->path().c_str() : "-");
+        for (auto* previous : incoming[current]) {
+            std::fprintf(stderr," wire %s -> %s\n",previous->path().c_str(),current->path().c_str());
+            stack.push_back(previous);
+        }
+    }
+}
+
+// Expensive optional graph audit for a no-target move. Only inspect links.
+static void trace_action(const route::Report& r, Sp01VitaSession& game, Object* op, int pin) {
+    auto& world = game.story().scene.world;
+    const auto cls = op->cls->path();
+    if (cls == "Engine.SeqAct_AIMoveToActor" && pin == 0) {
+        auto* k = world.kismet();
+        std::fprintf(stderr,"AI frame=%d E%d %s\n",r.frame,game.active_zone_index(),op->path().c_str());
+        for (const char* desc : {"Target","Targets"}) {
+            for (auto* v : k->variables_matching(op,nullptr,desc)) {
+                auto* value = world.get_object(v,"ObjValue");
+                std::fprintf(stderr," target %s %s\n",v->path().c_str(),value ? value->path().c_str() : "null");
+                for (auto* seq : k->sequences()) for (auto* node : k->sequence_objects(seq)) {
+                    if (!node || !node->cls || node==op) continue;
+                    const auto inputs = k->variables_matching(node,nullptr,"");
+                    if (std::find(inputs.begin(),inputs.end(),v)==inputs.end()) continue;
+                    std::fprintf(stderr," linked %s\n",node->path().c_str());
+                    if (!value && node->cls->path().find("Factory") != std::string::npos)
+                        trace_inputs(world,node);
+                }
+            }
+        }
+    }
+    if (cls.find("Factory")!=std::string::npos || cls.find("SpawnAI")!=std::string::npos)
+        std::fprintf(stderr,"factory frame=%d E%d %s pin=%d\n",r.frame,game.active_zone_index(),op->path().c_str(),pin);
+}
 
 // Keep independent sessions in one process for Continue, as the title screen does.
 static int run(const std::string& chapter, const char* root, const char* stage, const std::vector<route::Step>& steps,
@@ -25,6 +77,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     std::string why;
     if (!game.boot(opt,why)) throw std::runtime_error(why);
     auto& w = game.story().scene.world;
+    watch_actions(report,game,std::getenv("ME_ROUTE_AI_TRACE") ? trace_action : nullptr);
     w.filter_static_ticks(true);
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
     int line = -1, move = -1;
