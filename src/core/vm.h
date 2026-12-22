@@ -267,7 +267,7 @@ private:
     [[gnu::noinline]] void step_native(Frame& f, Object* ctx, uint8_t* result);
     [[gnu::noinline]] void step_cold(Frame& f, Object* ctx, uint8_t token, uint8_t* result);
     [[gnu::noinline]] uint8_t* unlinked_instance_operand(Frame& f, Object* ctx, const Property* p);
-    [[gnu::noinline]] void none_context(Frame& f, uint8_t* result);
+    [[gnu::noinline]] void none_context(Frame& f, uint8_t* result, int32_t receiver_ip);
     [[gnu::noinline]] void missing_assignment(Frame& f, Object* ctx);
     [[gnu::noinline]] void copy_struct_member(Frame& f, Object* ctx, uint8_t* result,
                                              const Struct* type, Property* member);
