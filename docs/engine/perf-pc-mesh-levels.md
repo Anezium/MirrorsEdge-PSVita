@@ -55,6 +55,7 @@ A pack without levels says so in its header, which was zero before, and loads as
 - `me_mesh_level_follows_the_pc_table`: 960 choices for five fields of view and four radii, just before and after each threshold with and without hysteresis, against the rule written again in double precision.
 - `me_auto_player` on `flight.route`, Start to Plaza, levels against `ME_FULL_MESHES=1`, on x86-64: the same 30 checkpoint rows, the same log of poses and inputs, the same 76,223 drawn rows. The 68,595 rows at the detailed level have the same bytes, among them the rifles that a lighter guard holds. The 7,628 others have fewer vertices. Both vertex layouts give the same bytes.
 - The same comparison on the batch of 23 December (0be46da7), where an officer with the Remington appears: 32 equal checkpoint rows, the same log, 77,376 rows, of which 69,396 have the same bytes and 7,980 are lighter. The Remington is at its second level on its 467 rows.
+- The same comparison with streamed levels (be098cbb, 1,024 units a slice), where one renderer draws the whole chapter: 32 equal checkpoint rows and 0 deaths, 83,247 rows, of which 74,501 have the same bytes and 8,746 are lighter. That renderer needs [every weapon from the start](rule-weapon-of-one-zone.md).
 - `me_flight_shotgun_is_in_memory_only_in_its_zone` goes E6, E7, E8, E7, E4. After each change, every lighter mesh still follows its detailed one.
 - `me_pad_bench`, 1,500 frames of the Office fight with a pad that walks and turns: the same state of the game on every frame, 63 changes of level on screen, and never a write to a stream that the picture before still reads. The streams hold the same bytes as with one whole bank a frame (`ME_SKIN_COPY=1`) and with the old layout. ThreadSanitizer reports nothing on 700 frames of it.
 - The seven detailed meshes of the release of 6e3babac and ours differ by the 16 header bytes that were spare.
@@ -74,7 +75,7 @@ The last line replays the camera and the guards that the PC recorder kept (sessi
 
 These are vertices, not milliseconds. The console says how much is left to win: with [the 32-byte vertex](perf-skin-lines.md) and three guards, holding their poses saved 0.50 ms of the frame and removing the guards 2.04 ms (Office, build c2bc2f55, 22 December 2026). In that scene the levels cannot save more than those 2 ms. They free time on the skinning lane, and they draw what the PC draws.
 
-The twelve lighter files of that measure hold 19,165 vertices. The Remington adds 1,022 in E7 alone. Heap peak per zone, measured as in [the 32-byte vertex](perf-skin-lines.md), in MiB:
+The twelve lighter files of that measure hold 19,165 vertices. The Remington adds 1,022, in E7 alone or in every zone when the levels are streamed. Heap peak per zone, measured as in [the 32-byte vertex](perf-skin-lines.md), in MiB:
 
 | Zone | Play, detailed | Play, levels | Exchange, detailed | Exchange, levels |
 | --- | --- | --- | --- | --- |
