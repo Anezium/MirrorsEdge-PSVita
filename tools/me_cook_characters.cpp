@@ -549,24 +549,26 @@ struct Cook {
                << " sections=" << source.sections.size() << " bytes=" << runtime.file_bytes << '\n';
     }
 
+    void weapon(const std::string& name, std::set<Object*>& seen) {
+        auto* bot = lk.find_class(name);
+        const auto path = string_property(bot ? bot->cdo : nullptr, "MainWeaponClass");
+        auto* type = path.empty() ? nullptr : lk.find_class(path);
+        for (auto* key : {"Mesh1p", "Mesh3p"}) {
+            auto* component = object_property(type ? type->cdo : nullptr, key);
+            auto* asset = object_property(component, "SkeletalMesh");
+            if (!exported_asset(asset))
+                throw std::runtime_error("missing weapon on " + name + ": " + path + "." + key);
+            // Both views and several templates can use a single export.
+            if (!seen.insert(asset).second) continue;
+            Part part{"weapon-" + asset_id(asset) + ".vsk", asset};
+            mesh(part);
+        }
+    }
+
     template<size_t N>
     void weapons(const char* const (&templates)[N]) {
         std::set<Object*> seen;
-        for (const auto* name : templates) {
-            auto* bot = lk.find_class(name);
-            const auto path = string_property(bot ? bot->cdo : nullptr, "MainWeaponClass");
-            auto* type = path.empty() ? nullptr : lk.find_class(path);
-            for (auto* key : {"Mesh1p", "Mesh3p"}) {
-                auto* component = object_property(type ? type->cdo : nullptr, key);
-                auto* asset = object_property(component, "SkeletalMesh");
-                if (!exported_asset(asset))
-                    throw std::runtime_error(std::string("missing weapon on ") + name + ": " + path + "." + key);
-                // Both views and several templates can use a single export.
-                if (!seen.insert(asset).second) continue;
-                Part part{"weapon-" + asset_id(asset) + ".vsk", asset};
-                mesh(part);
-            }
-        }
+        for (const auto* name : templates) weapon(name, seen);
     }
 
     void verify_pose(const Actor& actor, const AnimSequence& seq, const std::vector<size_t>& tracks,
@@ -955,6 +957,8 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
 // The bodies that the AI factories of one zone can create and that the --sp01
 // cook, which only sees the packages of Edge, does not write. Both are drawn as
 // one mesh: the PC game leaves out the head that the shotgun template names.
+// The shotgun is in the package of that zone alone. The FN Minimi of the gunner
+// is left out: it is the largest weapon, and sizes every weapon row of the game.
 void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& output) {
     const std::map<std::string, std::string> files = {
         {"TdGame.AITemplate_PatrolCop", ""}, {"TdGame.AITemplate_PatrolCop2", ""},
@@ -978,6 +982,11 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
         Part body{entry->second, template_asset(lk, type, "SkeletalMesh")};
         cook.report << '\n' << type->path() << '\n';
         cook.mesh(body);
+        if (type->path() != "TdGame.AITemplate_PatrolCop_Remington") continue;
+        std::set<Object*> weapons;
+        cook.active_texture_cap = 512;  // as the other weapons
+        cook.weapon(type->path(), weapons);
+        cook.active_texture_cap = 256;
     }
     cook.report << "\nmeshes=" << cook.meshes << " textures=" << cook.textures.size() << " VSK1=" << cook.mesh_bytes
                 << " VTX1=" << cook.texture_bytes << '\n';

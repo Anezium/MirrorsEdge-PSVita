@@ -151,7 +151,12 @@ public:
     const std::vector<std::string>& undrawn() const { return undrawn_; }
     std::vector<size_t> draw_capacities() const;
 
-    bool load(World& world, const std::string& dir, std::string& error);
+    // `zone` lists the levels of the zone to draw, or is null for all in memory.
+    bool load(World& world, const std::string& dir, std::string& error, const campaign::Levels* zone = nullptr);
+    // The meshes of the armed templates stay for the whole chapter. A weapon that
+    // only the bots of one zone hold comes and goes with that zone. Call this
+    // between two renderers: it changes the tail of `npcs`.
+    bool load_weapons(World& world, const std::string& dir, const campaign::Levels* zone, std::string& error);
     bool capture(World& world, FrameRecord* cost = nullptr);
     bool first_person_visible() const { return first_person_visible_; }
     const MeAircraftSurface& aircraft() const { return aircraft_; }
@@ -226,6 +231,7 @@ private:
     std::array<WeaponCache, kMaxLiveBots> weapon_cache_;
     MeWeaponPose player_weapon_;
     std::vector<Object*> weapon_assets_;
+    std::vector<const Object*> undrawn_weapons_;  // already in undrawn_
     std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};
     void capture_weapons(World& w, Object* player_mesh);
 
@@ -388,6 +394,7 @@ private:
     bool continue_to_next_ = false;
     unsigned audio_zone_ = 0;
     std::string zone_root(int zone) const;
+    const campaign::Levels* zone_levels(int zone) const;
     void prepare_chapter_content();
     bool started_ = false;
     size_t stream_cursor_ = 0;
