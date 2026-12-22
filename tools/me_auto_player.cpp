@@ -130,7 +130,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     }
     if (std::getenv("AMR_TRACE_ARRIVALS"))
         for (const auto& line : game.story().streaming->activation_report())
-            if (!line.compare(0, 7, "stream ")) std::fprintf(stderr, "%s\n", line.c_str());
+            if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload "))
+                std::fprintf(stderr, "%s\n", line.c_str());
     if (w.kismet()) for (const auto& cls : w.kismet()->stops())
         for (const auto& reason : cls.second) std::fprintf(stderr,"stop %d %s %s\n",
             reason.second,cls.first.c_str(),reason.first.c_str());
