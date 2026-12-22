@@ -753,7 +753,8 @@ TEST(me_flight_lift_arrival_accounting) {
     pad.buttons = MeCross;
     CHECK(session.tick_pad(pad));
     pad.buttons = 0;
-    for (int i = 0; i < 360 && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
+    const int limit = story.streaming->sliced() ? 1500 : 360;
+    for (int i = 0; i < limit && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
     CHECK_EQ(session.target_zone_index(), 2);
     amrtest::trace_arrivals(story);
 
@@ -775,6 +776,26 @@ TEST(me_flight_lift_arrival_accounting) {
             if (prefix == "total_us=") CHECK_EQ(value, sum);
             else sum += value;
         }
+    }
+    if (story.streaming->sliced()) {
+        // Seven departures in descriptor order. The first is hidden on
+        // activation, each clear is one visit later, the successor six later.
+        CHECK(story.changes.size() >= 15);
+        const auto first = std::find_if(story.changes.begin(), story.changes.end(),
+            [](const auto& event) { return event.frame && !event.visible; });
+        if (story.changes.end() - first < 15) throw std::runtime_error("missing lift changes");
+        for (int i = 0; i < 7; ++i) {
+            const auto& hide = first[2*i];
+            const auto& clear = first[2*i + 1];
+            CHECK(hide.loaded && !hide.visible);
+            CHECK(!clear.loaded && !clear.visible);
+            CHECK(clear.package == hide.package);
+            CHECK_EQ(hide.frame, first->frame + 11*i);
+            CHECK_EQ(clear.frame, hide.frame + 1);
+        }
+        CHECK(first[14].frame >= first[13].frame + 6);
+        CHECK(frames.size() >= 15u);
+        return;
     }
     CHECK_EQ(frames.size(), 2u);
     if (frames.size() == 2) {
@@ -925,8 +946,12 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         check_clips();
         if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("office exit f%d\n", w.frame());
         w.set_vec(pawn(), "Location", {3488, 896, 13120});
-        for (int i = 0; i < 120 && !session.pending_zone_swap(); ++i) tick();
+        // Seven hides and seven arrivals alone require 144 frames on
+        // the PC visit grid, before package work or IO can add any wait.
+        const int timeout = story.streaming->sliced() ? 900 : 120;
+        for (int i = 0; i < timeout && !session.pending_zone_swap(); ++i) tick();
         swap(4, 95);
+        if (story.streaming->sliced()) tick(); // observe the load's Finished visit
         amrtest::trace_arrivals(story);
         CHECK(story.active_checkpoint() == "After_Office");
         CHECK(lk.package_detached("Escape_Off_Spt"));
@@ -3079,6 +3104,19 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             else w.kismet()->notify_touch(
                 w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
             settle(300);
+            // Do not trigger the next exchange with the previous one still
+            // pending. Keep the same idle input while the loader catches up.
+            if (story.streaming->sliced()) {
+                // Finished can launch a successor on the next visit. Count
+                // the quiet ticks already spent inside the fixed window.
+                auto settled = [&] {
+                    return story.streaming->level_visible(step.visible) && story.streaming->arrivals_idle() &&
+                           story.streaming->state().plan().empty() && !story.changes.empty() &&
+                           story.changes.back().frame + 2 <= w.frame();
+                };
+                for (int i = 0; i < 1500 && !settled(); ++i) settle(1);
+                CHECK(settled());
+            }
             std::printf("    %s: %zu levels\n", at.c_str(), story.streaming->loaded_levels().size());
             CHECK(story.streaming->level_visible(step.visible));
             if (step.gone) CHECK(!story.streaming->level_loaded(step.gone));
@@ -3090,6 +3128,242 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         std::printf("    %s: %s\n", at.c_str(), e.what());
         CHECK(false);
     }
+}
+
+namespace {
+
+// The lift at the end of the rooftops of Flight, Escape_R1-St1_Spt. The poses
+// and ticks are those of the PC tapes of docs/engine/rule-script-level-reload.md.
+struct FlightLift {
+    Sp01VitaSession& session;
+    World& w = session.story().scene.world;
+    Object* pc = w.local_player()->controller();
+    int now = 0;
+
+    Object* pawn() const { return w.get_object(pc, "Pawn"); }
+    int move() const { return w.get_byte(pawn(), "MovementState"); }
+    void ticks(int count, uint32_t buttons = 0, bool forward = false) {
+        for (int i = 0; i < count; ++i, ++now) {
+            take_zone_swap(session, "lift");
+            PadSample pad{};
+            pad.dt = 1.f / 30;
+            pad.buttons = buttons;
+            if (forward) pad.ly = 0;
+            if (session.tick_pad(pad)) continue;
+            PlayerCameraPOV view;
+            std::string why;
+            session.player_view(view, why);
+            throw std::runtime_error("game stopped at tick " + std::to_string(now) + ": " + why);
+        }
+    }
+    void put(Vec3 at, int yaw) {
+        auto* p = pawn();
+        const Rot3 rot{0, yaw, 0};
+        w.set_rot(p, "Rotation", rot);
+        w.set_rot(p, "DesiredRotation", rot);
+        w.set_rot(pc, "Rotation", rot);
+        pawn_set_slide_base(w, p, nullptr, {0, 0, 1});
+        w.set_bool(p, "bJustTeleported", true);
+        w.set_vec(p, "Location", at);
+        w.set_vec(p, "Velocity", {});
+        w.set_vec(p, "Acceleration", {});
+    }
+    std::vector<Object*> policemen() const {
+        std::vector<Object*> out;
+        for (auto* a : w.actors())
+            if (w.is_live(a) && a->cls->name == names().make("TdBotPawn_Assault")) out.push_back(a);
+        return out;
+    }
+    Object* named(const std::string& path) const {
+        for (auto* a : w.actors())
+            if (w.is_live(a) && a->path() == path) return a;
+        throw std::runtime_error("missing " + path);
+    }
+    float door() const {
+        return w.get_vec(named("Escape_R1-St1_Spt.TheWorld.PersistentLevel.InterpActor_2"), "Location").x;
+    }
+    int fired(const std::string& path) const {
+        for (auto* e : w.kismet()->events())
+            if (e && e->path() == path) return apt::property(e, "TriggerCount").as<int32_t>(PropKind::Int);
+        throw std::runtime_error("missing " + path);
+    }
+    // Through the last door: the trigger calls the squad, the lift opens.
+    void corridor() {
+        put({8442, 43690, 3350}, 16384);
+        ticks(40, 0, true);
+        ticks(90);
+    }
+    void enter() {
+        put({8450, 48200, 3350}, 16384);
+        ticks(5);
+        put({8505, 48512, 3350}, 0);
+        ticks(5);
+    }
+    void die() {
+        auto* victim = pawn();
+        CHECK(w.event(victim, "Suicide"));
+        ticks(200);
+        CHECK(pawn() && pawn() != victim && w.is_live(pawn()));
+    }
+};
+
+const char* const kLiftTouch = "Escape_R1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_TdTouch_24";
+const char* const kLiftRemote = "Escape_R1-R2_Slc.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_RemoteEvent_11";
+const char* const kLiftButton = "Escape_R1-St1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_TdUsed_0";
+
+// One Flight session at the last checkpoint before the lift, or a skip.
+template <class Run>
+void at_flight_lift(Run run) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift lift{session};
+    lift.ticks(60);
+    run(lift);
+    check_no_script_gap(lift.w);
+}
+
+}  // namespace
+
+TEST(me_flight_continue_during_private_load) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(32);
+        const std::string level = "Escape_St1_Art";
+        CHECK(stream.request(level, true));
+        CHECK(stream.request("Escape_St1_Bac", true));
+        lift.ticks(3);
+        CHECK(!stream.arrivals_idle());
+        std::string error;
+        if (!lift.session.resume_checkpoint("Chase_SoftLanding", error)) throw std::runtime_error(error);
+        CHECK(story.active_checkpoint() == "Chase_SoftLanding");
+        lift.ticks(5);
+        CHECK(stream.arrivals_idle() && !stream.stats().failed);
+        for (const std::string name : {level, std::string("Escape_St1_Bac")}) {
+            CHECK(!stream.level_loaded(name) && !stream.state().wants_loaded(name));
+            CHECK(!story.scene.collision.level(name));
+        }
+    });
+}
+
+TEST(me_flight_death_during_private_load) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(32);
+        const std::string level = "Escape_St1_Art";
+        CHECK(!stream.level_loaded(level));
+        CHECK(stream.request(level, true));
+        lift.ticks(3);
+        CHECK(stream.state().find(level)->pending && !stream.level_visible(level));
+        lift.die();
+        CHECK(!stream.aborted() && !stream.stats().failed);
+        CHECK(lift.pawn() && lift.w.is_live(lift.pawn()));
+        CHECK_EQ(story.scene.collision.level(level) != nullptr, stream.level_loaded(level));
+        CHECK(stream.release_request(level));
+        lift.ticks(15);
+        CHECK(!stream.level_loaded(level) && !stream.state().find(level)->pending);
+        CHECK(!story.scene.collision.level(level));
+    });
+}
+
+// The squad of the lift comes from one-shot events. The PC loads the script
+// levels again after a death, so it comes back each time the player does.
+TEST(me_flight_lift_squad_comes_back_after_a_death) {
+    at_flight_lift([](FlightLift& lift) {
+        // What the renderer keeps from frame to frame must follow the new objects.
+        auto& session = lift.session;
+        std::vector<SceneBinding> bindings;
+        std::string why;
+        if (!load_scene_bindings(session.zone_scene_path(session.target_zone_index()), &bindings, &why) ||
+            !session.load_characters(why)) throw std::runtime_error(why);
+        SceneBindingPlan plan(bindings);
+        const auto draw = [&] {
+            session.sync_bindings(plan);
+            CHECK(session.bindings_complete());
+            if (!session.capture_characters(why)) throw std::runtime_error(why);
+        };
+        for (int life = 0; life < 3; ++life) {
+            draw();
+            CHECK(lift.policemen().empty());
+            CHECK_NEAR(lift.door(), 8448.f, .5f);
+            CHECK_EQ(lift.fired(kLiftTouch), 0);
+            CHECK_EQ(lift.fired(kLiftRemote), 0);  // its level is not loaded again, script resets it
+            lift.corridor();
+            std::printf("    life %d: %zu policemen, door at %.1f\n", life, lift.policemen().size(), double(lift.door()));
+            CHECK_EQ(lift.policemen().size(), 3u);
+            CHECK_NEAR(lift.door(), 8372.f, .5f);
+            CHECK_EQ(lift.fired(kLiftTouch), 1);
+            CHECK_EQ(lift.fired(kLiftRemote), 1);
+            draw();
+            lift.die();
+        }
+    });
+}
+
+// The player presses the button and dies in the lift. Its event is one-shot
+// too: without the reload the chapter could not go on.
+TEST(me_flight_lift_button_works_after_a_death_and_leads_to_the_plaza) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& streaming = *lift.session.story().streaming;
+        for (int life = 0; life < 2; ++life) {
+            lift.corridor();
+            lift.enter();
+            CHECK_EQ(lift.fired(kLiftButton), 0);
+            lift.ticks(3, MeCross);
+            lift.ticks(2);
+            std::printf("    life %d: move %d\n", life, lift.move());
+            CHECK_EQ(lift.move(), 39);
+            float widest = lift.door();
+            for (int i = 0; i < 100; ++i) {
+                lift.ticks(1);
+                widest = std::min(widest, lift.door());
+            }
+            CHECK_EQ(lift.fired(kLiftButton), 1);
+            // Matinee plays the opening backwards, from where it ended.
+            std::printf("    life %d: door from %.1f to %.1f\n", life, double(widest), double(lift.door()));
+            CHECK(widest > 8371.5f);
+            CHECK_NEAR(lift.door(), 8448.f, .5f);
+            if (!life) lift.die();
+        }
+        int arrived = -1;
+        for (int i = 0; i < 60 * 30 && arrived < 0; ++i) {
+            lift.ticks(1);
+            if (streaming.level_visible("Escape_St1") && !streaming.level_loaded("Escape_R1")) arrived = i;
+        }
+        const auto at = lift.w.get_vec(lift.pawn(), "Location");
+        std::printf("    Avenue after %d ticks, player at %.0f %.0f %.0f\n", arrived, double(at.x), double(at.y),
+                    double(at.z));
+        CHECK(arrived >= 0);
+        CHECK(at.z > 3800.f);  // from 3325: the lift takes the player up
+        lift.w.kismet()->notify_touch(lift.w.linker().resolve(lift.w.world_info()->package, 2216), lift.pawn(), true);
+        lift.ticks(300);
+        CHECK(streaming.level_visible("Escape_Plaza") && !streaming.level_loaded("Escape_St1"));
+        CHECK(!streaming.stats().failed);
+    });
+}
+
+// A policeman stands between the player and the button. The movement trace
+// of the PC does not carry the Pawns flag, so it does not see him.
+TEST(me_flight_lift_button_works_with_a_policeman_at_it) {
+    at_flight_lift([](FlightLift& lift) {
+        lift.corridor();
+        lift.enter();
+        lift.ticks(3, MeCross);
+        const auto squad = lift.policemen();
+        CHECK(!squad.empty());
+        if (squad.empty()) return;
+        lift.w.set_vec(squad.front(), "Location", {8532, 48491, 3325.15f});
+        lift.w.set_vec(squad.front(), "Velocity", {});
+        lift.ticks(4);
+        CHECK_EQ(lift.move(), 39);
+        CHECK_EQ(lift.fired(kLiftButton), 1);
+    });
 }
 
 // What a level collides with does not depend on the zone it is cooked for.

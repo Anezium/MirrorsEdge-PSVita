@@ -57,10 +57,79 @@ def parse(lines):
     return actions
 
 
+def check_cadence(lines):
+    """Check observable visit spacing. Loading and collection may wait on IO."""
+    states, arrival, hidden, startup = {}, {}, {}, {}
+    # The first officeExit tape has an invalid input stride. Its state
+    # changes and counters are usable independently of the impulse parser.
+    armed = {}
+    last_slice = None
+    counts = [0, 0, 0, 0]
+    for line in lines:
+        match = ROW.match(line)
+        if not match:
+            continue
+        _, _, world, _, _, kind, detail = match.groups()
+        tick = int(world)
+        if kind == "update":
+            op, before, done = re.fullmatch(r"(\S+) before=(\d+) done=(\d+)", detail).groups()
+            counter = int(match[5])
+            if counter == 5 and before == "0":
+                armed[op] = tick
+            if op in armed:
+                if counter != 5 - (tick - armed[op]) or (done == "1") != (counter == 0):
+                    raise ValueError(f"wrong unload countdown at {line}")
+                if not counter:
+                    del armed[op]
+            elif int(before) != counter:
+                raise ValueError(f"another action changed the countdown at {line}")
+        if kind == "pre":
+            startup[detail.split(".")[0]] = tick
+        if kind != "state":
+            continue
+        level, loaded, visible, point = re.fullmatch(
+            r"(\S+) loaded=(\d) visible=(\d) at=(\w+)", detail).groups()
+        previous = states.get(level)
+        states[level] = loaded, visible
+        if point == "begin":
+            continue
+        if loaded == "0":
+            gap = tick - hidden.pop(level)
+            if gap < 1:
+                raise ValueError(f"clear before the next tick at {line}")
+            counts[0] += 1
+            counts[1] += gap != 1
+            continue
+        if previous == ("0", "0") and visible == "0":
+            arrival[level] = tick
+            continue
+        if last_slice is not None and tick < last_slice + 11:
+            raise ValueError(f"stream visit inside ten-tick wait at {line}")
+        last_slice = tick
+        if visible == "0":
+            hidden[level] = tick
+        else:
+            if (tick - arrival.pop(level)) % 11:
+                raise ValueError(f"arrival off the visit grid at {line}")
+            counts[2] += 1
+            if level in startup:
+                if tick - startup.pop(level) not in (0, 11):
+                    raise ValueError(f"unexpected startup interval at {line}")
+                counts[3] += 1
+    return counts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
+    parser.add_argument("--cadence", action="store_true")
     args = parser.parse_args()
+    if args.cadence:
+        rows = [check_cadence(p.read_text(encoding="utf-8", errors="replace").splitlines())
+                for p in args.logs]
+        print("files clears delayed visible sampled_startups")
+        print(len(rows), *map(sum, zip(*rows)))
+        return
     print("run,export,pin,activate,first_visit,visits,zero_to_five,finished")
     for path in args.logs:
         actions = parse(path.read_text(encoding="utf-8", errors="replace").splitlines())

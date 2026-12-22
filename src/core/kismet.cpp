@@ -837,6 +837,30 @@ Object* Kismet::game_sequence(const Object* world_info) const {
     return nullptr;
 }
 
+namespace {
+void object_array_add_unique(Object* owner, const char* name, Object* value);
+bool object_array_remove(Object* owner, const char* name, Object* value);
+}  // namespace
+
+// UWorld::AddToWorld appends the root of a streamed level to the objects of
+// the persistent root. Script walks that array: Sequence.Reset after a death
+// would otherwise leave the consumed events of the streamed levels consumed.
+// The runtime keeps ticking these roots by itself, from its own lists.
+void Kismet::list_streamed_root(Object* root) {
+    if (lk_.profile() != GameProfile::MirrorsEdge) return;
+    Object* game = game_sequence(world_.world_info());
+    if (game && root != game && root->outer && root->outer->cls == game->outer->cls)
+        object_array_add_unique(game, "SequenceObjects", root);
+}
+
+void Kismet::forget_spent_touches(const std::vector<std::string>& packages) {
+    for (auto it = spent_movie_touches_.begin(); it != spent_movie_touches_.end();) {
+        const auto package = it->substr(0, it->find('.'));
+        if (std::find(packages.begin(), packages.end(), package) != packages.end()) it = spent_movie_touches_.erase(it);
+        else ++it;
+    }
+}
+
 std::vector<Object*> Kismet::find_seq_objects_by_class(Object* seq, Class* cls,
                                                        bool recursive) const {
     if (!seq) return {};
@@ -1013,6 +1037,7 @@ bool Kismet::initialize(const std::vector<std::string>& level_packages, std::str
         if (err) *err = "no Engine.Sequence in the level packages";
         return false;
     }
+    for (Object* root : roots_) list_streamed_root(root);
     for (Object* root : roots_) init_sequence(root);
     initialized_ = true;
     return true;
@@ -1031,6 +1056,7 @@ void Kismet::start_level(Object* level, bool beginning) {
     }
     for (Object* s : added) collect_objects(s);
     for (Object* s : added) if (!kobject(s, KParentSequence)) roots_.push_back(s);
+    for (Object* root : roots_) list_streamed_root(root);
     for (Object* s : added) init_sequence(s);
     initialized_ = true;
     Object* wi = world_.world_info(); Object* game = wi ? kobject(wi, KGame) : nullptr;
@@ -1107,6 +1133,7 @@ size_t Kismet::add_level_package(const std::string& package,
     for (Object* s : added) collect_objects(s);
     for (Object* s : added)
         if (!kobject(s, KParentSequence)) roots_.push_back(s);
+    for (Object* root : roots_) list_streamed_root(root);
     for (Object* s : added) init_sequence(s);
     Object* wi = world_.world_info();
     Object* game = wi ? kobject(wi, KGame) : nullptr;
@@ -3345,6 +3372,7 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
                     ? loaded && (!visible || streaming->level_visible(name)) : !loaded;
                 if (!ready) break;
             }
+            if (multiple) ready = streaming->visit_stream_action(input == 1, ready);
         } else {
             ready = multiple && w2_multilevel_unload(op, input)
                 ? std::none_of(levels.begin(), levels.end(), [&](const std::string& name) {
@@ -3774,8 +3802,17 @@ void Kismet::tick_sequences(float dt) {
             if (!finished && update_kind(a.op) == KindCrowd) a.input = 3; // no pending impulse
             if (finished) {
                 trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
-                deactivate(a.op);
+                auto* completed = a.op;
+                deactivate(completed);
                 list.erase(list.begin() + long(i));
+                // A zero-delay successor can activate on the Finished visit.
+                // Only consume this op's impulses. Dispatch can grow list.
+                if (auto* stream = streaming_instance(); produced && stream && stream->sliced() &&
+                    update_kind(completed) == KindMultiLevelStreaming) {
+                    SequenceObjects finished_op;
+                    finished_op.append(completed);
+                    process_impulses(finished_op);
+                }
                 continue;
             }
             (void)produced;
@@ -6535,6 +6572,9 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
         if (removed.count(spawn.controller)) spawn.controller = nullptr;
     }
     schedule_.clear();
+    if (Object* game = game_sequence(world_.world_info()); game && !removed.count(game))
+        for (Object* root : roots_)
+            if (removed.count(root)) object_array_remove(game, "SequenceObjects", root);
     prune(sequences_); prune(roots_); prune(events_);
     for (auto it = objects_of_.begin(); it != objects_of_.end(); ) {
         if (removed.count(it->first)) it = objects_of_.erase(it);

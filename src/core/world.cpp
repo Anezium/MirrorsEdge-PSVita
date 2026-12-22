@@ -1281,7 +1281,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
 #ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::Streaming);
 #endif
-        streaming_tick(frame_);
+        if (!streaming_instance() || !streaming_instance()->sliced()) streaming_tick(frame_);
     }
     set_world_time(dt);
     if (local_player_ && ui_.runtime().captures()) local_player_->begin_frame();
@@ -1517,6 +1517,13 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     if (sphinx_) {
         perf::RootZone<perf::RootFight> root;
         sphinx_->tick(dt);
+    }
+    // Observe the request impulse in the same frame and let the next latent
+    // visit see the completed transition. No sequence or actor walk is live.
+    if (auto* stream = streaming_instance(); stream && stream->sliced()) {
+        perf::RootZone<perf::RootStreaming> streaming_root;
+        perf::Zone z(perf::kStreaming);
+        stream->tick(frame_);
     }
     return true;
 }

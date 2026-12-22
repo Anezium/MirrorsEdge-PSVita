@@ -4,7 +4,7 @@ The guarded GOG 41238 recorder ran on the local PC with null rendering and
 fixed 30 and 60 Hz steps. These are scripted placements and button presses,
 with the retail checkpoint and Kismet logic. They are not walking times.
 Neither the number of I/O wait ticks nor the frame numbers predict Vita time.
-The game thread keeps its existing ordering in this branch.
+The default path keeps its existing ordering. B4 is opt-in.
 
 [Recorder setup and definitions](../tools/pc_oracle/stream_order.md).
 The private evidence is in MirrorsEdge-Data/pc-oracle/stream-game/results.
@@ -84,7 +84,7 @@ of all actor startup. Visibility is sampled at callback and tick boundaries.
 | Late #1450 | The drop finished before the soft landing. #1451 Finished to #1452 activation took 30 or 61 world ticks. | The delayed control has #1450 at f391 and #1451 at f421. #1452 activates at f453. The dependency agrees, but the drop lacks the countdown. |
 | Simultaneous unload actions | These tapes show an unload overlapping a load. They do not prove how two concurrent unloads consume the shared counter. | No shared counter. Do not extrapolate two-unload behaviour from the load overlap. |
 
-The most consequential unresolved case is early 60 Hz. In the first run,
+The exception in these recordings is early 60 Hz. In the first run,
 the Slc had a LoadedLevel and actor callbacks by W781. U1450 activated
 at W783. Neither action completed by W1961 and the counter stayed zero.
 On repeat the callbacks occurred at W779. Both actions were still pending
@@ -92,13 +92,38 @@ at W3517 when the pawn was replaced. This establishes prolonged lack of
 progress for these two tapes. It does not establish a permanent deadlock,
 its cause or what would happen on a different route.
 
+## Ten-tick wait and collection
+
+The 22 December UE3 Vita research report, questions 1 and 2, adds the
+GOG 41238 control flow to the recorded evidence. The walk at 0xb8bb10
+skips ten updates after each removal or addition step (counter 0x1ffbd54).
+The collection is separate. A removal requests one at 0xb8c28d. The
+request can wait for package loading at 0xb54d80. The unload action
+requests collection and arms the five-visit counter at 0xe08b0f and
+0xe08b1b. This locates the clear at the start of collection. It does
+not locate a script Destroyed callback.
+
+Run tools/pc_oracle/stream_report.py --cadence on all 17 logs. This checks
+state changes and counter updates independently of the input stride in
+the first officeExit recording. Of 102 clears, 101 followed hide by one
+tick. Only the early 30 Hz crossing waited longer (28 ticks). All 88
+arrival intervals were multiples of 11. The 59 sampled actor starts led
+visibility by zero or eleven ticks. The activation and Finished columns
+above still use the stricter impulse parser and exclude the bad tape.
+
+The lift's seven hides consume visits 1, 12, 23, 34, 45, 56, 67.
+The final clear is visit 68. Visit 69 arms the counter. Visit 74
+finishes it, while the independent streaming wait still runs. This
+requires neither recorded frame positions nor a level count in the
+scheduler. A forced flush ignores the wait.
+
 ## Destruction and the GC boundary
 
 **Preserve the script-visible lifetime boundary.** Clearing LoadedLevel,
 running destruction callbacks and reclaiming backing storage are different
 events. The PC trace establishes the first and records subsequent sequence
 activity. It does not instrument the retail Destroyed callback, native
-destructors or allocator. It cannot say exactly where those run.
+destructors or allocator. Those remain unmeasured. The control flow above locates collection independently.
 
 At 30 Hz on the early crossing, Update of #1452 and #1450 ran at W420
 with the counter still zero. The first startup probe for Escape_R1-R2_Slc

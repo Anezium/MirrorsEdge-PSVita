@@ -1,7 +1,7 @@
 # Flight game-thread work at the existing streaming boundaries
 
-These changes keep synchronous work on its existing owner, on the same
-ticks. No schedule, callbacks, visibility flag or worker setting changes.
+The first measurements cover synchronous work with the original schedule.
+The B4 section describes the optional schedule and its separate tests.
 Use the [staged replay inputs](ME_FLIGHT_STREAMING.md#reproduction).
 Take the three adapter cases in separate processes with AMR_TRACE_ARRIVALS=1.
 
@@ -178,3 +178,134 @@ replays also passed on a new private Mac boot and collision cook with
 24/24 initial AMB1 hits. The longest of those 15 owner ticks was the
 R1 drop, 125.475 ms. GC at the Office film drop was 8.064 ms out of
 9.714 ms. The following Office connector arrival took 17.685 ms.
+
+## B4 departure contract for collection
+
+With a nonzero stream allowance, each loaded member incurs **one collection
+on its clear tick**. This includes the collection inside field detach for a
+field-bearing member. There is no batch sweep on hide, on arming, or on
+Finished. This does not change the existing Continue path. In the first
+flag-on Mac replay the clear ticks were as follows.
+
+| Action | Collections | First to last clear, inclusive |
+|---|---:|---|
+| 1442 | 7 | f579 to f645, stride 11 |
+| 1449 | 1 | f4198 |
+| 1440 | 7 | f4422 to f4488, stride 11 |
+| 1451 | 3 | f332 to f354, stride 11 |
+| 1450 | 1 | f392 |
+| 1446 | 13 | f754 to f886, stride 11 |
+| 1439 | 8 | f932 to f1009, stride 11 |
+
+The through-film replay still had Off_LW. The PC cold Office_AfterCS
+tape dropped six members. Count the resident members, not the action's
+array length. The 1442 counter was 5 at f646, reached 0 at f651 and
+activated 1443 on that frame. The load half of the overlap still used
+synchronous publication in this first measurement.
+
+### Logical clears cannot be held across gameplay ticks
+
+A diagnostic build at b8776e5d examined the linker after world removal
+and descriptor clearing but before collection. At f579, 9,507 outgoing
+exports were still reachable at their exact path and three reflected
+references in surviving exports still pointed into the removal set. One
+was on the Taser content class default. A grouped clear at f645 would
+leave them available for 66 frames. A separate probe after instancing
+found no forward references to later incoming siblings in the three
+replays' imports, classes, outers, archetypes or reflected property
+buffers. This is a measurement of these packages only.
+
+Action 1446 is a regression case for any replacement collection API.
+Both f820 (R1_Spt) and f853 (R1-R2_Slc) perform field detach and collect
+inside the call. These are two of thirteen clears. Each must invalidate
+paths, references and the descriptor on its own tick. Only physical
+storage can wait for one subsequent group purge. Streaming::clear_member
+is the integration point. Keep slicing disabled in play until the cost
+of a complete logical clear has been measured on the device.
+
+
+## B4 live loading and display ownership
+
+The default allowance is zero. On the host, set AMR_STREAM_UNITS to a
+positive integer before boot. On the device the equivalent file is
+stream-units.txt in the root passed to Session::prepare (E0 for a Flight
+story). Delete it or write 0 to return to the original schedule. The test
+value 8192 is a number of records, not a time target. No device calibration
+has taken place.
+
+A staged session uses the normal package worker and the exact UPK selected
+by the adapter. The ordinary worker path prepares tag headers and rejects
+packages with fields. It also waits on take and leaves all semantic work to
+the owner. The new job reads raw bodies, including fields, using its own
+name table. The owner relocates names, registers shells, resolves imports
+against the existing world, links and instantiates a private package. Each
+name, table row or export visit costs one unit. A host simulation stops
+simulated time at the first read barrier for repeatability. A device polls
+the worker. Direct tests with only a loader function still load on the owner.
+
+| Resource | Before admission | After both halves agree |
+|---|---|---|
+| Name table | Names can be interned. No new object is findable. | Export indices and predicted object slots are verified on transfer. |
+| Linker and path lookup | The private linker owns new objects, bindings and paths. Live providers are borrowed. | Transfer the whole package, expose LoadedLevel and keep the descriptor hidden. |
+| Actor arrays and iterators | No world adoption, no visits from actor iteration. | Capture input arrays in groups of up to 50 actors. Adopt in actor order and run the two startup passes without yielding between them. |
+| Navigation and collision | Keep navigation private. No collision hook runs. | Prepare collision before actor startup. Install navigation on adoption. |
+| Kismet and visibility | No sequence registration or membership notification. | Register events after startup, then set visibility and notify. A revoked request cannot flash visible. |
+
+A demand uses the chapter gate's canonical package name. The display binds
+the gate before the first live demand and keeps it alive until after the
+story. Streaming::owns_display_ticket covers private reads and all resident
+tickets. The display can service a request immediately, then mark it ready.
+The game thread marks its half ready, waits for the display and publishes
+the ticket once. A ticket can stay published while its descriptor is
+hidden. Only the game thread cancels private demand or releases a published
+ticket on clear or teardown. A failed read aborts the session and includes
+the package in the exception. There is no automatic timeout for slow IO.
+Forced drains and initial restore use the existing synchronous loader.
+
+The stream slice lines give the frame, package, step, unit count and
+elapsed microseconds. A private slice is labelled by its first phase.
+Integration and publication lines include their child operations, so never
+add both to a time total. Whole table transfers, detached field reattachment,
+collision preparation, both startup passes, sequence registration and
+individual clears can exceed the remaining allowance. A display_ms line
+reports a completed wait at the gate. It cannot measure GPU time.
+
+### Verification after the death reload merge
+
+The baseline for the off path is 4c50ff62. The Office death reload adds one
+frame-zero membership change to the original 15 observations. Retain all
+16 when comparing the control and candidate with tools/stream_identity.py.
+On Apple Silicon run python3 -B tools/stream_instructions.py BUILD in the
+same staged environment. The private executable reads the process retired
+instruction counter around Session::tick, Streaming::update_streaming and
+Streaming::clear_member. These intervals nest. Worker activity counts if
+it overlaps the interval. Frame-zero drains are excluded from live streaming
+samples, but the enclosing story tick still includes a death reload.
+
+
+The Mac control and candidate agreed on all 16 reflected graphs, all 16
+actor and membership digests and 14 of 16 cumulative dispatch digests.
+The lift's two dispatch digests also changed on repeating the same
+4c50ff62 control executable with the same files. Individual dispatch
+records show the first change at call 133,059 on the f579 departure.
+The preceding receiver was Emitter_14. Three runs next called
+Engine.Actor.Destroyed (function 1672) on CrowdAgent_93, CrowdAgent_92,
+then CrowdAgent_93. Kismet::remove_level iterates a pointer hash set of
+crowd actions. kill_agents drains each SpawnedList in reverse order.
+Group order changed with allocation addresses. This is a real callback
+order difference. Keep the strict dispatch probe.
+
+The initial Apple Silicon count at 8192 units was 607,851,965 instructions
+in the largest live streaming update, compared with 1,880,195,115 at zero
+units. The sliced peak was the departure of Escape_St1_Spt at f1198.
+Of these 478,765,615 were in the clear. The control peak was f581 on the
+lift. These are preliminary measurements before changing the overlap
+boundary and extending the idle input to cover the successor action.
+The results give no evidence for a 5 ms device bound.
+
+The merged host tests also cover private cancellation, display backpressure,
+revocation during integration, hidden residency, an unreadable package,
+teardown during IO, death and Continue. The three shuffled passes of
+me_campaign_slice_random_order each ended with 134,231 objects, 112,030
+paths, 37,831 names and 92,700,030 bytes in Linker::memory_report. These
+are three ordinary sublevels in one session, not a whole chapter heap test.

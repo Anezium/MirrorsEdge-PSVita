@@ -135,6 +135,7 @@ bool actor_blocking_sweep(World& world, Object* self, const Vec3& start, const V
 
 enum class ActorTraceTargets { World, Projectile, Blocking, All, Pawns };
 constexpr uint32_t kTraceIncludeKynapseExclusion = 0x01000000u;
+constexpr uint32_t kTracePawns = 0x1u;
 
 struct ActorLineTrace {
     Object* source;
@@ -143,6 +144,7 @@ struct ActorLineTrace {
     bool skip_movers = false;
     bool complex = false;
     uint32_t flags = 0;
+    bool skip_pawns = false;  // the engine trace flags lack kTracePawns
 
     bool accepts(Object* actor, Object* component, CollisionSource geometry) const;
     LineTraceQuery geometry_query(std::vector<CollisionHit>* hits = nullptr) const;

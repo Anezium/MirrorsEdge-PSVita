@@ -16,7 +16,7 @@ import sys
 
 CASES = (
     ("me_flight_lift_arrival_accounting", [579, 581]),
-    ("me_sp01_vita_flight_pope_exit_and_direct_restore", [4198, 4200, 4418, 4420]),
+    ("me_sp01_vita_flight_pope_exit_and_direct_restore", [4198, 4200, 0, 4418, 4420]),
     ("me_flight_story_streams_each_zone_from_the_one_before",
      [332, 364, 366, 392, 754, 756, 758, 932, 934]),
 )
@@ -36,15 +36,15 @@ def instrument(path):
     return '#include "stream_identity.h"\n' + code
 
 
-def build(root):
+def build(root, instrument=instrument, stems=("vm", "me_sp01"), directory="stream_identity"):
     here = Path(__file__).resolve().parent
-    probe = root / "stream_identity"
+    probe = root / directory
     probe.mkdir(exist_ok=True)
     lines = subprocess.check_output(
         ["ninja", "-C", root, "-t", "commands", "amr_unit_tests"], text=True
     ).splitlines()
     objects = []
-    for stem in ("vm", "me_sp01"):
+    for stem in stems:
         name = f"src/core/{stem}.cpp"
         command, = (shlex.split(line) for line in lines if line.endswith("/" + name))
         source = Path(command[-1])
@@ -95,7 +95,7 @@ def main():
         sys.stderr.writelines(unified_diff(before.splitlines(True), result.splitlines(True),
                                            str(args.compare), "current"))
         return 1
-    print("All 15 streaming checkpoints match.")
+    print(f"All {len(result.splitlines())} streaming checkpoints match.")
     return 0
 
 

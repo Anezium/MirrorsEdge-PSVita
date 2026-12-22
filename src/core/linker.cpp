@@ -174,6 +174,16 @@ Linker::Linker() : collector_(default_collector()) { objects_.push_back(nullptr)
 
 Linker::~Linker() {
     if (tracker_ == this) tracker_ = nullptr;
+    if (tracker_) {
+        // A private graph (Streaming::Slice) that never went live.
+        bool listed = false;
+        for (Object* o : objects_) {
+            if (!o || !(o->lifetime & kHolder)) continue;
+            o->lifetime |= kLeft;
+            listed = true;
+        }
+        if (listed) tracker_->forget_holders();
+    }
     animation_cache_.reset();
     reclaim(UINT64_MAX);
     // Destroy values while all class/struct layouts are still live. The

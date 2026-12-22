@@ -108,7 +108,10 @@ void fill_struct_members(Struct* s, uint8_t* buf) {
 // Retail loads these tagged structs over the class or archetype value.
 // A local Rate tag can clear Distribution while inheriting the lookup
 // table, op and dimensions. A serialized zero table replaces that array.
-bool is_spawn_rate(const Property* property, const Struct* type) {
+// Lighting channels too: a retail sky light writes `Dynamic = false` alone and
+// keeps CompositeDynamic from its class, which is what lights a moving mesh.
+bool keeps_inherited_fields(const Property* property, const Struct* type) {
+    if (type->name.index == names().find("LightingChannelContainer")) return true;
     return type->name.index == names().find("RawDistributionFloat") &&
            property->outer && property->outer->name.index == names().find("ParticleModuleSpawn") &&
            (property->name.index == names().find("Rate") ||
@@ -231,7 +234,7 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
         ScriptStruct* script = as_script_struct(ss);
         const bool binary =
             script && (script->struct_flags & (kStructImmutable | kStructImmutableWhenCooked)) != 0;
-        if (binary || !is_spawn_rate(pr, ss)) struct_reset(ss, dst);
+        if (binary || !keeps_inherited_fields(pr, ss)) struct_reset(ss, dst);
         if (binary) {
             // PhysX primitive matrices serialize W first in each Plane row.
             // Decode these named rows here before the generic immutable

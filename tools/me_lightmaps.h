@@ -46,6 +46,14 @@ inline float directional_light(const uint8_t samples[3], const float scales[][3]
     return result;
 }
 
+// The renderer shows a surface without any light at full brightness. The PC shows it black.
+inline MeLightMap black_light(size_t vertices) {
+    MeLightMap out;
+    out.type = MeLightMap::Type::Vertex;
+    out.directional.resize(vertices);
+    return out;
+}
+
 inline void vertex_light(vita::SceneVertex& v, const MeLightMap& lm, size_t index, float emission = 0.f) {
     // tex_vc_v expands this encoding for dynamic emission. Keep the exponent
     // fixed even if the user changes the final display gamma.
@@ -55,6 +63,18 @@ inline void vertex_light(vita::SceneVertex& v, const MeLightMap& lm, size_t inde
         uint8_t samples[3];
         for (int p = 0; p < 3; ++p) samples[p] = uint8_t(packed[p] >> (8 * (2 - c)));
         const float linear = directional_light(samples, lm.scales, c, true, emission);
+        color[c] = vita::positive_half(std::pow(linear, 1.f / 2.2f));
+    }
+    std::memcpy(reinterpret_cast<uint8_t*>(&v) + 16, color, sizeof color);
+}
+
+// Add light to a vertex that vertex_light() already wrote.
+inline void add_vertex_light(vita::SceneVertex& v, const std::array<float, 3>& light) {
+    uint16_t color[3];
+    std::memcpy(color, reinterpret_cast<uint8_t*>(&v) + 16, sizeof color);
+    for (int c = 0; c < 3; ++c) {
+        const float linear = std::pow(half_to_float(color[c]), 2.2f) + light[c];
+        if (!std::isfinite(linear) || linear < 0) throw std::runtime_error("invalid vertex lighting");
         color[c] = vita::positive_half(std::pow(linear, 1.f / 2.2f));
     }
     std::memcpy(reinterpret_cast<uint8_t*>(&v) + 16, color, sizeof color);
