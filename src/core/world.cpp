@@ -1479,6 +1479,13 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             if ((roles & TickPawn) && iterating_me_actors_ && is_live(a))
                 me_tick_pawn_special(*this, a, dt / steps);
         }
+        // The PC ticks the components of an actor before the next actor: a
+        // clip his controller starts later in this frame moves from the next.
+        if (iterating_me_actors_ && (roles & TickPawn) && is_live(a) && animtree_ticks_with_actor(*this, a)) {
+            perf::RootZone<perf::RootAnimTree> root;
+            perf::Zone z(perf::kAnimTree);
+            animtree_world_tick(*this, dt, a);
+        }
         if ((roles & TickPepperProjectile) && is_live(a))
             tick_pepper_projectile(*this, a, dt);
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with

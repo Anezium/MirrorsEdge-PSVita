@@ -592,6 +592,117 @@ float move_timeout(World& w, Object* bot, Object* pawn, Vec3 point) {
     return w.get_bool(pawn, "bIsSlowWalking") ? 2.f * timeout : timeout;
 }
 
+void stride_along(World& w, Object* bot, Object* pawn, Vec3 forward, int turn, float dt) {
+    const MeBotStride stride{
+        w.get_float(pawn, "AnimationWalkSpeed"), w.get_float(pawn, "AnimationRunSpeed"),
+        w.get_float(pawn, "StandToWalk"), w.get_float(pawn, "WalkToRun"), w.get_float(pawn, "RunToWalk"),
+        w.get_bool(pawn, "bIsWalking"), w.get_bool(pawn, "bIsSlowWalking"), w.get_bool(bot, "bUseMomentum")
+    };
+    w.set_vec(pawn, "Acceleration", stride.acceleration(forward, w.get_vec(pawn, "Velocity"), turn, dt));
+}
+
+bool can_do_move(World& w, Object* pawn, uint8_t move) {
+    bool can = false;
+    w.event_parms(pawn, "CanDoMove", [&](Function* fn, uint8_t* args) {
+        args[fn->find_prop(names().make("NewMove"))->offset] = move;
+    }, [&](Function* fn, const uint8_t* args) {
+        can = bool_get(fn->return_prop, args + fn->return_prop->offset);
+    });
+    return can;
+}
+
+void set_move(World& w, Object* pawn, uint8_t move) {
+    w.event_parms(pawn, "SetMove", [&](Function* fn, uint8_t* args) {
+        args[fn->find_prop(names().make("NewMove"))->offset] = move;
+    });
+}
+
+void aim_move(World& w, Object* pawn, int move, const char* event, Vec3 point) {
+    const auto moves = apt::property(pawn, "Moves");
+    if (moves.array().num <= move) return;
+    w.event_parms(moves.element(move).object(), event, [&](Function* fn, uint8_t* args) {
+        for (auto* p : fn->own_props)
+            if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Struct)
+                std::memcpy(args + p->offset, &point, sizeof point);
+    });
+}
+
+// 01237600. A policeman does not go from rest to his speed: an animation
+// that carries him starts the walk (42) or the run (43), and turns him on the
+// spot first (45) when there is no room for it.
+bool start_moving(World& w, Object* bot, Object* pawn, Vec3 delta, float away) {
+    if (w.get_byte(pawn, "MovementState") != 1 || away <= 10.f) return false;
+    const bool idle = !w.get_byte(pawn, "CurrentWalkingState");
+    if (w.get_bool(pawn, "bIsWalking")) {
+        if (w.get_bool(pawn, "bIsCrouched") || !idle || !can_do_move(w, pawn, 42)) return false;
+        set_move(w, pawn, 42);
+        return true;
+    }
+    const auto velocity = w.get_vec(pawn, "Velocity");
+    const float speed = distance_xy({}, velocity);
+    const bool standing = idle || speed < 1.e-8f;
+    const auto& math = UeMath::get();
+    const int yaw = w.get_rot(pawn, "Rotation").yaw;
+    const Vec3 dir = direction({}, delta);
+    const bool facing = dir.x * math.cos_u(yaw) + dir.y * math.sin_u(yaw) > .95f;
+    if (!standing && (speed > w.get_float(pawn, "AnimationWalkSpeed") + 5.f || facing ||
+                      std::abs(integer(w, pawn, "CurrentRotationSpeed")) >= integer(w, pawn, "MaxRotationSpeed")))
+        return false;
+    const float now = w.get_float(w.world_info(), "TimeSeconds");
+    const auto at = w.get_vec(pawn, "Location");
+    if (can_do_move(w, pawn, 43)) {
+        set_move(w, pawn, 43);
+        w.set_float(pawn, "StartedRunningTimeStamp", now);
+        return true;
+    }
+    if (!facing && standing) {
+        aim_move(w, pawn, 45, "SetFocusPoint", {at.x + delta.x, at.y + delta.y, at.z + delta.z});
+        if (w.get_byte(pawn, "MovementState") == 1 && can_do_move(w, pawn, 45)) {
+            set_move(w, pawn, 45);
+            return true;
+        }
+    } else if (!facing && now - w.get_float(pawn, "StartedRunningTimeStamp") > .5f) {
+        if (can_do_move(w, pawn, 41)) {
+            set_move(w, pawn, 41);
+            return true;
+        }
+        const auto acceleration = w.get_vec(pawn, "Acceleration");
+        w.set_vec(pawn, "Velocity", {});
+        w.set_vec(pawn, "Acceleration", {});
+        aim_move(w, pawn, 45, "SetFocusPoint", {at.x + dir.x * 300.f, at.y + dir.y * 300.f, at.z});
+        if (w.get_byte(pawn, "MovementState") == 1 && can_do_move(w, pawn, 45)) {
+            set_move(w, pawn, 45);
+            return true;
+        }
+        w.set_vec(pawn, "Velocity", velocity);
+        w.set_vec(pawn, "Acceleration", acceleration);
+    }
+    w.set_float(pawn, "StartedRunningTimeStamp", now);
+    return false;
+}
+
+// 01237BA0. The run into the last point of an order ends with a stop (41)
+// that begins one stopping distance ahead of it.
+bool stop_moving(World& w, Object* bot, Object* pawn, Vec3 delta, float away) {
+    if (w.get_byte(pawn, "MovementState") != 1 || away <= 10.f || w.get_bool(bot, "IsMovingToCover") ||
+        !w.get_bool(bot, "HaltAfterMoveToGoal") ||
+        distance_xy({}, w.get_vec(pawn, "Velocity")) <= w.get_float(pawn, "AnimationWalkSpeed") - 15.f) return false;
+    const auto at = w.get_vec(pawn, "Location");
+    const Vec3 point{at.x + delta.x, at.y + delta.y, at.z + delta.z};
+    auto* goal = w.get_object(bot, "MoveGoal");
+    const float off = distance_xy(point, w.get_vec(bot, "MovePoint"));
+    if ((!goal || w.get_object(bot, "MoveTarget") != goal) && off * off >= 10.f) return false;
+    bool ready = false;
+    w.event_parms(bot, "PreStopMove", {}, [&](Function* fn, const uint8_t* args) {
+        ready = bool_get(fn->return_prop, args + fn->return_prop->offset);
+    });
+    if (!ready) return false;
+    aim_move(w, pawn, 41, "SetMoveDestination", point);
+    if (!can_do_move(w, pawn, 41)) return false;
+    set_move(w, pawn, 41);
+    return true;
+}
+
 void steer(World& w, Object* bot, Object* pawn, Vec3 toward, float dt) {
     const auto state = w.get_byte(pawn, "MovementState");
     auto rotation = w.get_rot(pawn, "Rotation");
@@ -620,31 +731,105 @@ void steer(World& w, Object* bot, Object* pawn, Vec3 toward, float dt) {
     const auto& math = UeMath::get();
     const Vec3 forward{math.cos_u(rotation.yaw), math.sin_u(rotation.yaw), 0.f};
     w.set_vec(pawn, "DirectionOfMovement", forward);
-    const MeBotStride stride{
-        w.get_float(pawn, "AnimationWalkSpeed"), w.get_float(pawn, "AnimationRunSpeed"),
-        w.get_float(pawn, "StandToWalk"), w.get_float(pawn, "WalkToRun"), w.get_float(pawn, "RunToWalk"),
-        w.get_bool(pawn, "bIsWalking"), w.get_bool(pawn, "bIsSlowWalking"), w.get_bool(bot, "bUseMomentum")
-    };
-    w.set_vec(pawn, "Acceleration", stride.acceleration(forward, w.get_vec(pawn, "Velocity"), delta, dt));
+    stride_along(w, bot, pawn, forward, delta, dt);
 }
 
-// 01238A21, 011E7FD0. The first leg starts at the saved position. Special
-// reaches, precise adjustments and moving targets have their own steering.
-Vec3 path_aim(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, Object* goal) {
-    if (!goal || !apt::is_a(goal, "PathNode") || w.get_byte(pawn, "MovementState") != 1 ||
-        w.get_bool(pawn, "bRunPastNode") || w.get_bool(bot, "bWaitForRotation") ||
-        w.get_bool(bot, "bIsWalkingToNode")) return point;
-    const auto& route = object_array(w, bot, "RouteCache");
-    auto* head = route.num ? static_cast<Object**>(route.data)[0] : nullptr;
-    if (head && (head != goal || w.get_bool(head, "bNeedsVelocityToTrigger"))) return point;
+// 011E7FD0. The first leg starts at the saved position.
+Vec3 leg_start(World& w, Object* bot, Object* pawn) {
     auto* anchor = w.get_object(pawn, "Anchor");
-    if (!anchor && !w.get_bool(bot, "bFirstMoveTowards")) return point;
-    const Vec3 from = !anchor || w.get_bool(bot, "bFirstDestination")
-                          ? w.get_vec(bot, "StartingLocation") : w.get_vec(anchor, "Location");
+    return !anchor || w.get_bool(bot, "bFirstDestination") ? w.get_vec(bot, "StartingLocation")
+                                                           : w.get_vec(anchor, "Location");
+}
+
+Object* route_node(World& w, Object* bot, int i) {
+    const auto& route = object_array(w, bot, "RouteCache");
+    return i < route.num ? static_cast<Object**>(route.data)[i] : nullptr;
+}
+
+int leg_radius(World& w, Object* bot) {
     auto* path = w.get_object(bot, "CurrentPath");
-    return me_bot_path_aim(at, from, point, path ? integer(w, path, "CollisionRadius") : 0,
-                           integer(w, pawn, "MaxLookAhead"), w.get_float(pawn, "VelocityMagnitude2D"),
-                           w.get_float(pawn, "AnimationRunSpeed"));
+    return path ? integer(w, path, "CollisionRadius") : 0;
+}
+
+// 012349E0. The place he steers to, ahead of him on the current leg.
+// Special reaches and precise adjustments have their own steering.
+Vec3 path_aim(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, Object* goal) {
+    const auto state = w.get_byte(pawn, "MovementState");
+    if (!goal || !apt::is_a(goal, "PathNode") || (state != 1 && state != 42 && state != 43) ||
+        w.get_bool(bot, "bWaitForRotation") || w.get_bool(bot, "bIsWalkingToNode") ||
+        (!w.get_object(pawn, "Anchor") && !w.get_bool(bot, "bFirstMoveTowards"))) return point;
+    Vec3 from = leg_start(w, bot, pawn);
+    if (from.x == point.x && from.y == point.y && from.z == point.z) from = at;
+    const int radius = leg_radius(w, bot), look = integer(w, pawn, "MaxLookAhead");
+    const float speed = w.get_float(pawn, "VelocityMagnitude2D"), run = w.get_float(pawn, "AnimationRunSpeed");
+    auto aim = me_bot_path_aim(at, from, point, radius, look, speed, run);
+    auto* head = route_node(w, bot, 0);
+    if (aim.x == point.x && aim.y == point.y &&
+        (w.get_bool(pawn, "bRunPastNode") ||
+         (head && !w.get_bool(head, "bIsSkippable") && w.get_bool(head, "bNeedsVelocityToTrigger")))) {
+        // He runs through this node: the aim stays as far ahead, beyond it.
+        const Vec3 u = direction({from.x, from.y, 0}, {point.x, point.y, 0});
+        const float past = me_bot_look_ahead(radius, look, speed, run) - distance(at, point);
+        aim = {point.x + past * u.x, point.y + past * u.y, point.z};
+    }
+    return aim;
+}
+
+// 011EE920. The last point of an order is never skipped.
+bool can_skip_node(World& w, Object* bot, Object* pawn, bool marked) {
+    if (w.get_byte(pawn, "MovementState") == 16) return false;
+    const int count = object_array(w, bot, "RouteCache").num;
+    if (marked) {
+        auto *head = route_node(w, bot, 0), *next = route_node(w, bot, 1);
+        auto* path = next ? reach_spec(head, next) : nullptr;
+        if (path && apt::is_a(path, "TdReachSpec") && !w.get_bool(path, "bIsSkippable")) return false;
+        if (!head || !w.get_bool(head, "bIsSkippable") || (next && !w.get_bool(next, "bIsSkippable"))) return false;
+    }
+    return count + !w.get_object(bot, "MoveGoal") > 1;
+}
+
+// 012347C0 and 01234D10. A running policeman turns to the next node of his
+// route before he reaches this one, as early as his look-ahead allows.
+bool pass_node(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, float away) {
+    const auto velocity = w.get_vec(pawn, "Velocity");
+    const float speed = w.get_float(pawn, "VelocityMagnitude2D"), run = w.get_float(pawn, "AnimationRunSpeed");
+    const int look = integer(w, pawn, "MaxLookAhead"), count = object_array(w, bot, "RouteCache").num;
+    if (!(run > 0.f)) return false;
+    auto *head = route_node(w, bot, 0), *next = route_node(w, bot, 1);
+    const bool first = w.get_bool(bot, "bFirstMoveTowards");
+    Vec3 from = leg_start(w, bot, pawn);
+    if (first && can_skip_node(w, bot, pawn, true) && away < std::max(0.f, look / run * speed)) {
+        const Vec3 leg{point.x - from.x, point.y - from.y, point.z - from.z};
+        auto* target = w.get_object(bot, "MoveTarget");
+        if (w.get_byte(pawn, "CurrentWalkingState") == 4 && away < 100.f &&
+            target != w.get_object(bot, "OldMoveTarget") && target != next) {
+            const Vec3 a = direction(point, next ? w.get_vec(next, "Location") : w.get_vec(bot, "MovePoint"));
+            const Vec3 b = direction({}, leg);
+            if (a.x * b.x + a.y * b.y + a.z * b.z < .9f) {
+                w.set_bool(pawn, "bRunPastNode", true);
+                return false;
+            }
+        }
+        if (velocity.x * leg.x + velocity.y * leg.y + velocity.z * leg.z > 0.f) {
+            advance_route(w, bot, pawn);
+            return true;
+        }
+    }
+    if (!first && !w.get_object(pawn, "Anchor")) return false;
+    const bool stop_ahead = next && !w.get_bool(next, "bIsSkippable");
+    if (stop_ahead && away > 400.f) return false;
+    if (from.x == point.x && from.y == point.y && from.z == point.z) from = at;
+    const Vec3 u = direction({from.x, from.y, 0}, {point.x, point.y, 0});
+    const float left = distance_xy(from, point) - ((at.x - from.x) * u.x + (at.y - from.y) * u.y);
+    if (!(left < me_bot_look_ahead(leg_radius(w, bot), look, speed, run)) || w.get_bool(bot, "bIsWalkingToNode") ||
+        !(velocity.x * u.x + velocity.y * u.y > 0.f)) return false;
+    auto* path = w.get_object(bot, "CurrentPath");
+    if ((path && (integer(w, path, "reachFlags") & 8) && at.z - point.z >= 150.f) ||
+        !can_skip_node(w, bot, pawn, false) || w.get_bool(pawn, "bRunPastNode") ||
+        (!stop_ahead && head && !w.get_bool(head, "bIsSkippable"))) return false;
+    if (count == 1 && !w.get_object(bot, "MoveGoal")) w.set_bool(bot, "bSkipReachableTest", true);
+    advance_route(w, bot, pawn);
+    return true;
 }
 
 // Ordinary walking path through ATdBotPawn::moveToward (01238760).
@@ -660,30 +845,39 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
         advance_route(w, bot, pawn);
         return true;
     }
+    if (w.get_bool(pawn, "bHasStoppedAtFinalGoal")) {
+        w.set_bool(pawn, "bHasStoppedAtFinalGoal", false);
+        w.set_bool(bot, "bStopMoveToGoal", true);
+        return true;
+    }
     if (w.get_bool(bot, "bClearFirstMoveTowards")) {
         w.set_bool(bot, "bFirstMoveTowards", false);
         w.set_bool(bot, "bClearFirstMoveTowards", false);
     } else if (w.get_bool(bot, "bFirstMoveTowards")) {
         w.set_bool(bot, "bClearFirstMoveTowards", true);
     }
+    if (w.get_byte(pawn, "Physics") != 1) return false;
     const auto at = w.get_vec(pawn, "Location");
+    const Vec3 delta{point.x - at.x, point.y - at.y, point.z - at.z};
+    const float away = distance(at, point);
+    if (away < .0001f) return true;
     const bool adjusting = w.get_bool(bot, "bAdjusting");
-    if (!w.get_bool(pawn, "bRunPastNode") && w.get_byte(pawn, "MovementState") == 1 &&
+    const auto aim = adjusting ? point : path_aim(w, bot, pawn, at, point, goal);
+    w.set_vec(pawn, "aimPos", aim);
+    if (start_moving(w, bot, pawn, delta, away)) return false;
+    if (stop_moving(w, bot, pawn, delta, away)) return true;
+    const auto state = w.get_byte(pawn, "MovementState");
+    if (!w.get_bool(pawn, "bRunPastNode") && state == 1 &&
         (goal ? me_bot_reached_destination(w, pawn, goal) : reached(w, pawn, point, nullptr))) {
         w.set_vec(pawn, "Acceleration", {});
         if (!adjusting && goal) advance_route(w, bot, pawn);
         return true;
     }
-    if (!adjusting && goal && apt::is_a(goal, "Pawn")) {
-        const float threshold = actor_shape(w, pawn).half_extent.x + actor_shape(w, goal).half_extent.x +
-                                .8f * w.get_float(pawn, "MeleeRange");
-        if (distance(at, point) < threshold) return true;
-    }
-    if (w.get_byte(pawn, "Physics") == 1) {
-        const auto aim = adjusting ? point : path_aim(w, bot, pawn, at, point, goal);
-        steer(w, bot, pawn, direction(at, aim), dt);
-    }
-    return false;
+    if (state == 1 && !adjusting && goal && pass_node(w, bot, pawn, at, point, away)) return true;
+    steer(w, bot, pawn, direction(at, aim), dt);
+    if (adjusting || !goal || !apt::is_a(goal, "Pawn")) return false;
+    return away < actor_shape(w, pawn).half_extent.x + actor_shape(w, goal).half_extent.x +
+                      .8f * w.get_float(pawn, "MeleeRange");
 }
 
 template<bool toward>
@@ -762,6 +956,109 @@ void td_move_to(Vm& vm, Frame& f, Object* bot, uint8_t*) {
 
 }  // namespace
 
+namespace {
+
+// 011FA870. The way round that keeps the side the animation turns to.
+int turn_left_to_do(int yaw, int before) {
+    const int turn = MeBotTurn::wrap(yaw), side = (before > 0) - (before < 0);
+    if (std::abs(turn) <= 0x4000 || side == (turn > 0) - (turn < 0)) return turn;
+    return turn + (turn >= 0 ? -65536 : 65536);
+}
+
+// 011E9710 with the 70 of EnoughSpaceForStartMove. The PC takes the cosine of
+// 70 radians, and compares the next leg with the way back: a straight route
+// counts as far as its first node only.
+float remaining_path(World& w, Object* bot) {
+    const auto& route = object_array(w, bot, "RouteCache");
+    auto** nodes = static_cast<Object**>(route.data);
+    const Vec3 at = w.get_vec(w.get_object(bot, "Pawn"), "Location"), end = w.get_vec(bot, "MovePoint");
+    auto* goal = w.get_object(bot, "MoveGoal");
+    const bool point = end.x || end.y || end.z;
+    if (!route.num) return goal ? distance_xy(at, w.get_vec(goal, "Location")) : point ? distance_xy(at, end) : 0.f;
+    float length = 0.f;
+    Vec3 from = at, before{};
+    for (int i = 0; i <= route.num; ++i) {
+        if (i == route.num && (goal || !point)) break;
+        const Vec3 to = i == route.num ? end : w.get_vec(nodes[i], "Location");
+        if (i) {
+            const float leg = distance(from, to), last = distance(from, before);
+            const float scale = leg > 1.e-4f && last > 1.e-4f ? 1.f / (leg * last) : 0.f;
+            const float same = ((to.x - from.x) * (before.x - from.x) + (to.y - from.y) * (before.y - from.y) +
+                                (to.z - from.z) * (before.z - from.z)) * scale;
+            if (same < .6333192f) break;
+        }
+        length += distance_xy(from, to);
+        if (i < route.num && w.get_bool(nodes[i], "bIsSpecialMove")) break;
+        before = from;
+        from = to;
+    }
+    return length;
+}
+
+void td_enough_space(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
+    const float needed = vm.get_float(f);
+    vm.finish(f);
+    if (result) put_bool(result, remaining_path(*vm.world, bot) > needed);
+}
+
+}  // namespace
+
+void me_tick_bot_gait(World& w, Object* pawn, Object* move, float dt) {
+    auto* bot = w.get_object(pawn, "myController");
+    const auto state = w.get_byte(pawn, "MovementState");
+    const char *clock = "TimeIntoRotation", *length = "RotationTime";
+    if (state == 41) {
+        // 011FDFD0. Until his foot is in place, he goes on as he was.
+        if (!w.get_bool(move, "bStopAnimationStarted")) {
+            stride_along(w, bot, pawn, w.get_vec(pawn, "DirectionOfMovement"), integer(w, pawn, "DeltaRotation"), dt);
+            return;
+        }
+    } else if (state == 42 || state == 43) {
+        // 0120B3B0. The turn ends toward the place he goes to now.
+        clock = "TimeIntoAnimation";
+        length = "AnimationLength";
+        Vec3 to{};
+        w.event_parms(bot, "GetMoveToDestination", {}, [&](Function* fn, const uint8_t* args) {
+            std::memcpy(&to, args + fn->return_prop->offset, sizeof to);
+        });
+        const auto at = w.get_vec(pawn, "Location");
+        auto wanted = w.get_rot(move, "WantedRotation");
+        const int yaw = MeBotTurn::yaw_of({to.x - at.x, to.y - at.y, 0});
+        if (std::abs(MeBotTurn::wrap(wanted.yaw - yaw)) < 2000) {
+            wanted.yaw = yaw;
+            w.set_rot(move, "WantedRotation", wanted);
+            const int body = integer(w, move, "DeltaPawnRotationYaw");
+            set_int(w, move, "DeltaPawnRotationYaw",
+                    turn_left_to_do(yaw - integer(w, move, "InitialPawnRotationYaw"), body));
+            int legs = turn_left_to_do(yaw - integer(w, move, "InitialLegRotationYaw"),
+                                       integer(w, move, "DeltaLegRotationYaw"));
+            if (!w.get_bool(pawn, "bGoingForward")) legs += legs >= 0 ? -32768 : 32768;
+            set_int(w, move, "DeltaLegRotationYaw", legs);
+            const int track = MeBotTurn::wrap(integer(w, move, "AnimationTurnAngle") + yaw);
+            w.event_parms(pawn, "UpdateLegToWorldMatrix", [&](Function* fn, uint8_t* args) {
+                for (auto* p : fn->own_props)
+                    if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Int)
+                        std::memcpy(args + p->offset, &track, sizeof track);
+            });
+        }
+    } else {
+        return;
+    }
+    const float elapsed = w.get_float(move, clock) + dt, duration = w.get_float(move, length);
+    w.set_float(move, clock, elapsed);
+    if (!(duration > 0.f)) return;
+    const float t = elapsed / duration;
+    if (w.get_bool(move, "bUseLegRotation"))
+        set_int(w, pawn, "LegRotation", ue_trunc(t * integer(w, move, "DeltaLegRotationYaw") +
+                                                 integer(w, move, "InitialLegRotationYaw")));
+    if (w.get_bool(move, "bUsePawnRotation")) {
+        auto turned = w.get_rot(pawn, "Rotation");
+        turned.yaw = ue_trunc(t * integer(w, move, "DeltaPawnRotationYaw") +
+                              integer(w, move, "InitialPawnRotationYaw"));
+        w.set_rot(pawn, "Rotation", turned);
+    }
+}
+
 bool me_bot_reached_destination(World& w, Object* pawn, Object* goal) {
     if (!w.is_live(goal)) return false;
     const auto actors = apt::property(pawn, "Touching");
@@ -793,6 +1090,7 @@ void register_me_path_natives(Vm& vm) {
         {"Engine.NavigationPoint.Unoccupy", td_occupy<false>},
         {"Engine.NavigationPoint.Usage", td_usage},
         {"TdGame.TdAIController.UpdateCurrentRouteDist", td_update_distance},
+        {"TdGame.TdAIController.EnoughSpaceForStartMove", td_enough_space},
     };
     for (auto& entry : entries)
         if (!vm.register_native(entry.path, entry.fn))

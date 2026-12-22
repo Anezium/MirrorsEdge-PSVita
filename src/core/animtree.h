@@ -68,6 +68,9 @@ struct Object;
 // physics then runs right after root-motion extraction, not in the regular
 // actor tick (reference APawn::performPhysics / ProcessRootMotion).
 bool animtree_drives_pawn_physics(World& world, Object* pawn);
+// A policeman of Mirror's Edge: his meshes tick right after him, before the
+// next actor, and his physics stay in his own tick.
+bool animtree_ticks_with_actor(World& world, const Object* pawn);
 
 // Whether an advance from `from` to `to` fires a notify keyed at `key`: keys
 // in [from, to) fire, so a key at the advance start fires and one at its end
@@ -226,7 +229,7 @@ size_t animtree_runtime_count(const World& world);
 const Linker* animtree_cache_linker(const Linker& lk);
 // One world frame: initialises the tree of every live Pawn's Mesh component and
 // ticks it. Called from World::tick.
-void animtree_world_tick(World& world, float dt);
+void animtree_world_tick(World& world, float dt, Object* only = nullptr);
 // Releases every live world's runtimes and drops their linkers' decoded assets.
 void animtree_teardown();
 // World lifetime hooks. Each linker keeps its own decoded-asset cache, which

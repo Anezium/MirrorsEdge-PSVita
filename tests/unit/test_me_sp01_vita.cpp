@@ -3552,6 +3552,144 @@ TEST(me_flight_plaza_paths_join_the_streamed_parts) {
     CHECK_EQ(count().open, 0);
 }
 
+// The end of the solar roofs, played by hand on the PC: the player passes the
+// lift hall by its side room, over two fences, while its three policemen run
+// back to the door he came in by. He repeats that way here, to the half second.
+TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    struct Step { int x, y, z, yaw; };
+    // From 1.5 s before the policemen appear, one step each half second.
+    static const Step way[] = {
+        {8549, 43303, 3325, 21178}, {8474, 43550, 3325, 18445}, {8440, 43700, 3325, 15345}, {8396, 43922, 3325, 13928},
+        {8395, 44191, 3325, 15062}, {8426, 44478, 3325, 15790}, {8431, 44778, 3325, 16911}, {8368, 45077, 3325, 22419},
+        {8128, 45259, 3325, 27978}, {7862, 45417, 3325, 23340}, {7777, 45582, 3416, 19112}, {7749, 45690, 3477, 20843},
+        {7678, 45877, 3325, 23049}, {7561, 46079, 3325, 19782}, {7506, 46345, 3325, 17868}, {7475, 46634, 3325, 16347},
+        {7507, 46931, 3325, 14300}, {7581, 47232, 3325, 13338}, {7681, 47537, 3335, 13000}, {7768, 47799, 3442, 13052},
+        {7817, 47945, 3447, 5264}, {7943, 48061, 3325, 122}, {8155, 48113, 3325, -13030}, {8303, 48245, 3325, -13684},
+        {8414, 48315, 3325, -13684}, {8455, 48460, 3325, 12565}, {8523, 48518, 3325, -296}, {8518, 48512, 3325, 0}};
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    auto walk = [&](float seconds) {
+        const float at = std::clamp((seconds + 1.5f) * 2.f, 0.f, float(std::size(way) - 1));
+        const auto &a = way[size_t(at)], &b = way[std::min(size_t(at) + 1, std::size(way) - 1)];
+        const float k = at - std::floor(at);
+        const int turn = int16_t(uint16_t(b.yaw - a.yaw));
+        auto* p = game.pawn();
+        const Vec3 to{a.x + k*(b.x - a.x), a.y + k*(b.y - a.y), a.z + k*(b.z - a.z)};
+        game.put(to, a.yaw + int(k*turn));
+        w.set_vec(p, "Velocity", {2.f*(b.x - a.x), 2.f*(b.y - a.y), 0.f});
+    };
+    std::vector<Object*> squad;
+    int tick = 0;
+    for (; tick < 90 && squad.empty(); ++tick) {
+        walk(std::min(-1.5f + tick/30.f, 0.f));
+        game.ticks(1);
+        for (auto* bot : game.policemen())
+            if (const auto at = w.get_vec(bot, "Location"); at.y > 48300.f && at.y < 48700.f) squad.push_back(bot);
+    }
+    std::printf("    %zu policemen after %d ticks\n", squad.size(), tick);
+    CHECK_EQ(squad.size(), 3u);
+    if (squad.size() != 3) return;
+    // Their places on the PC 7 and 8 s after they appear: 500 units/s, all three.
+    static const float seen[2][3] = {{46439.f, 46601.f, 47322.f}, {45939.f, 46101.f, 46822.f}};
+    float last[3] = {1e9f, 1e9f, 1e9f}, back = 0.f;
+    for (int i = 1; i <= 15*30; ++i) {
+        walk(i/30.f);
+        game.ticks(1);
+        const int second = i%30 ? 0 : i/30;
+        if (second) std::printf("    %2d s", second);
+        for (int n = 0; n < 3; ++n) {
+            const auto at = w.get_vec(squad[n], "Location"), v = w.get_vec(squad[n], "Velocity");
+            const float speed = std::hypot(v.x, v.y);
+            if (i >= 7*30 && i <= 9*30) {
+                back = std::max(back, at.y - last[n]);
+                last[n] = std::min(last[n], at.y);
+            }
+            if (!second) continue;
+            // They turn, then a clip starts them: 0 to 41 units/s on the PC.
+            if (second == 1) CHECK(speed < 60.f);
+            std::printf(" | %6.0f %6.0f v%3.0f m%d", double(at.x), double(at.y), double(speed),
+                        int(w.get_byte(squad[n], "MovementState")));
+            if (second == 7 || second == 8) {
+                CHECK_NEAR(at.y, seen[second - 7][n], 400.f);
+                CHECK_NEAR(speed, 500.f, 1.f);
+            }
+            // On the PC they wait at 45,265 to 45,680, near the door.
+            if (second == 15) CHECK(at.y < 46000.f);
+        }
+        if (second) std::printf("\n");
+    }
+    CHECK(back < 1.f);  // nobody turns back on his way
+    check_no_script_gap(w);
+}
+
+// A policeman does not leave at full speed: a clip carries him for its first
+// second (move 43) and brings him to a stop (move 41). Ticks and places of the
+// first two policemen of the Plaza on the PC, seed 1, 30 Hz.
+TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    Object* op = nullptr;
+    for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+             w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+        if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
+    if (!op) throw std::runtime_error("first squad");
+    CHECK(w.kismet()->activate_input(op, 0));
+    struct Change { int tick, move; Vec3 at; };
+    std::vector<Object*> squad;
+    std::vector<std::vector<Change>> seen;
+    for (int tick = 0; tick < 220; ++tick) {
+        game.ticks(1);
+        for (auto* bot : game.policemen())
+            if (std::find(squad.begin(), squad.end(), bot) == squad.end()) { squad.push_back(bot); seen.emplace_back(); }
+        for (size_t n = 0; n < squad.size(); ++n) {
+            const int move = w.get_byte(squad[n], "MovementState");
+            if (seen[n].empty() || seen[n].back().move != move)
+                seen[n].push_back({tick, move, w.get_vec(squad[n], "Location")});
+        }
+    }
+    for (size_t n = 0; n < seen.size(); ++n) {
+        std::printf("    %zu:", n);
+        for (const auto& c : seen[n]) std::printf(" %d m%d (%.2f %.2f)", c.tick, c.move, double(c.at.x), double(c.at.y));
+        std::printf("\n");
+    }
+    struct Seen { size_t bot, change; int tick, move; float x, y, near; int late; };
+    static const Seen pc[] = {
+        {0, 1, 12, 43, 4884.82f, 63343.12f, .1f, 0}, {0, 2, 43, 1, 5018.56f, 63348.56f, .1f, 0},
+        {1, 1, 40, 43, 4475.00f, 63451.00f, .1f, 0}, {1, 2, 71, 1, 4575.59f, 63539.30f, .1f, 0},
+        {2, 1, 68, 43, 4872.00f, 63588.00f, .1f, 0}, {2, 2, 99, 1, 5005.71f, 63581.98f, .1f, 0},
+        // The stop begins when the clip can end on the goal. A policeman who
+        // is not drawn stands one tick on the PC: 17 units more here.
+        {0, 3, 95, 41, 5884.97f, 63359.55f, 1.f, 0}, {0, 4, 126, 1, 6009.82f, 63361.69f, 20.f, 0},
+        {1, 4, 186, 1, 6004.10f, 63559.41f, 20.f, 2}, {2, 3, 143, 41, 5735.07f, 63527.63f, .1f, 0}};
+    for (const auto& c : pc) {
+        const bool there = c.bot < seen.size() && c.change < seen[c.bot].size();
+        CHECK(there);
+        if (!there) continue;
+        const auto& got = seen[c.bot][c.change];
+        CHECK_EQ(got.move, c.move);
+        CHECK(std::abs(got.tick - c.tick) <= c.late);
+        CHECK_NEAR(got.at.x, c.x, c.near);
+        CHECK_NEAR(got.at.y, c.y, c.near);
+    }
+    check_no_script_gap(w);
+}
+
 // What a level collides with does not depend on the zone it is cooked for.
 TEST(me_flight_collision_is_the_same_in_every_zone) {
     const char* stage = std::getenv("ME_FLIGHT_STAGE");
