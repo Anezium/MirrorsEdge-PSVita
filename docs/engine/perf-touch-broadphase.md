@@ -3,7 +3,7 @@ title: Find touching actors with a grid that watches memory words
 kind: perf
 scope: engine
 status: host-proven
-commits: [af1d05fb, e363ce51, 538bbddc, bb16f06b, 168bf333, 9e69f85a, 5efe9b01]
+commits: [af1d05fb, e363ce51, 538bbddc, bb16f06b, 168bf333, 9e69f85a]
 files: [src/core/actor_collision.cpp, src/core/actor_collision.h]
 games: [Alice, Mirror's Edge]
 ---

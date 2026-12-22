@@ -4,7 +4,7 @@ kind: perf
 scope: engine
 status: host-proven
 commits: [e61d28a1, 4dcb2b03, 8565feae, 10b43b63, 79f09786]
-files: [src/core/linker.cpp, src/core/names.h, src/core/world.cpp]
+files: [src/core/linker.cpp, src/core/names.h, src/core/world.cpp, src/core/vm.cpp]
 games: [Alice]
 ---
 ## Problem

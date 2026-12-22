@@ -3,7 +3,7 @@ title: Cache function resolution per class, state and call site
 kind: perf
 scope: engine
 status: host-proven
-commits: [e61d28a1, 8565feae, e619652b, c16585c0, 22260fed]
+commits: [4dcb2b03, e619652b, c16585c0, 22260fed]
 files: [src/core/vm.cpp, src/core/vm.h, src/core/core_operators.h]
 games: [Alice, Mirror's Edge]
 ---

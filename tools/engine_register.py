@@ -34,6 +34,11 @@ SCOPES = {
 STATUSES = ("proposed", "host-proven", "vita-measured", "reverted", "rejected")
 SECTIONS = ("Problem", "Cause", "Change", "Why it is safe", "Proof", "Gain", "Limits and reuse")
 KEYS = {"title", "kind", "scope", "status", "commits", "files", "games"}
+# What to read first before porting another UE3 game, in this order.
+START = ("format-package-versions", "platform-deterministic-floats", "platform-threads-and-tls",
+         "perf-property-lookup-table", "perf-vm-call-caches", "perf-package-body-blob",
+         "perf-instanced-level-collision", "perf-frame-pipeline", "perf-opaque-hidden-surface",
+         "rule-begin-play-per-level")
 # Files of one game inside src/vita. Everything else there is shared.
 GAME_VITA = re.compile(r"src/vita/(me_|alice_|w1_|game_|combat_visual)")
 NONE = re.compile(r"^Register: none, *\S", re.M)
@@ -91,6 +96,8 @@ def problems(root, path, meta, sections):
     if [s for s in found if s != "Gain"] != [s for s in expected if s != "Gain"] or not set(expected) <= set(found):
         out.append("sections are not: " + ", ".join(expected))
     out += [f"section is empty: {name}" for name, body in sections if not body]
+    links = [link for _, body in sections for link in re.findall(r"\]\(([^)#:]+)\)", body)]
+    out += [f"broken link: {link}" for link in links if not (path.parent / link).exists()]
     gain = dict(sections).get("Gain", "")
     if kind == "perf" and not ("Host" in gain and "Vita" in gain):
         out.append("Gain does not state Host and Vita separately")
@@ -121,6 +128,11 @@ def index(entries):
            "Inside a kind, what any UE3 game can use comes first.", "",
            "| Scope | Meaning |", "|---|---|"]
     out += [f"| {scope} | {meaning} |" for scope, meaning in SCOPES.items()]
+    titles = {name[:-3]: meta["title"] for name, meta, _ in entries}
+    first = [f"[{titles[slug]}]({slug}.md)" for slug in START if slug in titles]
+    if first:
+        out += ["", "## Read first for another UE3 game", ""]
+        out += [f"{n}. {link}" for n, link in enumerate(first, 1)]
     for kind, heading in KINDS.items():
         rows = sorted((e for e in entries if e[1]["kind"] == kind),
                       key=lambda e: (list(SCOPES).index(e[1]["scope"]), e[1]["title"].lower()))

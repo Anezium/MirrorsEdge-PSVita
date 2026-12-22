@@ -91,6 +91,13 @@ class EngineRegister(unittest.TestCase):
         self.assertLess(text.index("perf-doors.md"), text.index("perf-a-game-thing.md"))
         self.assertLess(text.index("perf-a-game-thing.md"), text.index("rule-doors.md"))
 
+    def test_index_starts_with_what_to_read_first(self):
+        self.entry()
+        self.entry("rule-begin-play-per-level.md", title="Begin play", kind="rule", gain="")
+        self.assert_green()
+        text = (self.root / "docs/engine/README.md").read_text(encoding="utf-8")
+        self.assertIn("another UE3 game\n\n1. [Begin play](rule-begin-play-per-level.md)\n\n##", text)
+
     def test_bad_entries_are_red(self):
         for expected, change in (
                 ("scope is 'all'", {"scope": "all"}),
@@ -102,7 +109,8 @@ class EngineRegister(unittest.TestCase):
                 ("commits is empty", {"commits": ""}),
                 ("sections are not", {"gain": ""}),
                 ("Host and Vita", {"gain": "## Gain\nFaster.\n"}),
-                ("section is empty: Gain", {"gain": "## Gain\n"})):
+                ("section is empty: Gain", {"gain": "## Gain\n"}),
+                ("broken link: rule-gone.md", {"gain": GAIN + "[Old](rule-gone.md)\n"})):
             with self.subTest(expected):
                 self.entry(**change)
                 self.assert_red(expected)
