@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 59)
+## Optimisations (`perf`, 60)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -43,6 +43,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Do the colour grade with a small one-dimensional table](perf-post-lut.md) | engine | vita-measured | The last pass applies the PC colour grade to every pixel of the screen, with 43 shader instructions. |
 | [Draw frame N on another thread while the game computes frame N+1](perf-frame-pipeline.md) | engine | vita-measured | Game tick, skinning, draw submission and the wait for the GPU ran one after the other on one core. |
 | [Evaluate the AnimTree from flat tables and bound fields](perf-animtree-flat-tables.md) | engine | host-proven | The player's AnimTree has 86 sequence nodes, of which about 2.5 are active, and three components tick per frame (`docs/ME_SIM_PERF.md`). |
+| [Find the references to destroyed actors in the holder list](perf-dead-actors-from-holders.md) | engine | proposed | The [collection of destroyed actors](rule-collect-destroyed-actors.md) read every object, right after the [holder list](perf-departure-holders.md) had made the collection of a level independent of what stays. |
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
 | [Flip each skinned row only when its pose changes](perf-row-skin-streams.md) | engine | vita-measured | Guard weapon caching saved skin work but left the two frame banks receiving the same vertices. |
 | [Give hot property names two ways per set](perf-property-cache-ways.md) | engine | host-proven | Competing spellings evicted names before the next property lookup. |

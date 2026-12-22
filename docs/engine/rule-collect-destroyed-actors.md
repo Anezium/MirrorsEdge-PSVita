@@ -61,5 +61,5 @@ The original also collects at intervals of its own. Here a destroyed actor waits
 Nobody destroys the slide emitter of a pawn that ended, in the original script either: 2.6 KB for each death. The AI
 teams made by Kismet stay too, about 0.1 MB for each pass through Flight with the emitters.
 
-The pass reads all objects again after the level collection, 6 to 15 ms on the Mac host. It has not been measured on the
-console.
+Without the holder list the pass reads all objects again after the level collection, 6 to 15 ms on the Mac host.
+[With the list](perf-dead-actors-from-holders.md) it takes less. It has not been measured on the console.

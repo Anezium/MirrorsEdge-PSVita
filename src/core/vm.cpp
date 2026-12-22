@@ -689,6 +689,10 @@ Object* Vm::new_object(Class* cls, Object* outer, Name name) {
     return created_.back().get();
 }
 
+bool Vm::dies(const Object* o) const {
+    return (o->outer && (o->outer->lifetime & kMayDie)) || o->is_a(actor_class_);
+}
+
 bool Vm::leaves(const Object* o) const {
     return leaving_spawns_ || (o->outer && (o->outer->lifetime & kMayLeave)) ||
            (o->archetype && (o->archetype->lifetime & kMayLeave)) ||
@@ -698,10 +702,15 @@ bool Vm::leaves(const Object* o) const {
 
 void Vm::note_lifetime(Object* o) {
     if (!lk_.tracks_departures() || !o) return;
+    if (!o->id && !(o->lifetime & kMayDie) && dies(o)) {
+        // Stores of a reference to this object were not reported until now.
+        if (created_.back().get() != o) lk_.stop_listing_actors(o);
+        o->lifetime |= kMayDie;
+    }
     // The values came from the archetype and point where its own do. An actor
     // leaves with its archetype, so only what that one reported matters.
     const Object* model = o->archetype;
-    if (model && ((model->lifetime & kHolder) || (can_outlive(o, model) && !o->is_a(actor_class_))))
+    if (model && ((model->lifetime & kHolder) || lk_.outlives_link(o, model)))
         remember_references(o);
     if (o->id) return note_reference(o, o->outer);
     if ((o->lifetime & kMayLeave) || !leaves(o)) return;
@@ -715,6 +724,10 @@ void Vm::track_departures() {
     actor_class_ = lk_.find_class("Engine.Actor");
     controller_class_ = lk_.find_class("Engine.Controller");
     player_controller_class_ = lk_.find_class("Engine.PlayerController");
+    for (const auto& o : created_) {
+        const Object* root = script_root(o.get());
+        if (root->is_a(actor_class_)) o->lifetime |= kMayDie;
+    }
     for (const auto& o : created_) {
         if (!leaves(o.get())) continue;
         o->lifetime |= kMayLeave;
@@ -2757,6 +2770,10 @@ void Vm::invalidate_unload_caches() {
     for (auto& entry : tick_cache_) entry = {};
     length_target_ = nullptr;
     length_inner_ = nullptr;
+}
+
+void Vm::visit_latent_owners(const std::function<void(Object*)>& visit) const {
+    for (const auto& entry : states_) if (entry.second.latent) visit(entry.first);
 }
 
 void Vm::visit_latent_objects(const Object* o, const std::function<void(Object*)>& visit) const {

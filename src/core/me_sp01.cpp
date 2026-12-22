@@ -1421,7 +1421,7 @@ void Session::levels_left() {
     }
     streaming->record_publication("released f" + std::to_string(w.frame()) +
         " dead_actors=" + std::to_string(dead.actors) + " objects=" + std::to_string(dead.objects) +
-        " held=" + std::to_string(dead.kept) + " cleared=" + std::to_string(dead.cleared) + " actors_us=" + std::to_string(actors - start) +
+        " held=" + std::to_string(dead.kept) + " cleared=" + std::to_string(dead.cleared) + " holders=" + std::to_string(w.linker().holders()) + " actors_us=" + std::to_string(actors - start) +
         " sound_bytes=" + std::to_string(sounds) + " sounds_us=" + std::to_string(activation_clock() - actors));
 }
 

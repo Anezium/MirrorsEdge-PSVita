@@ -21,6 +21,7 @@
 #include "core/audio_runtime.h"
 #include "core/audio_ring.h"
 #include "core/body_blob.h"
+#include "core/departures.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
 #include "core/me_sp01.h"
@@ -3511,25 +3512,29 @@ TEST(me_flight_destroyed_actors_go_with_the_next_level) {
     const auto team = [&] { return spawn_actor(w, "Engine.TeamInfo"); };
     Object *live = team(), *ended = team(), *used = team(), *user = team();
     // An object of the first class that has such a property.
-    const auto holder = [&](PropKind kind) -> uint8_t* {
+    const auto holder = [&](PropKind kind) -> std::pair<Object*, const Property*> {
         const auto* actor = w.linker().find_class("Engine.Actor");
         for (Object* o : w.linker().objects()) {
             if (!o || o->kind != ObjKind::Class || o->is_a(actor)) continue;
             auto* c = static_cast<Class*>(o);
             for (auto* p : c->all_props)
                 if (p->pk == kind && (kind != PropKind::Array || (prop_inner(p) && prop_inner(p)->pk == PropKind::Object)))
-                    return vm.new_object(c, live, Name{})->props + p->offset;
+                    return {vm.new_object(c, live, Name{}), p};
         }
         throw std::runtime_error("no class with such a property");
     };
     w.set_object(live, "Instigator", ended);
-    auto& list = *reinterpret_cast<ScriptArray*>(holder(PropKind::Array));
+    const auto [array, array_field] = holder(PropKind::Array);
+    auto& list = *reinterpret_cast<ScriptArray*>(array->props + array_field->offset);
     array_resize(list, 2, sizeof(Object*));
     auto** items = static_cast<Object**>(list.data);
     items[0] = ended;
     items[1] = live;
-    auto& callback = *reinterpret_cast<ScriptDelegate*>(holder(PropKind::Delegate));
+    note_store(array, array_field, reinterpret_cast<uint8_t*>(&list));
+    const auto [caller, callback_field] = holder(PropKind::Delegate);
+    auto& callback = *reinterpret_cast<ScriptDelegate*>(caller->props + callback_field->offset);
     callback = {ended, names().make("Reset")};
+    note_store(caller, callback_field, reinterpret_cast<uint8_t*>(&callback));
     Object* part = vm.new_object(used->cls, used, Name{});
     w.set_object(user, "Instigator", part);
     CHECK(w.destroy(ended) && w.destroy(used));

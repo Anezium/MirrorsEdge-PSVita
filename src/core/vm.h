@@ -174,6 +174,7 @@ public:
     void free_objects(const std::unordered_set<Object*>& removed);
     template <class Fn> void for_each_created(Fn&& fn) { for (const auto& o : created_) fn(*o); }
     void visit_latent_objects(const Object* o, const std::function<void(Object*)>& visit) const;
+    void visit_latent_owners(const std::function<void(Object*)>& visit) const;
     bool at_unload_safe_point() const { return !depth_ && !state_frame_ && !stack_top_; }
     void invalidate_unload_caches();
     // Called by unload_objects with the final set of objects that are about
@@ -331,6 +332,7 @@ private:
     std::unordered_map<Object*, StateFrame> states_;
     std::vector<std::unique_ptr<Object>> created_;
     bool leaves(const Object* o) const;
+    bool dies(const Object* o) const;
     std::vector<Object*> may_leave_;  // the created objects marked kMayLeave
     int leaving_spawns_ = 0;
     const Class* actor_class_ = nullptr;

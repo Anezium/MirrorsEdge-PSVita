@@ -1351,6 +1351,7 @@ void Streaming::publish_slice(unsigned remaining) {
                     std::string why;
                     if (!preflight_unload(prior.package, why)) throw std::runtime_error(why);
                     clear_member(job.pending_clear);
+                    level_left_ = true;
                 }
                 job.pending_clear = size_t(-1);
             }
@@ -2153,6 +2154,7 @@ void Streaming::update_streaming(int frame) {
                   !state_.wants_loaded(state_.levels()[action.index].name))) &&
                 !preflight_unload(state_.levels()[action.index].package, why)) {
                 note(why);
+                settle_departures(false);
                 return;
             }
         }
@@ -2177,15 +2179,10 @@ void Streaming::update_streaming(int frame) {
     const bool grouped = !slicing && !actions.empty() && !checkpoint_boot_ && !deferred_ &&
         std::any_of(unload_groups_.begin(), unload_groups_.end(), matches);
     Collection batch;
-    bool left = false;
-    const auto settle = [&] {
-        if (left && unloaded_) unloaded_();
-        left = false;
-    };
     for (size_t pos = 0; pos < actions.size(); ++pos) {
         const auto& a = actions[pos];
         if (a.kind == StreamingState::ActionKind::kLoad) {
-            settle();
+            settle_departures(false);
             if (arrivals_.prepare) {
                 pos = stage_arrivals(actions, pos) - 1;
                 continue;
@@ -2206,7 +2203,7 @@ void Streaming::update_streaming(int frame) {
         } else if (a.kind == StreamingState::ActionKind::kUnload) {
             if (slicing) clear_member(a.index);
             else unload_level(a.index, grouped ? &batch : nullptr);
-            left |= !state_.is_loaded(state_.levels()[a.index].name);
+            level_left_ |= !state_.is_loaded(state_.levels()[a.index].name);
         } else {
             if (arrivals_.prepare) state_.begin_action(a);
             apply_visibility(a.index, a.kind == StreamingState::ActionKind::kShow);
@@ -2215,7 +2212,7 @@ void Streaming::update_streaming(int frame) {
     if (slicing && !actions.empty() && actions.front().kind != StreamingState::ActionKind::kUnload)
         visits_.consume();
     if (!batch.packages.empty()) collect(batch);
-    settle();
+    settle_departures(slicing);
     if (!actions.empty()) package_diagnostics_.push_back(format(
         "stream actions f%d count=%u grouped=%d total_us=%llu", frame_, unsigned(actions.size()),
         int(grouped), (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2887,6 +2884,17 @@ void Streaming::publish_unload(size_t index) {
         [&](const auto& name) { return compare_package_names(name, l.package) == 0; }), startup_levels_.end());
     write_flags(index);
     emit(frame_, index, false, false);
+}
+
+void Streaming::settle_departures(bool sliced) {
+    if (!level_left_) return;
+    // Hidden levels are cleared one per tick. The original collects once,
+    // after the last one.
+    if (sliced)
+        for (const auto& l : state_.levels())
+            if (l.loaded && !l.visible && !state_.wants_loaded(l.name)) return;
+    level_left_ = false;
+    if (unloaded_) unloaded_();
 }
 
 void Streaming::clear_member(size_t index) {
