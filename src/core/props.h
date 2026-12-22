@@ -74,6 +74,9 @@ void struct_destroy(const Struct* s, uint8_t* value);
 class RemovalFilter;
 class ReferenceCleaner {
 public:
+    using Visitor = std::function<void(Object*)>;
+    // Non-null targets only. Read the current values, including nested array contents.
+    void visit(const Struct* s, const uint8_t* value, const Visitor& visitor);
     void clear(const Struct* s, uint8_t* value, const RemovalFilter& dead);
     void clear(const Struct* s, uint8_t* value, const std::unordered_set<Object*>& removed);
 private:
@@ -84,7 +87,9 @@ private:
         std::vector<Array> arrays;
     };
     static void append(Layout& out, const Property* field, size_t offset);
-    void scan(const Layout& layout, uint8_t* value, const RemovalFilter& dead);
+    const Layout& layout_for(const Struct* s);
+    template<class Byte, class Action>
+    void scan(const Layout& layout, Byte* value, const Action& action);
     std::unordered_map<const Object*, Layout> layouts_;
 };
 

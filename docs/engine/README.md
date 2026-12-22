@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 50)
+## Optimisations (`perf`, 51)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -61,6 +61,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Replace a hot script function by C++ only when its bytecode is recognised](perf-vm-verified-fast-bodies.md) | engine | host-proven | A few small script functions run hundreds of times per frame, for example the predicates that ask whether a bot is walking or whether input is ignored. |
 | [Reuse mover transforms and level indices](perf-mover-bindings.md) | engine | host-proven | E3 synchronizes 221 bindings every snapshot. |
 | [Reuse ordered object offsets when copying animation trees](perf-template-offsets.md) | engine | host-proven | Each bot can copy a large animation graph while its factory tick is still running. |
+| [Reuse reference layouts when validating metadata for partial detach](perf-detach-reference-layout.md) | engine | host-proven | A streamed level with script fields stalls the game thread during departure. |
 | [Reuse the static geometry found by nearby sweeps](perf-collision-sweep-reuse.md) | engine | host-proven | A walking pawn makes many short sweeps at almost the same place in one frame: move, step up, step down, floor check, camera. |
 | [Run the hot Core operators inside the interpreter](perf-vm-inline-operators.md) | engine | host-proven | A script expression such as `a * b` or `x < y` went through an indirect native call. |
 | [Select performance comparisons at boot](perf-boot-experiments.md) | engine | host-proven | Separate Vita builds make it difficult to isolate individual changes on the same route. |

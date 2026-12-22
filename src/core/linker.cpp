@@ -1437,48 +1437,14 @@ void PathIndex::remove(const std::unordered_set<Object*>& removed) {
 
 namespace {
 
-// The cleaner and this read-only walk use the same host representation.
-// In particular the first word of a delegate/interface is its UObject.
-template<class Visit>
-void visit_value(const Property* p, const uint8_t* data, Visit& visit) {
-    const int stride = prop_element_stride(p);
-    if (stride <= 0) return;
-    for (int i = 0; i < p->array_dim; ++i, data += stride) {
-        switch (p->pk) {
-        case PropKind::Object: case PropKind::Component: case PropKind::Class:
-        case PropKind::Interface: case PropKind::Delegate: {
-            Object* ref;
-            std::memcpy(&ref, data, sizeof ref);
-            visit(ref);
-            break;
-        }
-        case PropKind::Struct:
-            if (const auto* type = prop_struct_type(p))
-                for (auto* sub : type->all_props) visit_value(sub, data + sub->offset, visit);
-            break;
-        case PropKind::Array: {
-            ScriptArray a;
-            std::memcpy(&a, data, sizeof a);
-            const auto* inner = prop_inner(p);
-            if (!inner || !a.data) break;
-            const int step = prop_element_stride(inner);
-            if (step <= 0) break;
-            for (int j = 0; j < a.num; ++j)
-                visit_value(inner, static_cast<const uint8_t*>(a.data) + size_t(j) * step, visit);
-            break;
-        }
-        default: break;
-        }
-    }
-}
-
-template<class Visit>
-bool visit_metadata(const Linker& lk, Object* o, Visit& visit) {
+// Only cache offsets within this walk. Preflight and detach must each
+// observe current references, including mutations by destruction callbacks.
+bool visit_metadata(const Linker& lk, Object* o, ReferenceCleaner& layout,
+                    const ReferenceCleaner::Visitor& visit) {
     visit(o->outer);
     visit(o->cls);
     visit(o->archetype);
-    if (o->props && o->cls)
-        for (auto* p : o->cls->all_props) visit_value(p, o->props + p->offset, visit);
+    if (o->props && o->cls) layout.visit(o->cls, o->props, visit);
     for (auto* frame = o->state; frame; frame = frame->next_owner) {
         visit(frame->state);
         visit(frame->node);
@@ -1504,8 +1470,7 @@ bool visit_metadata(const Linker& lk, Object* o, Visit& visit) {
     for (const auto& slot : s->prop_index) visit(slot.prop);
     if (o->kind == ObjKind::ScriptStruct) {
         const auto& buf = static_cast<ScriptStruct*>(s)->defaults;
-        if (!buf.empty())
-            for (auto* p : s->all_props) visit_value(p, buf.data() + p->offset, visit);
+        if (!buf.empty()) layout.visit(s, buf.data(), visit);
     } else if (o->kind == ObjKind::Function) {
         visit(static_cast<Function*>(s)->return_prop);
     } else {
@@ -1549,8 +1514,9 @@ bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& 
     const auto* world = lk.find_class("Engine.World");
     std::vector<uint8_t> seen(lk.objects().size());
     std::vector<Object*> work;
+    ReferenceCleaner layout;
     Object* unsafe = nullptr;
-    auto pin = [&](Object* o) {
+    ReferenceCleaner::Visitor pin = [&](Object* o) {
         if (!o) return;
         if (lk.object(o->id) != o) {
             unsafe = o;  // VM instances cannot be immutable dependencies.
@@ -1594,7 +1560,7 @@ bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& 
     while (!work.empty()) {
         Object* o = work.back();
         work.pop_back();
-        if (!visit_metadata(lk, o, pin))
+        if (!visit_metadata(lk, o, layout, pin))
             return detach_error(error, "invalid metadata bytecode: " + o->path());
         if (unsafe)
             return detach_error(error, "unsafe metadata reference from " + o->path() + " to " + unsafe->path());
@@ -1607,7 +1573,7 @@ bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& 
     // Follow the same validated graph, including transitive foreign edges.
     if (dependencies) {
         std::fill(seen.begin(), seen.end(), 0);
-        auto hold = [&](Object* o) {
+        ReferenceCleaner::Visitor hold = [&](Object* o) {
             if (!o || seen[o->id]) return;
             seen[o->id] = 1;
             if (o->package && o->package != &package) dependencies->insert(o->package);
@@ -1617,7 +1583,7 @@ bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& 
         while (!work.empty()) {
             auto* o = work.back();
             work.pop_back();
-            if (!visit_metadata(lk, o, hold))
+            if (!visit_metadata(lk, o, layout, hold))
                 return detach_error(error, "invalid dependency bytecode: " + o->path());
         }
     }
