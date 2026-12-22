@@ -303,6 +303,31 @@ TEST(me_transfer_retired_frame_meter_and_desaturation) {
     CHECK_EQ(out[1],out[2]);
 }
 
+// The grade of the roofs of Flight falls from .98 to 0 in its last segment. The PC never shows a falling curve.
+TEST(me_transfer_grade_curve_never_falls) {
+    auto p = edge();
+    p.slope[14][0] = -14;            // 14/15 at its start, 0 at white
+    p.intercept[14][0] = 14;
+    p.intercept[5][1] = -.1f;        // starts under the start of the segment before (4/15), ends over it
+    PostLut lut;
+    lut.build_me(p,2.2f);
+    auto shown = [&](float x, int k) {
+        const float encoded = xbox_linear_to_gamma_fast(std::pow(x,2.2f));
+        const float in[] = {encoded,encoded,encoded};
+        float out[3];
+        lut.apply(in,out);
+        return out[k];
+    };
+    for (float x : {.94f,.96f,.98f,1.f}) CHECK_NEAR(shown(x,0),14/15.f,.001f);
+    CHECK_NEAR(shown(.9f,0),.9f,.004f);
+    CHECK_NEAR(shown(.34f,1),4/15.f + .5f*(.34f - 1/3.f),.004f);
+    CHECK_NEAR(shown(.395f,1),4/15.f + .5f*(.395f - 1/3.f),.004f);
+    for (float x : {.2f,.36f,.97f,1.f}) CHECK_NEAR(shown(x,2),x,.004f);
+    // Channel 1 keeps its step down from 1/3 to 4/15: the PC compares with the starts of segments, not with their ends.
+    for (int k : {0,2})
+        for (unsigned i = 1; i < PostLut::size; ++i) CHECK(lut.data[i][k] >= lut.data[i-1][k]);
+}
+
 TEST(me_transfer_alice_lut_round_trip) {
     PostLut lut;
     for (auto mode : {PostVolume::London, PostVolume::W1Combat}) {
@@ -333,11 +358,12 @@ TEST(me_transfer_retail_world_and_camera) {
         CHECK_NEAR(post.low,rooftop ? .5f : .95f,.00001f);
         CHECK_NEAR(post.high,rooftop ? 1.5f : 1.f,.00001f);
         CHECK_NEAR(post.slope[0][0],rooftop ? .355556f : .753f,.001f);
+        const MePostCurve curve(post);
         constexpr float edge_mid[] = {.477751f,.514843f,.612803f};
         constexpr float escape_mid[] = {.467157f,.444591f,.493893f};
         for (int k = 0; k < 3; ++k) {
-            CHECK_NEAR(post.evaluate(.5f,k),rooftop ? edge_mid[k] : escape_mid[k],.00001f);
-            CHECK_NEAR(post.evaluate(1.f,k),1,.00001f);
+            CHECK_NEAR(curve.evaluate(.5f,k),rooftop ? edge_mid[k] : escape_mid[k],.00001f);
+            CHECK_NEAR(curve.evaluate(1.f,k),1,.00001f);
         }
         World w(rt.linker,*rt.vm);
         if (!w.adopt_levels(levels,&error)) throw std::runtime_error(error);

@@ -648,8 +648,9 @@ int main(int argc, char** argv) try {
     amr::MePost post;
     std::string why;
     if (!amr::read_me_post(runtime.linker, "Tutorial_p", post, why)) throw std::runtime_error(why);
+    const amr::MePostCurve curve(post);
     std::printf("WorldInfo exposure %.3f..%.3f curve(0.5) %.5f %.5f %.5f\n",
-                post.low, post.high, post.evaluate(.5f, 0), post.evaluate(.5f, 1), post.evaluate(.5f, 2));
+                post.low, post.high, curve.evaluate(.5f, 0), curve.evaluate(.5f, 1), curve.evaluate(.5f, 2));
     amr::me::Cook cook(runtime.linker, argv[2], argv[3], max_diffuse);
     for (const auto& file : fs::recursive_directory_iterator(fs::path(argv[1]) / "game/TdGame/CookedPC")) {
         if (file.is_regular_file() && amr::NameTable::lower(file.path().extension().string()) == ".upk")
