@@ -1693,6 +1693,7 @@ bool Linker::can_detach(const std::string& name, std::string* error) const {
 namespace {
 
 bool receipt(const Package& p, uint64_t& value) {
+    // A whole package is megabytes of card reads. See same_source.
     CacheHash hash;
     if (!p.bytes().empty()) {
         hash.update(p.bytes().data(), p.bytes().size());
@@ -1738,6 +1739,29 @@ bool same_tables(const Package& a, const Package& b) {
             x.serial_offset != y.serial_offset || x.export_flags != y.export_flags) return false;
     }
     return true;
+}
+
+#ifdef __vita__
+bool g_source_dates = true;
+#else
+bool g_source_dates = false;
+#endif
+
+// Same bytes behind both images. A trusted file that was not written since
+// needs no read. Anything else compares the whole content.
+bool same_source(const Package& held, const Package& incoming, uint64_t& receipt_of_held) {
+    const auto& version = held.source_version();
+    const bool from_file = version != FileVersion{};
+    if (g_source_dates && from_file && version == incoming.source_version() &&
+        held.source_path() == incoming.source_path()) return true;
+    if (!receipt_of_held) {
+        // The content is still the one that was linked only while the file is.
+        FileVersion now{};
+        if (!from_file || !file_version(held.source_path(), now) || now != version ||
+            !receipt(held, receipt_of_held)) return false;
+    }
+    uint64_t hash = 0;
+    return receipt(incoming, hash) && hash == receipt_of_held;
 }
 
 // Only missing instances are decoded. Startup instantiation would overwrite
@@ -1824,6 +1848,9 @@ bool Linker::preflight_field_detach(const std::string& name, FieldDetach& split,
     return detach_error(error, "no active package: " + name);
 }
 
+void trust_source_dates(bool on) { g_source_dates = on; }
+bool source_dates_trusted() { return g_source_dates; }
+
 bool Linker::collect_detached_package(World& world, const std::string& name, std::string* error) {
     if (&world.linker() != this || world.vm().world != &world || !world.vm().at_unload_safe_point())
         return detach_error(error, "field detach requires an idle owning VM");
@@ -1835,8 +1862,10 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         if (!field_split(i, split, &dependencies, error)) return false;
         if (profile() != GameProfile::MirrorsEdge || split.removable.count(world.world_info()))
             return detach_error(error, "expected a streamed ME sublevel: " + name);
+        // An image from memory leaves with its bytes: read its receipt now.
         uint64_t hash = links_[i].source_receipt;
-        if (!hash && !receipt(*pkg, hash)) return detach_error(error, "missing source receipt: " + name);
+        if (!hash && pkg->source_version() == FileVersion{} && !receipt(*pkg, hash))
+            return detach_error(error, "missing source receipt: " + name);
         auto removed = world.detach_level_objects(split.removable);
         if (removed.empty()) return detach_error(error, "no removable objects at this safe point: " + name);
         // Keep required foreign providers alive for this session. A provider
@@ -1870,8 +1899,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
         return detach_error(error, "no detached package: " + name);
     auto& link = links_[pi];
     auto* pkg = packages_[pi].get();
-    uint64_t hash;
-    if (!same_tables(*pkg, *incoming) || !receipt(*incoming, hash) || hash != link.source_receipt)
+    if (!same_tables(*pkg, *incoming) || !same_source(*pkg, *incoming, link.source_receipt))
         return detach_error(error, "changed package requires a clean session: " + name);
 
     // Stage without allocating any IDs. A failed parse must leave the free
@@ -1977,6 +2005,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     pkg->bytes_ = std::move(incoming->bytes_);
     pkg->retained_native_exports_.merge(incoming->retained_native_exports_);
     pkg->source_path_ = incoming->source_path_;
+    pkg->source_version_ = incoming->source_version_;
     pkg->io_error_.clear();
     pkg->released_ = false;
     pkg->reread_bytes_ = 0;

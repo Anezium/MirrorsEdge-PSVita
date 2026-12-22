@@ -90,6 +90,8 @@ std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::str
     init_geometry_from_env(context);
     std::string dummy;
     std::string* err = error ? error : &dummy;
+    FileVersion version{};
+    if (!file_version(path, version)) version = {};
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) {
         *err = "cannot open " + path;
@@ -114,6 +116,7 @@ std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::str
     auto pf = std::unique_ptr<PackageFile>(new PackageFile(context));
     pf->file_ = f;
     pf->size_ = uint64_t(n);
+    pf->version_ = version;
     return pf;
 }
 
@@ -482,7 +485,10 @@ std::unique_ptr<Package> Package::load_file(const std::string& path, Mode mode,
         return nullptr;
     }
     auto p = load(base, std::move(bytes), err);
-    if (p) p->source_path_ = path;
+    if (p) {
+        p->source_path_ = path;
+        p->source_version_ = f->version();
+    }
     return p;
 }
 
@@ -514,6 +520,7 @@ std::unique_ptr<Package> Package::open_stream(const std::string& name, const std
     p->fname_ = context.names.make(name);
     p->mode_ = Mode::kStream;
     p->file_size_ = file->size();
+    p->source_version_ = file->version();
     p->file_ = std::move(file);
 
     std::string why;
@@ -559,6 +566,7 @@ std::unique_ptr<Package> Package::open_stream_raw(const std::string& name, const
     p->fname_ = context.names.make(name);
     p->mode_ = Mode::kStream;
     p->file_size_ = file->size();
+    p->source_version_ = file->version();
     p->file_ = std::move(file);
     uint64_t head = std::min<uint64_t>(p->file_size_, kSummaryBytes);
     std::vector<uint8_t> buf;

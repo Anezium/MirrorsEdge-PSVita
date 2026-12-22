@@ -23,6 +23,7 @@
 #include <vector>
 #include <unordered_map>
 
+#include "file_version.h"
 #include "names.h"
 #include "stream.h"
 
@@ -160,6 +161,8 @@ public:
     PackageFile& operator=(const PackageFile&) = delete;
 
     uint64_t size() const { return size_; }
+    // Taken before the open. All zero when the file system has no answer.
+    const FileVersion& version() const { return version_; }
     // Bytes handed to the caller so far, including a read that came up short.
     uint64_t bytes_read() const { return read_; }
     // Bytes actually read from the card (a readahead window reads ahead of the
@@ -176,6 +179,7 @@ private:
     bool fill(uint64_t offset, size_t n);
     std::FILE* file_ = nullptr;
     uint64_t size_ = 0;
+    FileVersion version_{};
     uint64_t read_ = 0;
     uint64_t disk_ = 0;
     // Readahead window. The streamed loader asks for many small, mostly
@@ -251,6 +255,9 @@ public:
                                                 PackageLoadContext& context);
 
     const std::string& source_path() const { return source_path_; }
+    // The file that supplied this image, kept after a release. All zero for an
+    // image from memory.
+    const FileVersion& source_version() const { return source_version_; }
     const std::string& name() const { return name_; }
     Name fname() const { return fname_; }
     const PackageSummary& summary() const { return summary_; }
@@ -435,6 +442,7 @@ private:
     mutable std::unordered_map<size_t, RetainedNativeExport> retained_native_exports_;
     Mode mode_ = Mode::kWhole;
     std::string source_path_;
+    FileVersion source_version_{};
     uint64_t file_size_ = 0;
     uint64_t table_bytes_ = 0;
     // Bytes handed to fread before release_bytes() closed the file. The read

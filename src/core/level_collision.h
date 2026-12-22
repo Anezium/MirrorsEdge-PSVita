@@ -4,8 +4,8 @@
 #include <memory>
 #include <functional>
 #include <map>
-#include <array>
 #include "cache_hash.h"
+#include "file_version.h"
 #include "async_level_loader.h"
 namespace amr {
 // Per-level immutable collision. The order of resident entries is activation order.
@@ -28,7 +28,7 @@ struct LevelCollisionIdentity {
 // The optional receipt is local to a verified installation, never a portable manifest.
 class LevelCollisionSourceHashes {
 public:
-    using Version = std::array<uint64_t, 7>;
+    using Version = FileVersion;
     bool hash(const std::string&, uint64_t*, Sha256Digest*, LevelCollisionIdentity::Cost&, bool config,
               bool allow_pipeline = false);
     bool open_receipt(const std::string& path, const std::string& pack);
