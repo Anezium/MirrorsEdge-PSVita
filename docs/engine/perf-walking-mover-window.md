@@ -3,7 +3,7 @@ title: Check nearby movers once per walking substep
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [a262fef5]
+commits: [a262fef5, d2d81e03]
 files: [src/core/movement.cpp, src/core/movement.h, src/core/collision.cpp, src/core/collision.h, src/core/me_trace.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
@@ -40,12 +40,15 @@ ME_CHECK_MOVERS=1 re-read 3,545,538 poses over 275,508 casts in Flight and 4,229
 
 The native HitWall test moved a door without script and failed with one unchanged batch across
 the callback. The live ALC3 mover test missed the door when forced to reuse a distant window.
-Both pass, as does the equal-rank and nested-filter test.
+Both pass, as does the equal-rank and nested-filter test. The independent
+review found no differences on 10,361 frames or on 8,496 randomized steps
+with native door movement. A smaller window also preserved the results.
 
 ## Gain
-Host Apple Silicon, process instructions including replay logging over frames 7000 through 7050, one
-pass. Flight fell from 1,085,007,845 to 1,070,918,215 and Office from 948,013,809 to
-938,005,989. Vita timing is pending.
+Host review of d2d81e03, 51 ticks in frames 7000 through 7050. Instructions
+inside the tick fell from 859.58 million to 845.37 million (1.65 percent).
+The host runs the touch broad phase audit in the story session. Vita omits
+that audit. Vita timing is pending.
 
 Private counters on the subsequent skeletal trace replay found 6,028 to 3,886
 mover visits and 3,491 to 2,246 pose reads per tick outside the climb in E3
