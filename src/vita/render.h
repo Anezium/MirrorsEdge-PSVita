@@ -56,6 +56,11 @@ public:
     LoadingFrame& operator=(const LoadingFrame&) = delete;
     ~LoadingFrame() { if (uid_ >= 0) sceKernelFreeMemBlock(uid_); }
     bool ready() const { return uid_ >= 0; }
+    // A failed load leaves the frame without a renderer to adopt it.
+    void reset() {
+        if (uid_ >= 0) sceKernelFreeMemBlock(uid_);
+        uid_ = -1;
+    }
 };
 
 struct RenderStats {
@@ -132,6 +137,7 @@ public:
         lod_options_=options;
         return !options.enabled || load_scene_lods(path+".vsl",path,scene,&lods_,&error_,full_verify);
     }
+    const SceneLods& lods() const { return lods_; }
     void adopt_live_lod(const SceneLodOptions& options, SceneLods&& lods) {
         lod_options_ = options;
         lods_ = std::move(lods);

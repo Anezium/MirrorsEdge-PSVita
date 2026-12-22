@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <malloc.h>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -220,6 +221,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         return 1;
     }
     log_line(log, "scene_vsl_ms=%.3f full_verify=%d", (now_us() - lod_start) / 1000., int(full_verify));
+    const auto& lod_indices = renderer.lods().indices;
+    log_line(log, "scene_storage vertices=%s:%u indices=%s:%u lod_indices=%s:%u",
+             SceneStorage::owner(scene.vertices), unsigned(scene.vertices.size() * sizeof(SceneVertex)),
+             SceneStorage::owner(scene.indices), unsigned(scene.indices.size() * sizeof(uint16_t)),
+             SceneStorage::owner(lod_indices), unsigned(lod_indices.size() * sizeof(uint32_t)));
     const auto upload_start = now_us();
     if (!renderer.upload_scene(std::move(scene), options.texture_dir, log)) {
         log_line(log, "scene: upload failed: %s", renderer.error());
@@ -421,6 +427,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     if (live_me && options.me_textures && !options.me_next_textures.empty() &&
         options.me_textures->start(options.me_next_textures))
         log_line(log, "render: prefetching next zone textures");
+    if (options.me_scene_ready) *options.me_scene_ready = true;
+    constexpr unsigned long long heap_log_us = 60000000ULL;
+    unsigned long long next_heap_log = now_us() + heap_log_us;
 #endif
     unsigned long long last = now_us(), last_tick = last;
     const unsigned long long start = last;
@@ -476,6 +485,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         last = tick;
 
 #ifdef ME_VITA
+        // Tells a slow leak from data that is loaded once.
+        if (live_me && tick >= next_heap_log) {
+            next_heap_log = tick + heap_log_us;
+            const auto heap = mallinfo();
+            log_line(log, "play_heap frame=%d uordblks=%u arena=%u", frames + 1,
+                     unsigned(heap.uordblks), unsigned(heap.arena));
+        }
         FrameRecord* const last_cost = frames ? probe.at(probe.count() - 1) : nullptr;
         FrameRecord* const cost = live_me ? probe.begin() : nullptr;
         if (cost) {

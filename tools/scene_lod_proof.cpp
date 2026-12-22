@@ -53,7 +53,7 @@ int main(int argc,char**argv){
         for(auto&m:data.materials){SceneMaterial a;a.name=m.name;if(m.texture_index>=0)a.texture=scene.textures[m.texture_index];a.two_sided=m.flags&vita::kMaterialTwoSided;a.masked=m.flags&vita::kMaterialMasked;a.translucent=m.flags&vita::kMaterialTranslucent;a.additive=m.flags&vita::kMaterialAdditive;a.modulate=m.flags&vita::kMaterialModulate;scene.materials.push_back(a);}
         for(auto&lm:data.lightmaps){SceneLightmap a;a.name=lm.name;if(lm.texture_index>=0)a.texture=scene.textures[lm.texture_index];scene.lightmaps.push_back(a);}
         auto vertex=[&](uint32_t vi){auto&v=data.vertices[vi];RenderVertex a;a.pos={v.x,v.y,v.z};a.u=half_to_float(v.u);a.v=half_to_float(v.v);vita::irradiance_vertex_uv(v,&a.u2,&a.v2);return a;};
-        if(!enabled){scene.indices=data.indices;for(uint32_t vi=0;vi<data.vertices.size();++vi)scene.vertices.push_back(vertex(vi));
+        if(!enabled){scene.indices.assign(data.indices.begin(),data.indices.end());for(uint32_t vi=0;vi<data.vertices.size();++vi)scene.vertices.push_back(vertex(vi));
             for(auto&d:data.draws){if(!std::atoi(argv[10])&&!vita::scene_bounds_visible(vita::scene_draw_bounds(data,d),matrix))continue;
                 SceneDraw a;a.first_index=d.first_index;a.index_count=d.index_count;a.first_vertex=d.first_vertex;a.vertex_count=d.vertex_count;a.material=d.material_index;a.lightmap=d.lightmap_index;scene.draws.push_back(a);totals[0]+=d.index_count/3;++drawcounts[0];}}
         else {for(auto&d:plan){++drawcounts[1];totals[1]+=d.index_count/3;std::map<uint32_t,uint16_t> remap;

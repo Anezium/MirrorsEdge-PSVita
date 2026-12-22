@@ -1846,7 +1846,7 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     const auto copy_start = sceKernelGetProcessTimeWide();
     std::memcpy(vertex_base_, scene.vertices.data(), stats_.vertex_bytes);
     if(!lod_options_.enabled) std::memcpy(index_base_, scene.indices.data(), stats_.index_bytes);
-    std::vector<uint16_t>().swap(scene.indices);
+    SceneArray<uint16_t>().swap(scene.indices);
     const auto centroids_start = sceKernelGetProcessTimeWide();
     draw_centroid_.assign(scene.draws.size() * 3, 0.0f);
     for (size_t d = 0; d < scene.draws.size(); ++d) {
@@ -1868,7 +1868,7 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     lod_select_us_ = 0;
     // The GPU already owns the geometry. Release both host arrays before
     // opening textures so the staging buffer cannot overlap their peak.
-    std::vector<SceneVertex>().swap(scene.vertices);
+    SceneArray<SceneVertex>().swap(scene.vertices);
     const auto texture_start = sceKernelGetProcessTimeWide();
     if (!build_textures(scene, texture_dir, log)) return false;
     const auto lod_start = sceKernelGetProcessTimeWide();

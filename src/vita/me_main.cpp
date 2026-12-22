@@ -260,6 +260,30 @@ void log_phase(FILE* file, const char* key, uint64_t start) {
     std::fprintf(file, "%s=%.3f\n", key, double(sceKernelGetProcessTimeWide() - start) / 1000.);
 }
 
+// The renderer has stopped and nothing of the next scene is in memory yet.
+void log_swap_heap(FILE* file, amr::vita::Sp01VitaSession& session) {
+    const auto begin = sceKernelGetProcessTimeWide();
+    const auto heap = mallinfo();
+    const auto used = size_t(heap.uordblks);
+    const auto spare = used < _newlib_heap_size_user ? _newlib_heap_size_user - used : 0;
+    const auto largest = amr::vita::largest_heap_block(spare);
+    SceKernelFreeMemorySizeInfo mem{};
+    mem.size = sizeof mem;
+    sceKernelGetFreeMemorySize(&mem);
+    std::fprintf(file, "swap_heap uordblks=%u arena=%u spare=%u largest=%u user_free=%u probe_ms=%.3f\n",
+                 unsigned(used), unsigned(heap.arena), unsigned(spare), unsigned(largest),
+                 unsigned(mem.size_user), (sceKernelGetProcessTimeWide() - begin) / 1000.);
+    // What a chapter keeps from zone to zone: every wave played or warmed, and
+    // the clips of the resident packages. Growth beyond that is game objects.
+    const auto* mix = amr::audio_instance();
+    const auto clips = amr::animtree_asset_memory(session.story().scene.world.linker());
+    std::fprintf(file, "swap_retained audio=%u clips_decoded=%u clips_packed=%u meshes=%u\n",
+                 unsigned(mix ? mix->mixer().encoded_bytes() : 0), unsigned(clips.sequence.decoded_bytes),
+                 unsigned(clips.sequence.retained_bytes),
+                 unsigned(clips.mesh.decoded_bytes + clips.mesh.retained_bytes));
+    std::fflush(file);
+}
+
 // No session or renderer state crosses to this worker. Its destructor joins
 // before the captured buffers die, including on an aborted boot or replay.
 struct GeometryRead {
@@ -293,6 +317,9 @@ struct GeometryRead {
         spare = used < _newlib_heap_size_user ? _newlib_heap_size_user - used : 0;
         using amr::vita::ScenePrefetch;
         const bool resume_lods = worker != nullptr;
+        // A kernel block is only for a read without a live renderer.
+        const auto fallback = startup || after_teardown ? amr::vita::SceneFallback::Block
+                                                        : amr::vita::SceneFallback::None;
         const bool whole = startup
             ? ScenePrefetch::fits_startup(spare, mem.size_user, vsc.st_size, vsl.st_size)
             : ScenePrefetch::fits_live(spare, mem.size_user, vsc.st_size, vsl.st_size);
@@ -305,12 +332,13 @@ struct GeometryRead {
         if (!fits) return;
         if (resume_lods) {
             scene_only = false;
-            worker->submit([this] { prepared = geometry.finish_lods(error); });
+            worker->submit([this, fallback] { prepared = geometry.finish_lods(error, fallback); });
         } else {
             worker = std::make_unique<amr::vita::FramePipeline>(true);
             scene_only = !whole;
-            worker->submit([this, path, whole] {
-                prepared = whole ? geometry.prepare(path, error) : geometry.prepare_scene(path, error);
+            worker->submit([this, path, whole, fallback] {
+                prepared = whole ? geometry.prepare(path, error, fallback)
+                                 : geometry.prepare_scene(path, error, fallback);
             });
         }
     } catch (const std::exception& e) {
@@ -481,6 +509,15 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.presentation.sync = amr::vita::PresentationOptions::Sync::Gpu;
 
     int rc = 0;
+    bool swapped = false, scene_ready = false;
+    options.me_scene_ready = &scene_ready;
+    // Continue then starts from the last saved checkpoint with a fresh heap.
+    auto scene_load_failed = [&](const std::string& reason) {
+        report(file, "Story scene load failed: " + reason);
+        loading.reset();
+        *exit_action = amr::MeHudAction::QuitToMenu;
+        rc = replay ? 1 : 0;
+    };
     while (true) {
         // A restored checkpoint must commit its renderer and audio before
         // the first frame can publish telemetry to the profile.
@@ -493,7 +530,19 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
             }
             textures.pack_path = amr::vita::TexturePack::scene_path(options.scene_path);
             scene_log = file;
-            rc = amr::vita::run_scene_app(options, render_log, nullptr);
+            scene_ready = false;
+            auto run = [&] { return amr::vita::run_scene_app(options, render_log, nullptr); };
+            if (swapped) {
+                const auto result = amr::vita::run_swapped_scene(scene_ready, why, run);
+                rc = result == amr::vita::SceneRun::Finished ? 0 : 1;
+                if (result == amr::vita::SceneRun::LoadFailed) {
+                    scene_log = nullptr;
+                    scene_load_failed(why);
+                    break;
+                }
+            } else {
+                rc = run();
+            }
             scene_log = nullptr;
         }
         if (rc != 0 || !zone_swap) break;
@@ -513,6 +562,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         const auto path = session.zone_scene_path(zone);
         // The story packages stay resident across this transition.
         std::fprintf(file, "boot_packages_ms=0.000\n");
+        log_swap_heap(file, session);
         const auto swap_start = sceKernelGetProcessTimeWide();
         // Only E0 -> E2 is predicted during live play. Join a speculative
         // read against its actual path before opening any other scene.
@@ -522,13 +572,11 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         if (late) next.start(file, path, false, true);
         options.me_geometry = late ? nullptr : (first_view_pending ? initial : next).join(file, "swap", path);
         const auto bindings_start = sceKernelGetProcessTimeWide();
-        {
+        try {
             std::vector<amr::SceneBinding> bindings;
             const auto* cached = options.me_geometry ? options.me_geometry->bindings(path) : nullptr;
             if (!cached && !amr::vita::load_scene_bindings(path, &bindings, &why)) {
-                report(file, "Story scene load failed: " + why);
-                if (resume) *exit_action = amr::MeHudAction::QuitToMenu;
-                rc = resume ? 0 : 1;
+                scene_load_failed(why);
                 break;
             }
             amr::SceneBindingPlan plan(cached ? *cached : bindings);
@@ -539,6 +587,9 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                 rc = resume ? 0 : 1;
                 break;
             }
+        } catch (const std::bad_alloc&) {
+            scene_load_failed("out of memory for the scene bindings");
+            break;
         }
         if (late) options.me_geometry = next.join(file, "swap", path);
         const auto& timing = session.swap_timing();
@@ -563,6 +614,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         options.me_next_textures.clear();
         log_phase(file, "start_ms", swap_start);
         report(file, boot.chapter + " zone swap committed: " + options.scene_path);
+        swapped = true;
     }
     session.audio().shutdown();
     const auto out = session.audio().stats().output;

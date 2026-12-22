@@ -146,7 +146,7 @@ public:
     }
 
     int append(vita::SceneData& scene, const MeLightMap& lm, const std::string& name,
-               const std::vector<vita::SceneVertex>& vertices, size_t first_vertex, float emission = 0.f) {
+               const vita::SceneArray<vita::SceneVertex>& vertices, size_t first_vertex, float emission = 0.f) {
         Chart chart{};
         chart.emission = emission;
         for (int p = 0; p < 3; ++p) {
@@ -264,7 +264,7 @@ public:
 struct BspLighting {
     struct Group {
         size_t node;
-        std::vector<vita::SceneVertex> vertices;
+        vita::SceneArray<vita::SceneVertex> vertices;
         std::map<float, int> bindings;  // by emission of the material
     };
     std::vector<MeLightMap> lights;

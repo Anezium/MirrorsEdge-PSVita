@@ -72,6 +72,7 @@ struct SceneAppOptions {
     class MeAudioBridge* me_audio = nullptr;
     MeHudAction* me_exit_action = nullptr;
     bool* me_sp01_zone_swap = nullptr;
+    bool* me_scene_ready = nullptr; // set once everything is loaded, before the first frame
     class SceneTextureStream* me_textures = nullptr;
     class ScenePrefetch* me_geometry = nullptr;
     std::string me_next_textures;

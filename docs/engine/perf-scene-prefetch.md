@@ -3,7 +3,7 @@ title: Read the next zone while the current one is played
 kind: perf
 scope: engine
 status: host-proven
-commits: [9b59992e, 45108fc5, 70c6ab87, 0e8a85ec]
+commits: [9b59992e, 45108fc5, 70c6ab87, 0e8a85ec, 7d795aca]
 files: [src/vita/scene_prefetch.h, src/vita/me_main.cpp, src/vita/scene_texture_stream.cpp]
 games: [Mirror's Edge]
 ---
@@ -23,8 +23,13 @@ not fit during play, it is read just after the old zone is freed.
 The worker never touches the world, the script or the GPU. Only the owner publishes the result, and only when it is
 complete. When memory is short or the read fails, the normal blocking load runs.
 
+The limits compare totals, and a fragmented heap can hide that no hole is large enough. During play the renderer needs
+the system memory, so a read that the heap cannot hold gives up (`SceneFallback::None`). Before the first renderer and
+after the old one has stopped, the large arrays can use kernel blocks instead.
+
 ## Proof
-Unit tests `me_streaming_geometry_live_handoff_and_serial_fallback` and `me_scene_resume_prefetch_matches_sp01_story_order`.
+Unit tests `me_streaming_geometry_live_handoff_and_serial_fallback` and `me_scene_resume_prefetch_matches_sp01_story_order`;
+`me_scene_load_survives_a_fragmented_heap` for the read that gives up and the one that uses kernel blocks.
 
 ## Gain
 | Scene | Host | Vita |

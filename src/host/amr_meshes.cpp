@@ -3870,7 +3870,7 @@ int main(int argc, char** argv) {
                                  vita::batch_lit_scene(input,&batched,&vertex_scales,&why))) {
             std::fprintf(stderr,"preview batching: %s\n",why.c_str());return 1;
         }
-        scene.vertices.clear();scene.draws.clear();scene.indices=batched.indices;
+        scene.vertices.clear();scene.draws.clear();scene.indices.assign(batched.indices.begin(),batched.indices.end());
         for(const auto& v:batched.vertices) {
             RenderVertex out;out.pos={v.x,v.y,v.z};out.u=half_to_float(v.u);out.v=half_to_float(v.v);
             if(scene.irradiance)vita::irradiance_vertex_uv(v,&out.u2,&out.v2);

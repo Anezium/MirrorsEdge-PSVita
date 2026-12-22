@@ -112,7 +112,8 @@ size_t SceneData::lightmapped_draws() const {
 
 namespace {
 bool load_scene_impl(const std::string& path, SceneData* out_scene,
-                     std::vector<SceneBinding>* out_bindings, std::string* error) {
+                     std::vector<SceneBinding>* out_bindings, std::string* error,
+                     SceneFallback fallback) try {
     std::vector<char> buffer(kReadBytes); // Must outlive fclose.
     FileCloser file{std::fopen(path.c_str(), "rb")};
     if (!file.f) {
@@ -288,6 +289,8 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
         return true;
     }
 
+    scene.vertices = SceneArray<SceneVertex>(SceneAllocator<SceneVertex>(fallback));
+    scene.indices = SceneArray<uint16_t>(SceneAllocator<uint16_t>(fallback));
     scene.vertices.resize(vertex_count);
     scene.indices.resize(index_count);
     static_assert(sizeof(SceneVertex) == 24 && offsetof(SceneVertex, u) == 12 &&
@@ -439,16 +442,20 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
 
     if (out_scene) *out_scene = std::move(scene);
     return true;
+} catch (const std::bad_alloc&) {
+    SceneStorage::describe_failure(error);
+    return false;
 }
 }  // namespace
 
-bool load_scene_file(const std::string& path, SceneData* out, std::string* error) {
-    return load_scene_impl(path, out, nullptr, error);
+bool load_scene_file(const std::string& path, SceneData* out, std::string* error,
+                     SceneFallback fallback) {
+    return load_scene_impl(path, out, nullptr, error, fallback);
 }
 
 bool load_scene_bindings(const std::string& path, std::vector<SceneBinding>* out,
                          std::string* error) {
-    return load_scene_impl(path, nullptr, out, error);
+    return load_scene_impl(path, nullptr, out, error, SceneFallback::None);
 }
 
 }  // namespace vita

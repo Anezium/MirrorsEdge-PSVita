@@ -1157,6 +1157,277 @@ TEST(me_streaming_geometry_live_handoff_and_serial_fallback) {
     std::remove(path);
 }
 
+namespace {
+// A heap without a hole of `hole` bytes or more, and two finite kernel pools.
+struct ScarceMemory {
+    struct Block { void* base; size_t bytes; ScenePool pool; };
+    static inline size_t hole = SIZE_MAX, room[2], low[2];
+    static inline int live = 0, taken = 0;
+    static inline std::array<Block, 32> blocks{};
+    const SceneStorage::Hooks saved = SceneStorage::hooks();
+
+    ScarceMemory(size_t largest_hole, size_t phycont, size_t user) {
+        hole = largest_hole;
+        room[0] = low[0] = phycont;
+        room[1] = low[1] = user;
+        live = taken = 0;
+        SceneStorage::hooks() = {
+            [](size_t bytes) -> void* { return bytes >= hole ? nullptr : ::operator new(bytes); },
+            [](ScenePool pool, size_t bytes, int* id) -> void* {
+                CHECK_EQ(bytes % (pool == ScenePool::Phycont ? 1u << 20 : 4096u), 0u);
+                auto& left = room[size_t(pool)];
+                if (bytes > left || taken == int(blocks.size())) return nullptr;
+                left -= bytes;
+                low[size_t(pool)] = std::min(low[size_t(pool)], left);
+                *id = taken++;
+                ++live;
+                blocks[size_t(*id)] = {std::aligned_alloc(4096, bytes), bytes, pool};
+                return blocks[size_t(*id)].base;
+            },
+            [](int id) {
+                CHECK(id >= 0 && id < taken && blocks[size_t(id)].base);
+                auto& block = blocks[size_t(id)];
+                std::free(std::exchange(block.base, nullptr));
+                room[size_t(block.pool)] += block.bytes;
+                --live;
+            }};
+    }
+    ~ScarceMemory() { SceneStorage::hooks() = saved; }
+};
+
+bool same_owner(const char* a, const char* b) { return std::strcmp(a, b) == 0; }
+}  // namespace
+
+TEST(me_scene_storage_moves_and_frees_with_the_right_owner) {
+    ScarceMemory memory(4096, 2 << 20, 2 << 20);
+    using Array = SceneArray<uint32_t>;
+    Array small(16, 7u), large(2000, 9u);
+    CHECK(same_owner(SceneStorage::owner(small), "heap"));
+    CHECK(same_owner(SceneStorage::owner(large), "user"));  // too small for a whole MiB
+    CHECK(same_owner(SceneStorage::owner(Array()), "none"));
+    CHECK_EQ(memory.live, 1);
+
+    // A move keeps the memory; a swap exchanges two different owners.
+    const auto* at = large.data();
+    Array moved = std::move(large);
+    CHECK(moved.data() == at && large.empty() && memory.live == 1);
+    small.swap(moved);
+    CHECK(same_owner(SceneStorage::owner(small), "user"));
+    CHECK(same_owner(SceneStorage::owner(moved), "heap"));
+    CHECK(small.at(1999) == 9u && moved.at(15) == 7u);
+    small = std::move(moved);
+    CHECK_EQ(memory.live, 0);
+    CHECK(same_owner(SceneStorage::owner(small), "heap"));
+
+    // Growth passes from the heap to a block, then to a larger block.
+    for (uint32_t i = 0; i < 5000; ++i) small.push_back(i);
+    CHECK(small.at(0) == 7u && small.back() == 4999u);
+    CHECK_EQ(memory.live, 1);
+
+    // The unused pool comes first, then the user pool, then nothing is left.
+    {
+        Array first((1 << 20) / 4 + 1, 1u);
+        CHECK(same_owner(SceneStorage::owner(first), "phycont"));
+        CHECK_EQ(memory.room[0], 0u);
+        Array second(1 << 18, 2u);
+        CHECK(same_owner(SceneStorage::owner(second), "user"));
+        bool full = false;
+        try { Array third(1 << 18, 3u); } catch (const std::bad_alloc&) { full = true; }
+        CHECK(full && first.back() == 1u && second.back() == 2u);
+    }
+
+    // The read-ahead rule travels with the move and never takes a block.
+    Array strict{SceneAllocator<uint32_t>(SceneFallback::None)};
+    small = std::move(strict);
+    CHECK_EQ(memory.live, 0);
+    bool refused = false;
+    try { small.resize(2000); } catch (const std::bad_alloc&) { refused = true; }
+    CHECK(refused && memory.live == 0);
+
+    // The prefetch thread allocates, the owner frees.
+    Array read;
+    FramePipeline worker(true);
+    worker.submit([&] { read = Array(3000, 5u); });
+    worker.wait();
+    CHECK_EQ(memory.live, 1);
+    CHECK(read.back() == 5u);
+    Array().swap(read);
+    CHECK_EQ(memory.live, 0);
+
+    // More arrays than table entries: refused, and nothing is lost.
+    std::vector<Array> many;
+    refused = false;
+    try {
+        while (many.size() < 20) many.emplace_back(2000, 1u);
+    } catch (const std::bad_alloc&) { refused = true; }
+    CHECK(refused);
+    CHECK_EQ(many.size(), 16u);
+    many.clear();
+    CHECK_EQ(memory.live, 0);
+    CHECK(Array(2000, 3u).at(1999) == 3u);
+    CHECK_EQ(memory.live, 0);
+}
+
+TEST(me_scene_load_survives_a_fragmented_heap) {
+    char path[] = "/tmp/me-scarce-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    const auto side = std::string(path) + ".vsl";
+    SceneData source;
+    source.flags = kScene16BitLocalIndices;
+    source.vertices.resize(3000);
+    for (size_t i = 0; i < source.vertices.size(); ++i) source.vertices[i].x = float(i);
+    for (int i = 0; i < 6000; ++i) source.indices.push_back(uint16_t(i % 3000));
+    source.draws = {{-1, 0, 6000, 0, 3000, -1}};
+    amr::me::write_scene(path, source);
+    SceneLods data;
+    data.levels = {"Level"};
+    data.groups = {0};
+    for (auto i : source.indices) data.indices.push_back(i);
+    SceneLodCluster cluster;
+    for (auto& count : cluster.count) count = 6000;
+    data.clusters.push_back(cluster);
+    std::string error;
+    CHECK(write_scene_lods(side, path, data, &error));
+
+    constexpr size_t hole = 12000;  // the smallest of the three arrays
+    SceneData scene;
+    SceneLods lods;
+    {
+        // The swap: the renderer has stopped, so kernel blocks are allowed.
+        ScarceMemory memory(hole, 0, 1 << 20);
+        ScenePrefetch late;
+        FramePipeline worker(true);
+        bool ready = false;
+        worker.submit([&] { ready = late.prepare(path, error); });
+        worker.wait();
+        CHECK(ready);
+        CHECK_EQ(memory.live, 3);
+        CHECK(late.take(path, false, scene, lods));
+        CHECK(scene.indices == source.indices && lods.indices == data.indices);
+        CHECK(scene.vertices.size() == 3000 && scene.vertices.back().x == 2999.f);
+        CHECK(same_owner(SceneStorage::owner(scene.vertices), "user"));
+        SceneData batched;
+        CHECK(batch_lit_scene(scene, &batched, nullptr, &error));
+        batched = {};
+        scene = {};
+        lods = {};
+        CHECK_EQ(memory.live, 0);
+
+        // During play the same read gives up, whole or in two stages.
+        memory.taken = 0;
+        ScenePrefetch live;
+        CHECK(!live.prepare(path, error, SceneFallback::None));
+        CHECK(error == "out of memory for a scene array of 72000 B");
+        CHECK(!live.finish_lods(error, SceneFallback::None));
+        CHECK(!live.take(path, false, scene, lods));
+        CHECK(live.prepare_scene(path, error));
+        CHECK_EQ(memory.live, 2);
+        CHECK(!live.finish_lods(error, SceneFallback::None));
+        CHECK(error == "out of memory for a scene array of 24000 B");
+        CHECK_EQ(memory.live, 0);
+        CHECK_EQ(memory.taken, 2);
+        // The swap then reads it alone.
+        CHECK(load_scene_file(path, &scene, &error));
+        CHECK(load_scene_lods(side, path, scene, &lods, &error, false));
+        scene = {};
+        lods = {};
+        CHECK_EQ(memory.live, 0);
+    }
+    {
+        // Neither owner has room: a reason, not an exception.
+        ScarceMemory memory(hole, 0, 4096);
+        error.clear();
+        CHECK(!load_scene_file(path, &scene, &error));
+        CHECK(error == "out of memory for a scene array of 72000 B");
+        CHECK(scene.vertices.empty());
+        CHECK_EQ(memory.live, 0);
+        std::vector<amr::SceneBinding> bindings;
+        CHECK(load_scene_bindings(path, &bindings, &error));
+    }
+    CHECK(load_scene_file(path, &scene, &error));
+    CHECK(same_owner(SceneStorage::owner(scene.vertices), "heap"));
+    std::remove(side.c_str());
+    std::remove(path);
+}
+
+TEST(me_scene_failed_swap_load_goes_back_to_the_menu) {
+    bool ready = false;
+    std::string why;
+    CHECK(run_swapped_scene(ready, why, [] { return 0; }) == SceneRun::Finished);
+    CHECK(run_swapped_scene(ready, why, [] { return 1; }) == SceneRun::LoadFailed);
+    CHECK(!why.empty());
+    CHECK(run_swapped_scene(ready, why, []() -> int { throw std::bad_alloc(); }) == SceneRun::LoadFailed);
+    CHECK(why == std::bad_alloc().what());
+    // Once the scene runs, an error is not a load failure.
+    CHECK(run_swapped_scene(ready, why, [&] { ready = true; return 1; }) == SceneRun::Failed);
+    bool thrown = false;
+    try {
+        run_swapped_scene(ready, why, []() -> int { throw std::runtime_error("game"); });
+    } catch (const std::runtime_error&) { thrown = true; }
+    CHECK(thrown);
+}
+
+TEST(me_scene_largest_heap_block_is_measured) {
+    static size_t hole, held;
+    static int calls;
+    held = 0;
+    calls = 0;
+    auto take = [](size_t bytes) -> void* {
+        ++calls;
+        if (bytes > hole) return nullptr;
+        ++held;
+        return &held;
+    };
+    auto give = [](void*) { --held; };
+    constexpr size_t limit = 98075488, step = 64 * 1024;
+    for (size_t bytes : {size_t(0), size_t(21569232), limit}) {
+        hole = bytes;
+        const auto found = largest_heap_block(limit, take, give);
+        CHECK(found <= hole && hole - found <= step);
+        CHECK_EQ(held, 0u);
+    }
+    CHECK(calls <= 3 * 12);
+}
+
+TEST(me_scene_flight_swaps_fit_without_a_heap_hole) {
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) { amrtest::skip("ME_FLIGHT_STAGE is not set"); return; }
+    // Free pools at every swap of the owner's sessions of 2026-12-22. From
+    // there to the end of its upload the renderer of E4, the largest one, took
+    // 39,845,888 bytes, vertices included.
+    constexpr size_t phycont = 27262976, user = 84934656, renderer = 39845888, renderer_vertices = 25445208;
+    for (const char* zone : {"E3", "E4", "E5", "E6", "E7", "E8"}) {
+        const auto path = std::string(stage) + "/" + zone + "/scene/Escape_p.vsc";
+        std::string error;
+        SceneData plain, scene;
+        SceneLods plain_lods, lods;
+        CHECK(load_scene_file(path, &plain, &error));
+        CHECK(load_scene_lods(path + ".vsl", path, plain, &plain_lods, &error, false));
+        // No hole of 1 MiB at all: every large array leaves the heap.
+        ScarceMemory memory(1 << 20, phycont, user);
+        ScenePrefetch late;
+        CHECK(late.prepare(path, error));
+        CHECK(late.take(path, false, scene, lods));
+        CHECK_EQ(memory.live, 3);
+        CHECK(same_owner(SceneStorage::owner(scene.vertices), "phycont"));
+        CHECK(scene.vertices.size() == plain.vertices.size() &&
+              !std::memcmp(scene.vertices.data(), plain.vertices.data(), plain.vertices.size() * sizeof(SceneVertex)));
+        CHECK(scene.indices == plain.indices && lods.indices == plain_lods.indices);
+        const size_t vertices = scene.vertices.size() * sizeof(SceneVertex);
+        const size_t need = renderer - renderer_vertices + vertices;
+        CHECK(memory.low[1] > need);
+        std::printf("    %s vertices=%zu indices=%zu lod_indices=%zu user_left=%zu renderer=%zu margin=%lld B\n",
+                    zone, vertices, scene.indices.size() * 2, lods.indices.size() * 4, memory.low[1], need,
+                    (long long)memory.low[1] - (long long)need);
+        scene = {};
+        lods = {};
+        CHECK_EQ(memory.live, 0);
+    }
+}
+
 TEST(me_runner_vision_distinct_actors_and_legacy_scene) {
     SceneData scene, loaded;
     scene.flags = kScene16BitLocalIndices | kSceneBakedIrradiance | kSceneDistinctMaterials;
