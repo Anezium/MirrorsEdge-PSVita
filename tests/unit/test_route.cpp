@@ -16,6 +16,17 @@ TEST(route_steers_from_observation_and_requires_checkpoint) {
     CHECK(!p.failure.empty());
 }
 
+TEST(route_planned_hazard_requires_death_before_deadline) {
+    for (float x : {0.f, 100.f}) {
+        std::istringstream file("check A 1\ndie 100 0 0 5 7\ncheck B 1\n");
+        route::Player p(route::read(file),30,"A");
+        route::View v{x,0,0,0,1,false,"A"};
+        for (int i=0; i<211; ++i) p.tick(v);
+        CHECK(!p.failure.empty() && p.planned == 0);
+        CHECK((p.max_stale >= 150) == (x == 0));
+    }
+}
+
 TEST(route_retries_only_after_observed_death) {
     std::istringstream file("check A 1\ndie 100 0 0 5 1\nuse 0.1\ncheck B 1\n");
     route::Player p(route::read(file),60,"A");

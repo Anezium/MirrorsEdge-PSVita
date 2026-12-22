@@ -65,7 +65,7 @@ time limits are in simulated seconds. The first and last operations must be
 | `wait SECONDS`, `use SECONDS`, `attack SECONDS` | Idle or hold the indicated button. |
 | `run X Y Z R LIMIT` | Aim at the target, correcting stick and yaw every tick until within a 3D radius R in game units. |
 | `jump`, `climb`, `slide`, `barge` with the same five arguments | Apply jump, repeated jump, crouch or repeated attack while steering. Place a run point at the take-off. |
-| `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. The radius is unused. |
+| `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. Waiting within the radius for the hazard does not count as a stall. The deadline still applies. |
 
 The game performs respawns. A planned fatal leg is consumed once. Two retries
 are allowed after unexpected deaths, which still count against a pass. A

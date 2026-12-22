@@ -103,7 +103,8 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
 inline void record(route::Report& r, Sp01VitaSession& game, const route::View& v, const route::Player& p) {
     const bool changed = r.checkpoint(v.checkpoint) || r.zone != game.active_zone_index();
     r.zone = game.active_zone_index();
-    const bool emit = changed || p.done() || !(r.frame % (60*r.hz));
+    const bool emit = changed || p.done() || v.dead != r.was_dead || !(r.frame % (60*r.hz));
+    r.was_dead = v.dead;
     if (emit || !(r.frame%10)) census(r,game);
     if (emit) r.row(v,p,p.done());
     ++r.frame;

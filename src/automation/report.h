@@ -31,6 +31,7 @@ struct Report {
         }
     }
     int order = 0, frame = 0, zone = -1, hz;
+    bool was_dead = false;
     long long memory = -1, cdram = -1, heap = -1, gap = -1;
     std::string last;
     std::vector<std::string> expected;

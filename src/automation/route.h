@@ -142,7 +142,9 @@ public:
                     continue;
                 }
                 if (!expired) {
-                    if (dist < best-5) { best = dist; stale = 0; }
+                    // Holding the planned hazard is progress until its deadline.
+                    // Still fail an approach stuck outside the specified radius.
+                    if (dist <= s.radius || dist < best-5) { best = dist; stale = 0; }
                     else max_stale = std::max(max_stale, ++stale);
                     const float turn = std::remainder(std::atan2(dy,dx) - v.yaw * .00009587379924f, 6.283185307f);
                     Pad p;
