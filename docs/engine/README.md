@@ -75,9 +75,9 @@ Inside a kind, what any UE3 game can use comes first.
 | [Split the static scene in clusters with simpler versions for far away](perf-scene-lod-clusters.md) | engine | host-proven | PC and Xbox levels draw too many triangles and too many separate objects for the Vita: 802,283 triangles in 788 draws for one view of Alice W1. |
 | [Take the paths of a leaving zone out of the index one by one](perf-path-index-removal.md) | engine | host-proven | A level drop spent 12.6 of its 77.9 million instructions in the path index, although most paths stay. |
 | [Unload a group of levels with one garbage collection](perf-level-unload-batch.md) | engine | host-proven | Leaving a zone freezes the game: at build Q12 the unload actions of Mirror's Edge took 2,707.248 ms, of which 1,835.829 ms were garbage collection (`q12-2a9307c/hardware-report.md`). |
-| [Bind navigation fields per search and group walking sweeps](perf-path-fields.md) | engine-in-game-file | host-proven | One controller can retry a blocked route and walk probe every tick. |
+| [Bind navigation fields per search and group walking sweeps](perf-path-fields.md) | engine-in-game-file | vita-measured | One controller can retry a blocked route and walk probe every tick. |
 | [Do not skin characters that are out of view or did not move](perf-skin-only-what-changed.md) | engine-in-game-file | host-proven | Cinematics place many skeletal actors, and most of them are behind the camera or stand still. |
-| [Filter teleport contacts in snapshot order](perf-destination-candidates.md) | engine-in-game-file | host-proven | Teleporting bots pay for two passes over the level, including thousands of actors without usable collision bounds. |
+| [Filter teleport contacts in snapshot order](perf-destination-candidates.md) | engine-in-game-file | vita-measured | Teleporting bots pay for two passes over the level, including thousands of actors without usable collision bounds. |
 | [Look up music banks in linker slot order](perf-music-bank-index.md) | engine-in-game-file | host-proven | Crossfades intermittently stall the game thread while resolving a named music bank. |
 | [Reject unchanged offscreen prop poses with a conservative sphere](perf-prop-pose-bounds.md) | engine-in-game-file | host-proven | Rooftop evaluated 14,584 prop poses in 970 frames, including static objects outside the camera. |
 | [Reuse guard weapon vertices across output slots](perf-guard-weapons.md) | engine-in-game-file | host-proven | E3 skinned 48,735 NPC and attachment vertices per frame on average. |
@@ -85,13 +85,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 26)
+## Behaviour of the original engine (`rule`, 27)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A BSP triangle may only move by whole repeats of its own texture](rule-bsp-texture-phase.md) | engine | host-proven | In the last corridor of Flight the red band at the foot of the walls was on top, and moved from wall to wall. |
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
 | [Advance streamed levels after sequence visits](rule-stream-visits.md) | engine | proposed | A group of levels can disappear before the next sequence visit, making a successor run too early. |
+| [Apply PrePivot before actor scale and rotation when placing brushes](rule-brush-prepivot.md) | engine | host-proven | Flight skipped RPA_Lower. |
 | [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md) | engine | host-proven | Actors were started in an order that the original never uses, so an actor could look for another one that was not ready. |
 | [Do not trust the stored skip length when a script calls on None](rule-bytecode-none-context.md) | engine | host-proven | After `None.Something`, the interpreter continued in the middle of another instruction. |
 | [How a Kismet impulse travels, and when delays and nested sequences fire](rule-kismet-impulse-order.md) | engine | host-proven | A prefab sequence fired "NPC Spawned", "NPC Dead" and "tutorial done" at the same moment, and saves did nothing. |

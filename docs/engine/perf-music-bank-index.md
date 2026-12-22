@@ -29,7 +29,9 @@ ME_CHECK_MUSIC=1 compared every indexed result to the original full scan. Five r
 
 ## Gain
 
-Host medians of three alternating runs, total music lookup µs per tape. Rooftop 1403 to 2, Plaza 1390 to 3, move30 1427 to 3, Paper 2559 to 4. E3 had no fallback lookup. Vita not measured.
+Host medians of three alternating runs, total music lookup µs per tape. Rooftop 1403 to 2, Plaza 1390 to 3, move30 1427 to 3, Paper 2559 to 4. E3 had no fallback lookup.
+
+Not isolated on the Vita. Between builds 36b2457a and c7990c4d, which differ by other changes too, the longest frame of the rooftop replay fell from 449 to 323 ms and that of move30 from 445 to 321 ms.
 
 ## Limits and reuse
 

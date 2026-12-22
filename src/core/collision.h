@@ -465,10 +465,11 @@ void collision_rot_axes(int32_t pitch, int32_t yaw, int32_t roll, float x[3], fl
                         float z[3]);
 
 // Actor transform used for placed components (DrawScale * DrawScale3D *
-// rotation, translation in matrix[12..14]). `scale` receives the DrawScale
+// rotation, pivot-adjusted translation in matrix[12..14]). `scale` receives the DrawScale
 // product; both are identity when the actor is null. Returns false only for a
 // null actor, in which case the outputs are identity.
-bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]);
+// Use the unshifted actor frame only for vertices baked with their pivot.
+bool collision_actor_transform(Object* actor, float matrix[16], float scale[3], bool use_pivot = true);
 // Parent portion of UE3's primitive transform, including PrePivot and the
 // component's inheritance flags. Compose the component's local transform next.
 void collision_component_parent_transform(Object* owner, Object* component, float matrix[16], float scale[3]);
