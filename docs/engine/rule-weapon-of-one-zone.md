@@ -1,0 +1,62 @@
+---
+title: Bind and load a weapon that only one zone exports
+kind: rule
+scope: engine-in-game-file
+status: host-proven
+commits: [b1108e05]
+files: [src/core/animtree.cpp, src/core/animtree.h, src/core/me_sp01.cpp, src/core/me_sp01.h, src/vita/me_characters.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tests/unit/test_me_sp01_vita.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+The officers of Flight E7 held an invisible shotgun, and nothing said so.
+
+## Cause
+Three separate faults hid the Remington 870:
+- The cook wrote only the pistol and the rifle.
+- The weapon class is in a startup package, but its mesh is an export of `Escape_St1_Spt`, a level of E7. At boot the
+  linker makes an empty object for that import. The level arrives later with the real mesh, and the class default
+  keeps the empty one. The spawned weapon had no skeleton, so no socket transform either.
+- The renderer listed the weapon meshes once, at the first load of the cast.
+
+## Change
+- `animtree_loaded_mesh` returns the export that now stands for an empty import. The pose of a component puts it in
+  that **instance** on its first use. The class default keeps the empty object: the unload of the level clears the
+  instances, and the next visit works again.
+- `retain_story_animations` keeps the native bytes of the weapon mesh of each AI factory that arrives. Without this,
+  the package frees them before the renderer reads them.
+- `load_weapons` runs at each zone change, between two renderers. It keeps the weapons of `kArmedTemplates`, adds
+  those that the factories **of the zone to draw** equip, and frees the others. A weapon in the player's hands stays.
+- A visible weapon with no cooked mesh gives one `SP01 cast not drawn: ...: no cooked weapon` line.
+- `me_cook_characters --bots` writes the shotgun with the two bodies of the same zone.
+
+## Why it is safe
+An import that was resolved at boot takes the same path as before. A level kept in memory from the zone before is not
+in the level list of the zone to draw, so it adds nothing. The weapon rows are sized on the rifle, which is larger.
+
+## Proof
+PC recording of 2026-12-22, GOG 41238: in 51 drawn poses, `LocalToWorld` of the shotgun over that of bone 55
+(`RightWeapon`) of the officer is the identity within 0.003 units. The port gives the identity within 1e-6. With the PC
+matrices the cooked mesh and the package mesh differ by less than 0.00001 units.
+
+On PC the player can take it from behind (move 18, 58 ticks) and drop it with its five shells. With the same steps the
+port takes it at the same tick.
+
+- `me_flight_shotgun_is_in_the_hands_of_the_officer` checks the grip and the bones against the PC values.
+- `me_flight_player_takes_and_drops_the_shotgun` checks the hands of the player, then the pickup.
+- `me_flight_shotgun_is_in_memory_only_in_its_zone` goes E6, E7, E8, E7, E4 and counts the weapons.
+- `me_flight_weapon_without_a_cooked_mesh_is_reported` expects the line for the FN Minimi.
+
+## Limits and reuse
+The FN Minimi of the helicopter gunner is still not cooked, so its line is expected when a gunner is in view, and
+`tools/perf_check.py` fails on it. Its mesh is exported at startup, so it needs no binding. What is missing:
+- The cook: 10,748 vertices, one more mesh and its texture.
+- Row space. The nine weapon rows have two streams of the size of the largest weapon (the rifle, 6,425 vertices, 24 B
+  each). With the Minimi they grow by (10,748 - 6,425) x 24 x 9 x 2 = 1.87 MB **in every zone**. A row of its own for the
+  gunner, or a smaller mesh, avoids that cost.
+
+The same empty imports exist for effects: the muzzle flash, the ejected shell and the tracer of the class defaults
+of the shotgun and of the FN SCAR-L. They are not bound here.
+
+Not tested: a player who carries the shotgun from E7 to E8, where the package of its mesh is unloaded.
+
+A dropped weapon is a `TdPickup`. The PC draws it. The renderer has no row for any pickup, whatever the weapon.
