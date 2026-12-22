@@ -1,3 +1,7 @@
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -7,6 +11,7 @@
 
 #include "core/audio_prefetch.h"
 #include "core/cache_hash.h"
+#include "read_progress.h"
 #include "test.h"
 
 namespace {
@@ -57,13 +62,36 @@ std::string row(const std::string& path, const std::string& data) {
 bool completed(const std::shared_ptr<AudioPrefetch>& reads) {
     CHECK(reads != nullptr);
     if (!reads) return false;
-    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!reads->finished() && std::chrono::steady_clock::now() < limit)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    CHECK(reads->finished());
-    return reads->finished();
+    const bool finished = amrtest::wait_for_reads([&] { return reads->finished(); });
+    CHECK(finished);
+    return finished;
 }
 }  // namespace
+
+TEST(audio_prefetch_wait_accepts_a_slow_reader_and_rejects_a_stuck_one) {
+    using namespace std::chrono_literals;
+    std::atomic<bool> done{false}, release{false};
+    std::thread slow([&] {
+        const int zero = ::open("/dev/zero", O_RDONLY);
+        char byte;
+        for (int i = 0; i < 40; ++i) {
+            if (::read(zero, &byte, 1) != 1) break;
+            std::this_thread::sleep_for(20ms);
+        }
+        ::close(zero);
+        done = true;
+    });
+    // 800 ms of reads against 200 ms of patience.
+    CHECK(amrtest::wait_for_reads([&] { return done.load(); }, 200ms));
+    slow.join();
+    done = false;
+    std::thread stuck([&] {
+        while (!release) std::this_thread::sleep_for(1ms);
+    });
+    CHECK(!amrtest::wait_for_reads([&] { return done.load(); }, 200ms));
+    release = true;
+    stuck.join();
+}
 
 TEST(audio_prefetch_requires_a_bounded_pack_bound_plan) {
     Fixture f;

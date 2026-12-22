@@ -26,6 +26,7 @@
 #include "vita/me_audio_bridge.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/scene_file.h"
+#include "read_progress.h"
 #include "test.h"
 
 using namespace amr;
@@ -913,10 +914,7 @@ TEST(me_audio_sp01_rooftop_registers_foley_without_inline_wave_reads) {
     CHECK_EQ(audio->mixer().stats().encoded_bytes, 0u);
     const size_t reserved = audio->mixer().encoded_bytes();
     CHECK(reserved > 0 && reserved <= AudioPrefetch::kMaxBankWarm);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (!audio->mixer().prefetch_finished() && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    CHECK(audio->mixer().prefetch_finished());
+    CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
     CHECK_EQ(audio->mixer().encoded_bytes(), reserved);
 
     // Play immediately from the completed plan, then check every remaining
@@ -1273,10 +1271,7 @@ TEST(me_audio_vap_chunk_cancellation_and_prefetch_accounting) {
     CHECK(!AudioPrefetch::start_bank(bank, {wave, wave}));
 
     auto finish = [](const auto& warm) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!warm->finished() && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        CHECK(warm->finished());
+        CHECK(amrtest::wait_for_reads([&] { return warm->finished(); }));
     };
     // Closing a later slot while the worker is busy must release exactly
     // that reservation. If the worker won the race, retry the pending case.
@@ -1389,10 +1384,7 @@ TEST(me_audio_flight_start_elevator_office_share_one_packed_bank) {
         CHECK(!audio.preload_priority_cues({"Flight.Missing"}, {foot}));
         CHECK_EQ(audio.mixer().encoded_bytes(), 0u);
         auto wait = [&] {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-            while (!audio.mixer().prefetch_finished() && std::chrono::steady_clock::now() < deadline)
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            CHECK(audio.mixer().prefetch_finished());
+            CHECK(amrtest::wait_for_reads([&] { return audio.mixer().prefetch_finished(); }));
             CHECK(audio.mixer().encoded_bytes() <= AudioPrefetch::kMaxBankWarm);
             CHECK_EQ(audio.stats().bank_fallback_reads, 0);
         };
