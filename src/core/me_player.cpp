@@ -14,6 +14,7 @@
 
 #include "actor_collision.h"
 #include "animtree.h"
+#include "audio_runtime.h"
 #include "kismet.h"
 #include "linker.h"
 #include "matinee.h"
@@ -770,7 +771,12 @@ void cutscene(Vm& vm, Frame& f, Object* controller, uint8_t* result) {
                     vm.fail(&f, "unexpected IsCutsceneSkippable result");
                 enabled = bool_get(fn->return_prop, args + fn->return_prop->offset);
             })) vm.fail(&f, "IsCutsceneSkippable failed");
-        if (enabled) value = w.kismet()->matinee()->skippable_cutscenes(Skip);
+        bool seeked = false;
+        if (enabled) value = w.kismet()->matinee()->skippable_cutscenes(Skip, &seeked);
+        // PC 0x011c3910 then fades every sound of the controller, so the dialogue that Kismet
+        // plays next to the cutscene ends with its subtitles. What the seek starts comes later.
+        if (seeked)
+            if (auto* audio = audio_instance(vm)) audio->stop_controller_sounds(controller, {}, .5f);
     }
     if (result) std::memcpy(result, &value, sizeof value);
 }

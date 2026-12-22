@@ -3629,6 +3629,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         }
         previous = vertex_emission;
     };
+    auto character_cull = [&](uint32_t material_flags) {
+#ifdef ME_VITA
+        return draws_inner_faces(material_flags) ? SCE_GXM_CULL_NONE : SCE_GXM_CULL_CW;
+#else
+        (void)material_flags;
+        return SCE_GXM_CULL_NONE;
+#endif
+    };
     auto material_tint = [&](const SceneMaterial* m, int slot, float tint[4]) {
         const float strength = m ? m->vision_amount(runner_vision_) : 0;
         const float exposure = m && (m->flags & kMaterialVertexLight) ? vertex_exposure_ : exposure_;
@@ -4002,6 +4010,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     size_t(section.material) < character_material_texture_.size())
                     slot = character_material_texture_[size_t(section.material)];
                 const float tint = slot >= 0 ? 1.0f : 0.55f;
+                sceGxmSetCullMode(context_, character_cull(flags));
                 bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
                 set_character_uniforms(wvp, character_light_);
                 set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
@@ -4037,6 +4046,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                         size_t(section.material) < part.material_texture.size())
                         slot = part.material_texture[size_t(section.material)];
                     const float tint = slot >= 0 ? 1.0f : 0.55f;
+                    sceGxmSetCullMode(context_, character_cull(flags));
                     bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
                     set_character_uniforms(wvp, character_light_);
                     set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
@@ -4097,11 +4107,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #ifdef ME_VITA
                     if (flags & (kMeAircraftGlass | kMeRotorPan | kMeRotorSpin)) {
                         if (bind_aircraft_surface(flags, slot, wvp, camera)) {
-                            if (!(flags & kAliceTwoSided)) sceGxmSetCullMode(context_, SCE_GXM_CULL_CW);
+                            sceGxmSetCullMode(context_, character_cull(flags));
                             sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                                        nm.indices + section.first_index, section.index_count);
                             ++draw_calls_;
-                            if (!(flags & kAliceTwoSided)) sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
                         }
                         sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
                         continue;
@@ -4119,6 +4128,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #endif
                     {
                         const bool masked = flags & kAliceMasked;
+                        sceGxmSetCullMode(context_, character_cull(flags));
                         bind_material_fragment(char_light_ ? 2 : 0, masked, translucent ? 1 : 0);
                         set_character_fragment(slot >= 0 ? 1.0f : 0.55f,
                                                slot >= 0 && npc_textures_[size_t(slot)].srgb, masked);
@@ -4129,9 +4139,6 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                         slot >= 0 ? &npc_textures_[size_t(slot)].gxm : &white_texture_);
                     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                                nm.indices + section.first_index, section.index_count);
-#ifdef ME_VITA
-                    if (shadow) sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
-#endif
                     ++draw_calls_;
                 }
             }

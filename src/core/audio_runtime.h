@@ -465,6 +465,9 @@ public:
                                Object* track = nullptr);
     void stop_director_cue(uint32_t instance);
     void stop_group(Name group, float fade_seconds);
+    // TdPlayerController.StopSounds (PC 0x11c3470): only what is attached to the controller.
+    // Sounds of other actors, ambients, music and Matinee tracks go on. None means every group.
+    void stop_controller_sounds(Object* controller, Name group, float fade_seconds);
     Object* create_component(Object* actor, Object* cue, bool play, bool use_location,
                              const Vec3* location);
     Object* pooled_component(Object* actor, Object* cue, const Vec3* location);

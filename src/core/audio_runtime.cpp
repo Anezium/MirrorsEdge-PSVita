@@ -3248,6 +3248,19 @@ void AudioRuntime::stop_group(Name group, float fade_seconds) {
     }
 }
 
+void AudioRuntime::stop_controller_sounds(Object* controller, Name group, float fade_seconds) {
+    std::vector<uint32_t> ids;
+    for (const auto& [id, b] : bindings_) {
+        // A Kismet sound without a target plays on the controller.
+        if (b.owner ? b.owner != controller : !b.sound_action) continue;
+        if (group.none() || names().make(b.sound_class) == group) ids.push_back(id);
+    }
+    for (auto id : ids) {
+        if (fade_seconds > 0) mixer_.fade(id, fade_seconds, 0);
+        else mixer_.stop(id);
+    }
+}
+
 void AudioRuntime::stop_director_cue(uint32_t instance) {
     if (!instance || !bindings_.count(instance)) return;
     mixer_.stop(instance);

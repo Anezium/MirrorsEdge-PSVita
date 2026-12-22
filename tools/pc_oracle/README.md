@@ -90,6 +90,11 @@ The basic ops are described at the top of `tapes/sp00_stairs.tape`. The others:
 | `watch <package prefix>` | Logs trigger counts, movers and level objects of these packages, and all bots, when they change (`W <frame> ...`) |
 | `phys <label> count ax ay az` | Calls `performPhysics` alone |
 | `shot <name> x y z yaw pitch ticks` | Holds the camera there (radians) and saves `<name>.bmp` next to the trace; needs `--mode d3d` |
+| `look - pitch` | Holds this view pitch (radians) over the ticks that follow; `-9` lets go |
+| `snap <name>` | Saves the next frame as `<name>.bmp` while the pawn goes on; needs `--mode d3d` |
+
+During `shot` and `look` the log has a `camera` line per tick: the eye, the eye less the pawn, the view
+rotation, the field of view and the move.
 
 While the frame of a shot is drawn, the log also gets the constants and the
 exposure of the tone mapping pass, and how often each named sampler was bound
