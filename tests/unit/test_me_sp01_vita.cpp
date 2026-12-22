@@ -12,6 +12,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <vector>
 
@@ -3548,6 +3549,137 @@ bool flight_data(const char*& data, const char*& stage) {
 }
 
 }  // namespace
+
+namespace {
+
+// A spawn point whose policeman does not rise by 43 units on the PC.
+struct SpawnRise { float x, y, rise; };
+
+struct SpawnPoint { Vec3 at; float rise; };
+
+// The actions that make policemen in the loaded levels, with their points.
+std::vector<std::pair<Object*, std::vector<Object*>>> policeman_factories(World& w) {
+    std::vector<std::pair<Object*, std::vector<Object*>>> out;
+    auto* ai = w.linker().find_class("TdGame.TdActorFactoryAI");
+    const auto count = [](const apt::Value& list) { return list.as<ScriptArray>(PropKind::Array).num; };
+    for (auto* action : w.linker().objects()) {
+        if (!action || action->export_index < 0 || !action->cls ||
+            !action->cls->find_prop(names().make("SpawnPoints")) || action->path().find("Default__") != std::string::npos)
+            continue;
+        auto* factory = apt::property(action, "Factory").object();
+        if (!factory || !factory->is_a(ai)) continue;
+        std::set<Object*> points;
+        const auto links = apt::property(action, "VariableLinks");
+        for (int i = 0; i < count(links); ++i) {
+            const auto link = links.element(i);
+            if (names().str(link.field("PropertyName").as<Name>(PropKind::Name)) != "SpawnPoints") continue;
+            const auto variables = link.field("LinkedVariables");
+            for (int k = 0; k < count(variables); ++k) {
+                auto* variable = variables.element(k).object();
+                if (!variable) continue;
+                points.insert(apt::property(variable, "ObjValue").object());
+                const auto list = apt::property(variable, "ObjList");
+                for (int n = 0; n < count(list); ++n) points.insert(list.element(n).object());
+            }
+        }
+        points.erase(nullptr);
+        out.emplace_back(action, std::vector<Object*>(points.begin(), points.end()));
+    }
+    return out;
+}
+
+// Every spawn point of the policemen against UWorld::FindSpot of the PC game,
+// asked at the same checkpoint. Returns the points.
+std::vector<SpawnPoint> check_spawn_points(World& w, size_t expected, const std::vector<SpawnRise>& others) {
+    auto* policeman = w.linker().find_class("TdGame.TdBotPawn")->cdo;
+    std::set<Object*> nodes;
+    for (const auto& factory : policeman_factories(w)) nodes.insert(factory.second.begin(), factory.second.end());
+    std::vector<SpawnPoint> out;
+    std::set<std::tuple<float, float, float>> places;
+    for (auto* node : nodes) {
+        const auto from = w.get_vec(node, "Location");
+        float rise = 43;
+        for (const auto& other : others)
+            if (std::abs(other.x - from.x) < 1 && std::abs(other.y - from.y) < 1) rise = other.rise;
+        auto to = from;
+        CHECK(actor_test_spot(w, policeman, to));
+        if (std::abs(to.z - from.z - rise) > .01f || to.x != from.x || to.y != from.y)
+            std::printf("    %s: rises %.3f, PC %.3f\n", node->path().c_str(), double(to.z - from.z), double(rise));
+        CHECK(std::abs(to.z - from.z - rise) <= .01f && to.x == from.x && to.y == from.y);
+        places.insert({from.x, from.y, from.z});
+        out.push_back({from, rise});
+    }
+    CHECK_EQ(places.size(), expected);
+    return out;
+}
+
+void check_zone_spawn_points(const char* point, size_t expected, const std::vector<SpawnRise>& others) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    Sp01VitaSession session;
+    flight_at(session, data, stage, point);
+    for (int i = 0; i < 20; ++i) idle_tick(session, i);
+    check_spawn_points(session.story().scene.world, expected, others);
+}
+
+}  // namespace
+
+// A path node is at the height of the scout, 43 units too low for a policeman.
+// UWorld::SpawnActor (PC 00c15774) puts him on the floor.
+TEST(me_flight_spawn_points_of_the_office_are_at_the_pc_height) {
+    check_zone_spawn_points("Office_AfterCS", 21u,
+        {{6128, 6024, 0}, {7176, 7656, 0}, {7176, 7112, 0}, {7176, 7352, 0}});
+}
+
+TEST(me_flight_spawn_points_after_the_office_are_at_the_pc_height) {
+    check_zone_spawn_points("After_Office", 21u, {{8408, 48557, 0}, {8448, 48434, 0}, {8477, 48487, 0}});
+}
+
+TEST(me_flight_spawn_points_of_the_solar_panels_are_at_the_pc_height) {
+    check_zone_spawn_points("Chase_SolarPanels", 16u, {{8408, 48557, 47}, {8448, 48434, 47}, {8477, 48487, 47},
+        {1590, 1604, 0}, {1386, 1478, 0}, {1559, 1441, 0}, {1421, 1627, 0}});
+}
+
+TEST(me_flight_spawn_points_of_plaza_are_at_the_pc_height) {
+    check_zone_spawn_points("Plaza", 18u, {{11704, 67744, 0}, {11696, 67520, 0}, {11696, 67352, 0}});
+}
+
+TEST(me_flight_officers_of_the_avenue_are_born_on_the_floor) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Elev_R1-St1");
+    auto& w = session.story().scene.world;
+    for (int i = 0; i < 20; ++i) idle_tick(session, i);
+    const auto points = check_spawn_points(w, 26u,
+        {{-4480, 56159, 0}, {11704, 67744, 0}, {11696, 67520, 0}, {11696, 67352, 0}});
+
+    std::set<Object*> known;
+    for (const auto& pair : w.kismet()->spawned()) known.insert(pair.pawn);
+    size_t born = 0;
+    for (const auto& factory : policeman_factories(w)) {
+        CHECK(w.kismet()->activate_input(factory.first, 0));
+        for (int i = 0; i < 110; ++i) {
+            idle_tick(session, i);
+            for (const auto& pair : w.kismet()->spawned()) {
+                if (!w.is_live(pair.pawn) || !known.insert(pair.pawn).second) continue;
+                const auto at = w.get_vec(pair.pawn, "Location");
+                const SpawnPoint* from = nullptr;
+                for (const auto& point : points)
+                    if (std::abs(point.at.x - at.x) < 1 && std::abs(point.at.y - at.y) < 1) from = &point;
+                CHECK(from != nullptr);
+                if (!from) continue;
+                // His first tick may already lower him to the floor.
+                const float above = at.z - from->at.z - from->rise;
+                if (above < -1 || above > .01f)
+                    std::printf("    %s: born %.3f from the PC height\n", factory.first->path().c_str(), double(above));
+                CHECK(above >= -1 && above <= .01f);
+                ++born;
+            }
+        }
+    }
+    CHECK_EQ(born, 25u);
+}
 
 // The shotgun is in the package of one zone. Its mesh must come with that zone,
 // go with it, and hang on the hand of the officer as in the PC game.
