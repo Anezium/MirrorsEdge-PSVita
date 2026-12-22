@@ -3081,15 +3081,16 @@ constexpr LedgeCase ledges[] = {
     {"Chase_SoftLanding", {7441.0f, 38042.4f, 3747.2f}, 0, LedgePush::Right, false},
 };
 
-// Hangs her at the ledge, then jumps with the stick held, as a player does. With two presses the
-// second one comes while the first transfer is still under way.
-LedgeRun ledge_run(Sp01VitaSession& session, const LedgeCase& at, Vec3 stand, int presses) {
-    auto& w = session.story().scene.world;
-    auto* pc = w.local_player()->controller();
-    auto* pawn = w.get_object(pc, "Pawn");
-    const auto place = [&] { return w.get_vec(pawn, "Location"); };
-    const auto state = [&] { return int(w.get_byte(pawn, "MovementState")); };
-    const auto tick = [&](int count, uint32_t buttons = 0, uint8_t lx = 128, uint8_t ly = 128) {
+// Puts her at a place and plays the pad from there.
+struct LedgeStage {
+    Sp01VitaSession& session;
+    World& w = session.story().scene.world;
+    Object* pc = w.local_player()->controller();
+    Object* pawn = w.get_object(pc, "Pawn");
+
+    Vec3 place() { return w.get_vec(pawn, "Location"); }
+    int state() { return int(w.get_byte(pawn, "MovementState")); }
+    void tick(int count, uint32_t buttons = 0, uint8_t lx = 128, uint8_t ly = 128) {
         for (int i = 0; i < count; ++i) {
             PadSample pad{};
             pad.dt = 1.f / 30;
@@ -3098,9 +3099,9 @@ LedgeRun ledge_run(Sp01VitaSession& session, const LedgeCase& at, Vec3 stand, in
             pad.ly = ly;
             if (!session.tick_pad(pad)) throw std::runtime_error("game stopped");
         }
-    };
-    const auto put = [&](Vec3 to) {
-        const Rot3 rot{0, at.yaw, 0};
+    }
+    void put(Vec3 to, int yaw) {
+        const Rot3 rot{0, yaw, 0};
         for (auto* actor : {pawn, pc}) w.set_rot(actor, "Rotation", rot);
         w.set_rot(pawn, "DesiredRotation", rot);
         pawn_set_slide_base(w, pawn, nullptr, {0, 0, 1});
@@ -3109,10 +3110,25 @@ LedgeRun ledge_run(Sp01VitaSession& session, const LedgeCase& at, Vec3 stand, in
         w.set_vec(pawn, "Velocity", {});
         w.set_vec(pawn, "Acceleration", {});
         w.set_float(pawn, "EnterFallingHeight", to.z);
+    }
+    // A longer press would tuck her legs in the air.
+    void let_go() {
+        if (state() == 3) tick(1, MeL2), tick(5);
+    }
+};
+
+// Hangs her at the ledge, then jumps with the stick held, as a player does. With two presses the
+// second one comes while the first transfer is still under way.
+LedgeRun ledge_run(Sp01VitaSession& session, const LedgeCase& at, Vec3 stand, int presses) {
+    LedgeStage stage{session};
+    const auto place = [&] { return stage.place(); };
+    const auto state = [&] { return stage.state(); };
+    const auto tick = [&](int count, uint32_t buttons = 0, uint8_t lx = 128, uint8_t ly = 128) {
+        stage.tick(count, buttons, lx, ly);
     };
+    const auto put = [&](Vec3 to) { stage.put(to, at.yaw); };
     LedgeRun run;
-    // Let go of the ledge of the case before. A longer press would tuck her legs in the air.
-    if (state() == 3) tick(1, MeL2), tick(5);
+    stage.let_go();  // of the ledge of the case before
     for (int i = 0; i < 5 && (!i || state() != 1); ++i) put(stand), tick(60);
     put({at.hang.x, at.hang.y, at.hang.z + 20});
     tick(45);
@@ -3137,6 +3153,49 @@ LedgeRun ledge_run(Sp01VitaSession& session, const LedgeCase& at, Vec3 stand, in
         watch();
     }
     return run;
+}
+
+// Two walls of the vent have a beam inside, under the ledge: a volume at x 3505.8, solid BSP at
+// x 4097.3. The search for a ledge starts in it. PC 41238 goes past to the ledge on top.
+TEST(me_flight_wall_beams_are_not_ledges) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage_dir = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage_dir) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    struct Case {
+        const char* checkpoint;
+        Vec3 from;
+        bool climb;     // a jump at the wall, or a fall along it
+        float z;        // the PC game's height at the end, hanging or on the floor
+    };
+    constexpr Case cases[] = {
+        {"After_Office", {3505.8f, 1900.f, 12813.15f}, true, 13091.7f},
+        {"After_Office", {3505.8f, 1850.f, 12813.15f}, true, 13091.7f},
+        {"After_Office", {3505.8f, 2065.3f, 13000.2f}, false, 12813.15f},
+        {"After_Office", {3505.8f, 2065.3f, 13040.2f}, false, 12813.15f},
+        {"Office_AfterCS", {4097.3f, 1900.f, 12893.45f}, true, 13059.7f},
+    };
+    std::unique_ptr<Sp01VitaSession> session;
+    std::string checkpoint;
+    for (const auto& at : cases) {
+        if (checkpoint != at.checkpoint) {
+            session = std::make_unique<Sp01VitaSession>();
+            flight_at(*session, data, stage_dir, checkpoint = at.checkpoint);
+            for (int i = 0; i < 60; ++i) idle_tick(*session, i);
+        }
+        LedgeStage stage{*session};
+        stage.let_go();
+        stage.put(at.from, 16384);
+        if (at.climb) stage.tick(25);
+        bool hung = false;
+        for (int i = 0; i < 60 && !hung; ++i) {
+            if (at.climb) stage.tick(1, i >= 4 && i < 16 ? MeL1 : 0, 128, 0);
+            else stage.tick(1);
+            hung = stage.state() == 3;
+        }
+        std::printf("    %s x %.1f from %.2f: %s at %.2f, PC %.2f\n", at.checkpoint, double(at.from.x),
+                    double(at.from.z), hung ? "hangs" : "stands", double(stage.place().z), double(at.z));
+        CHECK_EQ(hung, at.climb);
+        CHECK_NEAR(stage.place().z, at.z, .3f);
+    }
 }
 
 TEST(me_flight_ledge_transfers) {

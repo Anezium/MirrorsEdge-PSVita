@@ -70,8 +70,8 @@ Not a performance change. Not measured.
 
 ## Limits and reuse
 - The arrival to the right is .1 further from the wall than on the PC, as are other hangs at walls with that facing.
-- From a jump or a fall, our Faith also holds a lower lip of the same walls (z 12980.2 and 12995.7), where the PC
-  goes on to the upper one. That is another rule, not changed here.
+- From a jump or a fall, our Faith also held a lower lip of the same walls (z 12980.2 and 12995.7), where the PC
+  goes on to the upper one. That was another rule: see rule-ray-starts-in-solid.md.
 - A route recorded with the old search leaves the vent at another place. The route of the automatic
   player has to change with it.
 - The ladder side is covered by the tests of the prologue, not by a new PC recording.

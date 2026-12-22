@@ -667,6 +667,114 @@ TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
     component->cls = nullptr;
 }
 
+// PC FKConvexElem::LineCheck (0x00dd2000) and UModel::LineCheck (0x00f0c3b0): a ray that starts
+// inside a volume or in solid BSP touches at time 0. The way out is not a contact.
+TEST(level_collision_ray_that_starts_in_a_volume_or_in_solid_bsp_touches_at_once) {
+    Linker linker;
+    amrtest::PkgBuilder pkg;
+    const int core = pkg.import("Core", "Package", 0, "Core");
+    const int object = pkg.import("Core", "Class", core, "Object");
+    for (const char* name : {"Volume", "BrushComponent", "Level", "PairComponent"}) pkg.add_export(object, 0, 0, name);
+    File source, cache;
+    source.write(pkg.build());
+    std::string error;
+    linker.add_package(Package::load_file(source.path, &error));
+    CHECK(linker.link());
+    const auto* package = linker.packages()[0].get();
+    auto* volume = linker.resolve(package, 1);
+    auto* brush = linker.resolve(package, 2);
+    auto* level = linker.resolve(package, 3);
+    auto* pair = linker.resolve(package, 4);
+
+    // Blocks of 20 units: a volume at x 0, one volume of two blocks at x 40 and 80, solid BSP at x 100.
+    alc3::Cook cook;
+    cook.meshes.resize(2);
+    CollisionGeometry flat, packed;
+    const auto block = [&](float x, Object* component, int mesh) {
+        for (int axis = 0; axis < 3; ++axis)
+            for (float side : {-10.f, 10.f}) {
+                Vec3 q[4];
+                const float u[] = {-10, 10, 10, -10}, w[] = {-10, -10, 10, 10};
+                for (int i = 0; i < 4; ++i) {
+                    float at[3];
+                    at[axis] = side;
+                    at[(axis + 1) % 3] = u[side > 0 ? i : 3 - i];
+                    at[(axis + 2) % 3] = w[side > 0 ? i : 3 - i];
+                    q[i] = {at[0] + x, at[1], at[2]};
+                }
+                for (int i = 1; i < 3; ++i) {
+                    flat.add_triangle(q[0], q[i], q[i + 1], component ? volume : level, component,
+                                      component ? CollisionSource::Brush : CollisionSource::Bsp, true, true);
+                    if (component) cook.meshes[mesh].push_back({{q[0], q[i], q[i + 1]}, CollisionSource::Brush});
+                }
+            }
+    };
+    block(0, brush, 0);
+    block(40, pair, 1);
+    block(80, pair, 1);
+    block(100, nullptr, 0);
+    const float identity[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+    for (uint32_t mesh : {0u, 1u}) {
+        alc3::Placement placement{mesh * 12, 12 + mesh * 12, mesh, {}, {1, 1, 1}};
+        std::copy(std::begin(identity), std::end(identity), std::begin(placement.matrix));
+        cook.placements.push_back(placement);
+    }
+    flat.finalize();
+    const std::vector<std::string> sources{package->name()};
+    CHECK(flat.save_level_instanced(cache.path, linker, key, sources, &error, &cook));
+    CHECK(packed.load_level_cooked(cache.path, linker, key, sources, &error, 3));
+    CHECK_EQ(packed.triangle_count(), 48u);
+
+    // The builder emits console packages. Only Mirror's Edge has this rule proven.
+    auto& summary = const_cast<PackageSummary&>(package->summary());
+    const auto console = summary;
+    for (float x : {0.f, 100.f}) {
+        const bool bsp = x > 0;
+        const auto ray = [&](float from, float to, const LineTraceQuery* query = nullptr) {
+            return packed.line_trace({x + 1, 2, from}, {x + 1, 2, to}, {}, nullptr, -2.f, false,
+                                     SweepContact::Any, nullptr, query);
+        };
+        CHECK_NEAR(ray(5, -35).time, .375f, 1e-5f);
+        summary.version = 536;
+        summary.licensee = 43;
+        for (float to : {-35.f, 35.f}) {
+            const auto inside = ray(5, to);
+            CHECK(inside.hit);
+            CHECK_EQ(inside.time, 0.f);
+            CHECK_NEAR(inside.location.z, 5.f, 1e-5f);
+            CHECK_NEAR(inside.normal.z, to < 0 ? 1.f : -1.f, 1e-5f);
+            CHECK(inside.source == (bsp ? CollisionSource::Bsp : CollisionSource::Brush));
+            CHECK(inside.actor == (bsp ? level : volume));
+            std::vector<CollisionHit> hits;
+            LineTraceQuery query;
+            query.hits = &hits;
+            CHECK_EQ(ray(5, to, &query).time, 0.f);
+            CHECK_EQ(hits.size(), 1u);
+            if (hits.size() == 1) CHECK_EQ(hits[0].time, 0.f);
+        }
+        // Only the volume is known to hold a ray that also ends inside.
+        CHECK_EQ(ray(5, -5).hit, !bsp);
+        // From outside the face is the contact, and a ray through the whole block enters first.
+        CHECK_NEAR(ray(30, 0).time, 2.f / 3, 1e-5f);
+        CHECK_NEAR(ray(30, -30).time, 1.f / 3, 1e-5f);
+        CHECK_NEAR(ray(30, -30).normal.z, 1.f, 1e-5f);
+        CHECK(!ray(30, 12).hit);
+        // On the face: inward it touches there.
+        CHECK_EQ(ray(10, -30).time, 0.f);
+        CHECK_NEAR(ray(10, -30).normal.z, 1.f, 1e-5f);
+        // A box keeps its own rule.
+        const auto me_box = packed.line_trace({x, 0, 30}, {x, 0, -30}, {1, 1, 1});
+        CHECK_NEAR(me_box.time, 19.f / 60, 1e-5f);
+        summary = console;
+    }
+    // The hollow of a volume that is not convex is outside it.
+    summary.version = 536;
+    summary.licensee = 43;
+    CHECK(!packed.line_trace({60, 2, 5}, {60, 2, -35}).hit);
+    CHECK_NEAR(packed.line_trace({60, 2, 5}, {100, 2, 5}).time, .25f, 1e-5f);
+    summary = console;
+}
+
 TEST(alc3_short_sweeps_preserve_rank_and_read_live_filters) {
     Linker linker;
     LevelCollisionWorld world;
