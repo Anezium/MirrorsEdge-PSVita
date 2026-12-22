@@ -250,7 +250,8 @@ claimed pool bytes and heap use. At exit stream_tick lists busy ticks with the w
 whole simulation time and streaming time. Match them to stream slice rows for the records
 processed per phase. A phase nested in a larger timer must not be added again.
 
-The trial uses the positive setting to enable slicing. The console targets the remainder of
+The trial uses the positive setting to enable slicing. The initial allowance of 512
+records is independent of the renderer's video memory limit. The console targets the remainder of
 33.333 ms after the preceding tick's non-streaming work and a 3 ms reserve, clamped to 1 to
 18 ms. It converts the target to 512 through 8192 records using measured streaming time.
 Empty polls do not train the estimate. The allowance can double in one tick. This is a soft

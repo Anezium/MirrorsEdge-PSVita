@@ -459,10 +459,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         characters_ms = (now_us() - character_start) / 1000.;
         const auto free_video = stream_memory(streamed ? "before_pools" : "zone_ready");
         if (streamed) {
-            const auto budget = levels::level_video_limit(std::max(0, free_video),
+            const auto video_limit = levels::level_video_limit(std::max(0, free_video),
                 options.limit_video ? 80 * levels::MiB : UINT32_MAX);
-            log_line(log, "stream_budget video=%u phy_lights=%u", unsigned(budget), options.phy_lights);
-            if (!renderer.open_levels(options.level_pack, budget, options.phy_lights)) {
+            log_line(log, "stream_budget video=%u phy_lights=%u", unsigned(video_limit), options.phy_lights);
+            if (!renderer.open_levels(options.level_pack, video_limit, options.phy_lights)) {
                 log_line(log, "stream open failed: %s", renderer.error());
                 return 1;
             }
