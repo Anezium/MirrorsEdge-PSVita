@@ -6,6 +6,7 @@ Each folder holds the console logs, named <route>.log, or <route>~<n>.log for
 more passes of the same route, whose median counts. Exit code 1 means the new
 build is slower, uses more memory, skipped an actor or missed a route. Exit code 2 is an input error. A single slow run may be noise: run the
 route again before calling it a regression, and keep the reason either way.
+A line of KNOWN is printed with its reason and is not red.
 """
 import argparse
 import re
@@ -21,6 +22,11 @@ MEASURES = {
     "heap": (rb"heap_used=(\d+)", False, .02, "bytes"),
 }
 BAD = (rb"SP01 cast not drawn: .*", rb".*VM error:.*", rb".*renderer failed.*", rb".*exception:.*")
+# The gaps that are accepted for now, each with its reason. The whole line must be equal.
+KNOWN = {
+    "SP01 cast not drawn: WP_FNMinimi.SK_FNMinimi TdSharedContent.TdWeapon_Machinegun_FNMinimi: no cooked weapon":
+        "the gun of the helicopter gunner would cost 1.87 MB in every zone; it waits for a memory figure of the console",
+}
 
 
 def read(path):
@@ -30,7 +36,9 @@ def read(path):
         found = [float(x) for x in re.findall(pattern, data, re.M)]
         # The peak for memory, else the first scene: a zone swap adds a second one.
         out[name] = (max(found) if name == "heap" else found[0]) if found else None
-    out["bad"] = [m.decode("utf-8", "replace").strip() for p in BAD for m in re.findall(p, data)]
+    found = [m.decode("utf-8", "replace").strip() for p in BAD for m in re.findall(p, data)]
+    out["bad"] = [line for line in found if line not in KNOWN]
+    out["known"] = [line for line in found if line in KNOWN]
     return out
 
 
@@ -43,11 +51,17 @@ def routes(folder):
             passes.setdefault(path.stem.partition("~")[0], []).append(run)
     out = {}
     for route, runs in passes.items():
-        out[route] = {"bad": [b for run in runs for b in run["bad"]], "passes": len(runs)}
+        out[route] = {"bad": [b for run in runs for b in run["bad"]],
+                      "known": sorted({k for run in runs for k in run["known"]}), "passes": len(runs)}
         for name in MEASURES:
             values = [run[name] for run in runs if run[name] is not None]
             out[route][name] = statistics.median(values) if values else None
     return out
+
+
+def known(new):
+    """The report of the accepted gaps in a result of routes()."""
+    return [f"KNOWN {route}: {line} ({KNOWN[line]})" for route, run in new.items() for line in run["known"]]
 
 
 def check(reference, new):
@@ -62,7 +76,7 @@ def check(reference, new):
         r, more = compare(route, old, new[route])
         red += r
         lines += more
-    return red, lines
+    return red, lines + known(new)
 
 
 def compare(route, old, new):

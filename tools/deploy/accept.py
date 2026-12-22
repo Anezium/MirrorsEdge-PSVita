@@ -51,6 +51,7 @@ def accept(config, logs, first=None):
     elif first:
         red, result["first"] = [], first
         red = [f"{route}: {bad}" for route, run in new.items() for bad in run["bad"]]
+        print("\n".join(perf_check.known(new)))
     else:
         raise Refused("no accepted release to compare with; use --first REASON once")
     if red:
