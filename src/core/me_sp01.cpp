@@ -1619,7 +1619,12 @@ bool Session::drop_levels(const Levels& levels, std::string& error) {
             return false;
         }
     }
+    // One collection for the whole batch, as in the original.
+    auto groups = unload_groups();
+    groups.push_back(levels);
+    streaming->set_unload_groups(std::move(groups));
     streaming->tick(0);
+    streaming->set_unload_groups(unload_groups());
     // A field-bearing package can remain pinned even after release.
     // Never link the arriving set against a partially unloaded world.
     for (const auto& level : levels) {
@@ -1693,13 +1698,7 @@ bool Session::reload_script_levels(std::string& error) {
     if (!kept.empty()) boot_log(runtime_.data_root, "script levels kept:" + kept);
     if (levels.empty()) return true;
     const auto start = activation_clock();
-    // One collection for the whole batch, as in the original.
-    auto groups = unload_groups();
-    groups.push_back(levels);
-    streaming->set_unload_groups(std::move(groups));
-    const bool dropped = drop_levels(levels, error);
-    streaming->set_unload_groups(unload_groups());
-    if (!dropped) return false;
+    if (!drop_levels(levels, error)) return false;
     const auto unloaded = activation_clock();
     scene.world.kismet()->forget_spent_touches(levels);
     if (!load_levels(levels, error)) return false;
