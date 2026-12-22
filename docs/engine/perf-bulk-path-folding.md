@@ -2,8 +2,8 @@
 title: Append whole object names before folding path keys
 kind: perf
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [001b1cf2]
 files: [src/core/linker.cpp]
 games: [Mirror's Edge]
 ---
@@ -23,4 +23,8 @@ The same 64-component walk, separators, invalid-name rules and ASCII folding app
 The staged replays matched the graph, script and actor digests at all 15 membership ticks. The linker and streaming tests exercise nested paths, duplicate names, reloads and path-table compaction.
 
 ## Gain
+Host measurements follow. Vita performance remains unmeasured.
 At the Avenue arrival Callgrind counted 146,841,702 instructions in lowered_path before and 103,669,518 after. Registering exports fell from 217,702,230 to 174,639,069 instructions.
+
+## Limits and reuse
+Apply only where the path index uses the same ASCII folding rules. Keep the existing name table and suffix conversion.

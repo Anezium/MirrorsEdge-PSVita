@@ -2,8 +2,8 @@
 title: Cache fields needing destruction for the duration of a collection
 kind: perf
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [3b838225]
 files: [src/core/linker.cpp]
 games: [Mirror's Edge]
 ---
@@ -23,4 +23,8 @@ The predicate is the same prop_requires_destroy used by struct_destroy. prop_des
 The three staged replays produced matching graph, VM dispatch and actor digests at all 15 ticks. Slots and free-list order are part of the graph digest.
 
 ## Gain
+Host measurements follow. Vita performance remains unmeasured.
 On the same R1 drop, Callgrind measured 403,391,009 instructions in collect_unloaded_packages before and 382,388,833 after. This is a 5.2% instruction reduction. Shared-host median GC time rose from 2197 to 2575 ms in two sets of three runs under concurrent builds. There is no demonstrated wall-time gain.
+
+## Limits and reuse
+Use this only for buffers freed immediately. Keep full destruction for reusable buffers and partial resets.

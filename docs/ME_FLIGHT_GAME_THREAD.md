@@ -52,3 +52,44 @@ Runtime receivers with identical class and name share a callback label.
 The host test assertions and the input sequences remain unchanged.
 Two baseline captures matched. Corrupting any one of the three digests in
 a replay capture independently made the comparison return failure.
+
+## Results
+
+Callgrind on the same staged R1 departure and Avenue arrival, in millions
+of inclusive instructions, rounded to the nearest million.
+
+| Variant | Departure | Arrival | Both | Specific change |
+|---|---:|---:|---:|---|
+| Baseline | 2182 | 1972 | 4154 | field_split 1422, linker GC 404, StreamInstancer::ensure 1054, lowered_path 147 |
+| 26b2c836 | 1453 | 1969 | 3422 | field_split 692 |
+| 3b838225 | 1431 | 1970 | 3401 | collect_unloaded_packages 403 to 382 |
+| 87ebf9f3 | 1430 | 1763 | 3193 | StreamInstancer::ensure 1051 to 844 |
+| 001b1cf2 | 1432 | 1720 | 3151 | lowered_path 147 to 104 |
+
+The combined instruction count fell 24.1%, equivalent to a factor of 1.32
+by that measure. The target was 5. The largest saving came from excluding
+scalar data while validating detach. The three metadata traversals are still
+necessary with this approach. Bytecode validation still accounts for about
+241 million instructions. On arrival, component tag parsing and retries
+under parse_list cost about 630 million and retaining animations about
+293 million, including compression. They remain synchronous.
+
+| Three runs, total ms over all 15 ticks | Unload | GC | Instantiate | Link | Whole ticks |
+|---|---:|---:|---:|---:|---:|
+| Baseline | 2296 | 2100 | 1529 | 643 | 7531 |
+| Reference layouts | 1924 | 2197 | 1573 | 549 | 6885 |
+| Class destructors | 2171 | 2575 | 1586 | 573 | 8171 |
+| Default copies | 1037 | 1005 | 721 | 584 | 3920 |
+| Bulk path folding | 880 | 798 | 746 | 288 | 3087 |
+
+The machine was much quieter by the last two variants. These independent
+medians exaggerate the improvement, especially between GC and default
+copies. A second comparison alternated original and final binaries on
+only the nine-tick zone replay. For the two ticks profiled above,
+the three original sums were 821, 1443 and 1482 ms, and the final sums
+were 943, 1039 and 1092 ms. The two distributions overlap. All versions
+matched the baseline digests. Deliberately losing packed boolean defaults
+failed the staged collision identity check during setup.
+
+None of this bounds the game thread's longest slice. There is still a full
+departure or arrival in one game update. No device gain has been measured.

@@ -2,8 +2,8 @@
 title: Reuse reference layouts when validating metadata for partial detach
 kind: perf
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [26b2c836]
 files: [src/core/linker.cpp, src/core/props.cpp, src/core/props.h]
 games: [Mirror's Edge]
 ---
@@ -23,4 +23,8 @@ The cache holds offsets and array strides. Each walk rereads the current pointer
 The recursive array fixture checks the targets before and after mutations. Disabling visit failed both checks. All 15 staged checkpoints matched the baseline graph, dispatch and actor digests.
 
 ## Gain
+Host measurements follow. Vita performance remains unmeasured.
 Callgrind on the R1 departure found 1,421,754,005 instructions in field_split before and 691,910,363 after. Three staged runs gave median exclusive unload totals of 2296.4 and 1923.5 ms on a shared host.
+
+## Limits and reuse
+The walk still validates bytecode and follows every reachable dependency. Reuse the layout only while metadata is stable.
