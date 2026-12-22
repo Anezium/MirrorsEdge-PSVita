@@ -44,6 +44,11 @@ public:
         return active;
     }
 
+    // For a test on the console: the big arrays act as if the heap had no hole.
+    static void refuse_heap() {
+        hooks().heap = [](size_t bytes) -> void* { return bytes < kPhycontAlign ? heap_alloc(bytes) : nullptr; };
+    }
+
     static void* allocate(size_t bytes, SceneFallback fallback) {
         const auto& use = hooks();
         if (void* p = use.heap(bytes)) return p;
