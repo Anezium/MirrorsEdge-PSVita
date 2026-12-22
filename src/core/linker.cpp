@@ -1586,8 +1586,9 @@ bool detach_error(std::string* error, const std::string& why) {
     return false;
 }
 
-// What plays in a level is not metadata, wherever a default points to it.
-// It is cleaned like every survivor, so nothing behind it is required.
+// What plays in a level is not metadata, wherever a default points to it, and
+// neither are its parts. It is cleaned like every survivor, so nothing behind
+// it is required.
 struct Playing {
     const Class* actor, *level, *sequence, *world;
     explicit Playing(const Linker& lk)
@@ -1595,12 +1596,16 @@ struct Playing {
           sequence(lk.find_class("Engine.SequenceObject")), world(lk.find_class("Engine.World")) {}
     bool operator()(const Object* o) const {
         if (!o->id) return true;
-        if (o->kind != ObjKind::Object || (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) ||
-            !(o->is_a(actor) || o->is_a(level) || o->is_a(sequence) || o->is_a(world))) return false;
+        if (o->kind != ObjKind::Object) return false;
         // Sequence templates beneath a CDO need not have archetype flags.
-        const auto* owner = o->outer;
-        while (owner && !(owner->flags & RF_ClassDefaultObject)) owner = owner->outer;
-        return !owner;
+        bool plays = false;
+        for (; o; o = o->outer) {
+            if (o->flags & RF_ClassDefaultObject) return false;
+            if (plays) continue;
+            if (o->flags & RF_ArchetypeObject) return false;
+            plays = o->is_a(actor) || o->is_a(level) || o->is_a(sequence) || o->is_a(world);
+        }
+        return plays;
     }
 };
 
@@ -1615,6 +1620,7 @@ struct Linker::MetadataWalk {
     std::vector<uint8_t> packages;   // by link slot: has a required object that is no field
     std::unordered_map<const Package*, Edge> playing;  // found in a level, and from where
     std::string error;
+    bool unsure = false;             // near walk: an object it did not follow may be required
     bool requires(const Object* o) const { return o->is_field() || state[o->id] == kRequired; }
 };
 
@@ -1629,6 +1635,8 @@ Linker::MetadataRoots Linker::metadata_roots(const PackageLinks& links) const {
     for (Object* o : links.exports) {
         if (!o) continue;
         if (o->is_field()) {
+            ++roots.fields;
+            if (!o->parsed && !roots.unparsed) roots.unparsed = o;
             if (visit_metadata(*this, o, layout, add)) continue;
             roots.error = "invalid metadata bytecode: " + o->path();
             break;
@@ -1650,12 +1658,143 @@ void Linker::index_code(const std::vector<std::string>& levels) {
         auto& link = links_[i];
         if (link.permanent || std::find(levels.begin(), levels.end(), packages_[i]->name()) != levels.end()) continue;
         link.code = metadata_roots(link);
-        link.permanent = true;
+        link.code_read = link.permanent = true;
+    }
+}
+
+const Linker::MetadataRoots& Linker::code_roots(size_t index) const {
+    const auto& link = links_[index];
+    if (!link.code_read) {
+        link.code = metadata_roots(link);
+        link.code_read = true;
+    } else if (collector_ == Collector::Check && !link.permanent) {
+        const auto now = metadata_roots(link);
+        if (now.error != link.code.error || now.fields != link.code.fields ||
+            std::unordered_set<Object*>(now.objects.begin(), now.objects.end()) !=
+                std::unordered_set<Object*>(link.code.objects.begin(), link.code.objects.end()))
+            throw std::logic_error("ME_GC=check: the code of " + packages_[index]->name() + " names other objects");
+    }
+    return link.code;
+}
+
+// The walk, kept to the packages in `near`. A path into one of them starts at
+// a root of its own or comes through an object of another package, and every
+// such object is a holder. A class default or a field among the holders is
+// required, what plays is not. Any other makes the answer unsure.
+std::shared_ptr<const Linker::MetadataWalk> Linker::walk_near(const std::vector<uint8_t>& near) const {
+    ++stats_.near_walks;
+    auto walk = std::make_shared<MetadataWalk>();
+    walk->state.resize(objects_.size());
+    walk->packages.resize(packages_.size());
+    const Playing plays(*this);
+    ReferenceCleaner layouts;
+    std::vector<Object*> work;
+    const Object* from = nullptr;
+    const auto home = [](const Object* o) {
+        while (o && !o->id) o = o->outer;
+        return o ? o->package : nullptr;
+    };
+    const auto is_near = [&](const Package* p) { return p && near[p->link_slot_]; };
+    const auto pin = [&](Object* o, const Package* package) {
+        if (o->id && walk->state[o->id]) return;
+        if (plays(o)) {
+            if (o->id) walk->state[o->id] = MetadataWalk::kPlaying;
+            walk->playing.try_emplace(package, MetadataWalk::Edge{from, o});
+            return;
+        }
+        walk->state[o->id] = MetadataWalk::kRequired;
+        work.push_back(o);
+    };
+    // Which other packages the pins may hold: too many here cost a second
+    // look in field_split and change nothing.
+    for (size_t i = 0; i < packages_.size(); ++i)
+        walk->packages[i] = links_[i].has_defaults && !links_[i].has_fields;
+    bool root = false;
+    const Package* owner = nullptr;
+    const ReferenceCleaner::Visitor held = [&](Object* o) {
+        if (!o || o->is_field() || !(o->lifetime & kMayLeave)) return;
+        const Package* package = home(o);
+        if (!package || package == owner) return;
+        if (!is_near(package)) walk->packages[package->link_slot_] |= !plays(o);
+        else if (root) pin(o, package);
+        else walk->unsure = true;
+    };
+    for (Object* o : holders_) {
+        if ((o->lifetime & kLeft) || plays(o)) continue;
+        owner = o->package;
+        if (is_near(owner)) continue;
+        root = o->is_field();
+        for (const auto* outer = o; !root && outer; outer = outer->outer)
+            root = (outer->flags & RF_ClassDefaultObject) != 0;
+        from = o;
+        if (!visit_metadata(*this, o, layouts, held)) walk->error = "invalid metadata bytecode: " + o->path();
+    }
+    from = nullptr;
+    for (size_t i = 0; i < packages_.size(); ++i) {
+        if (!near[i]) continue;
+        const auto& roots = code_roots(i);
+        for (auto* o : roots.objects)
+            if (const auto* package = home(o); is_near(package)) pin(o, package);
+        if (walk->error.empty()) walk->error = roots.error;
+    }
+    const ReferenceCleaner::Visitor inside = [&](Object* o) {
+        if (!o || o->is_field()) return;
+        if (const auto* package = home(o); is_near(package)) pin(o, package);
+        else if (package && (o->lifetime & kMayLeave)) walk->packages[package->link_slot_] |= !plays(o);
+    };
+    while (!work.empty() && walk->error.empty()) {
+        Object* o = work.back();
+        work.pop_back();
+        from = o;
+        visit_metadata(*this, o, layouts, inside);
+    }
+    return walk;
+}
+
+// What metadata requires of one package. Looks near it first, then in every
+// package that can leave, and only then everywhere.
+std::shared_ptr<const Linker::MetadataWalk> Linker::walk_for(size_t index) const {
+    if (shared_walk_ && (shared_index_ == SIZE_MAX || shared_index_ == index)) return shared_walk_;
+    std::shared_ptr<const MetadataWalk> walk;
+    if (uses_index()) {
+        std::vector<uint8_t> near(packages_.size());
+        size_t reach = index;
+        near[index] = 1;
+        // The second question of a plan gets the answer for all the others.
+        if (!shared_walk_) walk = walk_near(near);
+        if (!walk || walk->unsure) {
+            reach = SIZE_MAX;
+            for (size_t i = 0; i < packages_.size(); ++i) near[i] = links_[i].may_leave;
+            if (near[index]) walk = walk_near(near);
+        }
+        if (walk && walk->unsure) walk = nullptr;
+        if (walk && collector_ == Collector::Check) compare_walks(*walk, near);
+        if (walk && shared_preflights_) {
+            shared_walk_ = walk;
+            shared_index_ = reach;
+        }
+    }
+    return walk ? walk : walk_metadata();
+}
+
+void Linker::compare_walks(const MetadataWalk& walk, const std::vector<uint8_t>& near) const {
+    const auto all = walk_metadata();
+    auto differs = [&](const std::string& what) {
+        throw std::logic_error("ME_GC=check: the walk near a level differs from the full one: " + what);
+    };
+    if (walk.error != all->error) differs(walk.error + " / " + all->error);
+    for (size_t i = 0; i < packages_.size(); ++i) {
+        if (all->packages[i] && !walk.packages[i] && !near[i] && links_[i].may_leave && !links_[i].has_fields)
+            differs("holds " + packages_[i]->name());
+        if (!near[i]) continue;
+        if (walk.playing.count(packages_[i].get()) != all->playing.count(packages_[i].get()))
+            differs("plays in " + packages_[i]->name());
+        for (const Object* o : links_[i].exports)
+            if (o && walk.requires(o) != all->requires(o)) differs(o->path());
     }
 }
 
 std::shared_ptr<const Linker::MetadataWalk> Linker::walk_metadata() const {
-    if (shared_walk_) return shared_walk_;
     ++stats_.metadata_walks;
     auto walk = std::make_shared<MetadataWalk>();
     walk->state.resize(objects_.size());
@@ -1677,10 +1816,8 @@ std::shared_ptr<const Linker::MetadataWalk> Linker::walk_metadata() const {
         if (o->package) walk->packages[o->package->link_slot_] = 1;
         work.push_back(o);
     };
-    for (const auto& link : links_) {
-        MetadataRoots now;
-        if (!link.permanent) now = metadata_roots(link);
-        const auto& roots = link.permanent ? link.code : now;
+    for (size_t i = 0; i < links_.size(); ++i) {
+        const auto& roots = code_roots(i);
         for (auto* o : roots.objects) pin(o);
         if (walk->error.empty()) walk->error = roots.error;
     }
@@ -1692,7 +1829,10 @@ std::shared_ptr<const Linker::MetadataWalk> Linker::walk_metadata() const {
         const auto* code = o->cls ? o->cls->package : nullptr;
         visit_metadata(*this, o, code && links_[code->link_slot_].permanent ? code_layouts_ : layouts, pin);
     }
-    if (shared_preflights_) shared_walk_ = walk;
+    if (shared_preflights_) {
+        shared_walk_ = walk;
+        shared_index_ = SIZE_MAX;
+    }
     return walk;
 }
 
@@ -1701,19 +1841,15 @@ std::shared_ptr<const Linker::MetadataWalk> Linker::detach_walk(size_t index, si
                                                                 std::string* error) const {
     ArrivalZone zone(ArrivalPhase::Detach);
     const auto& package = *packages_[index];
-    size_t count = 0;
     auto refuse = [&](const std::string& why) {
         detach_error(error, why);
         return nullptr;
     };
-    for (const auto* o : links_[index].exports) {
-        if (!o || !o->is_field()) continue;
-        ++count;
-        if (!o->parsed) return refuse("unparsed field: " + o->path());
-    }
-    if (fields) *fields = count;
-    if (!count) return refuse("no field exports: " + package.name());
-    auto walk = walk_metadata();
+    const auto& code = code_roots(index);
+    if (fields) *fields = code.fields;
+    if (code.unparsed) return refuse("unparsed field: " + code.unparsed->path());
+    if (!code.fields) return refuse("no field exports: " + package.name());
+    auto walk = walk_for(index);
     if (!walk->error.empty()) return refuse(walk->error);
     if (const auto it = walk->playing.find(&package); it != walk->playing.end())
         return refuse("unsafe metadata reference from " +
@@ -2123,6 +2259,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
         for (Object* o : link.imports) note_import(pi, o);
     }
     link.detached = false;
+    link.code_read = false;
     // Only repair holes. Existing imports can deliberately point at a
     // different forced copy with its own configured defaults.
     for (size_t p = 0; p < packages_.size(); ++p) {

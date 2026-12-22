@@ -101,7 +101,8 @@ struct LinkStats {
     int imports = 0;
     int imports_unresolved = 0;
     int imports_synthesized = 0;   // native-only engine objects given placeholders
-    mutable uint32_t metadata_walks = 0;
+    mutable uint32_t metadata_walks = 0;  // over the code of every package
+    mutable uint32_t near_walks = 0;      // over that of the packages that can leave
     int fields_parsed = 0;
     int fields_failed = 0;         // body did not parse or did not end at SerialSize
     int functions = 0;
@@ -365,6 +366,8 @@ private:
     struct MetadataRoots {
         std::vector<Object*> objects;
         std::string error;  // bytecode that cannot be read
+        size_t fields = 0;
+        const Object* unparsed = nullptr;
     };
     struct MetadataWalk;
     struct PackageLinks {
@@ -378,16 +381,21 @@ private:
         bool has_defaults = false;        // exports a class default
         bool detached = false;
         bool metadata_dependency = false;
-        bool permanent = false;           // index_code() read it into `code`
+        bool permanent = false;           // stays for the session, see index_code()
         uint64_t source_receipt = 0;
-        MetadataRoots code;
+        mutable bool code_read = false;   // into `code`
+        mutable MetadataRoots code;
     };
 
     bool open_particle_image(const Package& package, PackageLinks& links, std::string* error);
     uint32_t allocate_object_id(Object* object);
     bool omit_particle_export(PackageLinks& links, size_t index);
     MetadataRoots metadata_roots(const PackageLinks& links) const;
+    const MetadataRoots& code_roots(size_t package) const;
     std::shared_ptr<const MetadataWalk> walk_metadata() const;
+    std::shared_ptr<const MetadataWalk> walk_near(const std::vector<uint8_t>& near) const;
+    std::shared_ptr<const MetadataWalk> walk_for(size_t package) const;
+    void compare_walks(const MetadataWalk& walk, const std::vector<uint8_t>& near) const;
     std::shared_ptr<const MetadataWalk> detach_walk(size_t package, size_t* fields, std::string* error) const;
     bool field_split(size_t package, FieldDetach& split, std::unordered_set<Package*>* dependencies,
                      std::string* error) const;
@@ -469,6 +477,7 @@ private:
     uint64_t binding_revision_ = 0;
     int shared_preflights_ = 0;
     mutable std::shared_ptr<const MetadataWalk> shared_walk_;
+    mutable size_t shared_index_ = 0;           // the package it is about, SIZE_MAX: all
     mutable ReferenceCleaner code_layouts_;     // of classes that stay
     std::vector<Object*> placeholders_;         // what packages import and none exports
     // Export relationships are fixed between link/unload passes. Cache the
