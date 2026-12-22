@@ -40,7 +40,9 @@ struct Sp01SkinBatch {
 };
 
 // Retain the current scene while a streaming exchange is incomplete.
-int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current);
+// The zone to draw. `active` is the last checkpoint, which the chapters after SP01b use.
+int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current,
+                          const campaign::Checkpoint* active = nullptr);
 
 // Direct boot remains opt-in via live.flag in each chapter's stage.
 bool chapter_live_flag_present(const std::string& root, const std::string& chapter);
@@ -55,7 +57,7 @@ struct Sp01VitaOptions {
     std::string language = "FRA";
     bool hud = true;
     std::string chapter = "SP01a";
-    bool continue_to_flight = false;
+    bool continue_to_next = false;
 };
 
 enum class Sp01RenderZone { Zone0, Zone2 };
@@ -358,7 +360,7 @@ private:
     const campaign::ChapterSpec* chapter_ = nullptr;
     bool edge() const { return !chapter_ || chapter_->id == "SP01a"; }
     int active_zone_ = 0;
-    bool continue_to_flight_ = false;
+    bool continue_to_next_ = false;
     std::string zone_root(int zone) const;
     void prepare_chapter_content();
     bool started_ = false;

@@ -158,7 +158,14 @@ TEST(me_save_hud_flight_and_q14_profile) {
     CHECK(load_me_profile(root.path, loaded, error));
     check_same_profile(profile, loaded);
     CHECK(read_bytes(path + ".bak") == legacy);
-    loaded.current_chapter = MeChapter(3);
+    for (size_t i = 0; i < std::size(kMeChapterIds); ++i) {
+        loaded.current_chapter = MeChapter(i);
+        MeChapter found{};
+        CHECK(me_chapter_for_id(me_chapter_id(loaded.current_chapter), found) && found == loaded.current_chapter);
+        CHECK(save_me_profile(root.path, loaded, error) && load_me_profile(root.path, profile, error));
+        CHECK(profile.current_chapter == loaded.current_chapter);
+    }
+    loaded.current_chapter = MeChapter(std::size(kMeChapterIds));
     CHECK(!save_me_profile(root.path, loaded, error));
 }
 
@@ -188,13 +195,26 @@ TEST(me_save_hud_flight_menu_installation) {
     CHECK_EQ(bars, 5);
     CHECK(bottom < 448); // SP00 summary and checkpoint start at 448 and 464.
     for (int i = 0; i < 3; ++i) hud.press(MeHudKey::Down);
-    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartSP01b);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartChapter);
+    CHECK(hud.chosen_chapter() == MeChapter::SP01b);
+    // One row for all chapters, changed with Left and Right; it opens on the saved one.
+    profile.current_chapter = MeChapter::SP02;
+    hud.main_menu(true, {MeChapter::SP01b, MeChapter::SP02});
+    CHECK_EQ(hud.state().items.size(), 5u);
+    CHECK(hud.state().items[3] == "< Chapitre 2 : Jacknife >");
+    for (int i = 0; i < 3; ++i) hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartChapter && hud.chosen_chapter() == MeChapter::SP02);
+    CHECK(hud.press(MeHudKey::Right) == MeHudAction::None && hud.chosen_chapter() == MeChapter::SP01b);
+    CHECK(hud.state().items[3] == "< Chapitre 1 : Flight >" && hud.state().selection == 3);
+    hud.press(MeHudKey::Left);
+    CHECK(hud.chosen_chapter() == MeChapter::SP02);
+    profile.current_chapter = MeChapter::SP00;
     hud.main_menu(true, false);
     CHECK(hud.state().items == original);
     hud.bind_profile(nullptr);
     hud.main_menu(false, true);
     hud.press(MeHudKey::Down);
-    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartSP01b);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartChapter);
 }
 
 TEST(me_save_corruption_uses_backup_then_defaults) {

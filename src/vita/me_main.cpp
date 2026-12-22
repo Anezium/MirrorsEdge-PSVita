@@ -127,14 +127,27 @@ bool read_views(FILE* file, amr::vita::SceneAppOptions& options) {
     return valid;
 }
 
-bool story_stage_present(const char* scene) {
-    SceIoStat st{};
-    const std::string path = std::string(root) + scene;
-    return sceIoGetstat(path.c_str(), &st) == 0;
+// The story chapters on the card, in story order. The prologue has its own folder names.
+std::vector<amr::MeChapter> installed_chapters() {
+    std::vector<amr::MeChapter> out;
+    for (size_t i = 1; i < std::size(amr::kMeChapterIds); ++i) {
+        const auto chapter = amr::MeChapter(i);
+        const auto* spec = amr::campaign::chapter_for_id(amr::me_chapter_id(chapter));
+        if (!spec) continue;
+        const auto stage = chapter == amr::MeChapter::SP01 ? std::string("/sp01_z0/scene/")
+                         : "/" + amr::NameTable::lower(spec->id) + "/E0/scene/";
+        SceIoStat st{};
+        if (sceIoGetstat((root + stage + spec->persistent + ".vsc").c_str(), &st) == 0) out.push_back(chapter);
+    }
+    return out;
 }
 
-amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, bool sp01_available,
-                                  bool flight_available, amr::vita::LoadingFrame& loading) {
+bool has_chapter(const std::vector<amr::MeChapter>& chapters, amr::MeChapter chapter) {
+    return std::find(chapters.begin(), chapters.end(), chapter) != chapters.end();
+}
+
+amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std::vector<amr::MeChapter>& chapters,
+                                  amr::MeChapter& chosen_chapter, amr::vita::LoadingFrame& loading) {
     scene_log = file;
     if (!amr::vita::set_scene_sampling_mode(render_log)) {
         scene_log = nullptr;
@@ -157,14 +170,15 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, bool sp01
     amr::ConfigDb empty_db;
     amr::MeHud hud(empty_db, profile.language);
     hud.bind_profile(&profile, amr::kMeVitaSaveDir);
-    hud.main_menu(sp01_available, flight_available);
+    const bool prologue = has_chapter(chapters, amr::MeChapter::SP01);
+    hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()});
     hud_stream.stage(hud);
     renderer.wait_previous_frame();
     hud_stream.flush();
     renderer.me_hud = &hud_stream;
     report(file, "Title screen ready textured=" + std::to_string(int(hud_stream.textured_ui())) +
                  " batches=" + std::to_string(hud_stream.batch_count()) +
-                 " sp01=" + std::to_string(int(sp01_available)) +
+                 " sp01=" + std::to_string(int(prologue)) +
                  (hud_stream.ui_error().empty() ? "" : (" err=" + hud_stream.ui_error())));
 
     uint32_t previous_buttons = 0;
@@ -201,8 +215,9 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, bool sp01
         else if (nav & SCE_CTRL_LEFT) action = hud.press(amr::MeHudKey::Left);
         else if (nav & SCE_CTRL_RIGHT) action = hud.press(amr::MeHudKey::Right);
         if (action == amr::MeHudAction::Continue || action == amr::MeHudAction::StartSP00 ||
-            action == amr::MeHudAction::StartSP01 || action == amr::MeHudAction::StartSP01b) {
+            action == amr::MeHudAction::StartSP01 || action == amr::MeHudAction::StartChapter) {
             chosen = action;
+            if (action == amr::MeHudAction::StartChapter) chosen_chapter = hud.chosen_chapter();
             report(file, "Title screen selected action=" + std::to_string(int(chosen)));
             break;
         }
@@ -315,17 +330,24 @@ struct GeometryRead {
     }
 };
 
-bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, bool flight_available,
+bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
+                  const std::vector<amr::MeChapter>& chapters,
                   amr::MeHudAction* exit_action, amr::vita::LoadingFrame& loading,
                   bool resume, amr::vita::MePadReplay* replay) {
     SceneClocks clocks(file);
-    const bool flight = chapter == amr::MeChapter::SP01b;
+    // The prologue starts with a cutscene and has two scenes. The other chapters start at their
+    // default checkpoint and have a scene for each zone.
+    const bool prologue = chapter == amr::MeChapter::SP01;
     amr::vita::Sp01VitaSession session;
     amr::vita::Sp01VitaOptions boot;
     boot.root = root;
-    boot.chapter = flight ? "SP01b" : "SP01a";
-    boot.continue_to_flight = flight_available && !replay;
+    boot.chapter = amr::me_chapter_id(chapter);
     const auto& spec = *amr::campaign::chapter_for_id(boot.chapter);
+    amr::MeChapter following{};
+    const auto* next_spec = amr::campaign::chapter_for_map(spec.completion.map);
+    const bool continues = !replay && next_spec && amr::me_chapter_for_id(next_spec->id, following) &&
+                           has_chapter(chapters, following);
+    boot.continue_to_next = continues;
     report(file, "Booting " + spec.title);
     boot.language = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
     std::string why;
@@ -344,7 +366,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
     const auto checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
     // A prediction only. The session still decides which renderer to commit.
     const auto* restore = (checkpoint_replay || resume) ? spec.checkpoint(checkpoint) : nullptr;
-    const int predicted = restore && (flight || restore->zone == 2) ? int(restore->zone) : 0;
+    const int predicted = restore && (!prologue || restore->zone == 2) ? int(restore->zone) : 0;
     initial.start(file, session.zone_scene_path(predicted), true);
     if (!session.start(why)) {
         report(file, "SP01 start failed: " + why);
@@ -352,7 +374,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
     }
     if (auto* hud = session.hud()) {
         hud->bind_profile(&profile, replay ? "" : amr::kMeVitaSaveDir);
-        hud->set_chapter_id(flight ? "SP01b" : "SP01");
+        hud->set_chapter_id(prologue ? "SP01" : spec.id);
         hud->set_resume_only(false);
     }
     session.audio().set_master_volume(profile.audio_volume / 100.0f);
@@ -361,10 +383,10 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
         resume = true;
     }
     SceIoStat probe_stat{};
-    const bool pt2_probe = !flight && !resume && sceIoGetstat(AMR_VITA_DATA_ROOT "/sp01_z0/pt2_test.flag", &probe_stat) == 0;
+    const bool pt2_probe = prologue && !resume && sceIoGetstat(AMR_VITA_DATA_ROOT "/sp01_z0/pt2_test.flag", &probe_stat) == 0;
     // New games play the authored Edge_Start sequence. Legacy pad tapes
     // and the factory probe were recorded from the post-intro checkpoint.
-    const bool play_intro = !flight && (resume ? checkpoint == "Edge_Start" : !replay && !pt2_probe);
+    const bool play_intro = prologue && (resume ? checkpoint == "Edge_Start" : !replay && !pt2_probe);
     if (!play_intro && !session.advance_to_playable_start(why)) {
         report(file, "SP01 playable start failed: " + why);
         return false;
@@ -379,13 +401,13 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
         report(file, why);
         return false;
     }
-    // Flight and resumed stories already have a camera. Keep the first
+    // Resumed stories and the chapters after the prologue already have a camera. Keep the first
     // authored tick and live audio deferred until after scene upload.
     // The first presented view is refreshed after reading the pad.
     auto prime_view = [&] {
         amr::PadSample neutral;
         neutral.dt = 1.f / 60.f;
-        if (!flight && !resume && !play_intro && !session.tick_pad(neutral)) {
+        if (prologue && !resume && !play_intro && !session.tick_pad(neutral)) {
             report(file, "SP01 first tick failed");
             return false;
         }
@@ -460,13 +482,13 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
         if (rc != 0 || !zone_swap) break;
         if (const auto* destination = session.story().level_completed()) {
             *exit_action = amr::MeHudAction::QuitToMenu;
-            if (!replay && !flight && flight_available && destination->map == "Escape_p") {
-                profile.current_chapter = amr::MeChapter::SP01b;
+            if (continues && destination->map == next_spec->persistent) {
+                profile.current_chapter = following;
                 profile.last_checkpoint_name = destination->checkpoint;
                 profile.saved_pawn_pos = {};
                 if (!amr::save_me_profile(amr::kMeVitaSaveDir, profile, why))
-                    report(file, "Flight handoff save failed: " + why);
-                *exit_action = amr::MeHudAction::StartSP01b;
+                    report(file, next_spec->title + " handoff save failed: " + why);
+                *exit_action = amr::MeHudAction::StartChapter;
             }
             break;
         }
@@ -518,7 +540,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
             }
             first_view_pending = false;
         }
-        if (auto* hud = session.hud()) hud->set_chapter_id(flight ? "SP01b" : "SP01B");
+        if (auto* hud = session.hud()) hud->set_chapter_id(prologue ? "SP01B" : spec.id);
         options.scene_path = path;
         options.texture_dir = session.zone_texture_dir(zone);
         options.me_next_textures.clear();
@@ -704,25 +726,26 @@ int main() {
             log("ME video override: perf60.flag (960x544, 60 FPS cap)");
         }
     }
-    const bool sp01_available = story_stage_present("/sp01_z0/scene/Edge_p.vsc");
-    const bool flight_available = story_stage_present("/sp01b/E0/scene/Escape_p.vsc");
+    const auto chapters = installed_chapters();
     SceIoStat st{};
-    const bool direct_flight = flight_available && amr::vita::chapter_live_flag_present(root, "SP01b");
-    const bool direct_sp01 = amr::vita::sp01_live_flag_present(root);
+    // The last chapter with a live.flag starts at once.
+    auto chapter = amr::MeChapter::SP00;
+    for (const auto installed : chapters)
+        if (amr::vita::chapter_live_flag_present(root, amr::me_chapter_id(installed))) chapter = installed;
+    const bool direct_story = chapter != amr::MeChapter::SP00;
     const bool direct_sp00 = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &st) == 0;
     const bool direct_qual = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/qual.flag", &st) == 0;
 
-    enum class Target { Title, SP00Live, SP00Qual, SP01Live, Exit };
+    enum class Target { Title, SP00Live, SP00Qual, Story, Exit };
     // A replay is only considered on a direct live boot. Avoid any title,
     // settings or autosave side effects, including on malformed input.
     amr::vita::MePadReplay tape;
     amr::vita::MePadReplay* replay = nullptr;
-    if (direct_flight || direct_sp01 || direct_sp00) {
-        const char* path = direct_flight ? AMR_VITA_DATA_ROOT "/sp01b/qa.pad"
-                          : direct_sp01 ? AMR_VITA_DATA_ROOT "/sp01_z0/qa.pad"
-                                       : AMR_VITA_DATA_ROOT "/sp00/qa.pad";
-        if (sceIoGetstat(path, &st) == 0) {
-            if (!tape.load(path) || (!direct_sp01 && !direct_flight && !tape.checkpoint().empty())) {
+    if (direct_story || direct_sp00) {
+        const auto path = std::string(root) + "/" + (chapter == amr::MeChapter::SP01 ? "sp01_z0"
+                              : amr::NameTable::lower(amr::me_chapter_id(chapter))) + "/qa.pad";
+        if (sceIoGetstat(path.c_str(), &st) == 0) {
+            if (!tape.load(path.c_str()) || (!direct_story && !tape.checkpoint().empty())) {
                 log("ME invalid replay");
                 std::fclose(file);
                 return 1;
@@ -734,9 +757,8 @@ int main() {
             log("ME replay seed=" + std::to_string(tape.seed()) + " frames=" + std::to_string(tape.size()));
         }
     }
-    bool resume_sp01 = false;
-    auto chapter = direct_flight ? amr::MeChapter::SP01b : amr::MeChapter::SP01;
-    Target target = direct_sp01 || direct_flight ? Target::SP01Live
+    bool resume_story = false;
+    Target target = direct_story ? Target::Story
                   : direct_sp00 ? Target::SP00Live
                   : direct_qual ? Target::SP00Qual
                                 : Target::Title;
@@ -745,23 +767,22 @@ int main() {
     try {
         while (ok && target != Target::Exit) {
             if (target == Target::Title) {
-                const auto action = run_title_screen(file, profile, sp01_available, flight_available, loading);
+                const auto action = run_title_screen(file, profile, chapters, chapter, loading);
                 if (action == amr::MeHudAction::StartSP00) target = Target::SP00Live;
-                else if (action == amr::MeHudAction::StartSP01 && sp01_available) {
+                else if (action == amr::MeHudAction::StartSP01) {
                     chapter = amr::MeChapter::SP01;
-                    target = Target::SP01Live;
-                } else if (action == amr::MeHudAction::StartSP01b && flight_available) {
-                    chapter = amr::MeChapter::SP01b;
-                    target = Target::SP01Live;
+                    target = Target::Story;
+                } else if (action == amr::MeHudAction::StartChapter) {
+                    target = Target::Story;
                 } else if (action == amr::MeHudAction::Continue) {
                     chapter = profile.current_chapter;
-                    if ((chapter == amr::MeChapter::SP01 && !sp01_available) ||
-                        (chapter == amr::MeChapter::SP01b && !flight_available)) {
+                    resume_story = chapter != amr::MeChapter::SP00;
+                    if (resume_story && !has_chapter(chapters, chapter)) {
+                        resume_story = false;
                         report(file, "Story Continue unavailable: stage missing");
                         continue;
                     }
-                    resume_sp01 = chapter != amr::MeChapter::SP00;
-                    target = resume_sp01 ? Target::SP01Live : Target::SP00Live;
+                    target = resume_story ? Target::Story : Target::SP00Live;
                 } else {
                     target = Target::Exit;
                 }
@@ -778,10 +799,10 @@ int main() {
                 scene_log = nullptr;
             }
             amr::MeHudAction exit_action = amr::MeHudAction::None;
-            if (target == Target::SP01Live) {
+            if (target == Target::Story) {
                 log("SP01 live stick mode");
-                ok = render_story(file, profile, chapter, flight_available, &exit_action, loading, resume_sp01, replay);
-                resume_sp01 = false;
+                ok = render_story(file, profile, chapter, chapters, &exit_action, loading, resume_story, replay);
+                resume_story = false;
                 log(ok ? "SP01 renderer finished" : "SP01 renderer failed");
             } else if (target == Target::SP00Live) {
                 // Tutorial practice updates its own progress at pause and
@@ -796,10 +817,10 @@ int main() {
             }
             if (!ok || replay) break;
             if (exit_action == amr::MeHudAction::QuitToMenu) target = Target::Title;
-            else if (exit_action == amr::MeHudAction::StartSP01b && flight_available) {
-                chapter = amr::MeChapter::SP01b;
-                resume_sp01 = true;
-                target = Target::SP01Live;
+            else if (exit_action == amr::MeHudAction::StartChapter) {
+                chapter = profile.current_chapter;
+                resume_story = true;
+                target = Target::Story;
             } else if (exit_action == amr::MeHudAction::Restart) continue;
             else target = Target::Exit;
         }

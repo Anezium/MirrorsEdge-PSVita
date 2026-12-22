@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <string>
 
 namespace amr {
@@ -11,7 +12,20 @@ namespace amr {
 enum class MeHudLanguage : uint8_t { FRA = 0, INT = 1 };
 enum class MePerfMode : uint8_t { Performance60 = 0, Quality30 = 1 };
 enum class MeReticle : uint8_t { Off = 0, Dot = 1 };
-enum class MeChapter : uint8_t { SP00 = 0, SP01 = 1, SP01b = 2 };
+enum class MeChapter : uint8_t { SP00 = 0, SP01, SP01b, SP02, SP03, SP04, SP05, SP06, SP07, SP08, SP09 };
+
+// The ids of campaign::ChapterSpec, in the order of the enum.
+constexpr const char* kMeChapterIds[] = {"SP00", "SP01a", "SP01b", "SP02", "SP03", "SP04",
+                                         "SP05", "SP06", "SP07", "SP08", "SP09"};
+constexpr const char* me_chapter_id(MeChapter chapter) { return kMeChapterIds[size_t(chapter)]; }
+inline bool me_chapter_for_id(const std::string& id, MeChapter& out) {
+    for (size_t i = 0; i < std::size(kMeChapterIds); ++i)
+        if (id == kMeChapterIds[i]) {
+            out = MeChapter(i);
+            return true;
+        }
+    return false;
+}
 
 struct MePerfVideoMode {
     int width, height;

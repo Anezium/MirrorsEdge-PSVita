@@ -19,7 +19,7 @@ enum class MeHudMenu { None, Pause, Main, Objectives, Options, Complete };
 enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start, Select };
 enum class MeHudAction {
     None, Pause, Resume, LastCheckpoint, Restart, Language, QuitToMenu, StartSP00, StartSP01, Objectives,
-    Continue, Options, PerformanceMode, OptionChanged, StartSP01b
+    Continue, Options, PerformanceMode, OptionChanged, StartChapter
 };
 
 struct MeHudState {
@@ -81,6 +81,9 @@ public:
     void stop_subtitles();
     void tick(uint32_t elapsed_ms);
     void main_menu(bool sp01_available, bool flight_available = false);
+    // One row for the installed chapters after the prologue; Left and Right change it.
+    void main_menu(bool sp01_available, std::vector<MeChapter> chapters);
+    MeChapter chosen_chapter() const { return chapters_.at(chapter_); }
     // ActiveMovementChallenge is a script enum, not a completion counter.
     void tutorial_challenge_started(uint8_t challenge);
     void tutorial_move_changed(uint8_t challenge, uint8_t move);
@@ -130,7 +133,9 @@ private:
     MeHudState state_;
     Catalog catalogs_[2];
     std::string prompt_key_, subtitle_key_;
-    bool sp01_ = false, flight_ = false, caption_ = false;
+    bool sp01_ = false, caption_ = false;
+    std::vector<MeChapter> chapters_;
+    size_t chapter_ = 0;
     bool live_caption_ = false;
     uint32_t legacy_instance_ = 0;
     int legacy_leaf_ = -1;

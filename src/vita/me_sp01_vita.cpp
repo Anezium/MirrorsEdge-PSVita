@@ -1256,7 +1256,7 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
     stage_ = options.stage.empty() ? options.root + "/" + (edge() ? "sp01_z0" : NameTable::lower(chapter_->id))
                                    : options.stage;
     language_ = options.language;
-    continue_to_flight_ = options.continue_to_flight;
+    continue_to_next_ = options.continue_to_next;
     active_zone_ = 0;
     zone_mover_bindings_ = zone_resolved_movers_ = 0;
     try {
@@ -1494,10 +1494,12 @@ bool Sp01VitaSession::leaving_first_zone() const {
 
 int Sp01VitaSession::target_zone_index() const {
     if (!started_ || !story_ || !story_->streaming) return active_zone_;
-    return committed_render_zone(*chapter_, story_->streaming->state(), active_zone_);
+    return committed_render_zone(*chapter_, story_->streaming->state(), active_zone_,
+                                 chapter_->checkpoint(story_->active_checkpoint()));
 }
 
-int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current) {
+int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current,
+                          const campaign::Checkpoint* active) {
     if (chapter.id == "SP01a") {
         if (current != 0) return current;
         size_t pt2 = 0;
@@ -1518,22 +1520,43 @@ int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingS
         if (level.pending) return current;
         if (level.loaded) ++loaded;
     }
+    const auto resident = [&](const campaign::Levels& zone) {
+        return std::all_of(zone.begin() + 1, zone.end(), [&](const auto& s) { return state.is_loaded(s); });
+    };
+    if (chapter.id != "SP01b") {
+        // A story played without a cold restore keeps levels of the zones before, and loads the
+        // next zone while the last one is still in view. So stay in a zone while all of it is in
+        // memory, unless a zone that contains it is too, or the player reached a later checkpoint.
+        const auto later = [&](const campaign::Checkpoint& cp) {
+            return int(cp.zone) == current && cp.order > active->order;
+        };
+        if (active && int(active->zone) != current && resident(chapter.zones[active->zone]) &&
+            std::none_of(chapter.checkpoints.begin(), chapter.checkpoints.end(), later))
+            current = int(active->zone);
+        const auto& drawn = chapter.zones[current];
+        const bool stays = resident(drawn);
+        int best = stays ? current : -1;
+        for (size_t i = 0; i < chapter.zones.size(); ++i) {
+            const auto& zone = chapter.zones[i];
+            if (zone.size() <= (best < 0 ? 0 : chapter.zones[best].size()) || !resident(zone)) continue;
+            if (!stays || std::all_of(drawn.begin(), drawn.end(), [&](const auto& level) {
+                    return std::find(zone.begin(), zone.end(), level) != zone.end(); }))
+                best = int(i);
+        }
+        return best < 0 ? current : best;
+    }
     for (size_t i = 0; i < chapter.zones.size(); ++i) {
         const auto& zone = chapter.zones[i];
         size_t expected = zone.size();
-        if (chapter.id == "SP01b") {
-            if ((i == 2 || i == 3) && state.is_loaded("Escape_Intro-Off_Aud")) ++expected;
-            if (i == 3 && state.is_loaded("Escape_Off_LW")) ++expected;
-        }
-        if (expected != loaded) continue;
-        if (std::all_of(zone.begin() + 1, zone.end(), [&](const auto& s) { return state.is_loaded(s); }))
-            return int(i);
+        if ((i == 2 || i == 3) && state.is_loaded("Escape_Intro-Off_Aud")) ++expected;
+        if (i == 3 && state.is_loaded("Escape_Off_LW")) ++expected;
+        if (expected == loaded && resident(zone)) return int(i);
     }
     return current;
 }
 
 bool Sp01VitaSession::chapter_transition_pending() const {
-    return story_ && (!edge() || continue_to_flight_) && story_->level_completed();
+    return story_ && (!edge() || continue_to_next_) && story_->level_completed();
 }
 
 bool Sp01VitaSession::pending_zone_swap() const {

@@ -2,6 +2,7 @@
 
 #include "me_ui_pack.h"
 #include "audio_runtime.h"
+#include "me_campaign.h"
 #include "kismet.h"
 
 #include <algorithm>
@@ -440,12 +441,19 @@ void MeHud::refresh_menu() {
         state_.items.push_back("[SELECT] " + labels[Resume]);
         state_.selection = int(state_.items.size()) - 1;
     } else if (state_.menu == MeHudMenu::Main) {
-        const char* flight = fr ? "Chapitre 1 : Flight" : "Chapter 1: Flight";
+        std::string chapter;
+        if (!chapters_.empty()) {
+            const auto id = std::string(me_chapter_id(chosen_chapter()));
+            const auto* spec = campaign::chapter_for_id(id);
+            chapter = (fr ? "Chapitre " : "Chapter ") + std::string(1, id[3]) + (fr ? " : " : ": ") +
+                      (spec ? spec->title : id);
+            if (chapters_.size() > 1) chapter = "< " + chapter + " >";
+        }
         if (!profile_) {
             state_.title = labels[Main];
             add("SP00  " + labels[Training], MeHudAction::StartSP00);
             if (sp01_) add("SP01  " + labels[Prologue], MeHudAction::StartSP01);
-            if (flight_) add(flight, MeHudAction::StartSP01b);
+            if (!chapters_.empty()) add(chapter, MeHudAction::StartChapter);
             return;
         }
         state_.title = "MIRROR'S EDGE";
@@ -454,7 +462,7 @@ void MeHud::refresh_menu() {
         if (profile_->sp00_completed) sp00 += " [OK]";
         add(sp00, MeHudAction::StartSP00);
         if (sp01_) add("SP01 - Prologue", MeHudAction::StartSP01);
-        if (flight_) add(flight, MeHudAction::StartSP01b);
+        if (!chapters_.empty()) add(chapter, MeHudAction::StartChapter);
         add("Options", MeHudAction::Options);
     } else if (state_.menu == MeHudMenu::Options) {
         state_.title = "OPTIONS";
@@ -544,7 +552,14 @@ void MeHud::chapter_complete(MeChapter chapter) {
 }
 
 void MeHud::main_menu(bool sp01_available, bool flight_available) {
-    flight_ = flight_available;
+    main_menu(sp01_available, flight_available ? std::vector<MeChapter>{MeChapter::SP01b} : std::vector<MeChapter>{});
+}
+
+void MeHud::main_menu(bool sp01_available, std::vector<MeChapter> chapters) {
+    chapters_ = std::move(chapters);
+    chapter_ = 0;
+    for (size_t i = 0; profile_ && i < chapters_.size(); ++i)
+        if (chapters_[i] == profile_->current_chapter) chapter_ = i;
     enter_game();
     sp01_ = sp01_available;
     state_.menu = MeHudMenu::Main;
@@ -694,8 +709,14 @@ MeHudAction MeHud::press(MeHudKey key) {
         return Action::None;
     }
     if (state_.menu == MeHudMenu::Main) {
-        if (key != Key::Cross || row >= int(menu_actions_.size())) return Action::None;
+        if (row >= int(menu_actions_.size())) return Action::None;
         const auto action = menu_actions_[row];
+        if (action == Action::StartChapter && (key == Key::Left || key == Key::Right)) {
+            const size_t n = chapters_.size();
+            chapter_ = (chapter_ + (key == Key::Left ? n - 1 : 1)) % n;
+            refresh_menu();
+        }
+        if (key != Key::Cross) return Action::None;
         if (action == Action::Options) enter_options();
         return action;
     }

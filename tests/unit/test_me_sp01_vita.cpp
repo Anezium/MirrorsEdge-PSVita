@@ -381,6 +381,31 @@ TEST(me_sp01_vita_chapter_paths) {
     CHECK_EQ(committed_render_zone(flight, office, 0), 2);
     office.add_level("Escape_Intro", "", true);
     CHECK_EQ(committed_render_zone(flight, office, 0), 0);
+
+    // Any other chapter: every zone is found from every other one, also when a level stays behind.
+    const auto& storm = *campaign::chapter_for_id("SP02");
+    for (size_t zone = 0; zone < storm.zones.size(); ++zone) {
+        for (int current = 0; current < int(storm.zones.size()); ++current) {
+            StreamingState state;
+            for (const auto& level : storm.zones[zone])
+                if (level != storm.persistent) state.add_level(level, level, true);
+            CHECK_EQ(committed_render_zone(storm, state, current), int(zone));
+            state.add_level("Stormdrain_SL01_Mus", "", true);
+            CHECK_EQ(committed_render_zone(storm, state, current), int(zone));
+        }
+    }
+    // The next zone loads while the last one is still there: wait for the first unload or the checkpoint.
+    StreamingState change;
+    for (const size_t zone : {3u, 5u})
+        for (const auto& level : storm.zones[zone])
+            if (level != storm.persistent && !change.is_loaded(level)) change.add_level(level, level, true);
+    CHECK_EQ(committed_render_zone(storm, change, 3), 3);
+    CHECK_EQ(committed_render_zone(storm, change, 3, storm.checkpoint("Gate1")), 3);
+    CHECK_EQ(committed_render_zone(storm, change, 3, storm.checkpoint("Waterfall")), 5);
+    CHECK_EQ(committed_render_zone(storm, change, 5, storm.checkpoint("Gate1")), 5);
+    StreamingState partial;
+    partial.add_level("Stormdrain_Std", "", true);
+    CHECK_EQ(committed_render_zone(storm, partial, 4), 4);
     CHECK(session.zone_scene_path(2) == stage + "/E2/scene/Escape_p.vsc");
     CHECK(session.zone_scene_path(-1).empty() && session.zone_scene_path(9).empty());
     CHECK(session.zone_audio_dir(0) == stage + "/audio/FRA");
@@ -1506,7 +1531,7 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
         const bool skip = hz == 40;
         Sp01VitaSession session;
         Sp01VitaOptions options;
-        options.continue_to_flight = hz != 30;
+        options.continue_to_next = hz != 30;
         options.root = data;
         options.stage = stage;
         options.language = "FRA";
@@ -1619,8 +1644,8 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
         CHECK_EQ(complete, 1);
         CHECK(story.level_completed() && story.level_completed()->map == "Escape_p" &&
               story.level_completed()->checkpoint == "Start");
-        CHECK(session.chapter_transition_pending() == options.continue_to_flight);
-        CHECK(session.pending_zone_swap() == options.continue_to_flight);
+        CHECK(session.chapter_transition_pending() == options.continue_to_next);
+        CHECK(session.pending_zone_swap() == options.continue_to_next);
         CHECK(session.hud()->state().menu == MeHudMenu::Complete);
         CHECK(frame < (skip ? 28 : 69) * hz);
         CHECK_NEAR(w.get_vec(pawn, "Location").z, 5119.57f, 1.f);
