@@ -3,7 +3,7 @@ title: How animation keys are packed and played
 kind: format
 scope: engine
 status: host-proven
-commits: [8d202d24, 1bbce7ac]
+commits: [8d202d24, 1bbce7ac, 80f56061]
 files: [src/core/anim.cpp, src/core/anim.h, src/core/anim_sampling.h, src/core/me_matinee.cpp]
 games: [Alice, Mirror's Edge]
 ---
