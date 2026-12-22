@@ -61,3 +61,29 @@ material fixes of `me/fix-flight-materials`. 73 of 139 surfaces were red, 56 of
 
 The last row is not a fault of the doors: the lift is open in the capture and shut in the scene. It is .299 since moving
 meshes follow the mean of a cheap light environment.
+
+## A camera that moves
+
+A still camera at full detail cannot show a fault that comes and goes. `me_path_view` follows a path through the cooked
+scenes with what the console would draw at each step: the same vertices, draw list, levels of detail, index uploads,
+mips and 8-bit blending. It compares every step with full detail and, when a capture has the name of the camera, with
+the PC game.
+
+    me_path_view --scenes <chapter dir> --cameras path.tsv --report out.tsv \
+      [--captures <private dir>] [--pictures <dir>] [--threads 6] \
+      [--data <game data> --plain <dir with <zone>/plain> --chapter SP01b]
+
+* `path.tsv` has the columns of `flight_office.tsv`: zone, name, x, y, z, yaw, pitch, field of view, exposure,
+  exponent. Put the rows in the order of the walk, about 25 units apart: the levels of detail depend on the steps
+  before.
+* With `--data` the picture goes through the grade of the volume at the camera. Use it for every comparison with the
+  PC, above all in E6 and E7.
+* `--pictures` writes what the console shows (`ours`), full detail (`full`), the light alone (`light`), and beams with
+  the exact depth (`depth`).
+
+The report has one row for each surface whose hue differs by more than .06 on 40 pixels: camera, `full` or `pc`, draw,
+material, light map, levels with their pixels, both colours, both lights and the worst place. The row `added` tells how
+far the pixels under additive light are from the PC, and how far measured rooms are from the depth.
+
+Exit code 1 means a level of detail changed a colour. Differences from the PC never fail the run: a surface in another
+place, a sign or a screen that is not cooked, bloom and blur count as well.
