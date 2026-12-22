@@ -3,7 +3,7 @@ title: Compose physics bones on demand for projectile traces
 kind: perf
 scope: engine
 status: host-proven
-commits: [HEAD]
+commits: [2349d8bd]
 files: [src/core/actor_collision.cpp, src/core/animtree.cpp, src/core/animtree.h, tools/me_pad_bench.cpp]
 games: [Mirror's Edge]
 ---
@@ -56,7 +56,7 @@ time columns from code, native and root. Compare the proof prefix .draws and
 .trace files with cmp and check every frame hash. Check .props against the
 previous commit. Run amr_unit_tests me_sp01_patrol_disarm_fire_and_drop
 with Edge data to compare every bone matrix byte in reverse query order
-and verify hit bone, item, material and damage.
+and verify hit bone, item, material and damage. All comparisons and the patrol test passed.
 
 Run the host target `me_pad_bench ROOT STAGE CHAPTER PAD FRAMES` with the
 FRA banks and the wave5-props tapes. Use SP01a for roof30 (970 frames) and
