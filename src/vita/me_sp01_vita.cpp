@@ -1,4 +1,6 @@
 #include "vita/me_sp01_vita.h"
+#include "vita/frame_probe.h"
+#include "core/perf.h"
 #include "vita/me_skin.h"
 #include "vita/npc_cull.h"
 
@@ -410,7 +412,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         }
         if (!binding && listed && listed->placed) {
             if (listed->rig >= 0 && npc_rigs_[size_t(listed->rig)].kind == Sp01NpcMeshKind::Prop)
-                props_.push_back({actor, any_component, listed->rig, listed});
+                props_.push_back({actor, any_component, listed->rig, listed, {}, {}, {}});
             else
                 note_undrawn(actor, any_mesh, "too large for a prop row");
             continue;
@@ -435,7 +437,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
                 continue;
             }
             if (kind == Sp01NpcMeshKind::Prop) {
-                props_.push_back({actor, any_component, slot, nullptr});
+                props_.push_back({actor, any_component, slot, nullptr, {}, {}, {}});
                 continue;
             }
             Sp01LiveNpc row{actor, any_component, slot, kind, Mat4{}, distance(actor)};
@@ -723,17 +725,23 @@ void Sp01VitaCharacters::note_undrawn(const Object* actor, const Object* mesh, c
 
 void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const Vec3& anchor) {
     std::array<bool, kMaxProps> kept{};
-    struct Shown { const PropActor* prop; float distance_sq; };
+    struct Shown { PropActor* prop; float distance_sq; };
     std::vector<Shown> added;
     const auto* cast = w.vm().me_state ? w.vm().me_state->matinee_cast : nullptr;
     // Builds the palette in prop_palette_. A bone moves the bind sphere of
     // the whole mesh, so the union of these spheres holds every vertex.
-    auto pose = [&](const PropActor& prop, float* distance_sq) {
+    auto pose = [&](PropActor& prop, float* distance_sq) {
         const auto& mesh = npcs[size_t(prop.mesh)];
         Mat4 frame;
         if (hidden_npc(w, prop.actor, prop.component)) return false;
+        const bool cacheable = frustum && (!prop.placed || prop.placed->clip < 0);
+        auto rejected = [&] {
+            return cacheable && prop.bounds.radius >= 0 &&
+                   !std::memcmp(&prop.last_frame, &frame, sizeof frame) && prop.bounds.outside(*frustum);
+        };
         if (const auto* own = prop.placed) {
             if (!animtree_mesh_matrix(w, prop.component, own->origin, own->rotation, frame)) return false;
+            if (rejected()) return false;
             if (own->clip >= 0) {
                 alice_pose(mesh, cast_clips_[size_t(own->clip)], float(w.time()) * own->rate, true, false, &prop_pose_);
             } else {
@@ -743,16 +751,28 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         } else {
             const auto* rig = cast ? cast->find(prop.component) : nullptr;
             if (!rig || !rig->mesh_matrix(w, frame) || rig->local_pose().size() != mesh.bones.size()) return false;
-            prop_pose_ = rig->local_pose();
+            const auto& local = rig->local_pose();
+            if (rejected() && prop.last_pose.size() == local.size() &&
+                !std::memcmp(prop.last_pose.data(), local.data(), local.size() * sizeof(BoneXform))) return false;
+            prop_pose_ = local;
         }
         alice_skin_palette(mesh, prop_pose_, frame, &prop_palette_);
         const auto& bounds = npc_rigs_[size_t(prop.mesh)].bounds;
         const auto p = npc_world_sphere(bounds, prop_palette_.front()).center;
         *distance_sq = (p.x-anchor.x)*(p.x-anchor.x) + (p.y-anchor.y)*(p.y-anchor.y) + (p.z-anchor.z)*(p.z-anchor.z);
         if (!frustum) return true;
+        NpcPoseBounds envelope;
         for (const auto& bone : prop_palette_) {
             const auto sphere = npc_world_sphere(bounds, bone);
             if (sphere_in_frustum(*frustum, sphere.center, sphere.radius)) return true;
+            if (cacheable) envelope.include(sphere);
+        }
+        // Only a full traversal proves the envelope. A placed looping clip
+        // changes independently of its placement and always takes the full path.
+        if (cacheable) {
+            prop.bounds = envelope;
+            prop.last_frame = frame;
+            if (!prop.placed) prop.last_pose = prop_pose_;
         }
         return false;
     };
@@ -770,7 +790,7 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         }
         w.set_float(prop.actor, "LastRenderTime", float(w.time()));
     };
-    for (const auto& prop : props_) {
+    for (auto& prop : props_) {
         float distance_sq = 0;
         if (!pose(prop, &distance_sq)) continue;
         // A visible prop keeps its row, and with it the light sampled there.
@@ -802,7 +822,14 @@ const Object* Sp01VitaCharacters::prop_component(size_t slot) const {
     return slot >= kFirstProp && slot < kMaxDraws ? prop_draws_[slot - kFirstProp].component : nullptr;
 }
 
-bool Sp01VitaCharacters::capture(World& w) {
+bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
+    auto mark = cost ? perf::bench_now() : 0;
+    auto lap = [&]() {
+        const auto now = perf::bench_now();
+        const auto elapsed = now - mark;
+        mark = now;
+        return uint32_t(elapsed / 1000);
+    };
     auto* component = first_person(w);
     auto* tree = component ? animtree_runtime(w, component) : nullptr;
     const auto* mesh = tree ? tree->mesh() : nullptr;
@@ -820,8 +847,10 @@ bool Sp01VitaCharacters::capture(World& w) {
         }
     }
     if (pose_.empty()) return false;
+    if (cost) cost->player = lap();
     if (!npc_available()) {
         capture_weapons(w, component);
+        if (cost) cost->weapons = lap();
         return true;
     }
 
@@ -1004,8 +1033,11 @@ bool Sp01VitaCharacters::capture(World& w) {
         runtime.pose_serial = ++pose_serial_;
         runtime.next_capture = now + (row.distance_sq <= kSp01NpcMidSq ? 1.0 / 15 : 1.0 / 8);
     }
+    if (cost) cost->guards = lap();
     capture_props(w, camera ? &frustum : nullptr, anchor);
+    if (cost) cost->props = lap();
     capture_weapons(w, component);
+    if (cost) cost->weapons = lap();
     return true;
 }
 
@@ -1115,10 +1147,23 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         if (retained && retained->rows[i].output == out && retained->rows[i].serial == weapon.serial)
             continue;
         const auto& mesh = npcs[size_t(weapon.mesh)];
+        last_npc_upload_vertices_ += mesh.vertices.size();
+        // The player gets a fresh pose every frame. Guard weapons can
+        // outlive one GPU slot. Only copy from CPU-owned storage.
+        AliceDrawVertex* cached = nullptr;
+        if (i != kPlayerWeapon && weapon.serial) {
+            auto& cache = weapon_cache_[i - kPlayerWeapon - 1];
+            if (cache.serial == weapon.serial) {
+                segments[count++] = {&mesh, nullptr, nullptr, out, cache.vertices.data()};
+                continue;
+            }
+            cache.vertices.resize(mesh.vertices.size());
+            cached = cache.vertices.data();
+            cache.serial = 0;
+        }
         weapon.pose->prepare(mesh);
         last_npc_skin_vertices_ += mesh.vertices.size();
-        last_npc_upload_vertices_ += mesh.vertices.size();
-        segments[count++] = {&mesh, &weapon.pose->palette, &weapon.pose->normals, out, nullptr};
+        segments[count++] = {&mesh, &weapon.pose->palette, &weapon.pose->normals, out, cached};
     }
     for (size_t i = kFirstProp; i < draws; ++i) {
         const auto& prop = prop_draws_[i - kFirstProp];
@@ -1135,6 +1180,14 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     auto run = [&] { batch.run_lane(); };
     workers_->run_auxiliary(run, run);
     for (size_t i = 0; i < dirty_count; ++i) dirty[i]->skinned_serial = dirty[i]->pose_serial;
+    // Publish only after both lanes have written the entire row. A
+    // retained GPU hit can still refer to an older CPU cache occupant.
+    for (size_t i = kPlayerWeapon + 1; i < guns; ++i) {
+        const auto& weapon = weapons_[i - kPlayerWeapon];
+        if (!weapon.pose || (retained && retained->rows[i].output == npc_outputs[i] &&
+                             retained->rows[i].serial == weapon.serial)) continue;
+        weapon_cache_[i - kPlayerWeapon - 1].serial = weapon.serial;
+    }
     if (retained) {
         for (size_t i = 0; i < rows; ++i) {
             if (!live_npcs_[i].visible) continue;
@@ -1158,6 +1211,64 @@ bool Sp01VitaCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, Alic
 }
 
 namespace {
+// A restored Flight checkpoint has its own resident levels. Give their
+// cues the budget that the skipped roof and elevator would have used.
+void warm_flight_checkpoint(AudioRuntime& mix, unsigned zone) {
+    if (zone != 3 && zone != 8) return;
+    std::set<std::string> required, optional;
+    auto add = [](auto& labels, std::initializer_list<const char*> names) {
+        for (auto* name : names) labels.emplace(name);
+    };
+    add(required, {
+        "TdGame.A_Bodyfalls.Faith.Death_Fall",
+        "TdGame.A_Bodyfalls.Faith.Death_Impact",
+        "TdGame.A_Character_Effects.Movement.RunWind",
+        "TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk",
+    });
+    add(optional, {
+        "TdGame.A_Material_Footstep.Concrete._01_Female_FootStepSneak",
+        "TdGame.A_Material_Footstep.Concrete._03_Female_FootStepRun",
+        "TdGame.A_Character_Female_01.Cloth.Walk",
+        "TdGame.A_Character_Female_01.Cloth.Run",
+        "TdGame.A_Character_Female_01.Cloth.Crouch",
+    });
+    if (zone == 8) {
+        required.emplace("Edge_SB02_Mus.A_M_SP01B.Music.combat_01");
+        add(optional, {
+            "Escape_Plaza_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_02",
+            "Escape_Plaza_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_03",
+            "Escape_Plaza_Spt.A_SP01B.Trains.subway",
+            "Escape_Plaza_Spt.A_SP04.Trains.Rumble",
+            "Escape_Plaza_Spt.A_SP04.Trains.Tracks_Sparks",
+            "Escape_Plaza_Spt.A_SP04.Trains.Wheel_Squeak",
+            "Escape_Plaza_Spt.A_SP04.Trains.Wheels",
+            "Escape_Plaza_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_16_2_Merc_Cue",
+            "Escape_St1-Plaza_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_01",
+            "Escape_St1-Plaza_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_02",
+            "Escape_St1-Plaza_Slc.A_Prop_StreetSweeper.A_Prop_StreetSweeper",
+            "Escape_St1-Plaza_Spt.A_Props_Interactive.MetalGate.Moving",
+            "Escape_St1-Plaza_Spt.A_Props_Interactive.MetalGate.Stop",
+            "Escape_St1-Plaza_Spt.A_VO_AI_RadioChatter_L3_Cue.Single.A_VO_AI_RadioChatter_Nonsense_Long_3_Cue",
+        });
+    } else {
+        add(optional, {
+            "Escape_Off_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
+            "Escape_Off_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
+            "Escape_Off_Aud.A_Prop_Server.A_Prop_DesktopCPU",
+            "Escape_Off_Aud.A_Prop_Vend.A_Prop_Vend",
+            "Escape_Off_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_02",
+            "Escape_Off-R1_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_01",
+            "Escape_Off-R1_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_02",
+            "Escape_Off_Spt.A_Props_Interactive.Elevator.Elevator_Open",
+            "Escape_Off_Spt.A_Props_Interactive.Elevator.Elevator_Close",
+            "Escape_Off_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_2_4_Faith_Cue",
+            "Escape_Off_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_3_1_Swat_Cue",
+            "Escape_Off_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_5_2_Merc_Cue",
+        });
+    }
+    mix.preload_priority_cues(required, optional, true);
+}
+
 bool warm_flight(AudioRuntime& mix) {
     // One bank plan reserves the film before optional ambience can consume
     // its space. VAP1 indexes cues even before their levels have arrived.
@@ -1338,6 +1449,10 @@ bool Sp01VitaSession::resume_checkpoint(const std::string& name, std::string& er
         }
         if (!story_->resume_checkpoint(name, error)) return false;
         if (!edge()) {
+            if (chapter_->id == "SP01b" && !name.empty()) {
+                if (auto* mix = audio_instance(*runtime_.vm))
+                    warm_flight_checkpoint(*mix, chapter_->checkpoint(name)->zone);
+            }
             poll_stream_events();
             return true;
         }
@@ -1908,12 +2023,12 @@ bool Sp01VitaSession::load_characters(std::string& error) {
     return true;
 }
 
-bool Sp01VitaSession::capture_characters(std::string& error) {
+bool Sp01VitaSession::capture_characters(std::string& error, FrameRecord* cost) {
     if (!started_) {
         error = "SP01 characters require a started story";
         return false;
     }
-    if (!characters_.capture(story_->scene.world)) {
+    if (!characters_.capture(story_->scene.world, cost)) {
         error = "SP01 character pose capture failed";
         return false;
     }

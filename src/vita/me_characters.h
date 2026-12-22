@@ -37,6 +37,7 @@ public:
     bool load(World& world, const std::string& dir, std::string& error);
     bool capture(World& world);
     bool first_person_visible() const { return first_person_visible_; }
+    size_t skinned_vertices() const { return skinned_vertices_; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc,
               AliceDrawVertex* held = nullptr, AliceDrawVertex* partner_held = nullptr);
     const std::string& weapon_warning() const { return weapon_warning_; }
@@ -54,6 +55,7 @@ private:
     std::string weapon_warning_;
     bool load_weapons(World& world, const std::string& dir);
     void capture_weapon(World& world, size_t index, Object* body, const Mat4& placement);
+    size_t skinned_vertices_ = 0;
     AliceAnim stand_;
     bool first_person_visible_ = false;
     bool npc_component_pose_ = false;

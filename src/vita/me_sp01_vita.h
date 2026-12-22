@@ -21,6 +21,7 @@
 #include "vita/npc_cull.h"
 
 namespace amr::vita {
+struct FrameRecord;
 
 // Immutable inputs for one render dispatch. NPCs skin into their CPU cache
 // before upload. A null palette means the cache already holds this pose.
@@ -145,7 +146,7 @@ public:
     std::vector<size_t> draw_capacities() const;
 
     bool load(World& world, const std::string& dir, std::string& error);
-    bool capture(World& world);
+    bool capture(World& world, FrameRecord* cost = nullptr);
     bool first_person_visible() const { return first_person_visible_; }
     const MeAircraftSurface& aircraft() const { return aircraft_; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
@@ -205,6 +206,11 @@ private:
         int mesh = -1;
         uint64_t serial = 0;
     };
+    struct WeaponCache {
+        std::vector<AliceDrawVertex> vertices;
+        uint64_t serial = 0;
+    };
+    std::array<WeaponCache, kMaxLiveBots> weapon_cache_;
     MeWeaponPose player_weapon_;
     std::vector<Object*> weapon_assets_;
     std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};
@@ -225,6 +231,9 @@ private:
         Object* component;
         int mesh;
         const CastActor* placed;
+        Mat4 last_frame;
+        NpcPoseBounds bounds;
+        std::vector<BoneXform> last_pose;
     };
     struct PropDraw {
         const Object* component = nullptr;
@@ -336,7 +345,7 @@ public:
     Sp01VitaTelemetry telemetry() const;
 
     bool load_characters(std::string& error);
-    bool capture_characters(std::string& error);
+    bool capture_characters(std::string& error, FrameRecord* cost = nullptr);
 
     MeRuntime& runtime() { return runtime_; }
     sp01::Session& story() { return *story_; }

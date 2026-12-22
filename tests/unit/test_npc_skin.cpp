@@ -357,3 +357,33 @@ TEST(alice_outfits_and_rows_share_one_dispatch) {
         }
     }
 }
+
+TEST(npc_pose_bounds_preserve_tangent_and_invalid_bones) {
+    Frustum f{};
+    f.plane[0][0] = 1.f;
+    NpcPoseBounds bounds;
+    CHECK(!bounds.outside(f));
+    bounds.include({{-200, 1, 0}, 4.f});
+    bounds.include({{-180, 2, 1}, 5.f});
+    CHECK(bounds.outside(f));
+    f.plane[0][3] = 175.f;
+    CHECK(!bounds.outside(f));
+    f.plane[0][3] = 0.f;
+    bounds.include({{NAN, 1, 0}, 1.f});
+    CHECK(!bounds.outside(f));
+    for (int sign : {-1, 1}) {
+        for (int i = 0; i < 200; ++i) {
+            NpcPoseBounds group;
+            f.plane[0][0] = sign * 2.f;
+            f.plane[0][1] = -1.f;
+            f.plane[0][3] = float(i - 100);
+            bool visible = false;
+            for (int j = 0; j < 20; ++j) {
+                const NpcSphere bone{{float(j), float(j % 3), 0.f}, float(j % 5)};
+                group.include(bone);
+                visible |= sphere_in_frustum(f, bone.center, bone.radius);
+            }
+            CHECK(!visible || !group.outside(f));
+        }
+    }
+}

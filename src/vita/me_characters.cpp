@@ -369,6 +369,7 @@ bool MeCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawV
     }
     size_t total = 0;
     for (size_t i = 0; i < count; ++i) total += segments[i].count;
+    skinned_vertices_ = total;
     const size_t half = total / 2;
     // The vertex ranges are disjoint and the palettes are read-only.
     // The render owner joins before submitting this slot to GXM, including on

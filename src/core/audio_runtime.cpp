@@ -3022,7 +3022,7 @@ void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
 }
 
 bool AudioRuntime::preload_priority_cues(const std::set<std::string>& required,
-                                         const std::set<std::string>& optional) {
+                                         const std::set<std::string>& optional, bool replace) {
     if (!ready_ || !mixer_.bank_) return false;
     std::vector<std::string> keys;
     for (const auto& label : required) {
@@ -3031,6 +3031,9 @@ bool AudioRuntime::preload_priority_cues(const std::set<std::string>& required,
     }
     std::set<std::string> reserved(keys.begin(), keys.end());
     for (const auto& label : optional) mixer_.bank_->cue(label, keys);
+    // A direct Continue skips whole levels. Cancel only unconsumed reads,
+    // keeping every playing asset and its caption owned by the mixer.
+    if (replace) mixer_.warm_.clear();
     return warm_bank(std::move(keys), std::move(reserved), true);
 }
 

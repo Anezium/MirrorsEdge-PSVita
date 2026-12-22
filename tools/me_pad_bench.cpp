@@ -1,0 +1,238 @@
+// Host replay of the Vita game, snapshot and two retained skin slots.
+// Compare CSV state columns across builds. Optional prefix writes raw draw rows
+// and the runtime trace for byte comparison, outside the timed regions.
+#include "core/actor_collision.h"
+#include "core/player.h"
+#include "core/script_profile.h"
+#include "core/vm.h"
+#include "core/world.h"
+#include "vita/me_sp01_vita.h"
+#include "vita/me_pad_replay.h"
+#include "vita/me_pad.h"
+#include "vita/scene_file.h"
+
+#include <chrono>
+#include <cstring>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+namespace amr::vita {
+static std::mutex port;
+static AudioOutStats output;
+bool audio_out_open(int rate, void (*)(const char*), bool, bool) {
+    std::lock_guard<std::mutex> lock(port);
+    output = {};
+    output.opened = true;
+    output.port = 1;
+    output.rate = rate;
+    return true;
+}
+void audio_out_push(const int16_t*, size_t n) {
+    std::lock_guard<std::mutex> lock(port);
+    output.frames_pushed += n;
+    output.frames_submitted += n;
+    output.frames_played += n;
+}
+AudioOutStats audio_out_stats() {
+    std::lock_guard<std::mutex> lock(port);
+    return output;
+}
+void audio_out_close(AudioOutStats* out) {
+    std::lock_guard<std::mutex> lock(port);
+    if (out) *out = output;
+    output.opened = false;
+}
+}
+
+using namespace amr;
+using namespace amr::vita;
+
+struct Pad {
+    uint64_t timeStamp = 0;
+    uint32_t buttons = 0;
+    uint8_t lx = 128, ly = 128, rx = 128, ry = 128;
+};
+
+struct Slot {
+    std::vector<AliceDrawVertex> arms, legs;
+    std::vector<std::vector<AliceDrawVertex>> rows;
+    std::vector<AliceDrawVertex*> outputs;
+    Sp01VitaCharacters::NpcSkinSlot retained;
+};
+
+static double us() {
+    return std::chrono::duration<double, std::micro>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+int main(int argc, char** argv) {
+    if (argc < 5 || argc > 7) {
+        std::fprintf(stderr, "usage: me_pad_bench ROOT STAGE CHAPTER PAD [FRAMES [PROOF_PREFIX]]\n");
+        return 2;
+    }
+    const int limit = argc >= 6 ? std::atoi(argv[5]) : INT_MAX;
+    MePadReplay tape;
+    if (limit <= 0 || !tape.load(argv[4])) return 2;
+    Sp01VitaSession session;
+    Sp01VitaOptions opt;
+    opt.root = argv[1];
+    opt.stage = argv[2];
+    opt.chapter = argv[3];
+    opt.language = "FRA";
+    std::string error;
+    auto fail = [&](const char* step) {
+        std::fprintf(stderr, "%s: %s\n", step, error.c_str());
+        return 1;
+    };
+    if (!session.boot(opt, error) || !session.start(error) || !session.advance_to_playable_start(error))
+        return fail("start");
+    if (!tape.checkpoint().empty() && !session.resume_checkpoint(tape.checkpoint(), error))
+        return fail("checkpoint");
+    auto& world = session.story().scene.world;
+    world.configure_touch_broadphase(TouchBroadphaseMode::On);
+    if (!session.load_characters(error)) return fail("characters");
+    const bool check = std::getenv("ME_CHECK_BINDINGS") != nullptr;
+    std::vector<SceneBinding> bindings;
+    SceneBindingPlan plan({});
+    auto bind = [&](int zone) {
+        bindings.clear();
+        if (!load_scene_bindings(session.zone_scene_path(zone), &bindings, &error)) return false;
+        plan = SceneBindingPlan(bindings);
+        return zone == session.active_zone_index() || session.commit_zone_swap(zone, plan, error);
+    };
+    for (int i = 0; i < 3 && session.pending_zone_swap(); ++i)
+        if (!bind(session.target_zone_index())) return fail("swap");
+    if (!bind(session.active_zone_index())) return fail("bindings");
+
+    auto& ch = session.characters();
+    Slot slots[2];
+    for (auto& slot : slots) {
+        slot.arms.resize(ch.upper.vertices.size());
+        slot.legs.resize(ch.parts.at(0).vertices.size());
+        for (size_t size : ch.draw_capacities()) slot.rows.emplace_back(size);
+        for (auto& row : slot.rows) slot.outputs.push_back(row.data());
+    }
+    std::ofstream draws, trace, props;
+    if (argc == 7) {
+        draws.open(std::string(argv[6]) + ".draws", std::ios::binary);
+        trace.open(std::string(argv[6]) + ".trace");
+        props.open(std::string(argv[6]) + ".props", std::ios::binary);
+        if (!draws || !trace || !props) return fail("proof files");
+    }
+    const bool check_audio = std::getenv("ME_CHECK_AUDIO") != nullptr;
+    int cold = 0;
+    if (check_audio) {
+        auto* audio = audio_instance();
+        if (!audio) return fail("missing audio");
+        const auto deadline = us() + 5000000;
+        while (!audio->mixer().prefetch_finished() && us() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!audio->mixer().prefetch_finished() || audio->mixer().encoded_bytes() > 16u * 1024 * 1024)
+            return fail("bank warm-up");
+        cold = audio->stats().bank_fallback_reads;
+    }
+    MePad<Pad> input;
+    MeProfile profile;
+    Pad pad;
+    uint64_t hash = 1469598103934665603ull;
+    auto mix = [&](const void* data, size_t size) {
+        for (size_t i = 0; i < size; ++i) {
+            hash ^= static_cast<const uint8_t*>(data)[i];
+            hash *= 1099511628211ull;
+        }
+    };
+    // Collect script and native edges separately from timed runs.
+    const char* report = std::getenv("ME_SCRIPT_PROFILE");
+    std::unique_ptr<std::FILE, int(*)(std::FILE*)> out(
+        report ? std::fopen(report, "w") : nullptr, std::fclose);
+    if (report && !out) return fail("script profile");
+    script_profile::Session scripts(out.get());
+    perf::exclusive_on = bool(out);
+    int frame = 0;
+    std::puts("frame,tick_us,bind_us,capture_us,skin_us,skinned,uploaded,movers,hash");
+    while (frame < limit) {
+        float dt = 1.f / 30;
+        if (!input.input.poll(pad, [&](Pad* p, int) { return int(tape.next(*p, dt)); })) break;
+        if (argc == 7 && audio_instance()) audio_instance()->set_trace(true);
+        auto sample = input.gameplay(dt, false, false, &profile);
+        auto& slot = slots[frame & 1];
+        const double start = us();
+        if (!session.tick_pad(sample)) return fail("tick");
+        const double tick = us();
+        const auto& states = session.sync_bindings(plan);
+        const size_t movers = states.size();
+        if (check) {
+            const auto reference = sync_scene_bindings(bindings, world, &session.story().streaming->state());
+            if (reference.size() != movers) return fail("binding count");
+            for (size_t i = 0; i < movers; ++i) {
+                const auto& a = states[i];
+                const auto& b = reference[i];
+                if (a.visible != b.visible || a.resolved != b.resolved ||
+                    std::memcmp(a.delta, b.delta, sizeof a.delta)) {
+                    std::fprintf(stderr, "binding mismatch frame=%d row=%zu\n", frame + 1, i);
+                    return 1;
+                }
+            }
+        }
+        const double bound = us();
+        if (!session.capture_characters(error)) return fail("capture");
+        const double captured = us();
+        if (!ch.skin_multi(slot.arms.data(), slot.legs.data(), slot.outputs.data(),
+                           slot.outputs.size(), &slot.retained)) return fail("skin");
+        const double end = us();
+        if (argc == 7) {
+            for (size_t i = 0; i < slot.rows.size(); ++i) {
+                const int mesh = ch.draw_mesh(i);
+                draws.write(reinterpret_cast<const char*>(&mesh), sizeof mesh);
+                if (mesh < 0) continue;
+                const size_t count = ch.npcs.at(mesh).vertices.size();
+                if (count > slot.rows[i].size()) return fail("draw capacity");
+                draws.write(reinterpret_cast<const char*>(slot.outputs[i]), count * sizeof(AliceDrawVertex));
+            }
+            // Include both row ownership and offscreen actors. An extra
+            // LastRenderTime write can change gameplay even with identical pixels.
+            for (size_t i = Sp01VitaCharacters::kFirstProp; i < ch.kMaxDraws; ++i) {
+                const auto* component = ch.prop_component(i);
+                const uint32_t id = component ? component->id : UINT32_MAX;
+                props.write(reinterpret_cast<const char*>(&id), sizeof id);
+            }
+            for (auto* actor : world.actors()) {
+                const float time = world.get_float(actor, "LastRenderTime");
+                props.write(reinterpret_cast<const char*>(&time), sizeof time);
+            }
+            if (auto* audio = audio_instance()) {
+                for (auto& line : audio->trace_lines()) trace << frame << ' ' << line << '\n';
+                audio->clear_trace();
+            }
+        }
+        if (session.pending_zone_swap() && !bind(session.target_zone_index())) return fail("swap");
+        auto* pawn = world.get_object(world.local_player()->controller(), "Pawn");
+        auto pos = world.get_vec(pawn, "Location");
+        auto vel = world.get_vec(pawn, "Velocity");
+        uint64_t steps = world.vm().stats().steps;
+        mix(&pos, 12);
+        mix(&vel, 12);
+        mix(&steps, 8);
+        std::printf("%d,%.2f,%.2f,%.2f,%.2f,%zu,%zu,%zu,%016llx\n", ++frame, tick - start,
+                    bound - tick, captured - bound, end - captured, ch.last_npc_skin_vertices(),
+                    ch.last_npc_upload_vertices(), movers, static_cast<unsigned long long>(hash));
+    }
+    perf::exclusive_on = false;
+    if (!scripts.finish()) return fail("profile write");
+    if (argc == 7) {
+        draws.close();
+        trace.close();
+        props.close();
+        if (!draws || !trace || !props) return fail("proof write");
+    }
+    if (auto* audio = audio_instance())
+        std::fprintf(stderr, "bank_fallback_reads=%d\n", audio->stats().bank_fallback_reads);
+    if (check_audio && (!audio_instance() || audio_instance()->stats().bank_fallback_reads != cold))
+        return fail("cold audio after warm-up");
+    return frame && world.event_errors().empty() ? 0 : fail("replay");
+}

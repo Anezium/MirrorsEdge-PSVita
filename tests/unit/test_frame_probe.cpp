@@ -20,7 +20,7 @@ std::vector<Chunk> read(const std::string& path) {
         if (b.size() - at < 128 || b.compare(at, 4, "MEFP")) throw std::runtime_error("bad chunk");
         uint32_t h[4];
         std::memcpy(h, b.data() + at + 4, sizeof h);
-        CHECK_EQ(h[0], 1u);
+        CHECK_EQ(h[0], 2u);
         CHECK_EQ(h[1], uint32_t(sizeof(FrameRecord)));
         Chunk c{h[2], h[3], b.data() + at + 20, b.data() + at + 84, {}};
         c.frames.resize(c.records);
@@ -40,6 +40,8 @@ TEST(frame_probe_writes_each_frame_once_across_scenes) {
     for (uint32_t i = 1; i <= 5; ++i) probe.begin()->tick = i;
     CHECK(probe.write(path, "ux0:data/me/sp01b/E2/scene/Office.vsc", "Office", 3));
     CHECK(probe.write(path, "x", "y", 3));  // nothing new, no chunk
+    probe.at(3)->props = 123;
+    probe.at(3)->skinned_vertices = 78000;
     probe.at(3)->draw = 77;                 // still open: not in the file yet
     CHECK(probe.write(path, "E3.vsc", "Office_AfterCS", probe.count()));
     const auto chunks = read(path);
@@ -49,6 +51,8 @@ TEST(frame_probe_writes_each_frame_once_across_scenes) {
     CHECK_EQ(chunks[1].frames.size(), 2u);
     CHECK_EQ(chunks[1].frames[0].tick, 4u);
     CHECK_EQ(chunks[1].frames[0].draw, 77u);
+    CHECK_EQ(chunks[1].frames[0].props, 123u);
+    CHECK_EQ(chunks[1].frames[0].skinned_vertices, 78000u);
 }
 
 TEST(frame_probe_keeps_the_last_frames_and_counts_the_lost_ones) {

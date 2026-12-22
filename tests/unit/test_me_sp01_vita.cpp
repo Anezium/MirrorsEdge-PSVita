@@ -1,3 +1,4 @@
+#include "core/perf.h"
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -958,7 +959,12 @@ TEST(me_sp01_vita_adapter_boots_edge_start_on_host) {
 
     PadSample pad;
     pad.dt = 1.f / 60;
-    CHECK(session.tick_pad(pad));
+    perf::RootTick phases{};
+    {
+        perf::RootTickScope scope(&phases);
+        CHECK(session.tick_pad(pad));
+    }
+    CHECK_EQ(phases.calls[perf::RootAudio], 1u);
     // The persistent Edge_p package plus the 18 streamed sublevels are
     // already resident at Edge_Start; one input frame is enough to exercise
     // the live player path before reading telemetry.
@@ -2251,6 +2257,24 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         }
         CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
         CHECK_EQ(cast.last_npc_upload_vertices(), 0u);
+        // Change just the weapon destinations, keeping the previous GPU
+        // bank untouched. Filling a second slot must not skin a second time.
+        auto copies = attachments;
+        for (size_t j = Cast::kPlayerWeapon + 1; j < Cast::kFirstProp; ++j) {
+            std::fill(copies[j].begin(), copies[j].end(), AliceDrawVertex{});
+            outputs[j] = copies[j].data();
+        }
+        auto next_bank = bank;
+        CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &next_bank));
+        CHECK_EQ(cast.last_npc_skin_vertices(), 0u);
+        CHECK(cast.last_npc_upload_vertices() > 0);
+        for (size_t j = Cast::kPlayerWeapon + 1; j < Cast::kFirstProp; ++j) {
+            const int mesh = cast.draw_mesh(j);
+            if (mesh >= 0)
+                CHECK(!std::memcmp(outputs[j], attachments[j].data(),
+                                   cast.npcs[mesh].vertices.size() * sizeof(AliceDrawVertex)));
+            outputs[j] = attachments[j].data();
+        }
         Object* gun_mesh = nullptr;
         for (auto index : squad) {
             auto* weapon = w.get_object(cast.live_npc(index).actor, "Weapon");
@@ -2392,6 +2416,19 @@ void check_patrol_trace(World& w, Object* player, Object* target, int item, cons
     auto* tree = animtree_runtime(w, mesh);
     int index;
     if (!tree || !tree->find_bone_index(bone, &index)) throw std::runtime_error(expected);
+    // Check every matrix byte in reverse order, including shared parents.
+    AnimTreeRuntime::BoneMatrices full, sparse;
+    if (!tree->bone_matrices(full)) throw std::runtime_error("missing full pose");
+    std::vector<Mat4> expected_pose(full.pose->size());
+    for (size_t i = 0; i < expected_pose.size(); ++i)
+        CHECK(full.get(int(i), expected_pose[i]));
+    if (!tree->bone_matrices(sparse, true)) throw std::runtime_error("missing trace pose");
+    CHECK(sparse.skeleton != nullptr);
+    for (size_t i = expected_pose.size(); i-- > 0;) {
+        Mat4 actual;
+        CHECK(sparse.get(int(i), actual));
+        CHECK(!std::memcmp(actual.m, expected_pose[i].m, sizeof actual.m));
+    }
     const auto geom = apt::property(setup, "AggGeom");
     const auto elem = geom.field(item == 3 ? "SphylElems" : "BoxElems").element(0);
     const auto origin = elem.field("TM").field("WPlane").as<Vec3>(PropKind::Struct);

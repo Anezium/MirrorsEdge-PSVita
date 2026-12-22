@@ -19,13 +19,15 @@ struct FrameRecord {
     uint32_t triangles;
     uint16_t draws, flags;
     uint32_t frame;      // in this scene, from 1
+    uint32_t bindings, player, guards, props, weapons, hud, logging;
+    uint32_t skinned_vertices;  // excludes uploads of cached poses
 };
-static_assert(sizeof(FrameRecord) == 96, "tools/frame_probe.py reads this layout");
+static_assert(sizeof(FrameRecord) == 128, "tools/frame_probe.py reads this layout");
 
 class FrameProbe {
 public:
     enum Flags : uint16_t { Paused = 1, Replay = 2 };
-    static constexpr size_t kFrames = 32768;  // 18 minutes at 30 FPS, 3 MB
+    static constexpr size_t kFrames = 32768;  // 18 minutes at 30 FPS, 4 MB
 
     void reserve(size_t frames) { records_.assign(frames, FrameRecord{}); }
     bool on() const { return !records_.empty(); }

@@ -35,7 +35,23 @@ public:
     const std::vector<SceneBindingState>& sync(World& world, const StreamingState* streaming);
 
 private:
+    struct Flag {
+        int32_t offset = 0;
+        uint32_t mask = 0;
+        bool get(const Object* o) const;
+    };
     struct Target {
+        // Layout is valid only for this class pair and linker revision.
+        uint32_t actor_class = 0, component_class = 0;
+        int32_t mesh = -1;
+        int32_t location = 0, rotation = 0, scale = 0, scale3d = 0;
+        Flag hidden, deleted, hidden_game;
+        size_t level = size_t(-1);
+        uint8_t transform[40] = {};
+        bool valid = false;
+        void bind(Object* actor, Object* component);
+        void update(const SceneBinding& binding, Object* actor, Object* component,
+                    const StreamingState* stream, SceneBindingState& state);
         size_t slot = 0;
         std::vector<Name> component_path;
         uint64_t miss_revision = ~uint64_t(0);
@@ -43,6 +59,7 @@ private:
     std::vector<SceneBinding> bindings_;
     std::vector<Target> targets_;
     std::vector<SceneBindingState> states_;
+    uint64_t revision_ = 0;
     uint32_t generation_ = 0;
 };
 }
