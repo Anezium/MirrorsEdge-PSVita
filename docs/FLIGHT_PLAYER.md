@@ -202,8 +202,11 @@ missing names, actions count Kismet dispatch failures after crediting observed
 session handlers in `handled_actions`, and streaming counts failed loads and tags. Kismet stops include failed actions and do not detect a silent
 no-op. Enemies are live TdBotPawn instances with positive health. Door and lift
 counts are inferred from actor and static mesh names among moving InterpActor
-and TdDoor instances. Movers include unclassified ones. Sampling can miss an
-excursion completed between polls. The PC uses the reflected level actor
+and TdDoor instances. Movers include unclassified ones. On the host and Vita,
+the full census runs only when recording a transition, minute or terminal
+row. Between rows the player follows indexed movers so a door that closes
+again still counts. A new mover gets its starting pose on the first row
+where it is present. Motion before that row can go unobserved. The PC uses the reflected level actor
 inventory and cannot supply port-specific errors. Unknown fields use -1.
 
 The checker compares counts at the first observation of each checkpoint and

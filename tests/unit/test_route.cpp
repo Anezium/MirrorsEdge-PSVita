@@ -100,3 +100,24 @@ TEST(route_visible_pawn_missing_from_display_fails_run) {
     CHECK(report.failed(player));
     std::fclose(out);
 }
+
+TEST(route_census_only_on_report_rows) {
+    std::istringstream file("check A 1\ncheck B 2\n");
+    FILE* out = std::tmpfile();
+    CHECK(out);
+    if (!out) return;
+    route::Report report(out,30,route::read(file),"A");
+    route::View view{0,0,0,0,1,false,"A"};
+    std::vector<int> samples;
+    for (int frame=0; frame<=1822; ++frame) {
+        report.frame = frame;
+        if (frame == 43) view.checkpoint = "B";
+        view.dead = frame >= 61 && frame < 99;
+        if (report.begin_frame(view,frame < 48 ? 0 : 2,frame == 1822))
+            samples.push_back(frame);
+    }
+    const std::vector<int> expected{0,43,48,61,99,1800,1822};
+    CHECK(samples == expected);
+    CHECK(report.reached == 2 && !report.order);
+    std::fclose(out);
+}
