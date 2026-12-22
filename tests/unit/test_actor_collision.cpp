@@ -547,6 +547,15 @@ TEST(actor_touch_rejects_non_colliding_actor) {
     put_vec(trigger, "Location", Vec3{0.f, 0.f, 78.f});
     tick_actor_collision(*f.world, pawn);
     CHECK_EQ(g_touch, 0);
+    actor_refresh_destination_touches(*f.world, pawn);
+    CHECK_EQ(g_touch, 0);
+    put_bool(trigger, "bCollideActors", true);
+    put_bool(trigger, "bBlockActors", false);
+    actor_refresh_destination_touches(*f.world, pawn);
+    CHECK_EQ(g_touch, 2);
+    put_bool(trigger, "bCollideActors", false);
+    actor_refresh_destination_touches(*f.world, pawn);
+    CHECK_EQ(g_untouch, 2);
 }
 
 TEST(actor_volume_enter_leave_and_physics_volume) {

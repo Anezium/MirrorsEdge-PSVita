@@ -5,6 +5,7 @@
 // ActorEnteredVolume/ActorLeavingVolume, PhysicsVolumeChange,
 // SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
 #include "actor_collision.h"
+#include "actor_prefetch.h"
 #include "animtree.h"
 #include "particle_source.h"
 #include "ue_math.h"
@@ -2421,8 +2422,8 @@ bool volume_encompasses(World& w, Object* volume, Object* actor) {
 namespace {
 
 bool destination_pair(World& w, Object* actor, Object* other) {
-    return other != actor && other != w.world_info() && w.is_live(other) &&
-           bool_prop(other, CollideActors) && !is_based_on(other, actor) &&
+    return other != actor && other != w.world_info() && bool_prop(other, CollideActors) &&
+           w.is_live(other) && !is_based_on(other, actor) &&
            !is_level_streaming_volume(other);
 }
 
@@ -2504,7 +2505,9 @@ bool actor_destination_encroached(World& world, Object* actor, const Vec3& desti
         ? vadd(shape.location, vsub(destination, origin)) : destination;
     const auto actors = world.actors();
     std::vector<Object*> encroached;
-    for (Object* other : actors) {
+    for (size_t i = 0; i < actors.size(); ++i) {
+        prefetch_actor(actors, i);
+        Object* other = actors[i];
         if (!destination_pair(world, actor, other) || in_world_geometry(other)) continue;
         const auto candidate = actor_shape(world, other);
         if (!overlaps_destination(shape, candidate) || !blocks_source(actor, other, candidate.component)) continue;
@@ -2601,7 +2604,9 @@ void actor_refresh_destination_touches(World& world, Object* actor) {
             }
         }
     }
-    for (Object* other : actors) {
+    for (size_t i = 0; i < actors.size(); ++i) {
+        prefetch_actor(actors, i);
+        Object* other = actors[i];
         if (!world.is_live(actor)) return;
         if (!destination_pair(world, actor, other)) continue;
         const auto candidate = actor_shape(world, other);

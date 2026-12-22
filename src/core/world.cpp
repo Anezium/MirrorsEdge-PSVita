@@ -1,5 +1,6 @@
 #include "activation_timing.h"
 #include "world.h"
+#include "actor_prefetch.h"
 #include "script_profile.h"
 #include "core/sphinx/world_service.h"
 #include "actor_collision.h"
@@ -1266,7 +1267,9 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
-    for (Object* a : tick_list_) {
+    for (size_t i = 0; i < tick_list_.size(); ++i) {
+        prefetch_actor(tick_list_, i);
+        Object* a = tick_list_[i];
         if (!is_live(a)) continue;
         // UE3's tickable actor list excludes bStatic, and its level filter
         // excludes visibility-pending levels outside the association pass.
