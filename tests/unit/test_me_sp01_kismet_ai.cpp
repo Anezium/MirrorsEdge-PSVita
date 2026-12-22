@@ -674,6 +674,8 @@ static void disarmed_body_on_floor(CollisionSource source) {
         CHECK(tree && slot && health);
         if (!tree || !slot || !health) return;
         auto set_hp = [&](int32_t hp) { std::memcpy(pawn->props + health->offset, &hp, sizeof hp); };
+        // Without the level he fell from his spawn and stumbles (77).
+        w.set_byte(pawn, "MovementState", 1);
         const auto start = w.get_vec(pawn, "Location");
         const auto floor = start.z - 90.f;
         GeometryCollisionWorld ground;
@@ -722,6 +724,8 @@ static void disarmed_body_on_floor(CollisionSource source) {
             const auto length = tree->play_custom_anim(slot, take, 1, 0, -1, false, true, 0);
             CHECK(length > 1.6f);
             if (!(length > 1.6f)) return;
+            // A clip that comes back starts again: it plays before it is moved on.
+            tick(dt);
             CHECK(tree->set_position(tree->custom_sequence(slot), length - 1.25f * dt, false));
             tick(dt);
             const auto released = pose;
@@ -1090,7 +1094,9 @@ TEST(me_sp01_bot_latent_motion) {
         auto* end = pt2(w, 7850);
         const auto from = w.get_vec(start, "Location");
         w.set_vec(pawn, "Location", from);
-        w.set_vec(pawn, "Velocity", {});
+        // Already running: from rest a clip would start him first (43).
+        w.set_vec(pawn, "Velocity", {500, 0, 0});
+        w.set_byte(pawn, "CurrentWalkingState", 2);
         w.set_vec(pawn, "DirectionOfMovement", {1, 0, 0});
         w.set_byte(pawn, "MovementState", 1);
         w.set_byte(pawn, "Physics", 1);
@@ -1161,7 +1167,10 @@ TEST(me_sp01_bot_latent_motion) {
         CHECK(w.get_object(bot, "CurrentPath") != nullptr);
         CHECK(w.get_object(bot, "NextRoutePath") != nullptr);
         CHECK(!poll(503));
-        w.set_vec(pawn, "Location", w.get_vec(first, "Location"));
+        // Not on the very point: the PC ends the move there and keeps the route.
+        auto near_first = w.get_vec(first, "Location");
+        near_first.x -= 3.f;
+        w.set_vec(pawn, "Location", near_first);
         CHECK(poll(503));
         CHECK_EQ(cache.array().num, 4);
         CHECK_EQ(read_int_prop(w, first, "UsageCount"), usage - 1);
@@ -1345,9 +1354,13 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
                 w.get_float(bot, "BurstDelayMin"), w.get_float(bot, "BurstDelayMax"));
 
     // The enemy vector maintenance runs in PostSuperTick every tick.
-    CHECK(dist_sq > 700.f*700.f && dist_sq < 900.f*900.f);
-    CHECK(dist > 700.f && dist < 900.f);
-    CHECK(dist2d > 700.f && dist2d < 900.f);
+    // He has started to run at the player: compared with the places now.
+    const Vec3 to = w.get_vec(game.pawn, "Location"), me = w.get_vec(bot, "Location");
+    const float flat = std::hypot(to.x - me.x, to.y - me.y);
+    CHECK(flat > 500.f && flat < 900.f);
+    CHECK_NEAR(dist2d, flat, 25.f);  // from eyes to eyes, hers ahead of her body
+    CHECK(dist >= dist2d && dist < dist2d + 20.f);
+    CHECK_NEAR(dist_sq, dist * dist, 1.f);
     // Direction bot -> enemy is -X here, normalized.
     CHECK(dir.x < -0.95f);
     CHECK(dir.z > -0.2f && dir.z < 0.2f);
