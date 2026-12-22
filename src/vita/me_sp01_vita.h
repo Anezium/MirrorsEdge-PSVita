@@ -21,6 +21,8 @@
 #include "vita/npc_cull.h"
 
 namespace amr::vita {
+inline constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
+
 struct FrameRecord;
 class FramePipeline;
 

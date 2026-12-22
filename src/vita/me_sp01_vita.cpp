@@ -296,7 +296,6 @@ bool sp01_live_flag_present(const std::string& root) {
 
 constexpr float kSp01NpcNearSq = 1200.f * 1200.f;
 constexpr float kSp01NpcMidSq = 4000.f * 4000.f;
-constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
 
 bool cooked_skeleton_matches(const AliceMesh& cooked, const SkelMesh& live) {
     if (cooked.bones.size() != live.bones.size()) return false;

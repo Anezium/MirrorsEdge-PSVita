@@ -224,7 +224,8 @@ Set `ME_ROUTE_DRAWS=1` on the host. The stage must include the same cooked
 characters as the console. The runner captures and skins the live cast after
 each simulation tick. It checks the same body slots that scene_app submits.
 The expected set includes each live, positive-health pawn other than the local
-player whose centre is inside the camera frustum, within 3000 units and
+player whose centre is inside the camera frustum, within the game?s NPC draw range
+(`kSp01NpcDrawSq`, currently 12,000 units) and
 unobstructed by the collision world. A hidden flag or missing rig cannot
 remove an actor from that set. A pawn must have an assigned visible row, a
 nonempty mesh and a skinned pose. This tests the CPU display list. A shader,

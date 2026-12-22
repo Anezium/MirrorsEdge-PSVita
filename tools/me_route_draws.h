@@ -52,7 +52,7 @@ public:
                 apt::property(a,"Health").as<int>(PropKind::Int) <= 0) continue;
             const auto p = w.get_vec(a,"Location");
             const Vec3 d{p.x-pov.location.x,p.y-pov.location.y,p.z-pov.location.z};
-            if (d.x*d.x + d.y*d.y + d.z*d.z > 3000.f*3000.f || !sphere_in_frustum(frustum,p,0.f)) continue;
+            if (d.x*d.x + d.y*d.y + d.z*d.z > kSp01NpcDrawSq || !sphere_in_frustum(frustum,p,0.f)) continue;
             SweepHit hit;
             if (me_trace::world_ray(player,pov.location,p,0xa2286,hit) && hit.actor != a) continue;
             int slot = -1, mesh = -1;
