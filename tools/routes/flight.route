@@ -26,6 +26,8 @@ jump 8817 2369 10701 115 5
 run 7180 2395 10701 80 6
 barge 6543 2472 10701 110 4
 check RPA_Lower 4
+# Continue spawns outside the door. A continuous run is already through.
+barge 6543 2472 10701 110 4
 run 6550 3400 10701 65 4
 run 5100 3430 10701 70 5
 run 5100 5630 10701 70 6
