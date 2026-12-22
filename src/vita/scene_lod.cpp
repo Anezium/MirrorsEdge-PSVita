@@ -58,6 +58,8 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
     uint64_t bytes;Sha256Digest hash;
     if(std::fread(hdr,1,56,fc.f)!=56||std::memcmp(hdr,"VSL1",4)||u32(hdr+4)!=1||
        (full_verify && (!sha256_file(vsc,&bytes,&hash)||std::memcmp(hdr+8,hash.data(),32))))return fail(error,"sidecar version/source digest mismatch");
+    // Read last and kept for the whole zone: the vertices keep the heap's holes.
+    if (fallback == SceneFallback::Block) fallback = SceneFallback::Reserve;
     SceneLods s;s.indices=SceneArray<uint32_t>(SceneAllocator<uint32_t>(fallback));
     s.file_bytes=file_size;size_t at=56;
     uint32_t nl=u32(hdr+40),ng=u32(hdr+44),nc=u32(hdr+48),ni=u32(hdr+52);

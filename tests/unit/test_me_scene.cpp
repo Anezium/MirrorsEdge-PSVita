@@ -1357,6 +1357,40 @@ TEST(me_scene_storage_moves_and_frees_with_the_right_owner) {
     CHECK_EQ(memory.live, 0);
 }
 
+// The LOD indices of a zone leave the heap while the 26 MiB pool is free.
+TEST(me_scene_lod_indices_take_the_reserve_first) {
+    using Array = SceneArray<uint32_t>;
+    constexpr size_t mib = 1 << 20, words = mib / sizeof(uint32_t);
+    const auto& count = SceneStorage::reserve_count();
+    const unsigned taken = count.taken, full = count.full;
+    {
+        ScarceMemory memory(SIZE_MAX, 26 * mib, 64 * mib);  // the heap could hold them all
+        const SceneAllocator<uint32_t> reserve(SceneFallback::Reserve);
+        Array zone(17 * words + 1, 1u, reserve);
+        CHECK(same_owner(SceneStorage::owner(zone), "phycont"));
+        CHECK_EQ(memory.room[0], 8 * mib);
+        Array next(17 * words, 2u, reserve);  // no room beside the first
+        CHECK(same_owner(SceneStorage::owner(next), "heap"));
+        Array small(1000, 3u, reserve);
+        CHECK(same_owner(SceneStorage::owner(small), "heap"));
+        Array vertices(words, 4u);  // the other arrays still start with the heap
+        CHECK(same_owner(SceneStorage::owner(vertices), "heap"));
+        CHECK_EQ(memory.room[1], 64 * mib);
+        CHECK_EQ(count.taken - taken, 1u);
+        CHECK_EQ(count.full - full, 1u);  // a small array never asks
+
+        Array().swap(zone);
+        CHECK_EQ(memory.live, 0);
+        zone = Array(20 * words, 5u, reserve);
+        CHECK(same_owner(SceneStorage::owner(zone), "phycont"));
+        CHECK(zone.back() == 5u && next.back() == 2u);
+    }
+    // No pool, then no hole either: as before, down to the user pool.
+    ScarceMemory memory(mib, 0, 64 * mib);
+    Array last(2 * words, 6u, SceneAllocator<uint32_t>(SceneFallback::Reserve));
+    CHECK(same_owner(SceneStorage::owner(last), "user"));
+}
+
 // scene_blocks.flag on the console. The host has no kernel blocks, so a big array fails.
 TEST(me_scene_storage_can_refuse_the_heap_to_big_arrays) {
     const auto saved = SceneStorage::hooks();
@@ -1526,6 +1560,26 @@ TEST(me_scene_flight_swaps_fit_without_a_heap_hole) {
                     (long long)memory.low[1] - (long long)need);
         scene = {};
         lods = {};
+        CHECK_EQ(memory.live, 0);
+    }
+    // With room in the heap, only the LOD indices leave it. A read during play leaves nothing.
+    for (const char* zone : {"E0", "E2", "E3", "E4", "E5", "E6", "E7", "E8"}) {
+        const auto path = std::string(stage) + "/" + zone + "/scene/Escape_p.vsc";
+        std::string error;
+        SceneData scene;
+        SceneLods lods;
+        ScarceMemory memory(SIZE_MAX, phycont, 0);
+        ScenePrefetch late, live;
+        CHECK(late.prepare(path, error));
+        CHECK(late.take(path, false, scene, lods));
+        CHECK_EQ(memory.live, 1);
+        CHECK(same_owner(SceneStorage::owner(lods.indices), "phycont"));
+        CHECK(same_owner(SceneStorage::owner(scene.vertices), "heap"));
+        CHECK(same_owner(SceneStorage::owner(scene.indices), "heap"));
+        std::printf("    %s lod_indices=%zu in the reserve, %zu left\n", zone, lods.indices.size() * 4, memory.room[0]);
+        lods = {};
+        CHECK_EQ(memory.live, 0);
+        CHECK(live.prepare(path, error, SceneFallback::None));
         CHECK_EQ(memory.live, 0);
     }
 }

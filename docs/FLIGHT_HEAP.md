@@ -144,6 +144,10 @@ samples omit the renderer. The first swap includes preloaded E2 geometry,
 approximated by the 45,849,528-byte before/after delta of the next successful
 preload. No observed transition peak is available from the Vita.
 
+Since then the LOD indices take the contiguous pool first, so E0 and E3 need
+about 16 MB less than this limit counts. The limit stays as it is until a
+console log shows it: it is too strict there, never too kind.
+
 | Sample | Vita frame | Host frame | Observed bytes | Estimated bytes |
 |---|---:|---:|---:|---:|
 | E0 play | 1795 | 1665 | 176669544 | 177262840 |
