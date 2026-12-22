@@ -13,7 +13,8 @@
 namespace amr {
 
 // Opaque BC1 block: endpoints on the principal axis of the block's colours,
-// refined once by least squares, four-colour mode.
+// refined once by least squares, four-colour mode. On a nearly plain block the
+// refined endpoints can be far off, so the better of the two passes is kept.
 inline void encode_bc1_block(const uint8_t px[16][3], uint8_t out[8]) {
     float mean[3] = {0, 0, 0};
     for (int i = 0; i < 16; ++i)
@@ -60,22 +61,22 @@ inline void encode_bc1_block(const uint8_t px[16][3], uint8_t out[8]) {
     };
     uint16_t c0 = 0, c1 = 0;
     uint32_t bits = 0;
+    int least = 1 << 30;
     for (int pass = 0; pass < 2; ++pass) {
-        c0 = quantize(e0);
-        c1 = quantize(e1);
-        if (c0 < c1) std::swap(c0, c1);
+        uint16_t q0 = quantize(e0), q1 = quantize(e1);
+        if (q0 < q1) std::swap(q0, q1);
         int p[4][3];
-        expand(c0, p[0]);
-        expand(c1, p[1]);
+        expand(q0, p[0]);
+        expand(q1, p[1]);
         for (int k = 0; k < 3; ++k) {
             p[2][k] = (2 * p[0][k] + p[1][k]) / 3;
             p[3][k] = (p[0][k] + 2 * p[1][k]) / 3;
         }
-        bits = 0;
-        int index[16];
+        uint32_t picks = 0;
+        int index[16], error = 0;
         for (int i = 0; i < 16; ++i) {
             int best = 0, best_d = 1 << 30;
-            for (int j = 0; j < (c0 == c1 ? 1 : 4); ++j) {
+            for (int j = 0; j < (q0 == q1 ? 1 : 4); ++j) {
                 int d = 0;
                 for (int k = 0; k < 3; ++k) d += (px[i][k] - p[j][k]) * (px[i][k] - p[j][k]);
                 if (d < best_d) {
@@ -84,9 +85,16 @@ inline void encode_bc1_block(const uint8_t px[16][3], uint8_t out[8]) {
                 }
             }
             index[i] = best;
-            bits |= uint32_t(best) << (2 * i);
+            picks |= uint32_t(best) << (2 * i);
+            error += best_d;
         }
-        if (pass == 1 || c0 == c1) break;
+        if (error <= least) {
+            least = error;
+            c0 = q0;
+            c1 = q1;
+            bits = picks;
+        }
+        if (pass == 1 || q0 == q1) break;
         // Least-squares endpoints for the chosen palette weights.
         const float weight[4] = {1.f, 0.f, 2.f / 3.f, 1.f / 3.f};
         float aa = 0, bb = 0, ab = 0, ax[3] = {0, 0, 0}, bx[3] = {0, 0, 0};

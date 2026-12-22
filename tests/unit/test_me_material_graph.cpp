@@ -602,6 +602,24 @@ TEST(me_material_graph_solid_vertex_light_and_clipped_coverage) {
     }
 }
 
+// The second pass of the encoder can put the endpoints of a nearly plain block far away.
+TEST(me_bc1_nearly_plain_block_keeps_its_colour) {
+    uint8_t px[16][3];
+    for (int i=0;i<16;++i) for (int k=0;k<3;++k) px[i][k]=uint8_t(k==0 ? 213 : k==1 ? 216 : 218);
+    for (int i : {0,5}) { ++px[i][1]; ++px[i][2]; }
+    ++px[5][0];
+    for (int i : {10,15}) ++px[i][0];
+    TextureMip mip;
+    mip.width=mip.height=4;
+    mip.data.resize(8);
+    encode_bc1_block(px,mip.data.data());
+    std::vector<uint8_t> rgba;
+    std::string error;
+    CHECK(decode_texture_mip(mip,TextureFormat::DXT1,&rgba,&error));
+    for (int i=0;i<16;++i) for (int k=0;k<3;++k)
+        CHECK(std::abs(int(rgba[4*i+k])-int(px[i][k])) <= 8);
+}
+
 TEST(me_material_graph_chart_rejects_conflicting_attributes) {
     RenderMesh mesh;
     mesh.num_tex_coords=2;
