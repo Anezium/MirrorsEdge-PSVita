@@ -1370,6 +1370,28 @@ TEST(me_scene_failed_swap_load_goes_back_to_the_menu) {
     CHECK(thrown);
 }
 
+TEST(me_scene_largest_heap_block_is_measured) {
+    static size_t hole, held;
+    static int calls;
+    held = 0;
+    calls = 0;
+    auto take = [](size_t bytes) -> void* {
+        ++calls;
+        if (bytes > hole) return nullptr;
+        ++held;
+        return &held;
+    };
+    auto give = [](void*) { --held; };
+    constexpr size_t limit = 98075488, step = 64 * 1024;
+    for (size_t bytes : {size_t(0), size_t(21569232), limit}) {
+        hole = bytes;
+        const auto found = largest_heap_block(limit, take, give);
+        CHECK(found <= hole && hole - found <= step);
+        CHECK_EQ(held, 0u);
+    }
+    CHECK(calls <= 3 * 12);
+}
+
 TEST(me_scene_flight_swaps_fit_without_a_heap_hole) {
     const char* stage = std::getenv("ME_FLIGHT_STAGE");
     if (!stage) { amrtest::skip("ME_FLIGHT_STAGE is not set"); return; }

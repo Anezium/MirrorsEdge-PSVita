@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <new>
 #include <string>
 #include <vector>
@@ -145,5 +146,22 @@ template<class T> struct SceneAllocator {
     template<class U> bool operator!=(const SceneAllocator<U>&) const { return false; }
 };
 template<class T> using SceneArray = std::vector<T, SceneAllocator<T>>;
+
+// Largest block that malloc can give now, to 64 KiB. The function pointers are
+// volatile: the compiler may remove a plain malloc/free pair.
+inline size_t largest_heap_block(size_t limit, void* (*alloc)(size_t) = std::malloc,
+                                 void (*release)(void*) = std::free) {
+    void* (*volatile take)(size_t) = alloc;
+    void (*volatile give)(void*) = release;
+    size_t low = 0, high = limit;
+    while (high - low > 64 * 1024) {
+        const size_t middle = low + (high - low) / 2;
+        if (void* p = take(middle)) {
+            give(p);
+            low = middle;
+        } else high = middle;
+    }
+    return low;
+}
 
 }}  // namespace amr::vita

@@ -257,6 +257,30 @@ void log_phase(FILE* file, const char* key, uint64_t start) {
     std::fprintf(file, "%s=%.3f\n", key, double(sceKernelGetProcessTimeWide() - start) / 1000.);
 }
 
+// The renderer has stopped and nothing of the next scene is in memory yet.
+void log_swap_heap(FILE* file, amr::vita::Sp01VitaSession& session) {
+    const auto begin = sceKernelGetProcessTimeWide();
+    const auto heap = mallinfo();
+    const auto used = size_t(heap.uordblks);
+    const auto spare = used < _newlib_heap_size_user ? _newlib_heap_size_user - used : 0;
+    const auto largest = amr::vita::largest_heap_block(spare);
+    SceKernelFreeMemorySizeInfo mem{};
+    mem.size = sizeof mem;
+    sceKernelGetFreeMemorySize(&mem);
+    std::fprintf(file, "swap_heap uordblks=%u arena=%u spare=%u largest=%u user_free=%u probe_ms=%.3f\n",
+                 unsigned(used), unsigned(heap.arena), unsigned(spare), unsigned(largest),
+                 unsigned(mem.size_user), (sceKernelGetProcessTimeWide() - begin) / 1000.);
+    // What a chapter keeps from zone to zone: every wave played or warmed, and
+    // the clips of the resident packages. Growth beyond that is game objects.
+    const auto* mix = amr::audio_instance();
+    const auto clips = amr::animtree_asset_memory(session.story().scene.world.linker());
+    std::fprintf(file, "swap_retained audio=%u clips_decoded=%u clips_packed=%u meshes=%u\n",
+                 unsigned(mix ? mix->mixer().encoded_bytes() : 0), unsigned(clips.sequence.decoded_bytes),
+                 unsigned(clips.sequence.retained_bytes),
+                 unsigned(clips.mesh.decoded_bytes + clips.mesh.retained_bytes));
+    std::fflush(file);
+}
+
 // No session or renderer state crosses to this worker. Its destructor joins
 // before the captured buffers die, including on an aborted boot or replay.
 struct GeometryRead {
@@ -535,6 +559,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         const auto path = session.zone_scene_path(zone);
         // The story packages stay resident across this transition.
         std::fprintf(file, "boot_packages_ms=0.000\n");
+        log_swap_heap(file, session);
         const auto swap_start = sceKernelGetProcessTimeWide();
         // Only E0 -> E2 is predicted during live play. Join a speculative
         // read against its actual path before opening any other scene.
