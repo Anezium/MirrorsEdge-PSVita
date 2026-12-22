@@ -3,7 +3,7 @@ title: A ray that starts inside a volume or in solid BSP touches it at once
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [7a61658c]
 files: [src/core/collision.cpp]
 games: [Mirror's Edge]
 ---
