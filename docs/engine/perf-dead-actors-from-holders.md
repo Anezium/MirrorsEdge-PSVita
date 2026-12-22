@@ -2,8 +2,8 @@
 title: Find the references to destroyed actors in the holder list
 kind: perf
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [e2dddf34]
 files: [src/core/departures.h, src/core/objects.h, src/core/linker.cpp, src/core/linker.h, src/core/vm.cpp, src/core/vm.h, src/core/dead_actors.cpp, src/core/streaming.cpp, src/core/streaming.h, src/core/me_sp01.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -35,6 +35,8 @@ everything as before.
   route, and it did find the two that a test stored without a report.
 - `me_flight_destroyed_actors_go_with_the_next_level`, `me_flight_ten_deaths_keep_nothing` and
   `me_flight_three_passes_keep_nothing` in both modes.
+- The full suite with `ME_GC=check` has the failures it had before and no missed reference. The three rounds through
+  Jacknife (`jacknife_three_loops_release_previous_zones` of the chapters lane) pass with it.
 
 ## Gain
 | Pass on the Flight route | Host | Vita |
