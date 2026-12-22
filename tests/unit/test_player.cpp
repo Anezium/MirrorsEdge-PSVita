@@ -1513,3 +1513,32 @@ TEST(world_static_tick_snapshot_handles_callback_edits) {
         CHECK(order == std::vector<Object*>({first, later, added}));
     }
 }
+
+TEST(world_property_cache_rechecks_both_colliding_spellings) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* a = f.level_pawn_obj();
+    CHECK(a);
+    if (!a) return;
+    char storage[2048]{};
+    char* first = storage;
+    const auto set = [](const char* s) {
+        return (uint32_t(reinterpret_cast<uintptr_t>(s)) * 2654435761u) >> 23;
+    };
+    char* second = first + 16;
+    while (second < storage + sizeof storage - 16 && set(second) != set(first)) ++second;
+    CHECK(set(second) == set(first));
+    std::strcpy(first, "Location");
+    std::strcpy(second, "Velocity");
+    auto* location = a->cls->find_prop(names().make(first));
+    auto* velocity = a->cls->find_prop(names().make(second));
+    CHECK(location && velocity && location != velocity);
+    CHECK(f.world->prop_of(a, first) == location);
+    CHECK(f.world->prop_of(a, second) == velocity);
+    CHECK(f.world->prop_of(a, first) == location);
+    std::strcpy(second, "Missing");
+    CHECK(!f.world->prop_of(a, second));
+    std::strcpy(first, "Velocity");
+    CHECK(f.world->prop_of(a, first) == velocity);
+}

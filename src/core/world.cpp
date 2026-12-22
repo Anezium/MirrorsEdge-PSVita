@@ -180,8 +180,9 @@ void World::refresh_property_cache() {
     prop_generation_ = generation;
     prop_revision_ = revision;
     props_.clear();
-    for (auto& entry : prop_of_cache_)
-        for (auto& binding : entry.classes) binding = {};
+    for (auto& set : prop_of_cache_)
+        for (auto& entry : set.ways)
+            for (auto& binding : entry.classes) binding = {};
 }
 
 Property* World::prop(const char* name) {
@@ -211,7 +212,10 @@ Property* World::prop_of(Object* o, const char* name) {
     if (!o || !o->cls) return nullptr;
     refresh_property_cache();
     const uint32_t key = uint32_t(reinterpret_cast<uintptr_t>(name));
-    auto& e = prop_of_cache_[(key * 2654435761u) >> 24];
+    auto& set = prop_of_cache_[(key * 2654435761u) >> 23];
+    const unsigned way = set.ways[0].name == name ? 0 : set.ways[1].name == name ? 1 : set.victim;
+    set.victim = way ^ 1;
+    auto& e = set.ways[way];
     if (e.name != name || std::strcmp(e.text.c_str(), name) != 0) {
         e.name = name;
         e.text = name;

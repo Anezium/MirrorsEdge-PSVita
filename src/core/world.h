@@ -356,7 +356,11 @@ private:
         Binding classes[4]{};
         unsigned next = 0;
     };
-    std::vector<PropOfEntry> prop_of_cache_ = std::vector<PropOfEntry>(256);
+    struct PropSet {
+        PropOfEntry ways[2];
+        unsigned victim = 0;
+    };
+    std::vector<PropSet> prop_of_cache_ = std::vector<PropSet>(512);
     uint64_t prop_generation_ = 0, prop_revision_ = 0;
     void refresh_property_cache();
     bool dispatch_event(Object* o, Function* fn, const char* name,

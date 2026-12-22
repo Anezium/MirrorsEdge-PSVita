@@ -3,7 +3,7 @@ title: Keep the non-static tick order between actor changes
 kind: perf
 scope: engine
 status: host-proven
-commits: [HEAD]
+commits: [8ff05f80]
 files: [src/core/world.cpp, src/core/world.h, src/core/vm.cpp, src/core/actor_collision.cpp, tests/unit/test_player.cpp]
 games: [Mirror's Edge]
 ---
@@ -25,17 +25,17 @@ World::set_bool and VM bool assignment flag stores to Actor.bStatic. If a callba
 
 ## Proof
 
-Run amr_unit_tests world_static_tick_snapshot_handles_callback_edits in both modes. It passed. Compare every me_pad_bench frame against d53929b7 for roof30 (970), e3 (240), cp_plaza (900), paper (900) and move30 (920). State hashes matched. Vita cross-build passed.
+Run amr_unit_tests world_static_tick_snapshot_handles_callback_edits in both modes. It passed. Compare every me_pad_bench frame against d53929b7 for roof30 (970), e3 (240), cp_plaza (900), paper (900) and move30 (920). State hashes matched. Vita cross-build passed. Times are medians of three per-run frame medians on a shared WSL host during concurrent builds.
 
 ## Gain
 
-| Scene | Host | Vita |
+| Scene | Host tick (us) | Vita |
 | --- | --- | --- |
-| Rooftop | not measured | not measured |
-| E3 | not measured | not measured |
-| Plaza | not measured | not measured |
-| Paper | not measured | not measured |
-| move30 | not measured | not measured |
+| Rooftop | 2321.6 → 2106.8 | not measured |
+| E3 | 2428.1 → 2440.5 | not measured |
+| Plaza | 1938.0 → 1559.7 | not measured |
+| Paper | 650.2 → 626.5 | not measured |
+| move30 | 2109.8 → 1933.0 | not measured |
 
 ## Limits and reuse
 
