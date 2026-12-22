@@ -1046,6 +1046,39 @@ TEST(me_sp01_bot_stride_uses_controller_tick) {
     });
 }
 
+// ATdBotPawn::TdSetRotation (01232EE0) sets the way he walks and stops his
+// turn before the body turns: the end of a turn on the spot relies on both.
+TEST(me_sp01_bot_heading_follows_a_set_rotation) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        if (!pawn) throw std::runtime_error("missing patrol bot");
+        const auto* turn = pawn->cls->find_prop(names().make("CurrentRotationSpeed"));
+        if (!turn) throw std::runtime_error("CurrentRotationSpeed");
+        for (int yaw : {0, 8192, 16384, 40000}) {
+            const int32_t turning = 900;
+            std::memcpy(pawn->props + turn->offset, &turning, sizeof turning);
+            w.set_vec(pawn, "DirectionOfMovement", {0, -1, 0});
+            const Rot3 heading{0, yaw, 0};
+            CHECK(w.event_parms(pawn, "TdSetRotation", [&](Function* fn, uint8_t* args) {
+                auto* p = fn->find_prop(names().make("NewRotation"));
+                if (!p || p->size() != sizeof heading) throw std::runtime_error("NewRotation");
+                std::memcpy(args + p->offset, &heading, sizeof heading);
+            }, {}, true));
+            const auto way = w.get_vec(pawn, "DirectionOfMovement");
+            const float angle = yaw * 6.2831853f / 65536.f;
+            CHECK_NEAR(way.x, std::cos(angle), .001f);
+            CHECK_NEAR(way.y, std::sin(angle), .001f);
+            CHECK_NEAR(way.z, 0.f, .001f);
+            CHECK_EQ(w.get_rot(pawn, "Rotation").yaw, yaw);
+            int32_t speed = -1;
+            std::memcpy(&speed, pawn->props + turn->offset, sizeof speed);
+            CHECK_EQ(speed, 0);
+        }
+    });
+}
+
 TEST(me_sp01_bot_latent_motion) {
     patrol_case([](World& w, sp01::Session& s, Object* player) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));

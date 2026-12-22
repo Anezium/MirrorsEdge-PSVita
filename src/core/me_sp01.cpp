@@ -630,16 +630,21 @@ void td_bot_get_viewpoint_location(Vm& vm, Frame& f, Object* self, uint8_t* resu
     if (result) std::memcpy(result, &out, sizeof out);
 }
 
-// TdBotPawn::TdSetRotation. The force-walk timer redirects the bot through
-// this wrapper instead of the actor rotation setter. The PC body (again in
-// the layout-shifted region) returns whether the rotation was applied; the
-// runtime applies it to the Rotation property, which is what the movement
-// and animation code then reads.
+// ATdBotPawn::TdSetRotation (01232EE0): the end of a turn on the spot, the
+// change from a walk to a run and a vault set his heading with it. The body
+// (00EEF970, a move without a delta) is not enough: the direction he walks
+// along follows it and his turn starts again from rest. A policeman who kept
+// the old direction ran back along it and turned round again.
 void td_bot_td_set_rotation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     vm.finish(f);
     auto& w = *vm.world;
+    const auto& math = UeMath::get();
+    const float flat = math.cos_u(rotation.pitch);
+    w.set_vec(self, "DirectionOfMovement", {flat * math.cos_u(rotation.yaw), flat * math.sin_u(rotation.yaw),
+                                            math.sin_u(rotation.pitch)});
+    write_int(w, self, "CurrentRotationSpeed", 0);
     w.set_rot(self, "Rotation", rotation);
     const uint32_t applied = 1;
     if (result) std::memcpy(result, &applied, sizeof applied);
