@@ -62,6 +62,42 @@ static void trace_action(const route::Report& r, Sp01VitaSession& game, Object* 
         std::fprintf(stderr,"factory frame=%d E%d %s pin=%d\n",r.frame,game.active_zone_index(),op->path().c_str(),pin);
 }
 
+// ME_ROUTE_TICKS=1 writes one row per tick beside the table. The names shared
+// with the PC recorder let tools/pc_oracle/diff.py compare the two.
+class RouteTicks {
+    std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose};
+public:
+    explicit RouteTicks(const std::string& table) {
+        if (!std::getenv("ME_ROUTE_TICKS")) return;
+        out.reset(std::fopen((table+".ticks.csv").c_str(),"w"));
+        if (!out) throw std::runtime_error("cannot open tick trace");
+        std::fputs("label,tick,frame,zone,loc_x,loc_y,loc_z,vel_x,vel_y,vel_z,acc_x,acc_y,acc_z,rot_yaw,input_forward,input_strafe,view_pitch,view_yaw,physics,"
+                   "move_state,lx,ly,rx,ry,buttons,fov,default_fov\n",out.get());
+    }
+    void row(Sp01VitaSession& game, int frame, int line, const PadSample& pad) {
+        if (!out) return;
+        auto& w = game.story().scene.world;
+        auto* pc = w.local_player()->controller();
+        auto* pawn = w.get_object(pc,"Pawn");
+        const bool live = pawn && w.is_live(pawn);
+        const auto p = live ? w.get_vec(pawn,"Location") : Vec3{}, v = live ? w.get_vec(pawn,"Velocity") : Vec3{},
+                   a = live ? w.get_vec(pawn,"Acceleration") : Vec3{};
+        auto* input = w.get_object(pc,"PlayerInput");
+        const auto view = w.get_rot(pc,"Rotation");
+        PlayerCameraPOV pov;
+        std::string why;
+        if (!game.player_view(pov,why)) pov.fov = -1;
+        auto* camera = w.get_object(pc,"PlayerCamera");
+        std::fprintf(out.get(),"route,%d,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%.9g,%.9g,%d,%d,%d,%d,%d,%d,%d,%d,%u,%.9g,%.9g\n",
+            line,frame,game.active_zone_index(),double(p.x),double(p.y),double(p.z),double(v.x),double(v.y),double(v.z),
+            double(a.x),double(a.y),double(a.z),live ? w.get_rot(pawn,"Rotation").yaw : 0,
+            double(w.get_float(input,"aForward")),double(w.get_float(input,"aStrafe")),
+            view.pitch,view.yaw,live ? w.get_byte(pawn,"Physics") : 0,live ? w.get_byte(pawn,"MovementState") : 0,
+            pad.lx,pad.ly,pad.rx,pad.ry,unsigned(pad.buttons),double(pov.fov),
+            camera ? double(w.get_float(camera,"DefaultFOV")) : -1.);
+    }
+};
+
 // Keep independent sessions in one process for Continue, as the title screen does.
 static int run(const std::string& chapter, const char* root, const char* stage, const std::vector<route::Step>& steps,
                const std::string& table_path, const std::string& start, bool resume) {
@@ -72,6 +108,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     RouteHeap heap(table_path);
     RouteDraws draws(table_path);
     RouteLimit limit(table_path);
+    RouteTicks ticks(table_path);
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
@@ -89,6 +126,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     const bool capture = draws.enabled() || limit.enabled();
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
+    SkipButton skip;
     int line = -1, move = -1;
     for (int frame = 0; ; ++frame) {
         if (game.pending_zone_swap()) {
@@ -104,10 +142,13 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         }
         report.missing_draws = draws.missing_count();
         heap.sample(w,frame,game.active_zone_index());
-        auto v = observe(game);
-        auto pad = controls(player.tick(v));
+        auto v = observe(game,player.needs_film());
+        const auto input = player.tick(v);
+        skip.update(game,input.key);
+        auto pad = controls(input);
         limit.sample(frame,game.active_zone_index(),v.checkpoint,-1,player.done());
         record(report,game,v,player);
+        ticks.row(game,frame,player.line(),pad);
         if (frame%15 == 0 || player.line()!=line || move!=v.move || player.done()) {
             line = player.line();
             move = v.move;

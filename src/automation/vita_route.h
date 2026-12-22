@@ -10,6 +10,7 @@ class VitaRoute {
     std::unique_ptr<FILE,decltype(&std::fclose)> output;
     route::Player player;
     MeReport report;
+    SkipButton skip;
     std::string capture;
     std::set<std::string> photographed;
 public:
@@ -24,8 +25,10 @@ public:
     bool done() const { return player.done(); }
     bool passed() const { return !report.failed(player) && capture.empty() && !std::ferror(output.get()); }
     PadSample next(Sp01VitaSession& game) {
-        const auto v = observe(game);
-        auto pad = controls(player.tick(v));
+        const auto v = observe(game,player.needs_film());
+        const auto input = player.tick(v);
+        skip.update(game,input.key);
+        auto pad = controls(input);
         if (report.zone != game.active_zone_index()) {
             if (report.zone >= 0) {
                 report.gap = route_gap.load();

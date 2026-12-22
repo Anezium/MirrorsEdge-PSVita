@@ -121,3 +121,165 @@ TEST(route_census_only_on_report_rows) {
     CHECK(report.reached == 2 && !report.order);
     std::fclose(out);
 }
+
+// The film and view steps, without a game: one view in, one pad out.
+namespace {
+constexpr int kHz = 30;
+
+route::Player player(const std::string& steps) {
+    std::istringstream file("check A 5\n" + steps + "\ncheck B 5\n");
+    return {route::read(file), kHz, "A"};
+}
+
+bool accepts(const std::string& steps) {
+    try {
+        player(steps);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+// Turns with the stick as the game does: up looks up, down looks down.
+struct Body {
+    route::View view{0, 0, 0, 0, 1, false, "A"};
+    route::Pad pad;
+    int ticks = 0;
+    void play(route::Player& p) {
+        pad = p.tick(view);
+        view.pitch -= (pad.ry - 128) * 6;
+        view.yaw += (pad.rx - 128) * 6;
+        ++ticks;
+    }
+};
+}  // namespace
+
+TEST(route_skip_and_look_are_read) {
+    for (const char* good : {"skip", "skip  # the first film", "look -80 90", "look 45 1  # up",
+                             "look -80 60 100 200 -50 40", "event film 30"})
+        CHECK(accepts(good));
+    for (const char* bad : {"skip 3", "skip now", "look", "look -80", "look 0 30", "look 90 30", "look -90 30",
+                            "look -80 0", "look -80 -3", "look -80 30 1", "look -80 30 1 2 3", "look -80 30 1 2 3 0",
+                            "look -80 30 1 2 3 4 5", "event movie 30"})
+        CHECK(!accepts(bad));
+}
+
+TEST(route_skip_presses_once_and_waits_for_the_end_of_the_film) {
+    auto p = player("wait 0.1\nskip\nrun 1000 0 0 10 5");
+    Body b;
+    // The route asks for the film only where a step needs it, one step ahead.
+    CHECK(!p.needs_film());
+    b.play(p);
+    CHECK(p.needs_film());
+    b.view.film = true;
+    int pressed = 0, presses = 0;
+    bool down = false;
+    for (int i = 0; i < 20; ++i) {
+        b.play(p);
+        const bool now = b.pad.key == route::Key::Skip;
+        pressed += now;
+        presses += now && !down;
+        down = now;
+        CHECK(b.pad.lx == 128 && b.pad.ly == 128);
+    }
+    CHECK_EQ(presses, 1);
+    CHECK_EQ(pressed, 2);
+    CHECK_EQ(p.line(), 3);
+    b.view.film = false;
+    b.play(p);
+    CHECK_EQ(p.line(), 4);
+    CHECK(b.pad.ly < 128);
+    CHECK(!p.needs_film());
+    CHECK(p.failure.empty());
+}
+
+TEST(route_skip_fails_without_a_film_and_when_the_film_goes_on) {
+    auto none = player("skip");
+    Body b;
+    b.play(none);
+    CHECK(none.failure == "no film to skip line 2");
+    CHECK(b.pad.key == route::Key::None);
+    CHECK(none.done());
+
+    auto deaf = player("skip");
+    Body c;
+    c.view.film = true;
+    while (!deaf.done() && c.ticks < 10 * kHz) c.play(deaf);
+    CHECK(deaf.failure == "the film goes on line 2");
+    CHECK_NEAR(c.ticks, 2 * kHz, 2);
+}
+
+TEST(route_event_film_waits_for_a_film) {
+    auto p = player("event film 1\nskip");
+    Body b;
+    for (int i = 0; i < 10; ++i) b.play(p);
+    CHECK_EQ(p.line(), 2);
+    b.view.film = true;
+    b.play(p);
+    CHECK_EQ(p.line(), 3);
+    CHECK(b.pad.key == route::Key::Skip);
+
+    auto late = player("event film 1");
+    Body c;
+    while (!late.done() && c.ticks < 10 * kHz) c.play(late);
+    CHECK(late.failure == "timeout line 2");
+}
+
+TEST(route_look_holds_the_pitch_and_comes_back_to_level) {
+    constexpr float kDegree = 65536.f / 360;
+    for (const float pitch : {-80.f, 45.f}) {
+        auto p = player("look " + std::to_string(int(pitch)) + " 60\nwait 1");
+        Body b;
+        int held = 0;
+        float furthest = 0;
+        while (p.line() < 3 && b.ticks < 10 * kHz) {
+            b.play(p);
+            // Down is a stick below the middle.
+            if (b.ticks == 2) CHECK((b.pad.ry > 128) == (pitch < 0));
+            CHECK(b.pad.lx == 128 && b.pad.ly == 128 && b.pad.rx == 128);
+            const float now = b.view.pitch / kDegree;
+            held += std::fabs(now - pitch) < 3;
+            if (std::fabs(now) > std::fabs(furthest)) furthest = now;
+        }
+        CHECK(p.failure.empty());
+        CHECK_EQ(p.line(), 3);
+        CHECK_NEAR(furthest, pitch, 3);
+        CHECK_NEAR(b.view.pitch / kDegree, 0, 3);
+        CHECK(held >= 60 && held < 75);
+    }
+}
+
+TEST(route_look_walks_to_a_place) {
+    auto p = player("look -60 30 1000 0 0 50\nwait 1");
+    Body b;
+    b.play(p);
+    CHECK(b.pad.ly < 60);   // forward
+    CHECK(b.pad.ry > 128);  // and down
+    b.view.x = 980;
+    b.play(p);
+    CHECK_EQ(b.pad.ly, 128);
+    CHECK(b.pad.ry > 128);
+}
+
+TEST(route_look_fails_when_the_view_does_not_turn) {
+    auto p = player("look -80 30");
+    route::View still{0, 0, 0, 0, 1, false, "A"};
+    int ticks = 0;
+    while (!p.done() && ticks < 10 * kHz) p.tick(still), ++ticks;
+    CHECK(p.failure == "the view does not reach the pitch line 2");
+}
+
+// The other steps do not touch the new controls.
+TEST(route_steps_before_skip_and_look_give_the_same_pad) {
+    auto p = player("wait 0.2\nrun 500 300 0 40 5\njump 900 0 0 40 5\nuse 0.2");
+    Body b;
+    while (p.line() < 6 && b.ticks < 20 * kHz) {
+        b.play(p);
+        CHECK_EQ(b.pad.ry, 128);
+        CHECK(b.pad.key != route::Key::Skip);
+        CHECK(!p.needs_film());
+        b.view.x += (128 - b.pad.ly) * .1f * std::cos(b.view.yaw * 6.2831853f / 65536);
+        b.view.y += (128 - b.pad.ly) * .1f * std::sin(b.view.yaw * 6.2831853f / 65536);
+    }
+    CHECK_EQ(p.line(), 6);
+}

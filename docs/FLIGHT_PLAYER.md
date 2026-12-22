@@ -113,7 +113,10 @@ time limits are in simulated seconds. The first and last operations must be
 | --- | --- |
 | `check NAME LIMIT` | Wait for that actual checkpoint. Establish the retry cursor. |
 | `event ground LIMIT`, `event hang LIMIT`, `event interact LIMIT` | Wait for movement state 1, 3 or 39. |
+| `event film LIMIT` | Wait for a film that the player may skip. |
 | `wait SECONDS`, `use SECONDS`, `attack SECONDS` | Idle or hold the indicated button. |
+| `skip` | Press the skip button once, then wait up to 2 s for the film to end. Fails at once when no film that may be skipped is playing. |
+| `look PITCH TICKS [X Y Z R]` | Turn the view to PITCH degrees (-89 to 89, negative is down), hold it for TICKS thirtieths of a second, then come back to level. With a target, steer towards it at the same time. Fails when the view does not get there in 2 s. |
 | `run X Y Z R LIMIT` | Aim at the target, correcting stick and yaw every tick until within a 3D radius R in game units. |
 | `jump`, `climb`, `slide`, `barge` with the same five arguments | Apply jump, repeated jump, crouch or repeated attack while steering. Place a run point at the take-off. |
 | `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. Waiting within the radius for the hazard does not count as a stall. The deadline still applies. |
@@ -122,6 +125,12 @@ The game performs respawns. A planned fatal leg is consumed once. Two retries
 are allowed after unexpected deaths, which still count against a pass. A
 checkpoint event and a target's capture radius are independent. The usual roof
 line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
+
+## Tick table
+
+Set `ME_ROUTE_TICKS=1` to write `TABLE.ticks.csv` beside the run table: place, velocity, view, field of view,
+movement state and pad of every tick. The columns shared with the PC recorder have its names, so
+`tools/pc_oracle/diff.py` compares the two.
 
 ## Host memory snapshots
 

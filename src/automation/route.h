@@ -11,7 +11,7 @@
 #include <vector>
 
 namespace route {
-enum class Key { None, Jump, Slide, Use, Attack };
+enum class Key { None, Jump, Slide, Use, Attack, Skip };  // Skip: the button that skips a film
 struct Pad {
     int lx = 128, ly = 128, rx = 128, ry = 128;
     Key key = Key::None;
@@ -21,10 +21,12 @@ struct View {
     int yaw, move;
     bool dead;
     std::string checkpoint;
+    int pitch = 0;
+    bool film = false;  // a film that the player may skip is playing, see Player::needs_film
 };
 struct Step {
     std::string op, name;
-    float x = 0, y = 0, z = 0, radius = 0, seconds = 0;
+    float x = 0, y = 0, z = 0, radius = 0, seconds = 0, pitch = 0;
     int line = 0;
 };
 
@@ -42,7 +44,18 @@ inline std::vector<Step> read(std::istream& file) {
         else if (s.op == "check") row >> s.name >> s.seconds;
         else if (s.op == "event") {
             row >> s.name >> s.seconds;
-            valid = s.name == "ground" || s.name == "hang" || s.name == "interact";
+            valid = s.name == "ground" || s.name == "hang" || s.name == "interact" || s.name == "film";
+        }
+        else if (s.op == "skip") s.seconds = 2;  // for the film to end
+        else if (s.op == "look") {
+            int ticks = 0;
+            row >> s.pitch >> ticks;
+            s.seconds = float(ticks) / 30;
+            valid = std::abs(s.pitch) >= 1 && std::abs(s.pitch) < 90;
+            if (row && !row.eof() && !(row >> std::ws).eof()) {
+                row >> s.x >> s.y >> s.z >> s.radius;
+                valid &= s.radius > 0 && s.radius < 5000 && std::isfinite(s.x+s.y+s.z);
+            }
         }
         else {
             valid = s.op == "run" || s.op == "jump" || s.op == "slide" ||
@@ -64,19 +77,56 @@ inline std::vector<Step> read(std::istream& file) {
 class Player {
     std::vector<Step> path;
     size_t cursor = 0, restart = 0;
-    int age = 0, hz, retries = 0, dead_ticks = 0, stale = 0;
+    int age = 0, phase = 0, hz, retries = 0, dead_ticks = 0, stale = 0;
     float best = 1e30f;
     bool dying = false;
     std::vector<bool> died;
     void seek(size_t at) {
         cursor = at;
-        stale = age = 0;
+        stale = age = phase = 0;
         best = 1e30f;
     }
     static int axis(float value) {
         if (std::abs(value) < .02f) return 128;
         // Invert the pad's 30 percent dead zone.
         return 128 + int(std::copysign(39 + 88 * std::min(1.f, std::abs(value)), value));
+    }
+    static constexpr float kRadians = .00009587379924f;
+    static Pad toward(float dx, float dy, int yaw) {
+        const float turn = std::remainder(std::atan2(dy,dx) - yaw * kRadians, 6.283185307f);
+        Pad p;
+        p.rx = axis(turn * 5.f);
+        p.lx = axis(std::sin(turn));
+        p.ly = axis(-std::cos(turn));
+        return p;
+    }
+    void fail(const char* reason) { failure = std::string(reason) + " line " + std::to_string(line()); }
+    // Press the button once, as a tap, then wait for the film to end.
+    bool skip(const View& v, Pad& p) {
+        if (!phase) {
+            if (!v.film) { fail("no film to skip"); return true; }
+            phase = 1;
+        }
+        const int tap = std::max(1,hz/15);
+        if (age < tap) p.key = Key::Skip;
+        else if (!v.film) { seek(cursor+1); return false; }
+        else if (age >= 2*hz) { fail("the film goes on"); return true; }
+        ++age;
+        return true;
+    }
+    // Phases: turn the view to the pitch, hold it, bring it back to level.
+    bool look(const Step& s, const View& v, Pad& p) {
+        const float error = std::remainder((phase == 2 ? 0 : s.pitch * .01745329252f) - v.pitch * kRadians, 6.283185307f);
+        const bool there = std::abs(error) < .035f;
+        if (phase == 0 && there) { phase = 1; age = 0; }
+        if (phase == 1 && age >= int(std::lround(s.seconds * hz))) { phase = 2; age = 0; return look(s,v,p); }
+        if (phase == 2 && there) { seek(cursor+1); return false; }
+        if (phase != 1 && age >= 2*hz) { fail(phase ? "the view does not come back to level" : "the view does not reach the pitch"); return true; }
+        const float dx = s.x-v.x, dy = s.y-v.y, dz = s.z-v.z;
+        if (s.radius > 0 && dx*dx+dy*dy+dz*dz > s.radius*s.radius) p = toward(dx,dy,v.yaw);
+        p.ry = axis(-error * 5.f);
+        ++age;
+        return true;
     }
 public:
     int deaths = 0, planned = 0, max_stale = 0;
@@ -91,6 +141,11 @@ public:
     }
     bool done() const { return cursor == path.size() || !failure.empty(); }
     int line() const { return cursor < path.size() ? path[cursor].line : 0; }
+    // Looking for a film costs a search. Observe it only for a step that asks.
+    bool needs_film() const {
+        return !done() && (path[cursor].op == "skip" || path[cursor].name == "film" ||
+                           (cursor+1 < path.size() && path[cursor+1].op == "skip"));
+    }
     Pad tick(const View& v) {
         if (done()) return {};
         if (v.dead) {
@@ -119,7 +174,7 @@ public:
             const bool expired = age >= int(std::lround(s.seconds * hz));
             if (s.op == "event") {
                 const int state = s.name == "ground" ? 1 : s.name == "hang" ? 3 : 39;
-                if (v.move == state) { seek(cursor+1); continue; }
+                if (s.name == "film" ? v.film : v.move == state) { seek(cursor+1); continue; }
             } else if (s.op == "check") {
                 if (v.checkpoint == s.name) {
                     if (cursor > restart) retries = 0;
@@ -127,6 +182,10 @@ public:
                     seek(cursor+1);
                     continue;
                 }
+            } else if (s.op == "skip" || s.op == "look") {
+                Pad p;
+                if (s.op == "skip" ? skip(v,p) : look(s,v,p)) return failure.empty() ? p : Pad{};
+                continue;
             } else if (s.op == "wait" || s.op == "use" || s.op == "attack") {
                 if (expired) { seek(cursor+1); continue; }
                 ++age;
@@ -146,11 +205,7 @@ public:
                     // Still fail an approach stuck outside the specified radius.
                     if (dist <= s.radius || dist < best-5) { best = dist; stale = 0; }
                     else max_stale = std::max(max_stale, ++stale);
-                    const float turn = std::remainder(std::atan2(dy,dx) - v.yaw * .00009587379924f, 6.283185307f);
-                    Pad p;
-                    p.rx = axis(turn * 5.f);
-                    p.lx = axis(std::sin(turn));
-                    p.ly = axis(-std::cos(turn));
+                    Pad p = toward(dx,dy,v.yaw);
                     if ((s.op == "jump" || s.op == "fatal_jump") && age < hz/2) p.key = Key::Jump;
                     if (s.op == "climb" && age % (hz/2+1) != hz/2) p.key = Key::Jump;
                     if (s.op == "slide") p.key = Key::Slide;
