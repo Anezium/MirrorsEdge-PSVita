@@ -3189,17 +3189,44 @@ TEST(me_flight_skip_ends_the_voices_and_subtitles) {
 }
 
 // The buttons of the first lift: Kismet sets a parameter of their material, and the renderer reads it.
+// Recorded on the PC with the same start (tape sp01b_lift_buttons): the call button goes out 95 ticks
+// after the press, and the arrow inside lights up 34 ticks after it.
 TEST(me_flight_lift_buttons_light_up) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
     Sp01VitaSession session;
     flight_at(session, data, stage, "after_intro_flight");
-    const auto& params = session.story().scene.world.vm().me_state->material_params;
-    auto arrow = [&] { return params.get("P_Generic.Elevators.MI_ElevatorButton_Double:lightup", -1); };
-    CHECK_EQ(arrow(), -1.f);
+    auto& w = session.story().scene.world;
+    const auto& params = w.vm().me_state->material_params;
+    auto value = [&](const char* parameter) { return params.get(std::string("P_Generic.Elevators.") + parameter, -1); };
+    auto ticks_until = [&](const char* parameter, float wanted) {
+        for (int i = 1; i <= 120; ++i) {
+            idle_tick(session, i);
+            if (value(parameter) == wanted) return i;
+        }
+        return 999;
+    };
+    const char *call = "MI_ElevatorButton_Single:lightsingle", *arrow = "MI_ElevatorButton_Double:lightup";
+    auto* pc = w.local_player()->controller();
+    auto* pawn = w.get_object(pc, "Pawn");
+    w.set_vec(pawn, "Location", {5822, 5610, 10702});
+    w.set_rot(pawn, "Rotation", {});
+    w.set_rot(pc, "Rotation", {});
+    for (int i = 0; i < 60; ++i) idle_tick(session, i);
+    CHECK_EQ(value(call), -1.f);
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    pad.buttons = MeCross;
+    CHECK(session.tick_pad(pad));
+    const int lit = ticks_until(call, 1), out = ticks_until(call, 0);
+    std::printf("call button lit after %d, out after %d\n", lit, lit + out);
+    CHECK_NEAR(lit + out, 95, 2);
+    CHECK_EQ(value(arrow), -1.f);
+    for (int i = 0; i < 150; ++i) idle_tick(session, i);
     press_intro_lift_button(session);
-    for (int i = 0; i < 90 && arrow() < 0; ++i) idle_tick(session, i);
-    CHECK_EQ(arrow(), 1.f);
+    const int up = ticks_until(arrow, 1);
+    std::printf("arrow lit after %d\n", up);
+    CHECK_NEAR(up, 34, 2);
 }
 
 namespace {
