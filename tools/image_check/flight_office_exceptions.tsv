@@ -7,7 +7,7 @@ office_lobby	P_SP01.SP01_CorridorSupport_01.M_SP01_CorridorSupport_02	0.161	dark
 office_entry	P_SP01.SP01_CorridorSupport_01.M_SP01_CorridorSupport_02	0.305	darker than the PC; specular and reflections are not cooked
 office_entry	P_SP01.Instances.M_OfficeRailings_01B	0.155	darker than the PC; specular and reflections are not cooked
 office_stairs	i_Office.BSPMaterials.M_OfficeBrushedMetal_01	0.692	darker than the PC; specular and reflections are not cooked
-office_stairs	P_SP01.SP01_CeilingDetail_01.MI_SP01_CeilingDetail_10	0.515	not examined
+office_stairs	P_SP01.SP01_CeilingDetail_01.MI_SP01_CeilingDetail_10	0.643	thin edge of a lamp; seen in full it is white in both
 office_stairs	P_SP01.Instances.M_OfficeRailings_01B	0.270	darker than the PC; specular and reflections are not cooked
 office_stairs	P_SP01.Materials.M_OfficeWindows_01	0.170	not examined
 office_stairs	P_SP01.BSPMaterials.M_SP01_CeilingTiles_06	0.164	not examined

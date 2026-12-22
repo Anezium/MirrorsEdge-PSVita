@@ -76,6 +76,7 @@ inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 exte
                          WalkBlockers* blockers = nullptr) {
     ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
     policy.flags = flags;
+    policy.skip_pawns = !(flags & kTracePawns);
     policy.complex = (flags & 0x20000u) != 0;
     auto query = policy.geometry_query();
     query.sweep_batch = batch;

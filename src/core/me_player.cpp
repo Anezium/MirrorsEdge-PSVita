@@ -1469,7 +1469,8 @@ bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 e
     const bool prev_collide_world = w.get_bool(pawn, "bCollideWorld");
     w.set_bool(pawn, "bCollideWorld", true);
     ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
-    policy.flags = 0x26ce;
+    policy.flags = 0x26ce;  // 0x011f97e0 passes 0x22ce, 0x011f3f40 adds SingleResult
+    policy.skip_pawns = true;
     auto query = policy.geometry_query();
     query.simple_box = true;
     const auto filter = blocking_volume_trace_filter(pawn, policy.flags);

@@ -162,6 +162,8 @@ public:
     void publish_variables(Object* op);
     void abort_for(Object* actor);
     void remove_level(const std::unordered_set<Object*>& removed);
+    // A level that is loaded again after a death starts with fresh triggers.
+    void forget_spent_touches(const std::vector<std::string>& packages);
     void update_players_list(Object* var);
     Object* root_sequence() const { return roots_.empty() ? nullptr : roots_.front(); }
     Object* game_sequence(const Object* world_info) const;
@@ -435,6 +437,7 @@ private:
     // A one-shot movie can unload and reload while the pawn is still inside
     // its trigger. Retain the event path only for the life of this world.
     std::unordered_set<std::string> spent_movie_touches_;
+    void list_streamed_root(Object* root);
     std::unordered_map<Object*, std::vector<Object*>> ui_events_;
     std::map<std::string, int> log_once_;
     std::map<std::string, std::map<std::string, int>> stops_;

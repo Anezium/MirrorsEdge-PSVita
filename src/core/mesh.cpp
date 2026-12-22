@@ -1234,18 +1234,6 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
             }
         }
         if (!valid) continue;
-        // Texture vectors are world-space directions, so a surface whose base
-        // point is the world origin can have coordinates in the tens. Shift by
-        // the floor of the first vertex's coordinate: the texture repeats, so
-        // the image is unchanged, and the half-float UVs keep their precision.
-        const float u0 = std::floor(poly[0].u);
-        const float v0 = std::floor(poly[0].v);
-        for (RenderVertex& v : poly) {
-            // The lightmap coordinate must not wrap: it addresses a private
-            // rectangle inside the packed page.
-            v.u -= u0;
-            v.v -= v0;
-        }
         BspDraw draw;
         draw.material = su.material;
         draw.poly_flags = su.poly_flags;
@@ -1256,13 +1244,6 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
             RenderVertex a = poly[0];
             RenderVertex b = poly[size_t(k)];
             RenderVertex c = poly[size_t(k + 1)];
-            // A per-triangle integer shift is invisible under texture repeat
-            // and keeps half-float UVs small on long surfaces.
-            const float su = std::floor(a.u), sv = std::floor(a.v);
-            for (RenderVertex* v : {&a, &b, &c}) {
-                v->u -= su;
-                v->v -= sv;
-            }
             const Vec3 ab{b.pos.x - a.pos.x, b.pos.y - a.pos.y, b.pos.z - a.pos.z};
             const Vec3 ac{c.pos.x - a.pos.x, c.pos.y - a.pos.y, c.pos.z - a.pos.z};
             const Vec3 nrm{ab.y * ac.z - ab.z * ac.y, ab.z * ac.x - ab.x * ac.z,
@@ -1287,6 +1268,17 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
     }
     out->ok = true;
     return true;
+}
+
+void shift_bsp_uv(BspMesh& bsp) {
+    for (size_t i = 0; i + 2 < bsp.vertices.size(); i += 3) {
+        const auto by = bsp_uv_shift(bsp.vertices[i], 1.0f, 1.0f);
+        for (size_t k = i; k < i + 3; ++k) {
+            // The light map coordinate addresses a private rectangle of a page: it never wraps.
+            bsp.vertices[k].u -= by[0];
+            bsp.vertices[k].v -= by[1];
+        }
+    }
 }
 
 bool read_me_bsp_lightmaps(Linker& lk, Object* model, const BspMesh& bsp,

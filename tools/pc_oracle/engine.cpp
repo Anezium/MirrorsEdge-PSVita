@@ -109,7 +109,11 @@ Obj* Reflection::actor(const std::string& want) const {
     const auto& all = objects();
     for (int i = 0; i < all.num; ++i) {
         auto* o = reinterpret_cast<Obj*>(all.data[i]);
-        if (o && name_of(o) == want && path_of(o) == "Tutorial_p.TheWorld.PersistentLevel." + want) return o;
+        if (!o || name_of(o) != want) continue;
+        const std::string path = path_of(o);  // persistent maps are named <map>_p
+        const size_t dot = path.find('.');
+        if (dot > 2 && dot != path.npos && !path.compare(dot - 2, 2, "_p") &&
+            path.substr(dot) == ".TheWorld.PersistentLevel." + want) return o;
     }
     return nullptr;
 }

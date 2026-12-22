@@ -1,0 +1,116 @@
+#pragma once
+// Light of a mesh that the editor did not give a light map: doors, lifts and other moving actors.
+//
+// The PC lights them while it runs. A lighting channel decides which lights meet which mesh. With a
+// DynamicLightEnvironment the lights are summed at the middle of the actor, one direction and one
+// strength each, and a light must reach that point. Without one each pixel is lit by itself.
+// The cook does this sum once, where the level places the actor, and stores it on the vertices.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
+
+#include "core/particle_source.h"
+#include "core/vm.h"
+#include "core/ue_math.h"
+#include "core/world.h"
+
+namespace amr::me {
+
+using Light3 = std::array<float,3>;
+
+struct PlacedLight {
+    enum class Kind { Point, Spot, Directional, Sky } kind = Kind::Point;
+    Vec3 origin{}, direction{};  // direction: the way the light travels
+    float radius = 0, falloff = 2, inner = 1, outer = 0;  // cone limits are cosines
+    Light3 color{}, lower{};     // linear, brightness included; `lower` is the ground half of a sky light
+    uint32_t channels = 0;       // for a direct meeting
+    uint32_t composite = 0;      // for a light environment: CompositeDynamic stands for Dynamic
+    bool shadows = false;
+};
+
+struct LitActor { uint32_t channels = 0; bool environment = false; Vec3 centre{}; };
+
+inline float dot3(const Vec3& a, const Vec3& b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
+
+// Light that arrives at a point, and the direction it comes from.
+inline Light3 arriving(const PlacedLight& l, const Vec3& at, Vec3& from) {
+    float gain = 1;
+    if (l.kind == PlacedLight::Kind::Directional) from={-l.direction.x,-l.direction.y,-l.direction.z};
+    else {
+        const Vec3 d{l.origin.x-at.x,l.origin.y-at.y,l.origin.z-at.z};
+        const float square = dot3(d,d), length = std::sqrt(square);
+        from = length > 0 ? Vec3{d.x/length,d.y/length,d.z/length} : Vec3{0,0,1};
+        gain = l.radius > 0 ? std::pow(std::max(0.f,1-square/(l.radius*l.radius)),l.falloff) : 0;
+        if (l.kind == PlacedLight::Kind::Spot) {
+            const float k = std::clamp((-dot3(from,l.direction)-l.outer)/std::max(1e-4f,l.inner-l.outer),0.f,1.f);
+            gain *= k*k;
+        }
+    }
+    return {l.color[0]*gain,l.color[1]*gain,l.color[2]*gain};
+}
+
+inline bool meets(const PlacedLight& l, const LitActor& a) {
+    return ((a.environment ? l.composite : l.channels) & a.channels) != 0;
+}
+
+// `clear(from, to)` is true when nothing stands between two points.
+template<class Clear>
+Light3 mover_light(const std::vector<PlacedLight>& lights, const LitActor& actor, const Vec3& at,
+                   const Vec3& normal, const Clear& clear) {
+    Light3 sum{};
+    const Vec3 point = actor.environment ? actor.centre : at;
+    for (const auto& l : lights) {
+        if (!meets(l,actor)) continue;
+        if (l.kind == PlacedLight::Kind::Sky) {
+            for (int k=0;k<3;++k) sum[k]+=l.color[k]*(.5f+.5f*normal.z)+l.lower[k]*(.5f-.5f*normal.z);
+            continue;
+        }
+        Vec3 from;
+        const auto light = arriving(l,point,from);
+        const float facing = dot3(normal,from);
+        if (facing <= 0 || light[0]+light[1]+light[2] <= 0) continue;
+        if (l.shadows && !clear(l,actor.centre)) continue;
+        for (int k=0;k<3;++k) sum[k]+=light[k]*facing;
+    }
+    return sum;
+}
+
+// Can a ray from `a` to `b` touch the triangle? The ends do not count.
+inline bool crosses(const Vec3& a, const Vec3& b, const Vec3& p, const Vec3& q, const Vec3& r) {
+    const Vec3 d{b.x-a.x,b.y-a.y,b.z-a.z}, e{q.x-p.x,q.y-p.y,q.z-p.z}, f{r.x-p.x,r.y-p.y,r.z-p.z};
+    const Vec3 h{d.y*f.z-d.z*f.y,d.z*f.x-d.x*f.z,d.x*f.y-d.y*f.x};
+    const float det = dot3(e,h);
+    if (std::abs(det) < 1e-6f) return false;
+    const Vec3 s{a.x-p.x,a.y-p.y,a.z-p.z};
+    const float u = dot3(s,h)/det;
+    if (u < 0 || u > 1) return false;
+    const Vec3 c{s.y*e.z-s.z*e.y,s.z*e.x-s.x*e.z,s.x*e.y-s.y*e.x};
+    const float v = dot3(d,c)/det;
+    if (v < 0 || u+v > 1) return false;
+    const float t = dot3(f,c)/det;
+    return t > 1e-3f && t < 1-1e-3f;
+}
+
+// Lighting channels are named bits of a struct. `composite` moves CompositeDynamic onto Dynamic,
+// the way a light environment reads a light.
+inline uint32_t lighting_channels(const Object* component, bool composite = false) {
+    const auto* p = component && component->cls && component->props
+        ? component->cls->find_prop(names().make("LightingChannels")) : nullptr;
+    if (!p || p->pk != PropKind::Struct || !p->ref) return 0;
+    const auto* type = static_cast<const Struct*>(p->ref);
+    auto bit = [&](const char* name) {
+        const auto* b = type->find_prop(names().make(name));
+        return b && b->pk == PropKind::Bool ? b->bool_mask : 0u;
+    };
+    uint32_t bits = 0;
+    std::memcpy(&bits,component->props+p->offset,std::min<size_t>(4,size_t(p->elem_size)));
+    bits &= ~bit("bInitialized");
+    if (composite) {
+        const bool on = bits & bit("CompositeDynamic");
+        bits = (bits & ~(bit("Dynamic") | bit("CompositeDynamic"))) | (on ? bit("Dynamic") : 0);
+    } else bits &= ~bit("CompositeDynamic");
+    return bits;
+}
+
+} // namespace amr::me
