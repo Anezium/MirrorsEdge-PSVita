@@ -294,6 +294,7 @@ For Flight, copy `tools/routes/flight.stream-ahead.txt` with these lines in orde
 ```
 Escape_Off-R1_Spt Escape_R1
 Escape_R1_Lgts Escape_R1-R2_Slc paced
+Escape_St1-Plaza_Slc_Lgts Escape_Plaza paced
 ```
 
 The optional paced column counts records already prepared against the
