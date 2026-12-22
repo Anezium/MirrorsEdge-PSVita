@@ -12,7 +12,7 @@ struct Report {
     int actors = 0, enemies = 0, scripts = 0, natives = 0, actions = 0, streaming = 0;
     // Count fallback diagnostics separately from missing implementations.
     std::map<std::string,int> dispatched;
-    int handled_actions = 0;
+    int handled_actions = 0, missing_draws = -1;
     void action_counts(const std::map<std::string,std::map<std::string,int>>& stops) {
         actions = handled_actions = 0;
         for (const auto& entry : stops) {
@@ -46,7 +46,7 @@ struct Report {
         if (!out) throw std::runtime_error("cannot create route table");
         for (auto& s : steps) if (s.op == "check" && (s.name == start || !expected.empty()))
             expected.push_back(s.name);
-        std::fprintf(out,"frame\thz\tzone\tcheckpoint\tline\tx\ty\tz\tmove\torder_errors\tscripts\tnatives\tactions\tstreaming\tactors\tenemies\tdoors\tlifts\tmovers\tstalled_ms\tmemory_bytes\tdeaths\tplanned\tcdram_free\theap_used\tgap_us\thandled_actions\tresult\n");
+        std::fprintf(out,"frame\thz\tzone\tcheckpoint\tline\tx\ty\tz\tmove\torder_errors\tscripts\tnatives\tactions\tstreaming\tactors\tenemies\tdoors\tlifts\tmovers\tstalled_ms\tmemory_bytes\tdeaths\tplanned\tcdram_free\theap_used\tgap_us\thandled_actions\tmissing_draws\tresult\n");
     }
     void track(const std::string& name, std::string kind, Pose pose) {
         auto [it, fresh] = initial.emplace(name,pose);
@@ -69,14 +69,14 @@ struct Report {
     }
     bool failed(const Player& p) const {
         return !p.done() || !p.failure.empty() || order || reached != expected.size() ||
-               scripts > 0 || natives > 0 || actions > 0 || streaming > 0 || actors <= 0 ||
+               scripts > 0 || natives > 0 || actions > 0 || streaming > 0 || missing_draws > 0 || actors <= 0 ||
                p.max_stale >= hz*5 || memory <= 0 || p.deaths != p.planned;
     }
     void row(const View& v, const Player& p, bool end) {
-        std::fprintf(out,"%d\t%d\t%d\t%s\t%d\t%.1f\t%.1f\t%.1f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%u\t%u\t%d\t%lld\t%d\t%d\t%lld\t%lld\t%lld\t%d\t%s\n",
+        std::fprintf(out,"%d\t%d\t%d\t%s\t%d\t%.1f\t%.1f\t%.1f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%u\t%u\t%d\t%lld\t%d\t%d\t%lld\t%lld\t%lld\t%d\t%d\t%s\n",
             frame,hz,zone,v.checkpoint.c_str(),p.line(),v.x,v.y,v.z,v.move,order,scripts,natives,actions,
             streaming,actors,enemies,unsigned(doors.size()),unsigned(lifts.size()),unsigned(moved.size()),
-            int(1000LL*p.max_stale/hz),memory,p.deaths,p.planned,cdram,heap,gap,handled_actions,
+            int(1000LL*p.max_stale/hz),memory,p.deaths,p.planned,cdram,heap,gap,handled_actions,missing_draws,
             !end ? "running" : failed(p) ? "fail" : "pass");
         std::fflush(out);
     }

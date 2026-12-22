@@ -1,6 +1,7 @@
 #include "automation/me_route.h"
 #include "me_host_audio.h"
 #include "me_route_heap.h"
+#include "me_route_draws.h"
 #include "vita/scene_file.h"
 #include <fstream>
 #include <cstdio>
@@ -68,6 +69,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (!table) throw std::runtime_error("cannot open table");
     route::Report report(table.get(),30,steps,start);
     RouteHeap heap(table_path);
+    RouteDraws draws(table_path);
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
@@ -82,6 +84,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     watch_actions(report,game,std::getenv("ME_ROUTE_AI_TRACE") ? trace_action : nullptr);
     w.filter_static_ticks(true);
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
+    const bool capture = draws.enabled();
+    if (capture && !game.load_characters(why)) throw std::runtime_error(why);
+    draws.prepare(game.characters());
     int line = -1, move = -1;
     for (int frame = 0; ; ++frame) {
         if (game.pending_zone_swap()) {
@@ -90,6 +95,11 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             if (!load_scene_bindings(game.zone_scene_path(zone),&rows,&why) ||
                 !game.commit_zone_swap(zone,SceneBindingPlan(rows),why)) throw std::runtime_error(why);
         }
+        if (frame && capture) {
+            if (!game.capture_characters(why)) throw std::runtime_error(why);
+            draws.sample(game,frame);
+        }
+        report.missing_draws = draws.missing_count();
         heap.sample(w,frame,game.active_zone_index());
         auto v = observe(game);
         auto pad = controls(player.tick(v));
@@ -114,6 +124,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (!player.failure.empty()) std::fprintf(stderr,"%s\n",player.failure.c_str());
     for (const auto& name : report.moved) std::fprintf(stderr,"moved %s\n",name.c_str());
     if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
+    draws.finish();
     return !player.failure.empty() ? 2 : report.failed(player) ? 1 : 0;
 }
 

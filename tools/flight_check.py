@@ -44,6 +44,8 @@ def check(rows, expected, reference=None, max_bytes=None):
         for key in ("order_errors", "scripts", "natives", "actions", "streaming"):
             if int(row[key]) != 0:
                 errors.append(f"{key}={row[key]} at {frame}")
+        if int(row.get("missing_draws", -1)) > 0:
+            errors.append(f"missing_draws={row['missing_draws']} at {frame}")
         if int(row["actors"]) <= 0 or int(row["enemies"]) < 0:
             errors.append(f"missing census at {frame}")
         if int(row["stalled_ms"]) >= 5000:

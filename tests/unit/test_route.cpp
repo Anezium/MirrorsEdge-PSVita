@@ -79,3 +79,24 @@ TEST(route_fallbacks_need_a_dispatch_for_each_handled_call) {
     CHECK(report.actions == 1 && report.handled_actions == 7);
     std::fclose(out);
 }
+
+TEST(route_visible_pawn_missing_from_display_fails_run) {
+    std::istringstream file("check A 1\ncheck B 2\n");
+    FILE* out = std::tmpfile();
+    CHECK(out);
+    if (!out) return;
+    auto steps = route::read(file);
+    route::Report report(out,30,steps,"A");
+    route::Player player(steps,30,"A");
+    report.memory = report.actors = 1;
+    for (auto name : {"A","B"}) {
+        report.checkpoint(name);
+        player.tick({0,0,0,0,1,false,name});
+    }
+    CHECK(!report.failed(player));
+    report.missing_draws = 0;
+    CHECK(!report.failed(player));
+    report.missing_draws = 1;
+    CHECK(report.failed(player));
+    std::fclose(out);
+}
