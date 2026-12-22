@@ -75,6 +75,23 @@ scenes with a separately cooked Mac E1 failed the identical-chunk check for Esca
 The comparison above uses the original Linux E1 alongside the matching staged scenes.
 No difference is ignored.
 
+The packer replays the runtime allocator before publishing a file. The default Flight estimate
+starts at E6 after the render buffers, restores only the old geometry and texture blocks and
+subtracts the HUD, cast and second slot. Supply measured before_pools counts in bytes to
+override it. A plus sign separates holes, in allocation order. Replay a pack without cooking it
+with the same options. For example, with the estimated counts, run
+
+```sh
+./me_stream_pack --check levels.vlp --free 85983232 27262976 58298368 --cap 83886080
+```
+
+The check reserves the reader and two pipeline stacks separately. It rejects a nonzero
+--zone-blocks count. The VLP1 field test rejected both zero contiguous RAM at the observed
+user budget and a 32,000,000 plus 26,500,000 byte user split. With 80 MiB of free user RAM,
+zero contiguous memory succeeded by placing all overflow in user RAM. The newlib reservation
+is already outside the reported free counts. This check covers kernel banks only. Dynamic
+game and selection tables and reader metadata still need heap telemetry on the device.
+
 ## Gain
 Host estimates for Flight use 39,644,976 vertex bytes, 7,014,272 index bytes, 9,498,976 diffuse
 bytes and 70,385,664 lightmap bytes. The E6 and E7 VSL inputs total 33,930,581 bytes. The packed

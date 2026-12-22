@@ -32,7 +32,9 @@ struct Level {
     uint64_t checksum = 0;
 };
 struct Header {
-    uint32_t magic = 0x31504c56, bytes = 0;
+    std::array<char, 3> magic{'V', 'L', 'P'};
+    char version = '1';
+    uint32_t bytes = 0;
     uint32_t capacity[PoolCount]{};
     uint32_t levels = 0, images = 0, refs = 0;
     uint64_t checksum = 0;

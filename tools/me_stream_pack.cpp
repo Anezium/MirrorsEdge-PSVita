@@ -2,6 +2,7 @@
 // A span never moves at runtime, even after an interrupted load or a restore.
 #include "core/me_campaign.h"
 #include "packed_image.h"
+#include "level_budget.h"
 #include "vita/level_pack.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_lod.h"
@@ -98,6 +99,44 @@ Bytes metadata(const SceneData& scene) {
     return b;
 }
 
+// Estimate from the owner's E6 sample taken after the zone upload. Undo
+// only its replaceable blocks. All other render buffers stay charged.
+LevelBudget flight_estimate() {
+    LevelBudget p;
+    auto user = [](unsigned bytes) { return (bytes + 4095u) & ~4095u; };
+    const unsigned video = 47185920 + 40108032 + 4194304;
+    const unsigned hud = 2359296;
+    const unsigned cast = 3*MiB;
+    p.free[0] = {video - hud - cast};
+    p.free[1] = {26*MiB};
+    p.free[2] = {47185920 + user(23892696) - user(22686*96) - user(138152) - user(107152)
+                 - user(5435360) - 4919296};
+    return p;
+}
+
+uint32_t number(const std::string& value) {
+    size_t read = 0;
+    const auto n = std::stoull(value, &read);
+    if (read != value.size() || n > UINT32_MAX) throw std::runtime_error("invalid byte count");
+    return uint32_t(n);
+}
+
+void check_banks(const Header& h, LevelBudget profile) {
+    BudgetAllocator memory(profile);
+    Pools pools(memory);
+    const bool ok = admit(h, profile, memory, pools);
+    for (unsigned i = 0; i < 3; ++i) {
+        const char* bank[] = {"cdram", "phycont", "user"};
+        std::cout << bank[i] << " reserved=" << memory.peak[i] << " largest_free=" << memory.largest(i) << '\n';
+    }
+    if (!ok) throw std::runtime_error(profile.zone_blocks ? "legacy scene blocks still active" :
+                                      "level pools do not fit the free banks");
+}
+
+// Input boundary for the chapter survey. Each row lists the actual level
+// names that may overlap, including hidden residents and predicted reads.
+using ResidentSets = std::vector<campaign::Levels>;
+
 struct Pack {
     Directory d;
     std::vector<uint64_t> masks, texture_masks;
@@ -154,10 +193,11 @@ struct Pack {
         l.checksum = hash.digest();
     }
 
-    void run(const campaign::ChapterSpec& spec, const std::string& path, const std::vector<uint64_t>& pairs) {
+    void run(const campaign::ChapterSpec& spec, const std::string& path, const ResidentSets& sets, const LevelBudget& profile) {
         std::map<std::string, uint64_t> members;
-        for (size_t z = 0; z < spec.zones.size(); ++z)
-            for (const auto& level : spec.zones[z]) members[level] |= uint64_t(1) << z;
+        if (sets.size() > 64) throw std::runtime_error("too many simultaneous-set rows");
+        for (size_t z = 0; z < sets.size(); ++z)
+            for (const auto& level : sets[z]) members[level] |= uint64_t(1) << z;
         std::ifstream table(root / "bytes.tsv");
         std::map<std::string, size_t> expected;
         std::string line;
@@ -171,10 +211,7 @@ struct Pack {
             Level l{};
             if (key.size() >= sizeof l.name || !expected.count(key)) throw std::runtime_error("bad level " + key);
             std::strcpy(l.name, key.c_str());
-            uint64_t mask = 0;
-            for (size_t i = 0; i < pairs.size(); ++i)
-                if (pairs[i] & members.at(key)) mask |= uint64_t(1) << i;
-            masks.push_back(mask);
+            masks.push_back(members.at(key));
             if (expected.at(key)) {
                 SceneData scene;
                 std::string why;
@@ -217,6 +254,7 @@ struct Pack {
             d.header.capacity[i] = place(pools[i], i);
             std::cout << "pool " << i << " bytes " << d.header.capacity[i] << '\n';
         }
+        check_banks(d.header, profile);
         d.header.bytes = offset();
         d.header.checksum = d.checksum();
         out.seekp(0);
@@ -234,24 +272,64 @@ struct Pack {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc < 5 || argc > 67) throw std::runtime_error("usage: me_stream_pack chapter chunks file 0+2 2+3 ...");
-    auto* spec = amr::campaign::chapter_for_id(argv[1]);
-    if (!spec || spec->zones.size() > 63) throw std::runtime_error("unknown or oversized chapter");
-    std::vector<uint64_t> pairs;
-    uint64_t all = 0;
-    for (int i = 4; i < argc; ++i) {
-        std::istringstream row(argv[i]);
-        unsigned a, b;
-        char plus;
-        if (!(row >> a >> plus >> b) || !row.eof() || plus != '+' ||
-            a >= spec->zones.size() || b >= spec->zones.size()) throw std::runtime_error("invalid pair");
-        pairs.push_back((1ull << a) | (1ull << b));
-        all |= pairs.back();
+    if (argc < 3) throw std::runtime_error(
+        "me_stream_pack chapter chunks file 0+2 ... | --check file --free VIDEO PHY USER "
+        "[--cap bytes] [--user-lights] [--zone-blocks count]");
+    const bool check = std::string(argv[1]) == "--check";
+    auto* spec = check ? nullptr : amr::campaign::chapter_for_id(argv[1]);
+    if (!check && (!spec || argc < 5)) throw std::runtime_error("unknown or incomplete chapter");
+    ResidentSets sets;
+    LevelBudget profile;
+    bool measured = false;
+    for (int i = check ? 3 : 4; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--free" && i + 3 < argc) {
+            for (auto& bank : profile.free) {
+                bank.clear();
+                std::istringstream sizes(argv[++i]);
+                std::string value;
+                while (std::getline(sizes, value, '+')) bank.push_back(number(value));
+                if (bank.empty()) throw std::runtime_error("missing free spans");
+            }
+            measured = true;
+        } else if (arg == "--cap" && i+1 < argc) profile.video_limit = number(argv[++i]);
+        else if (arg == "--user-lights") profile.phy_lights = false;
+        else if (arg == "--zone-blocks" && i+1 < argc) profile.zone_blocks = number(argv[++i]);
+        else {
+            if (check || arg.empty() || arg.back() == '+') throw std::runtime_error("invalid resident set");
+            std::istringstream row(arg);
+            std::string part;
+            sets.emplace_back();
+            while (std::getline(row, part, '+')) {
+                const auto& zone = spec->zones.at(number(part));
+                sets.back().insert(sets.back().end(), zone.begin(), zone.end());
+            }
+        }
     }
-    if (all != (1ull << spec->zones.size())-1) throw std::runtime_error("missing restore set");
-    Pack p;
-    p.root = argv[2];
-    p.run(*spec, argv[3], pairs);
+    if (!measured) {
+        if (!spec || spec->id != "SP01b") throw std::runtime_error("supply post-upload --free counts");
+        profile.free = flight_estimate().free;
+        std::cout << "estimated banks from Flight E6, post HUD and cast\n";
+    }
+    if (check) {
+        Directory d;
+        std::string why;
+        if (!d.open(argv[2], why)) throw std::runtime_error(why);
+        check_banks(d.header, profile);
+        return 0;
+    }
+    const fs::path file = argv[3], temp = file.string()+".part";
+    if (fs::exists(temp)) throw std::runtime_error("busy level pack output");
+    try {
+        Pack p;
+        p.root = argv[2];
+        p.run(*spec, temp.string(), sets, profile);
+        fs::rename(temp, file);
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove(temp, ignored);
+        throw;
+    }
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

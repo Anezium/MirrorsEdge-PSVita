@@ -3,6 +3,7 @@
 #include "vita/me_level_display.h"
 #include "vita/scene_batch.h"
 #include "../../tools/packed_image.h"
+#include "../../tools/level_budget.h"
 #include "test.h"
 
 #include <chrono>
@@ -60,6 +61,54 @@ TEST(level_pools_allow_whole_light_pages_in_either_overflow_bank) {
         CHECK(!full.init(h, MiB/2 - 1, true, nullptr));
         CHECK(!host.count);
     }
+}
+
+TEST(level_pools_admission_counts_holes_stack_reserve_and_zone_owners) {
+    Header h;
+    h.capacity[Vertex] = 39644976;
+    h.capacity[Index] = 7014272;
+    h.capacity[Texture] = 9498976;
+    h.capacity[Light] = 70385664;
+    h.capacity[Lod] = 33984542;
+    LevelBudget p;
+    p.free[0] = {82*MiB};
+    p.free[1] = {26*MiB};
+    p.free[2] = {55*MiB};
+    p.video_limit = 80*MiB;
+    auto fits = [&] {
+        BudgetAllocator memory(p);
+        Pools pools(memory);
+        if (!admit(h, p, memory, pools)) return false;
+        CHECK_EQ(memory.peak[0], 80*MiB);
+        if (p.phy_lights && p.free[1].front()) {
+            CHECK_EQ(memory.peak[1], 25*MiB);
+            CHECK_EQ(memory.largest(1), MiB);
+            CHECK_EQ(memory.peak[2], 51613696u);
+        } else if (p.free[1].front()) {
+            CHECK_EQ(memory.peak[1], 21*MiB);
+            CHECK_EQ(memory.peak[2], 54890496u);
+        } else {
+            CHECK_EQ(memory.peak[1], 0u);
+            CHECK_EQ(memory.peak[2], 54890496u + 21*MiB);
+        }
+        return true;
+    };
+    CHECK(fits());
+    p.phy_lights = false;
+    CHECK(fits());
+    p.phy_lights = true;
+    p.zone_blocks = 1;
+    CHECK(!fits());
+    p.zone_blocks = 0;
+    p.free[2] = {32*MiB, 23*MiB};
+    CHECK(!fits());
+    p.free[2] = {55*MiB};
+    p.free[1] = {0};
+    CHECK(!fits());
+    p.free[2] = {80*MiB};
+    CHECK(fits());
+    p.free[0] = {16*MiB};
+    CHECK(!fits());
 }
 
 TEST(level_pools_static_slots_recover_after_random_release) {

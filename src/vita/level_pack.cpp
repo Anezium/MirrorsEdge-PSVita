@@ -23,7 +23,8 @@ bool Directory::open(const std::string& path, std::string& error) {
     auto close = [](FILE* f) { std::fclose(f); };
     std::unique_ptr<FILE, decltype(close)> f(std::fopen(path.c_str(), "rb"), close);
     if (!f || std::fread(&header, sizeof header, 1, f.get()) != 1 ||
-        header.magic != Header{}.magic || !header.levels || header.levels > 4096 ||
+        header.magic != Header{}.magic || header.version != Header{}.version ||
+        !header.levels || header.levels > 4096 ||
         header.images > 16384 || header.refs > 262144 || header.bytes > INT32_MAX ||
         std::fseek(f.get(), 0, SEEK_END) || std::ftell(f.get()) != long(header.bytes) ||
         std::fseek(f.get(), sizeof header, SEEK_SET)) {

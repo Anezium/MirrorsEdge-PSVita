@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -17,6 +18,10 @@ namespace amr::vita::levels {
 
 using Log = void (*)(const char*);
 enum class Memory { Video, Contiguous, User };
+inline size_t level_video_limit(size_t available, size_t cap) {
+    return std::min(cap, available > MiB ? available - MiB : size_t(0));
+}
+
 struct Block {
     unsigned pool, start, bytes;
     Memory memory;
