@@ -1781,6 +1781,94 @@ void Renderer::synchronize_scene(World& world, const StreamingState* streaming) 
     scene_binding_states_ = sync_scene_bindings(scene_bindings_, world, streaming);
 }
 
+#ifdef ME_VITA
+namespace {
+struct LevelAllocator final : levels::Allocator {
+    bool take(levels::Block& b) override {
+        using namespace levels;
+        const bool gpu = b.pool != Lod;
+        const bool phy = b.memory == Memory::Contiguous;
+        const bool video = b.memory == Memory::Video;
+        const auto type = video ? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW :
+            phy ? (gpu ? SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW :
+                         SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW) :
+                  (gpu ? SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW);
+        const auto size = b.reserved();
+        b.id = sceKernelAllocMemBlock("me_levels", type, size, nullptr);
+        if (b.id < 0) return false;
+        void* base = nullptr;
+        if (sceKernelGetMemBlockBase(b.id, &base) < 0 ||
+            (gpu && sceGxmMapMemory(base, size, SCE_GXM_MEMORY_ATTRIB_READ) < 0)) {
+            sceKernelFreeMemBlock(b.id);
+            return false;
+        }
+        b.base = static_cast<uint8_t*>(base);
+        return true;
+    }
+    void give(levels::Block& b) override {
+        if (b.pool != levels::Lod) sceGxmUnmapMemory(b.base);
+        sceKernelFreeMemBlock(b.id);
+    }
+};
+} // namespace
+
+bool Renderer::begin_levels(const SceneLodOptions& options, const std::string& texture_dir, LogFn log) {
+    log_ = log;
+    lod_options_ = options;
+    if (!create_pipelines(log) || !build_ui(log)) return false;
+    std::string ignored;
+    if (!probes_.load(texture_dir + "/irradiance.probes", &ignored)) probes_ = LightProbeGrid{};
+    return true;
+}
+
+void Renderer::mark_publication(int from, int to) {
+    publications_.push_back({frame_index_ + 1, from, to});
+}
+
+bool Renderer::open_levels(const std::string& path, size_t video_limit, bool phy_lights) {
+    level_allocator_ = std::make_unique<LevelAllocator>();
+    levels_ = std::make_unique<levels::Resident>(*level_allocator_);
+    if (!levels_->open(path, video_limit, phy_lights, lod_options_, log_, error_)) return false;
+    vertex_base_ = levels_->pools().address(levels::Vertex, {0, 1});
+    index_base_ = reinterpret_cast<uint16_t*>(levels_->pools().address(levels::Index, {0, 1}));
+    return vertex_base_ && index_base_;
+}
+
+// The owner has retired the previous display list. Only descriptors and
+// offsets change here. Shared texture pages stay in place across a reveal.
+bool Renderer::bind_levels(const SceneData& scene, const std::vector<unsigned>& ids) {
+    scene_bindings_ = scene.bindings;
+    scene_binding_states_.assign(scene.bindings.size(), SceneBindingState{});
+    scene_materials_ = scene.materials;
+    if (std::any_of(scene_materials_.begin(), scene_materials_.end(),
+                    [](const SceneMaterial& m) { return m.has_depth_gain(); }) &&
+        !create_haze_shader(log_)) return false;
+    free_block(&airliner_alpha_);
+    airliner_slot_ = -1;
+    textures_.clear();
+    textures_.resize(ids.size());
+    std::vector<int> slots(ids.size());
+    for (size_t i = 0; i < ids.size(); ++i) {
+        slots[i] = int(i);
+        const auto& image = levels_->directory().images[ids[i]];
+        const auto& t = image.desc;
+        auto& tex = textures_[i];
+        bool known = false;
+        const auto format = vtex_format(t.format, &known);
+        auto* base = levels_->pools().address(image.light ? levels::Light : levels::Texture, image.span);
+        if (!known || !base || !describe_texture(&tex, base, format, t.width, t.height, t.levels,
+                                                t.bytes, t.swizzled != 0, "levels", log_)) {
+            error_ = "invalid level texture descriptor";
+            return false;
+        }
+        tex.srgb = (t.flags & 1) != 0;
+        if (t.flags & 2) sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    }
+    stats_.textures = int(textures_.size());
+    return bind_scene_textures(scene, scene.textures, slots);
+}
+#endif
+
 bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
                             LogFn log) {
     const auto upload_start = sceKernelGetProcessTimeWide();
@@ -2478,6 +2566,25 @@ void Renderer::set_npc_visible(const std::vector<uint8_t>& visible) {
 void Renderer::collect_presents() {
     PresentSample sample;
     while (present_timing_.take(sample)) {
+#ifdef ME_VITA
+        if (levels_ && sample.flip_us && !sample.set_rc && !sample.wait_rc) {
+            if (previous_flip_ && sample.flip_us - previous_flip_ > longest_flip_) {
+                longest_flip_ = sample.flip_us - previous_flip_;
+                longest_frame_ = sample.frame;
+            }
+            previous_flip_ = sample.flip_us;
+            if (publication_cursor_ < publications_.size() &&
+                sample.frame >= publications_[publication_cursor_].frame) {
+                const auto& p = publications_[publication_cursor_++];
+                char line[160];
+                std::snprintf(line, sizeof line, "stream_shown frame=%u from=E%d to=E%d "
+                              "longest_frame=%u longest_ms=%.3f",
+                              sample.frame, p.from, p.to, longest_frame_, longest_flip_/1000.);
+                if (log_) log_(line);
+                longest_flip_ = longest_frame_ = 0;
+            }
+        }
+#endif
         ++present_count_;
         if (sample.set_rc || sample.wait_rc) ++present_errors_;
         if (sample.valid) ++present_deltas_[std::min(sample.delta, 5u)];
@@ -3485,7 +3592,11 @@ void Renderer::prepare_lod(const Camera& camera) {
     if (!lod_options_.enabled || !context_) return;
     const uint64_t t0 = sceKernelGetProcessTimeWide();
     const int pixels = scene_target_ && post_lut_.me_curves ? scene_width_ : width_;
-    lod_stream_.select(camera, float(pixels), float(width_) / height_, lod_options_.bias);
+#ifdef ME_VITA
+    if (levels_) levels_->select(camera, float(pixels), float(width_) / height_, lod_options_.bias);
+    else
+#endif
+        lod_stream_.select(camera, float(pixels), float(width_) / height_, lod_options_.bias);
     lod_select_us_ = sceKernelGetProcessTimeWide() - t0;
     lod_selected_ = true;
 }
@@ -3532,15 +3643,27 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             pre_select_us = lod_select_us_;
         } else {
             const int pixels = scene_target_ && post_lut_.me_curves ? scene_width_ : width_;
-            lod_stream_.select(camera, float(pixels), float(width_)/height_, lod_options_.bias);
+#ifdef ME_VITA
+            if (levels_) levels_->select(camera, float(pixels), float(width_)/height_, lod_options_.bias);
+            else
+#endif
+                lod_stream_.select(camera, float(pixels), float(width_)/height_, lod_options_.bias);
         }
         lod_selected_ = false;
         lod_select_us_ = 0;
-        lod_stream_.upload();
+#ifdef ME_VITA
+        if (levels_) levels_->upload(scene_draws_, draw_centroid_);
+        else
+#endif
+            lod_stream_.upload();
     }
     const uint64_t t_after_lod = sceKernelGetProcessTimeWide();
-    const auto& scene_draws = lod_options_.enabled ? lod_stream_.draws() : scene_draws_;
-    const auto& draw_centers = lod_options_.enabled ? lod_stream_.centers() : draw_centroid_;
+    bool zone_lod = lod_options_.enabled;
+#ifdef ME_VITA
+    if (levels_) zone_lod = false;
+#endif
+    const auto& scene_draws = zone_lod ? lod_stream_.draws() : scene_draws_;
+    const auto& draw_centers = zone_lod ? lod_stream_.centers() : draw_centroid_;
     prepare_ui(ui, language);
 
     if (particle_frame) prepare_particle_textures(*particle_frame);
@@ -4178,8 +4301,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     sceGxmEndScene(context_, notify_final ? gpu_timing_.vertex() : nullptr,
                    notify_final ? gpu_timing_.fragment() : nullptr);
     gpu_timing_.submitted();
+    bool timestamp = present_options_.log == PresentationOptions::Log::Cadence;
+#ifdef ME_VITA
+    timestamp |= bool(levels_);
+#endif
     DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_,
-                     present_options_.log == PresentationOptions::Log::Cadence, vsync_interval_};
+                     timestamp, vsync_interval_};
     sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     const uint64_t t_after_end = sceKernelGetProcessTimeWide();
     last_draw_phases_ = {pre_select_us,
@@ -4203,6 +4330,10 @@ void Renderer::shutdown() {
         collect_presents();
         report_presents();
     }
+#ifdef ME_VITA
+    levels_.reset();
+    level_allocator_.reset();
+#endif
     if (patcher_) {
         for (auto& h : hsr_) {
             for (auto* p : h.patched) if (p) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, p);

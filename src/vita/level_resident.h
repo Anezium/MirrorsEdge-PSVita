@@ -22,6 +22,11 @@ struct Block {
     Memory memory;
     uint8_t* base = nullptr;
     int id = -1;
+    unsigned reserved() const {
+        const unsigned alignment = memory == Memory::Video ? MiB/4 :
+                                   memory == Memory::Contiguous ? MiB : 4096;
+        return (bytes + alignment-1) & ~(alignment-1);
+    }
 };
 
 // One physical allocation per segment. A page is never split between banks.
@@ -87,6 +92,7 @@ public:
     size_t generation() const { return generation_; }
     size_t reads() const { return reads_; }
     bool pending() const { return job_ != nullptr; }
+    bool completed() const { return job_ && done_.load(); }
     LevelStreamGate& gate() { return gate_; }
 
 private:

@@ -134,8 +134,8 @@ bool Pools::init(const Header& h, size_t video_limit, bool phy_lights, Log log) 
     if (log) {
         char line[160];
         for (const auto& b : blocks_) {
-            std::snprintf(line, sizeof line, "stream_pool pool=%u offset=%u bytes=%u bank=%s",
-                          b.pool, b.start, b.bytes, bank(b.memory));
+            std::snprintf(line, sizeof line, "stream_pool pool=%u offset=%u bytes=%u reserved=%u bank=%s",
+                          b.pool, b.start, b.bytes, b.reserved(), bank(b.memory));
             log(line);
         }
     }

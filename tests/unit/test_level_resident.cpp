@@ -15,18 +15,46 @@ using namespace amr::vita::levels;
 struct Host : Allocator {
     size_t count = 0, bytes[3]{}, physical_limit = 26*MiB;
     bool take(Block& b) override {
-        if (b.memory == Memory::Contiguous && bytes[1]+b.bytes > physical_limit) return false;
-        b.base = new uint8_t[b.bytes];
+        if (b.memory == Memory::Contiguous && bytes[1]+b.reserved() > physical_limit) return false;
+        b.base = new uint8_t[b.reserved()];
         ++count;
-        bytes[unsigned(b.memory)] += b.bytes;
+        bytes[unsigned(b.memory)] += b.reserved();
         return true;
     }
     void give(Block& b) override {
         delete[] b.base;
-        bytes[unsigned(b.memory)] -= b.bytes;
+        bytes[unsigned(b.memory)] -= b.reserved();
         --count;
     }
 };
+
+TEST(level_pools_allow_whole_light_pages_in_either_overflow_bank) {
+    for (bool phy : {true, false}) {
+        Host host;
+        {
+            Pools pools(host);
+            Header h;
+            h.capacity[Index] = h.capacity[Texture] = 128;
+            h.capacity[Lod] = 16*MiB+4;
+            h.capacity[Light] = 4*page_size;
+            CHECK(pools.init(h, MiB/2 + page_size, phy, nullptr));
+            CHECK(pools.placement(Light, {0, page_size}) == Memory::Video);
+            CHECK(pools.placement(Light, {page_size, page_size}) ==
+                  (phy ? Memory::Contiguous : Memory::User));
+            CHECK(pools.placement(Light, {3*page_size, page_size}) == Memory::User);
+            CHECK(host.bytes[0] == MiB/2 + page_size);
+            CHECK(host.bytes[1] == (phy ? 24 : 16)*MiB);
+            CHECK(host.bytes[2] == (phy ? 4 : 12)*MiB + 4096);
+            CHECK(!pools.claim(Light, {page_size - 16, 32}));
+        }
+        CHECK(!host.count);
+        Pools full(host);
+        Header h;
+        h.capacity[Index] = h.capacity[Texture] = 1;
+        CHECK(!full.init(h, MiB/2 - 1, true, nullptr));
+        CHECK(!host.count);
+    }
+}
 
 TEST(level_pools_static_slots_recover_after_random_release) {
     Host host;
