@@ -26,6 +26,7 @@
 #include <unistd.h>
 #endif
 
+#include "core/animtree.h"
 #include "core/audio_data.h"
 #include "core/audio_runtime.h"
 #include "core/body_blob.h"
@@ -47,6 +48,7 @@
 #include "me_mover_light.h"
 #include "me_scene_writer.h"
 #include "me_sky.h"
+#include "me_strip_door.h"
 #include "vita/me_scene_material.h"
 #include "vita/scene_batch.h"
 
@@ -133,9 +135,10 @@ bool flag(const Object* obj, const char* field) {
 }
 
 struct Transform {
-    float m[16]{};
+    float m[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     bool mirrored = false;
 
+    Transform() = default;  // stays in place
     explicit Transform(Object* component) {
         float parent[3];
         collision_component_parent_transform(component->outer, component, m, parent);
@@ -397,6 +400,16 @@ struct Cook {
     std::set<size_t> moving_draws;
     std::vector<Vec3>* emitted_normals = nullptr;
     std::vector<size_t> beam_draws;
+    // Cloth that only PhysX shows, and what stands there without PhysX. See me_strip_door.h.
+    struct Hanging {
+        Object *component, *material;
+        const SkelMesh* mesh;
+        Transform pose;
+    };
+    std::map<std::string, std::pair<std::vector<Hanging>, std::vector<strip::Cloth>>> cloths;  // by level
+    std::map<Object*, SkelMesh> cloth_meshes;
+    std::vector<std::pair<strip::Box, std::string>> replacements;
+    int strip_doors = 0;
 
     static bool is_backdrop_texture(const std::string& package, const std::string& mat_name) {
         if (mat_name.compare(0, 16, "M_Advertisement.") == 0 ||
@@ -1077,6 +1090,11 @@ struct Cook {
         }
         const auto first_draw = scene.draws.size(), first_vertex = scene.vertices.size();
         const Transform pose(obj);
+        if (!gathering && strip::physx_group(obj->outer) == strip::Group::Remove) {
+            strip::Box box;
+            for (const auto& v : mesh.vertices) box.add(pose.point(v.pos));
+            replacements.emplace_back(box, obj->path());
+        }
         const bool loi_actor = flag(obj->outer, "bLOIObject");
         if (loi_actor) ++loi_actors;
         for (const auto& s : mesh.sections) {
@@ -1144,6 +1162,116 @@ struct Cook {
             ++atlas_lit;
         }
         ++placed;
+    }
+
+    // A placed skeletal actor of a PhysX group. Only the plastic strip doors become scenery: strip_doors() below.
+    void hanging(Object* actor) {
+        const auto group = strip::physx_group(actor);
+        auto* component = apt::property(actor, "SkeletalMeshComponent").object();
+        auto* asset = component ? apt::property(component, "SkeletalMesh").object() : nullptr;
+        if (gathering || group == strip::Group::None || !asset || flag(actor, "bHidden") || flag(component, "HiddenGame"))
+            return;
+        auto& mesh = cloth_meshes[asset];
+        std::string why;
+        if (!mesh.ok && !load_skeletal_mesh(lk, asset, &mesh, &why)) throw std::runtime_error(asset->path() + ": " + why);
+        const Transform pose(component);
+        const auto basis = quat_from_rot({mesh.rot_origin[0], mesh.rot_origin[1], mesh.rot_origin[2]});
+        const auto& o = mesh.mesh_origin;
+        const auto to_world = [&](const Vec3& p) { return pose.point(quat_rotate(basis, {p.x + o.x, p.y + o.y, p.z + o.z})); };
+        auto cloth = strip::cloth(asset, mesh, to_world);
+        if (group == strip::Group::Remove) {
+            strip::Box box;
+            for (const auto& p : cloth.at) box.add(p);
+            replacements.emplace_back(box, actor->path());
+            return;
+        }
+        if (!flag(component, "bEnableClothSimulation") || mesh.sections.size() != 1) return;
+        auto* mat = mesh.sections[0].material;
+        if (auto* own = apt::property(component, "Materials").element(0).object()) mat = own;
+        auto& [actors, shapes] = cloths[actor->package->name()];
+        actors.push_back({component, mat, &mesh, pose});
+        shapes.push_back(std::move(cloth));
+    }
+
+    // The one PhysX extra that the port draws. The strips hang at rest and are scenery: no actor, no collision.
+    // The strips of one door share a draw, so a door sorts as one pane among the other panes.
+    void emit_strip_doors() {
+        for (const auto& [level, entry] : cloths) {
+            const auto& [actors, shapes] = entry;
+            for (const auto& door : strip::doors(shapes)) {
+                strip::Box box;
+                std::map<Object*, std::vector<size_t>> by_material;
+                for (const auto i : door) {
+                    for (const auto& p : shapes[i].at) box.add(p);
+                    by_material[actors[i].material].push_back(i);
+                }
+                const auto stands = std::find_if(replacements.begin(), replacements.end(),
+                                                 [&](const auto& r) { return r.first.meets(box); });
+                if (stands != replacements.end()) {
+                    std::cout << "strip door left out: " << actors[door[0]].component->path() << " meets " << stands->second << '\n';
+                    continue;
+                }
+                // The export order, not the order of the pointers.
+                std::map<size_t, Object*> parts;
+                for (const auto& [mat, members] : by_material) parts.emplace(members.front(), mat);
+                for (const auto& [_, mat] : parts) emit_strips(level, actors, shapes, by_material.at(mat), mat);
+                ++strip_doors;
+            }
+        }
+    }
+
+    void emit_strips(const std::string& level, const std::vector<Hanging>& actors, const std::vector<strip::Cloth>& shapes,
+                     const std::vector<size_t>& members, Object* mat) {
+        RenderMesh door;
+        for (const auto i : members) {
+            const auto& [component, _, mesh, pose] = actors[i];
+            const auto basis = quat_from_rot({mesh->rot_origin[0], mesh->rot_origin[1], mesh->rot_origin[2]});
+            const auto base = uint32_t(door.vertices.size());
+            for (size_t v = 0; v < mesh->vertices.size(); ++v) {
+                const auto& src = mesh->vertices[v];
+                RenderVertex out;
+                out.pos = shapes[i].at[v];
+                out.normal = pose.normal(quat_rotate(basis, src.normal));
+                out.tangent = pose.direction(quat_rotate(basis, src.tangent));
+                out.u = src.u;
+                out.v = src.v;
+                if (mesh->num_uv_sets > 1) {
+                    const auto& uv = mesh->extra_uvs.at(v * (mesh->num_uv_sets - 1));
+                    out.u2 = uv[0];
+                    out.v2 = uv[1];
+                }
+                door.vertices.push_back(out);
+            }
+            for (size_t j = 0; j < mesh->indices.size(); j += 3) {
+                const auto* t = &mesh->indices[j];
+                for (const int k : {0, pose.mirrored ? 2 : 1, pose.mirrored ? 1 : 2}) door.indices.push_back(base + t[k]);
+            }
+            door.num_tex_coords = std::max(door.num_tex_coords, std::min(mesh->num_uv_sets, 2u));
+        }
+        auto* component = actors[members[0]].component;
+        const Transform in_place;
+        const bool lit = takes_light(mat);
+        const auto dark = black_light(door.vertices.size());
+        Mover mover;
+        if (lit) {
+            mover = {lit_actor(component, door, in_place), scene.vertices.size(), {}, level, component->path()};
+            emitted_normals = &mover.normals;
+            moving_light = [&] {
+                std::vector<Vec3> at, normals;
+                for (const auto id : door.indices) {
+                    at.push_back(door.vertices[id].pos);
+                    normals.push_back(door.vertices[id].normal);
+                }
+                return typical_light(mover, at, normals);
+            };
+        }
+        std::cout << "strip door " << component->path() << " draw=" << scene.draws.size() << " actors=" << members.size()
+                  << " vertices=" << door.vertices.size() << " triangles=" << door.indices.size() / 3 << '\n';
+        emit(level, door.vertices, door.indices, 0, uint32_t(door.indices.size()), mat, &in_place,
+             lit ? &dark : nullptr, 0, &door);
+        if (lit) movers.push_back(std::move(mover));
+        emitted_normals = nullptr;
+        moving_light = nullptr;
     }
 
     bool takes_light(Object* mat) {
@@ -1398,6 +1526,7 @@ struct Cook {
             !(obj->flags & RF_ArchetypeObject)) component(obj);
         if (auto* inherited = me_inherited_mesh(obj)) component(inherited);
         if (!chapter && me_placed_actor(obj) && apt::is_a(obj, "Light")) place_light(obj);
+        if (me_placed_actor(obj) && apt::is_a(obj, "SkeletalMeshActor")) hanging(obj);
         if (kind == names().make("Model") && obj->outer && obj->outer->cls &&
             obj->outer->cls->name == names().make("Level")) {
             BspMesh bsp;
@@ -1433,6 +1562,7 @@ struct Cook {
     }
 
     void finish(size_t map_count) {
+        survey.run(stem, "scene", "strip doors", [&] { emit_strip_doors(); });
         levels.close(); views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
                   << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
@@ -1452,6 +1582,7 @@ struct Cook {
         }
         std::printf("placements=%d absent=%d hidden=%d overrides=%d atlas=%d vertex=%d BSP=%d/%d views=%d\n",
                     placed, absent, hidden, overrides, atlas_lit, vertex_lit, models, bsp_faces, num_views);
+        std::printf("strip_doors=%d\n", strip_doors);
         const char* label = campaign ? stem.c_str() : "Edge";
         std::printf("%s bindings=%zu material_lists=%d\n", label, scene.bindings.size(), override_lists);
         std::printf("%s slots=%d non_null=%d LOI actors=%d draws=%d\n",
