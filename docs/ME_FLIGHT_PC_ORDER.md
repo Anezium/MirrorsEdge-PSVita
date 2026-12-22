@@ -92,6 +92,37 @@ at W3517 when the pawn was replaced. This establishes prolonged lack of
 progress for these two tapes. It does not establish a permanent deadlock,
 its cause or what would happen on a different route.
 
+## Destruction and the GC boundary
+
+**Preserve the script-visible lifetime boundary.** Clearing LoadedLevel,
+running destruction callbacks and reclaiming backing storage are different
+events. The PC trace establishes the first and records subsequent sequence
+activity. It does not instrument the retail Destroyed callback, native
+destructors or allocator. It cannot say exactly where those run.
+
+At 30 Hz on the early crossing, Update of #1452 and #1450 ran at W420
+with the counter still zero. The first startup probe for Escape_R1-R2_Slc
+then observed Escape_Off-R1_Spt with LoadedLevel already clear. The
+incoming actor received PreBeginPlay and PostBeginPlay on that tick.
+#1450 armed at W421 and finished at W426, after five further visits.
+Waiting until Finished to perform a script-visible removal would put the
+old level on the wrong side of incoming actor startup. On the Office exit,
+#1441 activated at the very W154 that #1440 finished. A future collector
+cannot count on an idle tick between the two actions.
+
+For a same-order optimization in this runtime, World::remove_level walks
+an actor snapshot. It can dispatch Detach and BaseChange, then Destroyed,
+the Kismet notification and LostChild, before setting bDeleteMe, clearing
+timers and detaching components. Those calls can create new level-owned
+objects or change references. Recompute the final candidate set after
+callbacks. Preserve VM listeners while storage and property layouts are
+valid, and preserve the current package and actor order. References and
+path bindings must have their current post-collection meaning before the
+next script observer or ID reuse. Only unreachable storage can be treated
+as an independent physical reclamation problem. None of the observed PC
+countdown ticks authorizes moving a callback, recycling a slot early or
+keeping an otherwise dead reference accessible to script.
+
 ## Inputs and exclusions
 
 The checkpoint URL used the story game and disabled checkpoint saving.
