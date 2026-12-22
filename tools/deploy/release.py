@@ -102,13 +102,15 @@ def release(config, commit):
     receipt = dict(version=1, commit=full, steps=[], tools={}, cook_key="", gates=[])
     # A build system keeps an output that is newer than its sources, even one copied from another
     # build. Remove the cook tools, so that the ones that run are always linked from this commit.
-    for tool in config["cook"]["tools"]:
-        Path(tool).expanduser().unlink(missing_ok=True)
+    # The same for the executable: a step that hides a failed compiler would leave the previous one.
+    products = [Path(p).expanduser() for p in config["cook"]["tools"] + config.get("makes", [])]
+    for path in products:
+        path.unlink(missing_ok=True)
     for step in config["build"]:
         receipt["steps"].append(run(step["name"], step["run"], env, logs))
-    missing = [p for p in config["cook"]["tools"] if not Path(p).expanduser().is_file()]
+    missing = [str(p) for p in products if not p.is_file()]
     if missing:
-        raise Refused("the build does not make the cook tools " + " ".join(missing))
+        raise Refused("the build does not make " + " ".join(missing))
     receipt["tools"] = {Path(p).name: digest(Path(p).expanduser()) for p in config["cook"]["tools"]}
 
     # The cook takes minutes and depends only on its tools, its recipe and its inputs.

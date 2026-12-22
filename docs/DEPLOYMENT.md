@@ -34,6 +34,7 @@ The configuration is a JSON file outside the repository, since it names private 
 | `env` | variables for the steps, which also get `SRC`, `WORK`, `OUT` and `COMMIT` |
 | `build`, `gates` | lists of `{name, run}`; `run` is a bash command |
 | `cook` | `run`, `tools` (files whose hash decides whether to cook) and `inputs` |
+| `makes` | files that the build must make, such as `eboot.bin`; removed before it starts |
 | `pack` | bash command that completes `out` |
 | `host`, `port`, `data`, `app` | console address and folders |
 | `protect` | folders under `data` that must not change, such as `save` |

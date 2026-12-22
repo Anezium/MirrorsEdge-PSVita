@@ -188,7 +188,18 @@ class Deploy(unittest.TestCase):
         self.assertEqual((self.root / "out/sp/deep/a.amb").read_text(), "one")
         (self.root / "work/tool").write_text("old")
         self.config["build"][0]["run"] = "true"
-        with self.assertRaisesRegex(release.Refused, "does not make the cook tools"):
+        with self.assertRaisesRegex(release.Refused, "the build does not make"):
+            self.release()
+        self.assertFalse((self.root / "work/receipt.json").exists())
+
+    def test_an_executable_of_another_build_is_never_packed(self):
+        self.config["makes"] = [(self.root / "work/eboot").as_posix()]
+        # The recipe hides the failed compiler, and packs what it finds.
+        self.config["build"][0]["run"] += '; grep -q broken "$SRC/source.txt" || cp "$SRC/source.txt" "$WORK/eboot"'
+        self.config["pack"] = 'cp "$WORK/eboot" "$OUT/eboot.bin"'
+        self.release()
+        self.commit("broken")
+        with self.assertRaisesRegex(release.Refused, "the build does not make .*eboot"):
             self.release()
         self.assertFalse((self.root / "work/receipt.json").exists())
 
