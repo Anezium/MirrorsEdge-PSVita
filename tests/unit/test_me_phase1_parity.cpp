@@ -2798,6 +2798,25 @@ TEST(me_parkour_phase3b_forced_floor_rollback_and_retry) {
     CHECK(w.get_bool(p,"bJustTeleported"));
     CHECK(w.is_timer_active(p,names().make("SlideOffLedge"),p));
     CHECK_EQ(w.get_byte(p,"Physics"),2);
+    // The console option: same push, but the timer of the grab check is left alone.
+    struct Console {
+        Console() { me_edge_push_stops_grab = false; }
+        ~Console() { me_edge_push_stops_grab = true; }
+    } console;
+    for (float before : {0.f,.125f}) {
+        mock.moves.clear();
+        edge();
+        w.set_vec(p,"Location",{0,0,1000});
+        w.set_vec(p,"Velocity",{100,0,-100});
+        w.set_bool(p,"bJustTeleported",false);
+        w.set_float(p,"EvadeTimer",before);
+        mock.sweeps.push_back({true,{true,.25f,{},{0,0,1}}});
+        tick_pawn(w,p,.04f);
+        CHECK_EQ(mock.moves.size(),size_t(3));
+        CHECK_EQ(w.get_float(p,"EvadeTimer"),before);
+        CHECK(w.get_bool(p,"bJustTeleported"));
+        CHECK_EQ(w.get_byte(p,"Physics"),2);
+    }
 }
 
 TEST(me_parkour_phase3b_second_contact_zero_remaining) {

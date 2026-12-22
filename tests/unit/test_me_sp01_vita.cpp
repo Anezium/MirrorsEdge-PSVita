@@ -2827,60 +2827,110 @@ TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
     check_no_script_gap(w);
 }
 
-// The big jump of Flight, run up from the last vault as a player does. The PC
-// game at 60 Hz (tools/pc_oracle, --hz 60) hangs from the parapet at z 10532
-// for the take-offs between x 10060 and 10005, and falls to its death from
-// x 9977 to 9928. Stepped at 30 Hz, the PC itself only hangs once in that range.
+// The big jump of Flight, run up from the last vault as a player does: `run`
+// ticks of 1/30 s, then the jump. Fall steps are those of the console.
+struct BigJump {
+    float from = 0, z = 0;
+    int state = 0;
+    bool dropped = false;  // crouch let go of the ledge and she did not take it again
+};
+
+static BigJump big_jump(const char* data, const char* stage, int run, bool push_stops_grab) {
+    struct Console {
+        explicit Console(bool stops) {
+            me_fall_step = 1.f / 60;
+            me_edge_push_stops_grab = stops;
+        }
+        ~Console() {
+            me_fall_step = 0.f;
+            me_edge_push_stops_grab = true;
+        }
+    } console(push_stops_grab);
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    auto& w = session.story().scene.world;
+    auto* pc = w.local_player()->controller();
+    const auto tick = [&](int count, uint32_t buttons, uint8_t ly) {
+        for (int i = 0; i < count; ++i) {
+            PadSample pad{};
+            pad.dt = 1.f / 30;
+            pad.buttons = buttons;
+            pad.ly = ly;
+            if (!session.tick_pad(pad)) throw std::runtime_error("game stopped");
+        }
+    };
+    tick(240, 0, 128);  // the opening lock of the checkpoint
+    auto* pawn = w.get_object(pc, "Pawn");
+    const Rot3 rot{0, 31766, 0};
+    w.set_rot(pawn, "Rotation", rot);
+    w.set_rot(pawn, "DesiredRotation", rot);
+    w.set_rot(pc, "Rotation", rot);
+    pawn_set_slide_base(w, pawn, nullptr, {0, 0, 1});
+    w.set_bool(pawn, "bJustTeleported", true);
+    w.set_vec(pawn, "Location", {10777, 2204, 11296});
+    w.set_vec(pawn, "Velocity", {-160, 15, 0});
+    w.set_vec(pawn, "Acceleration", {});
+    tick(run, 0, 0);
+    tick(1, MeL1, 0);
+    BigJump result;
+    result.from = w.get_vec(pawn, "Location").x;
+    tick(7, MeL1, 0);
+    const auto state = [&] { return int(w.get_byte(pawn, "MovementState")); };
+    for (int i = 0; i < 40 && state() != 3 && state() != 72 && w.get_byte(pawn, "Physics") != 1; ++i)
+        tick(1, 0, 0);
+    result.state = state();
+    result.z = w.get_vec(pawn, "Location").z;
+    if (result.state == 3) {
+        tick(30, 0, 128);
+        tick(2, MeL2, 128);
+        result.dropped = true;
+        for (int i = 0; i < 12; ++i) {
+            tick(1, 0, 128);
+            if (state() == 3 || state() == 14) result.dropped = false;
+        }
+        if (w.get_vec(pawn, "Location").z > result.z - 100) result.dropped = false;
+    }
+    std::printf("    run %d ticks, take-off x %.0f, push %s: move %d at z %.1f, dropped %d\n", run, double(result.from),
+                push_stops_grab ? "stops the grab" : "ignored", result.state, double(result.z), result.dropped);
+    return result;
+}
+
+// The PC game at 60 Hz (tools/pc_oracle, --hz 60) hangs from the parapet at z
+// 10532 for the take-offs between x 10060 and 10005, and falls to its death
+// from x 9977 to 9928. Stepped at 30 Hz, it only hangs once in that range.
 TEST(me_flight_big_jump_grabs_like_a_60hz_pc) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) {
         std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
         return;
     }
-    struct FallStep {
-        FallStep() { me_fall_step = 1.f / 60; }
-        ~FallStep() { me_fall_step = 0.f; }
-    } console;
     for (int run : {45, 47}) {  // the PC misses both at 30 Hz
-        Sp01VitaSession session;
-        flight_at(session, data, stage, "after_intro_flight");
-        auto& w = session.story().scene.world;
-        auto* pc = w.local_player()->controller();
-        const auto tick = [&](int count, uint32_t buttons, uint8_t ly) {
-            for (int i = 0; i < count; ++i) {
-                PadSample pad{};
-                pad.dt = 1.f / 30;
-                pad.buttons = buttons;
-                pad.ly = ly;
-                if (!session.tick_pad(pad)) throw std::runtime_error("game stopped");
-            }
-        };
-        tick(240, 0, 128);  // the opening lock of the checkpoint
-        auto* pawn = w.get_object(pc, "Pawn");
-        const Rot3 rot{0, 31766, 0};
-        w.set_rot(pawn, "Rotation", rot);
-        w.set_rot(pawn, "DesiredRotation", rot);
-        w.set_rot(pc, "Rotation", rot);
-        pawn_set_slide_base(w, pawn, nullptr, {0, 0, 1});
-        w.set_bool(pawn, "bJustTeleported", true);
-        w.set_vec(pawn, "Location", {10777, 2204, 11296});
-        w.set_vec(pawn, "Velocity", {-160, 15, 0});
-        w.set_vec(pawn, "Acceleration", {});
-        tick(run, 0, 0);
-        tick(1, MeL1, 0);
-        const float from = w.get_vec(pawn, "Location").x;
-        CHECK(from > 9990 && from < 10060);
-        tick(7, MeL1, 0);
-        int state = 0;
-        for (int i = 0; i < 40 && state != 3 && state != 72; ++i) {
-            tick(1, 0, 0);
-            state = w.get_byte(pawn, "MovementState");
-        }
-        const float z = w.get_vec(pawn, "Location").z;
-        std::printf("    run %d ticks, take-off x %.0f: move %d at z %.1f\n", run, double(from), state, double(z));
-        CHECK_EQ(state, 3);
-        CHECK_NEAR(z, 10532.2f, .5f);
+        const auto jump = big_jump(data, stage, run, true);
+        CHECK(jump.from > 9990 && jump.from < 10060);
+        CHECK_EQ(jump.state, 3);
+        CHECK_NEAR(jump.z, 10532.2f, .5f);
     }
+    for (int run : {48, 50}) CHECK_EQ(big_jump(data, stage, run, true).state, 72);
+}
+
+// Bug 2 of docs/ME_ORIGINAL_BUGS.md, corrected on the console: the take-offs
+// that die above hold the parapet, the ones around them are unchanged.
+TEST(me_flight_big_jump_grabs_after_the_feet_clip_the_edge) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    for (int run : {47, 48, 49, 50}) {
+        const auto jump = big_jump(data, stage, run, false);
+        CHECK(jump.from > 9925 && jump.from < 10000);
+        CHECK_EQ(jump.state, 3);
+        CHECK_NEAR(jump.z, 10532.2f, .5f);
+        CHECK(jump.dropped);
+    }
+    const auto lands = big_jump(data, stage, 51, false);
+    CHECK(lands.state != 3 && lands.state != 72);
+    CHECK(lands.z > 10600);
 }
 
 // Every checkpoint of Flight must live through a minute with its enemies
