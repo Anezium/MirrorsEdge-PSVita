@@ -3,7 +3,7 @@ title: Clip static collision leaves to each short trace window
 kind: perf
 scope: engine
 status: host-proven
-commits: [6c9bc096]
+commits: [2293af2f]
 files: [src/core/collision.cpp, src/core/collision_instanced.h, src/core/level_collision.cpp, src/core/level_collision.h, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -37,13 +37,31 @@ observations. ME_CHECK_WINDOWS compared 163784 casts from Start to Plaza and
 and alc3_short_sweeps. Removing the ray padding fails the new boundary check.
 
 ## Gain
-Host measurements on a Mac with the same executable toggled by ME_WINDOW_SLOW
-gave mean whole tick instructions of 9.544 to 9.323 million before the climb
-(1242 frames, 2.32% less) and 8.940 to 8.699 million during it (433 frames,
-2.70% less). Count process instructions around tick_pad on frames 6484 to 8158
-of the full replay with the ordinary touch index and E3 pose capture outside
-the timed region. Split at the approach to the ledge. One pair of runs, with
-possible background work in the process count. Vita time remains unmeasured.
+Host, Apple Silicon. Count instructions on the game thread around the whole
+tick_pad call, using thread_selfcounts. A two-instruction loop of 1000000
+iterations measured 2001649 instructions including the counter calls.
+Process-wide counters were too noisy for the tail because they include workers.
+Run three pairs in order new/old, old/new, new/old, using ME_WINDOW_SLOW
+and holding the later mover block switch on its old path for both sides.
+Enable the ordinary touch index, capture E3 character poses outside the
+measurement, and match player positions at all 1675 frames from 6484 to 8158.
+The approach to the ledge divides 1242 fight ticks from 433 climb ticks.
+
+| Pair | Office mean, old to new | Climb mean, old to new | Slowest 22 climb ticks, old to new |
+|---|---:|---:|---:|
+| 1 | 5.432 to 5.141 | 6.071 to 5.952 | 10.623 to 10.385 |
+| 2 | 5.417 to 5.139 | 6.059 to 5.953 | 10.605 to 10.390 |
+| 3 | 5.460 to 5.096 | 6.097 to 5.904 | 10.669 to 10.311 |
+
+All entries are millions of instructions. Taking the median of each frame's
+three observations first gives 5.432 to 5.134 in the fight (5.49% fewer) and
+6.072 to 5.946 in the climb (2.07% fewer). The climb p95 falls from 8.508 to
+8.166. The slowest 5% average falls from 10.621 to 10.375 when ranked separately
+and to 10.368 when following the original 22 frames. Four of those 22 cost more,
+up to 0.545 million extra. Across the whole climb 124 ticks cost more. The
+largest increase was frame 7811, from 6.164 to 7.076 million. This is the
+whole tick difference, which cannot isolate list construction. Vita timing
+still needs the display bench.
 
 ## Limits and reuse
 Enable ME_CHECK_WINDOWS only for host validation with repeatable query filters.
