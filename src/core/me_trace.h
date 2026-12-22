@@ -7,6 +7,21 @@
 
 namespace amr::me_trace {
 
+// One can_walk_to call, one pawn and a fixed blocking trace policy.
+// Discard before any script callback or real movement.
+class WalkBlockers {
+    struct Candidate {
+        Object* actor;
+        ActorShape shape;
+    };
+    std::vector<Candidate> actors_;
+    bool ready_ = false;
+
+public:
+    bool trace(World& world, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
+               const ActorLineTrace& policy, CollisionHit* hit);
+};
+
 inline bool world_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit) {
     auto* geometry = collision_world();
     if (!geometry) return false;
@@ -57,7 +72,8 @@ inline void component_contact(SweepHit& hit, Vec3 start, Vec3 end, Vec3 extent) 
 
 inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
                          uint32_t flags, SweepHit& hit, bool simple_box = false, bool component_time = false,
-                         SweepContact contact = SweepContact::Any, uint64_t batch = 0) {
+                         SweepContact contact = SweepContact::Any, uint64_t batch = 0,
+                         WalkBlockers* blockers = nullptr) {
     ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
     policy.flags = flags;
     policy.complex = (flags & 0x20000u) != 0;
@@ -72,8 +88,9 @@ inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 exte
                                                false, contact, &query);
     if (found && component_time) component_contact(hit, start, end, extent);
     SweepHit actor;
-    if (actor_trace(w, pawn, start, end, extent, true, &actor, &policy) &&
-        (!found || actor.time < hit.time)) {
+    const bool blocked = blockers ? blockers->trace(w, pawn, start, end, extent, policy, &actor)
+                                  : actor_trace(w, pawn, start, end, extent, true, &actor, &policy);
+    if (blocked && (!found || actor.time < hit.time)) {
         hit = actor;
         found = true;
     }

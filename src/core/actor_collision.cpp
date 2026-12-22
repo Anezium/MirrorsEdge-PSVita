@@ -6,6 +6,7 @@
 // SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
 #include "frame_timers.h"
 #include "actor_collision.h"
+#include "me_trace.h"
 #include "animtree.h"
 #include "particle_source.h"
 #include "ue_math.h"
@@ -3070,9 +3071,9 @@ bool sweep_cylinder_component(const ActorShape& shape, const Vec3& start, const 
     return true;
 }
 
-bool line_check_movement_shape(World& w, Object* actor, const Vec3& start, const Vec3& end,
-                            const Vec3& extent, const ActorLineTrace* script, CollisionHit* hit) {
-    const ActorShape shape = actor_shape(w, actor);
+bool line_check_movement_shape(World& w, Object* actor, const ActorShape& shape, const Vec3& start,
+                               const Vec3& end, const Vec3& extent, const ActorLineTrace* script,
+                               CollisionHit* hit) {
     if (!shape.valid()) return false;
     // UCylinderComponent's initial-overlap lane only admits further inward
     // motion in XY. An upward extent trace can leave a trigger at its origin.
@@ -3096,7 +3097,7 @@ bool line_check_movement_shape(World& w, Object* actor, const Vec3& start, const
 
 bool line_check_actor_shape(World& w, Object* actor, const Vec3& start, const Vec3& end,
                             const Vec3& extent, const ActorLineTrace* script, CollisionHit* hit) {
-    const bool found = line_check_movement_shape(w, actor, start, end, extent, script, hit);
+    const bool found = line_check_movement_shape(w, actor, actor_shape(w, actor), start, end, extent, script, hit);
     if (!script || script->targets != ActorTraceTargets::Projectile ||
         extent.x || extent.y || extent.z || w.linker().profile() != GameProfile::MirrorsEdge ||
         !class_contains(actor, Pawn) || !apt::is_a(actor, "TdPawn")) return found;
@@ -3202,6 +3203,39 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
     std::sort(out.begin(), out.end(),
               [](const CollisionHit& a, const CollisionHit& b) { return a.time < b.time; });
     return out;
+}
+
+bool me_trace::WalkBlockers::trace(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
+                                   const ActorLineTrace& policy, CollisionHit* hit) {
+    perf::RootZone<perf::RootCollision> root;
+    perf::Zone zone(perf::kActorTrace);
+    if (!ready_) {
+        auto append = [&](Object* actor) {
+            if (!trace_actor_candidate(w, actor, pawn, true, &policy)) return;
+            const auto shape = actor_shape(w, actor);
+            if (shape.valid()) actors_.push_back({actor, shape});
+        };
+        if (const auto* gates = TouchBroadphase::blockers(w, false)) {
+            for (const auto& gate : *gates)
+                if (gate.enabled()) append(gate.actor);
+        } else {
+            for (auto* actor : w.motion_candidates()) append(actor);
+        }
+        ready_ = true;
+    }
+
+    bool found = false;
+    for (const auto& candidate : actors_) {
+        CollisionHit h;
+        if (!line_check_movement_shape(w, candidate.actor, candidate.shape, start, end, extent, &policy, &h))
+            continue;
+        if (found && !(h.time < hit->time)) continue;
+        h.actor = candidate.actor;
+        *hit = h;
+        found = true;
+        if (h.time == 0.f) break;
+    }
+    return found;
 }
 
 bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,

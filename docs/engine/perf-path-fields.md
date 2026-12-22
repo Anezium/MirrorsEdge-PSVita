@@ -3,8 +3,8 @@ title: Bind navigation fields per search and group walking sweeps
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [81e6fa7c, HEAD]
-files: [src/core/me_navigation.h, src/core/me_navigation.cpp, src/core/me_trace.h, src/core/me_path.cpp, src/core/me_path_fields.h, tests/unit/test_me_sp01_kismet_ai.cpp, src/vita/me_main.cpp, tools/me_pad_bench.cpp]
+commits: [81e6fa7c, 764f282b, HEAD]
+files: [src/core/me_navigation.h, src/core/me_navigation.cpp, src/core/me_trace.h, src/core/actor_collision.cpp, src/core/me_path.cpp, src/core/me_path_fields.h, tests/unit/test_me_sp01_kismet_ai.cpp, src/vita/me_main.cpp, tools/me_pad_bench.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -17,11 +17,11 @@ The search resolves the same property names across the whole navigation list. Ea
 
 ## Change
 
-Bind one layout per node or reach-spec class per search, with a smaller layout for nearby anchors. Reuse the row for every field on that object. The inlined cost calculation reads live values, including the old path, limits and traffic. Each walk groups mover sweeps. path_slow.flag selects named access, separate sweeps and the original 64-row table.
+Bind one layout per node or reach-spec class per search, with a smaller layout for nearby anchors. Reuse the row for every field on that object. The inlined cost calculation reads live values, including the old path, limits and traffic. Each walk groups mover sweeps and takes one ordered list of blocking actor shapes on its first cast. The stack-owned batch ends with the walk. path_slow.flag selects named access, separate sweeps and the original 64-row table.
 
 ## Why it is safe
 
-Keep every search and every sweep. No script runs between the walk sweeps. Binding never interns optional names. Missing fields take the same named access on first use. Direct stores cover scalar navigation links, ints and search flags. Changed bits call World::note_bool_store. References into the class table survive growth. The route and users are always read live.
+Keep every search and every sweep. No script runs between the walk sweeps. Binding never interns optional names. Missing fields take the same named access on first use. Direct stores cover scalar navigation links, ints and search flags. Changed bits call World::note_bool_store. References into the class table survive growth. The route and users are always read live. The pawn and trace policy stay fixed during a walk. Every cast still checks the exact shape intersection and component flags in the original order, including first-hit ties. Projectile and ordinary movement traces do not use this batch.
 
 ## Proof
 
@@ -29,7 +29,7 @@ ME_CHECK_PATH=1 saves the original node bytes, runs the named search, restores a
 
 ## Gain
 
-Host Plaza 796–899, medians of three alternating runs of me_pad_bench with ME_TIMERS=1. The first implementation reduced search from 143 to 106 µs and walk from 152 to 135.5 µs. Independent review measured 137 to 101 and 147 to 132 respectively. That left most of the tail cost. Vita not measured.
+Host Plaza 796–899, medians of three alternating runs of me_pad_bench with ME_TIMERS=1. The first implementation reduced search from 143 to 106 µs and walk from 152 to 135.5 µs. Independent review measured 137 to 101 and 147 to 132 respectively. That left most of the tail cost. After the shared sweep table and class rows, five alternating runs under compiler load measured 206 to 167 µs for walking with actor batching. Host contention affects these times. Vita not measured.
 
 ## Limits and reuse
 
