@@ -2883,8 +2883,9 @@ static BigJump big_jump(const char* data, const char* stage, int run, bool push_
     if (result.state == 3) {
         tick(30, 0, 128);
         tick(2, MeL2, 128);
-        result.dropped = true;
-        for (int i = 0; i < 12; ++i) {
+        for (int i = 0; i < 15 && state() == 3; ++i) tick(1, 0, 128);  // the hands open
+        result.dropped = state() != 3;
+        for (int i = 0; i < 15; ++i) {
             tick(1, 0, 128);
             if (state() == 3 || state() == 14) result.dropped = false;
         }
@@ -2913,21 +2914,23 @@ TEST(me_flight_big_jump_grabs_like_a_60hz_pc) {
     for (int run : {48, 50}) CHECK_EQ(big_jump(data, stage, run, true).state, 72);
 }
 
-// Bug 2 of docs/ME_ORIGINAL_BUGS.md, corrected on the console: the take-offs
-// that die above hold the parapet, the ones around them are unchanged.
+// Bug 2 of docs/ME_ORIGINAL_BUGS.md, corrected on the console: the first of the
+// take-offs that die above holds the parapet, its neighbours are unchanged. The
+// last ones still die, by two other rules of the PC game: reach and ledge scan.
 TEST(me_flight_big_jump_grabs_after_the_feet_clip_the_edge) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) {
         std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
         return;
     }
-    for (int run : {47, 48, 49, 50}) {
+    for (int run : {47, 48}) {
         const auto jump = big_jump(data, stage, run, false);
-        CHECK(jump.from > 9925 && jump.from < 10000);
+        CHECK(jump.from > 9960 && jump.from < 10000);
         CHECK_EQ(jump.state, 3);
         CHECK_NEAR(jump.z, 10532.2f, .5f);
         CHECK(jump.dropped);
     }
+    CHECK_EQ(big_jump(data, stage, 50, false).state, 72);
     const auto lands = big_jump(data, stage, 51, false);
     CHECK(lands.state != 3 && lands.state != 72);
     CHECK(lands.z > 10600);
