@@ -1268,6 +1268,19 @@ TEST(me_scene_storage_moves_and_frees_with_the_right_owner) {
     CHECK_EQ(memory.live, 0);
 }
 
+// scene_blocks.flag on the console. The host has no kernel blocks, so a big array fails.
+TEST(me_scene_storage_can_refuse_the_heap_to_big_arrays) {
+    const auto saved = SceneStorage::hooks();
+    SceneStorage::refuse_heap();
+    void* small = SceneStorage::allocate(1000, SceneFallback::Block);
+    CHECK(small);
+    SceneStorage::release(small);
+    bool refused = false;
+    try { SceneStorage::allocate(2 << 20, SceneFallback::Block); } catch (const std::bad_alloc&) { refused = true; }
+    CHECK(refused);
+    SceneStorage::hooks() = saved;
+}
+
 TEST(me_scene_load_survives_a_fragmented_heap) {
     char path[] = "/tmp/me-scarce-XXXXXX";
     const int fd = mkstemp(path);

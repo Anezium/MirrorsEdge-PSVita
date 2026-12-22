@@ -120,7 +120,7 @@ Inside a kind, what any UE3 game can use comes first.
 |---|---|---|---|
 | [Attach native threads to pthread before they run C++ code](platform-threads-and-tls.md) | engine | host-proven | A worker started with `sceKernelCreateThread` shares its `thread_local` variables with the main thread, leaks memory, or crashes when it ends. |
 | [Feed the audio output from a fixed queue, on the clock of the device](platform-audio-output.md) | engine | host-proven | Sound cracked when a frame was late, and a full queue could damage samples being played. |
-| [Give a large array a kernel block when the heap has no hole for it](platform-fragmented-heap.md) | engine | host-proven | After a long session the change from zone E2 to E3 of Flight ended the game with `std::bad_alloc`, with 88,265,408 bytes free in the heap. |
+| [Give a large array a kernel block when the heap has no hole for it](platform-fragmented-heap.md) | engine | vita-measured | After a long session the change from zone E2 to E3 of Flight ended the game with `std::bad_alloc`, with 88,265,408 bytes free in the heap. |
 | [Make the PC build and the Vita compute the same bits](platform-deterministic-floats.md) | engine | host-proven | A bug seen on the console cannot be studied on the PC if both play a slightly different game. |
 | [Respect the texture layouts that GXM really accepts](platform-gxm-texture-layout.md) | engine | host-proven | Textures that are right in the cooked file appear black, with red and blue swapped, or opaque on the console. |
 | [Set the clocks and thread priorities that the Vita accepts](platform-clocks-and-priorities.md) | engine | host-proven | The console starts below its maximum clocks, and it refuses some values without stopping the program. |
