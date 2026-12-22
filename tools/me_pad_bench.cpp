@@ -129,7 +129,7 @@ int main(int argc, char** argv) {
     if (!bind(session.active_zone_index())) return fail("bindings");
 
     HostDisplay display;
-    display.open(opt.chapter);
+    display.open(opt.chapter, opt.stage);
     auto publish = [&] {
         if (display.frame(session)) {
             bindings = display.scene.bindings;

@@ -39,7 +39,7 @@ public:
                void* index_buffer, size_t index_bytes);
     bool reset_view(LodView lods, const std::vector<SceneDraw>& source,
                const std::vector<float>* centers, const SceneLodOptions& options,
-               void* index_buffer, size_t index_bytes);
+               void* index_buffer, size_t index_bytes, std::vector<uint32_t> logical = {});
 
     void select(const Camera& cam, float width, float aspect, float bias,
                 bool force_rebuild = false);
@@ -105,7 +105,8 @@ private:
     std::array<uint32_t,3> triangle(const SceneLodCluster& c, uint32_t first) const;
     void copy_range(const SceneLodCluster& c, uint32_t first, uint32_t n, uint32_t* dst) const;
     void pack_range(const SceneLodCluster& c, uint32_t first, uint32_t n, uint32_t at, uint32_t base);
-    std::vector<uint32_t> bases_;
+    uint32_t physical_base(uint32_t low) const;
+    std::vector<uint32_t> bases_, logical_;
     LodView lods_{};
     void* buffer_ = nullptr;
     SceneLodOptions options_;

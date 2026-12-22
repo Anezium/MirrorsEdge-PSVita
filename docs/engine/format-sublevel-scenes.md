@@ -94,3 +94,30 @@ produced identical VLP2 files. The 14 initial checkpoint camera hashes matched V
 including all 5,264 draw records and index slices. The 58 previously documented differences
 between zone and chunk simplification were unchanged. The connector-aware Flight LOD
 pool fell from 34,255,768 to 10,603,949 bytes. Check vsl_ms and stream_memory on device.
+
+### Welded sublevel packs
+
+VLP3 appends a little-endian zone count and one SHA-256 per zone to the directory after
+the texture references. The directory checksum covers this table. The cooker writes the
+digests of the input VSC files in zone order to cook.id after extracting the chunks.
+The live path requires VLP3 and compares each installed zone's VSL source digest before
+opening the display. An entirely absent optional restore has no scene to compare. Require
+E0. Run the packer's --check with --stage before installation to hash the actual scene
+files as well. The quick boot check cannot detect a replaced VSC with a stale VSL or
+corruption inside vertex and texture payloads.
+
+After UV mapping and simplification, the packer merges only byte-identical 24-byte
+vertices within one draw. It remaps every absolute LOD word before sharing relative
+lists. The original centroid stays in the draw record, followed by the original first
+vertex as a 32-bit word. Every draw still occupies its original interval for U16 window
+selection. If comparing two draws in one group could give either answer at 65,536,
+keep both unchanged. Also keep a draw if welding changes the ordering or ties of
+cluster minima. Translate the window base to physical memory only when packing.
+The logical base array costs four heap bytes per resident source draw.
+
+The nine-zone Flight check compared 170,028 ranges and 16,357,842 ordered corners,
+including attributes. All 14 restore cameras matched the loose chunks for draw order,
+index counts, centers, LOD selection and every submitted corner. Changing one vertex
+bit failed the corner check. The Heat and Jacknife pairs matched 11,626,077 and
+11,570,805 corners respectively. The [pool estimates](platform-level-residency.md)
+include the larger LOD lists from the reduced sharing of welded ranges.

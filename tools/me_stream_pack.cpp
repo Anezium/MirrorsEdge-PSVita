@@ -2,6 +2,7 @@
 // A span never moves at runtime, even after an interrupted load or a restore.
 #include "core/me_campaign.h"
 #include "packed_image.h"
+#include "scene_weld.h"
 #include "level_budget.h"
 #include "vita/level_pack.h"
 #include "vita/scene_batch.h"
@@ -64,14 +65,15 @@ struct Bytes : std::vector<uint8_t> {
     }
 };
 
-Bytes metadata(const SceneData& scene) {
+Bytes metadata(const SceneData& scene, const std::vector<SceneDraw>& draws) {
     Bytes b;
     b.scalar(uint32_t(scene.draws.size()));
     b.scalar(uint32_t(scene.materials.size()));
     b.scalar(uint32_t(scene.bindings.size()));
     b.scalar(uint32_t(scene.lightmaps.size()));
-    for (const auto& d : scene.draws) {
-        b.scalar(d);
+    for (size_t i = 0; i < draws.size(); ++i) {
+        const auto& d = scene.draws[i];
+        b.scalar(draws[i]);
         double x = 0, y = 0, z = 0;
         for (unsigned j = 0; j < d.vertex_count; ++j) {
             const auto& v = scene.vertices[d.first_vertex + j];
@@ -81,6 +83,7 @@ Bytes metadata(const SceneData& scene) {
         }
         const float center[] = {float(x/d.vertex_count), float(y/d.vertex_count), float(z/d.vertex_count)};
         b.scalar(center);
+        b.scalar(d.first_vertex);
     }
     for (const auto& m : scene.materials) {
         b.scalar(m.texture_index);
@@ -169,17 +172,20 @@ struct Pack {
             texture_masks[id] |= mask;
         }
         for (const auto& lm : mapped.lightmaps) d.images.at(d.refs.at(l.first + lm.texture_index)).light = 1;
-        auto meta = metadata(mapped);
+        std::vector<SceneVertex> vertices;
+        std::vector<SceneDraw> draws;
+        packing::weld(mapped, lod, draws, vertices);
+        auto meta = metadata(mapped, draws);
         l.metadata = {0, uint32_t(meta.size()), offset()};
         write(meta);
-        l.vertices = {0, uint32_t(mapped.vertices.size()*24), offset()};
+        l.vertices = {0, uint32_t(vertices.size()*sizeof(SceneVertex)), offset()};
         l.indices.bytes = uint32_t(mapped.indices.size()*2);
-        write(mapped.vertices);
+        write(vertices);
         l.groups = uint32_t(lod.groups.size());
         l.clusters = uint32_t(lod.clusters.size());
         std::vector<SceneLodCluster> clusters;
         std::vector<uint16_t> words;
-        if (!compact_scene_lods(lod, mapped.draws, clusters, words, &why)) throw std::runtime_error(why);
+        if (!compact_scene_lods(lod, draws, clusters, words, &why)) throw std::runtime_error(why);
         l.words = uint32_t(words.size());
         l.lod = {0, uint32_t(lod_bytes(l, d.header.version)), offset()};
         if (lod.exact_groups.size() != l.groups) throw std::runtime_error("missing exact groups");
@@ -228,6 +234,11 @@ struct Pack {
         };
         add(spec.persistent);
         for (const auto& key : spec.sublevels) add(key);
+        d.header.version = '3';
+        d.sources.resize(spec.zones.size());
+        std::ifstream id(root / "cook.id", std::ios::binary);
+        if (!id.read(reinterpret_cast<char*>(d.sources.data()), d.sources.size()*sizeof(Sha256Digest)) ||
+            id.peek() != EOF) throw std::runtime_error("missing or invalid cook.id");
         d.images.resize(ids.size());
         texture_masks.resize(ids.size());
         d.header.levels = uint32_t(d.levels.size());
@@ -235,7 +246,7 @@ struct Pack {
         out.exceptions(std::ios::failbit | std::ios::badbit);
         out.open(path, std::ios::binary);
         out.seekp(sizeof(Header) + sizeof(Level)*d.levels.size() + sizeof(levels::Image)*ids.size()
-                  + 4*d.header.refs);
+                  + 4*d.header.refs + d.source_bytes());
         std::vector<Placement> pools[PoolCount];
         for (size_t i = 0; i < d.levels.size(); ++i) {
             auto& l = d.levels[i];
@@ -265,6 +276,9 @@ struct Pack {
         write(d.levels);
         write(d.images);
         write(d.refs);
+        const auto zones = uint32_t(d.sources.size());
+        out.write(reinterpret_cast<const char*>(&zones), sizeof zones);
+        write(d.sources);
         out.close();
         Directory check;
         std::string why;
@@ -277,16 +291,22 @@ struct Pack {
 int main(int argc, char** argv) try {
     if (argc < 3) throw std::runtime_error(
         "me_stream_pack chapter chunks file 0+2[+package] ... | --check file --free VIDEO PHY USER "
-        "[--cap bytes] [--user-lights] [--zone-blocks count]");
+        "[--cap bytes] [--user-lights] [--zone-blocks count] [--stage chapter dir]");
     const bool check = std::string(argv[1]) == "--check";
     auto* spec = check ? nullptr : amr::campaign::chapter_for_id(argv[1]);
     if (!check && (!spec || argc < 5)) throw std::runtime_error("unknown or incomplete chapter");
     ResidentSets sets;
     LevelBudget profile;
     bool measured = false;
+    std::string stage;
     for (int i = check ? 3 : 4; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--free" && i + 3 < argc) {
+        if (check && arg == "--stage" && i+2 < argc) {
+            spec = amr::campaign::chapter_for_id(argv[++i]);
+            if (!spec) throw std::runtime_error("unknown chapter");
+            stage = argv[++i];
+            if (stage.empty()) throw std::runtime_error("missing stage directory");
+        } else if (arg == "--free" && i + 3 < argc) {
             for (auto& bank : profile.free) {
                 bank.clear();
                 std::istringstream sizes(argv[++i]);
@@ -322,6 +342,8 @@ int main(int argc, char** argv) try {
         Directory d;
         std::string why;
         if (!d.open(argv[2], why)) throw std::runtime_error(why);
+        if (!stage.empty() && !d.matches(stage, spec->persistent, spec->zones.size(), why, true))
+            throw std::runtime_error(why);
         check_banks(d.header, profile);
         return 0;
     }

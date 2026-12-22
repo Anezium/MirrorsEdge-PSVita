@@ -1,5 +1,6 @@
 #include "vita/scene_lod_stream.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -109,8 +110,20 @@ bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& 
 
 bool SceneLodStream::reset_view(LodView lods, const std::vector<SceneDraw>& source,
                            const std::vector<float>* centers, const SceneLodOptions& options,
-                           void* index_buffer, size_t index_bytes) {
+                           void* index_buffer, size_t index_bytes, std::vector<uint32_t> logical) {
     *this = SceneLodStream{};
+    if (!logical.empty()) {
+        if (logical.size() != source.size() || !lods.relative.size() || logical.front()) return false;
+        uint64_t next = 0;
+        for (size_t i = 0; i < source.size(); ++i) {
+            const auto& d = source[i];
+            const uint64_t end = uint64_t(logical[i]) + d.vertex_count;
+            if (next != d.first_vertex || !d.vertex_count || d.vertex_count > 65536 ||
+                end > UINT32_MAX || (i+1 < source.size() && end > logical[i+1])) return false;
+            next += d.vertex_count;
+        }
+        logical_ = std::move(logical);
+    }
     lods_ = lods;
     if (lods.relative.size()) {
         bases_.reserve(source.size());
@@ -280,7 +293,7 @@ void SceneLodStream::partition_groups() {
             lo = std::min(lo, r.lo);
             hi = std::max(hi, r.hi);
         }
-        if (hi - lo <= 65535) g.fixed_base = lo;
+        if (hi - lo <= 65535) g.fixed_base = physical_base(lo);
     }
     if (has_centers_) resident_.resize(lods_.clusters.size());
 }
@@ -436,8 +449,17 @@ void SceneLodStream::copy_range(const SceneLodCluster& c, uint32_t first, uint32
 
 std::array<uint32_t,3> SceneLodStream::triangle(const SceneLodCluster& c, uint32_t first) const {
     std::array<uint32_t,3> t;
-    copy_range(c, first, 3, t.data());
+    if (logical_.empty()) copy_range(c, first, 3, t.data());
+    else for (unsigned j = 0; j < 3; ++j) t[j] = logical_[c.draw] + lods_.relative[first+j];
     return t;
+}
+
+// U16 windows are chosen in the original draw intervals. Translate their
+// lower bound once per window. Removing the gaps can only shorten the span.
+uint32_t SceneLodStream::physical_base(uint32_t low) const {
+    if (logical_.empty()) return low;
+    const auto i = std::upper_bound(logical_.begin(), logical_.end(), low) - logical_.begin() - 1;
+    return bases_[i] + (low - logical_[i]);
 }
 
 void SceneLodStream::pack_range(const SceneLodCluster& c, uint32_t first, uint32_t n, uint32_t at, uint32_t base) {
@@ -492,7 +514,7 @@ void SceneLodStream::windowed(Group& g) {
         }
         if (low == UINT32_MAX) break;
         previous_end = std::min(uint64_t(low)+65535, uint64_t(UINT32_MAX));
-        windows_.push_back({low, uint32_t(previous_end)});
+        windows_.push_back({physical_base(low), uint32_t(previous_end)});
         if (previous_end >= highest) break;
     }
     // Most materials fit one U16 window. With renderer-supplied centers
@@ -572,9 +594,12 @@ void SceneLodStream::sequential(Group& g) {
     if (options_.index16 && stage32_.size() < g.wanted) stage32_.resize(g.wanted);
     auto flush = [&] {
         if (!d.index_count) return;
-        if (options_.index16)
-            pack(stage32_.data()+d.first_index, d.index_count, d.first_index, vertices.lo);
-        emit(g, d, vertices, sum, d.index_count/3);
+        auto physical = vertices;
+        if (options_.index16) {
+            physical.lo = physical_base(vertices.lo);
+            pack(stage32_.data()+d.first_index, d.index_count, d.first_index, physical.lo);
+        }
+        emit(g, d, physical, sum, d.index_count/3);
         d.index_count = 0;
         std::fill_n(sum, 3, 0.f);
     };

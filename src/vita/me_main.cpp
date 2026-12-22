@@ -35,6 +35,7 @@
 #include "vita/render.h"
 #include "vita/scene_texture_stream.h"
 #include "vita/texture_pack.h"
+#include "vita/level_pack.h"
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
@@ -414,7 +415,14 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     const std::string pack = boot.root + "/sp01b/levels.vlp";
     const bool streamed = spec.id == "SP01b" && sceIoGetstat(pack.c_str(), &marker) == 0 &&
         sceIoGetstat(AMR_VITA_DATA_ROOT "/zones.flag", &marker) < 0;
-    if (!streamed) initial.start(file, session.zone_scene_path(predicted), true);
+    if (streamed) {
+        amr::vita::levels::Directory dir;
+        if (!dir.open(pack, why) ||
+            !dir.matches(boot.root + "/sp01b", spec.persistent, spec.zones.size(), why)) {
+            report(file, "stream open failed: " + why);
+            return false;
+        }
+    } else initial.start(file, session.zone_scene_path(predicted), true);
     if (!session.start(why)) {
         report(file, "SP01 start failed: " + why);
         return false;

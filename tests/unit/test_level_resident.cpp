@@ -3,6 +3,7 @@
 #include "vita/me_level_display.h"
 #include "vita/scene_batch.h"
 #include "../../tools/packed_image.h"
+#include "../../tools/scene_weld.h"
 #include "../../tools/level_budget.h"
 #include "test.h"
 
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <set>
 
 namespace {
 using namespace amr::vita;
@@ -147,6 +149,95 @@ SceneLodOptions options() {
     return o;
 }
 
+TEST(level_resident_weld_preserves_attribute_seams_and_window_endpoints) {
+    SceneData scene;
+    scene.vertices.resize(7);
+    scene.vertices[2].x = -0.f;
+    scene.vertices[3].u = 1;
+    scene.vertices[4].reserved = 1;
+    scene.vertices[5].v2 = 1;
+    scene.draws.resize(2);
+    scene.draws[0].vertex_count = 6;
+    scene.draws[1].first_vertex = 6;
+    scene.draws[1].vertex_count = 1;
+    SceneLods lod;
+    lod.groups = {0};
+    lod.indices = {0, 1, 2, 3, 4, 5, 6, 6, 6};
+    lod.clusters.resize(2);
+    lod.clusters[0].count[0] = 6;
+    lod.clusters[1].draw = 1;
+    lod.clusters[1].first[0] = 6;
+    lod.clusters[1].count[0] = 3;
+    std::vector<SceneVertex> vertices;
+    std::vector<SceneDraw> draws;
+    packing::weld(scene, lod, draws, vertices);
+    CHECK_EQ(vertices.size(), 6u);
+    CHECK_EQ(draws[1].first_vertex, 5u);
+    const uint32_t expected[] = {0,0,1,2,3,4,5,5,5};
+    CHECK(std::equal(lod.indices.begin(), lod.indices.end(), expected));
+    draws[1].first_vertex = 65535;
+    CHECK(!packing::window_endpoints(draws, lod)[0]);
+    draws[1].vertex_count = 2;
+    const auto protected_pair = packing::window_endpoints(draws, lod);
+    CHECK(protected_pair[0] && protected_pair[1]);
+    draws[1].first_vertex = 65536 + draws[0].vertex_count;
+    CHECK(!packing::window_endpoints(draws, lod)[0]);
+}
+
+TEST(level_resident_weld_keeps_separate_u16_windows) {
+    // Removing duplicates from an intervening draw puts the two triangles
+    // within physical U16 reach. The old window split must survive.
+    std::vector<SceneDraw> draws(3);
+    for (unsigned i = 0; i < draws.size(); ++i) {
+        draws[i].first_vertex = i*3;
+        draws[i].vertex_count = 3;
+    }
+    const uint32_t group = 0;
+    SceneLodCluster clusters[2]{};
+    clusters[0].count[0] = clusters[1].count[0] = 3;
+    clusters[1].draw = 2;
+    const uint16_t words[] = {2,0,1};
+    const LodView view{{&group,1},{clusters,2},{},{},{words,3}};
+    auto o = options();
+    o.merge = true;
+    for (float extent : {0.f, 1000.f}) {
+        o.merge_extent = extent;
+        SceneLodStream stream;
+        uint16_t indices[6]{};
+        CHECK(stream.reset_view(view, draws, nullptr, o, indices, sizeof indices));
+        CHECK_EQ(stream.draws().size(), 1u);
+        CHECK(stream.reset_view(view, draws, nullptr, o, indices, sizeof indices, {0,3,65539}));
+        CHECK_EQ(stream.draws().size(), 2u);
+        for (unsigned i = 0; i < 2; ++i) {
+            CHECK_EQ(stream.draws().at(i).first_vertex, i*6);
+            CHECK_EQ(stream.draws().at(i).index_count, 3u);
+            CHECK(!std::memcmp(indices+i*3, words, sizeof words));
+        }
+        CHECK(!stream.reset_view(view, draws, nullptr, o, indices, sizeof indices, {0,2,65539}));
+    }
+}
+
+TEST(level_resident_requires_matching_zone_digests) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!path || !stage) {
+        amrtest::skip("set ME_LEVEL_PACK and ME_FLIGHT_STAGE to check source identities");
+        return;
+    }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    Directory d;
+    std::string why;
+    if (!d.open(path, why) || !d.matches(stage, spec.persistent, spec.zones.size(), why, true))
+        throw std::runtime_error(why);
+    auto hash = d.checksum();
+    d.sources.front()[0] ^= 1;
+    CHECK(d.checksum() != hash);
+    CHECK(!d.matches(stage, spec.persistent, spec.zones.size(), why));
+    CHECK(why.find("cook mismatch") != std::string::npos && why.find("/E0/") != std::string::npos);
+    d.sources.clear();
+    CHECK(!d.matches(stage, spec.persistent, spec.zones.size(), why));
+}
+
 TEST(level_resident_every_lod_range_matches_original_sidecars) {
     const char* path = std::getenv("ME_LEVEL_PACK");
     const char* root = std::getenv("ME_LEVEL_CHUNKS");
@@ -167,6 +258,25 @@ TEST(level_resident_every_lod_range_matches_original_sidecars) {
         if (!load_scene_file(vsc, &scene, &why) ||
             !load_scene_lods(vsc+".vsl", vsc, scene, &ref, &why))
             throw std::runtime_error(why);
+        SceneData mapped;
+        std::vector<SceneDraw> draws;
+        std::vector<SceneVertex> vertices;
+        if (dir.header.version == '3') {
+            if (!batch_irradiance_scene(std::move(scene), &mapped, &why, true)) throw std::runtime_error(why);
+            draws.resize(mapped.draws.size());
+            pack.seekg(l.metadata.file+16);
+            for (size_t j = 0; j < draws.size(); ++j) {
+                pack.read(reinterpret_cast<char*>(&draws[j]), sizeof(SceneDraw));
+                pack.seekg(12, std::ios::cur);
+                uint32_t logical;
+                pack.read(reinterpret_cast<char*>(&logical), sizeof logical);
+                CHECK_EQ(logical, mapped.draws[j].first_vertex);
+            }
+            vertices.resize(l.vertices.bytes/sizeof(SceneVertex));
+            pack.seekg(l.vertices.file);
+            if (!pack.read(reinterpret_cast<char*>(vertices.data()), l.vertices.bytes))
+                throw std::runtime_error("missing welded vertices " + vsc);
+        }
         std::vector<uint8_t> data(l.lod.bytes);
         pack.seekg(l.lod.file);
         if (!pack.read(reinterpret_cast<char*>(data.data()), data.size()) ||
@@ -184,12 +294,19 @@ TEST(level_resident_every_lod_range_matches_original_sidecars) {
             for (int k = 0; k < 3; ++k) {
                 if (c.count[k] != original.count[k] || uint64_t(c.first[k])+c.count[k] > l.words)
                     throw std::runtime_error("LOD count mismatch " + vsc);
-                const auto base = scene.draws[original.draw].first_vertex;
                 for (unsigned j = 0; j < c.count[k]; ++j) {
                     const auto n = c.first[k]+j;
-                    auto actual = dir.header.version == '1' ? absolute[n] : base+local[n];
-                    if (actual != ref.indices[original.first[k]+j])
-                        throw std::runtime_error("LOD triangle mismatch " + vsc);
+                    const auto v = ref.indices[original.first[k]+j];
+                    if (dir.header.version == '3') {
+                        const auto& d = draws.at(original.draw);
+                        if (local[n] >= d.vertex_count ||
+                            std::memcmp(&vertices.at(d.first_vertex+local[n]), &mapped.vertices[v], sizeof(SceneVertex)))
+                            throw std::runtime_error("LOD corner mismatch " + vsc);
+                    } else {
+                        const auto base = scene.draws.at(original.draw).first_vertex;
+                        if ((dir.header.version == '1' ? absolute[n] : base+local[n]) != v)
+                            throw std::runtime_error("LOD triangle mismatch " + vsc);
+                    }
                 }
                 c.first[k] = original.first[k];
                 ++ranges;
@@ -446,10 +563,33 @@ TEST(level_resident_draws_and_textures_at_every_checkpoint) {
             SceneData raw, ref;
             if (!load_scene_file(vsc.string(), &raw, &why) ||
                 !batch_irradiance_scene(std::move(raw), &ref, &why, true)) throw std::runtime_error(why);
-            CHECK(ref.vertices.size()*sizeof(SceneVertex) == l.vertices.bytes);
-            CHECK(!std::memcmp(ref.vertices.data(), pools.address(Vertex, c.vertices), l.vertices.bytes));
             CHECK(ref.draws.size() == c.scene.draws.size());
-            CHECK(!std::memcmp(ref.draws.data(), c.scene.draws.data(), ref.draws.size()*sizeof(SceneDraw)));
+            const auto* vertex = pools.address(Vertex, c.vertices);
+            uint32_t next = 0;
+            for (size_t i = 0; i < ref.draws.size(); ++i) {
+                auto src = ref.draws[i];
+                const auto& dst = c.scene.draws.at(i);
+                CHECK_EQ(next, dst.first_vertex);
+                CHECK(dst.vertex_count <= src.vertex_count);
+                std::set<std::array<uint8_t, sizeof(SceneVertex)>> unique;
+                for (unsigned j = 0; j < src.vertex_count; ++j) {
+                    const auto& v = ref.vertices[src.first_vertex+j];
+                    if (src.vertex_count != dst.vertex_count) {
+                        CHECK(dir.header.version == '3');
+                        std::array<uint8_t, sizeof(SceneVertex)> key;
+                        std::memcpy(key.data(), &v, key.size());
+                        if (!unique.insert(key).second) continue;
+                    }
+                    if (next >= l.vertices.bytes/sizeof v || std::memcmp(vertex+next*sizeof v, &v, sizeof v))
+                        throw std::runtime_error("resident vertex mismatch " + key);
+                    ++next;
+                }
+                CHECK_EQ(next, dst.first_vertex + dst.vertex_count);
+                src.first_vertex = dst.first_vertex;
+                src.vertex_count = dst.vertex_count;
+                CHECK(!std::memcmp(&src, &dst, sizeof src));
+            }
+            CHECK_EQ(next*sizeof(SceneVertex), l.vertices.bytes);
             draws += ref.draws.size();
             std::set<unsigned> checked;
             auto image = [&](int local, int remapped) {
@@ -505,7 +645,7 @@ TEST(level_resident_short_read_never_publishes) {
         std::ifstream in(path, std::ios::binary);
         std::ofstream out(file, std::ios::binary);
         std::vector<char> table(sizeof(Header) + d.levels.size()*sizeof(Level) +
-                                d.images.size()*sizeof(levels::Image) + d.refs.size()*4);
+                                d.images.size()*sizeof(levels::Image) + d.refs.size()*4 + d.source_bytes());
         in.read(table.data(), table.size());
         out.write(table.data(), table.size());
     }

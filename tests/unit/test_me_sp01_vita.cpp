@@ -1,4 +1,5 @@
 #include "core/perf.h"
+#include "vita/scene_batch.h"
 #include "../../tools/me_host_display.h"
 #include <algorithm>
 #include <chrono>
@@ -2903,14 +2904,30 @@ void check_display_draws(const HostDisplay& display, const char* root) {
         reference.select(display.camera, 960, 960.f/544, 1.45f);
         budget -= std::min(budget, reference.upload(budget).bytes);
         CHECK(reference.selection() == chunk->stream.selection());
+        CHECK(reference.centers() == chunk->stream.centers());
+        SceneData mapped;
+        if (!batch_irradiance_scene(std::move(scene), &mapped, &why, true)) throw std::runtime_error(why);
+        const auto* vertex = d.pools().address(levels::Vertex, chunk->vertices);
         const auto* gpu = d.pools().address(levels::Index, chunk->indices);
         for (auto draw : reference.draws()) {
-            const auto& actual = display.draws().at(cursor++);
-            CHECK(!std::memcmp(indices.data()+draw.first_index, gpu+2*draw.first_index, 2*draw.index_count));
-            expected.update(indices.data()+draw.first_index, 2*draw.index_count);
-            observed.update(gpu+2*draw.first_index, 2*draw.index_count);
+            auto actual = display.draws().at(cursor++);
+            CHECK_EQ(actual.index_count, draw.index_count);
+            const auto base = actual.first_vertex - chunk->vertices.start/sizeof(SceneVertex);
+            for (unsigned j = 0; j < draw.index_count; ++j) {
+                const auto at = draw.first_index+j;
+                const auto& ref = mapped.vertices[draw.first_vertex+indices.at(at)];
+                uint16_t index;
+                std::memcpy(&index, gpu+2*at, sizeof index);
+                if (base+index >= chunk->vertices.bytes/sizeof ref ||
+                    std::memcmp(&ref, vertex+(base+index)*sizeof ref, sizeof ref))
+                    throw std::runtime_error("submitted corner mismatch " + file);
+                expected.update(&ref, sizeof ref);
+                observed.update(vertex+(base+index)*sizeof ref, sizeof ref);
+            }
             draw.first_index += chunk->indices.start/2;
-            draw.first_vertex += chunk->vertices.start/sizeof(SceneVertex);
+            // Welding changes only the physical vertex addresses and counts.
+            actual.first_vertex = draw.first_vertex;
+            actual.vertex_count = draw.vertex_count;
             if (draw.binding_index >= 0) draw.binding_index += chunk->binding;
             if (draw.material_index >= 0) draw.material_index += chunk->material;
             if (draw.lightmap_index >= 0) draw.lightmap_index += chunk->light;
@@ -3109,7 +3126,7 @@ TEST(me_flight_every_checkpoint_lives_a_minute) {
         flight_at(session, data, stage, point.name);
         CHECK_EQ(session.active_zone_index(), int(point.zone));
         HostDisplay display;
-        display.open("SP01b");
+        display.open("SP01b", std::getenv("ME_FLIGHT_STAGE"));
         if (display.enabled) {
             CHECK(display.frame(session));
             if (const auto* chunks = std::getenv("ME_LEVEL_CHUNKS")) check_display_draws(display, chunks);
@@ -3152,7 +3169,7 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         auto& story = session.story();
         auto& w = story.scene.world;
         HostDisplay display;
-        display.open("SP01b");
+        display.open("SP01b", std::getenv("ME_FLIGHT_STAGE"));
         std::vector<int> swaps;
         auto settle = [&](int ticks) {
             for (int i = 0; i < ticks; ++i) {
@@ -3382,7 +3399,7 @@ TEST(me_flight_display_keeps_visible_levels_through_respawn) {
         auto& session = lift.session;
         auto& streaming = *session.story().streaming;
         HostDisplay display;
-        display.open("SP01b");
+        display.open("SP01b", std::getenv("ME_FLIGHT_STAGE"));
         const auto& spec = *campaign::chapter_for_id("SP01b");
         const auto& dir = display.resident.directory();
         std::vector<LevelStreamGate::Ticket> last(dir.levels.size());

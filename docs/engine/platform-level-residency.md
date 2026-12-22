@@ -61,10 +61,15 @@ visibility-only changes. All three regressions failed on bd482e6d. The fixed pat
 drawing the current level, avoid repeated I/O, retry the required level and reject an incomplete
 required read. A hidden owner must yield its slot and remain eligible for a later prediction.
 
-With the original Flight stage retained, create a new pack in a writable build directory.
+Use a fresh sublevel cook of the same Flight stage. Set ME_FLIGHT_STAGE to the chapter
+directory. Include the route that misses both 2210 and 2214 in the first overlap row.
+Without it the welded layout ran out of contiguous space for Plaza art on one route.
 
 ```sh
-./me_stream_pack SP01b chunks levels.vlp 4+6 0+2 2+3 3+4 4+5 5+6 6+7+Escape_Off-R1_Spt 7+8+Escape_Off-R1_Spt 1+6
+./me_stream_pack SP01b chunks levels.vlp \
+  8+Escape_Off-R1_Slc+Escape_Off-R1_Slc_Lgts+Escape_Off+Escape_Off_Art+Escape_Off_Lgts+Escape_Off_Spt+Escape_Intro-Off_Spt \
+  4+6 0+2 2+3 3+4 4+5 5+6 6+7+Escape_Off-R1_Spt 7+8+Escape_Off-R1_Spt 1+6 --cap 83886080
+./me_stream_pack --check levels.vlp --stage SP01b "$ME_FLIGHT_STAGE" --cap 83886080
 export ME_LEVEL_PACK="$PWD/levels.vlp" ME_LEVEL_CHUNKS="$PWD/chunks"
 ./amr_unit_tests --no-skip level_pools
 ./amr_unit_tests --no-skip level_resident
@@ -165,6 +170,26 @@ need the same range, discard remaining guesses and take the first aligned hole i
 block. Keep the actual claims on the chunk and shared images until release. Log `stream_relocated`.
 The connector after a missed 2284 has its own range. A fragmented or genuinely full pool still
 fails the demand. Do not treat the pair list as proof of all routes.
+
+### VLP3 placement
+
+The host packer used 85,983,232 free video bytes, 27,262,976 contiguous and 58,298,368
+user with a video cap of 80 MiB. The user column excludes 655,360 bytes for stacks.
+The survey pairs use their two restore sets and the union, with shared textures by digest.
+These estimates exclude transient heap allocations and fragmentation.
+
+| Set | Video | Contiguous | User vertices |
+|---|---:|---:|---:|
+| Flight with missed triggers | 83,361,792 | 15,728,640 | 37,298,176 |
+| Heat E4 and E5 | 81,002,496 | 23,068,672 | 54,804,480 |
+| Jacknife E7 and E8 | 81,264,640 | 14,680,064 | 52,625,408 |
+
+After fixed index and diffuse uploads, each light page goes to video if it fits. Otherwise
+try contiguous memory when enabled, then user memory. A failed allocation stops admission.
+The full Heat video set needs 89,391,104 bytes after rounding. Without the flag cap the
+renderer retains 1 MiB spare, so it needs at least 90,439,680 free video bytes to keep
+everything there. With 85,983,232 free, uncapped Heat takes 84,148,224 video and 19,922,944
+contiguous. Check the real banks before changing any cap.
 
 Compare the same route from Start through Plaza, then Continue backwards during a read. Record
 stream_memory before pools and after each publication, stream_pool rounded bytes, stream_chunk

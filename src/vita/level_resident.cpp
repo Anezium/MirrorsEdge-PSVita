@@ -39,9 +39,10 @@ struct Reader {
     }
 };
 
-bool decode(bool relative, const Level& l, const std::vector<uint8_t>& meta, const uint8_t* payload,
+bool decode(char version, const Level& l, const std::vector<uint8_t>& meta, const uint8_t* payload,
             void* index, const SceneLodOptions& options, Chunk& chunk) {
     static_assert(sizeof(SceneLodCluster) == 72 && sizeof(SceneDraw) == 32, "VLP1 records");
+    const bool relative = version != '1';
     Reader r{meta.data(), meta.size()};
     auto& scene = chunk.scene;
     scene.draws.resize(r.count());
@@ -49,11 +50,13 @@ bool decode(bool relative, const Level& l, const std::vector<uint8_t>& meta, con
     scene.bindings.resize(r.count());
     scene.lightmaps.resize(r.count());
     std::vector<float> centers(scene.draws.size()*3);
+    std::vector<uint32_t> logical(version == '3' ? scene.draws.size() : 0);
     auto valid = [](int v, size_t n) { return v == -1 || (v >= 0 && size_t(v) < n); };
     for (size_t i = 0; i < scene.draws.size(); ++i) {
         auto& d = scene.draws[i];
         r.scalar(d);
         r.read(centers.data()+i*3, 12);
+        if (version == '3') r.scalar(logical[i]);
         if (uint64_t(d.first_vertex)+d.vertex_count > l.vertices.bytes/24 ||
             uint64_t(d.first_index)+d.index_count > l.indices.bytes/2 ||
             !valid(d.binding_index, scene.bindings.size()) || !valid(d.material_index, scene.materials.size()) ||
@@ -98,7 +101,7 @@ bool decode(bool relative, const Level& l, const std::vector<uint8_t>& meta, con
     }
     return chunk.stream.reset_view({{groups,l.groups}, {clusters,l.clusters}, {words,relative ? 0u : l.words},
                                     {exact,l.groups}, {local,relative ? l.words : 0u}},
-                                   scene.draws, &centers, options, index, l.indices.bytes);
+                                   scene.draws, &centers, options, index, l.indices.bytes, std::move(logical));
 }
 } // namespace
 
@@ -266,7 +269,7 @@ bool Resident::load(Chunk& chunk) {
     CacheHash hash;
     hash.update(meta.data(), meta.size());
     hash.update(lod, l.lod.bytes);
-    if (hash.digest() != l.checksum || !decode(dir_.header.version == '2', l, meta, lod, pools_.address(Index, chunk.indices), options_, chunk))
+    if (hash.digest() != l.checksum || !decode(dir_.header.version, l, meta, lod, pools_.address(Index, chunk.indices), options_, chunk))
         return false;
     for (auto i : fresh_)
         if (!read(dir_.images[i].span, image_data(i))) return false;

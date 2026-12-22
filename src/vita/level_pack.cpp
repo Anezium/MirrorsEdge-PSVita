@@ -16,6 +16,11 @@ uint64_t Directory::checksum() const {
     hash.update(levels.data(), levels.size() * sizeof(Level));
     hash.update(images.data(), images.size() * sizeof(Image));
     hash.update(refs.data(), refs.size() * sizeof(uint32_t));
+    if (!sources.empty()) {
+        const auto count = uint32_t(sources.size());
+        hash.update(&count, sizeof count);
+        hash.update(sources.data(), count*sizeof(Sha256Digest));
+    }
     return hash.digest();
 }
 
@@ -23,7 +28,7 @@ bool Directory::open(const std::string& path, std::string& error) {
     auto close = [](FILE* f) { std::fclose(f); };
     std::unique_ptr<FILE, decltype(close)> f(std::fopen(path.c_str(), "rb"), close);
     if (!f || std::fread(&header, sizeof header, 1, f.get()) != 1 ||
-        header.magic != Header{}.magic || (header.version != '1' && header.version != '2') ||
+        header.magic != Header{}.magic || (header.version != '1' && header.version != '2' && header.version != '3') ||
         !header.levels || header.levels > 4096 ||
         header.images > 16384 || header.refs > 262144 || header.bytes > INT32_MAX ||
         std::fseek(f.get(), 0, SEEK_END) || std::ftell(f.get()) != long(header.bytes) ||
@@ -35,7 +40,11 @@ bool Directory::open(const std::string& path, std::string& error) {
         a.resize(count);
         return !count || std::fread(a.data(), sizeof(a[0]), count, f.get()) == count;
     };
+    sources.clear();
+    uint32_t zones = 0;
     if (!read(levels, header.levels) || !read(images, header.images) || !read(refs, header.refs) ||
+        (header.version == '3' && (std::fread(&zones, 4, 1, f.get()) != 1 ||
+                                   !zones || zones > 256 || !read(sources, zones))) ||
         header.checksum != checksum()) {
         error = "bad level directory";
         return false;
@@ -43,11 +52,47 @@ bool Directory::open(const std::string& path, std::string& error) {
     return validate(error);
 }
 
+bool Directory::matches(const std::string& stage, const std::string& map, size_t zones,
+                        std::string& error, bool full) const {
+    if (sources.empty() || sources.size() != zones) {
+        error = "level pack requires matching VLP3 cook";
+        return false;
+    }
+    for (size_t i = 0; i < zones; ++i) {
+        const std::string zone = stage + "/E" + std::to_string(i);
+        const auto vsc = zone + "/scene/" + map + ".vsc";
+        auto read = [](const std::string& path, void* data, size_t bytes) {
+            FILE* f = std::fopen(path.c_str(), "rb");
+            if (!f) return false;
+            const bool ok = !bytes || std::fread(data, 1, bytes, f) == bytes;
+            std::fclose(f);
+            return ok;
+        };
+        // A partial install can omit an entire restore. Compare the source
+        // hash in the shipped VSL at boot. Qualification also hashes the VSC.
+        const bool present = read(vsc, nullptr, 0);
+        if (i && !present && !read(zone + "/zone.levels", nullptr, 0) &&
+            !read(vsc + ".vsl", nullptr, 0)) continue;
+        uint8_t sidecar[56];
+        uint64_t bytes;
+        Sha256Digest actual;
+        if (!present || !read(vsc + ".vsl", sidecar, sizeof sidecar) ||
+            (std::memcmp(sidecar, "VSL1\1\0\0\0", 8) && std::memcmp(sidecar, "VSL2\2\0\0\0", 8)) ||
+            std::memcmp(sidecar+8, sources[i].data(), sources[i].size()) ||
+            (full && (!sha256_file(vsc, &bytes, &actual) || actual != sources[i]))) {
+            error = "level pack cook mismatch at " + vsc;
+            return false;
+        }
+    }
+    error.clear();
+    return true;
+}
+
 bool Directory::validate(std::string& error) const {
     error = "invalid level spans";
     for (auto bytes : header.capacity) if (bytes > 128 * MiB) return false;
     const auto table = sizeof(Header) + levels.size()*sizeof(Level) +
-                       images.size()*sizeof(Image) + refs.size()*4;
+                       images.size()*sizeof(Image) + refs.size()*4 + source_bytes();
     auto valid = [&](Span s, unsigned pool, size_t align) {
         if (!s.bytes || s.start % align) return false;
         if (pool < PoolCount && uint64_t(s.start) + s.bytes > header.capacity[pool]) return false;

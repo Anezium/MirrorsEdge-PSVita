@@ -204,8 +204,10 @@ int main(int argc, char** argv) try {
     std::vector<Levels> sets = spec->zones;
     Levels names;
     Chunks chunks;
+    std::vector<Sha256Digest> sources;
     for (size_t i = 0; i < spec->zones.size(); ++i) {
         names.push_back("E" + std::to_string(i));
+        sources.push_back(digest(root / names.back() / "scene" / (sets[i].front()+".vsc")));
         extract(root, out, names.back(), sets[i], chunks);
     }
     const bool verify = std::string(argv[argc-1]) == "--verify";
@@ -256,6 +258,10 @@ int main(int argc, char** argv) try {
             verify_lods(root, out, names[i], sets[i], chunks);
             std::cerr << names[i] << " LOD verified with and without neighbour locks\n";
         }
+    std::ofstream id(out / "cook.id", std::ios::binary);
+    id.exceptions(std::ios::badbit | std::ios::failbit);
+    id.write(reinterpret_cast<const char*>(sources.data()), sources.size()*sizeof(Sha256Digest));
+    id.close();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "me_stream_cook: " << e.what() << '\n';

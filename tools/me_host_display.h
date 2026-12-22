@@ -41,7 +41,7 @@ public:
     bool enabled = false;
     const auto& draws() const { return draws_; }
 
-    void open(const std::string& chapter) {
+    void open(const std::string& chapter, const std::string& stage) {
         const auto* path = std::getenv("ME_LEVEL_PACK");
         if (chapter != "SP01b" || !path) return;
         auto& o = options;
@@ -53,6 +53,9 @@ public:
         o.bias = 1.45f;
         std::string why;
         if (!resident.open(path, 80*levels::MiB, true, o, nullptr, why)) throw std::runtime_error(why);
+        const auto& spec = *campaign::chapter_for_id(chapter);
+        if (!resident.directory().matches(stage, spec.persistent, spec.zones.size(), why))
+            throw std::runtime_error(why);
         enabled = true;
     }
 

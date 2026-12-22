@@ -5,11 +5,13 @@
 #include <string>
 #include <vector>
 
+#include "core/cache_hash.h"
 #include "vita/texture_pack.h"
 
 namespace amr::vita::levels {
 
-// VLP1 (absolute) and VLP2 (draw-relative): a directory followed by immutable, independently readable spans.
+// VLP1 uses absolute indices and VLP2 uses draw-relative indices.
+// VLP3 adds source digests and keeps original U16 windows over welded draws.
 // Offsets in memory can alias only across mutually exclusive resident sets.
 constexpr uint32_t MiB = 1024 * 1024;
 constexpr uint32_t lod_split = 21 * MiB;
@@ -46,6 +48,10 @@ struct Directory {
     std::vector<Level> levels;
     std::vector<Image> images;
     std::vector<uint32_t> refs;
+    std::vector<Sha256Digest> sources;
+    size_t source_bytes() const { return sources.empty() ? 0 : 4 + sources.size()*sizeof(Sha256Digest); }
+    bool matches(const std::string& stage, const std::string& map, size_t zones,
+                 std::string& error, bool full = false) const;
     uint64_t checksum() const;
     bool open(const std::string& path, std::string& error);
     bool validate(std::string& error) const;
