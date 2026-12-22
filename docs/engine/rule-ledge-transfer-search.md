@@ -3,7 +3,7 @@ title: A jump between ledges searches with both hands, from a ledge as from a la
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: []
+commits: [cc57e978]
 files: [src/core/me_parkour.cpp]
 games: [Mirror's Edge]
 ---
@@ -59,10 +59,10 @@ and did not for the box. A failed search leaves the four outputs unwritten.
   | (4218.7, 1535, 13059.7) right | no transfer | 64 units lower | no transfer |
   | (3310.9, 2065, 13043.7) left | no transfer | a fall | no transfer |
 
-  Ten other cases have no transfer in the PC game, before and now.
+  Eleven other cases have no transfer in the PC game, before and now.
 - `me_flight_ledge_transfers` holds these 16 cases, each with one and with two presses. 18 checks fail
   without the change.
-- 190 other movement tests (`me_ladder_*`, `me_parkour_*`, `me_flight_*`, `me_controls_*`, `me_sp00_*`
+- 189 other movement tests (`me_ladder_*`, `me_parkour_*`, `me_flight_*`, `me_controls_*`, `me_sp00_*`
   and others) give the same lines with and without the change. The ten `me_ladder_sp00_*` pass.
 
 ## Gain
