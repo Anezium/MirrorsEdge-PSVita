@@ -41,8 +41,10 @@ def describe(path):
         return frozenset(levels[i] for i in objects(node.get("StreamingLevels", bytes(4))) if i in levels)
 
     points = sorted(graph.of_type("TdCheckpoint"), key=lambda i: scalar(graph.nodes[i], "CheckpointWeight") or 0)
+    # A new game opens zone 0. The default checkpoint of Convoy_p is not the one with the lowest weight.
+    first = [level_set(graph.nodes[i]) for i in points if scalar(graph.nodes[i], "DefaultCheckpoint")][:1]
     problems = [f"no descriptor or no WorldInfo entry for {name}" for name in graph.unaccounted]
-    zones, checkpoints, default = [], [], None
+    zones, checkpoints, default = first, [], None
     for i in points:
         node, wanted = graph.nodes[i], level_set(graph.nodes[i])
         if wanted not in zones:

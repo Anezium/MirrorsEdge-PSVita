@@ -38,7 +38,9 @@ int main(int argc, char** argv) {
         const auto* spec = campaign::chapter_for_id(argv[4]);
         const auto* cp = spec ? spec->checkpoint(point) : nullptr;
         if (!cp) throw std::runtime_error("unknown chapter or checkpoint");
-        const auto& levels = spec->zones.at(cp->zone);
+        // The prologue opens on a cutscene. Like on the console, every other checkpoint comes after it.
+        const bool intro = !spec->intro_event.empty();
+        const auto& levels = spec->zones.at(intro ? 0 : cp->zone);
         sp01::Levels zones;
         for (size_t i = 0; i < spec->zones.size(); ++i) {
             const auto dir = root / NameTable::lower(spec->id) / ("E" + std::to_string(i));
@@ -55,7 +57,9 @@ int main(int argc, char** argv) {
         std::string why;
         // The session opens at the first checkpoint of the zone.
         phase = "checkpoint";
-        if (!session->resume_checkpoint(point, why)) throw std::runtime_error(why);
+        if (intro && point != spec->default_checkpoint && !session->advance_to_playable_start(why))
+            throw std::runtime_error(why);
+        if (!(intro && point == spec->default_checkpoint) && !session->resume_checkpoint(point, why)) throw std::runtime_error(why);
         phase = "play";
         PadSample pad;
         pad.dt = 1.f / 30;
