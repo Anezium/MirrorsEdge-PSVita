@@ -284,6 +284,54 @@ void pack_cutout(TextureData& color, const TextureData& mask, int channel, float
     color.format = TextureFormat::DXT3;
 }
 
+struct MoverLights {
+    std::vector<PlacedLight> lights;
+    std::ostringstream placed_lights;
+    struct Caster { Vec3 lo, hi; size_t first, end; };
+    std::vector<Caster> casters;
+    std::vector<Vec3> points;
+
+    template<class Point>
+    void add(size_t count, Point at) {
+        Caster c{{INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY},
+                 points.size(), points.size() + count};
+        for (size_t i = 0; i < count; ++i) {
+            const auto p = at(i);
+            c.lo = {std::min(c.lo.x, p.x), std::min(c.lo.y, p.y), std::min(c.lo.z, p.z)};
+            c.hi = {std::max(c.hi.x, p.x), std::max(c.hi.y, p.y), std::max(c.hi.z, p.z)};
+            points.push_back(p);
+        }
+        casters.push_back(c);
+    }
+
+    bool blocked(const Vec3& a, const Vec3& b) const {
+        const float from[] = {a.x, a.y, a.z}, to[] = {b.x, b.y, b.z};
+        for (const auto& c : casters) {
+            float enter = 0, leave = 1;
+            const float lo[] = {c.lo.x, c.lo.y, c.lo.z}, hi[] = {c.hi.x, c.hi.y, c.hi.z};
+            for (int k = 0; k < 3; ++k) {
+                const float d = to[k]-from[k];
+                if (std::abs(d) < 1e-6f) {
+                    if (from[k] < lo[k] || from[k] > hi[k]) leave = -1;
+                    continue;
+                }
+                const float s = (lo[k]-from[k])/d, t = (hi[k]-from[k])/d;
+                enter = std::max(enter, std::min(s, t));
+                leave = std::min(leave, std::max(s, t));
+            }
+            if (enter > leave) continue;
+            for (size_t i = c.first; i < c.end; i += 3)
+                if (crosses(a, b, points[i], points[i+1], points[i+2])) return true;
+        }
+        return false;
+    }
+};
+
+struct ChapterLights {
+    std::map<std::string, MoverLights> maps;
+    std::map<std::string, std::set<std::string>> neighbours;
+};
+
 struct Cook {
     Linker& lk;
     fs::path assets, dst;
@@ -326,11 +374,12 @@ struct Cook {
         std::vector<Vec3> normals;
         std::string level, path;
     };
-    std::vector<PlacedLight> lights;
+    MoverLights local;
+    const ChapterLights* chapter = nullptr;
+    MoverLights* gathering = nullptr;
     std::vector<Mover> movers;
     std::set<size_t> moving_draws;
     std::vector<Vec3>* emitted_normals = nullptr;
-    std::ostringstream placed_lights;
 
     static bool is_backdrop_texture(const std::string& package, const std::string& mat_name) {
         if (mat_name.compare(0, 16, "M_Advertisement.") == 0 ||
@@ -343,6 +392,11 @@ struct Cook {
             return true;
         return NameTable::lower(package).find("_bac") != std::string::npos;
     }
+
+    // Gather lights and opaque walls without opening zone outputs or decoding textures.
+    explicit Cook(Linker& linker)
+        : lk(linker), pages(fs::path{}), owners("", TexturePlatform::GogPC), campaign(true),
+          max_diffuse(0), max_backdrop(0), start(nullptr) {}
 
     Cook(Linker& linker, const fs::path& input, const fs::path& output,
          const fs::path& cooked, int limit, Object* checkpoint, std::string scene_stem,
@@ -814,6 +868,17 @@ struct Cook {
         scene.draws.push_back(draw);
     }
 
+    void caster(Object* mat, const std::vector<RenderVertex>& vertices, const std::vector<uint32_t>& indices,
+                size_t first, size_t count, const Transform* pose) {
+        auto [it, fresh] = materials.try_emplace(mat);
+        if (fresh) it->second = resolve_material(lk, mat);
+        if (!count || it->second.blend != MaterialBlend::Opaque) return;
+        gathering->add(count, [&](size_t i) {
+            const auto& p = vertices.at(indices.at(first + i)).pos;
+            return pose ? pose->point(p) : p;
+        });
+    }
+
     void component(Object* obj) {
         auto* asset = value<Object*>(obj, "StaticMesh", PropKind::Object);
         if (!asset || !obj->outer || !obj->outer->cls) { ++absent; return; }
@@ -827,6 +892,7 @@ struct Cook {
         const bool bound = capture_scene_binding(obj, &binding);
         // Keep other dynamic actors in the audit, with ordinary unbound draws.
         const bool mobile = bound || (campaign && apt::is_a(obj->outer, "DynamicSMActor"));
+        if (gathering && mobile) return;
         const bool hidden_game = flag(obj, "HiddenGame") || flag(obj->outer, "bHidden");
         if ((!mobile && hidden_game) || owner == names().make("CameraActor")) {
             ++hidden;
@@ -838,7 +904,7 @@ struct Cook {
             throw std::runtime_error(asset->path() + ": " + why);
         std::vector<MeLightMap> lods;
         auto* light_source = obj->export_index < 0 ? obj->archetype : obj;
-        if (!read_me_lightmaps(lk, light_source, &lods, &why)) throw std::runtime_error(obj->path() + ": " + why);
+        if (!gathering && !read_me_lightmaps(lk, light_source, &lods, &why)) throw std::runtime_error(obj->path() + ": " + why);
         const auto* light = lods.empty() ? nullptr : &lods[0];
         const auto channel = mesh.lightmap_channel;
         if (light && light->type == MeLightMap::Type::Atlas &&
@@ -858,6 +924,10 @@ struct Cook {
             if (array.data && s.source_index >= 0 && s.source_index < array.num) {
                 auto* replacement = static_cast<Object**>(array.data)[s.source_index];
                 if (replacement) { mat = replacement; ++overrides; }
+            }
+            if (gathering) {
+                caster(mat, mesh.vertices, mesh.indices, s.first_index, s.index_count, &pose);
+                continue;
             }
             if (campaign && s.index_count && (mobile || apt::is_a(mat, "MaterialInstance"))) {
                 mutable_draws << scene.draws.size() << '\t' << obj->package->name() << '\t'
@@ -884,6 +954,7 @@ struct Cook {
             if (emitted_normals) movers.push_back(std::move(mover));
             emitted_normals = nullptr;
         }
+        if (gathering) return;
         if (scene.draws.size() == first_draw) throw std::runtime_error(obj->path() + ": empty mesh");
         if (bound) {
             for (size_t j = first_draw; j < scene.draws.size(); ++j) {
@@ -973,71 +1044,57 @@ struct Cook {
         l.channels = lighting_channels(c);
         l.composite = lighting_channels(c, true);
         l.shadows = flag(c, "CastShadows") && flag(c, "CastStaticShadows");
-        placed_lights << actor->path() << '\t' << apt::type_name(c) << '\t' << l.origin.x << '\t' << l.origin.y
+        auto& target = gathering ? *gathering : local;
+        target.placed_lights << actor->path() << '\t' << apt::type_name(c) << '\t' << l.origin.x << '\t' << l.origin.y
                       << '\t' << l.origin.z << '\t' << l.radius << '\t' << l.falloff << '\t' << l.channels << '\t'
                       << l.composite << '\t' << l.shadows << '\t' << l.color[0] << '\t' << l.color[1] << '\t'
                       << l.color[2] << '\n';
-        lights.push_back(l);
+        target.lights.push_back(l);
     }
 
     // Light the moving meshes. A wall between the light and the middle of the actor hides it.
     void light_movers() {
         if (movers.empty()) return;
-        struct Caster { Vec3 lo, hi; size_t draw; };
-        std::vector<Caster> casters;
-        for (size_t i = 0; i < scene.draws.size(); ++i) {
-            const auto& d = scene.draws[i];
-            const auto flags = scene.materials.at(d.material_index).flags;
-            if (moving_draws.count(i) || flags & (vita::kMaterialMasked | vita::kMaterialTranslucent |
-                                                  vita::kMaterialAdditive | vita::kMaterialModulate)) continue;
-            Caster c{{INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY}, i};
-            for (size_t v = d.first_vertex; v < size_t(d.first_vertex) + d.vertex_count; ++v) {
-                const auto& p = scene.vertices[v];
-                c.lo = {std::min(c.lo.x, p.x), std::min(c.lo.y, p.y), std::min(c.lo.z, p.z)};
-                c.hi = {std::max(c.hi.x, p.x), std::max(c.hi.y, p.y), std::max(c.hi.z, p.z)};
-            }
-            casters.push_back(c);
-        }
-        auto blocked = [&](const Vec3& a, const Vec3& b) {
-            const float from[] = {a.x, a.y, a.z}, to[] = {b.x, b.y, b.z};
-            for (const auto& c : casters) {
-                float enter = 0, leave = 1;
-                const float lo[] = {c.lo.x, c.lo.y, c.lo.z}, hi[] = {c.hi.x, c.hi.y, c.hi.z};
-                for (int k = 0; k < 3; ++k) {
-                    const float d = to[k]-from[k];
-                    if (std::abs(d) < 1e-6f) {
-                        if (from[k] < lo[k] || from[k] > hi[k]) leave = -1;
-                        continue;
-                    }
-                    const float s = (lo[k]-from[k])/d, t = (hi[k]-from[k])/d;
-                    enter = std::max(enter, std::min(s, t));
-                    leave = std::min(leave, std::max(s, t));
-                }
-                if (enter > leave) continue;
-                const auto& d = scene.draws[c.draw];
-                auto at = [&](size_t i) {
-                    const auto& v = scene.vertices[d.first_vertex + scene.indices[i]];
+        if (!chapter) {
+            for (size_t i = 0; i < scene.draws.size(); ++i) {
+                const auto& d = scene.draws[i];
+                const auto flags = scene.materials.at(d.material_index).flags;
+                if (moving_draws.count(i) || flags & (vita::kMaterialMasked | vita::kMaterialTranslucent |
+                                                      vita::kMaterialAdditive | vita::kMaterialModulate)) continue;
+                local.add(d.index_count, [&](size_t i) {
+                    const auto& v = scene.vertices[d.first_vertex + scene.indices[d.first_index + i]];
                     return Vec3{v.x, v.y, v.z};
-                };
-                for (size_t i = d.first_index; i < size_t(d.first_index) + d.index_count; i += 3)
-                    if (crosses(a, b, at(i), at(i+1), at(i+2))) return true;
+                });
             }
-            return false;
-        };
+        }
         std::ofstream report;
         report.exceptions(std::ios::failbit | std::ios::badbit);
         report.open(dst / "movers.tsv");
-        std::ofstream(dst / "lights.tsv") << "light\tclass\tx\ty\tz\tradius\tfalloff\tchannels\tcomposite\tshadows"
-                                             "\tred\tgreen\tblue\n" << placed_lights.str();
+        std::ofstream inventory(dst / "lights.tsv");
+        inventory << "light\tclass\tx\ty\tz\tradius\tfalloff\tchannels\tcomposite\tshadows"
+                     "\tred\tgreen\tblue\n";
+        if (chapter) {
+            for (const auto& entry : chapter->maps) inventory << entry.second.placed_lights.str();
+        } else inventory << local.placed_lights.str();
         report << "level\tcomponent\tx\ty\tz\tenvironment\tchannels\tlights\tred\tgreen\tblue\n";
         for (const auto& m : movers) {
+            std::vector<const MoverLights*> sources;
+            if (chapter) {
+                for (const auto& name : chapter->neighbours.at(m.level))
+                    sources.push_back(&chapter->maps.at(name));
+            } else sources.push_back(&local);
+            std::vector<PlacedLight> lights;
+            for (const auto* source : sources)
+                for (const auto& light : source->lights)
+                    if (meets(light, m.actor)) lights.push_back(light);
             std::map<const PlacedLight*, bool> seen;
             auto clear = [&](const PlacedLight& l, const Vec3& at) {
                 auto [it, fresh] = seen.try_emplace(&l);
                 if (fresh) {
                     const auto far = l.kind == PlacedLight::Kind::Directional
                         ? Vec3{at.x-l.direction.x*1e5f, at.y-l.direction.y*1e5f, at.z-l.direction.z*1e5f} : l.origin;
-                    it->second = !blocked(at, far);
+                    it->second = std::none_of(sources.begin(), sources.end(),
+                                              [&](const auto* src) { return src->blocked(at, far); });
                 }
                 return it->second;
             };
@@ -1048,10 +1105,8 @@ struct Cook {
                 add_vertex_light(v, light);
                 for (int k = 0; k < 3; ++k) most[k] = std::max(most[k], light[k]);
             }
-            const auto met = std::count_if(lights.begin(), lights.end(),
-                                           [&](const auto& l) { return meets(l, m.actor); });
             report << m.level << '\t' << m.path << '\t' << m.actor.centre.x << '\t' << m.actor.centre.y << '\t'
-                   << m.actor.centre.z << '\t' << m.actor.environment << '\t' << m.actor.channels << '\t' << met
+                   << m.actor.centre.z << '\t' << m.actor.environment << '\t' << m.actor.channels << '\t' << lights.size()
                    << '\t' << most[0] << '\t' << most[1] << '\t' << most[2] << '\n';
         }
     }
@@ -1082,12 +1137,17 @@ struct Cook {
         if (kind == names().make("StaticMeshComponent") && me_placed_actor(obj->outer) &&
             !(obj->flags & RF_ArchetypeObject)) component(obj);
         if (auto* inherited = me_inherited_mesh(obj)) component(inherited);
-        if (me_placed_actor(obj) && apt::is_a(obj, "Light")) place_light(obj);
+        if (!chapter && me_placed_actor(obj) && apt::is_a(obj, "Light")) place_light(obj);
         if (kind == names().make("Model") && obj->outer && obj->outer->cls &&
             obj->outer->cls->name == names().make("Level")) {
             BspMesh bsp;
             std::string why;
             if (!load_bsp(lk, obj, &bsp, &why)) throw std::runtime_error(obj->path() + ": " + why);
+            if (gathering) {
+                for (const auto& d : bsp.draws)
+                    caster(d.material, bsp.vertices, bsp.indices, d.first_index, d.index_count, nullptr);
+                return;
+            }
             BspLighting lighting(lk, obj, bsp, [&](const MeLightMap& light) { prepare_planes(light); });
             // No light reached these faces when the level was built. The PC draws them black.
             const auto dark = black_light(bsp.vertices.size());
@@ -1485,10 +1545,39 @@ void lod(const fs::path& bin, const fs::path& scene, const std::string& stem) {
 #endif
 }
 
+// Even a single --set invocation must see the same lights and the same walls. Keep
+// this linker separate from the zone used for collision, materials and checkpoints.
+me::story_cook::ChapterLights chapter_lights(const campaign::ChapterSpec& spec, const fs::path& data,
+                                            const fs::path& input) {
+    me::story_cook::ChapterLights result;
+    // Visit each source map once, in its first authored restore. A union of two
+    // restores is not itself a valid world and may contain incompatible scripts.
+    for (const auto& levels : spec.zones) {
+        if (std::all_of(levels.begin(), levels.end(), [&](const auto& name) { return result.maps.count(name); }))
+            continue;
+        MeRuntime rt;
+        sp01::boot(rt, data.string(), (input / "plain").string(), levels, "INT");
+        World world(rt.linker, *rt.vm);
+        instance_me_meshes(world);
+        std::string why;
+        if (!world.adopt_levels(levels, &why)) throw std::runtime_error(why);
+        me::story_cook::Cook cook(rt.linker);
+        for (size_t n = 0; n < rt.linker.packages().size(); ++n) {
+            const auto& name = rt.linker.packages()[n]->name();
+            if (std::find(levels.begin(), levels.end(), name) == levels.end() || result.maps.count(name)) continue;
+            result.neighbours[name] = me::mover_levels(spec.zones, name);
+            cook.gathering = &result.maps[name];
+            for (auto* obj : rt.linker.package_exports(n)) cook.collect(obj);
+        }
+    }
+    return result;
+}
+
 void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& input,
                 const fs::path& scene, const Levels& levels, int limit,
                 const std::string& checkpoint_name, const std::string& stem,
-                bool story = false, const fs::path& catalog = {}) {
+                bool story = false, const fs::path& catalog = {},
+                const me::story_cook::ChapterLights* lights = nullptr) {
     auto& lk = rt.linker;
     auto* start = sp01::checkpoint(w, checkpoint_name);
     if (story && checkpoint_name.empty()) {
@@ -1520,6 +1609,7 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
     fs::create_directories(scene);
     me::story_cook::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC",
                           limit, start, stem, story, catalog);
+    cook.chapter = lights;
     for (size_t n = 0; n < lk.packages().size(); ++n) {
         if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
         for (auto* obj : lk.package_exports(n))
@@ -1702,7 +1792,13 @@ int main(int argc, char** argv) try {
         require(!tasks.count("audio"), "chapter audio is a separate cook");
         const auto root = input / NameTable::lower(spec->id);
         StagedPackages staged;
-        for (const auto& set : selected_sets(*spec, sets)) {
+        const auto selection = selected_sets(*spec, sets);
+        me::story_cook::ChapterLights lights;
+        if (run("scene") && spec->zones.size() > 1) {
+            survey.zone = spec->id;
+            survey.run(spec->persistent, "lighting", "", [&] { lights = chapter_lights(*spec, data, input); });
+        }
+        for (const auto& set : selection) {
             const auto& levels = spec->zones.at(set.zone);
             const auto dir = root / ("E" + std::to_string(set.zone));
             const auto packages = campaign::chapter_packages(levels);
@@ -1733,7 +1829,8 @@ int main(int argc, char** argv) try {
             }
             if (run("scene")) survey.run(levels.front(), "scene", set.checkpoint, [&] {
                 cook_scene(rt, world, data, input, dir / "scene", levels, limit, set.checkpoint,
-                           spec->persistent, true, shared ? root / "textures" : fs::path{});
+                           spec->persistent, true, shared ? root / "textures" : fs::path{},
+                           lights.maps.empty() ? nullptr : &lights);
                 lod(fs::absolute(argv[0]).parent_path(), dir / "scene", spec->persistent);
             });
         }
