@@ -10,10 +10,14 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
+
+#include "core/props.h"
 
 #include "core/audio_data.h"
 #include "core/audio_runtime.h"
+#include "core/me_audio_start.h"
 #include "core/me_campaign.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
@@ -96,6 +100,125 @@ struct Totals {
     std::map<std::pair<int, int>, int> formats;
 };
 
+// The inventory already expands every random branch into logical wave IDs.
+// Count placements separately from imports through notifies, materials,
+// weapons and impact tables. Script-selected exports remain candidates too.
+void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter,
+                    AudioInventory& inv, const std::vector<AudioAsset>& rows) {
+    const size_t count = inv.cues.size();
+    std::map<std::string, size_t> by_path;
+    std::vector<size_t> sizes(count);
+    for (size_t i = 0; i < count; ++i) {
+        const auto& cue = inv.cues[i];
+        by_path.emplace(cue.package + "." + cue.path, i);
+        for (int wave : cue.waves) sizes[i] += rows.at(wave).bytes;
+    }
+    std::map<const Object*, size_t> ids;
+    const auto* sound = lk.find_class("Engine.SoundCue");
+    for (auto* object : lk.objects()) {
+        if (!object || !object->package || !object->is_a(sound)) continue;
+        auto label = object->path();
+        const auto prefix = object->package->name() + ".";
+        if (label.rfind(prefix, 0) != 0) label = prefix + label;
+        const auto it = by_path.find(label);
+        if (it != by_path.end()) ids.emplace(object, it->second);
+    }
+    using Uses = std::map<std::string, std::map<size_t, int>>;
+    Uses references, placements;
+    for (auto* owner : lk.objects()) {
+        if (!owner || !owner->package || !owner->props || !owner->cls || owner->is_field()) continue;
+        // The property walker descends into structs and dynamic arrays.
+        // Returning the original pointer leaves the linked world untouched.
+        struct_remap_objects(owner->cls, owner->props, [&](Object* object) {
+            if (object) {
+                const auto it = ids.find(object);
+                if (it != ids.end()) ++references[owner->package->name()][it->second];
+            }
+            return object;
+        });
+    }
+    for (const auto& a : inv.ambients)
+        if (a.cue_index >= 0) ++placements[a.package][a.cue_index];
+    for (const auto& a : inv.seq_ops)
+        if (a.cue_index >= 0) ++placements[a.package][a.cue_index];
+
+    campaign::OpeningAudio opening(chapter);
+    for (const auto& cue : inv.cues) opening.collect(cue.package, cue.path);
+    const auto startup = campaign::startup_packages();
+    std::set<std::string> shared(startup.begin(), startup.end());
+    shared.insert(chapter.assets.begin(), chapter.assets.end());
+    for (size_t zone = 0; zone < chapter.zones.size(); ++zone) {
+        const auto& levels = chapter.zones[zone];
+        if (levels.empty()) continue;
+        auto resident = shared;
+        resident.insert(levels.begin(), levels.end());
+        for (const auto& pkg : shared) resident.insert(pkg + "_LOC");
+        for (const auto& level : levels) resident.insert(level + "_LOC");
+        std::vector<int> placed(count), linked(count);
+        for (const auto& pkg : resident) {
+            for (auto [i, n] : placements[pkg]) placed[i] += n;
+            for (auto [i, n] : references[pkg]) linked[i] += n;
+        }
+        auto ends = [](const std::string& s, const std::string& suffix) {
+            return s.size() >= suffix.size() && !s.compare(s.size() - suffix.size(), suffix.size(), suffix);
+        };
+        const bool film = std::any_of(levels.begin(), levels.end(),
+                                      [&](const auto& pkg) { return ends(pkg, "_CS"); });
+        std::vector<std::tuple<int, int, size_t, size_t>> order;
+        for (size_t i = 0; i < count; ++i) {
+            const auto& cue = inv.cues[i];
+            const auto& pkg = cue.package;
+            const auto& path = cue.path;
+            const bool bed = !zone && opening.bed(pkg, path);
+            const bool transition = !zone && opening.incoming_script(pkg) && placements[pkg].count(i) &&
+                                    sizes[i] <= 100 * 1024;
+            if (!sizes[i] || (!resident.count(pkg) && !placed[i] && !linked[i] && !transition && !bed))
+                continue;
+            // The player registers movement and fall sounds before the
+            // first tick, even when no fall has occurred. Keep the whole
+            // group ahead of incidental footsteps and prop variants.
+            const bool player = shared.count(pkg);
+            const bool continuous = player && (path.find(".Movement.") != path.npos ||
+                                                path.find("A_Bodyfalls.") == 0);
+            const bool impact = path.find("A_Effects_Bullet_") == 0;
+            const bool combat = player && (impact || path.find(".Oral_Impact.") != path.npos ||
+                                path.find(".Body.") != path.npos || path.find("A_Character_Melee.") == 0);
+            // Packed music and exterior beds use whole IMA buffers. Prefer
+            // the primary tracks to alternate mixes, and active emitters to
+            // the many forced copies of background prop loops.
+            int tier = 9;
+            if (continuous || bed || transition ||
+                (film && (ends(pkg, "_CS") || path.find(".Music.CS") != path.npos))) tier = 0;
+            else if ((player && (path.find(".Cloth.") != path.npos || path.find("A_Material_Footstep.") == 0)) ||
+                     (path.find("A_Props_Interactive.") == 0 && sizes[i] < 64 * 1024)) tier = 1;
+            else if (cue.category == "music") tier = !film && ends(path, "_01") ? 2 : 8;
+            else if (placed[i]) {
+                if (cue.sound_group == "OutdoorAmbientProps") tier = 7;
+                else if (cue.sound_group == "OutdoorAmbient") tier = 4;
+                else if (sizes[i] > 220 * 1024 && cue.category == "sfx") tier = 6;
+                else tier = 3;
+            } else if (zone && !film && combat) tier = 3;
+            else if (impact && resident.count(pkg + "_Aud") && sizes[i] < 96 * 1024) tier = 5;
+            else if (linked[i]) tier = 8;
+            order.emplace_back(tier, -placed[i] - linked[i], sizes[i], i);
+        }
+        std::sort(order.begin(), order.end());
+        // Reserved VAP1 rows reuse the wave table's sizes, offsets and CRCs.
+        // No payload copies or separate files to keep in sync with a locale.
+        AudioCueInfo plan;
+        plan.package = "@warm";
+        plan.path = std::to_string(zone);
+        std::vector<bool> seen(rows.size());
+        for (const auto& rank : order) {
+            for (int wave : inv.cues[std::get<3>(rank)].waves) {
+                if (!seen[wave]) plan.waves.push_back(wave);
+                seen[wave] = true;
+            }
+        }
+        inv.cues.push_back(std::move(plan));
+    }
+}
+
 Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const Options& options,
                const std::string& lang) {
     fs::create_directories(dir);
@@ -158,6 +281,7 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const
     }
     if (options.packed) {
         const auto path = (dir / "audio.vap").string();
+        if (options.chapter) add_zone_plans(lk, *options.chapter, inv, rows);
         require(audio_write_bank(path, rows, inv.cues, payload), "cannot write " + path);
         std::string error;
         auto bank = AudioBank::open(path, error);

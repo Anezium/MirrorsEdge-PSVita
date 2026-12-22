@@ -57,6 +57,8 @@ struct Sp01VitaOptions {
     bool hud = true;
     std::string chapter = "SP01a";
     bool continue_to_flight = false;
+    // A preload hint only. resume_checkpoint still validates and restores the save.
+    std::string audio_checkpoint;
 };
 
 enum class Sp01RenderZone { Zone0, Zone2 };
@@ -367,6 +369,7 @@ private:
     const campaign::ChapterSpec* chapter_ = nullptr;
     bool edge() const { return !chapter_ || chapter_->id == "SP01a"; }
     int active_zone_ = 0;
+    unsigned audio_zone_ = 0;
     bool continue_to_flight_ = false;
     std::string zone_root(int zone) const;
     void prepare_chapter_content();

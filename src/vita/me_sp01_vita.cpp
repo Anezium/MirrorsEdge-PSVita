@@ -1,5 +1,6 @@
 #include "vita/me_sp01_vita.h"
 #include "vita/frame_probe.h"
+#include "core/me_audio_start.h"
 #include "core/perf.h"
 #include "vita/me_skin.h"
 #include "vita/npc_cull.h"
@@ -1211,103 +1212,30 @@ bool Sp01VitaCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, Alic
 }
 
 namespace {
-// A restored Flight checkpoint has its own resident levels. Give their
-// cues the budget that the skipped roof and elevator would have used.
-void warm_flight_checkpoint(AudioRuntime& mix, unsigned zone) {
-    if (zone != 3 && zone != 8) return;
-    std::set<std::string> required, optional;
-    auto add = [](auto& labels, std::initializer_list<const char*> names) {
-        for (auto* name : names) labels.emplace(name);
+// Older VAP1 banks lack the cook's zone rows. Cover the initial music and
+// scripted transition with their existing index until the bank is recooked.
+void warm_legacy_bank(AudioRuntime& mix, const campaign::ChapterSpec& chapter) {
+    const auto* bank = mix.mixer().bank();
+    if (!bank) return;
+    campaign::OpeningAudio opening(chapter);
+    auto visit = [&](auto fn) {
+        for (size_t i = 0; i < bank->cue_count(); ++i) {
+            const auto name = bank->cue_label(i);
+            const auto dot = name.find('.');
+            if (dot != name.npos)
+                fn(std::string(name.substr(0, dot)), std::string(name.substr(dot + 1)));
+        }
     };
-    add(required, {
-        "TdGame.A_Bodyfalls.Faith.Death_Fall",
-        "TdGame.A_Bodyfalls.Faith.Death_Impact",
-        "TdGame.A_Character_Effects.Movement.RunWind",
-        "TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk",
+    visit([&](const auto& pkg, const auto& path) { opening.collect(pkg, path); });
+    std::set<std::string> required, optional;
+    visit([&](const auto& pkg, const auto& path) {
+        if (opening.bed(pkg, path) || opening.incoming_script(pkg) ||
+            path.find("A_Bodyfalls.") == 0 || path.find(".Movement.") != path.npos)
+            required.insert(pkg + "." + path);
+        else if (opening.initial_script(pkg) || path.find("A_Material_Footstep.") == 0)
+            optional.insert(pkg + "." + path);
     });
-    add(optional, {
-        "TdGame.A_Material_Footstep.Concrete._01_Female_FootStepSneak",
-        "TdGame.A_Material_Footstep.Concrete._03_Female_FootStepRun",
-        "TdGame.A_Character_Female_01.Cloth.Walk",
-        "TdGame.A_Character_Female_01.Cloth.Run",
-        "TdGame.A_Character_Female_01.Cloth.Crouch",
-    });
-    if (zone == 8) {
-        required.emplace("Edge_SB02_Mus.A_M_SP01B.Music.combat_01");
-        add(optional, {
-            "Escape_Plaza_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_02",
-            "Escape_Plaza_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_03",
-            "Escape_Plaza_Spt.A_SP01B.Trains.subway",
-            "Escape_Plaza_Spt.A_SP04.Trains.Rumble",
-            "Escape_Plaza_Spt.A_SP04.Trains.Tracks_Sparks",
-            "Escape_Plaza_Spt.A_SP04.Trains.Wheel_Squeak",
-            "Escape_Plaza_Spt.A_SP04.Trains.Wheels",
-            "Escape_Plaza_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_16_2_Merc_Cue",
-            "Escape_St1-Plaza_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_01",
-            "Escape_St1-Plaza_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_02",
-            "Escape_St1-Plaza_Slc.A_Prop_StreetSweeper.A_Prop_StreetSweeper",
-            "Escape_St1-Plaza_Spt.A_Props_Interactive.MetalGate.Moving",
-            "Escape_St1-Plaza_Spt.A_Props_Interactive.MetalGate.Stop",
-            "Escape_St1-Plaza_Spt.A_VO_AI_RadioChatter_L3_Cue.Single.A_VO_AI_RadioChatter_Nonsense_Long_3_Cue",
-        });
-    } else {
-        add(optional, {
-            "Escape_Off_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
-            "Escape_Off_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
-            "Escape_Off_Aud.A_Prop_Server.A_Prop_DesktopCPU",
-            "Escape_Off_Aud.A_Prop_Vend.A_Prop_Vend",
-            "Escape_Off_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_02",
-            "Escape_Off-R1_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_01",
-            "Escape_Off-R1_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_02",
-            "Escape_Off_Spt.A_Props_Interactive.Elevator.Elevator_Open",
-            "Escape_Off_Spt.A_Props_Interactive.Elevator.Elevator_Close",
-            "Escape_Off_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_2_4_Faith_Cue",
-            "Escape_Off_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_3_1_Swat_Cue",
-            "Escape_Off_Spt.A_VO_SP01_3_CUE.Single.A_VO_SP01_3_5_2_Merc_Cue",
-        });
-    }
-    mix.preload_priority_cues(required, optional, true);
-}
-
-bool warm_flight(AudioRuntime& mix) {
-    // One bank plan reserves the film before optional ambience can consume
-    // its space. VAP1 indexes cues even before their levels have arrived.
-    return mix.preload_priority_cues({
-        "Edge_SB01_Mus.A_M_SP01B.Music.ambience_01",
-        "Edge_SB01_Mus.A_M_SP01B.Music.CS03",
-        "Escape_Intro_LW.A_Ambience_Vehicles.JetPack_01",
-        "Escape_Intro_Spt.A_Ambience_Animals.Pigeons.Coo",
-        "Escape_Intro.A_Prop_AirVent.A_Prop_AirVent",
-        "Escape_Intro.A_Prop_Vend.A_Prop_Vend",
-        "Escape_Intro_Aud.A_Ambience_Wind.Wind.WindHard",
-        "Escape_Off_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
-        "Escape_Off_Aud.A_Prop_Vend.A_Prop_Vend",
-        "TdGame.A_Bodyfalls.Faith.Death_Fall",
-        "TdGame.A_Bodyfalls.Faith.Death_Impact",
-        "Escape_Intro_Spt.A_VO_SP01_2_CUE.Single.A_VO_SP01_2_1_1_Faith_Cue",
-        "Escape_Off_CS.A_VO_CS03_CUE.Single.A_VO_CS03_Kate_Cue",
-        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Button",
-        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Move",
-        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Open",
-        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Close",
-        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Start",
-        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Stop",
-        "Escape_Off_Spt.A_SP01B.Arriving_Elevators.Ding",
-        "Escape_Off_Spt.A_SP01B.Arriving_Elevators.Open_Doors",
-        "Escape_Off_Spt.A_Props_Interactive.Doors.Door_Barge",
-        "Escape_Off_Spt.A_Effects_Bullet_Impacts.Glass_Window.9mm_Glass_Window_Shatter_NoDebris",
-        "TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk",
-        "TdGame.A_Character_Effects.Movement.RunWind",
-        "Escape_Off-R1_Slc.A_Props_Interactive.Doors.Door_Hit",
-    }, {
-        "TdGame.A_Character_Female_01.Cloth.Run",
-        "TdGame.A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
-        "Escape_Intro.A_Prop_AC.A_Prop_ACFridge",
-        "Escape_Off_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
-        "Escape_Intro_Aud.A_Ambience_Volumes.City.07",
-        "Escape_Off_Aud.A_Ambience_Volumes.BigRoom.03",
-        "Edge_SB01_Mus.A_M_SP01B.Music.chase_01",
-    });
+    if (!mix.preload_priority_cues(required, optional)) mix.preload_priority_cues({}, required);
 }
 } // namespace
 
@@ -1384,10 +1312,13 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
             return false;
         }
         if (edge()) story_->prepare(levels_, stage_);
-        else prepare_chapter_content();
-        if (chapter_->id == "SP01b") {
+        else {
+            prepare_chapter_content();
             auto* mix = audio_instance(*runtime_.vm);
-            if (!mix || !warm_flight(*mix)) throw std::runtime_error("Flight audio warm plan failed");
+            if (!mix) throw std::runtime_error("missing chapter mixer");
+            const auto* cp = chapter_->checkpoint(options.audio_checkpoint);
+            audio_zone_ = cp ? cp->zone : 0;
+            if (!mix->preload_zone(audio_zone_)) warm_legacy_bank(*mix, *chapter_);
         }
         if (options.hud)
             story_->enable_hud(options.language == "FRA" ? MeHudLanguage::FRA : MeHudLanguage::INT);
@@ -1440,8 +1371,8 @@ bool Sp01VitaSession::resume_checkpoint(const std::string& name, std::string& er
         return false;
     }
     try {
+        const auto* cp = !edge() && !name.empty() ? chapter_->checkpoint(name) : nullptr;
         if (!edge() && !name.empty()) {
-            const auto* cp = chapter_->checkpoint(name);
             if (!cp || !file_present(zone_scene_path(cp->zone)) || zone_texture_dir(cp->zone).empty()) {
                 error = "unknown or unstaged checkpoint: " + name;
                 return false;
@@ -1449,9 +1380,11 @@ bool Sp01VitaSession::resume_checkpoint(const std::string& name, std::string& er
         }
         if (!story_->resume_checkpoint(name, error)) return false;
         if (!edge()) {
-            if (chapter_->id == "SP01b" && !name.empty()) {
-                if (auto* mix = audio_instance(*runtime_.vm))
-                    warm_flight_checkpoint(*mix, chapter_->checkpoint(name)->zone);
+            // Callers can supply a save after boot. Leave live gameplay
+            // and its streaming transitions on the existing worker.
+            if (cp && cp->zone != audio_zone_ && !story_->scene.world.frame()) {
+                auto* mix = audio_instance(*runtime_.vm);
+                if (mix && mix->preload_zone(cp->zone)) audio_zone_ = cp->zone;
             }
             poll_stream_events();
             return true;

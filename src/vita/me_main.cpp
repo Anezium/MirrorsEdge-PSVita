@@ -327,6 +327,9 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
     boot.chapter = flight ? "SP01b" : "SP01a";
     boot.continue_to_flight = flight_available && !replay;
     const auto& spec = *amr::campaign::chapter_for_id(boot.chapter);
+    const bool checkpoint_replay = replay && !replay->checkpoint().empty();
+    const auto checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
+    if (checkpoint_replay || resume) boot.audio_checkpoint = checkpoint;
     report(file, "Booting " + spec.title);
     boot.language = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
     std::string why;
@@ -341,8 +344,6 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
     GeometryRead initial, next;
     const auto startup_path = session.zone_scene_path(0);
     const auto next_path = session.zone_scene_path(2);
-    const bool checkpoint_replay = replay && !replay->checkpoint().empty();
-    const auto checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
     // A prediction only. The session still decides which renderer to commit.
     const auto* restore = (checkpoint_replay || resume) ? spec.checkpoint(checkpoint) : nullptr;
     const int predicted = restore && (flight || restore->zone == 2) ? int(restore->zone) : 0;

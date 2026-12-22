@@ -410,6 +410,8 @@ public:
     AudioBank& operator=(AudioBank&&) = delete;
     static std::shared_ptr<AudioBank> open(const std::string& path, std::string& error);
     size_t size() const { return waves_.size(); }
+    size_t cue_count() const { return cues_.size(); }
+    std::string_view cue_label(size_t i) const { return cues_.at(i).key; }
     bool find(std::string_view key, AudioAsset* out = nullptr) const;
     bool cue(std::string_view label, std::vector<std::string>& keys) const;
     bool read(const AudioAsset& asset, std::vector<uint8_t>& data,

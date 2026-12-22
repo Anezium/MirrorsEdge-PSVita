@@ -225,6 +225,7 @@ public:
     // Adds an asset; `encoded` must stay with the mixer (it moves it).
     void add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded = {});
     bool has_asset(const std::string& key) const;
+    const AudioBank* bank() const { return bank_.get(); }
     size_t encoded_bytes() const;
     bool prefetch_finished() const;
 
@@ -535,6 +536,9 @@ public:
     bool preload_priority_cues(const std::set<std::string>& required,
                                const std::set<std::string>& optional, bool replace = false);
 
+    // Read the chapter bank's ordered wave list for a direct start.
+    bool preload_zone(unsigned zone);
+
     // The Engine.AudioDevice object Engine.Engine.GetAudioDevice hands out
     // while this runtime exists. The VM owns the object and the runtime is
     // released when its world is destroyed.
@@ -629,6 +633,7 @@ private:
     bool paused_ = false;
     mutable std::map<std::string, AudioAsset> assets_;
     const AudioAsset* asset_by_key(const std::string& key) const;
+    bool start_warm_plan(std::vector<AudioAsset> plan, bool priority);
     bool warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority);
     std::set<std::string> loaded_assets_;
     std::vector<std::string> trace_lines_;
