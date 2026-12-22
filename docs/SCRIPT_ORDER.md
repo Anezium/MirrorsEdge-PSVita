@@ -100,3 +100,24 @@ The contact test and the existing volume test passed. A private VM build
 that returned UINT32_MAX minus the linked slot reversed the ranks. The
 contact test then failed all three ordering checks for touches, volumes
 and the callback log.
+
+### Complete build
+
+The merge of cfed3c5d is 779f7490. The first suite detected that restricting
+Matinee bindings to World::actors omitted a target before registration.
+The existing missing-clip test failed four assertions. ae475a0d visits
+every authored target and then attached children. Both the missing-clip
+test and contact test now pass.
+
+The complete build expands the third identity replay to two paths. For
+the probe from 87f736e8 keep the first two frame lists. Replace only the
+third expected frame list with the following, in order.
+
+    96 98 393 395 423 425 1023 1055 1057 1083 1445 1447 1449 1623 1625
+    96 98 393 395 423 425 723 755 757 1145 1147 1149 1323 1325
+
+The first line includes the Chase trigger. The second skips it. With a
+fresh Flight stage on ae475a0d, five runs at five different pairs of
+world and actor addresses reproduced all 36 observations, including
+the dispatch, graph and membership hashes. The lift dispatch hashes
+also matched the two values above.
