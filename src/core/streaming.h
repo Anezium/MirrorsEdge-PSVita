@@ -148,15 +148,19 @@ private:
 };
 
 // End-of-world transitions run after this tick's latent action visits.
-class StreamDepartures {
+class StreamVisits {
 public:
     using Action = StreamingState::Action;
-    bool select(std::vector<Action>& plan);
+    void begin_tick();
+    bool eligible() const { return eligible_; }
+    void consume();
+    void select(std::vector<Action>& plan);
     bool visit(bool unload, bool ready);
     unsigned counter() const { return counter_; }
 
 private:
-    unsigned idle_ = 0, counter_ = 0;
+    bool eligible_ = true;
+    unsigned wait_ = 0, counter_ = 0;
 };
 
 struct StreamingEvent {
@@ -323,7 +327,7 @@ private:
     };
     ArrivalHooks arrivals_;
     unsigned slice_units_ = 0;
-    StreamDepartures departures_;
+    StreamVisits visits_;
     uint64_t arrival_revision_ = 0;
     std::vector<Ticket> tickets_;
     struct CallbackRequest {
@@ -394,6 +398,7 @@ private:
     };
     void unload_level(size_t index, Collection* batch);
     void publish_unload(size_t index);
+    void clear_member(size_t index);
     void collect(Collection& batch);
     std::vector<std::vector<std::string>> unload_groups_;
     void apply_visibility(size_t index, bool visible);

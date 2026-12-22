@@ -202,3 +202,23 @@ tape dropped six members. Count the resident members, not the action's
 array length. The 1442 counter was 5 at f646, reached 0 at f651 and
 activated 1443 on that frame. The load half of the overlap still used
 synchronous publication in this first measurement.
+
+### Logical clears cannot be held across gameplay ticks
+
+A diagnostic build at b8776e5d examined the linker after world removal
+and descriptor clearing but before collection. At f579, 9,507 outgoing
+exports were still reachable at their exact path and three reflected
+references in surviving exports still pointed into the removal set. One
+was on the Taser content class default. A grouped clear at f645 would
+leave them available for 66 frames. A separate probe after instancing
+found no forward references to later incoming siblings in the three
+replays' imports, classes, outers, archetypes or reflected property
+buffers. This is a measurement of these packages only.
+
+Action 1446 is a regression case for any replacement collection API.
+Both f820 (R1_Spt) and f853 (R1-R2_Slc) perform field detach and collect
+inside the call. These are two of thirteen clears. Each must invalidate
+paths, references and the descriptor on its own tick. Only physical
+storage can wait for one subsequent group purge. Streaming::clear_member
+is the integration point. Keep slicing disabled in play until the cost
+of a complete logical clear has been measured on the device.

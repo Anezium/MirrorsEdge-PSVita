@@ -68,7 +68,7 @@ TEST(streaming_arrival_accounts_nested_reads_once_and_restores_owner) {
 
 TEST(streaming_departures_follow_descriptor_visits) {
     StreamingState state;
-    StreamDepartures drops;
+    StreamVisits drops;
     for (auto name : {"first", "second", "third"}) state.add_level(name, name, true);
     for (auto name : {"third", "first", "second"}) state.release_request(name);
     for (unsigned tick = 0; tick <= 29; ++tick) {
@@ -79,7 +79,8 @@ TEST(streaming_departures_follow_descriptor_visits) {
         CHECK(!drops.visit(false, false));
         CHECK_EQ(drops.counter(), gone ? 29 - tick : 0u);
         auto actions = state.plan();
-        CHECK_EQ(drops.select(actions), !gone);
+        drops.begin_tick();
+        drops.select(actions);
         const auto phase = tick % 11;
         CHECK_EQ(actions.size(), size_t(!gone && phase < 2));
         if (actions.empty()) continue;
@@ -88,6 +89,32 @@ TEST(streaming_departures_follow_descriptor_visits) {
         CHECK(a.kind == (phase ? StreamingState::ActionKind::kUnload : StreamingState::ActionKind::kHide));
         state.begin_action(a);
         if (phase) state.unloaded(a.index);
+        else drops.consume();
+    }
+}
+
+TEST(streaming_one_visit_per_eleven_ticks_including_after_the_last_member) {
+    StreamVisits visits;
+    StreamingState levels;
+    const auto old = levels.add_level("old", "old", true);
+    levels.add_level("new", "new");
+    levels.release_request("old");
+    for (unsigned tick = 0; tick <= 22; ++tick) {
+        visits.begin_tick();
+        if (tick == 7) levels.request("new", true);
+        auto actions = levels.plan();
+        visits.select(actions);
+        CHECK_EQ(actions.size(), size_t(tick == 0 || tick == 1 || tick == 11 || tick == 22));
+        if (actions.empty()) continue;
+        if (tick == 1) {
+            CHECK(actions.front().kind == StreamingState::ActionKind::kUnload);
+            levels.unloaded(old);
+        } else {
+            CHECK(visits.eligible());
+            if (!tick) levels.begin_action(actions.front());
+            else CHECK(actions.front().kind == StreamingState::ActionKind::kLoad);
+            visits.consume();
+        }
     }
 }
 

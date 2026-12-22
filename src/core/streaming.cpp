@@ -493,32 +493,36 @@ std::vector<StreamingState::Action> StreamingState::plan() const {
     return actions;
 }
 
-bool StreamDepartures::select(std::vector<Action>& plan) {
+void StreamVisits::begin_tick() {
+    eligible_ = !wait_;
+    if (wait_) --wait_;
+}
+
+void StreamVisits::consume() {
+    eligible_ = false;
+    wait_ = 10;
+}
+
+void StreamVisits::select(std::vector<Action>& plan) {
     using Kind = StreamingState::ActionKind;
+    // The GC safe point is outside the throttled descriptor walk. Once a
+    // level is hidden, the next tick can clear it even during the wait.
     auto clear = std::find_if(plan.begin(), plan.end(), [](const auto& action) {
         return action.kind == Kind::kUnload;
     });
-    if (clear == plan.end()) {
-        idle_ = 0;
-        return false;
-    }
-    // Replan every tick. A show or renewed demand can reverse a pending hide.
-    // In all completed multi-member traces consecutive hides were 11 ticks
-    // apart. The clear follows the hide and nine intervening visits are idle.
-    if (idle_) {
-        --idle_;
+    if (clear != plan.end() && (clear == plan.begin() || (clear - 1)->index != clear->index)) {
+        const auto next = *clear;
+        plan.assign(1, next);
+    } else if (!eligible_) {
         plan.clear();
-    } else {
-        const bool hide = clear != plan.begin() && (clear - 1)->index == clear->index &&
-                          (clear - 1)->kind == Kind::kHide;
-        const Action next = hide ? *(clear - 1) : *clear;
-        if (!hide && clear + 1 != plan.end()) idle_ = 9;
+    } else if (!plan.empty()) {
+        // A removal can overtake private IO, but never actor startup.
+        const auto next = clear == plan.end() ? plan.front() : *(clear - 1);
         plan.assign(1, next);
     }
-    return true;
 }
 
-bool StreamDepartures::visit(bool unload, bool ready) {
+bool StreamVisits::visit(bool unload, bool ready) {
     if (!unload || !ready) return ready;
     if (!counter_) counter_ = 5;
     else --counter_;
@@ -527,9 +531,9 @@ bool StreamDepartures::visit(bool unload, bool ready) {
 
 bool Streaming::visit_stream_action(bool unload, bool ready) {
     if (!sliced()) return ready;
-    const bool finished = departures_.visit(unload, ready);
+    const bool finished = visits_.visit(unload, ready);
     if (unload && ready) package_diagnostics_.push_back(format(
-        "stream visit f%d unload counter=%u finished=%d", world_.frame(), departures_.counter(), int(finished)));
+        "stream visit f%d unload counter=%u finished=%d", world_.frame(), visits_.counter(), int(finished)));
     return finished;
 }
 
@@ -1556,8 +1560,10 @@ void Streaming::update_streaming(int frame) {
         actions = arrivals_.prepare ? state_.plan() : state_.update();
     }
     const bool slicing = sliced() && frame > 0 && !draining_ && !checkpoint_boot_;
-    if (slicing) departures_.select(actions);
-    else if (sliced()) departures_ = {};
+    if (slicing) {
+        visits_.begin_tick();
+        visits_.select(actions);
+    } else if (sliced()) visits_ = {};
     if (checkpoint_boot_) {
         auto rank = [&](const StreamingState::Action& a) {
             const auto& name = state_.levels()[a.index].package;
@@ -1622,12 +1628,15 @@ void Streaming::update_streaming(int frame) {
             }
             queue_.push(a.index, stream_load_frames(bytes));
         } else if (a.kind == StreamingState::ActionKind::kUnload) {
-            unload_level(a.index, grouped ? &batch : nullptr);
+            if (slicing) clear_member(a.index);
+            else unload_level(a.index, grouped ? &batch : nullptr);
         } else {
             if (arrivals_.prepare) state_.begin_action(a);
             apply_visibility(a.index, a.kind == StreamingState::ActionKind::kShow);
         }
     }
+    if (slicing && !actions.empty() && actions.front().kind != StreamingState::ActionKind::kUnload)
+        visits_.consume();
     if (!batch.packages.empty()) collect(batch);
     if (!actions.empty()) package_diagnostics_.push_back(format(
         "stream actions f%d count=%u grouped=%d total_us=%llu", frame_, unsigned(actions.size()),
@@ -2292,6 +2301,15 @@ void Streaming::publish_unload(size_t index) {
         [&](const auto& name) { return compare_package_names(name, l.package) == 0; }), startup_levels_.end());
     write_flags(index);
     emit(frame_, index, false, false);
+}
+
+void Streaming::clear_member(size_t index) {
+    // One logical clear must finish before the next observer. Today the
+    // collector also purges storage in this call, including field detaches.
+    auto& entry = objects_.at(state_.levels()[index].name);
+    entry.level = nullptr;
+    if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
+    unload_level(index, nullptr);
 }
 
 void Streaming::unload_level(size_t index, Collection* batch) {

@@ -14,7 +14,7 @@ A group of levels can disappear before the next sequence visit, making a success
 The synchronous path applies all hide and drop pairs before the actor walk and polls membership without a completion counter.
 
 ## Change
-Opt in with a nonzero work allowance. Replan in descriptor order after the world tick. Separate hide from clear, then arm a shared counter on the first ready unload visit. Dispatch a completed streaming action's own output before leaving the tick.
+Opt in with a nonzero work allowance. Replan in descriptor order after the world tick. Skip ten descriptor walks after a visit. Keep the next safe-point clear outside this wait, then arm a shared counter on the first ready unload visit. Dispatch a completed streaming action's own output before leaving the tick.
 
 The existing worker can also prepare raw export bodies with its own name table. The owner consumes local name records incrementally, then rebinds the file and blob. A cancellation discards the whole unlinked package.
 
