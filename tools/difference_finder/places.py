@@ -5,8 +5,8 @@
 CHAPTERS.tsv and PLAIN_DIR are those of chapter_classes.py. One row per object: chapter, level, class, name, x y z, nearest
 checkpoint with its distance in metres, sequence, comment. An actor has its own place. A Kismet node
 has none: its place is that of the actor whose event leads to it, else of an actor it is linked to.
-CLASS can also be the name of an imported object, such as AITemplate_SniperCop: then each node that
-uses it is a row.
+CLASS can also be a guard template, such as AITemplate_SniperCop: then each factory that makes such a
+guard is a row.
 """
 import argparse, math, struct, sys
 from concurrent.futures import ProcessPoolExecutor
@@ -90,11 +90,9 @@ class Level(Graph):
         return ".".join(reversed(names))
 
     def uses(self, node):
-        for value in node.values():
-            if len(value) == 4:
-                n, = struct.unpack("<i", value)
-                if n < 0 and -n <= len(self.pkg.imports) and self.pkg.imports[-n - 1] in self.wanted:
-                    yield self.pkg.imports[-n - 1]
+        n = scalar(node, "BotTemplate")
+        if n < 0 and self.pkg.imports[-n - 1] in self.wanted:
+            yield self.pkg.imports[-n - 1]
 
     def rows(self):
         for i in list(self.nodes):
