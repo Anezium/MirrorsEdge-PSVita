@@ -1115,10 +1115,23 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         if (retained && retained->rows[i].output == out && retained->rows[i].serial == weapon.serial)
             continue;
         const auto& mesh = npcs[size_t(weapon.mesh)];
+        last_npc_upload_vertices_ += mesh.vertices.size();
+        // The player gets a fresh pose every frame. Guard weapons can
+        // outlive one GPU slot. Only copy from CPU-owned storage.
+        AliceDrawVertex* cached = nullptr;
+        if (i != kPlayerWeapon && weapon.serial) {
+            auto& cache = weapon_cache_[i - kPlayerWeapon - 1];
+            if (cache.serial == weapon.serial) {
+                segments[count++] = {&mesh, nullptr, nullptr, out, cache.vertices.data()};
+                continue;
+            }
+            cache.vertices.resize(mesh.vertices.size());
+            cached = cache.vertices.data();
+            cache.serial = 0;
+        }
         weapon.pose->prepare(mesh);
         last_npc_skin_vertices_ += mesh.vertices.size();
-        last_npc_upload_vertices_ += mesh.vertices.size();
-        segments[count++] = {&mesh, &weapon.pose->palette, &weapon.pose->normals, out, nullptr};
+        segments[count++] = {&mesh, &weapon.pose->palette, &weapon.pose->normals, out, cached};
     }
     for (size_t i = kFirstProp; i < draws; ++i) {
         const auto& prop = prop_draws_[i - kFirstProp];
@@ -1135,6 +1148,14 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     auto run = [&] { batch.run_lane(); };
     workers_->run_auxiliary(run, run);
     for (size_t i = 0; i < dirty_count; ++i) dirty[i]->skinned_serial = dirty[i]->pose_serial;
+    // Publish only after both lanes have written the entire row. A
+    // retained GPU hit can still refer to an older CPU cache occupant.
+    for (size_t i = kPlayerWeapon + 1; i < guns; ++i) {
+        const auto& weapon = weapons_[i - kPlayerWeapon];
+        if (!weapon.pose || (retained && retained->rows[i].output == npc_outputs[i] &&
+                             retained->rows[i].serial == weapon.serial)) continue;
+        weapon_cache_[i - kPlayerWeapon - 1].serial = weapon.serial;
+    }
     if (retained) {
         for (size_t i = 0; i < rows; ++i) {
             if (!live_npcs_[i].visible) continue;

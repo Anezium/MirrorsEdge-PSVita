@@ -203,6 +203,11 @@ private:
         int mesh = -1;
         uint64_t serial = 0;
     };
+    struct WeaponCache {
+        std::vector<AliceDrawVertex> vertices;
+        uint64_t serial = 0;
+    };
+    std::array<WeaponCache, kMaxLiveBots> weapon_cache_;
     MeWeaponPose player_weapon_;
     std::vector<Object*> weapon_assets_;
     std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};

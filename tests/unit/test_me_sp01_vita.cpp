@@ -2226,6 +2226,24 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         }
         CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
         CHECK_EQ(cast.last_npc_upload_vertices(), 0u);
+        // Change just the weapon destinations, keeping the previous GPU
+        // bank untouched. Filling a second slot must not skin a second time.
+        auto copies = attachments;
+        for (size_t j = Cast::kPlayerWeapon + 1; j < Cast::kFirstProp; ++j) {
+            std::fill(copies[j].begin(), copies[j].end(), AliceDrawVertex{});
+            outputs[j] = copies[j].data();
+        }
+        auto next_bank = bank;
+        CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &next_bank));
+        CHECK_EQ(cast.last_npc_skin_vertices(), 0u);
+        CHECK(cast.last_npc_upload_vertices() > 0);
+        for (size_t j = Cast::kPlayerWeapon + 1; j < Cast::kFirstProp; ++j) {
+            const int mesh = cast.draw_mesh(j);
+            if (mesh >= 0)
+                CHECK(!std::memcmp(outputs[j], attachments[j].data(),
+                                   cast.npcs[mesh].vertices.size() * sizeof(AliceDrawVertex)));
+            outputs[j] = attachments[j].data();
+        }
         Object* gun_mesh = nullptr;
         for (auto index : squad) {
             auto* weapon = w.get_object(cast.live_npc(index).actor, "Weapon");
