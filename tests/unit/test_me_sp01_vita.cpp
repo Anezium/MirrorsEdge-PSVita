@@ -2391,6 +2391,19 @@ void check_patrol_trace(World& w, Object* player, Object* target, int item, cons
     auto* tree = animtree_runtime(w, mesh);
     int index;
     if (!tree || !tree->find_bone_index(bone, &index)) throw std::runtime_error(expected);
+    // Check every matrix byte in reverse order, including shared parents.
+    AnimTreeRuntime::BoneMatrices full, sparse;
+    if (!tree->bone_matrices(full)) throw std::runtime_error("missing full pose");
+    std::vector<Mat4> expected_pose(full.pose->size());
+    for (size_t i = 0; i < expected_pose.size(); ++i)
+        CHECK(full.get(int(i), expected_pose[i]));
+    if (!tree->bone_matrices(sparse, true)) throw std::runtime_error("missing trace pose");
+    CHECK(sparse.skeleton != nullptr);
+    for (size_t i = expected_pose.size(); i-- > 0;) {
+        Mat4 actual;
+        CHECK(sparse.get(int(i), actual));
+        CHECK(!std::memcmp(actual.m, expected_pose[i].m, sizeof actual.m));
+    }
     const auto geom = apt::property(setup, "AggGeom");
     const auto elem = geom.field(item == 3 ? "SphylElems" : "BoxElems").element(0);
     const auto origin = elem.field("TM").field("WPlane").as<Vec3>(PropKind::Struct);

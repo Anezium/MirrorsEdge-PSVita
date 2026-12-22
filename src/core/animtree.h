@@ -22,6 +22,7 @@
 // a separate IK/procedural pass; they are reported once as a divergence.
 #pragma once
 
+#include <bitset>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -293,12 +294,17 @@ public:
     // Borrow one current pose for a batch of physics body queries. Valid until
     // the next pose evaluation on this runtime.
     struct BoneMatrices {
-        const std::vector<BoneXform>* pose = nullptr;
+        std::vector<BoneXform>* pose = nullptr;
+        // Physics asks for a small subset. Shared ancestors are valid only
+        // inside this batch, while the evaluated local pose is borrowed.
+        const SkelMesh* skeleton = nullptr;
+        const std::vector<BoneXform>* local = nullptr;
+        mutable std::bitset<256> ready;
         const ScriptArray* remap = nullptr;
         Mat4 local_to_world;
         bool get(int32_t index, Mat4& result) const;
     };
-    bool bone_matrices(BoneMatrices& out);
+    bool bone_matrices(BoneMatrices& out, bool sparse = false);
     // Main-thread snapshot for rendering; workers must never enter the runtime.
     // Like skinned_vertices(), builds a missing pose, without caching skin data.
     // in_place suppresses baked Bip01 forward travel for physics locomotion,

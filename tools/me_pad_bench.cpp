@@ -3,6 +3,7 @@
 // and the runtime trace for byte comparison, outside the timed regions.
 #include "core/actor_collision.h"
 #include "core/player.h"
+#include "core/script_profile.h"
 #include "core/vm.h"
 #include "core/world.h"
 #include "vita/me_sp01_vita.h"
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -144,6 +146,13 @@ int main(int argc, char** argv) {
             hash *= 1099511628211ull;
         }
     };
+    // Collect script and native edges separately from timed runs.
+    const char* report = std::getenv("ME_SCRIPT_PROFILE");
+    std::unique_ptr<std::FILE, int(*)(std::FILE*)> out(
+        report ? std::fopen(report, "w") : nullptr, std::fclose);
+    if (report && !out) return fail("script profile");
+    script_profile::Session scripts(out.get());
+    perf::exclusive_on = bool(out);
     int frame = 0;
     std::puts("frame,tick_us,bind_us,capture_us,skin_us,skinned,uploaded,movers,hash");
     while (frame < limit) {
@@ -213,6 +222,8 @@ int main(int argc, char** argv) {
                     bound - tick, captured - bound, end - captured, ch.last_npc_skin_vertices(),
                     ch.last_npc_upload_vertices(), movers, static_cast<unsigned long long>(hash));
     }
+    perf::exclusive_on = false;
+    if (!scripts.finish()) return fail("profile write");
     if (argc == 7) {
         draws.close();
         trace.close();

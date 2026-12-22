@@ -4971,11 +4971,33 @@ bool AnimTreeRuntime::BoneMatrices::get(int32_t index, Mat4& result) const {
                     sizeof index);
     }
     if (size_t(index) >= pose->size()) return false;
+    if (skeleton) {
+        // Follow precisely the full pose's parent cutoff. Each step strictly
+        // decreases the index, so a chain fits in the same bound as ready.
+        uint8_t chain[256];
+        size_t count = 0, i = size_t(index);
+        while (!ready[i]) {
+            const int parent = skeleton->bones[i].parent;
+            if (parent < 0 || size_t(parent) >= i) {
+                (*pose)[i] = (*local)[i];
+                ready.set(i);
+                break;
+            }
+            chain[count++] = uint8_t(i);
+            i = size_t(parent);
+        }
+        while (count) {
+            const auto child = chain[--count];
+            (*pose)[child] = xform_mul((*pose)[i], (*local)[child]);
+            ready.set(child);
+            i = child;
+        }
+    }
     result = mat4_mul(local_to_world, mat4_from_xform((*pose)[size_t(index)]));
     return true;
 }
 
-bool AnimTreeRuntime::bone_matrices(BoneMatrices& out) {
+bool AnimTreeRuntime::bone_matrices(BoneMatrices& out, bool sparse) {
     out = {};
     if (!impl_->component) return false;
     AnimTreeRuntime* source = this;
@@ -4984,7 +5006,19 @@ bool AnimTreeRuntime::bone_matrices(BoneMatrices& out) {
         if (!out.remap || !out.remap->data) return false;
         source = animtree_runtime(*impl_->world, parent);
     }
-    if (!source || !source->component_bones(&impl_->query_pose)) return false;
+    if (!source) return false;
+    sparse = sparse && source == this && !impl_->world->skeletal_attachment(impl_->component).parent;
+    if (sparse) {
+        if (!init_runtime(impl_)) return false;
+        if (impl_->pose_pending) build_pose(impl_);
+        const auto& mesh = impl_->mesh_entry->mesh;
+        if (impl_->local_pose.size() != mesh.bones.size()) return false;
+        if (mesh.bones.size() <= out.ready.size()) {
+            impl_->query_pose.resize(mesh.bones.size());
+            out.skeleton = &mesh;
+            out.local = &impl_->local_pose;
+        } else if (!compose_component_bones(impl_, &impl_->query_pose)) return false;
+    } else if (!source->component_bones(&impl_->query_pose)) return false;
     if (!impl_->mesh_entry || !impl_->mesh_entry->ok) {
         if (Object* m = get_object(impl_->component, "SkeletalMesh")) bind_skeleton(impl_, m);
     }
@@ -4999,7 +5033,34 @@ bool AnimTreeRuntime::bone_matrices(BoneMatrices& out) {
                                 : Rot3{0, 0, 0};
     const Quat basis = quat_from_rot(rot_origin);
     Mat4 local_to_world;
-    if (owner) {
+    if (owner && sparse) {
+        // An unattached component has no socket callback between columns.
+        // Read each transform once, preserving the per-axis float order.
+        auto& w = *impl_->world;
+        auto* component = impl_->component;
+        const auto axes = w.get_vec(component, "Scale3D");
+        const auto scale = w.get_float(component, "Scale");
+        const auto rotation = quat_from_rot(w.get_rot(component, "Rotation"));
+        const auto draw = w.get_vec(owner, "DrawScale3D");
+        const auto factor = w.get_float(owner, "DrawScale");
+        const auto body = quat_from_rot(w.get_rot(owner, "Rotation"));
+        const Vec3 columns[] = {{1,0,0}, {0,1,0}, {0,0,1}, origin};
+        for (int i = 0; i < 4; ++i) {
+            auto v = quat_rotate(basis, columns[i]);
+            v = quat_rotate(rotation, {v.x*axes.x*scale, v.y*axes.y*scale, v.z*axes.z*scale});
+            if (i == 3) {
+                const auto t = w.get_vec(component, "Translation");
+                const auto p = w.get_vec(owner, "PrePivot");
+                v = {v.x+t.x-p.x, v.y+t.y-p.y, v.z+t.z-p.z};
+            }
+            v = quat_rotate(body, {v.x*draw.x*factor, v.y*draw.y*factor, v.z*draw.z*factor});
+            if (i == 3) {
+                const auto at = w.get_vec(owner, "Location");
+                v = {v.x+at.x, v.y+at.y, v.z+at.z};
+            }
+            std::memcpy(local_to_world.m + i*4, &v, sizeof v);
+        }
+    } else if (owner) {
         Vec3 columns[] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, origin};
         for (int i = 0; i < 4; ++i) {
             Vec3 v = quat_rotate(basis, columns[i]);

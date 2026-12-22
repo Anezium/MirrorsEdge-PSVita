@@ -2941,7 +2941,7 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
     if (std::fabs(scale.x-scale.y) >= kTiny || std::fabs(scale.y-scale.z) >= kTiny) return;
     auto* tree = animtree_runtime(w, component);
     AnimTreeRuntime::BoneMatrices pose;
-    if (!tree || !tree->bone_matrices(pose)) return;
+    if (!tree || !tree->bone_matrices(pose, true)) return;
     for (int i = 0; i < bodies.array().num; ++i) {
         auto* setup = bodies.element(i).object();
         if (!apt::property(setup, "bBlockZeroExtent").flag()) continue;
