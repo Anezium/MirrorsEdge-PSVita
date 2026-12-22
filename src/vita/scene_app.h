@@ -31,12 +31,15 @@ bool set_scene_sampling_mode(LogFn log);
 // including at the end of a one-sample replay, before snapshot reuse.
 class SceneFramePipeline {
     FramePipeline owner_;
+    FramePipeline inline_{false};
+    bool snapshot_serial_;
     std::function<void()> pending_;
     bool hold_first_;
 public:
-    SceneFramePipeline(bool threaded, bool hold_first) : owner_(threaded), hold_first_(hold_first) {}
+    SceneFramePipeline(bool threaded, bool hold_first, bool snapshot_serial = false)
+        : owner_(threaded), snapshot_serial_(snapshot_serial), hold_first_(hold_first) {}
     // Snapshot work must not consume the delayed first draw.
-    FramePipeline& snapshot_lane() { return owner_; }
+    FramePipeline& snapshot_lane() { return snapshot_serial_ ? inline_ : owner_; }
     void submit(std::function<void()> draw) {
         if (std::exchange(hold_first_, false)) pending_ = std::move(draw);
         else owner_.submit(std::move(draw));
@@ -63,6 +66,7 @@ struct SceneAppOptions {
     std::string frame_probe_path;
     class Sp01VitaSession* me_sp01 = nullptr;
     bool serial_lanes = false;
+    bool snapshot_serial = false;
     bool skin_copy = false;
     MeHud* me_hud = nullptr;
     class MeAudioBridge* me_audio = nullptr;

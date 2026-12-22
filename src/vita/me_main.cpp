@@ -49,7 +49,7 @@ FILE* scene_log = nullptr;
 amr::vita::FrameProbe frame_probe;
 std::string frame_probe_path;
 struct Experiments {
-    bool tick_all, skin_copy, prop_full, serial_lanes;
+    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial;
 } experiments{};
 
 // Request the maximum application clocks. ScePower rejects a 222 MHz GPU
@@ -409,6 +409,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
     const auto video = amr::me_perf_video_mode(profile.perf_mode);
     amr::vita::SceneAppOptions options;
     options.serial_lanes = experiments.serial_lanes;
+    options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
     options.loading_frame = &loading;
     options.me_replay = replay;
@@ -572,6 +573,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     }
     amr::vita::SceneAppOptions options;
     options.serial_lanes = experiments.serial_lanes;
+    options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
     options.loading_frame = &loading;
     options.me_replay = replay;
@@ -701,6 +703,13 @@ int main() {
         experiments.skin_copy = sceIoGetstat(AMR_VITA_DATA_ROOT "/skin_copy.flag", &mode_stat) == 0;
         experiments.prop_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/prop_full.flag", &mode_stat) == 0;
         experiments.serial_lanes = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_lanes.flag", &mode_stat) == 0;
+        experiments.snapshot_serial = sceIoGetstat(AMR_VITA_DATA_ROOT "/snapshot_serial.flag", &mode_stat) == 0;
+        char switches[160];
+        std::snprintf(switches, sizeof switches,
+                      "ME switches tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d",
+                      experiments.tick_all, experiments.skin_copy, experiments.prop_full,
+                      experiments.serial_lanes, experiments.snapshot_serial);
+        log(switches);
         if (sceIoGetstat(AMR_VITA_DATA_ROOT "/quality30.flag", &mode_stat) == 0) {
             profile.perf_mode = amr::MePerfMode::Quality30;
             log("ME video override: quality30.flag (960x544 @ 30 FPS)");

@@ -258,7 +258,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     bool first_person_visible = true;
     bool showing_zone_load = false;
     size_t prefetch_packages = SIZE_MAX;
-    Sp01VitaCharacters::NpcSkinSlot sp01_skin_rows;
+    Sp01VitaCharacters::NpcSkinSlot sp01_skin_rows, copy_rows[2];
     std::vector<int> sp01_npc_meshes;
     std::vector<const Object*> sp01_props;
     size_t sp01_undrawn = 0;
@@ -400,7 +400,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
     // Destroy the owner first on every exit, including an exception from the VM.
     SceneFramePipeline render_owner(live_me && !options.serial_lanes, options.me_sp01 &&
-        options.me_sp01->story().active_checkpoint() == "Rooftop_Action");
+        options.me_sp01->story().active_checkpoint() == "Rooftop_Action", options.snapshot_serial);
     auto record_interval = [&](double ms) {
         if (frame_ms.size() < 4096) frame_ms.push_back(ms);
         else frame_ms[size_t(frames - 1) % frame_ms.size()] = ms;
@@ -792,7 +792,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (cost) cost->snapshot = uint32_t(now_us() - tick) - cost->tick - cost->join;
             render_owner.submit([cost, last_cost, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
-                                 sp01 = options.me_sp01, &sp01_skin_rows, copy = options.skin_copy, camera, frames] {
+                                 sp01 = options.me_sp01, &sp01_skin_rows, &copy_rows,
+                                 copy = options.skin_copy, camera, frames] {
                 const unsigned slot = unsigned(frames) & 1u;
                 if (frames && !renderer.prepare_skin_slot(slot))
                     throw std::runtime_error("ME skin ring allocation failed");
@@ -813,7 +814,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     }
                     skinned = sp01->characters().skin_multi(
                         renderer.character_vertices(), renderer.character_part_vertices(0),
-                        npc_out, npc_slots, copy ? nullptr : &sp01_skin_rows, copy ? nullptr : alternate);
+                        npc_out, npc_slots, copy ? &copy_rows[slot] : &sp01_skin_rows,
+                        copy ? nullptr : alternate);
                     if (!copy) {
                         for (size_t i = 0; i < npc_slots; ++i)
                             if (auto* out = sp01_skin_rows.rows[i].output) renderer.select_npc_buffer(i, out);

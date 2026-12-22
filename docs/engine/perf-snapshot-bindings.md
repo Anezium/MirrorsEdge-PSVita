@@ -25,7 +25,7 @@ The game cannot tick or stream during this call. The worker reads existing offse
 
 ## Proof
 
-Run ME_CHECK_BINDINGS=1 me_pad_bench with the five wave5-props tapes and proof prefix. All resolved and visible bits and matrices matched the serial reference. Every frame hash, draw, prop and audio file matched d53929b7. All five routes also matched without a race report using GCC ThreadSanitizer, -fsanitize=thread -fno-pie -no-pie and setarch x86_64 -R on WSL. In a separate build, count each non-null return from sync_bound. It completed on 3,925 of 3,930 frames. Only the first frame of each tape used full resolution. The discarded version also fell back on every pose change, leaving zero complete worker frames. Vita cross-build passed.
+Run ME_CHECK_BINDINGS=1 me_pad_bench with the five wave5-props tapes and proof prefix. Reset the plan halfway through each tape and require the bound pass to report a miss. All resolved and visible bits and matrices matched the serial reference after recovery. The unit test `me_sp01_vita_snapshot_lane_failure_and_recovery` throws from a submitted job, checks propagation and then reuses both lanes. Every frame hash, draw, prop and audio file matched d53929b7. All five routes also matched without a race report using GCC ThreadSanitizer, -fsanitize=thread -fno-pie -no-pie and setarch x86_64 -R on WSL. In a separate build, count each non-null return from sync_bound. It completed on 3,925 of 3,930 frames. Only the first frame of each tape used full resolution. The discarded version also fell back on every pose change, leaving zero complete worker frames. Vita cross-build passed.
 
 ## Gain
 
@@ -39,4 +39,4 @@ Run ME_CHECK_BINDINGS=1 me_pad_bench with the five wave5-props tapes and proof p
 
 ## Limits and reuse
 
-Compare snapshot on device. Scheduling cost can exceed the overlap on host. Host times combine bind and capture columns using the median of three per-run frame medians. The frame probe now charges only exposed time to bindings. Re-cook data after changing core.
+For the measurement build, compare no flag against `snapshot_serial.flag` while keeping the render owner threaded. Keep overlap as the shipping default only if the Vita `snapshot` column falls by at least 0.3 ms on both E3 and Rooftop. Without both measurements ship it off. Scheduling cost can exceed the overlap on host. Host times combine bind and capture columns using the median of three per-run frame medians. The frame probe now charges only exposed time to bindings. Re-cook data after changing core.

@@ -25,7 +25,7 @@ Before submission N−1, wait_previous_frame retires N−2. When skinning N only
 
 ## Proof
 
-Run amr_unit_tests me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap. The test saves every busy guard stream through unchanged frames and successive changes and checks its bytes and destination. Compare me_pad_bench proof files against d53929b7 for all five tapes. Every draw, prop, LastRenderTime, trace and state hash matched. Vita cross-build passed.
+Run amr_unit_tests me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap. The test saves every busy guard stream through unchanged frames and successive changes and checks its bytes and destination. In proof mode me_pad_bench saves each submitted row and compares its original stream after the next skin, including rows that became hidden. All 17,644 drawn rows (3,015 bodies, 2,185 weapons and 12,444 props) and 52 returns after hiding ran without an overwrite. Flipping one byte in a negative control was detected on E3 frame 3. Compare me_pad_bench proof files against d53929b7 for all five tapes. Every draw, prop, LastRenderTime, trace and state hash matched. Vita cross-build passed.
 
 ## Gain
 
@@ -39,4 +39,4 @@ Run amr_unit_tests me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap. The test sa
 
 ## Limits and reuse
 
-Host skin times are medians of three per-run frame medians under different concurrent build loads. Mean uploads count NPC, weapon and prop vertices. Hardware queue timing and savings remain unmeasured.
+Paper skin time rose from 168 to 215 us while uploads barely changed. Repeat that route on hardware before crediting any savings. Host skin times are medians of three per-run frame medians under different concurrent build loads. Mean uploads count NPC, weapon and prop vertices. Hardware queue timing and savings remain unmeasured.

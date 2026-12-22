@@ -341,6 +341,32 @@ TEST(me_sp01_vita_first_submission_waits_once_and_drains_short_replays) {
     CHECK(drawn);
 }
 
+TEST(me_sp01_vita_snapshot_lane_failure_and_recovery) {
+    const auto game = std::this_thread::get_id();
+    for (bool serial : {false, true}) {
+        SceneFramePipeline pipeline(true, false, serial);
+        auto& lane = pipeline.snapshot_lane();
+        std::thread::id worker, draw;
+        bool caught = false;
+        try {
+            lane.submit([&] {
+                worker = std::this_thread::get_id();
+                throw std::runtime_error("snapshot failed");
+            });
+            pipeline.wait();
+        } catch (const std::runtime_error& error) {
+            caught = std::string(error.what()) == "snapshot failed";
+        }
+        CHECK(caught);
+        CHECK((worker == game) == serial);
+        CHECK(lane.call([] { return 42; }) == 42);
+        pipeline.submit([&] { draw = std::this_thread::get_id(); });
+        pipeline.wait();
+        CHECK(draw != game);
+        if (!serial) CHECK(draw == worker);
+    }
+}
+
 TEST(me_sp01_vita_live_flag_is_opt_in) {
     amrtest::TempDir root("me-sp01-flag-XXXXXX");
     CHECK(!sp01_live_flag_present(root.path));
