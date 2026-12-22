@@ -238,6 +238,7 @@ void MeMatineeCast::update(World& world) {
         actor.shared_motion_ = player_track_ && player_mesh_ && &actor != player_track_ &&
             actor.sequence_ && actor.sequence_ == player_track_->sequence() &&
             world.get_object(actor.component_->outer, "Base") == player_mesh_->outer;
+        if (actor.shared_motion_) actor.follow_player_bone();
     }
     for (auto* rig : placement_order_) rig->place_children(world);
 }
@@ -415,6 +416,18 @@ float me_clip_time(float first, float last, float elapsed, bool reverse, bool& l
     return reverse ? last - offset : first + offset;
 }
 
+// A prop based on the player moves with one of the player's bones: the Office
+// paper is track 74 of Faith's clip. Its root then has the keys of a child
+// bone. The root of any other prop is a root, whatever its track is: the Edge
+// flags have theirs on track 21.
+void MeMatineeActor::follow_player_bone() {
+    if (root_track_ <= 0 || pose_.empty()) return;
+    auto& pose = pose_[0];
+    pose = mesh_.bones[0].ref;
+    sample_track(sequence_->tracks[size_t(root_track_)], time_, sequence_->length, looping_,
+                 &pose.pos, &pose.rot, sequence_->basis(size_t(root_track_)));
+}
+
 void MeMatineeActor::update(World& w) {
     auto* actor = component_->outer;
     if (tracks_.empty() || !w.is_live(actor)) return;
@@ -430,18 +443,15 @@ void MeMatineeActor::update(World& w) {
     const float elapsed = std::max(0.f, position - key->start) * key->rate;
     sequence_ = key->sequence;
     looping_ = key->looping;
+    root_track_ = key->bone_tracks.empty() ? -1 : key->bone_tracks[0];
     time_ = me_clip_time(key->first, key->last, elapsed, key->reverse, looping_);
     for (size_t i = 0; i < pose_.size(); ++i) {
         auto& pose = pose_[i];
         pose = mesh_.bones[i].ref;
         const int track = key->bone_tracks[i];
-        // A prop can take its root from a child bone of the actor who holds it
-        // (the Office paper is track 74 of Faith's clip). Those keys are stored
-        // like any other child's, so the track decides, not our bone index.
-        const size_t stored = i == 0 ? size_t(std::max(track, 0)) : i;
         if (track >= 0)
             sample_track(sequence_->tracks[size_t(track)], time_, sequence_->length, looping_,
-                         &pose.pos, &pose.rot, sequence_->basis(stored));
+                         &pose.pos, &pose.rot, sequence_->basis(i));
     }
 
     // Both the optional look button and the scripted demonstration use
