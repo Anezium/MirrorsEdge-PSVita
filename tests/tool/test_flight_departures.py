@@ -63,11 +63,11 @@ class FlightDepartures(unittest.TestCase):
             for path in (original / "E0").iterdir():
                 if path.name != "stream-ahead.txt":
                     (stage / "E0" / path.name).symlink_to(path, target_is_directory=path.is_dir())
-            (stage / "E0/stream-ahead.txt").write_text("Escape_Off-R1_Spt Escape_R1\n", encoding="utf-8")
             source = Path(__file__).resolve().parents[2] / "tools/routes/flight.route"
+            (stage / "E0/stream-ahead.txt").write_bytes(source.with_suffix(".stream-ahead.txt").read_bytes())
             sys.path.insert(0, str(source.parents[1]))
             from flight_stream_route import trial
-            prefix, marker, _ = trial(source.read_text(encoding="utf-8")).partition("check Chase 12\n")
+            prefix, marker, _ = trial(source.read_text(encoding="utf-8")).partition("check Chase_SolarPanels 12\n")
             self.assertTrue(marker)
             route = Path(root) / "office.route"
             route.write_text(prefix + marker, encoding="utf-8")
@@ -90,6 +90,15 @@ class FlightDepartures(unittest.TestCase):
             self.assertEqual(len(transfer), 1)
             self.assertLess(start, ready)
             self.assertLessEqual(demand, int(transfer[0]))
+
+            # The next package contains script. Its private object shells
+            # survive clears but no script slot is chosen before demand.
+            chase = re.findall(r"^stream ahead f(\d+) Escape_R1-R2_Slc (\S+)", log, re.M)
+            self.assertEqual([x[1] for x in chase], ["begin", "ready", "admitted"])
+            self.assertRegex(log, r"Escape_R1-R2_Slc ready .*shells_only=1")
+            self.assertEqual(len(re.findall(r"^stream worker f\d+ Escape_R1-R2_Slc ", log, re.M)), 1)
+            self.assertIn("Escape_R1-R2_Slc publication", log)
+            self.assertLess(int(chase[1][0]), int(chase[2][0]))
 
 
 if __name__ == "__main__":

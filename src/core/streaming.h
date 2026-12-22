@@ -269,7 +269,7 @@ public:
         collision_files_.emplace(level, std::move(paths));
     }
     // A hint does not create a request, a ticket or a loaded level.
-    bool prepare_after(const std::string& visible, const std::string& target);
+    bool prepare_after(const std::string& visible, const std::string& target, bool paced = false);
     void set_preparation_units(unsigned units) { preparation_units_ = units; }
     bool preparing() const { return bool(ahead_); }
     bool prepared() const;
@@ -358,9 +358,9 @@ private:
     StreamVisits visits_;
     struct Slice;
     std::unique_ptr<Slice> slice_, ahead_;
-    size_t trigger_ = size_t(-1), target_ = size_t(-1);
+    struct Hint { size_t trigger, target; bool paced, attempted = false; };
+    std::vector<Hint> hints_;
     unsigned preparation_units_ = 128;
-    bool attempted_ = false;
     void discard_preparation(const char* reason);
     bool can_admit(const Slice& job) const;
     void prepare_next();
@@ -371,7 +371,7 @@ private:
     std::map<std::string, AsyncPackageLoader::CollisionFiles, AsciiCaseInsensitiveLess> collision_files_;
     std::map<size_t, LevelStreamGate::Ticket> resident_;
     void cancel_slice();
-    void update_slice(std::vector<StreamingState::Action>& actions);
+    void update_slice(std::vector<StreamingState::Action>& actions, bool held);
     void transfer_slice();
     void track_transfer(bool layouts_changed);
     void publish_slice(unsigned remaining, uint64_t deadline = 0);
