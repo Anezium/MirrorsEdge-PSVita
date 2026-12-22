@@ -1,0 +1,82 @@
+import csv
+import os
+import sys
+import tempfile
+import unittest
+from collections import Counter, defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/difference_finder"))
+import pc_states
+import rank
+
+HELICOPTER = {"0122fb80", "0122f8a0", "01230990"}
+REPORTS = os.environ.get("ME_DIFFERENCE_REPORTS")  # hidden.tsv made on commit ab733d27
+
+
+def world(**tables):
+    w = rank.World.__new__(rank.World)
+    w.up, w.placed, w.reach = {}, defaultdict(Counter), defaultdict(set)
+    w.missing, w.actions, w.materials = defaultdict(set), defaultdict(Counter), defaultdict(Counter)
+    w.hidden, w.states = {}, {}
+    vars(w).update(tables)
+    return w
+
+
+def topic(**fields):
+    return dict({"topic": "t", "notice": "4", "state": "absent", "player": "p", "keys": "", "proof": "x"}, **fields)
+
+
+class Rank(unittest.TestCase):
+    def test_a_placed_class_gives_the_chapters_and_a_hidden_function_does_not_widen_them(self):
+        w = world(placed=defaultdict(Counter, {"SeqAct_X": Counter({"SP04": 2, "SP06": 1})}),
+                  hidden={("Crowd", "performPhysics"): {}}, reach=defaultdict(set, {"Crowd": {"SP01", "SP02", "SP03"}}))
+        rows, stale = rank.ranked(w, [topic(keys="action:SeqAct_X hidden:Crowd.performPhysics")])
+        self.assertEqual((rows[0]["chapters"], rows[0]["objects"], rows[0]["score"], stale), ({"SP04", "SP06"}, 3, 32, []))
+
+    def test_the_register_says_when_a_native_works_now(self):
+        _, stale = rank.ranked(world(), [topic(keys="native:TdAI.Find")])
+        self.assertEqual(stale, ["t: native:TdAI.Find has a handler now"])
+
+    def test_a_class_handled_through_its_parent_is_named(self):
+        w = world(up={"SeqAct_TdCrowdSpawner": "SeqAct_CrowdSpawner", "SeqAct_CrowdSpawner": "SeqAct_Latent"})
+        found = rank.named_in_source(w, [topic(keys="class:SeqAct_TdCrowdSpawner")], ROOT)
+        self.assertIn("SeqAct_CrowdSpawner", found["t"])
+
+    def test_an_unclaimed_gap_stays_visible(self):
+        w = world(missing=defaultdict(set, {"A.B": {"SP01"}, "C.D": {"SP01"}}))
+        self.assertEqual([r[1] for r in rank.unjudged(w, [topic(keys="native:A.B")])], ["C.D"])
+
+
+class States(unittest.TestCase):
+    def test_fields_and_events_of_a_decompiled_function(self):
+        text = "{ if (this->LOIDisplayEffectTime < 0.0) { (*this->vtable->vf_0F4)(FName_PlayImpactEffects.Index); } this->Flags_44 = 1; }"
+        self.assertEqual(pc_states.touched(text), ({"LOIDisplayEffectTime"}, {"PlayImpactEffects"}))
+
+
+class Register(unittest.TestCase):
+    def setUp(self):
+        self.topics = {t["topic"]: t for t in rank.table(ROOT / "tools/difference_finder/topics.tsv")}
+
+    def test_every_topic_is_complete(self):
+        for t in self.topics.values():
+            self.assertIn(t["state"], rank.WEIGHT, t["topic"])
+            self.assertIn(t["notice"], "12345", t["topic"])
+            self.assertTrue(t["player"] and t["keys"] and t["proof"], t["topic"])
+
+    def test_the_plastic_strips_are_named_by_their_group(self):
+        self.assertIn("PhysXOnly", self.topics["plastic strips and other PhysX objects"]["proof"])
+
+    @unittest.skipUnless(REPORTS, "ME_DIFFERENCE_REPORTS is not set")
+    def test_the_helicopter_functions_come_out_as_absent(self):
+        with open(Path(REPORTS) / "hidden.tsv", encoding="utf-8") as f:
+            rows = {r["address"]: r for r in csv.DictReader(f, delimiter="\t") if r["address"] in HELICOPTER}
+        self.assertEqual(set(rows), HELICOPTER)
+        for r in rows.values():
+            self.assertEqual((r["class"], r["use"], r["body"], r["quoted"]), ("TdVehicle_Helicopter", "play", "real", "0"))
+        self.assertEqual(self.topics["helicopter flight"]["state"], "absent")
+
+
+if __name__ == "__main__":
+    unittest.main()
