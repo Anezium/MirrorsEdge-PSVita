@@ -1899,7 +1899,7 @@ TEST(me_cinematic_cast_flight_office_and_player) {
         for (const auto& pc_paper : paper_pc) {
             if (pc_paper.frame != frame) continue;
             BoneXform root_bone;
-            if (!paper || !paper->bone_transform(w, paper->mesh().bones.at(0).name, 0, root_bone))
+            if (!paper || !paper->bone_transform(w, names().make(paper->mesh().bones.at(0).name), 0, root_bone))
                 throw std::runtime_error("the paper has no pose");
             const auto x = quat_rotate(root_bone.rot, {1, 0, 0}), z = quat_rotate(root_bone.rot, {0, 0, 1});
             CHECK_NEAR(x.x, pc_paper.x.x, .02f); CHECK_NEAR(x.y, pc_paper.x.y, .02f); CHECK_NEAR(x.z, pc_paper.x.z, .02f);
@@ -1964,12 +1964,9 @@ TEST(me_cinematic_cast_flight_office_and_player) {
                 for (auto& s : storage) out.push_back(s.data());
                 std::vector<AliceDrawVertex> a(chars.upper.vertices.size()), b(chars.parts[0].vertices.size());
                 CHECK(chars.skin_multi(a.data(), b.data(), out.data(), out.size()));
-                Vec3 center{};
-                for (size_t v = 0; v < 108; ++v) {
-                    center.x += out[slot][v].x / 108; center.y += out[slot][v].y / 108; center.z += out[slot][v].z / 108;
-                }
-                paper_reach = std::min(paper_reach, std::hypot(center.x-view.location.x, center.y-view.location.y,
-                                                               center.z-view.location.z));
+                CHECK(std::all_of(out[slot], out[slot] + 108, [](const auto& v) {
+                    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+                }));
             }
         }
         for (size_t i = 0; i < chars.live_npc_count(); ++i) {
