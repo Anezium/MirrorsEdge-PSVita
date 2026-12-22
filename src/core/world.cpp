@@ -64,7 +64,7 @@ void set_level_world_info(Class* actor_class, Object* level, Object* world_info)
     std::free(level->props);
     level->props = buf;
     level->props_size = alloc;
-    std::memcpy(buf + p->offset, &world_info, sizeof world_info);
+    store_reference(level, p->offset, world_info);
     if (Property* world_geom = actor_class->find_prop(names().make("bWorldGeometry"));
         world_geom && world_geom->pk == PropKind::Bool &&
         world_geom->offset >= 0 && world_geom->offset + world_geom->size() <= alloc) {
@@ -280,6 +280,7 @@ void World::set_object(Object* o, const char* n, Object* v) {
                 kismet_->matinee()->invalidate_base_cache();
         }
         std::memcpy(a, &v, sizeof v);
+        note_reference(o, v);
         if ((n[0] | 32) == 'c' && (n[1] | 32) == 'o') {
             static const uint32_t component = names().make("CollisionComponent").index;
             if (p->name.index == component) actor_collision_note_write();
@@ -653,6 +654,7 @@ Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name
         for (Property* p : cls->all_props)
             prop_copy(p, object->props + p->offset, model->props + p->offset);
         object->archetype = model;
+        vm_.note_lifetime(object);
     }
     set_object(object, "Outer", owner);
     set_object(object, "Owner", owner);
@@ -746,8 +748,13 @@ void World::instance_template_children(Object* instance, Object* model, const Cl
         slots.revision = lk_.binding_revision();
     }
     auto visit = [&](Object* object, auto& remap) {
+        auto report = [&](auto&, Object* ref) -> Object* {
+            Object* copy = remap(remap, ref);
+            note_reference(object, copy);
+            return copy;
+        };
         if (object->cls && object->props)
-            slots.visit(slots.layout(object->cls), object->props, remap);
+            slots.visit(slots.layout(object->cls), object->props, report);
     };
     auto remap = [&](auto& self, Object* ref) -> Object* {
         if (auto it = instances.find(ref); it != instances.end()) return it->second;
@@ -765,11 +772,12 @@ void World::instance_template_children(Object* instance, Object* model, const Cl
     set_object(instance, "ObjectArchetype", model);
 }
 
-std::unordered_set<Object*> World::level_unload_candidates(const std::unordered_set<Object*>& exports) const {
-    auto removed = vm_.unload_candidates(exports);
+std::unordered_set<Object*> World::level_unload_candidates(std::unordered_set<Object*> exports) const {
+    auto removed = vm_.unload_candidates(std::move(exports));
+    const size_t before = removed.size();
     for (const auto& pair : spawned_controllers_)
         if (removed.count(pair.first)) removed.insert(pair.second);
-    return vm_.unload_candidates(removed);
+    return removed.size() == before ? removed : vm_.unload_candidates(std::move(removed));
 }
 
 void World::associate_spawned_controller(Object* pawn, Object* controller) {
@@ -1027,6 +1035,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     if (tmpl && tmpl->props) {
         struct_copy(cls, a->props, tmpl->props);
         a->archetype = tmpl;
+        vm_.note_lifetime(a);
     }
     if (Class* component = lk_.find_class("Engine.ActorComponent"))
         instance_template_children(a, a->archetype, component);
@@ -1040,8 +1049,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     if (a->props) {
         if (Property* op = cls->find_prop(names().make("Outer")))
             if (op->pk == PropKind::Object) {
-                Object* outer = a->outer;
-                std::memcpy(a->props + op->offset, &outer, sizeof outer);
+                store_reference(a, op->offset, a->outer);
             }
     }
     if (get_name(a, "Tag").none()) set_name(a, "Tag", tag.none() ? cls->name : tag);
@@ -1115,7 +1123,7 @@ void World::set_skeletal_attachment(Object* component, Object* parent, Name sock
     if (!component || !component->props) return;
     Property* p = prop_of(component, "AttachedToSkelComponent");
     if (!p || p->pk != PropKind::Component) return;
-    std::memcpy(component->props + p->offset, &parent, sizeof parent);
+    store_reference(component, p->offset, parent);
     if (parent) skeletal_attachments_[component] = {parent, socket};
     else skeletal_attachments_.erase(component);
 }
@@ -1281,7 +1289,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
 #ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::Streaming);
 #endif
-        streaming_tick(frame_);
+        if (!streaming_instance() || !streaming_instance()->sliced()) streaming_tick(frame_);
     }
     set_world_time(dt);
     if (local_player_ && ui_.runtime().captures()) local_player_->begin_frame();
@@ -1518,6 +1526,13 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         perf::RootZone<perf::RootFight> root;
         sphinx_->tick(dt);
     }
+    // Observe the request impulse in the same frame and let the next latent
+    // visit see the completed transition. No sequence or actor walk is live.
+    if (auto* stream = streaming_instance(); stream && stream->sliced()) {
+        perf::RootZone<perf::RootStreaming> streaming_root;
+        perf::Zone z(perf::kStreaming);
+        stream->tick(frame_);
+    }
     return true;
 }
 
@@ -1632,6 +1647,7 @@ void World::set_timer(Object* actor, float rate, bool loop, Name func, Object* o
     std::memset(e, 0, size_t(es));
     float one = 1.f;
     std::memcpy(e + t_obj_->offset, &obj, sizeof obj);
+    note_reference(actor, obj);
     std::memcpy(e + t_func_->offset, &func, sizeof func);
     bool_set(t_loop_, e + t_loop_->offset, loop);
     std::memcpy(e + t_rate_->offset, &rate, 4);
@@ -1897,7 +1913,7 @@ std::unordered_set<Object*> World::detach_level_objects(const std::unordered_set
     // Destroyed may have added owned objects. Notify listeners while the
     // complete graph (including every property layout) is still accessible.
     ArrivalZone gc(ArrivalPhase::GC);
-    removed = vm_.unload_objects(level_unload_candidates(removed));
+    removed = vm_.unload_objects(level_unload_candidates(std::move(removed)));
     props_.clear();
     for (auto& entry : prop_of_cache_) entry = {};
     vm_.invalidate_unload_caches();
@@ -1914,7 +1930,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         if (!sphinx_->active()) sphinx_.reset();
     }
     if (local_player_ && removed.count(local_player_->controller())) {
-        // Detach before Destroyed callbacks, but keep reachable until Vm::unload_objects
+        // Detach, but keep reachable until Vm::unload_objects
         // expands the final removal set (including controller-owned subobjects like camera_).
         pending_unload_player_ = local_player_;
         local_player_ = nullptr;
@@ -1930,14 +1946,11 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
     // (0x00b85110) ends the physics of the actors and takes the controllers
     // off their list; Destroyed, LostChild, Detach and BaseChange are only
     // called for DestroyActor (0x00c14120) and SetBase, and neither it nor the
-    // collection gets there. What script made (id 0) leaves in that way.
-    // The actors of the package still get these events here.
-    const auto list = actors_;
-    for (Object* a : list) {
+    // collection gets there. The Kismet event of a destroyed actor starts in
+    // DestroyActor too.
+    for (Object* a : actors_) {
         Object* base = get_object(a, "Base");
         if (base && (removed.count(a) || removed.count(base))) {
-            const bool tell = (removed.count(a) ? a : base)->id != 0;
-            if (tell) event(base, "Detach", fill_first_object, &a);
             Property* attached = prop_of(base, "Attached");
             if (attached && attached->pk == PropKind::Array && base->props) {
                 auto& list = *reinterpret_cast<ScriptArray*>(base->props + attached->offset);
@@ -1951,16 +1964,9 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
                 }
             }
             set_object(a, "Base", nullptr);
-            if (tell) event(a, "BaseChange");
         }
         if (!removed.count(a)) continue;
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
-        if (a->id) {
-            event(a, "Destroyed");
-            if (kismet_) kismet_->notify_destroyed(a);
-            if (Object* owner = get_object(a, "Owner"); is_live(owner))
-                event(owner, "LostChild", fill_first_object, &a);
-        }
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
         detach_actor_components(a);
@@ -1979,8 +1985,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
 }
 
 void World::forget_unloaded_objects(const std::unordered_set<Object*>& removed) {
-    // Detach and Destroyed have run. New level-owned objects created by those
-    // callbacks are included here, while their property storage is still valid.
+    // The final set, while the property storage is still valid.
     ui_.remove(removed);
     if (particle_life_) particle_life_->remove(removed);
     if (sphinx_) {

@@ -212,6 +212,7 @@ void array_add(Object* owner, const char* field, Object* item) {
     array_resize(*arr, arr->num + 1, sizeof item);
     std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * sizeof item,
                 &item, sizeof item);
+    note_reference(owner, item);
 }
 
 // First Object/Component/Class parameter, filled from `arg` (an Object**).
@@ -698,7 +699,7 @@ void set_actor_base(World& world, Object* actor, Object* base, Object* skeletal_
     if (previous) array_remove(previous, "Attached", actor);
     world.set_object(actor, "Base", base);
     if (const auto* field = class_prop(actor, "BaseSkelComponent"))
-        std::memcpy(actor->props + field->offset, &skeletal_component, sizeof skeletal_component);
+        store_reference(actor, field->offset, skeletal_component);
     world.set_name(actor, "BaseBoneName", bone);
     // UE3 0x00b9444c. Rebase the current world pose onto the NEW
     // bone before script applies the action's relative offset.
@@ -1324,7 +1325,7 @@ void n_SetAnchor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (self && self->props) {
         if (Property* p = class_prop(self, "Anchor"))
-            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &anchor, sizeof anchor);
+            if (p->pk == PropKind::Object) store_reference(self, p->offset, anchor);
     }
     log_once(vm, "Engine.Pawn.SetAnchor",
              "the navigation graph is not simulated; Anchor is written, AnchorItem is not resolved");
@@ -1502,7 +1503,7 @@ void n_SetViewTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (self && self->props) {
         if (Property* p = class_prop(self, "ViewTarget"))
-            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &target, sizeof target);
+            if (p->pk == PropKind::Object) store_reference(self, p->offset, target);
     }
     log_once(vm, "Engine.PlayerController.SetViewTarget",
              "the PlayerCamera object exists and its POV is scripted, but there is no viewport "
@@ -2369,7 +2370,7 @@ void n_SetParentAnimComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (self && self->props) {
         if (Property* p = class_prop(self, "ParentAnimComponent"))
-            if (p->pk == PropKind::Component) std::memcpy(self->props + p->offset, &parent, sizeof parent);
+            if (p->pk == PropKind::Component) store_reference(self, p->offset, parent);
     }
     log_once(vm, "Engine.SkeletalMeshComponent.SetParentAnimComponent",
              "the anim tree is evaluated (animtree.cpp) but the parent-anim link is not used; "
@@ -2771,7 +2772,7 @@ void particle_set_template(Object* self, Object* tmpl) {
     const bool was_active = bool_on(self, "bIsActive") && !bool_on(self, "bWasDeactivated");
     set_bool_on(self, "bWasCompleted", false);
     if (Property* p = class_prop(self, "Template"))
-        if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &tmpl, sizeof tmpl);
+        if (p->pk == PropKind::Object) store_reference(self, p->offset, tmpl);
     float warmup = 0.f;
     if (tmpl && tmpl->props) {
         if (Property* p = class_prop(tmpl, "WarmupTime"))
@@ -2829,6 +2830,7 @@ void set_particle_parameter(World& world, Object* component, Name name, uint8_t 
     std::memcpy(row + key->offset, &name, sizeof name);
     row[kind->offset] = type;
     std::memcpy(row + payload->offset, value, size);
+    note_store(component, payload, row + payload->offset);
 }
 
 void n_ParticleSetVector(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -3088,7 +3090,7 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         const bool owner_static =
             owner && (w.get_bool(owner, "bStatic") || w.get_bool(owner, "bNoDelete"));
         if (!owner_static && p && p->pk == PropKind::Object && self->props) {
-            std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
+            store_reference(self, p->offset, mesh);
             auto* breakable = w.linker().find_class("AliceGame.GameBreakableActor");
             if (owner && breakable && owner->is_a(breakable) &&
                 self == get_obj_ref(w, owner, "CollisionComponent")) {
@@ -3257,7 +3259,7 @@ void n_SetDecalMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (self && self->props) {
         if (Property* p = class_prop(self, "DecalMaterial"))
             if (p->pk == PropKind::Object)
-                std::memcpy(self->props + p->offset, &material, sizeof material);
+                store_reference(self, p->offset, material);
     }
     log_once(vm, "Engine.DecalComponent.SetDecalMaterial",
              "decals are not projected; DecalMaterial is written and the component is not "
@@ -3281,7 +3283,7 @@ void n_MaterialSetParent(Vm& vm, Frame& f, Object* self, uint8_t* r, const char*
     (void)r;
     if (self && self->props) {
         if (Property* p = class_prop(self, "Parent"))
-            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &parent, sizeof parent);
+            if (p->pk == PropKind::Object) store_reference(self, p->offset, parent);
     }
     log_once(vm, native,
              "the scene's materials are resolved once at load (material.cpp); Parent is written "
@@ -3306,7 +3308,7 @@ void n_ActorAttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (component && component->props) {
         if (Property* p = class_prop(component, "Owner"))
-            if (p->pk == PropKind::Object) std::memcpy(component->props + p->offset, &self, sizeof self);
+            if (p->pk == PropKind::Object) store_reference(component, p->offset, self);
         if (Property* p = class_prop(component, "bAttached"))
             if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, true);
         array_add(self, "Components", component);
@@ -3324,7 +3326,7 @@ void n_SetAnimTreeTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (self && self->props) {
         if (Property* p = class_prop(self, "AnimTreeTemplate"))
-            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &tmpl, sizeof tmpl);
+            if (p->pk == PropKind::Object) store_reference(self, p->offset, tmpl);
         if (Property* p = class_prop(self, "bAnimTreeInitialised"))
             if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, tmpl != nullptr);
     }
@@ -3495,6 +3497,7 @@ void n_SetScalarStartTime(Vm& vm, Frame& f, Object* self, uint8_t*) {
             if (!have_curve && curve && c && c->pk == PropKind::Struct &&
                 prop_struct_type(curve) == prop_struct_type(c)) {
                 prop_copy(curve, row + curve->offset, src + c->offset);
+                remember_references(self);
                 have_curve = true;
             }
             if (have_value && have_curve) break;
@@ -3573,6 +3576,7 @@ void snapshot_skeletal_materials(World& world, Object* component, bool ignore_us
         prop_copy(live, overrides, defaults);
         prop_copy(original, snapshot, overrides);
     }
+    remember_references(component);
 }
 
 void n_AutoSetMaterials(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -3943,7 +3947,7 @@ void n_SetShadowParent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (self && self->props) {
         if (Property* p = class_prop(self, "ShadowParent"))
-            if (p->pk == PropKind::Component) std::memcpy(self->props + p->offset, &parent, sizeof parent);
+            if (p->pk == PropKind::Component) store_reference(self, p->offset, parent);
         if (Property* p = class_prop(self, "bHasExplicitShadowParent"))
             if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, parent != nullptr);
     }
@@ -3964,8 +3968,8 @@ void n_SetLightEnvironment(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             Object* old = nullptr;
             std::memcpy(&old, self->props + cur->offset, sizeof old);
             if (prev && prev->pk == PropKind::Component)
-                std::memcpy(self->props + prev->offset, &old, sizeof old);
-            std::memcpy(self->props + cur->offset, &env, sizeof env);
+                store_reference(self, prev->offset, old);
+            store_reference(self, cur->offset, env);
         }
     }
     log_once(vm, "Engine.PrimitiveComponent.SetLightEnvironment",
@@ -4068,7 +4072,10 @@ void n_SetFocalPoint(Vm& vm, Frame& f, Object* self, uint8_t*) {
         if (uint8_t* p = field("CachedBaseRotation")) std::memcpy(p, &br, sizeof br);
         if (uint8_t* p = field("CachedTransPosition")) std::memcpy(p, &fp, sizeof fp);
     }
-    if (uint8_t* p = field("Base")) std::memcpy(p, &base, sizeof base);
+    if (uint8_t* p = field("Base")) {
+        std::memcpy(p, &base, sizeof base);
+        note_reference(self, base);
+    }
     if (uint8_t* p = field("Position")) std::memcpy(p, &position, sizeof position);
 }
 
@@ -4895,7 +4902,7 @@ void n_CameraSetViewTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (self && self->props) {
         if (Property* p = class_prop(self, "ViewTarget"))
-            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &target, sizeof target);
+            if (p->pk == PropKind::Object) store_reference(self, p->offset, target);
     }
     log_once(vm, "Engine.Camera.SetViewTarget",
              "no viewport or camera blend is simulated; ViewTarget is written");
@@ -5222,6 +5229,7 @@ void restore_component_defaults(Vm& vm, Object* self) {
             if (source == prop)
                 prop_copy(prop, self->props + prop->offset, defaults->props + source->offset);
         }
+        remember_references(self);
     }
 }
 
@@ -5978,7 +5986,7 @@ void set_struct_target_field(Object* o, const char* prop_name, Object* value) {
     if (!p || p->pk != PropKind::Struct || !p->ref) return;
     Property* t = static_cast<Struct*>(p->ref)->find_prop(names().make("Target"));
     if (!t || (t->pk != PropKind::Object && t->pk != PropKind::Component)) return;
-    std::memcpy(o->props + p->offset + t->offset, &value, sizeof value);
+    store_reference(o, p->offset + t->offset, value);
 }
 
 void n_GetViewTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -6004,7 +6012,7 @@ void n_GetViewTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (self && self->props) {
             if (Property* p = class_prop(self, "ViewTarget"))
                 if (p->pk == PropKind::Object)
-                    std::memcpy(self->props + p->offset, &result, sizeof result);
+                    store_reference(self, p->offset, result);
         }
         log_once(vm, "Engine.PlayerController.GetViewTarget",
                  "the camera branch returns the camera's view target; PRI/RealViewTarget follow and "
@@ -6019,7 +6027,7 @@ void n_GetViewTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (self && self->props) {
                 if (Property* p = class_prop(self, "ViewTarget"))
                     if (p->pk == PropKind::Object)
-                        std::memcpy(self->props + p->offset, &result, sizeof result);
+                        store_reference(self, p->offset, result);
             }
         }
     }
@@ -6039,7 +6047,7 @@ void set_based_position(Object* o, const char* name, Object* base, const Vec3& p
     uint8_t* at = o->props + p->offset;
     if (Property* b = s->find_prop(names().make("Base")))
         if (b->pk == PropKind::Object || b->pk == PropKind::Component)
-            std::memcpy(at + b->offset, &base, sizeof base);
+            store_reference(o, p->offset + b->offset, base);
     if (Property* q = s->find_prop(names().make("Position")))
         if (q->pk == PropKind::Struct) std::memcpy(at + q->offset, &pos, 12);
 }
@@ -6087,6 +6095,7 @@ void attachments_add(Object* skel, Object* component, Name bone) {
     uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * size_t(es);
     std::memset(e, 0, size_t(es));
     std::memcpy(e + cp->offset, &component, sizeof component);
+    note_reference(skel, component);
     if (bp && bp->pk == PropKind::Name) std::memcpy(e + bp->offset, &bone, sizeof bone);
 }
 
@@ -6459,7 +6468,7 @@ void n_ReattachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     array_add(self, "Components", component);
     if (component->props) {
         if (Property* p = class_prop(component, "Owner"))
-            if (p->pk == PropKind::Object) std::memcpy(component->props + p->offset, &self, sizeof self);
+            if (p->pk == PropKind::Object) store_reference(component, p->offset, self);
         if (Property* p = class_prop(component, "bAttached"))
             if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, true);
     }
@@ -6656,10 +6665,10 @@ void n_MoveToward(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
     if (self && self->props) {
         if (Property* p = class_prop(self, "MoveTarget"))
-            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &goal, sizeof goal);
+            if (p->pk == PropKind::Object) store_reference(self, p->offset, goal);
         Object* focus = view_focus ? view_focus : goal;
         if (Property* p = class_prop(self, "Focus"))
-            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &focus, sizeof focus);
+            if (p->pk == PropKind::Object) store_reference(self, p->offset, focus);
     }
     if (pawn->props) {
         if (Property* p = class_prop(pawn, "bReducedSpeed"))
@@ -7533,6 +7542,7 @@ void set_mesh_material(World& world, Object* component, int32_t slot, Object* ma
     if (slot < overrides->num && object_array_at(*overrides, slot) == material) return;
     if (slot >= overrides->num) array_resize(*overrides, slot + 1, sizeof(Object*));
     static_cast<Object**>(overrides->data)[slot] = material;
+    note_reference(component, material);
     world.set_bool(component, "bNeedsReattach", true);
 }
 

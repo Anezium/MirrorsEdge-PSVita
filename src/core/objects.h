@@ -54,6 +54,15 @@ enum class PropKind : uint8_t {
 
 const char* prop_kind_name(PropKind k);
 
+// Bits of Object::lifetime. The low bits are the object's PathIndex entry
+// plus one, so its path leaves without a search over the surviving paths.
+constexpr uint32_t kPathEntry = 0x03ffffff;
+constexpr uint32_t kManyPaths = 0x04000000;  // indexed under several paths: search for them
+constexpr uint32_t kMayLeave = 0x08000000;   // can go with a streamed level, see departures.h
+constexpr uint32_t kHolder = 0x10000000;     // on the linker's list of holders
+constexpr uint32_t kLeft = 0x20000000;       // gone; only its memory is still there
+constexpr uint32_t kMayDie = 0x40000000;     // an actor made by script, or a part of one
+
 struct Object {
     ObjKind kind = ObjKind::Object;
     bool parsed = false;
@@ -70,6 +79,7 @@ struct Object {
     Object* archetype = nullptr;
     uint8_t* props = nullptr;      // property storage for instances, CDOs and archetypes
     StateFrame* state = nullptr;   // script state, created on demand
+    uint32_t lifetime = 0;         // the linker's bookkeeping, see kPathEntry
 
     bool is_field() const { return kind != ObjKind::Object && kind != ObjKind::Package; }
     std::string path() const;  // "Package.Outer.Name"
@@ -181,6 +191,7 @@ struct Property : Field {
     int32_t elem_size = 0;
     uint32_t bool_mask = 0;
     HeaderProperty header = HeaderProperty::Unlinked;
+    mutable uint8_t refers = 0;  // cache of holds_references(): 0 unknown, 1 no, 2 yes
     int32_t size() const { return elem_size * array_dim; }
 };
 

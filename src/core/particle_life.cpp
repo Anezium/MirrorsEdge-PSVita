@@ -74,7 +74,7 @@ Object* get_ref(const Object* o, const char* name) {
 void set_ref(Object* o, const char* name, Object* v) {
     const Property* p = prop(o, name);
     if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component))
-        std::memcpy(o->props + p->offset, &v, sizeof v);
+        store_reference(o, p->offset, v);
 }
 ScriptArray* array_of(Object* o, const char* name, const Property** inner_out = nullptr) {
     const Property* p = prop(o, name);
@@ -103,6 +103,7 @@ void store_objects(Object* o, const char* name, const std::vector<Object*>& item
     array_resize(*a, int32_t(items.size()), stride);
     for (size_t i = 0; i < items.size(); ++i)
         std::memcpy(static_cast<uint8_t*>(a->data) + i * stride, &items[i], sizeof(Object*));
+    for (Object* item : items) note_reference(o, item);
 }
 
 bool is_template_object(const Object* o) {
@@ -869,7 +870,10 @@ void ParticleLife::set_parameter(Object* component, Name name, uint8_t type, con
     if (type == 1 && fp) std::memcpy(entry + fp->offset, value, 4);
     if (type == 2 && vp) std::memcpy(entry + vp->offset, value, 12);
     if (type == 3 && cp) std::memcpy(entry + cp->offset, value, 4);
-    if (type == 4 && op) std::memcpy(entry + op->offset, value, sizeof(Object*));
+    if (type == 4 && op) {
+        std::memcpy(entry + op->offset, value, sizeof(Object*));
+        note_store(component, op, entry + op->offset);
+    }
     if (config_.visual)
         if (const Record* r = find(component)) visual_parameters(*r);
 }
@@ -972,6 +976,7 @@ Object* ParticleLife::checkout(Object* pool, Object* system) {
             for (Property* p : model->cls->all_props)
                 prop_copy(p, result->props + p->offset, model->props + p->offset);
             result->archetype = model;
+            vm_.note_lifetime(result);
             event(record(result), "pool_construct");
         }
     }
@@ -1005,6 +1010,7 @@ Object* ParticleLife::checkout(Object* pool, Object* system) {
                 if (!declared || declared->kind != ObjKind::Class) continue;
                 if (!class_is_a(static_cast<const Class*>(declared), actor_component)) continue;
                 prop_copy(p, result->props + p->offset, model->props + p->offset);
+                note_store(result, p, result->props + p->offset);
             }
         set_template(result, system);
     }

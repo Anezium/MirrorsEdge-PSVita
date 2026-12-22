@@ -277,6 +277,13 @@ public:
     // indices in the immutable body arena; no live object/name pointer is stored.
     bool prepare_tags(std::string* error, size_t budget);
     void adopt_prepared();
+    // A body-only worker does not build the optional tag index. Keep its
+    // context alive until the last package-local name has been rebound.
+    struct NameTransfer {
+        size_t next = 0;
+        std::vector<uint32_t> ids;
+    };
+    bool transfer_names(NameTransfer& transfer, unsigned& units);
     const PreparedTag* prepared_tag(const uint8_t* address) const;
 
     // A reader positioned over one export's serialized body. In kStream mode

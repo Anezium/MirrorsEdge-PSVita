@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <optional>
@@ -348,6 +349,7 @@ void td_ai_team_member(Vm& vm, Frame& f, Object* self, uint8_t*) {
         const int32_t index = list.num;
         array_resize(list, index + 1, sizeof(Object*));
         static_cast<Object**>(list.data)[index] = controller;
+        note_reference(self, controller);
         if (!w.get_object(self, "Leader")) w.set_object(self, "Leader", controller);
         w.call_with_object(controller, names().make("OnNewTeam"), self, "OnNewTeam");
         w.call_with_object(self, names().make("OnMemberAdded"), controller, "OnMemberAdded");
@@ -1272,6 +1274,15 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
     state_.matinee_cast = matinee_cast_.get();
     if (chapter_->id != "SP01a") {
+        unsigned units = 0;
+#ifdef __vita__
+        std::ifstream setting(root + "/stream-units.txt");
+        if (!(setting >> units)) units = 0;
+#else
+        if (const char* setting = std::getenv("AMR_STREAM_UNITS"))
+            units = unsigned(std::strtoul(setting, nullptr, 10));
+#endif
+        streaming->set_slice_units(units);
         streaming->set_arrival_hooks({
             [this](const Levels& batch) { prepare_arrivals(batch); },
             [this](const Levels& batch) {
@@ -1417,7 +1428,7 @@ void Session::levels_left() {
     }
     streaming->record_publication("released f" + std::to_string(w.frame()) +
         " dead_actors=" + std::to_string(dead.actors) + " objects=" + std::to_string(dead.objects) +
-        " held=" + std::to_string(dead.kept) + " cleared=" + std::to_string(dead.cleared) + " actors_us=" + std::to_string(actors - start) +
+        " held=" + std::to_string(dead.kept) + " cleared=" + std::to_string(dead.cleared) + " holders=" + std::to_string(w.linker().holders()) + " actors_us=" + std::to_string(actors - start) +
         " sound_bytes=" + std::to_string(sounds) + " sounds_us=" + std::to_string(activation_clock() - actors));
 }
 
@@ -1642,7 +1653,12 @@ bool Session::drop_levels(const Levels& levels, std::string& error, bool checked
             return false;
         }
     }
+    // One collection for the whole batch, as in the original.
+    auto groups = unload_groups();
+    groups.push_back(levels);
+    streaming->set_unload_groups(std::move(groups));
     streaming->tick(0);
+    streaming->set_unload_groups(unload_groups());
     // A field-bearing package can remain pinned even after release.
     // Never link the arriving set against a partially unloaded world.
     for (const auto& level : levels) {
@@ -1719,14 +1735,9 @@ bool Session::reload_script_levels(std::string& error) {
     once.reset();
     if (!kept.empty()) boot_log(runtime_.data_root, "script levels kept:" + kept);
     if (levels.empty()) return true;
-    // One collection for the whole batch, as in the original.
-    auto groups = unload_groups();
-    groups.push_back(levels);
-    streaming->set_unload_groups(std::move(groups));
     reloading_scripts_ = true;
     const bool dropped = drop_levels(levels, error, true);
     reloading_scripts_ = false;
-    streaming->set_unload_groups(unload_groups());
     if (!dropped) return false;
     const auto unloaded = unload.finish();
     ArrivalTick load;
@@ -1817,6 +1828,7 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
         error = "Unsupported story checkpoint levels";
         return false;
     }
+    streaming->settle_for_restore();
     Levels outgoing;
     for (const auto& level : chapter_->sublevels)
         if (!contains(expected, level) && streaming->level_loaded(level)) outgoing.push_back(level);

@@ -24,15 +24,18 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 59)
+## Optimisations (`perf`, 65)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A level that returns is not read twice to prove it did not change](perf-respawn-source-dates.md) | engine | host-proven | After a death the console stood still for 25.4 s, and for 20.3 s after the next one. |
+| [Append whole object names before folding path keys](perf-bulk-path-folding.md) | engine | host-proven | Path construction accounted for most export registration instructions on a streamed arrival. |
 | [Bind Kismet fields once and scan outputs only after a write](perf-kismet-output-scan.md) | engine | host-proven | Kismet has almost nothing to do on most ticks, yet it was the largest user of name lookups: 2,906,177 calls of `find_prop` out of 3,402,517 over 900 ticks of Alice L1, 2,093,772 of them in Matinee (`docs/TICK_COST.md`). |
 | [Bind particle fields once and never create names while looking up](perf-particle-bindings.md) | engine | host-proven | The particle clock runs for each component on each tick, and spent its time searching fields by name and sorting. |
+| [Cache fields needing destruction for the duration of a collection](perf-gc-owning-fields.md) | engine | host-proven | Collection repeatedly tests the entire class layout while freeing thousands of departing instances. |
 | [Cache function resolution per class, state and call site](perf-vm-call-caches.md) | engine | host-proven | Every virtual script call and every event searched its function by name through the state, its parents, then the class and its parents. |
 | [Check cooked files against samples of the source, not the whole source](perf-sampled-source-identity.md) | engine | host-proven | At boot the console hashed 328,815,694 bytes of packages, only to prove that the collision files were cooked from them. |
+| [Clear references to a leaving zone from a list of holders](perf-departure-holders.md) | engine | host-proven | On the console the unload before the arrival in E3 stops the game thread for 802 ms, 717 ms of them in the collection (686 ms in the linker). |
 | [Compose physics bones on demand for projectile traces](perf-projectile-pose.md) | engine | host-proven | On move30, 64 of 920 frames spent over 8 ms more in script on both wave 7 runs. |
 | [Cook the collision of each level offline, as instanced meshes](perf-instanced-level-collision.md) | engine | host-proven | Building the collision world at boot took 305.6 ms for one level and 3,155.7 ms for another on the host (3459acfa). |
 | [Cook the package bytes the parsers read into one blob](perf-package-body-blob.md) | engine | host-proven | Starting a level read the packages with thousands of small card reads: 3,543 reads and 33.61 MB for the nine startup packages of Alice, of which 12.26 MB were really used to create objects (6c35186a, 9c57c685). |
@@ -40,6 +43,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Do the colour grade with a small one-dimensional table](perf-post-lut.md) | engine | vita-measured | The last pass applies the PC colour grade to every pixel of the screen, with 43 shader instructions. |
 | [Draw frame N on another thread while the game computes frame N+1](perf-frame-pipeline.md) | engine | vita-measured | Game tick, skinning, draw submission and the wait for the GPU ran one after the other on one core. |
 | [Evaluate the AnimTree from flat tables and bound fields](perf-animtree-flat-tables.md) | engine | host-proven | The player's AnimTree has 86 sequence nodes, of which about 2.5 are active, and three components tick per frame (`docs/ME_SIM_PERF.md`). |
+| [Find the references to destroyed actors in the holder list](perf-dead-actors-from-holders.md) | engine | host-proven | The [collection of destroyed actors](rule-collect-destroyed-actors.md) read every object, right after the [holder list](perf-departure-holders.md) had made the collection of a level independent of what stays. |
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
 | [Flip each skinned row only when its pose changes](perf-row-skin-streams.md) | engine | vita-measured | Guard weapon caching saved skin work but left the two frame banks receiving the same vertices. |
 | [Give hot property names two ways per set](perf-property-cache-ways.md) | engine | host-proven | Competing spellings evicted names before the next property lookup. |
@@ -51,6 +55,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [List at cook time the native assets that must outlive their package](perf-native-retention.md) | engine | host-proven | Package bytes are freed after loading to save memory, but some assets are decoded later, when gameplay first uses them: animations of enemies to spawn, breakable meshes, terrain. |
 | [Measure retained animation reads and compression separately](perf-animation-retention-timing.md) | engine | host-proven | The startup retention phase includes selecting assets, reading animation bodies, retaining meshes, copying tails and compressing them. |
 | [Measure the whole arrival tick with exclusive streaming timers](perf-streaming-arrival-timing.md) | engine | host-proven | The frame that makes a level visible can take seconds, and a separate stall can occur several frames earlier. |
+| [Merge packed boolean writes and trivial struct copies during instantiation](perf-stream-default-operations.md) | engine | host-proven | Building instances spends a large fraction of a synchronous tick copying class defaults. |
 | [One walk of the class graph for all levels that leave together](perf-detach-shared-walk.md) | engine | host-proven | The script levels that leave after a death stopped the console for 15.4 and 10.2 s. |
 | [Overlap bound mover checks with character capture](perf-snapshot-bindings.md) | engine | vita-measured | After the render join, character capture waited for all mover checks to finish. |
 | [Pack the sounds of a level in one bank and warm it in the background](perf-audio-bank.md) | engine | host-proven | Registering the sounds of a level took 3,795.505 ms on the Vita (direct start, build Q11), and a sound played for the first time stopped the game while its file was read. |
@@ -72,6 +77,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Snapshot the actors a moving pawn can hit, checked by one counter](perf-motion-candidates.md) | engine | host-proven | Each pawn sweep needs the short list of actors that can block it. |
 | [Sort opaque draws by GPU state and skip repeated binds](perf-gxm-state-sort.md) | engine | host-proven | A large scene has thousands of draws, 4,310 in one zone of Mirror's Edge, and each one set its programs, textures and uniforms again. |
 | [Split the static scene in clusters with simpler versions for far away](perf-scene-lod-clusters.md) | engine | host-proven | PC and Xbox levels draw too many triangles and too many separate objects for the Vita: 802,283 triangles in 788 draws for one view of Alice W1. |
+| [Take the paths of a leaving zone out of the index one by one](perf-path-index-removal.md) | engine | host-proven | A level drop spent 12.6 of its 77.9 million instructions in the path index, although most paths stay. |
 | [The encoded sounds of a zone leave with it](perf-release-zone-sounds.md) | engine | host-proven | On the console the encoded sounds took 22.3 MB in the second zone of Flight and 40.4 MB in the sixth, of a heap of 250 MB. |
 | [Unload a group of levels with one garbage collection](perf-level-unload-batch.md) | engine | host-proven | Leaving a zone freezes the game: at build Q12 the unload actions of Mirror's Edge took 2,707.248 ms, of which 1,835.829 ms were garbage collection (`q12-2a9307c/hardware-report.md`). |
 | [Bind navigation fields per search and group walking sweeps](perf-path-fields.md) | engine-in-game-file | vita-measured | One controller can retry a blocked route and walk probe every tick. |
@@ -88,19 +94,22 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 38)
+## Behaviour of the original engine (`rule`, 42)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A BSP triangle may only move by whole repeats of its own texture](rule-bsp-texture-phase.md) | engine | host-proven | In the last corridor of Flight the red band at the foot of the walls was on top, and moved from wall to wall. |
 | [A destroyed actor is freed at the next collection](rule-collect-destroyed-actors.md) | engine | host-proven | A story played from its start to the Avenue lift stopped with `std::bad_alloc`. |
+| [A level leaves without a script call](rule-level-leaves-without-script.md) | engine | host-proven | A level that left called `Destroyed`, `LostChild`, `Detach` and `BaseChange` for each of its placed actors. |
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
 | [A spawned actor belongs to the level of its owner and leaves without a script call](rule-spawn-in-level-of-owner.md) | engine | host-proven | Memory grew with each death and each Continue, until the console refused an allocation in normal play. |
 | [A virtual call through a missing PC receiver still has a return type](rule-pc-none-virtual.md) | engine | host-proven | With the street officer and crowd actions enabled, a full Flight run failed on frame 14758 in TdAimBot.GetTargetViewpointLocation at bytecode offset 102. |
+| [Advance streamed levels after sequence visits](rule-stream-visits.md) | engine | proposed | A group of levels can disappear before the next sequence visit, making a successor run too early. |
 | [Apply PrePivot before actor scale and rotation when placing brushes](rule-brush-prepivot.md) | engine | host-proven | Flight skipped RPA_Lower. |
 | [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md) | engine | host-proven | Actors were started in an order that the original never uses, so an actor could look for another one that was not ready. |
 | [Dispatch callbacks in stable object and activation order](rule-script-order.md) | engine | host-proven | Two runs of the same host executable destroyed different crowd agents first on the same streaming tick. |
 | [Do not trust the stored skip length when a script calls on None](rule-bytecode-none-context.md) | engine | host-proven | After `None.Something`, the interpreter continued in the middle of another instruction. |
+| [Each component works on its own copy of the animation tree](rule-animtree-copy-per-component.md) | engine | host-proven | In Jacknife the unload of `Stormdrain_All-std_Slc_Spt` was refused after the player had used the first valve: "unsafe metadata reference". |
 | [How a Kismet impulse travels, and when delays and nested sequences fire](rule-kismet-impulse-order.md) | engine | host-proven | A prefab sequence fired "NPC Spawned", "NPC Dead" and "tutorial done" at the same moment, and saves did nothing. |
 | [How Matinee reads curves, fires events and gives back actors](rule-matinee-curves-and-events.md) | engine | host-proven | Event keys at time zero fired twice or never, and camera moves drifted from the original. |
 | [How the two games store directional light maps](rule-light-map-encoding.md) | engine | host-proven | Walls in shade received three to six times too much light, while bright walls looked right. |
@@ -115,6 +124,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A trace without the Pawns flag does not see pawns](rule-trace-pawns-flag.md) | engine-in-game-file | host-proven | Flight, the lift button. |
 | [Bake a material graph over the period of its slowest layer](rule-bake-material-graph.md) | engine-in-game-file | host-proven | Walls lost their paint, floors showed stretched blocks, black pipes were white and blue statues were grey. |
 | [Bake each look that a material can take in the game](rule-material-looks.md) | engine-in-game-file | host-proven | Flight, the first lift. |
+| [Compute beams of light per pixel and add them to the decoded frame](rule-light-beams.md) | engine-in-game-file | host-proven | In the corridors and the office of Flight, pale wedges with hard diagonal edges hung in the air beside the lamps and over the doors. |
 | [Draw a lit surface black when no light reached it](rule-surface-without-light.md) | engine-in-game-file | host-proven | The outer walls and roofs of level rooms showed as a bright grey checkerboard, the default texture of the engine. |
 | [Draw every animated actor and pawn, and report the ones that cannot be drawn](rule-list-every-animated-actor.md) | engine-in-game-file | host-proven | Flags, hanging sheets, strip curtains and a sheet of paper were missing on the console, and nothing said so. |
 | [Give a moving mesh the lights of its channels at cook time](rule-moving-mesh-light.md) | engine-in-game-file | host-proven | Doors, lifts, cars and cameras were drawn at full brightness: a white door shone in a dark corridor. |

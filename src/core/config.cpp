@@ -1284,6 +1284,7 @@ void apply_pass(Linker& lk, const ConfigDb& db, bool localized, const std::vecto
 
         std::set<const Property*> applied;
         if (sec) applier.section(*sec, c, props, sec->name, &applied);
+        for (const Property* p : applied) note_store(cdo, p, props + p->offset);
 
         // The superclass's config values this class inherits for everything its
         // own section did not set.
@@ -1297,6 +1298,7 @@ void apply_pass(Linker& lk, const ConfigDb& db, bool localized, const std::vecto
             uint8_t* dst = props + p->offset;
             if (!value_equal(p, dst, kv.second->from)) continue;  // own package default
             value_assign(p, dst, kv.second->to);
+            note_store(cdo, p, dst);
             inherited.insert(p);
             next[p] = kv.second;
         }

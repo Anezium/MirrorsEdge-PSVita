@@ -1345,6 +1345,35 @@ const Package::PreparedTag* Package::prepared_tag(const uint8_t* address) const 
     auto it = prepared_tags_.find(address);
     return it == prepared_tags_.end() ? nullptr : &it->second;
 }
+bool Package::transfer_names(NameTransfer& transfer, unsigned& units) {
+    auto& owner = owner_package_context();
+    const auto& local = name_table();
+    const auto names_end = local.size() + names_.size();
+    const auto imports_end = names_end + imports_.size();
+    const auto end = imports_end + exports_.size();
+    auto fix = [&](Name& name) { name.index = transfer.ids.at(name.index); };
+    if (!transfer.next) transfer.ids.reserve(local.size());
+    while (units && transfer.next < end) {
+        const auto i = transfer.next++;
+        --units;
+        if (i < local.size()) transfer.ids.push_back(owner.names.intern(local.text(uint32_t(i))));
+        else if (i < names_end) fix(names_[i - local.size()]);
+        else if (i < imports_end) {
+            auto& im = imports_[i - names_end];
+            fix(im.class_package);
+            fix(im.class_name);
+            fix(im.name);
+        } else fix(exports_[i - imports_end].name);
+    }
+    if (transfer.next != end) return false;
+    fix(fname_);
+    tag_types_.reset();
+    context_ = &owner;
+    if (file_) file_->use_context(owner);
+    if (blob_) blob_->use_context(owner);
+    return true;
+}
+
 void Package::adopt_prepared() {
     auto& owner = owner_package_context();
     const NameTable& source = name_table();

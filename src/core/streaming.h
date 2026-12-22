@@ -13,10 +13,9 @@
 //     SeqAct_WaitForLevelsVisible are latent until every level they name is
 //     loaded (and visible, for bMakeVisibleAfterLoad), then fire their output.
 //
-// The host and the Vita load the package synchronously on the request frame
-// (Package::load_file, the same linker and tagged-property instantiation as the
-// startup packages); the divergence is logged. Unwanted levels leave the
-// world and are collected at the next pre-actor-tick streaming update.
+// By default loading and collection run at the pre-actor streaming update.
+// A nonzero work allowance enables private preparation and post-actor
+// descriptor visits for story sessions using stock multilevel actions.
 #pragma once
 
 #include <cstdint>
@@ -30,6 +29,7 @@
 #include <vector>
 
 #include "linker.h"
+#include "level_stream_gate.h"
 #include "async_package_loader.h"
 #include "vm.h"
 #include "checkpoint_store.h"
@@ -147,6 +147,22 @@ private:
     std::map<std::string, size_t, AsciiCaseInsensitiveLess> by_name_;
 };
 
+// End-of-world transitions run after this tick's latent action visits.
+class StreamVisits {
+public:
+    using Action = StreamingState::Action;
+    void begin_tick();
+    bool eligible() const { return eligible_; }
+    void consume();
+    void select(std::vector<Action>& plan);
+    bool visit(bool unload, bool ready);
+    unsigned counter() const { return counter_; }
+
+private:
+    bool eligible_ = true;
+    unsigned wait_ = 0, counter_ = 0;
+};
+
 struct StreamingEvent {
     int frame = 0;
     std::string level;    // the streaming level's PackageName
@@ -236,12 +252,23 @@ public:
         std::function<void(const Levels&)> prepare, finish, discard;
     };
     void set_arrival_hooks(ArrivalHooks hooks) { arrivals_ = std::move(hooks); }
-    // Runs once per visit in which a level left, after its collection and
-    // before anything arrives: the game can free what only that level used.
+    // Zero retains the synchronous story transaction, including checkpoint setup.
+    void set_slice_units(unsigned units) { slice_units_ = units; }
+    bool sliced() const { return slice_units_ && arrivals_.prepare && stock_kismet_actions_; }
+    // Bind the display's chapter gate before the first live demand. A host
+    // without scenery uses the same protocol with immediate display readiness.
+    void set_display_gate(LevelStreamGate& gate) { gate_ = &gate; }
+    // Includes private reads, integration and hidden residents until clear.
+    // The display may have speculative requests in the same chapter gate.
+    bool owns_display_ticket(LevelStreamGate::Ticket ticket) const;
+    void set_package_files(const std::map<std::string, std::string>& files);
+    bool visit_stream_action(bool unload, bool ready);
+    // Runs once for the levels that left together, after their collection and
+    // before the next arrival is read: the game can free what only they used.
     void set_unloaded_hook(std::function<void()> hook) { unloaded_ = std::move(hook); }
     bool aborted() const { return aborted_; }
     bool arrivals_idle() const {
-        return !updating_ && !draining_ && !committing_ && tickets_.empty() &&
+        return !slice_ && !updating_ && !draining_ && !committing_ && tickets_.empty() &&
                preloaded_.empty() && !queue_.busy() && callback_requests_.empty();
     }
     // Check an entire Continue before changing even its first request.
@@ -281,6 +308,8 @@ public:
     const std::vector<std::string>& checkpoint_startup_levels() const { return startup_levels_; }
     void end_checkpoint_restore(const std::vector<CheckpointLevelState>& requests);
     void flush_checkpoint();
+    // Discard the previous route's requests before computing a new restore set.
+    void settle_for_restore();
 
     // Volume coverage for one view point, without changing any state: which
     // streaming levels the LevelStreamingVolumes request loaded/visible there,
@@ -300,7 +329,10 @@ public:
 
 private:
     friend class Linker;
-    static bool register_exports(Linker&, std::unique_ptr<Package>, std::vector<Object*>*, std::string*);
+    static bool register_exports(Linker&, std::unique_ptr<Package>, std::vector<Object*>*, std::string*,
+                                 bool may_leave = true);
+    static bool bind_import(Linker&, size_t index, size_t i, bool batch, bool last,
+                            bool& synthesized_function, const Linker* base);
     static bool bind_exports(Linker&, size_t index, bool batch);
     static void link_fields(Linker&, size_t index, bool synthesized_function);
     struct Ticket {
@@ -309,7 +341,24 @@ private:
         std::unique_ptr<Package> package;
     };
     ArrivalHooks arrivals_;
+    unsigned slice_units_ = 0;
+    StreamVisits visits_;
+    struct Slice;
+    std::unique_ptr<Slice> slice_;
+    LevelStreamGate host_gate_;
+    LevelStreamGate* gate_ = &host_gate_;
+    std::map<std::string, std::string, AsciiCaseInsensitiveLess> files_;
+    std::map<size_t, LevelStreamGate::Ticket> resident_;
+    void cancel_slice();
+    void update_slice(std::vector<StreamingState::Action>& actions);
+    void transfer_slice();
+    void track_transfer(bool layouts_changed);
+    void publish_slice(unsigned remaining);
+    void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
+
     std::function<void()> unloaded_;
+    bool level_left_ = false;  // since unloaded_ ran last
+    void settle_departures(bool sliced);
     uint64_t arrival_revision_ = 0;
     std::vector<Ticket> tickets_;
     struct CallbackRequest {
@@ -380,6 +429,7 @@ private:
     };
     void unload_level(size_t index, Collection* batch);
     void publish_unload(size_t index);
+    void clear_member(size_t index);
     void collect(Collection& batch);
     std::vector<std::vector<std::string>> unload_groups_;
     void apply_visibility(size_t index, bool visible);

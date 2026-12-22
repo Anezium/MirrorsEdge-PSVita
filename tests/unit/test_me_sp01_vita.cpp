@@ -23,6 +23,7 @@
 #include "core/audio_runtime.h"
 #include "core/audio_ring.h"
 #include "core/body_blob.h"
+#include "core/departures.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
 #include "core/me_sp01.h"
@@ -782,7 +783,8 @@ TEST(me_flight_lift_arrival_accounting) {
     CHECK(story.active_checkpoint() == "after_intro_flight");
     press_intro_lift_button(session);
     pad.buttons = 0;
-    for (int i = 0; i < 360 && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
+    const int limit = story.streaming->sliced() ? 1500 : 360;
+    for (int i = 0; i < limit && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
     CHECK_EQ(session.target_zone_index(), 2);
     amrtest::trace_arrivals(story);
 
@@ -804,6 +806,26 @@ TEST(me_flight_lift_arrival_accounting) {
             if (prefix == "total_us=") CHECK_EQ(value, sum);
             else sum += value;
         }
+    }
+    if (story.streaming->sliced()) {
+        // Seven departures in descriptor order. The first is hidden on
+        // activation, each clear is one visit later, the successor six later.
+        CHECK(story.changes.size() >= 15);
+        const auto first = std::find_if(story.changes.begin(), story.changes.end(),
+            [](const auto& event) { return event.frame && !event.visible; });
+        if (story.changes.end() - first < 15) throw std::runtime_error("missing lift changes");
+        for (int i = 0; i < 7; ++i) {
+            const auto& hide = first[2*i];
+            const auto& clear = first[2*i + 1];
+            CHECK(hide.loaded && !hide.visible);
+            CHECK(!clear.loaded && !clear.visible);
+            CHECK(clear.package == hide.package);
+            CHECK_EQ(hide.frame, first->frame + 11*i);
+            CHECK_EQ(clear.frame, hide.frame + 1);
+        }
+        CHECK(first[14].frame >= first[13].frame + 6);
+        CHECK(frames.size() >= 15u);
+        return;
     }
     CHECK_EQ(frames.size(), 2u);
     if (frames.size() == 2) {
@@ -954,8 +976,12 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         check_clips();
         if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("office exit f%d\n", w.frame());
         w.set_vec(pawn(), "Location", {3488, 896, 13120});
-        for (int i = 0; i < 120 && !session.pending_zone_swap(); ++i) tick();
+        // Seven hides and seven arrivals alone require 144 frames on
+        // the PC visit grid, before package work or IO can add any wait.
+        const int timeout = story.streaming->sliced() ? 900 : 120;
+        for (int i = 0; i < timeout && !session.pending_zone_swap(); ++i) tick();
         swap(4, 95);
+        if (story.streaming->sliced()) tick(); // observe the load's Finished visit
         amrtest::trace_arrivals(story);
         CHECK(story.active_checkpoint() == "After_Office");
         CHECK(lk.package_detached("Escape_Off_Spt"));
@@ -3115,6 +3141,9 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         settle(30);
         press_intro_lift_button(session);
         settle(360);
+        if (story.streaming->sliced()) {
+            for (int i = 0; i < 1500 && session.active_zone_index() != 2; ++i) settle(1);
+        }
         CHECK_EQ(session.active_zone_index(), 2);
         CHECK(story.active_checkpoint() == "Office");
         for (const auto& step : steps) {
@@ -3128,6 +3157,19 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             else w.kismet()->notify_touch(
                 w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
             settle(step.zone < 4 ? 30 : 300);
+            // Do not trigger the next exchange with the previous one still
+            // pending. Keep the same idle input while the loader catches up.
+            if (story.streaming->sliced()) {
+                // Finished can launch a successor on the next visit. Count
+                // the quiet ticks already spent inside the fixed window.
+                auto settled = [&] {
+                    return story.streaming->level_visible(step.visible) && story.streaming->arrivals_idle() &&
+                           story.streaming->state().plan().empty() && !story.changes.empty() &&
+                           story.changes.back().frame + 2 <= w.frame();
+                };
+                for (int i = 0; i < 1500 && !settled(); ++i) settle(1);
+                CHECK(settled());
+            }
             std::printf("    %s: %zu levels\n", at.c_str(), story.streaming->loaded_levels().size());
             CHECK(story.streaming->level_visible(step.visible));
             if (step.gone) CHECK(story.streaming->level_loaded(step.gone) == (missed && step.volume == 2214));
@@ -3472,6 +3514,49 @@ void at_flight_lift(Run run) {
 
 }  // namespace
 
+TEST(me_flight_continue_during_private_load) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(32);
+        const std::string level = "Escape_St1_Art";
+        CHECK(stream.request(level, true));
+        CHECK(stream.request("Escape_St1_Bac", true));
+        lift.ticks(3);
+        CHECK(!stream.arrivals_idle());
+        std::string error;
+        if (!lift.session.resume_checkpoint("Chase_SoftLanding", error)) throw std::runtime_error(error);
+        CHECK(story.active_checkpoint() == "Chase_SoftLanding");
+        lift.ticks(5);
+        CHECK(stream.arrivals_idle() && !stream.stats().failed);
+        for (const std::string name : {level, std::string("Escape_St1_Bac")}) {
+            CHECK(!stream.level_loaded(name) && !stream.state().wants_loaded(name));
+            CHECK(!story.scene.collision.level(name));
+        }
+    });
+}
+
+TEST(me_flight_death_during_private_load) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(32);
+        const std::string level = "Escape_St1_Art";
+        CHECK(!stream.level_loaded(level));
+        CHECK(stream.request(level, true));
+        lift.ticks(3);
+        CHECK(stream.state().find(level)->pending && !stream.level_visible(level));
+        lift.die();
+        CHECK(!stream.aborted() && !stream.stats().failed);
+        CHECK(lift.pawn() && lift.w.is_live(lift.pawn()));
+        CHECK_EQ(story.scene.collision.level(level) != nullptr, stream.level_loaded(level));
+        CHECK(stream.release_request(level));
+        lift.ticks(15);
+        CHECK(!stream.level_loaded(level) && !stream.state().find(level)->pending);
+        CHECK(!story.scene.collision.level(level));
+    });
+}
+
 // The squad of the lift comes from one-shot events. The PC loads the script
 // levels again after a death, so it comes back each time the player does.
 TEST(me_flight_lift_squad_comes_back_after_a_death) {
@@ -3645,6 +3730,75 @@ TEST(me_flight_spawned_actors_leave_with_their_level) {
     check_no_script_gap(w);
 }
 
+// Actors of a level that use the same animation tree each work on a copy. The
+// tree itself stays in its package for the next level, so it points to no one.
+TEST(me_flight_placed_actors_copy_their_animation_tree) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    const auto* mesh = w.linker().find_class("Engine.SkeletalMeshComponent");
+    const std::set<Object*> actors(w.actors().begin(), w.actors().end());
+    std::vector<Object*> placed;
+    Object* shared = nullptr;
+    for (Object* o : w.linker().objects()) {
+        if (!o || !o->package || !o->is_a(mesh) || !actors.count(o->outer)) continue;
+        placed.push_back(o);
+        if (!shared) shared = w.get_object(o, "AnimTreeTemplate");
+    }
+    CHECK(shared && placed.size() > 1);
+    std::set<Object*> seen;
+    for (Object* o : placed) {
+        // Flight has one such actor. Give the others the same tree.
+        w.set_object(o, "AnimTreeTemplate", shared);
+        auto* tree = animtree_runtime(w, o);
+        CHECK(tree->graph_ready() && w.get_object(o, "Animations") != shared);
+        for (Object* n : tree->nodes()) CHECK(!n->package && n != shared && seen.insert(n).second);
+    }
+    std::printf("    %zu actors, %zu nodes\n", placed.size(), seen.size());
+    for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+    for (Object* n : seen) CHECK(!w.get_object(n->archetype, "SkelComponent"));
+}
+
+// RemoveFromWorld (0x00b85110) tells no script: no Destroyed and LostChild
+// for an actor of the level, no Detach and BaseChange for what stands on it.
+TEST(me_flight_a_level_leaves_without_a_script_call) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    auto& vm = *session.runtime().vm;
+    std::unordered_set<Object*> exports;
+    std::set<const Package*> levels;
+    for (Object* a : w.actors())
+        if (a && a->package && a->package != w.world_info()->package) levels.insert(a->package);
+    for (Object* o : w.linker().objects()) if (o && levels.count(o->package)) exports.insert(o);
+    const auto removed = w.level_unload_candidates(exports);
+    // The level holds an actor with each kind of link that script hears about.
+    size_t actors = 0, based = 0, owned = 0, bodies = 0;
+    for (Object* a : w.actors()) {
+        const bool leaves = removed.count(a);
+        actors += leaves;
+        based += w.get_object(a, "Base") && (leaves || removed.count(w.get_object(a, "Base")));
+        owned += leaves && w.get_object(a, "Owner");
+        const auto* destroyed = leaves ? vm.find_function(a, names().make("Destroyed")) : nullptr;
+        bodies += destroyed && destroyed->outer != w.linker().find_class("Engine.Actor");
+    }
+    std::printf("    %zu actors leave, %zu links to a base, %zu owned, %zu with a Destroyed of their own\n",
+                actors, based, owned, bodies);
+    CHECK(actors && based && owned && bodies);
+    const auto calls = vm.stats().calls;
+    w.remove_level(removed);
+    CHECK_EQ(vm.stats().calls, calls);
+    for (Object* a : w.actors()) CHECK(!removed.count(a) && !removed.count(w.get_object(a, "Base")));
+}
+
 // A destroyed actor goes at the next collection of a level: its references
 // are None in a property, an array and a delegate. A part that something
 // alive still uses keeps it.
@@ -3660,25 +3814,29 @@ TEST(me_flight_destroyed_actors_go_with_the_next_level) {
     const auto team = [&] { return spawn_actor(w, "Engine.TeamInfo"); };
     Object *live = team(), *ended = team(), *used = team(), *user = team();
     // An object of the first class that has such a property.
-    const auto holder = [&](PropKind kind) -> uint8_t* {
+    const auto holder = [&](PropKind kind) -> std::pair<Object*, const Property*> {
         const auto* actor = w.linker().find_class("Engine.Actor");
         for (Object* o : w.linker().objects()) {
             if (!o || o->kind != ObjKind::Class || o->is_a(actor)) continue;
             auto* c = static_cast<Class*>(o);
             for (auto* p : c->all_props)
                 if (p->pk == kind && (kind != PropKind::Array || (prop_inner(p) && prop_inner(p)->pk == PropKind::Object)))
-                    return vm.new_object(c, live, Name{})->props + p->offset;
+                    return {vm.new_object(c, live, Name{}), p};
         }
         throw std::runtime_error("no class with such a property");
     };
     w.set_object(live, "Instigator", ended);
-    auto& list = *reinterpret_cast<ScriptArray*>(holder(PropKind::Array));
+    const auto [array, array_field] = holder(PropKind::Array);
+    auto& list = *reinterpret_cast<ScriptArray*>(array->props + array_field->offset);
     array_resize(list, 2, sizeof(Object*));
     auto** items = static_cast<Object**>(list.data);
     items[0] = ended;
     items[1] = live;
-    auto& callback = *reinterpret_cast<ScriptDelegate*>(holder(PropKind::Delegate));
+    note_store(array, array_field, reinterpret_cast<uint8_t*>(&list));
+    const auto [caller, callback_field] = holder(PropKind::Delegate);
+    auto& callback = *reinterpret_cast<ScriptDelegate*>(caller->props + callback_field->offset);
     callback = {ended, names().make("Reset")};
+    note_store(caller, callback_field, reinterpret_cast<uint8_t*>(&callback));
     Object* part = vm.new_object(used->cls, used, Name{});
     w.set_object(user, "Instigator", part);
     CHECK(w.destroy(ended) && w.destroy(used));

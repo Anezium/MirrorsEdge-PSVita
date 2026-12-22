@@ -23,6 +23,7 @@ namespace {
 struct Row {
     const Struct* type = nullptr;
     uint8_t* data = nullptr;
+    Object* owner = nullptr;  // whose property buffer holds `data`
 
     explicit operator bool() const { return type && data; }
     Property* field(const char* name) const { return type ? type->find_prop(names().make(name)) : nullptr; }
@@ -35,8 +36,10 @@ struct Row {
     }
     void set_object(const char* name, Object* value) const {
         Property* p = field(name);
-        if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component))
+        if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component)) {
             std::memcpy(data + p->offset, &value, sizeof value);
+            note_reference(owner, value);
+        }
     }
     float real(const char* name) const {
         Property* p = field(name);
@@ -85,7 +88,8 @@ struct Row {
         Property* inner = prop_inner(p);
         auto* items = reinterpret_cast<ScriptArray*>(data + p->offset);
         if (!inner || inner->pk != PropKind::Struct || !items->data || index < 0 || index >= items->num) return {};
-        return {prop_struct_type(inner), static_cast<uint8_t*>(items->data) + size_t(index) * prop_element_stride(inner)};
+        return {prop_struct_type(inner), static_cast<uint8_t*>(items->data) + size_t(index) * prop_element_stride(inner),
+                owner};
     }
 };
 
@@ -100,7 +104,8 @@ Row row(World& world, Object* object, const char* name, int32_t index) {
     Property* inner = prop_inner(p);
     auto* items = reinterpret_cast<ScriptArray*>(object->props + p->offset);
     if (!inner || inner->pk != PropKind::Struct || !items->data || index < 0 || index >= items->num) return {};
-    return {prop_struct_type(inner), static_cast<uint8_t*>(items->data) + size_t(index) * prop_element_stride(inner)};
+    return {prop_struct_type(inner), static_cast<uint8_t*>(items->data) + size_t(index) * prop_element_stride(inner),
+            object};
 }
 
 bool object_array_remove(World& world, Object* owner, const char* name, Object* item) {
@@ -119,12 +124,13 @@ void object_array_add(World& world, Object* owner, const char* name, Object* ite
     const int32_t next = items->num;
     array_resize(*items, next + 1, sizeof(Object*));
     static_cast<Object**>(items->data)[next] = item;
+    note_reference(owner, item);
 }
 
 void set_component(World& world, Object* owner, const char* name, Object* component) {
     Property* p = owner && owner->props ? world.prop_of(owner, name) : nullptr;
     if (p && (p->pk == PropKind::Component || p->pk == PropKind::Object))
-        std::memcpy(owner->props + p->offset, &component, sizeof component);
+        store_reference(owner, p->offset, component);
 }
 
 Object* get_component(World& world, Object* owner, const char* name) {
@@ -190,7 +196,7 @@ void set_material_table_slot(const Row& attachment, const char* table, int32_t s
     const auto selection = mesh.element(table, attachment.integer("CurrentAttachmentMeshMaterialIndex", -1));
     auto* materials = selection.array("Materails");
     if (materials && slot >= 0 && slot < materials->num)
-        static_cast<Object**>(materials->data)[slot] = material;
+        note_reference(selection.owner, static_cast<Object**>(materials->data)[slot] = material);
 }
 
 constexpr char kLoopSoundEvent[] = "AliceGame.AliceGameKynapsePawn.ToggleLoopSound";
@@ -316,7 +322,7 @@ void npc_change_material(World& world, Object* pawn, Object* action) {
         const bool has_highlight = highlights && i < highlights->num;
         if (!locked_on || !has_highlight) display(standard);
         else if (auto* snapshot = array_of(world, mesh, "OriginalMaterials"); snapshot && slot < snapshot->num)
-            static_cast<Object**>(snapshot->data)[slot] = standard;
+            note_reference(mesh, static_cast<Object**>(snapshot->data)[slot] = standard);
         if (Object* highlight = entry(highlights, i)) {
             Object* prepared = duplicate(highlight);
             set_material_table_slot(attachment, "LockOnHighlightMaterialArray", slot, prepared);
@@ -820,6 +826,7 @@ bool npc_change_health_material(World& world, Object* pawn, Object* action) {
             auto* previous = entry(overrides,i);
             static_cast<Object**>(snapshot->data)[i] = previous ? previous : entry(defaults,i);
         }
+        remember_references(mesh);
     }
     const auto selected_mesh = attachment.element("ComponentSkeletalMeshArray",
                                                    attachment.integer("CurrentAttachmentMeshComponentIndex",-1));
@@ -829,7 +836,8 @@ bool npc_change_health_material(World& world, Object* pawn, Object* action) {
         const auto* prop = row.field("Materails"); // cooked spelling
         if (!prop || prop->pk != PropKind::Array) return;
         auto& list = *reinterpret_cast<ScriptArray*>(row.data+prop->offset);
-        if (list.data && slot < list.num) static_cast<Object**>(list.data)[slot] = material;
+        if (list.data && slot < list.num)
+            note_reference(row.owner, static_cast<Object**>(list.data)[slot] = material);
     };
     const bool locked = world.get_bool(pawn,"bLockedOn");
     for (int32_t i=0; i<slots->num; ++i) {
@@ -845,7 +853,7 @@ bool npc_change_health_material(World& world, Object* pawn, Object* action) {
         auto* standard = entry(regular,i);
         const bool has_highlight = highlights && i < highlights->num;
         if (!locked || !has_highlight) display(standard);
-        else if (snapshot && slot < snapshot->num) static_cast<Object**>(snapshot->data)[slot]=standard;
+        else if (snapshot && slot < snapshot->num) note_reference(mesh,static_cast<Object**>(snapshot->data)[slot]=standard);
         if (auto* material = entry(highlights,i)) {
             write_table("LockOnHighlightMaterialArray",slot,material);
             if (locked) display(material);

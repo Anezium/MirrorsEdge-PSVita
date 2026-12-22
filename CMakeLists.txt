@@ -473,6 +473,7 @@ else()
     tests/unit/test_detmath.cpp
     tests/unit/test_streaming.cpp tests/unit/test_navigation.cpp
     tests/unit/test_w1_streaming_policy.cpp
+    tests/unit/test_level_stream_gate.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
     tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp
@@ -524,6 +525,9 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_skin_ring_layout.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp tests/unit/test_route.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_reference_stores.cpp)
+  set_source_files_properties(tests/unit/test_reference_stores.cpp PROPERTIES
+    COMPILE_DEFINITIONS AMR_BUILD_DIR="${CMAKE_BINARY_DIR}")
   target_sources(amr_unit_tests PRIVATE tests/unit/test_collision_cook.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_body_blob.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_morph_natives.cpp)

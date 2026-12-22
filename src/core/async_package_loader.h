@@ -19,8 +19,13 @@ public:
     ~AsyncPackageLoader();
     bool prefetch(const std::string& level, bool demand = false);
     Result take(const std::string& level);
+    // The path comes from the owner's staged manifest. Read and decompress
+    // bodies, including fields, without interpreting a class on this thread.
+    bool start_bodies(const std::string& level, const std::string& path);
+    bool poll_bodies(const std::string& level, unsigned& units, Result& result);
     void cancel(const std::string& level);
 private:
+    bool start(const std::string& level, const std::string& path);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

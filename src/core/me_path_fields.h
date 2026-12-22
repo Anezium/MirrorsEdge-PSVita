@@ -44,7 +44,7 @@ struct Field {
     void set_link(World& w, Object* o, Object* value) const {
         if (!prop) return w.set_object(o, name, value);
         if (o->props && (prop->pk == PropKind::Object || prop->pk == PropKind::Component))
-            std::memcpy(o->props + prop->offset, &value, sizeof value);
+            store_reference(o, prop->offset, value);
     }
     void set_flag(World& w, Object* o, bool value) const {
         if (!prop) return w.set_bool(o, name, value);

@@ -1,6 +1,7 @@
 #include "world.h"
 
 #include "audio_runtime.h"
+#include "departures.h"
 #include "kismet.h"
 #include "linker.h"
 #include "player.h"
@@ -23,28 +24,25 @@ namespace amr {
 // 0x011313c0, delegates 0x0113165e), so script never keeps one alive. An
 // owned part that is not an actor is an ordinary object there: a reference to
 // it keeps it, and through Outer also its actor.
+//
+// With the holder list (departures.h) this reads the listed objects only.
+// Without it every object is read.
 World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, const DeadHolder& holder) {
     DeadActors out;
     if (!delete_me_ || !actor_class_ || iterating_me_actors_ || !vm_.at_unload_safe_point()) return out;
 
     // What a destroyed actor owns: every object made by script beneath it.
     // An object of a package stays with its package.
-    std::unordered_map<Object*, Object*> owner;  // null: not beneath a destroyed actor
-    std::vector<Object*> chain;
-    const auto owner_of = [&](Object* o) {
-        Object* actor = nullptr;
-        chain.clear();
-        for (Object* at = o; at && !at->id; at = at->outer) {
-            if (const auto it = owner.find(at); it != owner.end()) { actor = it->second; break; }
-            chain.push_back(at);
-            if (at->is_a(actor_class_) && !is_live(at)) { actor = at; break; }
-        }
-        for (auto* at : chain) owner.emplace(at, actor);
-        return actor;
+    const auto owner_of = [&](const Object* o) -> Object* {
+        for (; o && !o->id; o = o->outer)
+            if (o->is_a(actor_class_) && !is_live(o)) return const_cast<Object*>(o);
+        return nullptr;
     };
+    const bool listed = lk_.lists_dead_actors();
     std::unordered_set<Object*> dead;
     std::unordered_map<Object*, std::vector<Object*>> parts;  // of each destroyed actor, itself included
     vm_.for_each_created([&](Object& o) {
+        if (listed && !(o.lifetime & kMayDie)) return;
         if (auto* actor = owner_of(&o)) {
             dead.insert(&o);
             parts[actor].push_back(&o);
@@ -67,18 +65,15 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
         if (!o || !filter.contains(o)) return;
         if (holder) holder(from, o);
         // The whole tree stays: its parts find each other by name and Outer.
-        Object* actor = owner.at(o);
+        Object* actor = owner_of(o);
         if (!kept.insert(actor).second) return;
         for (auto* part : parts.at(actor)) work.push_back(part);
     };
     ReferenceCleaner layouts;
     const auto clear = [&](Object* to) {
-        Object* actor = owner.at(to);
+        Object* actor = owner_of(to);
         if (to != actor) keep(to);
-        else {
-            const auto it = owner.find(const_cast<Object*>(from));
-            if (it == owner.end() || it->second != actor) { ++out.cleared; return true; }
-        }
+        else if (owner_of(from) != actor) { ++out.cleared; return true; }
         return false;
     };
     const auto scan = [&](Object* o) {
@@ -88,15 +83,30 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
         keep(o->outer);
         vm_.visit_latent_objects(o, keep);
     };
-    for (Object* o : lk_.objects()) {
-        if (!o) continue;
-        scan(o);
-        if (o->kind == ObjKind::ScriptStruct) {
-            auto* type = static_cast<ScriptStruct*>(o);
-            if (!type->defaults.empty()) layouts.clear_if(type, type->defaults.data(), filter, clear);
-        }
+    if (listed) {
+        lk_.for_each_holder([&](Object* o) { if (!dead.count(o)) scan(o); });
+        vm_.visit_latent_owners([&](Object* o) {
+            from = o;
+            if (!dead.count(o)) vm_.visit_latent_objects(o, keep);
+        });
     }
-    vm_.for_each_created([&](Object& o) { if (!dead.count(&o)) scan(&o); });
+    if (!listed || lk_.collector() == Collector::Check) {
+        // Behind the list this finds nothing, or a store that was not reported.
+        const auto walk = [&](Object* o) {
+            const size_t seen = out.cleared + kept.size();
+            scan(o);
+            if (listed && !(o->lifetime & kHolder) && seen != out.cleared + kept.size()) lk_.report_unlisted(o);
+        };
+        for (Object* o : lk_.objects()) {
+            if (!o) continue;
+            walk(o);
+            if (o->kind == ObjKind::ScriptStruct) {
+                auto* type = static_cast<ScriptStruct*>(o);
+                if (!type->defaults.empty()) layouts.clear_if(type, type->defaults.data(), filter, clear);
+            }
+        }
+        vm_.for_each_created([&](Object& o) { if (!dead.count(&o)) walk(&o); });
+    }
     from = nullptr;
     for (auto* o : used) keep(o);
     if (kismet_) kismet_->visit_objects(keep);
