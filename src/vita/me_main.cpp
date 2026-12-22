@@ -56,6 +56,7 @@ struct Experiments {
     bool teleport_full;
     bool fall_frame;
     bool edge_evade;
+    bool scene_blocks;
     bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial;
 } experiments{};
 
@@ -809,15 +810,17 @@ int main() {
         amr::me_fall_step = experiments.fall_frame ? 0.f : 1.f / 60;
         experiments.edge_evade = sceIoGetstat(AMR_VITA_DATA_ROOT "/edge_evade.flag", &mode_stat) == 0;
         amr::me_edge_push_stops_grab = experiments.edge_evade;
+        experiments.scene_blocks = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_blocks.flag", &mode_stat) == 0;
+        if (experiments.scene_blocks) amr::vita::SceneStorage::refuse_heap();
         experiments.tick_all = sceIoGetstat(AMR_VITA_DATA_ROOT "/tick_all.flag", &mode_stat) == 0;
         experiments.skin_copy = sceIoGetstat(AMR_VITA_DATA_ROOT "/skin_copy.flag", &mode_stat) == 0;
         experiments.prop_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/prop_full.flag", &mode_stat) == 0;
         experiments.serial_lanes = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_lanes.flag", &mode_stat) == 0;
         experiments.snapshot_serial = sceIoGetstat(AMR_VITA_DATA_ROOT "/snapshot_serial.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d path_slow=%d teleport_full=%d fall_frame=%d edge_evade=%d\n",
+        std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d path_slow=%d teleport_full=%d fall_frame=%d edge_evade=%d scene_blocks=%d\n",
                      experiments.tick_all, experiments.skin_copy, experiments.prop_full,
                      experiments.serial_lanes, experiments.snapshot_serial, experiments.path_slow, experiments.teleport_full,
-                     experiments.fall_frame, experiments.edge_evade);
+                     experiments.fall_frame, experiments.edge_evade, experiments.scene_blocks);
         std::fflush(file);
         if (sceIoGetstat(AMR_VITA_DATA_ROOT "/quality30.flag", &mode_stat) == 0) {
             profile.perf_mode = amr::MePerfMode::Quality30;
