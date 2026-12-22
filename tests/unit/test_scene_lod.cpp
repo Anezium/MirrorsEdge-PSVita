@@ -126,7 +126,7 @@ TEST(lod_grouping_preserves_triangles_and_splits_u16_ranges){
     for(int i=0;i<2;++i){SceneLodCluster c;c.bounds={{100+float(i)*100,-1,-1},{102+float(i)*100,1,1}};for(int k=0;k<3;++k){c.first[k]=i*3;c.count[k]=3;}l.clusters.push_back(c);}
     std::vector<SceneDraw> source(1),draws;std::vector<uint32_t> indices;std::vector<float> centers;std::vector<int> selection;Camera cam;SceneLodOptions o;
     auto run=[&](){CHECK(scene_lod_plan(l,source,cam,960,960.f/544,0,&selection,&draws,&indices,&centers,nullptr,true,&o));
-        std::vector<uint32_t> exact;for(const auto&d:draws)for(uint32_t j=0;j<d.index_count;++j){auto v=indices[d.first_index+j];if(o.index16)CHECK(v<=65535);exact.push_back(d.first_vertex+v);}CHECK(exact==l.indices);for(float v:centers)CHECK(std::isfinite(v));};
+        SceneArray<uint32_t> exact;for(const auto&d:draws)for(uint32_t j=0;j<d.index_count;++j){auto v=indices[d.first_index+j];if(o.index16)CHECK(v<=65535);exact.push_back(d.first_vertex+v);}CHECK(exact==l.indices);for(float v:centers)CHECK(std::isfinite(v));};
     run();CHECK_EQ(draws.size(),1u);o.merge=false;run();CHECK_EQ(draws.size(),2u);
     o.merge=true;o.index16=true;run();CHECK_EQ(draws.size(),2u);CHECK_EQ(draws[1].first_vertex,70000u);
     o.index16=false;o.merge_extent=50;run();CHECK_EQ(draws.size(),2u);

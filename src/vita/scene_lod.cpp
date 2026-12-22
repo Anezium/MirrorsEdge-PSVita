@@ -43,7 +43,7 @@ bool write_scene_lods(const std::string& path,const std::string& vsc,const Scene
     bool ok=std::fwrite(b.data(),1,b.size(),f)==b.size();ok=std::fclose(f)==0&&ok;return ok||fail(error,"short LOD write");
 }
 bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneData& scene,SceneLods* out,std::string* error,
-                     bool full_verify){
+                     bool full_verify,SceneFallback fallback) try {
     constexpr size_t kReadBytes = 256 * 1024;
     std::vector<char> buffer(kReadBytes); // File closes before its backing buffer.
     struct FileClose { FILE* f=nullptr; ~FileClose(){ if(f) std::fclose(f); } } fc{std::fopen(path.c_str(),"rb")};
@@ -58,7 +58,8 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
     uint64_t bytes;Sha256Digest hash;
     if(std::fread(hdr,1,56,fc.f)!=56||std::memcmp(hdr,"VSL1",4)||u32(hdr+4)!=1||
        (full_verify && (!sha256_file(vsc,&bytes,&hash)||std::memcmp(hdr+8,hash.data(),32))))return fail(error,"sidecar version/source digest mismatch");
-    SceneLods s;s.file_bytes=file_size;size_t at=56;
+    SceneLods s;s.indices=SceneArray<uint32_t>(SceneAllocator<uint32_t>(fallback));
+    s.file_bytes=file_size;size_t at=56;
     uint32_t nl=u32(hdr+40),ng=u32(hdr+44),nc=u32(hdr+48),ni=u32(hdr+52);
     if(nl>4096||ng>scene.indices.size()/3||nc>scene.indices.size()/3||ni>scene.indices.size()*3ull)return fail(error,"sidecar counts exceed source bounds");
     for(uint32_t i=0;i<nl;++i){
@@ -70,7 +71,7 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
         s.levels.push_back(std::move(level));at+=len;
     }
     if(uint64_t(at)+ng*4ull+nc*72ull+ni*4ull!=file_size)return fail(error,"sidecar tables truncated/trailing");
-    auto read_words = [&](std::vector<uint32_t>& words, size_t count) {
+    auto read_words = [&](auto& words, size_t count) {
         words.resize(count);
         for (size_t done = 0; done < count;) {
             const size_t batch = std::min(count - done, kReadBytes / sizeof(uint32_t));
@@ -143,6 +144,9 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
         s.exact_groups.push_back(d.binding_index>=0 || (flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate)));
     }
     *out=std::move(s);return true;
+} catch(const std::bad_alloc&) {
+    SceneStorage::describe_failure(error);
+    return false;
 }
 namespace {
 int choose_projected(const SceneLodCluster& c,const Camera& cam,float focal2,float limit2,int previous) {

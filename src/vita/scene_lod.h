@@ -13,12 +13,12 @@ struct SceneLods {
     std::vector<std::string> levels;
     std::vector<uint32_t> groups; // representative source draw, baked far merge
     std::vector<SceneLodCluster> clusters;
-    std::vector<uint32_t> indices;
+    SceneArray<uint32_t> indices;
     std::vector<uint8_t> exact_groups; // derived at load: bound/blended, keep draw identity
     size_t file_bytes=0;
 };
 bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneData& scene,SceneLods* out,std::string* error,
-                     bool full_verify = true);
+                     bool full_verify = true, SceneFallback fallback = SceneFallback::Block);
 bool write_scene_lods(const std::string& path,const std::string& vsc,const SceneLods& data,std::string* error);
 // Bias is log2 screen error: +1 tolerates twice the projected error.
 struct SceneLodOptions {

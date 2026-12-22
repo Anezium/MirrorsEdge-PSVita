@@ -7,6 +7,7 @@
 #pragma once
 
 #include "core/scene_binding.h"
+#include "vita/scene_storage.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -124,8 +125,8 @@ struct SceneData {
     float bounds_min[3] = {0, 0, 0};
     float bounds_max[3] = {0, 0, 0};
     std::vector<SceneBinding> bindings;
-    std::vector<SceneVertex> vertices;
-    std::vector<uint16_t> indices;
+    SceneArray<SceneVertex> vertices;
+    SceneArray<uint16_t> indices;
     std::vector<SceneDraw> draws;
     std::vector<SceneMaterial> materials;
     std::vector<SceneLightmap> lightmaps;
@@ -143,8 +144,10 @@ struct SceneData {
     size_t lightmapped_draws() const;
 };
 
-// Reads and validates one .vsc file. On failure sets *error and returns false.
-bool load_scene_file(const std::string& path, SceneData* out, std::string* error);
+// Reads and validates one .vsc file. On failure, also when memory is short,
+// sets *error and returns false.
+bool load_scene_file(const std::string& path, SceneData* out, std::string* error,
+                     SceneFallback fallback = SceneFallback::Block);
 
 // Reads only the v3 mover binding table from a .vsc file without allocating
 // vertex or index buffers (avoids peak heap spikes during zone swaps).

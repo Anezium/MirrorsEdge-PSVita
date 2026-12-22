@@ -290,6 +290,9 @@ struct GeometryRead {
         spare = used < _newlib_heap_size_user ? _newlib_heap_size_user - used : 0;
         using amr::vita::ScenePrefetch;
         const bool resume_lods = worker != nullptr;
+        // A kernel block is only for a read without a live renderer.
+        const auto fallback = startup || after_teardown ? amr::vita::SceneFallback::Block
+                                                        : amr::vita::SceneFallback::None;
         const bool whole = startup
             ? ScenePrefetch::fits_startup(spare, mem.size_user, vsc.st_size, vsl.st_size)
             : ScenePrefetch::fits_live(spare, mem.size_user, vsc.st_size, vsl.st_size);
@@ -302,12 +305,13 @@ struct GeometryRead {
         if (!fits) return;
         if (resume_lods) {
             scene_only = false;
-            worker->submit([this] { prepared = geometry.finish_lods(error); });
+            worker->submit([this, fallback] { prepared = geometry.finish_lods(error, fallback); });
         } else {
             worker = std::make_unique<amr::vita::FramePipeline>(true);
             scene_only = !whole;
-            worker->submit([this, path, whole] {
-                prepared = whole ? geometry.prepare(path, error) : geometry.prepare_scene(path, error);
+            worker->submit([this, path, whole, fallback] {
+                prepared = whole ? geometry.prepare(path, error, fallback)
+                                 : geometry.prepare_scene(path, error, fallback);
             });
         }
     } catch (const std::exception& e) {

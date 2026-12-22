@@ -17,7 +17,7 @@ int main(int argc, char** argv) {
     camera.yaw=std::stof(argv[7])*float(M_PI)/180;camera.pitch=std::stof(argv[8])*float(M_PI)/180;
     camera.fov_y=vita::camera_vertical_fov(std::stof(argv[9]),960.f/544.f);
     float matrix[16];vita::camera_view_projection(camera,960.f/544.f,matrix);
-    Scene scene;scene.irradiance=true;scene.indices=data.indices;
+    Scene scene;scene.irradiance=true;scene.indices.assign(data.indices.begin(),data.indices.end());
     auto base=[](std::string s){if(s.size()>5 && s.substr(s.size()-5)==".vtex")s.resize(s.size()-5);return s;};
     for(const auto& n:data.textures)scene.textures.push_back(base(n));
     for(const auto& m:data.materials) {

@@ -40,24 +40,28 @@ public:
                heap_free >= vsc + vsl + 48 * mib;
     }
 
-    bool prepare(const std::string& path, std::string& error) {
-        return prepare_scene(path, error) && finish_lods(error);
+    // Next to a live renderer, pass SceneFallback::None: a read that the heap
+    // cannot hold then fails, and the zone swap loads the scene itself.
+    bool prepare(const std::string& path, std::string& error,
+                 SceneFallback fallback = SceneFallback::Block) {
+        return prepare_scene(path, error, fallback) && finish_lods(error, fallback);
     }
 
-    bool prepare_scene(const std::string& path, std::string& error) {
+    bool prepare_scene(const std::string& path, std::string& error,
+                       SceneFallback fallback = SceneFallback::Block) {
         *this = {};
         const auto start = Clock::now();
-        const bool ok = load_scene_file(path, &scene_, &error);
+        const bool ok = load_scene_file(path, &scene_, &error, fallback);
         vsc_ms = Millis(Clock::now() - start).count();
         if (!ok) return false;
         pending_ = path;
         return true;
     }
 
-    bool finish_lods(std::string& error) {
+    bool finish_lods(std::string& error, SceneFallback fallback = SceneFallback::Block) {
         const auto start = Clock::now();
         if (pending_.empty()) return false;
-        const bool ok = load_scene_lods(pending_ + ".vsl", pending_, scene_, &lods_, &error, false);
+        const bool ok = load_scene_lods(pending_ + ".vsl", pending_, scene_, &lods_, &error, false, fallback);
         vsl_ms = Millis(Clock::now() - start).count();
         if (!ok) {
             pending_.clear();
