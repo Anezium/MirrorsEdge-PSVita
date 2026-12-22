@@ -6581,6 +6581,41 @@ void Kismet::visit_objects(const std::function<void(Object*)>& visit) const {
     matinee_->visit_objects(visit);
 }
 
+// USequence::vf_14C (00e08da0) asks each object of a leaving sequence to clean up. The factories
+// and the team variables then destroy what they spawned, although it lives in the persistent level.
+void Kismet::remove_spawned(const std::unordered_set<Object*>& removed) {
+    auto* factory = lk_.profile() == GameProfile::MirrorsEdge ? lk_.find_class("TdGame.SeqAct_TdActorFactory") : nullptr;
+    if (!factory) return;
+    auto* helicopters = lk_.find_class("TdGame.SeqAct_TdHelicopterFactory");
+    auto* teams = lk_.find_class("TdGame.SeqVar_AITeam");
+    std::vector<Object*> actions;
+    for (auto* sequence : sequences_)
+        if (auto it = objects_of_.find(sequence); it != objects_of_.end())
+            for (auto* op : it->second.objects)
+                if (op && op->cls && removed.count(op) && (op->is_a(factory) || op->is_a(helicopters) || op->is_a(teams)))
+                    actions.push_back(op);
+    const auto take = [&](Object* owner, const char* field) {
+        std::vector<Object*> list;
+        const auto values = apt::property(owner, field);
+        for (int i = 0; i < values.array().num; ++i) list.push_back(values.element(i).object());
+        return list;
+    };
+    for (auto* op : actions) {
+        if (op->is_a(helicopters)) {  // 01259170
+            for (auto* helicopter : take(op, "SpawnedChoppers"))
+                if (world_.is_live(helicopter)) world_.destroy(helicopter);
+            continue;
+        }
+        auto* team = world_.get_object(op, "Team");  // 01254e30, 01254e70
+        if (!world_.is_live(team)) continue;
+        for (auto* bot : take(team, "Members")) {
+            auto* pawn = world_.is_live(bot) ? world_.get_object(bot, "Pawn") : nullptr;
+            if (world_.is_live(pawn)) world_.destroy(pawn);
+        }
+        world_.destroy(team);
+    }
+}
+
 void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
     subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
         return removed.count(cue.source);
@@ -6596,6 +6631,7 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
     };
     for (auto* op : departing(dummy_actions_)) release_dummy(op);
     for (auto* op : departing(crowds_)) kill_agents(op);
+    remove_spawned(removed);
     // Persist only consumed one-shot touches wired straight to a Matinee.
     // Reusable triggers, remote events and unrelated pickup logic reset normally.
     for (auto* ev : events_) {
