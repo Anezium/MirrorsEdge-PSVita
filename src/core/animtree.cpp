@@ -4179,9 +4179,30 @@ void AnimTreeRuntime::clear_trace_weights() {
     impl_->leaves.clear();
 }
 
+// A body starts from the pose of the previous tick (PC 0x00d24b60: nodes and
+// their scripts, then bones, then only the bodies still fixed follow them).
+// Build a deferred pose before the nodes move when this tick can release it:
+// the pawn is already dead, or a clip that calls OnAnimEnd finishes, which is
+// where TdMove_Disarmed kills. A two-step horizon also covers a clip
+// finishing on a rounded step boundary.
+static bool can_release_this_tick(AnimTreeRuntime::Impl* im, float dt) {
+    if (get_int(im->owner, "Health") <= 0) return true;
+    for (const auto& entry : im->tick_order) {
+        const size_t i = size_t(entry.index);
+        if (!im->has_sequence[i]) continue;
+        const auto& fields = *entry.fields;
+        if (read_bool(entry.node, fields.actor_end) && read_bool(entry.node, fields.playing) &&
+            me_time_left(im, entry.index) <= 2.f * dt) return true;
+    }
+    return false;
+}
+
 void AnimTreeRuntime::tick(float dt) {
     if (!init_runtime(impl_)) return;
     post_init_tree(impl_);
+    if (impl_->is_me() && impl_->td_bot && impl_->pose_pending && !impl_->ragdoll &&
+        impl_->component == get_object(impl_->owner, "Mesh3p") && can_release_this_tick(impl_, dt))
+        build_pose(impl_);
     impl_->tick_dt = dt;
     impl_->trace_time += dt;
     ++impl_->frame;
