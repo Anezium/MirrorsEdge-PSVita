@@ -4497,3 +4497,66 @@ TEST(me_flight_restart_does_not_bring_back_a_departing_script_level) {
         CHECK(stream.level_visible("Escape_R1-St1_Spt"));  // still wanted, loaded again
     });
 }
+
+// The next zone is read ahead, before script asks for it. A death or a restart
+// drops that private work and starts it again. The levels that script released
+// at the same moment still leave.
+void interrupt_preparation(bool death, bool ready) {
+    at_flight_lift([&](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(512);
+        std::map<std::string, std::string> files;
+        for (const auto& zone : std::filesystem::directory_iterator(std::getenv("ME_FLIGHT_STAGE")))
+            if (std::filesystem::is_directory(zone.path() / "plain"))
+                for (const auto& file : std::filesystem::directory_iterator(zone.path() / "plain"))
+                    if (file.path().extension() == ".upk") files.emplace(file.path().stem().string(), file.path().string());
+        stream.set_package_files(files);
+        const std::string trigger = "Escape_R1-St1_Spt", target = "Escape_St1_Art";  // only levels without code
+        const std::vector<std::string> leaving{"Escape_R1_Spt", "Escape_R1_LW"};
+        const auto wait = [&](auto done) {
+            for (int i = 0; i < 4000 && !done(); ++i) lift.ticks(1);
+            CHECK(done());
+        };
+        const auto absent = [&] {
+            CHECK(!stream.level_loaded(target) && !stream.state().find(target)->pending);
+            CHECK(!stream.state().wants_loaded(target) && !story.scene.collision.level(target));
+        };
+        CHECK(!stream.level_loaded(target) && stream.level_visible(trigger));
+        CHECK(stream.prepare_after(trigger, target));
+        wait([&] { return ready ? stream.prepared() : stream.preparing(); });
+        if (!ready) lift.ticks(20);
+        auto* victim = lift.pawn();
+        if (death) {
+            CHECK(lift.w.event(victim, "Suicide"));
+            lift.ticks(80);  // the respawn comes about ten ticks later
+        }
+        CHECK(stream.preparing());
+        CHECK_EQ(stream.prepared(), ready);
+        for (const auto& name : leaving) {
+            CHECK(stream.level_visible(name));
+            CHECK(stream.release_request(name));
+        }
+        lift.ticks(1);
+        if (!death) CHECK(story.reload_last_checkpoint());
+        CHECK(stream.arrivals_idle());
+        absent();
+        lift.ticks(200);
+        CHECK(lift.pawn() && lift.pawn() != victim && lift.w.is_live(lift.pawn()));
+        for (const auto& name : leaving) CHECK(!stream.level_loaded(name) && !stream.state().wants_loaded(name));
+        absent();
+        // A level that leaves cancels an unfinished preparation. The arrival
+        // then reads from the start when script asks for it.
+        if (stream.preparing()) wait([&] { return stream.prepared(); });
+        else CHECK(death && !ready);
+        absent();
+        CHECK(stream.request(target, true));
+        wait([&] { return stream.level_visible(target); });
+        CHECK(!stream.preparing() && !stream.aborted() && !stream.stats().failed);
+        CHECK(story.scene.collision.level(target) != nullptr);
+    });
+}
+TEST(me_flight_death_before_the_preparation_is_ready) { interrupt_preparation(true, false); }
+TEST(me_flight_death_after_the_preparation_is_ready) { interrupt_preparation(true, true); }
+TEST(me_flight_restart_before_the_preparation_is_ready) { interrupt_preparation(false, false); }
+TEST(me_flight_restart_after_the_preparation_is_ready) { interrupt_preparation(false, true); }
