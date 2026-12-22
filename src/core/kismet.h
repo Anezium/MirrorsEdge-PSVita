@@ -303,6 +303,7 @@ private:
     void crowd_start(Object* op);
     bool crowd_update(Object* op, int input, float dt);
     void kill_agents(Object* op);
+    void remove_spawned(const std::unordered_set<Object*>& removed);
     void activate_dummy(Object* op);
     void release_dummy(Object* op);
     void own_streamed_actor(Object* op, Object* actor);

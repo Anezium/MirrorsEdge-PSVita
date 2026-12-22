@@ -2650,6 +2650,46 @@ TEST(me_sp01_kismet_ai_flight_helicopter_flies_its_air_route) {
     });
 }
 
+// The PC recordings of this chapter: every bot of a level is gone on the tick before that level is.
+TEST(me_sp01_kismet_ai_flight_level_takes_its_helicopter_and_bots) {
+    flight_world(4, [](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        const char* level = "Escape_R1_Spt";
+        CHECK(w.kismet()->send_remote(names().make("Heli_Spawn"), game.pawn));
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        Object* heli = nullptr;
+        for (int i = 0; i < 150 && !heli; ++i) {
+            CHECK(session.tick(pad));
+            heli = w.get_object(flight_export(w, level, 11363), "ObjValue");
+        }
+        const auto alive = [&](const char* type) {
+            auto* cls = w.linker().find_class(type);
+            size_t at = 0;
+            int count = 0;
+            while (auto* actor = cls ? w.next_actor_of_class(cls, &at) : nullptr) count += w.is_live(actor);
+            return count;
+        };
+        CHECK(w.is_live(heli));
+        CHECK_EQ(alive("TdGame.TdVehicle_Helicopter"), 1);
+        CHECK_EQ(alive("TdSpContent.TdBotPawn_SupportHelicopterGunner"), 2);
+        const int brains = alive("TdGame.TdAIController"), teams = alive("TdGame.AITeam");
+        std::printf("    %d controllers, %d teams\n", brains, teams);
+        CHECK(brains >= 2 && teams >= 1);
+
+        auto& stream = *session.streaming;
+        CHECK(stream.release_request(level));
+        for (int i = 0; i < 300 && stream.level_loaded(level); ++i) CHECK(session.tick(pad));
+        CHECK(!stream.level_loaded(level));
+        CHECK_EQ(alive("TdGame.TdVehicle_Helicopter"), 0);
+        CHECK_EQ(alive("TdGame.TdBotPawn"), 0);
+        CHECK_EQ(alive("TdGame.TdAIController"), 0);
+        CHECK_EQ(alive("TdGame.AITeam"), 0);
+        CHECK(w.is_live(game.pawn));
+        for (int i = 0; i < 30; ++i) CHECK(session.tick(pad));
+    });
+}
+
 TEST(me_sp01_kismet_ai_flight_chase) {
     flight_world(4, [](sp01::Session& session, const GameStartup& game) {
         auto& w = session.scene.world;
