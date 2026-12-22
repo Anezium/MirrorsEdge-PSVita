@@ -894,7 +894,7 @@ else()
   add_executable(me_image_check tools/me_image_check.cpp src/vita/scene_file.cpp)
   target_link_libraries(me_image_check PRIVATE amr_core)
   target_sources(amr_unit_tests PRIVATE src/vita/texture_pack.cpp tests/unit/test_me_texture_pack.cpp)
-  target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
+  target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_image_check.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
     tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp

@@ -110,6 +110,7 @@ private:
     std::vector<std::unique_ptr<Chunk>> chunks_;
     std::vector<Chunk*> visible_;
     std::vector<unsigned> refs_, fresh_;
+    std::vector<uint8_t> failed_;  // predictions not to read again until they are demanded or dropped
     std::vector<uint8_t*> texture_dst_;
     std::map<std::string, unsigned> by_name_;
     size_t generation_ = 0, reads_ = 0;
@@ -124,6 +125,7 @@ private:
     bool start(unsigned i, std::string& why);
     bool join(bool cancel, std::string& why);
     void remove(unsigned i);
+    bool share_memory(unsigned a, unsigned b) const;
     void work();
     bool load(Chunk& chunk);
 };

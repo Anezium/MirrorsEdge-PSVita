@@ -1,0 +1,209 @@
+// Faults that need no game data: the pack is made here, with one triangle in each level.
+#include "core/cache_hash.h"
+#include "vita/level_resident.h"
+#include "test.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <thread>
+
+namespace {
+using namespace amr::vita;
+using namespace amr::vita::levels;
+namespace fs = std::filesystem;
+using Names = Resident::Names;
+
+struct Heap : Allocator {
+    bool take(Block& b) override { b.base = new uint8_t[b.reserved()]; return true; }
+    void give(Block& b) override { delete[] b.base; }
+};
+
+// Two levels of the same slot share every range, as two zones that never meet do in a real pack.
+struct Made { const char* name; int slot; uint32_t vertices; };
+constexpr uint32_t small = 192, large = 192*160*1024;  // 30 MB: still being read when the next frame comes
+
+struct Pack {
+    fs::path path;
+    std::vector<uint32_t> ends;  // end of each level in the file, in the order given
+
+    explicit Pack(const std::vector<Made>& levels) {
+        static unsigned serial = 0;
+        path = fs::temp_directory_path() / ("levels-" + std::to_string(serial++) + "-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".vlp");
+        SceneDraw draw{};
+        draw.vertex_count = draw.index_count = 3;
+        draw.binding_index = draw.material_index = draw.lightmap_index = -1;
+        const float center[3]{};
+        const uint32_t counts[4]{1, 0, 0, 0};
+        std::string meta(reinterpret_cast<const char*>(counts), sizeof counts);
+        meta.append(reinterpret_cast<const char*>(&draw), sizeof draw);
+        meta.append(reinterpret_cast<const char*>(center), sizeof center);
+        SceneLodCluster cluster{};
+        for (auto& n : cluster.count) n = 3;
+        const uint32_t group = 0, words[3]{0, 1, 2};
+        std::string lod(reinterpret_cast<const char*>(&group), sizeof group);
+        lod.append(reinterpret_cast<const char*>(&cluster), sizeof cluster);
+        lod.append(reinterpret_cast<const char*>(words), sizeof words);
+        lod.push_back(0);
+
+        Directory d;
+        uint32_t slot_bytes = 0, at = uint32_t(sizeof(Header) + levels.size()*sizeof(Level));
+        int slots = 0;
+        for (const auto& m : levels) {
+            slot_bytes = std::max(slot_bytes, m.vertices);
+            slots = std::max(slots, m.slot+1);
+        }
+        for (const auto& m : levels) {
+            Level l;
+            std::strncpy(l.name, m.name, sizeof l.name - 1);
+            if (m.vertices) {
+                const auto place = [&](uint32_t start, size_t bytes) {
+                    const Span s{start, uint32_t(bytes), at};
+                    at += uint32_t(bytes);
+                    return s;
+                };
+                l.metadata = place(0, meta.size());
+                l.lod = place(m.slot*128, lod.size());
+                l.vertices = place(m.slot*slot_bytes, m.vertices);
+                l.indices = {uint32_t(m.slot*16), 6, 0};
+                l.groups = l.clusters = 1;
+                l.words = 3;
+                amr::CacheHash hash;
+                hash.update(meta.data(), meta.size());
+                hash.update(lod.data(), lod.size());
+                l.checksum = hash.digest();
+            }
+            ends.push_back(at);
+            d.levels.push_back(l);
+        }
+        d.header.capacity[Vertex] = slots*slot_bytes;
+        d.header.capacity[Index] = slots*16;
+        d.header.capacity[Lod] = slots*128;
+        d.header.levels = uint32_t(levels.size());
+        d.header.bytes = at;
+        d.header.checksum = d.checksum();
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(&d.header), sizeof d.header);
+        out.write(reinterpret_cast<const char*>(d.levels.data()), d.levels.size()*sizeof(Level));
+        for (const auto& l : d.levels) {
+            if (!l.vertices.bytes) continue;
+            out.seekp(l.metadata.file);
+            out << meta << lod;
+        }
+        out.close();
+        fs::resize_file(path, at);
+    }
+    ~Pack() { std::error_code ignored; fs::remove(path, ignored); }
+};
+
+struct Display {
+    Heap heap;
+    Resident resident{heap};
+    std::string why;
+    size_t fences = 0;
+
+    explicit Display(const Pack& pack) {
+        SceneLodOptions o;
+        o.enabled = o.index16 = o.index_cdram = true;
+        if (!resident.open(pack.path.string(), 4*MiB, false, o, nullptr, why)) throw std::runtime_error(why);
+    }
+    bool update(const Names& visible, const Names& ahead) {
+        return resident.update(visible, ahead, [this] { ++fences; }, why);
+    }
+    // One frame after another until no prediction is left, as scene_app does.
+    bool settle(const Names& visible, const Names& ahead) {
+        if (!update(visible, ahead)) return false;
+        while (resident.pending()) {
+            while (!resident.completed()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!update(visible, ahead)) return false;
+        }
+        return true;
+    }
+    Names drawn() const {
+        Names names;
+        for (const auto* c : resident.visible()) names.push_back(resident.directory().levels[c->level].name);
+        return names;
+    }
+};
+
+// The next zone is only a guess. A card error, or a file handle lost while the console sleeps,
+// must not stop a game that still has everything it draws.
+TEST(level_resident_a_failed_prediction_keeps_the_game) {
+    Pack pack({{"Here", 0, small}, {"Next", 1, small}});
+    Display d(pack);
+    const auto whole = pack.path.string() + ".whole";
+    fs::copy_file(pack.path, whole);
+    fs::resize_file(pack.path, pack.ends[0]);
+    CHECK(d.settle({"Here"}, {"Next"}));
+    CHECK(d.drawn() == Names{"Here"});
+    // Not one more read in each frame: the card is slow when it fails.
+    for (int frame = 0; frame < 5; ++frame) CHECK(d.settle({"Here"}, {"Next"}));
+    CHECK_EQ(d.resident.reads(), 2u);
+    CHECK_EQ(d.resident.gate().entries().size(), 1u);
+    // The level itself is asked for: this read has to be tried again.
+    fs::rename(whole, pack.path);
+    CHECK(d.settle({"Here", "Next"}, {}));
+    CHECK((d.drawn() == Names{"Here", "Next"}));
+}
+
+TEST(level_resident_a_required_read_still_fails_closed) {
+    Pack pack({{"Here", 0, small}, {"Next", 1, small}});
+    Display d(pack);
+    fs::resize_file(pack.path, pack.ends[0]);
+    CHECK(d.settle({"Here"}, {"Next"}));
+    CHECK(!d.update({"Here", "Next"}, {}));
+    CHECK(d.why.find("Next") != std::string::npos);
+    CHECK_EQ(d.resident.reads(), 3u);
+    CHECK(d.drawn().empty());
+}
+
+TEST(level_resident_a_failed_read_promoted_to_demand_retries_once) {
+    Pack pack({{"Here", 0, small}, {"Next", 1, small}});
+    Display d(pack);
+    const auto whole = pack.path.string() + ".whole";
+    fs::copy_file(pack.path, whole);
+    fs::resize_file(pack.path, pack.ends[0]);
+    CHECK(d.update({"Here"}, {"Next"}));
+    while (!d.resident.completed()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    fs::rename(whole, pack.path);
+    CHECK(d.update({"Here", "Next"}, {}));
+    CHECK_EQ(d.resident.reads(), 3u);
+    CHECK((d.drawn() == Names{"Here", "Next"}));
+}
+
+// The route guess can be wrong or late, for instance when a trigger was missed. What the game
+// shows now must always get the memory of what it might show later.
+TEST(level_resident_demand_takes_the_place_of_a_prediction) {
+    Pack pack({{"Here", 0, small}, {"Guess", 1, small}, {"Real", 1, small}});
+    Display d(pack);
+    CHECK(d.settle({"Here"}, {"Guess"}));
+    CHECK(d.settle({"Here", "Real"}, {"Guess"}));
+    CHECK((d.drawn() == Names{"Here", "Real"}));
+    // The guess waits until the place is free again, then comes back.
+    CHECK(d.settle({"Here"}, {"Guess"}));
+    CHECK(d.settle({"Here", "Guess"}, {}));
+    CHECK((d.drawn() == Names{"Here", "Guess"}));
+    // A level that the game hides, but keeps loaded, is no better than a guess.
+    CHECK(d.settle({"Real"}, {"Guess"}));
+    CHECK(d.drawn() == Names{"Real"});
+}
+
+// Kismet moves levels one after another. A level that is hidden, or one without scenery, needs no
+// read: the bytes already in flight must not start again from the first byte.
+TEST(level_resident_a_change_without_a_read_keeps_the_prediction) {
+    Pack pack({{"Here", 0, small}, {"Script", 0, 0}, {"Next", 1, large}});
+    Display d(pack);
+    CHECK(d.settle({"Here"}, {}));
+    CHECK(d.update({"Here"}, {"Next"}));
+    CHECK(d.update({"Here", "Script"}, {"Next"}));
+    CHECK(d.update({"Script"}, {"Here", "Next"}));
+    CHECK(d.update({"Here"}, {"Next"}));
+    CHECK(d.settle({"Here"}, {"Next"}));
+    CHECK_EQ(d.resident.reads(), 2u);
+    CHECK(d.settle({"Here", "Next"}, {}));
+    CHECK_EQ(d.resident.reads(), 2u);
+}
+} // namespace

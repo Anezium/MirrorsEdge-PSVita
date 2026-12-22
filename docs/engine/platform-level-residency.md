@@ -4,7 +4,7 @@ kind: platform
 scope: engine
 status: host-proven
 commits: [4cfd54b0, 09688499, 2293c895, eb8bc3e3]
-files: [src/vita/level_pack.h, src/vita/level_resident.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tools/me_stream_pack.cpp, tests/unit/test_level_resident.cpp]
+files: [src/vita/level_pack.h, src/vita/level_resident.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tools/me_stream_pack.cpp, tests/unit/test_level_resident.cpp, tests/unit/test_level_resident_faults.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -34,7 +34,7 @@ alongside the level pools. A cold restore still reads the zone binding table for
 A prediction cannot show a level. The owner samples committed loaded and visible flags after the
 render thread joins, cancels superseded reads and waits for required ones. It publishes only
 complete tickets after both payloads are ready. The last GPU use retires before a visible range is
-released or reused. A read or mapping failure stops the frame before submission. A Continue drains
+released or reused. A failed required read or mapping stops submission. A Continue drains
 the previous renderer and reader before opening its replacement. No third zone is prefetched.
 
 The [zone fallback](platform-fragmented-heap.md) can occupy all 26 MiB of contiguous RAM
@@ -44,7 +44,18 @@ after the prefetch join. The published memory line must report zero zone blocks.
 paths have mutually exclusive peaks. Combining the observed 26 MiB with the modeled
 25 MiB below would require 51 MiB and cannot work.
 
+A failed prediction used to end the game. Drop its claims and log the failure once until the
+prediction changes or the level is required. Retry on demand. A conflicting prediction or
+hidden level can also own a requested slot. After the fence, retry a failed claim after releasing
+only conflicting hidden owners. Shared texture IDs keep their references. A visibility change
+that needs no geometry read leaves the worker running.
+
 ## Proof
+The generated packs in test_level_resident_faults exercise truncated reads, aliases and
+visibility-only changes. All three regressions failed on bd482e6d. The fixed path must keep
+drawing the current level, avoid repeated I/O, retry the required level and reject an incomplete
+required read. A hidden owner must yield its slot and remain eligible for a later prediction.
+
 With the original Flight stage retained, create a new pack in a writable build directory.
 
 ```sh

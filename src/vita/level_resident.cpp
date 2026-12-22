@@ -210,6 +210,7 @@ bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights
         return false;
     }
     chunks_.resize(dir_.levels.size());
+    failed_.resize(dir_.levels.size());
     refs_.resize(dir_.images.size());
     for (unsigned i = 0; i < chunks_.size(); ++i) by_name_[dir_.levels[i].name] = i;
     for (const auto& image : dir_.images)
@@ -372,11 +373,26 @@ void Resident::remove(unsigned i) {
     }
 }
 
+bool Resident::share_memory(unsigned a, unsigned b) const {
+    const auto meet = [](Span x, Span y) { return x.start < y.end() && y.start < x.end(); };
+    const auto &l = dir_.levels[a], &r = dir_.levels[b];
+    if (!l.vertices.bytes || !r.vertices.bytes) return false;
+    if (meet(l.vertices, r.vertices) || meet(l.indices, r.indices) || meet(l.lod, r.lod)) return true;
+    for (unsigned i = 0; i < l.count; ++i)
+        for (unsigned j = 0; j < r.count; ++j) {
+            const auto m = dir_.refs[l.first+i], n = dir_.refs[r.first+j];
+            const auto &x = dir_.images[m], &y = dir_.images[n];
+            if (m != n && !x.light == !y.light && meet(x.span, y.span)) return true;
+        }
+    return false;
+}
+
 void Resident::clear(const Retire& retire) {
     std::string ignored;
     join(true, ignored);
     if (!visible_.empty()) retire();
     visible_.clear();
+    std::fill(failed_.begin(), failed_.end(), false);
     for (unsigned i = 0; i < chunks_.size(); ++i) if (chunks_[i]) remove(i);
     ++generation_;
 }
@@ -392,18 +408,29 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         if (it == by_name_.end()) { why = "unknown display level " + key; return false; }
         wanted[it->second] = 2;
     }
-    bool changing = false;
-    for (unsigned i = 0; i < wanted.size(); ++i)
+    bool changing = false, demand = false;
+    for (unsigned i = 0; i < wanted.size(); ++i) {
         if ((wanted[i] == 2) != bool(chunks_[i] && chunks_[i]->visible)) changing = true;
-    if (job_ && (!wanted[job_->level] || changing || done_.load())) {
-        const bool cancel = !wanted[job_->level] || (changing && wanted[job_->level] == 1 && !done_.load());
-        if (!join(cancel, why)) return false;
+        if (wanted[i] == 2 && !chunks_[i] && dir_.levels[i].vertices.bytes) demand = true;
+    }
+    // A visibility change alone does not need the reader.
+    if (job_ && (wanted[job_->level] != 1 || demand || done_.load())) {
+        const unsigned level = job_->level;
+        const bool cancel = !wanted[level] || (wanted[level] == 1 && !done_.load());
+        if (!join(cancel, why)) {
+            // The read began as a prediction. If it became visible while
+            // in flight, the required loop below gets one fresh attempt.
+            failed_[level] = wanted[level] == 1;
+            if (log_) log_(("stream_prediction_failed " + why).c_str());
+            why.clear();
+        }
     }
     if (changing) {
         retire();
         visible_.clear();
     }
     for (unsigned i = 0; i < wanted.size(); ++i) {
+        if (wanted[i] != 1) failed_[i] = false;
         if (!chunks_[i]) continue;
         if (!wanted[i]) remove(i);
         else if (wanted[i] == 1) chunks_[i]->visible = false;
@@ -411,7 +438,20 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
     if (changing) {
         for (unsigned i = 0; i < wanted.size(); ++i) {
             if (wanted[i] != 2 || chunks_[i]) continue;
-            if (!start(i, why) || !join(false, why)) return false;
+            if (!start(i, why)) {
+                // Check texture aliases only on a failed claim. The previous
+                // frame has retired, so a hidden owner can relinquish its slot.
+                bool released = false;
+                for (unsigned j = 0; j < wanted.size(); ++j) {
+                    if (wanted[j] != 1 || !chunks_[j] || !share_memory(i, j)) continue;
+                    remove(j);
+                    released = true;
+                }
+                if (!released || !start(i, why)) return false;
+                why.clear();
+            }
+            // Script-only levels finish in start(). Leave an unrelated read alone.
+            if (job_ && job_->level == i && !join(false, why)) return false;
         }
         for (unsigned i = 0; i < wanted.size(); ++i) {
             if (wanted[i] != 2) continue;
@@ -431,9 +471,8 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
     }
     if (!job_) {
         for (unsigned i = 0; i < wanted.size(); ++i) {
-            if (wanted[i] != 1 || chunks_[i]) continue;
-            // Demand always wins. A conflicting prediction can wait until
-            // the old GPU frame retires; it must never evict a visible span.
+            if (wanted[i] != 1 || chunks_[i] || failed_[i]) continue;
+            // A prediction that conflicts waits. It must never evict a visible span.
             std::string deferred;
             if (!start(i, deferred)) continue;
             if (job_) break;
