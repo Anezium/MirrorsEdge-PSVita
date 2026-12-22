@@ -873,7 +873,20 @@ TEST(me_scene_stair_diffuse_matches_across_prologue_zones) {
             return;
         }
         bool steps = false, brick = false, concrete = false;
+        // A surface without a light map has its own slot. The vertex-light shader multiplies the
+        // encoded texture, so the cook bakes the tint into the image and leaves the slot untinted.
+        int red_ceiling = -1;
+        for (const auto& m : scene.materials)
+            if (m.name == "i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01_Red" && !(m.flags & kMaterialVertexLight))
+                red_ceiling = m.texture_index;
         for (const auto& m : scene.materials) {
+            if ((m.flags & kMaterialVertexLight) && m.name.rfind("i_Maintenance.BSPMaterials.", 0) == 0) {
+                CHECK(m.texture_index >= 0);
+                for (int k = 0; k < 3; ++k) CHECK_EQ(m.base_color(k, true), 1.f);
+                if (m.name == "i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01_Red")
+                    CHECK_EQ(m.texture_index, red_ceiling);
+                continue;
+            }
             if (m.name == "i_Maintenance.MaintenanceStair_01.M_MaintenanceStair_01") {
                 CHECK(m.texture_index >= 0);
                 for (int k = 0; k < 3; ++k) CHECK_EQ(m.base_color(k, true), 1.5f);

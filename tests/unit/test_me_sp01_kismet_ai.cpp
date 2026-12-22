@@ -26,6 +26,7 @@
 #include "core/particle_source.h"
 #include "core/skelmesh.h"
 #include "test.h"
+#include "vita/me_sp01_vita.h"
 
 using namespace amr;
 
@@ -2406,21 +2407,36 @@ TEST(me_sp01_bot_walk_refreshes_actor_blockers) {
         auto* start = w.linker().find("Edge_Pt2_Spt.TheWorld.PersistentLevel.PathNode_232");
         if (!start) throw std::runtime_error("missing patrol walk start");
 
-        // The player cylinder is an actor blocker. Moving it leaves the
-        // level geometry and both endpoints of this walk unchanged.
+        // The walk traces with 0x1020de: Others without Pawns. A plain actor
+        // stops it, a pawn only when it is stationary (PC 0x00f2e070).
         const auto from = w.get_vec(start, "Location");
         const Vec3 goal{from.x + 200.f, from.y, from.z};
         w.set_vec(pawn, "Velocity", {});
         w.set_vec(pawn, "Location", from);
-        w.set_bool(player, "bCollideActors", true);
-        w.set_bool(player, "bBlockActors", true);
-        auto* component = w.get_object(player, "CollisionComponent");
-        w.set_bool(component, "CollideActors", true);
-        w.set_bool(component, "BlockActors", true);
-        w.set_bool(component, "BlockNonZeroExtent", true);
         const auto home = w.get_vec(player, "Location");
+        const Vec3 on_the_way{from.x + 100.f, from.y, from.z};
+        std::string why;
+        auto* crate = w.spawn(w.linker().find_class("TdGame.TdPickup"), nullptr, {}, home, {}, nullptr, &why);
+        if (!crate) throw std::runtime_error("no plain blocker: " + why);
+        for (auto* actor : {player, crate}) {
+            w.set_bool(actor, "bCollideActors", true);
+            w.set_bool(actor, "bBlockActors", true);
+            auto* component = w.get_object(actor, "CollisionComponent");
+            w.set_bool(component, "CollideActors", true);
+            w.set_bool(component, "BlockActors", true);
+            w.set_bool(component, "BlockNonZeroExtent", true);
+        }
+        CHECK(!w.get_bool(player, "bStationary"));
+
         CHECK(me_bot_point_reachable(w, bot, goal));
-        w.set_vec(player, "Location", {from.x + 100.f, from.y, from.z});
+        w.set_vec(crate, "Location", on_the_way);
+        CHECK(!me_bot_point_reachable(w, bot, goal));
+        w.set_vec(crate, "Location", home);
+        CHECK(me_bot_point_reachable(w, bot, goal));
+
+        w.set_vec(player, "Location", on_the_way);
+        CHECK(me_bot_point_reachable(w, bot, goal));
+        w.set_bool(player, "bStationary", true);
         CHECK(!me_bot_point_reachable(w, bot, goal));
         w.set_vec(player, "Location", home);
         CHECK(me_bot_point_reachable(w, bot, goal));
@@ -2608,4 +2624,43 @@ TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
         std::printf("    paths %zu/1500 reach %zu/4500 moved %zu flipped by a mover %zu\n", found, reach,
                     near, changed);
     });
+}
+
+// GOG 41238, Office_AfterCS at 60 Hz. The corridor touch fires at frame
+// 859 and the linked factory runs at 860. Probe the actual cooked brush
+// against the recorded cylinder without moving the pawn or firing the event.
+TEST(me_flight_office_prepivot_trigger_overlaps_retail_touch) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    vita::Sp01VitaSession game;
+    vita::Sp01VitaOptions opt;
+    opt.chapter = "SP01b";
+    opt.root = data;
+    opt.stage = stage;
+    opt.audio_checkpoint = "Office_AfterCS";
+    std::string why;
+    if (!game.boot(opt,why) || !game.start(why) || !game.resume_checkpoint(opt.audio_checkpoint,why))
+        throw std::runtime_error(why);
+    auto& w = game.story().scene.world;
+    Object* event = nullptr;
+    for (auto* e : w.kismet()->events())
+        if (e && e->path() == "Escape_Off_Spt.TheWorld.PersistentLevel.Main_Sequence.AI_Spawners.SeqEvent_TdTouch_2")
+            event = e;
+    CHECK(event);
+    if (!event) return;
+    auto* volume = w.get_object(event,"Originator");
+    CHECK(volume);
+    if (!volume) return;
+    const auto brush = actor_shape(w,volume);
+    ActorShape player;
+    player.kind = ActorShape::Kind::Cylinder;
+    player.location = {8380.75684f,5583.77734f,12381.1504f};
+    player.half_extent = {30,30,88};
+    CHECK(shapes_overlap(brush,player));
+    CHECK(volume_contains_point(w,volume,{8380,5500,12381}));
+    CHECK(volume_line_time(w,volume,{8380,5700,12381},{8380,5400,12381}) < 1.f);
 }

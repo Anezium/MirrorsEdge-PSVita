@@ -412,7 +412,20 @@ TEST(me_sp01_vita_chapter_paths) {
     office.add_level("Escape_Intro-Off_Aud", "", true);
     CHECK_EQ(committed_render_zone(flight, office, 0), 2);
     office.add_level("Escape_Intro", "", true);
-    CHECK_EQ(committed_render_zone(flight, office, 0), 0);
+    CHECK_EQ(committed_render_zone(flight, office, 0), 2);
+    for (const auto& level : flight.zones[0])
+        if (level != flight.persistent && !office.is_loaded(level)) office.add_level(level, level, true);
+    CHECK_EQ(committed_render_zone(flight, office, 0), 0);  // all of the first zone is still there
+
+    // The story loads the music of the avenue on the last roof and keeps it in the plaza. A player who
+    // does not touch trigger 2284 also takes a level of the first roof along.
+    for (const auto& [zone, extra] : {std::pair<int, const char*>{6, "Edge_SL01_Mus"}, {8, "Edge_SL01_Mus"},
+                                      {7, "Escape_Off-R1_Spt"}, {8, "Escape_Off-R1_Spt"}}) {
+        auto late = committed(zone);
+        late.add_level(extra, "", true);
+        CHECK_EQ(committed_render_zone(flight, late, zone - 1), zone);
+        CHECK_EQ(committed_render_zone(flight, late, 4), zone);
+    }
 
     // Any other chapter: every zone is found from every other one, also when a level stays behind.
     const auto& storm = *campaign::chapter_for_id("SP02");
@@ -710,6 +723,28 @@ TEST(me_sp01_vita_flight_office) {
     }
 }
 
+static void press_intro_lift_button(Sp01VitaSession& session) {
+    auto& w = session.story().scene.world;
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    auto bridge = [&](int id) {
+        for (const auto& pkg : w.linker().packages())
+            if (pkg->name() == "Escape_Intro-Off_Spt") return w.linker().resolve(pkg.get(), id);
+        throw std::runtime_error("missing lift package");
+    };
+    auto* pc = w.local_player()->controller();
+    auto* pawn = w.get_object(pc, "Pawn");
+    auto loc = w.get_vec(bridge(2922), "Location");
+    loc.y += 50;
+    loc.z = w.get_vec(bridge(1094), "Location").z + 93.2f;
+    w.set_vec(pawn, "Location", loc);
+    w.set_rot(pawn, "Rotation", {0, -16384, 0});
+    w.set_rot(pc, "Rotation", w.get_rot(pawn, "Rotation"));
+    if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("button f%d\n", w.frame());
+    pad.buttons = MeCross;
+    CHECK(session.tick_pad(pad));
+}
+
 // Replay the same interior button as me_campaign_traverse_30 on the staged
 // adapter so the body blobs and source receipts match the other arrivals.
 TEST(me_flight_lift_arrival_accounting) {
@@ -737,22 +772,7 @@ TEST(me_flight_lift_arrival_accounting) {
     pad.dt = 1.f / 30;
     for (int i = 0; i < 1200 && story.active_checkpoint() == "Start"; ++i) CHECK(session.tick_pad(pad));
     CHECK(story.active_checkpoint() == "after_intro_flight");
-    auto bridge = [&](int id) {
-        for (const auto& pkg : w.linker().packages())
-            if (pkg->name() == "Escape_Intro-Off_Spt") return w.linker().resolve(pkg.get(), id);
-        throw std::runtime_error("missing lift package");
-    };
-    auto* pc = w.local_player()->controller();
-    auto* pawn = w.get_object(pc, "Pawn");
-    auto loc = w.get_vec(bridge(2922), "Location");
-    loc.y += 50;
-    loc.z = w.get_vec(bridge(1094), "Location").z + 93.2f;
-    w.set_vec(pawn, "Location", loc);
-    w.set_rot(pawn, "Rotation", {0, -16384, 0});
-    w.set_rot(pc, "Rotation", w.get_rot(pawn, "Rotation"));
-    if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("button f%d\n", w.frame());
-    pad.buttons = MeCross;
-    CHECK(session.tick_pad(pad));
+    press_intro_lift_button(session);
     pad.buttons = 0;
     for (int i = 0; i < 360 && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
     CHECK_EQ(session.target_zone_index(), 2);
@@ -3081,9 +3101,13 @@ TEST(me_flight_every_checkpoint_lives_a_minute) {
     if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
     for (const auto& point : campaign::chapter_for_id("SP01b")->checkpoints) try {
         if (point.name == "ChaseFlyby" &&
-            !std::filesystem::exists(std::filesystem::path(stage) / "E1" / "zone.levels")) continue;
+            !std::filesystem::exists(std::filesystem::path(stage) / "E1" / "zone.levels")) {
+            std::printf("    ChaseFlyby skipped (E1 absent)\n");
+            continue;
+        }
         Sp01VitaSession session;
         flight_at(session, data, stage, point.name);
+        CHECK_EQ(session.active_zone_index(), int(point.zone));
         HostDisplay display;
         display.open("SP01b");
         if (display.enabled) {
@@ -3118,47 +3142,68 @@ TEST(me_flight_every_checkpoint_lives_a_minute) {
 TEST(me_flight_story_streams_each_zone_from_the_one_before) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_FLIGHT_STAGE");
-    if (!stage) return;
+    if (!stage) { amrtest::skip("set ME_FLIGHT_STAGE for the live zone route"); return; }
     if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
-    std::string at = "After_Office";
-    try {
+    std::string at;
+    for (bool missed : {false, true}) try {
+        at = "after_intro_flight";
         Sp01VitaSession session;
         flight_at(session, data, stage, at);
         auto& story = session.story();
         auto& w = story.scene.world;
         HostDisplay display;
         display.open("SP01b");
+        std::vector<int> swaps;
         auto settle = [&](int ticks) {
             for (int i = 0; i < ticks; ++i) {
+                if (session.pending_zone_swap()) {
+                    swaps.push_back(session.target_zone_index());
+                    std::printf("    %s swap E%d to E%d\n", at.c_str(), session.active_zone_index(), swaps.back());
+                }
                 if (display.enabled) display.frame(session);
                 else take_zone_swap(session, at);
                 idle_tick(session, i);
             }
         };
         if (std::getenv("AMR_TRACE_ARRIVALS")) {
-            std::printf("after office f%d\n", w.frame());
+            std::printf("after intro f%d\n", w.frame());
             story.set_action_observer([&](Object* node, int pin) { amrtest::trace_action(w, node, pin); });
         }
         // Persistent volumes and the elevator event, docs/ME_SP01.md.
-        const struct { int volume; const char* event; const char* visible; const char* gone; } steps[] = {
-            {2284, nullptr, "Escape_Off-R1_Spt", nullptr},
-            {2214, nullptr, "Escape_R1-R2_Slc", "Escape_Off-R1_Spt"},
-            {0, "Avenue_Stream_Event", "Escape_St1", "Escape_R1"},
-            {2216, nullptr, "Escape_Plaza", "Escape_St1"},
+        const struct { int volume; const char* event; const char* visible; const char* gone; int zone; } steps[] = {
+            {0, "Office_Checkpoint_Event", "Escape_Off-R1_Spt", "Escape_Off_CS", 3},
+            {2210, nullptr, "Escape_R1", "Escape_Off", 4},
+            {2284, nullptr, "Escape_Off-R1_Spt", nullptr, 4},
+            {2214, nullptr, "Escape_R1-R2_Slc", "Escape_Off-R1_Spt", 6},
+            {0, "Avenue_Stream_Event", "Escape_St1", "Escape_R1", 7},
+            {2216, nullptr, "Escape_Plaza", "Escape_St1", 8},
         };
         settle(30);
+        press_intro_lift_button(session);
+        settle(360);
+        CHECK_EQ(session.active_zone_index(), 2);
+        CHECK(story.active_checkpoint() == "Office");
         for (const auto& step : steps) {
+            if (missed && step.volume == 2284) continue;
             at = step.event ? step.event : "volume " + std::to_string(step.volume);
             if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("input f%d %s\n", w.frame(), at.c_str());
             auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+            if (step.volume == 2210)
+                w.set_vec(pawn, "Location", w.get_vec(w.linker().resolve(w.world_info()->package, 2068), "Location"));
             if (step.event) CHECK(w.kismet()->send_remote(names().make(step.event), pawn));
             else w.kismet()->notify_touch(
                 w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
-            settle(300);
+            settle(step.zone < 4 ? 30 : 300);
             std::printf("    %s: %zu levels\n", at.c_str(), story.streaming->loaded_levels().size());
             CHECK(story.streaming->level_visible(step.visible));
-            if (step.gone) CHECK(!story.streaming->level_loaded(step.gone));
+            if (step.gone) CHECK(story.streaming->level_loaded(step.gone) == (missed && step.volume == 2214));
+            std::printf("    missed=%d active=E%d expected=E%d connector=%d music=%d\n",
+                        missed, session.active_zone_index(), step.zone,
+                        story.streaming->level_visible("Escape_Off-R1_Spt"),
+                        story.streaming->level_loaded("Edge_SL01_Mus"));
+            CHECK_EQ(session.active_zone_index(), step.zone);
         }
+        CHECK((swaps == std::vector<int>{2,3,4,6,7,8}));
         amrtest::trace_arrivals(story);
         CHECK(!story.streaming->stats().failed);
         check_no_script_gap(w);
