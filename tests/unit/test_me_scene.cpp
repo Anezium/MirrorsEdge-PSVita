@@ -1678,10 +1678,16 @@ TEST(me_scene_flight_swaps_fit_without_a_heap_hole) {
         CHECK(late.prepare(path, error));
         CHECK(late.take(path, false, scene, lods));
         CHECK_EQ(memory.live, 1);
-        CHECK(same_owner(SceneStorage::owner(lods.indices), "phycont"));
+        // VSL1 stores absolute words, VSL2 stores relative halfwords. Only the
+        // array selected by the sidecar may own the reservation.
+        CHECK(lods.indices.empty() != lods.relative.empty());
+        const auto* owner = lods.relative.empty() ? SceneStorage::owner(lods.indices)
+                                                  : SceneStorage::owner(lods.relative);
+        CHECK(same_owner(owner, "phycont"));
         CHECK(same_owner(SceneStorage::owner(scene.vertices), "heap"));
         CHECK(same_owner(SceneStorage::owner(scene.indices), "heap"));
-        std::printf("    %s lod_indices=%zu in the reserve, %zu left\n", zone, lods.indices.size() * 4, memory.room[0]);
+        const size_t bytes = lods.indices.size() * sizeof(uint32_t) + lods.relative.size() * sizeof(uint16_t);
+        std::printf("    %s lod_indices=%zu in the reserve, %zu left\n", zone, bytes, memory.room[0]);
         lods = {};
         CHECK_EQ(memory.live, 0);
         CHECK(live.prepare(path, error, SceneFallback::None));
