@@ -3,7 +3,7 @@ title: Bind navigation fields per search and group walking sweeps
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [81e6fa7c, 764f282b, HEAD]
+commits: [81e6fa7c, 764f282b, 74bc91ce]
 files: [src/core/me_navigation.h, src/core/me_navigation.cpp, src/core/me_trace.h, src/core/actor_collision.cpp, src/core/me_path.cpp, src/core/me_path_fields.h, tests/unit/test_me_sp01_kismet_ai.cpp, src/vita/me_main.cpp, tools/me_pad_bench.cpp]
 games: [Mirror's Edge]
 ---
@@ -29,7 +29,9 @@ ME_CHECK_PATH=1 saves the original node bytes, runs the named search, restores a
 
 ## Gain
 
-Host Plaza 796–899, medians of three alternating runs of me_pad_bench with ME_TIMERS=1. The first implementation reduced search from 143 to 106 µs and walk from 152 to 135.5 µs. Independent review measured 137 to 101 and 147 to 132 respectively. That left most of the tail cost. After the shared sweep table and class rows, five alternating runs under compiler load measured 206 to 167 µs for walking with actor batching. Host contention affects these times. Vita not measured.
+Host Plaza 796–899, medians of three alternating runs of me_pad_bench with ME_TIMERS=1. The first implementation reduced search from 143 to 106 µs and walk from 152 to 135.5 µs. Independent review measured 137 to 101 and 147 to 132 respectively. That left most of the tail cost. Vita not measured.
+
+Five alternating runs against 6e64211e on a shared host, same tape and timers. The median of each run's frame medians fell from 197.5 to 139 µs for search and 147.5 to 106.5 µs for walk. With the larger memo and class rows already in place, walk alone fell from 142 to 106.5 µs when batching blockers. The largest observed Plaza walk batch used eight reserved entries for five actors, 448 bytes on this host. Layout rows live only during the call. Compiler load varied, so compare builds within a run series.
 
 ## Limits and reuse
 

@@ -616,6 +616,7 @@ TEST(actor_collision_destination_callbacks_keep_snapshot_order) {
         Fixture f;
         CHECK(f.ok);
         auto& w = *f.world;
+        w.configure_touch_broadphase(TouchBroadphaseMode::Check);
         reset_counters();
         auto* pawn = f.by_name("ThePawn");
         auto spawn = [&] {
@@ -1997,6 +1998,7 @@ TEST(actor_collision_destination_randomized_callbacks) {
                 teleport_full = full;
                 Fixture f(bare);
                 CHECK(f.ok);
+                f.world->configure_touch_broadphase(TouchBroadphaseMode::Check);
                 f.vm.register_native("Engine.Actor.EncroachingOn", n_encroach_hook);
                 auto& w = *f.world;
                 reset_counters();
