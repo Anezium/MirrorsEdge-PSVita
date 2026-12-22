@@ -8,8 +8,8 @@ continues to Plaza with experimental legs. A timeout is a failed attempt.
 
 ## Host
 
-Run from the repository root in WSL. Use one configured build and a matching
-Flight cook. The variables below come from the release's retail environment.
+Run from the repository root on the host. Use one configured build and a matching
+Flight cook with the corrected PrePivot placement. The variables below come from the release's retail environment.
 
 ~~~sh
 cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -46,6 +46,17 @@ play_flight build/flight/deaths.route build/flight/deaths.tsv
 play_flight "$R" build/flight/continue.tsv --continue Office_AfterCS Office
 ~~~
 
+For a short continuous regression through the office, use the same commands with
+`tools/routes/flight-office-deaths.route`. In E3 the first two approaches expose
+the pawn to enemy fire in the corridor. Both resume at Office_AfterCS. The third
+passes the vents to After_Office. On the 07016c80 engine, deaths occurred at frames
+7470 and 8571, respawns at 7565 and 8666, and the final row at 10361 had 2 planned
+deaths, 9 enemies and a 2033 ms longest stall. Compare the events as well as the
+counts since a different combat outcome can change those times.
+
+The optional `--chapter ID` goes before the data root. A route must name
+checkpoints and use positions from that chapter. It supplies no route conversion.
+
 The roofs variant waits 600 simulated seconds at the first playable checkpoint.
 The death variant attempts one hazard per staged zone. Some zones have no
 confirmed fatal path. A surviving pawn times out. Continue destroys the first
@@ -71,6 +82,20 @@ The game performs respawns. A planned fatal leg is consumed once. Two retries
 are allowed after unexpected deaths, which still count against a pass. A
 checkpoint event and a target's capture radius are independent. The usual roof
 line does not enter the alternate ChaseFlyby start or activate RPA_Lower.
+
+## Host memory snapshots
+
+Set `ME_ROUTE_HEAP=1` for one run. The host writes `TABLE.heap.tsv` beside each
+run table after startup and each committed zone change. Unset the variable to
+disable the extra work. Rows group allocations by class and package for linker
+objects, and by class and immediate outer class with owning package for VM
+objects. Bytes cover the object structure, property buffer and owned array
+and string payloads. Deleted actors can still have storage. The separate live
+and deleted actor columns distinguish those from active actors and templates.
+The linker total includes package and table storage. It overlaps the other
+rows, so adding every row would double count. The cache rows use the console
+audio and clip counters and the host name table. Host pointer widths and the
+absence of graphics allocations limit comparisons with Vita.
 
 ## Retail PC
 
@@ -127,10 +152,10 @@ the ordinary release for normal play.
 
 ## Interpreting a row
 
-The table records checkpoint and zone transitions, every simulated minute and
-the end. Script errors count world event failures, natives count distinct
-missing names, actions sum Kismet stops by reason, and streaming counts failed
-loads and tags. Kismet stops include failed actions and do not detect a silent
+The table records checkpoint and zone transitions, deaths, respawns, every simulated
+minute and the end. Script errors count world event failures, natives count distinct
+missing names, actions count Kismet dispatch failures after crediting observed
+session handlers in `handled_actions`, and streaming counts failed loads and tags. Kismet stops include failed actions and do not detect a silent
 no-op. Enemies are live TdBotPawn instances with positive health. Door and lift
 counts are inferred from actor and static mesh names among moving InterpActor
 and TdDoor instances. Movers include unclassified ones. Sampling can miss an
@@ -140,7 +165,7 @@ inventory and cannot supply port-specific errors. Unknown fields use -1.
 The checker compares counts at the first observation of each checkpoint and
 uses a provisional 100-unit position limit. A movement target that gets no
 closer by five units for five seconds fails the progress check. Memory is
-resident bytes on Linux, working set on the PC and heap usage on Vita. Use
+resident bytes on macOS and Linux, working set on the PC and heap usage on Vita. Use
 `--max-bytes` for a platform budget. Vita adds free CDRAM, used heap and the
 longest interval between successful display callbacks in microseconds per
 zone. Frame rate, storage stalls and memory limits require hardware.

@@ -1257,6 +1257,17 @@ uint64_t value_storage_bytes_for(const Struct* cls, const uint8_t* value) {
 
 }  // namespace
 
+#ifndef ME_VITA
+uint64_t Linker::instance_bytes(const Object& object) {
+    auto bytes = object_struct_bytes(&object);
+    if (object.props && object.cls) {
+        bytes += uint64_t(std::max({1, object.props_size, object.cls->props_size}));
+        bytes += value_storage_bytes_for(object.cls, object.props);
+    }
+    return bytes;
+}
+#endif
+
 MemoryReport Linker::memory_report() const {
     MemoryReport r;
     std::map<std::string, MemoryReport::Row> rows;

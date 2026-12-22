@@ -1,5 +1,6 @@
 #include "automation/me_route.h"
 #include "me_host_audio.h"
+#include "me_route_heap.h"
 #include "vita/scene_file.h"
 #include <fstream>
 #include <cstdio>
@@ -66,6 +67,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     std::unique_ptr<FILE,decltype(&std::fclose)> table(std::fopen(table_path.c_str(),"w"),std::fclose);
     if (!table) throw std::runtime_error("cannot open table");
     route::Report report(table.get(),30,steps,start);
+    RouteHeap heap(table_path);
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
@@ -88,6 +90,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             if (!load_scene_bindings(game.zone_scene_path(zone),&rows,&why) ||
                 !game.commit_zone_swap(zone,SceneBindingPlan(rows),why)) throw std::runtime_error(why);
         }
+        heap.sample(w,frame,game.active_zone_index());
         auto v = observe(game);
         auto pad = controls(player.tick(v));
         record(report,game,v,player);
