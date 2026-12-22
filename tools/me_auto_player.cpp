@@ -87,6 +87,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     w.filter_static_ticks(true);
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
     const bool capture = draws.enabled() || limit.enabled();
+    if (std::getenv("ME_SPLIT_SKIN")) game.characters().skin_layout(SkinLayout::Split);
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     int line = -1, move = -1;
