@@ -964,7 +964,7 @@ struct Streaming::Slice {
     size_t index = 0, cursor = 0;
     unsigned pass = 0;
     bool started = false, progress = false, synthesized = false;
-    bool visible = false, rebound = false;
+    bool visible = false, rebound = false, binding = false;
     uint64_t revision = 0, waiting = 0;
     LevelStreamGate::Ticket gate = 0;
     size_t pending_clear = size_t(-1);
@@ -1234,9 +1234,11 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     if (slice_ && slice_->phase > Slice::Ready) {
         actions.clear();
         visits_.begin_tick();
-        if (visits_.eligible()) {
+        // Continue one visit across ticks. The next visit still waits
+        // for the original stride after the completed collision step.
+        if (slice_->binding || visits_.eligible()) {
             publish_slice(slice_units_, deadline);
-            visits_.consume();
+            if (!slice_ || !slice_->binding) visits_.consume();
         }
         return;
     }
@@ -1334,7 +1336,7 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     }
     if (!units || expired(deadline)) return;
     publish_slice(units, deadline);
-    visits_.consume();
+    if (!slice_ || !slice_->binding) visits_.consume();
 }
 
 void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) {
@@ -1635,7 +1637,13 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
         if (job.phase == Slice::Collision && remaining) {
             ArrivalBlock block(job.profile, "collision", ArrivalPhase::Collision);
             const auto after = wall_us();
-            arrivals_.prepare(levels);
+            if (arrivals_.prepare_step && (deadline || job.binding)) {
+                job.binding = !arrivals_.prepare_step(levels, deadline);
+                if (job.binding) {
+                    log_slice("binding", name, 0, after);
+                    return;
+                }
+            } else arrivals_.prepare(levels);
             log_slice("collision", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
             job.next();

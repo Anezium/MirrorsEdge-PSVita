@@ -133,7 +133,9 @@ private:
     void stream_changed(const StreamingEvent& change);
     void levels_left();
     void publish_level(const std::string& name);
-    void prepare_arrivals(const Levels& levels);
+    struct ArrivalWork;
+    std::shared_ptr<ArrivalWork> arrival_;
+    bool prepare_arrivals(const Levels& levels, uint64_t deadline = 0);
     void select_checkpoint(Object* start);
 };
 }  // namespace amr::sp01

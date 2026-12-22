@@ -419,59 +419,79 @@ void LevelCollisionSourceHashes::save_receipt() const try {
 
 bool level_collision_identity(Linker& lk,const std::string& level,const std::string& coalesced,
                               LevelCollisionIdentity* out,std::string* error,LevelCollisionSourceHashes* hashes,unsigned format,
-                              bool hash_pipeline, const LevelCollisionProviders* providers) {
-    *out={};
+                              bool hash_pipeline, const LevelCollisionProviders* providers,
+                              LevelCollisionWalk* walk, uint64_t deadline) {
+    LevelCollisionWalk local_walk;
+    auto& w = walk ? *walk : local_walk;
+    if (w.phase == LevelCollisionWalk::Done) return true;
+    auto& sources = w.sources;
+    auto& exports = w.exports;
+    auto& wide_indices = w.wide_indices;
+    auto expired = [&] { return deadline && activation_clock() >= deadline; };
     const auto begin=wall_us();
     LevelCollisionSourceHashes local;
     if (!hashes) hashes=&local;
     auto fail=[&](const std::string& why) {if(error)*error=why;return false;};
-    if (level.empty() || level.find_first_of("/\\:")!=std::string::npos || level.find("..")!=std::string::npos)
-        return fail("unsafe level name");
-    std::set<std::string> sources{level};
-    const std::vector<Object*>* exports = nullptr;
-    for (size_t i = 0; i < lk.packages().size(); ++i) {
-        const auto& name = lk.packages()[i]->name();
-        if (!providers && lk.package_has_fields(i) && !sibling_level(lk, *lk.packages()[i], level))
-            sources.insert(name);
-        if (name == level) {
-            if (exports) return fail("ambiguous collision level: " + level);
-            exports = &lk.package_exports(i);
+    if (w.phase == LevelCollisionWalk::Start) {
+        *out = {};
+        if (level.empty() || level.find_first_of("/\\:")!=std::string::npos || level.find("..")!=std::string::npos)
+            return fail("unsafe level name");
+        sources.insert(level);
+        for (size_t i = 0; i < lk.packages().size(); ++i) {
+            const auto& name = lk.packages()[i]->name();
+            if (!providers && lk.package_has_fields(i) && !sibling_level(lk, *lk.packages()[i], level))
+                sources.insert(name);
+            if (name == level) {
+                if (exports) return fail("ambiguous collision level: " + level);
+                exports = &lk.package_exports(i);
+                w.target = lk.packages()[i].get();
+            }
         }
-    }
 
-    if (providers) {
-        if (!exports) return fail("missing collision target: " + level);
-        for (const auto& provider : *providers) {
-            size_t i = 0;
-            while (i < lk.packages().size() && lk.packages()[i]->name() != provider) ++i;
-            if (i == lk.packages().size() || !lk.package_has_fields(i))
-                return fail("invalid collision field provider: " + provider);
-            if (!sibling_level(lk, *lk.packages()[i], level)) sources.insert(provider);
+        if (providers) {
+            if (!exports) return fail("missing collision target: " + level);
+            for (const auto& provider : *providers) {
+                size_t i = 0;
+                while (i < lk.packages().size() && lk.packages()[i]->name() != provider) ++i;
+                if (i == lk.packages().size() || !lk.package_has_fields(i))
+                    return fail("invalid collision field provider: " + provider);
+                if (!sibling_level(lk, *lk.packages()[i], level)) sources.insert(provider);
+            }
         }
+        w.cursor = exports ? exports->size() : 0;
+        w.phase = LevelCollisionWalk::Graph;
     }
     // Only the target package's linked exports seed the walk. Re-read live
-    // properties on every invocation, including links out of the package.
+    // properties for each arrival, including links out of the package.
     // The local cache shares class property lookups, never placed values.
     const std::array<Name, 4> names_ref{names().make("StaticMesh"), names().make("BodySetup"),
                                        names().make("Brush"), names().make("BrushComponent")};
     const Name components = names().make("StaticMeshComponents");
-    bool wide_indices = false;
-    struct Props {
-        std::array<Property*, 4> refs{};
-        Property* array = nullptr;
-    };
-    std::unordered_map<const Class*, Props> properties;
-    std::unordered_set<const Package*> visited_packages;
-    std::unordered_set<Object*> visited;
-    std::vector<Object*> pending;
-    if (exports) {
-        pending.reserve(exports->size());
+    if (w.phase == LevelCollisionWalk::Graph && exports) {
+        auto& pending = w.pending;
+        auto& visited_packages = w.visited_packages;
+        auto& properties = w.properties;
         auto visit = [&](Object* o) {
-            if (o && visited.insert(o).second) pending.push_back(o);
+            if (!o) return;
+            // Each local export already has exactly one turn in the walk.
+            if (o->package == w.target && size_t(o->export_index) < exports->size() &&
+                (*exports)[o->export_index] == o) return;
+            if (w.visited.insert(o).second) pending.push_back(o);
         };
-        for (auto* o : *exports) visit(o);
-        while (!pending.empty()) {
-            Object* o = pending.back(); pending.pop_back();
+        unsigned batch = 0;
+        while (w.cursor || !pending.empty()) {
+            if (batch == 64) {
+                if (expired()) {
+                    out->cost.traversal_us += wall_us() - begin;
+                    return true;
+                }
+                batch = 0;
+            }
+            ++batch;
+            Object* o;
+            if (pending.empty()) o = (*exports)[--w.cursor];
+            else { o = pending.back(); pending.pop_back(); }
+            if (!o) continue;
             ++out->cost.graph_objects;
             if (o->package && visited_packages.insert(o->package).second)
                 sources.insert(o->package->name());
@@ -507,37 +527,60 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
             }
         }
     }
-    // Change the algorithm name with collision parsing, math or eligibility.
-    out->cost.traversal_us=wall_us()-begin;
-    auto& key=out->key;
-    text(key, format == 3 ? (level_has_terrain(lk, level) ? alc3::kTerrainAlgorithm : "level-collision-3") :
-                           "level-collision-1");
-    if (lk.profile() == GameProfile::MirrorsEdge) text(key, "pc-placed-components-2");
-    text(key,level);
-    uint64_t n=0;Sha256 empty;Sha256Digest hash=empty.digest();
-    if (!coalesced.empty() && !hashes->hash(coalesced,&n,&hash,out->cost,true)) return fail("cannot hash collision config");
-    source(key,n,hash);put(key,uint32_t(sources.size()));
-    for (const auto& name:sources) {
-        const Package* package=nullptr;
-        for (const auto& p : lk.packages()) {
-            if (p->name() != name) continue;
-            if (package) return fail("ambiguous collision source: " + name);
-            package = p.get();
-        }
-        if (!package) return fail("collision source absent: "+name);
-        if (package->source_path().empty() || !hashes->hash(package->source_path(),&n,&hash,out->cost,false,format==3 && hash_pipeline))
-            return fail("cannot hash collision source: "+name);
-        if (n!=package->file_size()) return fail("collision source changed: "+name);
-        text(key,name);source(key,n,hash);out->sources.push_back(name);
+    auto& key = out->key;
+    if (w.phase == LevelCollisionWalk::Graph) {
+        // Change the algorithm name with collision parsing, math or eligibility.
+        out->cost.traversal_us += wall_us()-begin;
+        text(key, format == 3 ? (level_has_terrain(lk, level) ? alc3::kTerrainAlgorithm : "level-collision-3") :
+                               "level-collision-1");
+        if (lk.profile() == GameProfile::MirrorsEdge) text(key, "pc-placed-components-2");
+        text(key,level);
+        uint64_t n=0;Sha256 empty;Sha256Digest hash=empty.digest();
+        if (!coalesced.empty() && !hashes->hash(coalesced,&n,&hash,out->cost,true)) return fail("cannot hash collision config");
+        source(key,n,hash);put(key,uint32_t(sources.size()));
+        w.phase = LevelCollisionWalk::Sources;
     }
-    const auto key_start=wall_us();
-    collision_cache_inputs(lk,{level},&key,true);
+    if (w.phase == LevelCollisionWalk::Sources) {
+        uint64_t n = 0;
+        Sha256Digest hash{};
+        size_t index = 0;
+        for (const auto& name:sources) {
+            if (index++ < w.cursor) continue;
+            const Package* package=nullptr;
+            for (const auto& p : lk.packages()) {
+                if (p->name() != name) continue;
+                if (package) return fail("ambiguous collision source: " + name);
+                package = p.get();
+            }
+            if (!package) return fail("collision source absent: "+name);
+            if (package->source_path().empty() || !hashes->hash(package->source_path(),&n,&hash,out->cost,false,format==3 && hash_pipeline))
+                return fail("cannot hash collision source: "+name);
+            if (n!=package->file_size()) return fail("collision source changed: "+name);
+            text(key,name);source(key,n,hash);out->sources.push_back(name);
+            ++w.cursor;
+            if (expired()) return true;
+        }
+        w.cursor = 0;
+        w.phase = LevelCollisionWalk::Inputs;
+    }
+    const auto key_start = wall_us();
+    const auto count = exports ? exports->size() : 0;
+    do {
+        const auto batch = deadline ? std::min<size_t>(64, count - w.cursor) : count - w.cursor;
+        collision_cache_inputs(lk, {level}, &key, true, w.cursor, batch);
+        w.cursor += batch;
+        if (w.cursor < count && expired()) {
+            out->cost.key_us += wall_us() - key_start;
+            return true;
+        }
+    } while (w.cursor < count);
     // Keep existing ALC1/ALC3 keys for levels unaffected by the signed
     // index bug. Older bakes of large meshes can be missing whole faces.
     if (wide_indices) text(key, "kdop-u16-1");
     while(key.size()%8) key.push_back(0);
     Sha256 sha;sha.update(key.data(),key.size());out->digest=hex(sha.digest());
-    out->cost.key_us=wall_us()-key_start;
+    out->cost.key_us += wall_us()-key_start;
+    w.phase = LevelCollisionWalk::Done;
     if(error)error->clear();return true;
 }
 
@@ -769,21 +812,24 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
 }
 
 bool CollisionGeometry::bind_level_cooked(Linker& lk,
-        const std::vector<std::string>& sources,std::string* error) {
+        const std::vector<std::string>& sources,std::string* error, BindCursor* cursor, uint64_t deadline) {
+    BindCursor local;
+    auto& progress = cursor ? *cursor : local;
+    if (progress.done) return true;
     auto fail=[&](){
         if(error)*error=instanced_ ? "ALC3: group reference/flags" : "ALC1: group reference/flags";
         clear();return false;
     };
     if(!level_block_) return fail();
     // Resolve each source once, not for every group reference.
-    std::vector<const Package*> packages;
-    for(const auto& name:sources) {
+    auto& packages = progress.packages;
+    if (packages.empty()) for(const auto& name:sources) {
         const Package* found=nullptr;
         for(const auto& p:lk.packages()) if(p->name()==name){found=p.get();break;}
         packages.push_back(found);
     }
     const uint8_t* b=level_block_.get();
-    size_t at=level_relocations_;
+    auto& i = progress.group;
     bool valid=true;
     auto resolve=[&](const uint8_t* p)->Object* {
         uint32_t source=u32(p),ex=u32(p+4);
@@ -793,7 +839,10 @@ bool CollisionGeometry::bind_level_cooked(Linker& lk,
         }
         Object* o=lk.resolve(packages[source],int32_t(ex)+1);if(!o)valid=false;return o;
     };
-    for(size_t i=0;i<stats_.groups;++i,at+=20) {
+    const size_t start = i;
+    for (; i < stats_.groups; ++i) {
+        if (deadline && i != start && i % 16 == 0 && activation_clock() >= deadline) return true;
+        const size_t at = level_relocations_ + i * 20;
         Group g;g.actor=resolve(b+at);g.component=resolve(b+at+8);
         if(!valid)return fail();
         if (lk.profile() == GameProfile::MirrorsEdge && g.component &&
@@ -806,7 +855,9 @@ bool CollisionGeometry::bind_level_cooked(Linker& lk,
         bind_group_properties(g);
         level_groups_[i]=g;
     }
-    bind_instanced_movers();
+    if (deadline && i != start && activation_clock() >= deadline) return true;
+    if (!bind_instanced_movers(progress.instance, deadline)) return true;
+    progress.done = true;
     if(error)error->clear();return true;
 }
 

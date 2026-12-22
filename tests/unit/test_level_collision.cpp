@@ -119,6 +119,34 @@ TEST(level_collision_tie_order_is_explicit_and_opt_in) {
  world.drop("a");CHECK(world.trace({0,0,5},{0,0,-5}).normal.z<0);
  RunConfig defaults;ScenarioOptions options;CHECK(!defaults.level_collision);CHECK(!options.level_collision);
 }
+TEST(level_collision_sliced_identity_matches_live_inputs) {
+    amrtest::PkgBuilder pkg;
+    const auto core = pkg.import("Core", "Package", 0, "Core");
+    const auto cls = pkg.import("Core", "Class", core, "Object");
+    for (int i = 0; i < 151; ++i) pkg.add_export(cls, 0, 0, "Mesh" + std::to_string(i));
+    File source;
+    source.write(pkg.build());
+    std::string why;
+    Linker lk;
+    lk.add_package(Package::load_file(source.path, &why));
+    CHECK(lk.link());
+    const auto& level = lk.packages().front()->name();
+    Class component;
+    component.name = names().make("StaticMeshComponent");
+    for (auto* object : lk.package_exports(0)) object->cls = &component;
+    LevelCollisionIdentity reference, sliced;
+    LevelCollisionSourceHashes hashes;
+    CHECK(level_collision_identity(lk, level, "", &reference, &why, &hashes, 3));
+    LevelCollisionWalk walk;
+    int steps = 0;
+    while (walk.phase != LevelCollisionWalk::Done && ++steps < 50)
+        CHECK(level_collision_identity(lk, level, "", &sliced, &why, &hashes, 3, false, nullptr, &walk, 1));
+    CHECK(steps >= 5 && steps < 50);
+    CHECK(sliced.key == reference.key && sliced.sources == reference.sources);
+    CHECK(sliced.digest == reference.digest);
+    CHECK_EQ(sliced.cost.graph_objects, reference.cost.graph_objects);
+}
+
 TEST(level_collision_identity_ignores_unrelated_residency_and_slot_ids) {
  amrtest::PkgBuilder one,two;
  auto raw_object=[](amrtest::PkgBuilder& b){int core=b.import("Core","Package",0,"Core");return b.import("Core","Class",core,"Object");};
@@ -641,6 +669,13 @@ TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
     auto worker = candidate.bind(linker, live);
     CHECK(worker && candidate.bound);
     CHECK(worker && flat.same_triangles(*worker, &error));
+    CollisionGeometry sliced;
+    CollisionGeometry::BindCursor cursor;
+    CHECK(sliced.prepare_level_cooked(cache.path, key, &error, nullptr, {}, 0, 0, 3));
+    CHECK(sliced.bind_level_cooked(linker, sources, &error, &cursor, 1));
+    CHECK(cursor.group && !cursor.done);
+    CHECK(sliced.bind_level_cooked(linker, sources, &error, &cursor));
+    CHECK(cursor.done && flat.same_triangles(sliced, &error));
     CHECK(!packed.load_level_cooked(cache.path, linker, key, sources, &error));
     CHECK(packed.load_level_cooked(cache.path, linker, key, sources, &error, 3));
     CHECK(packed.is_instanced());

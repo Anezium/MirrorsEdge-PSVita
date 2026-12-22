@@ -1,3 +1,4 @@
+#include "activation_timing.h"
 // Collision geometry: cooked level data -> world-space triangles -> BVH.
 //
 // Layouts implemented (package version 690, engine 6759, Xenon and CookedPS3):
@@ -1976,12 +1977,16 @@ bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, u
     return true;
 }
 
-void CollisionGeometry::bind_instanced_movers() {
-    sweep_cache_.reset();
-    instanced_movers_.clear();
-    instanced_mover_mask_.clear();
-    if (!instanced_) return;
-    for (uint32_t index = 0; index < instanced_->instance_count; ++index) {
+bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline) {
+    if (!index) {
+        sweep_cache_.reset();
+        instanced_movers_.clear();
+        instanced_mover_mask_.clear();
+    }
+    if (!instanced_) return true;
+    const auto start = index;
+    for (; index < instanced_->instance_count; ++index) {
+        if (deadline && index != start && index % 32 == 0 && activation_clock() >= deadline) return false;
         const auto& instance = instanced_->instances[index];
         // Identity placements can be baked world-space runs with no local
         // mesh. Local placements retain coordinates suitable for a new pose.
@@ -2007,6 +2012,7 @@ void CollisionGeometry::bind_instanced_movers() {
             break;
         }
     }
+    return true;
 }
 
 const CollisionGeometry::InstancedMover* CollisionGeometry::instanced_mover(uint32_t index) const {
@@ -3412,8 +3418,8 @@ void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::string* level
 }
 
 void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_names,
-                            std::vector<uint8_t>* out, bool stable) {
-    if (cooked_flags_mode) {
+                            std::vector<uint8_t>* out, bool stable, size_t first, size_t count) {
+    if (cooked_flags_mode && first == 0) {
         const char tag[] = "ea-cooked-flags-5";
         out->insert(out->end(), tag, tag + sizeof(tag));
     }
@@ -3454,7 +3460,9 @@ void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_na
     const auto collection = names().make("StaticMeshCollectionActor");
     enum { Other, Volume, Mesh, Collection };
     std::unordered_map<const Class*, int> roles;
-    for (Object* o : *objects) {
+    const size_t last = first + std::min(count, objects->size() - first);
+    for (size_t index = first; index < last; ++index) {
+        Object* o = (*objects)[index];
         if (!o || !o->cls || (!stable && !is_in_levels(o, levels))) continue;
         if (o->package && o->package->summary().is_me()) {
             if (auto* inherited = me_inherited_mesh(o)) o = inherited;
