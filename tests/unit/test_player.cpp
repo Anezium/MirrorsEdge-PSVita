@@ -2,6 +2,8 @@
 // movement natives. The packages declare only what these paths read: Engine's
 // Actor/Pawn/Controller/LocalPlayer/PlayerInput/Camera classes, the two events
 // LocalPlayer calls on the controller, and a tiny level that holds the pawn.
+#include <stdexcept>
+
 #include "player_fixture.h"
 #include "core/streaming.h"
 #include "core/bound_reads.h"
