@@ -48,6 +48,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=75)
     ap.add_argument("--no-fixed-step", action="store_true", help="control run: leave out -BENCHMARK")
     ap.add_argument("--hz", type=int, default=30, help="fixed step rate; the console runs at 30")
+    ap.add_argument("--bin", default="bin", help="directory of the recorder build, inside --data")
     ap.add_argument("--extra", nargs="*", default=[], help="extra switches, without the leading dash")
     a = ap.parse_args()
     if a.route:
@@ -82,8 +83,8 @@ def main():
     args += ["-" + x for x in a.extra]
     env["ORACLE_CMDLINE"] = " ".join(args)  # retail drops argv; see recorder.cpp
     began = time.time()
-    r = subprocess.run([str(data / "bin/inject.exe"), str(min(a.timeout, MAX_SECONDS)),
-                        str(data / "bin/recorder.dll"), str(exe)],
+    r = subprocess.run([str(data / a.bin / "inject.exe"), str(min(a.timeout, MAX_SECONDS)),
+                        str(data / a.bin / "recorder.dll"), str(exe)],
                        env=env, capture_output=True, text=True, errors="replace", timeout=MAX_SECONDS + 30)
     print(f"{a.mode} exit {r.returncode} after {time.time() - began:.1f} s; {r.stdout.strip()} {r.stderr.strip()}")
     print("game processes left:", len(game_processes()))

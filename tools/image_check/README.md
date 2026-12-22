@@ -17,6 +17,9 @@ range, or 0.03 worse than its exception. Exit code 2 is an input error.
 * `flight_office_exceptions.tsv` is **debt, not approval**: the surfaces that
   were still wrong when the check was added. The list should only shrink.
   `--freeze <file>` writes a new one and keeps the known reasons.
+* `flight_end.tsv` and `flight_end_exceptions.tsv` do the same for the end of
+  Flight (zones E6 and E7): the corridor and the doors before the lift, the
+  office after it, and the plaza.
 * The report ends with the materials that no camera has seen.
 
 ## What it does not prove
@@ -25,6 +28,10 @@ It reads the cooked colours, light and blending on the PC. It does not run the
 GXM shaders, so captures of the console are still needed. It has no sky, normal
 maps, specular, reflections, dynamic light, particles or bloom.
 
+It has no colour curve either. In E6 and E7 the last pass of the PC game raises
+the contrast a lot: a surface at .35 here is near .5 on the PC, and one at .1 is
+near 0. Many exceptions of `flight_end_exceptions.tsv` come from that.
+
 ## Proof that it catches bugs
 
 | Cook of the Flight office | Red surfaces of 73 |
@@ -32,3 +39,22 @@ maps, specular, reflections, dynamic light, particles or bloom.
 | Wave 2 (`49e3729a`): black windows, unlit frosted glass, wrong light | 53 |
 | Windows and frosted glass fixed | 46 |
 | Light maps decoded as sRGB as well | 25, all listed as exceptions |
+
+## The end of Flight
+
+Distance to the PC, 0 to 1, in the cook of 2026-12-22 before and after the
+material fixes of `me/fix-flight-materials`. 73 of 139 surfaces were red, 56 of
+138 are now.
+
+| Surface | Camera | Before | After |
+|---|---|---:|---:|
+| White door before the lift | `r1_white` | 0.538 | 0.018 |
+| Office door | `st1_office` | 0.864 | 0.048 |
+| Red door | `r1_door1` | 0.522 | 0.147 |
+| Red painted bricks before the lift | `r1_lift2` | 0.520 | 0.262 |
+| Black pipes | `r1_slc` | 0.623 | 0.250 |
+| Blue wall of the plaza | `mall3_90` | 0.349 | 0.058 |
+| Police car | `car25_90` | 0.234 | 0.060 |
+| Security camera | `cam12_180` | 0.390 | 0.067 |
+| Roof without light | `st1_roof` | 0.551 | 0.031 |
+| Frame of the lift door | `r1_lift` | 0.486 | 0.546 |

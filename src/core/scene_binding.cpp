@@ -34,7 +34,8 @@ bool supported_component(Object* c) {
     return !parent;
 }
 void actor_matrix(Object* o, float m[16]) {
-    float s[3]; collision_actor_transform(o, m, s);
+    // The vertices already contain the pivot. Only the actor frame moves.
+    float s[3]; collision_actor_transform(o, m, s, false);
     for (int c=0;c<3;++c) for(int row=0;row<3;++row) m[4*c+row] *= s[c];
 }
 Object* resolve_actor(const SceneBinding& b, World& w, size_t* slot = nullptr) {

@@ -1197,6 +1197,19 @@ void Matinee::activate(Object* op, int input) {
     if (!play.initialized) init_play(op, &play);
     const int in = input < 0 ? 0 : input;
     const char* what = "play";
+    // A replay after completion re-saves the pose the tracks start from. The
+    // actor stands where the action left it, so the key at that position is
+    // the reference of a relative movement, whichever way it now plays.
+    const auto save_start = [&] {
+        for (GroupInst& gi : play.groups)
+            for (TrackInst& ti : gi.tracks) {
+                if (!ti.saved) {
+                    save_actor(nullptr, &ti);
+                    save_move_reference(&ti, get_float(op, "Position"));
+                }
+                if (!ti.prop_saved) save_track_property(&ti);
+            }
+    };
     switch (in) {
     case 0: {  // Play
         const bool active = play.playing;
@@ -1220,15 +1233,7 @@ void Matinee::activate(Object* op, int input) {
             play.position = start;
             play.include_initial_position = true;
         }
-        // A replay after completion re-saves the pose the tracks start from.
-        for (GroupInst& gi : play.groups)
-            for (TrackInst& ti : gi.tracks) {
-                if (!ti.saved) {
-                    save_actor(nullptr, &ti);
-                    save_move_reference(&ti, get_float(op, "Position"));
-                }
-                if (!ti.prop_saved) save_track_property(&ti);
-            }
+        save_start();
         play.playing = true;
         play.paused = false;
         play.reverse = false;
@@ -1237,6 +1242,7 @@ void Matinee::activate(Object* op, int input) {
         break;
     }
     case 1:  // Reverse
+        save_start();
         play.position = play.length;
         play.include_initial_position = true;
         play.reverse = true;

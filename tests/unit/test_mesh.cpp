@@ -124,16 +124,18 @@ std::vector<uint8_t> make_lod0(int32_t first_material = 0, bool empty = false, i
     return b.d;
 }
 
-std::vector<uint8_t> make_bsp() {
+// `drop`: distance of the texture base below the triangle.
+std::vector<uint8_t> make_bsp(float drop = 0) {
     Buf b;
     b.zeros(28);  // bounds
     b.i32(12); b.i32(2);  // vectors: U=(0,1,0), V=(0,0,1)
     b.f32(0); b.f32(1); b.f32(0);
     b.f32(0); b.f32(0); b.f32(1);
-    b.i32(12); b.i32(3);  // points
+    b.i32(12); b.i32(4);  // points
     b.f32(10); b.f32(0); b.f32(0);
     b.f32(10); b.f32(10); b.f32(0);
     b.f32(10); b.f32(0); b.f32(10);
+    b.f32(10); b.f32(0); b.f32(-drop);
     b.i32(64); b.i32(1);  // nodes
     {
         // node 0: plane x=10, iVertPool=0, iSurf=0, 3 vertices.
@@ -156,7 +158,7 @@ std::vector<uint8_t> make_bsp() {
     b.i32(1);   // surface count
     b.i32(0);   // material
     b.i32(0x100);  // PolyFlags: two-sided
-    b.i32(0);   // base point
+    b.i32(3);   // base point
     b.i32(0);   // normal vector (unused: the surface stores the normal)
     b.i32(0);   // texture U vector
     b.i32(1);   // texture V vector
@@ -414,10 +416,27 @@ TEST(mesh_bsp_synthetic_parse) {
     CHECK_NEAR(bsp.vertices[0].pos.x, 10.0, 1e-5);
     CHECK_NEAR(bsp.vertices[1].pos.y, 10.0, 1e-5);
     CHECK_NEAR(bsp.vertices[2].pos.z, 10.0, 1e-5);
-    // Base is point 0; U is +Y and V is +Z, both divided by 128.
+    // Base is at vertex 0; U is +Y and V is +Z, both divided by 128.
     CHECK_NEAR(bsp.vertices[0].u, 0.0, 1e-6);
     CHECK_NEAR(bsp.vertices[1].u, 10.0 / 128.0, 1e-6);
     CHECK_NEAR(bsp.vertices[2].v, 10.0 / 128.0, 1e-6);
+}
+
+// A wall far from the texture base. The loader keeps the authored coordinates, so a texture that
+// repeats every 5.26 units still knows where it is; the shift is a whole number of its repeats.
+TEST(mesh_bsp_uv_keeps_the_phase_of_a_slow_texture) {
+    const RenderVertex lead = [] { RenderVertex v{}; v.u = -7.25f; v.v = 23.5f; return v; }();
+    const auto by = bsp_uv_shift(lead, 1.0f, 0.19f);
+    CHECK_EQ(by[0], -8.0f);
+    CHECK_EQ(by[1], 4.0f);  // 23.5 * .19 = 4.465
+    const std::vector<uint8_t> bytes = make_bsp(1024.0f + 64.0f);
+    BspMesh bsp;
+    std::string error;
+    CHECK(read_bsp_model(bytes.data(), bytes.size(), 0, nullptr, nullptr, &bsp, &error));
+    if (!bsp.ok) return;
+    CHECK_NEAR(bsp.vertices[0].v, 8.5, 1e-5);  // it was .5
+    shift_bsp_uv(bsp);
+    CHECK_NEAR(bsp.vertices[0].v, 0.5, 1e-5);
 }
 
 TEST(mesh_bsp_rejects_truncated_surface) {

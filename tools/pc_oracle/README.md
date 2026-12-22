@@ -15,7 +15,7 @@ Game files, traces and saves stay outside the repository.
 | --- | --- |
 | `game/` | A copy of the installed game. `Binaries/MirrorsEdge.exe` must have SHA-256 `58de3df2...60a3dd`; every hook address belongs to that build. `Engine/Shaders/*.usf` must be present, even without rendering, or the boot hangs. |
 | `docs-template/EA Games/` | A copy of `Documents\EA Games`. Each run gets a fresh copy in `docs-run/`; the real folder is never opened. |
-| `bin/` | Output of `build.bat <data>\bin` (MSVC 2019, x86). |
+| `bin/` | Output of `build.bat <data>\bin` (MSVC 2019, x86). `--bin <dir>` uses another build of the recorder. |
 
 ## Record the PC game
 
@@ -66,6 +66,7 @@ and `--hz 60`. Route runs stop on death or pawn replacement.
 | `sp00_natural` | Railings, plank drop, scaffold, crouch | Natural, except `bevel_idle`, `sunk`, `clear_land`, `crouch_land` and `clear_hard`, which follow a `put` |
 | `sp00_box_natural` | Step heights and headroom on moved boxes | `step*_rest` and `low*_rest` are natural; `deep`, `deep_low`, `gone_settle` follow a `put`, `deep_raw` a `raw` |
 | `sp00_buttons` | Crouch, jump, 180 turn, slide, vault | Natural |
+| `sp01b_lift_death`, `sp01b_lift_policeman` | The lift of Flight: a death after the button, a policeman in front of it | All follow a `put`. Run with `--map "Escape_p?LoadCheckpoint=Chase_SolarPanels?Game=TdGame.TdSPStoryGame?AllowCPSaving=FALSE"` |
 | `sp00_walk_cases`, `sp00_box_steps` | The exact poses of the unit test | For analysis: many begin in a wall or in exact contact |
 
 A natural segment follows a settle with no teleport in between. Judge movement
@@ -80,9 +81,13 @@ The basic ops are described at the top of `tapes/sp00_stairs.tape`. The others:
 | `vel - x y z` | Writes `Velocity` |
 | `setf <float> v`, `setb <bool> 0/1` | Writes a pawn property |
 | `until <label> max forward strafe state` | Ticks until `MovementState` is `state` |
-| `press`, `release` `jump`, `crouch` or `turn` | Sends LeftShoulder, LeftTrigger or RightShoulder to `UPlayerInput::InputKey`; the game's bindings do the rest |
+| `press`, `release` `jump`, `crouch`, `turn` or `use` | Sends LeftShoulder, LeftTrigger, RightShoulder or A to `UPlayerInput::InputKey`; the game's bindings do the rest |
 | `box <actor> x y z [bounds]` | Moves a `BlockingVolume` and checks its bounds |
 | `hide <actor>` or `hide base`, then `1` or `0` | Takes its component out of collision, or puts it back |
+| `move <actor> x y z` | `FarMoveActor` on an actor of the persistent map, such as a bot |
+| `call <function>` | Calls a pawn function without parameters, such as `Suicide` |
+| `respawn x` | Goes on recording with the new pawn after a death |
+| `watch <package prefix>` | Logs trigger counts, movers and level objects of these packages, and all bots, when they change (`W <frame> ...`) |
 | `phys <label> count ax ay az` | Calls `performPhysics` alone |
 | `shot <name> x y z yaw pitch ticks` | Holds the camera there (radians) and saves `<name>.bmp` next to the trace; needs `--mode d3d` |
 
@@ -91,8 +96,8 @@ exposure of the tone mapping pass, and how often each named sampler was bound
 with sRGB decoding on or off. `sp01_office_shots` is the tape for the image
 check of cooked scenes.
 
-A pawn that dies is replaced, and the recorder stops with exit code 82. Put
-deadly falls last and keep them short.
+A pawn that dies is replaced, and the recorder stops with exit code 82, unless the tape
+says `respawn x`. Put deadly falls last and keep them short.
 
 Keep a pad
 segment last: the pawn stopped ticking shortly after one, for a reason that was

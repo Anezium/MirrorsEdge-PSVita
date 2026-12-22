@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <optional>
@@ -24,6 +25,23 @@ namespace diffuse {
 
 // Resolve the selected path of an instance, closest override first. Native
 // permutation tables are needed only if a switch is actually encountered.
+// Why a texture cannot be a colour, or null. The PC says it: a normal map has its own compression,
+// and data is stored without sRGB. The art also names its masks, gloss and occlusion by suffix.
+inline const char* not_a_colour(const Object* texture) {
+    if (!texture) return nullptr;
+    const auto packing = apt::property(texture,"CompressionSettings").as<uint8_t>(PropKind::Byte);
+    if (packing == 1 || packing == 3) return "normal-map";  // TC_Normalmap, TC_NormalmapAlpha
+    if (const auto srgb = apt::property(texture,"SRGB"); srgb.property && !srgb.flag()) return "linear-data";
+    auto name = names().str(texture->name);
+    std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c) { return char(std::tolower(c)); });
+    const auto at = name.rfind('_');
+    const auto suffix = at == std::string::npos ? std::string() : name.substr(at+1);
+    if (suffix == "n") return "normal-map";
+    if (name.find("_d_") != std::string::npos) return nullptr;  // a size or a colour of a diffuse map
+    for (const char* s : {"s","spec","m","mask","ao","o"}) if (suffix == s) return "mask";
+    return nullptr;
+}
+
 struct Inputs {
     Object* base;
     std::vector<Object*> instances;
@@ -41,7 +59,8 @@ struct Inputs {
                     auto row = rows.element(i);
                     auto name = row.field("ParameterName").as<Name>(PropKind::Name);
                     auto v = row.field("ParameterValue");
-                    if (name != Name{} && v.data &&
+                    // The artists left some parameters without a name. "None" is a name like any other.
+                    if (row.data && v.data &&
                         (std::strcmp(list,"TextureParameterValues") != 0 || v.object()))
                         overrides.emplace(std::make_pair(list,name_key(name)),v);
                 }
@@ -111,6 +130,13 @@ struct Inputs {
         return std::all_of(rgb.begin(), rgb.end(), [](float x) { return x >= 0 && std::isfinite(x); });
     }
 };
+
+// A material that has a glow and no colour. The PC draws the glow, and light changes nothing.
+inline bool only_emits(Object* material) {
+    const Inputs in(material);
+    return Inputs::pin(in.base, "EmissiveColor") && !Inputs::pin(in.base, "DiffuseColor") &&
+           !apt::property(in.base, "DiffuseColor").field("UseConstant").flag();
+}
 
 }  // namespace diffuse
 
@@ -257,7 +283,7 @@ struct Program {
                 continue;
             }
             if (n.op == Op::Coord) {
-                out = {uv[n.a][0]*n.value[0],uv[n.a][1]*n.value[1],0,0};
+                out = {uv[n.a][0]*n.value[0]+n.value[2],uv[n.a][1]*n.value[1]+n.value[3],0,0};
                 continue;
             }
             const auto& a = reg[n.a];
@@ -329,6 +355,13 @@ inline int stream(int requested, int count) {
 }
 
 struct Compiler {
+    // Runner Vision adds its colour at run time, so its strength is zero in the
+    // cooked base. The player's controller raises it on the actors it lights.
+    static bool runner_strength(Object* e) {
+        if (!apt::is_a(e,"MaterialExpressionScalarParameter")) return false;
+        const auto key = apt::property(e,"ParameterName").as<Name>(PropKind::Name);
+        return key != Name{} && NameTable::lower(names().str(key)) == "loi_strength";
+    }
     diffuse::Inputs inputs;
     Program p;
     std::map<Object*, int> registers;
@@ -454,6 +487,7 @@ struct Compiler {
             sample.clamp_v = clamps("AddressY");
             return p.emit(sample);
         }
+        if (runner_strength(e)) return p.constant(0);
         if (type == "ScalarParameter")
             return p.constant(inputs.value(e,"ScalarParameterValues","DefaultValue").as<float>(PropKind::Float));
         if (type == "VectorParameter")
@@ -464,6 +498,7 @@ struct Compiler {
             return p.emit({Op::Constant,0,0,0,
                 {number(e,"R"),number(e,"G"),number(e,"B"),number(e,"A")},type[8]-'0'});
         if (type == "LinearInterpolate") {
+            if (runner_strength(inputs.pin(e,"Alpha"))) return pin(e,"A");
             int a=pin(e,"A"), b=pin(e,"B",1);
             // Equal expressions with different pin masks are not identical.
             if (a == b) return a;
@@ -491,9 +526,19 @@ struct Compiler {
         static const std::map<std::string,Op> binary{
             {"Add",Op::Add},{"Multiply",Op::Multiply},{"Subtract",Op::Subtract},{"Divide",Op::Divide},
             {"AppendVector",Op::Append},{"DotProduct",Op::Dot},{"Min",Op::Min},{"Max",Op::Max}};
-        if (auto it = binary.find(type); it != binary.end())
+        if (auto it = binary.find(type); it != binary.end()) {
+            if (it->second == Op::Multiply &&
+                (runner_strength(inputs.pin(e,"A")) || runner_strength(inputs.pin(e,"B")))) return p.constant(0);
             return p.emit({it->second,pin(e,"A"),pin(e,"B")});
+        }
         throw std::runtime_error("unsupported "+cls);
+    }
+
+    // The highlight term of a Runner Vision material is black until it is lit.
+    bool black(int id) const {
+        const auto& n = p.code[id];
+        if (n.op == Op::Multiply) return black(n.a) || black(n.b);
+        return n.op == Op::Constant && n.value[0] == 0 && n.value[1] == 0 && n.value[2] == 0;
     }
 
     Program compile(MaterialBlend blend) {
@@ -535,7 +580,7 @@ struct Compiler {
             auto plain_registers = registers;
             bool failed = false;
             const int id = root("EmissiveColor",failed);
-            if (id >= 0 && !p.emitter && !(p.code[id].streams & view_input) &&
+            if (id >= 0 && !p.emitter && !(p.code[id].streams & view_input) && !black(id) &&
                 (p.code[id].op != Op::Constant || std::max({p.code[id].value[0],p.code[id].value[1],p.code[id].value[2]}) > 0)) {
                 p.glow = id;
                 // These describe the base colour only.
@@ -672,7 +717,211 @@ inline void pack_alpha(TextureData& t, std::vector<float> coverage) {
     t.format=TextureFormat::DXT5;
 }
 
+// What a texture coordinate is made of: one line per component, so that a
+// product, an offset, a swap or a rebuilt pair keeps its real rate.
+struct Line { int channel = -1; float u = 0, v = 0, offset = 0; };
+using Lines = std::array<Line,2>;
+
+inline std::optional<Lines> lines(const Program& p, int id) {
+    const auto& n = p.code[id];
+    if (n.op == Op::Constant) return Lines{Line{-1,0,0,n.value[0]},Line{-1,0,0,n.value[1]}};
+    if (n.op == Op::Coord) return Lines{Line{n.a,n.value[0],0,n.value[2]},Line{n.a,0,n.value[1],n.value[3]}};
+    if (n.op == Op::Mask) {
+        const auto a = lines(p,n.a);
+        if (!a || (n.b != 1 && n.b != 2 && n.b != 3)) return {};
+        return n.b == 3 ? *a : Lines{(*a)[n.b-1],(*a)[n.b-1]};
+    }
+    if (n.op != Op::Multiply && n.op != Op::Add && n.op != Op::Subtract && n.op != Op::Append) return {};
+    const auto a = lines(p,n.a), b = lines(p,n.b);
+    if (!a || !b) return {};
+    if (n.op == Op::Append)
+        return p.code[n.a].width == 1 && p.code[n.b].width == 1 ? std::optional(Lines{(*a)[0],(*b)[0]}) : std::nullopt;
+    Lines out;
+    for (int k=0;k<2;++k) {
+        auto x=(*a)[k], y=(*b)[k];
+        if (n.op == Op::Multiply) {
+            if (x.channel >= 0) std::swap(x,y);
+            if (x.channel >= 0) return {};
+            out[k]={y.channel,y.u*x.offset,y.v*x.offset,y.offset*x.offset};
+        } else {
+            if (x.channel >= 0 && y.channel >= 0 && x.channel != y.channel) return {};
+            const float s = n.op == Op::Add ? 1.f : -1.f;
+            out[k]={std::max(x.channel,y.channel),x.u+s*y.u,x.v+s*y.v,x.offset+s*y.offset};
+        }
+    }
+    return out;
+}
+
+// The channels of each sample that the graph reads, and whether a coordinate
+// is used for anything but sampling.
+struct Reads { std::vector<int> bits; std::vector<bool> node; bool coordinate = false; };
+inline Reads reads(const Program& p) {
+    Reads out{std::vector<int>(p.code.size()),std::vector<bool>(p.code.size())};
+    auto& seen = out.node;
+    std::vector<std::pair<int,int>> stack;
+    for (int id : {p.color,p.alpha,p.glow}) if (id >= 0) stack.push_back({id,id == p.alpha ? 1 : 7});
+    while (!stack.empty()) {
+        const auto [id,bits] = stack.back();
+        stack.pop_back();
+        const auto& n = p.code[id];
+        if (n.op == Op::Sample) { out.bits[id] |= bits; seen[id] = true; continue; }
+        if (n.op == Op::Coord) out.coordinate = true;
+        if (seen[id]) continue;
+        seen[id] = true;
+        if (n.op == Op::Mask) { stack.push_back({n.a,n.b}); continue; }
+        if (n.op == Op::Constant || n.op == Op::Coord || n.op == Op::Cube || n.op == Op::Fresnel ||
+            n.op == Op::Vertex || n.op == Op::View) continue;
+        stack.push_back({n.a,15});
+        if (n.op == Op::Invert || n.op == Op::Abs || n.op == Op::Frac) continue;
+        stack.push_back({n.b,15});
+        if (n.op == Op::Lerp || n.op == Op::Clamp) stack.push_back({n.c,15});
+    }
+    return out;
+}
+
+// True when moving along one axis of a texture changes nothing the graph reads.
+inline bool constant_along(const ads::Plane& t, int axis, int bits) {
+    const int length = axis ? t.h : t.w, rows = axis ? t.w : t.h;
+    for (int k=0;k<4;++k) if (bits & (1<<k)) for (int r=0;r<rows;++r) {
+        auto at = [&](int i) { return axis ? t.at(r,i,k) : t.at(i,r,k); };
+        float mean=0, off=0;
+        for (int i=0;i<length;++i) mean+=at(i)/length;
+        for (int i=0;i<length;++i) off+=std::abs(at(i)-mean)/length;
+        if (off > .02f) return false;
+    }
+    return true;
+}
+
+// One image repeats at one rate. Keep the slowest layer of the graph exact and
+// let the others make a whole number of turns in it, at most 6% off.
+inline float common_rate(const std::vector<float>& rates) {
+    if (rates.empty()) return 1;
+    const float slow = *std::min_element(rates.begin(),rates.end());
+    float best = slow, least = INFINITY;
+    for (int turns=1;turns<=4;++turns) {
+        const float rate = slow/turns;
+        float error = 0;
+        for (float r : rates) error=std::max(error,std::abs(std::max(1.f,std::round(r/rate))*rate/r-1));
+        if (error < least-1e-4f) { least=error; best=rate; }
+        if (error <= .06f) break;
+    }
+    return best;
+}
+
+struct Period { Program program; UV rate{1,1}; };
+
+// How many times the image doubles so that a layer slower than one unit fits.
+inline int doublings(float rate) {
+    return std::clamp(int(std::lround(std::log2(std::max(1.f,1.f/rate)))),0,8);
+}
+
+// Rewrite the samples of one UV channel to share a period. Nothing is returned
+// for a graph that the plain bake already repeats exactly, or cannot be split.
+inline std::optional<Period> period(const Program& p, const std::vector<ads::Plane>& images) {
+    const auto used = reads(p);
+    if (used.coordinate) return {};
+    std::map<int,Lines> layers;
+    std::array<std::vector<float>,2> rates;
+    bool whole = true;
+    for (size_t i=0;i<p.code.size();++i) {
+        const auto& n = p.code[i];
+        if (n.op != Op::Sample || !used.bits[i]) continue;
+        auto l = lines(p,n.a);
+        if (!l || n.clamp_u || n.clamp_v || (*l)[0].v || (*l)[1].u) return {};
+        for (int k=0;k<2;++k) {
+            const float r = std::abs(k ? (*l)[1].v : (*l)[0].u);
+            if (!std::isfinite(r) || !std::isfinite((*l)[k].offset)) return {};
+            whole &= r == std::round(r);
+            if (!r) continue;
+            if (constant_along(images.at(n.b),k,used.bits[i])) (*l)[k]={(*l)[k].channel,0,0,.5f};
+            else rates[k].push_back(r);
+        }
+        layers.emplace(int(i),*l);
+    }
+    if (whole || layers.empty()) return {};
+    Period out;
+    for (int k=0;k<2;++k) out.rate[k]=common_rate(rates[k]);
+    auto& q = out.program;
+    q = p;
+    q.code.clear();
+    std::vector<int> moved(p.code.size());
+    for (size_t i=0;i<p.code.size();++i) {
+        auto n = p.code[i];
+        if (const auto it = layers.find(int(i)); it != layers.end()) {
+            float turn[2];
+            for (int k=0;k<2;++k) {
+                const float r = k ? it->second[1].v : it->second[0].u;
+                turn[k] = r ? std::copysign(std::max(1.f,std::round(std::abs(r)/out.rate[k]))*out.rate[k],r) : 0;
+            }
+            const int channel = std::max({0,it->second[0].channel,it->second[1].channel});
+            n.a = q.emit({Op::Coord,channel,0,0,{turn[0],turn[1],it->second[0].offset,it->second[1].offset}});
+        } else if (n.op != Op::Coord && n.op != Op::Constant && n.op != Op::Cube && n.op != Op::Fresnel &&
+                   n.op != Op::Vertex && n.op != Op::View) {
+            n.a=moved[n.a];
+            if (n.op != Op::Mask && n.op != Op::Sample) { n.b=moved[n.b]; n.c=moved[n.c]; }
+        }
+        moved[i] = q.emit(n);
+    }
+    for (int* id : {&q.color,&q.alpha,&q.glow,&q.emission}) if (*id >= 0) *id=moved[*id];
+    return out;
+}
+
+// The UV that carries the detail of a surface: the coverage decides if there is
+// one, then the channel with the most texture repeats over the section.
+inline int detail_channel(const Program& p, const RenderMesh* mesh, unsigned first, unsigned count, int channels) {
+    std::array<float,4> area{}, rate{};
+    if (mesh) {
+        for (size_t j=first;j+2<size_t(first)+count && j+2<mesh->indices.size();j+=3) {
+            const auto a=vertex_uv(*mesh,mesh->indices[j]), b=vertex_uv(*mesh,mesh->indices[j+1]),
+                       c=vertex_uv(*mesh,mesh->indices[j+2]);
+            for (int k=0;k<4;++k)
+                area[k]+=std::abs((b[k][0]-a[k][0])*(c[k][1]-a[k][1])-(b[k][1]-a[k][1])*(c[k][0]-a[k][0]));
+        }
+    } else area={2,1,1,1};  // BSP: UV0 is the world projection, UV1 its light map
+    const auto used = reads(p);
+    unsigned covered = p.alpha >= 0 ? p.code[p.alpha].streams & 15 : 0;
+    for (size_t i=0;i<p.code.size();++i) {
+        const auto& n = p.code[i];
+        if (n.op != Op::Sample || !used.bits[i]) continue;
+        const auto l = lines(p,n.a);
+        if (!l || (*l)[0].channel < 0) continue;
+        const int k = stream((*l)[0].channel,channels);
+        rate[k]=std::max(rate[k],std::abs((*l)[0].u*(*l)[1].v));
+    }
+    int best=-1;
+    for (int k=0;k<4;++k) {
+        if (!rate[k] || (covered && !(covered & (1u<<k)))) continue;
+        if (best < 0 || area[k]*rate[k] > area[best]*rate[best]) best=k;
+    }
+    return covered & (covered-1) ? -1 : best;
+}
+
+// Replace some layers by their mean colour. Loses their pattern, keeps their
+// tint: the renderer has one colour texture and one UV for it.
+template<class Drop>
+Program flatten(const Program& p, const std::vector<ads::Plane>& images, Drop drop) {
+    Program q = p;
+    q.code.clear();
+    std::vector<Vec> mean;
+    for (const auto& t : images) {
+        std::array<double,4> sum{};
+        for (int y=0;y<t.h;++y) for (int x=0;x<t.w;++x) for (int k=0;k<4;++k) sum[k]+=t.at(x,y,k);
+        auto& m = mean.emplace_back();
+        for (int k=0;k<4;++k) m[k]=float(sum[k]/t.w/t.h);
+    }
+    for (auto n : p.code) {
+        if (n.op == Op::Sample) {
+            const auto l = lines(p,n.a);
+            if (l && drop(*l))
+                n={Op::Constant,0,0,0,mean.at(n.b),4};
+        }
+        q.emit(n);
+    }
+    return q;
+}
+
 struct Result {
+    const char* averaged = nullptr;  // which layers were replaced by their mean
     MaterialCoordinates uv;
     TextureData image;
     std::optional<float> opacity;
@@ -734,10 +983,11 @@ inline float fit_emission(std::vector<float>& base, const std::vector<float>& gl
 }
 
 template<class Load>
-Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nullptr,
+Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
             bool shaded = true) {
     Result out;
+    Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
     // The vertex-lit shader multiplies encoded texture colour. Keep linear
     // tint out of that path, even when the graph reduces to a single colour.
@@ -747,13 +997,16 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
     if (used & view_input) return out;
     const bool vertex = used & vertex_input;
     if (vertex && (!mesh || p.emitter || mesh->vertex_colors.size()!=mesh->vertices.size())) return out;
-    const bool mixed = vertex || (used & (used-1)) != 0;
+    bool mixed = vertex || (used & (used-1)) != 0;
     for (int i=0;i<4;++i) if (used & (1u<<i)) out.uv.channel = i;
-    if (mixed) {
-        if (!mesh || mesh->lightmap_channel < 0 || mesh->lightmap_channel >= 4 ||
-            unsigned(mesh->lightmap_channel) >= mesh->num_tex_coords) return out;
+    std::vector<Vec> colors;
+    std::vector<Streams> table;
+    if (mixed && mesh && mesh->lightmap_channel >= 0 && mesh->lightmap_channel < 4 &&
+        unsigned(mesh->lightmap_channel) < mesh->num_tex_coords && limit >= 4 && !(limit&(limit-1))) {
         out.uv.channel = mesh->lightmap_channel;
+        table = chart(*mesh,first,count,out.uv.channel,limit,limit,vertex ? &colors : nullptr);
     }
+    if (mixed && table.empty() && vertex) return out;
     std::vector<ads::Plane> sources;
     int w=4,h=4;
     for (auto* tex : p.textures) {
@@ -761,45 +1014,77 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
         w=std::max(w,sources.back().w);
         h=std::max(h,sources.back().h);
     }
+    if (mixed && table.empty()) {
+        const int keep = detail_channel(p,mesh,first,count,channels);
+        if (keep < 0) return out;
+        p = flatten(p,sources,[&](const Lines& l) {
+            return l[0].channel >= 0 && stream(l[0].channel,channels) != keep;
+        });
+        used = streams(p,channels);
+        if (used & (used-1)) return out;
+        mixed = false;
+        out.averaged = "second-UV";
+        out.uv.channel = keep;
+    }
+    // A layer that is slow both ways needs an image up to 64 times larger, and the bricks or grain
+    // under it lose their texels. It is a soft stain: keep its mean, unless it is all there is.
+    if (const auto whole = mixed || p.alpha >= 0 ? std::nullopt : period(p,sources);
+        whole && doublings(whole->rate[0])+doublings(whole->rate[1]) > 3) {
+        auto slow = [](const Lines& l) {
+            const float u = std::abs(l[0].u), v = std::abs(l[1].v);
+            return u > 0 && u < 1 && v > 0 && v < 1;
+        };
+        const auto used_by = reads(p);
+        bool detail = false;
+        for (size_t i=0;i<p.code.size();++i)
+            if (p.code[i].op == Op::Sample && used_by.bits[i])
+                if (const auto l = lines(p,p.code[i].a)) detail |= !slow(*l);
+        if (detail) {
+            p = flatten(p,sources,slow);
+            if (!out.averaged) out.averaged = "slow-layer";
+        }
+    }
     // Preserve native tiling for a common coordinate, including non-unit
     // and anisotropic scales. Different layers are evaluated independently.
     UV scale{};
     bool simple=true, seen_coord=false, clamped_u=false, clamped_v=false;
     auto coord = [&](int id) { return id>=0 && p.code[id].op==Op::Coord; };
-    for (const auto& n : p.code) {
-        switch (n.op) {
-        case Op::Coord: {
-            UV s{n.value[0],n.value[1]};
-            if (!std::isfinite(s[0]) || !std::isfinite(s[1])) return {};
-            if (seen_coord && scale!=s) simple=false;
+    for (const auto& n : p.code)
+        if (n.op == Op::Coord && (!std::isfinite(n.value[0]) || !std::isfinite(n.value[1]))) return {};
+    const auto live = reads(p);
+    for (size_t i=0;i<p.code.size();++i) {
+        // A layer that no output reads has no say in how the image repeats.
+        const auto& n = p.code[i];
+        if (!live.node[i]) continue;
+        if (n.op == Op::Sample) {
+            clamped_u |= n.clamp_u;
+            clamped_v |= n.clamp_v;
+            if (!coord(n.a)) { simple=false; continue; }
+            const auto& c = p.code[n.a].value;
+            const UV s{c[0],c[1]};
+            if (c[2] || c[3] || (seen_coord && scale!=s)) simple=false;
             scale=s;
             seen_coord=true;
-            break;
-        }
-        case Op::Sample:
-            if (n.clamp_u) clamped_u=true;
-            if (n.clamp_v) clamped_v=true;
-            break;
-        case Op::Constant: case Op::Fresnel: case Op::Cube:
-        case Op::Vertex: case Op::View: break;
-        case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac:
-            if (coord(n.a)) simple=false;
-            break;
-        default:
-            if (coord(n.a) || coord(n.b) || ((n.op==Op::Lerp || n.op==Op::Clamp) && coord(n.c)))
-                simple=false;
         }
     }
+    if (live.coordinate) simple=false;
     if ((clamped_u && scale[0] != 1.f) || (clamped_v && scale[1] != 1.f)) simple=false;
-    if (simple && seen_coord && !mixed && !coord(p.color) && !coord(p.alpha) && scale[0] && scale[1]) {
+    if (simple && seen_coord && !mixed && scale[0] && scale[1]) {
         out.uv.u=scale[0]; out.uv.v=scale[1];
+    }
+    const auto shared = mixed || simple ? std::nullopt : period(p,sources);
+    if (shared) p = shared->program;
+    if (shared) {
+        // The same texels per repeat as a plain bake, within the largest page.
+        auto grow = [](int size, float rate) {
+            return std::max(size,std::min(1024,size << doublings(rate)));
+        };
+        out.uv.u=shared->rate[0]; out.uv.v=shared->rate[1];
+        w=grow(w,out.uv.u); h=grow(h,out.uv.v);
     }
     if (mixed || (used && sources.empty())) w=h=limit;
     if (w<4 || h<4 || (w&(w-1)) || (h&(h-1)) ||
         w > std::numeric_limits<int>::max()/3/h) return out;
-    std::vector<Vec> colors;
-    auto table = mixed ? chart(*mesh,first,count,out.uv.channel,w,h,vertex ? &colors : nullptr) : std::vector<Streams>{};
-    if (mixed && table.empty()) return out;
     const bool pack = p.alpha >= 0 && (p.masked || p.code[p.alpha].streams);
     std::vector<Vec> reg;
     std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0), glow(p.glow >= 0 ? w*h*3 : 0);
