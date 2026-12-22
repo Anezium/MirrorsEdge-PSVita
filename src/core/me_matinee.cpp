@@ -99,8 +99,16 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
     auto* runner = name == "Tutorial_p" ? w.linker().find("CH_Celeste.SK_Celeste") : nullptr;
     auto* matinee = w.kismet()->matinee();
     std::map<Object*, std::vector<Object*>> channels;
+    // A movement-only target can be bound before it appears in the world
+    // actor list. Keep the first authored reference, including those rigs.
+    std::vector<Object*> order;
+    auto add_channel = [&](Object* actor) -> std::vector<Object*>& {
+        auto [it, added] = channels.try_emplace(actor);
+        if (added) order.push_back(actor);
+        return it->second;
+    };
     for (const auto& target : matinee->skeletal_targets(name)) {
-        auto& tracks = channels[target.actor]; // movement-only rigs need the bind pose
+        auto& tracks = add_channel(target.actor);
         if (!target.movement) tracks.push_back(target.track);
     }
     if (channels.empty()) return true;
@@ -113,12 +121,10 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
     // Only follow real Base links, never an orphaned BaseSkelComponent.
     for (auto* child : children)
         if (channels.count(w.get_object(child, "Base")) && apt::is_a(child, "SkeletalMeshActor"))
-            channels.try_emplace(child);
+            add_channel(child);
 
-    for (auto* actor : w.actors()) {
-        auto found = channels.find(actor);
-        if (found == channels.end()) continue;
-        auto& channel = *found;
+    for (auto* actor : order) {
+        const auto& tracks = channels.at(actor);
         if (!actor->package || actor->package->name() != name || !w.is_live(actor)) continue;
         auto* component = apt::property(actor, "SkeletalMeshComponent").object();
         if (!component || component->outer != actor || actors_.count(component)) continue;
@@ -126,11 +132,11 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
         // flight in Cranes). Their movement remains owned by Matinee.
         if (!me_cast_mesh(component)) continue;
         MeMatineeActor binding;
-        if (!binding.prepare(w, actor, component, channel.second, error)) return false;
+        if (!binding.prepare(w, actor, component, tracks, error)) return false;
         if (!binding.component()) continue;
         auto& live = actors_.emplace(component, std::move(binding)).first->second;
         cast_order_.push_back(&live);
-        if (!channel.second.empty()) matinee->register_anim_channel(actor);
+        if (!tracks.empty()) matinee->register_anim_channel(actor);
         if (runner && live.mesh_asset_ == runner) celeste_ = &live;
     }
     for (auto* child : children) {
