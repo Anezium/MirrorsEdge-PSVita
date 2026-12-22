@@ -2007,10 +2007,23 @@ void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
         return o->id < objects_.size() && objects_[o->id] == o
             ? dead_ids[o->id] != 0 : dead.contains(o);
     };
-    for (auto& o : owned_)
-        if (departing(o.get()) && o->props) {
-            struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr; o->props_size = 0;
+    // Resolve owning fields once per departing class. The buffer is freed
+    // immediately, so scalar fields need neither a visit nor zero filling.
+    // Keep both object and property order identical to struct_destroy.
+    std::unordered_map<const Class*, std::vector<const Property*>> destructors;
+    for (auto& o : owned_) {
+        if (!departing(o.get()) || !o->props) continue;
+        if (o->cls) {
+            auto [entry, added] = destructors.try_emplace(o->cls);
+            if (added)
+                for (auto* p : o->cls->all_props)
+                    if (prop_requires_destroy(p)) entry->second.push_back(p);
+            for (auto* p : entry->second) prop_destroy(p, o->props + p->offset);
         }
+        std::free(o->props);
+        o->props = nullptr;
+        o->props_size = 0;
+    }
     owned_.erase(std::remove_if(owned_.begin(), owned_.end(),
         [&](const auto& o) { return departing(o.get()); }), owned_.end());
     for (const auto& group : slots)
