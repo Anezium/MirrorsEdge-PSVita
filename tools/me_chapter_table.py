@@ -68,7 +68,10 @@ def describe(path):
     ends = [(text(graph.nodes[i]["NextLevelName"]), text(graph.nodes[i]["NextCheckpointName"]))
             for i in graph.of_type("SeqAct_TdLevelCompleted") if "NextLevelName" in graph.nodes[i]
             and "NextCheckpointName" in graph.nodes[i]]
-    return dict(persistent=path.stem, problems=problems, folder=path.parent.name, sublevels=list(levels.values()),
+    # SP01 holds two chapters: SP01a and SP01b.
+    same = [p.stem for p in persistent_maps(path.parents[1]) if p.parent == path.parent]
+    chapter = path.parent.name + ("abcdef"[same.index(path.stem)] if len(same) > 1 else "")
+    return dict(id=chapter, persistent=path.stem, problems=problems, folder=path.parent.name, sublevels=list(levels.values()),
                 default_checkpoint=default, completion=sorted(set(ends)), checkpoints=checkpoints,
                 zones=[ordered(z) for z in zones], other_zones=[ordered(z) for z in other],
                 unload=unload, load=load,
@@ -79,12 +82,9 @@ def describe(path):
 def table(made, assets={}, volumes={}):
     """The rows that campaign::add_chapters reads. Zone n is the same as in the description."""
     out = []
-    folders = [c["folder"] for c in made.values()]
     for name, c in made.items():
-        order = [n for n, d in made.items() if d["folder"] == c["folder"]].index(name)
-        chapter = c["folder"] + ("abcdef"[order] if folders.count(c["folder"]) > 1 else "")
         zones = c["zones"] + c["other_zones"]
-        rows = [("chapter", chapter, name.removesuffix("_p"), name, len(zones))]
+        rows = [("chapter", c["id"], name.removesuffix("_p"), name, len(zones))]
         rows += [("level", level, *(z for z, names in enumerate(zones) if level in names)) for level in c["sublevels"]]
         rows += [("checkpoint", p["name"], p["zone"], p["weight"]) for p in c["checkpoints"]]
         rows.append(("default", c["default_checkpoint"] or c["checkpoints"][0]["name"]))

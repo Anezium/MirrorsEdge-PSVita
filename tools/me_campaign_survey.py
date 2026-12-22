@@ -39,9 +39,9 @@ class Chapter:
         self.args, self.name = args, path.stem
         self.dir = args.work / self.name
         self.made = {self.name: describe(path)}
-        self.assets = []
+        self.assets, self.sizes = [], {}
         self.zones = len(self.made[self.name]["zones"]) + len(self.made[self.name]["other_zones"])
-        self.id = table(self.made).split("\t")[1]
+        self.id = self.made[self.name]["id"]
 
     def prepare(self):
         prepare_chapter(self.args.data, self.dir, self.name, self.assets)
@@ -59,6 +59,9 @@ class Chapter:
         if code:
             last = log.read_text(encoding="utf-8", errors="replace").splitlines()[-1:]
             found.append([f"{self.id} E{zone}", self.name, "stopped", str(code), " ".join(last)])
+        size = re.search(r"VSC1 vertices=(\d+) triangles=(\d+) draws=(\d+).* arena=(\d+)", log.read_text(errors="replace"))
+        if size:
+            self.sizes[zone] = tuple(map(int, size.groups()))
         print(f"{self.name} E{zone} {tasks}: {len(found)} rows, {time.monotonic() - begin:.0f} s", flush=True)
         return found
 
@@ -68,6 +71,9 @@ class Chapter:
         while True:
             found = [r for zone in range(self.zones) for r in self.cook(zone, "link")]
             new = sorted({m for r in found for m in MISSING.findall(r[-1])} - set(self.assets))
+            stopped = [r for r in found if r[2] == "stopped"]
+            if stopped:
+                raise SystemExit(f"{self.name}: {stopped[0]}")
             if not new:
                 return
             print(f"{self.name}: needs {' '.join(new)}", flush=True)
@@ -108,9 +114,12 @@ def main():
     with (out / "summary.txt").open("w", encoding="utf-8") as text:
         for c in chapters:
             mine = [r for d, r in found if d is c and r[2] != "volumes"]
-            clean = c.zones - len({r[0] for r in mine})
+            clean = c.zones - len({r[0] for r in mine if r[2] != "material"})
             print(f"{c.id} {c.name}: {clean} of {c.zones} zones cook without a problem, "
                   f"assets {' '.join(c.assets) or '-'}", file=text)
+            for zone, (vertices, triangles, draws, arena) in sorted(c.sizes.items()):
+                print(f"  E{zone}: {vertices} vertices, {triangles} triangles, {draws} draws, "
+                      f"textures {arena / 2**20:.1f} MiB", file=text)
             # The same object is in several zones. Count it once, and group by reason.
             reasons, example = Counter(), {}
             for zone, level, kind, name, why in {tuple(["", *r[1:]]) for r in mine}:

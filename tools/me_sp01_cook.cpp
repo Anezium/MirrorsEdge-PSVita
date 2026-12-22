@@ -659,6 +659,9 @@ struct Cook {
         if (!compiled && info.blend==MaterialBlend::Translucent && p.alpha>=0)
             rule += " coverage=runtime-or-unbaked";
         rules.push_back((compiled ? "graph" : info.rule) + rule);
+        // A simplified material cooks, but does not look like the PC one.
+        if (const auto at = rule.find("diagnostic="); survey && at != std::string::npos)
+            survey.add(obj && obj->package ? obj->package->name() : "-", "material", mat.name, rule.substr(at));
         scene.materials.push_back(std::move(mat));
         return it->second;
     }
