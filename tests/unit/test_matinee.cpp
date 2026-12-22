@@ -1796,6 +1796,51 @@ TEST(matinee_me_transparency_requires_all_slots_and_driver_follows_mesh) {
 }
 
 #ifndef __vita__
+// The root of these flags is on track 21 of their clip. In the PC game's
+// memory it is still, at every sample of ten seconds (tape: Edge After_Intro).
+TEST(me_edge_flags_hang_as_on_pc) {
+    using namespace amr::vita;
+    const auto* stage = configured_dir("ME_SP01_STAGE");
+    const auto* data = configured_dir("ME_SP01_DATA");
+    if (!stage || !data) return;
+    Sp01VitaOptions opt;
+    opt.language = "FRA";
+    opt.root = data;
+    opt.stage = stage;
+    Sp01VitaSession session;
+    std::string why;
+    if (!session.boot(opt, why) || !session.start(why)) throw std::runtime_error("Edge flags: " + why);
+    auto& w = session.story().scene.world;
+    auto* cast = w.vm().me_state->matinee_cast;
+    PadSample pad;
+    pad.dt = 1.f/30;
+    for (int i = 0; i < 60; ++i) CHECK(session.tick_pad(pad));
+    const struct { Vec3 at, x, pos; } pc[] = {
+        {{5952, -2672, 6976}, {-.50022f, -.8659f, 0}, {5970.54f, -2639.9f, 6976}},
+        {{5968, -4128, 6976}, {-.70711f, -.70711f, 0}, {5994.21f, -4101.79f, 6976}},
+        {{5952, -1328, 6976}, {-.82912f, -.55907f, 0}, {5982.74f, -1307.27f, 6976}},
+    };
+    size_t found = 0;
+    for (auto* a : w.actors()) {
+        if (!a || !a->package || a->package->name() != "Edge_Pt1_Lw") continue;
+        const auto at = w.get_vec(a, "Location");
+        for (const auto& flag : pc) {
+            if (std::hypot(at.x-flag.at.x, at.y-flag.at.y, at.z-flag.at.z) > 1.f) continue;
+            const auto* binding = cast->find(apt::property(a, "SkeletalMeshComponent").object());
+            BoneXform root;
+            if (!binding || !binding->bone_transform(w, names().make("root"), 0, root))
+                throw std::runtime_error("a flag has no pose");
+            const auto x = quat_rotate(root.rot, {1, 0, 0}), z = quat_rotate(root.rot, {0, 0, 1});
+            std::printf("    flag #%d x=(%.3f %.3f %.3f) z=%.3f pos=(%.1f %.1f %.1f)\n", a->export_index+1,
+                        x.x, x.y, x.z, z.z, root.pos.x, root.pos.y, root.pos.z);
+            CHECK_NEAR(x.x, flag.x.x, .001f); CHECK_NEAR(x.y, flag.x.y, .001f); CHECK_NEAR(z.z, -1, .001f);
+            CHECK(std::hypot(root.pos.x-flag.pos.x, root.pos.y-flag.pos.y, root.pos.z-flag.pos.z) < .1f);
+            ++found;
+        }
+    }
+    CHECK_EQ(found, 3u);
+}
+
 TEST(me_cinematic_cast_flight_office_and_player) {
     using namespace amr::vita;
     namespace fs = std::filesystem;

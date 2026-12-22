@@ -72,6 +72,8 @@ private:
     Mat4 placed_frame_;
     Quat placed_rotation_;
     bool shared_motion_ = false;
+    int root_track_ = -1;
+    void follow_player_bone();
     const AnimSequence* sequence_ = nullptr;
     float time_ = 0;
     bool looping_ = false;
