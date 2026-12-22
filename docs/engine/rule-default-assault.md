@@ -87,6 +87,7 @@ The unchanged route lost 25 HP twice at the lift (12928 and 12978), reached Elev
 independent E7 action failures still give exit 1. The office death probe still survived at 49 HP.
 
 ## Limits and reuse
-The early burst remains open. GOG also lost 12 HP at frames 330 and 336. Neither early hit occurred in these
+The early burst was closed later by [the setup of a policeman](rule-factory-bot-setup.md). The seed table
+above dates from before it. GOG also lost 12 HP at frames 330 and 336. Neither early hit occurred in these
 host runs. Do not infer ballistic parity from the later death. The rule only applies to this
 game's AI templates. Console performance, later Plaza fights and the Mall encounter remain untested.
