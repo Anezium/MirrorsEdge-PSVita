@@ -44,6 +44,7 @@
 #include "mesh.h"
 #include "me_matinee.h"
 #include "me_parkour.h"
+#include "me_native_gaps.h"
 #include "me_navigation.h"
 #include "me_world.h"
 #include "movement.h"
@@ -6679,6 +6680,7 @@ void n_MoveToward(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (Property* p = class_prop(pawn, "DesiredSpeed"))
             if (p->pk == PropKind::Float) std::memcpy(pawn->props + p->offset, &max_desired, 4);
     }
+    if (vm.me_state) me_note_move_gap(w, pawn->cls);
     Object* pawn_base = obj_ref(w, pawn, "Base");
     Object* goal_base = obj_ref(w, goal, "Base");
     set_based_position(self, "DestinationPosition", pawn_base == goal_base ? pawn_base : nullptr,
@@ -7502,6 +7504,7 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_a
     }
     if (get_byte(w, actor, "Physics", 0) == physics) return false;
     set_byte(w, actor, "Physics", physics);
+    if (w.vm().me_state) me_note_physics_gap(w, actor, physics);
     if (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.pawn_class()) &&
         !w.get_bool(actor, "bLockBase")) {
         // SetPhysics (0x00efa9e0) with no explicit floor. FindBase traces

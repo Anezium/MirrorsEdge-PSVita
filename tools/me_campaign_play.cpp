@@ -77,6 +77,7 @@ int main(int argc, char** argv) {
     if (!session) return code;
     const auto& w = session->scene.world;
     for (const auto& [text, times] : w.event_errors()) row("script", text, times);
+    for (const auto& [function, what] : w.native_gaps()) row("gap", function + ": " + what);
     if (rt.vm) for (const auto& name : rt.vm->missing_natives()) row("native", name);
     if (session->scene.world.kismet())
         for (const auto& [cls, reasons] : session->scene.world.kismet()->stops())

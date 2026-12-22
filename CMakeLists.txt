@@ -63,6 +63,7 @@ set(AMR_CORE_SOURCES
   src/core/file_version.cpp
   src/core/actor_collision.cpp
   src/core/world.cpp
+  src/core/me_native_gaps.cpp
   src/core/dead_actors.cpp
   src/core/kismet.cpp
   src/core/matinee.cpp
