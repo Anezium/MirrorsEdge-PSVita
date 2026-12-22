@@ -21,6 +21,7 @@
 #include "vita/npc_cull.h"
 
 namespace amr::vita {
+struct FrameRecord;
 
 // Immutable inputs for one render dispatch. NPCs skin into their CPU cache
 // before upload. A null palette means the cache already holds this pose.
@@ -143,7 +144,7 @@ public:
     std::vector<size_t> draw_capacities() const;
 
     bool load(World& world, const std::string& dir, std::string& error);
-    bool capture(World& world);
+    bool capture(World& world, FrameRecord* cost = nullptr);
     bool first_person_visible() const { return first_person_visible_; }
     const MeAircraftSurface& aircraft() const { return aircraft_; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
@@ -339,7 +340,7 @@ public:
     Sp01VitaTelemetry telemetry() const;
 
     bool load_characters(std::string& error);
-    bool capture_characters(std::string& error);
+    bool capture_characters(std::string& error, FrameRecord* cost = nullptr);
 
     MeRuntime& runtime() { return runtime_; }
     sp01::Session& story() { return *story_; }

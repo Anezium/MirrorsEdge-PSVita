@@ -14,9 +14,11 @@ import struct
 import sys
 
 HEADER = struct.Struct("<4sIIII64s44s")
-RECORD = struct.Struct("<Q16I3fI2HI")
+V1 = struct.Struct("<Q16I3fI2HI")
+RECORD = struct.Struct("<Q16I3fI2HI8I")
+SNAPSHOT = "bindings player guards props weapons hud logging".split()
 FIELDS = ("start interval tick join snapshot world anim script collision kismet audio skin prepare wait draw "
-          "gpu_vertex gpu_fragment x y z triangles draws flags frame").split()
+          "gpu_vertex gpu_fragment x y z triangles draws flags frame").split() + SNAPSHOT + ["skinned_vertices"]
 PAUSED, REPLAY = 1, 2
 STAGES = "tick world anim script collision kismet audio join snapshot skin prepare wait draw gpu_vertex gpu_fragment".split()
 BUDGET_US = 1e6 / 30
@@ -26,18 +28,20 @@ LATE_US = BUDGET_US + 1000
 
 def read(path):
     """The chunks of one run: one per scene, more when the pause menu opened."""
-    data = open(path, "rb").read()
+    with open(path, "rb") as source:
+        data = source.read()
     chunks, at = [], 0
     while at < len(data):
         if len(data) - at < HEADER.size:
             raise ValueError(f"{path}: truncated header at {at}")
         magic, version, size, count, lost, scene, checkpoint = HEADER.unpack_from(data, at)
-        if magic != b"MEFP" or version != 1 or size != RECORD.size:
-            raise ValueError(f"{path}: not a version 1 frame record at {at}")
+        layout = {1: V1, 2: RECORD}.get(version)
+        if magic != b"MEFP" or not layout or size != layout.size:
+            raise ValueError(f"{path}: unsupported frame record v{version} size {size} at {at}")
         at += HEADER.size
         if len(data) - at < count * size:
             raise ValueError(f"{path}: truncated records at {at}")
-        rows = [dict(zip(FIELDS, r)) for r in RECORD.iter_unpack(data[at:at + count * size])]
+        rows = [dict(zip(FIELDS, r)) for r in layout.iter_unpack(data[at:at + count * size])]
         at += count * size
         chunks.append(dict(scene=scene.split(b"\0")[0].decode(), checkpoint=checkpoint.split(b"\0")[0].decode(),
                            lost=lost, rows=rows))
@@ -61,6 +65,10 @@ def summary(rows):
         out[name] = percentile(intervals, p) / 1000
     out["max"] = max(intervals) / 1000
     out["stages"] = {s: statistics.fmean(r[s] for r in rows) / 1000 for s in STAGES}
+    for name in SNAPSHOT:
+        values = [r[name] for r in rows if name in r]
+        if values:
+            out["stages"][name] = statistics.fmean(values) / 1000
     return out
 
 
@@ -86,9 +94,12 @@ def main():
             print(f"{path} {scene} {checkpoint}: {s['frames']} frames {s['fps']:.2f} FPS, late {s['late']:.1f} %, "
                   f"ms p50 {s['p50']:.1f} p95 {s['p95']:.1f} p99 {s['p99']:.1f} max {s['max']:.1f}")
             print("   mean ms " + " ".join(f"{k} {v:.2f}" for k, v in s["stages"].items()))
+            counts = [r["skinned_vertices"] for r in rows if "skinned_vertices" in r]
+            if counts:
+                print(f"   skinned vertices mean {statistics.fmean(counts):.0f} peak {max(counts)}")
             for r in sorted(rows, key=lambda r: -r["interval"])[:args.worst]:
                 print(f"   {r['interval'] / 1000:7.1f} ms frame {r['frame']} at {r['x']:.0f},{r['y']:.0f},{r['z']:.0f} "
-                      + " ".join(f"{k} {r[k] / 1000:.1f}" for k in STAGES if r[k] >= 1000) + f" draws {r['draws']}")
+                      + " ".join(f"{k} {r[k] / 1000:.1f}" for k in STAGES + SNAPSHOT if r.get(k, 0) >= 1000) + f" draws {r['draws']}")
     if args.csv:
         with open(args.csv, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, ["file", "scene", "checkpoint", *FIELDS])

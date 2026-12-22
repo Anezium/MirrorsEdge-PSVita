@@ -1,4 +1,6 @@
 #include "vita/me_sp01_vita.h"
+#include "vita/frame_probe.h"
+#include "core/perf.h"
 #include "vita/me_skin.h"
 #include "vita/npc_cull.h"
 
@@ -802,7 +804,14 @@ const Object* Sp01VitaCharacters::prop_component(size_t slot) const {
     return slot >= kFirstProp && slot < kMaxDraws ? prop_draws_[slot - kFirstProp].component : nullptr;
 }
 
-bool Sp01VitaCharacters::capture(World& w) {
+bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
+    auto mark = cost ? perf::bench_now() : 0;
+    auto lap = [&]() {
+        const auto now = perf::bench_now();
+        const auto elapsed = now - mark;
+        mark = now;
+        return uint32_t(elapsed / 1000);
+    };
     auto* component = first_person(w);
     auto* tree = component ? animtree_runtime(w, component) : nullptr;
     const auto* mesh = tree ? tree->mesh() : nullptr;
@@ -820,8 +829,10 @@ bool Sp01VitaCharacters::capture(World& w) {
         }
     }
     if (pose_.empty()) return false;
+    if (cost) cost->player = lap();
     if (!npc_available()) {
         capture_weapons(w, component);
+        if (cost) cost->weapons = lap();
         return true;
     }
 
@@ -1004,8 +1015,11 @@ bool Sp01VitaCharacters::capture(World& w) {
         runtime.pose_serial = ++pose_serial_;
         runtime.next_capture = now + (row.distance_sq <= kSp01NpcMidSq ? 1.0 / 15 : 1.0 / 8);
     }
+    if (cost) cost->guards = lap();
     capture_props(w, camera ? &frustum : nullptr, anchor);
+    if (cost) cost->props = lap();
     capture_weapons(w, component);
+    if (cost) cost->weapons = lap();
     return true;
 }
 
@@ -1906,12 +1920,12 @@ bool Sp01VitaSession::load_characters(std::string& error) {
     return true;
 }
 
-bool Sp01VitaSession::capture_characters(std::string& error) {
+bool Sp01VitaSession::capture_characters(std::string& error, FrameRecord* cost) {
     if (!started_) {
         error = "SP01 characters require a started story";
         return false;
     }
-    if (!characters_.capture(story_->scene.world)) {
+    if (!characters_.capture(story_->scene.world, cost)) {
         error = "SP01 character pose capture failed";
         return false;
     }

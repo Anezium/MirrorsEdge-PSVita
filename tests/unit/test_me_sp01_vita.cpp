@@ -1,3 +1,4 @@
+#include "core/perf.h"
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -933,7 +934,12 @@ TEST(me_sp01_vita_adapter_boots_edge_start_on_host) {
 
     PadSample pad;
     pad.dt = 1.f / 60;
-    CHECK(session.tick_pad(pad));
+    perf::RootTick phases{};
+    {
+        perf::RootTickScope scope(&phases);
+        CHECK(session.tick_pad(pad));
+    }
+    CHECK_EQ(phases.calls[perf::RootAudio], 1u);
     // The persistent Edge_p package plus the 18 streamed sublevels are
     // already resident at Edge_Start; one input frame is enough to exercise
     // the live player path before reading telemetry.

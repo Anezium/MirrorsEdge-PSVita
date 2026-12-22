@@ -505,6 +505,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 const auto elapsed = uint32_t(hud_ms);
                 hud_ms -= elapsed;
                 hud->tick(elapsed);
+                perf::RootTickScope scope(&phases);
+                perf::RootZone<perf::RootAudio> audio;
                 if (!options.me_audio->pump(sample.dt)) return 1;
             } else {
                 if (options.me_sp01) {
@@ -548,6 +550,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             render_owner.wait();
             const auto joined = now_us();
             join_us += joined - simulated;
+            // Time only the event logs that actually fire. Periodic
+            // diagnostics are emitted after both lanes have drained.
+            auto snapshot_log = [&](const char* format, auto... args) {
+                const auto begin = cost ? now_us() : 0;
+                log_line(log, format, args...);
+                if (cost) cost->logging += uint32_t(now_us() - begin);
+            };
             // The game stands still here. The frame before this one gets its
             // GPU times later, so it stays for the next write.
             if (cost && paused && !was_paused && frames) save_probe(probe.count() - 2);
@@ -568,7 +577,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (requested != showing_zone_load) {
                     showing_zone_load = requested;
                     renderer.set_zone_loading(requested, hud->state().language == MeHudLanguage::FRA);
-                    log_line(log, "SP01 zone loading=%d frame=%d", int(requested), frames + 1);
+                    snapshot_log("SP01 zone loading=%d frame=%d", int(requested), frames + 1);
                 }
             }
             auto& live_world = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
@@ -582,7 +591,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (present_interval != next) {
                     present_interval = next;
                     renderer.set_present_interval(next);
-                    log_line(log, "%s live present interval=%u at 960x544", live_tag, next);
+                    snapshot_log("%s live present interval=%u at 960x544", live_tag, next);
                 }
             }
             if (cost) {
@@ -600,24 +609,18 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 cost->kismet = us(perf::RootKismet);
                 cost->audio = us(perf::RootAudio);
             }
-            if (frames && frames % 60 == 0) {
-                log_line(log, "%s skin %.3f ms sel %.2f prev %.3f ms draw %.3f ms (up %.2f sort %.2f sub %.2f end %.2f) join %.3f ms draws=%d tris=%d",
-                         live_tag, skin_us / 60000., draw_sel_us / 60000., previous_wait_ms / 60., draw_us / 60000.,
-                         draw_lod_us / 60000., draw_sort_us / 60000., draw_submit_us / 60000., draw_end_us / 60000.,
-                         join_us / 60000., rs.scene_draws, rs.scene_triangles);
-                skin_us = draw_us = draw_sel_us = draw_lod_us = draw_sort_us = draw_submit_us = draw_end_us = join_us = 0;
-                previous_wait_ms = 0;
-            }
+            const auto view_start = cost ? now_us() : 0;
             if (!live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
+            if (cost) cost->bindings = uint32_t(now_us() - view_start);
             if (options.me_sp01) {
-                if (!options.me_sp01->capture_characters(why)) {
-                    log_line(log, "SP01 live pose capture failed: %s", why.c_str());
+                if (!options.me_sp01->capture_characters(why, cost)) {
+                    snapshot_log("SP01 live pose capture failed: %s", why.c_str());
                     return 1;
                 }
                 auto& sp01_cast = options.me_sp01->characters();
                 renderer.set_aircraft_surface(sp01_cast.aircraft());
                 for (; sp01_undrawn < sp01_cast.undrawn().size(); ++sp01_undrawn)
-                    log_line(log, "SP01 cast not drawn: %s", sp01_cast.undrawn()[sp01_undrawn].c_str());
+                    snapshot_log("SP01 cast not drawn: %s", sp01_cast.undrawn()[sp01_undrawn].c_str());
                 if (!sp01_npc_vis.empty()) {
                     const size_t n_slots = sp01_npc_vis.size();
                     size_t visible_now = 0;
@@ -639,21 +642,21 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     renderer.set_npc_visible(sp01_npc_vis);
                     if (visible_now != sp01_prev_visible_npcs) {
                         sp01_prev_visible_npcs = visible_now;
-                        log_line(log, "SP01 live draws visible=%u/%u frame=%d",
+                        snapshot_log("SP01 live draws visible=%u/%u frame=%d",
                                  unsigned(visible_now), unsigned(n_slots), frames + 1);
                     }
                 }
             } else {
                 if (!cast.capture(options.me_world->world)) {
-                    log_line(log, "SP00 live pose capture failed");
+                    snapshot_log("SP00 live pose capture failed");
                     return 1;
                 }
                 if (sp00_visible != cast.visible) {
                     if (sp00_visible[0] != cast.visible[0])
-                        log_line(log, "SP00 Celeste visible=%d frame=%d", int(cast.visible[0]), frames + 1);
+                        snapshot_log("SP00 Celeste visible=%d frame=%d", int(cast.visible[0]), frames + 1);
                     if (cast.visible.size() == 3 &&
                         (sp00_visible[1] != cast.visible[1] || sp00_visible[2] != cast.visible[2]))
-                        log_line(log, "SP00 weapon player=%d partner=%d frame=%d",
+                        snapshot_log("SP00 weapon player=%d partner=%d frame=%d",
                                  int(cast.visible[1]), int(cast.visible[2]), frames + 1);
                     sp00_visible = cast.visible;
                     renderer.set_npc_visible(sp00_visible);
@@ -665,6 +668,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 first_person_visible = show_body;
                 renderer.set_character_visible(show_body);
             }
+            const auto hud_start = cost ? now_us() : 0;
+            const auto logged = cost ? cost->logging : 0;
             const auto telemetry = options.me_sp01 ? options.me_sp01->story().hud_telemetry()
                                                    : options.me_world->hud_telemetry();
             hud->set_health_ratio(telemetry.health_ratio);
@@ -677,7 +682,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (!paused && menu == MeHudMenu::None && options.me_prefetch_geometry &&
                     (prev_sp01_checkpoint == "After_Balance_Walk" || prev_sp01_checkpoint == "News_Chopper"))
                     options.me_prefetch_geometry();
-                log_line(log, "SP01 live checkpoint frame=%d name=%s",
+                snapshot_log("SP01 live checkpoint frame=%d name=%s",
                          frames + 1, prev_sp01_checkpoint.c_str());
                 if (auto* prof = hud->profile(); prof && !hud->save_dir().empty() &&
                     prof->last_checkpoint_name != prev_sp01_checkpoint) {
@@ -688,7 +693,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
             hud_stream.stage(*hud);
             tick_us += simulated - tick;
-            sync_us += now_us() - joined;
+            const auto staged = now_us();
+            sync_us += staged - joined;
+            if (cost) cost->hud = uint32_t(staged - hud_start) - (cost->logging - logged);
             auto& w = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
             auto* pc = w.local_player()->controller();
             auto* pawn = w.get_object(pc, "Pawn");
@@ -696,7 +703,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (options.me_world) {
                 const int track = w.get_byte(w.get_object(w.world_info(), "Game"), "ActiveMovementChallenge");
                 if (track != previous_track) {
-                    log_line(log, "SP00 live challenge frame=%d track=%d", frames + 1, track);
+                    snapshot_log("SP00 live challenge frame=%d track=%d", frames + 1, track);
                     previous_track = track;
                     hud->tutorial_challenge_started(uint8_t(track));
                 }
@@ -724,7 +731,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                               controlled ? w.get_byte(pawn, "Physics") : 0, controlled)) {
                 ++stationary;
                 const auto vel = w.get_vec(pawn, "Velocity");
-                log_line(log, "%s stationary frame=%d pawn=%.1f,%.1f,%.1f state=%d "
+                snapshot_log("%s stationary frame=%d pawn=%.1f,%.1f,%.1f state=%d "
                               "stick=%d,%d look=%d,%d btn=%u vel=%.1f,%.1f,%.1f",
                          live_tag, frames + 1, pos.x, pos.y, pos.z, move, pad.lx, pad.ly,
                          pad.rx, pad.ry, unsigned(pad.buttons), vel.x, vel.y, vel.z);
@@ -737,37 +744,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 cost->z = pos.z;
             }
             if (move != previous_move) {
-                log_line(log, "%s move frame=%d state=%d eye=%.1f,%.1f,%.1f buttons=%u ign=%u "
+                snapshot_log("%s move frame=%d state=%d eye=%.1f,%.1f,%.1f buttons=%u ign=%u "
                               "pawn=%.1f,%.1f,%.1f stick=%d,%d look=%d,%d",
                          live_tag, frames + 1, move, camera.x, camera.y, camera.z, unsigned(sample.buttons),
                          unsigned(w.get_byte(pc, "bIgnoreMoveInput")), pos.x, pos.y, pos.z,
                          pad.lx, pad.ly, pad.rx, pad.ry);
                 previous_move = move;
             }
-            if ((frames + 1) % 60 == 0) {
-                auto ms = [&](perf::RootPhase phase) { return phases.ns[phase] / 60.e6; };
-                log_line(log, "%s live cost %d mean ms tick %.3f world %.3f anim %.3f script %.3f "
-                              "collision %.3f kismet %.3f sync %.3f",
-                         live_tag, frames + 1, tick_us / 60000., ms(perf::RootWorld), ms(perf::RootAnimTree),
-                         ms(perf::RootScript), ms(perf::RootCollision), ms(perf::RootKismet), sync_us / 60000.);
-                phases = {};
-                tick_us = sync_us = 0;
-                const auto audio = options.me_audio->stats();
-                const auto* mix = audio_instance(w.vm());
-                log_line(log, "%s audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "
-                              "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d extra=%llu",
-                         live_tag, audio.active_voices, (unsigned long long)audio.output.nonzero_grains,
-                         (unsigned long long)audio.output.underruns, audio.output.output_errors,
-                         (unsigned long long)audio.output.frames_queued,
-                         (unsigned long long)audio.output.shortage_grains,
-                         (unsigned long long)audio.output.reprime_grains,
-                         mix->mixer().stats().voice_steals, mix->stats().errors,
-                         (unsigned long long)audio.extra_frames);
-            }
-            if (frames % 300 == 0)
-                log_line(log, "%s live frame %d pos %.2f %.2f %.2f yaw %.4f pitch %.4f near %.2f roll %.4f fov_y %.4f",
-                         live_tag, frames + 1, camera.x, camera.y, camera.z, camera.yaw, camera.pitch,
-                         camera.znear, camera.roll, camera.fov_y);
         } else
 #endif
         if(scripted) {
@@ -832,6 +815,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 const auto submitted_at = now_us();
                 draw_us += submitted_at - draw_start;
                 if (cost) {
+                    cost->skinned_vertices = sp01
+                        ? uint32_t(sp01->characters().upper.vertices.size() +
+                                   sp01->characters().parts[0].vertices.size() +
+                                   sp01->characters().last_npc_skin_vertices())
+                        : uint32_t(cast.skinned_vertices());
                     cost->skin = uint32_t(skinned_at - skin_start);
                     cost->prepare = uint32_t(prepared_at - skinned_at);
                     cost->wait = uint32_t(draw_start - prepared_at);
@@ -874,6 +862,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if(view+1==options.views.size()) done=true;
         }
 
+#ifdef ME_VITA
+        if (!live_me)
+#endif
         if ((frames % 60) == 0) {
             log_line(log, "scene frame %d %.2f ms (interval %.2f ms, %.1f fps) pos "
                           "(%.0f %.0f %.0f)",
@@ -945,6 +936,29 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     // Both lanes have joined. Keep the report out of the measured
     // duration, including when a replay was interrupted by the user.
     save_probe(probe.count());
+    if (live_me && frames) {
+        const double scale = frames * 1000.;
+        log_line(log, "%s skin %.3f ms sel %.2f prev %.3f ms draw %.3f ms (up %.2f sort %.2f sub %.2f end %.2f) join %.3f ms draws=%d tris=%d",
+                 live_tag, skin_us / scale, draw_sel_us / scale, previous_wait_ms / frames, draw_us / scale,
+                 draw_lod_us / scale, draw_sort_us / scale, draw_submit_us / scale, draw_end_us / scale,
+                 join_us / scale, rs.scene_draws, rs.scene_triangles);
+        auto ms = [&](perf::RootPhase phase) { return phases.ns[phase] / (scale * 1000.); };
+        log_line(log, "%s live cost %d mean ms tick %.3f world %.3f anim %.3f script %.3f "
+                      "collision %.3f kismet %.3f sync %.3f",
+                 live_tag, frames, tick_us / scale, ms(perf::RootWorld), ms(perf::RootAnimTree),
+                 ms(perf::RootScript), ms(perf::RootCollision), ms(perf::RootKismet), sync_us / scale);
+        const auto audio = options.me_audio->stats();
+        const auto* mix = audio_instance();
+        log_line(log, "%s audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "
+                      "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d extra=%llu",
+                 live_tag, audio.active_voices, (unsigned long long)audio.output.nonzero_grains,
+                 (unsigned long long)audio.output.underruns, audio.output.output_errors,
+                 (unsigned long long)audio.output.frames_queued,
+                 (unsigned long long)audio.output.shortage_grains,
+                 (unsigned long long)audio.output.reprime_grains,
+                 mix ? mix->mixer().stats().voice_steals : 0, mix ? mix->stats().errors : 0,
+                 (unsigned long long)audio.extra_frames);
+    }
     for (size_t i = 0; options.me_replay && i < size_t(frames); ++i) {
         const auto* record = probe.at(probe_first + i);
         if (!record) continue;

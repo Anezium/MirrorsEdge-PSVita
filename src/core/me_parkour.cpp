@@ -1,4 +1,5 @@
 #include "me_parkour.h"
+#include "perf.h"
 #include "me_sp01.h"
 
 #include <algorithm>
@@ -3258,6 +3259,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
             tick_actor_collision(w, pawn);
         if (w.is_live(pawn)) check_checkpoints(session, pawn);
     }
+    perf::RootZone<perf::RootAudio> audio;
     audio_tick(sample.dt, !gameplay);
     return gameplay;
 }

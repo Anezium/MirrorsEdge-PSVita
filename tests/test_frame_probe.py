@@ -1,0 +1,34 @@
+"""Both frame probe formats can occur in an appended file."""
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import frame_probe
+
+
+class ProbeTest(unittest.TestCase):
+    def test_mixed_versions(self):
+        def chunk(version, tail):
+            record = struct.pack("<Q16I3fI2HI", 42, 33333, *range(1, 16), 1., 2., 3., 9, 8, 0, 7) + tail
+            return struct.pack("<4sIIII64s44s", b"MEFP", version, len(record), 1, 0, b"E3", b"Office") + record
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "probe.bin"
+            path.write_bytes(chunk(1, b"") + chunk(2, struct.pack("<8I", *range(100, 107), 81000)))
+            first, second = frame_probe.read(path)
+            a, b = first["rows"][0], second["rows"][0]
+            self.assertEqual(a["frame"], 7)
+            self.assertNotIn("props", a)
+            self.assertEqual(b["props"], 103)
+            self.assertEqual(b["skinned_vertices"], 81000)
+            self.assertEqual(frame_probe.summary([a, b])["stages"]["bindings"], .1)
+            path.write_bytes(chunk(2, b""))
+            with self.assertRaises(ValueError):
+                frame_probe.read(path)
+
+
+if __name__ == "__main__":
+    unittest.main()
