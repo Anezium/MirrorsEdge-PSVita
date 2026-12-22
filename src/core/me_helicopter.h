@@ -27,6 +27,13 @@ private:
     void turn(Vec3 before, float dt);
 };
 
+bool me_is_helicopter(World& w, Object* pawn);
 // TickSpecial of the helicopter (0122FB80): it flies in PHYS_None, after its state code.
 void me_tick_helicopter(World& w, Object* vehicle, float dt);
+
+// The controller natives of its script, for its way through the air nodes (me_helicopter_route.cpp).
+void me_helicopter_move_toward(Vm& vm, Object* controller, Object* pawn, Object* goal, Object* focus, float offset);
+bool me_helicopter_reached(World& w, Object* pawn, Object* goal);
+bool me_helicopter_can_reach(World& w, Object* pawn, Object* goal);
+Object* me_helicopter_find_path(World& w, Object* pawn, Object* goal);
 }  // namespace amr

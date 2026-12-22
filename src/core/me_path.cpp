@@ -1,6 +1,7 @@
 // Navigation for the v536 patrol controllers. A reach spec is directed.
 // Keep the script's RouteCache in travel order, separate from the open list.
 #include "frame_timers.h"
+#include "me_helicopter.h"
 #include "me_navigation.h"
 #include "me_path_fields.h"
 #include "me_bot_motion.h"
@@ -333,7 +334,8 @@ void td_actor_reachable(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
         const float t = w.get_float(w.world_info(), "TimeSeconds");
         if (target != w.get_object(bot, "LastFailedReach") || t != w.get_float(bot, "FailedReachTime") ||
             from.x != last.x || from.y != last.y || from.z != last.z) {
-            ok = reachable(w, bot, pawn, target);
+            ok = me_is_helicopter(w, pawn) ? me_helicopter_can_reach(w, pawn, target)
+                                           : reachable(w, bot, pawn, target);
             if (!ok) {
                 w.set_object(bot, "LastFailedReach", target);
                 w.set_float(bot, "FailedReachTime", t);
@@ -536,7 +538,11 @@ void td_find_path(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
     bool partial = vm.get_bool(f);
     if (!vm.last_parm_given()) partial = true;
     vm.finish(f);
-    auto* move = toward && !target ? nullptr : find_path(*vm.world, bot, target, goal, length, partial);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(bot, "Pawn");
+    Object* move = nullptr;
+    if (toward && target && me_is_helicopter(w, pawn)) move = me_helicopter_find_path(w, pawn, target);
+    else if (!toward || target) move = find_path(w, bot, target, goal, length, partial);
     if (result) put_object(result, move);
 }
 

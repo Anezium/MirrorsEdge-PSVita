@@ -16,6 +16,7 @@
 #include "me_parkour.h"
 #include "me_sp01.h"
 #include "me_ai.h"
+#include "me_helicopter.h"
 #include "me_world.h"
 #include "particle_life.h"
 #include "natives_engine.h"
@@ -1251,6 +1252,7 @@ enum TickRole : uint16_t {
     TickPawn = 1u << 0, TickKynapse = 1u << 1, TickClockBomb = 1u << 2,
     TickMelee = 1u << 3, TickNpcProjectile = 1u << 4, TickAliceProjectile = 1u << 5,
     TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
+    TickHelicopter = 1u << 9, TickPilot = 1u << 10,
 };
 }
 
@@ -1269,6 +1271,8 @@ uint16_t World::tick_class_roles(const Class* cls) {
         if (base == pepper_projectile_class_) roles |= TickPepperProjectile;
         if (base == camera_class_) roles |= TickCamera;
         if (base == td_ai_controller_class_) roles |= TickTdAI;
+        if (base == helicopter_class_) roles |= TickHelicopter;
+        if (base == pilot_class_) roles |= TickPilot;
     }
     entry = {cls, roles};
     if (iterating_me_actors_ && gap_classes_.insert(cls).second) me_note_tick_gaps(*this, cls);
@@ -1363,6 +1367,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         kynapse_pawn_class_ = lk_.find_class("AliceGame.AliceGameKynapsePawn");
         pepper_projectile_class_ = lk_.find_class("AliceGame.PepperGrinderPrimaryProjectile");
         td_ai_controller_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIController") : nullptr;
+        helicopter_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdVehicle_Helicopter") : nullptr;
+        pilot_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliController") : nullptr;
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
@@ -1479,6 +1485,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             if (!is_live(a)) continue;
             sp01::tick_bot_focus(*this, a);
         }
+        if (roles & TickPilot) me_tick_pilot_sight(*this, a);
         float life = 0.f;
         if (life_span_ && a->props) std::memcpy(&life, a->props + life_span_->offset, 4);
         if (life != 0.f) {
@@ -1498,6 +1505,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             if ((roles & TickPawn) && iterating_me_actors_ && is_live(a))
                 me_tick_pawn_special(*this, a, dt / steps);
         }
+        if ((roles & TickHelicopter) && is_live(a)) me_tick_helicopter(*this, a, dt);
         if ((roles & TickPepperProjectile) && is_live(a))
             tick_pepper_projectile(*this, a, dt);
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with

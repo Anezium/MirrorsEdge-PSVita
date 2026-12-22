@@ -44,6 +44,7 @@
 #include "mesh.h"
 #include "me_matinee.h"
 #include "me_parkour.h"
+#include "me_helicopter.h"
 #include "me_native_gaps.h"
 #include "me_navigation.h"
 #include "me_world.h"
@@ -1324,6 +1325,10 @@ void n_SetAnchor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* anchor = vm.get_object(f);
     vm.finish(f);
     (void)r;
+    if (vm.me_state && self) {
+        me_set_bot_anchor(W(vm, f), self, anchor);
+        return;
+    }
     if (self && self->props) {
         if (Property* p = class_prop(self, "Anchor"))
             if (p->pk == PropKind::Object) store_reference(self, p->offset, anchor);
@@ -6666,6 +6671,10 @@ void n_MoveToward(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         me_start_move_toward(vm, self, pawn, goal, view_focus, dest_offset, strafe);
         return;
     }
+    if (me_is_helicopter(w, pawn)) {
+        me_helicopter_move_toward(vm, self, pawn, goal, view_focus, dest_offset);
+        return;
+    }
     if (self && self->props) {
         if (Property* p = class_prop(self, "MoveTarget"))
             if (p->pk == PropKind::Object) store_reference(self, p->offset, goal);
@@ -6797,6 +6806,10 @@ void n_ReachedDestination(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     World& w = W(vm, f);
     if (vm.me_state && self && self->is_a(w.linker().find_class("TdGame.TdBotPawn"))) {
         if (r) put_bool(r, goal && me_bot_reached_destination(w, self, goal));
+        return;
+    }
+    if (me_is_helicopter(w, self)) {
+        if (r) put_bool(r, goal && me_helicopter_reached(w, self, goal));
         return;
     }
     const bool reached = goal && self && reached_destination_test(w, self, goal);

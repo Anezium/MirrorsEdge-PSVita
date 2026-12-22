@@ -20,9 +20,7 @@ struct Gap {
 };
 
 constexpr Gap kTicks[] = {
-    {"Vehicle", "TickSpecial", 0x00B52D80, "the move timer of a vehicle without physics"},
-    {"TdVehicle_Helicopter", "TickSpecial", 0x0122FB80, "the flight"},
-    {"TdAI_HeliController", "Tick", 0x012300D0, "seeing and losing the player"},
+    {"TdVehicle_Helicopter", "TickSpecial", 0x0122FB80, "the dust under the rotor"},
     {"TdAIManager", "Tick", 0x01248110, "grenades and the slower turns near a melee"},
     {"TdAIVoiceOverManager", "TickSpecial", 0x012491C0, "the queue of the policemen's voice lines"},
     {"TdBotPawn", "TickSpecial", 0x01233B30, "the leg yaw and the root of a turn animation"},
@@ -42,7 +40,6 @@ constexpr Gap kTicks[] = {
     {"RB_CylindricalForceActor", "TickSpecial", 0x00EA8250, "the force on rigid bodies"},
 };
 constexpr Gap kMoves[] = {
-    {"TdVehicle_Helicopter", "moveToward", 0x0122F8A0, "the route through the air nodes"},
     {"Vehicle", "moveToward", 0x01025A40, "the steering of a vehicle"},
 };
 

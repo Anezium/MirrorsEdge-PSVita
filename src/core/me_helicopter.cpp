@@ -109,4 +109,38 @@ void MeHelicopterFlight::turn(Vec3 before, float dt) {
     rotation.yaw += int32_t(float(spin.yaw) * dt);
     rotation.roll += int32_t(float(spin.roll) * dt);
 }
+
+void me_tick_helicopter(World& w, Object* heli, float dt) {
+    // APawn::TickSpecial counts the move timer of a pawn without physics.
+    if (auto* bot = w.get_object(heli, "Controller"); bot && w.get_byte(heli, "Physics") == 0)
+        w.set_float(bot, "MoveTimer", w.get_float(bot, "MoveTimer") - dt);
+    // Without an enemy it stands still in the air.
+    auto* pilot = w.get_object(heli, "myController");
+    if (!w.is_live(pilot) || !w.get_object(pilot, "Enemy")) return;
+
+    MeHelicopterFlight flight;
+    flight.location = w.get_vec(heli, "Location");
+    flight.velocity = w.get_vec(heli, "Velocity");
+    flight.acceleration = w.get_vec(heli, "Acceleration");
+    flight.wanted = w.get_vec(heli, "WantedPosition");
+    flight.aim = w.get_vec(heli, "AimAtPoint");
+    flight.rotation = w.get_rot(heli, "Rotation");
+    flight.spin = w.get_rot(heli, "RotationVelocity");
+    flight.noise = w.get_rot(heli, "HoveringNoiceDirection");
+    flight.max_acceleration = w.get_float(heli, "MaxAcceleration");
+    flight.force = w.get_float(heli, "Force");
+    flight.max_velocity = w.get_float(heli, "MaxVelocity");
+    flight.side = w.get_byte(heli, "AimWithThisSide");
+    flight.hovering = w.get_bool(heli, "bHovering");
+    flight.advance(std::min(dt, .05f), [&](Vec3 to) {
+        actor_checked_far_move(w, heli, to);
+        return w.get_vec(heli, "Location");
+    });
+    if (!w.is_live(heli)) return;
+    w.set_vec(heli, "Velocity", flight.velocity);
+    w.set_vec(heli, "Acceleration", flight.acceleration);
+    w.set_rot(heli, "Rotation", flight.rotation);
+    w.set_rot(heli, "RotationVelocity", flight.spin);
+    w.set_rot(heli, "HoveringNoiceDirection", flight.noise);
+}
 }  // namespace amr
