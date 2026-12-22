@@ -73,6 +73,32 @@ TEST(unload_keys_rejects_required_actor_before_mutation) {
     f.vm.remove_unload_listener(token);
 }
 
+// Jacknife's sluice valve: a default reaches an actor of a level that stays,
+// and a scripted move gave that actor an animation node at run time.
+TEST(unload_keys_detaches_past_a_live_actor_of_another_level) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* leaving = f.level_pawn_obj();
+    const auto name = leaving->package->name();
+    auto* cdo = f.lk.find_class("Engine.Pawn")->cdo;
+    auto* used = f.make("Engine.Pawn");
+    auto* node = f.vm.new_object(used->cls, used, Name{});
+    CHECK(!node->id && node->outer == used);
+    f.world->set_object(cdo, "Owner", used);
+    f.world->set_object(used, "Owner", node);
+    // The node may even point into the level that leaves: that is cleaned.
+    f.world->set_object(node, "Owner", leaving);
+    Linker::FieldDetach split;
+    std::string why;
+    CHECK(f.lk.preflight_field_detach(name, split, &why));
+    CHECK(split.removable.count(leaving) && !split.pinned.count(leaving));
+    // An instance that goes with the leaving level is still refused.
+    f.world->set_object(cdo, "Owner", f.vm.new_object(used->cls, leaving, Name{}));
+    CHECK(!f.lk.preflight_field_detach(name, split, &why));
+    CHECK(why.find(leaving->path()) != std::string::npos);
+}
+
 namespace {
 uint64_t live_bytes(const Linker& lk) {
 #ifdef AMR_DETACH_ASAN_HEAP
