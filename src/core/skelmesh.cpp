@@ -316,10 +316,139 @@ struct ChunkRaw {
     std::vector<CpuVertex> soft;
 };
 
+Vec3 pc_vec(Reader& r) {
+    const float x = r.f32(), y = r.f32(), z = r.f32();
+    return {x, y, z};
+}
+
+bool pc_finite(Vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+uint32_t pc_skip_array(Reader& r, size_t stride) {
+    const uint32_t count = r.u32();
+    if (count > r.remaining() / stride) r.fail();
+    else r.skip(size_t(count) * stride);
+    return count;
+}
+
 // GOG 41238 retains the CPU arrays as well as the draw buffer. Use the
-// latter for LOD0: it has the final tangent basis and the half UVs to upload.
+// latter: it has the final tangent basis and the half UVs to upload.
+// Replaces the geometry of `mesh` and leaves `r` at the next level. Returns what is wrong.
+const char* read_pc_level(Reader& r, SkelMesh* mesh) {
+    const uint32_t bones = uint32_t(mesh->bones.size()), materials = uint32_t(mesh->materials.size());
+    const uint32_t sections = r.u32();
+    if (!sections || sections > 4096) return "bad section count";
+    mesh->sections.clear();
+    std::vector<uint16_t> section_chunks;
+    for (uint32_t i = 0; i < sections; ++i) {
+        SkelSection section;
+        section.material_index = r.u16();
+        section_chunks.push_back(r.u16());
+        section.first_index = r.u32();
+        section.index_count = 3u * r.u16();
+        if (uint32_t(section.material_index) >= materials) return "bad material index";
+        section.material = mesh->materials[section.material_index];
+        mesh->sections.push_back(section);
+    }
+    if (r.u32() != 2) return "bad index stride";
+    const uint32_t indices = r.u32();
+    if (!indices || indices % 3 || indices > r.remaining() / 2) return "bad index count";
+    mesh->bytes_indices = size_t(indices) * 2;
+    mesh->indices.resize(indices);
+    for (auto& index : mesh->indices) index = r.u16();
+    pc_skip_array(r, 2);  // shadow indices, without a bulk stride
+    pc_skip_array(r, 2);  // active bones
+    pc_skip_array(r, 1);  // triangle shadow flags
+    const uint32_t count = r.u32();
+    if (!count || count > 256) return "bad chunk count";
+    struct Chunk {
+        uint32_t first, end;
+        std::vector<uint8_t> palette;
+    };
+    std::vector<Chunk> chunks(count);
+    uint32_t total = 0;
+    for (auto& chunk : chunks) {
+        chunk.first = r.u32();
+        // Position, three normals, float2 UV, 16 licensee bytes, influences.
+        const uint32_t rigid = pc_skip_array(r, 49), soft = pc_skip_array(r, 56);
+        const uint32_t mapped = r.u32();
+        if (!r.ok() || mapped > bones) return "bad chunk palette";
+        for (uint32_t j = 0; j < mapped; ++j) {
+            const uint16_t bone = r.u16();
+            if (bone >= bones) return "bad palette entry";
+            chunk.palette.push_back(uint8_t(bone));
+        }
+        const uint32_t nr = r.u32(), ns = r.u32(), influences = r.u32();
+        if (chunk.first != total || nr != rigid || ns != soft || influences > 4 ||
+            nr > 65536 - total || ns > 65536 - total - nr) return "bad chunk range";
+        total += nr + ns;
+        chunk.end = total;
+    }
+    r.skip(4);  // LOD size
+    if (!total || r.u32() != total) return "bad vertex count";
+    pc_skip_array(r, 16);  // shadow edges
+    pc_skip_array(r, 1);   // required bones
+    const uint32_t flags = r.u32();
+    r.skip(4);  // raw point count
+    const uint32_t bulk_bytes = r.u32();
+    r.skip(4);  // absolute file offset
+    if (!r.ok() || flags || bulk_bytes > r.remaining()) return "bad raw point bulk";
+    r.skip(bulk_bytes);
+    const uint32_t stride = 28 + 4 * mesh->num_uv_sets;
+    if (r.u32() != mesh->num_uv_sets || r.u32() != 0 || r.u32() != stride || r.u32() != total ||
+        total > r.remaining() / stride) return "bad GPU vertex buffer";
+    mesh->bytes_positions = total * 12;
+    mesh->bytes_uvs = total * 4 * mesh->num_uv_sets;
+    mesh->extra_uvs.resize(size_t(total) * (mesh->num_uv_sets - 1));
+    mesh->bytes_influences = total * 8;
+    mesh->vertices.resize(total);
+    auto basis = [&] {
+        const uint8_t* p = r.here();
+        const uint8_t reversed[] = {p[3], p[2], p[1], p[0]};
+        r.skip(4);
+        return decode_packed_normal(reversed);
+    };
+    for (const auto& chunk : chunks) {
+        for (uint32_t i = chunk.first; i < chunk.end; ++i) {
+            auto& v = mesh->vertices[i];
+            v.pos = pc_vec(r);
+            v.tangent = basis();
+            v.normal = basis();
+            uint8_t local[4];
+            r.bytes(local, 4);
+            r.bytes(v.weight, 4);
+            int sum = 0;
+            for (int j = 0; j < 4; ++j) {
+                if (!v.weight[j]) continue;
+                if (local[j] >= chunk.palette.size()) return "bad local influence";
+                v.bone[j] = chunk.palette[local[j]];
+                sum += v.weight[j];
+            }
+            v.u = half_to_float(r.u16());
+            v.v = half_to_float(r.u16());
+            for (uint32_t j = 1; j < mesh->num_uv_sets; ++j) {
+                auto& uv = mesh->extra_uvs[size_t(i) * (mesh->num_uv_sets - 1) + j - 1];
+                uv[0] = half_to_float(r.u16());
+                uv[1] = half_to_float(r.u16());
+            }
+            if (sum != 255 || !pc_finite(v.pos) || !std::isfinite(v.u) || !std::isfinite(v.v))
+                return "bad GPU vertex";
+        }
+    }
+    for (size_t i = 0; i < sections; ++i) {
+        const auto& s = mesh->sections[i];
+        if (section_chunks[i] >= count || s.first_index > indices ||
+            s.index_count > indices - s.first_index) return "bad section range";
+        const auto& chunk = chunks[section_chunks[i]];
+        for (uint32_t j = 0; j < s.index_count; ++j) {
+            const uint16_t index = mesh->indices[s.first_index + j];
+            if (index < chunk.first || index >= chunk.end) return "index outside chunk";
+        }
+    }
+    return nullptr;
+}
+
 bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
-                  SkelMesh* out, std::string* error, bool bones_only) {
+                  SkelMesh* out, std::string* error, bool bones_only, uint32_t level) {
     Reader r(data, size, false);
     r.seek(pos);
     SkelMesh mesh;
@@ -336,24 +465,14 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
         if (error) error->clear();
         return true;
     };
-    auto vec = [&] { return Vec3{r.f32(), r.f32(), r.f32()}; };
-    auto finite = [](Vec3 v) {
-        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
-    };
-    auto skip_array = [&](size_t stride) {
-        const uint32_t count = r.u32();
-        if (count > r.remaining() / stride) r.fail();
-        else r.skip(size_t(count) * stride);
-        return count;
-    };
     // GOG v536 repeats the UV channel count in the LOD vertex buffer.
     // Characters and shields use one set, SK_Bag two, firearms three.
     mesh.num_uv_sets = r.u32();
     if (!mesh.num_uv_sets || mesh.num_uv_sets > 3) return fail("bad native prefix");
-    mesh.bounds_origin = vec();
-    mesh.bounds_extent = vec();
+    mesh.bounds_origin = pc_vec(r);
+    mesh.bounds_extent = pc_vec(r);
     mesh.bounds_radius = r.f32();
-    if (!finite(mesh.bounds_origin) || !finite(mesh.bounds_extent) ||
+    if (!pc_finite(mesh.bounds_origin) || !pc_finite(mesh.bounds_extent) ||
         !std::isfinite(mesh.bounds_radius)) return fail("bad bounds");
     const uint32_t materials = r.u32();
     if (materials > 1024) return fail("bad material count");
@@ -361,7 +480,7 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
         const int32_t ref = r.i32();
         mesh.materials.push_back(pkg && lk ? lk->resolve(pkg, ref) : nullptr);
     }
-    mesh.mesh_origin = vec();
+    mesh.mesh_origin = pc_vec(r);
     for (auto& angle : mesh.rot_origin) angle = r.i32();
     const uint32_t bones = r.u32();
     if (!bones || bones > 256 || bones > r.remaining() / 52) return fail("bad skeleton size");
@@ -376,11 +495,11 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
         }
         r.skip(4);
         const Quat q{r.f32(), r.f32(), r.f32(), r.f32()};
-        b.ref.pos = vec();
+        b.ref.pos = pc_vec(r);
         r.skip(4);  // child count
         b.parent = r.i32();
         r.skip(4);
-        if (!r.ok() || !finite(b.ref.pos) ||
+        if (!r.ok() || !pc_finite(b.ref.pos) ||
             !(std::fabs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1) < 0.01f))
             return fail("bad bind transform");
         if (i == 0 && b.parent == 0) b.parent = -1;
@@ -393,114 +512,12 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
         return fail("bad skeleton depth");
     if (bones_only) return finish();
 
-    const uint32_t lods = r.u32(), sections = r.u32();
-    if (!lods || lods > 16 || !sections || sections > 4096) return fail("bad LOD header");
-    std::vector<uint16_t> section_chunks;
-    for (uint32_t i = 0; i < sections; ++i) {
-        SkelSection section;
-        section.material_index = r.u16();
-        section_chunks.push_back(r.u16());
-        section.first_index = r.u32();
-        section.index_count = 3u * r.u16();
-        if (uint32_t(section.material_index) >= materials) return fail("bad material index");
-        section.material = mesh.materials[section.material_index];
-        mesh.sections.push_back(section);
-    }
-    if (r.u32() != 2) return fail("bad index stride");
-    const uint32_t indices = r.u32();
-    if (!indices || indices % 3 || indices > r.remaining() / 2) return fail("bad index count");
-    mesh.bytes_indices = size_t(indices) * 2;
-    mesh.indices.resize(indices);
-    for (auto& index : mesh.indices) index = r.u16();
-    skip_array(2);  // shadow indices, without a bulk stride
-    skip_array(2);  // active bones
-    skip_array(1);  // triangle shadow flags
-    const uint32_t count = r.u32();
-    if (!count || count > 256) return fail("bad chunk count");
-    struct Chunk {
-        uint32_t first, end;
-        std::vector<uint8_t> palette;
-    };
-    std::vector<Chunk> chunks(count);
-    uint32_t total = 0;
-    for (auto& chunk : chunks) {
-        chunk.first = r.u32();
-        // Position, three normals, float2 UV, 16 licensee bytes, influences.
-        const uint32_t rigid = skip_array(49), soft = skip_array(56);
-        const uint32_t mapped = r.u32();
-        if (!r.ok() || mapped > bones) return fail("bad chunk palette");
-        for (uint32_t j = 0; j < mapped; ++j) {
-            const uint16_t bone = r.u16();
-            if (bone >= bones) return fail("bad palette entry");
-            chunk.palette.push_back(uint8_t(bone));
-        }
-        const uint32_t nr = r.u32(), ns = r.u32(), influences = r.u32();
-        if (chunk.first != total || nr != rigid || ns != soft || influences > 4 ||
-            nr > 65536 - total || ns > 65536 - total - nr) return fail("bad chunk range");
-        total += nr + ns;
-        chunk.end = total;
-    }
-    r.skip(4);  // LOD size
-    if (!total || r.u32() != total) return fail("bad vertex count");
-    skip_array(16);  // shadow edges
-    skip_array(1);   // required bones
-    const uint32_t flags = r.u32();
-    r.skip(4);  // raw point count
-    const uint32_t bulk_bytes = r.u32();
-    r.skip(4);  // absolute file offset
-    if (!r.ok() || flags || bulk_bytes > r.remaining()) return fail("bad raw point bulk");
-    r.skip(bulk_bytes);
-    const uint32_t stride = 28 + 4 * mesh.num_uv_sets;
-    if (r.u32() != mesh.num_uv_sets || r.u32() != 0 || r.u32() != stride || r.u32() != total ||
-        total > r.remaining() / stride) return fail("bad GPU vertex buffer");
-    mesh.bytes_positions = total * 12;
-    mesh.bytes_uvs = total * 4 * mesh.num_uv_sets;
-    mesh.extra_uvs.resize(size_t(total) * (mesh.num_uv_sets - 1));
-    mesh.bytes_influences = total * 8;
-    mesh.vertices.resize(total);
-    auto basis = [&] {
-        const uint8_t* p = r.here();
-        const uint8_t reversed[] = {p[3], p[2], p[1], p[0]};
-        r.skip(4);
-        return decode_packed_normal(reversed);
-    };
-    for (const auto& chunk : chunks) {
-        for (uint32_t i = chunk.first; i < chunk.end; ++i) {
-            auto& v = mesh.vertices[i];
-            v.pos = vec();
-            v.tangent = basis();
-            v.normal = basis();
-            uint8_t local[4];
-            r.bytes(local, 4);
-            r.bytes(v.weight, 4);
-            int sum = 0;
-            for (int j = 0; j < 4; ++j) {
-                if (!v.weight[j]) continue;
-                if (local[j] >= chunk.palette.size()) return fail("bad local influence");
-                v.bone[j] = chunk.palette[local[j]];
-                sum += v.weight[j];
-            }
-            v.u = half_to_float(r.u16());
-            v.v = half_to_float(r.u16());
-            for (uint32_t j = 1; j < mesh.num_uv_sets; ++j) {
-                auto& uv = mesh.extra_uvs[size_t(i) * (mesh.num_uv_sets - 1) + j - 1];
-                uv[0] = half_to_float(r.u16());
-                uv[1] = half_to_float(r.u16());
-            }
-            if (sum != 255 || !finite(v.pos) || !std::isfinite(v.u) || !std::isfinite(v.v))
-                return fail("bad GPU vertex");
-        }
-    }
-    for (size_t i = 0; i < sections; ++i) {
-        const auto& s = mesh.sections[i];
-        if (section_chunks[i] >= count || s.first_index > indices ||
-            s.index_count > indices - s.first_index) return fail("bad section range");
-        const auto& chunk = chunks[section_chunks[i]];
-        for (uint32_t j = 0; j < s.index_count; ++j) {
-            const uint16_t index = mesh.indices[s.first_index + j];
-            if (index < chunk.first || index >= chunk.end) return fail("index outside chunk");
-        }
-    }
+    mesh.levels = r.u32();
+    if (!mesh.levels || mesh.levels > 16) return fail("bad LOD header");
+    if (level >= mesh.levels) return fail("no such level");
+    // Levels follow one another. Read each one to find the next; the last stays.
+    for (uint32_t i = 0; i <= level; ++i)
+        if (const char* what = read_pc_level(r, &mesh)) return fail(what);
     return finish();
 }
 
@@ -508,15 +525,16 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
 
 static bool read_skeletal_mesh_data(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
                                     SkelMesh* out, std::string* error, bool bones_only,
-                                    SkelPlatform platform) {
+                                    SkelPlatform platform, uint32_t level = 0) {
     if (pkg ? pkg->summary().is_me() : platform == SkelPlatform::GogPC)
-        return read_pc_mesh(d, n, pos, pkg, lk, out, error, bones_only);
+        return read_pc_mesh(d, n, pos, pkg, lk, out, error, bones_only, level);
     out->ok = false;
     auto fail = [&](const char* why) {
         out->error = std::string(why) + " at " + std::to_string(pos);
         if (error) *error = out->error;
         return false;
     };
+    if (level) return fail("no such level");
     auto ref = [&](int32_t index) -> Object* {
         return (pkg && lk) ? lk->resolve(pkg, index) : nullptr;
     };
@@ -851,8 +869,8 @@ static bool read_skeletal_mesh_data(const uint8_t* d, size_t n, size_t pos, Pack
 }
 
 bool read_skeletal_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
-                        SkelMesh* out, std::string* error, SkelPlatform platform) {
-    return read_skeletal_mesh_data(data,size,pos,pkg,lk,out,error,false,platform);
+                        SkelMesh* out, std::string* error, SkelPlatform platform, uint32_t level) {
+    return read_skeletal_mesh_data(data,size,pos,pkg,lk,out,error,false,platform,level);
 }
 
 // Retail GetAnimationPose (SPEC-W1-vorpal-slide-and-pose): a mesh with
@@ -865,7 +883,7 @@ static void mark_root_motion_bone(const Object* mesh, SkelMesh* out) {
 }
 
 static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string* error,
-                           bool bones_only, SkelPlatform platform) {
+                           bool bones_only, SkelPlatform platform, uint32_t level = 0) {
     perf::FrameTimer timer(&perf::FrameTimers::mesh);
     out->ok = false;
     if (!mesh || !mesh->package || mesh->export_index < 0) {
@@ -895,15 +913,15 @@ static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string*
         if (error) *error = out->error;
         return false;
     }
-    if (!read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,out,error,bones_only,platform))
+    if (!read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,out,error,bones_only,platform,level))
         return false;
     mark_root_motion_bone(mesh, out);
     return true;
 }
 
 bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error,
-                        SkelPlatform platform) {
-    return load_mesh_data(lk,mesh,out,error,false,platform);
+                        SkelPlatform platform, uint32_t level) {
+    return load_mesh_data(lk,mesh,out,error,false,platform,level);
 }
 
 bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {

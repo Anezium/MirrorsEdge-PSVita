@@ -2640,11 +2640,11 @@ size_t Renderer::npc_vertex_capacity(size_t instance) const {
     return instance < npc_instance_capacity_.size() ? npc_instance_capacity_[instance] : 0;
 }
 
-void Renderer::set_npc_dynamic_mesh(size_t instance, int mesh) {
+void Renderer::set_npc_dynamic_mesh(size_t instance, int mesh, bool keep_light) {
     if (instance < npc_dynamic_start_ || instance >= npc_instance_mesh_.size()) return;
     npc_instance_mesh_[instance] = mesh >= 0 && size_t(mesh) < npc_meshes_.size() &&
         npc_meshes_[size_t(mesh)].vertex_count <= npc_vertex_capacity(instance) ? mesh : -1;
-    npc_lights_ready_[instance] = 0;
+    if (!keep_light) npc_lights_ready_[instance] = 0;
 }
 
 void Renderer::set_npc_visible(const std::vector<uint8_t>& visible) {

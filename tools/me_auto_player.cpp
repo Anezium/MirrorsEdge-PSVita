@@ -8,9 +8,42 @@
 #include <fstream>
 #include <cstdio>
 #include <cstdlib>
+#include <sys/mman.h>
 
 using namespace amr;
 using namespace amr::vita;
+
+// Skin for the memory table without a trace in the heap it measures: on the
+// console these streams are GPU memory, not newlib's.
+class MappedStreams {
+    AliceDrawVertex* base = nullptr;
+    size_t bytes = 0;
+    AliceDrawVertex *arms = nullptr, *legs = nullptr;
+    std::array<AliceDrawVertex*,2*Sp01VitaCharacters::kMaxDraws> rows{};
+    size_t count = 0;
+    Sp01VitaCharacters::NpcSkinSlot kept;
+public:
+    void open(const Sp01VitaCharacters& cast) {
+        const auto sizes = cast.draw_capacities();
+        size_t total = cast.upper.vertices.size() + cast.parts.at(0).vertices.size();
+        for (auto n : sizes) total += 2*n;
+        bytes = total*sizeof(AliceDrawVertex);
+        void* map = mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+        if (map == MAP_FAILED) throw std::runtime_error("cannot map the skin streams");
+        auto* at = base = static_cast<AliceDrawVertex*>(map);
+        const auto take = [&](size_t n) { auto* p = at; at += n; return p; };
+        arms = take(cast.upper.vertices.size());
+        legs = take(cast.parts[0].vertices.size());
+        count = sizes.size();
+        for (size_t bank = 0; bank < 2; ++bank)
+            for (size_t i = 0; i < count; ++i) rows[bank*count+i] = take(sizes[i]);
+    }
+    ~MappedStreams() { if (base) munmap(base,bytes); }
+    void skin(Sp01VitaCharacters& cast) {
+        if (base && !cast.skin_multi(arms,legs,rows.data(),count,&kept,rows.data()+count))
+            throw std::runtime_error("cannot skin the cast");
+    }
+};
 
 static void trace_inputs(World& world, Object* factory) {
     auto* k = world.kismet();
@@ -131,9 +164,13 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     HostDisplay display;
     display.open(chapter, stage);
     const bool capture = draws.enabled() || limit.enabled();
+    if (std::getenv("ME_SPLIT_SKIN")) game.characters().skin_layout(SkinLayout::Split);
+    if (std::getenv("ME_FULL_MESHES")) game.characters().full_meshes(true);
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     SkipButton skip;
+    MappedStreams streams;
+    if (limit.enabled()) streams.open(game.characters());
     int line = -1, move = -1;
     for (int frame = 0; ; ++frame) {
         if (display.enabled) display.frame(game);
@@ -147,6 +184,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (frame && capture) {
             if (!game.capture_characters(why)) throw std::runtime_error(why);
             draws.sample(game,frame);
+            streams.skin(game.characters());
         }
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
             PadSample idle{};

@@ -128,100 +128,6 @@ bool pt1_only_map(const std::string& name) {
     return std::find(std::begin(names), std::end(names), name) != std::end(names);
 }
 
-// VSK validates every nonzero influence at load time. The padded normal
-// palette allows the fourth lane to overlap the following column.
-inline float32x4_t rotate_normal(const float* m, float x, float y, float z) {
-    auto n = vaddq_f32(vmulq_n_f32(vld1q_f32(m), x), vmulq_n_f32(vld1q_f32(m + 3), y));
-    return vaddq_f32(n, vmulq_n_f32(vld1q_f32(m + 6), z));
-}
-
-// Keep the SP01 output write-only. In particular, skin directly into
-// the NPC cache so it is still hot when the same lane uploads the chunk.
-void skin_sp01_range(const Sp01SkinSegment& s, size_t begin, size_t end) {
-    const auto& mesh = *s.mesh;
-    const auto& palette = *s.palette;
-    const auto& rot = *s.normals;
-    auto* dst = s.cache ? s.cache : s.out;
-    const size_t count = mesh.vertices.size();
-    if (skin_impl() != SkinImpl::Neon || mesh.skin_stream.size() != count ||
-        mesh.bones.size() != palette.size() || mesh.bind_normals.size() < count * 4 ||
-        rot.size() != palette.size() * 9 + 1) {
-        alice_skin_vertices_range(mesh, palette, rot, dst, begin, end);
-        return;
-    }
-    for (size_t i = begin; i < end; ++i) {
-        const auto& v = mesh.skin_stream[i];
-        const auto* bind = mesh.bind_normals.data() + 4 * i;
-        auto& out = dst[i];
-        const float bx = me_skin::kBindComponents[bind[0]];
-        const float by = me_skin::kBindComponents[bind[1]];
-        const float bz = me_skin::kBindComponents[bind[2]];
-        auto position = vdupq_n_f32(0.f);
-        auto normal = vdupq_n_f32(128.f);
-        if (v.weight[0] == 255 && v.total == 255) {
-            // All Colt vertices and about half the patrol vertices. Both
-            // factors are exactly one. Keep the initial add for signed zero.
-            const auto bone = v.bone[0];
-            position = vaddq_f32(position, skin_transform4(palette[bone], v.pos));
-            normal = vaddq_f32(normal, rotate_normal(rot.data() + 9 * bone, bx, by, bz));
-        } else if (v.total) {
-            int left = v.total;
-#if defined(__GNUC__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-            // Unrolling all four matrix pairs spills NEON registers to the
-            // stack on Cortex-A9. Only two are needed for most blends.
-#pragma GCC unroll 1
-#endif
-            for (int k = 0; k < 4 && left; ++k) {
-                const auto weight = v.weight[k];
-                if (!weight) continue;
-                left -= weight;
-                const auto bone = v.bone[k];
-                const auto p = skin_transform4(palette[bone], v.pos);
-                auto n = rotate_normal(rot.data() + 9 * bone, bx, by, bz);
-                // Position and normal factors round differently.
-                if (weight != v.total)
-                    n = vmulq_n_f32(n, kWeights.weight[weight] * kWeights.recip[v.total]);
-                position = vaddq_f32(position, vmulq_n_f32(p, v.factor[k]));
-                normal = vaddq_f32(normal, n);
-            }
-        } else {
-            out.x = v.pos.x; out.y = v.pos.y; out.z = v.pos.z;
-            out.u = v.u; out.v = v.v;
-            std::memcpy(&out.nx, bind, 3);
-            continue;
-        }
-#if !defined(AMR_NEON_PORTABLE) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-        // Pack the first 16 bytes into one write to the uncached ring.
-        // UVs are raw half bits. Leave reserved and the second UV untouched.
-        const uint32_t uv = v.u | (uint32_t(v.v) << 16);
-        auto head = vsetq_lane_u32(uv, vreinterpretq_u32_f32(position), 3);
-        std::memcpy(static_cast<void*>(&out), &head, sizeof head);
-        const float x = vgetq_lane_f32(normal, 0) - 128.f;
-        const float y = vgetq_lane_f32(normal, 1) - 128.f;
-        const float z = vgetq_lane_f32(normal, 2) - 128.f;
-#else
-        float xyz[4], n[4];
-        vst1q_f32(xyz, position);
-        vst1q_f32(n, normal);
-        out.x = xyz[0]; out.y = xyz[1]; out.z = xyz[2];
-        out.u = v.u; out.v = v.v;
-        const float x = n[0] - 128.f, y = n[1] - 128.f, z = n[2] - 128.f;
-#endif
-        if (x*x + y*y + z*z < .25f * 127.5f * 127.5f * kNormalHeadroom * kNormalHeadroom) {
-            alice_pack_normal(x, y, z, &out.nx, &out.ny, &out.nz);
-        } else {
-#if !defined(AMR_NEON_PORTABLE) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-            const auto bytes = vmovn_u32(vcvtq_u32_f32(normal));
-            out.nx = uint8_t(vget_lane_u16(bytes, 0));
-            out.ny = uint8_t(vget_lane_u16(bytes, 1));
-            out.nz = uint8_t(vget_lane_u16(bytes, 2));
-#else
-            out.nx = uint8_t(n[0]); out.ny = uint8_t(n[1]); out.nz = uint8_t(n[2]);
-#endif
-        }
-    }
-}
-
 // Envelopes in UE units about the animated root (pawn centre for cops).
 // Include the full rotor span, the furthest wing beat and the reach of
 // the handoff animation. The actors themselves still tick when off screen.
@@ -274,13 +180,21 @@ void Sp01SkinBatch::run_lane() {
         while (ticket < base + n) {
             const size_t begin = ticket - base;
             const size_t end = std::min(n, begin + chunk);
-            if (s.palette) skin_sp01_range(s, begin, end);
+            if (s.bones) skin_lines_range(*s.mesh, *s.bones, s.out, begin, end);
+            else if (s.palette)
+                me_skin::skin_split_range(*s.mesh, *s.palette, *s.normals, s.cache ? s.cache : s.out, begin, end);
             if (s.cache)
                 std::memcpy(s.out + begin, s.cache + begin, (end - begin) * sizeof(AliceDrawVertex));
             ticket = next.fetch_add(chunk, std::memory_order_relaxed);
         }
         base += (n + chunk - 1) / chunk * chunk;
     }
+}
+
+void Sp01SkinBatch::run(SkinWorkers& workers, const std::function<void()>* beside) {
+    std::atomic<bool> taken{!beside};
+    const auto once = [&] { if (!taken.exchange(true, std::memory_order_relaxed)) (*beside)(); };
+    workers.run_auxiliary([&] { run_lane(); once(); }, [&] { once(); run_lane(); });
 }
 
 bool chapter_live_flag_present(const std::string& root, const std::string& chapter) {
@@ -593,15 +507,35 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
         for (const char* view : {"Mesh1p", "Mesh3p"})
             if (auto* mesh = apt::property(held, view).object()) want(w.get_object(mesh, "SkeletalMesh"));
 
+    const size_t rigs = npc_rigs_.size();
     std::vector<AliceMesh> meshes(wanted.size());
-    for (size_t i = 0; i < wanted.size(); ++i) {
-        const auto known = std::find(weapon_assets_.begin(), weapon_assets_.end(), wanted[i]);
-        if (known != weapon_assets_.end())
-            meshes[i] = std::move(npcs[npc_rigs_.size() + size_t(known - weapon_assets_.begin())]);
-        else if (!load_me_weapon_mesh(w, wanted[i], dir, meshes[i], error)) return false;
+    std::vector<size_t> before(rigs + wanted.size());  // the row of each mesh until now
+    for (size_t i = 0; i < before.size(); ++i) {
+        before[i] = i;
+        if (i < rigs) continue;
+        const auto known = std::find(weapon_assets_.begin(), weapon_assets_.end(), wanted[i - rigs]);
+        before[i] = rigs + size_t(known - weapon_assets_.begin());
+        if (known != weapon_assets_.end()) meshes[i - rigs] = std::move(npcs[before[i]]);
+        else if (!load_me_weapon_mesh(w, wanted[i - rigs], dir, meshes[i - rigs], error, skin_layout_)) return false;
     }
-    npcs.resize(npc_rigs_.size());
+    // The levels follow the weapons, so their rows move with the number of weapons.
+    auto levels = std::move(levels_);
+    std::vector<AliceMesh> lighter;
+    for (size_t i = rigs + weapon_assets_.size(); i < npcs.size(); ++i) lighter.push_back(std::move(npcs[i]));
+    const int first_lighter = int(npcs.size() - lighter.size());
+    npcs.resize(rigs);
     for (auto& mesh : meshes) npcs.push_back(std::move(mesh));
+    levels_.assign(npcs.size(), {});
+    for (size_t i = 0; i < before.size(); ++i) {
+        if (before[i] < levels.size()) {
+            auto& known = levels[before[i]];
+            const int from = known.first - first_lighter;
+            if (known.first >= 0) known.first = int(npcs.size());
+            for (size_t j = 0; j < known.rules.size(); ++j) npcs.push_back(std::move(lighter[size_t(from) + j]));
+            levels_[i] = std::move(known);
+        } else if (!load_levels(i, i < rigs ? dir + "/" + npc_rigs_[i].mesh_file : me_weapon_file(wanted[i - rigs], dir),
+                                error)) return false;
+    }
     npcs.shrink_to_fit();
     weapon_assets_ = std::move(wanted);
     undrawn_weapons_.clear();
@@ -614,6 +548,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     parts.resize(1);
     npcs.clear();
     npc_rigs_.clear();
+    levels_.clear();
     weapon_assets_.clear();
     weapons_.fill({});
     props_.clear();
@@ -626,8 +561,10 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     npc_cursor_ = 0;
     last_npc_skin_vertices_ = 0;
     visible.clear();
-    if (!load_alice_mesh(dir + "/faith-upper.vsk", &upper, &error, BindNormals::Authored) ||
-        !load_alice_mesh(dir + "/faith-lower.vsk", &parts[0], &error, BindNormals::Authored)) return false;
+    const auto load_mesh = [&](const std::string& file, AliceMesh& mesh) {
+        return load_alice_mesh(dir + "/" + file, &mesh, &error, BindNormals::Authored, skin_layout_);
+    };
+    if (!load_mesh("faith-upper.vsk", upper) || !load_mesh("faith-lower.vsk", parts[0])) return false;
 
     struct Spec {
         Sp01NpcMeshKind kind;
@@ -669,7 +606,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         rig.kind = spec.kind;
         rig.mesh_file = spec.mesh;
         rig.anim_file = spec.anim ? spec.anim : "";
-        if (!load_alice_mesh(dir + "/" + spec.mesh, &npcs.back(), &error, BindNormals::Authored)) return false;
+        if (!load_mesh(spec.mesh, npcs.back())) return false;
         if (anim_file &&
             !load_alice_anim(dir + "/" + spec.anim, &rig.anim, &error)) return false;
         rig.has_anim = anim_file;
@@ -721,6 +658,60 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     return true;
 }
 
+// A cooked mesh says how many levels the package holds. Packs from before the
+// levels say none. A level that is announced and absent is an error.
+bool Sp01VitaCharacters::load_levels(size_t row, const std::string& detailed, std::string& error) {
+    const int count = full_meshes_ ? 1 : npcs[row].levels;
+    if (count > 1) levels_[row].first = int(npcs.size());
+    for (int level = 1; level < count; ++level) {
+        const auto file = alice_level_file(detailed, level);
+        auto& mesh = npcs.emplace_back();
+        if (!load_alice_mesh(file, &mesh, &error, BindNormals::Authored, skin_layout_)) return false;
+        const auto& full = npcs[row];
+        // One pose drives every level, and a row has room for the detailed one.
+        if (mesh.level != level || mesh.levels != count || mesh.vertices.size() > full.vertices.size() ||
+            !std::equal(mesh.bones.begin(), mesh.bones.end(), full.bones.begin(), full.bones.end(),
+                        [](const AliceBone& a, const AliceBone& b) {
+                            return a.name == b.name && a.parent == b.parent &&
+                                   !std::memcmp(&a.inv_bind, &b.inv_bind, sizeof a.inv_bind);
+                        })) {
+            error = "not a level of its mesh: " + file;
+            return false;
+        }
+        levels_[row].rules.push_back(mesh.rule);
+    }
+    return true;
+}
+
+// The bounds of USkeletalMeshComponent (PC 0x00d1fb60).
+void Sp01VitaCharacters::measure(World& w, Level& level, Object* component, int mesh,
+                                 const std::vector<BoneXform>& pose, const Mat4& placement) const {
+    if (level.component != component) level = {}, level.component = component;
+    if (levels_[size_t(mesh)].first < 0) return;
+    auto* asset = w.get_object(component_mesh(w, component), "BoundsPreviewAsset");
+    if (!asset) asset = w.get_object(component, "PhysicsAsset");
+    if (level.physics.asset() != asset) level.physics.read(asset, npcs[size_t(mesh)]);
+    if (!level.physics.bounds(pose, placement, &level.bounds))
+        level.bounds = me_mesh_bounds(npcs[size_t(mesh)], pose, placement);
+}
+
+bool Sp01VitaCharacters::choose_level(Level& level, int mesh) const {
+    const auto& rules = levels_[size_t(mesh)].rules;
+    if (!rules.empty() && !(level.bounds.radius > 0)) return false;  // no pose yet, nothing is drawn
+    const int next = rules.empty() || !(level_view_.screen > 0) ? 0 :
+        me_choose_level(me_level_size(level.bounds, level_view_), level.drawn, rules.data(), int(rules.size()));
+    const bool changed = next != level.drawn;
+    level.drawn = next;
+    return changed;
+}
+
+int Sp01VitaCharacters::base_mesh(int mesh) const {
+    for (size_t i = 0; i < levels_.size(); ++i)
+        if (levels_[i].first >= 0 && mesh >= levels_[i].first && mesh < levels_[i].first + int(levels_[i].rules.size()))
+            return int(i);
+    return mesh;
+}
+
 // cast.list names the cooked mesh of every cinematic actor of the chapter:
 // level, export number, file, source mesh, matinee or placed, clip, rate,
 // import origin and rotation, separated by tabs. Older packs
@@ -752,7 +743,7 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
         auto entry = files.emplace(file, int(npc_rigs_.size()));
         if (entry.second) {
             AliceMesh cooked;
-            if (!load_alice_mesh(dir + "/" + file, &cooked, &error, BindNormals::Authored)) return false;
+            if (!load_alice_mesh(dir + "/" + file, &cooked, &error, BindNormals::Authored, skin_layout_)) return false;
             NpcRig rig;
             rig.kind = cooked.vertices.size() <= kPropVertices ? Sp01NpcMeshKind::Prop : Sp01NpcMeshKind::Cast;
             rig.mesh_file = file;
@@ -845,7 +836,8 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
             draw.component = prop.component;
             draw.mesh = prop.mesh;
             draw.palette.swap(prop_palette_);
-            me_skin::normal_palette(draw.palette, draw.normals);
+            if (skin_layout_ == SkinLayout::Lines) draw.bones.build(draw.palette);
+            else me_skin::normal_palette(draw.palette, draw.normals);
             draw.serial = ++pose_serial_;
         }
         w.set_float(prop.actor, "LastRenderTime", float(w.time()));
@@ -923,6 +915,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     PlayerCameraPOV view;
     const bool camera = player && player->camera_pov(&view);
     Frustum frustum{};
+    level_view_ = {};
     if (camera) {
         Camera eye;
         // Use the prologue sky distance. A near-plane change must not
@@ -931,6 +924,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         eye.zfar = 1000000.f;
         camera_set_view(eye, view.location, view.rotation, view.fov, 960.f / 544.f);
         frustum = frustum_from_camera(eye, 960.f / 544.f);
+        level_view_ = LevelView::from(eye, 544.f);
     }
     std::array<bool, kMaxLiveNpcs> due{};
     std::array<const MeMatineeActor*, kMaxLiveNpcs> staged{};
@@ -1093,6 +1087,25 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         runtime.needs_refresh = false;
         runtime.pose_serial = ++pose_serial_;
         runtime.next_capture = now + (row.distance_sq <= kSp01NpcMidSq ? 1.0 / 15 : 1.0 / 8);
+        runtime.gun_serial = runtime.pose_serial;
+        runtime.relevel = false;
+        if (levels_[size_t(row.mesh)].first >= 0) {
+            level_pose_ = runtime.pose;
+            for (size_t bone = 0; !runtime.component_pose && bone < level_pose_.size(); ++bone)
+                if (cooked.bones[bone].parent >= 0)
+                    level_pose_[bone] = xform_mul(level_pose_[size_t(cooked.bones[bone].parent)], level_pose_[bone]);
+            measure(w, runtime.body, row.component, row.mesh, level_pose_, row.placement);
+        }
+    }
+    for (size_t i = 0; i < live_npcs_.size(); ++i) {
+        auto& row = live_npcs_[i];
+        auto& runtime = npc_runtime_[i];
+        if (!row.visible) continue;
+        if (choose_level(runtime.body, row.mesh) && !runtime.selected) {
+            runtime.pose_serial = ++pose_serial_;
+            runtime.relevel = true;
+        }
+        row.level = runtime.body.drawn;
     }
     if (cost) cost->guards = lap();
     capture_props(w, camera ? &frustum : nullptr, anchor);
@@ -1125,14 +1138,21 @@ void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
         const auto& row = live_npcs_[i];
         auto& runtime = npc_runtime_[i];
         if (!row.visible || !runtime.component_pose || !row.component || row.matinee) continue;
-        bind(index, runtime.weapon, row.component, row.placement, runtime.selected, runtime.pose_serial);
-        if (weapons_[index].pose) ++index;
+        bind(index, runtime.weapon, row.component, row.placement, runtime.selected, runtime.gun_serial);
+        auto& draw = weapons_[index];
+        if (!draw.pose) continue;
+        if (runtime.selected)
+            measure(w, runtime.gun, draw.pose->component(), draw.mesh, draw.pose->pose, draw.pose->placement);
+        if (choose_level(runtime.gun, draw.mesh) && !runtime.selected) draw.serial = runtime.gun_serial = ++pose_serial_;
+        draw.mesh = level_mesh(draw.mesh, runtime.gun.drawn);
+        ++index;
     }
 }
 
 int Sp01VitaCharacters::draw_mesh(size_t slot) const {
     if (slot < kMaxLiveNpcs)
-        return slot < live_npcs_.size() && live_npcs_[slot].visible ? live_npcs_[slot].mesh : -1;
+        return slot < live_npcs_.size() && live_npcs_[slot].visible
+            ? level_mesh(live_npcs_[slot].mesh, live_npcs_[slot].level) : -1;
     if (slot < kFirstProp) return weapons_[slot - kPlayerWeapon].mesh;
     return slot < kMaxDraws ? prop_draws_[slot - kFirstProp].mesh : -1;
 }
@@ -1140,7 +1160,7 @@ int Sp01VitaCharacters::draw_mesh(size_t slot) const {
 std::vector<size_t> Sp01VitaCharacters::draw_capacities() const {
     if (npcs.empty()) return {};
     size_t body = 0, weapon = 0, prop = 0;
-    for (size_t i = 0; i < npcs.size(); ++i) {
+    for (size_t i = 0; i < levels_.size(); ++i) {  // no level is larger than its detailed mesh
         auto& size = i >= npc_rigs_.size() ? weapon : npc_rigs_[i].kind == Sp01NpcMeshKind::Prop ? prop : body;
         size = std::max(size, npcs[i].vertices.size());
     }
@@ -1152,20 +1172,29 @@ std::vector<size_t> Sp01VitaCharacters::draw_capacities() const {
 
 bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
-                                    NpcSkinSlot* retained, AliceDrawVertex* const* alternate) {
-    last_npc_skin_vertices_ = 0;
+                                    NpcSkinSlot* retained, AliceDrawVertex* const* alternate,
+                                    const std::function<void()>* beside) {
+    last_npc_skin_vertices_ = last_npc_bodies_ = 0;
     last_npc_upload_vertices_ = 0;
     if (!arms || !legs || pose_.empty() || !workers_) return false;
-    palette_.resize(pose_.size());
-    for (size_t i = 0; i < pose_.size(); ++i)
-        palette_[i] = mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
-    me_skin::normal_palette(palette_, normals_);
+    const bool lines = skin_layout_ == SkinLayout::Lines;
+    const auto player_bone = [&](size_t i) {
+        return mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
+    };
+    if (lines) {
+        bones_.build(pose_.size(), player_bone);
+    } else {
+        palette_.resize(pose_.size());
+        for (size_t i = 0; i < pose_.size(); ++i) palette_[i] = player_bone(i);
+        me_skin::normal_palette(palette_, normals_);
+    }
 
     std::array<Sp01SkinSegment, 2 + kMaxDraws> segments;
     size_t count = 0;
-    segments[count++] = {&upper, &palette_, &normals_, arms, nullptr};
-    segments[count++] = {&parts[0], &palette_, &normals_, legs, nullptr};
-    std::array<NpcRuntime*, kNpcSkinBudget> dirty;
+    const SkinPalette* const player = lines ? &bones_ : nullptr;
+    segments[count++] = {&upper, &palette_, &normals_, arms, nullptr, player};
+    segments[count++] = {&parts[0], &palette_, &normals_, legs, nullptr, player};
+    std::array<NpcRuntime*, kMaxLiveNpcs> dirty;
     size_t dirty_count = 0;
     std::array<AliceDrawVertex*, kMaxDraws> streams{};
     auto destination = [&](size_t i, uint64_t pose) {
@@ -1178,32 +1207,47 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         Sp01LiveNpc& row = live_npcs_[i];
         if (!row.visible) continue;
         if (row.mesh < 0 || size_t(row.mesh) >= npcs.size() || i >= npc_runtime_.size()) return false;
-        AliceMesh& mesh = npcs[size_t(row.mesh)];
+        AliceMesh& mesh = npcs[size_t(level_mesh(row.mesh, row.level))];
         NpcRuntime& runtime = npc_runtime_[i];
         if (runtime.pose.empty() || runtime.pose_serial == 0) continue;
-        if (runtime.cached.size() != mesh.vertices.size()) {
+        ++last_npc_bodies_;
+        if (!lines && runtime.cached.size() != mesh.vertices.size()) {
             runtime.cached.resize(mesh.vertices.size());
             runtime.skinned_serial = 0;
         }
         const bool update = runtime.selected && runtime.skinned_serial != runtime.pose_serial;
-        auto* out = destination(i, update ? 0 : runtime.skinned_serial);
+        if (lines && !update && runtime.bones.bones.size() != mesh.bones.size()) return false;
+        const bool relevel = !update && runtime.relevel;
+        auto* out = destination(i, update || relevel ? 0 : runtime.skinned_serial);
         if (!out) return false;
-        if (retained && !update && runtime.skinned_serial &&
+        if (retained && !update && !relevel && runtime.skinned_serial &&
             retained->rows[i].output == out && retained->rows[i].serial == runtime.skinned_serial) continue;
         last_npc_upload_vertices_ += mesh.vertices.size();
+        // Without a CPU copy, a pose that needs another stream is skinned
+        // again from the bones it was first skinned with.
+        if (update || relevel || lines) last_npc_skin_vertices_ += mesh.vertices.size();
         if (update) {
-            last_npc_skin_vertices_ += mesh.vertices.size();
-            runtime.palette.resize(mesh.bones.size());
-            if (runtime.component_pose) {
-                for (size_t bone = 0; bone < mesh.bones.size(); ++bone)
-                    runtime.palette[bone] = mat4_mul(row.placement, mat4_mul(mat4_from_xform(runtime.pose[bone]),
-                                                                           mesh.bones[bone].inv_bind));
+            const auto bone_matrix = [&](size_t bone) {
+                return mat4_mul(row.placement, mat4_mul(mat4_from_xform(runtime.pose[bone]), mesh.bones[bone].inv_bind));
+            };
+            if (lines && runtime.component_pose) {
+                runtime.bones.build(mesh.bones.size(), bone_matrix);
             } else {
-                alice_skin_palette(mesh, runtime.pose, row.placement, &runtime.palette);
+                auto& palette = lines ? palette_ : runtime.palette;
+                palette.resize(mesh.bones.size());
+                if (runtime.component_pose)
+                    for (size_t bone = 0; bone < mesh.bones.size(); ++bone) palette[bone] = bone_matrix(bone);
+                else
+                    alice_skin_palette(mesh, runtime.pose, row.placement, &palette);
+                if (lines) runtime.bones.build(palette);
+                else me_skin::normal_palette(palette, runtime.normals);
             }
-            me_skin::normal_palette(runtime.palette, runtime.normals);
+        }
+        if (update || relevel) dirty[dirty_count++] = &runtime;
+        if (lines) {
+            segments[count++] = {&mesh, nullptr, nullptr, out, nullptr, &runtime.bones};
+        } else if (update || relevel) {
             segments[count++] = {&mesh, &runtime.palette, &runtime.normals, out, runtime.cached.data()};
-            dirty[dirty_count++] = &runtime;
         } else {
             segments[count++] = {&mesh, nullptr, nullptr, out, runtime.cached.data()};
         }
@@ -1223,7 +1267,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         // The player gets a fresh pose every frame. Guard weapons can
         // outlive one GPU slot. Only copy from CPU-owned storage.
         AliceDrawVertex* cached = nullptr;
-        if (!alternate && i != kPlayerWeapon && weapon.serial) {
+        if (!lines && !alternate && i != kPlayerWeapon && weapon.serial) {
             auto& cache = weapon_cache_[i - kPlayerWeapon - 1];
             if (cache.serial == weapon.serial) {
                 segments[count++] = {&mesh, nullptr, nullptr, out, cache.vertices.data()};
@@ -1235,7 +1279,8 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         }
         weapon.pose->prepare(mesh);
         last_npc_skin_vertices_ += mesh.vertices.size();
-        segments[count++] = {&mesh, &weapon.pose->palette, &weapon.pose->normals, out, cached};
+        segments[count++] = {&mesh, &weapon.pose->palette, &weapon.pose->normals, out, cached,
+                             lines ? &weapon.pose->bones : nullptr};
     }
     for (size_t i = kFirstProp; i < draws; ++i) {
         const auto& prop = prop_draws_[i - kFirstProp];
@@ -1246,15 +1291,17 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         const auto& mesh = npcs[size_t(prop.mesh)];
         last_npc_skin_vertices_ += mesh.vertices.size();
         last_npc_upload_vertices_ += mesh.vertices.size();
-        segments[count++] = {&mesh, &prop.palette, &prop.normals, out, nullptr};
+        segments[count++] = {&mesh, &prop.palette, &prop.normals, out, nullptr, lines ? &prop.bones : nullptr};
     }
     Sp01SkinBatch batch{segments.data(), count};
-    auto run = [&] { batch.run_lane(); };
-    workers_->run_auxiliary(run, run);
-    for (size_t i = 0; i < dirty_count; ++i) dirty[i]->skinned_serial = dirty[i]->pose_serial;
+    batch.run(*workers_, beside);
+    for (size_t i = 0; i < dirty_count; ++i) {
+        dirty[i]->skinned_serial = dirty[i]->pose_serial;
+        dirty[i]->relevel = false;
+    }
     // Publish only after both lanes have written the entire row. A
     // retained GPU hit can still refer to an older CPU cache occupant.
-    for (size_t i = kPlayerWeapon + 1; !alternate && i < guns; ++i) {
+    for (size_t i = kPlayerWeapon + 1; !lines && !alternate && i < guns; ++i) {
         const auto& weapon = weapons_[i - kPlayerWeapon];
         if (!weapon.pose || (retained && retained->rows[i].output == streams[i] &&
                              retained->rows[i].serial == weapon.serial)) continue;

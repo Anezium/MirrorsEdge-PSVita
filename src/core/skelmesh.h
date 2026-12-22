@@ -1,4 +1,4 @@
-// Decoded skeletal mesh (USkeletalMesh LOD0) for the host tools and the Vita
+// Decoded skeletal mesh (one level of a USkeletalMesh) for the host tools and the Vita
 // converter. The serialised layout below is the one the Xbox 360 cook of Alice:
 // Madness Returns (package 690, engine 6759) uses; it matches UE Viewer's
 // FStaticLODModel3 reader (MIT, Unreal/UnrealMesh/UnMesh3.cpp) with the
@@ -121,8 +121,9 @@ struct SkelMesh {
     Vec3 bounds_extent{0, 0, 0};
     float bounds_radius = 0.0f;
     int32_t skeletal_depth = 0;
+    uint32_t levels = 1;  // in the package; the geometry above is one of them
     uint32_t num_uv_sets = 1;
-    // PC LOD0 has up to two further half-precision pairs after UV0.
+    // PC meshes have up to two further half-precision pairs after UV0.
     // Keep them out of SkelVertex and the runtime skinning stride.
     std::vector<std::array<float, 2>> extra_uvs;  // vertex-major, UV1 then UV2
     bool packed_positions = false;
@@ -141,12 +142,14 @@ struct SkelMesh {
 // automatically; the explicit value also allows testing a native tail alone.
 enum class SkelPlatform { Xenon, PS3, GogPC };
 
-// Parses LOD0. `pos` points at the native tail (a word before bounds on PC).
+// Parses one level, 0 the most detailed. Only PC meshes ship more than one; every
+// level shares the skeleton. `pos` points at the native tail (a word before bounds on PC).
 // `pkg`/`lk` resolve the material refs; pass null for synthetic tests.
 bool read_skeletal_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
-                        SkelMesh* out, std::string* error, SkelPlatform platform = SkelPlatform::Xenon);
+                        SkelMesh* out, std::string* error, SkelPlatform platform = SkelPlatform::Xenon,
+                        uint32_t level = 0);
 bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error,
-                        SkelPlatform platform = SkelPlatform::Xenon);
+                        SkelPlatform platform = SkelPlatform::Xenon, uint32_t level = 0);
 // Decode the native skeleton prefix without allocating render geometry.
 bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error);
 

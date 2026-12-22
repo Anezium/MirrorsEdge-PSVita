@@ -28,7 +28,9 @@ static_assert(sizeof(FrameRecord) == 168, "tools/frame_probe.py reads this layou
 
 class FrameProbe {
 public:
+    // The high byte of flags holds the number of NPC bodies drawn.
     enum Flags : uint16_t { Paused = 1, Replay = 2, BoundMiss = 4 };
+    static constexpr unsigned kBodyShift = 8;
     static constexpr size_t kFrames = 32768;  // 18 minutes at 30 FPS, 5.25 MiB
 
     void reserve(size_t frames) { records_.assign(frames, FrameRecord{}); }

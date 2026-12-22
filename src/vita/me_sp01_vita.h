@@ -18,6 +18,7 @@
 #include "vita/me_audio_bridge.h"
 #include "vita/me_aircraft.h"
 #include "vita/me_characters.h"
+#include "vita/me_mesh_level.h"
 #include "vita/npc_cull.h"
 
 namespace amr::vita {
@@ -26,14 +27,16 @@ inline constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
 struct FrameRecord;
 class FramePipeline;
 
-// Immutable inputs for one render dispatch. NPCs skin into their CPU cache
-// before upload. A null palette means the cache already holds this pose.
+// Immutable inputs for one render dispatch. With `bones`, the lanes skin the
+// mesh's lines straight into `out`. Otherwise NPCs skin into their CPU cache
+// before upload, and a null palette means the cache already holds this pose.
 struct Sp01SkinSegment {
     const AliceMesh* mesh;
     const std::vector<Mat4>* palette;
     const std::vector<float>* normals;
     AliceDrawVertex* out;
     AliceDrawVertex* cache;
+    const SkinPalette* bones = nullptr;
 };
 
 struct Sp01SkinBatch {
@@ -41,6 +44,10 @@ struct Sp01SkinBatch {
     size_t count;
     std::atomic<size_t> next{0};
     void run_lane();
+    // Both lanes, then the join. `beside` is one job that shares nothing with
+    // the skin: the second lane runs it before its first chunk, or the calling
+    // lane after its last one when the second lane has not started by then.
+    void run(SkinWorkers& workers, const std::function<void()>* beside = nullptr);
 };
 
 // Retain the current scene while a streaming exchange is incomplete.
@@ -124,6 +131,7 @@ struct Sp01LiveNpc {
     bool live_pose = false;
     bool fallback_pose = false;
     bool matinee = false;
+    int level = 0;  // of `mesh`, as the distance asks
 };
 
 // SP01 first-person and NPC rig capture. Faith remains required once load() is
@@ -145,7 +153,15 @@ public:
     static constexpr size_t kPropVertices = 1200;
     static constexpr size_t kMaxDraws = kFirstProp + kMaxProps;
     void cache_prop_bounds(bool enabled) { cache_prop_bounds_ = enabled; }
+    // Before load(). Split keeps the 52-byte vertices, their kernel and the
+    // CPU copy of every skinned body. Both layouts give the same picture.
+    void skin_layout(SkinLayout layout) { skin_layout_ = layout; }
+    SkinLayout skin_layout() const { return skin_layout_; }
+    // Before load(). Never read the lighter levels: every body keeps its detailed mesh.
+    void full_meshes(bool enabled) { full_meshes_ = enabled; }
     int draw_mesh(size_t slot) const;
+    // The detailed mesh that `mesh`, as given by draw_mesh, is a level of.
+    int base_mesh(int mesh) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
     const Object* prop_component(size_t slot) const;
     // Bots and cinematic actors with a mesh that this pack cannot draw, one line each.
@@ -157,7 +173,7 @@ public:
     bool load(World& world, const std::string& dir, std::string& error, const campaign::Levels* zone = nullptr);
     // The meshes of the armed templates stay for the whole chapter. A weapon that
     // only the bots of one zone hold comes and goes with that zone. Call this
-    // between two renderers: it changes the tail of `npcs`.
+    // between two renderers: it changes the tail of `npcs`, the weapons and the levels.
     bool load_weapons(World& world, const std::string& dir, const campaign::Levels* zone, std::string& error);
     bool capture(World& world, FrameRecord* cost = nullptr);
     bool first_person_visible() const { return first_person_visible_; }
@@ -180,11 +196,14 @@ public:
     };
     bool skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
-                    NpcSkinSlot* retained = nullptr, AliceDrawVertex* const* alternate = nullptr);
+                    NpcSkinSlot* retained = nullptr, AliceDrawVertex* const* alternate = nullptr,
+                    const std::function<void()>* beside = nullptr);  // Sp01SkinBatch::run
     bool npc_available() const { return !npc_rigs_.empty(); }
     size_t npc_mesh_count() const { return npc_rigs_.size(); }
+    size_t weapon_mesh_count() const { return weapon_assets_.size(); }
     size_t live_npc_count() const { return live_npcs_.size(); }
     size_t last_npc_skin_vertices() const { return last_npc_skin_vertices_; }
+    size_t last_npc_bodies() const { return last_npc_bodies_; }  // drawn, skinned again or not
     size_t last_npc_upload_vertices() const { return last_npc_upload_vertices_; }
     uint64_t npc_skin_serial(size_t index) const { return npc_runtime_[index].skinned_serial; }
     const Sp01LiveNpc& live_npc(size_t index) const { return live_npcs_[index]; }
@@ -198,6 +217,8 @@ public:
     std::vector<uint8_t> visible;
 
 private:
+    friend struct Sp01SkinPoses;  // tools/me_route_draws.h records the palettes and the levels
+    friend struct Sp01LevelTrace;
     struct NpcRig {
         Sp01NpcMeshKind kind;
         std::string mesh_file;
@@ -207,11 +228,20 @@ private:
         int glass_bone = -1;
         NpcSphere bounds;  // bind pose, props only
     };
+    // Bounds of what is drawn and its level. A pose that waits for its turn
+    // keeps its bounds, and still changes level when the camera moves.
+    struct Level {
+        const Object* component = nullptr;
+        MePhysicsBounds physics;
+        NpcSphere bounds;
+        int drawn = 0;
+    };
     struct NpcRuntime {
         std::vector<BoneXform> pose;
         std::vector<Mat4> palette;
         std::vector<float> normals;
         std::vector<AliceDrawVertex> cached;
+        SkinPalette bones;  // of the pose in skinned_serial, to fill another stream
         MeWeaponPose weapon;
         uint64_t pose_serial = 0;
         uint64_t skinned_serial = 0;
@@ -219,6 +249,9 @@ private:
         bool selected = false;
         bool needs_refresh = true;
         bool component_pose = false;
+        Level body, gun;
+        uint64_t gun_serial = 0;
+        bool relevel = false;  // the same bones move another level
     };
 
     struct WeaponDraw {
@@ -236,6 +269,21 @@ private:
     std::vector<const Object*> undrawn_weapons_;  // already in undrawn_
     std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};
     void capture_weapons(World& w, Object* player_mesh);
+
+    // npcs holds the rigs, the weapons, then the lighter levels of both.
+    struct MeshLevels {
+        int first = -1;  // level 1
+        std::vector<AliceLevelRule> rules;
+    };
+    std::vector<MeshLevels> levels_;
+    LevelView level_view_;
+    std::vector<BoneXform> level_pose_;
+    bool full_meshes_ = false;
+    bool load_levels(size_t row, const std::string& detailed, std::string& error);
+    int level_mesh(int mesh, int level) const { return level ? levels_[size_t(mesh)].first + level - 1 : mesh; }
+    void measure(World& w, Level& level, Object* component, int mesh, const std::vector<BoneXform>& pose,
+                 const Mat4& placement) const;
+    bool choose_level(Level& level, int mesh) const;
 
     // One line of cast.list. No Matinee moves a placed actor: it loops its
     // own clip, and the mesh import basis comes from the list.
@@ -261,9 +309,11 @@ private:
         int mesh = -1;
         std::vector<Mat4> palette;
         std::vector<float> normals;
+        SkinPalette bones;
         uint64_t serial = 0;
     };
     bool cache_prop_bounds_ = true;
+    SkinLayout skin_layout_ = SkinLayout::Lines;
     std::vector<PropActor> props_;
     std::array<PropDraw, kMaxProps> prop_draws_;
     std::vector<Mat4> prop_palette_;
@@ -286,7 +336,7 @@ private:
     std::vector<Sp01LiveNpc> live_npcs_;
     std::vector<NpcRuntime> npc_runtime_;
     size_t npc_cursor_ = 0;
-    size_t last_npc_skin_vertices_ = 0;
+    size_t last_npc_skin_vertices_ = 0, last_npc_bodies_ = 0;
     size_t last_npc_upload_vertices_ = 0;
     uint64_t pose_serial_ = 0;
     bool first_person_visible_ = false;
@@ -295,6 +345,7 @@ private:
     Mat4 placement_;
     std::vector<Mat4> palette_;
     std::vector<float> normals_;
+    SkinPalette bones_;
     std::unique_ptr<SkinWorkers> workers_;
     uint64_t revision_ = ~uint64_t(0);
     int npc_rescan_frames_ = 0;
