@@ -1271,8 +1271,14 @@ void Sp01VitaSession::prepare_chapter_content() {
         auto& stream = *story_->streaming;
         stream.set_package_files(files);
         std::ifstream hints(zone_root(0) + "/stream-ahead.txt");
-        std::string trigger, target;
-        if (hints >> trigger >> target) stream.prepare_after(trigger, target);
+        std::string line;
+        while (std::getline(hints, line)) {
+            std::istringstream row(line);
+            std::string trigger, target, mode;
+            if (!(row >> trigger >> target)) continue;
+            if (row >> mode && mode != "paced") continue;
+            stream.prepare_after(trigger, target, mode == "paced");
+        }
     }
     story_->streaming->set_loader([files = std::move(files), spec = chapter_, root = runtime_.data_root](
             const std::string& requested, std::string* error) {

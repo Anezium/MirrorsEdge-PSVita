@@ -458,7 +458,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Ahead, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Ahead, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -512,7 +512,7 @@ void batch_case(BatchCase mode) try {
     auto* descriptor = map_export(world, 1091);
     CHECK(stream.descriptor_level(descriptor) == stream.state().find(resident));
     CHECK(stream.level_visible(resident));
-    if (mode == BatchCase::Ahead) {
+    if (mode == BatchCase::Ahead || mode == BatchCase::Held || mode == BatchCase::HeldCold) {
         stream.set_stock_kismet_actions(true);
         stream.set_slice_units(512);
         stream.set_display_gate(gate);
@@ -531,7 +531,15 @@ void batch_case(BatchCase mode) try {
             CHECK(world.actors() == initial_actors);
         };
         CHECK(!stream.prepare_after("missing", first));
-        CHECK(stream.prepare_after(resident, first));
+        if (mode == BatchCase::HeldCold) {
+            CHECK(stream.request(first, true));
+            stream.tick(1);
+            stream.tick(1);
+            CHECK(!gate.entries().empty() && !gate.entries().begin()->second.game_ready);
+            return;
+        }
+        CHECK(stream.prepare_after(resident, first, mode == BatchCase::Held));
+        CHECK(!stream.prepare_after(resident, first));
         stream.set_preparation_units(0);
         stream.tick(1);
         CHECK(!stream.preparing());
@@ -561,6 +569,13 @@ void batch_case(BatchCase mode) try {
         CHECK(stream.request(first, true));
         stream.tick(++frame);
         CHECK(!stream.preparing() && !gate.entries().empty());
+        if (mode == BatchCase::Held && !gate.entries().empty()) {
+            // The first normal tick accounted for the request. Repeating
+            // this world frame means a flush. No record debt may remain.
+            CHECK(!gate.entries().begin()->second.game_ready);
+            stream.tick(frame);
+            CHECK(gate.entries().begin()->second.game_ready);
+        }
         CHECK(!stream.level_visible(first) && !stream.level_loaded(first));
         CHECK(rt.linker.objects() == initial_slots);
         for (const auto& pair : gate.entries()) gate.display_ready(pair.first);
@@ -1558,6 +1573,10 @@ TEST(me_campaign_exchange_cancel_linked) { exchange(Exchange::CancelLinked, 60);
 TEST(me_campaign_exchange_bad_image) { exchange(Exchange::BadImage, 60); }
 TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingCollision, 30); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
+TEST(me_campaign_held_flush_uses_prepared_level_immediately) {
+    batch_case(BatchCase::HeldCold);
+    batch_case(BatchCase::Held);
+}
 TEST(me_campaign_slice_random_order) { batch_case(BatchCase::Stress); }
 TEST(me_campaign_slice_failed_read) { batch_case(BatchCase::ReadFailure); }
 TEST(me_campaign_slice_close_while_reading) { batch_case(BatchCase::Close); }

@@ -969,7 +969,11 @@ struct Streaming::Slice {
     LevelStreamGate::Ticket gate = 0;
     size_t pending_clear = size_t(-1);
     ArrivalProfile profile;
-    bool prediction = false, admitted = false;
+    size_t trigger = size_t(-1);
+    bool paced = false;
+    int requested = -1;
+    uint64_t prepared_records = 0;
+    bool prediction = false, admitted = false, shells_only = false;
     std::vector<Object*> capture, providers;
     std::vector<size_t> meshes;
     size_t mesh_budget = 0;
@@ -997,17 +1001,19 @@ bool Streaming::owns_display_ticket(LevelStreamGate::Ticket ticket) const {
     return false;
 }
 
-bool Streaming::prepare_after(const std::string& visible, const std::string& target) {
+bool Streaming::prepare_after(const std::string& visible, const std::string& target, bool paced) {
     const auto* from = state_.find(visible);
     const auto* to = state_.find(target);
     if (!from || !to || from == to || !files_.count(to->package) || ahead_) return false;
-    trigger_ = size_t(from - state_.levels().data());
-    target_ = size_t(to - state_.levels().data());
-    attempted_ = false;
+    const size_t index = size_t(to - state_.levels().data());
+    for (const auto& hint : hints_) if (hint.target == index) return false;
+    hints_.push_back({size_t(from - state_.levels().data()), index, paced});
     return true;
 }
 
-bool Streaming::prepared() const { return ahead_ && ahead_->phase == Slice::Ready; }
+bool Streaming::prepared() const {
+    return ahead_ && (ahead_->phase == Slice::Ready || ahead_->shells_only);
+}
 
 std::shared_ptr<PrivateCollision> Streaming::take_collision(const std::string& name) {
     if (!slice_ || slice_->phase != Slice::Collision || state_.levels()[slice_->index].package != name)
@@ -1017,7 +1023,7 @@ std::shared_ptr<PrivateCollision> Streaming::take_collision(const std::string& n
 
 void Streaming::discard_preparation(const char* reason) {
     if (!ahead_) return;
-    const auto& name = state_.levels()[target_].package;
+    const auto& name = state_.levels()[ahead_->index].package;
     if (ahead_->started) package_worker_->cancel(name);
     package_diagnostics_.push_back(format("stream ahead f%d %s discard=%s", frame_, name.c_str(), reason));
     ahead_.reset();
@@ -1026,6 +1032,18 @@ void Streaming::discard_preparation(const char* reason) {
 bool Streaming::can_admit(const Slice& job) const {
     // A drop can change the free slots and remove a path candidate. No script
     // operands are allowed here. Reject a changed provider, including a miss.
+    if (job.shells_only) {
+        // No outer, import or script has been bound. The root is the
+        // only shared path that can have changed while the shells waited.
+        const auto& name = job.pre.package->name();
+        const auto key = NameTable::lower(name);
+        const auto live = lk_.package_objects_.find(key);
+        if (lk_.package_detached(name)) return false;
+        for (const auto& pkg : lk_.packages())
+            if (NameTable::lower(pkg->name()) == key) return false;
+        if (job.shadow.package_objects_.count(key)) return live == lk_.package_objects_.end();
+        return live != lk_.package_objects_.end() && live->second == job.root;
+    }
     if (!job.inst || !job.inst->same_defaults()) return false;
     if (job.revision == lk_.binding_revision()) return true;
     const auto& pkg = *job.pre.package;
@@ -1036,23 +1054,33 @@ bool Streaming::can_admit(const Slice& job) const {
 }
 
 void Streaming::prepare_next() {
-    if (!preparation_units_ || prepared()) return;
-    const auto& row = state_.levels()[target_];
+    if (!preparation_units_ || prepared() || !lk_.tracks_departures()) return;
     if (!ahead_) {
-        if (!lk_.tracks_departures() || attempted_ || row.loaded || row.pending || row.failed || lk_.package_detached(row.package)) return;
-        attempted_ = true;
-        ahead_ = std::make_unique<Slice>();
-        ahead_->index = target_;
-        ahead_->revision = lk_.binding_revision();
-        ahead_->prediction = true;
-        ahead_->level = lk_.find_class("Engine.Level");
-        package_diagnostics_.push_back(format("stream ahead f%d %s begin", frame_, row.package.c_str()));
+        for (auto& hint : hints_) {
+            if (hint.attempted || !state_.levels()[hint.trigger].visible) continue;
+            const auto& row = state_.levels()[hint.target];
+            if (row.loaded || row.pending || row.failed || lk_.package_detached(row.package)) continue;
+            hint.attempted = true;
+            ahead_ = std::make_unique<Slice>();
+            ahead_->trigger = hint.trigger;
+            ahead_->paced = hint.paced;
+            ahead_->index = hint.target;
+            ahead_->revision = lk_.binding_revision();
+            ahead_->prediction = true;
+            ahead_->level = lk_.find_class("Engine.Level");
+            package_diagnostics_.push_back(format("stream ahead f%d %s begin", frame_, row.package.c_str()));
+            break;
+        }
+        if (!ahead_) return;
     }
     auto& job = *ahead_;
+    const auto& row = state_.levels()[job.index];
     auto units = std::min(slice_units_, preparation_units_);
     const auto start = wall_us();
     try {
+        const auto before = units;
         advance_private(job, units, slice_us_ ? activation_clock() + slice_us_ : 0);
+        if (job.paced) job.prepared_records += before - units;
     } catch (const std::exception& e) {
         // A hint cannot fail the route. Retry from disk at actual demand.
         discard_preparation(e.what());
@@ -1063,9 +1091,9 @@ void Streaming::prepare_next() {
     job.elapsed += dt;
     ++job.ticks;
     if (prepared()) package_diagnostics_.push_back(format(
-        "stream ahead f%d %s ready collision=%d ticks=%llu total_us=%llu max_us=%llu", frame_,
+        "stream ahead f%d %s ready collision=%d ticks=%llu total_us=%llu max_us=%llu shells_only=%d", frame_,
         row.package.c_str(), int(bool(job.collision)), (unsigned long long)job.ticks,
-        (unsigned long long)job.elapsed, (unsigned long long)job.longest));
+        (unsigned long long)job.elapsed, (unsigned long long)job.longest, int(job.shells_only)));
 }
 
 void Streaming::set_package_files(const std::map<std::string, std::string>& files) {
@@ -1192,14 +1220,16 @@ static bool expired(uint64_t deadline) {
     return deadline && activation_clock() >= deadline;
 }
 
-void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
+void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool held) {
     const auto deadline = slice_us_ ? activation_clock() + slice_us_ : 0;
     using Kind = StreamingState::ActionKind;
-    if (target_ < state_.size() && !slice_) {
-        if (!state_.levels()[trigger_].visible) {
-            discard_preparation("left trigger");
-            attempted_ = false;
-        } else if (actions.empty()) prepare_next();
+    if (ahead_ && ahead_->requested < 0 && state_.wants_loaded(state_.levels()[ahead_->index].name))
+        ahead_->requested = frame_;
+    if (!hints_.empty() && !slice_) {
+        for (auto& hint : hints_)
+            if (!state_.levels()[hint.trigger].visible) hint.attempted = false;
+        if (ahead_ && !state_.levels()[ahead_->trigger].visible) discard_preparation("left trigger");
+        if (actions.empty()) prepare_next();
     }
     if (slice_ && slice_->phase > Slice::Ready) {
         actions.clear();
@@ -1233,19 +1263,21 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
     if (!slice_) {
         if (index == state_.size()) return;
         const auto& row = state_.levels()[index];
-        if (ahead_ && index == target_ && prepared() && !can_admit(*ahead_))
+        if (ahead_ && index == ahead_->index && prepared() && !can_admit(*ahead_))
             discard_preparation("changed provider");
-        if (ahead_ && index == target_ && prepared()) {
+        if (ahead_ && index == ahead_->index && prepared()) {
             slice_ = std::move(ahead_);
             slice_->prediction = false;
-            slice_->admitted = true;
-            // A field-free image has no bytecode operands. Preceding drops
-            // changed the slot order, so assign the current plan at admission.
-            auto& objects = slice_->shadow.objects_;
-            const size_t free = lk_.free_object_ids_.size();
-            for (size_t i = 0; i + 1 < objects.size(); ++i)
-                objects[i+1]->id = i < free ? lk_.free_object_ids_[free-1-i] :
-                    uint32_t(lk_.objects_.size() + i - free);
+            slice_->admitted = !slice_->shells_only;
+            if (slice_->admitted) {
+                // A field-free image has no bytecode operands. Preceding drops
+                // changed the slot order, so assign the current plan at admission.
+                auto& objects = slice_->shadow.objects_;
+                const size_t free = lk_.free_object_ids_.size();
+                for (size_t i = 0; i + 1 < objects.size(); ++i)
+                    objects[i+1]->id = i < free ? lk_.free_object_ids_[free-1-i] :
+                        uint32_t(lk_.objects_.size() + i - free);
+            }
             package_diagnostics_.push_back(format("stream ahead f%d %s admitted", frame_, row.package.c_str()));
         } else {
             discard_preparation("other or unfinished");
@@ -1262,10 +1294,30 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
         if (gate_ == &host_gate_) throw std::runtime_error("sliced streaming requires a chapter display gate");
 #endif
         state_.begin_action({index, Kind::kLoad});
+        if (job.paced) {
+            // Keep the normal request boundary only for an on-time read.
+            // A queued request or a world held in a flush needs it now.
+            if (!held && job.requested == frame_) return;
+            job.paced = false;
+            job.prepared_records = 0;
+        }
     }
     auto& job = *slice_;
     const auto& name = state_.levels()[job.index].package;
     unsigned units = slice_units_;
+    if (job.paced) {
+        if (held) {
+            job.paced = false;
+            job.prepared_records = 0;
+        } else {
+            // Charge exactly the records completed in idle ticks. A change
+            // of allowance takes effect immediately, just as on a cold load.
+            const auto used = unsigned(std::min<uint64_t>(units, job.prepared_records));
+            job.prepared_records -= used;
+            units -= used;
+            if (!units) return;
+        }
+    }
     advance_private(job, units, deadline);
     if (job.phase != Slice::Ready) return;
     gate_->game_ready(job.gate);
@@ -1389,6 +1441,13 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
             }
             const size_t count = phase == Slice::Imports ? link.imports.size() : exports.size();
             if (job.cursor == count) {
+                // Code needs final slot numbers. Keep the unbound shells
+                // and all staged bytes, then resume at Outers on demand.
+                if (phase == Slice::Shells && job.prediction && (link.has_fields || link.has_defaults)) {
+                    job.shells_only = true;
+                    job.next();
+                    break;
+                }
                 if (phase == Slice::Imports && job.pass < 7 && job.progress) {
                     job.cursor = 0;
                     job.progress = false;
@@ -1437,8 +1496,6 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
                 auto kind = job.kinds.get(pkg, i, &pk);
                 link.has_fields |= kind != ObjKind::Object && kind != ObjKind::Package;
                 link.has_defaults |= (ex.object_flags & RF_ClassDefaultObject) != 0;
-                if (job.prediction && (link.has_fields || link.has_defaults))
-                    throw std::runtime_error("code or defaults");
                 o = src.make_object(kind, pk);
                 o->name = ex.name;
                 o->flags = ex.object_flags;
@@ -1554,7 +1611,7 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
         // The cooked actor array includes empty slots. Keep it intact and
         // process native component inputs in export order, in batches that
         // contain no more than fifty actors.
-        const auto& inputs = job.admitted ? job.capture : pre.objects;
+        const auto& inputs = job.admitted && !job.paced ? job.capture : pre.objects;
         std::vector<Object*> batch;
         while (job.cursor < inputs.size() && remaining) {
             unsigned actors = 0;
@@ -2027,7 +2084,7 @@ void Streaming::begin_checkpoint_restore(const std::vector<CheckpointLevelState>
                                           const std::vector<std::string>& loaded_order) {
     if (slice_ && slice_->phase <= Slice::Ready) cancel_slice();
     discard_preparation("checkpoint");
-    attempted_ = false;
+    for (auto& hint : hints_) hint.attempted = false;
     if (!tickets_.empty()) cancelled_ = true;
     checkpoint_boot_ = true;
     checkpoint_loaded_order_ = loaded_order;
@@ -2048,7 +2105,7 @@ void Streaming::settle_for_restore() {
     if (!sliced()) return;
     if (updating_) throw std::logic_error("restore from a streaming callback");
     discard_preparation("restore");
-    attempted_ = false;
+    for (auto& hint : hints_) hint.attempted = false;
     // Discard private work. Once resident, complete adoption through the
     // normal drain so the restore can see and remove the entire package.
     // Do not let the drain start siblings from the old script action.
@@ -2374,11 +2431,13 @@ void Streaming::commit_arrivals() {
 }
 
 void Streaming::update_streaming(int frame) {
+    // A script flush ticks streaming again without advancing the world.
+    const bool held = frame == frame_;
     frame_ = frame;
     if (package_worker_ && !files_.empty()) package_worker_->release_cancelled();
     if (ahead_ && (!sliced() || frame == 0 || draining_ || checkpoint_boot_ || !pending_assets_.empty())) {
         discard_preparation("barrier");
-        attempted_ = false;
+        for (auto& hint : hints_) hint.attempted = false;
     }
     // Keep requests queued by a completion for the next streaming tick.
     if (slice_ && (frame == 0 || draining_ || checkpoint_boot_ || !pending_assets_.empty())) {
@@ -2408,7 +2467,7 @@ void Streaming::update_streaming(int frame) {
         }), actions.end());
     const bool slicing = sliced() && frame > 0 && !draining_ && !checkpoint_boot_;
     if (slicing) {
-        update_slice(actions);
+        update_slice(actions, held);
     } else if (sliced()) visits_ = {};
     if (checkpoint_boot_) {
         auto rank = [&](const StreamingState::Action& a) {

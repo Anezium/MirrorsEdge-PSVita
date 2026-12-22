@@ -63,21 +63,33 @@ class FlightDepartures(unittest.TestCase):
             for path in (original / "E0").iterdir():
                 if path.name != "stream-ahead.txt":
                     (stage / "E0" / path.name).symlink_to(path, target_is_directory=path.is_dir())
-            (stage / "E0/stream-ahead.txt").write_text("Escape_Off-R1_Spt Escape_R1\n", encoding="utf-8")
             source = Path(__file__).resolve().parents[2] / "tools/routes/flight.route"
+            hints = source.with_suffix(".stream-ahead.txt").read_text(encoding="utf-8")
             sys.path.insert(0, str(source.parents[1]))
             from flight_stream_route import trial
-            prefix, marker, _ = trial(source.read_text(encoding="utf-8")).partition("check Chase 12\n")
+            prefix, marker, _ = trial(source.read_text(encoding="utf-8")).partition("check Plaza 12\n")
             self.assertTrue(marker)
             route = Path(root) / "office.route"
             route.write_text(prefix + marker, encoding="utf-8")
             env = dict(os.environ, ME_GC="indexed", AMR_STREAM_UNITS="8192", AMR_TRACE_ARRIVALS="1",
                        ME_STREAM_WATCH=str(source.with_suffix(".watch")))
-            result = subprocess.run([env["ME_PLAYER_EXE"], env["ME_SP01_DATA"], stage, route,
-                                     Path(root) / "office.tsv"], env=env, capture_output=True,
-                                    text=True, timeout=180)
-            log = result.stderr
-            self.assertEqual(result.returncode, 0, log[-500:])
+
+            def run(plan):
+                (stage / "E0/stream-ahead.txt").write_text(plan, encoding="utf-8")
+                output = Path(root) / "flight.tsv"
+                result = subprocess.run([env["ME_PLAYER_EXE"], env["ME_SP01_DATA"], stage, route,
+                                         output], env=env, capture_output=True, text=True, timeout=180)
+                self.assertEqual(result.returncode, 0, result.stderr[-500:])
+                with output.open(encoding="utf-8") as file:
+                    rows = list(csv.DictReader(file, delimiter="\t"))
+                for row in rows:
+                    del row["memory_bytes"]
+                self.assertEqual(rows[-1]["checkpoint"], "Plaza")
+                return rows, result.stderr
+
+            baseline, _ = run(hints.splitlines()[0] + "\n")
+            rows, log = run(hints)
+            self.assertEqual(rows, baseline)
             milestones = re.findall(r"^stream ahead f(\d+) Escape_R1 (\S+)", log, re.M)
             self.assertEqual([x[1] for x in milestones], ["begin", "ready", "admitted"])
             start, ready, demand = [int(x[0]) for x in milestones]
@@ -90,6 +102,25 @@ class FlightDepartures(unittest.TestCase):
             self.assertEqual(len(transfer), 1)
             self.assertLess(start, ready)
             self.assertLessEqual(demand, int(transfer[0]))
+
+            # The next package contains script. Its private object shells
+            # survive clears but no script slot is chosen before demand.
+            chase = re.findall(r"^stream ahead f(\d+) Escape_R1-R2_Slc (\S+)", log, re.M)
+            self.assertEqual([x[1] for x in chase], ["begin", "ready", "admitted"])
+            self.assertRegex(log, r"Escape_R1-R2_Slc ready .*shells_only=1")
+            self.assertEqual(len(re.findall(r"^stream worker f\d+ Escape_R1-R2_Slc ", log, re.M)), 1)
+            self.assertIn("Escape_R1-R2_Slc publication", log)
+            self.assertLess(int(chase[1][0]), int(chase[2][0]))
+
+            plaza = re.findall(r"^stream ahead f(\d+) Escape_Plaza (\S+)", log, re.M)
+            self.assertEqual([x[1] for x in plaza], ["begin", "ready", "admitted"])
+            self.assertLess(int(plaza[1][0]), int(plaza[2][0]))
+            self.assertRegex(log, r"Escape_Plaza ready .*shells_only=0")
+            self.assertIn("Escape_Plaza publication", log)
+            owners = re.findall(r"^stream owner f\d+ (\S+) (?:arrival|departure) reads=(\d+) bytes=(\d+) ",
+                                log, re.M)
+            self.assertIn("Escape_Plaza_Spt", [name for name, _, _ in owners])
+            self.assertEqual([(n, r, b) for n, r, b in owners if r != "0" or b != "0"], [])
 
 
 if __name__ == "__main__":
