@@ -139,8 +139,9 @@ TEST(test_me_stuck_playtest2_respawn_and_last_checkpoint) {
         until(512);
         CHECK_EQ(r.move(), 1);
         CHECK_NEAR(r.pos().x, -4814, 2);
-        CHECK_NEAR(r.eye().x, -4823, 3);
-        CHECK_NEAR(r.eye().z, 5931, 3);
+        // The standing view: 9 units before the pawn, 64 above, as in checkpoint().
+        CHECK_NEAR(r.eye().x, -4805, 3);
+        CHECK_NEAR(r.eye().z, 5917, 3);
         until(611, 0, 0);
         CHECK(r.lock());
         CHECK(r.hud.state().prompt.find("[L]") != std::string::npos);
@@ -203,9 +204,12 @@ TEST(test_me_stuck_playtest2_slide_crouch_on_trim) {
         CHECK_EQ(r.track(), 36);
         CHECK(r.lock());
         r.hold(24);
-        CHECK_NEAR(r.eye().x, -3029, 3);
+        // The PC pawn stops at (-3014.69, -7939.00, 5868.19) from the same run.
+        CHECK_NEAR(r.pos().x, -3014.7f, 1);
+        CHECK_NEAR(r.pos().z, 5868.2f, .5f);
+        CHECK_NEAR(r.eye().x, -3005, 3);
         CHECK_NEAR(r.eye().y, -7939, 3);
-        CHECK_NEAR(r.eye().z, 5929, 3);
+        CHECK_NEAR(r.eye().z, 5933.5f, 3);
         r.hold(30);
         r.hold(7, MeL1, 128, 0);
         CHECK_EQ(r.move(), 33);
@@ -256,7 +260,7 @@ TEST(test_me_stuck_playtest2_slide_crouch_on_trim) {
         CHECK_EQ(r.move(), 15);
         CHECK_NEAR(r.eye().x, -3097, 3);
         CHECK_NEAR(r.eye().y, -7950, 3);
-        CHECK_NEAR(r.pos().z, 5836.5f, 1.f);
+        CHECK_NEAR(r.pos().z, 5838.65f, .1f);  // the PC rests at 5838.6499 from this pose
         CHECK_NEAR(r.eye().z, 5883, 3);  // CrouchStill, about 46 above the pawn
         CHECK_NEAR(actor_shape(r.w, r.g.pawn).half_extent.z, 61, .1);
         // Check the release before any later action can mask a stuck crouch.
@@ -358,15 +362,16 @@ TEST(test_me_stuck_playtest2_roof_stress) {
         CHECK_EQ(r.lock(), 0);
 
         r.checkpoint();
-        // At -1050 a full sprint now clears the gap. Take off earlier
-        // and release the lower handhold to exercise the real respawn.
+        // At -1050 a full sprint clears the gap. From -1340 the PC game
+        // misses every handhold and dies at 30 and 60 Hz: the real respawn.
         for (int i = 0; i < 150 && r.pos().x < -1350; ++i) r.hold(1, 0, 0);
         CHECK(r.pos().x >= -1350 && r.pos().x < -1320);
         r.hold(6, MeL1, 0);
-        for (int i = 0; i < 100 && r.move() != 3; ++i) r.hold(1, 0, 0);
-        CHECK_EQ(r.move(), 3);
-        for (int i = 0; i < 90 && r.move() == 3; ++i) r.hold(1, MeL2);
-        CHECK(r.move() != 3);
+        for (int i = 0; i < 60 && r.move() != 72; ++i) {
+            r.hold(1, 0, 0);
+            CHECK(r.move() != 3);
+        }
+        CHECK_EQ(r.move(), 72);
         r.hold(195);
         CHECK_EQ(r.move(), 1);
         CHECK_EQ(r.lock(), 0);
