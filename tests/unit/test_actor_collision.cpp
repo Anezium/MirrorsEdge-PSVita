@@ -1107,6 +1107,24 @@ TEST(actor_collision_template_remaps_shared_components_and_self_references) {
     std::memcpy(refs, cloned.data, sizeof refs);
     CHECK(refs[0] == copy && refs[1] == instance && !refs[2]);
     CHECK(w.get_object(model, "CollisionComponent") == child);
+
+    // The second instance has another length and a child reachable only
+    // through the array. Preserve both the alias and the original template.
+    auto* sibling = f.component(model, 7.f, 14.f);
+    array_resize(items, 2, sizeof(Object*));
+    Object* pair[] = {child, sibling};
+    std::memcpy(items.data, pair, sizeof pair);
+    auto* next = w.new_subobject(model->cls, nullptr, model);
+    w.instance_template_children(next, model);
+    const auto& changed = *reinterpret_cast<ScriptArray*>(next->props + touching->offset);
+    CHECK_EQ(changed.num, 2);
+    if (changed.num != 2) return;
+    std::memcpy(pair, changed.data, sizeof pair);
+    CHECK(pair[0] && pair[1]);
+    if (!pair[0] || !pair[1]) return;
+    CHECK(pair[0] != copy && pair[0] != child && pair[0]->outer == next);
+    CHECK(pair[1] != sibling && pair[1] == w.get_object(next, "CollisionComponent"));
+    CHECK(pair[0] != pair[1] && pair[0]->name == child->name && pair[1]->name == sibling->name);
 }
 
 TEST(actor_collision_append_preserves_class_cursor_and_idle_lifespan) {

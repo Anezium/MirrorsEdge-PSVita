@@ -3,7 +3,7 @@ title: Warm resident bot meshes during character loading
 kind: perf
 scope: game
 status: host-proven
-commits: [HEAD]
+commits: [0c82aec8]
 files: [src/vita/me_sp01_vita.cpp, tests/unit/test_me_sp01_vita.cpp, tools/me_pad_bench.cpp]
 games: [Mirror's Edge]
 ---
