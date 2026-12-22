@@ -300,6 +300,21 @@ void AudioPrefetch::discard() {
     }
 }
 
+size_t AudioPrefetch::release(const std::function<bool(const AudioAsset&)>& keep) {
+    size_t bytes = 0;
+    if (!impl_->bank) return bytes;
+    for (size_t i = 0; i < impl_->count; ++i) {
+        Entry& e = impl_->entries[i];
+        const auto state = e.state.load(std::memory_order_acquire);
+        if ((state != State::Pending && state != State::Ready) || keep(impl_->assets[i])) continue;
+        // The worker frees a wave that it is still reading.
+        if (impl_->close(e) == State::Ready) std::vector<uint8_t>().swap(e.data);
+        ++impl_->discarded;
+        bytes += e.size;
+    }
+    return bytes;
+}
+
 bool AudioPrefetch::finished() const { return impl_->done.load(std::memory_order_acquire); }
 
 std::string AudioPrefetch::summary() const {

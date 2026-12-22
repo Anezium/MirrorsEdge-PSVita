@@ -3466,6 +3466,64 @@ TEST(me_flight_destroyed_actors_go_with_the_next_level) {
     check_no_script_gap(w);
 }
 
+// The sounds of a zone leave with it. When the player goes back, the first
+// play reads each one again, as on the first visit.
+TEST(me_flight_sounds_of_a_zone_leave_and_come_back) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto* mix = audio_instance(*session.runtime().vm);
+    if (!mix || !mix->ready()) throw std::runtime_error("Flight mixer");
+    const auto read = [&] {
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!mix->mixer().prefetch_finished() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(mix->mixer().prefetch_finished());
+        return mix->mixer().encoded_bytes();
+    };
+    const auto go = [&](const std::string& point) {
+        std::string why;
+        if (!session.resume_checkpoint(point, why)) throw std::runtime_error(point + ": " + why);
+        take_zone_swap(session, point);
+        const auto bytes = read();
+        for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+        std::printf("    %s: %zu bytes of sound, %d reads outside the plan\n", point.c_str(), bytes,
+                    mix->stats().bank_fallback_reads);
+        return bytes;
+    };
+    const char* const ding = "Escape_Off_Spt.A_SP01B.Arriving_Elevators.Ding";
+    const auto play = [&] {
+        auto* cue = mix->find_cue(ding);
+        if (!cue) throw std::runtime_error("missing cue");
+        const int reads = mix->stats().bank_fallback_reads;
+        CHECK(mix->play_director_cue(cue, 1.f, 1.f) != 0);
+        return mix->stats().bank_fallback_reads - reads;
+    };
+    go("Office");
+    play();
+    CHECK_EQ(play(), 0);
+    const auto office = mix->mixer().encoded_bytes();
+    const auto avenue = go("Avenue");
+    CHECK(!mix->find_cue(ding));
+    // A voice that still played at the unload kept its wave until now.
+    const std::unordered_set<std::string> left = {"Escape_Off_Spt", "Escape_Off_Aud"};
+    CHECK(mix->release_waves(left) < 1024 * 1024);
+    CHECK_EQ(mix->release_waves(left), 0u);
+    CHECK_EQ(mix->release_waves({"Edge_SB01_Mus"}), 0u);  // still loaded
+    const int reads = mix->stats().bank_fallback_reads;
+    go("Office");
+    play();
+    CHECK(mix->stats().bank_fallback_reads > reads);
+    CHECK_EQ(play(), 0);
+    CHECK(mix->mixer().encoded_bytes() <= office + office / 10);
+    CHECK(avenue <= AudioPrefetch::kMaxBankWarm);
+    CHECK_EQ(mix->stats().errors, 0);
+    check_no_script_gap(session.story().scene.world);
+}
+
 // The levels with scripts load again after each death. The pawn that died,
 // the policemen, and the emitters and timers of these levels must go.
 TEST(me_flight_ten_deaths_keep_nothing) {

@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -783,6 +784,19 @@ struct AudioMixer::Output {
         sync.unlock();
     }
 
+    // Runs fn while the worker reads no voice, then lets it render alone
+    // again: a swap has no next submission for seconds.
+    template <class Fn> void pause(Fn&& fn) {
+        const bool alone = allow_idle;  // only the game thread writes it
+        flush();
+        fn();
+        if (!threaded || !alone) return;
+        sync.lock();
+        allow_idle = true;
+        sync.signal();
+        sync.unlock();
+    }
+
     void shutdown() {
         if (!threaded) return;
         sync.lock();
@@ -1065,6 +1079,33 @@ void AudioMixer::add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded
 
 bool AudioMixer::has_asset(const std::string& key) const {
     return assets_.find(key) != assets_.end() || (bank_ && bank_->find(key));
+}
+
+size_t AudioMixer::release_assets(const std::function<bool(const AudioAsset&)>& keep,
+                                  const std::function<void(const std::string&)>& freed) {
+    size_t bytes = 0;
+    const auto release = [&] {
+        std::unordered_set<const Asset*> held;
+        auto hold = [&](const std::map<uint32_t, Instance>& instances) {
+            for (const auto& [id, inst] : instances)
+                for (const auto& v : inst.voices) held.insert(v.asset);
+        };
+        hold(instances_);
+        // The worker can play a voice longer than the game clock does.
+        if (output_) hold(output_->renderer.instances_);
+        asset_storage_.erase(std::remove_if(asset_storage_.begin(), asset_storage_.end(), [&](const auto& asset) {
+            if (asset->encoded.empty() || held.count(asset.get()) || keep(asset->info)) return false;
+            const auto key = asset->info.key();
+            bytes += asset->encoded.size();
+            assets_.erase(key);
+            freed(key);
+            return true;
+        }), asset_storage_.end());
+    };
+    if (output_) output_->pause(release);
+    else release();
+    stats_.encoded_bytes -= bytes;
+    return bytes;
 }
 
 size_t AudioMixer::encoded_bytes() const {
@@ -3065,6 +3106,34 @@ bool AudioRuntime::preload_zone(unsigned zone) {
     return start_warm_plan(std::move(plan), true);
 }
 
+size_t AudioRuntime::release_waves(const std::unordered_set<std::string>& left) {
+    // Without a bank every wave was read at startup from its own file.
+    if (!ready_ || !mixer_.bank_) return 0;
+    // A package that was never loaded keeps its waves: the bank reads the
+    // start of the next zone early.
+    std::unordered_set<std::string> gone, named;
+    for (const auto& name : left) gone.insert(NameTable::lower(name));
+    for (const auto& p : lk_.packages()) gone.erase(NameTable::lower(p->name()));
+    if (gone.empty()) return 0;
+    // A cue of one package can name a wave of another one.
+    for (const auto& [cue, entry] : cues_)
+        for (const auto& node : entry.info.nodes)
+            if (!node.wave_object.empty()) named.insert(node.wave_package + "|" + node.wave_object);
+    const auto keep = [&](const AudioAsset& a) {
+        // The spoken lines of a level are in a package of their own.
+        auto package = NameTable::lower(a.package);
+        if (const auto at = package.rfind("_loc"); at != package.npos && (at + 4 == package.size() || package[at + 4] == '_'))
+            package.resize(at);
+        return !gone.count(package) || named.count(a.key());
+    };
+    size_t bytes = 0;
+    for (const auto& plan : mixer_.warm_) bytes += plan->release(keep);
+    retire_warm_plans(mixer_.warm_);
+    bytes += mixer_.release_assets(keep, [&](const std::string& key) { loaded_assets_.erase(key); });
+    stats_.encoded_bytes = mixer_.stats().encoded_bytes;
+    return bytes;
+}
+
 bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority) {
     std::sort(keys.begin(), keys.end());
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
@@ -3668,6 +3737,10 @@ void audio_remove_level(const World& world, const std::unordered_set<Object*>& r
         g_audio->remove_level(removed);
         audio_forget_native_objects(removed);
     }
+}
+
+size_t audio_release_waves(const World& world, const std::unordered_set<std::string>& left) {
+    return g_audio && g_audio->owns_world(world) ? g_audio->release_waves(left) : 0;
 }
 
 void audio_visit_objects(const World& world, const std::function<void(Object*)>& visit) {

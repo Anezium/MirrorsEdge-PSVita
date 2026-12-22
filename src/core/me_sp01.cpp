@@ -1381,6 +1381,7 @@ void Session::stream_changed(const StreamingEvent& change) {
     if (!disk) throw std::runtime_error("unknown streamed story level " + change.package);
     const auto& name = *disk;
     if (!change.loaded) {
+        left_.insert(change.package);
         scene.collision.drop(name);
         scene.volumes.drop(name);
         matinee_cast_->drop(name);
@@ -1398,10 +1399,18 @@ void Session::levels_left() {
     std::vector<Object*> used{input_.checkpoint_pawn()};
     if (pt2_input_) used.push_back(pt2_input_->checkpoint_pawn());
     const auto dead = w.collect_dead_actors(used);
+    const auto actors = activation_clock();
+    // After a death the same levels return at once, with the same sounds.
+    size_t sounds = 0;
+    if (!reloading_scripts_) {
+        for (const auto& level : streaming->state().levels())
+            if (streaming->state().wants_loaded(level.name)) left_.erase(level.package);
+        sounds = audio_release_waves(w, left_);
+    }
     streaming->record_publication("released f" + std::to_string(w.frame()) +
         " dead_actors=" + std::to_string(dead.actors) + " objects=" + std::to_string(dead.objects) +
-        " held=" + std::to_string(dead.kept) + " cleared=" + std::to_string(dead.cleared) +
-        " actors_us=" + std::to_string(activation_clock() - start));
+        " held=" + std::to_string(dead.kept) + " cleared=" + std::to_string(dead.cleared) + " actors_us=" + std::to_string(actors - start) +
+        " sound_bytes=" + std::to_string(sounds) + " sounds_us=" + std::to_string(activation_clock() - actors));
 }
 
 void Session::prepare_arrivals(const Levels& levels) {
@@ -1700,7 +1709,9 @@ bool Session::reload_script_levels(std::string& error) {
     auto groups = unload_groups();
     groups.push_back(levels);
     streaming->set_unload_groups(std::move(groups));
+    reloading_scripts_ = true;
     const bool dropped = drop_levels(levels, error);
+    reloading_scripts_ = false;
     streaming->set_unload_groups(unload_groups());
     if (!dropped) return false;
     const auto unloaded = activation_clock();
