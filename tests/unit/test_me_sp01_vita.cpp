@@ -32,6 +32,7 @@
 #include "core/scene_binding.h"
 #include "core/skelmesh.h"
 #include "core/ue_math.h"
+#include "core/vm.h"
 #include "temp_dir.h"
 #include "test.h"
 #include "arrival_trace.h"
@@ -587,6 +588,9 @@ TEST(me_sp01_vita_flight_office) {
         for (const auto* mesh : {"faith-upper.vsk", "faith-lower.vsk"})
             fs::copy_file(fs::path(edge) / "scene/characters" / mesh, fs::path(dir) / "characters" / mesh);
     }
+    // Script draws are process-wide, and the warm plan holds only part of the
+    // random variants: start from the same draw after any other test.
+    core_natives_seed(0x12345678u);
     for (const char* lang : {"INT", "FRA"}) {
         Sp01VitaOptions opt;
         opt.chapter = "SP01b";
