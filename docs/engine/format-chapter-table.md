@@ -3,7 +3,7 @@ title: Chapters read from a generated table
 kind: format
 scope: engine-in-game-file
 status: host-proven
-commits: [a43744ee]
+commits: [07614adc]
 files: [src/core/me_campaign.cpp, src/core/me_campaign.h, tools/me_chapter_table.py, tools/me_campaign_survey.py]
 games: [Mirror's Edge]
 ---

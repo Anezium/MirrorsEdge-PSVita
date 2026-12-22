@@ -920,7 +920,8 @@ Levels restore_levels(World& world, Object* start) {
     std::set<Object*> wanted;
     for (int i = 0; i < refs.num; ++i) {
         auto* level = static_cast<Object**>(refs.data)[i];
-        if (!level || !wanted.insert(level).second) throw std::runtime_error("invalid checkpoint level");
+        if (!level) throw std::runtime_error("invalid checkpoint level");
+        wanted.insert(level);  // a set: Subway_p, Factory_p and Scraper_p name some levels twice
     }
     Levels levels{wi->package->name()};
     const auto* spec = campaign::chapter_for_map(levels.front());
