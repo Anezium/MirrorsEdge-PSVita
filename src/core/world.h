@@ -139,6 +139,8 @@ public:
     // The actor loop's filters: live, not bStatic, not in a visibility-pending
     // streamed level and not tick-disabled. Components tick with their actor.
     bool ticks_actor(const Object* actor) const;
+    // A bot of Mirror's Edge in the deferred setup of its factory.
+    bool bot_in_setup(Object* pawn);
     void filter_static_ticks(bool enabled) { filter_static_ = enabled; tick_dirty_ = true; }
     void note_bool_store(const Property* p) { if (p == static_prop_) tick_dirty_ = true; }
 
@@ -375,6 +377,7 @@ private:
     // The Engine.Actor properties the tick loop and lifetime checks read.
     Property* delete_me_ = nullptr;
     Property* tick_disabled_ = nullptr;
+    Property* stasis_prop_ = nullptr;
     Property* life_span_ = nullptr;
     Property* timers_prop_ = nullptr;
     Property* static_prop_ = nullptr;

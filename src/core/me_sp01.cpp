@@ -1802,7 +1802,9 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
     if (chapter_->intro_event.empty()) clear_checkpoint_impulses(w);
     select_checkpoint(target);
     script_levels_fresh_ = true;
+    w.kismet()->leave_new_levels_out(true);
     const bool reset = reload_last_checkpoint();
+    w.kismet()->leave_new_levels_out(false);
     script_levels_fresh_ = false;
     if (!reset || active_checkpoint() != cp->name) {
         error = "Story checkpoint reload failed";

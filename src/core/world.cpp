@@ -146,6 +146,7 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     };
     delete_me_ = pick("bDeleteMe", PropKind::Bool);
     tick_disabled_ = pick("bTickIsDisabled", PropKind::Bool);
+    stasis_prop_ = pick("bStasis", PropKind::Bool);
     life_span_ = pick("LifeSpan", PropKind::Float);
     timers_prop_ = prop("Timers");
     static_prop_ = pick("bStatic", PropKind::Bool);
@@ -643,6 +644,13 @@ bool World::ticks_actor(const Object* a) const {
     if (!invisible_streamed_levels_.empty() && invisible_streamed_levels_.count(a->outer)) return false;
     if (tick_disabled_ && bool_get(tick_disabled_, a->props + tick_disabled_->offset)) return false;
     return true;
+}
+
+// AActor::Tick 00b56be0 and AController::Tick 00b518d5 do nothing for a pawn
+// in stasis, and TdBotPawn 01232650 says so while bInitializing is set.
+bool World::bot_in_setup(Object* pawn) {
+    return pawn && pawn->props && stasis_prop_ && bool_get(stasis_prop_, pawn->props + stasis_prop_->offset) &&
+           get_bool(pawn, "bInitializing");
 }
 
 Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name) {
@@ -1361,6 +1369,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         const uint16_t roles = tick_class_roles(a->cls);
         const bool kynapse = roles & TickKynapse;
         if (kynapse && get_bool(a, "bPauseTick")) continue;
+        if (iterating_me_actors_ && (roles & (TickPawn | TickTdAI)) &&
+            bot_in_setup(roles & TickPawn ? a : get_object(a, "Pawn"))) continue;
         // TdPlayerController dispatches PlayerTick during its actor tick
         // (PC 0x00b5724c). The following pawn consumes this frame's input
         // in pre-physics, including takeoff and wall transitions.

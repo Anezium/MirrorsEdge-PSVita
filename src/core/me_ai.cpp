@@ -449,6 +449,19 @@ void td_stop_latent(Vm& vm, Frame& f, Object* bot, uint8_t*) {
     vm.world->set_float(bot, "LatentFloat", -1.f);
 }
 
+// UpdateBaseSpeed() (011acef0 -> 012103a0): the walk and run cycles of a bot
+// play at the speeds of its own body. TdBotPawn.UpdateAnimationBaseSpeed calls
+// it on every node once the AI template is in place.
+void td_update_base_speed(Vm& vm, Frame& f, Object* node, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* owner = w.get_object(w.get_object(node, "SkelComponent"), "Owner");
+    if (!owner || !apt::is_a(owner, "TdBotPawn") || !w.get_bool(node, "ScalePlayRateBySpeed")) return;
+    const uint8_t type = w.get_byte(node, "AnimationType");
+    if (type == 8) w.set_float(node, "BaseSpeed", w.get_float(owner, "AnimationWalkSpeed"));
+    else if (type == 9) w.set_float(node, "BaseSpeed", w.get_float(owner, "AnimationRunSpeed"));
+}
+
 }  // namespace
 
 void register_me_ai_natives(Vm& vm) {
@@ -459,6 +472,7 @@ void register_me_ai_natives(Vm& vm) {
         {"TdGame.TdAIManager.GetBlockingPawn", td_blocking_pawn},
         {"TdGame.TdAimBotBase.GetMaxOffset", td_max_offset},
         {"TdGame.TdBotPawn.CheckForProximityShots", td_proximity_shots},
+        {"TdGame.TdAnimNodeSequence.UpdateBaseSpeed", td_update_base_speed},
         {"TdGame.TdPathLimits.Contains", td_path_limits_contains},
         {"TdGame.TdAIController.ClosestFriend", td_closest_friend},
         {"TdGame.TdAIController.ThrowGrenade", td_throw_grenade},

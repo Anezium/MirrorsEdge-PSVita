@@ -130,23 +130,27 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     auto* heli_base = w.linker().find_class("TdGame.SeqAct_TdHelicopterFactory");
     CHECK(base && td_base && heli_base);
     int found = 0, td_found = 0, heli_found = 0, accepted = 0;
-    for (auto* seq : k.sequences()) {
-        for (auto* node : k.sequence_objects(seq)) {
-            if (!base || !node || !node->cls || !node->is_a(base)) continue;
-            ++found;
-            if (td_base && node->is_a(td_base)) ++td_found;
-            if (heli_base && node->is_a(heli_base)) ++heli_found;
-            accepted += k.activate_input(node, 0) ? 1 : 0;
+    PadSample pad;
+    pad.dt = 1.f / 60;
+    // A factory that recycles the officer of another one needs him ready.
+    // Activated together, it finds nobody and makes a new one.
+    for (bool recycle : {false, true}) {
+        for (auto* seq : k.sequences()) {
+            for (auto* node : k.sequence_objects(seq)) {
+                if (!base || !node || !node->cls || !node->is_a(base) ||
+                    k.variables_matching(node, nullptr, "RecycleBot 1").empty() == recycle) continue;
+                ++found;
+                if (td_base && node->is_a(td_base)) ++td_found;
+                if (heli_base && node->is_a(heli_base)) ++heli_found;
+                accepted += k.activate_input(node, 0) ? 1 : 0;
+            }
         }
+        for (int i = 0; i < 240; ++i) CHECK(session.tick(pad));
     }
     CHECK(found == 22);
     CHECK(td_found == 21);
     CHECK(heli_found == 1);
     CHECK(accepted == found);
-
-    PadSample pad;
-    pad.dt = 1.f / 60;
-    for (int i = 0; i < 240; ++i) CHECK(session.tick(pad));
 
     // Every spawned pair is a live pawn possessed by its AI controller, and
     // the pawn back-reference agrees.
@@ -160,10 +164,10 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
             ++possessed;
     }
     CHECK(possessed == int(k.spawned().size()));
-    // Activating both branches at once produces fewer distinct actors
-    // than outputs. A successful recycle must preserve the existing pair.
-    CHECK_EQ(live_count(w, "TdGame.TdBotPawn"), 18);
-    CHECK_EQ(live_count(w, "TdGame.TdAIController"), 18);
+    // 25 outputs, ten of them through a recycle link. A successful
+    // recycle must preserve the existing pair.
+    CHECK_EQ(live_count(w, "TdGame.TdBotPawn"), 15);
+    CHECK_EQ(live_count(w, "TdGame.TdAIController"), 15);
     CHECK(live_count(w, "TdGame.TdVehicle_Helicopter") >= 1);
     CHECK(live_count(w, "TdGame.TdAI_HeliController") >= 1);
 
@@ -304,7 +308,7 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
         CHECK(factory && k.activate_input(factory, 0));
         PadSample pad;
         pad.dt = 1.f / 30;
-        for (int i = 0; i < 12 && !output(dst); ++i) CHECK(session.tick(pad));
+        for (int i = 0; i < 34 && !output(dst); ++i) CHECK(session.tick(pad));  // two setups of eleven ticks
         auto* actor = output(dst);
         CHECK(actor && w.is_live(actor));
         return actor;
@@ -443,6 +447,9 @@ Result bot_query(World& w, Object* self, const char* name, Arg value) {
     return out;
 }
 
+// A new policeman is ready eleven ticks after his factory creates him.
+constexpr int kSetup = 11;
+
 void patrol_case(const std::function<void(World&, sp01::Session&, Object*)>& run) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -506,7 +513,7 @@ TEST(me_sp01_targeting_uses_visible_list_pawn_and_camera_frames) {
         };
         // This pair of linked factories publishes two patrol cops.
         CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
-        patrol_ticks(s, 12);
+        patrol_ticks(s, 12 + 2 * kSetup);
         // Use real enemies and actual list maintenance. Set the two visibility
         // bits explicitly to isolate scoring from this roof's line of sight.
         auto* a = w.get_object(pt2(w, 8449), "ObjValue");
@@ -580,7 +587,7 @@ TEST(me_sp01_bot_patrol_orders_and_visibility) {
     patrol_case([](World& w, sp01::Session& s, Object* player) {
         auto& k = *w.kismet();
         for (int id : {8169, 8157, 8172, 8171}) CHECK(k.activate_input(pt2(w, id), 0));
-        patrol_ticks(s, 7);
+        patrol_ticks(s, 7 + kSetup);
         auto controller = [&](int id) {
             auto* p = w.get_object(pt2(w, id), "ObjValue");
             auto* c = w.get_object(p, "Controller");
@@ -658,7 +665,7 @@ TEST(me_sp01_bot_patrol_orders_and_visibility) {
 static void disarmed_body_on_floor(CollisionSource source) {
     patrol_case([source](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
-        patrol_ticks(s, 12);
+        patrol_ticks(s, 12 + 2 * kSetup);
         auto* pawn = w.get_object(pt2(w, 8449), "ObjValue");
         auto* mesh = w.get_object(pawn, "Mesh3p");
         auto* tree = mesh ? animtree_runtime(w, mesh) : nullptr;
@@ -803,7 +810,7 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
         // Wait hz + 2 ticks so pc3's post-spawn StandTurn45Left (L = 0.5s exact)
         // settles at 30 Hz under PC strict raw > len (0x00D02FB0: 15*(1/30) == 0.5).
         for (int id : {8169, 8157, 8172, 8171, 8164}) CHECK(k.activate_input(pt2(w, id), 0));
-        ticks(hz + 2);
+        ticks(hz + 2 + 4 * kSetup);
         auto* stairs = pt2(w, 8145);
         auto* roof = pt2(w, 8132);
         int patrol_ends = 0, swat_ends = 0;
@@ -958,7 +965,7 @@ TEST(me_sp01_bot_turn_substeps_and_stride) {
 TEST(me_sp01_bot_idle_turn_tracks_pawn_focus) {
     patrol_case([](World& w, sp01::Session& s, Object* player) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
-        patrol_ticks(s, 7);
+        patrol_ticks(s, 7 + kSetup);
         auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
         auto* bot = w.get_object(pawn, "Controller");
         auto* focus = w.get_object(bot, "PawnFocus");
@@ -1011,7 +1018,7 @@ TEST(me_sp01_bot_idle_turn_tracks_pawn_focus) {
 TEST(me_sp01_bot_stride_uses_controller_tick) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
-        patrol_ticks(s, 7);
+        patrol_ticks(s, 7 + kSetup);
         auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
         if (!pawn || !w.get_object(pawn, "Controller")) throw std::runtime_error("missing patrol bot");
         const auto start = w.get_vec(pt2(w, 7717), "Location");
@@ -1042,7 +1049,7 @@ TEST(me_sp01_bot_stride_uses_controller_tick) {
 TEST(me_sp01_bot_latent_motion) {
     patrol_case([](World& w, sp01::Session& s, Object* player) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
-        patrol_ticks(s, 7);
+        patrol_ticks(s, 7 + kSetup);
         auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
         auto* bot = w.get_object(pawn, "Controller");
         if (!pawn || !bot) throw std::runtime_error("missing patrol bot");
@@ -1073,7 +1080,9 @@ TEST(me_sp01_bot_latent_motion) {
         const Vec3 point{from.x + 432.f, from.y, from.z};
         move("MoveTo", "NewDestination", point);
         CHECK(!w.get_object(bot, "MoveTarget"));
-        CHECK_NEAR(w.get_float(bot, "MoveTimer"), 2.5f, .0001f);
+        // 432 units at the 500 of the template, not at the 720 of the class.
+        const float timeout = .5f + 432.f * 2.f / (.6f * 500.f);
+        CHECK_NEAR(w.get_float(bot, "MoveTimer"), timeout, .0001f);
         CHECK_NEAR(w.get_vec(bot, "Destination").x, point.x, .01f);
         CHECK_NEAR(w.get_vec(bot, "FocalPoint").x, point.x, .01f);
         CHECK(bot_query<int32_t>(w, bot, "InLatentExecution", 501));
@@ -1086,9 +1095,9 @@ TEST(me_sp01_bot_latent_motion) {
         // PollMoveTo (00FA36C4) reads +1DC. The possessed pawn spends
         // the frame at 00EFAEA9..B5, even while falling. Only PHYS_None
         // instead uses TickSpecial (00B52DC1..DF).
-        CHECK_EQ(w.get_float(bot, "MoveTimer"), 2.5f);
+        CHECK_NEAR(w.get_float(bot, "MoveTimer"), timeout, .0001f);
         tick_pawn(w, pawn, 1.f / 30.f);
-        CHECK_NEAR(w.get_float(bot, "MoveTimer"), 2.5f - 1.f/30.f, .0001f);
+        CHECK_NEAR(w.get_float(bot, "MoveTimer"), timeout - 1.f/30.f, .0001f);
         w.set_float(bot, "MoveTimer", .001f);
         w.set_byte(pawn, "Physics", 2);
         tick_pawn(w, pawn, 1.f / 30.f);
@@ -1137,7 +1146,7 @@ TEST(me_sp01_bot_latent_motion) {
 TEST(me_sp01_bot_directed_routes_and_usage) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
-        patrol_ticks(s, 7);
+        patrol_ticks(s, 7 + kSetup);
         auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
         auto* bot = w.get_object(pawn, "Controller");
         if (!pawn || !bot) throw std::runtime_error("missing patrol bot");
@@ -1242,13 +1251,16 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
 
     stream_factory_floor(session);
     auto* base = w.linker().find_class("Engine.SeqAct_ActorFactory");
-    for (auto* seq : k.sequences())
-        for (auto* node : k.sequence_objects(seq))
-            if (base && node && node->cls && node->is_a(base)) k.activate_input(node, 0);
-
     PadSample pad;
     pad.dt = 1.f / 60;
-    for (int i = 0; i < 120; ++i) CHECK(session.tick(pad));
+    for (bool recycle : {false, true}) {
+        for (auto* seq : k.sequences())
+            for (auto* node : k.sequence_objects(seq))
+                if (base && node && node->cls && node->is_a(base) &&
+                    k.variables_matching(node, nullptr, "RecycleBot 1").empty() != recycle)
+                    k.activate_input(node, 0);
+        for (int i = 0; i < 120; ++i) CHECK(session.tick(pad));
+    }
 
     Object* bot = nullptr, *ctrl = nullptr;
     auto* bot_cls = w.linker().find_class("TdGame.TdBotPawn");
@@ -1275,10 +1287,10 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
     }
     std::printf("    combat-setup controllers=%d teams=%d weapons=%d setup-complete=%d\n",
                 total, teams, weapons, fully_setup);
-    CHECK_EQ(total, 19);  // 18 officers plus the helicopter
-    CHECK_EQ(weapons, 18);
-    CHECK_EQ(teams, 18);
-    CHECK_EQ(fully_setup, 18);
+    CHECK_EQ(total, 16);  // 15 officers plus the helicopter
+    CHECK_EQ(weapons, 15);
+    CHECK_EQ(teams, 15);
+    CHECK_EQ(fully_setup, 15);
 
     // Put the bot 800 units in front of the player (inside the default
     // CombatRange_Max=3000, outside the 240000 near threshold squared) and
@@ -2277,7 +2289,7 @@ TEST(me_sp01_kismet_ai_flight_swat_glass) {
         auto& k = *w.kismet();
         auto office = [&](int id) { return flight_export(w, "Escape_Off_Spt", id); };
         CHECK(k.send_remote(names().make("Office_CS_Finished"), game.pawn));
-        for (int i = 0; i < 6; ++i) k.tick(1.f / 30);
+        for (int i = 0; i < 6 + 3 * kSetup; ++i) k.tick(1.f / 30);
         CHECK_EQ(read_int_prop(w, office(10625), "SpawnedCount"), 3);
         for (int id : {11604, 11607, 11587}) {
             auto* pawn = w.get_object(office(id), "ObjValue");
@@ -2389,7 +2401,7 @@ TEST(me_sp01_kismet_ai_flight_chase) {
         auto bridge = [&](int id) { return flight_export(w, "Escape_Off-R1_Spt", id); };
         CHECK(k.send_remote(names().make("Heli_Spawn"), game.pawn));
         CHECK(k.send_remote(names().make("Fake_Pursuit_Sounds"), game.pawn));
-        for (int i = 0; i < 100; ++i) k.tick(1.f / 30);
+        for (int i = 0; i < 100 + 2 * kSetup; ++i) k.tick(1.f / 30);
         CHECK_EQ(read_int_prop(w, bridge(5384), "ActivateCount"), 1);
         CHECK_EQ(read_int_prop(w, r1(10569), "SpawnedCount"), 2);
         CHECK_EQ(read_int_prop(w, r1(10613), "SpawnedCount"), 1);
@@ -2456,7 +2468,7 @@ TEST(me_sp01_kismet_ai_flight_chase) {
         CHECK(receiver);
         for (int id : {5345, 5346}) {
             CHECK(k.activate_input(bridge(id), 0));
-            for (int i = 0; i < 6; ++i) k.tick(1.f / 30);
+            for (int i = 0; i < 6 + 4 * kSetup; ++i) k.tick(1.f / 30);
             CHECK_EQ(read_int_prop(w, bridge(id), "SpawnedCount"), id == 5345 ? 4 : 3);
         }
         CHECK(k.activate_input(bridge(5278), 0));
@@ -2563,7 +2575,7 @@ void patrol_path_case(const std::function<void(World&, Object*, Object*, Object*
     }
     patrol_case([&](World& w, sp01::Session& s, Object* player) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
-        patrol_ticks(s, 7);
+        patrol_ticks(s, 7 + kSetup);
         auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
         auto* bot = w.get_object(pawn, "Controller");
         if (!pawn || !bot || !player) throw std::runtime_error("missing patrol actors");
@@ -2655,7 +2667,7 @@ TEST(me_sp01_bot_rejects_proscribed_reach_spec) {
 TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
-        patrol_ticks(s, 7);
+        patrol_ticks(s, 7 + kSetup);
         auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
         auto* bot = w.get_object(pawn, "Controller");
         if (!pawn || !bot) throw std::runtime_error("missing patrol bot");

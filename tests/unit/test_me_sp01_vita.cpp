@@ -74,13 +74,15 @@ void check_navigation_list(World& w, bool pt2) {
     CHECK(tail && tail->package->name() == "Edge_p" && tail->export_index + 1 == 1799);
 }
 
-void activate_sp01_factories(sp01::Session& session) {
+// A factory that recycles the officer of another one needs him ready.
+void activate_sp01_factories(sp01::Session& session, bool recycle) {
     auto& w = session.scene.world;
     auto& k = *w.kismet();
     auto* base = w.linker().find_class("Engine.SeqAct_ActorFactory");
     for (auto* seq : k.sequences())
         for (auto* node : k.sequence_objects(seq))
-            if (base && node && node->cls && node->is_a(base))
+            if (base && node && node->cls && node->is_a(base) &&
+                k.variables_matching(node, nullptr, "RecycleBot 1").empty() != recycle)
                 k.activate_input(node, 0);
 }
 
@@ -656,6 +658,10 @@ TEST(me_sp01_vita_flight_office) {
         mix->flush_output();
         CHECK_EQ(session.story().scene.world.frame(), 1u);
         CHECK_EQ(session.audio().stats().output.frames_submitted, 800u);
+        // The ambience of the first frame draws its waves at random. The
+        // warm set is full before the rarest pigeon.
+        const int cold = mix->stats().bank_fallback_reads;
+        CHECK(cold <= 1);
         mix->set_output_sink([&](const int16_t* pcm, size_t frames) { ring.push(pcm, frames); });
         auto play = [&](const char* label) {
             auto* cue = mix->find_cue(label);
@@ -696,7 +702,7 @@ TEST(me_sp01_vita_flight_office) {
         if (!session.player_view(view, why)) throw std::runtime_error(why);
         mix->flush_output();
         CHECK_EQ(mix->stats().bank_opens, 1);
-        CHECK_EQ(mix->stats().bank_fallback_reads, 0);
+        CHECK_EQ(mix->stats().bank_fallback_reads, cold);
         CHECK_EQ(mix->mixer().stats().voice_steals, 0);
         CHECK_EQ(mix->stats().errors, 0);
         CHECK_EQ(ring.stats().underrun_grains, 0u);
@@ -2025,7 +2031,9 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     audio->flush_output();
     CHECK(audio->stats().requests > 0);
     CHECK_EQ(audio->stats().errors, 0);
-    CHECK_EQ(audio->mixer().encoded_bytes(), resident);
+    // The music and the ambience (50 KB and more each) were warm. A step
+    // draws one wave of about 5 KB, and the rare ones are left out.
+    CHECK(audio->mixer().encoded_bytes() - resident < 32 * 1024);
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
     CHECK(w.event_errors().empty());
@@ -2149,10 +2157,12 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     stream.flush_checkpoint();
     stream.tick(0);
     CHECK(stream.level_visible("Edge_Pt2"));
-    activate_sp01_factories(session.story());
     PadSample pad;
     pad.dt = 1.f / 60;
-    for (int i = 0; i < 240; ++i) CHECK(session.tick_pad(pad));
+    for (bool recycle : {false, true}) {
+        activate_sp01_factories(session.story(), recycle);
+        for (int i = 0; i < 240; ++i) CHECK(session.tick_pad(pad));
+    }
 
     CHECK(session.load_characters(why));
     if (!why.empty()) return;
@@ -2167,7 +2177,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         spawned_bots += bot_class && actor->is_a(bot_class) ? 1 : 0;
         spawned_helicopters += helicopter_class && actor->is_a(helicopter_class) ? 1 : 0;
     }
-    CHECK_EQ(spawned_bots, 18u);  // recycled officers retain their actor and display slot
+    CHECK_EQ(spawned_bots, 15u);  // recycled officers retain their actor and display slot
     CHECK_EQ(spawned_helicopters, 1u);
 
     // The animation clock advances while an off-camera patrol has no
@@ -3329,6 +3339,85 @@ TEST(me_flight_lift_button_works_with_a_policeman_at_it) {
         CHECK_EQ(lift.move(), 39);
         CHECK_EQ(lift.fired(kLiftButton), 1);
     });
+}
+
+// The first wave of the Plaza: where and when each policeman appears. GOG
+// 41238 at a fixed 1/30 s, recorded frame by frame from 01bPlaza_Tunnels.
+// A bot is created hidden and stands still for eleven ticks of setup. Only
+// then does it join the game and start the delay of the next one. A new map
+// starts at the first spawn point, a respawn at the second: the script reset
+// of the factory writes 0 in LastSpawnIdx, and the authored value is -1.
+TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    const std::string root = "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.";
+    struct Squad {
+        const char* factory;
+        Vec3 points[3];
+    };
+    const Squad squads[] = {
+        {"SeqAct_TdActorFactory_4", {{4884.82f, 63343.12f, 925}, {4475, 63451, 925}, {4872, 63588, 925}}},
+        {"SeqAct_TdActorFactory_5", {{13518.49f, 64142.86f, 525}, {13634.35f, 64550.48f, 525},
+                                     {13763.57f, 64150.88f, 525}}},
+    };
+    auto number = [](Object* o, const char* key) { return apt::property(o, key).as<int32_t>(PropKind::Int); };
+    for (int life = 0; life < 2; ++life) {
+        game.ticks(5);
+        for (const auto& squad : squads) {
+            Object* op = nullptr;
+            for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+                     w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+                if (o->path() == root + squad.factory) op = o;
+            if (!op) throw std::runtime_error(squad.factory);
+            CHECK_EQ(number(op, "LastSpawnIdx"), life - 1);
+            std::set<Object*> known;
+            for (auto* bot : game.policemen()) known.insert(bot);
+            Object* bot = nullptr;
+            int created = 0, first = 0, wave = 0;
+            CHECK(w.kismet()->activate_input(op, 0));
+            for (int tick = 0; tick < 100 && wave < 3; ++tick) {
+                game.ticks(1);
+                for (auto* a : game.policemen()) {
+                    if (!known.insert(a).second) continue;
+                    CHECK(!bot);
+                    bot = a;
+                    created = tick;
+                    if (!wave) first = tick;
+                }
+                if (!bot) continue;
+                const auto at = w.get_vec(bot, "Location");
+                const auto& want = squad.points[(wave + life) % 3];
+                const bool ready = number(op, "SpawnedCount") > wave;
+                if (tick == created) {
+                    std::printf("    life %d %s bot %d tick %d at %.2f %.2f %.2f\n", life, squad.factory, wave,
+                                tick - first, double(at.x), double(at.y), double(at.z));
+                    CHECK_EQ(tick - first, 28 * wave);
+                }
+                if (!ready || tick == created) {
+                    CHECK_NEAR(at.x, want.x, .02f);
+                    CHECK_NEAR(at.y, want.y, .02f);
+                    CHECK_NEAR(at.z, want.z, .02f);
+                }
+                CHECK_EQ(w.get_bool(bot, "bHidden"), !ready);
+                if (!ready) continue;
+                CHECK_EQ(tick - created, 11);
+                CHECK_EQ(number(op, "LastSpawnIdx"), (wave + life) % 3);
+                CHECK_EQ(number(bot, "SetupTemplateCount"), 5);
+                bot = nullptr;
+                ++wave;
+            }
+            CHECK_EQ(wave, 3);
+        }
+        if (!life) game.die();
+    }
+    check_no_script_gap(w);
 }
 
 // What a level collides with does not depend on the zone it is cooked for.
