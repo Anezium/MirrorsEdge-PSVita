@@ -140,6 +140,19 @@ class Deploy(unittest.TestCase):
         self.release()
         self.assertEqual(cooks.read_text().count("cooked"), 3)
 
+    def test_a_cook_tool_of_another_build_is_never_used(self):
+        # Like ninja: an output that exists is up to date.
+        self.config["build"][0]["run"] = '[ -f "$WORK/tool" ] || cp "$SRC/source.txt" "$WORK/tool"'
+        good = self.release()["tools"]
+        (self.root / "work/tool").write_text("old")
+        self.assertEqual(self.release()["tools"], good)
+        self.assertEqual((self.root / "out/sp/deep/a.amb").read_text(), "one")
+        (self.root / "work/tool").write_text("old")
+        self.config["build"][0]["run"] = "true"
+        with self.assertRaisesRegex(release.Refused, "does not make the cook tools"):
+            self.release()
+        self.assertFalse((self.root / "work/receipt.json").exists())
+
     def test_a_failed_step_leaves_no_receipt(self):
         self.release()
         self.commit("bad")
