@@ -13,6 +13,7 @@
 #include "core/actor_collision.h"
 #include "core/checkpoint.h"
 #include "core/instance.h"
+#include "core/me_campaign.h"
 #include "core/me_sp01.h"
 #include "core/streaming.h"
 #include "core/world.h"
@@ -561,21 +562,22 @@ TEST(streaming_numbered_fname_and_literal_suffix_survive_forced_group_reload) {
     }
 }
 
-// Optional expanded PC stage. Each <persistent>.sets row lists the persistent
-// and its sublevels (space-separated file stems), in checkpoint/zone order.
+// Every zone of Flight and Jacknife, cold, from the PC packages.
 TEST(streaming_campaign_flight_and_jacknife_cold_restores) {
     const char* root = std::getenv("ME_CAMPAIGN_PLAIN");
-    if (!root) return;
+    if (!root) {
+        amrtest::skip("ME_CAMPAIGN_PLAIN unset");
+        return;
+    }
     const std::string dir = std::string(root) + "/";
     for (bool flight : {true, false}) {
         const std::string persistent = flight ? "Escape_p" : "Stormdrain_p";
-        std::ifstream sets(dir + persistent + ".sets");
+        const auto* chapter = campaign::chapter_for_map(persistent);
+        CHECK(chapter);
+        if (!chapter) return;
         std::set<std::set<std::string>> seen;
         int zone = 0;
-        for (std::string line; std::getline(sets, line); ++zone) {
-            std::istringstream input(line);
-            std::vector<std::string> levels;
-            for (std::string name; input >> name;) levels.push_back(name);
+        for (const auto& levels : chapter->zones) {
             CHECK(!levels.empty() && levels.front() == persistent);
             if (levels.empty()) return;
             CHECK(seen.emplace(levels.begin(), levels.end()).second);
@@ -620,7 +622,7 @@ TEST(streaming_campaign_flight_and_jacknife_cold_restores) {
             }
             if (flight ? (zone == 1 || (zone >= 4 && zone <= 6)) : zone <= 7) CHECK(flare);
             if (!flight && zone >= 1 && zone <= 4) CHECK(wave);
-            if (zone != 0) continue;
+            if (zone++ != 0) continue;
             Vm vm(lk);
             World world(lk, vm);
             CHECK(world.adopt_levels(levels, &error));
