@@ -1917,12 +1917,19 @@ void World::set_streamed_level_visible(Object* level, bool visible) {
     else invisible_streamed_levels_.insert(level);
 }
 
-std::unordered_set<Object*> World::detach_level_objects(const std::unordered_set<Object*>& exports) {
+std::unordered_set<Object*> World::detach_level_objects(const std::unordered_set<Object*>& exports,
+                                                        DepartureTimes* times) {
     if (exports.empty() || iterating_me_actors_ || !vm_.at_unload_safe_point()) return {};
+    DepartureTimes unused;
+    auto& spent = times ? *times : unused;
     auto removed = level_unload_candidates(exports);
+    spent.lap(spent.candidates);
     if (kismet_) kismet_->remove_level(removed);
+    spent.lap(spent.kismet);
     actor_collision_remove(*this, removed);
+    spent.lap(spent.collision);
     remove_level(removed);
+    spent.lap(spent.world);
     // Destroyed may have added owned objects. Notify listeners while the
     // complete graph (including every property layout) is still accessible.
     ArrivalZone gc(ArrivalPhase::GC);
@@ -1930,6 +1937,7 @@ std::unordered_set<Object*> World::detach_level_objects(const std::unordered_set
     props_.clear();
     for (auto& entry : prop_of_cache_) entry = {};
     vm_.invalidate_unload_caches();
+    spent.lap(spent.vm);
     return removed;
 }
 

@@ -1936,7 +1936,8 @@ bool Linker::preflight_field_detach(const std::string& name, FieldDetach& split,
 void trust_source_dates(bool on) { g_source_dates = on; }
 bool source_dates_trusted() { return g_source_dates; }
 
-bool Linker::collect_detached_package(World& world, const std::string& name, std::string* error, bool purge) {
+bool Linker::collect_detached_package(World& world, const std::string& name, std::string* error, bool purge,
+                                      DepartureTimes* times) {
     if (&world.linker() != this || world.vm().world != &world || !world.vm().at_unload_safe_point())
         return detach_error(error, "field detach requires an idle owning VM");
     for (size_t i = 0; i < packages_.size(); ++i) {
@@ -1952,7 +1953,8 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         uint64_t hash = links_[i].source_receipt;
         if (!hash && pkg->source_version() == FileVersion{} && !receipt(*pkg, hash))
             return detach_error(error, "missing source receipt: " + name);
-        auto removed = world.detach_level_objects(split.removable);
+        if (times) times->lap(times->check);
+        auto removed = world.detach_level_objects(split.removable, times);
         if (removed.empty()) return detach_error(error, "no removable objects at this safe point: " + name);
         // Keep required foreign providers alive for this session. A provider
         // with fields may itself detach through the same graph split.
@@ -1971,6 +1973,10 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
             else ++it;
         }
         pkg->release_bytes();
+        if (times) {
+            times->objects = removed.size();
+            times->lap(times->linker);
+        }
         return true;
     }
     return detach_error(error, "no active package: " + name);

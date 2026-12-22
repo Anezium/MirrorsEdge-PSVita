@@ -130,7 +130,8 @@ public:
                   Object* actor_template, std::string* why, Object* instigator = nullptr);
     // UWorld::DestroyActor. Returns false for bStatic/bNoDelete actors.
     bool destroy(Object* actor);
-    std::unordered_set<Object*> detach_level_objects(const std::unordered_set<Object*>& exports);
+    std::unordered_set<Object*> detach_level_objects(const std::unordered_set<Object*>& exports,
+                                                     DepartureTimes* times = nullptr);
     void remove_level(const std::unordered_set<Object*>& removed);
     // The collection of the original for destroyed actors: each reference to
     // one becomes None, then it is freed with the objects it owns. An actor

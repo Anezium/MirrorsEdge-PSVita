@@ -237,7 +237,8 @@ public:
     // At a streaming safe point, after cancelling pending adoption. Runs the
     // world/VM notifications before recycling slots. Caller owns stream flags.
     // With `purge` false it stops after clear_departed().
-    bool collect_detached_package(World& world, const std::string& name, std::string* error, bool purge = true);
+    bool collect_detached_package(World& world, const std::string& name, std::string* error, bool purge = true,
+                                  DepartureTimes* times = nullptr);
     // Capture binding_revision() when scheduling reload. A changed provider
     // set invalidates the request. Returns the full export-indexed table.
     bool relink_detached_package(std::unique_ptr<Package> incoming, uint64_t expected_revision,
