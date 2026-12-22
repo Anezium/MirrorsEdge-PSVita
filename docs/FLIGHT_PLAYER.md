@@ -11,8 +11,8 @@ All 13 checkpoints activated in order with zero deaths. The alternate
 ChaseFlyby start is outside this route. Exit 1 records six missing actions
 in E7, three AIImmobile, one TdAIStasis and two TdSetCrowdVelDamping.
 The maximum stall was 110 simulation ticks (3666 ms rounded down) approaching
-the E6 lift on line 188. Around frames 13035?13140 the pawn edged sideways
-at y=48306?48315. The counter resets when distance to the current target
+the E6 lift on line 188. Around frames 13035 to 13140 the pawn edged sideways
+at y=48306 to 48315. The counter resets when distance to the current target
 improves by more than five units or the step ends. Deliberate waits do not
 count. Frame presentation gaps and elapsed host time are separate metrics.
 
@@ -126,6 +126,8 @@ line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
 ## Host memory snapshots
 
 See [Flight heap growth](FLIGHT_HEAP.md) for the original baseline and object owners.
+Use the [console allocation limit](FLIGHT_HEAP.md#host-allocation-limit-for-flight)
+to record per-zone peaks and fail when a request would exceed the budget.
 
 Set `ME_ROUTE_HEAP=1` for one run. The host writes `TABLE.heap.tsv` beside each
 run table after startup and each committed zone change. Unset the variable to
@@ -211,3 +213,31 @@ resident bytes on macOS and Linux, working set on the PC and heap usage on Vita.
 `--max-bytes` for a platform budget. Vita adds free CDRAM, used heap and the
 longest interval between successful display callbacks in microseconds per
 zone. Frame rate, storage stalls and memory limits require hardware.
+
+## Missing pawn instances
+
+Set `ME_ROUTE_DRAWS=1` on the host. The stage must include the same cooked
+characters as the console. The runner captures and skins the live cast after
+each simulation tick. It checks the same body slots that scene_app submits.
+The expected set includes each live, positive-health pawn other than the local
+player whose centre is inside the camera frustum, within 3000 units and
+unobstructed by the collision world. A hidden flag or missing rig cannot
+remove an actor from that set. A pawn must have an assigned visible row, a
+nonempty mesh and a skinned pose. This tests the CPU display list. A shader,
+texture or depth failure on the GPU still needs a device capture.
+
+The sibling `.draws.tsv` has one row per expected pawn per frame, including
+the skeletal mesh path and visibility flags. The cumulative `missing_draws`
+column in the run table is -1 without this audit. One missing row fails the
+run even when every checkpoint was reached. The route continues to collect
+later faults.
+
+On the continuous route before the Assault template fix, the E6 officers
+735, 743 and 751 each lacked a row for 222 frames. At E8 officers 1081, 1089
+and 1098 lacked rows for 56, 36 and 34 frames. All six used
+`CH_TKY_Crim_Fixer.SK_TKY_Crim_Fixer`. With ffb5384a they use
+`CH_TKY_Cop_SWAT.CH_TKY_Cop_SWAT` and all 410 expected pawn-frames had
+rows. Both runs drew all 60 E3 observations. These numbers cover only the
+pawns the camera could see on each run. The separate E6 cold start died
+three times with armed guards and reached the lift with the unfixed guards.
+The latter failed the draw audit at f1137 with 663 missing observations.
