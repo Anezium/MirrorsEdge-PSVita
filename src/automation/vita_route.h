@@ -1,0 +1,67 @@
+#pragma once
+#include "automation/me_route.h"
+#include "automation/present.h"
+#include "core/vita_paths.h"
+#include <psp2/display.h>
+#include <psp2/gxm.h>
+
+namespace amr::vita {
+class VitaRoute {
+    std::unique_ptr<FILE,decltype(&std::fclose)> output;
+    route::Player player;
+    route::Report report;
+    std::string capture;
+    std::set<std::string> photographed;
+public:
+    explicit VitaRoute(const std::vector<route::Step>& steps)
+        : output(std::fopen(AMR_VITA_DATA_ROOT "/flight.tsv","w"),std::fclose),
+          player(steps,30,steps.front().name),
+          report(output.get(),30,steps,steps.front().name) {
+        route_active = true;
+    }
+    ~VitaRoute() { route_active = false; }
+    bool done() const { return player.done(); }
+    bool passed() const { return !report.failed(player) && capture.empty() && !std::ferror(output.get()); }
+    PadSample next(Sp01VitaSession& game) {
+        const auto v = observe(game);
+        auto pad = controls(player.tick(v));
+        if (report.zone != game.active_zone_index()) {
+            if (report.zone >= 0) {
+                report.gap = route_gap.load();
+                report.row(v,player,false);
+            }
+            route_gap = 0;
+        }
+        report.gap = route_gap.load();
+        if (!v.checkpoint.empty() && photographed.insert(v.checkpoint).second) {
+            if (v.checkpoint.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+                != std::string::npos) throw std::runtime_error("invalid capture name");
+            capture = AMR_VITA_DATA_ROOT "/flight-" + v.checkpoint + ".ppm";
+        }
+        record(report,game,v,player);
+        return pad;
+    }
+    bool pending() const { return !capture.empty(); }
+    // Called after the render job has joined, with no pending writer.
+    void screenshot() {
+        sceGxmDisplayQueueFinish();
+        SceDisplayFrameBuf fb{};
+        fb.size = sizeof fb;
+        if (sceDisplayGetFrameBuf(&fb,SCE_DISPLAY_SETBUF_IMMEDIATE) < 0 || !fb.base ||
+            fb.pixelformat != SCE_DISPLAY_PIXELFORMAT_A8B8G8R8 || fb.width != 960 || fb.height != 544 ||
+            fb.pitch < fb.width) throw std::runtime_error("cannot read route frame");
+        auto* file = std::fopen(capture.c_str(),"wb");
+        if (!file) throw std::runtime_error("cannot create route screenshot");
+        std::fprintf(file,"P6\n960 544\n255\n");
+        uint8_t rgb[960*3];
+        for (unsigned y=0; y<544; ++y) {
+            auto* src = static_cast<const uint8_t*>(fb.base) + y*fb.pitch*4;
+            for (unsigned x=0; x<960; ++x) std::memcpy(rgb+3*x,src+4*x,3);
+            if (std::fwrite(rgb,1,sizeof rgb,file) != sizeof rgb) break;
+        }
+        const bool error = std::ferror(file);
+        if (std::fclose(file) || error) throw std::runtime_error("short screenshot");
+        capture.clear();
+    }
+};
+} // namespace amr::vita

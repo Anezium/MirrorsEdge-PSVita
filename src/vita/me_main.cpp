@@ -31,6 +31,9 @@
 #include "vita/me_audio_bridge.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_pad_replay.h"
+#ifdef ME_AUTO_PLAYER
+#include "automation/vita_route.h"
+#endif
 #include "vita/me_sp01_vita.h"
 #include "vita/render.h"
 #include "vita/scene_texture_stream.h"
@@ -372,7 +375,7 @@ struct GeometryRead {
 bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                   const std::vector<amr::MeChapter>& chapters,
                   amr::MeHudAction* exit_action, amr::vita::LoadingFrame& loading,
-                  bool resume, amr::vita::MePadReplay* replay) {
+                  bool resume, amr::vita::MePadReplay* replay, bool route_boot) {
     SceneClocks clocks(file);
     // The prologue starts with a cutscene and has two scenes. The other chapters start at their
     // default checkpoint and have a scene for each zone.
@@ -384,7 +387,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     const auto& spec = *amr::campaign::chapter_for_id(boot.chapter);
     amr::MeChapter following{};
     const auto* next_spec = amr::campaign::chapter_for_map(spec.completion.map);
-    const bool continues = !replay && next_spec && amr::me_chapter_for_id(next_spec->id, following) &&
+    const bool automated = replay || route_boot;
+    const bool continues = !automated && next_spec && amr::me_chapter_for_id(next_spec->id, following) &&
                            has_chapter(chapters, following);
     boot.continue_to_next = continues;
     const bool checkpoint_replay = replay && !replay->checkpoint().empty();
@@ -415,7 +419,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         return false;
     }
     if (auto* hud = session.hud()) {
-        hud->bind_profile(&profile, replay ? "" : amr::kMeVitaSaveDir);
+        hud->bind_profile(&profile, automated ? "" : amr::kMeVitaSaveDir);
         hud->set_chapter_id(prologue ? "SP01" : spec.id);
         hud->set_resume_only(false);
     }
@@ -470,6 +474,16 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.skin_copy = experiments.skin_copy;
     options.loading_frame = &loading;
     options.me_replay = replay;
+#ifdef ME_AUTO_PLAYER
+    std::unique_ptr<amr::vita::VitaRoute> driver;
+    if (route_boot) {
+        std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
+        const auto path = route::read(input);
+        if (path.front().name != spec.default_checkpoint) throw std::runtime_error("invalid route start");
+        driver = std::make_unique<amr::vita::VitaRoute>(path);
+        options.route = driver.get();
+    }
+#endif
     options.frame_probe = &frame_probe;
     options.frame_probe_path = frame_probe_path;
     options.scene_path = startup_path;
@@ -623,6 +637,13 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                  " dropped=" + std::to_string(out.frames_dropped) +
                  " underruns=" + std::to_string(out.underruns) +
                  " errors=" + std::to_string(out.output_errors));
+#ifdef ME_AUTO_PLAYER
+    if (driver) {
+        const bool passed = rc == 0 && driver->passed();
+        report(file, passed ? "Flight route passed" : "Flight route failed");
+        return passed;
+    }
+#endif
     return rc == 0;
 }
 
@@ -786,7 +807,12 @@ int main() {
     }
     amr::MeProfile profile = amr::default_me_profile();
     std::string profile_error;
-    const bool loaded_profile = amr::load_me_profile(amr::kMeVitaSaveDir, profile, profile_error);
+    bool route_boot = false;
+#ifdef ME_AUTO_PLAYER
+    SceIoStat route_stat{};
+    route_boot = sceIoGetstat(AMR_VITA_DATA_ROOT "/flight.route", &route_stat) == 0;
+#endif
+    const bool loaded_profile = !route_boot && amr::load_me_profile(amr::kMeVitaSaveDir, profile, profile_error);
     log(loaded_profile ? "ME profile loaded from ux0:data/me/save/profile.sav"
                        : ("ME profile defaults (" + profile_error + ")"));
     {
@@ -823,6 +849,7 @@ int main() {
     auto chapter = amr::MeChapter::SP00;
     for (const auto installed : chapters)
         if (amr::vita::chapter_live_flag_present(root, amr::me_chapter_id(installed))) chapter = installed;
+    if (route_boot) chapter = amr::MeChapter::SP01b;
     const bool direct_story = chapter != amr::MeChapter::SP00;
     const bool direct_sp00 = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &st) == 0;
     const bool direct_qual = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/qual.flag", &st) == 0;
@@ -832,7 +859,7 @@ int main() {
     // settings or autosave side effects, including on malformed input.
     amr::vita::MePadReplay tape;
     amr::vita::MePadReplay* replay = nullptr;
-    if (direct_story || direct_sp00) {
+    if (!route_boot && (direct_story || direct_sp00)) {
         const auto path = std::string(root) + "/" + (chapter == amr::MeChapter::SP01 ? "sp01_z0"
                               : amr::NameTable::lower(amr::me_chapter_id(chapter))) + "/qa.pad";
         if (sceIoGetstat(path.c_str(), &st) == 0) {
@@ -856,6 +883,14 @@ int main() {
     bool ok = true;
     amr::vita::LoadingFrame loading;
     try {
+#ifdef ME_AUTO_PLAYER
+        if (route_boot) {
+            amr::me_fall_step = 1.f/60;
+            amr::me_edge_push_stops_grab = false;
+            profile.perf_mode = amr::MePerfMode::Quality30;
+            log("Flight route active");
+        }
+#endif
         while (ok && target != Target::Exit) {
             if (target == Target::Title) {
                 const auto action = run_title_screen(file, profile, chapters, chapter, loading);
@@ -892,7 +927,7 @@ int main() {
             amr::MeHudAction exit_action = amr::MeHudAction::None;
             if (target == Target::Story) {
                 log("SP01 live stick mode");
-                ok = render_story(file, profile, chapter, chapters, &exit_action, loading, resume_story, replay);
+                ok = render_story(file, profile, chapter, chapters, &exit_action, loading, resume_story, replay, route_boot);
                 resume_story = false;
                 log(ok ? "SP01 renderer finished" : "SP01 renderer failed");
             } else if (target == Target::SP00Live) {
@@ -906,7 +941,7 @@ int main() {
                 ok = render_sp00(file, false, profile, &exit_action, loading);
                 log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
             }
-            if (!ok || replay) break;
+            if (!ok || replay || route_boot) break;
             if (exit_action == amr::MeHudAction::QuitToMenu) target = Target::Title;
             else if (exit_action == amr::MeHudAction::StartChapter) {
                 chapter = profile.current_chapter;
@@ -924,7 +959,7 @@ int main() {
     }
     std::fclose(file);
     if (!ok) return 1;
-    if (replay) return 0;
+    if (replay || route_boot) return 0;
     // Keep the world resident for sampling until the user exits the title.
     while (true) sceKernelDelayThread(250000);
 }

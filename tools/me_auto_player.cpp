@@ -17,6 +17,7 @@ int main(int argc, char** argv) try {
     if (!table) throw std::runtime_error("cannot open table");
     route::Report report(table.get(),30,steps,start);
     me_fall_step = 1.f/60;
+    me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
     opt.chapter = "SP01b";
     opt.root = argv[1];

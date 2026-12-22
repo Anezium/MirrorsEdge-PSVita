@@ -69,7 +69,8 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
 #else
     std::ifstream status("/proc/self/statm");
     long long pages;
-    if (status >> pages >> pages) r.memory = pages * sysconf(_SC_PAGESIZE);
+    long long total;
+    if (status >> total >> pages) r.memory = pages * sysconf(_SC_PAGESIZE);
 #endif
 }
 

@@ -22,6 +22,7 @@ struct Report {
 
     Report(FILE* file, int rate, const std::vector<Step>& steps, const std::string& start)
         : hz(rate), out(file) {
+        if (!out) throw std::runtime_error("cannot create route table");
         for (auto& s : steps) if (s.op == "check" && (s.name == start || !expected.empty()))
             expected.push_back(s.name);
         std::fprintf(out,"frame\thz\tzone\tcheckpoint\tline\tx\ty\tz\tmove\torder_errors\tscripts\tnatives\tactions\tstreaming\tactors\tenemies\tdoors\tlifts\tmovers\tstalled_ms\tmemory_bytes\tdeaths\tplanned\tcdram_free\theap_used\tgap_us\tresult\n");
