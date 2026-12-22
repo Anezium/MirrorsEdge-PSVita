@@ -667,6 +667,47 @@ TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
     component->cls = nullptr;
 }
 
+TEST(alc3_clipped_window_keeps_boundaries_slivers_and_mirrored_ties) {
+    constexpr Vec3 span{128,128,224};
+    auto touches = [&](Vec3 a, Vec3 b, Vec3 c) { return alc3::WindowClip::touches({}, span, a,b,c); };
+    CHECK(touches({128,1,1},{128,3,1},{128,2,2}));
+    CHECK(touches({0,0,0},{.0001f,0,0},{0,100,0}));
+    CHECK(!touches({140,0,0},{140,10,0},{140,0,10}));
+    CHECK(!touches({110,170,0},{170,110,0},{170,110,20}));
+    CHECK(touches({129,0,0},{100129,0,0},{129,1,0}));
+
+    Linker linker;
+    LevelCollisionWorld world;
+    CollisionGeometry flat;
+    alc3::Cook cook;
+    auto& mesh = cook.meshes.emplace_back();
+    for (float x : {400.f, 0.f, 0.f, 500.f, 600.f, 700.f, 800.f, 900.f})
+        mesh.push_back({{{x-3,-.001f,0}, {x+3,-.001f,0}, {x,.001f,0}}, CollisionSource::StaticMesh});
+    const alc3::Placement p{0, uint32_t(mesh.size()), 0, {1,0,0, 0,1,0, 0,0,1, 0,0,0}, {-1,1,1}};
+    cook.placements.push_back(p);
+    for (const auto& t : mesh) {
+        Vec3 v[3];
+        for (int i = 0; i < 3; ++i) v[i] = transform_collision_point<3>(p.matrix,p.scale,t.p[i]);
+        flat.add_triangle(v[0],v[1],v[2],nullptr,nullptr,t.source);
+    }
+    flat.finalize();
+    File file;
+    std::string error;
+    CHECK(flat.save_level_instanced(file.path,linker,key,{},&error,&cook));
+    auto packed = std::make_unique<CollisionGeometry>();
+    CHECK(packed->load_level_cooked(file.path,linker,key,{},&error,3));
+    CHECK(world.adopt("mirrored",std::move(packed)));
+    for (float x : {0.f,-400.f,0.f}) {
+        const Vec3 a{x,0,10}, b{x,0,-10};
+        const auto full = world.level("mirrored")->line_trace(a,b,{});
+        const auto local = world.trace(a,b,{});
+        CHECK(full.hit && local.hit);
+        CHECK_EQ(full.triangle,local.triangle);
+        CHECK_EQ(full.mesh_triangle,local.mesh_triangle);
+        CHECK_EQ(full.time,local.time);
+    }
+}
+
 TEST(alc3_short_sweeps_preserve_rank_and_read_live_filters) {
     Linker linker;
     LevelCollisionWorld world;

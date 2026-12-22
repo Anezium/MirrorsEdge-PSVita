@@ -21,6 +21,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <sys/stat.h>
 #ifdef __vita__
 #include <psp2/io/fcntl.h>
@@ -28,6 +29,11 @@
 #endif
 
 namespace amr {
+#ifdef __vita__
+bool window_slow = false;
+#else
+bool window_slow = std::getenv("ME_WINDOW_SLOW") != nullptr;
+#endif
 namespace {
 size_t collision_read(void* data, size_t size, size_t count, FILE* file) {
     ArrivalZone read(ArrivalPhase::Read);
@@ -1040,6 +1046,7 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
           extent.x >= 0.f && extent.y >= 0.f && extent.z >= 0.f &&
           reach.x <= span.x - 2 && reach.y <= span.y - 2 && reach.z <= span.z - 2)) return nullptr;
     for (const auto& win : windows_) {
+        if (win.clip.first.empty() != window_slow) continue;
         if (std::abs(start.x - win.center.x) + reach.x <= span.x - 2 &&
             std::abs(start.y - win.center.y) + reach.y <= span.y - 2 &&
             std::abs(start.z - win.center.z) + reach.z <= span.z - 2)
@@ -1053,6 +1060,9 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
     win.center = start;
     win.complete = false;
     win.used = 0;
+    win.clip.leaves.clear();
+    win.clip.first.clear();
+    if (!window_slow) win.clip.first.push_back(0);
     size_t cursor = 0;
     uint32_t base = 0;
     for (size_t i = 0; i < levels_.size(); ++i) {
@@ -1060,7 +1070,7 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
         bool visit;
         size_t count;
         if (!g.nearby_instances(start, span, win.indices.data() + cursor,
-                                win.indices.size() - cursor, count, visit)) return nullptr;
+                                win.indices.size() - cursor, count, visit, window_slow ? nullptr : &win.clip)) return nullptr;
         if (visit) {
             if (win.used == win.ranges.size()) return nullptr;
             win.ranges[win.used++] = {uint32_t(i), base, uint32_t(cursor), uint32_t(count)};
@@ -1100,8 +1110,34 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
             for (size_t i = 0; i < win->used; ++i) {
                 const auto& r = win->ranges[i];
                 projections_->level = r.level;
+                projections_->clip = window_slow ? nullptr : &win->clip;
+                projections_->first_instance = r.first;
                 visit(*levels_[r.level].geometry, r.base, win->indices.data() + r.first, r.count);
             }
+            projections_->clip = nullptr;
+#ifndef __vita__
+            static const bool check = std::getenv("ME_CHECK_WINDOWS") != nullptr;
+            if (check && !window_slow) {
+                struct Audit {
+                    unsigned long long casts = 0, differences = 0;
+                    ~Audit() {
+                        std::fprintf(stderr, "ME_CHECK_WINDOWS casts=%llu differences=%llu\n", casts, differences);
+                    }
+                };
+                static thread_local Audit audit;
+                ++audit.casts;
+                // The guard forces full traversal, including levels absent from the window.
+                const auto ref = trace(a,b,extent,only,min_z,cull,contact,requested_delta,query);
+                if (ref.hit != best.hit || ref.triangle != best.triangle || ref.mesh_triangle != best.mesh_triangle ||
+                    ref.actor != best.actor || ref.component != best.component || ref.source != best.source ||
+                    ref.time != best.time || ref.depth != best.depth ||
+                    std::memcmp(&ref.location,&best.location,sizeof(Vec3)) ||
+                    std::memcmp(&ref.normal,&best.normal,sizeof(Vec3))) {
+                    ++audit.differences;
+                    throw std::logic_error("clipped collision window changed contact");
+                }
+            }
+#endif
             return best;
         }
     }

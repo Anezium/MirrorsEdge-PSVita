@@ -1951,14 +1951,52 @@ const CollisionGeometry::SweepCache::Leaves* CollisionGeometry::SweepCache::cand
     return &set;
 }
 
+// Every accepted short sweep fits two units inside the window. Keep
+// boundary triangles, including ray hits within barycentric tolerance.
+bool alc3::WindowClip::touches(Vec3 center, Vec3 span, Vec3 a, Vec3 b, Vec3 c) {
+    const Vec3 lo{std::min({a.x,b.x,c.x}), std::min({a.y,b.y,c.y}), std::min({a.z,b.z,c.z})};
+    const Vec3 hi{std::max({a.x,b.x,c.x}), std::max({a.y,b.y,c.y}), std::max({a.z,b.z,c.z})};
+    const float pad = 2.e-5f * std::max({hi.x-lo.x, hi.y-lo.y, hi.z-lo.z});
+    if (lo.x-pad > center.x+span.x || hi.x+pad < center.x-span.x ||
+        lo.y-pad > center.y+span.y || hi.y+pad < center.y-span.y ||
+        lo.z-pad > center.z+span.z || hi.z+pad < center.z-span.z) return false;
+    const Vec3 n = cross(sub(b,a), sub(c,a));
+    const float reach = std::fabs(n.x)*span.x + std::fabs(n.y)*span.y + std::fabs(n.z)*span.z;
+    // Keep a degenerate or indeterminate plane for the exact kernel.
+    return !(std::fabs(dot(n, sub(center,a))) > reach);
+}
+
 bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, uint32_t* indices,
-                                         size_t capacity, size_t& count, bool& visit) const {
+                                         size_t capacity, size_t& count, bool& visit, alc3::WindowClip* clip) const {
     if (!instanced_) return false;
     const auto& view = *instanced_;
     const Vec3 lo = sub(center, span), hi = add(center, span);
     auto overlaps = [&](const alc3::Box& box) {
         return box.lo.x <= hi.x && box.hi.x >= lo.x && box.lo.y <= hi.y && box.hi.y >= lo.y &&
                box.lo.z <= hi.z && box.hi.z >= lo.z;
+    };
+    auto append = [&](const alc3::Instance& in) {
+        const auto& mesh = view.meshes[in.mesh()];
+        const auto* positions = view.vertices + mesh.vertex;
+        alc3::Box projected{};
+        return visit_alc3(view.nodes + mesh.node,
+            [&](const alc3::Box& box) { return in.project(box); },
+            [&](const alc3::Box& box) {
+                projected = box;
+                return overlaps(box);
+            }, [&](uint32_t at, uint32_t n) {
+                uint8_t mask = 0;
+                for (uint32_t j = 0; j < n; ++j) {
+                    const auto& tri = view.triangles[mesh.triangle + at + j];
+                    if (alc3::WindowClip::touches(center, span, in.world(positions[tri.vertex[0]]),
+                            in.world(positions[tri.vertex[1]]), in.world(positions[tri.vertex[2]])))
+                        mask |= uint8_t(1u << j);
+                }
+                if (!mask) return false;
+                if (clip->leaves.size() == alc3::WindowClip::capacity) return true;
+                clip->leaves.push_back({{projected, at | (n << alc3::kCountShift)}, mask});
+                return false;
+            });
     };
     count = 0;
     // Preserve TLAS traversal order, including for coincident surfaces.
@@ -1968,6 +2006,11 @@ bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, u
                     const uint32_t index = view.order[i];
                     if (!instanced_mover_mask_.empty() && instanced_mover_mask_[index]) continue;
                     if (!overlaps(view.instances[index].box)) continue;
+                    if (clip) {
+                        if (append(view.instances[index])) return true;
+                        if (clip->leaves.size() == clip->first.back()) continue;
+                        clip->first.push_back(uint16_t(clip->leaves.size()));
+                    }
                     if (count == capacity) return true;
                     indices[count++] = index;
                 }
@@ -2221,7 +2264,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         }
         return false;
     };
-    auto instance = [&](const alc3::Instance& in, bool bounds_checked = false) {
+    auto instance = [&](const alc3::Instance& in, bool bounds_checked = false, size_t slot = 0) {
         if (!bounds_checked && !intersects(in.box)) return false;
         uint32_t eligible = 0;
         for (unsigned source = 1; source < alc3::kSources; ++source) {
@@ -2276,9 +2319,11 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         }
         // A live mover reuses storage for different poses. Its bounds
         // were already checked, and none of its projections may persist.
-        auto* cache = !bounds_checked && !in.identity() ? projections : nullptr;
-        auto triangles = [&](uint32_t first, uint32_t count) {
+        const auto* clip = !bounds_checked && projections ? projections->clip : nullptr;
+        auto* cache = !bounds_checked && (clip || !in.identity()) ? projections : nullptr;
+        auto triangles = [&](uint32_t first, uint32_t count, uint32_t mask = 255) {
             for (uint32_t i = first; i < first + count; ++i) {
+                if (!(mask & (1u << (i-first)))) continue;
                 const auto& tri = view.triangles[mesh.triangle + i];
                 if (!(eligible & (1u << tri.source))) continue;
                 const auto source = CollisionSource(tri.source);
@@ -2302,6 +2347,15 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
             return false;
         };
+        if (clip) {
+            const size_t index = projections->first_instance + slot;
+            for (size_t j = clip->first[index]; j < clip->first[index+1]; ++j) {
+                const auto& leaf = clip->leaves[j];
+                if (intersects(leaf.node.box) &&
+                    triangles(leaf.node.index(), leaf.node.count(), leaf.mask)) return true;
+            }
+            return false;
+        }
         alc3::SweepMemo::Entry* memo = nullptr;
         // Only the short-sweep window supplies projections. Its placements
         // are static and trace_level passes the requested motion as dir.
@@ -2374,7 +2428,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     };
     if (candidates) {
         for (size_t i = 0; i < candidate_count; ++i)
-            if (instance(view.instances[candidates[i]])) return hit;
+            if (instance(view.instances[candidates[i]], false, i)) return hit;
     } else if (view.instance_count && visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, intersects,
             [&](uint32_t first, uint32_t count) {
                 for (uint32_t i = first; i < first + count; ++i) {
