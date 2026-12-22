@@ -1017,7 +1017,11 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
         return refuse("class is bStatic or bNoDelete");
     if (tmpl && tmpl->cls != cls) return refuse("template class does not match");
 
-    Object* a = vm_.new_object(cls, world_info_ ? world_info_->outer : nullptr, Name{});
+    // UWorld::SpawnActor 0x00c15794: the level of the owner, else the current
+    // level. An emitter of a script level leaves with that level.
+    Object* level = world_info_ ? world_info_->outer : nullptr;
+    if (owner && owner->outer) level = owner->outer;
+    Object* a = vm_.new_object(cls, level, Name{});
     if (a->name.none())
         a->name = names().make(names().str(cls->name) + "_" + std::to_string(spawn_count_++));
     if (tmpl && tmpl->props) {
@@ -1917,11 +1921,18 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         forget_pawn_movement(object);
         volume_model_bounds_.erase(object);
     }
+    // The original tells no script when a level leaves. RemoveFromWorld
+    // (0x00b85110) ends the physics of the actors and takes the controllers
+    // off their list; Destroyed, LostChild, Detach and BaseChange are only
+    // called for DestroyActor (0x00c14120) and SetBase, and neither it nor the
+    // collection gets there. What script made (id 0) leaves in that way.
+    // The actors of the package still get these events here.
     const auto list = actors_;
     for (Object* a : list) {
         Object* base = get_object(a, "Base");
         if (base && (removed.count(a) || removed.count(base))) {
-            event(base, "Detach", fill_first_object, &a);
+            const bool tell = (removed.count(a) ? a : base)->id != 0;
+            if (tell) event(base, "Detach", fill_first_object, &a);
             Property* attached = prop_of(base, "Attached");
             if (attached && attached->pk == PropKind::Array && base->props) {
                 auto& list = *reinterpret_cast<ScriptArray*>(base->props + attached->offset);
@@ -1935,14 +1946,16 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
                 }
             }
             set_object(a, "Base", nullptr);
-            event(a, "BaseChange");
+            if (tell) event(a, "BaseChange");
         }
         if (!removed.count(a)) continue;
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
-        event(a, "Destroyed");
-        if (kismet_) kismet_->notify_destroyed(a);
-        if (Object* owner = get_object(a, "Owner"); is_live(owner))
-            event(owner, "LostChild", fill_first_object, &a);
+        if (a->id) {
+            event(a, "Destroyed");
+            if (kismet_) kismet_->notify_destroyed(a);
+            if (Object* owner = get_object(a, "Owner"); is_live(owner))
+                event(owner, "LostChild", fill_first_object, &a);
+        }
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
         detach_actor_components(a);

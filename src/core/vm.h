@@ -151,6 +151,7 @@ public:
     Object* new_object(Class* cls, Object* outer, Name name);
     std::unordered_set<Object*> unload_candidates(const std::unordered_set<Object*>& exports) const;
     std::unordered_set<Object*> unload_objects(const std::unordered_set<Object*>& exports);
+    template <class Fn> void for_each_created(Fn&& fn) { for (const auto& o : created_) fn(*o); }
     bool at_unload_safe_point() const { return !depth_ && !state_frame_ && !stack_top_; }
     void invalidate_unload_caches();
     // Called by unload_objects with the final set of objects that are about

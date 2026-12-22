@@ -9,6 +9,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <sstream>
+#include <map>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -3311,6 +3312,68 @@ TEST(me_flight_lift_button_works_after_a_death_and_leads_to_the_plaza) {
         CHECK(streaming.level_visible("Escape_Plaza") && !streaming.level_loaded("Escape_St1"));
         CHECK(!streaming.stats().failed);
     });
+}
+
+namespace {
+
+Object* office_actor(World& w) {
+    for (Object* a : w.actors())
+        if (a && a->package && a->package->name() == "Escape_Off_Spt") return a;
+    throw std::runtime_error("no actor in the office");
+}
+
+Object* spawn_actor(World& w, const char* cls, Object* owner = nullptr) {
+    std::string why;
+    if (auto* a = w.spawn(w.linker().find_class(cls), owner, Name{}, {}, {}, nullptr, &why)) return a;
+    throw std::runtime_error("spawn: " + why);
+}
+
+// By name: a freed address can serve again.
+bool script_made(Sp01VitaSession& session, Name name) {
+    bool found = false;
+    session.runtime().vm->for_each_created([&](Object& o) { found |= o.name == name && o.outer && o.outer->cls &&
+        names().str(o.outer->cls->name) == "Level"; });
+    return found;
+}
+
+void die_once(Sp01VitaSession& session) {
+    CHECK(session.story().reload_last_checkpoint());
+    for (int tick = 0; tick < 5; ++tick) idle_tick(session, tick);
+}
+
+}  // namespace
+
+// What script makes for an actor of a level leaves with that level, without a
+// call to script.
+TEST(me_flight_spawned_actors_leave_with_their_level) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    Object* owner = office_actor(w);
+    Object* global = spawn_actor(w, "Engine.TeamInfo");
+    Object* local = spawn_actor(w, "Engine.TeamInfo", owner);
+    Object* child = spawn_actor(w, "Engine.TeamInfo", local);
+    CHECK(global->outer == w.world_info()->outer);
+    CHECK(local->outer == owner->outer && child->outer == owner->outer);
+    w.set_object(global, "Instigator", local);
+    // Controller.Destroyed ends its PlayerReplicationInfo.
+    Object* controller = spawn_actor(w, "Engine.AIController", owner);
+    Object* info = spawn_actor(w, "Engine.PlayerReplicationInfo");
+    w.set_object(controller, "PlayerReplicationInfo", info);
+    CHECK(controller->outer == owner->outer);
+    for (int tick = 0; tick < 5; ++tick) idle_tick(session, tick);
+    const Name made[] = {local->name, child->name, controller->name};
+    for (const auto& name : made) CHECK(script_made(session, name));
+    CHECK(w.get_object(global, "Instigator") == local);
+    die_once(session);
+    for (const auto& name : made) CHECK(!script_made(session, name));
+    CHECK(w.is_live(global) && !w.get_object(global, "Instigator"));
+    CHECK(w.is_live(info));
+    check_no_script_gap(w);
 }
 
 // A policeman stands between the player and the button. The movement trace
