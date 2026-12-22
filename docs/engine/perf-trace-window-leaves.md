@@ -3,7 +3,7 @@ title: Clip static collision leaves to each short trace window
 kind: perf
 scope: engine
 status: host-proven
-commits: [2293af2f]
+commits: [2293af2f, 26d65dcb, 95a15725]
 files: [src/core/collision.h, src/core/collision.cpp, src/core/collision_instanced.h, src/core/level_collision.cpp, src/core/level_collision.h, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -38,9 +38,15 @@ Moving instances never enter this list. Level changes and rebinding clear it.
 Nested queries run outside the window while its owning trace is active.
 
 ## Proof
-The synthetic overflow test fills 64 leaves, overflows a different placement
+The synthetic overflow test fills 64 leaves, overflows a second placement
 with 65, then appends another list. Removing the per-mesh cap fails the test.
 ME_CHECK_WINDOWS uses a full traversal outside the window as its reference.
+This also calls live predicates twice. Run tests that count filter calls
+with the audit disabled.
+On the revised Mac build it matched 167089 casts from Start to Plaza and
+104056 on the Office deaths replay. The needle case failed before the
+rounding fix and passed afterwards. Both routes matched 76234c6f on all
+47 gameplay rows and 2497 logged player observations.
 
 Both Mac replays matched the preceding build on reported gameplay and player
 observations. ME_CHECK_WINDOWS compared 163784 casts from Start to Plaza and
@@ -73,6 +79,26 @@ up to 0.545 million extra. Across the whole climb 124 ticks cost more. The
 largest increase was frame 7811, from 6.164 to 7.076 million. This is the
 whole tick difference, which cannot isolate list construction. Vita timing
 still needs the display bench.
+
+### Revised window on Apple Silicon
+
+With changes 8 to 10 active, compare the same 1675 frames, using the median
+of three samples per frame. The first column is the revised binary with
+ME_WINDOW_SLOW enabled. The second uses the saved runs of 76234c6f. The
+third includes on-demand lists, the plane margin and the pose key fix.
+The unit is millions of game-thread instructions per tick.
+
+| Section | Ordinary traversal | Eager clipping | Revised clipping |
+|---|---:|---:|---:|
+| Fight mean | 4.908 | 4.600 | 4.675 |
+| Climb mean | 5.401 | 5.287 | 5.272 |
+| Slowest 22 climb ticks | 9.643 | 9.390 | 9.232 |
+
+Compared with ordinary traversal, the revised version saved 4.74% in
+the fight and 2.39% in the climb. Two fight and six climb frames previously
+cost over 0.5 M extra. None did in the revised runs. The largest increases
+were 0.187 M and 0.249 M respectively. These counts are for the Mac route.
+The console needs a matching collision cook and a display measurement.
 
 ## Limits and reuse
 Enable ME_CHECK_WINDOWS only for host validation with repeatable query filters.

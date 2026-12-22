@@ -3,7 +3,7 @@ title: Compare a stationary mover by contiguous property blocks
 kind: perf
 scope: engine
 status: host-proven
-commits: [83a3bb98]
+commits: [83a3bb98, c1f1b0ee]
 files: [src/core/pose_blocks.h, src/core/collision.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -36,7 +36,9 @@ The new alc3_pose_blocks test changes every byte of the three blocks and each
 flag bit on unaligned data. Omitting the last word failed four checks.
 ME_CHECK_POSE compared 8865376 probes on the Office deaths replay and 10578558
 from Start to Plaza. Zero differences. All player observations and gameplay
-rows matched 6c9bc096 on both Mac host replays.
+rows matched 6c9bc096 on both Mac host replays. After moving key capture
+to the returns, both routes matched 76234c6f and ME_CHECK_POSE found no
+differences in 28902658 comparisons.
 
 ## Gain
 Host, three paired Mac runs with the same game-thread instruction counter and
