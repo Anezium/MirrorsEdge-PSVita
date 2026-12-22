@@ -1,6 +1,14 @@
 #pragma once
 #include "core/particle_source.h"
-#include "automation/route.h"
+#include "automation/report.h"
+#include "core/kismet.h"
+#include <fstream>
+#ifdef ME_VITA
+#include <malloc.h>
+#include <psp2/kernel/sysmem.h>
+#else
+#include <unistd.h>
+#endif
 #include "core/player.h"
 #include "vita/me_sp01_vita.h"
 
@@ -30,5 +38,47 @@ inline PadSample controls(route::Pad p) {
         case route::Key::None: break;
     }
     return pad;
+}
+inline void census(route::Report& r, Sp01VitaSession& game) {
+    auto& w = game.story().scene.world;
+    r.actors = r.enemies = r.scripts = r.actions = 0;
+    for (auto* a : w.actors()) {
+        if (!w.is_live(a)) continue;
+        ++r.actors;
+        if (apt::is_a(a,"TdBotPawn") && apt::property(a,"Health").as<int>(PropKind::Int)>0) ++r.enemies;
+        if (!apt::is_a(a,"InterpActor") && !apt::is_a(a,"TdDoor")) continue;
+        auto* component = apt::property(a,"StaticMeshComponent").object();
+        auto* mesh = apt::property(component,"StaticMesh").object();
+        const auto pos = w.get_vec(a,"Location");
+        const auto rot = w.get_rot(a,"Rotation");
+        const auto path = a->path();
+        r.track(path,path + (mesh ? mesh->path() : ""),
+                {pos.x,pos.y,pos.z,float(rot.pitch),float(rot.yaw),float(rot.roll)});
+    }
+    for (const auto& e : w.event_errors()) r.scripts += e.second;
+    r.natives = int(w.vm().missing_natives().size());
+    if (w.kismet()) for (const auto& cls : w.kismet()->stops())
+        for (const auto& reason : cls.second) r.actions += reason.second;
+    const auto& stats = game.story().streaming->stats();
+    r.streaming = stats.failed + stats.tags_failed;
+#ifdef ME_VITA
+    SceKernelFreeMemorySizeInfo mem{};
+    mem.size = sizeof mem;
+    if (sceKernelGetFreeMemorySize(&mem) == 0) r.cdram = mem.size_cdram;
+    r.memory = r.heap = mallinfo().uordblks;
+#else
+    std::ifstream status("/proc/self/statm");
+    long long pages;
+    if (status >> pages >> pages) r.memory = pages * sysconf(_SC_PAGESIZE);
+#endif
+}
+
+inline void record(route::Report& r, Sp01VitaSession& game, const route::View& v, const route::Player& p) {
+    const bool changed = r.checkpoint(v.checkpoint) || r.zone != game.active_zone_index();
+    r.zone = game.active_zone_index();
+    const bool emit = changed || p.done() || !(r.frame % (60*r.hz));
+    if (emit || !(r.frame%10)) census(r,game);
+    if (emit) r.row(v,p,p.done());
+    ++r.frame;
 }
 } // namespace amr::vita
