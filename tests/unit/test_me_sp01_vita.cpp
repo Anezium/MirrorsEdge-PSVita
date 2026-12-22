@@ -1910,7 +1910,7 @@ TEST(me_sp01_live_me_streaming_order_and_shared_collision) {
     SceneLods lods;
     CHECK(pending.take(path, false, scene, lods));
     CHECK_EQ(scene.bindings.size(), bindings.size());
-    CHECK(!lods.indices.empty() && !lods.clusters.empty());
+    CHECK((!lods.indices.empty() || !lods.relative.empty()) && !lods.clusters.empty());
     CHECK(!session.pending_zone_swap());
     CHECK(story.scene.collision.level("Edge_Pt1-Pt2_Slc") == bridge);
     CHECK(story.scene.volumes.level("Edge_Pt1-Pt2_Slc") == volumes);
@@ -2855,6 +2855,7 @@ void flight_at(Sp01VitaSession& session, const char* data, const char* stage, co
 // Replay the same camera from the ordinary loose sidecars. Verify the final
 // draw list after offset remapping and the exact GPU-visible index slices.
 void check_display_draws(const HostDisplay& display, const char* root) {
+    amr::CacheHash expected, observed;
     const auto& d = display.resident;
     size_t cursor = 0, budget = SceneLodStream::kFrameBytes;
     for (auto* chunk : d.visible()) {
@@ -2886,15 +2887,21 @@ void check_display_draws(const HostDisplay& display, const char* root) {
         for (auto draw : reference.draws()) {
             const auto& actual = display.draws().at(cursor++);
             CHECK(!std::memcmp(indices.data()+draw.first_index, gpu+2*draw.first_index, 2*draw.index_count));
+            expected.update(indices.data()+draw.first_index, 2*draw.index_count);
+            observed.update(gpu+2*draw.first_index, 2*draw.index_count);
             draw.first_index += l.indices.start/2;
             draw.first_vertex += l.vertices.start/sizeof(SceneVertex);
             if (draw.binding_index >= 0) draw.binding_index += chunk->binding;
             if (draw.material_index >= 0) draw.material_index += chunk->material;
             if (draw.lightmap_index >= 0) draw.lightmap_index += chunk->light;
             CHECK(!std::memcmp(&actual, &draw, sizeof draw));
+            expected.update(&draw, sizeof draw);
+            observed.update(&actual, sizeof actual);
         }
     }
     CHECK(cursor == display.draws().size());
+    CHECK(expected.digest() == observed.digest());
+    std::printf("    display_hash %zu %016llx\n", cursor, (unsigned long long)observed.digest());
 }
 
 void idle_tick(Sp01VitaSession& session, int tick) {

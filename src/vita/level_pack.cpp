@@ -23,7 +23,7 @@ bool Directory::open(const std::string& path, std::string& error) {
     auto close = [](FILE* f) { std::fclose(f); };
     std::unique_ptr<FILE, decltype(close)> f(std::fopen(path.c_str(), "rb"), close);
     if (!f || std::fread(&header, sizeof header, 1, f.get()) != 1 ||
-        header.magic != Header{}.magic || header.version != Header{}.version ||
+        header.magic != Header{}.magic || (header.version != '1' && header.version != '2') ||
         !header.levels || header.levels > 4096 ||
         header.images > 16384 || header.refs > 262144 || header.bytes > INT32_MAX ||
         std::fseek(f.get(), 0, SEEK_END) || std::ftell(f.get()) != long(header.bytes) ||
@@ -63,7 +63,7 @@ bool Directory::validate(std::string& error) const {
         }
         if (!valid(l.vertices, Vertex, 192) || l.vertices.bytes % 24 ||
             !valid(l.indices, Index, 16) || l.indices.bytes % 6 ||
-            !valid(l.lod, Lod, 4) || lod_bytes(l) != l.lod.bytes ||
+            !valid(l.lod, Lod, 4) || lod_bytes(l, header.version) != l.lod.bytes ||
             (l.lod.start < lod_split && l.lod.end() > lod_split) ||
             !valid(l.metadata, PoolCount, 1) || l.metadata.bytes > 8 * MiB) return false;
     }

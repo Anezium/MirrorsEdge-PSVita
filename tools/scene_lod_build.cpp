@@ -19,8 +19,12 @@ int main(int argc,char**argv){
     const auto stats = cook_scene_lods(scene, levels, cell_size, s);
     const auto& totals = stats.triangles;
     const auto& maxerror = stats.errors;
-    if(!write_scene_lods(argv[3],argv[1],s,&error)){std::fprintf(stderr,"%s\n",error.c_str());return 1;}
+    if(!write_scene_lods(argv[3],argv[1],s,&error,&scene.draws)){std::fprintf(stderr,"%s\n",error.c_str());return 1;}
     SceneLods checked;if(!load_scene_lods(argv[3],argv[1],scene,&checked,&error)){std::fprintf(stderr,"self validation: %s\n",error.c_str());return 1;}
+    if (s.indices != checked.indices) {
+        std::fprintf(stderr,"sidecar changed LOD triangles\n");
+        return 1;
+    }
     std::printf("levels %zu clusters %zu far groups %zu sidecar %zu bytes\n",s.levels.size(),s.clusters.size(),s.groups.size(),checked.file_bytes);
     for(int l=0;l<3;++l)std::printf("LOD%d triangles %llu ratio %.5f max_error %.4f\n",l,(unsigned long long)totals[l],double(totals[l])/totals[0],maxerror[l]);
 }

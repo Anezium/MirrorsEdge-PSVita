@@ -39,7 +39,7 @@ struct Reader {
     }
 };
 
-bool decode(const Level& l, const std::vector<uint8_t>& meta, const uint8_t* payload,
+bool decode(bool relative, const Level& l, const std::vector<uint8_t>& meta, const uint8_t* payload,
             void* index, const SceneLodOptions& options, Chunk& chunk) {
     static_assert(sizeof(SceneLodCluster) == 72 && sizeof(SceneDraw) == 32, "VLP1 records");
     Reader r{meta.data(), meta.size()};
@@ -81,7 +81,8 @@ bool decode(const Level& l, const std::vector<uint8_t>& meta, const uint8_t* pay
     auto* groups = reinterpret_cast<const uint32_t*>(payload);
     auto* clusters = reinterpret_cast<const SceneLodCluster*>(groups+l.groups);
     auto* words = reinterpret_cast<const uint32_t*>(clusters+l.clusters);
-    auto* exact = reinterpret_cast<const uint8_t*>(words+l.words);
+    auto* local = reinterpret_cast<const uint16_t*>(clusters+l.clusters);
+    auto* exact = reinterpret_cast<const uint8_t*>(words) + (relative ? 2 : 4)*l.words;
     for (unsigned g = 0; g < l.groups; ++g)
         if (groups[g] >= scene.draws.size()) return false;
     for (unsigned j = 0; j < l.clusters; ++j) {
@@ -92,10 +93,11 @@ bool decode(const Level& l, const std::vector<uint8_t>& meta, const uint8_t* pay
             if (c.count[k] % 3 || c.count[k] > c.count[0] || uint64_t(c.first[k])+c.count[k] > l.words)
                 return false;
             for (unsigned p = 0; p < c.count[k]; ++p)
-                if (words[c.first[k]+p] - d.first_vertex >= d.vertex_count) return false;
+                if ((relative ? local[c.first[k]+p] : words[c.first[k]+p] - d.first_vertex) >= d.vertex_count) return false;
         }
     }
-    return chunk.stream.reset_view({{groups,l.groups}, {clusters,l.clusters}, {words,l.words}, {exact,l.groups}},
+    return chunk.stream.reset_view({{groups,l.groups}, {clusters,l.clusters}, {words,relative ? 0u : l.words},
+                                    {exact,l.groups}, {local,relative ? l.words : 0u}},
                                    scene.draws, &centers, options, index, l.indices.bytes);
 }
 } // namespace
@@ -240,7 +242,7 @@ bool Resident::load(Chunk& chunk) {
     CacheHash hash;
     hash.update(meta.data(), meta.size());
     hash.update(lod, l.lod.bytes);
-    if (hash.digest() != l.checksum || !decode(l, meta, lod, pools_.address(Index, l.indices), options_, chunk))
+    if (hash.digest() != l.checksum || !decode(dir_.header.version == '2', l, meta, lod, pools_.address(Index, l.indices), options_, chunk))
         return false;
     for (auto i : fresh_)
         if (!read(dir_.images[i].span, texture_dst_[i])) return false;

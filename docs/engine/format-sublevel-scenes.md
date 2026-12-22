@@ -4,7 +4,7 @@ kind: format
 scope: engine
 status: host-proven
 commits: [fd7369ad, 5f66c082]
-files: [src/core/level_stream_gate.h, tools/scene_chunk_cook.h, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py]
+files: [src/core/level_stream_gate.h, tools/scene_chunk_cook.h, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py, tools/scene_lod_build.cpp, src/vita/scene_lod.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_pack.h, tests/unit/test_scene_lod.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -65,3 +65,27 @@ Starting an E4 Continue before E6 and E7 retire would require 88.50 MiB. Overlap
 would take 107.25 MiB. Those are stress cases. Cancel speculative reads and retire the last GPU use
 before admitting a replacement. The 39,643,632 bytes of E6 plus E7 vertices alone exceed 26 MiB.
 The reader transfers each chunk in pieces of up to 128 KiB into a fixed user-memory vertex range.
+
+## Draw-relative LOD indices
+
+VSL1 and VLP1 store absolute 32-bit indices and repeat the same ordered triangle lists.
+The old 21 MiB contiguous allowance spills the rest into user memory. Counting each source
+package once from the original survey files gives 86,244,053 bytes for Heat E4+E5 and
+83,733,128 for Jacknife E7+E8 in vertices and spilled LODs, before pool rounding. This
+exceeds the estimated 58,298,368 free user bytes from Flight. These are projections.
+
+VSL2 and VLP2 keep the tables, replace each word with a little-endian 16-bit offset from
+its source draw and share only whole lists with identical values in the same order. The
+first occurrence sets the offset. A range may be shared across draws with different bases.
+Readers still accept version 1. Offline verification expands the lists for triangle checks.
+Live selection adds the draw base in the existing window calculations and writes the final
+indices into the same staging buffers. It allocates no full absolute copy.
+
+For the original Flight chunks, run level_resident_every_lod_range_matches_original_sidecars
+with ME_LEVEL_CHUNKS pointing at the old loose files and ME_LEVEL_PACK at the new pack.
+All 170,028 ranges and 16,357,773 corners matched, including winding. The index lists
+took 15,104,268 bytes instead of 65,431,092. Packing the original VSL1 or recooked VSL2
+produced identical VLP2 files. The 14 initial checkpoint camera hashes matched VLP1,
+including all 5,264 draw records and index slices. The 58 previously documented differences
+between zone and chunk simplification were unchanged. The connector-aware Flight LOD
+pool fell from 34,255,768 to 10,603,949 bytes. Check vsl_ms and stream_memory on device.

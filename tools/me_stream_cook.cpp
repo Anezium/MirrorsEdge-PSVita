@@ -96,9 +96,10 @@ void finish(const fs::path& root, const fs::path& out, const std::string& level,
     SceneLods lods, reread;
     lods.levels.push_back(level);
     cook_scene_lods(scene, std::vector<uint32_t>(scene.indices.size() / 3), 2048.f, lods, c.seams);
-    if (!write_scene_lods(file + ".vsl", file, lods, &why) ||
+    if (!write_scene_lods(file + ".vsl", file, lods, &why, &scene.draws) ||
         !load_scene_lods(file + ".vsl", file, checked, &reread, &why))
         throw std::runtime_error(why);
+    if (lods.indices != reread.indices) throw std::runtime_error("sidecar changed LOD triangles");
     c.lod_bytes = reread.file_bytes;
     for (const auto& name : scene.textures) {
         if (sizes.count(name)) continue;

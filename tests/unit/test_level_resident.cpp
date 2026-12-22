@@ -147,6 +147,62 @@ SceneLodOptions options() {
     return o;
 }
 
+TEST(level_resident_every_lod_range_matches_original_sidecars) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    const char* root = std::getenv("ME_LEVEL_CHUNKS");
+    if (!path || !root) {
+        amrtest::skip("set ME_LEVEL_PACK and ME_LEVEL_CHUNKS for all LOD ranges");
+        return;
+    }
+    Directory dir;
+    std::string why;
+    if (!dir.open(path, why)) throw std::runtime_error(why);
+    std::ifstream pack(path, std::ios::binary);
+    uint64_t ranges = 0, indices = 0, stored = 0;
+    for (const auto& l : dir.levels) {
+        if (!l.vertices.bytes) continue;
+        const auto vsc = (std::filesystem::path(root) / (std::string(l.name)+".vsc")).string();
+        SceneData scene;
+        SceneLods ref;
+        if (!load_scene_file(vsc, &scene, &why) ||
+            !load_scene_lods(vsc+".vsl", vsc, scene, &ref, &why))
+            throw std::runtime_error(why);
+        std::vector<uint8_t> data(l.lod.bytes);
+        pack.seekg(l.lod.file);
+        if (!pack.read(reinterpret_cast<char*>(data.data()), data.size()) ||
+            l.groups != ref.groups.size() || l.clusters != ref.clusters.size())
+            throw std::runtime_error("LOD table mismatch " + vsc);
+        CHECK(!std::memcmp(data.data(), ref.groups.data(), 4*l.groups));
+        CHECK(!std::memcmp(data.data()+data.size()-l.groups, ref.exact_groups.data(), l.groups));
+        auto* clusters = reinterpret_cast<const SceneLodCluster*>(data.data()+4*l.groups);
+        auto* local = reinterpret_cast<const uint16_t*>(clusters+l.clusters);
+        auto* absolute = reinterpret_cast<const uint32_t*>(clusters+l.clusters);
+        stored += l.words * (dir.header.version == '1' ? 4 : 2);
+        for (size_t i = 0; i < l.clusters; ++i) {
+            const auto& original = ref.clusters[i];
+            auto c = clusters[i];
+            for (int k = 0; k < 3; ++k) {
+                if (c.count[k] != original.count[k] || uint64_t(c.first[k])+c.count[k] > l.words)
+                    throw std::runtime_error("LOD count mismatch " + vsc);
+                const auto base = scene.draws[original.draw].first_vertex;
+                for (unsigned j = 0; j < c.count[k]; ++j) {
+                    const auto n = c.first[k]+j;
+                    auto actual = dir.header.version == '1' ? absolute[n] : base+local[n];
+                    if (actual != ref.indices[original.first[k]+j])
+                        throw std::runtime_error("LOD triangle mismatch " + vsc);
+                }
+                c.first[k] = original.first[k];
+                ++ranges;
+                indices += c.count[k];
+            }
+            CHECK(!std::memcmp(&c, &original, sizeof c));
+        }
+    }
+    CHECK(indices > 0);
+    std::printf("    verified %llu ranges, %llu corners, %llu bytes encoded\n",
+                (unsigned long long)ranges, (unsigned long long)indices, (unsigned long long)stored);
+}
+
 TEST(level_resident_flight_three_runs_and_continue) {
     const char* path = std::getenv("ME_LEVEL_PACK");
     if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }

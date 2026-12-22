@@ -1,4 +1,4 @@
-// Optional VSL1 sidecar. LOD0 VSC is unchanged; all indices address its vertices.
+// VSL1 stores absolute indices. VSL2 shares draw-relative ranges.
 #pragma once
 #include "vita/scene_qualification.h"
 #include "core/cache_hash.h"
@@ -13,13 +13,18 @@ struct SceneLods {
     std::vector<std::string> levels;
     std::vector<uint32_t> groups; // representative source draw, baked far merge
     std::vector<SceneLodCluster> clusters;
-    SceneArray<uint32_t> indices;
+    SceneArray<uint32_t> indices; // VSL1 and fully verified offline data
+    SceneArray<uint16_t> relative; // live VSL2
     std::vector<uint8_t> exact_groups; // derived at load: bound/blended, keep draw identity
     size_t file_bytes=0;
 };
 bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneData& scene,SceneLods* out,std::string* error,
                      bool full_verify = true, SceneFallback fallback = SceneFallback::Block);
-bool write_scene_lods(const std::string& path,const std::string& vsc,const SceneLods& data,std::string* error);
+bool compact_scene_lods(const SceneLods& data, const std::vector<SceneDraw>& draws,
+                        std::vector<SceneLodCluster>& clusters, std::vector<uint16_t>& words,
+                        std::string* error);
+bool write_scene_lods(const std::string& path,const std::string& vsc,const SceneLods& data,std::string* error,
+                      const std::vector<SceneDraw>* draws = nullptr);
 // Bias is log2 screen error: +1 tolerates twice the projected error.
 struct SceneLodOptions {
     bool enabled=false;

@@ -100,7 +100,7 @@ def make(args,template,driver):
         if any(any(k=='lod' and v=='1' for k,v in a.get('keys',[])) for a in template['arms']):
             sidecar=Path(str(path)+'.vsl')
             raw=sidecar.read_bytes()
-            if raw[:8]!=b'VSL1\x01\x00\x00\x00' or raw[8:40].hex()!=digest(path):raise ValueError('LOD sidecar/source mismatch')
+            if raw[:8] not in (b'VSL1\x01\x00\x00\x00', b'VSL2\x02\x00\x00\x00') or raw[8:40].hex()!=digest(path):raise ValueError('LOD sidecar/source mismatch')
             stage(sidecar,'data/amr/'+sidecar.name,'scene.lod')
         for name in parse_vsc(path)['textures']:
             candidates=[path.parent/'textures'/name,Path(args.assets_root)/'textures'/name]

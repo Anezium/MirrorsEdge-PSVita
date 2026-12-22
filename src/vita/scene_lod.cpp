@@ -30,15 +30,54 @@ bool SceneLodOptions::set(const std::string& key,const std::string& value) {
     if(key=="lod_merge_extent"){if(b<0||b>1000000)return false;merge_extent=b;}
     else {if(b< -8||b>8)return false;bias=b;}return true;
 }
-bool write_scene_lods(const std::string& path,const std::string& vsc,const SceneLods& s,std::string* error){
+bool compact_scene_lods(const SceneLods& s, const std::vector<SceneDraw>& draws,
+                        std::vector<SceneLodCluster>& clusters, std::vector<uint16_t>& words,
+                        std::string* error) {
+    // Compare each entire list, including winding and order. The draw owns the base.
+    std::map<std::vector<uint16_t>, uint32_t> ranges;
+    clusters = s.clusters;
+    words.clear();
+    for (auto& c : clusters) {
+        if (c.draw >= draws.size()) return fail(error, "invalid LOD draw");
+        const auto& d = draws[c.draw];
+        for (int l = 0; l < 3; ++l) {
+            if (c.count[l] % 3 || uint64_t(c.first[l])+c.count[l] > s.indices.size())
+                return fail(error, "invalid LOD range");
+            std::vector<uint16_t> key;
+            key.reserve(c.count[l]);
+            for (unsigned j = 0; j < c.count[l]; ++j) {
+                uint32_t v = s.indices[c.first[l]+j] - d.first_vertex;
+                if (v >= d.vertex_count || v > UINT16_MAX) return fail(error, "LOD exceeds draw window");
+                key.push_back(uint16_t(v));
+            }
+            auto entry = ranges.emplace(std::move(key), uint32_t(words.size()));
+            if (entry.second) {
+                const auto& range = entry.first->first;
+                words.insert(words.end(), range.begin(), range.end());
+            }
+            c.first[l] = entry.first->second;
+        }
+    }
+    return true;
+}
+
+bool write_scene_lods(const std::string& path,const std::string& vsc,const SceneLods& s,std::string* error,
+                      const std::vector<SceneDraw>* draws){
+    std::vector<SceneLodCluster> compact;
+    std::vector<uint16_t> words;
+    if (!s.relative.empty()) return fail(error, "write requires absolute LODs");
+    if (draws && !compact_scene_lods(s, *draws, compact, words, error)) return false;
     uint64_t bytes;Sha256Digest hash;if(!sha256_file(vsc,&bytes,&hash))return fail(error,"cannot hash source VSC");
-    std::vector<uint8_t> b={'V','S','L','1'};put(b,1);b.insert(b.end(),hash.begin(),hash.end());
-    put(b,uint32_t(s.levels.size()));put(b,uint32_t(s.groups.size()));put(b,uint32_t(s.clusters.size()));put(b,uint32_t(s.indices.size()));
+    std::vector<uint8_t> b={'V','S','L',uint8_t(draws?'2':'1')};put(b,draws?2:1);b.insert(b.end(),hash.begin(),hash.end());
+    put(b,uint32_t(s.levels.size()));put(b,uint32_t(s.groups.size()));put(b,uint32_t(s.clusters.size()));put(b,uint32_t(draws?words.size():s.indices.size()));
     for(auto& l:s.levels){put(b,uint32_t(l.size()));b.insert(b.end(),l.begin(),l.end());}
     for(auto g:s.groups)put(b,g);
-    for(auto& c:s.clusters){put(b,c.draw);put(b,c.group);put(b,c.level);for(float f:c.bounds.lo)pf(b,f);for(float f:c.bounds.hi)pf(b,f);
+    for(auto& c:draws?compact:s.clusters){put(b,c.draw);put(b,c.group);put(b,c.level);for(float f:c.bounds.lo)pf(b,f);for(float f:c.bounds.hi)pf(b,f);
         for(int k=0;k<3;++k){put(b,c.first[k]);put(b,c.count[k]);pf(b,c.error[k]);}}
-    for(auto i:s.indices)put(b,i);
+    if (draws) for (auto v : words) {
+        b.push_back(uint8_t(v));
+        b.push_back(uint8_t(v >> 8));
+    } else for(auto i:s.indices)put(b,i);
     FILE* f=std::fopen(path.c_str(),"wb");if(!f)return fail(error,"cannot write LOD sidecar");
     bool ok=std::fwrite(b.data(),1,b.size(),f)==b.size();ok=std::fclose(f)==0&&ok;return ok||fail(error,"short LOD write");
 }
@@ -47,7 +86,7 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
     constexpr size_t kReadBytes = 256 * 1024;
     std::vector<char> buffer(kReadBytes); // File closes before its backing buffer.
     struct FileClose { FILE* f=nullptr; ~FileClose(){ if(f) std::fclose(f); } } fc{std::fopen(path.c_str(),"rb")};
-    if(!fc.f)return fail(error,"lod 1 requires a VSL1 sidecar");
+    if(!fc.f)return fail(error,"lod 1 requires a VSL sidecar");
     std::setvbuf(fc.f,buffer.data(),_IOFBF,buffer.size());
     if(std::fseek(fc.f,0,SEEK_END))return fail(error,"cannot seek sidecar");
     long n=std::ftell(fc.f);
@@ -56,9 +95,12 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
     const size_t file_size=size_t(n);
     uint8_t hdr[56]={};
     uint64_t bytes;Sha256Digest hash;
-    if(std::fread(hdr,1,56,fc.f)!=56||std::memcmp(hdr,"VSL1",4)||u32(hdr+4)!=1||
+    if(std::fread(hdr,1,56,fc.f)!=56||((std::memcmp(hdr,"VSL1",4)||u32(hdr+4)!=1) &&
+       (std::memcmp(hdr,"VSL2",4)||u32(hdr+4)!=2))||
        (full_verify && (!sha256_file(vsc,&bytes,&hash)||std::memcmp(hdr+8,hash.data(),32))))return fail(error,"sidecar version/source digest mismatch");
+    const bool relative = hdr[3] == '2';
     SceneLods s;s.indices=SceneArray<uint32_t>(SceneAllocator<uint32_t>(fallback));
+    s.relative=SceneArray<uint16_t>(SceneAllocator<uint16_t>(fallback));
     s.file_bytes=file_size;size_t at=56;
     uint32_t nl=u32(hdr+40),ng=u32(hdr+44),nc=u32(hdr+48),ni=u32(hdr+52);
     if(nl>4096||ng>scene.indices.size()/3||nc>scene.indices.size()/3||ni>scene.indices.size()*3ull)return fail(error,"sidecar counts exceed source bounds");
@@ -70,17 +112,21 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
         std::string level(len,'\0');if(std::fread(&level[0],1,len,fc.f)!=len)return fail(error,"invalid level");
         s.levels.push_back(std::move(level));at+=len;
     }
-    if(uint64_t(at)+ng*4ull+nc*72ull+ni*4ull!=file_size)return fail(error,"sidecar tables truncated/trailing");
+    if(uint64_t(at)+ng*4ull+nc*72ull+ni*(relative?2ull:4ull)!=file_size)return fail(error,"sidecar tables truncated/trailing");
     auto read_words = [&](auto& words, size_t count) {
         words.resize(count);
         for (size_t done = 0; done < count;) {
-            const size_t batch = std::min(count - done, kReadBytes / sizeof(uint32_t));
-            if (std::fread(words.data() + done, sizeof(uint32_t), batch, fc.f) != batch)
+            const size_t batch = std::min(count - done, kReadBytes / sizeof(words[0]));
+            if (std::fread(words.data() + done, sizeof(words[0]), batch, fc.f) != batch)
                 return false;
             done += batch;
         }
 #if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-        for (auto& word : words) word = u32(reinterpret_cast<const uint8_t*>(&word));
+        for (auto& word : words) {
+            const auto* p = reinterpret_cast<const uint8_t*>(&word);
+            if constexpr (sizeof(word) == 2) word = uint16_t(p[0] | p[1]<<8);
+            else word = u32(p);
+        }
 #endif
         return true;
     };
@@ -102,13 +148,31 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
             counts[c.draw]+=c.count[0];if(counts[c.draw]>scene.draws[c.draw].index_count)return fail(error,"duplicate LOD0 coverage");s.clusters.push_back(c);}
         done+=batch;
     }
-    if (!read_words(s.indices, ni)) return fail(error,"truncated indices");
+    if (!(relative ? read_words(s.relative, ni) : read_words(s.indices, ni))) return fail(error,"truncated indices");
     for (auto v : s.indices)
         if (v >= scene.vertices.size()) return fail(error,"LOD index invalid");
     std::fclose(fc.f);fc.f=nullptr;
     chunk.clear();chunk.shrink_to_fit();
     for (size_t d = 0; d < scene.draws.size(); ++d)
         if (counts[d] != scene.draws[d].index_count) return fail(error,"LOD0 source coverage mismatch");
+    // Qualification keeps the original absolute representation. The renderer
+    // uses the compact lists directly, even when two draws share one range.
+    if (relative && full_verify) {
+        for (auto& c : s.clusters) {
+            const auto& d = scene.draws[c.draw];
+            for (unsigned l = 0; l < 3; ++l) {
+                const uint32_t first = c.first[l];
+                c.first[l] = uint32_t(s.indices.size());
+                for (unsigned j = 0; j < c.count[l]; ++j) {
+                    const auto v = s.relative[first+j];
+                    if (v >= d.vertex_count) return fail(error, "LOD index outside draw");
+                    s.indices.push_back(d.first_vertex+v);
+                }
+            }
+        }
+        s.relative.clear();
+        s.relative.shrink_to_fit();
+    }
     // Check ownership in a single pass even in live mode. A globally valid
     // vertex outside its draw could overflow a local 16-bit index window.
     for (const auto& c : s.clusters) {
@@ -121,12 +185,20 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
         if ((scene.flags & kSceneDistinctMaterials) && dr.material_index != rep.material_index)
             return fail(error, "far merge changes material identity");
         if((m?m->texture_index:-1)!=(r?r->texture_index:-1)||(m?m->flags:0)!=(r?r->flags:0)||dr.binding_index!=rep.binding_index||tex(dr.lightmap_index)!=tex(rep.lightmap_index))return fail(error,"unsafe far merge state");
-        for(int l=0;l<3;++l)for(uint32_t j=0;j<c.count[l];++j){uint32_t vi=s.indices[c.first[l]+j];if(vi<dr.first_vertex||vi>=uint64_t(dr.first_vertex)+dr.vertex_count)return fail(error,"LOD crosses vertex/chart ownership");
+        for(int l=0;l<3;++l)for(uint32_t j=0;j<c.count[l];++j){const auto at = c.first[l]+j;
+            uint32_t vi=s.relative.empty()?s.indices[at]:dr.first_vertex+s.relative[at];
+            if(vi>=scene.vertices.size()||vi<dr.first_vertex||vi>=uint64_t(dr.first_vertex)+dr.vertex_count)return fail(error,"LOD crosses vertex/chart ownership");
             if (!full_verify) continue;
             const auto&v=scene.vertices[vi];float p[]={v.x,v.y,v.z};for(int k=0;k<3;++k)if(!std::isfinite(p[k])||p[k]<c.bounds.lo[k]||p[k]>c.bounds.hi[k])return fail(error,"nonconservative cluster bounds");}
         if(dr.binding_index>=0 || (m&&(m->flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate)))) {
             if(s.groups[c.group]!=d)return fail(error,"bound/blended merge changed ownership");
-            for(int l=1;l<3;++l)if(c.count[l]!=c.count[0]||!std::equal(s.indices.begin()+c.first[0],s.indices.begin()+c.first[0]+c.count[0],s.indices.begin()+c.first[l]))return fail(error,"blended/bound LOD changed");
+            auto same = [&](const auto& words, int l) {
+                return std::equal(words.begin()+c.first[0], words.begin()+c.first[0]+c.count[0],
+                                  words.begin()+c.first[l]);
+            };
+            for (int l=1; l<3; ++l)
+                if (c.count[l]!=c.count[0] || !(s.relative.empty()?same(s.indices,l):same(s.relative,l)))
+                    return fail(error,"blended/bound LOD changed");
         }
     }
     // Only qualification and offline tools need the per-draw triangle proof.
@@ -179,6 +251,12 @@ bool scene_lod_plan(const SceneLods& s,const std::vector<SceneDraw>& source,cons
         int l=d.binding_index>=0?0:!visible(c.bounds)?-1:choose_projected(c,cam,focal*focal,limit*limit,prev);
         if(l!=prev){changed=true;(*selected)[i]=l;}}
     if(!changed)return false;
+    auto triangle = [&](const SceneLodCluster& c, uint32_t at) {
+        std::array<uint32_t,3> t;
+        for (int k=0; k<3; ++k)
+            t[k] = s.relative.empty() ? s.indices[at+k] : source[c.draw].first_vertex+s.relative[at+k];
+        return t;
+    };
     draws->clear();indices->clear();centers->clear();
     const SceneLodOptions defaults;
     const auto& opt=options?*options:defaults;
@@ -209,7 +287,7 @@ bool scene_lod_plan(const SceneLods& s,const std::vector<SceneDraw>& source,cons
             for(size_t i:buckets[g]) {
                 const auto& c=s.clusters[i];int l=(*selected)[i];
                 for(uint32_t j=0;j<c.count[l];j+=3) {
-                    const auto* t=&s.indices[c.first[l]+j];
+                    const auto t=triangle(c,c.first[l]+j);
                     pending.push_back({i,c.first[l]+j,std::min({t[0],t[1],t[2]}),std::max({t[0],t[1],t[2]})});
                 }
             }
@@ -221,7 +299,7 @@ bool scene_lod_plan(const SceneLods& s,const std::vector<SceneDraw>& source,cons
                     if(uint64_t(t.high)-start>65535) { remaining.push_back(t);continue; }
                     const auto& c=s.clusters[t.cluster];
                     if(!d.index_count){d.first_index=uint32_t(indices->size());low=start;high=t.high;}
-                    const auto* v=&s.indices[t.offset];indices->insert(indices->end(),v,v+3);d.index_count+=3;
+                    const auto v=triangle(c,t.offset);indices->insert(indices->end(),v.begin(),v.end());d.index_count+=3;
                     for(int k=0;k<3;++k)center[k]+=(c.bounds.lo[k]+c.bounds.hi[k])*.5f;
                     ++n;
                 }
@@ -239,12 +317,12 @@ bool scene_lod_plan(const SceneLods& s,const std::vector<SceneDraw>& source,cons
                 if(!fits)flush();
             }
             for(uint32_t j=0;j<c.count[l];j+=3){
-                const auto* t=&s.indices[c.first[l]+j];
+                const auto t=triangle(c,c.first[l]+j);
                 uint32_t a=std::min({t[0],t[1],t[2]}),b=std::max({t[0],t[1],t[2]});
                 if(opt.index16 && d.index_count && uint64_t(std::max(high,b))-std::min(low,a)>65535)flush();
                 if(!d.index_count){d.first_index=uint32_t(indices->size());low=a;high=b;bounds=c.bounds;}
                 else {low=std::min(low,a);high=std::max(high,b);}
-                indices->insert(indices->end(),t,t+3);d.index_count+=3;
+                indices->insert(indices->end(),t.begin(),t.end());d.index_count+=3;
                 for(int k=0;k<3;++k)center[k]+=(c.bounds.lo[k]+c.bounds.hi[k])*.5f;
                 ++n;
             }

@@ -146,3 +146,49 @@ TEST(lod_u16_windows_reunite_alternating_spatial_clusters){
     l.exact_groups={1};selection.clear();CHECK(scene_lod_plan(l,source,cam,960,960.f/544,0,&selection,&draws,&indices,&centers,nullptr,true,&o));
     CHECK_EQ(draws.size(),4u); // Exact/blended groups preserve original traversal.
 }
+
+TEST(lod_relative_ranges_keep_draw_bases_and_reject_bad_words) {
+    amrtest::TempDir dir("amr-lod-XXXXXX");
+    const std::string source = dir.path + "/source", path = source + ".vsl";
+    FILE* f = std::fopen(source.c_str(), "wb");
+    CHECK(f);
+    if (!f) return;
+    std::fclose(f);
+    SceneData scene;
+    SceneLods data, live, full;
+    data.levels = {"Level"};
+    scene.vertices.resize(131072);
+    for (unsigned i = 0; i < 2; ++i) {
+        SceneDraw draw;
+        draw.vertex_count = 65536;
+        draw.first_vertex = 65536*i;
+        draw.first_index = 3*i;
+        draw.index_count = 3;
+        scene.draws.push_back(draw);
+        scene.indices.insert(scene.indices.end(), {0, 1, 65535});
+        SceneLodCluster cluster;
+        cluster.draw = cluster.group = i;
+        data.groups.push_back(i);
+        for (unsigned k = 0; k < 3; ++k) {
+            cluster.first[k] = uint32_t(data.indices.size());
+            cluster.count[k] = 3;
+            data.indices.insert(data.indices.end(), {draw.first_vertex,
+                draw.first_vertex + (k == 2 ? 65535u : 1u), draw.first_vertex + (k == 2 ? 1u : 65535u)});
+        }
+        data.clusters.push_back(cluster);
+    }
+    std::string why;
+    CHECK(write_scene_lods(path, source, data, &why, &scene.draws));
+    CHECK(load_scene_lods(path, source, scene, &full, &why));
+    CHECK(full.indices == data.indices);
+    CHECK(load_scene_lods(path, source, scene, &live, &why, false));
+    CHECK(live.indices.empty());
+    CHECK_EQ(live.relative.size(), 6u);
+    CHECK_EQ(live.clusters.at(0).first[1], live.clusters.at(1).first[0]);
+    CHECK(live.clusters.at(0).first[2] != live.clusters.at(1).first[0]);
+    data.indices[3] = 65536;
+    CHECK(!write_scene_lods(path, source, data, &why, &scene.draws));
+    scene.draws[1].vertex_count = 65535;
+    CHECK(!load_scene_lods(path, source, scene, &live, &why, false));
+    CHECK(!load_scene_lods(path, source, scene, &full, &why));
+}

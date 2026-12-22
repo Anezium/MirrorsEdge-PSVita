@@ -177,18 +177,21 @@ struct Pack {
         write(mapped.vertices);
         l.groups = uint32_t(lod.groups.size());
         l.clusters = uint32_t(lod.clusters.size());
-        l.words = uint32_t(lod.indices.size());
-        l.lod = {0, uint32_t(lod_bytes(l)), offset()};
+        std::vector<SceneLodCluster> clusters;
+        std::vector<uint16_t> words;
+        if (!compact_scene_lods(lod, mapped.draws, clusters, words, &why)) throw std::runtime_error(why);
+        l.words = uint32_t(words.size());
+        l.lod = {0, uint32_t(lod_bytes(l, d.header.version)), offset()};
         if (lod.exact_groups.size() != l.groups) throw std::runtime_error("missing exact groups");
         write(lod.groups);
-        write(lod.clusters);
-        write(lod.indices);
+        write(clusters);
+        write(words);
         write(lod.exact_groups);
         CacheHash hash;
         hash.update(meta.data(), meta.size());
         hash.update(lod.groups.data(), lod.groups.size()*4);
-        hash.update(lod.clusters.data(), lod.clusters.size()*sizeof(SceneLodCluster));
-        hash.update(lod.indices.data(), lod.indices.size()*4);
+        hash.update(clusters.data(), clusters.size()*sizeof(SceneLodCluster));
+        hash.update(words.data(), words.size()*2);
         hash.update(lod.exact_groups.data(), lod.exact_groups.size());
         l.checksum = hash.digest();
     }

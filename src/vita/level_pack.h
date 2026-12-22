@@ -9,7 +9,7 @@
 
 namespace amr::vita::levels {
 
-// VLP1: a directory followed by immutable, independently readable spans.
+// VLP1 (absolute) and VLP2 (draw-relative): a directory followed by immutable, independently readable spans.
 // Offsets in memory can alias only across mutually exclusive resident sets.
 constexpr uint32_t MiB = 1024 * 1024;
 constexpr uint32_t lod_split = 21 * MiB;
@@ -33,7 +33,7 @@ struct Level {
 };
 struct Header {
     std::array<char, 3> magic{'V', 'L', 'P'};
-    char version = '1';
+    char version = '2';
     uint32_t bytes = 0;
     uint32_t capacity[PoolCount]{};
     uint32_t levels = 0, images = 0, refs = 0;
@@ -53,8 +53,8 @@ struct Directory {
 
 // Each LOD payload starts with four byte aligned groups, clusters and indices,
 // then a byte per exact group. No pointers or padding on disk.
-inline uint64_t lod_bytes(const Level& l) {
-    return 5ull * l.groups + 72ull * l.clusters + 4ull * l.words;
+inline uint64_t lod_bytes(const Level& l, char version) {
+    return 5ull * l.groups + 72ull * l.clusters + (version == '1' ? 4ull : 2ull) * l.words;
 }
 
 } // namespace amr::vita::levels

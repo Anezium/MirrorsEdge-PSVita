@@ -1430,12 +1430,13 @@ TEST(me_scene_flight_swaps_fit_without_a_heap_hole) {
         CHECK(same_owner(SceneStorage::owner(scene.vertices), "phycont"));
         CHECK(scene.vertices.size() == plain.vertices.size() &&
               !std::memcmp(scene.vertices.data(), plain.vertices.data(), plain.vertices.size() * sizeof(SceneVertex)));
-        CHECK(scene.indices == plain.indices && lods.indices == plain_lods.indices);
+        CHECK(scene.indices == plain.indices && lods.indices == plain_lods.indices &&
+              lods.relative == plain_lods.relative);
         const size_t vertices = scene.vertices.size() * sizeof(SceneVertex);
         const size_t need = renderer - renderer_vertices + vertices;
         CHECK(memory.low[1] > need);
         std::printf("    %s vertices=%zu indices=%zu lod_indices=%zu user_left=%zu renderer=%zu margin=%lld B\n",
-                    zone, vertices, scene.indices.size() * 2, lods.indices.size() * 4, memory.low[1], need,
+                    zone, vertices, scene.indices.size() * 2, lods.indices.size() * 4 + lods.relative.size() * 2, memory.low[1], need,
                     (long long)memory.low[1] - (long long)need);
         scene = {};
         lods = {};

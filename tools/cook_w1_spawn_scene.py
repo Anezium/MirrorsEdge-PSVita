@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cook the W1 PlayerStart-to-VoT_06b game scene and matching VSL1 sidecar."""
+"""Cook the W1 PlayerStart-to-VoT_06b game scene and matching VSL sidecar."""
 
 import argparse
 import csv

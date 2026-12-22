@@ -18,6 +18,7 @@ struct LodView {
     LodArray<SceneLodCluster> clusters;
     LodArray<uint32_t> indices;
     LodArray<uint8_t> exact_groups;
+    LodArray<uint16_t> relative{};
 };
 
 // One retired GXM index buffer, partitioned by each group's LOD0 capacity.
@@ -101,6 +102,10 @@ private:
     void emit(Group& group, SceneDraw draw, Range vertices, const float* center, size_t n);
     void pack(const uint32_t* src, uint32_t count, uint32_t at, uint32_t base);
 
+    std::array<uint32_t,3> triangle(const SceneLodCluster& c, uint32_t first) const;
+    void copy_range(const SceneLodCluster& c, uint32_t first, uint32_t n, uint32_t* dst) const;
+    void pack_range(const SceneLodCluster& c, uint32_t first, uint32_t n, uint32_t at, uint32_t base);
+    std::vector<uint32_t> bases_;
     LodView lods_{};
     void* buffer_ = nullptr;
     SceneLodOptions options_;

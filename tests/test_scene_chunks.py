@@ -21,7 +21,7 @@ class Scene:
         check(self.raw[:4] == b"VSC1" and h[1] & 65535 == 3, path)
         self.names = [self.name(self.u32(h[18] + 4*i)) for i in range(h[7])]
         lod = Path(str(path) + ".vsl").read_bytes()
-        check(lod[:4] == b"VSL1", path)
+        check(lod[:4] in (b"VSL1", b"VSL2"), path)
         levels, groups, clusters, count = struct.unpack_from("<4I", lod, 40)
         pos = 56
         for _ in range(levels):
@@ -32,7 +32,8 @@ class Scene:
             at = pos + 72*i
             draw = struct.unpack_from("<I", lod, at)[0]
             self.lods[draw].append(lod[at+12:at+72])
-        self.indices = array.array("I", lod[pos+72*clusters:])
+        self.relative = lod[:4] == b"VSL2"
+        self.indices = array.array("H" if self.relative else "I", lod[pos+72*clusters:])
         check(len(self.indices) == count, path)
 
     def u32(self, at):
@@ -77,6 +78,8 @@ class Scene:
         return (flags, vertices, self.raw[ix:ix+n*2], material, binding, chart), base
 
     def triangles(self, draw, base, lod):
+        if self.relative:
+            base = 0
         for row in self.lods[draw]:
             first, count, error = struct.unpack_from("<II4s", row, 24 + lod*12)
             yield row[:24], error, array.array("H", (v-base for v in self.indices[first:first+count]))

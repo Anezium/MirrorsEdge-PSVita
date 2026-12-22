@@ -50,6 +50,7 @@ struct Pack {
         lod.push_back(0);
 
         Directory d;
+        d.header.version = '1'; // This fixture writes absolute words.
         uint32_t slot_bytes = 0, at = uint32_t(sizeof(Header) + levels.size()*sizeof(Level));
         int slots = 0;
         for (const auto& m : levels) {
