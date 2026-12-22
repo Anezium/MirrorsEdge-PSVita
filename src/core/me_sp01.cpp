@@ -653,6 +653,26 @@ void tick_bot_turn(World& w, Object* pawn, Object* move, float dt) {
               t * read_int(w, move, "DeltaLegRotationYaw")));
 }
 
+// ATdAIController's 011E8FE0, which AController::Tick (00B51950) calls last.
+// An aiming bot wants to face its focus, whatever it is standing on; the
+// pawn's rotation physics then turns it. The aim pitch it also computes
+// (AimingRotation) has no reader in this runtime.
+void tick_bot_focus(World& w, Object* bot) {
+    if (!w.get_object(bot, "Pawn")) return;
+    auto* pawn = w.get_object(bot, "myPawn");
+    if (!pawn || !w.is_live(pawn)) return;
+    auto* focus = w.get_object(bot, "PawnFocus");
+    if (!has_focus(w, focus) || !w.get_bool(bot, "bAllowFocus")) {
+        w.set_rot(pawn, "DesiredRotation", w.get_rot(pawn, "Rotation"));
+    } else if (w.get_bool(bot, "bAllowFocusRotation") && !w.get_bool(pawn, "bIsUsingRootRotation") &&
+               w.get_byte(w.get_object(pawn, "myAnimationController"), "AimState") == 1) {
+        const auto at = w.get_vec(pawn, "Location"), to = focus_location(w, focus);
+        w.set_rot(pawn, "DesiredRotation",
+                  {0, MeBotTurn::yaw_of({to.x - at.x, to.y - at.y, to.z - at.z}) & 65535, 0});
+    }
+    w.set_rot(bot, "Rotation", w.get_rot(pawn, "Rotation"));
+}
+
 void register_bot_natives(Vm& vm) {
     register_me_ai_natives(vm);
     const struct { const char* path; NativeFn fn; } entries[] = {

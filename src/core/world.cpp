@@ -12,6 +12,7 @@
 #include "me_matinee.h"
 #include "me_navigation.h"
 #include "me_parkour.h"
+#include "me_sp01.h"
 #include "me_ai.h"
 #include "me_world.h"
 #include "particle_life.h"
@@ -1368,6 +1369,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         if (roles & TickTdAI) {
             me_tick_bot_sight(*this, a);
             if (!is_live(a)) continue;
+            sp01::tick_bot_focus(*this, a);
         }
         float life = 0.f;
         if (life_span_ && a->props) std::memcpy(&life, a->props + life_span_->offset, 4);
