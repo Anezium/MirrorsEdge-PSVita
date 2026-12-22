@@ -2,8 +2,8 @@
 title: Each component works on its own copy of the animation tree
 kind: rule
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [25490bdf]
 files: [src/core/animtree.cpp, src/core/natives_anim.cpp]
 games: [Mirror's Edge]
 ---
