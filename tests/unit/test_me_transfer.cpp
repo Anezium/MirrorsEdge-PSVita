@@ -42,6 +42,13 @@ TEST(me_transfer_moving_door_is_lit_by_its_own_channel) {
     front.channels = 64;
     const me::LitActor plain{64, false, {0, 0, 0}};
     CHECK_NEAR(me::mover_light({front}, plain, {0, 50, 0}, {0, 1, 0}, open)[1], .87890625, 1e-5);
+    // The lamp of a lift hangs in the middle of the cabin and lights the walls all round it.
+    PlacedLight lamp = front;
+    lamp.origin = {0, 0, 0}; lamp.channels = lamp.composite = 32; lamp.shadows = false; lamp.movable = true;
+    for (const float side : {-1.f, 1.f})
+        CHECK_NEAR(me::mover_light({lamp}, door, {0, side*100, 0}, {0, -side, 0}, open)[1], .5625, 1e-5);
+    lamp.channels = 8;
+    CHECK_EQ(me::mover_light({lamp}, door, {0, 100, 0}, {0, -1, 0}, open)[1], 0.f);
     sky.kind = PlacedLight::Kind::Sky; sky.composite = 32; sky.color = {.4f, .4f, .4f}; sky.lower = {.2f, 0, 0};
     CHECK_NEAR(me::mover_light({sky}, door, {}, {1, 0, 0}, shut)[0], .3, 1e-6);
     CHECK(me::crosses({0, 0, -1}, {0, 0, 1}, {-1, -1, 0}, {1, -1, 0}, {0, 1, 0}));

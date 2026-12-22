@@ -99,7 +99,7 @@ private:
     ActionObserver action_observer_;
     bool finish_checkpoint_reload();
     std::vector<Levels> unload_groups() const;
-    bool drop_levels(const Levels& levels, std::string& error);
+    bool drop_levels(const Levels& levels, std::string& error, bool checked = false);
     bool load_levels(const Levels& levels, std::string& error);
     bool level_can_unload(const std::string& level);
     bool reload_script_levels(std::string& error);
