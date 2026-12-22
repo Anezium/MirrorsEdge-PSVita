@@ -260,6 +260,15 @@ ride, the two Kismet switch impulses, door opening and Office exit. stream_door 
 at the landing until the open action, including authored delays. stream_exit_ready ends on
 the first visible destination level. No marker sends a gameplay event.
 
+The trial records stream_zone request and flip timestamps on the process clock. The
+stream_demand margin is the first visibility request from a volume or checkpoint minus
+the first visible tick of that residency. Negative means the request preceded visibility.
+It can include a safe run through a connector. Use the door, route position and lift
+markers to distinguish an actual interruption from an early request. The first lift uses
+the landing impulse and the start of door movement. The second uses arrival at the
+upper floor and the door reaching its open position. Route logs include nearby bots
+during the approach. The driver allows 60 seconds of simulation to cross a lift door.
+
 Compare the same route from Start through Plaza, then Continue backwards during a read. Record
 stream_memory before pools and after each publication, stream_pool rounded bytes, stream_chunk
 placement, stream_publish wait_ms and stream_restore_wait_ms. Each stream_shown reports the

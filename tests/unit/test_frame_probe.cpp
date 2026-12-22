@@ -24,6 +24,21 @@ TEST(frame_probe_arrival_budget_leaves_room_and_always_progresses) {
     CHECK_EQ(b.units, 8192u);
 }
 
+TEST(frame_probe_demand_measures_early_late_and_cancelled_loads) {
+    LevelDemand d;
+    CHECK(!d.observe(10, true, false, false));
+    CHECK(!d.observe(20, true, false, true));
+    CHECK(d.observe(60, true, true, true));
+    CHECK(d.request == 10 && d.margin() == -40);
+    CHECK(!d.observe(70, true, true, true));
+    CHECK(!d.observe(80, false, false, false));
+    CHECK(!d.observe(90, true, false, true));
+    CHECK(!d.observe(95, false, false, false));
+    CHECK(!d.observe(100, true, true, false));
+    CHECK(d.observe(120, true, true, true));
+    CHECK(d.request == 100 && d.margin() == 20);
+}
+
 TEST(frame_probe_zone_counts_only_request_through_first_flip) {
     ZoneTimings times;
     ZoneTimings::Window result;

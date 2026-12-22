@@ -23,6 +23,26 @@ struct ArrivalBudget {
     }
 };
 
+// A volume or checkpoint is an observable demand, not proof of a stalled pawn.
+// Match only the first demand to the first visibility of this residency.
+struct LevelDemand {
+    uint64_t request = 0, visible = 0, needed = 0;
+    bool reported = false;
+    bool observe(uint64_t tick, bool requested, bool shown, bool required) {
+        if (!requested && !shown && !required) {
+            *this = {};
+            return false;
+        }
+        if (requested && !request) request = tick;
+        if (shown && !visible) visible = tick;
+        if (required && !needed) needed = tick;
+        if (reported || !needed || !visible) return false;
+        reported = true;
+        return true;
+    }
+    int64_t margin() const { return int64_t(needed) - int64_t(visible); }
+};
+
 // Only the submission owner touches this queue. A new exchange can start
 // before the display callback has returned the previous zone's first frame.
 struct ZoneTimings {

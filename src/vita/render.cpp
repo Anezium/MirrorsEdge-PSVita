@@ -2581,10 +2581,12 @@ void Renderer::collect_presents() {
             previous_flip_ = sample.flip_us;
             ZoneTimings::Window w;
             if (zone_timings_.shown(sample.frame, sample.flip_us, w) && log_) {
-                char line[256];
+                char line[320];
                 std::snprintf(line, sizeof line, "stream_zone from=E%d to=E%d request=%u shown=%u "
-                              "request_to_shown_ms=%.3f longest_frame=%u longest_ms=%.3f over50=%u over100=%u",
-                              w.from, w.to, w.first, sample.frame, (sample.flip_us-w.request)/1000.,
+                              "request_us=%llu shown_us=%llu request_to_shown_ms=%.3f "
+                              "longest_frame=%u longest_ms=%.3f over50=%u over100=%u",
+                              w.from, w.to, w.first, sample.frame, (unsigned long long)w.request,
+                              (unsigned long long)sample.flip_us, (sample.flip_us-w.request)/1000.,
                               w.worst, w.longest/1000., w.slow50, w.slow100);
                 log_(line);
             }

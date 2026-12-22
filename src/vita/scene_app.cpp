@@ -311,7 +311,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     ArrivalBudget budget;
     struct StreamWork { unsigned frame, world, tick, stream, target, units; };
     std::vector<StreamWork> stream_work;
-    struct Need { bool load = false, volume = false; uint64_t since = 0; };
+    struct Need { bool load = false, volume = false; uint64_t since = 0; LevelDemand demand; };
+    struct DemandSample { size_t level; unsigned frame; LevelDemand timing; };
+    std::vector<DemandSample> demands;
     std::vector<Need> needs;
     std::string last_checkpoint;
     auto publish_levels = [&](unsigned frame, uint64_t tick) {
@@ -335,6 +337,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const bool required = reached && reached->zone < flight->zones.size() &&
                 std::find(flight->zones[reached->zone].begin(), flight->zones[reached->zone].end(),
                           l.package) != flight->zones[reached->zone].end();
+            if (prev.demand.observe(tick, load || l.pending, l.visible, entered || required) && !boot)
+                demands.push_back({i, frame, prev.demand});
             if (!boot && !prev.since && !l.visible && (entered || required)) {
                 prev.since = tick;
                 log_line(log, "stream_late frame=%u level=%s reason=%s", frame, l.package.c_str(),
@@ -1096,6 +1100,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     const double seconds = double(now_us() - start) / 1.0e6;
 #ifdef ME_VITA
     if (streamed && log) {
+        const auto& levels = options.me_sp01->story().streaming->state().levels();
+        for (const auto& d : demands) if (d.level < levels.size()) {
+            const auto& t = d.timing;
+            log_line(log, "stream_demand frame=%u level=%s request_us=%llu ready_us=%llu need_us=%llu margin_ms=%.3f",
+                     d.frame, levels[d.level].package.c_str(), (unsigned long long)t.request,
+                     (unsigned long long)t.visible, (unsigned long long)t.needed, t.margin()/1000.);
+        }
         for (const auto& w : stream_work)
             log_line(log, "stream_tick frame=%u world=%u tick_us=%u streaming_us=%u target_us=%u units=%u",
                      w.frame, w.world, w.tick, w.stream, w.target, w.units);
