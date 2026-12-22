@@ -668,6 +668,49 @@ TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
     component->cls = nullptr;
 }
 
+TEST(alc3_window_overflow_preserves_other_meshes) {
+    using Clip = alc3::WindowClip;
+    Clip clip;
+    clip.span = {128,128,224};
+    clip.slots.resize(3);
+    const Vec3 positions[] = {{-1,0,0},{1,0,0},{0,1,0}};
+    const alc3::Triangle tri{{0,1,2},0,0,0};
+    alc3::Instance in{};
+    in.mesh_flags = alc3::kIdentity;
+    alc3::Mesh mesh{};
+    alc3::View view{};
+    view.meshes = &mesh;
+    view.vertices = positions;
+    view.triangles = &tri;
+    std::vector<alc3::Node> nodes;
+    auto tree = [&](auto&& self, unsigned count) -> void {
+        const auto i = nodes.size();
+        nodes.push_back({{{-1,0,0},{1,1,0}},1u << alc3::kCountShift});
+        if (count > 1) {
+            self(self,count/2);
+            nodes[i].link = uint32_t(nodes.size());
+            self(self,count-count/2);
+        }
+    };
+    auto build = [&](int slot, unsigned count) {
+        nodes.clear();
+        tree(tree,count);
+        view.nodes = nodes.data();
+        clip.build(clip.slots[slot],view,in);
+    };
+    build(1,64);
+    CHECK(clip.slots[0].state == Clip::State::Pending);
+    CHECK(clip.slots[1].state == Clip::State::Clipped);
+    CHECK_EQ(clip.leaves.size(),64u);
+    build(0,65);
+    CHECK(clip.slots[0].state == Clip::State::Traverse);
+    CHECK_EQ(clip.leaves.size(),64u);
+    build(2,1);
+    CHECK_EQ(clip.slots[2].first,64);
+    CHECK_EQ(clip.slots[1].count,64);
+    CHECK_EQ(clip.leaves.size(),65u);
+}
+
 TEST(alc3_clipped_window_keeps_boundaries_slivers_and_mirrored_ties) {
     constexpr Vec3 span{128,128,224};
     auto touches = [&](Vec3 a, Vec3 b, Vec3 c) { return alc3::WindowClip::touches({}, span, a,b,c); };

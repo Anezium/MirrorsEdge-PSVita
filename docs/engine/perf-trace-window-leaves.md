@@ -4,7 +4,7 @@ kind: perf
 scope: engine
 status: host-proven
 commits: [2293af2f]
-files: [src/core/collision.cpp, src/core/collision_instanced.h, src/core/level_collision.cpp, src/core/level_collision.h, tests/unit/test_level_collision.cpp]
+files: [src/core/collision.h, src/core/collision.cpp, src/core/collision_instanced.h, src/core/level_collision.cpp, src/core/level_collision.h, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -16,10 +16,13 @@ The existing 24 windows listed whole static placements. Their bounds include
 empty space. An unchanged placement may contain hundreds of distant faces.
 
 ## Change
-Visit the immutable mesh tree once per window. Save projected leaf boxes and a
-triangle mask in traversal order. Drop instances with empty lists. Keep applying
-live filters and the exact contact kernel on every cast. A full window uses at
-most 512 leaf records and 192 instance slots. On overflow traverse the full tree.
+Keep up to 192 static placements in traversal order. Only visit a placement's
+mesh tree when a cast first reaches it and passes the live filters. Store the
+projected leaf boxes and triangle masks, including a valid empty result. Apply
+live filters and the exact contact kernel on every cast. Keep at most 64 leaves
+per mesh and 512 per window. If either bound is exceeded, discard just the
+partial list and use ordinary traversal for that mesh until window replacement.
+This avoids building unused lists and losing all neighbours to a dense mesh.
 Set window_slow.flag at boot or ME_WINDOW_SLOW on the host for the old path.
 
 ## Why it is safe
@@ -31,13 +34,17 @@ Moving instances never enter this list. Level changes and rebinding clear it.
 Nested queries run outside the window while its owning trace is active.
 
 ## Proof
+The synthetic overflow test fills 64 leaves, overflows a different placement
+with 65, then appends another list. Removing the per-mesh cap fails the test.
+ME_CHECK_WINDOWS uses a full traversal outside the window as its reference.
+
 Both Mac replays matched the preceding build on reported gameplay and player
 observations. ME_CHECK_WINDOWS compared 163784 casts from Start to Plaza and
 100779 in the Office death replay with zero differences. Run alc3_clipped_window
 and alc3_short_sweeps. Removing the ray padding fails the new boundary check.
 
 ## Gain
-Host, Apple Silicon. Count instructions on the game thread around the whole
+Original eager implementation, Host, Apple Silicon. Count instructions on the game thread around the whole
 tick_pad call, using thread_selfcounts. A two-instruction loop of 1000000
 iterations measured 2001649 instructions including the counter calls.
 Process-wide counters were too noisy for the tail because they include workers.

@@ -109,7 +109,7 @@ private:
         Vec3 center{};
         std::array<Range, 32> ranges;
         std::array<uint32_t, 192> indices;
-        alc3::WindowClip clip;
+        mutable alc3::WindowClip clip;
         size_t used = 0;
         bool complete = false;
     };

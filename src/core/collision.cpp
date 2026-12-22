@@ -1973,37 +1973,48 @@ bool alc3::WindowClip::touches(Vec3 center, Vec3 span, Vec3 a, Vec3 b, Vec3 c) {
     return !(std::fabs(dot(n, sub(center,a))) > reach);
 }
 
+void alc3::WindowClip::build(Slot& slot, const View& view, const Instance& in) {
+    const auto& mesh = view.meshes[in.mesh()];
+    const auto* positions = view.vertices + mesh.vertex;
+    const size_t first = leaves.size();
+    const size_t limit = std::min(capacity, first + per_mesh);
+    const Vec3 lo = sub(center, span), hi = add(center, span);
+    Box projected{};
+    const bool overflow = visit_alc3(view.nodes + mesh.node,
+        [&](const Box& box) { return in.project(box); },
+        [&](const Box& box) {
+            projected = box;
+            return box.lo.x <= hi.x && box.hi.x >= lo.x && box.lo.y <= hi.y &&
+                   box.hi.y >= lo.y && box.lo.z <= hi.z && box.hi.z >= lo.z;
+        }, [&](uint32_t at, uint32_t n) {
+            uint8_t mask = 0;
+            for (uint32_t j = 0; j < n; ++j) {
+                const auto& tri = view.triangles[mesh.triangle + at + j];
+                if (touches(center, span, in.world(positions[tri.vertex[0]]),
+                            in.world(positions[tri.vertex[1]]), in.world(positions[tri.vertex[2]])))
+                    mask |= uint8_t(1u << j);
+            }
+            if (!mask) return false;
+            if (leaves.size() == limit) return true;
+            leaves.push_back({{projected, at | (n << kCountShift)}, mask});
+            return false;
+        });
+    if (overflow) {
+        leaves.resize(first);
+        slot.state = State::Traverse;
+    } else {
+        slot = {uint16_t(first), uint8_t(leaves.size() - first), State::Clipped};
+    }
+}
+
 bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, uint32_t* indices,
-                                         size_t capacity, size_t& count, bool& visit, alc3::WindowClip* clip) const {
+                                         size_t capacity, size_t& count, bool& visit) const {
     if (!instanced_) return false;
     const auto& view = *instanced_;
     const Vec3 lo = sub(center, span), hi = add(center, span);
     auto overlaps = [&](const alc3::Box& box) {
         return box.lo.x <= hi.x && box.hi.x >= lo.x && box.lo.y <= hi.y && box.hi.y >= lo.y &&
                box.lo.z <= hi.z && box.hi.z >= lo.z;
-    };
-    auto append = [&](const alc3::Instance& in) {
-        const auto& mesh = view.meshes[in.mesh()];
-        const auto* positions = view.vertices + mesh.vertex;
-        alc3::Box projected{};
-        return visit_alc3(view.nodes + mesh.node,
-            [&](const alc3::Box& box) { return in.project(box); },
-            [&](const alc3::Box& box) {
-                projected = box;
-                return overlaps(box);
-            }, [&](uint32_t at, uint32_t n) {
-                uint8_t mask = 0;
-                for (uint32_t j = 0; j < n; ++j) {
-                    const auto& tri = view.triangles[mesh.triangle + at + j];
-                    if (alc3::WindowClip::touches(center, span, in.world(positions[tri.vertex[0]]),
-                            in.world(positions[tri.vertex[1]]), in.world(positions[tri.vertex[2]])))
-                        mask |= uint8_t(1u << j);
-                }
-                if (!mask) return false;
-                if (clip->leaves.size() == alc3::WindowClip::capacity) return true;
-                clip->leaves.push_back({{projected, at | (n << alc3::kCountShift)}, mask});
-                return false;
-            });
     };
     count = 0;
     // Preserve TLAS traversal order, including for coincident surfaces.
@@ -2013,11 +2024,6 @@ bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, u
                     const uint32_t index = view.order[i];
                     if (!instanced_mover_mask_.empty() && instanced_mover_mask_[index]) continue;
                     if (!overlaps(view.instances[index].box)) continue;
-                    if (clip) {
-                        if (append(view.instances[index])) return true;
-                        if (clip->leaves.size() == clip->first.back()) continue;
-                        clip->first.push_back(uint16_t(clip->leaves.size()));
-                    }
                     if (count == capacity) return true;
                     indices[count++] = index;
                 }
@@ -2365,8 +2371,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         }
         // A live mover reuses storage for different poses. Its bounds
         // were already checked, and none of its projections may persist.
-        const auto* clip = !bounds_checked && projections ? projections->clip : nullptr;
-        auto* cache = !bounds_checked && (clip || !in.identity()) ? projections : nullptr;
+        auto* clip = !bounds_checked && projections ? projections->clip : nullptr;
+        const alc3::WindowClip::Slot* range = nullptr;
+        if (clip) {
+            auto& entry = clip->slots[projections->first_instance + slot];
+            if (entry.state == alc3::WindowClip::State::Pending) clip->build(entry, view, in);
+            if (entry.state == alc3::WindowClip::State::Clipped) range = &entry;
+        }
+        auto* cache = !bounds_checked && (range || !in.identity()) ? projections : nullptr;
         auto triangles = [&](uint32_t first, uint32_t count, uint32_t mask = 255) {
             for (uint32_t i = first; i < first + count; ++i) {
                 if (!(mask & (1u << (i-first)))) continue;
@@ -2393,9 +2405,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
             return false;
         };
-        if (clip) {
-            const size_t index = projections->first_instance + slot;
-            for (size_t j = clip->first[index]; j < clip->first[index+1]; ++j) {
+        if (range) {
+            for (size_t j = range->first; j < range->first + range->count; ++j) {
                 const auto& leaf = clip->leaves[j];
                 if (intersects(leaf.node.box) &&
                     triangles(leaf.node.index(), leaf.node.count(), leaf.mask)) return true;

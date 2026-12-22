@@ -399,7 +399,7 @@ private:
     // A conservative list of cooked instances only. Live geometry and
     // eligibility still have to be evaluated on every sweep.
     bool nearby_instances(const Vec3& center, const Vec3& span, uint32_t* indices,
-                          size_t capacity, size_t& count, bool& visit, alc3::WindowClip* clip) const;
+                          size_t capacity, size_t& count, bool& visit) const;
     CollisionHit trace_level(const Vec3& start, const Vec3& end, const Vec3& extent,
                              const Object* only, float min_z, bool cull, SweepContact contact,
                              const Vec3* requested_delta, const LineTraceQuery* query,

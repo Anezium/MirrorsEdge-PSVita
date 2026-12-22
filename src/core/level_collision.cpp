@@ -1049,7 +1049,6 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
           extent.x >= 0.f && extent.y >= 0.f && extent.z >= 0.f &&
           reach.x <= span.x - 2 && reach.y <= span.y - 2 && reach.z <= span.z - 2)) return nullptr;
     for (const auto& win : windows_) {
-        if (win.clip.first.empty() != window_slow) continue;
         if (std::abs(start.x - win.center.x) + reach.x <= span.x - 2 &&
             std::abs(start.y - win.center.y) + reach.y <= span.y - 2 &&
             std::abs(start.z - win.center.z) + reach.z <= span.z - 2)
@@ -1064,8 +1063,8 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
     win.complete = false;
     win.used = 0;
     win.clip.leaves.clear();
-    win.clip.first.clear();
-    if (!window_slow) win.clip.first.push_back(0);
+    win.clip.center = start;
+    win.clip.span = span;
     size_t cursor = 0;
     uint32_t base = 0;
     for (size_t i = 0; i < levels_.size(); ++i) {
@@ -1073,7 +1072,7 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
         bool visit;
         size_t count;
         if (!g.nearby_instances(start, span, win.indices.data() + cursor,
-                                win.indices.size() - cursor, count, visit, window_slow ? nullptr : &win.clip)) return nullptr;
+                                win.indices.size() - cursor, count, visit)) return nullptr;
         if (visit) {
             if (win.used == win.ranges.size()) return nullptr;
             win.ranges[win.used++] = {uint32_t(i), base, uint32_t(cursor), uint32_t(count)};
@@ -1081,6 +1080,7 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
         }
         base += uint32_t(g.triangle_count());
     }
+    win.clip.slots.assign(cursor, {});
     win.complete = true;
     return &win;
 }
