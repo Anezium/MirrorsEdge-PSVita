@@ -39,10 +39,14 @@ inline std::vector<Step> read(std::istream& file) {
         if (!(row >> s.op)) continue;
         bool valid = true;
         if (s.op == "wait" || s.op == "use" || s.op == "attack") row >> s.seconds;
-        else if (s.op == "check" || s.op == "event") row >> s.name >> s.seconds;
+        else if (s.op == "check") row >> s.name >> s.seconds;
+        else if (s.op == "event") {
+            row >> s.name >> s.seconds;
+            valid = s.name == "ground" || s.name == "hang" || s.name == "interact";
+        }
         else {
             valid = s.op == "run" || s.op == "jump" || s.op == "slide" ||
-                    s.op == "climb" || s.op == "barge" || s.op == "die";
+                    s.op == "climb" || s.op == "barge" || s.op == "die" || s.op == "fatal_jump";
             row >> s.x >> s.y >> s.z >> s.radius >> s.seconds;
             valid &= s.radius > 0 && s.radius < 5000 && std::isfinite(s.x+s.y+s.z);
         }
@@ -93,7 +97,7 @@ public:
             if (!dying) {
                 ++deaths;
                 dying = true;
-                if (path[cursor].op == "die") {
+                if (path[cursor].op == "die" || path[cursor].op == "fatal_jump") {
                     died[cursor] = true;
                     ++planned;
                 } else if (++retries > 2) failure = "death limit";
@@ -104,20 +108,27 @@ public:
         if (dying) {
             dying = false;
             dead_ticks = 0;
+            // The game can award a checkpoint while the approach step is still active.
+            // Always restart at the observed save, never request a checkpoint switch.
+            for (size_t i=restart; i<path.size(); ++i)
+                if (path[i].op == "check" && path[i].name == v.checkpoint) { restart = i; break; }
             seek(restart);
         }
         while (!done()) {
             const Step& s = path[cursor];
             const bool expired = age >= int(std::lround(s.seconds * hz));
-            if (s.op == "check" || s.op == "event") {
+            if (s.op == "event") {
+                const int state = s.name == "ground" ? 1 : s.name == "hang" ? 3 : 39;
+                if (v.move == state) { seek(cursor+1); continue; }
+            } else if (s.op == "check") {
                 if (v.checkpoint == s.name) {
-                    if (s.op == "check" && cursor > restart) retries = 0;
+                    if (cursor > restart) retries = 0;
                     restart = cursor;
                     seek(cursor+1);
                     continue;
                 }
             } else if (s.op == "wait" || s.op == "use" || s.op == "attack") {
-                if (expired || died[cursor]) { seek(cursor+1); continue; }
+                if (expired) { seek(cursor+1); continue; }
                 ++age;
                 Pad p;
                 if (s.op == "use") p.key = Key::Use;
@@ -126,7 +137,7 @@ public:
             } else {
                 const float dx = s.x-v.x, dy = s.y-v.y, dz = s.z-v.z;
                 const float dist = std::sqrt(dx*dx+dy*dy+dz*dz);
-                if (died[cursor] || (s.op != "die" && dist <= s.radius)) {
+                if (died[cursor] || (s.op != "die" && s.op != "fatal_jump" && dist <= s.radius)) {
                     seek(cursor+1);
                     continue;
                 }
@@ -138,7 +149,7 @@ public:
                     p.rx = axis(turn * 5.f);
                     p.lx = axis(std::sin(turn));
                     p.ly = axis(-std::cos(turn));
-                    if (s.op == "jump" && age < hz/2) p.key = Key::Jump;
+                    if ((s.op == "jump" || s.op == "fatal_jump") && age < hz/2) p.key = Key::Jump;
                     if (s.op == "climb" && age % (hz/2+1) != hz/2) p.key = Key::Jump;
                     if (s.op == "slide") p.key = Key::Slide;
                     if (s.op == "barge" && age % (hz/3+1) == 0) p.key = Key::Attack;

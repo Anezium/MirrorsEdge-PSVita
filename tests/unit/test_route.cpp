@@ -30,3 +30,20 @@ TEST(route_retries_only_after_observed_death) {
     p.tick(v);
     CHECK(p.done() && p.failure.empty() && p.deaths == 1 && p.planned == 1);
 }
+
+TEST(route_events_need_the_observed_move_and_bad_lines_are_refused) {
+    std::istringstream file("check A 1\nevent interact 1\ncheck B 1\n");
+    route::Player p(route::read(file),30,"A");
+    route::View v{0,0,0,0,1,false,"A"};
+    p.tick(v);
+    CHECK(p.line() == 2);
+    v.move = 39;
+    p.tick(v);
+    CHECK(p.line() == 3);
+    for (auto op : {"run 1 2 3 0 5","use -1","jump 1 2","event invalid 2","wait 3 junk","put 0 0 0"}) {
+        std::istringstream bad(std::string("check A 1\n")+op+"\ncheck B 1\n");
+        bool rejected = false;
+        try { route::read(bad); } catch (const std::runtime_error&) { rejected = true; }
+        CHECK(rejected);
+    }
+}
