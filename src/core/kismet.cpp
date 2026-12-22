@@ -3190,7 +3190,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 }
             });
         }
-    } else if (cls.rfind("Engine.SeqAct_", 0) == 0 || cls.rfind("AliceGame.SeqAct_", 0) == 0 ||
+    } else if (cls.rfind("Engine.SeqAct_", 0) == 0 || cls.rfind("AliceGame.SeqAct_", 0) == 0 || cls.rfind("TdGame.SeqAct_", 0) == 0 ||
                cls.rfind("Kynapse.SeqAct_", 0) == 0) {
         stop(op, "action " + cls + " is not simulated");
     }
