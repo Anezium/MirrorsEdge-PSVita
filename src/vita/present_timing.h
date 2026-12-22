@@ -5,21 +5,14 @@
 #include <deque>
 
 namespace amr { namespace vita {
-// The previous game tick estimates the time available for the next private
-// slice. Record costs vary by phase. A whole publication can exceed the target.
+// Leave time for work outside streaming. The record limit comes from the
+// trial file and stays independent of the previous phase's cost.
 struct ArrivalBudget {
-    unsigned target_us = 1000, units = 512, cost_per_1024 = 4000;
+    unsigned target_us = 1000;
 
-    void sample(unsigned tick_us, unsigned stream_us, bool busy) {
+    void sample(unsigned tick_us, unsigned stream_us) {
         const auto rest = tick_us - std::min(tick_us, stream_us);
         target_us = std::clamp(30333u - std::min(30333u, rest), 1000u, 18000u);
-        // Polls with no work tell us nothing about the cost of a record.
-        if (busy && stream_us >= 500) {
-            const auto measured = std::min<uint64_t>(100000, uint64_t(stream_us)*1024/units);
-            cost_per_1024 = unsigned((cost_per_1024 + measured)/2);
-        }
-        const unsigned estimate = target_us*1024 / cost_per_1024;
-        units = std::clamp(estimate, 512u, std::min(8192u, units*2));
     }
 };
 

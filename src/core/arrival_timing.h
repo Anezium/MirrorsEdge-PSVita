@@ -16,6 +16,7 @@ struct ArrivalTiming {
     std::array<uint64_t, size_t(Phase::Count)> us{};
     Phase phase = Phase::Other;
     uint64_t start, last;
+    uint64_t card_bytes = 0, card_reads = 0;
     explicit ArrivalTiming(uint64_t now) : start(now), last(now) {}
 
     uint64_t operator[](Phase p) const { return us[size_t(p)]; }
@@ -33,6 +34,52 @@ struct ArrivalTiming {
 std::string describe(const ArrivalTiming& timing);
 
 inline thread_local ArrivalTiming* arrival_timing = nullptr;
+
+inline void arrival_read(size_t bytes) {
+    if (arrival_timing) {
+        arrival_timing->card_bytes += bytes;
+        ++arrival_timing->card_reads;
+    }
+}
+
+// Sum only the owner blocks of one level, excluding the ticks in between.
+// Nested read/decompression timers continue to feed the enclosing frame.
+struct ArrivalProfile {
+    ArrivalTiming sum{0};
+    uint64_t longest = 0;
+    const char* label = "none";
+    void add(const char* name, const ArrivalTiming& before, const ArrivalTiming& after) {
+        const auto elapsed = after.last - before.last;
+        sum.last += elapsed;
+        for (size_t i = 0; i < sum.us.size(); ++i) sum.us[i] += after.us[i] - before.us[i];
+        sum.card_bytes += after.card_bytes - before.card_bytes;
+        sum.card_reads += after.card_reads - before.card_reads;
+        if (elapsed > longest) { longest = elapsed; label = name; }
+    }
+};
+
+class ArrivalBlock {
+    ArrivalProfile& profile_;
+    const char* name_;
+    ArrivalTiming fallback_{activation_clock()};
+    ArrivalTiming& active_ = arrival_timing ? *arrival_timing : fallback_;
+    ArrivalTiming before_;
+public:
+    ArrivalBlock(ArrivalProfile& profile, const char* name, ArrivalPhase phase)
+        : profile_(profile), name_(name), before_(0) {
+        if (!arrival_timing) arrival_timing = &fallback_;
+        const auto prior = active_.enter(phase, fallback_.start);
+        before_ = active_;
+        before_.phase = prior;
+    }
+    ~ArrivalBlock() {
+        active_.enter(before_.phase, activation_clock());
+        profile_.add(name_, before_, active_);
+        if (arrival_timing == &fallback_) arrival_timing = nullptr;
+    }
+    ArrivalBlock(const ArrivalBlock&) = delete;
+    ArrivalBlock& operator=(const ArrivalBlock&) = delete;
+};
 
 class ArrivalTick {
     ArrivalTiming* previous_ = arrival_timing;

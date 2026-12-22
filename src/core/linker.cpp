@@ -1656,6 +1656,7 @@ void Linker::index_code(const std::vector<std::string>& levels) {
 
 std::shared_ptr<const Linker::MetadataWalk> Linker::walk_metadata() const {
     if (shared_walk_) return shared_walk_;
+    ++stats_.metadata_walks;
     auto walk = std::make_shared<MetadataWalk>();
     walk->state.resize(objects_.size());
     walk->packages.resize(packages_.size());
@@ -1944,6 +1945,7 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         FieldDetach split;
         std::unordered_set<Package*> dependencies;
         if (!field_split(i, split, &dependencies, error)) return false;
+        shared_walk_.reset();
         if (profile() != GameProfile::MirrorsEdge || split.removable.count(world.world_info()))
             return detach_error(error, "expected a streamed ME sublevel: " + name);
         // An image from memory leaves with its bytes: read its receipt now.
@@ -2091,6 +2093,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     pkg->file_ = std::move(incoming->file_);
     pkg->bytes_ = std::move(incoming->bytes_);
     pkg->retained_native_exports_.merge(incoming->retained_native_exports_);
+    pkg->staged_assets_ = std::move(incoming->staged_assets_);
     pkg->source_path_ = incoming->source_path_;
     pkg->source_version_ = incoming->source_version_;
     pkg->io_error_.clear();
@@ -2172,6 +2175,13 @@ void Linker::stop_indexing(const Object* cause) {
     if (collector_ == Collector::Check) report_missed(cause, "lifetime");
 }
 
+void Linker::stop_listing_actors(const Object* cause) {
+    if (unlisted_actors_) return;
+    unlisted_actors_ = true;
+    error("destroyed actors are searched everywhere: " + cause->path());
+    if (collector_ == Collector::Check) report_missed(cause, "part of an actor");
+}
+
 void Linker::forget_holders() {
     holders_.erase(std::remove_if(holders_.begin(), holders_.end(),
         [](const Object* o) { return (o->lifetime & kLeft) != 0; }), holders_.end());
@@ -2229,7 +2239,7 @@ bool Linker::holds_departing(Object* o) {
     bool holds = false;
     ReferenceCleaner::Visitor look = [&](Object* target) { holds |= can_outlive(o, target); };
     for (Object* ref : {o->outer, o->archetype})
-        if (ref && !leaves_with(o, ref)) look(ref);
+        if (ref) holds |= outlives_link(o, ref);
     holder_layouts_.visit(o->cls, o->props, look);
     if (!has_script(o)) return holds;
     auto* s = static_cast<Struct*>(o);
@@ -2294,7 +2304,7 @@ bool Linker::clear_left(Object* o) {
     for (Object** ref : {&o->outer, &o->archetype}) {
         if (!*ref) continue;
         if ((*ref)->lifetime & kLeft) *ref = nullptr;
-        else holds |= can_outlive(o, *ref) && !leaves_with(o, *ref);
+        else holds |= outlives_link(o, *ref);
     }
     if (has_script(o)) holds |= clear_scripts(static_cast<Struct*>(o));
     return holds;
@@ -2480,10 +2490,10 @@ void Linker::clear_departed(const std::vector<std::string>& names, const std::un
         for (Object*& o : links_[retain->link_slot_].exports)
             if (o && (o->lifetime & kLeft)) o = nullptr;
     for (auto& l : links_) {
-        // The metadata roots share the lifetime of the objects they name.
+        // Its constant or default was cleared above.
         auto& named = l.code.objects;
         named.erase(std::remove_if(named.begin(), named.end(),
-            [](Object* o) { return o->lifetime & kLeft; }), named.end());
+            [](const Object* o) { return (o->lifetime & kLeft) != 0; }), named.end());
         bool affected = !indexed;
         for (size_t n = 0; n < names.size(); ++n) {
             if (at[n] == SIZE_MAX) continue;

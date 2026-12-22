@@ -41,6 +41,7 @@ public:
     void abort_for(Object* actor);
     void remove_actor(Object* actor);
     void remove_level(const std::unordered_set<Object*>& removed);
+    void visit_objects(const std::function<void(Object*)>& visit) const;
 
     // Engine.SeqAct_Interp natives.
     void checkpoint_capture(Object* op, CheckpointWriter& w) const;

@@ -132,6 +132,15 @@ public:
     bool destroy(Object* actor);
     std::unordered_set<Object*> detach_level_objects(const std::unordered_set<Object*>& exports);
     void remove_level(const std::unordered_set<Object*>& removed);
+    // The collection of the original for destroyed actors: each reference to
+    // one becomes None, then it is freed with the objects it owns. An actor
+    // stays while one of its parts, or native code, is still in use. Reads
+    // the whole object graph: call it where the game stands still, never
+    // inside script. `used` lists what the caller's own code points to.
+    struct DeadActors { size_t actors = 0, objects = 0, kept = 0, cleared = 0; };
+    // Sees each use that keeps an actor. `from` is null for native code.
+    using DeadHolder = std::function<void(const Object* from, const Object* to)>;
+    DeadActors collect_dead_actors(const std::vector<Object*>& used = {}, const DeadHolder& holder = {});
     bool is_live(const Object* actor) const;
     // Read-only visibility/lifetime for render observers. A script-disabled
     // actor or a visible dying pawn can still be drawn.

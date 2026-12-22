@@ -3557,6 +3557,11 @@ void prepare_breakable_mesh_bounds(Object* actor) {
     collision_static_mesh_bounds(mesh, center, extent);
 }
 
+bool has_native_collision_inputs(const Object* o) {
+    return class_named(o, "AliceBlockPuzzleBoard") || class_named(o, "GameBreakableActor") ||
+           class_named(o, "Terrain");
+}
+
 void prepare_puzzle_board_bounds(Object* actor) {
     if (!actor || !actor->props || !class_named(actor, "AliceBlockPuzzleBoard") ||
         (actor->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) return;

@@ -30,7 +30,9 @@ namespace amr {
 namespace {
 size_t collision_read(void* data, size_t size, size_t count, FILE* file) {
     ArrivalZone read(ArrivalPhase::Read);
-    return std::fread(data, size, count, file);
+    const auto got = std::fread(data, size, count, file);
+    arrival_read(size * got);
+    return got;
 }
 
 uint64_t wall_us() {
@@ -202,6 +204,23 @@ void LevelCollisionSourceHashes::open_me_zones(const std::vector<std::string>& d
         open_receipt(receipt_dir + "/alc3.receipt", read_pack_stamp(receipt_dir + "/plain/me-boot.id"));
 }
 
+void PrivateCollision::sample_source(const Package& package) {
+    path = package.source_path();
+    const auto& original = package.source_version();
+    uint64_t bytes = 0;
+    FileVersion before{};
+    if (original == FileVersion{} || !file_version(path, before) || before != original ||
+        !fingerprint(path, original[0], sample, bytes) || !file_version(path, version) || version != before)
+        sample.clear();
+}
+
+void LevelCollisionSourceHashes::remember_sample(const std::string& path, const Version& version,
+                                                 const std::string& sample) {
+    if (sample.empty()) return;
+    auto match = samples_.find(sample);
+    if (match != samples_.end()) entries_[sha_text(path)] = {version, match->second, false, true};
+}
+
 bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, Sha256Digest* digest,
                                       LevelCollisionIdentity::Cost& cost, bool config, bool allow_pipeline) {
     auto& io = config ? cost.config_io_us : cost.package_io_us;
@@ -248,7 +267,9 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
     auto snapshot=[&](FileVersion& v){return sceIoGetstatByFd(fd,&info)>=0 && version_of(info,v);};
     auto read=[&](uint8_t* b, size_t n){
         ArrivalZone io_read(ArrivalPhase::Read);
-        return int64_t(sceIoRead(fd,b,n));
+        const auto count = sceIoRead(fd,b,n);
+        if (count > 0) arrival_read(size_t(count));
+        return int64_t(count);
     };
 #else
     auto* file=std::fopen(path.c_str(),"rb");
@@ -553,6 +574,42 @@ bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key) 
             return false;
     }
     return true;
+}
+
+bool PrivateCollision::prepare(const std::string& file, size_t& budget) {
+    std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(file.c_str(), "rb"), std::fclose);
+    uint8_t h[header_size];
+    if (!f || collision_read(h, 1, sizeof h, f.get()) != sizeof h || std::memcmp(h, "ALC3", 4) ||
+        !alc3::valid_version(3, u32(h + 4))) return false;
+    const auto bytes = u32(h + 8), keys = u32(h + 12);
+    const auto resident = uint64_t(bytes) + uint64_t(u32(h + 24))*CollisionGeometry::native_group_size();
+    const auto scratch = uint64_t(u32(h + 136))*4 + (uint64_t(u32(h + 20))+7)/8 + 8192;
+    if (!keys || keys > 2*1024*1024 || sizeof h + keys > bytes ||
+        resident + scratch + 2*keys + 65536 > budget) return false;
+    const size_t capacity = size_t(resident) + alignof(std::max_align_t);
+    auto data = std::make_unique<uint8_t[]>(capacity);
+    std::memcpy(data.get(), h, sizeof h);
+    for (size_t i = sizeof h; i < bytes;) {
+        const auto n = std::min<size_t>(bytes - i, 64*1024);
+        if (collision_read(data.get() + i, 1, n, f.get()) != n) return false;
+        i += n;
+    }
+    if (std::fgetc(f.get()) != EOF || std::ferror(f.get())) return false;
+    key.assign(data.get() + sizeof h, data.get() + sizeof h + keys);
+    auto image = std::make_unique<CollisionGeometry>();
+    std::string error;
+    if (!image->prepare_level_cooked(file, key, &error, nullptr, std::move(data), bytes, capacity, 3))
+        return false;
+    budget -= capacity + keys + 65536;
+    geometry = std::move(image);
+    return true;
+}
+
+std::unique_ptr<CollisionGeometry> PrivateCollision::bind(Linker& lk, const LevelCollisionIdentity& id) {
+    auto image = std::move(geometry);
+    if (!image || key != id.key || !image->bind_level_cooked(lk, id.sources, nullptr)) return {};
+    bound = true;
+    return image;
 }
 
 bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,

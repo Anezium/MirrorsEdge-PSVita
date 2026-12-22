@@ -38,6 +38,7 @@ public:
     void open_me_sources(const std::string& directory, const std::string& pack);
     void open_me_zones(const std::vector<std::string>& directories, const std::string& pack);
     bool open_samples(const std::string& path);
+    void remember_sample(const std::string& path, const Version& version, const std::string& sample);
     static bool append_sample(const std::string& index, const std::string& path,
                               const Sha256Digest& full);
 private:
@@ -50,6 +51,20 @@ private:
 // Disambiguate staged variants without allocating a second collision image.
 // The selected file must still pass load_level_cooked's complete validation.
 bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key);
+
+// A validated disk image with no pointers into a live world. Only a fresh
+// identity from the admitted package can authorize binding its object indices.
+struct PrivateCollision {
+    std::vector<uint8_t> key;
+    std::unique_ptr<CollisionGeometry> geometry;
+    std::unique_ptr<PrivateCollision> volumes;
+    std::string path, sample;
+    FileVersion version{};
+    void sample_source(const Package& package);
+    bool bound = false;
+    bool prepare(const std::string& file, size_t& budget);
+    std::unique_ptr<CollisionGeometry> bind(Linker& lk, const LevelCollisionIdentity& id);
+};
 
 // Optional exact field roots for a campaign exchange. Geometry references
 // reached from the target remain mandatory even outside this view.

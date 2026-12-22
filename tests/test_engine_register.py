@@ -143,6 +143,17 @@ class EngineRegister(unittest.TestCase):
                 self.commit("Rename\n\nRegister: none, only a name changes", {path: "named"})
                 self.assert_green("--check", before)
 
+    def test_an_entry_can_name_an_earlier_commit(self):
+        self.entry()
+        self.assert_green()
+        start = self.commit("Register", {})
+        late = self.commit("Silent change", {"src/core/door.cpp": "2"})
+        self.assert_red("Silent change", "--check", start)
+        self.entry(commits=late[:8])
+        self.assert_green()
+        self.commit("Register: name it", {})
+        self.assert_green("--check", start)
+
     def test_engine_commit_with_its_entry_is_green_and_the_index_alone_is_not(self):
         self.entry()
         self.assert_green()

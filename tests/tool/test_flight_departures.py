@@ -37,11 +37,59 @@ class FlightDepartures(unittest.TestCase):
                 self.assertEqual(rows[-1]["checkpoint"], "Office_AfterCS")
                 clear = re.findall(r"^stream slice f(\d+) (\S+) clear ", result.stderr, re.M)
                 gc = re.findall(r"^unload GC f(\d+) packages=1 removed=(\d+) ", result.stderr, re.M)
+                owners = re.findall(r"^stream owner f(\d+) (\S+) departure .*longest=\S+ longest_us=\d+ read_us=\d+ ", result.stderr, re.M)
+                self.assertEqual(owners, clear)
+                arrivals = re.findall(r"^stream owner f(\d+) (\S+) arrival ", result.stderr, re.M)
+                self.assertEqual(arrivals, re.findall(r"^stream slice f(\d+) (\S+) publication ", result.stderr, re.M))
+                self.assertTrue(arrivals)
+                reads = re.findall(r"^stream owner f\d+ (\S+) arrival reads=(\d+) bytes=(\d+) ", result.stderr, re.M)
+                self.assertEqual(reads, [(name, "0", "0") for _, name in arrivals])
+                bound = re.findall(r"^stream collision (\S+) bound$", result.stderr, re.M)
+                self.assertEqual(bound, [name for _, name in arrivals])
                 self.assertEqual(len(clear), 7)
                 self.assertEqual([frame for frame, _ in clear], [frame for frame, _ in gc])
                 return rows, clear, gc
 
             self.assertEqual(run("full"), run("indexed"))
+
+    def test_prepared_level_survives_eight_clears(self):
+        with tempfile.TemporaryDirectory() as root:
+            stage = Path(root) / "sp01b"
+            original = Path(os.environ["ME_FLIGHT_STAGE"]).resolve()
+            (stage / "E0").mkdir(parents=True)
+            for path in original.iterdir():
+                if path.name != "E0":
+                    (stage / path.name).symlink_to(path, target_is_directory=path.is_dir())
+            for path in (original / "E0").iterdir():
+                if path.name != "stream-ahead.txt":
+                    (stage / "E0" / path.name).symlink_to(path, target_is_directory=path.is_dir())
+            (stage / "E0/stream-ahead.txt").write_text("Escape_Off-R1_Spt Escape_R1\n", encoding="utf-8")
+            source = Path(__file__).resolve().parents[2] / "tools/routes/flight.route"
+            sys.path.insert(0, str(source.parents[1]))
+            from flight_stream_route import trial
+            prefix, marker, _ = trial(source.read_text(encoding="utf-8")).partition("check Chase 12\n")
+            self.assertTrue(marker)
+            route = Path(root) / "office.route"
+            route.write_text(prefix + marker, encoding="utf-8")
+            env = dict(os.environ, ME_GC="indexed", AMR_STREAM_UNITS="8192", AMR_TRACE_ARRIVALS="1",
+                       ME_STREAM_WATCH=str(source.with_suffix(".watch")))
+            result = subprocess.run([env["ME_PLAYER_EXE"], env["ME_SP01_DATA"], stage, route,
+                                     Path(root) / "office.tsv"], env=env, capture_output=True,
+                                    text=True, timeout=180)
+            log = result.stderr
+            self.assertEqual(result.returncode, 0, log[-500:])
+            milestones = re.findall(r"^stream ahead f(\d+) Escape_R1 (\S+)", log, re.M)
+            self.assertEqual([x[1] for x in milestones], ["begin", "ready", "admitted"])
+            start, ready, demand = [int(x[0]) for x in milestones]
+            drops = [(int(f), name) for f, name in re.findall(r"^stream slice f(\d+) (\S+) clear ", log, re.M)
+                     if ready < int(f) < demand]
+            self.assertEqual(len(drops), 8)
+            self.assertEqual(drops[3][1], "Escape_Off_Spt")
+            self.assertIn("stream collision Escape_R1 bound", log)
+            transfer = re.findall(r"^stream slice f(\d+) Escape_R1 transfer ", log, re.M)
+            self.assertEqual(len(transfer), 1)
+            self.assertLess(start, ready)
+            self.assertLessEqual(demand, int(transfer[0]))
 
 
 if __name__ == "__main__":

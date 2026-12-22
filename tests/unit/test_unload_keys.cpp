@@ -17,6 +17,7 @@
 #endif
 
 #include "core/animtree.h"
+#include "core/async_package_loader.h"
 #include "core/level_collision.h"
 #include "core/me_sp01.h"
 #include "core/native_retention.h"
@@ -353,12 +354,29 @@ TEST(unload_keys_relink_reads_a_changed_source_only) {
     uint64_t read = 0;
     auto detach = [&]() {
         const auto before = package_disk_bytes();
+        const auto walks = lk.stats().metadata_walks;
+        Linker::SharedPreflight once(lk);
+        CHECK(lk.can_detach(name, &why));
         CHECK(lk.collect_detached_package(world, name, &why));
+        CHECK_EQ(lk.stats().metadata_walks, walks + 1);
         CHECK_EQ(package_disk_bytes(), before);
     };
-    auto relink = [&](const std::string& path) {
+    auto relink = [&](const std::string& path, bool worker = false) {
         std::vector<Object*> table;
-        auto image = Package::load_file(path, Package::Mode::kStream, &why);
+        std::unique_ptr<Package> image;
+        if (worker) {
+            // The sliced reader must preserve the open file's version through
+            // name relocation. A missing version makes detach read the UPK.
+            AsyncPackageLoader loader("", "");
+            CHECK(loader.start_bodies(name, path));
+            AsyncPackageLoader::Result read;
+            for (int i = 0; i < 1000 && !read.package; ++i) {
+                unsigned units = 512;
+                if (loader.poll_bodies(name, units, read)) break;
+            }
+            image = std::move(read.package);
+            CHECK(image && image->source_version() == pkg->source_version());
+        } else image = Package::load_file(path, Package::Mode::kStream, &why);
         const auto before = package_disk_bytes();
         const bool ok = lk.relink_detached_package(std::move(image), lk.binding_revision(), &table, &why);
         read = package_disk_bytes() - before;
@@ -377,6 +395,12 @@ TEST(unload_keys_relink_reads_a_changed_source_only) {
     };
     const bool trusted = source_dates_trusted();
     CHECK(!trusted);  // the host always compares
+    // Exercise the first departure and return before any hash was cached.
+    trust_source_dates(true);
+    detach();
+    CHECK(relink(original, true));
+    CHECK(read < size);
+    trust_source_dates(false);
     detach();
     CHECK(relink(original));
     const auto strict = read;

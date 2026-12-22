@@ -31,6 +31,7 @@
 #include "linker.h"
 #include "level_stream_gate.h"
 #include "async_package_loader.h"
+#include "arrival_timing.h"
 #include "vm.h"
 #include "checkpoint_store.h"
 
@@ -256,6 +257,8 @@ public:
     void set_arrival_hooks(ArrivalHooks hooks) { arrivals_ = std::move(hooks); }
     // Zero retains the synchronous story transaction, including checkpoint setup.
     void set_slice_units(unsigned units) { slice_units_ = units; }
+    unsigned slice_units() const { return slice_units_; }
+    void set_slice_time(unsigned microseconds) { slice_us_ = microseconds; }
     bool sliced() const { return slice_units_ && arrivals_.prepare && stock_kismet_actions_; }
     // Bind the display's chapter gate before the first live demand. A host
     // without scenery uses the same protocol with immediate display readiness.
@@ -264,7 +267,19 @@ public:
     // The display may have speculative requests in the same chapter gate.
     bool owns_display_ticket(LevelStreamGate::Ticket ticket) const;
     void set_package_files(const std::map<std::string, std::string>& files);
+    void add_collision_files(const std::string& level, AsyncPackageLoader::CollisionFiles paths) {
+        collision_files_.emplace(level, std::move(paths));
+    }
+    // A hint does not create a request, a ticket or a loaded level.
+    bool prepare_after(const std::string& visible, const std::string& target);
+    void set_preparation_units(unsigned units) { preparation_units_ = units; }
+    bool preparing() const { return bool(ahead_); }
+    bool prepared() const;
+    std::shared_ptr<PrivateCollision> take_collision(const std::string& name);
     bool visit_stream_action(bool unload, bool ready);
+    // Runs once for the levels that left together, after their collection and
+    // before the next arrival is read: the game can free what only they used.
+    void set_unloaded_hook(std::function<void()> hook) { unloaded_ = std::move(hook); }
     bool aborted() const { return aborted_; }
     bool arrivals_idle() const {
         return !slice_ && !updating_ && !draining_ && !committing_ && tickets_.empty() &&
@@ -343,6 +358,7 @@ public:
     std::vector<Coverage> coverage_at(const Vec3& point) const;
     void record_arrival(int frame, const struct ArrivalTiming& timing);
     std::vector<std::string> activation_report() const;
+    void set_owner_log(void (*log)(const char*)) { owner_log_ = log; }
     void record_publication(const std::string& detail) { package_diagnostics_.push_back(detail); }
     void print_summary() const;
     const std::vector<std::string>& log() const { return log_; }
@@ -361,21 +377,32 @@ private:
         std::unique_ptr<Package> package;
     };
     ArrivalHooks arrivals_;
-    unsigned slice_units_ = 0;
+    unsigned slice_units_ = 0, slice_us_ = 0;
     StreamVisits visits_;
     struct Slice;
-    std::unique_ptr<Slice> slice_;
+    std::unique_ptr<Slice> slice_, ahead_;
+    size_t trigger_ = size_t(-1), target_ = size_t(-1);
+    unsigned preparation_units_ = 128;
+    bool attempted_ = false;
+    void discard_preparation(const char* reason);
+    bool can_admit(const Slice& job) const;
+    void prepare_next();
+    void advance_private(Slice& job, unsigned& units, uint64_t deadline);
     LevelStreamGate host_gate_;
     LevelStreamGate* gate_ = &host_gate_;
     std::map<std::string, std::string, AsciiCaseInsensitiveLess> files_;
+    std::map<std::string, AsyncPackageLoader::CollisionFiles, AsciiCaseInsensitiveLess> collision_files_;
     std::map<size_t, LevelStreamGate::Ticket> resident_;
     void cancel_slice();
     void update_slice(std::vector<StreamingState::Action>& actions);
     void transfer_slice();
     void track_transfer(bool layouts_changed);
-    void publish_slice(unsigned remaining);
+    void publish_slice(unsigned remaining, uint64_t deadline = 0);
     void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
 
+    std::function<void()> unloaded_;
+    bool level_left_ = false;  // since unloaded_ ran last
+    void settle_departures(bool sliced);
     uint64_t arrival_revision_ = 0;
     std::vector<Ticket> tickets_;
     struct CallbackRequest {
@@ -469,6 +496,9 @@ private:
     struct ActivationSample { int frame; uint64_t us; bool work; };
     std::vector<ActivationSample> activation_us_;
     std::vector<std::string> package_diagnostics_;
+    void (*owner_log_)(const char*) = nullptr;
+    std::map<size_t, ArrivalProfile> departures_;
+    void report_owner(const char* event, size_t index, const ArrivalProfile& profile);
     uint64_t activation_work_ = 0;
     const NativeRetention* retention_ = nullptr; // Scenario owns it.
     bool release_packages_ = false;

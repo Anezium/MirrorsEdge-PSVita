@@ -1,6 +1,7 @@
 #include "core/native_thread.h"
 #include "async_package_loader.h"
 #include "package_load_context.h"
+#include "level_collision.h"
 #include "detmath.h"
 #include <atomic>
 #include <chrono>
@@ -52,7 +53,14 @@ struct AsyncPackageLoader::Impl {
     std::atomic<bool> stop{false}, published{false}, completed{false};
     bool pending = false, cancelled = false;
     std::string directory, pack_id, level, body_path;
+    CollisionFiles collision_files;
     Package::NameTransfer transfer;
+    struct MeshBatch {
+        FileVersion version{};
+        std::map<uint64_t, size_t> requests;
+        std::map<uint64_t, std::vector<uint8_t>> ranges;
+    };
+    std::unique_ptr<MeshBatch> meshes;
     size_t window, block;
     bool blobs;
     BundleConfig bundles=bundle_config();
@@ -112,6 +120,22 @@ struct AsyncPackageLoader::Impl {
         load.blob_env_read = true;
         load.pack_id = pack_id;
         load.bundles = bundles;
+        if (meshes) {
+            // No package pointer crosses this boundary. A changed or short
+            // source leaves the owner on its normal package read path.
+            load.window = 0;
+            auto file = PackageFile::open(body_path, nullptr, load);
+            if (!file || file->version() != meshes->version) return;
+            for (const auto& [offset, count] : meshes->requests) {
+                std::vector<uint8_t> bytes(count);
+                if (file->read(offset, bytes.data(), count))
+                    meshes->ranges.emplace(offset, std::move(bytes));
+            }
+            FileVersion after{};
+            if (!file_version(body_path, after) || after != meshes->version)
+                meshes->ranges.clear();
+            return;
+        }
         const auto begin = now();
         const bool bodies = !body_path.empty();
         result.package = Package::load_stream(bodies ? body_path : directory + "/" + level + ".upk",
@@ -136,6 +160,27 @@ struct AsyncPackageLoader::Impl {
         result.parse_us = result.open_us + result.tags_us - std::min(result.open_us + result.tags_us, result.read_us);
         result.bytes = load.io.disk_bytes; result.reads = load.io.reads;
         if (result.package) result.resident = result.package->memory().total() + context->names.memory().total();
+        if (result.package && !collision_files.main.empty() && result.resident < kBudget) {
+            const auto start = now();
+            auto budget = kBudget - size_t(result.resident);
+            auto collision = std::make_shared<PrivateCollision>();
+            if (collision->prepare(collision_files.main, budget)) {
+                if (!collision_files.volumes.empty()) {
+                    auto volumes = std::make_unique<PrivateCollision>();
+                    if (volumes->prepare(collision_files.volumes, budget))
+                        collision->volumes = std::move(volumes);
+                }
+                collision->sample_source(*result.package);
+                result.collision = std::move(collision);
+                result.resident = kBudget - budget;
+            }
+            result.collision_us = now() - start;
+            const auto native = now();
+            result.staged_bytes = result.package->stage_native_assets(kBudget - size_t(result.resident));
+            result.resident += result.staged_bytes;
+            result.native_bytes = load.io.disk_bytes - result.bytes;
+            result.native_us = now() - native;
+        }
     }
     void loop() {
         detmath::configure_fp();
@@ -164,31 +209,72 @@ bool AsyncPackageLoader::prefetch(const std::string& level, bool demand) {
 #endif
     return start(level, {});
 }
-bool AsyncPackageLoader::start_bodies(const std::string& level, const std::string& path) {
-    return !path.empty() && start(level, path);
+bool AsyncPackageLoader::start_bodies(const std::string& level, const std::string& path,
+                                      const CollisionFiles& collision) {
+    return !path.empty() && start(level, path, collision);
 }
-bool AsyncPackageLoader::start(const std::string& level, const std::string& path) {
-    if (impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
-        impl_->wait(); impl_->result = {}; impl_->context.reset();
-    }
+bool AsyncPackageLoader::start(const std::string& level, const std::string& path,
+                               const CollisionFiles& collision) {
+    release_cancelled();
     if (impl_->pending) { ++impl_->busy_declines; return false; }
     if (!safe(level)) return false;
     impl_->body_path = path;
+    impl_->collision_files = collision;
     impl_->transfer = {};
     impl_->result = {}; impl_->result.request_us=now(); impl_->level = level; impl_->pending = true; impl_->cancelled = false;
     impl_->completed.store(false, std::memory_order_relaxed);
     impl_->published.store(true, std::memory_order_release); impl_->wake.post(); return true;
 }
-bool AsyncPackageLoader::poll_bodies(const std::string& level, unsigned& units, Result& result) {
+bool AsyncPackageLoader::start_meshes(const Package& pkg, const std::vector<size_t>& indices, size_t budget) {
+    release_cancelled();
+    if (impl_->pending || indices.empty() || pkg.source_path().empty() ||
+        pkg.source_version() == FileVersion{} || !safe(pkg.name())) return false;
+    auto batch = std::make_unique<Impl::MeshBatch>();
+    batch->version = pkg.source_version();
+    for (auto index : indices) {
+        if (index >= pkg.exports().size()) continue;
+        const auto& ex = pkg.exports()[index];
+        if (ex.serial_offset < 0 || ex.serial_size <= 0) continue;
+        const size_t count = size_t(ex.serial_size);
+        if (count + 256 <= budget && batch->requests.emplace(ex.serial_offset, count).second)
+            budget -= count + 256;
+    }
+    if (batch->requests.empty()) return false;
+    impl_->meshes = std::move(batch);
+    return start_bodies(pkg.name(), pkg.source_path());
+}
+bool AsyncPackageLoader::poll_meshes(Package& pkg, bool speculative) {
+    Result result;
+    unsigned units = 0;
+    if (!impl_->meshes || !poll_bodies(pkg.name(), units, result, speculative)) return false;
+    auto batch = std::move(impl_->meshes);
+    if (result.error.empty() && batch->version == pkg.source_version() && !batch->ranges.empty()) {
+        if (!pkg.staged_assets_) pkg.staged_assets_ = std::make_unique<Package::StagedAssets>();
+        pkg.staged_assets_->ranges.merge(batch->ranges);
+    }
+    return true;
+}
+void AsyncPackageLoader::release_cancelled() {
+    if (impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
+        impl_->wait();
+        impl_->result = {};
+        impl_->transfer = {};
+        impl_->meshes.reset();
+        impl_->context.reset();
+    }
+}
+bool AsyncPackageLoader::poll_bodies(const std::string& level, unsigned& units, Result& result, bool speculative) {
     if (!impl_->pending || impl_->cancelled || impl_->level != level || impl_->body_path.empty()) return false;
 #ifndef __vita__
     // An unpaced simulation can otherwise spend hundreds of game ticks on
     // a few milliseconds of IO. Freeze simulated time at the read barrier.
     if (!impl_->completed.load(std::memory_order_acquire)) {
+        if (speculative) return false;
         impl_->done.wait();
         impl_->done.post();
     }
 #else
+    (void)speculative;
     if (!impl_->completed.load(std::memory_order_acquire)) return false;
 #endif
     auto& prepared = impl_->result;
@@ -202,7 +288,7 @@ bool AsyncPackageLoader::poll_bodies(const std::string& level, unsigned& units, 
 AsyncPackageLoader::Result AsyncPackageLoader::take(const std::string& level) {
     const uint64_t begin = now();
     if (impl_->pending && (impl_->level != level || impl_->cancelled || !impl_->body_path.empty())) {
-        impl_->wait(); impl_->result = {}; impl_->context.reset();
+        impl_->wait(); impl_->result = {}; impl_->context.reset(); impl_->meshes.reset();
     }
     if (!impl_->pending && !prefetch(level, true)) { Result r; r.error = "unsafe package name"; return r; }
     impl_->wait(); Result result = std::move(impl_->result); result.take_us=begin; result.overlap_us=begin > result.start_us ? std::min(begin,result.finish_us)-result.start_us : 0; result.busy_declines=impl_->busy_declines; impl_->busy_declines=0; result.wait_us = now() - begin;

@@ -101,6 +101,7 @@ struct LinkStats {
     int imports = 0;
     int imports_unresolved = 0;
     int imports_synthesized = 0;   // native-only engine objects given placeholders
+    mutable uint32_t metadata_walks = 0;
     int fields_parsed = 0;
     int fields_failed = 0;         // body did not parse or did not end at SerialSize
     int functions = 0;
@@ -268,6 +269,11 @@ public:
     void defer_reclaim(bool on) { defer_reclaim_ = on; }
     size_t departed_objects() const { return departed_.size(); }
     size_t holders() const { return holders_.size(); }
+    // The list also has every reference to a destroyed actor (kMayDie).
+    bool lists_dead_actors() const { return tracks_ && !unlisted_actors_ && collector_ != Collector::Full; }
+    template<class Fn> void for_each_holder(Fn&& fn) const { for (Object* o : holders_) fn(o); }
+    // Collector::Check: `owner` refers to a destroyed actor and is not listed.
+    void report_unlisted(const Object* owner) { report_missed(owner, "destroyed actor"); }
     // References that no store reported, found by Collector::Check.
     size_t missed_references() const { return missed_; }
     // Walks everything and counts the holders missing from the list.
@@ -276,7 +282,8 @@ public:
     // others names is then read once, not at each preflight and detach.
     void index_code(const std::vector<std::string>& levels);
     // While one lives, preflights share one walk of the metadata. Only for a
-    // stretch that runs no script and drops nothing.
+    // stretch that runs no script. A final detach consumes the walk before
+    // touching world objects or notifying listeners.
     class SharedPreflight {
     public:
         explicit SharedPreflight(Linker& lk) : lk_(lk) { ++lk_.shared_preflights_; }
@@ -420,9 +427,12 @@ private:
     void report_missed(const Object* owner, const char* what);
     // For what the list cannot describe. Later drops walk everything.
     void stop_indexing(const Object* cause);
-    // A VM object goes with its outer, an actor with its archetype too.
-    bool leaves_with(const Object* o, const Object* ref) const {
-        return !o->id && (ref == o->outer || (ref == o->archetype && o->is_a(actor_class_)));
+    void stop_listing_actors(const Object* cause);
+    // A VM object goes with its outer, an actor with its archetype too. When
+    // the archetype is an actor that dies, its copies live on.
+    bool outlives_link(const Object* o, const Object* ref) const {
+        const bool with = !o->id && (ref == o->outer || (ref == o->archetype && o->is_a(actor_class_)));
+        return with ? can_outlive_actor(o, ref) : can_outlive(o, ref);
     }
     void require_exact() const;
     bool uses_index() const { return tracks_ && !unindexed_ && collector_ != Collector::Full; }
@@ -432,6 +442,7 @@ private:
     Collector collector_;
     bool tracks_ = false;
     bool unindexed_ = false;       // something the list cannot describe: walk instead
+    bool unlisted_actors_ = false; // the same for destroyed actors
     bool indexed_drop_ = false;    // set by Vm::unload_objects for the clear that follows
     size_t dropped_slots_ = 0;     // linker objects in that drop
     bool defer_reclaim_ = false;

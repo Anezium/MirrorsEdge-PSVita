@@ -466,8 +466,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 log_line(log, "stream open failed: %s", renderer.error());
                 return 1;
             }
+            options.me_sp01->story().streaming->set_owner_log(log);
             if (options.me_sp01->story().streaming->sliced())
-                options.me_sp01->story().streaming->set_slice_units(budget.units);
+                options.me_sp01->story().streaming->set_slice_time(budget.target_us);
             if (!publish_levels(1, now_us()) ||
                 !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
             if (options.restore_started) log_line(log, "stream_restore_wait_ms=%.3f",
@@ -742,10 +743,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 const bool busy = !story.streaming->arrivals_idle();
                 if (work >= 1000 || busy)
                     stream_work.push_back({unsigned(frames+1), unsigned(story.scene.world.frame()),
-                                           unsigned(simulated-tick), work, budget.target_us, budget.units});
+                                           unsigned(simulated-tick), work, budget.target_us, story.streaming->slice_units()});
                 if (!paused && story.streaming->sliced()) {
-                    budget.sample(unsigned(simulated-tick), work, busy);
-                    story.streaming->set_slice_units(budget.units);
+                    budget.sample(unsigned(simulated-tick), work);
+                    story.streaming->set_slice_time(budget.target_us);
+                    story.streaming->set_preparation_units(simulated - tick > 40000 ? 0 : 128);
                 }
                 if (!publish_levels(frames + 1, tick)) return 1;
             }

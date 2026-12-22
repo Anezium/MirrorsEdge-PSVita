@@ -2,13 +2,17 @@
 #include "package.h"
 
 namespace amr {
+struct PrivateCollision;
 // One private package arena in flight. This worker has no World/VM/Linker or
 // game NameTable handle. The owner relocates local names after acquiring it.
 class AsyncPackageLoader {
 public:
     static constexpr size_t kBudget = 32u * 1024u * 1024u;
+    struct CollisionFiles { std::string main, volumes; };
     struct Result {
         std::unique_ptr<Package> package;
+        std::shared_ptr<PrivateCollision> collision;
+        uint64_t collision_us = 0, native_us = 0, native_bytes = 0, staged_bytes = 0;
         std::string error;
         uint64_t request_us=0, start_us=0, finish_us=0, take_us=0, idle_us=0, overlap_us=0, busy_declines=0;
         uint64_t open_us = 0, tags_us = 0, wait_us = 0, relocate_us = 0;
@@ -21,11 +25,16 @@ public:
     Result take(const std::string& level);
     // The path comes from the owner's staged manifest. Read and decompress
     // bodies, including fields, without interpreting a class on this thread.
-    bool start_bodies(const std::string& level, const std::string& path);
-    bool poll_bodies(const std::string& level, unsigned& units, Result& result);
+    bool start_bodies(const std::string& level, const std::string& path,
+                      const CollisionFiles& collision = {});
+    bool poll_bodies(const std::string& level, unsigned& units, Result& result, bool speculative = false);
+    // Follow-up reads after private instancing has resolved component references.
+    bool start_meshes(const Package& package, const std::vector<size_t>& indices, size_t budget);
+    bool poll_meshes(Package& package, bool speculative);
+    void release_cancelled();
     void cancel(const std::string& level);
 private:
-    bool start(const std::string& level, const std::string& path);
+    bool start(const std::string& level, const std::string& path, const CollisionFiles& collision = {});
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

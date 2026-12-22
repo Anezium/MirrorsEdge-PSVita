@@ -2,8 +2,10 @@
 
 #include <functional>
 #include <iosfwd>
+#include <map>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -33,7 +35,11 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
           const Levels& levels, const std::string& language);
 // After instancing and before the owner packages release their native bodies.
 // An empty package list selects the initial linked world.
-void retain_story_animations(Linker& lk, const Levels& packages);
+struct StoryTemplates {
+    std::map<std::string, std::vector<size_t>> exports;
+    std::map<std::string, std::string> paths;
+};
+void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates* cache = nullptr);
 Object* checkpoint(World& world, const std::string& name);
 bool is_pt2_checkpoint(const std::string& name);
 Levels restore_levels(World& world, Object* start);
@@ -88,6 +94,7 @@ private:
     std::string root_;
     Levels zone_roots_;
     LevelCollisionSourceHashes hashes_;
+    StoryTemplates templates_;
     StoryState state_;
     std::unique_ptr<MeMatineeCast> matinee_cast_;
     // Rollback owns only rows attached by the current arrival hooks.
@@ -120,8 +127,11 @@ private:
     std::string blocking_action_;
     Levels respawn_levels_;  // a respawn waits for them
     bool hold_for_levels(float dt);
+    bool reloading_scripts_ = false;
+    std::unordered_set<std::string> left_;  // packages of the levels that left
     void tutorial_action(Object* op, int input);
     void stream_changed(const StreamingEvent& change);
+    void levels_left();
     void publish_level(const std::string& name);
     void prepare_arrivals(const Levels& levels);
     void select_checkpoint(Object* start);

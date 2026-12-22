@@ -250,12 +250,12 @@ claimed pool bytes and heap use. At exit stream_tick lists busy ticks with the w
 whole simulation time and streaming time. Match them to stream slice rows for the records
 processed per phase. A phase nested in a larger timer must not be added again.
 
-The trial uses the positive setting to enable slicing. The initial allowance of 512
-records is independent of the renderer's video memory limit. The console targets the remainder of
-33.333 ms after the preceding tick's non-streaming work and a 3 ms reserve, clamped to 1 to
-18 ms. It converts the target to 512 through 8192 records using measured streaming time.
-Empty polls do not train the estimate. The allowance can double in one tick. This is a soft
-target. A transfer, field link, collision build or actor startup can still run over it. Host
+The positive integer in stream-units.txt caps records per private tick. The console
+also checks the clock every 32 records, every eight during instancing, and between
+publication steps. The time target is the remainder of 33.333 ms after the preceding
+tick's non-streaming work and a 3 ms reserve, clamped to 1 to 18 ms. No minimum
+record count overrides the deadline. The transfer, field link, collision bind and
+actor startup are indivisible and can still exceed either limit. Host
 replays use a fixed allowance for repeatability. The QA file flight.watch identifies the lift
 ride, the two Kismet switch impulses, door opening and Office exit. stream_door reports time
 at the landing until the open action, including authored delays. stream_exit_ready ends on
@@ -275,4 +275,56 @@ stream_memory before pools and after each publication, stream_pool rounded bytes
 placement, stream_publish wait_ms and stream_restore_wait_ms. Each stream_shown reports the
 longest interval between successful display callbacks since the previous publication through the
 first shown frame of this one. Check the frame IDs and reject runs with presentation errors or drops.
+
+The valve class default names an inherited component even before the first
+interaction streams in. Retain its mesh and animation sets before releasing
+TdGame. The campaign test decodes the clip after the source package closes.
+
+The worker also stages animation tails, skeletal meshes, brush models and the
+start of the native actor array. It compresses one candidate at a time in its
+private name context. Only the live template and sequence selection can retain
+a candidate. Publication discards the rest. The session caches template export
+indices by package and normalized paths by string, and checks current values
+on each selection. Collision samples warm only the matching version of a file
+in a cook with the portable sample index enabled.
+
+An optional `E0/stream-ahead.txt` with `Escape_Off-R1_Spt Escape_R1`
+starts one private read after the connector becomes visible. Remove the file
+to disable it. Preparation spends at most 128 records in an idle tick, and
+pauses after a tick above 40 ms. A hint has no display ticket or level request.
+Private names can be interned, but objects, collision, actor lists and script
+registrations stay outside the world. Checkpoint restore discards the hint.
+
+Only a complete image without code, class defaults or departing providers
+can survive an intervening clear. At demand the owner checks the copied
+external templates, resolves imports again if the linker changed, and assigns
+current free slots. A miss takes the ordinary route. The authored request and
+visibility visits still control admission. The Flight departure test exercises
+all eight Office clears between readiness and the first transfer.
+
+Once private component references resolve, the reader gets the offsets and
+sizes of local mover and breakable meshes. The second batch shares the
+32 MiB allowance. It checks the source version and reads no live objects.
+The normal material and collision parsers still run after admission, using
+the original package for any missing range. A cancelled read owns its bytes
+until the worker finishes.
+
+The body reader uses its remaining 32 MiB allowance for the first staged ALC3
+and its volume image when present. It validates the bytes without a live linker.
+At admission the game recomputes the identity and binds group indices only on
+an exact key match. Missing images, budget misses and different field roots
+use the usual checked load. The worker reports its separate collision time.
+
+Each sliced publication and clear emits one `stream owner` line. Exclusive
+microseconds exclude intervening ticks and worker time. Reads and bytes cover
+package and collision payload reads on the game thread. The longest block is
+one owner call, including its nested reads. A private block uses the name of
+its first phase. The hide, safety checks and clear share one departure total.
+
+A sliced script departure checks its references again after the hide tick. The clear
+shares that second metadata walk with the collector until the first world mutation.
+A class default can acquire a reference between ticks without changing the linker
+revision. The loader keeps the open package's file version through name relocation
+so a file-backed departure needs no whole-package read.
+
 A callback interval below 100 ms is a target. Game thread arrival and departure work can still block.

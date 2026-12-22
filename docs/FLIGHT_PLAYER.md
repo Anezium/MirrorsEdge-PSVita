@@ -188,11 +188,12 @@ python3 tools/deploy/install.py "$Q" verify
 
 Launch MEDG00001. Look for `Flight route active` in boot.log, then
 `Flight route passed` or `Flight route failed`. Read back
-`ux0:data/me/flight.tsv`, `flight-Start.ppm`, `flight-Office.ppm` and the
-other checkpoint captures, plus the normal frame-probe file. Screenshots are
-960 by 544 RGB PPM files from the displayed buffer. Their synchronous I/O is
-included in measured frame gaps. Retain the table even on failure. Reinstall
-the ordinary release for normal play.
+`ux0:data/me/flight.tsv` and the normal frame-probe file. Retain the table
+even on failure. Timed runs leave existing pictures untouched. For a separate
+visual check, create `ux0:data/me/flight-pictures.flag` before launch to
+write one 960 by 544 RGB PPM per checkpoint, including `flight-Start.ppm`
+and `flight-Office.ppm`. Remove the flag before measuring frame gaps.
+Reinstall the ordinary release for normal play.
 
 ## Interpreting a row
 

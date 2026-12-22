@@ -1267,7 +1267,13 @@ void Sp01VitaSession::prepare_chapter_content() {
         for (const auto& level : zone) files.emplace(level, dir + "/plain/" + level + ".upk");
     }
     story_->prepare(levels_, zone_root(0), std::move(staged));
-    if (story_->streaming->sliced()) story_->streaming->set_package_files(files);
+    if (story_->streaming->sliced()) {
+        auto& stream = *story_->streaming;
+        stream.set_package_files(files);
+        std::ifstream hints(zone_root(0) + "/stream-ahead.txt");
+        std::string trigger, target;
+        if (hints >> trigger >> target) stream.prepare_after(trigger, target);
+    }
     story_->streaming->set_loader([files = std::move(files), spec = chapter_, root = runtime_.data_root](
             const std::string& requested, std::string* error) {
         if (const auto* disk = spec->sublevel(requested)) {

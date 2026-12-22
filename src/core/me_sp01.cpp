@@ -980,14 +980,19 @@ struct PreparedCollision {
 PreparedCollision read_collision(const campaign::ChapterSpec& chapter,
                                   MeWorld& scene, LevelCollisionSourceHashes& hashes,
                                   const std::string& level, const std::string& directory,
-                                  const Levels& zones, const LevelCollisionProviders* providers = nullptr) {
+                                  const Levels& zones, const LevelCollisionProviders* providers = nullptr,
+                                  std::shared_ptr<PrivateCollision> ahead = {}) {
     auto& lk = scene.world.linker();
     LevelCollisionIdentity id;
     std::string why;
     // Overlap cold source reads with SHA-256. Receipt hits need no worker.
+    if (ahead) hashes.remember_sample(ahead->path, ahead->version, ahead->sample);
     if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3, true, providers))
         throw std::runtime_error(level + ": " + why);
-    auto load = [&](const char* suffix) {
+    auto load = [&](const char* suffix, PrivateCollision* prepared) {
+        if (prepared) {
+            if (auto bound = prepared->bind(lk, id)) return bound;
+        }
         auto image = std::make_unique<CollisionGeometry>();
         std::string file = directory + "/" + level + suffix;
         if (!zones.empty()) {
@@ -1006,10 +1011,10 @@ PreparedCollision read_collision(const campaign::ChapterSpec& chapter,
             throw std::runtime_error(file + ": " + why);
         return image;
     };
-    PreparedCollision result{level, load(".alc"), nullptr, id.cost};
+    PreparedCollision result{level, load(".alc", ahead.get()), nullptr, id.cost};
     if (contains(chapter.volume_levels, level)) {
         me_volume_key(id.key);
-        result.volumes = load(".volumes.alc");
+        result.volumes = load(".volumes.alc", ahead ? ahead->volumes.get() : nullptr);
     }
     return result;
 }
@@ -1024,7 +1029,9 @@ LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapte
 }
 }  // namespace
 
-void retain_story_animations(Linker& lk, const Levels& packages) {
+void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates* cache) {
+    StoryTemplates scratch;
+    auto& templates = cache ? *cache : scratch;
     const auto* anim_set = lk.find_class("Engine.AnimSet");
     const auto* skel_mesh = lk.find_class("Engine.SkeletalMesh");
     const auto* bot = lk.find_class("TdGame.TdBotPawn");
@@ -1037,19 +1044,36 @@ void retain_story_animations(Linker& lk, const Levels& packages) {
     const auto* add = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets");
     std::set<Object*> sets, meshes, components;
     std::vector<Object*> roots, assets;
-    std::set<std::string> template_paths;
+    std::set<std::string_view> template_paths;
     if (ai) {
         auto record_path = [&](const std::string& path) {
-            if (!path.empty()) template_paths.insert(NameTable::lower(path));
+            if (path.empty()) return;
+            auto [entry, fresh] = templates.paths.try_emplace(path);
+            if (fresh) entry->second = NameTable::lower(path);
+            template_paths.insert(entry->second);
         };
         // AITemplate CDOs reside in startup TdGame, while referenced bot meshes
         // and boss/cop AnimSets frequently arrive later as forced exports inside
         // streamed sublevels. Collect every template path across all loaded
         // packages first, then match directly against arriving exports.
         for (size_t i = 0; i < lk.packages().size(); ++i) {
-            if (lk.package_detached(lk.packages()[i]->name())) continue;
-            for (auto* o : lk.package_exports(i)) {
-                if (!o || !o->props || !o->cls || o->kind != ObjKind::Object || !o->is_a(ai)) continue;
+            const auto& name = lk.packages()[i]->name();
+            if (lk.package_detached(name)) continue;
+            const auto& exports = lk.package_exports(i);
+            auto [entry, fresh] = templates.exports.try_emplace(name);
+            // Keep ordinals, never pointers into a package which can leave.
+            // Rebuild on every arrival and re-read mutable template values.
+            if (fresh || packages.empty() || contains(packages, name)) {
+                entry->second.clear();
+                for (size_t j = 0; j < exports.size(); ++j) {
+                    const auto* o = exports[j];
+                    if (o && o->cls && o->kind == ObjKind::Object && o->is_a(ai))
+                        entry->second.push_back(j);
+                }
+            }
+            for (size_t j : entry->second) {
+                auto* o = exports.at(j);
+                if (!o || !o->props || !o->cls || !o->is_a(ai)) continue;
                 for (const auto* field : {"SkeletalMesh", "AdditionalSkeletalMesh", "AnimationSets",
                                           "ExtraFaithAnimationSet1p", "ExtraFaithAnimationSet3p"}) {
                     auto value = apt::property(o, field);
@@ -1088,6 +1112,10 @@ void retain_story_animations(Linker& lk, const Levels& packages) {
             collect(part, "AnimSets", keep_set);
         }
     };
+    // A later zone's TdUsed can be the first event to reference a valve.
+    // Its component inherits clips from TdGame, released at startup.
+    if (const auto* valve = lk.find_class("TdGame.TdValveSkeletalMeshActor"); valve && valve->cdo)
+        component(apt::property(valve->cdo, "SkeletalMeshComponent").object());
     auto scan = [&](Object* o) {
         if (!o || !o->props || !o->cls || o->kind != ObjKind::Object) return;
         // Script selects these by name, even in maps with no local bot class.
@@ -1211,7 +1239,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     const auto retain_start = activation_clock();
     {
         AnimationRetentionScope scope(retention);
-        retain_story_animations(lk, {});
+        retain_story_animations(lk, {}, &templates_);
     }
     // Keep the root tracks before releasing package bytes, but not the
     // zipline and beam pointers that the first input tick caches from Pt1.
@@ -1268,6 +1296,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     for (const auto& level : chapter_->sublevels)
         if (!streaming->state().find(level)) throw std::runtime_error("missing streaming level " + level);
     streaming->set_unload_groups(unload_groups());
+    streaming->set_unloaded_hook([this] { levels_left(); });
     matinee_cast_ = std::make_unique<MeMatineeCast>();
     for (const auto& level : levels)
         if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
@@ -1282,6 +1311,16 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
             units = unsigned(std::strtoul(setting, nullptr, 10));
 #endif
         streaming->set_slice_units(units);
+        // Same first candidate as read_collision, independent of the order
+        // used to select the UPK. Other field roots use the checked fallback.
+        for (size_t i = 0; units && i < zone_roots_.size(); ++i) {
+            if (zone_roots_[i].empty()) continue;
+            for (const auto& level : chapter_->zones[i]) {
+                const auto base = zone_roots_[i] + "/collision/" + level;
+                streaming->add_collision_files(level, {base + ".alc",
+                    contains(chapter_->volume_levels, level) ? base + ".volumes.alc" : std::string{}});
+            }
+        }
         streaming->set_arrival_hooks({
             [this](const Levels& batch) { prepare_arrivals(batch); },
             [this](const Levels& batch) {
@@ -1400,6 +1439,7 @@ void Session::stream_changed(const StreamingEvent& change) {
     if (!disk) throw std::runtime_error("unknown streamed story level " + change.package);
     const auto& name = *disk;
     if (!change.loaded) {
+        left_.insert(change.package);
         scene.collision.drop(name);
         scene.volumes.drop(name);
         matinee_cast_->drop(name);
@@ -1408,6 +1448,27 @@ void Session::stream_changed(const StreamingEvent& change) {
     if (scene.collision.level(name)) return;  // visibility change
     if (chapter_->id != "SP01a") throw std::logic_error("unprepared story arrival " + name);
     publish_level(name);
+}
+
+// The game already stands still for the collection of the levels that left.
+void Session::levels_left() {
+    auto& w = scene.world;
+    const auto start = activation_clock();
+    std::vector<Object*> used{input_.checkpoint_pawn()};
+    if (pt2_input_) used.push_back(pt2_input_->checkpoint_pawn());
+    const auto dead = w.collect_dead_actors(used);
+    const auto actors = activation_clock();
+    // After a death the same levels return at once, with the same sounds.
+    size_t sounds = 0;
+    if (!reloading_scripts_) {
+        for (const auto& level : streaming->state().levels())
+            if (streaming->state().wants_loaded(level.name)) left_.erase(level.package);
+        sounds = audio_release_waves(w, left_);
+    }
+    streaming->record_publication("released f" + std::to_string(w.frame()) +
+        " dead_actors=" + std::to_string(dead.actors) + " objects=" + std::to_string(dead.objects) +
+        " held=" + std::to_string(dead.kept) + " cleared=" + std::to_string(dead.cleared) + " holders=" + std::to_string(w.linker().holders()) + " actors_us=" + std::to_string(actors - start) +
+        " sound_bytes=" + std::to_string(sounds) + " sounds_us=" + std::to_string(activation_clock() - actors));
 }
 
 void Session::prepare_arrivals(const Levels& levels) {
@@ -1440,11 +1501,19 @@ void Session::prepare_arrivals(const Levels& levels) {
     std::sort(inherited.begin(), inherited.end(),
               [](const Object* a, const Object* b) { return a->id < b->id; });
     instance_me_meshes(w, inherited);
-    retain_story_animations(lk, levels);
+    retain_story_animations(lk, levels, &templates_);
     ArrivalZone collision(ArrivalPhase::Collision);
     std::vector<PreparedCollision> images;
-    for (const auto& name : levels)
-        images.push_back(read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_, &providers));
+    for (const auto& name : levels) {
+        auto prepared = streaming->take_collision(name);
+        images.push_back(read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_,
+                                        &providers, prepared));
+        if (prepared) {
+            const bool hit = prepared->bound && (!images.back().volumes ||
+                (prepared->volumes && prepared->volumes->bound));
+            streaming->record_publication("stream collision " + name + (hit ? " bound" : " fallback"));
+        }
+    }
     w.capture_volume_model_bounds(volumes);
     for (auto& image : images) {
         // Both destinations were empty at preflight. Record ownership before
@@ -1480,7 +1549,7 @@ void Session::publish_level(const std::string& name) {
     std::sort(inherited.begin(), inherited.end(),
               [](const Object* a, const Object* b) { return a->id < b->id; });
     instance_me_meshes(w, inherited);
-    retain_story_animations(lk, {name});
+    retain_story_animations(lk, {name}, &templates_);
     const auto meshes = activation_clock();
     // A script level of the start zone comes back at a respawn.
     const char* folder = contains(chapter_->zones.front(), name) ? "/zone0" : "/zone2";
@@ -1721,7 +1790,10 @@ bool Session::reload_script_levels(std::string& error) {
     if (levels.empty()) return true;
     // An exchange of zones can be under way. It goes on in slices.
     const Streaming::Only only(*streaming, levels);
-    if (!drop_levels(levels, error, true)) return false;
+    reloading_scripts_ = true;
+    const bool dropped = drop_levels(levels, error, true);
+    reloading_scripts_ = false;
+    if (!dropped) return false;
     const auto unloaded = unload.finish();
     ArrivalTick load;
     scene.world.kismet()->forget_spent_touches(levels);
