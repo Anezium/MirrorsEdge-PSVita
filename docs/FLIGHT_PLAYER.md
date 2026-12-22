@@ -224,18 +224,32 @@ Set `ME_ROUTE_DRAWS=1` on the host. The stage must include the same cooked
 characters as the console. The runner captures and skins the live cast after
 each simulation tick. It checks the same body slots that scene_app submits.
 The expected set includes each live, positive-health pawn other than the local
-player whose centre is inside the camera frustum, within the game?s NPC draw range
+player whose centre is inside the camera frustum, within the game's NPC draw range
 (`kSp01NpcDrawSq`, currently 12,000 units) and
-unobstructed by the collision world. A hidden flag or missing rig cannot
-remove an actor from that set. A pawn must have an assigned visible row, a
-nonempty mesh and a skinned pose. This tests the CPU display list. A shader,
-texture or depth failure on the GPU still needs a device capture.
+unobstructed by the collision world. Keep a row marked `hidden` when the
+actor's own `bHidden` is set. Every other pawn in that set must have an
+assigned visible row, a nonempty mesh and a skinned pose. A hidden component
+or missing rig on a visible actor still fails the check. This tests the CPU
+display list. A shader, texture or depth failure on the GPU still needs a
+device capture.
 
 The sibling `.draws.tsv` has one row per expected pawn per frame, including
 the skeletal mesh path and visibility flags. The cumulative `missing_draws`
 column in the run table is -1 without this audit. One missing row fails the
 run even when every checkpoint was reached. The route continues to collect
 later faults.
+
+On the continuous run through Avenue, the SWAT officer kept mesh 4
+while the game script put him in stasis. At tick 14227 `OnTdAIStasis`
+called `ActivateStasis`, which set `bHidden`. At tick 14307 `Stasis.EndState`
+cleared it through the same function. The camera check saw the officer at
+frames 14292 through 14300. All nine observations remain in the table.
+
+The retail recording from Elev_R1-St1 on 22 December 2026 at 20:42:07
+shows the same rule across two passes. All 259 samples of the three officers
+in `Stasis` have `bHidden=1`. For each officer the samples immediately before
+and after stasis have `bHidden=0`. The two games use different pawn numbers
+and tick rates, so compare the transitions by state.
 
 On the continuous route before the Assault template fix, the E6 officers
 735, 743 and 751 each lacked a row for 222 frames. At E8 officers 1081, 1089

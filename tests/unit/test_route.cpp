@@ -94,10 +94,17 @@ TEST(route_visible_pawn_missing_from_display_fails_run) {
         player.tick({0,0,0,0,1,false,name});
     }
     CHECK(!report.failed(player));
-    report.missing_draws = 0;
+    route::DrawAudit audit;
+    CHECK(std::string(audit.observe(false,true)) == "drawn");
+    CHECK(std::string(audit.observe(true,false)) == "hidden");
+    report.missing_draws = audit.missing;
     CHECK(!report.failed(player));
-    report.missing_draws = 1;
+    CHECK(std::string(audit.observe(false,false)) == "missing");
+    report.missing_draws = audit.missing;
     CHECK(report.failed(player));
+    CHECK_EQ(audit.checked, 3);
+    CHECK_EQ(audit.hidden, 1);
+    CHECK_EQ(audit.missing, 1);
     std::fclose(out);
 }
 

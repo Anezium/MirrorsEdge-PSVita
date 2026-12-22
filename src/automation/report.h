@@ -6,6 +6,21 @@
 #include <set>
 
 namespace route {
+// Keep hidden actors in the observations. Only a visible actor requires a draw.
+struct DrawAudit {
+    int checked = 0, hidden = 0, missing = 0;
+    const char* observe(bool actor_hidden, bool drawn) {
+        ++checked;
+        if (actor_hidden) {
+            ++hidden;
+            return "hidden";
+        }
+        if (drawn) return "drawn";
+        ++missing;
+        return "missing";
+    }
+};
+
 // One row on each transition and minute, plus a terminal row even on a timeout.
 // Unknown metrics use -1. A reference comparison must preserve that distinction.
 struct Report {

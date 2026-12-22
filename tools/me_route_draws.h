@@ -1,4 +1,5 @@
 #pragma once
+#include "automation/report.h"
 #include "core/me_trace.h"
 #include "core/particle_source.h"
 #include "core/player.h"
@@ -7,14 +8,14 @@
 
 namespace amr::vita {
 // Drive the same pose capture, row selection and skinning as scene_app.
-// Check independently of the cast filters. A missing rig, a hidden flag
-// or a full slot array must not remove the actor from the expected set.
+// Evaluate bHidden on the actor independently of the cast filters. A missing
+// rig or a full slot array must still fail the audit for a visible actor.
 class RouteDraws {
     std::ofstream out;
     std::vector<AliceDrawVertex> arms, legs;
     std::vector<std::vector<AliceDrawVertex>> buffers;
     std::vector<AliceDrawVertex*> outputs;
-    int missing = 0, checked = 0;
+    route::DrawAudit audit;
 public:
     explicit RouteDraws(const std::string& table) {
         if (!std::getenv("ME_ROUTE_DRAWS")) return;
@@ -72,19 +73,20 @@ public:
                 if (component && component->outer == a &&
                     (asset = apt::property(component,"SkeletalMesh").object())) break;
             }
-            ++checked;
-            if (!drawn) ++missing;
+            const bool hidden = w.get_bool(a,"bHidden");
+            const char* result = audit.observe(hidden,drawn);
             out << frame << '\t' << game.active_zone_index() << '\t' << names().str(a->name)
                 << '\t' << p.x << '\t' << p.y << '\t' << p.z << '\t' << slot << '\t' << mesh
-                << '\t' << serial << '\t' << w.actor_render_visible(a) << '\t' << w.get_bool(a,"bHidden")
-                << '\t' << (asset ? asset->path() : "-") << '\t' << (drawn ? "drawn" : "missing") << '\n';
+                << '\t' << serial << '\t' << w.actor_render_visible(a) << '\t' << hidden
+                << '\t' << (asset ? asset->path() : "-") << '\t' << result << '\n';
         }
     }
-    int missing_count() const { return enabled() ? missing : -1; }
+    int missing_count() const { return enabled() ? audit.missing : -1; }
     void finish() {
         if (!enabled()) return;
         out.flush();
-        std::fprintf(stderr,"draw audit pawn-frames=%d missing=%d\n",checked,missing);
+        std::fprintf(stderr,"draw audit pawn-frames=%d missing=%d hidden=%d\n",
+                     audit.checked,audit.missing,audit.hidden);
     }
 };
 } // namespace amr::vita
