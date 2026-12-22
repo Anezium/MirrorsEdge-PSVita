@@ -78,7 +78,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 16)
+## Behaviour of the original engine (`rule`, 18)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -93,6 +93,8 @@ Inside a kind, what any UE3 game can use comes first.
 | [Which actors tick, and in which order one actor does its work](rule-actor-tick-filters-and-order.md) | engine | host-proven | Input arrived one frame late, and disabled actors kept running their timers, because the steps of a tick were in the wrong order. |
 | [Which levels are loaded at the start and how volumes select them](rule-streaming-start-set.md) | engine | host-proven | Starting at the map's `PlayerStart` loads the wrong rooms, and some levels never load. |
 | [A prop held by the player uses the rotation rule of a child bone](rule-prop-child-bone-convention.md) | engine-in-game-file | host-proven | In a cinematic, the sheet of paper that the player takes was turned the wrong way in the hand. |
+| [A respawn loads the script levels again](rule-script-level-reload.md) | engine-in-game-file | host-proven | Flight, the lift after the rooftops. |
+| [A trace without the Pawns flag does not see pawns](rule-trace-pawns-flag.md) | engine-in-game-file | host-proven | Flight, the lift button. |
 | [Draw every placed animated actor, and report the ones that cannot be drawn](rule-list-every-animated-actor.md) | engine-in-game-file | host-proven | Flags, hanging sheets, strip curtains and a sheet of paper were missing on the console, and nothing said so. |
 | [Height above the floor, steps, ramps and base of a walking pawn](rule-walking-floor-and-steps.md) | engine-in-game-file | host-proven | Tests expected the pawn to stand exactly on the floor. |
 | [Step the player's fall at 60 Hz when the console draws at 30](rule-fall-steps-60hz.md) | engine-in-game-file | host-proven | At the big jump of Flight, Faith fell along the parapet without grabbing it. |

@@ -1459,7 +1459,9 @@ void Session::publish_level(const std::string& name) {
     instance_me_meshes(w, inherited);
     retain_story_animations(lk, {name});
     const auto meshes = activation_clock();
-    const auto cost = adopt_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_);
+    // A script level of the start zone comes back at a respawn.
+    const char* folder = contains(chapter_->zones.front(), name) ? "/zone0" : "/zone2";
+    const auto cost = adopt_collision(*chapter_, scene, hashes_, name, root_ + folder, zone_roots_);
     const auto collision = activation_clock();
     if (!volumes.empty()) w.capture_volume_model_bounds(volumes);
     const auto bounds = activation_clock();

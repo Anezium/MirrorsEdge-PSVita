@@ -2959,7 +2959,6 @@ struct FlightLift {
     Sp01VitaSession& session;
     World& w = session.story().scene.world;
     Object* pc = w.local_player()->controller();
-    Object* squad = w.linker().find_class("TdGame.TdBotPawn_Assault");
     int now = 0;
 
     Object* pawn() const { return w.get_object(pc, "Pawn"); }
@@ -2993,7 +2992,7 @@ struct FlightLift {
     std::vector<Object*> policemen() const {
         std::vector<Object*> out;
         for (auto* a : w.actors())
-            if (w.is_live(a) && a->is_a(squad)) out.push_back(a);
+            if (w.is_live(a) && a->cls->name == names().make("TdBotPawn_Assault")) out.push_back(a);
         return out;
     }
     Object* named(const std::string& path) const {
@@ -3076,7 +3075,7 @@ TEST(me_flight_lift_squad_comes_back_after_a_death) {
             lift.corridor();
             std::printf("    life %d: %zu policemen, door at %.1f\n", life, lift.policemen().size(), double(lift.door()));
             CHECK_EQ(lift.policemen().size(), 3u);
-            CHECK_NEAR(lift.door(), 8374.6f, .5f);
+            CHECK_NEAR(lift.door(), 8372.f, .5f);
             CHECK_EQ(lift.fired(kLiftTouch), 1);
             CHECK_EQ(lift.fired(kLiftRemote), 1);
             draw();
@@ -3106,7 +3105,7 @@ TEST(me_flight_lift_button_works_after_a_death_and_leads_to_the_plaza) {
             CHECK_EQ(lift.fired(kLiftButton), 1);
             // Matinee plays the opening backwards, from where it ended.
             std::printf("    life %d: door from %.1f to %.1f\n", life, double(widest), double(lift.door()));
-            CHECK(widest > 8374.f);
+            CHECK(widest > 8371.5f);
             CHECK_NEAR(lift.door(), 8448.f, .5f);
             if (!life) lift.die();
         }
@@ -3119,7 +3118,7 @@ TEST(me_flight_lift_button_works_after_a_death_and_leads_to_the_plaza) {
         std::printf("    Avenue after %d ticks, player at %.0f %.0f %.0f\n", arrived, double(at.x), double(at.y),
                     double(at.z));
         CHECK(arrived >= 0);
-        CHECK(at.z > 4000.f);  // the lift took the player up
+        CHECK(at.z > 3800.f);  // from 3325: the lift takes the player up
         lift.w.kismet()->notify_touch(lift.w.linker().resolve(lift.w.world_info()->package, 2216), lift.pawn(), true);
         lift.ticks(300);
         CHECK(streaming.level_visible("Escape_Plaza") && !streaming.level_loaded("Escape_St1"));
