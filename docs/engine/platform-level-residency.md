@@ -275,6 +275,14 @@ stream_memory before pools and after each publication, stream_pool rounded bytes
 placement, stream_publish wait_ms and stream_restore_wait_ms. Each stream_shown reports the
 longest interval between successful display callbacks since the previous publication through the
 first shown frame of this one. Check the frame IDs and reject runs with presentation errors or drops.
+The worker also stages animation tails, skeletal meshes, brush models and the
+start of the native actor array. It compresses one candidate at a time in its
+private name context. Only the live template and sequence selection can retain
+a candidate. Publication discards the rest. The session caches template export
+indices by package and normalized paths by string, and checks current values
+on each selection. Collision samples warm only the matching version of a file
+in a cook with the portable sample index enabled.
+
 An optional `E0/stream-ahead.txt` with `Escape_Off-R1_Spt Escape_R1`
 starts one private read after the connector becomes visible. Remove the file
 to disable it. Preparation spends at most 128 records in an idle tick, and

@@ -1114,6 +1114,7 @@ uint64_t Package::file_bytes_read() const {
 }
 
 void Package::release_bytes() {
+    discard_staged_assets();
     decltype(prepared_tags_)().swap(prepared_tags_);
     remember_bytes_read();
     std::vector<uint8_t>().swap(bytes_);
@@ -1212,9 +1213,31 @@ bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
         std::memcpy(dst, bytes_.data() + offset, n);
         return true;
     }
+    if (staged_assets_ && n) {
+        const auto& ranges = staged_assets_->ranges;
+        auto found = ranges.upper_bound(offset);
+        if (found != ranges.begin()) {
+            --found;
+            const auto start = offset - found->first;
+            if (start + n <= found->second.size()) {
+                std::memcpy(dst, found->second.data() + start, n);
+                return true;
+            }
+        }
+    }
     if (!file_) return false;
     return file_->read(offset, dst, n);
 }
+
+bool Package::promote_native_asset(size_t index) {
+    if (!staged_assets_) return false;
+    auto candidate = staged_assets_->candidates.extract(index);
+    if (!candidate) return false;
+    retained_native_exports_.insert(std::move(candidate));
+    return true;
+}
+
+void Package::discard_staged_assets() { staged_assets_.reset(); }
 
 NativeExportEncoder::~NativeExportEncoder() { ZSTD_freeCCtx(context_); }
 

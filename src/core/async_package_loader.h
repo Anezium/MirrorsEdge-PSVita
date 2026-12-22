@@ -12,7 +12,7 @@ public:
     struct Result {
         std::unique_ptr<Package> package;
         std::shared_ptr<PrivateCollision> collision;
-        uint64_t collision_us = 0;
+        uint64_t collision_us = 0, native_us = 0, native_bytes = 0, staged_bytes = 0;
         std::string error;
         uint64_t request_us=0, start_us=0, finish_us=0, take_us=0, idle_us=0, overlap_us=0, busy_declines=0;
         uint64_t open_us = 0, tags_us = 0, wait_us = 0, relocate_us = 0;

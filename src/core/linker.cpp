@@ -2093,6 +2093,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     pkg->file_ = std::move(incoming->file_);
     pkg->bytes_ = std::move(incoming->bytes_);
     pkg->retained_native_exports_.merge(incoming->retained_native_exports_);
+    pkg->staged_assets_ = std::move(incoming->staged_assets_);
     pkg->source_path_ = incoming->source_path_;
     pkg->source_version_ = incoming->source_version_;
     pkg->io_error_.clear();

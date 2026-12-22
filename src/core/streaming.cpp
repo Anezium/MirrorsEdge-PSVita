@@ -1322,6 +1322,9 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
             package_diagnostics_.push_back(format("stream worker f%d %s bytes=%llu read_us=%llu prepare_us=%llu collision_us=%llu",
                 frame_, name.c_str(), (unsigned long long)read.bytes, (unsigned long long)read.read_us,
                 (unsigned long long)read.parse_us, (unsigned long long)read.collision_us));
+            package_diagnostics_.push_back(format("stream native f%d %s read=%llu staged=%llu us=%llu",
+                frame_, name.c_str(), (unsigned long long)read.native_bytes,
+                (unsigned long long)read.staged_bytes, (unsigned long long)read.native_us));
         } else if (loader_) job.incoming = loader_(name, &why);
         if (!job.incoming || compare_package_names(job.incoming->name(), name) != 0 ||
             (retention_ && !retention_->validate(*job.incoming, why)))
@@ -1600,6 +1603,7 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
         state_.loaded(index, visible);
         write_flags(index);
         ++stats_.loaded;
+        pre.package->discard_staged_assets();
         emit(frame_, index, true, visible);
         release_arrivals();
     }

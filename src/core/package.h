@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -352,6 +353,12 @@ public:
     // Used by texture.cpp to fetch the cooked native tail and inline mip data.
     bool read_range(uint64_t offset, void* dst, size_t n) const;
 
+    // Optional reader-side copies. Only the live animation selection promotes
+    // a candidate to a retained export. Other candidates leave at publication.
+    size_t stage_native_assets(size_t budget);
+    bool promote_native_asset(size_t index);
+    void discard_staged_assets();
+
     // Keep an export's cooked bytes for first use after release_bytes().
     // A native read consumes the retained bytes.
     bool retain_native_export(size_t index, std::string* error = nullptr,
@@ -447,6 +454,11 @@ private:
         size_t omitted_prefix = 0;
     };
     mutable std::unordered_map<size_t, RetainedNativeExport> retained_native_exports_;
+    struct StagedAssets {
+        std::unordered_map<size_t, RetainedNativeExport> candidates;
+        std::map<uint64_t, std::vector<uint8_t>> ranges;
+    };
+    std::unique_ptr<StagedAssets> staged_assets_;
     Mode mode_ = Mode::kWhole;
     std::string source_path_;
     FileVersion source_version_{};

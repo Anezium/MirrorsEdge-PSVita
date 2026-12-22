@@ -986,6 +986,7 @@ PreparedCollision read_collision(const campaign::ChapterSpec& chapter,
     LevelCollisionIdentity id;
     std::string why;
     // Overlap cold source reads with SHA-256. Receipt hits need no worker.
+    if (ahead) hashes.remember_sample(ahead->path, ahead->version, ahead->sample);
     if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3, true, providers))
         throw std::runtime_error(level + ": " + why);
     auto load = [&](const char* suffix, PrivateCollision* prepared) {
@@ -1028,7 +1029,9 @@ LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapte
 }
 }  // namespace
 
-void retain_story_animations(Linker& lk, const Levels& packages) {
+void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates* cache) {
+    StoryTemplates scratch;
+    auto& templates = cache ? *cache : scratch;
     const auto* anim_set = lk.find_class("Engine.AnimSet");
     const auto* skel_mesh = lk.find_class("Engine.SkeletalMesh");
     const auto* bot = lk.find_class("TdGame.TdBotPawn");
@@ -1041,19 +1044,36 @@ void retain_story_animations(Linker& lk, const Levels& packages) {
     const auto* add = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets");
     std::set<Object*> sets, meshes, components;
     std::vector<Object*> roots, assets;
-    std::set<std::string> template_paths;
+    std::set<std::string_view> template_paths;
     if (ai) {
         auto record_path = [&](const std::string& path) {
-            if (!path.empty()) template_paths.insert(NameTable::lower(path));
+            if (path.empty()) return;
+            auto [entry, fresh] = templates.paths.try_emplace(path);
+            if (fresh) entry->second = NameTable::lower(path);
+            template_paths.insert(entry->second);
         };
         // AITemplate CDOs reside in startup TdGame, while referenced bot meshes
         // and boss/cop AnimSets frequently arrive later as forced exports inside
         // streamed sublevels. Collect every template path across all loaded
         // packages first, then match directly against arriving exports.
         for (size_t i = 0; i < lk.packages().size(); ++i) {
-            if (lk.package_detached(lk.packages()[i]->name())) continue;
-            for (auto* o : lk.package_exports(i)) {
-                if (!o || !o->props || !o->cls || o->kind != ObjKind::Object || !o->is_a(ai)) continue;
+            const auto& name = lk.packages()[i]->name();
+            if (lk.package_detached(name)) continue;
+            const auto& exports = lk.package_exports(i);
+            auto [entry, fresh] = templates.exports.try_emplace(name);
+            // Keep ordinals, never pointers into a package which can leave.
+            // Rebuild on every arrival and re-read mutable template values.
+            if (fresh || packages.empty() || contains(packages, name)) {
+                entry->second.clear();
+                for (size_t j = 0; j < exports.size(); ++j) {
+                    const auto* o = exports[j];
+                    if (o && o->cls && o->kind == ObjKind::Object && o->is_a(ai))
+                        entry->second.push_back(j);
+                }
+            }
+            for (size_t j : entry->second) {
+                auto* o = exports.at(j);
+                if (!o || !o->props || !o->cls || !o->is_a(ai)) continue;
                 for (const auto* field : {"SkeletalMesh", "AdditionalSkeletalMesh", "AnimationSets",
                                           "ExtraFaithAnimationSet1p", "ExtraFaithAnimationSet3p"}) {
                     auto value = apt::property(o, field);
@@ -1215,7 +1235,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     const auto retain_start = activation_clock();
     {
         AnimationRetentionScope scope(retention);
-        retain_story_animations(lk, {});
+        retain_story_animations(lk, {}, &templates_);
     }
     // Keep the root tracks before releasing package bytes, but not the
     // zipline and beam pointers that the first input tick caches from Pt1.
@@ -1453,7 +1473,7 @@ void Session::prepare_arrivals(const Levels& levels) {
     std::sort(inherited.begin(), inherited.end(),
               [](const Object* a, const Object* b) { return a->id < b->id; });
     instance_me_meshes(w, inherited);
-    retain_story_animations(lk, levels);
+    retain_story_animations(lk, levels, &templates_);
     ArrivalZone collision(ArrivalPhase::Collision);
     std::vector<PreparedCollision> images;
     for (const auto& name : levels) {
@@ -1501,7 +1521,7 @@ void Session::publish_level(const std::string& name) {
     std::sort(inherited.begin(), inherited.end(),
               [](const Object* a, const Object* b) { return a->id < b->id; });
     instance_me_meshes(w, inherited);
-    retain_story_animations(lk, {name});
+    retain_story_animations(lk, {name}, &templates_);
     const auto meshes = activation_clock();
     // A script level of the start zone comes back at a respawn.
     const char* folder = contains(chapter_->zones.front(), name) ? "/zone0" : "/zone2";

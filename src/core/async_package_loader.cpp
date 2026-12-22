@@ -148,10 +148,16 @@ struct AsyncPackageLoader::Impl {
                     if (volumes->prepare(collision_files.volumes, budget))
                         collision->volumes = std::move(volumes);
                 }
+                collision->sample_source(*result.package);
                 result.collision = std::move(collision);
                 result.resident = kBudget - budget;
             }
             result.collision_us = now() - start;
+            const auto native = now();
+            result.staged_bytes = result.package->stage_native_assets(kBudget - size_t(result.resident));
+            result.resident += result.staged_bytes;
+            result.native_bytes = load.io.disk_bytes - result.bytes;
+            result.native_us = now() - native;
         }
     }
     void loop() {

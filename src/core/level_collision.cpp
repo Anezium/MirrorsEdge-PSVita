@@ -204,6 +204,23 @@ void LevelCollisionSourceHashes::open_me_zones(const std::vector<std::string>& d
         open_receipt(receipt_dir + "/alc3.receipt", read_pack_stamp(receipt_dir + "/plain/me-boot.id"));
 }
 
+void PrivateCollision::sample_source(const Package& package) {
+    path = package.source_path();
+    const auto& original = package.source_version();
+    uint64_t bytes = 0;
+    FileVersion before{};
+    if (original == FileVersion{} || !file_version(path, before) || before != original ||
+        !fingerprint(path, original[0], sample, bytes) || !file_version(path, version) || version != before)
+        sample.clear();
+}
+
+void LevelCollisionSourceHashes::remember_sample(const std::string& path, const Version& version,
+                                                 const std::string& sample) {
+    if (sample.empty()) return;
+    auto match = samples_.find(sample);
+    if (match != samples_.end()) entries_[sha_text(path)] = {version, match->second, false, true};
+}
+
 bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, Sha256Digest* digest,
                                       LevelCollisionIdentity::Cost& cost, bool config, bool allow_pipeline) {
     auto& io = config ? cost.config_io_us : cost.package_io_us;
@@ -250,7 +267,9 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
     auto snapshot=[&](FileVersion& v){return sceIoGetstatByFd(fd,&info)>=0 && version_of(info,v);};
     auto read=[&](uint8_t* b, size_t n){
         ArrivalZone io_read(ArrivalPhase::Read);
-        return int64_t(sceIoRead(fd,b,n));
+        const auto count = sceIoRead(fd,b,n);
+        if (count > 0) arrival_read(size_t(count));
+        return int64_t(count);
     };
 #else
     auto* file=std::fopen(path.c_str(),"rb");

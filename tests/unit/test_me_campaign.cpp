@@ -199,10 +199,21 @@ TEST(me_campaign_aitemplate_cross_package_arrival_and_shadowing) {
 
     // Startup scan skips arriving packages; Arrival1 retains meshes, non-AS_AI
     // template sets, GroupAnimSets and SeqAct_TdAIPlayAnimation sets.
-    sp01::retain_story_animations(lk, {"Engine", "TdGame"});
+    sp01::StoryTemplates templates;
+    sp01::retain_story_animations(lk, {"Engine", "TdGame"}, &templates);
+    CHECK(!templates.paths.empty());
+    CHECK(pkg1.stage_native_assets(4*1024*1024) > 0);
+    CHECK_EQ(pkg2.stage_native_assets(32), 0u);
     CHECK_EQ(pkg1.retained_native_export_bytes(m1 - 1), 0u);
     CHECK_EQ(pkg1.retained_native_export_bytes(s1 - 1), 0u);
-    sp01::retain_story_animations(lk, {"Arrival1"});
+    AnimationRetentionTiming timed;
+    {
+        AnimationRetentionScope scope(timed);
+        sp01::retain_story_animations(lk, {"Arrival1"}, &templates);
+    }
+    CHECK_EQ(timed.reads, 0u);
+    CHECK_EQ(timed.compressions, 0u);
+    pkg1.discard_staged_assets();
     CHECK(pkg1.retained_native_export_bytes(m1 - 1) > 0);
     CHECK(pkg1.retained_native_export_bytes(h1 - 1) > 0);
     CHECK(pkg1.retained_native_export_bytes(s1 - 1) > 0);
@@ -212,7 +223,7 @@ TEST(me_campaign_aitemplate_cross_package_arrival_and_shadowing) {
     // Arrival2's forced copies are shadowed by Arrival1 in lk.find(), yet must
     // still be retained when Arrival2 is scanned so detaching Arrival1 is safe.
     CHECK_EQ(pkg2.retained_native_export_bytes(m2 - 1), 0u);
-    sp01::retain_story_animations(lk, {"Arrival2"});
+    sp01::retain_story_animations(lk, {"Arrival2"}, &templates);
     CHECK(pkg2.retained_native_export_bytes(m2 - 1) > 0);
     CHECK(pkg2.retained_native_export_bytes(h2 - 1) > 0);
     CHECK(pkg2.retained_native_export_bytes(s2 - 1) > 0);
