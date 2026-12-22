@@ -44,7 +44,7 @@ It also asks that the graphs of the levels run, with their nested sequences and 
 Flight, from the start to the Plaza, one binary with and without the rule:
 - The rows are the same until frame 8178, when a prefab fan of `Escape_R1` drew two random numbers.
 - Later rows differ. At frame 9000 there are 11 enemies and not 7, because a guard event comes earlier.
-- With the old behaviour and a random stream of its own for the prefab graphs, all 31 rows and all 3135 actions and
+- With the old behaviour and a random stream of its own for the prefab graphs, all 30 rows and all 3135 actions and
   events of the levels fall on the same frames as with the rule. So the shared random stream was the only effect.
 
 ## Gain
