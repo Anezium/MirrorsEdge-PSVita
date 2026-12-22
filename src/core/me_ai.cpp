@@ -479,6 +479,7 @@ void me_check_bot_fire(World& w, Object* bot) {
                     w.get_float(bot, "KeepFiringTime") + w.get_float(bot, "EnemyNotVisibleTimeStamp") > now;
         if (!line) {
             w.set_object(bot, "BlockingPawn", nullptr);
+            w.set_bool(bot, "bFirstShot", true);  // the next burst starts wide again
         } else {
             if (now - w.get_float(bot, "CheckedBlockingPawnTimeStamp") > .5f)
                 w.set_object(bot, "BlockingPawn", blocking_pawn(w, w.get_object(bot, "AIManager"),
