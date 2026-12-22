@@ -29,7 +29,7 @@ The synthetic template test passed with two array sizes, shared components, self
 
 ## Gain
 
-Host medians of three alternating runs, total milliseconds in unrestricted template copies per tape. Rooftop 5.90 to 5.21, E3 3.24 to 2.76, Plaza 3.07 to 2.74, move30 4.17 to 3.93 and Paper 1.32 to 1.21. Object logging was off for these timings. Vita not measured.
+Host medians of three alternating runs, total milliseconds in unrestricted template copies per tape. Rooftop 5.90 to 5.21, E3 3.24 to 2.76, Plaza 3.07 to 2.74, move30 4.17 to 3.93 and Paper 1.32 to 1.21. The improvement was about 0.1–0.7 ms over each whole tape. It cannot be credited to each spawn. Object logging was off for these timings. Vita not measured.
 
 ## Limits and reuse
 

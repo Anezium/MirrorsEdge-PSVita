@@ -33,4 +33,4 @@ Host median of seven alternating million-call loops at -O3 was 1.45 ns per disab
 
 ## Limits and reuse
 
-The fixed ring now reserves 5.25 MiB. Durations overlap and sub-microsecond calls round down. The host bench does not run the live camera. Cadence covers the whole matching log, including intervals absent from the game loop summary.
+The fixed ring now reserves 5.25 MiB. These counters are inclusive. A nested teleport contributes to destination twice. The tick timer binding lasts through the end of the loop body, so mesh loads during snapshot can appear in the tick mesh column. Do not sum the counters or subtract them from tick. Sub-microsecond calls round down. The host bench does not run the live camera. Cadence covers the whole matching log, including intervals absent from the game loop summary.

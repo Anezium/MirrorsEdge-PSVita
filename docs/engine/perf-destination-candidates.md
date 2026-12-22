@@ -3,7 +3,7 @@ title: Filter teleport contacts in snapshot order
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [142071ed, HEAD]
+commits: [142071ed, 19f576b7]
 files: [src/core/actor_collision.h, src/core/actor_collision.cpp, src/vita/me_main.cpp, tools/me_pad_bench.cpp, tests/unit/test_actor_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -27,13 +27,15 @@ The moved shape and original actor order stay fixed. After a callback recheck al
 
 ## Proof
 
-ME_CHECK_TELEPORT=1 runs the full contact test on every rejection. The randomized test compares callback order, vetoes and touch counts in 800 worlds. Rejecting box components on purpose failed 290 checks. The synthetic callback test covers movement, collision enable, destruction, spawn, old touches and an EncroachingOn veto in both modes. All five tapes matched aeb0ff5f with ME_CHECK_BINDINGS=1 in check mode and with each fallback switch separately. Each configuration compared 3,930 frame records plus draw, trace and prop bytes. Address and thread sanitizers passed E3 and Plaza. The Vita build linked successfully.
+ME_CHECK_TELEPORT=1 runs the full contact test on every rejection. The randomized test compares callback order, vetoes and touch counts in 800 worlds. Rejecting box components on purpose failed 290 checks. Ignoring newly enabled collision bits in the index failed 161. Both mutations were confined to test builds. The synthetic callback test covers movement, collision enable, destruction, spawn, old touches and an EncroachingOn veto in both modes. All five tapes matched aeb0ff5f with ME_CHECK_BINDINGS=1 in check mode and with each fallback switch separately. Each configuration compared 3,930 frame records plus draw, trace and prop bytes. Address and thread sanitizers passed E3 and Plaza. The Vita build linked successfully.
+
+The normal host suite passed 887 cases with two partial, 676 skipped and no failures. With archived London and partial W1 packages, 281 passes, four failures and 19 skips were common to both revisions across collision, Kismet, world, navigation and related filters. Five new tests passed. The archive lacks VoT_04, VoT_04_AL, VoT_05_NPC, VoT_06_S and a complete set of navigation graphs. The missing data prevents full W1 validation.
 
 ## Gain
 
 Host medians of three alternating runs for the first filter. Destination µs on E3 frames 5, 18 and 24 fell from 1124, 754 and 482 to 881, 687 and 386. Independent review measured 1144 to 834, 609 to 529 and 374 to 343. Both scans still visited every slot. Vita not measured.
 
-Five alternating runs against 6e64211e with ME_TIMERS=1 on a shared host gave medians of 2649 to 427, 1704 to 372 and 1169 to 244 µs for E3 frames 5, 18 and 24. Another build was running during parts of the series. The absolute figures vary considerably with contention. The first median remains above 350 µs.
+Five alternating runs against 6e64211e with ME_TIMERS=1 on a shared host gave medians of 2649 to 427, 1704 to 372 and 1169 to 244 µs for E3 frames 5, 18 and 24. Another build was running during parts of the series. The absolute figures vary considerably with contention. A five-run repeat pinned to cores 4, 12 and 14 gave 1936 to 491, 1195 to 442 and 885 to 294 µs. Both frame 5 medians remain above 350 µs.
 
 ## Limits and reuse
 

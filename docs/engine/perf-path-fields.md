@@ -33,6 +33,8 @@ Host Plaza 796–899, medians of three alternating runs of me_pad_bench with ME_
 
 Five alternating runs against 6e64211e on a shared host, same tape and timers. The median of each run's frame medians fell from 197.5 to 139 µs for search and 147.5 to 106.5 µs for walk. With the larger memo and class rows already in place, walk alone fell from 142 to 106.5 µs when batching blockers. The largest observed Plaza walk batch used eight reserved entries for five actors, 448 bytes on this host. Layout rows live only during the call. Compiler load varied, so compare builds within a run series.
 
+A second five-run comparison pinned to cores 4, 12 and 14 gave 197.5 to 142 µs for search and 166 to 127 µs for walk. The batch alone measured 139.5 to 127 µs. To isolate it from load changes, a temporary host build alternated just the blocker batch on adjacent frames, swapping parity in three pairs of runs. Each frame in the tail made one probe. The median of the six within-run savings was 17 µs. Pairing adjacent frames gave 17.75 µs. All six replays matched the frame hashes.
+
 ## Limits and reuse
 
 No result survives the call. If the walk ever dispatches script, split the batch there. Re-cook after core changes.
