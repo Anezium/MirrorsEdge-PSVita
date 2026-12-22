@@ -1185,9 +1185,29 @@ void Streaming::transfer_slice() {
         for (auto& pair : src.package_objects_) lk_.package_objects_.emplace(pair);
         lk_.add_package(std::move(src.packages_[0]));
         lk_.links_.back() = std::move(src.links_[0]);
+        // Paths precede import binding. An imported outer anywhere in
+        // the chain can change the spelling, as can a synthetic object.
+        const auto& entries = job.pre.package->exports();
+        auto unchanged = [&](const Object* o) {
+            for (unsigned depth = 0; o && depth < 64; ++depth, o = o->outer) {
+                if (o->package != job.pre.package || size_t(o->export_index) >= entries.size()) return false;
+                const auto& ex = entries[o->export_index];
+                if (ex.outer < 0 || ex.name != o->name) return false;
+                if (ex.outer > 0) {
+                    if (!o->outer || o->outer->export_index != ex.outer - 1) return false;
+                } else if (o->kind == ObjKind::Package && ex.forced_export()) {
+                    return !o->outer;
+                } else {
+                    return o->outer == job.root && !job.root->outer && job.root->name == job.pre.package->fname();
+                }
+            }
+            return false;
+        };
         for (Object* object : src.objects_) {
             if (!object) continue;
             lk_.allocate_object_id(object);
+            if (object != job.root && unchanged(object) &&
+                lk_.by_path_.adopt_path(src.by_path_, object, job.path_key)) continue;
             object->lifetime &= ~(kPathEntry | kManyPaths);  // of the private index
             Linker::lowered_path(object, &job.path_key);
             lk_.by_path_.add(job.path_key, object);
