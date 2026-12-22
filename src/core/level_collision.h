@@ -51,6 +51,17 @@ private:
 // The selected file must still pass load_level_cooked's complete validation.
 bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key);
 
+// A validated disk image with no pointers into a live world. Only a fresh
+// identity from the admitted package can authorize binding its object indices.
+struct PrivateCollision {
+    std::vector<uint8_t> key;
+    std::unique_ptr<CollisionGeometry> geometry;
+    std::unique_ptr<PrivateCollision> volumes;
+    bool bound = false;
+    bool prepare(const std::string& file, size_t& budget);
+    std::unique_ptr<CollisionGeometry> bind(Linker& lk, const LevelCollisionIdentity& id);
+};
+
 // Optional exact field roots for a campaign exchange. Geometry references
 // reached from the target remain mandatory even outside this view.
 using LevelCollisionProviders = std::vector<std::string>;

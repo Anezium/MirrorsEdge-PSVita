@@ -980,14 +980,18 @@ struct PreparedCollision {
 PreparedCollision read_collision(const campaign::ChapterSpec& chapter,
                                   MeWorld& scene, LevelCollisionSourceHashes& hashes,
                                   const std::string& level, const std::string& directory,
-                                  const Levels& zones, const LevelCollisionProviders* providers = nullptr) {
+                                  const Levels& zones, const LevelCollisionProviders* providers = nullptr,
+                                  std::shared_ptr<PrivateCollision> ahead = {}) {
     auto& lk = scene.world.linker();
     LevelCollisionIdentity id;
     std::string why;
     // Overlap cold source reads with SHA-256. Receipt hits need no worker.
     if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3, true, providers))
         throw std::runtime_error(level + ": " + why);
-    auto load = [&](const char* suffix) {
+    auto load = [&](const char* suffix, PrivateCollision* prepared) {
+        if (prepared) {
+            if (auto bound = prepared->bind(lk, id)) return bound;
+        }
         auto image = std::make_unique<CollisionGeometry>();
         std::string file = directory + "/" + level + suffix;
         if (!zones.empty()) {
@@ -1006,10 +1010,10 @@ PreparedCollision read_collision(const campaign::ChapterSpec& chapter,
             throw std::runtime_error(file + ": " + why);
         return image;
     };
-    PreparedCollision result{level, load(".alc"), nullptr, id.cost};
+    PreparedCollision result{level, load(".alc", ahead.get()), nullptr, id.cost};
     if (contains(chapter.volume_levels, level)) {
         me_volume_key(id.key);
-        result.volumes = load(".volumes.alc");
+        result.volumes = load(".volumes.alc", ahead ? ahead->volumes.get() : nullptr);
     }
     return result;
 }
@@ -1282,6 +1286,16 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
             units = unsigned(std::strtoul(setting, nullptr, 10));
 #endif
         streaming->set_slice_units(units);
+        // Same first candidate as read_collision, independent of the order
+        // used to select the UPK. Other field roots use the checked fallback.
+        for (size_t i = 0; units && i < zone_roots_.size(); ++i) {
+            if (zone_roots_[i].empty()) continue;
+            for (const auto& level : chapter_->zones[i]) {
+                const auto base = zone_roots_[i] + "/collision/" + level;
+                streaming->add_collision_files(level, {base + ".alc",
+                    contains(chapter_->volume_levels, level) ? base + ".volumes.alc" : std::string{}});
+            }
+        }
         streaming->set_arrival_hooks({
             [this](const Levels& batch) { prepare_arrivals(batch); },
             [this](const Levels& batch) {
@@ -1442,8 +1456,16 @@ void Session::prepare_arrivals(const Levels& levels) {
     retain_story_animations(lk, levels);
     ArrivalZone collision(ArrivalPhase::Collision);
     std::vector<PreparedCollision> images;
-    for (const auto& name : levels)
-        images.push_back(read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_, &providers));
+    for (const auto& name : levels) {
+        auto prepared = streaming->take_collision(name);
+        images.push_back(read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_,
+                                        &providers, prepared));
+        if (prepared) {
+            const bool hit = prepared->bound && (!images.back().volumes ||
+                (prepared->volumes && prepared->volumes->bound));
+            streaming->record_publication("stream collision " + name + (hit ? " bound" : " fallback"));
+        }
+    }
     w.capture_volume_model_bounds(volumes);
     for (auto& image : images) {
         // Both destinations were empty at preflight. Record ownership before

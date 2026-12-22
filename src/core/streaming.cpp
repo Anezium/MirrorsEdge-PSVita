@@ -927,6 +927,7 @@ struct Streaming::Slice {
     LevelStreamGate::Ticket gate = 0;
     size_t pending_clear = size_t(-1);
     ArrivalProfile profile;
+    std::shared_ptr<PrivateCollision> collision;
     Linker shadow;
     Linker::ExportKinds kinds;
     Object* root = nullptr;
@@ -945,6 +946,12 @@ bool Streaming::owns_display_ticket(LevelStreamGate::Ticket ticket) const {
     for (const auto& pair : resident_)
         if (pair.second == ticket) return true;
     return false;
+}
+
+std::shared_ptr<PrivateCollision> Streaming::take_collision(const std::string& name) {
+    if (!slice_ || slice_->phase != Slice::Collision || state_.levels()[slice_->index].package != name)
+        return {};
+    return std::move(slice_->collision);
 }
 
 void Streaming::set_package_files(const std::map<std::string, std::string>& files) {
@@ -1129,7 +1136,9 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
             auto path = files_.find(name);
             if (path == files_.end()) throw std::runtime_error("unstaged package " + name);
             if (!job.started) {
-                job.started = package_worker_->start_bodies(name, path->second);
+                auto image = collision_files_.find(name);
+                job.started = package_worker_->start_bodies(name, path->second,
+                    image == collision_files_.end() ? AsyncPackageLoader::CollisionFiles{} : image->second);
                 return;
             }
             AsyncPackageLoader::Result read;
@@ -1138,11 +1147,12 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
                 return;
             }
             job.incoming = std::move(read.package);
+            job.collision = std::move(read.collision);
             why = read.error;
             job.started = false;
-            package_diagnostics_.push_back(format("stream worker f%d %s bytes=%llu read_us=%llu prepare_us=%llu",
+            package_diagnostics_.push_back(format("stream worker f%d %s bytes=%llu read_us=%llu prepare_us=%llu collision_us=%llu",
                 frame_, name.c_str(), (unsigned long long)read.bytes, (unsigned long long)read.read_us,
-                (unsigned long long)read.parse_us));
+                (unsigned long long)read.parse_us, (unsigned long long)read.collision_us));
         } else if (loader_) job.incoming = loader_(name, &why);
         if (!job.incoming || compare_package_names(job.incoming->name(), name) != 0 ||
             (retention_ && !retention_->validate(*job.incoming, why)))

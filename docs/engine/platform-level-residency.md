@@ -275,6 +275,12 @@ stream_memory before pools and after each publication, stream_pool rounded bytes
 placement, stream_publish wait_ms and stream_restore_wait_ms. Each stream_shown reports the
 longest interval between successful display callbacks since the previous publication through the
 first shown frame of this one. Check the frame IDs and reject runs with presentation errors or drops.
+The body reader uses its remaining 32 MiB allowance for the first staged ALC3
+and its volume image when present. It validates the bytes without a live linker.
+At admission the game recomputes the identity and binds group indices only on
+an exact key match. Missing images, budget misses and different field roots
+use the usual checked load. The worker reports its separate collision time.
+
 Each sliced publication and clear emits one `stream owner` line. Exclusive
 microseconds exclude intervening ticks and worker time. Reads and bytes cover
 package and collision payload reads on the game thread. The longest block is

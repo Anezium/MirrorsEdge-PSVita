@@ -1,6 +1,7 @@
 #include "core/native_thread.h"
 #include "async_package_loader.h"
 #include "package_load_context.h"
+#include "level_collision.h"
 #include "detmath.h"
 #include <atomic>
 #include <chrono>
@@ -52,6 +53,7 @@ struct AsyncPackageLoader::Impl {
     std::atomic<bool> stop{false}, published{false}, completed{false};
     bool pending = false, cancelled = false;
     std::string directory, pack_id, level, body_path;
+    CollisionFiles collision_files;
     Package::NameTransfer transfer;
     size_t window, block;
     bool blobs;
@@ -136,6 +138,21 @@ struct AsyncPackageLoader::Impl {
         result.parse_us = result.open_us + result.tags_us - std::min(result.open_us + result.tags_us, result.read_us);
         result.bytes = load.io.disk_bytes; result.reads = load.io.reads;
         if (result.package) result.resident = result.package->memory().total() + context->names.memory().total();
+        if (result.package && !collision_files.main.empty() && result.resident < kBudget) {
+            const auto start = now();
+            auto budget = kBudget - size_t(result.resident);
+            auto collision = std::make_shared<PrivateCollision>();
+            if (collision->prepare(collision_files.main, budget)) {
+                if (!collision_files.volumes.empty()) {
+                    auto volumes = std::make_unique<PrivateCollision>();
+                    if (volumes->prepare(collision_files.volumes, budget))
+                        collision->volumes = std::move(volumes);
+                }
+                result.collision = std::move(collision);
+                result.resident = kBudget - budget;
+            }
+            result.collision_us = now() - start;
+        }
     }
     void loop() {
         detmath::configure_fp();
@@ -164,16 +181,19 @@ bool AsyncPackageLoader::prefetch(const std::string& level, bool demand) {
 #endif
     return start(level, {});
 }
-bool AsyncPackageLoader::start_bodies(const std::string& level, const std::string& path) {
-    return !path.empty() && start(level, path);
+bool AsyncPackageLoader::start_bodies(const std::string& level, const std::string& path,
+                                      const CollisionFiles& collision) {
+    return !path.empty() && start(level, path, collision);
 }
-bool AsyncPackageLoader::start(const std::string& level, const std::string& path) {
+bool AsyncPackageLoader::start(const std::string& level, const std::string& path,
+                               const CollisionFiles& collision) {
     if (impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
         impl_->wait(); impl_->result = {}; impl_->context.reset();
     }
     if (impl_->pending) { ++impl_->busy_declines; return false; }
     if (!safe(level)) return false;
     impl_->body_path = path;
+    impl_->collision_files = collision;
     impl_->transfer = {};
     impl_->result = {}; impl_->result.request_us=now(); impl_->level = level; impl_->pending = true; impl_->cancelled = false;
     impl_->completed.store(false, std::memory_order_relaxed);

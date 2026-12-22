@@ -557,6 +557,42 @@ bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key) 
     return true;
 }
 
+bool PrivateCollision::prepare(const std::string& file, size_t& budget) {
+    std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(file.c_str(), "rb"), std::fclose);
+    uint8_t h[header_size];
+    if (!f || collision_read(h, 1, sizeof h, f.get()) != sizeof h || std::memcmp(h, "ALC3", 4) ||
+        !alc3::valid_version(3, u32(h + 4))) return false;
+    const auto bytes = u32(h + 8), keys = u32(h + 12);
+    const auto resident = uint64_t(bytes) + uint64_t(u32(h + 24))*CollisionGeometry::native_group_size();
+    const auto scratch = uint64_t(u32(h + 136))*4 + (uint64_t(u32(h + 20))+7)/8 + 8192;
+    if (!keys || keys > 2*1024*1024 || sizeof h + keys > bytes ||
+        resident + scratch + 2*keys + 65536 > budget) return false;
+    const size_t capacity = size_t(resident) + alignof(std::max_align_t);
+    auto data = std::make_unique<uint8_t[]>(capacity);
+    std::memcpy(data.get(), h, sizeof h);
+    for (size_t i = sizeof h; i < bytes;) {
+        const auto n = std::min<size_t>(bytes - i, 64*1024);
+        if (collision_read(data.get() + i, 1, n, f.get()) != n) return false;
+        i += n;
+    }
+    if (std::fgetc(f.get()) != EOF || std::ferror(f.get())) return false;
+    key.assign(data.get() + sizeof h, data.get() + sizeof h + keys);
+    auto image = std::make_unique<CollisionGeometry>();
+    std::string error;
+    if (!image->prepare_level_cooked(file, key, &error, nullptr, std::move(data), bytes, capacity, 3))
+        return false;
+    budget -= capacity + keys + 65536;
+    geometry = std::move(image);
+    return true;
+}
+
+std::unique_ptr<CollisionGeometry> PrivateCollision::bind(Linker& lk, const LevelCollisionIdentity& id) {
+    auto image = std::move(geometry);
+    if (!image || key != id.key || !image->bind_level_cooked(lk, id.sources, nullptr)) return {};
+    bound = true;
+    return image;
+}
+
 bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,
         const std::vector<uint8_t>& key,const std::vector<std::string>& sources,std::string* error,unsigned format) {
     return prepare_level_cooked(path,key,error,nullptr,{},0,0,format) && bind_level_cooked(lk,sources,error);

@@ -263,6 +263,10 @@ public:
     // The display may have speculative requests in the same chapter gate.
     bool owns_display_ticket(LevelStreamGate::Ticket ticket) const;
     void set_package_files(const std::map<std::string, std::string>& files);
+    void add_collision_files(const std::string& level, AsyncPackageLoader::CollisionFiles paths) {
+        collision_files_.emplace(level, std::move(paths));
+    }
+    std::shared_ptr<PrivateCollision> take_collision(const std::string& name);
     bool visit_stream_action(bool unload, bool ready);
     bool aborted() const { return aborted_; }
     bool arrivals_idle() const {
@@ -347,6 +351,7 @@ private:
     LevelStreamGate host_gate_;
     LevelStreamGate* gate_ = &host_gate_;
     std::map<std::string, std::string, AsciiCaseInsensitiveLess> files_;
+    std::map<std::string, AsyncPackageLoader::CollisionFiles, AsciiCaseInsensitiveLess> collision_files_;
     std::map<size_t, LevelStreamGate::Ticket> resident_;
     void cancel_slice();
     void update_slice(std::vector<StreamingState::Action>& actions);
