@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <map>
+#include <set>
 #include <sstream>
 #include <map>
 #include <set>
@@ -32,6 +34,7 @@
 #include "core/scene_binding.h"
 #include "core/skelmesh.h"
 #include "core/ue_math.h"
+#include "core/vm.h"
 #include "temp_dir.h"
 #include "test.h"
 #include "arrival_trace.h"
@@ -588,6 +591,9 @@ TEST(me_sp01_vita_flight_office) {
         for (const auto* mesh : {"faith-upper.vsk", "faith-lower.vsk"})
             fs::copy_file(fs::path(edge) / "scene/characters" / mesh, fs::path(dir) / "characters" / mesh);
     }
+    // Script draws are process-wide, and the warm plan holds only part of the
+    // random variants: start from the same draw after any other test.
+    core_natives_seed(0x12345678u);
     for (const char* lang : {"INT", "FRA"}) {
         Sp01VitaOptions opt;
         opt.chapter = "SP01b";
@@ -3775,6 +3781,243 @@ TEST(me_flight_lift_button_works_with_a_policeman_at_it) {
         CHECK_EQ(lift.fired(kLiftButton), 1);
     });
 }
+
+// The squad must fight and be seen. An action whose BotTemplate is the Default
+// placeholder once gave three unarmed bots with a mesh that no pack holds: they
+// walked up to the player, held her against a wall and nobody could see them.
+TEST(me_flight_lift_squad_is_armed_and_drawn) {
+    at_flight_lift([](FlightLift& lift) {
+        std::string why;
+        auto& w = lift.w;
+        if (!lift.session.load_characters(why)) throw std::runtime_error(why);
+        lift.corridor();
+        const auto squad = lift.policemen();
+        CHECK_EQ(squad.size(), 3u);
+        std::vector<Vec3> from;
+        for (auto* bot : squad) from.push_back(w.get_vec(bot, "Location"));
+        // The first frames spread the skinning over the squad.
+        for (int i = 0; i < 4; ++i) {
+            lift.ticks(1);
+            if (!lift.session.capture_characters(why)) throw std::runtime_error(why);
+        }
+        const auto& cast = lift.session.characters();
+        size_t drawn = 0, guns = 0;
+        for (auto* bot : squad) {
+            auto* pilot = w.get_object(bot, "Controller");
+            auto* tmpl = pilot ? w.get_object(pilot, "myTemplate") : nullptr;
+            auto* body = w.get_object(bot, "Mesh3p");
+            auto* mesh = body ? w.get_object(body, "SkeletalMesh") : nullptr;
+            auto* gun = w.get_object(bot, "Weapon");
+            CHECK(tmpl && tmpl->cls->path() == "TdGame.AITemplate_Assault");
+            CHECK(mesh && mesh->path() == "CH_TKY_Cop_SWAT.CH_TKY_Cop_SWAT");
+            CHECK(gun && gun->cls->path() == "TdSharedContent.TdWeapon_AssaultRifle_FNSCARL");
+            for (size_t row = 0; row < cast.live_npc_count(); ++row) {
+                const auto& live = cast.live_npc(row);
+                if (live.actor != bot) continue;
+                CHECK(live.live_pose);
+                CHECK(cast.npc_mesh_name(size_t(live.mesh)) == "cop-swat.vsk");
+                drawn += cast.draw_mesh(row) >= 0;
+            }
+        }
+        for (size_t slot = Sp01VitaCharacters::kPlayerWeapon + 1; slot < Sp01VitaCharacters::kFirstProp; ++slot)
+            guns += cast.draw_mesh(slot) >= 0;
+        for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
+        std::printf("    lift squad: %zu drawn, %zu rifles\n", drawn, guns);
+        CHECK_EQ(drawn, 3u);
+        CHECK(guns >= 3u);
+        CHECK(cast.undrawn().empty());
+        // Unarmed, they stood on their spots and closed the lift for good.
+        int left = 0;
+        for (int i = 0; i < 10 * 30 && w.is_live(lift.pawn()); ++i) lift.ticks(1);
+        for (size_t i = 0; i < squad.size(); ++i) {
+            if (!w.is_live(squad[i])) continue;
+            const auto at = w.get_vec(squad[i], "Location");
+            left += std::hypot(at.x - from[i].x, at.y - from[i].y) > 100.f;
+        }
+        CHECK(left >= 2);
+    });
+}
+
+// A pawn that the pack cannot draw still has its collision. It must leave a
+// line for the console log, whatever the template that gave it its mesh.
+TEST(me_flight_bot_without_a_cooked_mesh_is_reported) {
+    at_flight_lift([](FlightLift& lift) {
+        std::string why;
+        auto& w = lift.w;
+        if (!lift.session.load_characters(why)) throw std::runtime_error(why);
+        lift.corridor();
+        const auto squad = lift.policemen();
+        auto* fixer = w.linker().find("CH_TKY_Crim_Fixer.SK_TKY_Crim_Fixer");
+        CHECK(!squad.empty() && fixer);
+        if (squad.empty() || !fixer) return;
+        const auto lines = [&] {
+            size_t n = 0;
+            for (const auto& line : lift.session.characters().undrawn())
+                n += line == fixer->path() + " TdSpContent.TdBotPawn_Assault: no cooked mesh";
+            return n;
+        };
+        if (!lift.session.capture_characters(why)) throw std::runtime_error(why);
+        CHECK_EQ(lines(), 0u);
+        w.set_object(w.get_object(squad.front(), "Mesh3p"), "SkeletalMesh", fixer);
+        CHECK(lift.session.load_characters(why));  // binds the cast again
+        CHECK_EQ(lines(), 1u);
+    });
+}
+
+// E7 places one officer with a shotgun. His body has the bones of the other
+// patrol body in another order, so it needs a mesh of its own: the renderer
+// refuses one skeleton for the other. That refusal must leave a line too.
+TEST(me_flight_shotgun_officer_is_drawn_with_his_own_bones) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Elev_R1-St1");
+    std::string why;
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    Object* factory = nullptr;
+    for (auto* o : w.linker().objects())
+        if (o && o->export_index + 1 == 14254 && o->package && o->package->name() == "Escape_St1_Spt") factory = o;
+    CHECK(factory && w.kismet()->activate_input(factory, 0));
+    auto& cast = session.characters();
+    const Object* officer = nullptr;
+    int mesh = -1;
+    bool live = false;
+    auto play = [&] {
+        idle_tick(session, 0);
+        // Beside the player, where the capture does not ask for the camera.
+        auto at = w.get_vec(w.get_object(w.local_player()->controller(), "Pawn"), "Location");
+        at.x += 100;
+        for (const auto& pair : w.kismet()->spawned()) {
+            if (!w.is_live(pair.pawn) || pair.pawn->cls->path() != "TdSpContent.TdBotPawn_PatrolCop_Remington") continue;
+            officer = pair.pawn;
+            w.set_vec(pair.pawn, "Location", at);
+        }
+        if (!session.capture_characters(why)) throw std::runtime_error(why);
+        mesh = -1;
+        for (size_t row = 0; row < cast.live_npc_count(); ++row)
+            if (officer && cast.live_npc(row).actor == officer) mesh = cast.draw_mesh(row), live = cast.live_npc(row).live_pose;
+    };
+    for (int i = 0; i < 30 && !(mesh >= 0 && live); ++i) play();
+    CHECK(officer);
+    CHECK(mesh >= 0 && live);
+    if (mesh < 0) return;
+    CHECK(cast.npc_mesh_name(size_t(mesh)) == "cop-patrol-riot.vsk");
+    CHECK(cast.undrawn().empty());
+    for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
+
+    // Two bones change places, as between the two patrol bodies.
+    auto& bones = cast.npcs[size_t(mesh)].bones;
+    std::swap(bones[13].name, bones[16].name);
+    for (int i = 0; i < 30 && cast.undrawn().empty(); ++i) play();
+    CHECK_EQ(cast.undrawn().size(), 1u);
+    CHECK_EQ(mesh, -1);
+    if (!cast.undrawn().empty())
+        CHECK(cast.undrawn().front() == "CH_TKY_Cop_Patrol.SK_TKY_Cop_Patrol_PK "
+                                        "TdSpContent.TdBotPawn_PatrolCop_Remington: another skeleton");
+}
+
+namespace {
+
+// One body that the factories of Flight E3 to E8 can create, read from the
+// packages alone: most of these actions are never met on the usual route.
+struct FactoryBody {
+    std::string body, head, weapon;
+    std::vector<std::pair<std::string, int>> bones;
+    std::set<std::string> from;
+};
+
+std::string text_of(Object* object, const char* field) {
+    const auto text = apt::property(object, field).as<ScriptArray>(PropKind::Str);
+    return text.data && text.num > 1 ? str_get(text) : std::string();
+}
+
+std::map<std::string, FactoryBody> flight_factory_bodies(const char* data, const char* stage) {
+    std::map<std::string, FactoryBody> out;
+    for (int zone = 3; zone < 9; ++zone) {
+        const auto dir = std::string(stage) + "/E" + std::to_string(zone);
+        MeRuntime runtime;
+        sp01::boot(runtime, data, dir + "/plain", campaign::read_chapter_levels(dir + "/zone.levels"), "INT");
+        auto& lk = runtime.linker;
+        for (auto* op : lk.objects()) {
+            if (!op || !op->package || op->export_index < 0 || (op->flags & RF_ClassDefaultObject) ||
+                !apt::is_a(op, "SeqAct_ActorFactory")) continue;
+            auto* factory = apt::property(op, "Factory").object();
+            if (!factory || !apt::is_a(factory, "TdActorFactoryAI")) continue;
+            auto* type = td_factory_template(lk, op, factory);
+            if (!type) throw std::runtime_error(op->path() + ": no bot template");
+            FactoryBody row;
+            row.body = text_of(type->cdo, "SkeletalMesh");
+            row.head = text_of(type->cdo, "AdditionalSkeletalMesh");
+            row.weapon = text_of(type->cdo, "MainWeaponClass");
+            auto& kept = out.try_emplace(type->path(), row).first->second;
+            kept.from.insert("E" + std::to_string(zone) + " " + op->package->name() + " #" +
+                             std::to_string(op->export_index + 1));
+            if (!kept.bones.empty()) continue;
+            SkelMesh mesh;
+            std::string why;
+            if (!load_skeletal_bind_pose(lk, lk.find(row.body), &mesh, &why))
+                throw std::runtime_error(row.body + ": " + why);
+            for (const auto& bone : mesh.bones) kept.bones.push_back({bone.name, bone.parent});
+        }
+    }
+    return out;
+}
+
+// Two bodies that only Flight has. The --bots cook writes them.
+bool flight_only(const std::string& name) {
+    return name == "TdGame.AITemplate_Gunner" || name == "TdGame.AITemplate_PatrolCop_Remington";
+}
+
+void check_flight_factory_bodies(bool own) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    const auto bodies = flight_factory_bodies(data, stage);
+    CHECK(bodies.size() >= 4);
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    std::string why;
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    const auto& cast = session.characters();
+    size_t checked = 0;
+    for (const auto& [name, row] : bodies) {
+        if (flight_only(name) != own) continue;
+        ++checked;
+        const int rig = cast.bot_rig(NameTable::lower(row.body), NameTable::lower(row.head));
+        bool same = rig >= 0 && cast.npcs[size_t(rig)].bones.size() == row.bones.size();
+        for (size_t i = 0; same && i < row.bones.size(); ++i) {
+            const auto& bone = cast.npcs[size_t(rig)].bones[i];
+            same = bone.name == row.bones[i].first && bone.parent == row.bones[i].second;
+        }
+        std::printf("    %s: %s + %s, %s: %s\n", name.c_str(), row.body.c_str(), row.head.c_str(), row.weapon.c_str(),
+                    rig < 0 ? "NO COOKED MESH" : same ? cast.npc_mesh_name(size_t(rig)).c_str() : "ANOTHER SKELETON");
+        if (rig >= 0 && !same) {
+            const auto& cooked = cast.npcs[size_t(rig)].bones;
+            std::printf("      %zu bones, %zu cooked\n", row.bones.size(), cooked.size());
+            for (size_t i = 0; i < std::max(cooked.size(), row.bones.size()); ++i) {
+                const std::string want = i < row.bones.size() ? row.bones[i].first : "-";
+                const std::string have = i < cooked.size() ? cooked[i].name : "-";
+                if (want != have) std::printf("      bone %zu: %s, cooked %s\n", i, want.c_str(), have.c_str());
+            }
+        }
+        for (const auto& from : row.from) std::printf("      %s\n", from.c_str());
+        CHECK(rig >= 0);
+        CHECK(same);
+    }
+    CHECK(checked > 0);
+}
+
+}  // namespace
+
+TEST(me_flight_factory_bots_have_a_cooked_body) { check_flight_factory_bodies(false); }
+
+TEST(me_flight_gunner_and_shotgun_bots_have_a_cooked_body) { check_flight_factory_bodies(true); }
 
 // What a level collides with does not depend on the zone it is cooked for.
 TEST(me_flight_collision_is_the_same_in_every_zone) {

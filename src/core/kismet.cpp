@@ -4036,6 +4036,14 @@ static Class* td_bot_template(Linker& lk, Class* type) {
                ? lk.find_class("TdGame.AITemplate_Assault") : type;
 }
 
+// GOG 0124b2c2..0124b325: the factory override takes priority over the
+// action, even when there is no RecycleBot link.
+Class* td_factory_template(Linker& lk, Object* op, Object* factory) {
+    auto* type = apt::property(factory, "Template").object();
+    if (!type) type = apt::property(op, "BotTemplate").object();
+    return td_bot_template(lk, type && type->kind == ObjKind::Class ? static_cast<Class*>(type) : nullptr);
+}
+
 // PC 0125B82D. A recycle link is a single-use input, including a rejected
 // candidate. Health does not determine eligibility. RecycleBot itself has
 // separate provisions for a corpse and for a living pawn with inventory.
@@ -4188,12 +4196,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             auto* template_cls = class_field(op, "BotTemplate");
             pawn = take_recycle_bot(op, template_cls);
             recycled = pawn != nullptr;
-            if (!recycled) {
-                // GOG 0124b2c2..0124b325: the factory override takes priority
-                // over the action, even when there is no RecycleBot link.
-                if (auto* override_cls = class_field(factory, "Template")) template_cls = override_cls;
-                template_cls = td_bot_template(lk_, template_cls);
-            }
+            if (!recycled) template_cls = td_factory_template(lk_, op, factory);
             tmpl = recycled ? world_.get_object(world_.get_object(pawn, "myController"), "myTemplate")
                             : object_ref(world_, factory, "LastTemplate");
             if (template_cls && (!tmpl || tmpl->cls != template_cls)) {

@@ -3,8 +3,8 @@ title: A fresh TdActorFactoryAI spawn resolves the default template to Assault
 kind: rule
 scope: game
 status: host-proven
-commits: [08fb3cb9]
-files: [src/core/kismet.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
+commits: [08fb3cb9, 06f364f1]
+files: [src/core/kismet.cpp, src/core/kismet.h, src/vita/me_sp01_vita.cpp, tests/unit/test_me_sp01_kismet_ai.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -21,6 +21,9 @@ TdActorFactoryAI creation at 0x0124b2c2 reads the factory Template first, then t
 if the override is null. At 0x0124b2f7?0x0124b31f the exact Default class becomes Assault. The class
 constructors reference the names at 0x01d0bc7a and 0x01d0bca2. The recycle check at 0x0125b88d
 still uses the action class. Both paths use the same exact class comparison.
+
+`td_factory_template` holds the choice for a fresh pawn. The spawn uses it, and so do the mesh warm-up
+and the check of the cooked cast, so that none of them prepares the body of another template.
 
 ## Why it is safe
 A null choice and other classes keep their identities. The existing LastTemplate write goes through
@@ -85,6 +88,12 @@ Every activated row produced Assault pawns with SCAR-L and 30 rounds each at fir
 The unchanged route lost 25 HP twice at the lift (12928 and 12978), reached Elev_R1-St1 at
 13246 instead of 13465, reached Plaza at 16457 and ended at 16472 with zero deaths. The six
 independent E7 action failures still give exit 1. The office death probe still survived at 49 HP.
+
+### The invisible lift squad
+The placeholder also names the body `SK_TKY_Crim_Fixer`, which no Flight pack holds: the three pawns of
+actions 0, 1 and 3 collided with the player and were not drawn. One wrong class gave both faults.
+`me_flight_lift_squad_is_armed_and_drawn` asks for Assault, the SWAT body, the SCAR-L and one drawn row
+for each of the three.
 
 ## Limits and reuse
 The early burst remains open. GOG also lost 12 HP at frames 330 and 336. Neither early hit occurred in these

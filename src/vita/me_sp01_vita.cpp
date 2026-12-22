@@ -334,6 +334,35 @@ const std::string& Sp01VitaCharacters::npc_mesh_name(size_t mesh) const {
     return mesh < npc_rigs_.size() ? npc_rigs_[mesh].mesh_file : empty;
 }
 
+// The cooked rig of a bot, from its body and separate head, in lower case.
+// -1 when this pack has no mesh for it.
+int Sp01VitaCharacters::bot_rig(const std::string& body, const std::string& head) const {
+    auto rig = [&](Sp01NpcMeshKind kind) {
+        for (size_t i = 0; i < npc_rigs_.size(); ++i)
+            if (npc_rigs_[i].kind == kind) return int(i);
+        return -1;
+    };
+    // Kate shares a package prefix with male patrols.
+    if (body == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female") return rig(Sp01NpcMeshKind::Kate);
+    // Same bones as the other patrol body in another order, and another geometry.
+    if (body == "ch_tky_cop_patrol.sk_tky_cop_patrol_pk") return rig(Sp01NpcMeshKind::PatrolCopRiot);
+    if (body == "ch_tky_cop_support.sk_tky_cop_support_lowpoly") return rig(Sp01NpcMeshKind::HelicopterGunner);
+    if (body == "ch_tky_cop_patrol.sk_tky_cop_patrol")
+        return rig(head.find("head_4") != std::string::npos ? Sp01NpcMeshKind::PatrolCopHead4 :
+                   head.find("head_5") != std::string::npos ? Sp01NpcMeshKind::PatrolCopHead5 :
+                                                              Sp01NpcMeshKind::PatrolCop);
+    if (body == "ch_tky_cop_swat.sk_tky_cop_swat_sniper" || body.find("cop_gunner") != std::string::npos)
+        return rig(Sp01NpcMeshKind::Gunner);
+    if (body.find("cop_assault") != std::string::npos) return rig(Sp01NpcMeshKind::Assault);
+    if (body == "ch_tky_cop_swat.ch_tky_cop_swat") {
+        // The retail Assault template uses the standard SWAT mesh.
+        const int assault = rig(Sp01NpcMeshKind::Assault);
+        return assault >= 0 ? assault : rig(Sp01NpcMeshKind::Swat);
+    }
+    if (body.find("helicopter") != std::string::npos) return rig(Sp01NpcMeshKind::Helicopter);
+    return -1;
+}
+
 void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     if (!force && revision_ == w.actor_list_revision()) {
         // Visibility events switch the cast without spawning an actor. A
@@ -464,42 +493,20 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         Object* mesh_object = component_mesh(w, component);
         if (!component || (!mesh_object && !heli_actor)) continue;
         const std::string mesh_path = mesh_object == any_mesh ? path : lower_path(mesh_object);
-        Sp01NpcMeshKind kind = Sp01NpcMeshKind::Celeste;
-        bool known = false;
+        Sp01NpcMeshKind kind = Sp01NpcMeshKind::Helicopter;
+        int slot = -1;
         if (heli_actor) {
-            kind = Sp01NpcMeshKind::Helicopter;
-            known = true;
-        } else if (mesh_path == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female") {
-            // Kate shares a package prefix with male patrols.
-            kind = Sp01NpcMeshKind::Kate;
-            known = true;
-        } else if (mesh_path == "ch_tky_cop_patrol.sk_tky_cop_patrol" ||
-                   mesh_path == "ch_tky_cop_patrol.sk_tky_cop_patrol_pk") {
-            kind = Sp01NpcMeshKind::PatrolCop;
-            Object* additional = patrol_head_component(w, actor, component);
-            const std::string head = lower_path(component_mesh(w, additional));
-            if (head.find("head_4") != std::string::npos) kind = Sp01NpcMeshKind::PatrolCopHead4;
-            else if (head.find("head_5") != std::string::npos) kind = Sp01NpcMeshKind::PatrolCopHead5;
-            known = true;
-        } else if (mesh_path == "ch_tky_cop_swat.sk_tky_cop_swat_sniper" ||
-                   mesh_path.find("cop_gunner") != std::string::npos) {
-            kind = Sp01NpcMeshKind::Gunner;
-            known = true;
-        } else if (mesh_path.find("cop_assault") != std::string::npos) {
-            kind = Sp01NpcMeshKind::Assault;
-            known = true;
-        } else if (mesh_path == "ch_tky_cop_swat.ch_tky_cop_swat") {
-            // The retail Assault template uses the standard SWAT mesh.
-            kind = slot_for(Sp01NpcMeshKind::Assault) >= 0 ? Sp01NpcMeshKind::Assault : Sp01NpcMeshKind::Swat;
-            known = true;
-        } else if (mesh_path == "vh_helicopter_01.sk_vh_helicopter_01" ||
-                   mesh_path.find("helicopter") != std::string::npos) {
-            kind = Sp01NpcMeshKind::Helicopter;
-            known = true;
+            slot = slot_for(kind);
+        } else {
+            auto* head = mesh_path.rfind("ch_tky_cop_patrol.", 0) ? nullptr : patrol_head_component(w, actor, component);
+            slot = bot_rig(mesh_path, lower_path(component_mesh(w, head)));
+            if (slot >= 0) kind = npc_rigs_[size_t(slot)].kind;
         }
-        if (!known) continue;
-        const int slot = slot_for(kind);
-        if (slot < 0) continue;
+        if (slot < 0) {
+            // Its collision still holds the player: never drop it in silence.
+            if (!hidden_npc(w, actor, component)) note_undrawn(actor, mesh_object, "no cooked mesh");
+            continue;
+        }
         (heli_actor ? helicopters : bots).push_back({actor, component, slot, kind, Mat4{}, distance(actor)});
     }
 
@@ -590,6 +597,8 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         {Sp01NpcMeshKind::Faith, "faith-cinematic.vsk", nullptr, false},
         {Sp01NpcMeshKind::Assault, "cop-assault.vsk", "cop-assault-stand.van", false},
         {Sp01NpcMeshKind::Gunner, "cop-gunner.vsk", "cop-gunner-stand.van", false},
+        {Sp01NpcMeshKind::HelicopterGunner, "cop-support.vsk", nullptr, false},
+        {Sp01NpcMeshKind::PatrolCopRiot, "cop-patrol-riot.vsk", nullptr, false},
     };
     for (const Spec& spec : specs) {
         const bool mesh_file = file_present(dir + "/" + spec.mesh);
@@ -721,8 +730,10 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
 }
 
 void Sp01VitaCharacters::note_undrawn(const Object* actor, const Object* mesh, const char* why) {
-    const auto line = (mesh ? mesh->path() : std::string("no mesh")) + " " + actor->package->name() + " #" +
-                      std::to_string(actor->export_index + 1) + ": " + why;
+    // A spawned actor has no export. Name its class, so a squad is one line.
+    const auto line = (mesh ? mesh->path() : std::string("no mesh")) + " " +
+                      (actor->export_index < 0 ? actor->cls->path() :
+                       actor->package->name() + " #" + std::to_string(actor->export_index + 1)) + ": " + why;
     if (std::find(undrawn_.begin(), undrawn_.end(), line) == undrawn_.end()) undrawn_.push_back(line);
 }
 
@@ -984,6 +995,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
             row.visible = false;
             visible[i] = 0;
             runtime.needs_refresh = true;
+            note_undrawn(row.actor, asset, "another skeleton");
             continue;
         }
         if (staged[i]) {
@@ -1977,10 +1989,9 @@ void warm_bot_meshes(World& w) {
         for (auto* op : k->sequence_objects(sequence)) {
             auto* factory = apt::property(op, "Factory").object();
             if (!factory || !factory->is_a(factory_class)) continue;
-            auto* type = apt::property(op, "BotTemplate").object();
-            if (!type) type = apt::property(factory, "Template").object();
-            if (!type || type->kind != ObjKind::Class) continue;
-            auto* defaults = static_cast<Class*>(type)->cdo;
+            auto* type = td_factory_template(lk, op, factory);
+            if (!type) continue;
+            auto* defaults = type->cdo;
             for (const char* field : {"SkeletalMesh", "AdditionalSkeletalMesh"}) {
                 auto path = apt::property(defaults, field).as<ScriptArray>(PropKind::Str);
                 if (!path.data || path.num <= 1) continue;

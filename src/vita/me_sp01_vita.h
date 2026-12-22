@@ -103,6 +103,8 @@ enum class Sp01NpcMeshKind {
     Faith,
     Assault,
     Gunner,
+    HelicopterGunner,
+    PatrolCopRiot,  // the officer with a shotgun
     Cast,  // a character known only from cast.list
     Prop,  // a small object known only from cast.list
 };
@@ -144,7 +146,7 @@ public:
     int draw_mesh(size_t slot) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
     const Object* prop_component(size_t slot) const;
-    // Cinematic actors with a mesh that this pack cannot draw, one line each.
+    // Bots and cinematic actors with a mesh that this pack cannot draw, one line each.
     // Anything here is missing from the picture.
     const std::vector<std::string>& undrawn() const { return undrawn_; }
     std::vector<size_t> draw_capacities() const;
@@ -182,6 +184,7 @@ public:
     const std::vector<Sp01LiveNpc>& live_npcs() const { return live_npcs_; }
     Sp01NpcMeshKind npc_mesh_kind(size_t mesh) const;
     const std::string& npc_mesh_name(size_t mesh) const;
+    int bot_rig(const std::string& body, const std::string& head) const;
 
     AliceMesh upper;
     std::vector<AliceMesh> parts, npcs;
