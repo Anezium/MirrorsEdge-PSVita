@@ -688,6 +688,13 @@ TEST(props_gc_walks_static_struct_arrays_and_recursive_dynamic_children) {
     std::unordered_set<Object*> removed;
     for (int i = 0; i < 32; ++i) removed.insert(&actors[i]);
     ReferenceCleaner cleaner;
+    auto referenced = [&] {
+        std::unordered_set<Object*> found;
+        cleaner.visit(&root, reinterpret_cast<const uint8_t*>(&row), [&](Object* o) { found.insert(o); });
+        return found;
+    };
+    const std::unordered_set<Object*> before{&actors[35], &actors[0], &actors[1], &actors[34], &actors[7]};
+    CHECK(referenced() == before);
     cleaner.clear(&root, reinterpret_cast<uint8_t*>(&row), removed);
     CHECK(row.marker == &actors[2]);
     CHECK(row.nodes[0].target == &actors[35] && !row.nodes[1].target);
@@ -698,6 +705,8 @@ TEST(props_gc_walks_static_struct_arrays_and_recursive_dynamic_children) {
     row.nodes[0].children = {&next, 1, 1};
     row.nodes[1].target = &actors[1];
     cleaner.clear(&root, reinterpret_cast<uint8_t*>(&row), {&actors[35]});
+    const std::unordered_set<Object*> after{&actors[1], &actors[34]};
+    CHECK(referenced() == after);
     CHECK(!row.nodes[0].target && !next.target);
     CHECK(row.nodes[1].target == &actors[1] && branch[1].target == &actors[34]);
 }
