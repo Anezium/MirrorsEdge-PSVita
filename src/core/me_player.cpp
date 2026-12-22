@@ -1400,14 +1400,17 @@ float time_to_melee(World& w, Object* controller, Object* enemy, Vec3 dir) {
 }
 
 void td_ai_pre_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
-    vm.get_float(f);
+    const float dt = vm.get_float(f);
     vm.finish(f);
     if (!vm.world) return;
     me_check_bot_fire(*vm.world, controller);
     // 011EA140 refreshes an absent navigation anchor before motion,
     // respecting both the immobility and scripted-movement gates.
     auto& w = *vm.world;
-    if (w.get_bool(controller, "bIsImmobile")) return;
+    if (w.get_bool(controller, "bIsImmobile")) {
+        me_tick_bot_aim(w, controller, dt);
+        return;
+    }
     w.set_bool(controller, "bHasDoneEnemyReachableTest", false);
     auto* pawn = w.get_object(controller, "Pawn");
     if (pawn && !w.get_object(pawn, "Anchor")) w.event(controller, "UpdateAnchor");
@@ -1415,6 +1418,7 @@ void td_ai_pre_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
     me_update_route_distance(w, controller);
     update_aggression(w, controller);
     update_combat_distances(w, controller);
+    me_tick_bot_aim(w, controller, dt);
 }
 
 void td_ai_post_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {

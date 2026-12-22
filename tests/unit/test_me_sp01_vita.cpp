@@ -3654,6 +3654,53 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
     check_no_script_gap(w);
 }
 
+// The player runs straight at the lift. A burst starts wide of him and closes in
+// on him: on the PC (five recordings, 30 Hz) the first bullet hurts 123 to 148
+// ticks after the policemen appear, the second one 3 to 6 ticks later, 17 points
+// each, and he is dead after 228 to 273. A blow takes 25.
+TEST(me_flight_lift_policemen_shoot_the_player_down) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    game.put({8442, 43690, 3350}, 16384);  // past the door he barges
+    game.ticks(30);
+    auto health = [&] { return apt::property(game.pawn(), "Health").as<int32_t>(PropKind::Int); };
+    bool seen = false;
+    for (int i = 0; i < 120 && !seen; ++i) {
+        game.ticks(1, 0, true);
+        for (auto* bot : game.policemen())
+            if (const auto at = w.get_vec(bot, "Location"); at.y > 48300.f && at.y < 48700.f) seen = true;
+    }
+    const auto start = w.get_vec(game.pawn(), "Location");
+    std::printf("    seen %d, player at %.0f %.0f %.0f\n", int(seen), double(start.x), double(start.y), double(start.z));
+    CHECK(seen);
+    std::vector<int> bullets;
+    int before = health(), dead = 0;
+    for (int i = 1; i <= 300 && !dead; ++i) {
+        game.ticks(1, 0, true);
+        const int now = health(), lost = before - now;
+        if (lost > 0) {
+            std::printf("    +%d: %d points, player at %.0f\n", i, lost, double(w.get_vec(game.pawn(), "Location").y));
+            if (lost % 25) bullets.push_back(i);
+        }
+        if (now <= 0) dead = i;
+        before = now;
+    }
+    CHECK(bullets.size() >= 3);
+    if (bullets.size() < 3) return;
+    CHECK(bullets[0] >= 98 && bullets[0] <= 173);  // the PC, 25 ticks wider on each side
+    CHECK(bullets[1] - bullets[0] <= 6);
+    CHECK(dead >= 160 && dead <= 298);
+    check_no_script_gap(w);
+}
+
 // A policeman does not leave at full speed: a clip carries him for its first
 // second (move 43) and brings him to a stop (move 41). Ticks and places of the
 // first two policemen of the Plaza on the PC, seed 1, 30 Hz.

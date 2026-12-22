@@ -301,14 +301,119 @@ void td_blocking_pawn(Vm& vm, Frame& f, Object* manager, uint8_t* result) {
 }
 
 // 012525C0. Range is the classification used to select the burst table.
-void td_max_offset(Vm& vm, Frame& f, Object* aim, uint8_t* result) {
-    vm.finish(f);
-    auto& w = *vm.world;
+float aim_max_offset(World& w, Object* aim) {
     auto* bot = aim->outer;
     const auto range = w.get_byte(w.get_object(bot, "myPawn"), "FiringRange");
     const auto values = apt::property(w.get_object(bot, "myTemplate"), "HorizontalOffset_Max");
     const auto offset = values.field(range == 0 ? "Near" : range == 2 ? "Far" : "Medium");
-    if (result) put_float(result, offset.as<float>(PropKind::Float));
+    return offset.as<float>(PropKind::Float);
+}
+
+void td_max_offset(Vm& vm, Frame& f, Object* aim, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_float(result, aim_max_offset(*vm.world, aim));
+}
+
+// 012BA8B0, 012BA8D0, 012BA900. The move that the target plays makes it
+// harder to hit: a factor for as long as it lasts, a step when it begins.
+float aim_penalty(World& w, Object* pawn, const char* field) {
+    const auto moves = apt::property(pawn, "Moves");
+    const int state = w.get_byte(pawn, "MovementState");
+    auto* move = state < moves.array().num ? moves.element(state).object() : nullptr;
+    return move ? w.get_float(move, field) : 0.f;
+}
+
+float aim_one_shot_penalty(World& w, Object* pawn) {
+    if (w.get_byte(pawn, "AIAimOldMovementState") == w.get_byte(pawn, "MovementState")) return 0.f;
+    return aim_penalty(w, pawn, "AiAimOneShotPenalty");
+}
+
+void td_aim_penalty(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_float(result, aim_penalty(*vm.world, pawn, "AiAimPenalty"));
+}
+
+void td_aim_one_shot_penalty(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_float(result, aim_one_shot_penalty(*vm.world, pawn));
+}
+
+void td_aim_one_shot_penalty_sniper(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_float(result, aim_penalty(*vm.world, pawn, "AiAimOneShotPenalty"));
+}
+
+// 01252610, units per second. A target slower than 200 counts as one that
+// comes closer. A rate given by Kismet replaces all of it.
+float aim_improvement_rate(World& w, Object* aim) {
+    if (const float given = w.get_float(aim, "OverriddenImprovementRate"); given != 0.f) return given;
+    auto* bot = aim->outer;
+    auto* enemy = w.get_object(bot, "Enemy");
+    const auto range = w.get_byte(w.get_object(bot, "myPawn"), "FiringRange");
+    float rate = w.get_float(aim, range == 2 ? "ImprovementRate_Far" : range == 0 ? "ImprovementRate_Near"
+                                                                                : "ImprovementRate_Medium");
+    const char* factor = "MoveTowardMultiplier";
+    const Vec3 v = w.get_vec(enemy, "Velocity");
+    if (const float speed = std::sqrt(v.x*v.x + v.y*v.y); speed > 200.f) {
+        const Vec3 from = w.get_vec(enemy, "Location"), to = w.get_vec(w.get_object(bot, "Pawn"), "Location");
+        const float x = to.x - from.x, y = to.y - from.y, flat = std::sqrt(x*x + y*y);
+        const float dot = flat > 1.e-4f ? (x*v.x + y*v.y) / (flat*speed) : 0.f;
+        if (std::fabs(dot) < .7f) factor = "MoveSidewaysMultiplier";
+        else if (dot < 0.f) factor = "MoveAwayMultiplier";
+    }
+    rate *= w.get_float(aim, factor);
+    if (rate > 0.f) rate *= aim_penalty(w, w.get_object(bot, "myEnemy"), "AiAimPenalty");
+    w.set_float(aim, "ImprovementRate", rate);
+    return rate;
+}
+
+// 012537F0. A burst starts wide of the target and closes in on it while the
+// policeman sees it. TdAimBot.ShouldMiss drops every bullet until BaseOffset
+// is below the threshold of the template, so without this none ever hurts.
+void update_aim_dispersion(World& w, Object* aim, float dt) {
+    auto* bot = aim->outer;
+    float dispersion = w.get_float(aim, "BaseDispersion"), offset = w.get_float(aim, "BaseOffset"),
+          height = w.get_float(aim, "BaseYOffset");
+    if (w.get_object(bot, "Enemy")) {
+        float change = aim_one_shot_penalty(w, w.get_object(bot, "myEnemy"));
+        dispersion += change;
+        offset += change;
+        height += change;
+        if (w.get_bool(bot, "EnemyVisible") && !(w.get_float(bot, "Suppression") < 0.f)) {
+            change = aim_improvement_rate(w, aim) * dt;
+            dispersion -= change;
+            offset -= change;
+            height -= change;
+        }
+    }
+    const auto within = [](float v, float least, float most) { return std::min(std::max(v, least), most); };
+    w.set_float(aim, "BaseDispersion",
+                within(dispersion, w.get_float(aim, "MinDispersion"), w.get_float(aim, "MaxDispersion")));
+    w.set_float(aim, "BaseOffset", within(offset, w.get_float(aim, "MinOffset"), aim_max_offset(w, aim)));
+    w.set_float(aim, "BaseYOffset",
+                within(height, w.get_float(aim, "MinYOffset"), w.get_float(aim, "MaxYOffset")));
+}
+
+void td_aim_base_tick(Vm& vm, Frame& f, Object*, uint8_t*) {   // 01252030
+    vm.get_float(f);
+    vm.finish(f);
+}
+
+void td_aim_tick(Vm& vm, Frame& f, Object* aim, uint8_t*) {   // 01252040
+    const float dt = vm.get_float(f);
+    vm.finish(f);
+    update_aim_dispersion(*vm.world, aim, dt);
+}
+
+void td_aim_base_rate(Vm& vm, Frame& f, Object*, uint8_t* result) {   // 01252060
+    vm.finish(f);
+    if (result) put_float(result, 0.f);
+}
+
+void td_aim_rate(Vm& vm, Frame& f, Object* aim, uint8_t* result) {
+    vm.finish(f);
+    const float rate = aim_improvement_rate(*vm.world, aim);
+    if (result) put_float(result, rate);
 }
 
 // 01232FE0 uses the closest point on the bullet segment. The first 100
@@ -398,6 +503,11 @@ void me_check_bot_fire(World& w, Object* bot) {
         w.event(pawn, fire ? "FireWhenReady" : "CeaseFire");
 }
 
+void me_tick_bot_aim(World& w, Object* bot, float dt) {
+    if (auto* aim = w.get_object(bot, "AimBot"); aim && apt::is_a(aim, "TdAimBot"))
+        update_aim_dispersion(w, aim, dt);
+}
+
 void me_tick_bot_sight(World& w, Object* bot) {
     // TdAIController (011EAB60) and TdAIManager (012474B0). The script
     // advances the shared index once per tick, including after a recycle.
@@ -483,6 +593,14 @@ void register_me_ai_natives(Vm& vm) {
         {"Engine.Controller.StopLatentExecution", td_stop_latent},
         {"TdGame.TdAIManager.GetBlockingPawn", td_blocking_pawn},
         {"TdGame.TdAimBotBase.GetMaxOffset", td_max_offset},
+        {"TdGame.TdAimBotBase.Tick", td_aim_base_tick},
+        {"TdGame.TdAimBotBase.GetImprovementRate", td_aim_base_rate},
+        {"TdGame.TdAimBot.Tick", td_aim_tick},
+        {"TdGame.TdAimBot.UpdateDispersion", td_aim_tick},
+        {"TdGame.TdAimBot.GetImprovementRate", td_aim_rate},
+        {"TdGame.TdPawn.GetAIAimingPenalty", td_aim_penalty},
+        {"TdGame.TdPawn.GetAIAimingOneShotPenalty", td_aim_one_shot_penalty},
+        {"TdGame.TdPawn.GetAIAimingOneShotPenaltySniper", td_aim_one_shot_penalty_sniper},
         {"TdGame.TdBotPawn.CheckForProximityShots", td_proximity_shots},
         {"TdGame.TdAnimNodeSequence.UpdateBaseSpeed", td_update_base_speed},
         {"TdGame.TdPathLimits.Contains", td_path_limits_contains},
