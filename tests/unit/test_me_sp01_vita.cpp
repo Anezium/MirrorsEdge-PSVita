@@ -3412,6 +3412,42 @@ TEST(me_flight_spawned_actors_leave_with_their_level) {
     check_no_script_gap(w);
 }
 
+// RemoveFromWorld (0x00b85110) tells no script: no Destroyed and LostChild
+// for an actor of the level, no Detach and BaseChange for what stands on it.
+TEST(me_flight_a_level_leaves_without_a_script_call) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    auto& vm = *session.runtime().vm;
+    std::unordered_set<Object*> exports;
+    std::set<const Package*> levels;
+    for (Object* a : w.actors())
+        if (a && a->package && a->package != w.world_info()->package) levels.insert(a->package);
+    for (Object* o : w.linker().objects()) if (o && levels.count(o->package)) exports.insert(o);
+    const auto removed = w.level_unload_candidates(exports);
+    // The level holds an actor with each kind of link that script hears about.
+    size_t actors = 0, based = 0, owned = 0, bodies = 0;
+    for (Object* a : w.actors()) {
+        const bool leaves = removed.count(a);
+        actors += leaves;
+        based += w.get_object(a, "Base") && (leaves || removed.count(w.get_object(a, "Base")));
+        owned += leaves && w.get_object(a, "Owner");
+        const auto* destroyed = leaves ? vm.find_function(a, names().make("Destroyed")) : nullptr;
+        bodies += destroyed && destroyed->outer != w.linker().find_class("Engine.Actor");
+    }
+    std::printf("    %zu actors leave, %zu links to a base, %zu owned, %zu with a Destroyed of their own\n",
+                actors, based, owned, bodies);
+    CHECK(actors && based && owned && bodies);
+    const auto calls = vm.stats().calls;
+    w.remove_level(removed);
+    CHECK_EQ(vm.stats().calls, calls);
+    for (Object* a : w.actors()) CHECK(!removed.count(a) && !removed.count(w.get_object(a, "Base")));
+}
+
 // A destroyed actor goes at the next collection of a level: its references
 // are None in a property, an array and a delegate. A part that something
 // alive still uses keeps it.

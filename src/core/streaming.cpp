@@ -2301,21 +2301,20 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     cancel();
     auto removed = world_.level_unload_candidates(exports);
     const auto candidates = wall_us();
-    // No actor tick or script stack is active here. All notifications run
-    // while the object graph is still valid; collection follows callbacks.
+    // No actor tick or script stack is active here, and none starts. The
+    // object graph stays valid until the collection.
     if (Kismet* k = world_.kismet()) k->remove_level(removed);
     const auto kismet = wall_us();
     actor_collision_remove(world_, removed);
     const auto collision = wall_us();
     world_.remove_level(removed);
     const auto actors = wall_us();
-    // Destroyed can construct level-owned subobjects; include those too.
+    // Include what the steps above gave to the level.
     removed = vm_.unload_candidates(removed);
     volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
         [&](const Volume& v) { return removed.count(v.actor); }), volumes_.end());
     clear_level();
-    // Detach and notify in streaming order. Keep all storage alive until
-    // callbacks finish, including runtime objects created by Destroyed.
+    // Detach in streaming order. Keep all storage alive until the last one.
     Collection single;
     auto& garbage = batch ? *batch : single;
     // Linker collection uses the exact spelling from the loaded file.
