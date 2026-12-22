@@ -27,6 +27,7 @@ using namespace amr;
 struct Calls {
     std::vector<const Function*> missing, present;
     std::vector<Name> by_name;
+    std::vector<const Class*> named;  // class constants: what the script spawns or creates
 };
 
 struct Survey {
@@ -48,6 +49,12 @@ struct Survey {
         v.on_function_ref = [&](int32_t, uint32_t id) {
             const auto* fn = id < lk.objects().size() ? dynamic_cast<const Function*>(lk.objects()[id]) : nullptr;
             keep(it->second, fn);
+        };
+        uint8_t token = 0;
+        v.on_token = [&](int32_t, uint8_t t) { token = t; };
+        v.on_object_ref = [&](int32_t, uint32_t id) {
+            if (token != EX_ObjectConst || id >= lk.objects().size()) return;
+            if (const auto* cls = dynamic_cast<const Class*>(lk.objects()[id])) it->second.named.push_back(cls);
         };
         v.on_native = [&](int32_t, int index) {
             const auto found = lk.natives_by_index().find(index);
@@ -152,6 +159,7 @@ int main(int argc, char** argv) {
                 const auto& calls = survey.of(node);
                 for (const auto* fn : calls.missing) missing[fn->path()].insert(node->path());
                 for (const auto* fn : calls.present) used[fn->path()].insert(node->path());
+                todo.insert(todo.end(), calls.named.begin(), calls.named.end());
                 // The receiver is unknown. Count a name only when no function of that name works.
                 for (const auto name : calls.by_name) {
                     const auto found = functions.find(name_key(name));
