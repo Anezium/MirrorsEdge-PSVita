@@ -35,6 +35,7 @@
 #include "arrival_trace.h"
 #include "host/me_aircraft.h"
 #include "vita/me_sp01_vita.h"
+#include "vita/camera.h"
 #include "vita/scene_file.h"
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
@@ -3185,6 +3186,142 @@ TEST(me_flight_skip_ends_the_voices_and_subtitles) {
     for (int i = 0; i < 17; ++i) idle_tick(session, now);
     CHECK(!voices.has("SP01_2_1_1_Faith") && !voices.has("SP01_2_1_2_Merc"));
     CHECK(text.empty());
+}
+
+namespace {
+
+// What the player sees of the own body: a depth buffer of the skinned first-person mesh, through
+// the camera, near plane and cull rule of the renderer.
+struct BodyView {
+    static constexpr int W = 480, H = 270;
+    int front = 0, inside = 0;  // pixels of outer and of inner faces
+    std::vector<uint8_t> pixels = std::vector<uint8_t>(W * H);
+
+    void draw(const AliceMesh& mesh, const std::vector<AliceDrawVertex>& skin, const float* wvp,
+              bool cull, std::vector<float>& depth) {
+        for (const auto& s : mesh.sections) {
+            const uint32_t flags = s.material < 0 ? 0 : mesh.materials[size_t(s.material)].flags;
+            for (uint32_t i = s.first_index; i + 2 < s.first_index + s.index_count; i += 3) {
+                std::array<std::array<float, 4>, 3> in;
+                for (int k = 0; k < 3; ++k) {
+                    const auto& v = skin[mesh.indices[i + uint32_t(k)]];
+                    for (int c = 0; c < 4; ++c)
+                        in[size_t(k)][size_t(c)] = v.x * wvp[c] + v.y * wvp[4 + c] + v.z * wvp[8 + c] + wvp[12 + c];
+                }
+                // Clip by z = -w, the near plane.
+                std::vector<std::array<float, 4>> poly;
+                for (size_t k = 0; k < 3; ++k) {
+                    const auto &p = in[k], &q = in[(k + 1) % 3];
+                    const float dp = p[2] + p[3], dq = q[2] + q[3];
+                    if (dp > 0) poly.push_back(p);
+                    if ((dp > 0) == (dq > 0)) continue;
+                    std::array<float, 4> cut;
+                    for (size_t c = 0; c < 4; ++c) cut[c] = p[c] + (q[c] - p[c]) * dp / (dp - dq);
+                    poly.push_back(cut);
+                }
+                for (size_t k = 2; k < poly.size(); ++k) fill(poly[0], poly[k - 1], poly[k], flags, cull, depth);
+            }
+        }
+    }
+    void fill(const std::array<float, 4>& a, const std::array<float, 4>& b, const std::array<float, 4>& c,
+              uint32_t flags, bool cull, std::vector<float>& depth) {
+        float x[3], y[3], z[3];
+        int n = 0;
+        for (const auto* p : {&a, &b, &c}) {
+            x[n] = ((*p)[0] / (*p)[3] * .5f + .5f) * W;
+            y[n] = (.5f - (*p)[1] / (*p)[3] * .5f) * H;
+            z[n++] = (*p)[2] / (*p)[3];
+        }
+        const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+        if (std::abs(area) < 1e-6f) return;
+        const bool back = area > 0;  // clockwise on the screen
+        if (cull && back && !draws_inner_faces(flags)) return;
+        const auto lim = [](float v, int most) { return std::clamp(int(v), 0, most); };
+        const int x0 = lim(std::min({x[0], x[1], x[2]}), W), x1 = lim(std::max({x[0], x[1], x[2]}) + 1, W);
+        const int y0 = lim(std::min({y[0], y[1], y[2]}), H), y1 = lim(std::max({y[0], y[1], y[2]}) + 1, H);
+        for (int py = y0; py < y1; ++py) for (int px = x0; px < x1; ++px) {
+            const float u = px + .5f, v = py + .5f;
+            const float w1 = ((u - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (v - y[0])) / area;
+            const float w2 = ((x[1] - x[0]) * (v - y[0]) - (u - x[0]) * (y[1] - y[0])) / area;
+            if (w1 < 0 || w2 < 0 || w1 + w2 > 1) continue;
+            const size_t at = size_t(py * W + px);
+            const float d = z[0] + w1 * (z[1] - z[0]) + w2 * (z[2] - z[0]);
+            if (d >= depth[at]) continue;
+            depth[at] = d;
+            pixels[at] = back && !(flags & kAliceTwoSided) ? 2 : 1;
+        }
+    }
+    static BodyView of(Sp01VitaSession& session, bool cull) {
+        std::string why;
+        PlayerCameraPOV view;
+        if (!session.player_view(view, why) || !session.capture_characters(why)) throw std::runtime_error(why);
+        auto& cast = session.characters();
+        CHECK(cast.first_person_visible());
+        std::vector<AliceDrawVertex> arms(cast.upper.vertices.size()), legs(cast.parts[0].vertices.size());
+        CHECK(cast.skin_multi(arms.data(), legs.data(), nullptr, 0));
+        Camera eye;
+        eye.znear = session.near_clip();
+        camera_set_view(eye, view.location, view.rotation, view.fov, float(W) / H);
+        float wvp[16];
+        camera_view_projection(eye, float(W) / H, wvp);
+        BodyView out;
+        std::vector<float> depth(size_t(W * H), 1.f);
+        out.draw(cast.upper, arms, wvp, cull, depth);
+        out.draw(cast.parts[0], legs, wvp, cull, depth);
+        for (auto p : out.pixels) { out.front += p == 1; out.inside += p == 2; }
+        if (const char* dir = std::getenv("AMR_BODY_IMAGES")) {
+            static int shot = 0;
+            std::ofstream f(std::string(dir) + "/body" + std::to_string(shot++) + (cull ? "-cull" : "-all") + ".pgm",
+                            std::ios::binary);
+            f << "P5 " << W << ' ' << H << " 2\n";
+            f.write(reinterpret_cast<const char*>(out.pixels.data()), long(out.pixels.size()));
+            std::printf("body %d eye %.1f,%.1f,%.1f pitch %d fov %.1f near %.1f front %d inside %d\n", shot - 1,
+                        view.location.x, view.location.y, view.location.z, view.rotation.pitch, view.fov,
+                        session.near_clip(), out.front, out.inside);
+        }
+        return out;
+    }
+};
+
+}  // namespace
+
+// PC tape: at the checkpoint after_intro_flight, standing at 5700 5612, 30 ticks at each pitch.
+// Pawn to eye on the PC (PlayerCamera.CameraCache less Pawn.Location) after those ticks.
+TEST(me_first_person_view_down_matches_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    struct Pose { int32_t pitch; Vec3 eye; };
+    const Pose poses[] = {{0, {8.97217f, 0, 65.1611f}}, {-10934, {26.1763f, 0, 57.2158f}},
+                          {-13542, {30.6001f, 0, 53.0059f}}, {-15419, {31.9951f, 0, 48.0186f}},
+                          {-16150, {33.0957f, 0, 47.0215f}}};
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    std::string why;
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto* pc = w.local_player()->controller();
+    auto* pawn = w.get_object(pc, "Pawn");
+    for (int i = 0; i < 60; ++i) idle_tick(session, i);
+    for (const auto& pose : poses) {
+        for (int i = 0; i < 30; ++i) {
+            w.set_vec(pawn, "Location", {5700, 5612, 10702});
+            w.set_rot(pawn, "Rotation", {0, 0, 0});
+            w.set_rot(pc, "Rotation", {pose.pitch, 0, 0});
+            idle_tick(session, i);
+        }
+        PlayerCameraPOV view;
+        if (!session.player_view(view, why)) throw std::runtime_error(why);
+        const Vec3 at = w.get_vec(pawn, "Location");
+        // The idle animation moves the head by less than this.
+        CHECK_NEAR(view.location.x - at.x, pose.eye.x, 1.5f);
+        CHECK_NEAR(view.location.y - at.y, pose.eye.y, 1.5f);
+        CHECK_NEAR(view.location.z - at.z, pose.eye.z, 1.5f);
+        std::printf("pitch %d eye %.2f %.2f %.2f pc %.2f %.2f %.2f\n", pose.pitch, view.location.x - at.x,
+                    view.location.y - at.y, view.location.z - at.z, pose.eye.x, pose.eye.y, pose.eye.z);
+        const auto all = BodyView::of(session, false), drawn = BodyView::of(session, true);
+        std::printf("front %d inside %d, drawn inside %d\n", all.front, all.inside, drawn.inside);
+        CHECK_EQ(drawn.inside, 0);
+    }
 }
 
 namespace {

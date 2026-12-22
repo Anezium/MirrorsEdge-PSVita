@@ -1210,6 +1210,10 @@ void World::set_world_time(float dt) {
     set_float(world_info_, "TimeSeconds", float(time_));
     set_float(world_info_, "RealTimeSeconds", float(time_));
     set_float(world_info_, "DeltaSeconds", dt);
+    // The PC keeps the length of the frame before the time dilation here. The neck of the first
+    // person camera and the view target blend move with it.
+    const float dilation = get_float(world_info_, "TimeDilation");
+    set_float(world_info_, "SavedDeltaSeconds", dilation > 0.f ? dt / dilation : dt);
 }
 
 void World::restore_checkpoint_clock(int frame, double seconds) {

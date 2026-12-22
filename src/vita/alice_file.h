@@ -36,6 +36,10 @@ enum : uint32_t {
     kMeAircraftGlass = 32,
 };
 
+// The PC never draws the inner faces of a skinned mesh, unless its material is two-sided. The
+// near plane opens the player's own body when the view looks down: what shows is the ground.
+inline bool draws_inner_faces(uint32_t material_flags) { return material_flags & kAliceTwoSided; }
+
 struct AliceBone {
     std::string name;
     int16_t parent = -1;       // 0xFFFF in the file is the root
