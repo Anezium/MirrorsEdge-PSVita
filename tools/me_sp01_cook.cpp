@@ -39,6 +39,7 @@
 #include "core/props.h"
 #include "core/world.h"
 #include "me_ad_material.h"
+#include "me_beam_material.h"
 #include "me_diffuse_material.h"
 #include "me_lightmaps.h"
 #include "me_mover_light.h"
@@ -151,6 +152,12 @@ struct Transform {
     Vec3 point(const Vec3& p) const {
         auto axis = [&](int i) { return p.x*m[i] + p.y*m[i+4] + p.z*m[i+8] + m[i+12]; };
         return {axis(0), axis(1), axis(2)};
+    }
+    Vec3 direction(const Vec3& d) const {
+        auto axis = [&](int i) { return d.x*m[i] + d.y*m[i+4] + d.z*m[i+8]; };
+        const Vec3 out{axis(0), axis(1), axis(2)};
+        const float length = std::max(std::sqrt(out.x*out.x + out.y*out.y + out.z*out.z), 1e-20f);
+        return {out.x/length, out.y/length, out.z/length};
     }
     // A normal follows the cofactors, so an uneven scale keeps it square to the surface.
     Vec3 normal(const Vec3& n) const {
@@ -351,9 +358,11 @@ struct Cook {
     std::map<Object*, bool> emitters;
     std::set<int> glowing_slots;
     std::map<Object*, graph::Program> programs;
+    std::map<Object*, std::optional<beam::Match>> beams;  // what the additive materials are
     std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
     std::ofstream provenance;
+    int beam_materials = 0, added_light = 0;
     int baked = 0, glowing = 0, coverage = 0, scalar_alpha = 0, diagnostics = 0;
     std::map<std::string, int> textures;
     std::map<Sha256Digest, int> texture_hashes;
@@ -380,6 +389,7 @@ struct Cook {
     std::vector<Mover> movers;
     std::set<size_t> moving_draws;
     std::vector<Vec3>* emitted_normals = nullptr;
+    std::vector<size_t> beam_draws;
 
     static bool is_backdrop_texture(const std::string& package, const std::string& mat_name) {
         if (mat_name.compare(0, 16, "M_Advertisement.") == 0 ||
@@ -660,6 +670,79 @@ struct Cook {
         return true;
     }
 
+    // A beam of light: its texture is made for its own program, and its numbers go to the flags.
+    bool lower_beam(const beam::Match& m, const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
+                    unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
+        const auto fields = beam::pack(m.light);
+        const char* why = !fields ? "beam-value" : !mesh ? "beam-without-tangents" : nullptr;
+        for (unsigned i = first; !why && i < first+count; ++i) {
+            const auto& v = mesh->vertices.at(mesh->indices.at(i));
+            for (float x : {v.u, v.v}) if (!(x >= -.002f && x <= 1.002f)) why = "beam-UV-range";
+        }
+        if (why) {
+            ++diagnostics;
+            rule += std::string(" diagnostic=") + why;
+            if (!fields) rule += " wall=" + std::to_string(m.light.wall) + " eye=" + std::to_string(m.light.eye) +
+                                 " strength=" + std::to_string(m.light.strength);
+            return false;
+        }
+        const ads::Plane one(source(p.textures.at(m.first.texture), max_diffuse));
+        const bool cone = m.light.kind == beam::Kind::Cone;
+        std::optional<ads::Plane> two;
+        if (cone) two.emplace(source(p.textures.at(m.second.texture), max_diffuse));
+        auto image = beam::pack_layers(one, m.first.channel, two ? &*two : nullptr, m.second.channel);
+        image.clamp_v = m.first.clamp_v;
+        mat.texture_index = store(image, "Beam-" + sha256_hex(texture_digest(image)) + ".vtex", info, false);
+        mat.flags = vita::SceneMaterial::kBaseTint | vita::kMaterialVertexLight | *fields;
+        std::copy(m.color.begin(), m.color.end(), mat.loi_color);
+        char text[96];
+        std::snprintf(text, sizeof text, " beam %s wall=%g eye=%g strength=%g",
+                      cone ? "cone" : m.light.kind == beam::Kind::Card ? "card" : "shaft",
+                      m.light.wall, m.light.eye, m.light.strength);
+        rule += text;
+        ++beam_materials;
+        return true;
+    }
+
+    // Any other additive surface that does not depend on the eye: its light is an image.
+    bool lower_added(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
+                     unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
+        const bool live = graph::streams(p,4) & graph::view_input;
+        if (!p.complete() || p.color < 0 || p.emitter || live) {
+            ++diagnostics;
+            rule += " diagnostic=" + (!p.error.empty() ? p.error : p.color < 0 ? "no-colour-input" :
+                                      p.emitter ? "runtime-emitter" : "runtime-view");
+            return false;
+        }
+        auto load = [&](Object* tex) { return source(tex, max_diffuse); };
+        auto out = graph::bake(p, load, max_diffuse, mesh, first, count);
+        graph::Vec factor = graph::scalar(1);
+        for (int k = 0; k < 3; ++k) factor[k] = out.peak[k];
+        // Light may be brighter than one, or very dim. Give each channel the full range of the image.
+        if (out.valid && !out.image.mips.empty()) out = graph::bake(p, load, max_diffuse, mesh, first, count, factor);
+        if (!out.valid) {
+            ++diagnostics;
+            rule += " diagnostic=unrepresentable-UV-or-value";
+            return false;
+        }
+        baked_uv.emplace(int(scene.materials.size()), out.uv);
+        mat.flags = vita::SceneMaterial::kBaseTint;  // light maps and vertex light have no part in it
+        for (int k = 0; k < 3; ++k) mat.loi_color[k] = out.image.mips.empty() ? out.solid[k] : factor[k];
+        if (!out.image.mips.empty())
+            mat.texture_index = store(out.image, "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex", info, false);
+        rule += " added-light";
+        if (p.sheen) {
+            ++diagnostics;
+            rule += " diagnostic=additive-reflected-light-dropped";
+        }
+        if (out.averaged) {
+            ++diagnostics;
+            rule += std::string(" diagnostic=averaged-") + out.averaged;
+        }
+        ++added_light;
+        return true;
+    }
+
     int material(Object* obj, bool lit, bool shaded, Object* loi_actor, const RenderMesh* mesh,
                  unsigned first, unsigned count) {
         auto [entry, added] = materials.try_emplace(obj);
@@ -678,7 +761,8 @@ struct Cook {
         auto [prog, compile] = programs.try_emplace(obj);
         if (compile && !special && obj &&
             (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Translucent ||
-             info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Modulate))
+             info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Modulate ||
+             info.blend == MaterialBlend::Additive))
             prog->second = graph::Compiler(obj).compile(info.blend);
         const auto& p = prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
@@ -739,10 +823,16 @@ struct Cook {
             std::snprintf(text,sizeof text," depth gain %.4g from %.4g",gain->slope,gain->start);
             rule += text;
         } else {
-            if (!special && info.blend != MaterialBlend::Modulate)
+            const bool additive = info.blend == MaterialBlend::Additive;
+            if (additive && !special && obj) {
+                auto [known, unseen] = beams.try_emplace(obj);
+                if (unseen) known->second = beam::match(p);
+                compiled = known->second ? lower_beam(*known->second,info,p,mesh,first,count,mat,rule)
+                                         : lower_added(info,p,mesh,first,count,mat,rule);
+            } else if (!special && info.blend != MaterialBlend::Modulate)
                 compiled = lower(info,p,mesh,first,count,shaded,loi,mat,rule);
             if (!compiled) {
-                if (!special && p.control_only(info.texture) && !info.opacity_texture) {
+                if (!special && !additive && p.control_only(info.texture) && !info.opacity_texture) {
                     rule += " diagnostic=excluded-control-texture";
                     ++diagnostics;
                 } else {
@@ -803,7 +893,9 @@ struct Cook {
         draw.index_count = count;
         draw.material_index = material(mat, vertex, light && light->type != MeLightMap::Type::None,
                                        loi_actor, mesh, first, count);
-        if (glows_only(mat)) glowing_slots.insert(draw.material_index);
+        const bool is_beam = scene.materials.at(draw.material_index).is_beam();
+        if (is_beam) beam_draws.push_back(scene.draws.size());
+        if (glows_only(mat) || is_beam) glowing_slots.insert(draw.material_index);
         const auto& info = materials.at(mat);
         // PC BSP vertices also carry UV1 (FVert shadow-map coordinates).
         // The Plaza B_C_06 diffuse parameters explicitly select that pair.
@@ -852,7 +944,12 @@ struct Cook {
                                               : bsp_uv_shift(verts[indices[j - (j - first) % 3]], coord.u, coord.v);
                 v.u = float_to_half(pair(uv)[0] * coord.u - shift[0]);
                 v.v = float_to_half(pair(uv)[1] * coord.v - shift[1]);
-                if (vertex) vertex_light(v, *light, id, emission.at(draw.material_index));
+                if (is_beam) {
+                    const auto n = pose ? pose->normal(src.normal) : src.normal;
+                    const auto t = pose ? pose->direction(src.tangent) : src.tangent;
+                    const auto packed = beam::pack(beam::Corner{src.u, src.v, {n.x, n.y, n.z}, {t.x, t.y, t.z}, {}});
+                    std::memcpy(reinterpret_cast<uint8_t*>(&v) + 12, packed.data(), packed.size());
+                } else if (vertex) vertex_light(v, *light, id, emission.at(draw.material_index));
                 else if (light && light->type == MeLightMap::Type::Atlas) {
                     v.u2 = float_to_half(pair(channel)[0]);
                     v.v2 = float_to_half(pair(channel)[1]);
@@ -1112,6 +1209,65 @@ struct Cook {
         }
     }
 
+    // Measure the free room around each vertex of a beam. Doors and lifts do not count: they move.
+    // A beam that moves with its lift meets only the walls of that lift.
+    void fill_beam_rooms() {
+        std::map<int, std::vector<size_t>> groups;
+        for (const auto i : beam_draws) groups[scene.draws[i].binding_index].push_back(i);
+        for (const auto& [binding, draws] : groups) {
+            beam::V3 lo{INFINITY,INFINITY,INFINITY}, hi{-INFINITY,-INFINITY,-INFINITY};
+            const auto at = [&](size_t v) { const auto& p = scene.vertices[v]; return beam::V3{p.x, p.y, p.z}; };
+            for (const auto i : draws)
+                for (uint32_t v = 0; v < scene.draws[i].vertex_count; ++v) {
+                    const auto p = at(scene.draws[i].first_vertex + v);
+                    for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], p[k]); hi[k] = std::max(hi[k], p[k]); }
+                }
+            beam::Rooms rooms(lo, hi);
+            for (size_t i = 0; i < scene.draws.size(); ++i) {
+                const auto& d = scene.draws[i];
+                const auto flags = scene.materials.at(d.material_index).flags;
+                if (d.binding_index != binding || (binding < 0 && moving_draws.count(i)) ||
+                    flags & (vita::kMaterialMasked | vita::kMaterialTranslucent | vita::kMaterialAdditive |
+                             vita::kMaterialModulate)) continue;
+                for (uint32_t j = 0; j < d.index_count; j += 3) {
+                    const auto corner = [&](int k) { return at(d.first_vertex + scene.indices[d.first_index + j + k]); };
+                    rooms.add(corner(0), corner(1), corner(2), flags & vita::kMaterialTwoSided);
+                }
+            }
+            for (const auto i : draws) {
+                const auto& d = scene.draws[i];
+                const auto packed_end = [&](size_t v) { return reinterpret_cast<uint8_t*>(&scene.vertices[d.first_vertex + v]) + 12; };
+                // v runs from the lamp to the far end.
+                beam::V3 ends[2]{}, middle{};
+                float weight[2]{};
+                for (uint32_t v = 0; v < d.vertex_count; ++v) {
+                    const auto p = at(d.first_vertex + v);
+                    const float far = beam::unpack(packed_end(v)).v;
+                    for (int k = 0; k < 3; ++k) middle[k] += p[k] / d.vertex_count;
+                    if (far > .02f && far < .98f) continue;
+                    ++weight[far > .5f];
+                    for (int k = 0; k < 3; ++k) ends[far > .5f][k] += p[k];
+                }
+                for (int e = 0; e < 2; ++e) for (int k = 0; k < 3; ++k) ends[e][k] = weight[e] ? ends[e][k] / weight[e] : middle[k];
+                // A lamp hangs in the room of its cone. A shaft comes from outside, through a window: the room it
+                // lights is around its middle.
+                const bool lamp = beam::unpack(scene.materials.at(d.material_index).flags).kind == beam::Kind::Cone;
+                const auto inside = lamp ? rooms.entry(ends[0], ends[1]) : middle;
+                for (uint32_t v = 0; v < d.vertex_count; ++v) {
+                    const size_t id = d.first_vertex + v;
+                    auto* bytes = packed_end(v);
+                    auto corner = beam::unpack(bytes);
+                    corner.room = rooms.around(at(id), inside);
+                    const auto packed = beam::pack(corner);
+                    // The frame stays as it is: only the six distances are new.
+                    std::copy_n(packed.begin() + 2, 2, bytes + 2);
+                    std::copy_n(packed.begin() + 8, 4, bytes + 8);
+                }
+            }
+            std::cout << "beam rooms: binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls() << '\n';
+        }
+    }
+
     void prepare_planes(const MeLightMap& light) {
         std::string why;
         for (int i = 0; i < 3; ++i) {
@@ -1158,7 +1314,7 @@ struct Cook {
                 emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count,
                      d.material, nullptr, light, 1);
                 auto& draw = scene.draws.back();
-                if (light->type != MeLightMap::Type::Atlas || glows_only(d.material)) continue;
+                if (light->type != MeLightMap::Type::Atlas || glowing_slots.count(draw.material_index)) continue;
                 draw.lightmap_index = lighting.binding(pages, scene, d.node, emission.at(draw.material_index));
             }
             ++models;
@@ -1176,7 +1332,7 @@ struct Cook {
     void finish(size_t map_count) {
         levels.close(); views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
-                  << " scalar_opacity=" << scalar_alpha << " diagnostics=" << diagnostics << '\n';
+                  << " scalar_opacity=" << scalar_alpha << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
         if (campaign) {
             mutable_draws.close();
             std::ofstream inventory;
@@ -1217,6 +1373,7 @@ struct Cook {
                 throw std::runtime_error("incomplete scene graph: " + stem + " without " + without);
         }
         light_movers();
+        fill_beam_rooms();
         pages.bake(scene, dst);
         const auto& texture_dir = catalog.empty() ? dst : catalog;
         if (!catalog.empty()) intern_textures(dst, scene.textures, catalog);

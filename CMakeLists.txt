@@ -295,7 +295,8 @@ if(AMR_VITA)
       FILE "${ME_LIVEAREA_DIR}/template.xml" sce_sys/livearea/contents/template.xml)
   endif()
   if(ME_VITA)
-    foreach(shader tex_air_v tex_air_f tex_glass_f tex_eye_shadow_f tex_haze_v tex_haze_f)
+    foreach(shader tex_air_v tex_air_f tex_glass_f tex_eye_shadow_f tex_haze_v tex_haze_f
+            tex_beam_v tex_beam_f tex_beam_noise_f tex_add_f)
       list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()
   endif()
@@ -888,7 +889,7 @@ else()
   target_link_libraries(me_image_check PRIVATE amr_core)
   target_sources(amr_unit_tests PRIVATE src/vita/texture_pack.cpp tests/unit/test_me_texture_pack.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_image_check.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_image_check.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
     tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp
     src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp)

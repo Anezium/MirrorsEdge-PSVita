@@ -195,11 +195,19 @@ using Streams = std::array<UV, 4>;
 
 enum class Op {
     Constant, Coord, Sample, Mask, Append, Add, Subtract, Multiply, Divide, Lerp,
-    Invert, Clamp, Power, Dot, Desaturate, Min, Max, Abs, Frac, Fresnel, Cube, Vertex, View, Greater, Equal
+    Invert, Clamp, Power, Dot, Desaturate, Min, Max, Abs, Frac, Fresnel, Cube, Vertex, View, Greater, Equal,
+    Reflect, Fade, Pan  // only in additive materials, see Look
 };
 
 constexpr unsigned vertex_input = 1u << 4;
 constexpr unsigned view_input = 1u << 5;
+
+// What a pixel depends on besides its place on the surface.
+struct Look {
+    Vec reflection{0,0,1,0};  // of the eye, in the frame of the surface
+    float gap = 0;            // depth from the pixel to the surface behind it
+    float time = 0;           // seconds
+};
 
 struct Node {
     Op op;
@@ -221,6 +229,8 @@ struct Program {
     bool control_only(Object* t) const { return !color_error && controls.count(t) && !rgb_inputs.count(t); }
     int color = -1, alpha = -1, emission = -1;
     int glow = -1;  // EmissiveColor next to a DiffuseColor, when it can be baked
+    int coverage = -1;     // Opacity of an additive material; `color` is then emission * coverage
+    bool sheen = false;    // an additive material that light also touches, which is not drawn
     bool color_error = false, alpha_error = false;
     bool complete() const { return !color_error && !alpha_error; }
     bool reflection = false, fresnel = false, masked = false, emitter = false;
@@ -232,7 +242,11 @@ struct Program {
         switch (n.op) {
         case Op::Vertex: n.width = 4; n.streams = vertex_input; break;
         case Op::View: n.width = 4; n.streams = view_input; break;
-        case Op::Constant: case Op::Cube: case Op::Fresnel: break;
+        case Op::Reflect: n.width = 3; n.streams = view_input; break;
+        case Op::Fade: n.width = 1; n.streams = pin(n.a).streams | pin(n.b).streams | view_input; break;
+        case Op::Pan: n.width = 2; n.streams = pin(n.a).streams | view_input; break;
+        case Op::Fresnel: n.streams = n.b ? view_input : 0; break;
+        case Op::Constant: case Op::Cube: break;
         case Op::Coord: n.width = 2; n.streams = 1u << n.a; break;
         case Op::Sample: n.width = 4; n.streams = pin(n.a).streams; break;
         case Op::Mask:
@@ -262,7 +276,7 @@ struct Program {
     // Scratch registers live for the duration of a bake, never on Vita.
     bool evaluate(const Streams& uv, const std::vector<ads::Plane>& images,
                   std::vector<Vec>& reg, float facing = -1.f, Vec vertex = scalar(1),
-                  float depth = NAN) const {
+                  float depth = NAN, const Look* look = nullptr) const {
         bool valid = true;
         reg.resize(code.size());
         for (size_t j = 0; j < code.size(); ++j) {
@@ -287,6 +301,13 @@ struct Program {
                 continue;
             }
             const auto& a = reg[n.a];
+            if (n.op == Op::Reflect || n.op == Op::Fade || n.op == Op::Pan) {
+                if (!look) throw std::logic_error("view-dependent graph evaluated offline");
+                if (n.op == Op::Reflect) out = look->reflection;
+                else if (n.op == Op::Fade) out = scalar(a[0]*std::clamp(look->gap/(reg[n.b][0]*n.value[0]),0.f,1.f));
+                else out = {a[0]+n.value[0]*look->time,a[1]+n.value[1]*look->time,0,0};
+                continue;
+            }
             if (n.op == Op::Sample) {
                 if (!std::isfinite(a[0]) || !std::isfinite(a[1])) {
                     valid = false;
@@ -367,6 +388,7 @@ struct Compiler {
     std::map<Object*, int> registers;
     std::ostringstream trace;
     bool control_root = false;
+    bool live = false;  // keep what the eye and the time change
     explicit Compiler(Object* obj) : inputs(obj) {}
 
     static float number(Object* o, const char* key, float fallback = 0) {
@@ -435,6 +457,11 @@ struct Compiler {
         }
         // Screen reads are runtime dependencies, not texture assets or a
         // constant alpha. They must never be reduced to white by a baker.
+        if (live && type == "DepthBiasedAlpha")
+            return p.emit({Op::Fade,pin(e,"Alpha",1),pin(e,"Bias",number(e,"Bias")),0,{number(e,"BiasScale",1)}});
+        if (live && type == "Panner")
+            return p.emit({Op::Pan,inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}}),
+                           0,0,{number(e,"SpeedX"),number(e,"SpeedY")}});
         if (type == "SceneTexture" || type == "DepthBiasedAlpha" ||
             type == "ScreenPosition" || type == "SceneDepth")
             return p.emit({Op::View,0,type == "ScreenPosition" && !property(e,"ScreenAlign").flag()});
@@ -452,11 +479,12 @@ struct Compiler {
         }
         if (type == "ReflectionVector") {
             p.reflection = true;
+            if (live) return p.emit({Op::Reflect});
             return p.emit({Op::Constant,0,0,0,{0,0,1,0},3});
         }
         if (type == "Fresnel") {
             p.fresnel = true;
-            return p.emit({Op::Fresnel,0,0,0,{number(e,"Exponent",3)}});
+            return p.emit({Op::Fresnel,0,live,0,{number(e,"Exponent",3)}});
         }
         if (apt::is_a(e,"MaterialExpressionTextureSample")) {
             auto* t = inputs.value(e,"TextureParameterValues","Texture").object();
@@ -564,6 +592,18 @@ struct Compiler {
             p.error += error;
             return -1;
         };
+        if (blend == MaterialBlend::Additive) {
+            // The frame gets emission * opacity. Both may need the eye.
+            live = control_root = true;
+            p.coverage = root("Opacity",p.alpha_error);
+            control_root = false;
+            p.emission = p.color = root("EmissiveColor",p.color_error);
+            if (p.color >= 0 && p.coverage >= 0) p.color = p.emit({Op::Multiply,p.color,p.select(p.coverage,1)});
+            const auto lighting = apt::property(base,"LightingModel");
+            p.sheen = inputs.pin(base,"DiffuseColor") && (!lighting.data || lighting.as<uint8_t>(PropKind::Byte) != 2);
+            p.trace = trace.str();
+            return std::move(p);
+        }
         p.masked = blend == MaterialBlend::Masked;
         p.clip = number(base,"OpacityMaskClipValue",.5f);
         if (p.masked || blend == MaterialBlend::Translucent) {
@@ -927,6 +967,7 @@ struct Result {
     std::optional<float> opacity;
     float emission = 0;  // add to the irradiance of the surface
     Vec solid{};
+    Vec peak{};          // the largest value of each channel
     bool valid = false;
 };
 
@@ -1098,6 +1139,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         for (int k=0;k<3;++k) {
             if (!std::isfinite(color[k])) return {};
             out.solid[k]=std::max(0.f,color[k]);
+            out.peak[k]=std::max(out.peak[k],color[k]);
             // Preserve a separable uniform multiplier in the renderer's
             // linear tint, so values above one survive BC1 quantization.
             rgb[i*3+k]=factor[k] > 0 ? std::clamp(color[k]/factor[k],0.f,1.f) : 0.f;

@@ -104,8 +104,14 @@ int main(void) {
     sceIoMkdir("ux0:data/amr/shaders", 0777);
     g_log = fopen("ux0:data/amr/shadertool.log", "w");
     log_line("amr shader tool");
-    int rc = shark_init_simple(NULL);
-    log_line("shark_init_simple rc %d", rc);
+    // Reading the frame (FRAGCOLOR, __nativecolor) needs the extensions of the compiler, which only
+    // shark_init switches on, through taiHEN. An emulator without taiHEN compiles the rest.
+    int rc = shark_init(NULL);
+    log_line("shark_init rc %d", rc);
+    if (rc < 0) {
+        rc = shark_init_simple(NULL);
+        log_line("shark_init_simple rc %d", rc);
+    }
     if (rc < 0) {
         rc = shark_init("ur0:data/external/libshacccg.suprx");
         log_line("shark_init external rc %d", rc);
@@ -149,6 +155,10 @@ int main(void) {
         compile_file("tex_char_f_lean_opaque", SHARK_FRAGMENT_SHADER);
         compile_file("tex_char_f_post_opaque", SHARK_FRAGMENT_SHADER);
         compile_file("tex_char_f_nograde_opaque", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_beam_v", SHARK_VERTEX_SHADER);
+        compile_file("tex_beam_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_beam_noise_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_add_f", SHARK_FRAGMENT_SHADER);
 
     }
     log_line("done");

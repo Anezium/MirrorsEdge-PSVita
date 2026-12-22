@@ -554,6 +554,18 @@ private:
         const SceGxmProgramParameter* gain = nullptr;
     } haze_;
     bool create_haze_shader(LogFn log);
+    // Additive light, added to the decoded frame: beams (core/me_beam.h) and baked surfaces.
+    struct LightShaders {
+        Program vertex, fragment[3];  // cone, noise, baked
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs[3]{};
+        const SceGxmProgramParameter *wvp = nullptr, *camera = nullptr;
+        const SceGxmProgramParameter *light[3]{}, *fade[2]{}, *scroll = nullptr;
+        unsigned sampler[3]{};
+    } added_;
+    bool create_light_shaders(LogFn log);
+    bool bind_added_light(const SceneMaterial& material, int slot, const float* wvp, const float* delta,
+                          const Camera& camera, double seconds);
     struct AircraftShaders {
         Program vertex, rotor, glass;
         SceGxmVertexProgram* vs = nullptr;

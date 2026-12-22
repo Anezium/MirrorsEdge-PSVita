@@ -152,6 +152,57 @@ TEST(me_material_graph_separate_emission_and_nested_opacity) {
     CHECK(cbake.valid && cbake.uv.u==1.f && cbake.uv.v==1.f);
 }
 
+TEST(me_material_graph_additive_light_is_emission_times_opacity) {
+    // Lamp glass: the frame gets the glow times the opacity, and an unlit colour plays no part.
+    Expression base("Material"), glow("MaterialExpressionConstant"), cover("MaterialExpressionConstant");
+    Expression dark("MaterialExpressionConstant");
+    glow.field("R",PropKind::Float,3.f);
+    cover.field("R",PropKind::Float,.5f);
+    dark.field("R",PropKind::Float,.1f);
+    base.pin("EmissiveColor",&glow);
+    base.pin("Opacity",&cover);
+    base.pin("DiffuseColor",&dark);
+    base.field("LightingModel",PropKind::Byte,uint8_t(2));
+    auto p=Compiler(&base).compile(MaterialBlend::Additive);
+    CHECK(p.complete() && !p.sheen && p.alpha<0);
+    auto out=bake(p,[](Object*) { return TextureData{}; },4);
+    CHECK(out.valid);
+    CHECK_NEAR(out.solid[0],1.5f,1e-6f);
+    CHECK_NEAR(out.peak[0],1.5f,1e-6f);
+
+    // What the eye and the time change stays in an additive graph, and nothing bakes it by mistake.
+    Expression near_("MaterialExpressionDepthBiasedAlpha"), slide("MaterialExpressionPanner");
+    Expression rim("MaterialExpressionFresnel"), mirror("MaterialExpressionReflectionVector");
+    near_.pin("Alpha",&cover);
+    near_.pin("Bias",&cover);
+    near_.field("BiasScale",PropKind::Float,500.f);
+    slide.field("SpeedX",PropKind::Float,.25f);
+    rim.field("Exponent",PropKind::Float,2.f);
+    std::vector<Vec> reg;
+    const Look look{{.6f,0,.8f,0},125,2};
+    Streams uv{};
+    uv[0]={.1f,.2f};
+    struct { Expression* e; float x; } cases[]={{&near_,.25f},{&slide,.6f},{&rim,.25f},{&mirror,.6f}};
+    for (auto& c : cases) {
+        Expression live("Material");
+        live.pin("EmissiveColor",&glow);
+        live.pin("Opacity",c.e);
+        auto q=Compiler(&live).compile(MaterialBlend::Additive);
+        CHECK(q.complete() && (q.code[q.color].streams & view_input));
+        CHECK(!bake(q,[](Object*) { return TextureData{}; },4).valid);
+        q.evaluate(uv,{},reg,.5f,scalar(1),600,&look);
+        CHECK_NEAR(reg[q.coverage][0],c.x,1e-5f);
+        CHECK_NEAR(reg[q.color][0],3*c.x,1e-4f);
+    }
+    // Other blends keep their old reading: a neutral reflection, and no panner.
+    Expression solid("Material");
+    solid.pin("DiffuseColor",&mirror);
+    CHECK(!(Compiler(&solid).compile(MaterialBlend::Opaque).code[0].streams & view_input));
+    Expression moving("Material");
+    moving.pin("DiffuseColor",&slide);
+    CHECK(!Compiler(&moving).compile(MaterialBlend::Opaque).complete());
+}
+
 TEST(me_material_graph_glow_is_added_to_the_light) {
     // Frosted office glass: a dark base and an emissive colour above one.
     Expression base("Material"), dark("MaterialExpressionConstant"), glow("MaterialExpressionConstant");
