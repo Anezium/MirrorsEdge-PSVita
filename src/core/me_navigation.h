@@ -6,6 +6,7 @@
 namespace amr {
 // Boot experiment. Keep the unbound search and independent mover sweeps.
 inline bool me_path_slow = false;
+extern bool travel_slow;
 class World;
 class Vm;
 struct Object;

@@ -3,10 +3,37 @@
 #include "particle_source.h"
 #include "world.h"
 
+#include <algorithm>
 #include <cstring>
+#include <vector>
 #include <unordered_map>
 
 namespace amr::path {
+
+// The search writes navigation nodes. Bot settings and the route from the
+// preceding search stay unchanged until it returns to script.
+struct TravelInputs {
+    std::vector<Object*> previous;
+    float distance = 0.f, threshold = 0.f, populated = 0.f;
+    bool avoid = false;
+
+    TravelInputs(World& w, Object* bot, apt::Value old) {
+        const int n = old.array().num;
+        if (n > 0) previous.reserve(size_t(n));
+        for (int i = 0; i < n; ++i)
+            previous.push_back(old.element(i).object());
+        distance = w.get_float(bot, "EnemyDistance");
+        avoid = w.get_bool(bot, "bAvoidPopulatedPaths") && w.get_object(bot, "Enemy");
+        if (avoid) {
+            threshold = distance + (w.get_float(bot, "EnemyDistance2d") < 800.f ? 50.f : 400.f);
+            populated = w.get_float(bot, "PopulatedPathsCost");
+        }
+    }
+
+    bool contains(Object* spec) const {
+        return std::find(previous.begin(), previous.end(), spec) != previous.end();
+    }
+};
 
 // Bind without interning optional names. Missing fields take the same named
 // access as the reference search, including the first use of a new name.

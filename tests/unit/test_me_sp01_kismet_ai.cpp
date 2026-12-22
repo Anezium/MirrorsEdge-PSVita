@@ -21,6 +21,7 @@
 #include "core/me_ai.h"
 #include "core/me_bot_motion.h"
 #include "core/me_navigation.h"
+#include "core/me_path_fields.h"
 #include "core/me_placement.h"
 #include "core/me_ragdoll.h"
 #include "core/me_sp01.h"
@@ -2748,6 +2749,40 @@ void patrol_path_case(const std::function<void(World&, Object*, Object*, Object*
 }
 
 }  // namespace
+
+TEST(me_sp01_bot_path_inputs_refresh_between_searches) {
+    patrol_path_case([](World& w, Object*, Object* bot, Object* player) {
+        auto* field = w.prop_of(bot,"OldPath");
+        if (!field || field->pk != PropKind::Array || !prop_inner(field) ||
+            prop_element_stride(prop_inner(field)) != sizeof(Object*))
+            throw std::runtime_error("missing bot path");
+        auto& old = *reinterpret_cast<ScriptArray*>(bot->props + field->offset);
+        array_resize(old,1,sizeof(Object*));
+        auto* spec = pt2(w,7953);
+        CHECK(apt::is_a(spec,"ProscribedReachSpec"));
+        std::memcpy(old.data,&spec,sizeof spec);
+        w.set_float(bot,"EnemyDistance",950.f);
+        w.set_float(bot,"EnemyDistance2d",799.f);
+        w.set_float(bot,"PopulatedPathsCost",.25f);
+        w.set_bool(bot,"bAvoidPopulatedPaths",true);
+        w.set_object(bot,"Enemy",player);
+        const auto prior = apt::property(bot,"OldPath");
+        const path::TravelInputs a(w, bot, prior);
+        array_resize(old,0,sizeof(Object*));
+        w.set_float(bot,"EnemyDistance",800.f);
+        w.set_float(bot,"EnemyDistance2d",800.f);
+        w.set_float(bot,"PopulatedPathsCost",.5f);
+        const path::TravelInputs b(w, bot, prior);
+        CHECK(a.contains(spec) && !b.contains(spec));
+        CHECK_EQ(a.distance,950.f);
+        CHECK_EQ(a.threshold,1000.f);
+        CHECK_EQ(b.threshold,1200.f);
+        CHECK_EQ(a.populated,.25f);
+        CHECK_EQ(b.populated,.5f);
+        w.set_object(bot,"Enemy",nullptr);
+        CHECK(!path::TravelInputs(w, bot, prior).avoid);
+    });
+}
 
 TEST(me_sp01_bot_walk_refreshes_actor_blockers) {
     patrol_path_case([](World& w, Object* pawn, Object* bot, Object* player) {

@@ -85,6 +85,8 @@ public:
     bool line_trace(const Vec3&, const Vec3&, const Vec3&, SweepHit*, const Object* = nullptr,
                     float = -2.f, bool = false, SweepContact = SweepContact::Any,
                     const LineTraceQuery* = nullptr) override;
+    bool ray_blocked(const Vec3&, const Vec3&, const LineTraceQuery*, const Object*, RayPurpose,
+                     const Object* target = nullptr) override;
     CollisionHit trace(const Vec3&, const Vec3&, const Vec3& = {}, const Object* = nullptr,
                        float = -2.f, bool = false, SweepContact = SweepContact::Any,
                        const Vec3* requested_delta = nullptr,
@@ -107,6 +109,7 @@ private:
         Vec3 center{};
         std::array<Range, 32> ranges;
         std::array<uint32_t, 192> indices;
+        mutable alc3::WindowClip clip;
         size_t used = 0;
         bool complete = false;
     };
@@ -115,6 +118,12 @@ private:
     mutable std::unique_ptr<alc3::ProjectionCache> projections_;
     mutable size_t next_window_ = 0;
     mutable bool visiting_window_ = false;
+    struct RayHint {
+        uintptr_t key = 0;
+        uint32_t level = UINT32_MAX, instance = UINT32_MAX;
+        RayPurpose purpose{};
+    };
+    std::array<RayHint,64> ray_hints_{};
     bool all_instanced_ = false;
     void clear_windows();
     CollisionStats stats_;

@@ -1,4 +1,5 @@
 #include "core/collision_instanced.h"
+#include "core/pose_blocks.h"
 
 #include "core/collision_cook.h"
 #include "core/activation_bundle.h"
@@ -667,6 +668,136 @@ TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
     component->cls = nullptr;
 }
 
+TEST(alc3_window_overflow_preserves_other_meshes) {
+    using Clip = alc3::WindowClip;
+    Clip clip;
+    clip.span = {128,128,224};
+    clip.slots.resize(3);
+    const Vec3 positions[] = {{-1,0,0},{1,0,0},{0,1,0}};
+    const alc3::Triangle tri{{0,1,2},0,0,0};
+    alc3::Instance in{};
+    in.mesh_flags = alc3::kIdentity;
+    alc3::Mesh mesh{};
+    alc3::View view{};
+    view.meshes = &mesh;
+    view.vertices = positions;
+    view.triangles = &tri;
+    std::vector<alc3::Node> nodes;
+    auto tree = [&](auto&& self, unsigned count) -> void {
+        const auto i = nodes.size();
+        nodes.push_back({{{-1,0,0},{1,1,0}},1u << alc3::kCountShift});
+        if (count > 1) {
+            self(self,count/2);
+            nodes[i].link = uint32_t(nodes.size());
+            self(self,count-count/2);
+        }
+    };
+    auto build = [&](int slot, unsigned count) {
+        nodes.clear();
+        tree(tree,count);
+        view.nodes = nodes.data();
+        clip.build(clip.slots[slot],view,in);
+    };
+    build(1,64);
+    CHECK(clip.slots[0].state == Clip::State::Pending);
+    CHECK(clip.slots[1].state == Clip::State::Clipped);
+    CHECK_EQ(clip.leaves.size(),64u);
+    build(0,65);
+    CHECK(clip.slots[0].state == Clip::State::Traverse);
+    CHECK_EQ(clip.leaves.size(),64u);
+    build(2,1);
+    CHECK_EQ(clip.slots[2].first,64);
+    CHECK_EQ(clip.slots[1].count,64);
+    CHECK_EQ(clip.leaves.size(),65u);
+}
+
+TEST(alc3_window_keeps_a_needle_with_a_rounded_plane) {
+    // The full ray kernel accepted this triangle at t = 0.4. The edges
+    // are nearly parallel, so cancellation perturbs the plane normal.
+    const Vec3 a{0x1.945a4ep+12f,-0x1.038972p+14f,-0x1.00b3bcp+11f};
+    const Vec3 b{0x1.794f4ap+11f,-0x1.366dd2p+14f, 0x1.b11bep+8f};
+    const Vec3 c{0x1.a9e67ep+11f,-0x1.30b25cp+14f, 0x1.32074cp+7f};
+    const Vec3 center{0x1.ffe486p+11f,-0x1.27f46p+14f,-0x1.0e72b8p+8f};
+    CHECK(alc3::WindowClip::touches(center,{128,128,224},a,b,c));
+}
+
+TEST(alc3_clipped_window_keeps_boundaries_slivers_and_mirrored_ties) {
+    constexpr Vec3 span{128,128,224};
+    auto touches = [&](Vec3 a, Vec3 b, Vec3 c) { return alc3::WindowClip::touches({}, span, a,b,c); };
+    CHECK(touches({128,1,1},{128,3,1},{128,2,2}));
+    CHECK(touches({0,0,0},{.0001f,0,0},{0,100,0}));
+    CHECK(!touches({140,0,0},{140,10,0},{140,0,10}));
+    CHECK(!touches({110,170,0},{170,110,0},{170,110,20}));
+    CHECK(touches({129,0,0},{100129,0,0},{129,1,0}));
+
+    Linker linker;
+    LevelCollisionWorld world;
+    CollisionGeometry flat;
+    alc3::Cook cook;
+    auto& mesh = cook.meshes.emplace_back();
+    for (float x : {400.f, 0.f, 0.f, 500.f, 600.f, 700.f, 800.f, 900.f})
+        mesh.push_back({{{x-3,-.001f,0}, {x+3,-.001f,0}, {x,.001f,0}}, CollisionSource::StaticMesh});
+    const alc3::Placement p{0, uint32_t(mesh.size()), 0, {1,0,0, 0,1,0, 0,0,1, 0,0,0}, {-1,1,1}};
+    cook.placements.push_back(p);
+    for (const auto& t : mesh) {
+        Vec3 v[3];
+        for (int i = 0; i < 3; ++i) v[i] = transform_collision_point<3>(p.matrix,p.scale,t.p[i]);
+        flat.add_triangle(v[0],v[1],v[2],nullptr,nullptr,t.source);
+    }
+    flat.finalize();
+    File file;
+    std::string error;
+    CHECK(flat.save_level_instanced(file.path,linker,key,{},&error,&cook));
+    auto packed = std::make_unique<CollisionGeometry>();
+    CHECK(packed->load_level_cooked(file.path,linker,key,{},&error,3));
+    CHECK(world.adopt("mirrored",std::move(packed)));
+    for (float x : {0.f,-400.f,0.f}) {
+        const Vec3 a{x,0,10}, b{x,0,-10};
+        const auto full = world.level("mirrored")->line_trace(a,b,{});
+        const auto local = world.trace(a,b,{});
+        CHECK(full.hit && local.hit);
+        CHECK_EQ(full.triangle,local.triangle);
+        CHECK_EQ(full.mesh_triangle,local.mesh_triangle);
+        CHECK_EQ(full.time,local.time);
+    }
+}
+
+TEST(alc3_obstacle_hint_retests_filters_and_dies_with_the_level) {
+    Linker linker;
+    LevelCollisionWorld world;
+    auto add = [&](float x) {
+        CollisionGeometry flat;
+        flat.add_triangle({x-5,-5,0}, {x+5,-5,0}, {x,5,0});
+        flat.finalize();
+        File file;
+        std::string error;
+        CHECK(flat.save_level_instanced(file.path, linker, key, {}, &error));
+        auto level = std::make_unique<CollisionGeometry>();
+        CHECK(level->load_level_cooked(file.path, linker, key, {}, &error, 3));
+        CHECK(world.adopt("wall",std::move(level)));
+    };
+    bool enabled = true;
+    CollisionActorFilter gate = [&](const Object*) { return enabled; };
+    LineTraceQuery query;
+    query.filter = &gate;
+    auto blocked = [&](float x) {
+        return world.ray_blocked({x,0,500},{x,0,-500},&query,nullptr,RayPurpose::Sight);
+    };
+    add(0);
+    CHECK(blocked(0));
+    CHECK(blocked(0));
+    CHECK(!blocked(200));
+    enabled = false;
+    CHECK(!blocked(0));
+    enabled = true;
+    CHECK(blocked(0));
+    world.drop("wall");
+    CHECK(!blocked(0));
+    add(200);
+    CHECK(!blocked(0));
+    CHECK(blocked(200));
+}
+
 TEST(alc3_short_sweeps_preserve_rank_and_read_live_filters) {
     Linker linker;
     LevelCollisionWorld world;
@@ -835,6 +966,34 @@ TEST(alc3_short_sweeps_project_each_shared_placement_in_its_own_frame) {
     }
 }
 
+TEST(alc3_pose_blocks_check_each_word_and_only_the_bound_flags) {
+    MoverPoseBlocks blocks;
+    std::array<uint8_t,65> a{}, c{};
+    const auto bind = [&](int local, unsigned flags) {
+        blocks.bind(1,13,33,37,49,1,13,25,local, (45u<<5)+1, (45u<<5)+2, flags);
+        blocks.capture(a.data(), c.data());
+    };
+    bind(29,(45u<<5)+3);
+    CHECK(blocks.matches(a.data(),c.data()));
+    auto change = [&](uint8_t& byte, uint8_t bit, bool expected) {
+        byte ^= bit;
+        CHECK_EQ(blocks.matches(a.data(),c.data()),expected);
+        byte ^= bit;
+    };
+    for (int i=1; i<25; ++i) change(a[i],128,false);
+    for (int i=33; i<61; ++i) change(a[i],128,false);
+    for (int i=1; i<41; ++i) change(c[i],128,false);
+    for (int bit=0; bit<8; ++bit) change(c[45],uint8_t(1u<<bit),bit==0 || bit>3);
+    change(a[30],1,true);
+    CHECK(!blocks.matches(nullptr,c.data()));
+    bind(30,(45u<<5)+3);
+    CHECK(!blocks.ready);
+    bind(29,(49u<<5)+3);
+    CHECK(!blocks.ready);
+    bind(29,UINT32_MAX);
+    CHECK(!blocks.ready);
+}
+
 TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     Linker linker;
     amrtest::PkgBuilder pkg;
@@ -977,6 +1136,13 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
                            SweepContact::Blocking);
     };
     CHECK(!drop().hit);
+    auto blocked = [&] {
+        return world.ray_blocked({2030,0,40},{2030,0,-40},nullptr,actor,RayPurpose::Visibility);
+    };
+    live_location.x = 2030.f;
+    CHECK(blocked());
+    live_location.x = 1030.f;
+    CHECK(!blocked());
     live_location.x = 2030.f;
     CHECK(drop().component == component);
     live_location.z = 0.f;

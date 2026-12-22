@@ -23,6 +23,7 @@
 // query code never touches packages.
 #include "collision.h"
 #include "collision_instanced.h"
+#include "pose_blocks.h"
 #include "me_navigation.h"
 #include <map>
 #include <stdexcept>
@@ -52,6 +53,11 @@
 #include "detmath.h"
 
 namespace amr {
+#ifdef __vita__
+bool pose_slow = false;
+#else
+bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
+#endif
 
 struct MeshData {
     bool simple_line = true, simple_box = true;
@@ -1045,6 +1051,7 @@ struct CollisionGeometry::InstancedMover {
     bool full_transform;
     mutable bool valid = false;
     mutable Pose pose;
+    mutable MoverPoseBlocks blocks;
     mutable uint64_t sweep_batch = 0;
     mutable alc3::Instance placed{};
 };
@@ -1951,6 +1958,63 @@ const CollisionGeometry::SweepCache::Leaves* CollisionGeometry::SweepCache::cand
     return &set;
 }
 
+// Every accepted short sweep fits two units inside the window. Keep
+// boundary triangles, including ray hits within barycentric tolerance.
+bool alc3::WindowClip::touches(Vec3 center, Vec3 span, Vec3 a, Vec3 b, Vec3 c) {
+    const Vec3 lo{std::min({a.x,b.x,c.x}), std::min({a.y,b.y,c.y}), std::min({a.z,b.z,c.z})};
+    const Vec3 hi{std::max({a.x,b.x,c.x}), std::max({a.y,b.y,c.y}), std::max({a.z,b.z,c.z})};
+    const float pad = 2.e-5f * std::max({hi.x-lo.x, hi.y-lo.y, hi.z-lo.z});
+    if (lo.x-pad > center.x+span.x || hi.x+pad < center.x-span.x ||
+        lo.y-pad > center.y+span.y || hi.y+pad < center.y-span.y ||
+        lo.z-pad > center.z+span.z || hi.z+pad < center.z-span.z) return false;
+    const Vec3 ab = sub(b,a), ac = sub(c,a), offset = sub(center,a);
+    const Vec3 n = cross(ab,ac);
+    const float reach = std::fabs(n.x)*span.x + std::fabs(n.y)*span.y + std::fabs(n.z)*span.z;
+    // Nearly parallel edges can cancel most of the cross product. Bound
+    // roundoff from the edge lengths before cancellation, then project it
+    // onto the center offset. Leave uncertain planes to the exact kernel.
+    auto magnitude = [](Vec3 v) {
+        return std::max({std::fabs(v.x), std::fabs(v.y), std::fabs(v.z)});
+    };
+    const float error = 1.e-6f * magnitude(ab) * magnitude(ac);
+    const float slack = error * (std::fabs(offset.x) + std::fabs(offset.y) + std::fabs(offset.z));
+    return !(std::fabs(dot(n,offset)) > reach + slack);
+}
+
+void alc3::WindowClip::build(Slot& slot, const View& view, const Instance& in) {
+    const auto& mesh = view.meshes[in.mesh()];
+    const auto* positions = view.vertices + mesh.vertex;
+    const size_t first = leaves.size();
+    const size_t limit = std::min(capacity, first + per_mesh);
+    const Vec3 lo = sub(center, span), hi = add(center, span);
+    Box projected{};
+    const bool overflow = visit_alc3(view.nodes + mesh.node,
+        [&](const Box& box) { return in.project(box); },
+        [&](const Box& box) {
+            projected = box;
+            return box.lo.x <= hi.x && box.hi.x >= lo.x && box.lo.y <= hi.y &&
+                   box.hi.y >= lo.y && box.lo.z <= hi.z && box.hi.z >= lo.z;
+        }, [&](uint32_t at, uint32_t n) {
+            uint8_t mask = 0;
+            for (uint32_t j = 0; j < n; ++j) {
+                const auto& tri = view.triangles[mesh.triangle + at + j];
+                if (touches(center, span, in.world(positions[tri.vertex[0]]),
+                            in.world(positions[tri.vertex[1]]), in.world(positions[tri.vertex[2]])))
+                    mask |= uint8_t(1u << j);
+            }
+            if (!mask) return false;
+            if (leaves.size() == limit) return true;
+            leaves.push_back({{projected, at | (n << kCountShift)}, mask});
+            return false;
+        });
+    if (overflow) {
+        leaves.resize(first);
+        slot.state = State::Traverse;
+    } else {
+        slot = {uint16_t(first), uint8_t(leaves.size() - first), State::Clipped};
+    }
+}
+
 bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, uint32_t* indices,
                                          size_t capacity, size_t& count, bool& visit) const {
     if (!instanced_) return false;
@@ -2029,6 +2093,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
     // Bind only layout. Matinee, VM writes and native movement can all change
     // the pose between two queries in the same tick, so read the live bytes.
     Class* owner_class = owner ? owner->cls : nullptr;
+    const bool rebind = mover.owner_class != owner_class || mover.component_class != mover.component->cls;
     if (mover.owner_class != owner_class) {
         mover.owner_class = owner_class;
         mover.location = offset(owner, "Location", PropKind::Struct, sizeof(Vec3));
@@ -2049,6 +2114,19 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
             mover.absolute_scale.bind(find_prop(mover.component, "AbsoluteScale"));
         }
     }
+    if (rebind && mover.full_transform)
+        mover.blocks.bind(mover.location, mover.rotation, mover.draw_scale, mover.draw_scale3d, mover.pivot,
+                          mover.translation, mover.component_rotation, mover.uniform_scale, mover.component_scale,
+                          mover.absolute_translation.binding, mover.absolute_rotation.binding, mover.absolute_scale.binding);
+    const auto* actor_data = owner ? owner->props : nullptr;
+    const auto* local_data = mover.component->props;
+    const bool fast = !pose_slow && mover.blocks.matches(actor_data, local_data);
+#ifndef __vita__
+    static const bool check = std::getenv("ME_CHECK_POSE") != nullptr;
+    if (fast && !check) return mover.placed;
+#else
+    if (fast) return mover.placed;
+#endif
     // Most movers are stationary. Compare the live fields in place before
     // constructing a 96-byte snapshot. Missing fields or property blocks
     // still go through the default-initialized snapshot below.
@@ -2075,15 +2153,36 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
         const auto& old = mover.pose;
         const auto* a = owner->props;
         const auto* c = mover.component->props;
-        if (same(a, mover.location, old.location) && same(a, mover.rotation, old.rotation) &&
+        const bool same_fields = same(a, mover.location, old.location) && same(a, mover.rotation, old.rotation) &&
             same(a, mover.draw_scale, old.draw_scale) && same(a, mover.draw_scale3d, old.draw_scale3d) &&
             same(c, mover.component_scale, old.component_scale) &&
             same(a, mover.pivot, old.pivot) &&
             (!mover.full_transform ||
              (same(c, mover.translation, old.translation) &&
               same(c, mover.component_rotation, old.component_rotation) &&
-              same(c, mover.uniform_scale, old.uniform_scale) && absolute_flags() == old.absolute)))
+              same(c, mover.uniform_scale, old.uniform_scale) && absolute_flags() == old.absolute));
+#ifndef __vita__
+        if (check && !pose_slow && mover.blocks.ready) {
+            struct Audit {
+                unsigned long long probes = 0, hits = 0, differences = 0;
+                ~Audit() {
+                    std::fprintf(stderr, "ME_CHECK_POSE probes=%llu hits=%llu differences=%llu\n",
+                                 probes,hits,differences);
+                }
+            };
+            static thread_local Audit audit;
+            ++audit.probes;
+            audit.hits += fast;
+            if (fast != same_fields) {
+                ++audit.differences;
+                throw std::logic_error("mover block comparison changed pose equality");
+            }
+        }
+#endif
+        if (same_fields) {
+            if (!pose_slow && !mover.blocks.ready) mover.blocks.capture(a,c);
             return mover.placed;
+        }
     }
     InstancedMover::Pose pose;
     const auto read = [](const uint8_t* props, int32_t field, auto& value) {
@@ -2105,8 +2204,14 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
             pose.absolute = absolute_flags();
         }
     }
-    if (mover.valid && std::memcmp(&mover.pose, &pose, sizeof pose) == 0) return mover.placed;
+    mover.blocks.ready = false;
+    if (mover.valid && std::memcmp(&mover.pose, &pose, sizeof pose) == 0) {
+        if (!pose_slow) mover.blocks.capture(actor_data, local_data);
+        return mover.placed;
+    }
 
+    // Neither comparison may reuse a placement while it is being rebuilt.
+    mover.valid = false;
     auto& instance = mover.placed;
     instance = instanced_->instances[mover.index];
     InstanceTransform transform;
@@ -2130,6 +2235,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
     instance.box = instance.project(instanced_->nodes[instanced_->meshes[instance.mesh()].node].box);
     std::memcpy(&mover.pose, &pose, sizeof pose);
     mover.valid = true;
+    if (!pose_slow) mover.blocks.capture(actor_data, local_data);
     return instance;
 }
 
@@ -2150,7 +2256,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                                                 bool any, SweepContact contact,
                                                 const Vec3* requested_delta, const LineTraceQuery* query,
                                                 const uint32_t* candidates, size_t candidate_count,
-                                                alc3::ProjectionCache* projections) const {
+                                                alc3::ProjectionCache* projections,
+                                                uint32_t* blocking_instance) const {
     const Vec3& motion = requested_delta ? *requested_delta : dir;
     const auto& view = *instanced_;
     if (candidates && !candidate_count && !view.tile_count && instanced_movers_.empty()) return {};
@@ -2218,10 +2325,11 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             best = time;
             best_rank = rank;
             hit = candidate;
+            if (any) return true;
         }
         return false;
     };
-    auto instance = [&](const alc3::Instance& in, bool bounds_checked = false) {
+    auto instance = [&](const alc3::Instance& in, bool bounds_checked = false, size_t slot = 0) {
         if (!bounds_checked && !intersects(in.box)) return false;
         uint32_t eligible = 0;
         for (unsigned source = 1; source < alc3::kSources; ++source) {
@@ -2276,9 +2384,17 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         }
         // A live mover reuses storage for different poses. Its bounds
         // were already checked, and none of its projections may persist.
-        auto* cache = !bounds_checked && !in.identity() ? projections : nullptr;
-        auto triangles = [&](uint32_t first, uint32_t count) {
+        auto* clip = !bounds_checked && projections ? projections->clip : nullptr;
+        const alc3::WindowClip::Slot* range = nullptr;
+        if (clip) {
+            auto& entry = clip->slots[projections->first_instance + slot];
+            if (entry.state == alc3::WindowClip::State::Pending) clip->build(entry, view, in);
+            if (entry.state == alc3::WindowClip::State::Clipped) range = &entry;
+        }
+        auto* cache = !bounds_checked && (range || !in.identity()) ? projections : nullptr;
+        auto triangles = [&](uint32_t first, uint32_t count, uint32_t mask = 255) {
             for (uint32_t i = first; i < first + count; ++i) {
+                if (!(mask & (1u << (i-first)))) continue;
                 const auto& tri = view.triangles[mesh.triangle + i];
                 if (!(eligible & (1u << tri.source))) continue;
                 const auto source = CollisionSource(tri.source);
@@ -2302,6 +2418,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
             return false;
         };
+        if (range) {
+            for (size_t j = range->first; j < range->first + range->count; ++j) {
+                const auto& leaf = clip->leaves[j];
+                if (intersects(leaf.node.box) &&
+                    triangles(leaf.node.index(), leaf.node.count(), leaf.mask)) return true;
+            }
+            return false;
+        }
         alc3::SweepMemo::Entry* memo = nullptr;
         // Only the short-sweep window supplies projections. Its placements
         // are static and trace_level passes the requested motion as dir.
@@ -2374,13 +2498,17 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     };
     if (candidates) {
         for (size_t i = 0; i < candidate_count; ++i)
-            if (instance(view.instances[candidates[i]])) return hit;
+            if (instance(view.instances[candidates[i]], false, i)) return hit;
+        if (any) return hit;  // A hint probes just one static instance.
     } else if (view.instance_count && visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, intersects,
             [&](uint32_t first, uint32_t count) {
                 for (uint32_t i = first; i < first + count; ++i) {
                     const uint32_t index = view.order[i];
                     if ((instanced_mover_mask_.empty() || !instanced_mover_mask_[index]) &&
-                        instance(view.instances[index])) return true;
+                        instance(view.instances[index])) {
+                        if (blocking_instance) *blocking_instance = index;
+                        return true;
+                    }
                 }
                 return false;
             })) return hit;

@@ -25,9 +25,10 @@
 #include "vm.h"  // Vec3
 
 namespace amr {
+extern bool window_slow;
 
 class Linker;
-namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; }
+namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; }
 using CollisionActorFilter = std::function<bool(const Object*)>;
 
 enum class CollisionSource : uint8_t {
@@ -410,7 +411,8 @@ private:
                                  const Vec3* requested_delta = nullptr,
                                  const LineTraceQuery* query = nullptr,
                                  const uint32_t* candidates = nullptr, size_t count = 0,
-                                 alc3::ProjectionCache* projections = nullptr) const;
+                                 alc3::ProjectionCache* projections = nullptr,
+                                 uint32_t* blocking_instance = nullptr) const;
     bool instanced_triangle(size_t index, Vec3 out[3], uint32_t* group = nullptr) const;
     size_t level_relocations_ = 0;
     std::unique_ptr<alc3::View> instanced_;

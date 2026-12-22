@@ -168,10 +168,31 @@ struct SweepMemo {
 };
 static_assert(sizeof(SweepMemo) <= 56 * 1024, "one sweep table per collision world");
 
+// Only static placements participate. Keep leaf order and use a seven-bit
+// mask (ALC3 stores the triangle count in three bits). A dense mesh can
+// fall back to its own tree without evicting any of its neighbours.
+struct WindowClip {
+    struct Leaf { Node node; uint8_t mask; };
+    static constexpr size_t capacity = 512, per_mesh = 64;
+    enum class State : uint8_t { Pending, Clipped, Traverse };
+    struct Slot {
+        uint16_t first = 0;
+        uint8_t count = 0;
+        State state = State::Pending;
+    };
+    Vec3 center{}, span{};
+    std::vector<Leaf> leaves;
+    std::vector<Slot> slots;
+    void build(Slot& slot, const View& view, const Instance& in);
+    static bool touches(Vec3 center, Vec3 span, Vec3 a, Vec3 b, Vec3 c);
+};
+
 // Scratch for short movement sweeps in a single LevelCollisionWorld.
 // Only immutable cooked placements are keys. Dropping or replacing any
 // resident geometry invalidates the entire table before reuse.
 struct ProjectionCache {
+    WindowClip* clip = nullptr;
+    size_t first_instance = 0;
     uint32_t level = 0;
     std::unique_ptr<SweepMemo> sweeps;
     struct Bounds {

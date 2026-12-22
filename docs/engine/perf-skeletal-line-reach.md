@@ -62,7 +62,21 @@ Drawing a visible guard needs its pose anyway. With every guard drawn, the
 combined tick and draw built 6.78 poses per frame before and 6.77 after.
 The 6.8% figure describes the best case for the tick. Compare whole frames
 on Vita with and without skel_slow.flag and verify skel_slow in boot.log.
-Vita timing is pending.
+
+### Combined Vita measurements
+Host check mode identifies 10,677 avoidable full body tests across the two
+routes. In six Vita runs reported by the owner, the combined walking,
+skeletal trace and field-read changes increased Office display rate from
+25.1 to 26.8 FPS and reduced late frames from 33% to 21%. The corrected
+footstep estimate was about 192 animation spikes averaging 7.0 ms above
+the local tick median with the changes, versus 371 at 9.8 ms without.
+A separate skel_slow.flag comparison is needed to isolate this change.
+
+Run `python tools/office_bench.py RUNS --receipt RECEIPT.json` with the
+numbered captures and their build receipt. An animation spike exceeds
+the local median by 4 ms. Exclude the last Office record from this count
+because it can include a zone change. If the record is already filtered
+out, keep the last playable frame. Display cadence is measured separately.
 
 ## Limits and reuse
 ME_SKEL_SLOW=1 selects the host reference. Only enabled on known bot rigs.
