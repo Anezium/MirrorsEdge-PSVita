@@ -1,0 +1,57 @@
+# camera	material	error	reason
+r1_door1	P_SP01.SP01_STBuildings_01.M_SP01StBuildings_04	0.252	not examined
+r1_hall	i_Maintenance.MaintenancePillar.M_MaintenancePillarThin_01	0.252	not examined
+r1_hall	P_SP01.BSPMaterials.M_M_BricksLarge_01_STRIPE	0.215	the PC colour curve raises contrast here; the check has no curve
+r1_hall	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.168	the PC colour curve raises contrast here; the check has no curve
+r1_hall	P_Generic.Doors.M_Doors_Generic_01	0.154	not examined
+r1_white	P_Generic.Fences.M_FenceMetal_01	0.491	not examined
+r1_white	i_Maintenance.MaintenancePipeLarge.MI_MaintenancePipeLarge_01_Black	0.236	the PC colour curve raises contrast here; the check has no curve
+r1_white	i_Office.BSPMaterials.MI_OfficeMetalWhite_01	0.222	not examined
+r1_white	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.178	the PC colour curve raises contrast here; the check has no curve
+r1_white2	i_Office.BSPMaterials.MI_OfficeMetalWhite_01	0.463	not examined
+r1_white2	i_Maintenance.MaintenanceVent.M_MaintenanceVentGrating	0.216	not examined
+r1_white2	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.189	the PC colour curve raises contrast here; the check has no curve
+r1_white2	i_Maintenance.MaintenanceDoor_01.MI_MaintenanceDoor_01_WHITE	0.168	not examined
+r1_white2	P_SP01.BSPMaterials.M_M_BricksLarge_01_STRIPE	0.166	the PC colour curve raises contrast here; the check has no curve
+r1_slc	P_Generic.CableSystem_01.M_CableSystem_01	0.433	not examined
+r1_slc	i_Maintenance.MaintenancePillar.M_MaintenancePillarHolder_01	0.314	not examined
+r1_slc	i_Maintenance.MaintenancePipeLarge.MI_MaintenancePipeLarge_01_Black	0.250	the PC colour curve raises contrast here; the check has no curve
+r1_slc	P_Generic.Doors.M_Doors_Generic_01	0.226	not examined
+r1_slc	P_SP01.BSPMaterials.M_M_BricksLarge_01_STRIPE	0.225	the PC colour curve raises contrast here; the check has no curve
+r1_slc	i_Maintenance.MaintenanceCeilingFrame.M_MaintenanceCeilingFrame_01	0.191	the PC colour curve raises contrast here; the check has no curve
+r1_slc	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.187	the PC colour curve raises contrast here; the check has no curve
+r1_slc	P_Maintenance.CardboardBoxes_01.M_CardboardBoxes_01	0.161	not examined
+r1_lift	P_Generic.Elevators.M_ElevatorFrame_01	0.546	brighter than the PC; cause not known
+r1_lift	P_Maintenance.FuseBox_01.M_FuseBox_01	0.293	not examined
+r1_lift	P_SP01.BSPMaterials.MI_M_BricksLarge_01_STRIPE_RED	0.283	the PC colour curve raises contrast here; the check has no curve
+r1_lift	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.239	the PC colour curve raises contrast here; the check has no curve
+r1_lift	P_Maintenance.Barrel_02.M_Barrel_02	0.160	not examined
+r1_lift2	P_SP01.BSPMaterials.MI_M_BricksLarge_01_STRIPE_RED	0.262	the PC colour curve raises contrast here; the check has no curve
+r1_lift2	P_SP01.BSPMaterials.M_M_BricksLarge_01_STRIPE	0.245	the PC colour curve raises contrast here; the check has no curve
+r1_lift2	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.206	the PC colour curve raises contrast here; the check has no curve
+r1_lift2	i_Maintenance.MaintenancePipeLarge.MI_MaintenancePipeLarge_01_Black	0.167	the PC colour curve raises contrast here; the check has no curve
+st1_plaza	B_C_02.MI_C_02_storefrontb_BLUE	0.370	not examined
+st1_plaza	B_C_02.M_C_02_Facade_02	0.369	not examined
+st1_plaza	G_PlazaTemplates.MI_PlazaWallPlates_02_BLUE	0.227	not examined
+st1_plaza	P_SP01.SP01_STPlazaStatues_01.M_SP01_STPlazaStatues_01	0.201	not examined
+st1_plaza	P_StreetSigns.SignMap_02.M_SignMap_02	0.174	not examined
+st1_plaza	P_SP01.WaterSculpture_01.M_WaterSculpture_02	0.172	not examined
+st1_plaza	M_Advertisement.17.MI_Ad_17_4-1_ColB	0.162	not examined
+st1_plaza2	P_SP01.SP01_STPlazaStatues_01.M_SP01_STPlazaStatues_01	0.324	not examined
+st1_plaza2	G_Vegetation.M_TreeA_Bark_01	0.261	not examined
+st1_plaza2	B_C_05.M_C_05_Storefront_SP01Golden	0.199	not examined
+st1_plaza2	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	0.194	not examined
+st1_plaza2	G_PlazaTemplates.M_PlazaGroundTiles_01	0.151	not examined
+st1_b3	P_SP01.BSPMaterials.M_STPLasterWall_01	0.266	not examined
+st1_b3	i_Maintenance.MaintenanceDoor_01.M_MaintenanceDoor_01	0.154	the PC colour curve raises contrast here; the check has no curve
+mall3_90	i_Mall.MallDoorRollup.M_MallDoorRollup_Open_01	0.449	reflection taken as one grey
+mall3_90	i_SubWay.SubWayFlowerOrnament_01.M_SubWayFlowerOrnament_01	0.253	not examined
+mall3_90	P_Streets.AlleyBlocker_01.M_AlleyBlocker_01	0.212	not examined
+mall3_90	i_Mall.MallDoorRollup.M_MallDoorRollup_Open_02	0.208	reflection taken as one grey
+mall3_90	i_SubWay.SubWayPillarRound_01.MI_SubWayPillarRound_01_White	0.165	not examined
+mall3_180	i_Mall.MallDoorRollup.M_MallDoorRollup_Open_01	0.491	reflection taken as one grey
+mall3_180	i_Mall.BSPMaterials.M_OfficeBrushedMetal_02	0.318	not examined
+mall3_180	G_PlazaTemplates.M_PlazaWallPlates_01	0.220	not examined
+mall3_180	i_SubWay.SubWayRailingHand_01.M_SubwayRailingHand_01	0.169	not examined
+mall3_180	i_SubWay.SubWayPillarRound_01.MI_SubWayPillarRound_01_White	0.159	not examined
+mall3_180	i_SubWay.SubWayFlowerOrnament_01.M_SubWayFlowerOrnament_01	0.151	not examined

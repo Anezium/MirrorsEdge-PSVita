@@ -427,8 +427,10 @@ struct Cook {
                 const auto pair = [&](int c) {
                     return c == 0 ? std::array{src.u, src.v} : c == 1 ? std::array{src.u2, src.v2} : mesh->uv(id, c);
                 };
-                v.u = float_to_half(pair(uv)[0] * coord.u);
-                v.v = float_to_half(pair(uv)[1] * coord.v);
+                const auto shift = mesh || uv ? std::array{0.f, 0.f}
+                                              : bsp_uv_shift(verts[indices[j - (j - first) % 3]], coord.u, coord.v);
+                v.u = float_to_half(pair(uv)[0] * coord.u - shift[0]);
+                v.v = float_to_half(pair(uv)[1] * coord.v - shift[1]);
                 if (vertex) vertex_light(v, *light, id, emission.at(draw.material_index));
                 else if (light && light->type == MeLightMap::Type::Atlas) {
                     v.u2 = float_to_half(pair(channel)[0]);

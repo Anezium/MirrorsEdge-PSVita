@@ -1850,6 +1850,7 @@ bool airbarge_point_hit(World& w, Object* pawn, Vec3 center, Vec3 ext) {
         return true;
     ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
     policy.flags = 0x222c6;
+    policy.skip_pawns = true;
     return actor_trace(w, pawn, center, center, ext, true, &hit, &policy);
 }
 

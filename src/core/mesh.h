@@ -26,6 +26,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -236,5 +237,15 @@ bool load_bsp(Linker& lk, Object* model, BspMesh* out, std::string* error,
 // `scale` (128, UE's default texture size) to get texture units.
 void bsp_surface_uv(const Vec3& point, const Vec3& base, const Vec3& tex_u, const Vec3& tex_v,
                     float scale, float* u, float* v);
+
+// BSP coordinates are world projections and can reach the hundreds, too large for a half float.
+// A triangle may move by whole repeats of its texture, and only by that: a material that tiles by
+// .19 repeats every 5.26 units, so the shift is taken after the tiling. `lead` is the first vertex
+// of the triangle. BSP triangles share no vertex.
+inline std::array<float, 2> bsp_uv_shift(const RenderVertex& lead, float tiling_u, float tiling_v) {
+    return {std::floor(lead.u * tiling_u), std::floor(lead.v * tiling_v)};
+}
+// The same for textures with a tiling of 1, applied to a whole model.
+void shift_bsp_uv(BspMesh& bsp);
 
 }  // namespace amr

@@ -3,6 +3,8 @@
 #include "engine.h"
 #include <cfloat>
 #include <cstdarg>
+#include <iterator>
+#include <map>
 #include <share.h>
 #include <vector>
 
@@ -242,12 +244,13 @@ std::pair<float, float> slide_timer() {
 // Sends a key event to the live PlayerInput, as the viewport does for a pad
 // button. The game's own bindings turn it into Jump, Crouch or LookBehind.
 constexpr struct { const char *name, *key; } kButtons[] = {
-    {"jump", "XboxTypeS_LeftShoulder"}, {"crouch", "XboxTypeS_LeftTrigger"}, {"turn", "XboxTypeS_RightShoulder"}};
+    {"jump", "XboxTypeS_LeftShoulder"}, {"crouch", "XboxTypeS_LeftTrigger"}, {"turn", "XboxTypeS_RightShoulder"},
+    {"use", "XboxTypeS_A"}};
 bool send_button(const std::string& button, bool down) {
     using InputKeyFn = int(__thiscall*)(Obj*, int, Name, int, float, int);
     const auto* table = *reinterpret_cast<uint32_t**>(g_input);
     if (table[kInputKey] != kPlayerInputKey) return logf("unexpected InputKey %08x", table[kInputKey]), false;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < int(std::size(kButtons)); ++i) {
         if (button != kButtons[i].name) continue;
         const Name key = g_ref.find_name(kButtons[i].key);
         if (key.index < 0) return logf("no key name %s", kButtons[i].key), false;
@@ -257,6 +260,69 @@ bool send_button(const std::string& button, bool down) {
         return used != 0;
     }
     return logf("unknown button %s", button.c_str()), false;
+}
+
+// Sends a script function without parameters to the pawn, for example Suicide.
+bool call_script(const char* name) {
+    Obj* f = g_ref.function(g_pawn, name);
+    if (!f) return logf("no function %s", name), false;
+    uint8_t parms[256]{};
+    logf("call %s frame %u", name, g_frame);
+    (*reinterpret_cast<EventFn**>(g_pawn))[kProcessEvent](g_pawn, f, parms, nullptr);
+    return true;
+}
+
+// Logs what changes in the packages whose name starts with `g_watch`: the
+// trigger count of every Kismet event, movers, level objects, and bots of the
+// whole world. Keyed by path, so a level that is loaded again is compared
+// with its earlier self.
+std::string g_watch;
+bool g_follow;  // keep recording with the pawn of a respawn
+void watch() {
+    enum Kind { Other, Event, Mover, Bot, Level };
+    static std::map<Obj*, Kind> kinds;
+    static std::map<std::string, int> counts;
+    static std::map<std::string, Vec> movers;
+    static std::map<std::string, Obj*> levels, bots;
+    std::map<std::string, Obj*> now_bots, now_levels;
+    const auto& all = objects();
+    for (int i = 0; i < all.num; ++i) {
+        auto* x = reinterpret_cast<Obj*>(all.data[i]);
+        if (!x) continue;
+        Obj* cls = at<Obj*>(x, g_ref.cls);
+        auto it = kinds.find(cls);
+        if (it == kinds.end())
+            it = kinds.emplace(cls, g_ref.is_a(x, "SequenceEvent") ? Event : g_ref.is_a(x, "InterpActor") ? Mover :
+                                    g_ref.is_a(x, "TdBotPawn") ? Bot : g_ref.is_a(x, "Level") ? Level : Other).first;
+        if (it->second == Other) continue;
+        const std::string path = g_ref.path_of(x);
+        if (path.find("Default__") != std::string::npos || path.find("TheWorld") == std::string::npos) continue;
+        if (it->second == Bot) { now_bots[path] = x; continue; }
+        if (path.compare(0, g_watch.size(), g_watch)) continue;
+        if (it->second == Level) now_levels[path] = x;
+        else if (it->second == Event) {
+            static const int count = g_ref.prop(x, "TriggerCount");
+            auto [c, added] = counts.emplace(path, 0);
+            if (at<int>(x, count) != c->second)
+                logf("W %u %s TriggerCount %d -> %d", g_frame, path.c_str(), c->second, at<int>(x, count));
+            c->second = at<int>(x, count);
+        } else {
+            const Vec v = at<Vec>(x, o.loc);
+            auto [m, added] = movers.emplace(path, v);
+            if (added || fabsf(v.x - m->second.x) + fabsf(v.y - m->second.y) + fabsf(v.z - m->second.z) > 20)
+                logf("W %u %s at %.1f %.1f %.1f", g_frame, path.c_str(), v.x, v.y, v.z), m->second = v;
+        }
+    }
+    for (const auto& [path, x] : now_levels)
+        if (levels[path] != x) logf("W %u level %s is object %p", g_frame, path.c_str(), x);
+    for (const auto& [path, x] : levels) if (!now_levels.count(path)) logf("W %u level %s left", g_frame, path.c_str());
+    for (const auto& [path, x] : now_bots) if (!bots.count(path)) {
+        const Vec v = at<Vec>(x, o.loc);
+        logf("W %u bot %s at %.1f %.1f %.1f", g_frame, path.c_str(), v.x, v.y, v.z);
+    }
+    for (const auto& [path, x] : bots) if (!now_bots.count(path)) logf("W %u bot %s left", g_frame, path.c_str());
+    levels.swap(now_levels);
+    bots.swap(now_bots);
 }
 
 void sample(const Step& s, int index, float engine_dt) {
@@ -345,6 +411,18 @@ void before_tick() {
             if (g_in_step + 4 == int(s.v[5])) request_shot((g_shot_dir + s.label + ".bmp").c_str());
             break;
         } else if (s.op == "status") status(s.label.c_str());
+        else if (s.op == "call") {          // the pawn may be gone afterwards
+            if (!call_script(s.label.c_str())) ++g_failed_places;
+            ++g_step; g_in_step = 0;
+            return;
+        } else if (s.op == "watch") g_watch = s.label;
+        else if (s.op == "respawn") g_follow = true;
+        else if (s.op == "move") {          // move <actor of the persistent map> x y z
+            Obj* a = g_ref.actor(s.label);
+            const bool ok = a && far_move(a, {s.v[0], s.v[1], s.v[2]});
+            logf("move %s frame %u ok %d", s.label.c_str(), g_frame, ok);
+            if (!ok) ++g_failed_places;
+        }
         else break;
         ++g_step; g_in_step = 0;
     }
@@ -399,13 +477,14 @@ void __fastcall on_tick(void* self, void*, float dt) {
     if (g_pc) {
         // A respawn or level change replaces the pawn; stop instead of
         // recording a different actor.
-        if (at<Obj*>(g_pc, o.pawn) != g_pawn) { logf("pawn replaced at frame %u", g_frame); g_pc = nullptr; if (g_step) finish(82); }
+        if (at<Obj*>(g_pc, o.pawn) != g_pawn) { logf("pawn replaced at frame %u", g_frame); g_pc = nullptr; if (g_step && !g_follow) finish(82); }
     }
     const bool live = g_pc != nullptr;
     n = {};
     if (live) before_tick();  // script run by a button press is noted in this tick's row
     real_tick(self, dt);
-    if (live) after_tick(dt);
+    if (live && at<Obj*>(g_pc, o.pawn) == g_pawn) after_tick(dt);
+    if (!g_watch.empty()) watch();
 }
 
 bool load_tape(const wchar_t* path) {

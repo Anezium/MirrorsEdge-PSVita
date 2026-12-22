@@ -713,6 +713,7 @@ bool trace_actor_candidate(World& w, Object* other, Object* source, bool only_bl
     if (only_blocking && !bool_prop(other, cls.fields[BlockActors])) return false;
     if (!script) return !in_world_geometry(other, cls);
     if (cls.types[BlockingVolume]) return false;
+    if (script->skip_pawns && cls.types[Pawn]) return false;
     // Reject non-targets before building their shapes. Physics volumes and
     // world geometry can pass accepts() independently of the target flags.
     // A null component leaves BlockActors permissive until the exact check.
@@ -836,6 +837,8 @@ bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource g
     if (!actor) return false;
     static const CollisionClass unbound;
     const auto& cls = actor->cls ? collision_class(actor->cls) : unbound;
+    // APawn::ShouldTrace (PC 0x00f2e070) answers only to its own flag.
+    if (skip_pawns && cls.types[Pawn]) return false;
     if (!td_volume_allows_trace(cls, actor, source, flags)) return false;
     if (cls.types[BlockingVolume] && bool_prop(actor, cls.fields[BlockingDesiredNPC]) &&
         skips_desired_blocking(source, source && source->cls ? &collision_class(source->cls) : nullptr))
