@@ -27,6 +27,11 @@
 #include "ue_math.h"
 
 namespace amr {
+#ifdef __vita__
+bool me_mover_slow = false;
+#else
+bool me_mover_slow = std::getenv("ME_MOVER_SLOW") != nullptr;
+#endif
 
 namespace { bool use_retail_extent = false; }
 bool retail_extent_enabled() { return use_retail_extent; }
@@ -346,6 +351,7 @@ bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
     auto query = pawn_collision_query(w, pawn, filter, s.sweep_batch);
     query.retail_move_extent = retail;
     query.td_move_extent = td_move;
+    query.nearby_movers = td_move && s.sweep_batch;
     // 00C1231A adds TRACE_Material (0x800) for MOVE_Material (4).
     if (td_move && (move_flags & 4)) query.material = true;
     if (use_retail_extent && w.get_byte(pawn, "Physics") == PHYS_Slide) {
@@ -1619,6 +1625,16 @@ struct TdPhysics {
     static bool stationary(Vec3 v) {
         return std::fabs(v.x)<.0001f && std::fabs(v.y)<.0001f && std::fabs(v.z)<.0001f;
     }
+    // Only the walking substep opens a batch. The position and relative
+    // offset written by move() belong to this pawn, never to an InterpActor.
+    // End the group before dispatching script or handing a contact to a
+    // native. A native can move a door without running any bytecode.
+    void begin_sweeps() {
+        auto* cw = collision_world();
+        shape.sweep_batch = cw && !me_mover_slow ? cw->next_sweep_batch() : 0;
+    }
+    void end_sweeps() { shape.sweep_batch = 0; }
+
     SweepHit move(Vec3 d, unsigned flags = 0) {
         auto pos = loc();
         SweepHit h{};
@@ -1645,12 +1661,16 @@ struct TdPhysics {
     SweepHit trace(Vec3 from, Vec3 to, Vec3 box, SweepContact contact = SweepContact::Any,
                    uint32_t mask = 0x20df) {
         SweepHit h{};
-        if (!collision_world() || !me_trace::movement_hit(w, pawn, from, to, box, mask, h, true, true, contact))
+        if (!collision_world() || !me_trace::movement_hit(w, pawn, from, to, box, mask, h, true, true,
+                contact, shape.sweep_batch, nullptr, shape.sweep_batch != 0))
             h.time = 1;
         return h;
     }
     void rebase(const SweepHit& h) {
-        if (h.actor != w.get_object(pawn, "Base")) pawn_set_slide_base(w, pawn, h.actor, h.normal);
+        if (h.actor != w.get_object(pawn, "Base")) {
+            end_sweeps();
+            pawn_set_slide_base(w, pawn, h.actor, h.normal);
+        }
     }
     void hit_wall(const SweepHit& h) {
         ++info.wall_hits;
@@ -1661,8 +1681,11 @@ struct TdPhysics {
         info.last_wall_source = h.source;
         info.last_wall_triangle = h.triangle;
         info.last_wall_time = h.time;
+        const bool walking = shape.sweep_batch != 0;
+        end_sweeps();
         if (h.actor && h.source == CollisionSource::Synthetic) report_bump(w, pawn, h.actor, h.component, h.normal);
         else report_wall(w, pawn, h);
+        if (walking && mode() == PHYS_Walking) begin_sweeps();
     }
 
     // 012B3050. Walking and both wall modes pass bFluid=bBuoyant=false.
@@ -1998,6 +2021,7 @@ struct TdPhysics {
         const bool teleport = offset.x*offset.x+offset.y*offset.y > delta.x*delta.x+delta.y*delta.y;
         w.set_bool(pawn, "bJustTeleported", teleport);
         if (teleport) {
+            end_sweeps();
             me_offset_mesh_xy(w,pawn,offset,true);
             w.set_float(pawn, "EvadeTimer", .2f);
         }
@@ -2136,13 +2160,20 @@ struct TdPhysics {
             auto delta = vmul(v,step);
             const bool still = stationary(delta);
             SweepHit support{};
-            if (still) left = 0;
-            else {
+            struct EndStep {
+                TdPhysics& td;
+                ~EndStep() { td.end_sweeps(); }
+            } end{*this};
+            if (still) {
+                left = 0;
+                begin_sweeps();
+            } else {
                 // TdPlayerController +37C (011C29D0) tests Pawn at +1C0.
                 if (player() && w.get_object(controller(),"Pawn")) {
                     delta = me_check_ledge(w,pawn,delta);
                     if (w.get_float(controller(),"MoveTimer") == -1.f) left = 0;
                 }
+                begin_sweeps();  // after CheckLedge and its callbacks
                 const auto n = floor();
                 // 012BF8E8 only zeroes the time: StepUp gets the normal already
                 // in the hit, not the floor's. With the floor's, its lift
@@ -2158,6 +2189,7 @@ struct TdPhysics {
                     if (h.time < 1) support = h;
                 }
                 if (mode() != PHYS_Walking) {
+                    end_sweeps();
                     if (mode() == PHYS_Falling) {
                         left = refund(left,step,vsub(loc(),before),delta);
                         w.event(pawn,"Falling");
@@ -2211,6 +2243,7 @@ struct TdPhysics {
                 contact = support;
                 continue;
             }
+            end_sweeps();  // MayFall, revert, Falling and nested physics
             // 012C016C..017C -> 012C0451 even for a stationary, unbased
             // TdBotPawn. bCollideWorld gates MoveActor (00C122F1/232B),
             // not the independent 20DF floor check at 012BFC5E.
@@ -2799,6 +2832,7 @@ struct TdPhysics {
     }
 
     void dispatch(float dt,int iteration) {
+        end_sweeps();
         if (dt < .0003f || iteration > 7) return;
         w.set_bool(pawn,"bUncontrolledSlide",false);
         switch (const auto physics = mode()) {

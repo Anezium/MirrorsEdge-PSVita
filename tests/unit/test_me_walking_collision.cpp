@@ -32,6 +32,7 @@ struct TestScene {
 struct Walk {
     MeWorld& session;
     World& w;
+    Vm& vm;
     GameStartup game;
     float dt;
 
@@ -88,13 +89,71 @@ void on_sp00(Replay replay, int hz = 30) {
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     auto& w = session.world;
     w.configure_touch_broadphase(TouchBroadphaseMode::On);
-    Walk r{session, w, session.start(), 1.f / hz};
+    Walk r{session, w, *runtime.vm, session.start(), 1.f / hz};
     if (!r.game.error.empty() || !r.game.pawn || !r.game.player_controller)
         throw std::runtime_error("SP00 walking startup " + r.game.error);
     for (int i = 0; i < 30; ++i) r.tick(128, 128);
     replay(r);
     CHECK(w.event_errors().empty());
     CHECK(w.vm().missing_natives().empty());
+}
+
+// A native HitWall can move a door without executing a script instruction.
+// Observe the IDs passed to collision on both sides of that same contact.
+TEST(me_walking_refreshes_mover_batch_after_native_hit_wall) {
+    on_sp00([](Walk& r) {
+        r.start({-4813, -7926, 5890}, 0);
+        auto& w = r.w;
+        auto* pawn = r.game.pawn;
+        auto* door = r.vm.new_object(w.linker().find_class("Engine.InterpActor"), nullptr,
+                                     names().make("WalkingDoor"));
+        auto* fn = w.vm().find_function(pawn, names().make("HitWall"));
+        if (!door || !fn) throw std::runtime_error("missing walking contact fixture");
+        struct DoorWorld : GeometryCollisionWorld {
+            World& w;
+            Object* door;
+            CollisionWorld* previous = collision_world();
+            std::vector<uint64_t> before, after;
+            DoorWorld(World& w, Object* door) : w(w), door(door) {}
+            ~DoorWorld() { set_collision_world(previous); }
+            bool sweep_cylinder(const Vec3& start, const Vec3& end, float radius, float height,
+                                SweepHit* hit, const Vec3* delta, const LineTraceQuery* query) override {
+                if (query && query->td_move_extent) {
+                    auto& calls = w.get_vec(door, "Location").z > 7000 ? after : before;
+                    calls.push_back(query->sweep_batch);
+                }
+                return GeometryCollisionWorld::sweep_cylinder(start, end, radius, height, hit, delta, query);
+            }
+        } scene(w, door);
+        const Vec3 p = r.pos();
+        w.set_vec(door, "Location", p);
+        w.set_bool(door, "bCollideActors", true);
+        scene.geometry.add_box({p.x, p.y, p.z - 97}, {500, 500, 5});
+        scene.geometry.add_box({p.x + 37, p.y, p.z}, {5, 500, 500}, door, nullptr, CollisionSource::Box);
+        scene.geometry.finalize();
+        set_collision_world(&scene);
+        const auto flags = fn->func_flags;
+        const auto callback = fn->native_fn;
+        const auto* owner = fn->native_owner;
+        fn->func_flags |= FUNC_Native;
+        fn->native_owner = &w.vm();
+        fn->native_fn = [](Vm&, Frame&, Object*, uint8_t*) {
+            auto* scene = static_cast<DoorWorld*>(collision_world());
+            scene->w.set_vec(scene->door, "Location", {0, 0, 8000});
+            scene->w.set_bool(scene->door, "bCollideActors", false);
+        };
+        w.set_vec(pawn, "Velocity", {300, 0, 0});
+        w.set_vec(pawn, "Acceleration", {500, 0, 0});
+        tick_pawn(w, pawn, r.dt, 1);
+        fn->func_flags = flags;
+        fn->native_fn = callback;
+        fn->native_owner = owner;
+        CHECK(r.info().wall_hits > 0);
+        CHECK(scene.before.size() >= 2 && !scene.after.empty());
+        if (scene.before.size() < 2 || scene.after.empty()) return;
+        CHECK(scene.before.front() != 0 && scene.before.front() == scene.before.back());
+        CHECK(scene.after.front() != 0 && scene.after.front() != scene.before.back());
+    });
 }
 
 TEST(me_walking_sp00_planks_ramp_and_open_edge) {

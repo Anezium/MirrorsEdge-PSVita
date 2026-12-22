@@ -1073,6 +1073,7 @@ struct CollisionGeometry::SweepCache {
 };
 
 void CollisionGeometry::clear_sweep_cache() {
+    mover_window_.batch = 0;
     sweep_cache_.reset();
 }
 
@@ -1080,6 +1081,7 @@ CollisionGeometry::CollisionGeometry() = default;
 CollisionGeometry::~CollisionGeometry() = default;
 
 void CollisionGeometry::clear() {
+    mover_window_.batch = 0;
     sweep_cache_.reset();
     moving_brushes_.clear();
     replacement_meshes_.clear();
@@ -1977,6 +1979,7 @@ bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, u
 }
 
 void CollisionGeometry::bind_instanced_movers() {
+    mover_window_.batch = 0;
     sweep_cache_.reset();
     instanced_movers_.clear();
     instanced_mover_mask_.clear();
@@ -2384,22 +2387,90 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     // A moving door can leave its cooked top-level bounds entirely. Query
     // its local mesh under a fresh broad-phase box and keep its cooked ranks.
     const uint64_t batch = query ? query->sweep_batch : 0;
-    for (const auto& mover : instanced_movers_) {
-        if (only && only != mover.component) continue;
-        // Disabled InterpActors cannot pass group_enabled. Avoid fetching
-        // their entire pose on each probe. Explicit component checks bypass
-        // this gate, and a re-enabled mover still reads its live transform.
-        if (!only && !prop_bool(mover.actor, mover.shared_collision, true)) continue;
-        if (!batch || batch != mover.sweep_batch) {
-            live_instance(mover);
-            mover.sweep_batch = batch;
+    if (!instanced_movers_.empty()) {
+        // Keep only an ordered subsequence. Never use the closest hit so far
+        // to build this list. The next cast may travel in another direction.
+        auto& window = mover_window_;
+        const bool cache = batch && query->nearby_movers && !only && !any && !window.busy;
+        const bool build = cache && window.batch != batch;
+        bool reuse = false;
+        if (cache) {
+            const auto end = add(start, dir);
+            const auto bounds = alc3::unite({start, start}, {end, end});
+            // Leave room for the different rounded slab expressions at
+            // the boundary. An escaping cast simply uses the complete list.
+            const auto padded = add(extent, {1, 1, 1});
+            const alc3::Box sweep{sub(bounds.lo, padded), add(bounds.hi, padded)};
+            if (build) {
+                window.batch = 0;
+                window.indices.clear();
+                window.lo = sub(sweep.lo, {128, 128, 192});
+                window.hi = add(sweep.hi, {128, 128, 192});
+            } else {
+                reuse = alc3::encloses({window.lo, window.hi}, sweep);
+            }
         }
-        const auto& live = mover.placed;
-        if (!intersects(live.box)) continue;
-        // A query filter can issue another trace. Keep the candidate pose
-        // stable even if a nested trace refreshes the mover's cached image.
-        const auto placed = live;
-        if (instance(placed, true)) return hit;
+        // A nested query from a filter may read movers but cannot overwrite
+        // the outer query's list, even if it supplies its own batch.
+        struct Guard {
+            bool& busy;
+            bool old;
+            ~Guard() { busy = old; }
+        } guard{window.busy, window.busy};
+        window.busy = true;
+#ifndef __vita__
+        static const bool check = std::getenv("ME_CHECK_MOVERS") != nullptr;
+        if (check && cache && !build) {
+            struct Audit {
+                size_t poses = 0, casts = 0, misses = 0;
+                ~Audit() {
+                    std::fprintf(stderr, "ME_CHECK_MOVERS casts=%zu poses=%zu differences=%zu\n",
+                                 casts, poses, misses);
+                }
+            };
+            static Audit audit;
+            ++audit.casts;
+            size_t next = 0;
+            for (size_t i = 0; i < instanced_movers_.size(); ++i) {
+                const auto& mover = instanced_movers_[i];
+                const bool listed = next < window.indices.size() && window.indices[next] == i;
+                if (listed) ++next;
+                if (!prop_bool(mover.actor, mover.shared_collision, true)) continue;
+                ++audit.poses;
+                const auto saved = mover.pose;
+                const auto& live = live_instance(mover);
+                mover.sweep_batch = batch;
+                if (std::memcmp(&saved, &mover.pose, sizeof saved) ||
+                    (reuse && !listed && intersects(live.box))) {
+                    ++audit.misses;
+                    throw std::logic_error("walking mover changed or missing: " + mover.actor->path());
+                }
+            }
+        }
+#endif
+        const size_t count = reuse ? window.indices.size() : instanced_movers_.size();
+        for (size_t n = 0; n < count; ++n) {
+            const size_t i = reuse ? window.indices[n] : n;
+            const auto& mover = instanced_movers_[i];
+            if (only && only != mover.component) continue;
+            if (!only && !prop_bool(mover.actor, mover.shared_collision, true)) continue;
+            if (!batch || batch != mover.sweep_batch) {
+                live_instance(mover);
+                mover.sweep_batch = batch;
+            }
+            const auto& live = mover.placed;
+            if (build) {
+                const auto& b = live.box;
+                if (b.hi.x < window.lo.x || b.lo.x > window.hi.x ||
+                    b.hi.y < window.lo.y || b.lo.y > window.hi.y ||
+                    b.hi.z < window.lo.z || b.lo.z > window.hi.z) continue;
+                window.indices.push_back(uint32_t(i));
+            }
+            if (!intersects(live.box)) continue;
+            const auto placed = live;
+            if (instance(placed, true)) return hit;
+        }
+        if (build) window.batch = batch;
     }
 
     for (uint32_t i = 0; i < view.tile_count; ++i) {
@@ -3684,6 +3755,7 @@ size_t collision_collection_matrices(Object* collection_actor, std::vector<float
 
 
 void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& removed) {
+    mover_window_.batch = 0;
     sweep_cache_.reset();
     replacement_meshes_.erase(std::remove_if(replacement_meshes_.begin(), replacement_meshes_.end(),
         [&](const auto& mesh) { return removed.count(mesh.first) || removed.count(mesh.first->outer); }),

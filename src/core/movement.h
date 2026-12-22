@@ -28,6 +28,9 @@ namespace amr {
 class World;
 class Linker;
 
+// A/B control for the walking solver's read-only groups of queries.
+extern bool me_mover_slow;
+
 // One collision world query result. `location` is the centre of the swept box
 // at the contact, as CollisionHit defines it.
 using SweepHit = CollisionHit;
