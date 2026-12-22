@@ -17,6 +17,21 @@ give the order of callbacks between spawners. The native action at
 For the outer order this runtime uses first activation since the previous
 reset or removal. This is a choice, not a PC measurement.
 
+## What the PC evidence establishes
+
+| Situation | Evidence and choice |
+|---|---|
+| UnTouch and simultaneous volume exits | The PC entry for SeqEvent_Touch.CheckUnTouchActivate at 0x00e069d0 processes one event. The Flight blueprint appendix and the Pope exit audit at f300 show individual touch outputs. Neither shows which of several departing pairs the PC takes first, or whether the pawn's Touching array drives that walk. We choose live rank for stale pairs, simultaneous volume departures, removed pairs and checkpoint snapshots. Ordinary overlap candidates still follow actor order. The separate SetCollision(false) path already walks Touching in array order with a membership recheck. That path does not prove a PC order for the other three paths. |
+| Matinee abort, skip and level removal | The recordings do not establish an order among simultaneous plays. We choose live rank for play keys and world actor order within a level for cast and rig ties. Preserve parent-before-child placement. |
+| Kismet abort | The latent AbortFor reference in KISMET.md identifies the operation on one action. It gives no PC order between sequences. We choose the runtime's sequence order, then the existing active list order. |
+| Crowd and dummy cleanup | PC 0x00fbd320 gives reverse SpawnedList order within a group. First activation between groups and for dummy actions is our choice. |
+| AnimTree and audio | Traversal order for sequence updates, first contribution for trace weights and live rank for ambiguous runtime and component matches are our choices. No recording distinguishes those ties. |
+
+The Flight evidence names refer to the private campaign-w3-flight-blueprint
+and pope-exit-and-1to1-visual-audit reports. Trigger order matters for
+one-shot actions. A Matinee abort may also send an output. Repeatability
+does not establish PC parity for any tie labelled as our choice.
+
 ## Observable walks
 
 The audit covers runtime code under src/core and the Vita adapters. It
