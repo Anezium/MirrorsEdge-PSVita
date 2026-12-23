@@ -1794,7 +1794,8 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             ArrivalBlock block(job.profile, "collision", ArrivalPhase::Collision);
             const auto after = wall_us();
             if (arrivals_.prepare_step && (deadline || job.binding)) {
-                job.binding = !arrivals_.prepare_step(levels, deadline);
+                // The console model has its own clock and charges the whole bind below.
+                job.binding = !arrivals_.prepare_step(levels, model_ ? 0 : deadline);
                 if (job.binding) {
                     log_slice("binding", name, 0, after);
                     return;
