@@ -25,11 +25,7 @@ constexpr uint64_t kSummaryBytes = 4096;
 constexpr int kTagScanLimit = 100000;
 }  // namespace
 
-#ifdef __vita__
-bool literals_slow = false;
-#else
 bool literals_slow = std::getenv("ME_LITERALS_SLOW") != nullptr;
-#endif
 
 NameTable& names() {
     static NameTable table;

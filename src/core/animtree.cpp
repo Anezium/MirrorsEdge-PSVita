@@ -44,11 +44,7 @@
 #include "script.h"
 
 namespace amr {
-#ifdef __vita__
-bool pose_chain_slow = false;
-#else
 bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
-#endif
 namespace {
 
 constexpr float kEpsilon = 1e-4f;

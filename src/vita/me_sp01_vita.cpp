@@ -31,11 +31,7 @@
 #include "core/world.h"
 
 namespace amr::vita {
-#ifdef __vita__
-bool zone_commit_slow = false;
-#else
 bool zone_commit_slow = std::getenv("ME_ZONE_COMMIT_SLOW") != nullptr;
-#endif
 namespace {
 
 bool file_present(const std::string& path) {
