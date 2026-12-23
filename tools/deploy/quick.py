@@ -61,7 +61,8 @@ def build(work, rev, data, out, tests):
         run(work, f"test-{i}", [host / "amr_unit_tests", "--no-skip", test], env)
     counts = trial_cook.check(host, out, data)
     run(work, "vita-build", ["ninja", "-C", "vita", "-j", jobs], env)
-    return counts, trial_cook.revision(host).decode(), release.read_app({}, vita, ["me_vita.vpk", "eboot.bin"])
+    files = {name: release.digest(vita / name) for name in ("me_vita.vpk", "eboot.bin")}
+    return counts, trial_cook.revision(host).decode(), release.read_app({}, vita, files)
 
 
 def prepare(work, args):

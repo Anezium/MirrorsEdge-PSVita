@@ -172,6 +172,27 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
                          b"window Office 60\n" + (self.root / "out/flight.route").read_bytes())
         self.assertFalse(self.ftp.writes)
 
+    def test_trial_build_checks_the_loose_program_against_the_real_zip_path(self):
+        import quick
+        rev = b"a"*64
+        for side in ("host", "vita"):
+            folder = self.root / side / "generated"
+            folder.mkdir(parents=True)
+            (folder / "collision_revision.h").write_bytes(
+                b'#define AMR_COLLISION_REVISION "' + rev + b'"\n#define ME_TRIAL_REVISION "' + rev + b'"\n')
+        program = release.TRIAL_MARKER + rev + b" current=" + rev
+        loose = self.root / "vita/eboot.bin"
+        loose.write_bytes(program)
+        with zipfile.ZipFile(self.root / "vita/me_vita.vpk", "w") as package:
+            package.writestr("eboot.bin", program)
+            package.writestr("shaders/test.gxp", b"shader")
+        with unittest.mock.patch.object(quick, "run"), unittest.mock.patch.object(quick.trial_cook, "check"):
+            args = (self.root, rev, self.root, self.root, ["route_"])
+            self.assertEqual(quick.build(*args)[2]["shaders/test.gxp"], b"shader")
+            loose.write_bytes(b"stale")
+            with self.assertRaisesRegex(release.Refused, "differs"):
+                quick.build(*args)
+
     def trial_fixture(self):
         import quick_console as quick
         rec = self.release()
