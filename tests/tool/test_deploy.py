@@ -313,8 +313,8 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(wait(1e9), 1230)  # the fixed time, no question
         self.assertFalse(asked)
         (work / "trial" / "eboot.bin").write_bytes(b"flight.done")
-        self.assertEqual(wait(1160), 1180)
-        self.assertEqual(asked, [1145, 1155, 1165])
+        self.assertAlmostEqual(wait(1160), 1085 + 1800 / 27 + 10 + 15)
+        self.assertEqual([round(t) for t in asked], [1152, 1162])
         with self.assertRaises(release.Refused):
             wait(1e9)
 

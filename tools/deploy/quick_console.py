@@ -224,7 +224,7 @@ def wait_closed(connect, work, plan, clock=time.time, sleep=time.sleep):
             print(f"the program may still be closing, collect in {left:.0f} s", flush=True)
             sleep(left)
         return
-    first = armed + 85 + plan["frames"] / 30
+    first = armed + 85 + plan["frames"] / 27  # no question while it still plays, at the speed it has
     limit = max(first, clock()) + 360
     sleep(max(0.0, first - clock()))
     while True:
