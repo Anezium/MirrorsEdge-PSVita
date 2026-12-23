@@ -35,26 +35,26 @@ as long as it is above `OffsetThreshold`. The native tick that lowers it was mis
 - It makes every fight of every chapter harder than before, as on the PC: policemen could not hit at all.
 
 ## Proof
-One program reads the rows of the PC recordings and ours: same places, several seeds, normal difficulty on both sides.
+One program reads the rows of the PC recordings and ours: same places, same pad, several seeds, normal difficulty on both
+sides. Ours has the later changes too: [places](rule-spawn-in-free-space.md), [sidestep](rule-policeman-sidestep.md),
+[turning speed](rule-policeman-turning-speed.md) and [glass](rule-policeman-sees-through-glass.md).
 
 | Place | | Bullets | Hits | Share | First hit | Dead |
 |---|---|---|---|---|---|---|
 | Lift `Elev_R1-St1`, first life | PC, 10 runs | 127 | 38 | 30 % | +144 | +228 |
-| | ours, 32 seeds | 316 | 111 | 35 % | +145 | +227 |
+| | ours, 8 seeds | 71 | 20 | 28 % | +145 | +222 |
 | Plaza, route of the automatic player | PC, 6 runs | 121 | 7 | 6 % | +1065 | +1078 |
-| | ours, 8 seeds | 134 | 12 | 9 % | +1091 | +1117 |
+| | ours, 8 seeds | 152 | 15 | 10 % | +1066 | +1116 |
 | Office, first life | PC, 7 deaths | 384 | 54 | 14 % | +441 | +508 |
-| | ours, 5 deaths | 191 | 39 | 20 % | +414 | +478 |
+| | ours, 7 deaths | 385 | 54 | 14 % | +438 | +521 |
 | Office, second life | PC, 7 deaths | 358 | 56 | 16 % | +455 | +522 |
-| | ours, 5 deaths | 151 | 40 | 26 % | +426 | +474 |
+| | ours, 7 deaths | 294 | 55 | 19 % | +447 | +518 |
+| Office, third life | PC, 7 deaths | 274 | 60 | 22 % | +441 | +599 |
+| | ours, 7 deaths | 312 | 54 | 17 % | +502 | +589 |
 
-Median ticks at 30 Hz, from the arrival of the squad at the lift and in the Plaza, from the first bullet in the Office. The
-Office kills with the same 8 hits on both sides. Fewer bullets miss in ours because the first squad arrives 14 ticks later
-and fires one burst instead of two.
-
-With the [places of the PC when they appear](rule-spawn-in-free-space.md), [the sidestep](rule-policeman-sidestep.md) and
-[the turning speed](rule-policeman-turning-speed.md), 8 seeds each: lift 25 hits of 71 (35 %), Plaza 21 of 166 (13 %),
-Office 54 of 272 (20 %), then 55 of 224 (25 %). Ours still hit a little more often than the PC everywhere.
+Median ticks at 30 Hz, from the arrival of the squad at the lift and in the Plaza, from the start of the life in the
+Office. No difference of share is larger than chance (Fisher, p from 0.17 to 1). The Plaza is the weakest: 7 hits on the
+PC. Two other sets of 8 seeds there, before the stick was right, gave 6 of 172 and 12 of 171.
 
 - 17 points per bullet at the lift and 12, 13, 14, 17 or 27 in the Office, on both sides. 8 bullets kill in the Office.
 - `me_flight_lift_policemen_shoot_the_player_down`: first bullet that hurts 151 ticks after they appear (PC 123 to 148),
@@ -66,7 +66,9 @@ Office 54 of 272 (20 %), then 55 of 224 (25 %). Ours still hit a little more oft
 
 ## Limits and reuse
 - The port always plays at normal difficulty, as the recordings do.
-- Third life of the Office: ours kill from 420 units with 19 bullets per death (31 % hit), the PC from 2,960 with 39
-  (22 %). One policeman of the second squad leaves the window he shoots from on the PC. The cause is not found.
+- Earlier versions of this sheet said that ours hit more often: 13 % in the Plaza, 20 and 25 % in the Office. The
+  comparison was wrong, not the aim. Our test player kept their gaze locked after a blow, so they were hit from behind
+  where the PC player turns. And the same pad file gave another line, because the port cuts 15 % of the stick, on its
+  length, where the PC cuts 30 % per axis. Give our player the stick after the cut of the PC before any comparison.
 - When a policeman sees the player for the first time depends on the search for the nodes around them: 50 nodes per tick,
   19 ticks per round. Compare runs at the same phase of it.
