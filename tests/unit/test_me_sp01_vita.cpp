@@ -7308,6 +7308,40 @@ TEST(me_flight_arriving_level_enters_its_paths_later) {
     });
 }
 
+// The same on a console whose frames have 5 ms left and that needs 10 us for a
+// path: no level finds paths of the one before it. The next one comes 44 ticks later.
+TEST(me_flight_paths_are_in_before_the_next_level) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& stream = *lift.session.story().streaming;
+        stream.set_slice_units(8192);  // as the game
+        auto model = std::make_shared<StreamModel>();
+        model->record_us["settle"] = 10;
+        for (const auto& l : stream.state().levels()) model->reader[l.package] = {1, 1};
+        std::vector<std::string> asked;
+        for (const auto& l : stream.state().levels())
+            if (!l.loaded && l.package.rfind("Escape_St1", 0) == 0) asked.push_back(l.package);
+        CHECK(asked.size() > 3);
+        for (const auto& name : asked) CHECK(stream.request(name, true));
+        const auto there = [&](const auto& name) { return stream.level_loaded(name); };
+        size_t most = 0;
+        double longest = 0;
+        for (int i = 0; i < 6000 && !std::all_of(asked.begin(), asked.end(), there); ++i) {
+            stream.simulate(model);
+            const double before = model->now_us;
+            stream.set_tick_end(uint64_t(before + 5000));
+            lift.ticks(1);
+            most = std::max(most, lift.w.linker().unsettled_paths());
+            longest = std::max(longest, model->now_us - before);
+        }
+        CHECK(std::all_of(asked.begin(), asked.end(), there));
+        std::printf("    %zu levels, %zu paths after the largest, at most %zu late, longest tick %.1f ms\n",
+                    asked.size(), most, stream.most_late_paths(), longest / 1000);
+        CHECK(most > 10000);
+        CHECK_EQ(stream.most_late_paths(), size_t(0));
+        CHECK(longest < 6000);
+    });
+}
+
 // A death while the next zone arrives. The reload of the script levels must
 // not finish that arrival in one tick.
 TEST(me_flight_death_keeps_an_exchange_in_slices) {
