@@ -2,6 +2,7 @@
 """Release and install scripts, with a small recipe and a console in memory."""
 import contextlib
 import ftplib
+import hashlib
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "deploy"))
@@ -171,6 +173,107 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.install()
         self.assertFalse([w for w in self.ftp.writes if not w.rpartition("/")[2].startswith("build.")])
 
+    def stage_vpk(self, app):
+        with zipfile.ZipFile(self.root / "repo/me_vita.vpk", "w", zipfile.ZIP_DEFLATED) as package:
+            package.writestr("shaders/", b"")
+            package.writestr("sce_sys/param.sfo", b"original")
+            for name, data in app.items():
+                package.writestr(name, data)
+        self.commit()
+        self.config["host_only"].append(".vpk")
+        self.config["pack"] += '; cp "$SRC/me_vita.vpk" "$OUT/"'
+
+    def test_install_repairs_missing_and_changed_vpk_files(self):
+        names = ("tex_beam_v", "tex_beam_f", "tex_beam_noise_f", "tex_add_f")
+        shaders = {f"shaders/{name}.gxp": name.encode() for name in names}
+        app = {"eboot.bin": b"one", "assets/sub/list.csv": b"keep", **shaders}
+        self.stage_vpk(app)
+        receipt = self.release()
+        root = "ux0:/app/X/"
+        self.ftp.files[root + "sce_sys/param.sfo"] = b"promoted"
+        self.install()
+        self.assertEqual({name for name in shaders if root + name in self.ftp.files}, set(shaders))
+        self.assertEqual(receipt["app_files"], {
+            name: dict(size=len(data), sha256=hashlib.sha256(data).hexdigest()) for name, data in app.items()})
+        self.assertEqual(json.loads(self.ftp.files["ux0:/data/me/build.receipt"]), receipt)
+        self.assertEqual(self.ftp.writes[-3], root + "eboot.bin")
+        self.assertEqual(self.ftp.files[root + "sce_sys/param.sfo"], b"promoted")
+        self.assertEqual(self.ftp.files[root + "assets/sub/list.csv"], b"keep")
+        self.assertNotIn("ux0:/data/me/me_vita.vpk", self.ftp.files)
+        for name in shaders:
+            del self.ftp.files[root + name]
+        self.ftp.writes.clear()
+        config = self.root / "config.json"
+        config.write_text(json.dumps(self.config), encoding="utf-8")
+        output = io.StringIO()
+        with (unittest.mock.patch.object(install, "Console", return_value=self.console()),
+              unittest.mock.patch.object(sys, "argv", ["install.py", str(config), "plan"]),
+              contextlib.redirect_stdout(output)):
+            install.main()
+        self.assertIn("4 files", output.getvalue())
+        for name in shaders:
+            self.assertIn("app0:/" + name + ": missing", output.getvalue())
+        with self.assertRaisesRegex(release.Refused, "shaders/tex_beam_v.gxp: missing"):
+            install.verify(self.console(), self.config)
+        with self.assertRaisesRegex(release.Refused, "shaders/tex_beam_v.gxp: missing"):
+            install.adopt(self.console(), self.config)
+        self.assertFalse(self.ftp.writes)
+        self.install()
+        self.assertEqual({path for path in self.ftp.writes if path.startswith(root)}, {root + n for n in shaders})
+        changed = root + "shaders/tex_add_f.gxp"
+        self.ftp.files[changed] = b"tex_add_F"
+        with self.assertRaisesRegex(release.Refused, "shaders/tex_add_f.gxp: SHA-256 differs"):
+            install.verify(self.console(), self.config)
+        self.ftp.writes.clear()
+        self.install()
+        self.assertEqual([path for path in self.ftp.writes if path.startswith(root)], [changed])
+
+    def test_bad_shader_readback_leaves_no_receipt_and_resumes(self):
+        self.stage_vpk({"eboot.bin": b"one", "shaders/a.gxp": b"good"})
+        self.release()
+        store = self.ftp.storbinary
+        shader = "ux0:/app/X/shaders/a.gxp"
+
+        def corrupt(command, stream, blocksize):
+            store(command, stream, blocksize)
+            if command == "STOR " + shader:
+                self.ftp.files[shader] = b"oops"
+
+        with unittest.mock.patch.object(self.ftp, "storbinary", corrupt):
+            with self.assertRaisesRegex(release.Refused, "shaders/a.gxp: SHA-256 differs"):
+                install.install(self.console(), self.config)
+        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        self.ftp.writes.clear()
+        self.install()
+        self.assertEqual(self.ftp.files[shader], b"good")
+        self.assertEqual([path for path in self.ftp.writes if path.startswith("ux0:/app/")], [shader])
+
+    def test_old_receipt_cannot_certify_app_files(self):
+        self.stage_vpk({"eboot.bin": b"one", "shaders/a.gxp": b"a"})
+        old = self.release()
+        self.install()
+        del old["app_files"]
+        old["version"] = 1
+        old["id"] = release.identity(old)
+        self.ftp.files["ux0:/data/me/build.receipt"] = json.dumps(old).encode()
+        with self.assertRaisesRegex(release.Refused, "console receipt has no app file list"):
+            install.verify(self.console(), self.config)
+        self.install()
+        self.ftp.writes.clear()
+        (self.root / "work/receipt.json").write_text(json.dumps(old), encoding="utf-8")
+        with self.assertRaisesRegex(release.Refused, "no app file list: rerun release.py"):
+            self.install()
+        self.assertFalse(self.ftp.writes)
+
+    def test_vpk_cannot_replace_another_executable_or_write_outside_app(self):
+        self.stage_vpk({"eboot.bin": b"two"})
+        with self.assertRaisesRegex(release.Refused, "eboot.bin differs"):
+            self.release()
+        self.stage_vpk({"eboot.bin": b"one", "../bad": b"bad"})
+        with self.assertRaisesRegex(release.Refused, "unsafe"):
+            self.release()
+        self.assertFalse((self.root / "work/receipt.json").exists())
+
     def test_a_wrong_size_is_asked_again_in_a_new_session(self):
         self.release()
         real = self.ftp.size
@@ -301,7 +404,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.release()
         self.install()
         self.ftp.files["ux0:/app/X/eboot.bin"] = b"xyz"
-        with self.assertRaisesRegex(release.Refused, "executable"):
+        with self.assertRaisesRegex(release.Refused, "app0:/eboot.bin: SHA-256 differs"):
             install.verify(self.console(), self.config)
 
     def play(self, folder, build, **fps):

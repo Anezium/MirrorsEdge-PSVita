@@ -6,8 +6,20 @@
 2. The build steps, the cook, the pack. The first failure stops the run. The cook is skipped when
    its tools, recipe and inputs are the same and its files are untouched.
 3. The gates, on the host: unit tests, retail-data tests, cook check, presence check, image check.
-4. The receipt, only if everything is green: commit, hash of each cook tool, results, hash of the
-   manifest of every file.
+4. When every gate passes, the receipt records the commit, cook tool hashes, results, manifest
+   hash and the size and SHA-256 of each app file in `app_files`.
+
+Stage one VPK in `out` for a packaged build. If the recipe also stages a loose `eboot.bin`, it
+must match the executable inside the VPK. Every VPK file goes under `app` at its archive path,
+including `shaders/*.gxp`. The installer skips `sce_sys/` because the promoter rewrites
+`param.sfo`. The archive stays on the host. The `host_only` and `once` filters apply to data
+files only. Recipes that declare a VPK in `makes` must stage it.
+
+`plan`, `install`, `verify` and `adopt` check actual app file sizes and hashes on the console.
+`plan` names missing or changed app files. An incremental install sends only those app files,
+with the executable last. Rerun `release.py` for old local receipts without `app_files`, then
+run `install` to replace the old console receipt. Use the same checkout of the deploy tools for
+both commands, including when a streaming trial calls them through a shell wrapper.
 
 `tools/deploy/install.py CONFIG install` sends the difference to the console and refuses files that
 the receipt does not describe. It reads back every file it sent. The console keeps
