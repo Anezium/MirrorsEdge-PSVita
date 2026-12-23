@@ -3596,8 +3596,9 @@ const BodySet& body_set(World& w, AnimTreeRuntime& tree, Object* asset, Object* 
         const float reach = body_reach(setup);
         if (reach < 0.f) return set;
         furthest = std::max(furthest, reach);
+        const Name name = w.get_name(setup, "BoneName");
         int bone;
-        if (tree.find_bone_index(w.get_name(setup, "BoneName"), &bone)) set.bodies.list.push_back({i, bone, reach});
+        if (tree.find_bone_index(name, &bone)) set.bodies.list.push_back({i, bone, reach, name});
     }
     set.bodies.bind(*skeleton);
     set.reach = furthest;
@@ -3710,7 +3711,7 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
             Mat4 bone;
             if (!pose.get(one.bone, bone) || clear(column(bone, 3), scale.x * one.reach)) continue;
             auto* setup = bodies.element(one.item).object();
-            if (!apt::property(setup, "bBlockZeroExtent").flag()) continue;
+            if (!apt::property(setup, "bBlockZeroExtent").flag() || w.get_name(setup, "BoneName") != one.name) continue;
             if (body(result, one.item, setup, bone)) break;
         }
     };
