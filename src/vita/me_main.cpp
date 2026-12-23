@@ -30,6 +30,7 @@
 #include "core/me_save.h"
 #include "collision_revision.h"
 #include "core/me_sp01.h"
+#include "core/particle_life.h"
 #include "core/me_world.h"
 #include "core/scene_binding.h"
 #include "core/thread_layout.h"
@@ -983,6 +984,8 @@ int main() {
         std::fprintf(file, "ME unload_slow=%d\n", amr::unload_slow);
         amr::parse_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/parse_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME parse_slow=%d\n", amr::parse_slow);
+        amr::begin_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/begin_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME begin_slow=%d\n", amr::begin_slow);
         amr::sp01::retain_whole = sceIoGetstat(AMR_VITA_DATA_ROOT "/retain_whole.flag", &mode_stat) == 0;
         std::fprintf(file, "ME retain_whole=%d\n", amr::sp01::retain_whole);
         experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_fixed_budget.flag", &mode_stat) == 0;

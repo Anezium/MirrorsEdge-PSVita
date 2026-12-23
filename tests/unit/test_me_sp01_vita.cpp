@@ -1,6 +1,7 @@
 #include "core/perf.h"
 #include "vita/scene_batch.h"
 #include "../../tools/me_host_display.h"
+#include "core/particle_life.h"
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -3689,6 +3690,9 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         }
         auto& story = session.story();
         auto& w = story.scene.world;
+        // The templates of a level are read before the tick in which its actors start.
+        auto* particles = w.particle_life();
+        const auto late = particles ? particles->late_templates() : 0;
         size_t departures = 0, left_in_world = 0;
         w.add_unload_listener([&](const ObjectSet& removed) {
             ++departures;
@@ -3821,6 +3825,7 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             CHECK(story.streaming->level_visible("Escape_Off") == bool(missed & 2));
             CHECK(story.streaming->level_visible("Escape_Off-R1_Slc") == bool(missed & 4));
         }
+        if (particles) CHECK_EQ(particles->late_templates(), late);
         std::printf("    route=%d private=%d restored=%d ticks=%d\n", missed, saw_private, restored, w.frame());
         std::printf("    %zu departures, %zu components left in the world\n", departures, left_in_world);
         CHECK(departures);

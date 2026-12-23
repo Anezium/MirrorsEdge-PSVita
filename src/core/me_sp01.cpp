@@ -25,6 +25,7 @@
 #include "me_bot_motion.h"
 #include "me_ai.h"
 #include "natives_engine.h"
+#include "particle_life.h"
 #include "particle_source.h"
 #include "props.h"
 #include "ue_math.h"
@@ -1587,7 +1588,7 @@ struct Session::ArrivalWork {
     std::vector<PreparedCollision> images;
     std::unique_ptr<CollisionLoad> load;
     StoryRetention retention;
-    size_t package = 0, cursor = 0;
+    size_t package = 0, cursor = 0, prepared = 0;
     bool instanced = false, retained = false;
 };
 
@@ -1645,6 +1646,16 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
         work.retained = true;
         if (expired()) return false;
     }
+    // Their actors start all in one tick. Read the particle templates before it.
+    if (auto* particles = w.particle_life())
+        for (auto& i = work.prepared; i < lk.packages().size(); ++i, work.cursor = 0) {
+            if (!contains(levels, lk.packages()[i]->name())) continue;
+            const auto& exports = lk.package_exports(i);
+            while (work.cursor < exports.size()) {
+                particles->prepare(exports[work.cursor++]);
+                if (work.cursor % 16 == 0 && expired()) return false;
+            }
+        }
     ArrivalZone collision(ArrivalPhase::Collision);
     while (images.size() < levels.size()) {
         const auto& name = levels[images.size()];

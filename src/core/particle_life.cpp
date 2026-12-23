@@ -323,6 +323,7 @@ struct ParticleLife::TickCache {
     std::unordered_map<const Object*, std::vector<uint32_t>> by_owner;
     std::vector<Owner> order;
     uint64_t binding_revision = uint64_t(-1), generation = uint64_t(-1);
+    std::unordered_map<const Class*, std::vector<int32_t>> components;  // offsets of the component fields
     // Component, owner and socket mesh are read together. Separate their
     // slots so a lookup cannot evict a descriptor still in use by this tick.
     struct Binding {
@@ -1086,16 +1087,36 @@ void ParticleLife::detached(Object* component) {
     if (Record* r = record(component, false)) detach_record(*r);
 }
 
+#ifdef __vita__
+bool begin_slow = false;
+#else
+bool begin_slow = std::getenv("ME_BEGIN_SLOW") != nullptr;
+#endif
+
+void ParticleLife::prepare(Object* component) {
+    if (!begin_slow && owns(component)) program(get_ref(component, "Template"));
+}
+
+const std::vector<int32_t>& ParticleLife::component_fields(const Class* cls) {
+    refresh_bindings();
+    auto [row, fresh] = tick_cache_->components.try_emplace(cls);
+    if (!fresh && !begin_slow) return row->second;
+    row->second.clear();
+    for (const Property* p : cls->all_props)
+        if (p->pk == PropKind::Component && p->array_dim == 1) row->second.push_back(p->offset);
+    return row->second;
+}
+
 void ParticleLife::begin_actor(Object* actor) {
     if (!actor || !actor->cls || !actor->props || is_template_object(actor)) return;
     // The Components array and the component-valued properties: a cooked
     // level actor keeps its own instanced subobjects in the latter, while
     // AMR leaves class-default entries in the former.
+    const size_t known = programs_->by_system.size();
     std::vector<Object*> found = objects_in(actor, "Components");
-    for (Property* p : actor->cls->all_props) {
-        if (p->pk != PropKind::Component || p->array_dim != 1) continue;
+    for (const auto offset : component_fields(actor->cls)) {
         Object* c;
-        std::memcpy(&c, actor->props + p->offset, sizeof c);
+        std::memcpy(&c, actor->props + offset, sizeof c);
         found.push_back(c);
     }
     std::vector<Object*> seen;
@@ -1104,6 +1125,7 @@ void ParticleLife::begin_actor(Object* actor) {
         seen.push_back(c);
         if (owns(c)) attached(c, actor);
     }
+    late_templates_ += programs_->by_system.size() - known;
 }
 
 void ParticleLife::actor_destroyed(Object* actor) {
@@ -1179,6 +1201,7 @@ void ParticleLife::refresh_bindings() const {
     cache.generation = generation;
     cache.binding_revision = revision;
     component_class_ = actor_component_class_ = nullptr;
+    cache.components.clear();
     for (auto& row : cache.properties)
         for (auto& entry : row.slots) entry.cls = nullptr;
 }
