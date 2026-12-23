@@ -1,3 +1,5 @@
+#include "core/template_copy.h"
+#include "tree_text.h"
 #include "core/perf.h"
 #include "vita/scene_batch.h"
 #include "../../tools/me_host_display.h"
@@ -6312,6 +6314,70 @@ TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
         if (!life) game.die();
     }
     check_no_script_gap(w);
+}
+
+// The trees of a squad, of the player and of the weapons, copied by the lists of
+// their templates and by the walk. A death loads the script levels again.
+TEST(me_flight_template_lists_copy_each_tree_as_the_walk) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    struct Restore {
+        bool before = template_list_slow;
+        ~Restore() { template_list_slow = before; }
+    } restore;
+    template_list_slow = false;
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    uint64_t revision = 0;
+    for (int life = 0; life < 2; ++life) {
+        game.ticks(90);
+        CHECK(!game.policemen().empty());
+        CHECK(w.linker().binding_revision() != revision);
+        revision = w.linker().binding_revision();
+        std::set<Object*> trees;
+        size_t players = 0, policemen = 0, weapons = 0;
+        const auto add = [&](Object* component, size_t& count) {
+            auto* tree = component ? w.get_object(component, "AnimTreeTemplate") : nullptr;
+            if (tree && tree->cls && trees.insert(tree).second) ++count;
+        };
+        for (auto* a : w.actors()) {
+            if (!w.is_live(a)) continue;
+            const bool bot = a->is_a(w.linker().find_class("TdGame.TdBotPawn"));
+            const bool weapon = a->is_a(w.linker().find_class("Engine.Weapon"));
+            if (a == game.pawn()) add(w.get_object(a, "Mesh1p"), players), add(w.get_object(a, "Mesh3p"), players);
+            else if (bot) add(w.get_object(a, "Mesh3p"), policemen);
+            else if (weapon)
+                for (const auto* p : a->cls->all_props) {
+                    if (p->pk != PropKind::Object && p->pk != PropKind::Component) continue;
+                    Object* o;
+                    std::memcpy(&o, a->props + p->offset, sizeof o);
+                    if (o && o->outer == a && o->is_a(w.linker().find_class("Engine.SkeletalMeshComponent"))) add(o, weapons);
+                }
+        }
+        CHECK(players == 2 && policemen == 1 && weapons >= 1);
+        for (auto* tree : trees) {
+            std::string text[4];
+            for (int i = 0; i < 4; ++i) {
+                template_list_slow = i == 0;
+                auto* made = w.new_subobject(tree->cls, game.pawn(), tree);
+                w.instance_template_children(made, tree);
+                text[i] = test_support::tree_text(made);
+            }
+            const uint64_t used = w.template_copies()->used();
+            CHECK(used >= 2);
+            CHECK(text[1] == text[0] && text[2] == text[0] && text[3] == text[0]);
+        }
+        CHECK_EQ(w.template_copies()->refused(), 0);
+        std::printf("    life %d: %zu trees, %zu lists, %zu bytes, %llu copies by a list\n", life, trees.size(),
+                    w.template_copies()->lists(), w.template_copies()->bytes(),
+                    static_cast<unsigned long long>(w.template_copies()->used()));
+        if (!life) game.die();
+    }
 }
 
 // A policeman of the Plaza keeps the distance of his weapon, as in the PC

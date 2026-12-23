@@ -31,6 +31,7 @@
 #include "collision_revision.h"
 #include "core/me_sp01.h"
 #include "core/particle_life.h"
+#include "core/template_copy.h"
 #include "core/me_world.h"
 #include "core/scene_binding.h"
 #include "core/thread_layout.h"
@@ -974,6 +975,8 @@ int main() {
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
         amr::particle_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_order_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
+        amr::template_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/template_list_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME template_list_slow=%d\n", amr::template_list_slow);
         amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME nodes_slow=%d\n", amr::nodes_slow);
         amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;

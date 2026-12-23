@@ -33,6 +33,7 @@
 #include "perf.h"
 #include "player.h"
 #include "props.h"
+#include "spawn_cost.h"
 #include "streaming.h"
 #include "world.h"
 #include "detmath.h"
@@ -4410,6 +4411,7 @@ bool Kismet::td_defer_step(Object* op, Object* factory) {
 Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
                                      bool& recycled) {
     perf::FrameTimer timer(&perf::FrameTimers::factory);
+    perf::SpawnWhole cost(frame_);
     const std::string fcls = factory->cls ? factory->cls->path() : std::string("?");
     const bool td_ai = fcls == "TdGame.TdActorFactoryAI";
     const bool td_heli = fcls == "TdGame.TdActorFactoryHelicopter";
@@ -4569,6 +4571,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 td_spawn_flag(world_, pawn, "SetChaseAI", world_.get_bool(op, "bChaseAI"));
                 if (ctrl && op->is_a(lk_.find_class("TdGame.SeqAct_TdActorFactory"))) {
                     td_defer_setup(op, pawn, tmpl);
+                    cost.made(pawn->name, false);
                     return placed(pawn);
                 }
                 // Another action has no deferred setup of its own. Run the
@@ -4604,6 +4607,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 world_.call_with_object(pawn, names().make("Initialize"), ctrl, "Helicopter.Initialize");
         }
 
+        cost.made(pawn->name, recycled);
         return placed(pawn);
     }
 
