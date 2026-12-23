@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 83)
+## Optimisations (`perf`, 90)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -33,6 +33,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Ask only the leaving level what its code still needs](perf-departure-code-check.md) | engine | host-proven | A level with code stops the console for up to 658 ms when it leaves. |
 | [Bind Kismet fields once and scan outputs only after a write](perf-kismet-output-scan.md) | engine | host-proven | Kismet has almost nothing to do on most ticks, yet it was the largest user of name lookups: 2,906,177 calls of `find_prop` out of 3,402,517 over 900 ticks of Alice L1, 2,093,772 of them in Matinee (`docs/TICK_COST.md`). |
 | [Bind particle fields once and never create names while looking up](perf-particle-bindings.md) | engine | host-proven | The particle clock runs for each component on each tick, and spent its time searching fields by name and sorting. |
+| [Bound a guard's bodies from his hips before posing him](perf-skeletal-body-balls.md) | engine | host-proven | TdPawn.PlayFootStepSound casts a box and then a ray straight down for 80 units. |
 | [Build the scenery list on the second skinning lane](perf-scenery-list-lane.md) | engine | host-proven | After the skin, the render thread chose the visible scenery clusters alone: 6 to 10 ms per frame in E3 (median, 22 December, no switch). |
 | [Cache fields needing destruction for the duration of a collection](perf-gc-owning-fields.md) | engine | host-proven | Collection repeatedly tests the entire class layout while freeing thousands of departing instances. |
 | [Cache function resolution per class, state and call site](perf-vm-call-caches.md) | engine | host-proven | Every virtual script call and every event searched its function by name through the state, its parents, then the class and its parents. |
@@ -55,10 +56,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [Find the references to destroyed actors in the holder list](perf-dead-actors-from-holders.md) | engine | host-proven | The [collection of destroyed actors](rule-collect-destroyed-actors.md) read every object, right after the [holder list](perf-departure-holders.md) had made the collection of a level independent of what stays. |
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
 | [Flip each skinned row only when its pose changes](perf-row-skin-streams.md) | engine | vita-measured | Guard weapon caching saved skin work but left the two frame banks receiving the same vertices. |
+| [Give casts of up to 224 units wider windows of their own](perf-wide-trace-windows.md) | engine | host-proven | Hands, ledge probes and tests of a point are longer than a walking step. |
 | [Give hot property names two ways per set](perf-property-cache-ways.md) | engine | host-proven | Competing spellings evicted names before the next property lookup. |
 | [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md) | engine | vita-measured | The GPU shaded walls that are hidden behind other walls. |
 | [Index actors by their Base for Matinee moves](perf-matinee-base-lookup.md) | engine | host-proven | When Matinee moves an actor, everything standing on it must follow. |
 | [Index the actor list by class for foreach iterators](perf-actor-class-index.md) | engine | host-proven | `foreach AllActors` and `DynamicActors` read every actor of the level to return none or two. |
+| [Inline the lookup of a class's collision bindings](perf-class-binding-inline.md) | engine | host-proven | The function that finds the bindings of a class took 2% of the Office tick. |
+| [Keep an object's owner, class and properties in one cache line](perf-object-cache-line.md) | engine | host-proven | On the console the Office collision costs about 9 ms per million host instructions against 4.8 for the whole tick. |
 | [Keep the non-static tick order between actor changes](perf-static-tick-list.md) | engine | vita-measured | Thousands of static actors enter the snapshot each frame and fail the tick eligibility check. |
 | [Leave early in the actor tick loop](perf-actor-tick-loop.md) | engine | host-proven | The world tick called script `Tick`, state code and timers on every actor. |
 | [List at cook time the native assets that must outlive their package](perf-native-retention.md) | engine | host-proven | Package bytes are freed after loading to save memory, but some assets are decoded later, when gameplay first uses them: animations of enemies to spawn, breakable meshes, terrain. |
@@ -86,9 +90,12 @@ Inside a kind, what any UE3 game can use comes first.
 | [Reuse reference layouts when validating metadata for partial detach](perf-detach-reference-layout.md) | engine | host-proven | A streamed level with script fields stalls the game thread during departure. |
 | [Reuse the static geometry found by nearby sweeps](perf-collision-sweep-reuse.md) | engine | host-proven | A walking pawn makes many short sweeps at almost the same place in one frame: move, step up, step down, floor check, camera. |
 | [Run the hot Core operators inside the interpreter](perf-vm-inline-operators.md) | engine | host-proven | A script expression such as `a * b` or `x < y` went through an indirect native call. |
+| [Scan movers in 64-byte rows and share their common pose words](perf-mover-rows.md) | engine | host-proven | The Office has 221 moving meshes. |
 | [Select performance comparisons at boot](perf-boot-experiments.md) | engine | host-proven | Separate Vita builds make it difficult to isolate individual changes on the same route. |
+| [Share one mover list between the casts of a native probe](perf-probe-mover-batch.md) | engine | host-proven | A ledge probe, two hands on a wall or a bot's test of a point cast several times in a few units. |
 | [Skin characters on the CPU with NEON and several threads](perf-cpu-skinning.md) | engine | host-proven | The skinning of eight characters took 10.88 ms of a 28.39 ms frame on the Vita (Alice L1, 2aec9bc9). |
 | [Skin story characters from one 32-byte vertex](perf-skin-lines.md) | engine | vita-measured | With three guards in view, skinning took 25.6 ms per frame on the Vita (median, E3, 22 December, no switch) against 7.2 ms with none. |
+| [Skip a body that a shot passes at a distance or reaches after its known hit](perf-skeletal-ray-distance.md) | engine | host-proven | The dearest query of the slow Office ticks is the script Trace of a shot: about 365,000 instructions, most of them for the pose of each body near the line. |
 | [Snapshot the actors a moving pawn can hit, checked by one counter](perf-motion-candidates.md) | engine | host-proven | Each pawn sweep needs the short list of actors that can block it. |
 | [Sort opaque draws by GPU state and skip repeated binds](perf-gxm-state-sort.md) | engine | host-proven | A large scene has thousands of draws, 4,310 in one zone of Mirror's Edge, and each one set its programs, textures and uniforms again. |
 | [Split the static scene in clusters with simpler versions for far away](perf-scene-lod-clusters.md) | engine | host-proven | PC and Xbox levels draw too many triangles and too many separate objects for the Vita: 802,283 triangles in 788 draws for one view of Alice W1. |

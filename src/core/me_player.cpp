@@ -938,11 +938,15 @@ uint8_t wall_contact(World& w, Object* pawn) {
     auto origin = w.get_vec(pawn, "Location");
     origin.z += w.get_byte(pawn, "MovementState") == 15 ? 26.f : 68.f;
     Vec3 normal{};
+    LineTraceQuery query;  // both hands, no script between them
+    query.sweep_batch = collision_world()->next_probe_batch();
+    query.nearby_movers = query.sweep_batch != 0;
     auto hand = [&](float side, const char* field_name) {
         Vec3 start{origin.x - side*dir[1], origin.y + side*dir[0], origin.z};
         Vec3 end{start.x + dir[0]*reach, start.y + dir[1]*reach, start.z + dir[2]*reach};
         SweepHit hit;
-        if (!collision_world()->line_trace(start, end, {2,2,5}, &hit) || dot(hit.normal) >= -.5f)
+        if (!collision_world()->line_trace(start, end, {2,2,5}, &hit, nullptr, -2.f, false,
+                                           SweepContact::Any, &query) || dot(hit.normal) >= -.5f)
             return false;
         const float adjust = std::min(0.f, dir[2]) * 15.f;
         w.set_vec(pawn, field_name, {hit.location.x - dir[0]*adjust, hit.location.y - dir[1]*adjust,

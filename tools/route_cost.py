@@ -5,6 +5,7 @@
   route_cost.py same RUN.cost.tsv OTHER.cost.tsv          same actors, script steps and frames?
   route_cost.py stacks BINARY RUN.stacks TICKS [GROUPS]   collision queries per caller
   route_cost.py samples BINARY RUN.samples [DEPTH]        share of the ticks per function
+  route_cost.py cache BINARY RUN.cache [LINES]            data cache misses per source line, collision apart
   route_cost.py lines BINARY RUN.samples FUNCTION         share per source line, for a build with -gline-tables-only
 
 GROUPS is a file of lines "name<TAB>regex". A stack belongs to the first name
@@ -142,9 +143,37 @@ def lines(binary, path, function):
         print(f"{calls / total:6.2%}  {at}  {inner}")
 
 
+def cache(binary, path, count=40):
+    """L1 and L2 misses per tick. The estimate takes 25 cycles for L1 and 100 more for L2 at 444 MHz."""
+    head, *data = [line.split("\t") for line in Path(path).read_text().splitlines()]
+    slide, ticks = head[1], int(head[2])
+    data = [(row[0], [int(v) for v in row[1:]]) for row in data]
+    ms = lambda v: (v[1] * 25 + v[2] * 100) / 444e3
+    for k, name in ((0, "rest of the tick"), (1, "collision")):
+        v = [sum(row[1][3 * k + i] for row in data) / ticks for i in range(3)]
+        print(f"{name}: {v[0]:.0f} accesses, {v[1]:.0f} L1 misses, {v[2]:.0f} L2 misses, "
+              f"{int(head[3 + k]) / ticks:.0f} distinct lines, about {ms(v):.2f} ms")
+    data = [row for row in data if row[1][4]]
+    text = subprocess.run(["atos", "-i", "-o", binary, "-s", "0x" + slide], input="\n".join("0x" + r[0] for r in data) + "\n",
+                          capture_output=True, text=True, check=True).stdout
+    where = lambda frame: re.sub(r"\(.*\) \(in .*?\)", "", re.sub(r"amr::|\(anonymous namespace\)::", "", frame))
+    lines, functions = defaultdict(lambda: [0, 0, 0]), defaultdict(lambda: [0, 0, 0])
+    for (_, v), block in zip(data, (b.splitlines() for b in text.strip().split("\n\n"))):
+        inner, outer = where(block[0]), where(block[-1])
+        for table, key in ((lines, f"{inner[:90]} < {outer.rsplit('(', 1)[-1][:-1]}"), (functions, outer.rsplit(" (", 1)[0][:90])):
+            for i in range(3):
+                table[key][i] += v[3 + i] / ticks
+    for title, table, n in (("function", functions, count // 2), ("line", lines, count)):
+        print(f"\ncollision by {title}\naccesses     L1     L2     ms")
+        for key, v in sorted(table.items(), key=lambda x: -ms(x[1]))[:n]:
+            print(f"{v[0]:8.0f} {v[1]:6.0f} {v[2]:6.0f} {ms(v):6.3f}  {key}")
+
+
 def main(args):
     if args[0] == "table":
         table(args[1:])
+    elif args[0] == "cache":
+        cache(args[1], args[2], *map(int, args[3:4]))
     elif args[0] == "same":
         return same(args[1], args[2])
     elif args[0] == "stacks":

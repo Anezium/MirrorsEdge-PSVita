@@ -2245,10 +2245,12 @@ struct TdPhysics {
             } else {
                 // TdPlayerController +37C (011C29D0) tests Pawn at +1C0.
                 if (player() && w.get_object(controller(),"Pawn")) {
-                    delta = me_check_ledge(w,pawn,delta);
+                    // CheckLedge ends the group itself before a callback.
+                    if (!probe_batch_slow) begin_sweeps();
+                    delta = me_check_ledge(w,pawn,delta,&shape.sweep_batch);
                     if (w.get_float(controller(),"MoveTimer") == -1.f) left = 0;
                 }
-                begin_sweeps();  // after CheckLedge and its callbacks
+                if (!shape.sweep_batch) begin_sweeps();
                 const auto n = floor();
                 // 012BF8E8 only zeroes the time: StepUp gets the normal already
                 // in the hit, not the floor's. With the floor's, its lift

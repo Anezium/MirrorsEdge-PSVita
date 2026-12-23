@@ -324,6 +324,22 @@ public:
     bool bone_matrices(BoneMatrices& out, bool sparse = false);
     // Component-space radius of bone origins, negative if unbounded.
     float trace_reach(Object* actor, Object* mesh);
+    // The bodies of a physics asset on one skeleton. `reach` is how far the shape
+    // of a body goes from its bone. The hub is the last bone above all of them,
+    // and `limb` marks the bones between it and a body.
+    struct Bodies {
+        struct Body { int item, bone; float reach; };
+        std::vector<Body> list;
+        std::vector<uint8_t> limb;
+        int hub = -1;
+        uint32_t id = 0;
+        void bind(const SkelMesh& mesh);
+    };
+    // A ball in the world that holds every body in the present pose, waiting or
+    // not. It poses the bones down to the hub only, once per pose. False if there
+    // is no such bound, or none yet when `known` asks for one without any work.
+    bool body_ball(Object* actor, Object* mesh, const Bodies& bodies, float scale, bool known,
+                   Vec3* centre, float* radius);
     // Main-thread snapshot for rendering; workers must never enter the runtime.
     // Like skinned_vertices(), builds a missing pose, without caching skin data.
     // in_place suppresses baked Bip01 forward travel for physics locomotion,

@@ -47,6 +47,8 @@ public:
     virtual ~CollisionWorld() = default;
     // End the group before running script, reporting contacts or writing poses.
     uint64_t next_sweep_batch() { return ++sweep_batch_; }
+    // A group for one native probe, or 0 for casts that stand alone.
+    uint64_t next_probe_batch() { return probe_batch_slow ? 0 : next_sweep_batch(); }
     // A cylinder of Radius/HalfHeight, approximated by the box extent
     // (Radius, Radius, HalfHeight), swept from Start to End. Returns true when
     // something blocks the move. `hit` receives the contact.

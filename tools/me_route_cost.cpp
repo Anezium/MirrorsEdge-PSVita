@@ -1,4 +1,5 @@
 #include "me_route_cost.h"
+#include "me_cache_model.h"
 #include "core/actor_collision.h"
 #include "core/world.h"
 #include <algorithm>
@@ -82,8 +83,13 @@ void save(const std::string& path, const std::map<Stack, std::pair<uint64_t, uin
 struct RouteCost::Impl {
     std::string table;
     std::unique_ptr<FILE, decltype(&std::fclose)> out{nullptr, std::fclose};
-    Range stacks{std::getenv("ME_ROUTE_COST_STACKS")}, samples{std::getenv("ME_ROUTE_COST_SAMPLES")};
-    std::map<Stack, std::pair<uint64_t, uint64_t>> queries, sampled;
+    Range stacks{std::getenv("ME_ROUTE_COST_STACKS")}, samples{std::getenv("ME_ROUTE_COST_SAMPLES")},
+        cache{std::getenv("ME_ROUTE_COST_CACHE")};
+    int cached = 0;
+    std::map<Stack, std::pair<uint64_t, uint64_t>> queries, sampled, pending;
+    // Only the ticks whose collision costs this many instructions keep their stacks.
+    uint64_t over = std::getenv("ME_ROUTE_COST_OVER") ? std::strtoull(std::getenv("ME_ROUTE_COST_OVER"), nullptr, 10) : 0;
+    int slow = 0;
     perf::RootTick phases;
     std::unique_ptr<perf::RootTickScope> scope;
     uint64_t start = 0;
@@ -99,7 +105,7 @@ struct RouteCost::Impl {
         uintptr_t pcs[kDepth];
         size_t count = 0;
         walk(reinterpret_cast<uintptr_t>(__builtin_frame_address(0)), self->low, self->high, pcs, count);
-        auto& row = self->queries[Stack(pcs, pcs + count)];
+        auto& row = self->pending[Stack(pcs, pcs + count)];
         ++row.first;
         row.second += cost;
     }
@@ -136,7 +142,11 @@ struct RouteCost::Impl {
         if (sampler.joinable()) sampler.join();
         perf::root_ended = nullptr;
         perf::root_clock = nullptr;
-        if (!queries.empty()) save(table + ".stacks", queries);
+        cache_model::save(table + ".cache", cached);
+        if (!queries.empty()) {
+            save(table + ".stacks", queries);
+            std::fprintf(stderr, "stacks of %d ticks\n", slow);
+        }
         if (!sampled.empty()) save(table + ".samples", sampled);
     }
 };
@@ -153,6 +163,8 @@ RouteCost::RouteCost(const std::string& table) {
     impl->high = reinterpret_cast<uintptr_t>(pthread_get_stackaddr_np(pthread_self()));
     impl->low = impl->high - pthread_get_stacksize_np(pthread_self());
     Impl::self = impl.get();
+    if (impl->cache.to > impl->cache.from && !cache_model::built())
+        throw std::runtime_error("ME_ROUTE_COST_CACHE needs a build with -DME_CACHE_MODEL=ON");
     calibrate();
     perf::root_clock = instructions;
     perf::root_ended = Impl::ended;
@@ -176,12 +188,17 @@ void RouteCost::begin(int frame) {
     impl->phases = {};
     impl->scope = std::make_unique<perf::RootTickScope>(&impl->phases);
     impl->inside = impl->samples.has(frame);
+    if (impl->cache.has(frame)) {
+        ++impl->cached;
+        cache_model::begin();
+    }
     impl->start = instructions();
 }
 
 void RouteCost::end(World& w, int frame, int zone, const std::string& checkpoint) {
     if (!impl) return;
     const uint64_t cost = instructions() - impl->start;
+    cache_model::end();
     impl->inside = false;
     impl->scope.reset();
     uint64_t hash = 1469598103934665603ull;
@@ -202,6 +219,15 @@ void RouteCost::end(World& w, int frame, int zone, const std::string& checkpoint
         mix(uint32_t(w.get_byte(actor, "Physics")));
     }
     const auto& p = impl->phases;
+    if (!impl->pending.empty() && p.ns[perf::RootCollision] >= impl->over) {
+        ++impl->slow;
+        for (const auto& [stack, sum] : impl->pending) {
+            auto& row = impl->queries[stack];
+            row.first += sum.first;
+            row.second += sum.second;
+        }
+    }
+    impl->pending.clear();
     const auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
     std::fprintf(impl->out.get(), "%d\t%d\t%s\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%u\t%llu\t%zu\t%016llx\n",
                  frame, zone, checkpoint.c_str(), u(cost), u(p.ns[perf::RootWorld]), u(p.ns[perf::RootScript]),

@@ -55,6 +55,8 @@ struct SeqBinding {
     std::vector<int> bone_tracks;                  // flattened tracks_of_bone
     mutable float stretch = -1.f;  // summed positive excursions beyond local bind lengths
     mutable float root_reach = 0.f;
+    mutable float limb_stretch = 0.f;  // the same sum over the limbs of `limb_bodies` alone
+    mutable uint32_t limb_bodies = 0;
     float root_travel = 0.0f;  // net horizontal root motion over one loop (uu)
 };
 

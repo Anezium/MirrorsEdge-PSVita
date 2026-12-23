@@ -918,6 +918,14 @@ int main() {
         amr::me_path_slow = experiments.path_slow;
         amr::me_skel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME skel_slow=%d\n", amr::me_skel_slow);
+        amr::skel_ray_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_ray_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME skel_ray_slow=%d\n", amr::skel_ray_slow);
+        amr::skel_bots_only = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_bots_only.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME skel_bots_only=%d\n", amr::skel_bots_only);
+        amr::skel_bodies_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_bodies_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME skel_bodies_slow=%d\n", amr::skel_bodies_slow);
+        amr::skel_ball_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_ball_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME skel_ball_slow=%d\n", amr::skel_ball_slow);
         amr::me_mover_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
@@ -942,6 +950,12 @@ int main() {
             if (asked) experiments.pmu = set;
         }
         if (experiments.pmu) amr::vita::start_pmu(experiments.pmu, file);
+        amr::mover_rows_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_rows_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME mover_rows_slow=%d\n", amr::mover_rows_slow);
+        amr::probe_batch_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/probe_batch_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME probe_batch_slow=%d\n", amr::probe_batch_slow);
+        amr::wide_window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/wide_window_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME wide_window_slow=%d\n", amr::wide_window_slow);
         amr::window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/window_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME window_slow=%d\n", amr::window_slow);
         amr::vita::zone_commit_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/zone_commit_slow.flag", &mode_stat) == 0;

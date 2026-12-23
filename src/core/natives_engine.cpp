@@ -2008,6 +2008,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (found && retail) adjust_retail_trace_hit(hit, start, end);
     }
     CollisionHit actor_hit;
+    if (found) script.latest = hit.time;
     if (actor_trace(w, source, start, end, extent, false, &actor_hit, &script) &&
         (!found || actor_hit.time <= hit.time)) {
         hit = actor_hit;

@@ -18,7 +18,9 @@ struct PadSample;
 
 Object* me_current_move(World& world, Object* pawn);
 Vec3 me_safe_normal(Vec3 v, bool planar = false);
-Vec3 me_check_ledge(World& world, Object* pawn, Vec3 delta);
+// `batch` is the caller's group of sweeps. Its rays join the group, and it comes
+// back as 0 when script ran.
+Vec3 me_check_ledge(World& world, Object* pawn, Vec3 delta, uint64_t* batch = nullptr);
 float me_pawn_gravity_z(World& world, Object* pawn);
 bool me_precise_walk_velocity(World& w, Object* pawn, Vec3& velocity, Vec3 acc, float speed, float dt);
 float me_slide_friction(World& world, Object* pawn);
