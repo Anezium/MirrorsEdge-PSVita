@@ -34,6 +34,7 @@
 #include "collision_revision.h"
 #include "core/me_sp01.h"
 #include "core/particle_life.h"
+#include "core/template_copy.h"
 #include "core/me_world.h"
 #include "core/scene_binding.h"
 #include "core/thread_layout.h"
@@ -85,7 +86,7 @@ struct Experiments {
     bool edge_evade;
     bool scene_blocks;
     bool gc_full, gc_check;
-    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, stream_fixed, audio_low, full_meshes, cores;
+    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, stream_fixed, stream_wait_flat, audio_low, full_meshes, cores;
     bool arm_333;
     int pmu;
 } experiments{};
@@ -584,6 +585,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.skin_copy = experiments.skin_copy;
     options.serial_list = experiments.serial_list;
     options.stream_fixed = experiments.stream_fixed;
+    options.stream_wait_flat = experiments.stream_wait_flat;
     options.loading_frame = &loading;
     options.me_replay = replay;
 #ifdef ME_AUTO_PLAYER
@@ -794,6 +796,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     options.skin_copy = experiments.skin_copy;
     options.serial_list = experiments.serial_list;
     options.stream_fixed = experiments.stream_fixed;
+    options.stream_wait_flat = experiments.stream_wait_flat;
     options.loading_frame = &loading;
     options.me_replay = replay;
     options.frame_probe = &frame_probe;
@@ -1012,6 +1015,8 @@ int main() {
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
         amr::particle_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_order_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
+        amr::template_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/template_list_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME template_list_slow=%d\n", amr::template_list_slow);
         amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME nodes_slow=%d\n", amr::nodes_slow);
         amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;
@@ -1044,6 +1049,10 @@ int main() {
         std::fprintf(file, "ME drawn_poses_slow=%d\n", amr::drawn_poses_slow);
         amr::idle_nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/idle_nodes_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME idle_nodes_slow=%d\n", amr::idle_nodes_slow);
+        amr::mesh_frame_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mesh_frame_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME mesh_frame_slow=%d\n", amr::mesh_frame_slow);
+        amr::mover_bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_bind_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME mover_bind_slow=%d\n", amr::mover_bind_slow);
         amr::window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/window_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME window_slow=%d\n", amr::window_slow);
         amr::vita::zone_commit_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/zone_commit_slow.flag", &mode_stat) == 0;
@@ -1072,6 +1081,8 @@ int main() {
         std::fprintf(file, "ME retain_whole=%d\n", amr::sp01::retain_whole);
         experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_elastic.flag", &mode_stat) != 0;
         std::fprintf(file, "ME stream_fixed_budget=%d\n", experiments.stream_fixed);
+        experiments.stream_wait_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_wait_flat.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME stream_wait_flat=%d\n", experiments.stream_wait_flat);
         amr::sound_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_inline.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sound_inline=%d\n", amr::sound_inline);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;

@@ -490,7 +490,7 @@ struct LateSaves {
         std::vector<uint8_t> bytes;
         unsigned replaced = 0;
     };
-    AudioWorkerSync sync;
+    WorkerSync sync;
     std::deque<Request> waiting;
     std::deque<MeProfileReceipt> ended;
     std::atomic<bool> any{false};

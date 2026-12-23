@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 120)
+## Optimisations (`perf`, 124)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -65,6 +65,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
 | [Flip each skinned row only when its pose changes](perf-row-skin-streams.md) | engine | vita-measured | Guard weapon caching saved skin work but left the two frame banks receiving the same vertices. |
 | [Follow single arrivals and departures in the order of the particle tick](perf-particle-order.md) | engine | host-proven | In the Office fight of Flight, 343 of 1,687 ticks spent about 1.1 million ARM instructions to find in which order the particle components tick. |
+| [Give a requested level more time the longer the game waits for it](perf-stream-wait-budget.md) | engine | host-proven | On the host model with a console 1.3 times slower, six levels of the plaza were shown only at tick 3,084, 683 ticks after their request. |
 | [Give casts of up to 224 units wider windows of their own](perf-wide-trace-windows.md) | engine | host-proven | Hands, ledge probes and tests of a point are longer than a walking step. |
 | [Give hot property names two ways per set](perf-property-cache-ways.md) | engine | host-proven | Competing spellings evicted names before the next property lookup. |
 | [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md) | engine | vita-measured | The GPU shaded walls that are hidden behind other walls. |
@@ -73,7 +74,9 @@ Inside a kind, what any UE3 game can use comes first.
 | [Inline the lookup of a class's collision bindings](perf-class-binding-inline.md) | engine | host-proven | The function that finds the bindings of a class took 2% of the Office tick. |
 | [Keep an object's owner, class and properties in one cache line](perf-object-cache-line.md) | engine | host-proven | On the console the Office collision costs about 9 ms per million host instructions against 4.8 for the whole tick. |
 | [Keep the animations of an arriving level in steps](perf-retain-animations-in-steps.md) | engine | host-proven | The first tick that binds a level took 23 to 54 ms on the Vita. |
+| [Keep the drawn movers resolved when packages come or go](perf-mover-bindings-kept.md) | engine | host-proven | On 156 of the 18,024 frames of Flight the picture searched all its moving parts by path again, about 95 at a time. |
 | [Keep the non-static tick order between actor changes](perf-static-tick-list.md) | engine | vita-measured | Thousands of static actors enter the snapshot each frame and fail the tick eligibility check. |
+| [Keep the steps to copy the subobjects of a template](perf-template-copy-list.md) | engine | host-proven | A guard who appears gets his own copy of an animation tree of 90 nodes, and two more trees for his weapon. |
 | [Leave early in the actor tick loop](perf-actor-tick-loop.md) | engine | host-proven | The world tick called script `Tick`, state code and timers on every actor. |
 | [Leave the poses and the clips of others alone when a level leaves](perf-unload-animation.md) | engine | host-proven | A departure spends 4.8 of 31.9 ms in the animation trees (host, 41 departures of a Flight run), although the trees of the level itself are few. |
 | [List at cook time the native assets that must outlive their package](perf-native-retention.md) | engine | host-proven | Package bytes are freed after loading to save memory, but some assets are decoded later, when gameplay first uses them: animations of enemies to spawn, breakable meshes, terrain. |
@@ -95,6 +98,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Prefetch actors without changing callback order](perf-actor-prefetch.md) | engine | host-proven | The Rooftop tape ended with 4,414 actors. |
 | [Prepare the next levels only in the room that a frame has left](perf-elastic-preparation.md) | engine | proposed | In the trial of the whole Flight route the streaming took 4.9 ms of the mean late frame. |
 | [Read an array of plain numbers in one go](perf-plain-number-arrays.md) | engine | host-proven | The preparation of a level can only stop between two objects. |
+| [Read the frame and the bones of a mesh without decoding it](perf-mesh-frame-from-kept-bytes.md) | engine | host-proven | On two frames of Flight, ticks 10,077 and 17,210, the picture capture cost 16.7 M host instructions instead of 0.7 M. |
 | [Read the next zone while the current one is played](perf-scene-prefetch.md) | engine | host-proven | At a zone change the player waits for the scene file, its LOD file and its textures to be read from the card. |
 | [Read the particle templates of a level before its actors start](perf-particle-templates-ahead.md) | engine | host-proven | All actors of an arriving level start in one tick. |
 | [Rebuild the collision of a mover only when its transform bits change](perf-mover-collision-poses.md) | engine | host-proven | Doors, lifts and other `InterpActor` meshes must collide at their live position, and each sweep computed it. |
@@ -143,13 +147,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [Reject unchanged offscreen prop poses with a conservative sphere](perf-prop-pose-bounds.md) | engine-in-game-file | host-proven | Rooftop evaluated 14,584 prop poses in 970 frames, including static objects outside the camera. |
 | [Reuse guard weapon vertices across output slots](perf-guard-weapons.md) | engine-in-game-file | host-proven | E3 skinned 48,735 NPC and attachment vertices per frame on average. |
 | [Save the profile without stopping the frame](perf-profile-save-thread.md) | engine-in-game-file | host-proven | At each new checkpoint of a chapter, the frame that reached it wrote the profile to the card. |
-| [Tick only the actors that have work, wake the others from the store](perf-awake-actors.md) | engine-in-game-file | host-proven | About 540 actors of a level are not static. |
+| [Tick only the actors that have work, wake the others from the store](perf-awake-actors.md) | engine-in-game-file | vita-measured | About 540 actors of a level are not static. |
 | [Tick only the animation nodes that have weight](perf-idle-anim-nodes.md) | engine-in-game-file | host-proven | A tick of an AnimTree went through every node, in the order of the PC. |
 | [Cook ordered audio warm plans for chapter zones](perf-zone-audio.md) | game | host-proven | The short E3 replay had no cold audio reads. |
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 93)
+## Behaviour of the original engine (`rule`, 94)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -189,6 +193,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The chest keeps its own direction when the legs play another clip](rule-chest-in-body-space.md) | engine | host-proven | A body that walks or turns with one clip and holds a gun with another one had its chest, arms and gun turned by its hips. |
 | [The graph of a prefab is a template, only the graph of a level runs](rule-prefab-graph-is-a-template.md) | engine | host-proven | A level package also holds the prefabs it places, each with its own Kismet graph. |
 | [The nearly flat top of a hull does not answer for its side](rule-hull-top-is-not-its-side.md) | engine | host-proven | A wall run stopped by itself after a third of a second, at the height where the player should have run on. |
+| [The turn of a clip turns the policeman who plays it](rule-clip-turns-policeman.md) | engine | host-proven | Two of the three guards who come out of the lift of the Office kept the heading of the lift. |
 | [Two upright cylinders touch as circles, in the order of the move](rule-round-touch.md) | engine | host-proven | In the Office fight Faith died about half a second later than on the PC. |
 | [What plays in a level never keeps another level loaded](rule-detach-live-instances.md) | engine | host-proven | Stormdrain, after the sluice valve: `Stormdrain_All_SPT` refused to leave on every tick, 184 times, and the next levels waited behind it. |
 | [Which actors tick, and in which order one actor does its work](rule-actor-tick-filters-and-order.md) | engine | host-proven | Input arrived one frame late, and disabled actors kept running their timers, because the steps of a tick were in the wrong order. |

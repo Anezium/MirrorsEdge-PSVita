@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
     auto publish = [&] {
         if (display.frame(session)) {
             bindings = display.scene.bindings;
-            plan = SceneBindingPlan(bindings);
+            plan.replace(bindings);
         }
     };
     publish();

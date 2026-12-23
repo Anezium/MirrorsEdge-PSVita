@@ -372,8 +372,17 @@ TEST(package_retained_native_export_survives_release_and_is_consumed) {
 
     const auto before = io_counters();
     std::vector<uint8_t> actual;
+    // The start of the export, which stays for the read of all of it.
+    for (const size_t size : {size_t(1), size_t(100), expected.size()}) {
+        CHECK(package->peek_native_export(instance, size, actual));
+        CHECK(actual == std::vector<uint8_t>(expected.begin(), expected.begin() + std::ptrdiff_t(size)));
+    }
+    CHECK(!package->peek_native_export(instance, expected.size() + 1, actual));
+    CHECK(!package->peek_native_export(1, 4, actual));
+    CHECK_EQ(package->retained_native_export_bytes(instance), resident);
     CHECK(package->read_native_export(instance, actual, &error));
     CHECK(actual == expected);
+    CHECK(!package->peek_native_export(instance, 4, actual));
     CHECK_EQ(package->retained_native_export_bytes(instance), size_t(0));
     CHECK(!package->read_native_export(instance, actual, &error));
     CHECK(!package->read_native_export(instance, actual, &error));

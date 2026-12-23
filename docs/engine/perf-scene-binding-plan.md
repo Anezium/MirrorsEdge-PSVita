@@ -20,7 +20,7 @@ The cooked scene knows an actor by its path only. A pointer cannot be kept: the 
 not loaded is remembered as missing until the actor list revision changes (11332ea3).
 
 ## Why it is safe
-No object pointer is kept between frames. Transform and visibility are read live. The name chain ends at the
+No object pointer is followed between frames ([one is kept for comparison](perf-mover-bindings-kept.md)). Transform and visibility are read live. The name chain ends at the
 package, so another actor in the same slot cannot pass.
 
 ## Proof

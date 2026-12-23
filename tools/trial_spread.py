@@ -91,6 +91,23 @@ def late(rows):
     return 100 * count / max(1, len(rows) - 1), {k: 100 * v / count for k, v in longest.items()}, own
 
 
+def room_fault(path):
+    """What is wrong with the room that the streaming saw in its first frames, or nothing.
+
+    A program that streams in the room of the frame writes it for 100 frames. The room follows the tick, so a
+    value that never changes means that it is not measured: once two clocks were compared, and it was always 0.
+    """
+    log = Path(path)
+    log = (log if log.is_dir() else log.parent) / "boot.log"
+    if not log.is_file():
+        return None
+    rooms = [int(v) for line in log.read_text(encoding="utf-8", errors="replace").splitlines()
+             if line.startswith("stream_room ") for v in line.partition("us=")[2].split()]
+    if rooms and len(set(rooms)) == 1:
+        return f"the streaming saw a room of {rooms[0]} us in each of {len(rooms)} frames: it is not measured"
+    return None
+
+
 def same_route(arms):
     """Refuse runs that did not play the same ticks."""
     first = None
@@ -113,6 +130,9 @@ def main():
     for text in args.arms:
         name, _, paths = text.partition("=")
         arms.append((name, [load(p) for p in paths.split(",")]))
+        for p in paths.split(","):
+            if fault := room_fault(p):
+                raise ValueError(f"{name}: {fault}")
     if not args.any_route:
         same_route(arms)
     reference = arms[0][1]

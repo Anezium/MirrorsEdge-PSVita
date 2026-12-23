@@ -143,7 +143,7 @@ private:
         std::fflush(card_);
     }
     std::FILE* card_;
-    AudioWorkerSync sync_{true};
+    WorkerSync sync_{true};
     std::string waiting_, writing_;
     bool posted_ = false;
 };

@@ -882,6 +882,8 @@ static void mark_root_motion_bone(const Object* mesh, SkelMesh* out) {
             if (out->bones[i].name == "RefBox") out->root_motion_bone = int32_t(i);
 }
 
+constexpr size_t kSkeletonPrefix = 16*1024;
+
 static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string* error,
                            bool bones_only, SkelPlatform platform, uint32_t level = 0) {
     perf::FrameTimer timer(&perf::FrameTimers::mesh);
@@ -895,10 +897,9 @@ static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string*
     const auto& package = *mesh->package;
     CookedBody body;
     out->name = names().str(mesh->name);
-    constexpr size_t skeleton_prefix = 16*1024;
     if (bones_only && index < package.exports().size() &&
-        package.exports()[index].serial_size > int32_t(skeleton_prefix) &&
-        read_cooked_body_prefix(package,index,skeleton_prefix,&body)) {
+        package.exports()[index].serial_size > int32_t(kSkeletonPrefix) &&
+        read_cooked_body_prefix(package,index,kSkeletonPrefix,&body)) {
         SkelMesh prefix;
         if (read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,&prefix,nullptr,true,platform)) {
             prefix.name = std::move(out->name);
@@ -926,6 +927,18 @@ bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* er
 
 bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
     return load_mesh_data(lk,mesh,out,error,true,SkelPlatform::Xenon);
+}
+
+bool peek_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out) {
+    perf::FrameTimer timer(&perf::FrameTimers::mesh);
+    if (!mesh || !mesh->package || mesh->export_index < 0) return false;
+    CookedBody body;
+    out->name = names().str(mesh->name);
+    if (!read_cooked_body_prefix(*mesh->package,size_t(mesh->export_index),kSkeletonPrefix,&body,true) ||
+        !read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,out,nullptr,true,SkelPlatform::Xenon))
+        return false;
+    mark_root_motion_bone(mesh, out);
+    return true;
 }
 
 }  // namespace amr
