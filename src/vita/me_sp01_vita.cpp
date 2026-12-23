@@ -10,11 +10,13 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <chrono>
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <set>
 #include <stdexcept>
@@ -29,6 +31,11 @@
 #include "core/world.h"
 
 namespace amr::vita {
+#ifdef __vita__
+bool zone_commit_slow = false;
+#else
+bool zone_commit_slow = std::getenv("ME_ZONE_COMMIT_SLOW") != nullptr;
+#endif
 namespace {
 
 bool file_present(const std::string& path) {
@@ -1461,6 +1468,8 @@ void Sp01VitaSession::prepare_chapter_content() {
         if (error) *error = "unstaged chapter package " + requested;
         return std::unique_ptr<Package>{};
     });
+    zone_files_.resize(chapter_->zones.size());
+    for (size_t i = 0; i < zone_files_.size(); ++i) zone_files_[i] = zone_files_present(int(i));
 }
 
 Sp01VitaSession::~Sp01VitaSession() {
@@ -2050,6 +2059,15 @@ bool Sp01VitaSession::commit_zone_swap(Sp01RenderZone zone, const SceneBindingPl
 }
 
 bool Sp01VitaSession::commit_zone_swap(int zone, const SceneBindingPlan& plan, std::string& error) {
+    SceneBindingPlan copy(plan);
+    return commit_zone_swap(zone, copy, error);
+}
+
+bool Sp01VitaSession::zone_files_present(int zone) const {
+    return file_present(zone_scene_path(zone)) && !zone_texture_dir(zone).empty();
+}
+
+bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::string& error) {
     if (!started_ || !story_ || !story_->streaming) {
         error = "SP01 zone swap requires a started story";
         return false;
@@ -2062,7 +2080,11 @@ bool Sp01VitaSession::commit_zone_swap(int zone, const SceneBindingPlan& plan, s
     }
     swap_timing_ = {};
     const auto validate = std::chrono::steady_clock::now();
-    if (!file_present(zone_scene_path(zone)) || zone_texture_dir(zone).empty()) {
+    const bool known = !zone_commit_slow && size_t(zone) < zone_files_.size() && zone_files_[zone];
+    const bool present = known || zone_files_present(zone);
+    swap_timing_.files_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - validate).count();
+    if (!present) {
         error = "missing or invalid scene: " + zone_scene_path(zone);
         return false;
     }
@@ -2074,8 +2096,9 @@ bool Sp01VitaSession::commit_zone_swap(int zone, const SceneBindingPlan& plan, s
         return false;
     }
 
-    SceneBindingPlan validation(plan);
-    const auto& states = validation.sync(story_->scene.world, &story_->streaming->state());
+    std::optional<SceneBindingPlan> copy;
+    if (zone_commit_slow) copy.emplace(plan);
+    const auto& states = (copy ? *copy : plan).sync(story_->scene.world, &story_->streaming->state());
     const size_t resolved = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.resolved; }));
     const bool incomplete = edge() ? states.size() != 80 || !resolved
                                    : states.empty() || resolved != states.size();

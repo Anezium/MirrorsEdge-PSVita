@@ -745,7 +745,15 @@ TEST(me_sp01_vita_flight_office) {
         CHECK(session.active_zone_index() == 0);
         why.clear();
         auto e2 = read_plan(2);
-        if (!session.commit_zone_swap(2, e2, why)) throw std::runtime_error(why);
+        // The boot found these files. The change must not open them again:
+        // on the console that open waits behind the level reads.
+        fs::rename(dir + "/E2/scene", dir + "/E2/scene.away");
+        const bool committed = session.commit_zone_swap(2, e2, why);
+        fs::rename(dir + "/E2/scene.away", dir + "/E2/scene");
+        CHECK(committed);
+        if (!committed && !session.commit_zone_swap(2, e2, why)) throw std::runtime_error(why);
+        // The first view after it finds the movers bound.
+        CHECK(e2.sync_bound(session.story().scene.world, &session.story().streaming->state()) != nullptr);
         CHECK_EQ(session.sync_bindings(e2).size(), 221u);
         CHECK(session.bindings_complete() && session.active_zone_index() == 2 && !session.pending_zone_swap());
         CHECK(session.swap_timing().shutdown_ms == 0 && session.swap_timing().init_ms == 0);
