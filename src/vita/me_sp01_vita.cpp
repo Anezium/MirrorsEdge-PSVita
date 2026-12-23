@@ -1,4 +1,5 @@
 #include "vita/me_sp01_vita.h"
+#include "core/host_checks.h"
 #include "vita/frame_probe.h"
 #include "vita/frame_pipeline.h"
 #include "core/me_audio_start.h"
@@ -168,7 +169,7 @@ bool pt2_arrival(const std::string& name) {
     return std::find(std::begin(names), std::end(names), name) != std::end(names);
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 struct ScanCheck {
     const bool on = std::getenv("ME_CHECK_NPC_SCAN") != nullptr;
     unsigned long long answers = 0, wrong = 0;
@@ -197,7 +198,7 @@ void note_prop_clip(bool, bool) {}
 bool npc_scan_slow = std::getenv("ME_NPC_SCAN_SLOW") != nullptr;
 bool prop_clips_slow = std::getenv("ME_PROP_CLIPS_SLOW") != nullptr;
 
-#ifdef __vita__
+#if !ME_HOST_CHECKS
 void NpcScan::check(bool) {}
 #else
 const bool NpcScan::kChecking = scan_check.on;
@@ -1789,9 +1790,7 @@ void Sp01VitaSession::poll_stream_events() {
 const std::vector<SceneBindingState>& Sp01VitaSession::sync_bindings(SceneBindingPlan& plan) {
     if (!story_ || !story_->streaming) throw std::logic_error("missing SP01 streaming world");
     const auto& states = plan.sync(story_->scene.world, &story_->streaming->state());
-#ifndef __vita__
     plan.check(story_->scene.world, &story_->streaming->state());
-#endif
     count_bindings(states);
     return states;
 }
@@ -1826,9 +1825,7 @@ const std::vector<SceneBindingState>* Sp01VitaSession::capture_snapshot(
         perf::FrameTimer timer(cost ? &cost->timers.full : nullptr);
         return &sync_bindings(plan);
     }
-#ifndef __vita__
     plan.check(world, &stream);
-#endif
     count_bindings(*states);
     return states;
 }

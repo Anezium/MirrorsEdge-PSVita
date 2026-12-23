@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <string>
 #include <vector>
+#include "host_checks.h"
 #include "names.h"
 namespace amr {
 class Linker; class World; class StreamingState; struct Object;
@@ -45,9 +46,11 @@ public:
     // fields. On a miss the caller must join and run sync on the game thread.
     const std::vector<SceneBindingState>* sync_bound(World& world, const StreamingState* streaming);
 
-#ifndef __vita__
     // ME_CHECK_MOVER_BIND=1: compare the last states with those of a search by path. Game thread only.
+#if ME_HOST_CHECKS
     void check(World& world, const StreamingState* streaming) const;
+#else
+    void check(World&, const StreamingState*) const {}
 #endif
     size_t questions() const { return questions_; }  // bindings searched by path so far
 

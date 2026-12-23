@@ -1,4 +1,5 @@
 #include "scene_binding.h"
+#include "host_checks.h"
 #include "collision.h"
 #include "linker.h"
 #include "package.h"
@@ -197,7 +198,7 @@ void SceneBindingPlan::replace(const std::vector<SceneBinding>& bindings) {
     *this = std::move(next);
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 namespace {
 struct BindingCheck {
     const bool on = std::getenv("ME_CHECK_MOVER_BIND") != nullptr;

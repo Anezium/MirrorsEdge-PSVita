@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/drawn_poses.h"
+#include "core/host_checks.h"
 #include "core/me_post.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
@@ -186,10 +187,10 @@ private:
     uint64_t revision_ = ~uint64_t(0);
     size_t slot(const Class* cls) const;
     void add(const Row& row);
-#ifdef __vita__
-    static constexpr bool kChecking = false;
-#else
+#if ME_HOST_CHECKS
     static const bool kChecking;  // ME_CHECK_NPC_SCAN=1
+#else
+    static constexpr bool kChecking = false;
 #endif
     static void check(bool same);
 };
