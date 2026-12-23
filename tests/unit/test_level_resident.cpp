@@ -624,7 +624,13 @@ TEST(level_resident_draws_and_textures_at_every_checkpoint) {
             for (size_t i = 0; i < ref.materials.size(); ++i) {
                 const auto& a = ref.materials[i];
                 const auto& b = scene.materials.at(c.material+i);
-                CHECK(a.flags == b.flags && a.name == b.name && a.runner_actor == b.runner_actor);
+                std::string name = a.name;
+                if (const auto at = name.rfind('@'); at != std::string::npos) {
+                    const auto end = name.find(':', at);
+                    const int slot = std::stoi(name.substr(at + 1, end - at - 1)) + c.material;
+                    name.replace(at + 1, end - at - 1, std::to_string(slot));
+                }
+                CHECK(a.flags == b.flags && name == b.name && a.runner_actor == b.runner_actor);
                 CHECK(!std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color));
                 image(a.texture_index, b.texture_index);
             }
