@@ -121,7 +121,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 90)
+## Behaviour of the original engine (`rule`, 91)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -158,6 +158,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Reverse the triangles of meshes placed with a negative scale](rule-mirrored-mesh-winding.md) | engine | host-proven | Some walls and props were seen from the inside, or disappeared, once hidden faces were removed. |
 | [SeqAct_ChangeCollision writes the flags of the mesh too](rule-change-collision-writes-the-mesh.md) | engine | host-proven | Resuming Jacknife at the checkpoint `construction` dropped the player through a girder, three times in a row. |
 | [Static meshes use their simple collision unless the package says no](rule-static-mesh-simple-collision.md) | engine | host-proven | With the wrong choice of shape, a player is stopped by details that the original ignores, or goes through others. |
+| [The chest keeps its own direction when the legs play another clip](rule-chest-in-body-space.md) | engine | host-proven | A body that walks or turns with one clip and holds a gun with another one had its chest, arms and gun turned by its hips. |
 | [The graph of a prefab is a template, only the graph of a level runs](rule-prefab-graph-is-a-template.md) | engine | host-proven | A level package also holds the prefabs it places, each with its own Kismet graph. |
 | [The nearly flat top of a hull does not answer for its side](rule-hull-top-is-not-its-side.md) | engine | host-proven | A wall run stopped by itself after a third of a second, at the height where the player should have run on. |
 | [What plays in a level never keeps another level loaded](rule-detach-live-instances.md) | engine | host-proven | Stormdrain, after the sluice valve: `Stormdrain_All_SPT` refused to leave on every tick, 184 times, and the next levels waited behind it. |
