@@ -1850,10 +1850,16 @@ void n_Spawn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.get_struct(f, &rot, sizeof rot);
     if (!vm.last_parm_given()) rot = w.get_rot(self, "Rotation");
     Object* tmpl = vm.get_object(f);
-    vm.get_bool(f);  // bNoCollisionFail: no collision checks yet
+    const bool anywhere = vm.get_bool(f);  // bNoCollisionFail
     vm.finish(f);
     std::string why;
-    Object* a = (cls && cls->kind == ObjKind::Class)
+    // UWorld::SpawnActor (PC 0x00c156a0) moves the place to free space (0x00c1574b..0x00c1578e) and gives up without it.
+    bool room = true;
+    if (!anywhere && cls && cls->kind == ObjKind::Class && w.linker().profile() == GameProfile::MirrorsEdge) {
+        if (auto* shape = tmpl ? tmpl : static_cast<Class*>(cls)->cdo) room = actor_test_spot(w, shape, loc);
+        if (!room) why = "no room";
+    }
+    Object* a = (room && cls && cls->kind == ObjKind::Class)
                     ? w.spawn(static_cast<Class*>(cls), owner, tag, loc, rot, tmpl, &why, w.get_object(self, "Instigator"))
                     : nullptr;
     if (!a) vm.log().push_back("Spawn " + (cls ? cls->path() : std::string("None")) + " failed: " + why);
