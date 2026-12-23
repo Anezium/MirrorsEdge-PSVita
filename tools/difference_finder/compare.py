@@ -55,7 +55,17 @@ class Track:
     place = property(lambda s: s.at[0][1])
 
 
-def read(path):
+def length(path):
+    """Seconds of a run."""
+    times = []
+    with open(path, encoding="utf-8", errors="replace") as file:
+        for line in file:
+            if line.startswith("T\t"):
+                times.append(float(line.split("\t", 4)[3]))
+    return times[-1] - times[0] if times else 0.
+
+
+def read(path, end=math.inf):
     """({id: Track}, last time, first player place); the time starts at the first row."""
     tracks, zero, now, eye = {}, None, 0., None
     with open(path, encoding="utf-8", errors="replace") as file:
@@ -64,6 +74,8 @@ def read(path):
             if f[0] == "T":
                 now = float(f[3])
                 zero = now if zero is None else zero
+                if now - zero > end:
+                    break
                 eye = eye or tuple(float(v) for v in f[4:7])
             elif f[0] == "A" and len(f) == 20 and not f[3].startswith(NOTHING) and not PATTERN.search(f[4]):
                 tracks.setdefault((f[2], f[3], f[4]), Track(f[3], f[4])).add(now - zero, f)
@@ -109,7 +121,7 @@ def inside(track, eye):
 
 
 def judge(a, b, end, eye):
-    """Questions with a different answer, as (kind, PC, ours). `end` is the shorter of the two runs."""
+    """Questions with a different answer, as (kind, PC, ours). `end` is the length of the shortest run."""
     if not inside(a or b, eye) or not inside(b or a, eye):
         return []
     if b is None:
@@ -149,19 +161,16 @@ def key(track):
 
 def compare(pc_files, our_file):
     """Rows of one start; what differs between two PC runs is dropped."""
-    ours, our_end, _ = read(our_file)
-    runs = [read(p) for p in pc_files]
-    pc, pc_end, eye = runs[0]
+    end = min(length(p) for p in (*pc_files, our_file))  # a run is short when the player dies in it
+    ours, _, _ = read(our_file, end)
+    runs = [read(p, end) for p in pc_files]
+    pc, _, eye = runs[0]
     unsure = set()
-    for other, end, _ in runs[1:]:
+    for other, _, _ in runs[1:]:
         for a, b in pairs(pc, other):
-            for kind, *_ in judge(a, b, min(pc_end, end), eye):
+            for kind, *_ in judge(a, b, end, eye):
                 unsure.add((key(a or b), {"missing": "extra", "extra": "missing"}.get(kind, kind)))
                 unsure.add((key(a or b), kind))
-    end = min(pc_end, our_end)
-    for t in (pc, ours):  # the longer run is cut
-        for k in [k for k, v in t.items() if v.first > end]:
-            del t[k]
     for a, b in pairs(pc, ours):
         t = a or b
         for kind, here, there in judge(a, b, end, eye):
