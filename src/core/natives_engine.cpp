@@ -6717,11 +6717,15 @@ void n_GetDestinationPosition(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_vec(r, based_position_world(w, self, "DestinationPosition"));
 }
 
+// The number of the latent action that runs, zero when none does. Zero on a
+// running one marks the MoveToward above, whose poll must not outlive an unload
+// (Vm::invalidate_unload_caches): scripts know it as 503.
 void n_InLatentExecution(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t action = vm.get_int(f);
     vm.finish(f);
     const auto* sf = vm.current_state_frame(self);
-    if (r) put_bool(r, sf && sf->latent && sf->latent_id == action);
+    const int32_t running = !sf || !sf->latent ? 0 : sf->latent_id ? sf->latent_id : 503;
+    if (r) put_bool(r, running == action);
 }
 
 // APawn::ReachedDestination: touching the goal, or inside the threshold the
