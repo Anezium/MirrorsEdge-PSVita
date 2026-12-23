@@ -115,8 +115,8 @@ struct FallTrace {
         });
     }
     void sample(World& w, Object* pawn, const MeHud& hud, const PlayerCameraPOV& view) {
-        peak = std::max(peak, hud.state().death_fade);
         const auto fade = me_screen_fade(w);
+        peak = std::max(peak, fade.death);
         if (fade.amount > 0.f && !std::exchange(fading, true)) blink.clear();
         if (fade.amount > 0.f) blink.push_back(fade);
         else fading = false;
@@ -253,6 +253,7 @@ TEST(me_fall_death_sp00_first_gap) {
     trace.report();
     CHECK(trace.uncontrolled && trace.loop && trace.camera_motion);
     check_blink(trace);
+    CHECK_EQ(trace.peak, 0.f);  // nobody dies in the training
     if (banks) {
         CHECK(trace.fall_sound && trace.impact_sound);
         CHECK(audio->mixer().encoded_bytes() == warm_bytes && !audio->stats().errors);
@@ -364,7 +365,7 @@ TEST(me_fall_death_sp01_rooftop_then_combat) {
     }));
     w.set_byte(victim, "Physics", PHYS_Falling);
     w.set_float(victim, "EnterFallingHeight", 8190.f);
-    auto respawn = [&] {
+    auto respawn = [&](float darkness) {
         bool dying = false, dead = false, gap = false;
         for (int i = 0; i < 720; ++i) {
             step();
@@ -377,7 +378,8 @@ TEST(me_fall_death_sp01_rooftop_then_combat) {
             if (pawn() && pawn() != victim) break;
         }
         trace.report();
-        CHECK(dying && dead && gap && trace.peak == 1.f);
+        CHECK(dying && dead && gap);
+        CHECK_EQ(trace.peak, darkness);
         CHECK(pawn() && pawn() != victim && w.is_live(pawn()));
         CHECK(session.active_checkpoint() == "After_Intro");
         CHECK(!w.get_bool(w.world_info(), "bReloadScriptLevels"));
@@ -385,7 +387,8 @@ TEST(me_fall_death_sp01_rooftop_then_combat) {
         for (int i = 0; i < 60; ++i) step();
         CHECK(!hud.state().dying && hud.state().death_fade == 0.f);
     };
-    respawn();
+    // TdPlayerPawn.Dying.BeginState: after an uncontrolled fall the pawn goes in 0.4 s, without the death effect.
+    respawn(0.f);
     CHECK(trace.uncontrolled && trace.loop && trace.camera_motion && trace.impact);
     CHECK(trace.fall_sound && trace.impact_sound);
     trace = {};
@@ -401,7 +404,7 @@ TEST(me_fall_death_sp01_rooftop_then_combat) {
             if (key == "HitLocation") std::memcpy(args + p->offset, &location, sizeof location);
         }
     }));
-    respawn();
+    respawn(1.f);
     CHECK(!trace.uncontrolled && !trace.loop && !trace.fall_sound && trace.combat_pose);
     CHECK(audio->stats().errors == 0);
 

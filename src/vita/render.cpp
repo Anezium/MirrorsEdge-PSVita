@@ -775,7 +775,7 @@ bool Renderer::create_pipelines(LogFn log) {
             prog_tex_v_.gxm, &fragment_post_);
         if (rc < 0) { error_ = "post fragment patch failed"; return false; }
 #ifdef ME_VITA
-        if (independent && table && !create_fade_shader(log)) return false;
+        if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
 #endif
     }
     const SceGxmProgramParameter* lit_pos =
@@ -2305,6 +2305,41 @@ bool Renderer::create_fade_shader(LogFn log) {
     return rc >= 0;
 }
 
+bool Renderer::create_death_shader(LogFn log) {
+    // A depth buffer with the size of the scene is read at the place of the pixel. Another size has no such texture.
+    const bool reads_depth = !death_flat && scene_width_ % SCE_GXM_TILE_SIZEX == 0 &&
+                             scene_height_ % SCE_GXM_TILE_SIZEY == 0;
+    const char* program = reads_depth ? "grade_w1_lut_death_f" : "grade_w1_lut_death_flat_f";
+    if (!load_program(program, "app0:shaders", false, &death_.fragment, log)) return false;
+    auto find = [&](const char* name) { return sceGxmProgramFindParameterByName(death_.fragment.gxm, name); };
+    const auto *scene = find("tex"), *table = find("postLut"), *depth = find("depth");
+    death_.terms = find("uDeath");
+    death_.depth_terms = find("uDepth");
+    if (!scene || !table || !death_.terms || (reads_depth && (!depth || !death_.depth_terms))) {
+        error_ = "missing death parameter";
+        return false;
+    }
+    death_.scene = sceGxmProgramParameterGetResourceIndex(scene);
+    death_.table = sceGxmProgramParameterGetResourceIndex(table);
+    if (reads_depth) {
+        death_.depth = sceGxmProgramParameterGetResourceIndex(depth);
+        if (sceGxmTextureInitTiled(&death_.depth_texture, scene_depth_mem_.base, SCE_GXM_TEXTURE_FORMAT_X8U24_SD,
+                                   unsigned(scene_width_), unsigned(scene_height_), 1) < 0) {
+            error_ = "scene depth texture failed";
+            return false;
+        }
+        sceGxmTextureSetMinFilter(&death_.depth_texture, SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetMagFilter(&death_.depth_texture, SCE_GXM_TEXTURE_FILTER_POINT);
+    }
+    const int rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, death_.fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE,
+        nullptr, prog_tex_v_.gxm, &death_.fs);
+    if (rc < 0) error_ = "death fragment patch failed";
+    if (log) log(reads_depth ? "render: the picture of a death reads the depth"
+                             : "render: the picture of a death is flat");
+    return rc >= 0;
+}
+
 bool Renderer::create_haze_shader(LogFn log) {
     if (haze_.fs) return true;
     if (!load_program("tex_haze_v", "app0:shaders", true, &haze_.vertex, log) ||
@@ -3526,6 +3561,19 @@ void Renderer::draw_upscale_quad() {
         const float color[4] = {c[0], c[1], c[2], screen_fade_.power()}, gain = screen_fade_.gain();
         sceGxmSetUniformDataF(uniforms, fade_.color, 0, 4, color);
         sceGxmSetUniformDataF(uniforms, fade_.gain, 0, 1, &gain);
+    } else if (death_.shows(screen_fade_)) {
+        scene_unit = death_.scene;
+        table_unit = death_.table;
+        sceGxmSetFragmentProgram(context_, death_.fs);
+        void* uniforms = nullptr;
+        sceGxmReserveFragmentDefaultUniformBuffer(context_, &uniforms);
+        float terms[3];
+        screen_fade_.death_terms(terms);
+        sceGxmSetUniformDataF(uniforms, death_.terms, 0, 3, terms);
+        if (death_.depth_terms) {
+            sceGxmSetUniformDataF(uniforms, death_.depth_terms, 0, 2, death_.depth_values);
+            sceGxmSetFragmentTexture(context_, death_.depth, &death_.depth_texture);
+        }
     }
 #endif
     if (fragment_post_ && post_impl_ == "lut") {
@@ -3824,6 +3872,19 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // render_scale below 1.0 sends the 3D scene to the smaller target; the
     // upscale quad and the overlay then draw on the display target.
     const bool scaled = scene_target_ != nullptr;
+#ifdef ME_VITA
+    // The depth leaves the tiles only for the picture of a death, which reads it.
+    const bool keeps_depth = death_.depth_terms && death_.shows(screen_fade_);
+    if (scaled) sceGxmDepthStencilSurfaceSetForceStoreMode(
+        &scene_depth_, keeps_depth ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
+                                   : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+    if (keeps_depth) {
+        // camera_view_projection and the viewport give a buffer value of far / (far - near) (1 - near / depth).
+        const float span = camera.zfar / (camera.zfar - camera.znear);
+        death_.depth_values[0] = span;
+        death_.depth_values[1] = span * camera.znear * screen_fade_.death / MeScreenFade::death_reach;
+    }
+#endif
     sceGxmBeginScene(context_, 0, scaled ? scene_target_ : render_target_, nullptr, nullptr,
                      scaled ? nullptr : display_sync_[current], scaled ? &scene_color_ : &color_surface_[current],
                      scaled ? &scene_depth_ : &depth_surface_);
@@ -4516,6 +4577,8 @@ void Renderer::shutdown() {
         if (eye_shadow_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, eye_shadow_.fragment.id);
         if (fade_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fade_.fs);
         if (fade_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fade_.fragment.id);
+        if (death_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, death_.fs);
+        if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
         if (haze_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, haze_.fs);
         if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);
         for (auto* program : {&haze_.vertex, &haze_.fragment})
@@ -4574,6 +4637,8 @@ void Renderer::shutdown() {
     eye_shadow_ = {};
     std::free(fade_.fragment.data);
     fade_ = {};
+    std::free(death_.fragment.data);
+    death_ = {};
     std::free(haze_.vertex.data);
     std::free(haze_.fragment.data);
     haze_ = {};

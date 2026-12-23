@@ -580,8 +580,19 @@ private:
         const SceGxmProgramParameter *color = nullptr, *gain = nullptr;
         unsigned scene = 0, table = 0;
     } fade_;
+    struct DeathShader {
+        Program fragment;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter *terms = nullptr, *depth_terms = nullptr;
+        unsigned scene = 0, table = 0, depth = 0;
+        SceGxmTexture depth_texture{};
+        float depth_values[2]{};  // of the frame
+        // The fade of the game hides a death: the two do not meet in the scripts, but for the white after it.
+        bool shows(const MeScreenFade& fade) const { return fs && fade.death > 0.f && fade.amount <= 0.f; }
+    } death_;
     MeScreenFade screen_fade_;
     bool create_fade_shader(LogFn log);
+    bool create_death_shader(LogFn log);
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
