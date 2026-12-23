@@ -3,7 +3,7 @@ title: Record what the screen showed and what was heard around the events of a r
 kind: format
 scope: engine
 status: host-proven
-commits: []
+commits: [61a9c516, c56eee95, b85b5596]
 files: [src/automation/device_record.h, src/automation/effects_in_view.h, src/core/engine_events.h, src/core/test_switch.h, src/core/matinee.cpp, src/core/audio_runtime.h, src/core/audio_runtime.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/device_check.py, tools/me_auto_player.cpp, tests/unit/test_device_record.cpp]
 games: [Mirror's Edge]
 ---

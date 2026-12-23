@@ -207,13 +207,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 
-## File formats (`format`, 11)
+## File formats (`format`, 12)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [Cook one display chunk per streaming level](format-sublevel-scenes.md) | engine | host-proven | Two checkpoint scenes can draw the same surface with different triangles at a distance. |
 | [How animation keys are packed and played](format-animation-keys.md) | engine | host-proven | Characters fold on themselves or slide by one key when a detail of the key format is wrong. |
 | [Keep the better of the two passes of the BC1 encoder](format-bc1-encoder-pass.md) | engine | host-proven | Small coloured or pale squares, 4 by 4 texels, in cooked images that are nearly plain. |
+| [Record what the screen showed and what was heard around the events of a run](format-device-record.md) | engine | host-proven | Four faults reached a player although each part of the code said it was right: a death without its white screen, a fight without voices, a chapter whose scenery had no textures, and a game without any particle. |
 | [Static meshes with four texture channels](format-static-mesh-four-uv.md) | engine | host-proven | `P_SP07.Clusters.S_SP07_Cluster_CatwalkSplit_01` did not load: `PC attribute stream`. |
 | [What differs between package 536 and package 690](format-package-versions.md) | engine | host-proven | Two UE3 games three years apart do not share the same file layout, and one wrong field shifts everything after it. |
 | [What every cooked file must say about its origin](format-cooked-file-identity.md) | engine | host-proven | A cooked file from yesterday's code or from another copy of the game loads without error and gives a wrong game. |
@@ -223,12 +224,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 
-## Vita constraints (`platform`, 12)
+## Vita constraints (`platform`, 13)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [Ask the console whether the tick computes or waits on memory](platform-memory-and-counters.md) | engine | vita-measured | [Compiler options](perf-compiler-options.md) took 8 % of the code away and no time. |
 | [Attach native threads to pthread before they run C++ code](platform-threads-and-tls.md) | engine | host-proven | A worker started with `sceKernelCreateThread` shares its `thread_local` variables with the main thread, leaks memory, or crashes when it ends. |
+| [Count the work of a tick, and compare it with the parent commit](platform-work-counts.md) | engine | host-proven | A correct change to the aim of the policemen (866171a4) made each question about their aim build a whole pose. |
 | [Feed the audio output from a fixed queue, on the clock of the device](platform-audio-output.md) | engine | host-proven | Sound cracked when a frame was late, and a full queue could damage samples being played. |
 | [Finish an arriving level at once while a film holds the player](platform-held-player-streaming.md) | engine | host-proven | After the skipped film of the Office the console showed the policemen's level 2.2 s after the checkpoint. |
 | [Give a large array a kernel block when the heap has no hole for it](platform-fragmented-heap.md) | engine | vita-measured | After a long session the change from zone E2 to E3 of Flight ended the game with `std::bad_alloc`, with 88,265,408 bytes free in the heap. |
