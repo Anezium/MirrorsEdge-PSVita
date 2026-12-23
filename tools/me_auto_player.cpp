@@ -4,6 +4,7 @@
 #include "me_route_events.h"
 #include "me_host_audio.h"
 #include "me_host_display.h"
+#include "host/world_state_hash.h"
 #include "core/me_fade.h"
 #include "core/test_switch.h"
 #include "hull_watch.h"
@@ -32,6 +33,24 @@
 
 using namespace amr;
 using namespace amr::vita;
+
+// ME_ROUTE_STATE_HASH=N writes, after each Nth tick, a hash of every property of every object beside the
+// table. The hash of ME_ROUTE_COST covers only the place and the physics of the actors.
+class StateTable {
+    std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose};
+    int every = 1;
+public:
+    explicit StateTable(const std::string& table) {
+        const char* n = std::getenv("ME_ROUTE_STATE_HASH");
+        if (!n) return;
+        every = std::max(1,std::atoi(n));
+        out.reset(std::fopen((table+".state.tsv").c_str(),"w"));
+    }
+    void row(World& w, int frame) {
+        if (out && frame%every == 0)
+            std::fprintf(out.get(),"%d\t%016llx\n",frame,static_cast<unsigned long long>(WorldStateHash().world(w)));
+    }
+};
 
 // ME_SKIN_HASH=1 writes a hash of all skinned vertices of each frame beside the
 // table. ME_SKIN_THREAD=1 skins as the console does, on a second thread during
@@ -253,6 +272,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     RouteTicks ticks(table_path);
     RouteCost cost(table_path);
     RouteWork work(table_path);
+    StateTable states(table_path);
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
@@ -399,6 +419,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         events.after(w,frame);
         if (ticked) device.tick(game,frame);
         if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
+        if (ticked) states.row(w,frame);
         if (sounds) {
             most = std::max(most, sounds->mixer().encoded_bytes());
             for (const auto& waves = sounds->cold_waves(); cold < waves.size(); ++cold)
