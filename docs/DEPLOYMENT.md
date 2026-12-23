@@ -33,10 +33,23 @@ installs without a receipt and keeps the reason on the console.
 does the same for a console that was filled by other means, and writes the manifest and the receipt
 only when every file matches. It sends no other file.
 
-`tools/deploy/accept.py CONFIG LOGS` is the last gate, for what only the console can measure. It takes
-the logs of the routes, refuses a log of another build, and compares speed, boot time, memory and
-missing actors with the last accepted release (`tools/perf_check.py`). An accepted release becomes the
-next reference. A pull request into main names the accepted receipt.
+`tools/deploy/accept.py CONFIG RUNS` is the last gate, for what only the console can measure. RUNS holds one
+folder per run, named after its route, `<route>~2` for a second pass:
+
+| File | From |
+| --- | --- |
+| `boot.log`, `flight.tsv` | the data folder of the console, after the run |
+| `frames.bin` | the file that `boot.log` names after `frame probe:` |
+| `film.mkv` | the film of the screen, from before the loading screen; `film.json` is made of it |
+
+`accept.py CONFIG RUNS --read-card` first asks the console what it holds. The gate then refuses a log or a card of
+another release, a route file that the release does not hold, a run that did not finish and a place that was not
+reached. It compares with the last accepted release: boot time, memory, missing actors, and at every place of the
+route the median and 90th percentile of the game tick (0.5 ms) and the share of frames under 20 FPS (1 point)
+(`tools/perf_check.py`); draws without material or texture (`tools/scene_materials_check.py`); the colours of the
+film (`tools/film_check.py`, 0.9). `RUNS/expected.tsv` names the films that a run must skip or watch to their end.
+`RUNS/signed.tsv` accepts one window over its limit, with a name and a reason. What was not judged is printed as
+GREY. An accepted release becomes the next reference. A pull request into main names the accepted receipt.
 
 `tools/replay_compare.py REFERENCE.bin RUN.bin` compares the frame records of one route on two builds: same
 position of the player, same draws and same triangles on every frame. For a change that must only make the
@@ -55,6 +68,7 @@ The configuration is a JSON file outside the repository, since it names private 
 | `host`, `port`, `data`, `app` | console address and folders |
 | `protect` | folders under `data` that must not change, such as `save` |
 | `accepted` | folder of the accepted releases and their logs |
+| `log_only` | routes that may be a single `<route>.log`, without places, scenery and film |
 | `host_only`, `once` | endings that stay on the host; patterns sent once when zones share a file |
 | `guard` | command that must succeed before anything is written to the console |
 
