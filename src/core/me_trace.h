@@ -36,6 +36,19 @@ inline bool world_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepH
     return geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
 }
 
+// The same ray for a caller that only asks whether the world is in the way.
+inline bool world_blocks(Object* source, Vec3 from, Vec3 to, uint32_t flags, RayPurpose purpose) {
+    auto* geometry = collision_world();
+    if (!geometry) return false;
+    ActorLineTrace policy{source, ActorTraceTargets::World};
+    policy.flags = flags;
+    policy.complex = (flags & 0x20000) != 0;
+    auto query = policy.geometry_query();
+    const auto filter = blocking_volume_trace_filter(source, flags);
+    query.filter = &filter;
+    return geometry->ray_blocked(from, to, &query, source, purpose);
+}
+
 // GOG component LineCheck returns a pulled-back time and location.
 // Cooked collision supplies the geometric contact. Apply the component
 // calculation before comparing it with actor hits, never to actor results.
