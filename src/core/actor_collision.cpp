@@ -93,8 +93,6 @@ struct CollisionClass {
     bool volume_touch = false;
 };
 std::unordered_map<Class*, CollisionClass> g_collision_classes;
-Class* g_last_class = nullptr;
-const CollisionClass* g_last_access = nullptr;
 // Avoid a hash-table bucket division on ARM for alternating actor/component
 // classes. Collisions only miss this small front cache; the owning map below
 // still compares full class pointers and retains all bindings.
@@ -104,26 +102,21 @@ ClassEntry g_class_cache[128];
 uint64_t g_collision_generation = 0;
 
 void clear_collision_classes() {
-    g_last_class = nullptr;
-    g_last_access = nullptr;
     for (ClassEntry& e : g_class_cache) e = ClassEntry{};
     g_collision_classes.clear();
 }
 
-const CollisionClass& collision_class(Class* cls) {
+ClassEntry& class_entry(Class* cls) {
+    const uintptr_t key = reinterpret_cast<uintptr_t>(cls);
+    return g_class_cache[((key >> 4) ^ (key >> 12)) & 127];
+}
+
+[[gnu::cold, gnu::noinline]] const CollisionClass& bind_collision_class(Class* cls) {
     // A destroyed linker frees its classes; a new one can reuse those
     // addresses with another layout, so its bindings must not survive.
     if (g_collision_generation != linker_generation()) {
         clear_collision_classes();
         g_collision_generation = linker_generation();
-    }
-    if (cls == g_last_class && g_last_access) return *g_last_access;
-    const uintptr_t key = reinterpret_cast<uintptr_t>(cls);
-    ClassEntry& entry = g_class_cache[((key >> 4) ^ (key >> 12)) & 127];
-    if (entry.cls == cls && entry.access) {
-        g_last_class = cls;
-        g_last_access = entry.access;
-        return *g_last_access;
     }
     auto it = g_collision_classes.find(cls);
     if (it == g_collision_classes.end()) {
@@ -174,10 +167,15 @@ const CollisionClass& collision_class(Class* cls) {
         }
         it = g_collision_classes.emplace(cls, access).first;
     }
-    g_last_class = cls;
-    g_last_access = &it->second; // unordered_map references survive rehash.
-    entry = ClassEntry{cls, g_last_access};
-    return *g_last_access;
+    class_entry(cls) = {cls, &it->second};  // unordered_map references survive rehash.
+    return it->second;
+}
+
+// Thousands of calls per tick: the hit stays small enough to inline.
+inline const CollisionClass& collision_class(Class* cls) {
+    const ClassEntry& entry = class_entry(cls);
+    if (entry.cls == cls && entry.access && g_collision_generation == linker_generation()) return *entry.access;
+    return bind_collision_class(cls);
 }
 
 Property* own_prop(const Object* o, FieldId name) {
