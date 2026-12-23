@@ -6,11 +6,8 @@
 #include <cstdio>
 #include <deque>
 #include <functional>
-#ifndef __vita__
-#include <thread>
-#endif
 
-#include "core/audio_worker_sync.h"
+#include "core/native_thread.h"
 
 namespace amr {
 
@@ -31,7 +28,7 @@ public:
 private:
     bool start();
     void run();
-    AudioWorkerSync sync_{true};
+    WorkerSync sync_{true};
     std::deque<Job> jobs_;
     uint64_t posted_ = 0, ended_ = 0;
     bool started_ = false, closing_ = false;
