@@ -18,10 +18,12 @@ import subprocess
 import sys
 import tarfile
 import time
+import zipfile
 from pathlib import Path
 
 RECEIPT, MANIFEST = "build.receipt", "build.manifest"
 FLIGHT_PACK = "sp01b/levels.vlp"
+EBOOT = "eboot.bin"
 
 
 class Refused(Exception):
@@ -43,6 +45,38 @@ def digests(root, skip=()):
 
 def manifest_text(files):
     return "".join(f"{files[k]}  {k}\n" for k in sorted(files))
+
+
+def app_payload(config, out, files):
+    """App-relative bytes from the staged VPK. Never extract archive paths to disk."""
+    packages = [name for name in files if name.lower().endswith(".vpk")]
+    if not packages and not any(p.lower().endswith(".vpk") for p in config.get("makes", [])):
+        # Standalone executable recipes have no VPK.
+        return {EBOOT: (out / EBOOT).read_bytes()} if EBOOT in files else {}
+    if len(packages) != 1:
+        raise Refused("expected one staged .vpk, found " + str(len(packages)))
+    app = {}
+    try:
+        with zipfile.ZipFile(out / packages[0]) as package:
+            for entry in package.infolist():
+                name = entry.filename
+                if entry.is_dir() or name.lower().startswith("sce_sys/"):
+                    continue
+                if (any(part in ("", ".", "..") for part in name.split("/"))
+                        or any(c in name for c in "\\:\r\n") or name in app):
+                    raise Refused(f"unsafe or duplicate VPK path: {name!r}")
+                app[name] = package.read(entry)
+    except zipfile.BadZipFile as e:
+        raise Refused(f"{packages[0]}: {e}") from e
+    if EBOOT not in app:
+        raise Refused("missing eboot.bin in " + packages[0])
+    if EBOOT in files and hashlib.sha256(app[EBOOT]).hexdigest() != files[EBOOT]:
+        raise Refused("staged eboot.bin differs from " + packages[0])
+    return app
+
+
+def app_inventory(app):
+    return {name: dict(size=len(data), sha256=hashlib.sha256(data).hexdigest()) for name, data in app.items()}
 
 
 def parse_manifest(text):
@@ -121,7 +155,7 @@ def release(config, commit):
         (out / name).unlink(missing_ok=True)
     full = export(str(Path(config["repo"]).expanduser()), commit, work / "src")
     env = dict(os.environ, SRC=str(work / "src"), WORK=str(work), OUT=str(out), COMMIT=full, **config.get("env", {}))
-    receipt = dict(version=1, commit=full, steps=[], tools={}, cook_key="", gates=[])
+    receipt = dict(version=2, commit=full, steps=[], tools={}, cook_key="", gates=[])
     # A build system keeps an output that is newer than its sources, even one copied from another
     # build. Remove the cook tools, so that the ones that run are always linked from this commit.
     # The same for the executable: a step that hides a failed compiler would leave the previous one.
@@ -153,6 +187,7 @@ def release(config, commit):
     receipt["steps"].append(run("pack", config["pack"], env, logs))
 
     files = digests(out)
+    receipt["app_files"] = app_inventory(app_payload(config, out, files))
     check_level_pack(config, files, receipt)
     red = []
     with concurrent.futures.ThreadPoolExecutor(config.get("parallel_gates", 2)) as pool:
