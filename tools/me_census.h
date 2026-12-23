@@ -3,6 +3,8 @@
 //   T  tick frame time player_x player_y player_z view_pitch view_yaw
 //   A  tick id class name hidden drawn physics x y z pitch yaw roll vx vy vz animation state target
 //   S  tick class name rounds      rounds that left the weapon of an actor since the last row (ours only)
+//   H  tick time health class name the health of the player each time it falls, and who hit; the first row of
+//                                  the table holds the health at the start (ours only)
 // `id` stays with an actor for its life. `drawn` is always -1: this host has no renderer.
 #pragma once
 #include <cstdio>
@@ -22,8 +24,10 @@ public:
     }
 
     void observe(World& w, Object* pawn, const Rot3& view) {
-        if (tick_++ % every_ || !pawn) return;
-        const int tick = tick_ - 1;
+        const int tick = tick_++;
+        if (!pawn) return;
+        hit(w, pawn, tick);
+        if (tick % every_) return;
         if (!tick) std::fprintf(out_.get(), "S\t0\t-\t-\t0\n");  // this table counts rounds
         const Vec3 eye = w.get_vec(pawn, "Location");
         std::fprintf(out_.get(), "T\t%d\t%d\t%.3f\t%.1f\t%.1f\t%.1f\t%d\t%d\n", tick, w.frame(), w.time(), eye.x, eye.y, eye.z, view.pitch & 0xffff, view.yaw & 0xffff);
@@ -53,6 +57,19 @@ public:
     }
 
 private:
+    void hit(World& w, Object* pawn, int tick) {
+        if (!w.prop_of(pawn, "Health")) return;
+        const int health = apt::property(pawn, "Health").as<int>(PropKind::Int);
+        if (pawn != player_ || health < health_) {
+            Object* brain = pawn == player_ && w.prop_of(pawn, "LastHitBy") ? w.get_object(pawn, "LastHitBy") : nullptr;
+            Object* by = brain && w.prop_of(brain, "Pawn") ? w.get_object(brain, "Pawn") : nullptr;
+            std::fprintf(out_.get(), "H\t%d\t%.3f\t%d\t%s\t%s\n", tick, w.time(), health, by ? text(by->cls->name).c_str() : "-",
+                         by ? text(by->name).c_str() : "-");
+        }
+        player_ = pawn;
+        health_ = health;
+    }
+
     static std::string text(Name n) { return names().str(n); }
 
     bool wanted(Object* a) {
@@ -85,7 +102,8 @@ private:
     }
 
     std::unique_ptr<FILE, decltype(&std::fclose)> out_;
-    int every_, tick_ = 0;
+    int every_, tick_ = 0, health_ = 0;
+    Object* player_ = nullptr;
     float reach_;
     std::map<Object*, int> ids_, rounds_;
     std::map<const Class*, bool> kinds_;
