@@ -353,7 +353,8 @@ TEST(audio_stream_holds_a_payload_once_whatever_its_names) {
     CHECK_EQ(leave("Test") + leave("TestRoom"), 0u);
     CHECK_EQ(mixer.encoded_bytes(), 2 * shot + long_head + long_whole);
     CHECK_EQ(leave("TestHall"), shot + long_head + long_whole);
-    CHECK_EQ(mixer.encoded_bytes(), shot);
+    // The feed reads ahead again at once: count only what the mixer holds.
+    CHECK_EQ(mixer.stats().encoded_bytes, shot);
     CHECK_EQ(mixer.stats().rest_bytes, 0u);
     feed->warm("@warm.0");
     CHECK(amrtest::wait_for_reads([&] { return !feed->warming(); }));
