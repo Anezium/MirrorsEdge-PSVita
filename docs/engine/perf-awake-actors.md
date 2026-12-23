@@ -29,7 +29,7 @@ Every store that can give it work wakes it:
 
 All of them call `World::wake`.
 
-The linker marks the fields the tick relies on, `LifeSpan`, `bStatic` and `bTickIsDisabled` (`Property::watched`). A script store reports through `Vm::wrote`, a store of the engine through `World::stored`. Both end in `World::field_stored`. The decoder gives a marked field none of its short stores, so those stores carry no test.
+The linker marks the fields the tick relies on, `LifeSpan`, `bStatic` and `bTickIsDisabled` (`Property::watched`). [The animation nodes](perf-idle-anim-nodes.md) add `bSkipTickWhenZeroWeight`. A script store reports through `Vm::wrote`, a store of the engine through `World::stored`. Both end in `World::field_stored`. The decoder gives a marked field none of its short stores, so those stores carry no test.
 
 An actor that joins or leaves the list changes the list at its place. It no longer builds the list again.
 
