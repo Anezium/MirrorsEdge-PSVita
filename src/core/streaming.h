@@ -253,6 +253,7 @@ public:
     struct ArrivalHooks {
         using Levels = std::vector<std::string>;
         std::function<void(const Levels&)> prepare, finish, discard;
+        std::function<bool(const Levels&, uint64_t)> prepare_step;
     };
     void set_arrival_hooks(ArrivalHooks hooks) { arrivals_ = std::move(hooks); }
     // Zero retains the synchronous story transaction, including checkpoint setup.
