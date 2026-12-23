@@ -1348,7 +1348,7 @@ void audit_actor_scan(const Object* actor, bool same) {
 }
 #endif
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 bool check_touch_gates() {
     static const bool on = std::getenv("ME_CHECK_TOUCH_GATES") != nullptr;
     return on;
@@ -1363,7 +1363,7 @@ struct TouchGateAudit {
 } g_touch_gate_audit;
 #endif
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 struct LevelIndexAudit {
     unsigned long long checks = 0, classes = 0, actors = 0, waiting = 0, queries = 0, more = 0;
     ~LevelIndexAudit() {
@@ -1463,7 +1463,7 @@ public:
         if (motion_revision_ == w.actor_list_revision() && motion_epoch_ == g_touch_epoch &&
             motion_write_epoch_ == (counted ? g_collision_stores : g_motion_write_epoch) &&
             motion_generation_ == object_generation()) {
-#ifndef __vita__
+#if ME_HOST_CHECKS
             if (counted && check_touch_gates()) check_motion(w);
 #endif
             return pawn_sweep ? sweep_ : motion_;
@@ -1505,7 +1505,7 @@ public:
         return pawn_sweep ? sweep_ : motion_;
     }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
     // The kept lists have to be the ones that a new walk makes.
     void check_motion(World& w) {
         const auto motion = motion_, sweep = sweep_;
@@ -2057,7 +2057,7 @@ private:
         const bool counted = counts_stores(w), batch = w.iterating_me_actors_;
         const bool full = resumed || (counted ? gate_stores_ != g_collision_stores || gate_revision_ != revision_
                                               : !batch || poll_frame_ != w.frame() || poll_epoch_ != g_motion_write_epoch);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         if (counted && check_touch_gates()) {
             ++g_touch_gate_audit.polls;
             g_touch_gate_audit.full += full;
@@ -2118,7 +2118,7 @@ private:
         }
     }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
     void check_gates() const {
         g_touch_gate_audit.gates += exclusions_.size() + watches_.size() - shape_slots_.size();
         for (const auto& gate : exclusions_)
@@ -2219,7 +2219,7 @@ private:
     // reused by a new actor or component can therefore never match a kept
     // entry. Object::id is recycled by the linker too, so it is no better key.
     void sync(World& w) {
-#ifndef __vita__
+#if ME_HOST_CHECKS
         if (check_level_index && !full_build_) {
             const bool same = revision_ == w.actor_list_revision() && epoch_ == g_touch_epoch;
             update(w);
@@ -2231,7 +2231,7 @@ private:
         update(w);
     }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
     // The kept index has to answer like one built from nothing. An entry whose
     // watched words have changed is brought up to date by the next poll.
     void check_index(World& w) {
@@ -2295,7 +2295,7 @@ private:
         if (!reset && !volumes && revision_ == w.actor_list_revision()) return;
         poll_frame_ = -1;
         if (reset) {
-#ifndef __vita__
+#if ME_HOST_CHECKS
             touch_index_builds += !full_build_;
 #endif
             gate_stores_ = UINT64_MAX;
