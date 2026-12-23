@@ -17,7 +17,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frame_probe  # noqa: E402
 
-FIELDS = "interval tick world anim script collision kismet".split() + frame_probe.OWN
+FIELDS = "interval tick join snapshot skin prepare world anim script collision kismet".split() + frame_probe.OWN
 SMALL = 0.05  # ms; a phase below is noise
 CAP = 1e6 / 30 + 1000  # us; the game shows 30 frames a second at most
 WAIT = 500  # us; below, the game thread did not really wait for the display thread
