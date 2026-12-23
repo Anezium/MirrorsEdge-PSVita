@@ -56,7 +56,7 @@ public:
                    "\twant_x\twant_y\twant_z\taim_x\taim_y\taim_z\tside\tmax_acc\tmax_vel\tforce\tstate\tmove_target\tscripted"
                    "\tbest_node\tnodes\troute\ttarget_actor\tenemy\tgunners\tgunner\tgunner_state\tgx\tgy\tgz\tgyaw\tammo"
                    "\tplayer_x\tplayer_y\tplayer_z\tdistance\thidden\tlevel_visible\tslot\tpicture"
-                   "\tdrawn_off\tgunner_drawn_off\tall_gunners\tbots\tammo_all\thealth\n",out.get());
+                   "\tdrawn_off\tgunner_drawn_off\tall_gunners\tbots\tammo_all\thealth\tnearest_volume\n",out.get());
     }
     bool enabled() const { return bool(out); }
     void row(Sp01VitaSession& game, int frame, const std::string& checkpoint, bool captured) {
@@ -114,10 +114,18 @@ public:
                     picture = "drawn behind a wall";
                 else picture = "seen";
             }
+            // Distinguish an intentional hover on station from a pilot stranded between air nodes.
+            float nearest = 1.e9f;
+            size_t cursor_node = 0;
+            auto* volume = w.linker().find_class("Engine.VolumePathNode");
+            while (auto* node = volume ? w.next_actor_of_class(volume, &cursor_node) : nullptr) {
+                const auto q = w.get_vec(node,"Location");
+                nearest = std::min(nearest,std::hypot(q.x-p.x,q.y-p.y,q.z-p.z));
+            }
             std::fprintf(out.get(),
                 "%d\tE%d\t%s\t%s\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%d\t%d\t%d\t%d\t%d"
                 "\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%.1f\t%.1f\t%.1f\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%d\t%s\t%s"
-                "\t%.2f\t%.2f\t%.2f\t%d\t%d\t%.2f\t%.2f\t%.2f\t%.0f\t%d\t%d\t%d\t%s\t%.2f\t%.2f\t%d\t%d\t%d\t%d\n",
+                "\t%.2f\t%.2f\t%.2f\t%d\t%d\t%.2f\t%.2f\t%.2f\t%.0f\t%d\t%d\t%d\t%s\t%.2f\t%.2f\t%d\t%d\t%d\t%d\t%.2f\n",
                 frame,game.active_zone_index(),checkpoint.c_str(),label(a).c_str(),
                 double(p.x),double(p.y),double(p.z),double(v.x),double(v.y),double(v.z),
                 double(acc.x),double(acc.y),double(acc.z),r.pitch,r.yaw,r.roll,int(w.get_byte(a,"Physics")),
@@ -134,7 +142,7 @@ public:
                 std::sqrt(double(d.x)*d.x+double(d.y)*d.y+double(d.z)*d.z),int(w.get_bool(a,"bHidden")),
                 int(w.actor_render_visible(a)),slot,picture,
                 captured ? drawn_off(w,game.characters(),slot) : -1,captured ? drawn_off(w,game.characters(),seat) : -1,
-                all,bots,rounds,number(player,"Health"));
+                all,bots,rounds,number(player,"Health"),double(nearest));
         }
     }
 };
