@@ -1872,7 +1872,9 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
     if (front.speed < 0.0f) {
         const float reach = std::max(when, front.clearance / -front.speed);
         float on_face = front.clearance + front.speed * reach;
-        if (flat > 1e-6f)
+        // Laid flat, only a wall still measures itself. The top of a hull that
+        // leans by a hair would pass for the side it shares an edge with.
+        if (flat > (box_axes ? .5f : 1e-6f))
             on_face = std::max(on_face, horizontal.clearance + horizontal.speed * reach);
         // A horizontal move can start on that same bevel. Promoting
         // the adjacent, steeper face through the whole skin turns a

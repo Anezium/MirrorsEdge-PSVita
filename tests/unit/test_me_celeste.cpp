@@ -241,6 +241,38 @@ void play_course(int hz, Run run) {
     CHECK(w.vm().missing_natives().empty());
 }
 
+// The wall of the wall run is a hull whose top leans by .015. The body runs along the side, 63 units under
+// the top, and presses on it. FKConvexElem::LineCheck (00DD26BE) enters the hull through its side only.
+TEST(me_sp00_wall_run_presses_on_the_side_of_the_wall) {
+    const auto* pack = std::getenv("ME_SIM_PERF_PACK");
+    const auto* alc = std::getenv("ME_SIM_PERF_ALC");
+    if (!pack || !alc) {
+        std::printf("SKIP: needs ME_SIM_PERF_PACK and ME_SIM_PERF_ALC\n");
+        return;
+    }
+    MeRuntime runtime;
+    if (!runtime.boot(pack, "FRA", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 boot failed");
+    MeWorld session(runtime);
+    std::string error;
+    if (!session.prepare(alc, error)) throw std::runtime_error(error);
+    const Vec3 delta{-3.20f, 36.86f, .145f};
+    LineTraceQuery query;
+    query.simple_box = query.simple_line = query.retail_move_extent = query.td_move_extent = true;
+    int walls = 0;
+    for (float x = -300; x > -900; x -= 25) {
+        // Along the wall, .15 in front of its side.
+        const Vec3 at{x, -6110.23f + (x + 477.66f) * .0873f, 4469.618f};
+        SweepHit hit;
+        if (!session.collision.sweep_cylinder(at, {at.x + delta.x, at.y + delta.y, at.z + delta.z}, 30, 90, &hit,
+                                              &delta, &query)) continue;
+        ++walls;
+        CHECK_NEAR(hit.normal.y, -.996f, .01f);
+        CHECK_NEAR(hit.normal.z, 0.f, .05f);
+    }
+    CHECK(walls > 20);
+}
+
 TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
     play_course(40, [](Course& r) {
         r.hold(30);
@@ -356,10 +388,10 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         r.hold(14);
         // With a full sprint from rest the player can now land on top
         // directly. Build speed more gradually to exercise the grab.
-        // Reach the wall while still airborne at (-318,-6096) so
-        // #15418 selects the wall run before the checkpoint reset.
+        // Any take-off from about 40 to -225 catches the wall. This one
+        // ends under the ledge, the later ones land on top of it.
         r.hold(32, 0, 43);
-        for (int i = 0; i < 100 && r.pawn().x > -150.f; ++i) r.hold(1, 0, 0);
+        for (int i = 0; i < 100 && r.pawn().x > -180.f; ++i) r.hold(1, 0, 0);
         r.hold(36, MeL1, 0);
         const auto* cp = r.w.get_object(r.g.game, "LastCheckPoint");
         CHECK(cp && cp->name == names().make_split("TdTutorialCheckpoint_63"));
