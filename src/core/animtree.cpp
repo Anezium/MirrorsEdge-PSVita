@@ -4012,17 +4012,27 @@ const SkelMesh* AnimTreeRuntime::mesh() const {
 namespace {
 constexpr uint8_t kRmmTranslate = 0, kRmmVelocity = 1, kRmmIgnore = 2, kRmmAccel = 3;
 
-// The first-person EvadeRoll slot may be masked out of the body's
-// blended root. Its authored delta must still reach the walking solver.
-void recover_back_roll(AnimTreeRuntime::Impl* im) {
+// The PC steps a pawn in his own tick, before his mesh, so with the delta the
+// mesh took one tick before (00EFC460). The stumble keeps that order: its first
+// tick falls with the speed the player had.
+bool stumbles(uint8_t state) { return state == 35 || state == 55; }
+bool player_stumbles(AnimTreeRuntime::Impl* im) {
+    return im->td_player && im->owner && stumbles(get_byte(im->owner, "MovementState"));
+}
+
+// The first-person slot of a back roll or of a stumble may be masked out of
+// the body's blended root. Its authored delta must still reach the solver.
+void recover_slot_root(AnimTreeRuntime::Impl* im) {
     auto* pawn = im->owner;
-    if (get_byte(pawn, "MovementState") != 26 || get_object(pawn, "Mesh") != im->component ||
+    const auto state = get_byte(pawn, "MovementState");
+    if ((state != 26 && !stumbles(state)) || get_object(pawn, "Mesh") != im->component ||
         cached_bool(im, im->component, "bForceDiscardRootMotion")) return;
-    auto* move = apt::property(pawn, "Moves").element(26).object();
-    if (!im->world->get_bool(move, "bIsDoingBackRoll")) return;
+    auto* move = apt::property(pawn, "Moves").element(state).object();
+    if (state == 26 && !im->world->get_bool(move, "bIsDoingBackRoll")) return;
     auto* node = get_object(move, "CurrentCustomAnimNode");
-    const auto clip = names().make("EvadeRoll");
-    if (!node || get_name(node, "AnimSeqName") != clip) return;
+    if (!node) return;
+    const auto clip = get_name(node, "AnimSeqName");
+    if (state == 26 && clip != names().make("EvadeRoll")) return;
     const int ni = node_index(im, node);
     if (ni < 0 || !im->has_sequence[size_t(ni)] ||
         im->node_sequence_name[size_t(ni)] != clip) return;
@@ -4062,7 +4072,7 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     Vec3 accumulated{0, 0, 0};
     if (translation) std::memcpy(&accumulated, mesh->props + atom->offset + translation->offset, sizeof accumulated);
     Vec3 velocity{0, 0, 0};
-    if (mode == kRmmAccel && im->td_player && !im->has_root_motion) recover_back_roll(im);
+    if (mode == kRmmAccel && im->td_player && !im->has_root_motion) recover_slot_root(im);
     // Disabled-collision TdAIPlayAnimation takes movement from the rig.
     // The accumulator holds mesh-space samples. Apply RotOrigin once,
     // before component and pawn rotation, including the rig's +Z forward.
@@ -4116,8 +4126,8 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     }
     if (translation) std::memcpy(mesh->props + atom->offset + translation->offset, &accumulated, sizeof accumulated);
     world->set_vec(mesh, "RootMotionVelocity", velocity);
-    if (!playback && !im->td_bot && mode == kRmmAccel && im->owner && world->is_live(im->owner) && world->pawn_class() &&
-        im->owner->is_a(world->pawn_class())) {
+    if (!playback && !im->td_bot && mode == kRmmAccel && !player_stumbles(im) && im->owner &&
+        world->is_live(im->owner) && world->pawn_class() && im->owner->is_a(world->pawn_class())) {
         tick_pawn(*world, im->owner, dt);
         tick_alice_special_move(*world, im->owner, dt);
     }
@@ -4133,8 +4143,11 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
 
 // Mirror's Edge steps a policeman in his own tick, with the delta his mesh
 // took one tick before (00D23E73 only stores the mode, 00EFC460 consumes).
+// So does the player who stumbles.
 bool animtree_drives_pawn_physics(World& world, Object* pawn) {
     if (animtree_ticks_with_actor(world, pawn)) return false;
+    if (world.linker().profile() == GameProfile::MirrorsEdge && pawn && pawn->props &&
+        stumbles(get_byte(pawn, "MovementState")) && class_is(pawn, "TdPlayerPawn")) return false;
     Object* mesh = pawn && pawn->props ? get_object(pawn, "Mesh") : nullptr;
     return mesh && get_byte(mesh, "RootMotionMode") == kRmmAccel && get_object(pawn, "Controller") &&
            get_object(mesh, "AnimTreeTemplate") && world.is_live(pawn);
