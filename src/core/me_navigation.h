@@ -7,11 +7,15 @@ namespace amr {
 // Boot experiment. Keep the unbound search and independent mover sweeps.
 inline bool me_path_slow = false;
 extern bool travel_slow;
+// Boot experiment. Test every field of a search on each access, look at every
+// mover on each of its rays and cast the ray of a way again.
+extern bool search_slow;
 class World;
 class Vm;
 class ObjectSet;
 struct Object;
 struct Vec3;
+struct RouteRays;
 
 // ULevel navigation lists share the nextNavigationPoint field with the
 // active world. Only splice at load boundaries, while the level is live.
@@ -20,9 +24,10 @@ void me_unlink_navigation(World& w, const ObjectSet& removed);
 
 void me_set_bot_anchor(World& w, Object* pawn, Object* node);
 void me_find_bot_anchor(World& w, Object* controller);
-Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start, float* away = nullptr);
+Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start, float* away = nullptr,
+                       RouteRays* rays = nullptr);
 Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& route);
-bool me_bot_clear_way(World& w, Object* pawn, Vec3 to);
+bool me_bot_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays = nullptr);
 bool me_inside_path_limits(World& w, Object* limits, Vec3 pos);
 void register_me_path_natives(Vm& vm);
 void me_start_move_toward(Vm& vm, Object* controller, Object* pawn, Object* goal,
