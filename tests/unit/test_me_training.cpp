@@ -323,9 +323,9 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
     CHECK(!locked() && w.get_byte(partner, "MovementState") == 1);
 
     // With no cover to hide behind the partner must return to a real
-    // combat idle between takes. A missing sequence renders the bind pose.
+    // idle between takes, "Stand" on the PC. A missing sequence renders the bind pose.
     auto combat_idle = [&]() {
-        auto* idle = tree->find_sequence(names().make("StandMeleeIdle"));
+        auto* idle = tree->find_sequence(names().make("Stand"));
         CHECK(idle);
         Object* selected = nullptr;
         for (auto* leaf : tree->nodes()) {
@@ -337,7 +337,7 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
         CHECK(selected);
         return selected ? tree->normalized_position(selected) : -1.f;
     };
-    auto* unarmed = tree->find_sequence(names().make("StandMeleeIdle"));
+    auto* unarmed = tree->find_sequence(names().make("Stand"));
     const float retry_idle = combat_idle();
 
     // Normal punch, crouched punch, jump kick and slide kick. The melee
@@ -606,8 +606,8 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
         step(183);
         CHECK(challenge() == 33 && !locked());
         step(70);
-        // The C2 set supplies another StandMeleeIdle on this same tree.
-        CHECK(tree->find_sequence(names().make("StandMeleeIdle")) != unarmed);
+        // The C2 set supplies another Stand on this same tree.
+        CHECK(tree->find_sequence(names().make("Stand")) != unarmed);
         const float reaction_idle = combat_idle();
         step(20);
         CHECK(combat_idle() != reaction_idle);

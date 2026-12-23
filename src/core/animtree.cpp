@@ -985,6 +985,7 @@ enum class SelectorKind : uint8_t {
     TdBalanceWalk,
     TdBalanceBlend,
     TdInCover,
+    TdMeleeIdle,
     TdAiAnimation,
     TdAimNode,
     TdCoverDirection,
@@ -996,6 +997,7 @@ SelectorKind selector_kind_of(Object* node) {
     if (!node || !node->cls) return SelectorKind::Script;
     const std::string cn = names().str(node->cls->name);
     if (cn == "TdAnimNodeIsInCoverSwitch") return SelectorKind::TdInCover;
+    if (cn == "TdAnimNodeIdleAnimationSwitch") return SelectorKind::TdMeleeIdle;
     if (cn == "TdAnimNodeAiAnimationState") return SelectorKind::TdAiAnimation;
     if (cn == "TdAnimNodeAimNodeState") return SelectorKind::TdAimNode;
     if (cn == "TdAnimNodeCoverDirection") return SelectorKind::TdCoverDirection;
@@ -2017,6 +2019,19 @@ int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
         if (im->children[ni].size() != 2) return -1;
         return anim && (read_bool(anim, im->in_cover.resolve(anim, "bIsInCover")) ||
                         read_bool(pawn, im->dying_from_cover)) ? 0 : 1;
+    }
+    // 0x0120e500: only Celeste stands with her fists up, and not while a taser
+    // holds her (the script's CruddyCelesteTaserTest).
+    case SelectorKind::TdMeleeIdle: {
+        auto* ctrl = controller();
+        static const Name celeste = names().make("TdAi_Celeste");
+        static const Name taser = names().make("Taser"), immobile = names().make("Immobile");
+        if (im->children[ni].size() != 2) return -1;
+        if (!ctrl || ctrl->cls->name != celeste) return 1;
+        const auto* now = im->world->vm().current_state_frame(ctrl);
+        for (const Struct* in = now ? now->state : nullptr; in; in = in->super)
+            if (in->name == taser || in->name == immobile) return 1;
+        return 0;
     }
     // 0x01210e50..0x01210f80, 0x01211110. The controller's cover
     // assignment and the animation controller's pose are distinct.

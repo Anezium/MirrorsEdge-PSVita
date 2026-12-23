@@ -6023,6 +6023,41 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
     }
 }
 
+// Only Celeste stands with her fists up (0120E500). An armed policeman who
+// waits plays "Stand" on the PC, his rifle in front of him.
+TEST(me_flight_policemen_do_not_stand_like_boxers) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.corridor();
+    game.enter();
+    const auto squad = game.policemen();
+    int standing = 0, boxing = 0;
+    for (int tick = 0; tick < 150; ++tick) {
+        w.set_float(game.pawn(), "Health", 100.f);
+        game.ticks(1);
+        for (auto* bot : squad) {
+            auto* tree = w.is_live(bot) ? animtree_runtime(w, w.get_object(bot, "Mesh")) : nullptr;
+            if (!tree) continue;
+            for (auto* node : tree->nodes()) {
+                if (!apt::is_a(node, "AnimNodeSequence") || tree->node_weight(node) < .5f) continue;
+                const auto clip = w.get_name(node, "AnimSeqName");
+                standing += clip == names().make("Stand");
+                boxing += clip == names().make("StandMeleeIdle");
+            }
+        }
+    }
+    std::printf("    standing %d, boxing %d\n", standing, boxing);
+    CHECK(standing > 20);
+    CHECK_EQ(boxing, 0);
+}
+
 // Who throws a grenade when the player walks into an area (01247C20, 0124A0A0).
 // The two areas of this chapter have no place to throw from, so the manager
 // drops them on its first tick. The test puts one back and makes it usable.
