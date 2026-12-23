@@ -213,7 +213,15 @@ TEST(me_fade_office_skip_cuts_through_white) {
     CHECK_EQ(story.tick().amount, 0.f);
     story.session.press_hud(MeHudKey::Select);
     std::vector<MeScreenFade> seen;
-    for (int i = 0; i < 90; ++i) seen.push_back(story.tick());
+    int checkpoint = -1, control = -1;
+    for (int i = 0; i < 90; ++i) {
+        seen.push_back(story.tick());
+        if (checkpoint < 0 && story.session.story().active_checkpoint() == "Office_AfterCS") checkpoint = i;
+        if (control < 0 && !w.get_bool(story.pc(), "bCinematicMode")) control = i;
+    }
+    // A recorded play of the PC: 1.619 s of game time from the checkpoint to OnTdEnablePlayerInput.
+    CHECK(checkpoint >= 0 && control >= 0);
+    CHECK_NEAR((control - checkpoint) * kStep, 1.619f, 2 * kStep);
     const auto first = std::find_if(seen.begin(), seen.end(), [](const auto& f) { return f.amount > 0; });
     const auto full = std::find_if(first, seen.end(), [](const auto& f) { return f.amount == 1; });
     const auto back = std::find_if(full, seen.end(), [](const auto& f) { return f.amount < 1; });
@@ -221,7 +229,63 @@ TEST(me_fade_office_skip_cuts_through_white) {
     std::printf("    white from tick %d, full for %d\n", int(first - seen.begin()) + 1, int(back - full));
     for (auto it = first; it != full; ++it) check_fade(*it, pc_fade_out(int(it - first) + 1, .2f), 1);
     CHECK_EQ(int(full - first), 5);
-    CHECK(back - full <= 3);
+    CHECK(back - full <= 2);  // the last step can leave a rounding, and take one tick more
+    // The same play: OnTdFadeEffect 1.12 s after the checkpoint, long after the level is there (0.40 s).
+    CHECK_NEAR((first - seen.begin() - checkpoint) * kStep, 1.119f, 2 * kStep);
     for (auto it = back; it != seen.end(); ++it) check_fade(*it, pc_fade_in(int(it - back) + 1, .2f), 1);
     CHECK_EQ(seen.back().amount, 0.f);
+}
+
+// Every pair of time, direction and colour that a SeqAct_TdFadeEffect of the nine chapters has.
+TEST(me_fade_nodes_of_the_story_follow_the_curve) {
+    const char *data = story_data(), *stage = flight_stage();
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Story story("SP01b", data, stage);
+    story.at("After_Office");
+    for (int i = 0; i < 60; ++i) story.tick();
+    auto& w = story.w();
+    w.set_bool(story.pc(), "bGodMode", true);  // the policemen of the place shoot for the whole test
+    auto& k = *w.kismet();
+    auto* type = w.linker().find_class("TdGame.SeqAct_TdFadeEffect");
+    std::vector<Object*> nodes;
+    for (auto* sequence : k.sequences())
+        for (auto* node : k.find_seq_objects_by_class(sequence, type, false))
+            if (k.linked_ops(node, type, false).empty()) nodes.push_back(node);
+    CHECK(nodes.size() >= 2);
+    if (nodes.size() < 2) return;
+    const auto fire = [&](Object* node, bool out, float seconds, bool white) {
+        w.set_float(node, "FadeTime", seconds);
+        w.set_byte(node, "FadeEffect", out ? 1 : 0);
+        std::memset(node->props + w.prop_of(node, "FadeColor")->offset, white ? 255 : 0, 4);
+        CHECK(k.activate_input(node, 0));
+    };
+    const auto run = [&](bool out, float seconds, bool white, int limit) {
+        fire(nodes[0], out, seconds, white);
+        const int steps = seconds > 0 ? int(std::ceil(seconds / kStep - 1e-3f)) : 1;
+        int ticks = 0;
+        do {
+            ++ticks;
+            const float amount = seconds > 0 ? out ? pc_fade_out(ticks, seconds) : pc_fade_in(ticks, seconds) : out ? 1.f : 0.f;
+            check_fade(story.tick(), amount, white);
+        } while (w.get_bool(nodes[0], "bActive") && ticks < std::min(steps + 5, limit));
+        // Completed one tick after the last step, which can leave a rounding and take one more.
+        if (steps <= limit) CHECK(ticks == steps + 1 || ticks == steps + 2);
+    };
+    for (float seconds : {5.f, 4.f, 3.5f, 3.f, 2.f, 1.5f, 1.f, .2f, .04f, 0.f}) {
+        run(true, seconds, true, 1000);
+        run(false, seconds == 4.f || seconds == 2.f || seconds == 1.5f || seconds == 1.f ? seconds : .2f, true, 1000);
+    }
+    for (float seconds : {2.f, 1.5f, 1.f, .25f}) {
+        run(true, seconds, false, 1000);
+        run(false, 1.f, false, 1000);
+    }
+    // The node of 10000 s keeps the picture white until another fade takes its place and ends it.
+    run(true, .2f, true, 1000);
+    run(false, 10000.f, true, 60);
+    fire(nodes[1], false, .2f, true);
+    for (int i = 1; i <= 6; ++i) CHECK(story.tick().amount < 1);
+    CHECK(!w.get_bool(nodes[0], "bActive"));
+    for (int i = 0; i < 3; ++i) story.tick();
+    CHECK(!w.get_bool(nodes[1], "bActive"));
+    CHECK_EQ(story.tick().amount, 0.f);
 }

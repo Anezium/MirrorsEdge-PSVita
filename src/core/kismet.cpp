@@ -24,6 +24,7 @@
 #include "audio_runtime.h"
 #include "config.h"
 #include "matinee.h"
+#include "me_fade.h"
 #include "me_training.h"
 #include "movement.h"
 #include "natives_engine.h"
@@ -1576,8 +1577,9 @@ bool Kismet::activate_input(Object* op, int input_index) {
         a.input = input_index;
         a.activated_frame = frame_;
         a.grenade_targeted = kind == KindGrenade && apt::property(op, "Targets").array().num > 0;
-        // TdHUD normally calls the fade delegate after the authored interval.
-        if (kismet_class(op->cls).update_kind == KindTdFade) a.delay = kfloat(op, KFadeTime);
+        // Without a HUD that fades, nothing calls the delegate of the node.
+        if (kismet_class(op->cls).update_kind == KindTdFade && !me_fade_node_follows_hud(world_, op))
+            a.delay = kfloat(op, KFadeTime);
         if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0)
             start_me_action_anim(world_, op, target_objs(op));
         if (seq) active_list(seq).push_back(a);
@@ -3575,7 +3577,11 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         break;
     }
     case KindTdFade:
-        world_.event(op, "FadeCompleted");
+        // 0x01258da0 waits for bFadeCompleted, which the HUD sets through FadeCompleted at the end of the
+        // fade, or as soon as another fade takes its place.
+        if (me_fade_node_follows_hud(world_, op)) {
+            if (!world_.get_bool(op, "bFadeCompleted")) break;
+        } else world_.event(op, "FadeCompleted");
         *produced_output = activate_named_output_link(op, "Completed");
         *finished = true;
         break;
