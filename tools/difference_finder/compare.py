@@ -1,19 +1,22 @@
 """Compare the actors of the PC game with ours, start by start, while the player stands still.
 
-    python compare.py PC_DIR OUR_DIR --out DIR [--places places.tsv]
+    python compare.py PC_DIR OUR_DIR --out DIR [--places places.tsv] [--walk]
 
 Both directories hold MAP.CHECKPOINT.census.tsv: tools/pc_oracle/census.inl writes the PC half,
 tools/me_census.h ours. Two PC runs of one start (MAP.CHECKPOINT.census.tsv and
 MAP.CHECKPOINT.run2.census.tsv, .run3 ...) give the spread: what already differs between them is dropped.
 
 An actor of the PC is paired with ours by class, name and first place, then by class and name (a car has
-driven on before the table starts), then by class and place (the game made it). Six questions follow:
+driven on before the table starts), then by class and place (the game made it). These questions follow:
   missing  the PC has it, we do not          extra    we have it, the PC does not
   still    it moves on the PC, not here      moves    it moves here, not on the PC
   turns    it turns much more in one game    hidden   seen in one game, hidden in the other
+  spins    the same, but only the turning on the spot counts, from one full turn on
   leaves   it goes away on the PC only       stays    it goes away here only
 --places is written by places.py for the classes of interest: it gives the level and the editor group of an
 actor, and the group PhysXOnly explains many of the hidden ones.
+--walk is for runs in which the player goes along a path, each at another speed: the tables are not cut at
+the same time, an actor may come and go, and how much it turns counts per second of its life.
 OUT/differences.tsv has one row per actor and question, OUT/differences.md the classes with the most
 first. `drawn` is the share of the time that the PC drew the actor: above 0, a player who stands at the
 start sees it.
@@ -22,6 +25,7 @@ import argparse, collections, csv, math, re, sys
 from pathlib import Path
 
 STILL, FAR, TURN, WAIT = 5., 100., 8192, 2.   # units, units, rotation units (45 degrees), seconds
+SPOT = 50.                                     # units per second: slower is on the spot
 NEAR = 1500.                                   # a spawned actor is paired up to this distance
 EDGE = 18500.                                  # both tables end 20,000 units from the player: cars cross that line
 NOTHING = ("DefaultPhysicsVolume", "PlayerStart", "Trigger", "TdTrigger", "AmbientSound", "MatineeActor", "CrowdReplicationActor", "PrefabInstance",
@@ -34,7 +38,7 @@ class Track:
 
     def __init__(self, cls, name):
         self.cls, self.name = cls, name
-        self.at, self.path, self.turn, self.shown, self.drawn, self.rows = [], 0., 0, 0, 0, 0
+        self.at, self.path, self.turn, self.spot, self.shown, self.drawn, self.rows = [], 0., 0, 0, 0, 0, 0
         self.states, self.clips = collections.Counter(), collections.Counter()
 
     def add(self, time, f):
@@ -42,7 +46,9 @@ class Track:
         if self.at:
             step = math.dist(p, self.at[-1][1])
             self.path += step if step > .05 else 0
-            self.turn += abs((yaw - self.at[-1][2] + 32768) % 65536 - 32768)
+            turn = abs((yaw - self.at[-1][2] + 32768) % 65536 - 32768)
+            self.turn += turn
+            self.spot += turn if step < SPOT * (time - self.at[-1][0]) else 0
         self.at.append((time, p, yaw))
         self.shown += f[5] != "1"
         self.drawn += f[6] == "1"
@@ -120,9 +126,14 @@ def inside(track, eye):
     return max(math.dist(eye, track.place), math.dist(eye, track.at[-1][1])) < EDGE
 
 
+def spin(track, spot=False):
+    """Rotation units per second."""
+    return (track.spot if spot else track.turn) / max(track.last - track.first, 1)
+
+
 def judge(a, b, end, eye):
     """Questions with a different answer, as (kind, PC, ours). `end` is the length of the shortest run."""
-    if not inside(a or b, eye) or not inside(b or a, eye):
+    if eye and not (inside(a or b, eye) and inside(b or a, eye)):
         return []
     if b is None:
         return [("missing", f"from {a.first:.1f} s", "-")]
@@ -133,13 +144,15 @@ def judge(a, b, end, eye):
         out.append(("still", f"{a.path:.0f} units", f"{b.path:.0f}"))
     if b.path > FAR and a.path < STILL:
         out.append(("moves", f"{a.path:.0f} units", f"{b.path:.0f}"))
-    if max(a.turn, b.turn) > TURN and max(a.turn, b.turn) > 4 * min(a.turn, b.turn):
-        out.append(("turns", f"{a.turn * 360 // 65536} degrees", f"{b.turn * 360 // 65536}"))
+    if max(a.turn, b.turn) > TURN and max(spin(a), spin(b)) > 4 * min(spin(a), spin(b)):
+        out.append(("turns", f"{a.turn * 360 // 65536} degrees in {a.last - a.first:.0f} s", f"{b.turn * 360 // 65536} in {b.last - b.first:.0f} s"))
+    elif max(a.spot, b.spot) > 8 * TURN and max(spin(a, True), spin(b, True)) > 4 * min(spin(a, True), spin(b, True)):
+        out.append(("spins", f"{a.spot * 360 // 65536} degrees on the spot in {a.last - a.first:.0f} s", f"{b.spot * 360 // 65536} in {b.last - b.first:.0f} s"))
     if (a.shown == 0) != (b.shown == 0):
         out.append(("hidden", "hidden" if a.shown == 0 else "shown", "hidden" if b.shown == 0 else "shown"))
-    if a.last < end - WAIT and b.last > a.last + WAIT:
+    if a.last < end - WAIT and b.last > a.last + WAIT and end < math.inf:
         out.append(("leaves", f"at {a.last:.1f} s", "stays"))
-    if b.last < end - WAIT and a.last > b.last + WAIT:
+    if b.last < end - WAIT and a.last > b.last + WAIT and end < math.inf:
         out.append(("stays", "stays", f"at {b.last:.1f} s"))
     return out
 
@@ -159,12 +172,13 @@ def key(track):
     return track.cls, re.sub(r"_\d+$", "", track.name), tuple(round(v / 200) for v in track.place)
 
 
-def compare(pc_files, our_file):
+def compare(pc_files, our_file, walk=False):
     """Rows of one start; what differs between two PC runs is dropped."""
-    end = min(length(p) for p in (*pc_files, our_file))  # a run is short when the player dies in it
+    end = math.inf if walk else min(length(p) for p in (*pc_files, our_file))  # a run is short when the player dies in it
     ours, _, _ = read(our_file, end)
     runs = [read(p, end) for p in pc_files]
-    pc, _, eye = runs[0]
+    pc, _, start = runs[0]
+    eye = None if walk else start
     unsure = set()
     for other, _, _ in runs[1:]:
         for a, b in pairs(pc, other):
@@ -176,7 +190,7 @@ def compare(pc_files, our_file):
         for kind, here, there in judge(a, b, end, eye):
             if (key(t), kind) not in unsure:
                 yield dict(question=kind, cls=t.cls, name=t.name, pc=here, ours=there, drawn=f"{a.drawn / a.rows:.2f}" if a else "",
-                           metres=f"{math.dist(eye, t.place) / 100:.0f}", x=f"{t.place[0]:.0f}", y=f"{t.place[1]:.0f}", z=f"{t.place[2]:.0f}")
+                           metres=f"{math.dist(start, t.place) / 100:.0f}", x=f"{t.place[0]:.0f}", y=f"{t.place[1]:.0f}", z=f"{t.place[2]:.0f}")
 
 
 def main():
@@ -185,6 +199,7 @@ def main():
     ap.add_argument("ours", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--places", type=Path)
+    ap.add_argument("--walk", action="store_true")
     a = ap.parse_args()
     known = origins(a.places)
     a.out.mkdir(parents=True, exist_ok=True)
@@ -195,7 +210,7 @@ def main():
         if not runs:
             alone.append(start)
             continue
-        found = [dict(start=start, **r) for r in compare(runs, path)]
+        found = [dict(start=start, **r) for r in compare(runs, path, a.walk)]
         print(f"{start}: {len(found)} differences, {sum(float(r['drawn'] or 0) > 0 for r in found)} of things that the PC drew, {len(runs)} PC runs")
         for r in found:
             at, story = tuple(float(r[c]) for c in "xyz"), start.split("_")[0] + "_"
@@ -213,7 +228,7 @@ def main():
         groups[r["question"], r["cls"], "PhysXOnly" if r["group"] == "PhysXOnly" else ""].append(r)
     order = sorted(groups.items(), key=lambda g: (-sum(float(r["drawn"] or 0) > 0 for r in g[1]), -len({r["start"] for r in g[1]}), -len(g[1])))
     with open(a.out / "differences.md", "w", encoding="utf-8", newline="\n") as f:
-        f.write(f"# Actors that differ while the player stands still: {starts} starts\n\n")
+        f.write(f"# Actors that differ while the player {'walks' if a.walk else 'stands still'}: {starts} starts\n\n")
         if alone:
             f.write(f"No PC table for: {', '.join(alone)}\n\n")
         f.write("| Question | Class | Group | Drawn on the PC | All | Starts | Example |\n|---|---|---|---|---|---|---|\n")

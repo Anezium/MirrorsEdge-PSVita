@@ -1,4 +1,5 @@
 #include "automation/me_route.h"
+#include "me_census.h"
 #include "me_host_audio.h"
 #include "me_route_heap.h"
 #include "me_route_draws.h"
@@ -90,7 +91,16 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     int line = -1, move = -1;
+    // ME_CENSUS=file: every actor near the player, for tools/difference_finder/compare.py.
+    std::unique_ptr<Census> census;
+    if (const char* path = std::getenv("ME_CENSUS")) census = std::make_unique<Census>(path,5,20000.f);
     for (int frame = 0; ; ++frame) {
+        if (census) {
+            PlayerCameraPOV view;
+            game.player_view(view,why);
+            const auto* player = w.local_player();
+            census->observe(w,player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr,view.rotation);
+        }
         if (game.pending_zone_swap()) {
             int zone = game.target_zone_index();
             if (limit.enabled()) limit.sample(frame,game.active_zone_index(),game.story().active_checkpoint(),zone);

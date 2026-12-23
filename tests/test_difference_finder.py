@@ -135,6 +135,13 @@ class Compare(unittest.TestCase):
         ours = [("Heli", "H_0", still, none, 0, 99), ("Cop", "C_77", still, spin, 0, 99), ("Strip", "S_0", still, none, 1, 99), ("Gas", "G_0", still, none, 0, 99)]
         self.assertEqual(self.found([pc], ours), [("hidden", "S_0"), ("leaves", "G_0"), ("missing", "B_0"), ("still", "H_0"), ("turns", "C_1")])
 
+    def test_turning_while_walking_is_not_spinning_on_the_spot(self):
+        still, walk = lambda t: (0, 0, 0), lambda t: (400 * t, 0, 0)
+        turn, look = lambda t: 9000 * (t % 2), lambda t: 900 * (t % 2)
+        pc, ours = [("Cop", "C_0", walk, turn, 0, 99)], [("Cop", "C_9", still, turn, 0, 99)]
+        self.assertEqual(self.found([pc], ours), [("spins", "C_0"), ("still", "C_0")])
+        self.assertEqual(self.found([[("Cop", "C_0", still, look, 0, 99)]], ours), [("turns", "C_0")])
+
     def test_what_differs_between_two_pc_runs_is_no_difference(self):
         still, none = lambda t: (0, 0, 0), lambda t: 0
         one = [("Gas", "G_0", still, none, 0, 4), ("Bird", "B_0", still, none, 0, 99)]
