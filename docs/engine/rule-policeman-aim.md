@@ -52,6 +52,10 @@ Median ticks at 30 Hz, from the arrival of the squad at the lift and in the Plaz
 Office kills with the same 8 hits on both sides. Fewer bullets miss in ours because the first squad arrives 14 ticks later
 and fires one burst instead of two.
 
+With the [places of the PC when they appear](rule-spawn-in-free-space.md), [the sidestep](rule-policeman-sidestep.md) and
+[the turning speed](rule-policeman-turning-speed.md), 8 seeds each: lift 25 hits of 71 (35 %), Plaza 21 of 166 (13 %),
+Office 54 of 272 (20 %), then 55 of 224 (25 %). Ours still hit a little more often than the PC everywhere.
+
 - 17 points per bullet at the lift and 12, 13, 14, 17 or 27 in the Office, on both sides. 8 bullets kill in the Office.
 - `me_flight_lift_policemen_shoot_the_player_down`: first bullet that hurts 151 ticks after they appear (PC 123 to 148),
   then 17 points each. No bullet hits without the change.
@@ -62,7 +66,7 @@ and fires one burst instead of two.
 
 ## Limits and reuse
 - The port always plays at normal difficulty, as the recordings do.
-- Third life of the Office: ours kill from 450 units with 18 bullets per death (33 % hit), the PC from 2,960 with 39
+- Third life of the Office: ours kill from 420 units with 19 bullets per death (31 % hit), the PC from 2,960 with 39
   (22 %). One policeman of the second squad leaves the window he shoots from on the PC. The cause is not found.
 - When a policeman sees the player for the first time depends on the search for the nodes around them: 50 nodes per tick,
   19 ticks per round. Compare runs at the same phase of it.

@@ -104,7 +104,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 64)
+## Behaviour of the original engine (`rule`, 67)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -167,11 +167,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [A policeman is carried by a clip when he starts and stops, and turns before his node](rule-bot-start-stop.md) | game | host-proven | Policemen went round in circles, or turned on the spot, before the lift `Elev_R1-St1` (end of E6) and in the Plaza. |
 | [A policeman keeps the distance of his weapon, updated every tick](rule-combat-distances.md) | game | host-proven | Every policeman wanted to come closer, whatever his weapon and his distance. |
 | [A policeman's route starts where he stands](rule-policeman-route-start.md) | game | host-proven | Policemen went back to a node behind them before they left, and took other nodes than on the PC. |
+| [A running policeman passes beside another one](rule-policeman-sidestep.md) | game | host-proven | A policeman who touched a colleague stopped against him, then started again. |
 | [A wall jump checks headroom on the free side of the wall](rule-wall-jump-clearance.md) | game | host-proven | A jump off a wall run can lose all upward speed beside a thin wall in Flight. |
+| [Policemen turn at the speed of their template](rule-policeman-turning-speed.md) | game | host-proven | Policemen turned a quarter slower than on the PC. |
 | [Release jump once the player clears the Avenue rail](rule-flight-rail-approach.md) | game | host-proven | After a checkpoint reload at frame 8469 in Flight, the automated player timed out on the way to the Avenue door. |
 | [Start a released body at the last completed animation pose](rule-body-release-pose.md) | game | host-proven | The first physical pose of an unseen bot could depend on an unrelated bone query. |
 | [Street officers receive their action impulses and crowd spawners update live agents](rule-street-actions.md) | game | host-proven | The continuous Flight route reached Plaza with six missing action reports after Avenue. |
 | [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |
+| [The hips of a policeman stay over his legs](rule-policeman-hips.md) | game | host-proven | When a policeman starts or stops, his body already looks at the player while his legs still turn. |
 
 ## File formats (`format`, 10)
 

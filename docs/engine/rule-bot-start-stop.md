@@ -64,8 +64,8 @@ Five rules of the PC were missing. The first two make the circles.
 ## Limits and reuse
 - What remains after these commits is short, 5 to 6 s. [The start of a route](rule-policeman-route-start.md) removes most
   of it.
-- The second policeman of the Plaza stops 14 ticks late. On the PC he runs 50 units further from the third one, here he
-  meets him on the stairs. What pushes him aside on the PC is not found.
+- The second policeman of the Plaza stopped 14 ticks late, because he could not [pass beside the third one](rule-policeman-sidestep.md).
+  He now stops at the tick of the PC, 12 units beside his place there.
 - Move 44 (turn while running), the start of a crouched policeman and the heading of a focus are not done.
 - For another game: a character that must reach the exact point of a node turns round it as soon as
   speed / turn rate is larger than the reach.
