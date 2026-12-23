@@ -3,13 +3,13 @@ title: A blow throws the player
 kind: rule
 scope: game
 status: host-proven
-commits: []
+commits: [94ae989c]
 files: [src/core/animtree.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
 A policeman's blow took 25 points and left the player where they stood, held in the stumble for a second. On the PC it
-throws them 150 to 310 units, away from him, and often turns them towards the others.
+throws them 80 to 310 units and often turns them towards the others.
 
 ## Cause
 The stumble (move 35, move 55 after a second swing) is carried by the root of a clip in the first-person slot. The masks
@@ -33,7 +33,7 @@ met for the back roll.
 | From behind, `StumbleFwd`, along a wall | 230 units | 29 ticks after the blow | 0.1 unit on 5 places |
 | From the front, `GetHitStumbleBwdFar` | 309 units | 23 ticks after the blow | 0.02 unit on 5 places |
 
-Without the change the player does not move and 18 checks fail.
+Without the change the player does not move.
 
 ## Limits and reuse
 - Move 55 follows the same path but no recording has a second swing.
