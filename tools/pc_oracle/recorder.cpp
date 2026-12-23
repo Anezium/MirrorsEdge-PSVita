@@ -679,6 +679,42 @@ void drive_route() {
 
 #include "stream_order.inl"
 
+// The retail Speak event inserts one row at the front of DebugHistory.
+// Sample after the tick, even with -nosound. These are choices, not PCM.
+void observe_voice() {
+    static const bool enabled = !env(L"ORACLE_VOICES").empty();
+    if (!enabled) return;
+    auto object = [](Obj* a, const char* field) -> Obj* {
+        const int offset = a ? g_ref.prop(a, field) : -1;
+        return offset >= 0 ? at<Obj*>(a, offset) : nullptr;
+    };
+    Obj* game = object(object(g_pc, "WorldInfo"), "Game");
+    Obj* manager = object(game, "VoiceOverManager");
+    if (!manager) return;
+    const int history = g_ref.prop(manager, "DebugHistory");
+    const int voices = g_ref.prop(manager, "VoiceOvers");
+    if (history < 0 || voices < 0) return;
+    const auto& rows = at<TArrayRaw>(manager, history);
+    static int count = -1;
+    if (rows.num == count) return;
+    count = rows.num;
+    if (!count) { logf("voice ready %u", g_frame); return; }
+    // GOG 41238, SoundHistoryItem, AIVoiceOver and CueInfo.
+    auto element = [](const TArrayRaw& a, int i, int stride) -> Obj* {
+        if (!a.data || i < 0 || i >= a.num) return nullptr;
+        return reinterpret_cast<Obj*>(a.data) + i * stride;
+    };
+    Obj* item = element(rows, 0, 20);
+    if (!item) return;
+    const int id = *item, variation = at<int>(item, 8), sub = at<int>(item, 12);
+    Obj* def = element(at<TArrayRaw>(manager, voices), id, 76);
+    Obj* group = def ? element(at<TArrayRaw>(def, 48), variation, 16) : nullptr;
+    Obj* slot = group ? element(at<TArrayRaw>(group, 0), sub, 4) : nullptr;
+    logf("voice %u %d %d %d %d %s %s", g_frame, id, variation, sub, at<int>(item, 16),
+         g_ref.name_of(object(manager, "LastSpeaker")).c_str(),
+         g_ref.name_of(slot ? at<Obj*>(slot, 0) : nullptr).c_str());
+}
+
 void __fastcall on_tick(void* self, void*, float dt) {
     ++g_frame;
     // -BENCHMARK steps by 1/30 s, like the console; ORACLE_HZ gives the rate of a faster PC
@@ -709,6 +745,7 @@ void __fastcall on_tick(void* self, void*, float dt) {
     if (live && pilot) drive_route();
     else if (live) before_tick();  // script run by a button press is noted in this tick's row
     real_tick(self, dt);
+    if (live) observe_voice();
     if (live) stream_order::observe(false);
     if (live && pilot) {
         if (at<Obj*>(g_pc,o.pawn) != g_pawn) finish(82);

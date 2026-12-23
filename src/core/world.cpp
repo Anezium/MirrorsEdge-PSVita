@@ -17,6 +17,7 @@
 #include "me_sp01.h"
 #include "me_ai.h"
 #include "me_helicopter.h"
+#include "me_voice.h"
 #include "me_world.h"
 #include "particle_life.h"
 #include "natives_engine.h"
@@ -1284,6 +1285,7 @@ enum TickRole : uint16_t {
     TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
     TickTdAIManager = 1u << 12, TickTdHud = 1u << 13,
+    TickTdVoice = 1u << 14,
 };
 }
 
@@ -1292,6 +1294,7 @@ uint16_t World::tick_class_roles(const Class* cls) {
     auto& entry = tick_class_bindings_[((key >> 4) ^ (key >> 12)) & (tick_class_bindings_.size() - 1)];
     if (entry.cls == cls) return entry.roles;
     uint16_t roles = 0;
+    const auto* voice = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIVoiceOverManager") : nullptr;
     for (auto* base = cls; base; base = base->super_class()) {
         if (base == pawn_class_) roles |= TickPawn;
         if (base == kynapse_pawn_class_) roles |= TickKynapse;
@@ -1307,6 +1310,7 @@ uint16_t World::tick_class_roles(const Class* cls) {
         if (base == dynamic_anchor_class_) roles |= TickAnchor;
         if (base == td_ai_manager_class_) roles |= TickTdAIManager;
         if (base == td_hud_class_) roles |= TickTdHud;
+        if (base == voice) roles |= TickTdVoice;
     }
     entry = {cls, roles};
     if (iterating_me_actors_ && gap_classes_.insert(cls).second) me_note_tick_gaps(*this, cls);
@@ -1569,6 +1573,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             perf::Zone z(perf::kAnimTree);
             animtree_world_tick(*this, dt, a);
         }
+        if ((roles & TickTdVoice) && is_live(a)) me_tick_voice(*this, a, dt);
         if ((roles & TickPepperProjectile) && is_live(a))
             tick_pepper_projectile(*this, a, dt);
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with
