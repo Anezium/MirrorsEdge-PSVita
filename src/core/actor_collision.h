@@ -125,6 +125,10 @@ bool actor_is_based_on(Object* actor, const Object* base);
 bool retail_move_blocker(const Object* mover, Object* actor, Object* component);
 void actor_clear_collision_touches(World& world, Object* actor);
 void actor_refresh_collision_components(Object* actor);
+// Write the actor's CollisionType and the matching flags of the actor and of
+// its CollisionComponent. False when the actor has no component: then only the
+// type is written.
+bool set_collision_type(World& world, Object* actor, uint8_t type);
 void actor_refresh_destination_touches(World& world, Object* actor);
 void actor_refresh_destination_zone(World& world, Object* actor);
 // The volume of a pawn that has just been spawned, between PreBeginPlay and

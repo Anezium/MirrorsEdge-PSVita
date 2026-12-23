@@ -3050,9 +3050,9 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // (SetCollisionType); the cooked ops carry flags false/false with
         // CollisionType BlockAll/NoCollision, so the flags are only the legacy
         // (ObjInstanceVersion < class version) path. The op's own serialized
-        // CollisionType is never overwritten. This runtime has no physics
-        // components, so the actor's CollisionType and the flags derived by
-        // SetCollisionFromCollisionType are written; no untouch/reattach runs.
+        // CollisionType is never overwritten. SetCollisionType writes the
+        // flags of the CollisionComponent too, a mesh or a brush. An actor
+        // without one gets the flags alone; no untouch/reattach runs.
         uint8_t collision = kbyte(op, KCollisionType);
         const bool use_type = collision != 0;  // COLLIDE_CustomDefault -> legacy flags
         if (!use_type) {
@@ -3065,7 +3065,9 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (!t || !t->props || !t->cls) continue;
             const bool collided_before = kbool(t, KbCollideActors);
             if (uint8_t* a = kaddr(t, KCollisionType)) *a = collision;
-            if (use_type) {
+            if (use_type && set_collision_type(world_, t, collision)) {
+                // The actor and its component are up to date.
+            } else if (use_type) {
                 // SetCollisionFromCollisionType: NoCollision clears both flags,
                 // the Block* family sets both, the Touch* family only collides.
                 const bool block = collision == 2 || collision == 3 || collision == 6 ||

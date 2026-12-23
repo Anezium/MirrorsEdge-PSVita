@@ -566,72 +566,7 @@ void n_SetCollisionType(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     World& w = W(vm, f);
     if (!w.is_live(self)) return;
-    enum : uint8_t {
-        CustomDefault, NoCollision, BlockAll, BlockWeapons, TouchAll, TouchWeapons,
-        BlockAllButWeapons, TouchAllButWeapons, BlockWeaponsKickable
-    };
-    w.set_byte(self, "CollisionType", type);
-    w.set_byte(self, "ReplicatedCollisionType", type);
-    w.set_bool(self, "bNetDirty", true);
-    auto* component = get_obj_ref(w, self, "CollisionComponent");
-    if (!component) return;
-
-    if (type == CustomDefault) {
-        auto* defaults = self->cls->cdo;
-        for (const char* flag : {"bCollideActors", "bBlockActors"})
-            w.set_bool(self, flag, w.get_bool(defaults, flag));
-        if (auto* default_component = get_obj_ref(w, defaults, "CollisionComponent"))
-            for (const char* flag : {"CollideActors", "BlockActors", "BlockZeroExtent",
-                                     "BlockNonZeroExtent", "BlockRigidBody"})
-                w.set_bool(component, flag, w.get_bool(default_component, flag));
-    } else if (type == NoCollision) {
-        w.set_bool(self, "bCollideActors", false);
-        w.set_bool(self, "bBlockActors", false);
-        w.set_bool(component, "CollideActors", false);
-        w.set_bool(component, "BlockRigidBody", false);
-    } else if (type <= BlockWeaponsKickable) {
-        const bool block = type == BlockAll || type == BlockWeapons ||
-                           type == BlockAllButWeapons || type == BlockWeaponsKickable;
-        if (!block && w.get_bool(self, "bWorldGeometry")) {
-            // World geometry retains its existing block flags. Derive the
-            // displayed mode from those flags instead of enabling touches.
-            uint8_t current = CustomDefault;
-            const bool collides = w.get_bool(self, "bCollideActors");
-            if (!collides && !w.get_bool(component, "BlockRigidBody")) {
-                current = NoCollision;
-            } else if (collides && w.get_bool(component, "CollideActors") &&
-                       (!w.get_bool(self, "bBlockActors") || w.get_bool(component, "BlockActors"))) {
-                const bool zero = w.get_bool(component, "BlockZeroExtent");
-                const bool extent = w.get_bool(component, "BlockNonZeroExtent");
-                const bool blocks = w.get_bool(self, "bBlockActors");
-                if (zero && extent) current = blocks ? BlockAll : TouchAll;
-                else if (zero) {
-                    current = blocks ? BlockWeapons : TouchWeapons;
-                    if (blocks && w.get_bool(component, "BlockRigidBody") &&
-                        w.get_byte(component, "RBChannel") == 6) current = BlockWeaponsKickable;
-                } else if (extent) current = blocks ? BlockAllButWeapons : TouchAllButWeapons;
-            }
-            w.set_byte(self, "CollisionType", current);
-        } else {
-            const bool zero = type == BlockAll || type == BlockWeapons || type == TouchAll ||
-                              type == TouchWeapons || type == BlockWeaponsKickable;
-            const bool extent = type == BlockAll || type == TouchAll ||
-                                type == BlockAllButWeapons || type == TouchAllButWeapons;
-            w.set_bool(self, "bCollideActors", true);
-            w.set_bool(self, "bBlockActors", block);
-            w.set_bool(component, "CollideActors", true);
-            w.set_bool(component, "BlockActors", block);
-            w.set_bool(component, "BlockZeroExtent", zero);
-            w.set_bool(component, "BlockNonZeroExtent", extent);
-            w.set_bool(component, "BlockRigidBody",
-                       type == BlockAll || type == BlockAllButWeapons || type == BlockWeaponsKickable);
-            if (type == BlockWeaponsKickable) w.set_byte(component, "RBChannel", 6);  // RBCC_EffectPhysics
-        }
-    } else {
-        w.set_bool(self, "bCollideActors", false);
-    }
-    w.set_bool(self, "BlockRigidBody", w.get_bool(component, "BlockRigidBody"));
-    actor_refresh_collision_components(self);
+    if (!set_collision_type(w, self, type)) return;
     log_once(vm, "Engine.Actor.SetCollisionType",
              "collision flags update live; PhysX reattachment and immediate touch refresh are not modeled");
 }
