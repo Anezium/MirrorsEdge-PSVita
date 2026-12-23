@@ -3,8 +3,8 @@ title: No environment read, no idle timer and no list search in the tick
 kind: perf
 scope: engine
 status: host-proven
-commits: [c59f241a]
-files: [src/core/world.h, src/core/world.cpp, src/core/kismet.cpp, src/core/perf.h, src/vita/me_main.cpp, src/vita/scene_app.cpp]
+commits: [c59f241a, b681b997]
+files: [tools/me_route_cost.cpp, src/core/world.h, src/core/world.cpp, src/core/kismet.cpp, src/core/perf.h, src/vita/me_main.cpp, src/vita/scene_app.cpp]
 games: [Mirror's Edge, Alice]
 ---
 ## Problem
@@ -19,6 +19,7 @@ Three small costs that give nothing to the game: every native event read an envi
 
 - `host_trace` is read once, when the program starts.
 - `perf::phase_timers` is on when the frames are recorded. With `frames.off` the zones return at once, except the streaming one: the time budget of the streaming reads it. The boot log says `phase timers: on` or `off`.
+  On the host only, `root_clock` lets `tools/me_route_cost.cpp` count instructions in place of time (b681b997).
 - The actors already in the world are put in a set. Every change of the list counts one revision. When an event of an arriving actor spawns or destroys another one, the set is built again.
 
 ## Why it is safe
