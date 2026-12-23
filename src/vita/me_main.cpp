@@ -50,6 +50,7 @@
 #include "vita/frame_probe.h"
 #include "automation/device_record.h"
 #include "vita/scene_app.h"
+#include "core/test_switch.h"
 #include "vita/scene_file.h"
 
 extern "C" {
@@ -865,6 +866,14 @@ int main() {
     log("MEDG00001 boot v536/43");
 #if ME_TRIAL
     log("ME_TRIAL_ONLY_V1 trial installed=" ME_TRIAL_REVISION " current=" AMR_COLLISION_REVISION);
+#endif
+#ifdef AMR_TEST_SWITCHES
+    // One trial program shows every check red: this file holds the names of the faults to put back.
+    if (FILE* faults = std::fopen(AMR_VITA_DATA_ROOT "/test_switch.txt", "r")) {
+        for (char name[64]; std::fscanf(faults, "%63s", name) == 1;)
+            log(std::string("test switch: ") + name + (amr::test_switch::set(name) ? " on" : " unknown"));
+        std::fclose(faults);
+    }
 #endif
     // Written by tools/deploy/install.py: ties this log to a commit.
     if (FILE* receipt = std::fopen(AMR_VITA_DATA_ROOT "/build.receipt", "rb")) {

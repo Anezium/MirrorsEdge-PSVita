@@ -28,6 +28,7 @@
 #include <psp2/kernel/threadmgr.h>
 
 #include "core/gxm_swizzle.h"
+#include "core/test_switch.h"
 #include "core/texture.h"
 #include "core/thread_layout.h"
 
@@ -1884,7 +1885,11 @@ bool Renderer::bind_levels(const SceneData& scene, const std::vector<unsigned>& 
         if (t.flags & 2) sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
     }
     stats_.textures = int(textures_.size());
-    return bind_scene_textures(scene, scene.textures, slots);
+    if (!bind_scene_textures(scene, scene.textures, slots)) return false;
+#ifdef AMR_TEST_SWITCHES
+    if (test_switch::streamed_zone_without_looks) tables_.lose_looks();
+#endif
+    return true;
 }
 #endif
 
@@ -3507,7 +3512,11 @@ void Renderer::draw_upscale_quad() {
     }
     unsigned scene_unit = fragment_post_ ? post_texture_unit_ : texture_unit_, table_unit = post_lut_unit_;
 #ifdef ME_VITA
-    if (fade_.fs && screen_fade_.amount > 0.f) {
+    bool fades = fade_.fs && screen_fade_.amount > 0.f;
+#ifdef AMR_TEST_SWITCHES
+    fades = fades && !test_switch::fade_not_drawn;
+#endif
+    if (fades) {
         scene_unit = fade_.scene;
         table_unit = fade_.table;
         sceGxmSetFragmentProgram(context_, fade_.fs);

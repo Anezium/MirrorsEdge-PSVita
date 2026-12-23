@@ -4,7 +4,7 @@ kind: format
 scope: engine
 status: host-proven
 commits: []
-files: [src/automation/device_record.h, src/core/engine_events.h, src/core/matinee.cpp, src/core/audio_runtime.h, src/core/audio_runtime.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/device_check.py, tools/me_auto_player.cpp, tests/unit/test_device_record.cpp]
+files: [src/automation/device_record.h, src/core/engine_events.h, src/core/test_switch.h, src/core/matinee.cpp, src/core/audio_runtime.h, src/core/audio_runtime.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/device_check.py, tools/me_auto_player.cpp, tests/unit/test_device_record.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -39,7 +39,7 @@ On the host, Flight with the seed 1. Red with the fault and green without it, fo
 | Cell | Red | Green |
 |---|---|---|
 | White after two planned deaths, at the start of the chapter, after the skip in the Office | `ME_WHITE_FADES_OFF=1`: `cover-absent`, 0.00 of the colour, four times | same program: white for 0.03, 0.03, 0.30 and 1.10 s |
-| Voices of the policemen in the Office | this head: `voice-silent` | with `me/police-voices` merged: 3 voices |
+| Voices of the policemen in the Office, with `me/police-voices` merged | `silent_voices`: `voice-silent` | same program: 3 voices |
 
 - At this head the voices are red without any fault: the branch that makes the policemen speak is not in yet. Nothing else is
   red in these three replays.
@@ -56,4 +56,6 @@ None: this is a check.
 ## Limits and reuse
 - The cost of reading 144 pixels on the console is written at the end of each record (`longest_read_us`).
 - A fade that is shown for one frame is caught, because every frame of the window is read.
+- `ME_TEST_SWITCH` on the host, or the names in `test_switch.txt` beside a trial program built with `AMR_TEST_SWITCHES`,
+  put a fault back to see its cell red: `fade_not_drawn`, `silent_voices`, `streamed_zone_without_looks`.
 - For another game: call `engine_event` where its engine does the thing to check, and write its own list.

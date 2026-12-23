@@ -32,6 +32,7 @@
 #include "particle_source.h"
 #include "player.h"
 #include "props.h"
+#include "test_switch.h"
 #include "world.h"
 #include "../third_party/stb_vorbis_amr.h"
 
@@ -2569,6 +2570,10 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     const bool allow_spatialization = !score && location &&
                                       (!component || obj_bool(component, "bAllowSpatialization", true));
     audio_plan_allow_spatialization(&plan, allow_spatialization);
+#ifdef AMR_TEST_SWITCHES
+    if (test_switch::silent_voices && entry->info.category == "dialogue")
+        for (auto& leaf : plan.leaves) leaf.volume = 0.f;
+#endif
     if (options_.level_trace)
         trace_line(std::string("level policy cue=") + cue_label(cue) + " allow_spatial=" +
             (allow_spatialization ? "1" : "0") + " source_rule=" +
