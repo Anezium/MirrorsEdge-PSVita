@@ -10,6 +10,8 @@
 #include "me_ladder.h"
 
 namespace amr {
+// A/B control: a ledge search casts for free room before it casts at the wall.
+extern bool ledge_order_slow;
 class MeWorld;
 class Vm;
 class World;
