@@ -1,4 +1,5 @@
 #include "core/native_thread.h"
+#include "core/thread_layout.h"
 #include "vita/gpu_timing.h"
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/processmgr.h>
@@ -12,8 +13,7 @@ bool GpuTiming::init() {
     wake_ = sceKernelCreateSema("amr_gpu_wake", 0, 0, 1, nullptr);
     done_ = sceKernelCreateSema("amr_gpu_done", 0, 0, 1, nullptr);
     if (wake_ < 0 || done_ < 0) { shutdown(); return false; }
-    thread_ = sceKernelCreateThread("amr_gpu_time", entry, 0x10000100, 16 * 1024,
-                                    0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+    thread_ = create_thread(ThreadRole::GpuTime, entry, 16 * 1024);
     if (thread_ < 0) { shutdown(); return false; }
     auto self = this;
     if (sceKernelStartThread(thread_, sizeof self, &self) < 0) {

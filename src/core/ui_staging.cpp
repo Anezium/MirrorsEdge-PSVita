@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "native_thread.h"
+#include "thread_layout.h"
 
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
@@ -57,8 +58,7 @@ struct UiStaging::Worker {
 #ifdef __vita__
         wake = sceKernelCreateSema("amr_ui_io", 0, 0, 1, nullptr);
         if (wake < 0) throw std::runtime_error("UI I/O semaphore unavailable");
-        thread = sceKernelCreateThread("amr_ui_io", entry, 0x10000110, 64 * 1024, 0,
-                                       SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+        thread = create_thread(ThreadRole::UiRead, entry, 64 * 1024);
         auto self = this;
         if (thread < 0 || sceKernelStartThread(thread, sizeof self, &self) < 0) {
             if (thread >= 0) sceKernelDeleteThread(thread);

@@ -1,5 +1,6 @@
 #include "vita/scene_texture_stream.h"
 #include "core/native_thread.h"
+#include "core/thread_layout.h"
 #include "vita/texture_pack.h"
 
 #include <algorithm>
@@ -34,8 +35,7 @@ bool SceneTextureStream::start(const std::string& path) {
     stored_ = src.stored;
     buffer_ = sceKernelAllocMemBlock("me_zone_textures", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, size, nullptr);
     if (buffer_ >= 0 && sceKernelGetMemBlockBase(buffer_, &data_) >= 0) {
-        thread_ = sceKernelCreateThread("me_prefetch", entry, 0x10000110, 32 * 1024,
-                                        0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+        thread_ = create_thread(ThreadRole::TextureRead, entry, 32 * 1024);
         if (thread_ >= 0) {
             auto* self = this;
             if (sceKernelStartThread(thread_, sizeof self, &self) >= 0) return true;

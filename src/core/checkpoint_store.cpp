@@ -1,3 +1,4 @@
+#include "thread_layout.h"
 #include "checkpoint_store.h"
 #include "core/vita_paths.h"
 
@@ -445,8 +446,7 @@ struct CheckpointStore::Worker {
 #ifdef __vita__
         wake = sceKernelCreateSema("amr_save", 0, 0, 1, nullptr);
         if (wake < 0) malformed("checkpoint I/O semaphore unavailable");
-        thread = sceKernelCreateThread("amr_save", entry, 0x10000110, 64 * 1024, 0,
-                                      SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+        thread = create_thread(ThreadRole::Save, entry, 64 * 1024);
         auto self = this;
         if (thread < 0 || sceKernelStartThread(thread, sizeof self, &self) < 0) {
             if (thread >= 0) sceKernelDeleteThread(thread);

@@ -46,10 +46,10 @@ struct FramePipeline::Impl {
 #else
     std::thread thread;
 #endif
-    Impl() {
+    explicit Impl(ThreadRole role) {
+        (void)role;
 #ifdef __vita__
-        thread = sceKernelCreateThread("amr_render", entry, 0x10000100,
-            256 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+        thread = create_thread(role, entry, 256 * 1024);
         if (thread < 0) throw std::runtime_error("pipeline thread unavailable");
         auto self = this;
         if (sceKernelStartThread(thread, sizeof self, &self) < 0) {
@@ -90,7 +90,7 @@ struct FramePipeline::Impl {
 #endif
     }
 };
-FramePipeline::FramePipeline(bool enabled) { if (enabled) impl_.reset(new Impl); }
+FramePipeline::FramePipeline(bool enabled, ThreadRole role) { if (enabled) impl_.reset(new Impl(role)); }
 FramePipeline::~FramePipeline() = default;
 void FramePipeline::wait() { if (impl_) impl_->wait(); }
 bool FramePipeline::busy() const {

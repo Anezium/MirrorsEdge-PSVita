@@ -1,4 +1,5 @@
 #include "core/native_thread.h"
+#include "core/thread_layout.h"
 // PS Vita audio output (audio_out.h). sceAudioOut is only linked in the Vita
 // build; the host never compiles this file.
 #include "vita/audio_out.h"
@@ -20,7 +21,6 @@ namespace {
 
 constexpr int kGrain = kAudioOutputGrainFrames;           // frames per sceAudioOutOutput call
 constexpr size_t kRingFrames = kAudioOutputRingFrames;  // stereo frames, 341 ms at 48 kHz
-constexpr int kThreadPriority = 0x40;
 constexpr int kThreadStack = 0x4000;
 constexpr unsigned kEmptyWaitUs = 2000;
 
@@ -200,8 +200,7 @@ bool audio_out_open(int rate, void (*log)(const char*), bool test_tone, bool thr
     g_port.store(port, std::memory_order_relaxed);
     g_last_port.store(port, std::memory_order_relaxed);
     g_running.store(true, std::memory_order_release);
-    g_thread = sceKernelCreateThread("amr_audio_out", drain_thread, kThreadPriority, kThreadStack,
-                                     0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+    g_thread = create_thread(ThreadRole::AudioOut, drain_thread, kThreadStack);
     if (g_thread < 0) {
         g_open_error.store(int(g_thread), std::memory_order_relaxed);
         g_running.store(false, std::memory_order_release);

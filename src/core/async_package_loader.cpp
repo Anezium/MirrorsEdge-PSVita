@@ -1,4 +1,5 @@
 #include "core/native_thread.h"
+#include "core/thread_layout.h"
 #include "async_package_loader.h"
 #include "package_load_context.h"
 #include "level_collision.h"
@@ -84,8 +85,7 @@ struct AsyncPackageLoader::Impl {
 #ifdef __vita__
         // Default160 +16 =176, within the supported user range 64..191. On any core:
         // level_display and the draw threads leave little of core 2 during play.
-        thread = sceKernelCreateThread("amr_package", entry, 0x10000110, 256*1024,
-                                       0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+        thread = create_thread(ThreadRole::PackageRead, entry, 256*1024);
         if (thread < 0) throw std::runtime_error("package loader create rc " + std::to_string(int(thread)));
         auto self = this;
         if (sceKernelStartThread(thread, sizeof self, &self) < 0) {

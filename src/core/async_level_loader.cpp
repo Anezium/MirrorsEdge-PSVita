@@ -1,4 +1,5 @@
 #include "core/native_thread.h"
+#include "core/thread_layout.h"
 #include "async_level_loader.h"
 #include "cache_hash.h"
 #include "collision_instanced.h"
@@ -191,8 +192,7 @@ public:
 #ifdef __vita__
         // Same user core and low priority as the ALC loader. There is no
         // dependency on the reserved fourth core or the render owner.
-        thread_ = sceKernelCreateThread("amr_source_sha", entry, 0x10000110, 64*1024,
-                                         0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+        thread_ = create_thread(ThreadRole::SourceHash, entry, 64*1024);
         if (thread_ < 0) throw std::runtime_error("collision hash thread unavailable");
         auto* self = this;
         count_.store(stop, std::memory_order_relaxed); // non-empty until TLS handshake
@@ -308,7 +308,7 @@ struct AsyncLevelLoader::Impl {
         // core; no dependency on the reserved fourth core. Skin lanes may contend.
         // User priorities are 64..191: default (160) + 0x20 = 192 is rejected on
         // hardware (DS kit, 2026-11-16 03:16), so stay at default + 0x10 (176).
-        thread=sceKernelCreateThread("amr_loader",entry,0x10000110,256*1024,0,SCE_KERNEL_CPU_MASK_USER_2,nullptr);
+        thread=create_thread(ThreadRole::LevelRead,entry,256*1024);
         if(thread<0)throw std::runtime_error("loader thread unavailable: sceKernelCreateThread rc "+std::to_string(int(thread)));
         auto self=this;
         if(sceKernelStartThread(thread,sizeof self,&self)<0){sceKernelDeleteThread(thread);throw std::runtime_error("loader thread start");}

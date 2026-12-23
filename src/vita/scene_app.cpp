@@ -19,6 +19,7 @@
 #ifdef ME_VITA
 #include <psp2/kernel/sysmem.h>
 #include "vita/me_level_display.h"
+#include "core/thread_layout.h"
 #include "core/me_world.h"
 #include "core/perf.h"
 #include "vita/frame_pipeline.h"
@@ -908,6 +909,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                              (unsigned long long)sound.shortage_grains, (unsigned long long)sound.reprime_grains,
                              (unsigned long long)sound.frames_dropped, (unsigned long long)sound.frames_queued,
                              options.me_audio->take_lowest_queue());
+                if (log_audio) report_threads([&](const char* line) { snapshot_log("%s", line); });
             }
             hud_stream.stage(*hud);
             tick_us += simulated - tick;
@@ -1216,6 +1218,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  mix ? mix->mixer().stats().voice_steals : 0, mix ? mix->stats().errors : 0,
                  (unsigned long long)audio.extra_frames, options.me_audio->take_lowest_queue(),
                  (unsigned long long)audio.low_mixes, audio.mix_low_error);
+        report_threads([&](const char* line) { log_line(log, "%s", line); });
     }
     for (size_t i = 0; options.me_replay && i < size_t(frames); ++i) {
         const auto* record = probe.at(probe_first + i);

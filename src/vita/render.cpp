@@ -25,9 +25,11 @@
 #include <psp2/display.h>
 #include <psp2/io/dirent.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 
 #include "core/gxm_swizzle.h"
 #include "core/texture.h"
+#include "core/thread_layout.h"
 
 namespace amr {
 namespace vita {
@@ -72,6 +74,10 @@ struct DisplayData {
 
 void display_callback(const void* callback_data) {
     const DisplayData* data = static_cast<const DisplayData*>(callback_data);
+    // GXM owns this thread and starts it on a core of its choice.
+    static int placed = 0;
+    const int self = sceKernelGetThreadId();
+    if (placed != self) { placed = self; adopt_thread(ThreadRole::Display); }
     SceDisplayFrameBuf framebuffer{};
     framebuffer.size = sizeof framebuffer;
     framebuffer.base = data->address;

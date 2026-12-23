@@ -85,6 +85,7 @@ set(AMR_CORE_SOURCES
   src/core/natives_anim.cpp
   src/core/audio_data.cpp
   src/core/audio_runtime.cpp
+  src/core/thread_layout.cpp
   src/core/audio_prefetch.cpp
   src/core/natives_audio.cpp
   src/core/ui_runtime.cpp
@@ -982,7 +983,7 @@ endif()
 
 if(NOT AMR_VITA)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_async_package_loader.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_native_thread.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_native_thread.cpp tests/unit/test_thread_layout.cpp)
 endif()
 
 # DY activation bundles: portable LZ4 package blocks and zstd-3 ALC1 blocks.

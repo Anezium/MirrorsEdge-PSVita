@@ -1,6 +1,7 @@
 #include <exception>
 #include <system_error>
 #include "core/native_thread.h"
+#include "core/thread_layout.h"
 #include "vita/skin_workers.h"
 #include <algorithm>
 #include <atomic>
@@ -147,10 +148,7 @@ struct SkinWorkers::Impl {
             Worker& w = workers[i]; w.pool = this; w.index = i + 1;
             if (!w.wake.valid() || !w.done.valid()) break;
 #ifdef __vita__
-            // Let the scheduler use all three user cores. The main/audio threads
-            // retain their existing affinity; no system-reserved core is used.
-            w.thread = sceKernelCreateThread("amr_skin", Worker::entry, 0x10000100,
-                                            64 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+            w.thread = create_thread(ThreadRole::Skin, Worker::entry, 64 * 1024);
             if (w.thread < 0) break;
             Worker* arg = &w;
             if (sceKernelStartThread(w.thread, sizeof arg, &arg) < 0) {

@@ -8,6 +8,7 @@
 #include <stdexcept>
 #ifdef __vita__
 #include "core/native_thread.h"
+#include "core/thread_layout.h"
 #include <psp2/kernel/threadmgr.h>
 #endif
 
@@ -341,8 +342,7 @@ bool Resident::start(unsigned i, std::string& why, LevelStreamGate::Ticket reque
     done_.store(false);
     ++reads_;
 #ifdef __vita__
-    worker_ = sceKernelCreateThread("level_display", entry, 0x10000110, 128*1024,
-                                    0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+    worker_ = create_thread(ThreadRole::LevelDisplay, entry, 128*1024);
     auto* self = this;
     if (worker_ >= 0 && sceKernelStartThread(worker_, sizeof self, &self) >= 0) return true;
     if (worker_ >= 0) sceKernelDeleteThread(worker_);

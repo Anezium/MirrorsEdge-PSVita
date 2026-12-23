@@ -1,6 +1,7 @@
 // Single render owner, at most one frame in flight. The caller prepares the
 // next snapshot only after wait(); gameplay may run while submit() is busy.
 #pragma once
+#include "core/thread_layout.h"
 #include <functional>
 #include <memory>
 #include <optional>
@@ -9,7 +10,7 @@
 namespace amr { namespace vita {
 class FramePipeline {
 public:
-    explicit FramePipeline(bool enabled);
+    explicit FramePipeline(bool enabled, ThreadRole role = ThreadRole::Render);
     ~FramePipeline();
     FramePipeline(const FramePipeline&) = delete;
     FramePipeline& operator=(const FramePipeline&) = delete;

@@ -13,6 +13,7 @@
 
 #ifdef __vita__
 #include "native_thread.h"
+#include "thread_layout.h"
 #include <psp2/kernel/cpu.h>
 #include <psp2/kernel/threadmgr.h>
 #else
@@ -162,8 +163,7 @@ struct AudioPrefetch::Impl {
         return 0;
     }
     bool launch() {
-        thread = sceKernelCreateThread("amr_ima_read", entry, 0x10000110, 64 * 1024, 0,
-                                       SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+        thread = create_thread(ThreadRole::SoundRead, entry, 64 * 1024);
         if (thread < 0) return false;
         auto* self = this;
         if (sceKernelStartThread(thread, sizeof self, &self) >= 0) return true;

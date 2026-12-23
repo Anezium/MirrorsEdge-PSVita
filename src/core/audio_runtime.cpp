@@ -37,6 +37,7 @@
 
 #ifdef __vita__
 #include "native_thread.h"
+#include "thread_layout.h"
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/cpu.h>
 #else
@@ -535,8 +536,7 @@ VorbisPrefetch::VorbisPrefetch(void* stream, int channels, size_t block_frames, 
     // the decoder only has to stay ahead of the mixer, which needs about one
     // block per three ticks.
     VorbisPrefetch* self = this;
-    thread_ = sceKernelCreateThread("amr_vorbis_dec", entry, 0x60, 0x10000, 0,
-                                    SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+    thread_ = create_thread(ThreadRole::VorbisDecode, entry, 0x10000);
     if (thread_ >= 0) {
         started_ = sceKernelStartThread(thread_, sizeof(self), &self) == 0;
         if (!started_) {
@@ -733,14 +733,8 @@ struct AudioMixer::Output {
     bool start() {
         if (!sync.ok()) return false;
 #ifdef __vita__
-        // Keep the worker off the core that launched it. The scheduler can use
-        // either remaining user core, below the audio drain in priority.
-        const int core = sceKernelGetCpuId();
-        int affinity = SCE_KERNEL_CPU_MASK_USER_ALL;
-        if (core >= 0 && core <= 2) affinity &= ~(SCE_KERNEL_CPU_MASK_USER_0 << core);
         Output* context = this;
-        thread = sceKernelCreateThread("amr_audio_mix", entry, 0x58, 0x10000, 0,
-                                       affinity, nullptr);
+        thread = create_thread(ThreadRole::AudioMix, entry, 0x10000);
         if (thread < 0) return false;
         if (sceKernelStartThread(thread, sizeof(context), &context) < 0) {
             sceKernelDeleteThread(thread);

@@ -30,6 +30,7 @@
 #include "core/me_sp01.h"
 #include "core/me_world.h"
 #include "core/scene_binding.h"
+#include "core/thread_layout.h"
 #include "core/vita_paths.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_hud_gxm.h"
@@ -70,7 +71,7 @@ struct Experiments {
     bool edge_evade;
     bool scene_blocks;
     bool gc_full, gc_check;
-    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, audio_low, full_meshes;
+    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, audio_low, full_meshes, cores;
 } experiments{};
 
 // Request the maximum application clocks. ScePower rejects a 222 MHz GPU
@@ -348,7 +349,7 @@ struct GeometryRead {
             scene_only = false;
             worker->submit([this, fallback] { prepared = geometry.finish_lods(error, fallback); });
         } else {
-            worker = std::make_unique<amr::vita::FramePipeline>(true);
+            worker = std::make_unique<amr::vita::FramePipeline>(true, amr::ThreadRole::GeometryRead);
             scene_only = !whole;
             worker->submit([this, path, whole, fallback] {
                 prepared = whole ? geometry.prepare(path, error, fallback)
@@ -451,7 +452,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     session.characters().skin_layout(experiments.split_skin ? amr::vita::SkinLayout::Split
                                                             : amr::vita::SkinLayout::Lines);
     session.characters().full_meshes(experiments.full_meshes);
-    session.audio().mix_below_skin(experiments.audio_low);
+    session.audio().mix_below_skin(experiments.audio_low || amr::threads_pinned());
     report(file, "Starting " + spec.persistent + "/" + spec.default_checkpoint);
     const auto start = sceKernelGetProcessTimeWide();
     GeometryRead initial, next;
@@ -791,7 +792,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
             report(file, "SP00 prepare failed: " + why);
             return false;
         }
-        audio.mix_below_skin(experiments.audio_low);
+        audio.mix_below_skin(experiments.audio_low || amr::threads_pinned());
         if (!audio.bind()) {
             auto* mix = amr::audio_instance(*runtime.vm);
             report(file, "SP00 audio bind failed: " + (mix ? mix->error() : std::string("missing mixer")));
@@ -926,11 +927,23 @@ int main() {
         experiments.serial_list = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_list.flag", &mode_stat) == 0;
         experiments.audio_low = sceIoGetstat(AMR_VITA_DATA_ROOT "/audio_low.flag", &mode_stat) == 0;
         experiments.full_meshes = sceIoGetstat(AMR_VITA_DATA_ROOT "/full_meshes.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d path_slow=%d teleport_full=%d fall_frame=%d edge_evade=%d scene_blocks=%d gc_full=%d gc_check=%d split_skin=%d serial_list=%d audio_low=%d full_meshes=%d\n",
+        experiments.cores = sceIoGetstat(AMR_VITA_DATA_ROOT "/cores.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d path_slow=%d teleport_full=%d fall_frame=%d edge_evade=%d scene_blocks=%d gc_full=%d gc_check=%d split_skin=%d serial_list=%d audio_low=%d full_meshes=%d cores=%d\n",
                      experiments.tick_all, experiments.skin_copy, experiments.prop_full,
                      experiments.serial_lanes, experiments.snapshot_serial, experiments.path_slow, experiments.teleport_full,
                      experiments.fall_frame, experiments.edge_evade, experiments.scene_blocks, experiments.gc_full,
-                     experiments.gc_check, experiments.split_skin, experiments.serial_list, experiments.audio_low, experiments.full_meshes);
+                     experiments.gc_check, experiments.split_skin, experiments.serial_list, experiments.audio_low, experiments.full_meshes,
+                     experiments.cores);
+        // Before the first thread starts: each one takes its place when it is created.
+        const int pin_rc = experiments.cores ? amr::pin_threads() : 0;
+        if (!amr::threads_pinned()) amr::adopt_thread(amr::ThreadRole::Game);
+        std::fprintf(file, "ME threads: %s rc=%x core=%d\n", amr::threads_pinned() ? "pinned" : "open",
+                     unsigned(pin_rc), sceKernelGetCpuId());
+        for (const auto& row : amr::thread_table) {
+            const auto place = amr::thread_place(row.role);
+            std::fprintf(file, "ME thread place: %-14s cores=%x priority=%x\n", row.name,
+                         unsigned(place.cores) >> 16, unsigned(place.priority));
+        }
         std::fflush(file);
         if (sceIoGetstat(AMR_VITA_DATA_ROOT "/quality30.flag", &mode_stat) == 0) {
             profile.perf_mode = amr::MePerfMode::Quality30;

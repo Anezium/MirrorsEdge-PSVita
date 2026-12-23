@@ -1,4 +1,5 @@
 #include "core/native_thread.h"
+#include "core/thread_layout.h"
 #include "core/vita_paths.h"
 #include "core/native_probe.h"
 #include "core/async_package_loader.h"
@@ -192,8 +193,7 @@ int loader_tls_entry(SceSize, void* arg) {
 bool check_loader_tls() {
     loader_tls_token = 0x4f574e52;
     struct Ops {
-        int create() { return sceKernelCreateThread("amr_tls_check", loader_tls_entry,
-            0x10000110, 64*1024, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr); }
+        int create() { return amr::create_thread(amr::ThreadRole::TlsCheck, loader_tls_entry, 64*1024); }
         int start(int thread, LoaderTlsProbe** pointer) {
             return sceKernelStartThread(thread, sizeof *pointer, pointer);
         }
