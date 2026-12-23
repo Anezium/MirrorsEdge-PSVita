@@ -555,7 +555,7 @@ void collect_nodes(AnimCache& c, Object* root, std::vector<Object*>* out) {
     if (!check) return;
     std::vector<Object*> expected;
     collect_nodes_by_name(c, root, &expected);
-    std::fprintf(stderr, "ME_CHECK_NODES nodes=%zu same=%d\n", out->size(), int(*out == expected));
+    std::fprintf(stderr, "ME_CHECK_NODES nodes=%u same=%d\n", unsigned(out->size()), int(*out == expected));
     if (*out != expected) std::abort();
 #endif
 }
