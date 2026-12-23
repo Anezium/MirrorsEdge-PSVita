@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 110)
+## Optimisations (`perf`, 111)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -43,6 +43,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Check cooked files against samples of the source, not the whole source](perf-sampled-source-identity.md) | engine | host-proven | At boot the console hashed 328,815,694 bytes of packages, only to prove that the collision files were cooked from them. |
 | [Clear references to a leaving zone from a list of holders](perf-departure-holders.md) | engine | host-proven | On the console the unload before the arrival in E3 stops the game thread for 802 ms, 717 ms of them in the collection (686 ms in the linker). |
 | [Clip static collision leaves to each short trace window](perf-trace-window-leaves.md) | engine | host-proven | A short movement probe can repeatedly walk a large building mesh even when only one wall is near the pawn. |
+| [Collect destroyed actors from a note, not from a search](perf-collect-note.md) | engine | host-proven | The [collection of destroyed actors](rule-collect-destroyed-actors.md) runs after each level that leaves. |
 | [Compare a stationary mover by contiguous property blocks](perf-mover-pose-blocks.md) | engine | host-proven | Most walking probes see the same door placement as the last sweep. |
 | [Compiler options that keep every bit of the game](perf-compiler-options.md) | engine | vita-measured | The slow frames wait for a tick spread over thousands of small functions, with no single one to repair. |
 | [Compose physics bones on demand for projectile traces](perf-projectile-pose.md) | engine | host-proven | On move30, 64 of 920 frames spent over 8 ms more in script on both wave 7 runs. |
