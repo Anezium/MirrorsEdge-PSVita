@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [bf0bd670]
-files: [src/vita/scene_materials.h, src/vita/render.cpp, src/vita/render.h, src/vita/scene_app.cpp, src/vita/level_resident.cpp, src/vita/me_scene_material.h]
+files: [tools/scene_chunk_cook.h, src/vita/scene_materials.h, src/vita/render.cpp, src/vita/render.h, src/vita/scene_app.cpp, src/vita/level_resident.cpp, src/vita/me_scene_material.h]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -30,7 +30,11 @@ A fifth fault is hidden behind the first. A look names the slot of its material,
 scene of its own level. `Resident::assemble` puts the levels one after the other and moved every index except
 that one, so a look could belong to the wrong material.
 
+A sixth one is in the cook. `Extract::append` copies the materials that a draw names, and no draw names a look, so
+the level pack had none: the buttons of the lifts could not turn red or light up.
+
 ## Change
+- `Extract::append` takes the looks along with their material, under its new slot. This needs a new level pack.
 - `SceneMaterials` owns the materials and their looks. `reset()` is the only way to replace them.
 - `Renderer::use_materials` calls it, checks the vertex light program and makes the shaders. Both paths call it.
 - `begin_levels` makes the haze and beam shaders while the game loads, so a level never reads them in play.
@@ -42,8 +46,8 @@ A whole zone runs the same steps in the same order. Only names change in `assemb
 
 ## Proof
 Unit tests `me_scene_materials_replaced_by_a_level_are_all_shown`,
-`me_material_states_refuse_a_look_of_another_material`, and `level_resident_flight_three_runs_and_continue`
-on the real pack: each look names its own material at every publication.
+`me_material_states_refuse_a_look_of_another_material`, `scene_chunk_keeps_the_looks_of_a_material`, and `level_resident_flight_three_runs_and_continue`
+on the real pack: each look names its own material at every publication, and the lift buttons are there.
 
 The renderer counts the visible draws without a material, and those whose material names an image that is not
 in memory. The boot log gets one `scene_materials zone=` line per publication and one `LACK` line for the first
