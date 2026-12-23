@@ -1,0 +1,74 @@
+---
+title: Tick only the actors that have work, wake the others from the store
+kind: perf
+scope: engine-in-game-file
+status: host-proven
+commits: [5051a901]
+files: [src/core/world.cpp, src/core/world.h, src/core/vm.cpp, src/core/objects.h]
+games: [Mirror's Edge]
+---
+## Problem
+
+About 540 actors of a level are not static. Each tick asked every one of them if it had work. In the Office fight 506 of them had none: an empty `Tick` event, no state code, no timer, no `LifeSpan`.
+
+## Cause
+
+The question reads five places far apart: the header, the properties, the class, the state frame and the `Tick` function. That was 4,804 distinct cache lines per tick for the world phase, and the console waits 290 ns for a line that is in no cache.
+
+## Change
+
+An actor found without work goes to sleep: its bit in `tick_awake_` is cleared and `kAsleep` is set in its header. The walk goes over the bits, in the order of the list.
+
+Every store that can give it work wakes it:
+
+| Work | Where it wakes |
+| --- | --- |
+| `LifeSpan` | script assignment, `out` parameter, native that takes a reference, `set_float`, a float track of Matinee |
+| a timer | `World::set_timer`, the only place that adds a row |
+| state code | `Vm::state_of`, which every caller needs to give an actor code to run |
+
+All of them call `World::wake`. An actor that joins or leaves the list changes the list at its place. It no longer builds the list again.
+
+A read of the state (`IsInState`, `GetStateName`) no longer creates a state frame.
+
+`awake_slow.flag` (`ME_AWAKE_SLOW` on the host) turns it off.
+
+## Why it is safe
+
+The order does not change: the bits follow the list, and the list follows `World::actors()`. An actor woken by one that ticks before it still ticks in the same tick, and one woken by a later actor ticks in the next, as the full walk did.
+
+A checkpoint puts the fields back without a store that anyone sees, so it wakes all the actors. So do a level that arrives or leaves and a store into `bStatic`.
+
+The controller of the player, projectiles and all classes with native work never sleep.
+
+## Proof
+
+`ME_CHECK_AWAKE=1` asks the full question of every sleeping actor at its place in each tick.
+
+| Route | Seed | Asleep | Visited | Woken | With work while asleep |
+| --- | --- | --- | --- | --- | --- |
+| Flight | 1 | 9,141,546 | 635,626 | 830 | 0 |
+| Flight | 2 | 9,108,072 | 634,570 | 825 | 0 |
+| Flight | 3 | 9,079,374 | 632,363 | 849 | 0 |
+| Deaths | 1 | 5,119,331 | 322,249 | 208 | 0 |
+
+The place, rotation and speed of every actor are the same on every tick with the switch on and off (`route_cost.py same`), and so is the hash of each tick: Flight seeds 1 to 3 and the death route.
+
+The unit case `world_sleeping_actor_wakes_with_every_store` compares the two walks. One actor gives work to an earlier and to a later one, and one actor destroys a sleeping and a waking one that still have to come. It fails without the wake in the script assignment, in `set_timer`, in `set_float` or in `state_of`.
+
+## Gain
+
+Host: MEASURED, Flight seed 1. The cache model covers frames 7,900 to 9,100 (Office fight), average per tick.
+
+| World phase | Before | After |
+| --- | --- | --- |
+| Distinct cache lines | 4,804 | 723 |
+| Accesses | 94,953 | 7,875 |
+
+Instructions of the tick, two pairs of runs: Office fight median -301 and -307 k, whole route median -260 and -261 k. Two identical runs differ by 2 to 5 k in the median. The mean of the fight moves by up to 41 k between identical runs, so read the median.
+
+Vita: not measured. COMPUTED: 4,081 lines at 290 ns are 1.2 ms of waits per tick. The fit on instructions alone gives 1.3 ms. The two overlap, so do not add them.
+
+## Limits and reuse
+
+Only with the filtered tick list, so only in Mirror's Edge. Native code that writes `LifeSpan` through a raw pointer or adds a row to `Timers` itself must call `World::wake`. The check finds a place that forgets it.

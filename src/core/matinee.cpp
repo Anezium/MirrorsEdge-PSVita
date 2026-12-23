@@ -43,9 +43,9 @@ namespace {
 // ME_CHECK_BASE_LIST=1: each reader also builds the index from all the actors and compares, order included.
 struct BaseCheck {
     const bool on = std::getenv("ME_CHECK_BASE_LIST") != nullptr;
-    size_t reads = 0, moves = 0, rebuilds = 0, wrong = 0;
+    unsigned long long reads = 0, moves = 0, rebuilds = 0, wrong = 0;
     ~BaseCheck() {
-        if (on) std::printf("ME_CHECK_BASE_LIST reads=%zu moves=%zu rebuilds=%zu wrong=%zu\n", reads, moves, rebuilds, wrong);
+        if (on) std::printf("ME_CHECK_BASE_LIST reads=%llu moves=%llu rebuilds=%llu wrong=%llu\n", reads, moves, rebuilds, wrong);
     }
 } base_check;
 #endif
@@ -1987,6 +1987,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             const float v = eval_curve(m.pos, time, float_at(ti->track, m.curve_tension));
             if (ti->prop->pk == PropKind::Float) {
                 std::memcpy(actor->props + ti->prop->offset, &v, 4);
+                world_.note_float_store(ti->prop, actor);
             } else if (ti->prop->pk == PropKind::Byte) {
                 actor->props[ti->prop->offset] = uint8_t(std::lround(double(v)));
             } else if (ti->prop->pk == PropKind::Int) {

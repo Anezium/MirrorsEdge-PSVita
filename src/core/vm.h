@@ -302,6 +302,7 @@ public:
 
     double now = 0.0;  // game time in seconds, advanced by the host loop
     World* world = nullptr;  // set by World's constructor; engine natives need it
+    const Property* wake_prop = nullptr;  // Actor.LifeSpan: a store into it goes to World::wake
     MeNativeState* me_state = nullptr;  // owned by the active PC session only
 
 private:

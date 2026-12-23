@@ -538,17 +538,18 @@ NATIVE(IsInState) {
     Name n = vm.get_name(f);
     bool test_stack = vm.get_bool(f);
     vm.finish(f);
-    StateFrame& sf = vm.state_of(self);
-    if (test_stack)
-        for (const PushedState& e : sf.stack)
+    const StateFrame* sf = vm.current_state_frame(self);
+    if (sf && test_stack)
+        for (const PushedState& e : sf->stack)
             if (e.state && e.state->name == n) { R_BOOL(true); return; }
     bool in = false;
-    for (Struct* s = sf.state; s && !in; s = s->super) in = s->name == n;
+    for (Struct* s = sf ? sf->state : nullptr; s && !in; s = s->super) in = s->name == n;
     R_BOOL(in);
 }
 NATIVE(GetStateName) {
     vm.finish(f);
-    State* s = vm.state_of(self).state;
+    const StateFrame* sf = vm.current_state_frame(self);
+    const State* s = sf ? sf->state : nullptr;
     if (r) put_name(r, s ? s->name : Name{});
 }
 NATIVE(Enable) {
