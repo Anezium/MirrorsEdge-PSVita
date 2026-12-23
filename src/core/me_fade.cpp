@@ -84,6 +84,7 @@ void me_give_fade_effect(World& w, Vm& vm, Object* local_player) {
     if (effects.num != 1) throw VmError{"post process chain allocation failed"};
     std::memcpy(effects.data, &effect, sizeof effect);
     std::memcpy(chain->props + list->offset, &effects, sizeof effects);
+    note_reference(chain, effect);
     w.set_object(local_player, "PlayerPostProcess", chain);
 }
 
