@@ -1082,11 +1082,7 @@ Object* weapon_mesh(Linker& lk, const Class* bot, bool local) {
     return mesh && mesh->package && mesh->export_index >= 0 ? mesh : nullptr;
 }
 
-#ifdef __vita__
-bool retain_whole = false;
-#else
 bool retain_whole = std::getenv("ME_RETAIN_WHOLE") != nullptr;
-#endif
 
 void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates* cache) {
     StoryTemplates scratch;

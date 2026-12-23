@@ -228,11 +228,7 @@ uint32_t path_hash(std::string_view s) {
 
 }  // namespace
 
-#ifdef __vita__
-bool paths_at_once = false;
-#else
 bool paths_at_once = std::getenv("ME_PATHS_AT_ONCE") != nullptr;
-#endif
 
 PathIndex::~PathIndex() {
     for (Entry& e : entries_) if (e.count > 1) delete[] e.more;

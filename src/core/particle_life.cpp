@@ -1087,11 +1087,7 @@ void ParticleLife::detached(Object* component) {
     if (Record* r = record(component, false)) detach_record(*r);
 }
 
-#ifdef __vita__
-bool begin_slow = false;
-#else
 bool begin_slow = std::getenv("ME_BEGIN_SLOW") != nullptr;
-#endif
 
 void ParticleLife::prepare(Object* component) {
     if (!begin_slow && owns(component)) program(get_ref(component, "Template"));
