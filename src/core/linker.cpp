@@ -324,7 +324,7 @@ void PathIndex::absorb(PathIndex& source) {
     settle();
     ++revision_;
     arriving_ = std::make_unique<PathIndex>();
-#ifndef __vita__
+#if ME_HOST_CHECKS
     owner_ = std::this_thread::get_id();
 #endif
     auto& a = *arriving_;
@@ -365,7 +365,7 @@ bool PathIndex::settle(size_t paths) {
     return true;
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 void PathIndex::wrong_thread(const char* path) {
     throw std::logic_error(std::string("path asked by another thread while a level enters: ") + path);
 }

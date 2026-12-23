@@ -3899,7 +3899,7 @@ void me_tick_synch_node(AnimTreeRuntime::Impl* im, size_t ni, float dt, float w)
     }
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // ME_CHECK_ANIM_NODES=1: reads each node that the walk passes over.
 struct NodeCheck {
     const bool on = std::getenv("ME_CHECK_ANIM_NODES") != nullptr;
@@ -3948,7 +3948,7 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
             im->visit_all();
         }
         if (!idle_nodes_slow) place = im->next_due(from);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         node_check.skipped(im, from, place);
 #endif
         if (place >= im->tick_order.size()) break;

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "departures.h"
+#include "host_checks.h"
 #include "literal.h"
 #include "objects.h"
 #include "package.h"
@@ -52,7 +53,7 @@ public:
     size_t unsettled() const { return arriving_ ? arriving_->size() : 0; }
     // While paths are left, a lookup can enter one. Only the thread that took the
     // level over may ask then. The host fails for another one, with the path.
-#ifndef __vita__
+#if ME_HOST_CHECKS
     void check_thread(const char* path) const {
         if (arriving_ && owner_ != std::this_thread::get_id()) wrong_thread(path);
     }
@@ -128,7 +129,7 @@ private:
     size_t arrived_ = 0;                   // the next entry of it
     std::string scratch_;
     uint32_t revision_ = 1;
-#ifndef __vita__
+#if ME_HOST_CHECKS
     std::thread::id owner_;
     [[noreturn]] static void wrong_thread(const char* path);
 #endif
