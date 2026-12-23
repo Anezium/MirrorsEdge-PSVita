@@ -71,6 +71,8 @@ set(AMR_CORE_SOURCES
   src/core/game.cpp
   src/core/vm.cpp
   src/core/vm_fastpath.cpp
+  src/core/vm_decoded.cpp
+  src/core/vm_trace.cpp
   src/core/natives_core.cpp
   src/core/projectile.cpp
   src/core/natives_engine.cpp
