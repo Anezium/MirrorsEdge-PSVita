@@ -215,6 +215,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     opt.root = root;
     opt.stage = stage;
     if (resume) opt.audio_checkpoint = start;
+    sound_inline = std::getenv("ME_SOUND_INLINE") != nullptr;
     Sp01VitaSession game;
     std::string why;
     if (!game.boot(opt,why)) throw std::runtime_error(why);

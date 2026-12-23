@@ -1,29 +1,17 @@
 #include "audio_stream.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
-#include "audio_worker_sync.h"
-
-#ifdef __vita__
 #include "native_thread.h"
-#include "thread_layout.h"
-#else
-#include <thread>
-#endif
 
 namespace amr {
 
-#ifdef __vita__
 bool sound_inline = false;
-#else
-bool sound_inline = std::getenv("ME_SOUND_INLINE") != nullptr;
-#endif
 
 namespace {
 constexpr uint32_t kBlockBytes = 260;
@@ -135,7 +123,7 @@ struct AudioFeed::Impl {
         uint64_t payload = 0;
     };
     std::shared_ptr<AudioBank> bank;
-    AudioWorkerSync sync{true};
+    WorkerSync sync{true};
     std::deque<Request> requests, rests;              // sync
     std::vector<std::weak_ptr<AudioStream>> streams;  // sync
     std::unordered_map<uint64_t, Warm> cache;         // sync. By payload
@@ -312,35 +300,7 @@ struct AudioFeed::Impl {
         sync.unlock();
     }
 
-#ifdef __vita__
-    SceUID thread = -1;
-    static int entry(SceSize, void* arg) {
-        NativeThreadScope cleanup;
-        (**static_cast<Impl**>(arg)).run();
-        return 0;
-    }
-    bool launch() {
-        thread = create_thread(ThreadRole::SoundRead, entry, 64 * 1024);
-        if (thread < 0) return false;
-        auto* self = this;
-        if (sceKernelStartThread(thread, sizeof self, &self) >= 0) return true;
-        sceKernelDeleteThread(thread);
-        thread = -1;
-        return false;
-    }
-    void join() {
-        if (thread < 0) return;
-        sceKernelWaitThreadEnd(thread, nullptr, nullptr);
-        sceKernelDeleteThread(thread);
-    }
-#else
-    std::thread thread;
-    bool launch() {
-        thread = std::thread([this] { run(); });
-        return true;
-    }
-    void join() { if (thread.joinable()) thread.join(); }
-#endif
+    NativeThread<Impl> thread;
 };
 
 AudioFeed::AudioFeed(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -350,7 +310,7 @@ AudioFeed::~AudioFeed() {
     impl_->closing = true;
     impl_->sync.signal();
     impl_->sync.unlock();
-    impl_->join();
+    impl_->thread.join();
 }
 
 std::shared_ptr<AudioFeed> AudioFeed::start(std::shared_ptr<AudioBank> bank) {
@@ -358,7 +318,7 @@ std::shared_ptr<AudioFeed> AudioFeed::start(std::shared_ptr<AudioBank> bank) {
     auto impl = std::make_unique<Impl>();
     if (!impl->sync.ok()) return {};
     impl->bank = std::move(bank);
-    if (!impl->launch()) return {};
+    if (!impl->thread.launch(ThreadRole::SoundRead, 64 * 1024, impl.get())) return {};
     return std::shared_ptr<AudioFeed>(new AudioFeed(std::move(impl)));
 }
 

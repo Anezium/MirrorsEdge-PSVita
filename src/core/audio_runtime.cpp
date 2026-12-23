@@ -3,7 +3,6 @@
 #include "audio_runtime.h"
 #include <system_error>
 #include "audio_pcm.h"
-#include "audio_worker_sync.h"
 
 #include <algorithm>
 #include <array>
@@ -36,9 +35,9 @@
 #include "world.h"
 #include "../third_party/stb_vorbis_amr.h"
 
-#ifdef __vita__
 #include "native_thread.h"
 #include "thread_layout.h"
+#ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/cpu.h>
 #else
@@ -453,7 +452,7 @@ private:
     int channels_;
     size_t block_frames_;
     const bool timing_;
-    std::optional<AudioWorkerSync> sync_;
+    std::optional<WorkerSync> sync_;
     std::vector<float> slots_[kSlots];
     size_t frames_[kSlots] = {};
     size_t head_ = 0;
@@ -866,7 +865,7 @@ struct AudioMixer::Output {
     AudioMixer renderer;
     OutputSink sink;
     OutputReserve reserve;
-    AudioWorkerSync sync;
+    WorkerSync sync;
     std::array<Frame, 64> slots{};
     size_t head = 0;
     size_t count = 0;
