@@ -288,35 +288,7 @@ indices by package and normalized paths by string, and checks current values
 on each selection. Collision samples warm only the matching version of a file
 in a cook with the portable sample index enabled.
 
-The optional `E0/stream-ahead.txt` lists visible trigger and target pairs.
-For Flight, copy `tools/routes/flight.stream-ahead.txt` with these lines in order.
-
-```
-Escape_Off-R1_Spt Escape_R1
-Escape_R1_Lgts Escape_R1-R2_Slc paced
-Escape_St1-Plaza_Slc_Lgts Escape_Plaza paced
-```
-
-The optional paced column counts records already prepared against the
-normal allowance after demand. This keeps host rows comparable. An earlier
-disk completion on the PC can shift the tick of admission. Script and event
-order still matters. A request already in the queue or a world held for
-streaming bypasses the accounting immediately.
-
-Only one reader runs. Remove the file to disable private preparation.
-Preparation spends at most 128 records in an idle tick and pauses after a tick above 40 ms. A hint has no display ticket or level request.
-Private names can be interned, but objects, collision, actor lists and script
-registrations stay outside the world. Checkpoint restore discards the hint.
-
-A package with code or class defaults stops after the object shells.
-The linker waits for demand before binding outers, imports and script slots.
-This keeps the graph independent of any intervening clear.
-The root path must still match. Only a package without code, class defaults
-or departing providers may finish private instancing before a clear.
-At demand the owner checks the copied external templates, resolves imports
-again if the linker changed, and assigns current free slots. A miss takes the ordinary route. The authored request and
-visibility visits still control admission. The Flight departure test exercises
-all eight Office clears between readiness and the first transfer.
+The next levels are read and built [before their turn](platform-level-preparation.md).
 
 Once private component references resolve, the reader gets the offsets and
 sizes of local mover and breakable meshes. The second batch shares the
