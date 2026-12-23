@@ -76,6 +76,10 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
             else if (row.eof() && s.seconds > 0) row.clear();
         }
         else if (s.op == "until") row >> s.name >> s.seconds;
+        else if (s.op == "face") {
+            row >> s.x >> s.y >> s.seconds;
+            valid = std::isfinite(s.x) && std::isfinite(s.y);
+        }
         else if (s.op == "event") {
             row >> s.name >> s.seconds;
             valid = s.name == "ground" || s.name == "hang" || s.name == "interact" || s.name == "film";
@@ -130,8 +134,11 @@ class Player {
         return 128 + int(std::copysign(39 + 88 * std::min(1.f, std::abs(value)), value));
     }
     static constexpr float kRadians = .00009587379924f;
+    static float turn_to(float dx, float dy, int yaw) {
+        return std::remainder(std::atan2(dy,dx) - yaw * kRadians, 6.283185307f);
+    }
     static Pad toward(float dx, float dy, int yaw) {
-        const float turn = std::remainder(std::atan2(dy,dx) - yaw * kRadians, 6.283185307f);
+        const float turn = turn_to(dx,dy,yaw);
         Pad p;
         p.rx = axis(turn * 5.f);
         p.lx = axis(std::sin(turn));
@@ -219,6 +226,16 @@ public:
             } else if (s.op == "event") {
                 const int state = s.name == "ground" ? 1 : s.name == "hang" ? 3 : 39;
                 if (s.name == "film" ? v.film : v.move == state) { seek(cursor+1); continue; }
+            } else if (s.op == "face") {
+                // Turn in place before Use, even when the approach was a strafe.
+                const float turn = turn_to(s.x-v.x,s.y-v.y,v.yaw);
+                if (std::abs(turn) <= .045f) { seek(cursor+1); continue; }
+                if (!expired) {
+                    ++age;
+                    Pad p;
+                    p.rx = axis(turn * 5.f);
+                    return p;
+                }
             } else if (s.op == "check") {
                 if (v.checkpoint == s.name) {
                     if (cursor > restart) retries = 0;

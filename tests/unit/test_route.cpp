@@ -2,6 +2,20 @@
 #include "test.h"
 #include <fstream>
 
+TEST(route_faces_interaction_without_leaving_the_use_radius) {
+    std::istringstream file("check A 1\nface -100 -10 1\nuse 0.2\ncheck B 1\n");
+    route::Player player(route::read(file),30,"A");
+    route::View view{0,0,20,32000,1,false,"A"};
+    auto pad = player.tick(view);
+    CHECK(pad.rx > 128 && pad.lx == 128 && pad.ly == 128);
+    CHECK(pad.key == route::Key::None);
+    view.yaw = -31000;
+    CHECK(player.tick(view).rx < 128);
+    view.yaw = -31728;
+    pad = player.tick(view);
+    CHECK(pad.rx == 128 && pad.key == route::Key::Use);
+}
+
 TEST(route_timed_window_validates_checkpoint_and_duration) {
     const std::string path = "check A 1\nwait 30\ncheck B 2\ncheck C 2\n";
     for (const std::string prefix : {"window X 5", "window B -1", "window B 0", "window B 2.5",

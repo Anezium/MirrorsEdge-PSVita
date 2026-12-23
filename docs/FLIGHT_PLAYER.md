@@ -151,6 +151,7 @@ time limits are in simulated seconds. The first and last operations must be
 | `look PITCH TICKS [X Y Z R]` | Turn the view to PITCH degrees (-89 to 89, negative is down), hold it for TICKS thirtieths of a second, then come back to level. With a target, steer towards it at the same time. Fails when the view does not get there in 2 s. |
 | `run X Y Z R LIMIT` | Aim at the target, correcting stick and yaw every tick until within a 3D radius R in game units. |
 | `jump`, `climb`, `slide`, `barge` with the same five arguments | Apply jump, repeated jump, crouch or repeated attack while steering. Place a run point at the take-off. |
+| `face X Y LIMIT` | Turn on the spot until the view points at X Y. |
 | `mount X Y Z R LIMIT` | `climb` that counts only once she stands or crouches within R. A pass through the air does not. |
 | `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. Waiting within the radius for the hazard does not count as a stall. The deadline still applies. |
 
