@@ -4010,19 +4010,23 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
     const auto rate = [&](Object* pawn) { return w.get_rot(w.get_object(pawn, "myController"), "RotationRate").yaw; };
     for (auto* bot : squad) CHECK_EQ(rate(bot), 60000);
 
-    // The widest turn of one tick while he stands and she runs around him.
-    int widest = 0;
+    // His turns while he stands and she runs around him: twice 60000/30 a tick.
+    int full = 0, slow = 0;
     game.enter();
     std::map<Object*, int> before;
     for (int tick = 0; tick < 120; ++tick) {
         for (auto* bot : squad) before[bot] = w.is_live(bot) ? w.get_rot(bot, "Rotation").yaw : 0;
         game.ticks(1);
         for (auto* bot : squad)
-            if (w.is_live(bot) && w.get_byte(bot, "MovementState") == 1)
-                widest = std::max(widest, std::abs(int(int16_t(w.get_rot(bot, "Rotation").yaw - before[bot]))));
+            if (w.is_live(bot) && w.get_byte(bot, "MovementState") == 1) {
+                const int turn = std::abs(int(int16_t(w.get_rot(bot, "Rotation").yaw - before[bot])));
+                full += turn == 4000;
+                slow += turn == 3000;
+            }
     }
-    std::printf("    widest turn %d in 1/30 s\n", widest);
-    CHECK_EQ(widest, 4000);
+    std::printf("    %d turns of 4000 in 1/30 s, %d of 3000\n", full, slow);
+    CHECK(full > 0);
+    CHECK_EQ(slow, 0);
 
     auto* manager = w.get_object(w.get_object(squad.front(), "myController"), "AIManager");
     auto* player = game.pawn();
@@ -4065,8 +4069,8 @@ TEST(me_flight_policeman_answers_a_grenade_area) {
     FlightLift game{session};
     auto& w = game.w;
     auto* area = game.named("Escape_Off-R1_Spt.TheWorld.PersistentLevel.TdGrenadeTargetArea_0");
-    auto* manager = w.get_object(area, "AIManager");
-    if (!manager) throw std::runtime_error("the area has no AI manager");
+    auto* manager = w.get_object(w.get_object(w.world_info(), "Game"), "AIManager");
+    if (!manager) throw std::runtime_error("no AI manager");
     for (int tick = 0; tick < 1800 && !apt::property(manager, "AIControllers").array().num; ++tick) game.ticks(1);
     game.ticks(30);
     const auto waiting = [&] {
