@@ -8,8 +8,8 @@ the components that the PC drew and the volumes around the player. --cook holds 
 and material-graph.tsv of our cooked levels: they give the materials of a component by its name. --ours
 has our picture of the same view as VIEW.ours.ppm. SESSION is a recording of pc_oracle/human.py.
 
-Writes OUT/chapter.tsv, OUT/chapter.md and OUT/TOPIC.png with the PC on the left and our picture on the
-right. A topic is `yes` only when the PC shows it in at least one view; `not seen` says that these views
+Writes OUT/chapter.tsv, OUT/chapter.md and OUT/TOPIC.png: the PC, then the PC without the effect when it
+is one that can be switched off, then our picture. A topic is `yes` only when the PC shows it in at least one view; `not seen` says that these views
 do not show it, not that the chapter never does.
 """
 import argparse, collections, csv, re, sys
@@ -111,15 +111,15 @@ def echoes(folder, order):
     return out
 
 
-def pair(views, ours, view, shot, path):
+def pair(views, ours, view, effect, path):
     from PIL import Image
-    left, right = views / f"{view}.{shot}.bmp", ours / f"{view}.ours.ppm"
-    if not left.exists() or not right.exists():
+    shots = [views / f"{view}.all0.bmp"] + ([views / f"{view}.{effect}.bmp"] if effect else []) + [ours / f"{view}.ours.ppm"]
+    if not all(p.exists() for p in shots):
         return ""
-    a, b = Image.open(left).convert("RGB"), Image.open(right).convert("RGB").resize(Image.open(left).size)
-    out = Image.new("RGB", (a.width * 2 + 8, a.height), "white")
-    out.paste(a, (0, 0))
-    out.paste(b, (a.width + 8, 0))
+    size = Image.open(shots[0]).size
+    out = Image.new("RGB", ((size[0] + 8) * len(shots) - 8, size[1]), "white")
+    for i, p in enumerate(shots):
+        out.paste(Image.open(p).convert("RGB").resize(size), (i * (size[0] + 8), 0))
     out.save(path)
     return path.name
 
@@ -140,8 +140,8 @@ def main():
     placed = collections.Counter(r["class"] for p in a.places for r in table(p) if r["chapter"] == a.chapter)
     rows = []
 
-    def add(topic, seen, number, view="", where=(), shot="all"):
-        picture = pair(a.views, a.ours, view, shot, a.out / f"{topic.replace(' ', '-')}.png") if view else ""
+    def add(topic, seen, number, view="", where=(), effect=""):
+        picture = pair(a.views, a.ours, view, effect, a.out / f"{topic.replace(' ', '-')}.png") if view else ""
         rows.append(dict(topic=topic, seen=seen, number=number, where=" ".join(dict.fromkeys(where)), view=view, picture=picture))
 
     for topic, effect in EFFECTS.items():
@@ -155,7 +155,7 @@ def main():
             text += f"; changes {share[len(share) // 2]:.1f} % of the picture (median), {share[-1]:.1f} % at most"
         if effect == "decals" and saved:
             text += f"; draw calls: median {saved[len(saved) // 2]}, at most {saved[-1]}"
-        add(topic, "yes" if hit else "not seen", text, best["view"] if best else "", (r["view"].split(".")[1] for r in hit))
+        add(topic, "yes" if hit else "not seen", text, best["view"] if best else "", (r["view"].split(".")[1] for r in hit), effect)
 
     def materials(topic, wanted, names):
         hit = seen_by(cook, shown, wanted)
@@ -186,7 +186,7 @@ def main():
         w.writeheader()
         w.writerows(rows)
     with open(a.out / "chapter.md", "w", encoding="utf-8", newline="\n") as f:
-        f.write(f"# {a.chapter}: what the PC shows along the recorded path ({len(order)} views)\n\nPictures: the PC on the left, ours on the right.\n\n")
+        f.write(f"# {a.chapter}: what the PC shows along the recorded path ({len(order)} views)\n\nPictures: the PC, the PC without the effect when it can be switched off, ours.\n\n")
         f.write("| Topic | Seen on the PC | Number | Picture |\n|---|---|---|---|\n")
         f.writelines(f"| {r['topic']} | {r['seen']} | {r['number']} | {r['picture'] and '[' + r['picture'] + '](' + r['picture'] + ')'} |\n" for r in rows)
     for r in rows:
