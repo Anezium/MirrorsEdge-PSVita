@@ -273,7 +273,10 @@ public:
     // The most paths of an earlier level that an arriving level still had to enter.
     size_t most_late_paths() const { return most_late_paths_; }
     // A fixed time for each tick.
-    void set_slice_time(unsigned microseconds) { slice_us_ = microseconds; room_end_ = 0; }
+    void set_slice_time(unsigned microseconds) { slice_us_ = budget_us_ = microseconds; room_end_ = 0; }
+    // While the game waits for a level that it asked for, that time rises by 1 ms every 60 ticks, up to this. 0: never.
+    void set_wait_rise(unsigned most_us) { wait_most_us_ = most_us; }
+    static constexpr unsigned kWaitMostUs = 8000;
     // The share of a tick for a wanted level while a film holds the player. Zero: no difference.
     void set_held_slice_time(unsigned microseconds) { held_slice_us_ = microseconds; }
     // Or the moment, on this object's clock, at which the frame of the coming
@@ -407,6 +410,7 @@ private:
     };
     ArrivalHooks arrivals_;
     unsigned slice_units_ = 0, slice_us_ = 0, held_slice_us_ = 60000, room_us_ = 0, wanted_us_ = 0;
+    unsigned budget_us_ = 0, wait_most_us_ = 0;
     uint64_t room_end_ = 0, ahead_deadline_ = 0, late_deadline_ = 0, finished_at_ = 0;
     size_t most_late_paths_ = 0;
     unsigned waited_ = 0;          // ticks since the game began to ask for levels

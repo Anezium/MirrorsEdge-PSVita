@@ -791,7 +791,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     first_rooms.push_back(story.streaming->room());
                 if (!paused && story.streaming->sliced()) {
                     budget.sample(unsigned(simulated-tick), work);
-                    if (options.stream_fixed) story.streaming->set_slice_time(budget.target_us);
+                    if (options.stream_fixed) {
+                        story.streaming->set_slice_time(budget.target_us);
+                        story.streaming->set_wait_rise(options.stream_wait_flat ? 0 : Streaming::kWaitMostUs);
+                    }
                 }
                 if (!publish_levels(frames + 1, tick)) return 1;
             }

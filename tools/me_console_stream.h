@@ -29,6 +29,7 @@ class ConsoleStream {
     static constexpr int kGroup = 25;            // STEP of the figures
     static constexpr float kUncounted = 3000.f;  // microseconds
     // The rule of the game. With ME_STREAM_ELASTIC, the room of the running tick.
+    const bool flat_ = std::getenv("ME_STREAM_WAIT_FLAT") != nullptr;
     const bool fixed_ = std::getenv("ME_STREAM_ELASTIC") == nullptr;
 
 public:
@@ -89,6 +90,7 @@ public:
             return;
         }
         stream.set_slice_time(budget.target_us);
+        stream.set_wait_rise(flat_ ? 0 : Streaming::kWaitMostUs);
     }
 };
 
