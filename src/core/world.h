@@ -396,18 +396,34 @@ private:
     };
     std::vector<PropSet> prop_of_cache_ = std::vector<PropSet>(512);
     // In front of both: a literal on a class it was looked up on before.
+    // Holds what a typed access needs, so that a hit does not read the Property.
     struct FieldSlot {
         const char* name = nullptr;
         const Class* cls = nullptr;
         Property* prop = nullptr;
+        // Offset, bit number of a Bool, kind. Kind None: ask the Property.
+        uint32_t offset : 21, bit : 5, kind : 6;
+        FieldSlot() : offset(0), bit(0), kind(0) {}
     };
+    FieldSlot& field_slot(const Class* cls, const char* name) {
+        return fields_[address_slot(name, cls, kFieldBits)];
+    }
+    const FieldSlot* known_field(const Object* o, const char* name, PropKind kind);
+    template<class T> T read_field(Object* o, const char* name, PropKind kind);
+    template<class T> T read_slow(Object* o, const char* name, PropKind kind);
+    template<class T> void write_field(Object* o, const char* name, PropKind kind, const T& value);
+    bool slow_bool(Object* o, const char* name);
+    void check_slot(const Object* o, const char* name, const Property* found);
+    void fill_slot(FieldSlot& slot, const Object* o, const char* name, Property* p);
     static constexpr unsigned kFieldBits = 11;
     std::vector<FieldSlot> fields_ = std::vector<FieldSlot>(size_t(1) << kFieldBits);
     Property* lookup_prop_of(const Class* cls, const char* name);
     uint64_t prop_generation_ = 0, prop_revision_ = 0;
+    bool property_cache_stale() const {
+        return prop_generation_ != linker_generation() || prop_revision_ != lk_.binding_revision();
+    }
     void refresh_property_cache() {
-        if (prop_generation_ != linker_generation() || prop_revision_ != lk_.binding_revision())
-            clear_property_cache();
+        if (property_cache_stale()) clear_property_cache();
     }
     void clear_property_cache();
     bool dispatch_event(Object* o, Function* fn, const char* name,
