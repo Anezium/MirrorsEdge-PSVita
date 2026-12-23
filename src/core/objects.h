@@ -71,15 +71,18 @@ struct Object {
     bool synthesized = false;  // native-only object the packages import but never export
     bool skip_desired_npc_blocking = false;  // Native bypass bit, unavailable to script.
     Name name;
+    // Every property read goes through outer, cls or props, and a collision
+    // filter through package. Together they fill the end of one 32-byte cache
+    // line on the Vita, where a miss costs more than the read itself.
     Object* outer = nullptr;
     Class* cls = nullptr;          // class of this object (UClass of an instance)
+    uint8_t* props = nullptr;      // property storage for instances, CDOs and archetypes
     Package* package = nullptr;    // package the export lives in (null if synthesized)
-    int32_t export_index = -1;     // index into package->exports(), -1 if synthesized
     uint32_t id = 0;               // index in the linker's object table
     int32_t props_size = 0;        // allocated byte size of props (may exceed cls->props_size)
     uint64_t flags = 0;            // EObjectFlags
     Object* archetype = nullptr;
-    uint8_t* props = nullptr;      // property storage for instances, CDOs and archetypes
+    int32_t export_index = -1;     // index into package->exports(), -1 if synthesized
     StateFrame* state = nullptr;   // script state, created on demand
     uint32_t lifetime = 0;         // the linker's bookkeeping, see kPathEntry
 
