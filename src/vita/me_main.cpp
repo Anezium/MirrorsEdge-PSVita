@@ -910,6 +910,8 @@ int main() {
         std::fprintf(file, "ME skel_bodies_slow=%d\n", amr::skel_bodies_slow);
         amr::skel_ball_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_ball_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME skel_ball_slow=%d\n", amr::skel_ball_slow);
+        amr::actor_scan_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/actor_scan_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME actor_scan_slow=%d\n", amr::actor_scan_slow);
         amr::me_mover_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
