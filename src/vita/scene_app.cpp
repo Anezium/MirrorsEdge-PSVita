@@ -320,7 +320,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     uint64_t stream_end = 0, joined_for = 0;
     struct StreamWork { unsigned frame, world, tick, stream, target, units; };
     std::vector<StreamWork> stream_work;
-    struct Need { bool load = false, volume = false; uint64_t since = 0; LevelDemand demand; };
+    struct Need { bool load = false, volume = false, asked = false; uint64_t since = 0; LevelDemand demand; };
     struct DemandSample { size_t level; unsigned frame; LevelDemand timing; };
     std::vector<DemandSample> demands;
     std::vector<Need> needs;
@@ -359,12 +359,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 demands.push_back({i, frame, prev.demand});
             if (!boot && !prev.since && !l.visible && (entered || required)) {
                 prev.since = tick;
+                prev.asked = false;
                 log_line(log, "stream_late frame=%u level=%s reason=%s", frame, l.package.c_str(),
                          entered ? "volume" : checkpoint.c_str());
             }
+            prev.asked |= load || l.pending;
             if (prev.since && (l.visible || (!load && !required && !l.pending))) {
                 log_line(log, "stream_wait frame=%u level=%s wait_ms=%.3f result=%s", frame,
-                         l.package.c_str(), (now_us()-prev.since)/1000., l.visible ? "ready" : "cancelled");
+                         l.package.c_str(), (now_us()-prev.since)/1000., l.visible ? "ready" : prev.asked ? "cancelled" : "not_requested");
                 prev.since = 0;
             }
             prev.load = load;
