@@ -1,0 +1,27 @@
+{
+ "name": "Mirror's Edge",
+ "programs": {
+  "amr_unit_tests": ["AMR_TEXTURE_PS3_ZLIB"],
+  "test_me_captions": ["ME_TEST_COOK_AUDIO", "ME_COUNT_MIX_ALLOCATIONS"],
+  "amr_audio_level_tests": [],
+  "amr_player_replay_tests": [],
+  "amr_player_context_tests": [],
+  "amr_movement_fuzz": [],
+  "amr_particle_cook_tests": [],
+  "amr_scene_binding_tests": [],
+  "amr_scene_lightmap_tests": [],
+  "amr_w1_health_tests": []
+ },
+ "not_built": {"texture_ps3_unavailable_without_host_zlib": "AMR_TEXTURE_PS3_ZLIB"},
+ "other_game_prefix": "AMR_",
+ "other_game": {
+  "particle_life_retail_templates": "AMR_PARTICLE_MANIFEST",
+  "scenario_checkpoint_title_continue_twice_in_one_process": "AMR_W1_TITLE_SAVE_FIXTURE",
+  "w1_streamed_sublevel_reads_shared_mesh_from_cooked_retention": "AMR_W1_NATIVE_RETENTION"
+ },
+ "images": [
+  {"name": "flight_office", "chapter": "SP01b", "cameras": "tools/image_check/flight_office.tsv"},
+  {"name": "flight_end", "chapter": "SP01b", "cameras": "tools/image_check/flight_end.tsv"}
+ ],
+ "gates": ["units", "cases", "cook-check", "register", "image", "presence", "targeted"]
+}

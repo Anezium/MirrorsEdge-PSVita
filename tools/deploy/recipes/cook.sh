@@ -2,12 +2,12 @@
 source $RECIPE/env.sh; L=$S/lzo; W=$PREV
 # The game data comes from a copy on the Linux disk. The Windows share needs a free block of 64 KB for each
 # read, and a read fails (then "bad VTX1 mip entry") when the memory of WSL is in small pieces.
-C=~/me-cook-data; mkdir -p $C/game/TdGame
+C=$COOK_DATA; mkdir -p $C/game/TdGame
 rsync -a --exclude Movies $D/game/ $C/game/; rsync -a $D/sp00-vtex $D/plain $C/
 # the cook walks these folders too: through the Windows share the walk fails ("cannot increment recursive directory iterator")
 for l in game legacy/game legacy/sp00/game; do ln -sfn $C/game/TdGame/CookedPC $l/TdGame/CookedPC; done
 rm -rf out lzo tutorial zone? graph/sp01b legacy/sp01_z0/{zone0,zone2,scene,alc3.sources} legacy/sp01_z2 legacy/alc00.sources; find legacy -name "*.amb" -delete
-python3 relink.py > relink.log 2>&1
+python3 "$RECIPE/relink.py" > relink.log 2>&1
 test ! -e $O; mkdir -p $O/{plain,sp01_z0/plain,sp00,sp01_z2,sp01b}
 cp -a $W/audio $O/; cp -a $W/sp01_z0/audio $O/sp01_z0/; cp -a $W/sp01_z2/audio $O/sp01_z2/; cp -a $W/sp01b/{audio,characters} $O/sp01b/
 cp -a $W/sp00/characters $O/sp00/; mkdir -p $O/sp01_z0/scene; cp -a $W/sp01_z0/scene/characters $O/sp01_z0/scene/

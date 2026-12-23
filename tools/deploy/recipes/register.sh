@@ -1,6 +1,6 @@
 # every engine commit since $REGISTER_BASE has its entry; needs the history, which git archive does not have
 # REGISTER_TOOL: the check, for a branch older than it. REGISTER_KNOWN: commits accepted without an entry.
-R=/mnt/e/PSVita/Mirrors-Edge/MirrorsEdge-PSVita; H=$WORK/history
+R=$REPO; H=$WORK/history
 [ -f $SRC/tools/engine_register.py ] || [ -n "$REGISTER_TOOL" ] || { git -C $R merge-base --is-ancestor $COMMIT $REGISTER_BASE && echo "older than the register" && exit 0; }
 rm -rf $H; git clone -q -s -n $R $H; git -C $H -c core.autocrlf=false checkout -q --detach $COMMIT
 [ -f $H/tools/engine_register.py ] || cp "$REGISTER_TOOL" $H/tools/engine_register.py

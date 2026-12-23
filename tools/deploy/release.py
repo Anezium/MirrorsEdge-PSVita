@@ -6,6 +6,8 @@
 CONFIG.json holds the recipe and the paths of this machine; docs/DEPLOYMENT.md describes it.
 The tree comes from `git archive COMMIT`, never from a working copy. The steps run in order and
 the first failure stops everything, so files of an earlier build cannot be packed by mistake.
+The list of what the build must prove (tools/gate.py) is written before the first step. After the
+gates, gate.py compares it with what ran: a skipped or missing case refuses the receipt.
 The receipt is written last, in <work>/receipt.json, and only when every gate is green.
 install.py refuses files without it.
 """
@@ -20,6 +22,9 @@ import tarfile
 import time
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from gates import commit as commit_gate, plan  # noqa: E402
 
 RECEIPT, MANIFEST = "build.receipt", "build.manifest"
 FLIGHT_PACK = "sp01b/levels.vlp"
@@ -156,6 +161,15 @@ def check_level_pack(config, files, receipt):
     print("ok  Flight level pack matches staged scenes", flush=True)
 
 
+def refuse_outside(config, src, work):
+    """Before the build: the recipe is the one of the commit, and it reads no path that nobody declared."""
+    verdict = commit_gate.Verdict()
+    commit_gate.check_recipe(config, src, work, verdict)
+    if verdict.reds:
+        raise Refused("; ".join(f"{code} {item}: {detail}" for code, items in verdict.reds.items()
+                                for item, detail in items.items()))
+
+
 def release(config, commit):
     work = Path(config["work"]).expanduser()
     out, logs, receipt_path = Path(config["out"]).expanduser(), work / "logs", work / "receipt.json"
@@ -164,7 +178,15 @@ def release(config, commit):
     for name in (RECEIPT, MANIFEST):
         (out / name).unlink(missing_ok=True)
     full = export(str(Path(config["repo"]).expanduser()), commit, work / "src")
-    env = dict(os.environ, SRC=str(work / "src"), WORK=str(work), OUT=str(out), COMMIT=full, **config.get("env", {}))
+    src = work / "src"
+    if not config.get("game"):
+        raise Refused("the configuration names no game file: nothing says what this build must prove")
+    game = json.loads((src / config["game"]).read_text(encoding="utf-8"))
+    env = dict(os.environ, SRC=str(src), WORK=str(work), OUT=str(out), COMMIT=full,
+               REPO=str(Path(config["repo"]).expanduser()), RECIPE=str(src / "tools/deploy/recipes"),
+               **{e["name"]: e["path"] for e in config.get("external", [])}, **config.get("env", {}))
+    refuse_outside(config, src, work)
+    plan.write(work / "expected.tsv", plan.make(src, game), full)
     receipt = dict(version=2, commit=full, steps=[], tools={}, cook_key="", gates=[])
     # A build system keeps an output that is newer than its sources, even one copied from another
     # build. Remove the cook tools, so that the ones that run are always linked from this commit.
@@ -207,8 +229,13 @@ def release(config, commit):
                 receipt["gates"].append(job.result())
             except Refused as e:
                 red.append(str(e))
+    # The verdict also names what each red gate hides, so it comes before the refusal.
+    verdict = commit_gate.check(game, work, src, config, gates=[g["name"] for g in receipt["gates"]])
+    verdict.show(lambda line: print(line, flush=True))
+    red += [f"{code}: {len(items)}" for code, items in sorted(verdict.reds.items())]
     if red:
         raise Refused("; ".join(red))
+    receipt["grey"] = {code: sorted(items) for code, items in verdict.greys.items()}
     if digests(out) != files:
         raise Refused("a gate changed the files it checked")
     text = manifest_text(files)

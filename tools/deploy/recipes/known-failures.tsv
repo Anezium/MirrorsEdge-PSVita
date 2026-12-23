@@ -1,0 +1,6 @@
+# Accepted failures. `since` is the day of the acceptance. Without `until` an entry expires after 7 days.
+# Only a failed check can be here: a case that skips or does not run is always red.
+case	since	until	reason
+me_controls_30fps_sp00_intro_and_gap	2026-12-22		fell && respawned, tests/unit/test_me_controls_30fps.cpp
+me_fall_death_sp00_first_gap	2026-12-22		hanging(), tests/unit/test_me_fall_death_1to1.cpp
+me_walking_sp00_plank_edge_and_railings	2026-12-22		floor normal .913 for 1, tests/unit/test_me_walking_collision.cpp

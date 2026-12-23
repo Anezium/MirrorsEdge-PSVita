@@ -67,10 +67,11 @@ class Deploy(unittest.TestCase):
         repo.mkdir()
         self.git("init", "-q")
         (repo / "source.txt").write_text("one")
+        (repo / "game.json").write_text('{"programs": {}, "images": [], "gates": ["gate"]}')
         self.commit()
         # Forward slashes: the recipe runs in bash on every system.
         self.config = dict(
-            repo=str(repo), work=(self.root / "work").as_posix(), out=(self.root / "out").as_posix(),
+            repo=str(repo), game="game.json", work=(self.root / "work").as_posix(), out=(self.root / "out").as_posix(),
             build=[dict(name="build", run='cp "$SRC/source.txt" "$WORK/tool"')],
             cook=dict(tools=[(self.root / "work/tool").as_posix()],
                       run='rm -rf "$OUT"; mkdir -p "$OUT/sp/deep"; cp "$WORK/tool" "$OUT/sp/deep/a.amb"; '
@@ -121,6 +122,23 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.config["cook"]["tools"].append((self.root / "work/me_stream_pack").as_posix())
         self.config["pack"] += ('; mkdir -p "$OUT/sp01b/E0/scene"; echo a > "$OUT/sp01b/E0/scene/Escape_p.vsc"; '
                                 'echo a > "$OUT/sp01b/levels.vlp"')
+
+    def test_a_planned_gate_that_is_not_in_the_recipe_refuses_the_receipt(self):
+        (self.root / "repo/game.json").write_text('{"programs": {}, "images": [], "gates": ["gate", "other"]}')
+        self.commit()
+        with self.assertRaisesRegex(release.Refused, "gate-absent: 1"):
+            self.release()
+        self.assertFalse((self.root / "work/receipt.json").exists())
+
+    def test_a_release_needs_its_game_and_declared_paths_before_it_builds(self):
+        self.config["gates"][0]["run"] += "; cat /home/someone/old/list"
+        with self.assertRaisesRegex(release.Refused, "path-outside /home/someone/old/list"):
+            self.release()
+        self.config["external"] = [dict(name="OLD", path="/home/someone/old")]
+        del self.config["game"]
+        with self.assertRaisesRegex(release.Refused, "no game file"):
+            self.release()
+        self.assertFalse((self.root / "work/tool").exists())
 
     def test_flight_pack_is_checked_before_receipt_and_again_before_install(self):
         self.flight()
