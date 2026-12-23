@@ -49,7 +49,7 @@ The hashes come from the PC compiler. For the Vita one, only the console can sho
 | --- | --- | --- |
 | Office fight | not measured | not measured |
 
-The code of `me_vita` goes from SIZE0 to SIZE1 bytes, its calls from 109,682 to 98,267.
+The code of `me_vita` goes from 5,611,548 to 5,175,172 bytes, its call instructions from 109,800 to 98,356.
 
 ## Limits and reuse
 
