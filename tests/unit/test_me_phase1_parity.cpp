@@ -86,6 +86,14 @@ struct ScopedCollision {
     ~ScopedCollision() { set_collision_world(prev); }
 };
 
+// A scripted world answers its casts one after the other, in the order in which
+// the PC asks them. A ledge search asks for the wall first by default.
+struct PcLedgeOrder {
+    bool old = ledge_order_slow;
+    PcLedgeOrder() { ledge_order_slow = true; }
+    ~PcLedgeOrder() { ledge_order_slow = old; }
+};
+
 template <typename Fill, typename Read>
 void call_native(Vm& vm, Object* self, const char* fn_name, Fill&& fill, Read&& read) {
     Function* fn = vm.linker().find_function(self->cls, names().make(fn_name));
@@ -439,6 +447,7 @@ TEST(me_parkour_phase1a_natives_and_crouch_parity) {
 // all 6 return-table paths, poison output untouched on 0, oblique wall,
 // zero dot, and miss-retained component owner semantics (0x011f4f98).
 TEST(me_parkour_phase1a_find_ledge_and_ex_parity) {
+    PcLedgeOrder order;
     MeRuntime runtime;
     std::unique_ptr<MeWorld> session;
     GameStartup game;
@@ -700,6 +709,86 @@ TEST(me_parkour_phase1a_find_ledge_and_ex_parity) {
     }
 
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+// Answers a cast of FindLedgeEx by what it asks: free room at the start, the
+// wall ahead, or the top behind the wall.
+class LedgeWorld final : public CollisionWorld {
+public:
+    ScriptedResult room, wall, top[2];
+    int rooms = 0, walls = 0, tops = 0;
+    CollisionStats empty_stats{};
+
+    bool line_trace(const Vec3& start, const Vec3& end, const Vec3&, SweepHit* hit, const Object*, float, bool,
+                    SweepContact, const LineTraceQuery*) override {
+        const ScriptedResult* r;
+        if (start.x != end.x) r = &wall, ++walls;
+        else if (start.x == 0.f) r = &room, ++rooms;
+        else r = &top[std::min(tops++, 1)];
+        if (r->hit && hit) *hit = r->data;
+        return r->hit;
+    }
+    bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*, const Vec3*, const LineTraceQuery*) override {
+        return false;
+    }
+    bool point_check(const Vec3&, const Vec3&, SweepHit*, bool, const CollisionActorFilter*) const override {
+        return false;
+    }
+    const CollisionStats& stats() const override { return empty_stats; }
+};
+
+TEST(me_parkour_ledge_search_answers_the_same_in_both_orders) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+    auto& w = session->world;
+    Object* move = apt::property(game.pawn, "Moves").element(1).object();
+    auto* wall_actor = runtime.vm->new_object(w.linker().find_class("Engine.Actor"), game.pawn->outer,
+                                              names().make("LedgeWall"));
+    LedgeWorld mock;
+    ScopedCollision guard(&mock);
+    PcLedgeOrder order;
+    const auto result = [&](float time, Vec3 normal, float z) {
+        ScriptedResult r{};
+        r.hit = time >= 0.f;
+        r.data.time = time;
+        r.data.normal = normal;
+        r.data.location = {50.f, 0.f, z};
+        r.data.actor = wall_actor;
+        return r;
+    };
+    const auto ask = [&](bool pc) {
+        ledge_order_slow = pc;
+        mock.rooms = mock.walls = mock.tops = 0;
+        std::vector<uint8_t> answer;
+        call_native(
+            *runtime.vm, move, "FindLedgeEx",
+            [&](Function* fn, uint8_t* parms) {
+                put_field(fn, parms, "Start", Vec3{0.f, 0.f, 100.f});
+                put_field(fn, parms, "End", Vec3{100.f, 0.f, 100.f});
+                put_field(fn, parms, "Extent", Vec3{10.f, 10.f, 20.f});
+            },
+            [&](Function* fn, const uint8_t* parms) { answer.assign(parms, parms + fn->props_size); });
+        return answer;
+    };
+    int found = 0;
+    const float times[] = {-1.f, 0.f, .5f};
+    for (float room : times) for (float wall : times) for (float top : times) for (float again : times) {
+        mock.room = result(room, {0.f, 0.f, -1.f}, 90.f);
+        mock.wall = result(wall, {-1.f, 0.f, 0.f}, 103.f);
+        mock.top[0] = result(top, {0.f, 0.f, 1.f}, 112.f);
+        mock.top[1] = result(again, {0.f, 0.f, 1.f}, 94.f);
+        const auto pc = ask(true);
+        CHECK_EQ(mock.rooms, 1);
+        CHECK_EQ(mock.walls, room > 0.f ? 0 : 1);
+        const auto ours = ask(false);
+        CHECK(!ours.empty() && ours == pc);
+        CHECK_EQ(mock.walls, 1);
+        CHECK_EQ(mock.rooms, wall > 0.f ? 1 : 0);  // no wall, no second cast
+        found += mock.tops > 0;
+    }
+    CHECK_EQ(found, 18);  // a wall, and room that is free or touched at time 0
 }
 
 // Phase 1 Batch 1B: Falling pre/post, Landing post (FXM_SoftlandingWaves_01),
@@ -1489,6 +1578,27 @@ TEST(me_parkour_phase1c_engine_anim_parity) {
         call_native(vm, comp, "UpdateAnimations", [](Function*, uint8_t*) {}, [](Function*, const uint8_t*) {});
         CHECK(w.get_object(td_seq, "AnimSeq") && w.get_name(w.get_object(td_seq, "AnimSeq"), "SequenceName") == names().make("RunFwd"));
 
+        // A clip that the walk passes over comes back in the tick that gives it weight.
+        const int idle_tag = read_int(shared, "NodeTickTag");
+        rt->tick(0.01f);
+        CHECK(!w.get_bool(shared, "bRelevant"));
+        CHECK_EQ(read_int(shared, "NodeTickTag"), idle_tag);
+        rt->set_active_child(pA, 0, 0.f);
+        rt->tick(0.05f);
+        CHECK(w.get_bool(shared, "bRelevant") && w.get_bool(shared, "bJustBecameRelevant"));
+        CHECK_EQ(w.get_float(shared, "NodeTotalWeight"), 1.f);
+        CHECK_EQ(read_int(shared, "NodeTickTag"), read_int(comp, "TickTag"));
+        rt->tick(0.05f);
+        CHECK(w.get_bool(shared, "bRelevant") && !w.get_bool(shared, "bJustBecameRelevant"));
+        // It fades through two weights too small to count, then to 0, and has to hear of each.
+        rt->set_active_child(pA, 1, 0.5f);
+        rt->tick(0.5f - 4e-6f);
+        CHECK(!w.get_bool(shared, "bRelevant"));
+        rt->tick(2e-6f);
+        CHECK(w.get_float(shared, "NodeTotalWeight") > 0.f && w.get_float(shared, "NodeTotalWeight") < 1e-5f);
+        rt->tick(0.05f);
+        CHECK_EQ(w.get_float(shared, "NodeTotalWeight"), 0.f);
+
         // A fading slot can reach zero weight before OnAnimEnd. The Td script
         // consumes this flag in OnCeaseRelevant even while the clip is playing.
         w.set_bool(td_seq, "bCauseActorCeaseRelevant", true);
@@ -1815,6 +1925,7 @@ TEST(me_parkour_phase2a_precise_dispatch_timers) {
 }
 
 TEST(me_parkour_phase2a_automatic_ledge_slots) {
+    PcLedgeOrder order;
     MeRuntime runtime;
     std::unique_ptr<MeWorld> session;
     GameStartup game;
@@ -2024,6 +2135,7 @@ TEST(me_parkour_phase2a_automatic_ledge_slots) {
 }
 
 TEST(me_parkour_phase2a_grab_and_slide) {
+    PcLedgeOrder order;
     MeRuntime runtime;
     std::unique_ptr<MeWorld> session;
     GameStartup game;

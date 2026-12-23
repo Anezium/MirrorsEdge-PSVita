@@ -1035,6 +1035,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         actor_class_slots_.clear();
         known_revision = ++actor_list_revision_;
         if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_listed(a, actor_list_revision_);
+        if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
         note_tick_list(a, true);
         note_controller(a, true);
         actor_classes_.clear();
@@ -1202,6 +1203,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
         if (class_is_a(a->cls, row.first)) row.second.push_back(actors_.size() - 1);
     ++actor_list_revision_;
     if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_listed(a, actor_list_revision_);
+    if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
     note_tick_list(a, true);
     note_controller(a, true);
     // Grow with actors_ so a burst of spawns reallocates the class list no
@@ -1400,6 +1402,7 @@ bool World::destroy(Object* a) {
     actor_class_slots_.clear();
     ++actor_list_revision_;
     if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_unlisted(a, actor_list_revision_);
+    if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
     note_tick_list(a, false);
     note_controller(a, false);
     if (leave_slow || at >= actors_.size() || actors_[at] != a)
@@ -1429,6 +1432,7 @@ void World::restore_checkpoint_clock(int frame, double seconds) {
     frame_ = frame;
     time_ = seconds;
     tick_dirty_ = true;  // the fields came back without a report
+    ++skip_zero_stores_;
     set_world_time(0.f);
 }
 
@@ -1522,6 +1526,7 @@ void World::field_stored(Object* owner, const Property* p) {
     ++watched_stores_;
     if (p == static_prop_) tick_dirty_ = true;
     else if (p == life_span_ || p == tick_disabled_) wake(owner);
+    else ++skip_zero_stores_;
 }
 
 void World::rouse(Object* actor) {
@@ -2492,6 +2497,7 @@ void World::prune_level_objects(const ObjectSet& removed) {
         [&](const LevelRoute& route) { return removed.count(route.level); }), level_routes_.end());
     actor_class_slots_.clear();
     ++actor_list_revision_;
+    if (particle_life_) particle_life_->actor_moved(nullptr, actor_list_revision_);
     const auto leaves = [&](Object* a) { return removed.count(a) != 0; };
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(), leaves), actors_.end());
     ended_.erase(std::remove_if(ended_.begin(), ended_.end(), leaves), ended_.end());

@@ -1652,6 +1652,7 @@ bool Sp01VitaSession::tick_pad(const PadSample& sample) {
         if (auto* target = hud()) target->tick_loading(uint32_t(sample.dt * 1000.f));
     } else if (active) tick_hud(sample.dt);
     poll_stream_events();
+    warm_arriving_sounds();
     return active;
 }
 
@@ -1844,6 +1845,55 @@ int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingS
             best = int(i);
     }
     return best < 0 ? current : best;
+}
+
+int arriving_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current) {
+    if (size_t(current) >= chapter.zones.size()) return -1;
+    const auto wants = [](const StreamingState::Level& l) { return l.kismet_load || l.volume_load || l.pending; };
+    const auto has = [&](const campaign::Levels& zone, const StreamingState::Level& l) {
+        const auto* key = chapter.sublevel(l.name);
+        return std::find(zone.begin(), zone.end(), key ? *key : l.name) != zone.end();
+    };
+    std::vector<const StreamingState::Level*> wanted, arriving;
+    for (const auto& l : state.levels()) {
+        if (!wants(l)) continue;
+        wanted.push_back(&l);
+        if (!l.visible && !has(chapter.zones[current], l)) arriving.push_back(&l);
+    }
+    int best = -1;
+    size_t least = 0;
+    for (size_t i = 0; i < chapter.zones.size(); ++i) {
+        const auto& zone = chapter.zones[i];
+        const auto in = [&](const auto* l) { return has(zone, *l); };
+        if (int(i) == current || std::none_of(arriving.begin(), arriving.end(), in)) continue;
+        const size_t missing = zone.size() - size_t(std::count_if(wanted.begin(), wanted.end(), in));
+        if (best < 0 || missing < least) {
+            best = int(i);
+            least = missing;
+        }
+    }
+    return best;
+}
+
+// The first blocks of the sounds of a zone, from the moment the story asks for
+// its levels. The reader does the work.
+void Sp01VitaSession::warm_arriving_sounds() {
+    if (edge() || sound_inline || !story_ || !story_->streaming) return;
+    const auto& state = story_->streaming->state();
+    const auto& levels = state.levels();
+    bool changed = audio_levels_.size() != levels.size();
+    audio_levels_.resize(levels.size());
+    for (size_t i = 0; i < levels.size(); ++i) {
+        const auto& l = levels[i];
+        const uint8_t now = l.kismet_load || l.volume_load || l.pending;
+        changed |= audio_levels_[i] != now;
+        audio_levels_[i] = now;
+    }
+    if (!changed) return;
+    const int zone = arriving_zone(*chapter_, state, active_zone_);
+    if (zone < 0 || unsigned(zone) == audio_zone_) return;
+    auto* mix = audio_instance(*runtime_.vm);
+    if (mix && mix->preload_zone(unsigned(zone))) audio_zone_ = unsigned(zone);
 }
 
 bool Sp01VitaSession::chapter_transition_pending() const {
@@ -2141,6 +2191,8 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
             return false;
         }
         if (mix->needs_kismet_poll()) audio_poll_kismet();
+        if (!edge() && !sound_inline && unsigned(zone) != audio_zone_ && mix->preload_zone(unsigned(zone)))
+            audio_zone_ = unsigned(zone);
     } else if (!restart_audio(next_audio, audio_error)) {
         std::string rollback_error;
         const bool rolled_back = restart_audio(previous_audio, rollback_error);

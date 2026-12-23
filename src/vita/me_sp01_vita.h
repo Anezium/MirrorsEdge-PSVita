@@ -55,6 +55,9 @@ struct Sp01SkinBatch {
 // The zone to draw. `active` is the last checkpoint, which the chapters after SP01b use.
 int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current,
                           const campaign::Checkpoint* active = nullptr);
+// The zone whose levels the story asks for while `current` is drawn, or -1. Of
+// the zones with such a level, the one that is nearest to complete.
+int arriving_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current);
 
 // Direct boot remains opt-in via live.flag in each chapter's stage.
 bool chapter_live_flag_present(const std::string& root, const std::string& chapter);
@@ -484,6 +487,8 @@ private:
     bool zone_files_present(int zone) const;
     bool continue_to_next_ = false;
     unsigned audio_zone_ = 0;
+    std::vector<uint8_t> audio_levels_;  // the requests at the last look
+    void warm_arriving_sounds();
     std::string zone_root(int zone) const;
     const campaign::Levels* zone_levels(int zone) const;
     void prepare_chapter_content();

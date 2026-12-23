@@ -56,6 +56,10 @@ enum Op : uint8_t {
     ObjectAddress = 0x20,
     CallAddress = 0x1C,
     CastAddress = 0x2E,
+    // A context, a call by name and a call of a native, without a detour through run().
+    ContextOf = 0x1A,
+    CallName = 0x08,  // the number of the name is 0: its place holds the entry of the site
+    CallNative = 0x0E,
     // Operators of Core.Object with the same meaning in every package.
     Not = 0x3C,
     And = 0x3D,

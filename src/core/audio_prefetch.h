@@ -23,10 +23,11 @@ public:
     static constexpr uint32_t kMaxBankWarm = 16 * 1024 * 1024;
     // Candidates are nonresident, resolved wave keys. Required variants
     // must fit together. Remaining headroom goes to the smallest extras.
+    // `share`: the names of one payload count as one wave, read once.
     static bool plan_bank(std::vector<AudioAsset>& candidates,
-                          const std::set<std::string>& required, size_t resident);
+                          const std::set<std::string>& required, size_t resident, bool share = false);
     static std::shared_ptr<AudioPrefetch> start_bank(std::shared_ptr<AudioBank> bank,
-                                                     std::vector<AudioAsset> assets);
+                                                     std::vector<AudioAsset> assets, bool share = false);
     uint32_t reserved() const;
     bool contains(const std::string& path) const;
     ~AudioPrefetch();

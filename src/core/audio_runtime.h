@@ -25,6 +25,7 @@
 
 #include "audio_data.h"
 #include "audio_prefetch.h"
+#include "audio_stream.h"
 #include "vm.h"
 
 namespace amr {
@@ -207,9 +208,20 @@ public:
         size_t output_queue_high_water = 0;
         uint64_t output_run_clocks = 0;
         size_t encoded_bytes = 0;
+        size_t rest_bytes = 0;  // of those, read because the wave played
         int assets_resident = 0;
         int vorbis_streams = 0;
+        // Voices that waited for their data, and for how long. Only the sound
+        // is late: the game side of the mixer never looks at the data.
+        uint64_t late_voices = 0, late_frames = 0, late_worst = 0;
     };
+    struct Late {
+        std::string wave;
+        uint32_t frames = 0;
+        bool start = true;  // false: a gap in a sound that already played
+    };
+    // Since the last call. Never waits for the mix.
+    std::vector<Late> take_late();
 
     AudioMixer();
     ~AudioMixer();
@@ -226,6 +238,12 @@ public:
 
     // Adds an asset; `encoded` must stay with the mixer (it moves it).
     void add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded = {});
+    void add_asset(const AudioAsset& asset, std::shared_ptr<AudioWave> wave, size_t bytes);
+    // Reads on a thread of its own what is not in memory at the first request.
+    // Call after configure_output. `wait`: the mix stands still for the data
+    // (the same samples on every host run) instead of starting the voice late.
+    bool start_feed(bool wait);
+    AudioFeed* feed() const { return feed_.get(); }
     bool has_asset(const std::string& key) const;
     // Frees the encoded data that `keep` refuses and that no voice reads, and
     // reports each key. Call between ticks. Returns the bytes freed.
@@ -233,7 +251,9 @@ public:
     size_t release_assets(const std::function<bool(const AudioAsset&)>& keep,
                           const std::function<void(const std::string&)>& freed);
     const AudioBank* bank() const { return bank_.get(); }
+    void set_bank(std::shared_ptr<AudioBank> bank) { bank_ = std::move(bank); }
     size_t encoded_bytes() const;
+    std::unordered_set<uint64_t> payloads() const;  // of the resident waves
     bool prefetch_finished() const;
 
     // Starts a plan at `source` (null = 2D). `cue` is the trace label.
@@ -281,8 +301,11 @@ private:
     struct Asset {
         AudioAsset info;
         AudioCaptions::Track track;
-        std::vector<uint8_t> encoded;
+        std::shared_ptr<AudioWave> wave;
+        size_t bytes = 0;  // of the wave in encoded_bytes, also while it is read
     };
+    size_t let_go(const Asset& asset);  // the bytes that nobody holds any more
+    enum class Encoded : uint8_t { Ready, Wait, Failed };
     struct VorbisState;
     struct Voice {
         uint32_t instance = 0;
@@ -316,6 +339,11 @@ private:
         // IMA block cache: one 512-frame block decoded on demand.
         uint32_t block_index = UINT32_MAX;
         std::vector<int16_t> block;
+        // The encoded block after it, for the interpolation across the edge.
+        const uint8_t* next_block = nullptr;
+        size_t next_stride = 0;
+        std::shared_ptr<AudioStream> stream;  // output side, long waves only
+        uint64_t held = 0, held_told = 0;     // output frames without data
         VorbisState* vorbis = nullptr;
         std::vector<float> vbuf;
         std::vector<float> vprevious;  // last frame before a lookahead refill
@@ -346,7 +374,12 @@ private:
     void advance_voice(Voice& v, size_t frames);
     void voice_event(Voice& v, Event::Kind kind);
     void render_voice(Voice& v, float* out_l, float* out_r, size_t frames);
-    bool ensure_block(Voice& v, uint32_t frame);
+    Encoded encoded_block(Voice& v, uint32_t block, uint32_t current, const uint8_t** data, size_t* stride);
+    Encoded try_block(Voice& v, uint32_t frame);
+    Encoded ensure_block(Voice& v, uint32_t frame);
+    void hold(Voice& v, size_t frames);
+    // The game ended this instance. A late voice plays its rest.
+    void end(uint32_t instance);
     bool ensure_vorbis(Voice& v, double frame);
     bool open_vorbis(Voice& v, const std::string& path);
     void close_vorbis(Voice& v);
@@ -370,6 +403,9 @@ private:
     AudioCaptions captions_;
     std::shared_ptr<AudioBank> bank_;
     std::vector<std::shared_ptr<AudioPrefetch>> warm_;
+    std::shared_ptr<AudioFeed> feed_;
+    bool wait_for_data_ = false;
+    std::vector<Late> late_;
     std::map<std::string, const Asset*> assets_;
     // Immutable assets outlive every queued or playing voice. Only the game
     // thread accesses the registry; the mixer reads the published assets.
@@ -414,6 +450,13 @@ struct AudioRuntimeOptions {
     bool mix = true;
     bool timing = true;
     bool threaded = false;
+    // A sound whose data is not there: the mix waits for it, so that every run
+    // gives the same samples, or the voice starts late. The game never waits.
+#ifdef __vita__
+    bool wait_for_sound = false;
+#else
+    bool wait_for_sound = true;
+#endif
     // Host diagnostic: play this cue at this frame (empty = none).
     std::string test_cue;
     int test_frame = -1;
@@ -452,6 +495,8 @@ struct AudioRuntimeStats {
     int assets_resident = 0;
     int vorbis_streams = 0;
     int bank_fallback_reads = 0;
+    int game_thread_reads = 0;  // of those, the ones that the tick waited for
+    uint64_t late_voices = 0, late_frames = 0, late_worst = 0;
     int bank_opens = 0;
     int errors = 0;
 };
@@ -534,6 +579,7 @@ public:
     const AudioRuntimeStats& stats() const { return stats_; }
     // The waves that were not in memory when a sound asked for them, in order.
     const std::vector<std::string>& cold_waves() const { return cold_reads_; }
+    std::vector<AudioMixer::Late> take_late() { return mixer_.take_late(); }
     // Trace followed by the console parser's mixer counters.
     void log_summary(const std::function<void(const char*)>& log) const;
     const AudioMixer& mixer() const { return mixer_; }
@@ -631,6 +677,7 @@ private:
     CueEntry* cue_entry(Object* cue);
     const AudioAsset* lookup_asset(const std::string& package, const std::string& object) const;
     bool load_encoded(const AudioAsset& asset);
+    AudioAsset planned(const AudioAsset& asset) const;
     uint32_t start_cue(Object* cue, Object* owner, Object* component, Object* op,
                        const Vec3* location, float volume, float pitch, bool spatial, bool ambient,
                        const char* label, Object* origin = nullptr, bool ui = false,

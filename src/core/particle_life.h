@@ -37,6 +37,10 @@ struct ParticleLifeConfig {
 
 extern bool begin_slow;  // trial switch: read the templates and the class fields while the actors start
 
+// Build the order of the tick from the whole actor list whenever it changes, as before:
+// ME_PARTICLE_ORDER_SLOW=1 on the host, particle_order_slow.flag on the console.
+extern bool particle_order_slow;
+
 class ParticleLife {
 public:
     ParticleLife(World& world, Vm& vm, ParticleLifeConfig config = {});
@@ -77,6 +81,9 @@ public:
     // else happens: no record, no random number, no script.
     void prepare(Object* component);
     void actor_destroyed(Object* actor);
+    // The actor joined the end of the actor list, or left it. Null for the actors of a level that
+    // leaves, after remove() has taken their records.
+    void actor_moved(Object* actor, uint64_t revision);
     void remove(const ObjectSet& removed);
     // The component tick phase (TG_DuringAsyncWork): every attached component
     // of every ticking actor, in actor order.

@@ -47,6 +47,7 @@ namespace amr {
 bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
 bool nodes_slow = std::getenv("ME_NODES_SLOW") != nullptr;
 bool reach_walk_slow = std::getenv("ME_REACH_WALK_SLOW") != nullptr;
+bool idle_nodes_slow = std::getenv("ME_IDLE_NODES_SLOW") != nullptr;
 enum class SelectorKind : uint8_t;
 namespace {
 
@@ -893,7 +894,7 @@ Object* find_owner(World& world, Object* component) {
 // the live tree at the moment of the plan, byte by byte.
 struct PoseChainCheck {
     bool on = std::getenv("ME_CHECK_POSE_CHAIN") != nullptr;
-    size_t plans = 0, roots = 0, bones = 0, wrong = 0;
+    unsigned long long plans = 0, roots = 0, bones = 0, wrong = 0;
     void bone(const BoneXform& whole, const BoneXform& alone) {
         ++bones;
         wrong += std::memcmp(&whole, &alone, sizeof whole) != 0;
@@ -1374,6 +1375,30 @@ struct AnimTreeRuntime::Impl {
         int index;
     };
     std::vector<TickEntry> tick_order;
+    std::vector<TickEntry> sequence_ticks;  // the entries of tick_order that play a sequence
+    // A node without weight that skips its tick keeps the same values in its
+    // object. Only the places of tick_order with a bit here are visited.
+    std::vector<uint64_t> tick_due;
+    std::vector<int> tick_place;  // node index -> place in tick_order
+    uint32_t skip_zero_seen = 0;  // World::skip_zero_stores
+    void visit_all() {
+        const size_t places = tick_order.size();
+        tick_due.assign((places + 63) / 64, ~uint64_t(0));
+        if (places % 64) tick_due.back() = (uint64_t(1) << (places % 64)) - 1;
+    }
+    void give_weight(int node, float weight) {
+        weight_acc[size_t(node)] += weight;
+        if (weight == 0.f) return;
+        const auto place = size_t(tick_place[size_t(node)]);
+        tick_due[place / 64] |= uint64_t(1) << (place % 64);
+    }
+    size_t next_due(size_t place) const {
+        for (size_t word = place / 64; word < tick_due.size(); ++word) {
+            const uint64_t bits = word == place / 64 ? tick_due[word] & (~uint64_t(0) << (place % 64)) : tick_due[word];
+            if (bits) return word * 64 + size_t(__builtin_ctzll(bits));
+        }
+        return tick_order.size();
+    }
     std::vector<int> tick_sequences;
     std::vector<int> group_members;
     struct SynchGroup {
@@ -1505,6 +1530,7 @@ void resize_node_tables(AnimTreeRuntime::Impl* im) {
     im->node_sequence_name.assign(count, {});
     im->tick_weights.assign(count, -1.0f);
     im->tick_order.clear();
+    im->sequence_ticks.clear();
     im->weight_acc.assign(count, 0.0f);
     im->node_relevant.assign(count, 0);
     im->node_just_became_relevant.assign(count, 0);
@@ -2101,7 +2127,14 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     }
     if (im->is_me()) {
         for (const auto& entry : im->tick_order)
-            if (im->has_sequence[size_t(entry.index)]) im->tick_sequences.push_back(entry.index);
+            if (im->has_sequence[size_t(entry.index)]) {
+                im->tick_sequences.push_back(entry.index);
+                im->sequence_ticks.push_back(entry);
+            }
+        const size_t places = im->tick_order.size();
+        im->tick_place.assign(im->nodes.size(), 0);
+        for (size_t place = 0; place < places; ++place) im->tick_place[size_t(im->tick_order[place].index)] = int(place);
+        im->visit_all();
     }
     im->sequence_order.reserve(im->seq_states.size());
     for (size_t ni = 0; ni < im->nodes.size(); ++ni)
@@ -3745,7 +3778,7 @@ void me_tick_synch_node(AnimTreeRuntime::Impl* im, size_t ni, float dt, float w)
     const auto& ch = im->child_indices[ni];
     if (im->node_relevant[ni]) {
         for (size_t c = 0; c < ch.size(); ++c)
-            if (ch[c] >= 0) im->weight_acc[size_t(ch[c])] += (c == 0 ? 1.f : 0.f) * w;
+            if (ch[c] >= 0) im->give_weight(ch[c], (c == 0 ? 1.f : 0.f) * w);
     }
     auto& synch = im->synch_nodes[size_t(im->node_props[ni].synch_index)];
     ScriptArray* groups = read_array(node, synch.groups);
@@ -3864,6 +3897,35 @@ void me_tick_synch_node(AnimTreeRuntime::Impl* im, size_t ni, float dt, float w)
     }
 }
 
+#ifndef __vita__
+// ME_CHECK_ANIM_NODES=1: reads each node that the walk passes over.
+struct NodeCheck {
+    const bool on = std::getenv("ME_CHECK_ANIM_NODES") != nullptr;
+    unsigned long long passed = 0, visited = 0, wrong = 0;
+    void skipped(AnimTreeRuntime::Impl* im, size_t from, size_t to) {
+        if (!on) return;
+        visited += to < im->tick_order.size();
+        for (; from < to; ++from) {
+            const auto& entry = im->tick_order[from];
+            const auto& fields = *entry.fields;
+            const size_t i = size_t(entry.index);
+            const float weight = read_float(entry.node, fields.weight, -1.f);
+            uint32_t bits;
+            std::memcpy(&bits, &weight, sizeof bits);
+            ++passed;
+            if (!bits && im->weight_acc[i] == 0.f && im->tick_weights[i] == 0.f && !im->node_relevant[i] &&
+                !im->node_just_became_relevant[i] && !read_bool(entry.node, fields.just_relevant) &&
+                read_bool(entry.node, fields.skip_zero)) continue;
+            if (!wrong++) std::fprintf(stderr, "ME_CHECK_ANIM_NODES passes over a node with work: %s\n",
+                                       entry.node->path().c_str());
+        }
+    }
+    ~NodeCheck() {
+        if (on) std::printf("ME_CHECK_ANIM_NODES passed=%llu visited=%llu wrong=%llu\n", passed, visited, wrong);
+    }
+} node_check;
+#endif
+
 // USkeletalMeshComponent::TickAnimNodes (PC 0x00d1dbe0, loop at 0x00d1dc40).
 void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
     im->training_root = nullptr;
@@ -3873,11 +3935,22 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
     // A notify can inspect weights of nodes later in tick_order.
     std::fill(im->tick_weights.begin(), im->tick_weights.end(), 0.f);
     const int root_idx = im->root_index;
-    if (root_idx >= 0) im->weight_acc[size_t(root_idx)] = 1.f;
+    if (root_idx >= 0) im->give_weight(root_idx, 1.f);
     const bool paused = read_bool(im->component, im->pause_anims);
     constexpr float kPcEps = 1.e-5f;  // 0x3727C5AC
 
-    for (const auto& entry : im->tick_order) {
+    for (size_t place = 0;; ++place) {
+        const size_t from = place;
+        if (im->skip_zero_seen != im->world->skip_zero_stores()) {
+            im->skip_zero_seen = im->world->skip_zero_stores();
+            im->visit_all();
+        }
+        if (!idle_nodes_slow) place = im->next_due(from);
+#ifndef __vita__
+        node_check.skipped(im, from, place);
+#endif
+        if (place >= im->tick_order.size()) break;
+        const auto& entry = im->tick_order[place];
         const int ni = entry.index;
         const size_t i = size_t(ni);
         Object* node = entry.node;
@@ -3913,9 +3986,11 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
             write_bool(node, fields.just_relevant, false);
         }
 
-        if ((!im->node_relevant[i] && !lost && read_bool(node, fields.skip_zero)) ||
-            (paused && !read_bool(node, fields.tick_paused)))
+        if (!im->node_relevant[i] && !lost && read_bool(node, fields.skip_zero)) {
+            if (acc == 0.f) im->tick_due[place / 64] &= ~(uint64_t(1) << (place % 64));
             continue;
+        }
+        if (paused && !read_bool(node, fields.tick_paused)) continue;
 
         im->node_tick_tag[i] = im->pc_tick_tag;
         write_int(node, fields.tag, int32_t(im->pc_tick_tag));
@@ -3929,7 +4004,7 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
                 for (size_t c = 0; c < ch.size(); ++c) {
                     if (ch[c] < 0) continue;
                     const float cw = has ? im->blends[i].weight_of(int(c)) : (c == 0 ? 1.f : 0.f);
-                    im->weight_acc[size_t(ch[c])] += cw * w;
+                    im->give_weight(ch[c], cw * w);
                 }
             }
             break;
@@ -3957,7 +4032,7 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
                 me_step_linear_blend(node, blend, dt, fields);
                 if (im->node_relevant[i]) {
                     for (size_t c = 0; c < ch.size(); ++c)
-                        if (ch[c] >= 0) im->weight_acc[size_t(ch[c])] += blend.weight_of(int(c)) * w;
+                        if (ch[c] >= 0) im->give_weight(ch[c], blend.weight_of(int(c)) * w);
                 }
             }
             break;
@@ -3971,7 +4046,7 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
                 me_step_linear_blend(node, blend, dt, fields);
                 if (im->node_relevant[i]) {
                     for (size_t c = 0; c < ch.size(); ++c)
-                        if (ch[c] >= 0) im->weight_acc[size_t(ch[c])] += blend.weight_of(int(c)) * w;
+                        if (ch[c] >= 0) im->give_weight(ch[c], blend.weight_of(int(c)) * w);
                 }
             }
             break;
@@ -3981,12 +4056,12 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
         case Kind::ScaleRate:
             if (im->node_relevant[i]) {
                 for (int ci : ch)
-                    if (ci >= 0) im->weight_acc[size_t(ci)] += w;
+                    if (ci >= 0) im->give_weight(ci, w);
             }
             break;
         case Kind::AimOffset:
             tick_aim(im, ni, dt);
-            if (im->node_relevant[i] && !ch.empty() && ch[0] >= 0) im->weight_acc[size_t(ch[0])] += w;
+            if (im->node_relevant[i] && !ch.empty() && ch[0] >= 0) im->give_weight(ch[0], w);
             break;
         case Kind::Synch:
             me_tick_synch_node(im, i, dt, w);
@@ -3998,7 +4073,7 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
         default:
             if (im->node_relevant[i]) {
                 for (size_t c = 0; c < ch.size(); ++c)
-                    if (ch[c] >= 0) im->weight_acc[size_t(ch[c])] += (c == 0 ? 1.f : 0.f) * w;
+                    if (ch[c] >= 0) im->give_weight(ch[c], (c == 0 ? 1.f : 0.f) * w);
             }
             break;
         }
@@ -5053,9 +5128,7 @@ void AnimTreeRuntime::clear_trace_weights() {
 // finishing on a rounded step boundary.
 static bool can_release_this_tick(AnimTreeRuntime::Impl* im, float dt) {
     if (get_int(im->owner, "Health") <= 0) return true;
-    for (const auto& entry : im->tick_order) {
-        const size_t i = size_t(entry.index);
-        if (!im->has_sequence[i]) continue;
+    for (const auto& entry : im->sequence_ticks) {
         const auto& fields = *entry.fields;
         if (read_bool(entry.node, fields.actor_end) && read_bool(entry.node, fields.playing) &&
             me_time_left(im, entry.index) <= 2.f * dt) return true;

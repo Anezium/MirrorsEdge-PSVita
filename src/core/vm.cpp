@@ -449,12 +449,6 @@ void Vm::finish(Frame& f) {
 // --- object helpers -----------------------------------------------------------
 // The VM owns its frames. The object points directly to its frame, with
 // a chain only when multiple VMs share the same linked object graph.
-StateFrame* Vm::state_frame_of(const Object* o) const {
-    for (StateFrame* sf = o ? o->state : nullptr; sf; sf = sf->next_owner)
-        if (sf->owner == this) return sf;
-    return nullptr;
-}
-
 void Vm::field_written(Object* owner, const Property* p) {
     if (world) world->field_stored(owner, p);
 }
@@ -621,11 +615,6 @@ void Vm::track_departures() {
         may_leave_.push_back(o.get());
     }
     for (const auto& o : created_) if (lk_.holds_departing(o.get())) remember_references(o.get());
-}
-
-const State* Vm::dispatch_state(const Object* o) const {
-    const StateFrame* sf = state_frame_of(o);
-    return sf && sf->state != o->cls ? sf->state : nullptr;
 }
 
 Function* Vm::find_function(Object* self, Name name, bool global_only) const {

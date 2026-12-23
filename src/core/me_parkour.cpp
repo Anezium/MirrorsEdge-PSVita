@@ -7,6 +7,8 @@
 #if defined(__SSE__)
 #include <xmmintrin.h>
 #endif
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -27,6 +29,11 @@
 #include "ue_math.h"
 
 namespace amr {
+#ifdef __vita__
+bool ledge_order_slow = false;
+#else
+bool ledge_order_slow = std::getenv("ME_LEDGE_ORDER_SLOW") != nullptr;
+#endif
 static void advance_traversal(World& w, Object* pawn, float dt);
 
 float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint) {
@@ -1203,24 +1210,29 @@ void detect_hand_plant(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 // Reuses one local SweepHit so miss semantics (Time=1, Actor=null, retaining
 // Location and Component) match PC 0x011f4f98.
 // No script runs between its casts. A caller with several probes passes its batch.
-int32_t query_ledge(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, bool ex, Lip& lip,
-                    uint64_t batch = 0) {
+// The PC casts for free room at the start (ex) before it casts at the wall.
+// Both must answer well, and in the air there is mostly no wall. So the wall
+// comes first here, unless `room_first`.
+int32_t ledge_answer(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, bool ex, Lip& lip,
+                     uint64_t batch, bool room_first) {
     if (!pawn || !collision_world()) return 0;
     if (!batch) batch = collision_world()->next_probe_batch();
     const float depth = w.get_float(pawn, "LedgeFindDepth");
     const Vec3 d{end.x - start.x, end.y - start.y, end.z - start.z};
     const Vec3 dir = pc_flat_normal(pc_safe_normal(d, /*zyx_order=*/true));
     SweepHit hit{};
-    if (ex) {
+    const auto room = [&] {
+        SweepHit above{};
         const float h = extent.z - 1.f;
-        if (pc_local_trace(w, pawn, hit,
-                           {start.x, start.y, start.z + h},
-                           {start.x, start.y, start.z - h},
-                           {extent.x, extent.y, 1.f}, 0x24c6, batch) &&
-            hit.time > 0.f)
-            return 0;
-    }
+        return !pc_local_trace(w, pawn, above,
+                               {start.x, start.y, start.z + h},
+                               {start.x, start.y, start.z - h},
+                               {extent.x, extent.y, 1.f}, 0x24c6, batch) ||
+               !(above.time > 0.f);
+    };
+    if (ex && room_first && !room()) return 0;
     if (!pc_local_trace(w, pawn, hit, end, start, extent, 0x24ce, batch) || !(hit.time > 0.f)) return 0;
+    if (ex && !room_first && !room()) return 0;
     const Vec3 wall = hit.normal;
     const Vec3 n = pc_flat_normal(wall);
     float reach = float(support_radius(n, extent.x, true));
@@ -1244,6 +1256,32 @@ int32_t query_ledge(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, b
     lip = {lip_pos, wall, point_hit ? hit.normal : wall};
     lip.set_contact(w, hit);
     return ex ? (point_hit ? 2 : 1) : 1;
+}
+
+int32_t query_ledge(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, bool ex, Lip& lip,
+                    uint64_t batch = 0) {
+#ifndef __vita__
+    static const bool check = std::getenv("ME_CHECK_LEDGE") != nullptr;
+    if (check && ex) {
+        struct Audit {
+            unsigned long long asked = 0, found = 0;
+            ~Audit() { std::fprintf(stderr, "ME_CHECK_LEDGE asked=%llu found=%llu differences=0\n", asked, found); }
+        };
+        static Audit audit;
+        Lip whole = lip;
+        const int32_t old = ledge_answer(w, pawn, start, end, extent, ex, whole, batch, true);
+        const int32_t code = ledge_answer(w, pawn, start, end, extent, ex, lip, batch, false);
+        ++audit.asked;
+        audit.found += code != 0;
+        const auto same = [](Vec3 a, Vec3 b) { return !std::memcmp(&a, &b, sizeof a); };
+        if (code != old || !same(lip.edge, whole.edge) || !same(lip.normal, whole.normal) || !same(lip.up, whole.up) ||
+            lip.actor != whole.actor || lip.excludes_hands != whole.excludes_hands ||
+            lip.excludes_feet != whole.excludes_feet || lip.volume != whole.volume)
+            throw std::logic_error("ledge search changed its answer");
+        return code;
+    }
+#endif
+    return ledge_answer(w, pawn, start, end, extent, ex, lip, batch, ledge_order_slow);
 }
 
 template<bool Ex>
