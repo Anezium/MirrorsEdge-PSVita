@@ -308,19 +308,33 @@ TEST(kismet_music_bank_slot_order_and_live_names) {
     other.props = second.props = reinterpret_cast<uint8_t*>(&b);
     std::vector<Object*> objects{nullptr, &other, &first, &second};
     MusicBankIndex index;
-    CHECK(index.find(objects, 1, 1, wanted) == &first);
+    FreedSlots freed;
+    CHECK(index.find(objects, 1, freed, wanted) == &first);
     a = {};
-    CHECK(index.find(objects, 1, 1, wanted) == &second);
+    CHECK(index.find(objects, 1, freed, wanted) == &second);
     objects[1] = objects[3] = nullptr;
-    CHECK(!index.find(objects, 2, 2, wanted));
+    freed.slots = {1, 3};
+    CHECK(!index.find(objects, 2, freed, wanted));
     objects[1] = &second;
-    CHECK(index.find(objects, 3, 2, wanted) == &second);
+    CHECK(index.find(objects, 3, freed, wanted) == &second);
     a = wanted;
-    CHECK(index.find(objects, 3, 2, wanted) == &second);
+    CHECK(index.find(objects, 3, freed, wanted) == &second);
     a = {};
     objects[1] = nullptr;
+    freed.slots.push_back(1);
     objects.push_back(&second);
-    CHECK(index.find(objects, 4, 3, wanted) == &second);
+    CHECK(index.find(objects, 4, freed, wanted) == &second);
+    // A departure costs what it frees, not a look at all that stays.
+    objects.insert(objects.end(), 1000, &other);
+    CHECK(index.find(objects, 5, freed, wanted) == &second);
+    const auto before = index.inspected();
+    objects[500] = nullptr;
+    objects[4] = nullptr;
+    freed.slots.insert(freed.slots.end(), {4, 500});
+    CHECK(!index.find(objects, 6, freed, wanted));
+    objects[500] = &second;
+    CHECK(index.find(objects, 7, freed, wanted) == &second);
+    CHECK_EQ(index.inspected() - before, 1u);
 }
 
 TEST(kismet_checkpoint_pending_input_waits_for_saved_delay_and_level) {
@@ -1559,7 +1573,8 @@ TEST(kismet_music_bank_randomized_slot_reuse) {
         std::vector<std::unique_ptr<Obj>> own;
         std::vector<Object*> slots{nullptr};
         std::vector<uint32_t> free_ids;
-        uint64_t rev = 1, gen = 1;
+        uint64_t rev = 1;
+        FreedSlots freed;
         MusicBankIndex index;
         auto add = [&] {
             own.push_back(std::make_unique<Obj>());
@@ -1587,15 +1602,18 @@ TEST(kismet_music_bank_randomized_slot_reuse) {
                     if (slots[i] && !pick(3)) {
                         slots[i] = nullptr;
                         free_ids.push_back(uint32_t(i));
+                        freed.slots.push_back(uint32_t(i));
                     }
+                if (!pick(8)) {  // forgotten before the index saw them
+                    freed.first = freed.end();
+                    freed.slots.clear();
+                }
                 ++rev;
-                ++gen;
                 break;
             case 2:
                 for (int n = pick(5); n-- > 0;)
                     add();
                 ++rev;
-                ++gen;
                 break; // detached relink
             case 3:
                 if (!own.empty()) {
@@ -1625,7 +1643,7 @@ TEST(kismet_music_bank_randomized_slot_reuse) {
             }
             ++lookups;
             hits += expect != nullptr;
-            CHECK(index.find(slots, rev, gen, wanted) == expect);
+            CHECK(index.find(slots, rev, freed, wanted) == expect);
         }
         for (auto& b : own) {
             b->o.props = nullptr;

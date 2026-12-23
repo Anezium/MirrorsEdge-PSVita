@@ -582,21 +582,38 @@ std::string op_label(Object* op) {
 
 }  // namespace
 
-void MusicBankIndex::prepare(const std::vector<Object*>& objects, uint64_t revision, uint64_t generation) {
+void MusicBankIndex::prepare(const std::vector<Object*>& objects, uint64_t revision, const FreedSlots& freed) {
     if (revision_ == revision && slots_ == objects.size()) return;
-    // Unload and detached relink advance the generation. Ordinary additions
-    // can only append or fill a hole. VM-created objects have no linker slot.
-    if (generation_ != generation || objects.size() < slots_) {
+    // A slot changes its object only through a departure, which lists it.
+    // Additions append or fill a hole. VM-created objects have no slot.
+    if (freed_ < freed.first || freed_ > freed.end() || objects.size() < slots_ ||
+        (unload_slow && freed_ != freed.end())) {
         slots_ = 0;
         banks_.clear();
         holes_.clear();
+    } else if (freed_ != freed.end()) {
+        std::vector<uint32_t> gone(freed.slots.begin() + ptrdiff_t(freed_ - freed.first), freed.slots.end());
+        if (!std::is_sorted(gone.begin(), gone.end())) std::sort(gone.begin(), gone.end());
+        // Those after the end were never seen: the walk below comes to them.
+        gone.erase(std::lower_bound(gone.begin(), gone.end(), slots_), gone.end());
+        std::vector<uint32_t> rest;
+        std::set_difference(banks_.begin(), banks_.end(), gone.begin(), gone.end(), std::back_inserter(rest));
+        banks_.swap(rest);
+        rest.clear();
+        rest.reserve(holes_.size() + gone.size());
+        std::merge(holes_.begin(), holes_.end(), gone.begin(), gone.end(), std::back_inserter(rest));
+        // Freed twice, or freed before the hole was seen filled.
+        rest.erase(std::unique(rest.begin(), rest.end()), rest.end());
+        holes_.swap(rest);
     }
+    freed_ = freed.end();
     const Name key{names().find("MusicTrackBank")};
     Class* last = nullptr;
     bool bank = false;
     auto inspect = [&](uint32_t slot) {
         auto* o = objects[slot];
         if (!o) return false;
+        ++inspected_;
         if (key.index != UINT32_MAX && o->cls) {
             if (o->cls != last) {
                 last = o->cls;
@@ -613,12 +630,11 @@ void MusicBankIndex::prepare(const std::vector<Object*>& objects, uint64_t revis
         if (!inspect(uint32_t(i))) holes_.push_back(uint32_t(i));
     slots_ = objects.size();
     revision_ = revision;
-    generation_ = generation;
 }
 
 Object* MusicBankIndex::find(const std::vector<Object*>& objects, uint64_t revision,
-                              uint64_t generation, Name wanted) {
-    prepare(objects, revision, generation);
+                              const FreedSlots& freed, Name wanted) {
+    prepare(objects, revision, freed);
     const Name key{names().find("VarName")};
     if (key.index == UINT32_MAX) return nullptr;
     for (uint32_t slot : banks_) {
@@ -634,7 +650,7 @@ Object* MusicBankIndex::find(const std::vector<Object*>& objects, uint64_t revis
 }
 
 void Kismet::prepare_music_banks() {
-    music_banks_.prepare(lk_.objects(), lk_.binding_revision(), linker_generation());
+    music_banks_.prepare(lk_.objects(), lk_.binding_revision(), lk_.freed_slots());
 }
 
 Kismet::Kismet(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) {
@@ -1974,7 +1990,7 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
         const Name wanted_bank = world_.get_name(op, "TrackBankName");
         if (!bank && !wanted_bank.none()) {
             perf::FrameTimer timer(&perf::FrameTimers::music);
-            bank = music_banks_.find(lk_.objects(), lk_.binding_revision(), linker_generation(), wanted_bank);
+            bank = music_banks_.find(lk_.objects(), lk_.binding_revision(), lk_.freed_slots(), wanted_bank);
             if (bank) bank_prop = world_.prop_of(bank, "MusicTrackBank");
 #ifndef __vita__
             if (std::getenv("ME_CHECK_MUSIC")) {
@@ -6887,7 +6903,8 @@ void Kismet::remove_level(const ObjectSet& removed) {
     if (Object* game = game_sequence(world_.world_info()); game && !removed.count(game))
         for (Object* root : roots_)
             if (removed.count(root)) object_array_remove(game, "SequenceObjects", root);
-    for (auto* o : removed) root_arrival_.erase(o);
+    if (unload_slow) for (auto* o : removed) root_arrival_.erase(o);
+    else erase_keys(root_arrival_, removed);
     prune(sequences_); prune(roots_); prune(events_);
     for (auto it = objects_of_.begin(); it != objects_of_.end(); ) {
         if (removed.count(it->first)) it = objects_of_.erase(it);

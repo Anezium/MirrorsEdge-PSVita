@@ -28,6 +28,8 @@ enum class GameProfile { Alice, MirrorsEdge };
 // Every indexed object remembers its entry, so removing some costs nothing for
 // the paths that stay. Text lives in fixed chunks, freed when their last path
 // goes, and entries are reused; neither is ever moved.
+// The path of an object that left (kLeft) may stay until its memory goes. No
+// lookup gives such an object, and a new one takes its place.
 class PathIndex {
 public:
     PathIndex() = default;
@@ -83,6 +85,7 @@ private:
     const char* text(const Entry& e) const { return chunks_[e.text / kChunk].data.get() + e.text % kChunk; }
     uint32_t store(const std::string& path);
     void add_hashed(const std::string& path, uint32_t hash, Object* object);
+    void forget_left(size_t entry);
     // The slot of `path`, or the one an insertion would take.
     size_t find_slot(const std::string& path, uint32_t hash) const;
     void rehash(size_t capacity);
@@ -97,6 +100,14 @@ private:
     size_t free_entries_ = 0;
     size_t gone_ = 0;              // kGone slots
     uint32_t tail_ = UINT32_MAX;   // the chunk being filled
+};
+
+// The slots that lost their object, in the order of the departures. A reader
+// keeps the number of the next one that it has to see.
+struct FreedSlots {
+    std::vector<uint32_t> slots;
+    uint64_t first = 0;  // number of slots[0]. Older ones are forgotten
+    uint64_t end() const { return first + slots.size(); }
 };
 
 struct LinkStats {
@@ -274,7 +285,10 @@ public:
     // With `on`, purge_departed leaves the memory to later reclaim() calls.
     void defer_reclaim(bool on) { defer_reclaim_ = on; }
     size_t departed_objects() const { return departed_.size(); }
+    const FreedSlots& freed_slots() const { return freed_slots_; }
     size_t holders() const { return holders_.size(); }
+    // The layouts of the classes among them, kept from one departure to the next.
+    ReferenceCleaner& holder_layouts() const { return holder_layouts_; }
     // The holder list alone tells who refers to a level that leaves.
     bool uses_index() const { return tracks_ && !unindexed_ && collector_ != Collector::Full; }
     // The list also has every reference to a destroyed actor (kMayDie).
@@ -455,6 +469,7 @@ private:
     }
     void require_exact() const;
     void retire(Object* o) { departed_.push_back(o); }
+    void note_freed(const std::vector<uint32_t>& slots);
 
     static Linker* tracker_;
     Collector collector_;
@@ -467,7 +482,7 @@ private:
     size_t missed_ = 0;
     const Class* actor_class_ = nullptr;
     std::vector<Object*> holders_;
-    ReferenceCleaner holder_layouts_;
+    mutable ReferenceCleaner holder_layouts_;
     std::vector<Object*> departed_;
     std::vector<std::unique_ptr<Package>> departed_packages_;
     std::vector<uint32_t> departed_ids_;
@@ -479,6 +494,7 @@ private:
     std::vector<std::unique_ptr<Class>> shims_;  // the only objects without a slot
     std::vector<Object*> objects_;               // owns every other object
     std::vector<uint32_t> free_object_ids_;
+    FreedSlots freed_slots_;
     PathIndex by_path_;
     std::unordered_map<std::string, Object*> package_objects_;
     std::unordered_map<int, Function*> natives_;

@@ -34,7 +34,13 @@ void NavOctree::insert(size_t cell, const Entry& entry, Vec3 c, float extent) {
 
 void NavOctree::remove(const ObjectSet& nodes) {
     bool any = false;
-    for (auto* node : nodes) any |= nodes_.erase(node) != 0;
+    // The table is much shorter than a level.
+    if (unload_slow) for (auto* node : nodes) any |= nodes_.erase(node) != 0;
+    else for (auto it = nodes_.begin(); it != nodes_.end();) {
+        if (!nodes.count(*it)) { ++it; continue; }
+        it = nodes_.erase(it);
+        any = true;
+    }
     if (!any) return;
     for (auto& cell : cells_) {
         auto& list = cell.entries;

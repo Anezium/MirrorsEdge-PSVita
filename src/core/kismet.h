@@ -24,13 +24,15 @@ class Matinee;
 // Linker slots, in object table order. Names and property blocks stay live.
 class MusicBankIndex {
 public:
-    void prepare(const std::vector<Object*>& objects, uint64_t revision, uint64_t generation);
-    Object* find(const std::vector<Object*>& objects, uint64_t revision, uint64_t generation, Name wanted);
+    void prepare(const std::vector<Object*>& objects, uint64_t revision, const FreedSlots& freed);
+    Object* find(const std::vector<Object*>& objects, uint64_t revision, const FreedSlots& freed, Name wanted);
+    uint64_t inspected() const { return inspected_; }  // objects read, over all calls
 private:
     uint64_t revision_ = UINT64_MAX;
-    uint64_t generation_ = 0;
+    uint64_t freed_ = 0;  // the next freed slot to see
+    uint64_t inspected_ = 0;
     size_t slots_ = 0;
-    std::vector<uint32_t> banks_, holes_;
+    std::vector<uint32_t> banks_, holes_;  // in order
 };
 
 // One full-screen Bink player per world. An accepted start is polled until

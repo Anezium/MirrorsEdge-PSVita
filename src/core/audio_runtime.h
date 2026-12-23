@@ -229,6 +229,7 @@ public:
     bool has_asset(const std::string& key) const;
     // Frees the encoded data that `keep` refuses and that no voice reads, and
     // reports each key. Call between ticks. Returns the bytes freed.
+    bool output_rests() const;  // the output thread has nothing to do
     size_t release_assets(const std::function<bool(const AudioAsset&)>& keep,
                           const std::function<void(const std::string&)>& freed);
     const AudioBank* bank() const { return bank_.get(); }
@@ -559,6 +560,7 @@ public:
     // linked again, a used cue of a loaded package names the wave or a voice
     // plays it. The next request reads it again. Returns the bytes freed.
     size_t release_waves(const std::unordered_set<std::string>& left);
+    bool output_rests() const { return mixer_.output_rests(); }
 
     // The Engine.AudioDevice object Engine.Engine.GetAudioDevice hands out
     // while this runtime exists. The VM owns the object and the runtime is
@@ -691,6 +693,7 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
 void audio_remove_level(const World& world, const ObjectSet& removed);
 // Frees the encoded sounds that only a zone that left could play.
 size_t audio_release_waves(const World& world, const std::unordered_set<std::string>& left);
+bool audio_output_rests(const World& world);  // a release would not wait for the mix
 void audio_visit_objects(const World& world, const std::function<void(Object*)>& visit);
 void audio_stop_loops(const World& world, const std::function<bool(Object*)>& component);
 void audio_forget_native_objects(const ObjectSet& removed);

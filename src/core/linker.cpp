@@ -165,6 +165,7 @@ Collector default_collector() {
     return g_collector;
 }
 }  // namespace
+bool unload_slow = std::getenv("ME_UNLOAD_SLOW") != nullptr;
 void set_default_collector(Collector mode) { g_collector = mode; }
 
 Linker* Linker::tracker_ = nullptr;
@@ -317,6 +318,11 @@ void PathIndex::add_hashed(const std::string& path, uint32_t hash, Object* objec
     if (slots_.empty()) rehash(1);
     size_t slot = find_slot(path, hash);
     if (taken(slots_[slot])) {
+        forget_left(slots_[slot] - 1);
+        // The entry can be gone now.
+        slot = find_slot(path, hash);
+    }
+    if (taken(slots_[slot])) {
         Entry& e = entries_[slots_[slot] - 1];
         Object** more = new Object*[e.count + 1];
         std::copy_n(e.count == 1 ? &e.first : e.more, e.count, more);
@@ -362,8 +368,24 @@ Object* const* PathIndex::lookup(const std::string& path, size_t* count) const {
     const uint32_t index = slots_[find_slot(path, path_hash(path))];
     if (!taken(index)) return nullptr;
     const Entry* e = &entries_[index - 1];
+    if (e->count == 1) {
+        if (e->first->lifetime & kLeft) return nullptr;
+    } else if (std::any_of(e->more, e->more + e->count, [](const Object* o) { return (o->lifetime & kLeft) != 0; })) {
+        // Only what is already unreachable goes.
+        const_cast<PathIndex*>(this)->forget_left(index - 1);
+        if (!e->count) return nullptr;
+    }
     if (count) *count = e->count;
     return e->count == 1 ? &e->first : e->more;
+}
+
+void PathIndex::forget_left(size_t entry) {
+    const Entry& e = entries_[entry];
+    Object* const* list = e.count == 1 ? &e.first : e.more;
+    std::vector<Object*> left;
+    std::copy_if(list, list + e.count, std::back_inserter(left),
+                 [](const Object* o) { return (o->lifetime & kLeft) != 0; });
+    if (!left.empty()) remove(left.data(), left.size());
 }
 
 // Forget a key whose candidates are gone. Its slot may only become empty when
@@ -1707,7 +1729,8 @@ std::shared_ptr<const Linker::MetadataWalk> Linker::walk_near(const std::vector<
     walk->state.resize(objects_.size());
     walk->packages.resize(packages_.size());
     const Playing plays(*this);
-    ReferenceCleaner layouts;
+    ReferenceCleaner own;
+    ReferenceCleaner& layouts = unload_slow ? own : holder_layouts_;
     std::vector<Object*> work;
     const Object* from = nullptr;
     const auto home = [](const Object* o) {
@@ -1884,6 +1907,7 @@ bool Linker::field_split(size_t index, FieldDetach& split, std::unordered_set<Pa
     ArrivalZone zone(ArrivalPhase::Detach);
     const auto& package = *packages_[index];
     const auto& exports = links_[index].exports;
+    if (!unload_slow) split.removable.reserve(exports.size());
     for (auto* o : exports)
         if (o) (walk->requires(o) ? split.pinned : split.removable).insert(o);
 
@@ -2642,7 +2666,15 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
         if (retain)
             for (Object* o : links_[retain->link_slot_].exports)
                 if (o && !(o->lifetime & kLeft)) clear_left(o);
-        for (const auto& group : dead) by_path_.remove(group.data(), group.size());
+        // Nobody finds an object that left. Its path goes with its memory,
+        // unless a search over the whole index would then follow for each.
+        const bool later = defer_reclaim_ && !unload_slow && collector_ != Collector::Check;
+        std::vector<Object*> now;
+        for (const auto& group : dead) {
+            if (!later) by_path_.remove(group.data(), group.size());
+            else for (Object* o : group) if (o->lifetime & kManyPaths) now.push_back(o);
+        }
+        by_path_.remove(now.data(), now.size());
     } else {
         for (auto& group : dead) group.clear();
         by_path_.remove(removed);
@@ -2680,6 +2712,7 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
         sort_slots(ids);
         for (auto id : ids) objects_[id] = nullptr;
         departed_ids_.insert(departed_ids_.end(), ids.begin(), ids.end());
+        note_freed(ids);
         departed_.insert(departed_.end(), dead[n].begin(), dead[n].end());
     }
 
@@ -2730,6 +2763,16 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
     }
 }
 
+void Linker::note_freed(const std::vector<uint32_t>& slots) {
+    auto& log = freed_slots_;
+    // A reader that waits for that long looks at every slot instead.
+    if (log.slots.size() + slots.size() > objects_.size()) {
+        log.first = log.end();
+        log.slots.clear();
+    }
+    log.slots.insert(log.slots.end(), slots.begin(), slots.end());
+}
+
 void Linker::purge_departed() {
     free_object_ids_.insert(free_object_ids_.end(), departed_ids_.begin(), departed_ids_.end());
     departed_ids_.clear();
@@ -2748,6 +2791,7 @@ bool Linker::reclaim(uint64_t budget_us) {
     for (size_t n = 1; !departed_.empty(); ++n) {
         Object* o = departed_.back();
         departed_.pop_back();
+        if (o->lifetime & kPathEntry) by_path_.remove(&o, 1);
         if (o->props) {
             // Resolve owning fields once per class. The buffer is freed at
             // once, so scalar fields need neither a visit nor zero filling.

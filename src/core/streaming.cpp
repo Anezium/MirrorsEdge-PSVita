@@ -2667,6 +2667,12 @@ void Streaming::update_streaming(int frame) {
     // A sliced clear is one action without a script boundary. Keep its walk
     // through field_split only. Even with the same binding revision, a tick
     // after hide may have changed a reference on a class default.
+    // Where the time of a departure goes besides its clear.
+    uint64_t check_us = 0, clean_us = 0, act_us = 0, left_us = 0, lap = wall_us();
+    const auto took = [&](uint64_t& us) {
+        const auto now = wall_us();
+        us += now - std::exchange(lap, now);
+    };
     std::optional<Linker::SharedPreflight> clear;
     if (slicing && actions.size() == 1 && actions.front().kind == StreamingState::ActionKind::kUnload)
         clear.emplace(lk_);
@@ -2688,6 +2694,7 @@ void Streaming::update_streaming(int frame) {
             }
         }
     }
+    took(check_us);
     // Only defer collection for the configured hide/unload pairs. Never
     // carry dead references across a load, a show or a tick. A synchronous
     // Continue can request exactly the same unload-only batch at frame 0.
@@ -2717,6 +2724,7 @@ void Streaming::update_streaming(int frame) {
             const auto it = objects_.find(state_.levels()[a.index].name);
             if (it != objects_.end()) k->clean_up_level(it->second.level);
         }
+    took(clean_us);
     Collection batch;
     for (size_t pos = 0; pos < actions.size(); ++pos) {
         const auto& a = actions[pos];
@@ -2757,13 +2765,16 @@ void Streaming::update_streaming(int frame) {
     if (slicing && !actions.empty() && actions.front().kind != StreamingState::ActionKind::kUnload)
         visits_.consume();
     if (!batch.packages.empty()) collect(batch);
+    took(act_us);
     settle_departures(slicing);
+    took(left_us);
     if (slicing) prepare_ahead();
     if (slicing && long_tick_) package_diagnostics_.push_back(format(
         "stream held f%d us=%llu", frame_, (unsigned long long)(clock() + slice_us_ - slice_deadline_)));
     if (!actions.empty()) package_diagnostics_.push_back(format(
-        "stream actions f%d count=%u grouped=%d total_us=%llu", frame_, unsigned(actions.size()),
-        int(grouped), (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
+        "stream actions f%d count=%u grouped=%d check_us=%llu clean_us=%llu act_us=%llu left_us=%llu total_us=%llu",
+        frame_, unsigned(actions.size()), int(grouped), (unsigned long long)check_us, (unsigned long long)clean_us,
+        (unsigned long long)act_us, (unsigned long long)left_us, (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - activation_begin).count()));
     if (deferred_ && !arrivals_.prepare) {
         const size_t done = queue_.tick();

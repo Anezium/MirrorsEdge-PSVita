@@ -1532,17 +1532,23 @@ void Session::levels_left() {
     if (pt2_input_) used.push_back(pt2_input_->checkpoint_pawn());
     const auto dead = w.collect_dead_actors(used);
     const auto actors = activation_clock();
-    // After a death the same levels return at once, with the same sounds.
-    size_t sounds = 0;
-    if (!reloading_scripts_) {
-        for (const auto& level : streaming->state().levels())
-            if (streaming->state().wants_loaded(level.name)) left_.erase(level.package);
-        sounds = audio_release_waves(w, left_);
-    }
+    // Only memory: in play it goes in a later tick, when the mixer has nothing
+    // to do. Here the game would wait for it.
+    const bool later = !unload_slow && streaming->sliced() && w.frame() > 0 && !streaming->flush_pending();
+    sounds_wait_ = later ? 30 : 0;
+    const size_t sounds = later ? 0 : release_sounds();
     streaming->record_publication("released f" + std::to_string(w.frame()) +
         " dead_actors=" + std::to_string(dead.actors) + " objects=" + std::to_string(dead.objects) +
         " held=" + std::to_string(dead.kept) + " cleared=" + std::to_string(dead.cleared) + " holders=" + std::to_string(w.linker().holders()) + " actors_us=" + std::to_string(actors - start) +
         " sound_bytes=" + std::to_string(sounds) + " sounds_us=" + std::to_string(activation_clock() - actors));
+}
+
+size_t Session::release_sounds() {
+    // After a death the same levels return at once, with the same sounds.
+    if (reloading_scripts_) return 0;
+    for (const auto& level : streaming->state().levels())
+        if (streaming->state().wants_loaded(level.name)) left_.erase(level.package);
+    return audio_release_waves(scene.world, left_);
 }
 
 // The post-transfer ticket prevents any clear or second transfer while
@@ -2163,6 +2169,10 @@ bool Session::hold_for_levels(float dt) {
 
 bool Session::tick(const PadSample& pad) {
     if (streaming && streaming->aborted()) return false;
+    if (sounds_wait_ && (!--sounds_wait_ || audio_output_rests(scene.world))) {
+        sounds_wait_ = 0;
+        release_sounds();
+    }
     if (!player_ || scene.world.local_player() != player_.get()) throw std::logic_error("no active player");
     const auto first_change = changes.size();
     ArrivalTick tick;

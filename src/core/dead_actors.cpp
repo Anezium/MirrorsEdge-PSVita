@@ -67,7 +67,8 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
         if (!kept.insert(actor).second) return;
         for (auto* part : parts.at(actor)) work.push_back(part);
     };
-    ReferenceCleaner layouts;
+    ReferenceCleaner own;
+    ReferenceCleaner& layouts = unload_slow ? own : lk_.holder_layouts();
     const auto clear = [&](Object* to) {
         Object* actor = owner_of(to);
         if (to != actor) keep(to);

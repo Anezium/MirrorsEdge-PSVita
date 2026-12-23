@@ -1021,6 +1021,62 @@ TEST(streaming_departure_clears_in_one_step_and_purges_later) {
     CHECK(t.lk.object(first) == t.room.back());
 }
 
+// The path of what left goes with its memory. Until then no lookup gives it, and
+// a level that returns takes its place.
+TEST(streaming_departure_leaves_its_paths_to_the_reclaim) {
+    DepartureFixture t(Collector::Indexed);
+    t.lk.defer_reclaim(true);
+    const auto paths = [&] { return t.lk.memory_report().path_entries; };
+    const auto before = paths();
+    const auto leave = [&] {
+        t.lk.clear_departed({"Room"}, t.vm.unload_objects(t.exports()));
+        t.lk.purge_departed();
+    };
+    leave();
+    for (int i = 0; i < 8; ++i) CHECK(!t.lk.find("Room.Item" + std::to_string(i)));
+    CHECK_EQ(paths(), before);  // nothing was taken out in this step
+    t.load_room();
+    const auto found = [&] {
+        for (int i = 0; i < 8; ++i)
+            if (t.lk.find("Room.Item" + std::to_string(i)) != t.room[size_t(i)]) return false;
+        return true;
+    };
+    CHECK(found());
+    CHECK_EQ(paths(), before);
+    leave();
+    t.load_room();
+    while (!t.lk.reclaim(0)) CHECK(found());
+    CHECK(found());
+    CHECK_EQ(paths(), before);
+    leave();
+    while (!t.lk.reclaim(0)) {}
+    CHECK(paths() + 8 <= before);
+    CHECK(!t.lk.find("Room.Item0") && t.lk.find("Keep.Item0") == t.keep[0]);
+}
+
+TEST(object_set_answers_like_a_tree) {
+    std::vector<uint64_t> memory(40000);
+    const auto at = [&](size_t i) { return reinterpret_cast<Object*>(&memory[i]); };
+    uint32_t seed = 7;
+    const auto pick = [&](uint32_t n) { return (seed = seed * 1664525u + 1013904223u) >> 8, (seed >> 8) % n; };
+    for (const size_t size : {0u, 1u, 7u, 8u, 9u, 700u, 13737u}) {
+        ObjectSet set;
+        std::set<const Object*> tree;
+        if (size == 700) set.reserve(100);
+        for (size_t i = 0; i < size; ++i) {
+            auto* o = at(pick(uint32_t(memory.size())));
+            CHECK_EQ(set.insert(o), tree.insert(o).second);
+        }
+        CHECK_EQ(set.size(), tree.size());
+        size_t wrong = 0;
+        for (size_t i = 0; i < memory.size(); ++i) wrong += set.count(at(i)) != tree.count(at(i));
+        CHECK_EQ(wrong, 0u);
+        CHECK_EQ(set.count(nullptr), 0u);
+        set.clear();
+        CHECK(!set.count(at(3)) && set.insert(at(3)) && set.count(at(3)) && !set.count(at(4)));
+    }
+}
+
 TEST(streaming_vm_collects_outer_closure_and_fixes_survivors) {
     Linker lk; Vm vm(lk); Object level;
     Property ref; ref.pk=PropKind::Object;ref.array_dim=1;ref.elem_size=sizeof(Object*);ref.offset=0;
