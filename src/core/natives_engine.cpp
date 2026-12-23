@@ -2007,6 +2007,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (found && retail) adjust_retail_trace_hit(hit, start, end);
     }
     CollisionHit actor_hit;
+    if (found) script.latest = hit.time;
     if (actor_trace(w, source, start, end, extent, false, &actor_hit, &script) &&
         (!found || actor_hit.time <= hit.time)) {
         hit = actor_hit;
@@ -6504,10 +6505,16 @@ void n_LineOfSightTo(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         }
         Vec3 target = w.get_vec(other, "Location");
         Class* pawn_cls = vm.linker().find_class("Engine.Pawn");
-        if (pawn_cls && other->is_a(pawn_cls)) target.z += float_on(other, "BaseEyeHeight", 0.f);
-        CollisionHit hit;
-        const bool blocked = trace_geometry(&hit, target, view, Vec3{0, 0, 0});
-        los = !blocked || hit.actor == other;
+        const bool pawn = pawn_cls && other->is_a(pawn_cls);
+        if (pawn) target.z += float_on(other, "BaseEyeHeight", 0.f);
+        if (auto* geometry = pawn ? collision_world() : nullptr) {
+            // The level holds no pawn: anything in the way hides this one.
+            los = !geometry->ray_blocked(target, view, nullptr, self, RayPurpose::LineOfSight, other);
+        } else {
+            CollisionHit hit;
+            const bool blocked = trace_geometry(&hit, target, view, Vec3{0, 0, 0});
+            los = !blocked || hit.actor == other;
+        }
         log_once(vm, "Engine.Controller.LineOfSightTo",
                  "the trace hits the level's world geometry only; actor primitives and the engine's "
                  "side-of-cylinder checks are not traced");

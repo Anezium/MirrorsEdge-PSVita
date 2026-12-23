@@ -3,6 +3,7 @@
 // Animation tree runtime (animtree.h): component tree instances, node ticking,
 // blending and pose evaluation for the game's own AnimTree classes.
 #include "animtree.h"
+#include "perf.h"
 #include "activation_timing.h"
 #include "audio_runtime.h"
 #include "me_matinee.h"
@@ -43,9 +44,9 @@
 
 namespace amr {
 #ifdef __vita__
-bool pose_chain = false;
+bool pose_chain_slow = false;
 #else
-bool pose_chain = std::getenv("ME_POSE_CHAIN") != nullptr;
+bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
 #endif
 namespace {
 
@@ -850,8 +851,8 @@ struct PoseChainCheck {
                  std::memcmp(first.data(), now.data(), now.size() * sizeof(BoneXform)) != 0;
     }
     ~PoseChainCheck() {
-        if (calls) std::fprintf(stderr, "ME_CHECK_POSE_CHAIN calls=%zu bones=%zu wrong=%zu later=%zu moved=%zu\n",
-                                calls, bones, wrong, reads, moved);
+        if (calls) std::fprintf(stderr, "ME_CHECK_POSE_CHAIN calls=%u bones=%u wrong=%u later=%u moved=%u\n",
+                                unsigned(calls), unsigned(bones), unsigned(wrong), unsigned(reads), unsigned(moved));
     }
 } pose_chain_check;
 #endif
@@ -4442,6 +4443,7 @@ bool compose_component_bones(const AnimTreeRuntime::Impl* im, std::vector<BoneXf
 }
 
 void build_pose(AnimTreeRuntime::Impl* im) {
+    perf::RootZone<perf::RootPose> root;
     {
         AsAsked inputs(im);
         build_pose_now(im);
@@ -4478,10 +4480,11 @@ std::vector<BoneXform> whole_pose(AnimTreeRuntime::Impl* im) {
 // on waiting for a reader that needs all of it.
 bool pending_component_bone(AnimTreeRuntime::Impl* im, size_t index, BoneXform* out) {
     const auto& mesh = im->mesh_entry->mesh;
-    if (!pose_chain || !im->pose_pending || !im->td_bot || !im->tree_root || im->swing ||
+    if (pose_chain_slow || !im->pose_pending || !im->td_bot || !im->tree_root || im->swing ||
         im->local_pose.size() == mesh.bones.size() || frame_observer()) return false;
     const auto* me = im->world->vm().me_state;
     if (me && me->matinee_cast && me->matinee_cast->player_track(im->component)) return false;
+    perf::RootZone<perf::RootPose> root;
     PoseScratch scratch;
     std::swap(scratch, im->pose_scratch);
     scratch.used = 0;
@@ -5631,8 +5634,10 @@ bool AnimTreeRuntime::BoneMatrices::get(int32_t index, Mat4& result) const {
 
 float AnimTreeRuntime::trace_reach(Object* actor, Object* mesh) {
     auto* im = impl_;
-    if (!im->init_ok || !im->td_bot || im->owner != actor || im->mesh_object != mesh ||
-        im->ragdoll || im->swing || !im->convex_masks ||
+    if (!im->init_ok || im->owner != actor || im->mesh_object != mesh || im->ragdoll ||
+        // A sampled pose holds its controls and locks already. Only the bound
+        // of a pose that still waits depends on the rig.
+        ((im->pose_pending || skel_bots_only) && (!im->td_bot || im->swing || !im->convex_masks)) ||
         get_object(im->component, "ParentAnimComponent") ||
         im->world->skeletal_attachment(im->component).parent) return -1.f;
     const auto& skeleton = im->mesh_entry->mesh;

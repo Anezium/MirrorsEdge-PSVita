@@ -1187,6 +1187,188 @@ TEST(alc3_pose_blocks_check_each_word_and_only_the_bound_flags) {
     CHECK(!blocks.ready);
 }
 
+// Casts longer than a step have wider windows. Start them all over a rough
+// floor, so that some reuse a window and some reach right up to its border.
+TEST(alc3_wide_windows_give_what_the_full_tree_gives) {
+    Linker linker;
+    LevelCollisionWorld world;
+    CollisionGeometry flat;
+    alc3::Cook cook;
+    const auto height = [](int x, int y) { return float((x * 7 + y * 13) & 31); };
+    for (int tile = 0; tile < 16; ++tile) {
+        auto& mesh = cook.meshes.emplace_back();
+        const float ox = float(tile % 4) * 256 - 512, oy = float(tile / 4) * 256 - 512;
+        for (int x = 0; x < 8; ++x)
+            for (int y = 0; y < 8; ++y) {
+                const auto at = [&](int i, int j) {
+                    return Vec3{float(i) * 32, float(j) * 32, height(int(ox) / 32 + i, int(oy) / 32 + j)};
+                };
+                for (const auto& t : {std::array<Vec3, 3>{at(x, y), at(x + 1, y), at(x, y + 1)},
+                                      std::array<Vec3, 3>{at(x + 1, y), at(x + 1, y + 1), at(x, y + 1)}}) {
+                    mesh.push_back({{t[0], t[1], t[2]}, CollisionSource::StaticMesh});
+                    const auto put = [&](Vec3 v) { return Vec3{v.x + ox, v.y + oy, v.z}; };
+                    flat.add_triangle(put(t[0]), put(t[1]), put(t[2]), nullptr, nullptr, CollisionSource::StaticMesh);
+                }
+            }
+        cook.placements.push_back({uint32_t(tile) * 128, uint32_t(mesh.size()), uint32_t(tile),
+                                   {1,0,0, 0,1,0, 0,0,1, ox,oy,0}, {1,1,1}});
+    }
+    flat.finalize();
+    File file;
+    std::string error;
+    CHECK(flat.save_level_instanced(file.path, linker, key, {}, &error, &cook));
+    auto packed = std::make_unique<CollisionGeometry>();
+    CHECK(packed->load_level_cooked(file.path, linker, key, {}, &error, 3));
+    CHECK(world.adopt("floor", std::move(packed)));
+    uint32_t state = 7;
+    const auto random = [&](float lo, float hi) {
+        state = state * 1664525u + 1013904223u;
+        return lo + (hi - lo) * float(state >> 8) / 16777216.f;
+    };
+    int hits = 0, misses = 0, differences = 0;
+    for (int i = 0; i < 4000; ++i) {
+        // Eight casts from almost the same place, then a jump.
+        static Vec3 from;
+        if (i % 8 == 0) from = {random(-300, 300), random(-300, 300), random(8, 60)};
+        from.x += random(-20, 20);
+        const Vec3 to{from.x + random(-224, 224), from.y + random(-224, 224), from.z + random(-30, 20)};
+        const Vec3 box = i % 3 ? Vec3{2, 2, 5} : Vec3{};
+        const auto full = world.level("floor")->line_trace(from, to, box);
+        const auto near = world.trace(from, to, box);
+        ++(full.hit ? hits : misses);
+        differences += full.hit != near.hit || full.triangle != near.triangle || full.time != near.time ||
+                       std::memcmp(&full.normal, &near.normal, sizeof(Vec3)) != 0;
+    }
+    CHECK(hits > 500 && misses > 500);
+    CHECK_EQ(differences, 0);
+}
+
+// The compact row of a mover stands for its live pose. Write each word it
+// stands for, directly, and compare with a level that was loaded a moment ago.
+TEST(alc3_mover_rows_see_each_live_word_and_follow_removal) {
+    Linker linker;
+    amrtest::PkgBuilder pkg;
+    const int core = pkg.import("Core", "Package", 0, "Core");
+    const int object = pkg.import("Core", "Class", core, "Object");
+    for (int i = 0; i < 3; ++i) {
+        pkg.add_export(object, 0, 0, ("Mover" + std::to_string(i)).c_str());
+        pkg.add_export(object, 0, 1 + 2 * i, "Component");
+    }
+    File source, cache;
+    source.write(pkg.build());
+    std::string error;
+    linker.add_package(Package::load_file(source.path, &error));
+    CHECK(linker.link());
+    const auto* package = linker.packages()[0].get();
+    auto& summary = const_cast<PackageSummary&>(package->summary());
+    summary.version = 536;  // the movers of this game have the complete transform
+    summary.licensee = 43;
+
+    struct ActorPose { Vec3 location; Rot3 rotation; float scale; Vec3 axes, pivot; uint32_t flags; };
+    struct LocalPose { uint32_t absolute; Vec3 translation; Rot3 rotation; float scale; Vec3 axes; };
+    std::vector<std::unique_ptr<Property>> fields;
+    const auto field = [&](const char* name, PropKind kind, int size, size_t offset, uint32_t mask = 0) {
+        auto p = std::make_unique<Property>();
+        p->name = names().make(name);
+        p->pk = kind;
+        p->elem_size = size;
+        p->offset = int(offset);
+        p->bool_mask = mask;
+        fields.push_back(std::move(p));
+        return fields.back().get();
+    };
+    Class actor_class, component_class;
+    actor_class.name = names().make("InterpActor");
+    const auto s12 = [&](const char* name, size_t at) { return field(name, PropKind::Struct, 12, at); };
+    const auto s4 = [&](const char* name, size_t at) { return field(name, PropKind::Float, 4, at); };
+    actor_class.own_props = {s12("Location", offsetof(ActorPose, location)), s12("Rotation", offsetof(ActorPose, rotation)),
+        s4("DrawScale", offsetof(ActorPose, scale)), s12("DrawScale3D", offsetof(ActorPose, axes)),
+        s12("PrePivot", offsetof(ActorPose, pivot)),
+        field("bCollideActors", PropKind::Bool, 4, offsetof(ActorPose, flags), 4)};
+    component_class.own_props = {s12("Translation", offsetof(LocalPose, translation)),
+        s12("Rotation", offsetof(LocalPose, rotation)), s4("Scale", offsetof(LocalPose, scale)),
+        s12("Scale3D", offsetof(LocalPose, axes)), field("AbsoluteTranslation", PropKind::Bool, 4, 0, 1),
+        field("AbsoluteRotation", PropKind::Bool, 4, 0, 2), field("AbsoluteScale", PropKind::Bool, 4, 0, 4)};
+
+    ActorPose poses[3];
+    LocalPose locals[3];
+    Object *actors[3], *components[3];
+    alc3::Cook cook;
+    const alc3::LocalTriangle triangle{{{-20,-20,0}, {20,-20,0}, {0,20,4}}, CollisionSource::StaticMesh};
+    cook.meshes.push_back({triangle});
+    CollisionGeometry flat;
+    for (int i = 0; i < 3; ++i) {
+        actors[i] = linker.resolve(package, 1 + 2 * i);
+        components[i] = linker.resolve(package, 2 + 2 * i);
+        CHECK(components[i]->outer == actors[i]);
+        const float x = float(i) * 100;
+        poses[i] = {{x, 0, 0}, {}, 1.f, {1,1,1}, {}, 4};
+        locals[i] = {0, {}, {}, 1.f, {1,1,1}};
+        actors[i]->cls = &actor_class;
+        actors[i]->props = reinterpret_cast<uint8_t*>(&poses[i]);
+        components[i]->cls = &component_class;
+        components[i]->props = reinterpret_cast<uint8_t*>(&locals[i]);
+        cook.placements.push_back({uint32_t(i), 1, 0, {1,0,0, 0,1,0, 0,0,1, x,0,0}, {1,1,1}});
+        flat.add_triangle({x-20,-20,0}, {x+20,-20,0}, {x,20,4}, actors[i], components[i], triangle.source);
+    }
+    flat.finalize();
+    const std::vector<std::string> sources{package->name()};
+    CHECK(flat.save_level_instanced(cache.path, linker, key, sources, &error, &cook));
+    CollisionGeometry kept;
+    CHECK(kept.load_level_cooked(cache.path, linker, key, sources, &error, 3));
+    int differences = 0, hits = 0;
+    const auto compare = [&] {
+        CollisionGeometry fresh;
+        CHECK(fresh.load_level_cooked(cache.path, linker, key, sources, &error, 3));
+        for (float x = -24; x < 240; x += 6)
+            for (const float y : {-12.f, 5.f}) {
+                const Vec3 a{x, y, 60}, b{x, y, -60};
+                const auto now = kept.line_trace(a, b), want = fresh.line_trace(a, b);
+                hits += want.hit;
+                differences += now.hit != want.hit || now.time != want.time || now.actor != want.actor ||
+                               std::memcmp(&now.normal, &want.normal, sizeof(Vec3)) != 0;
+            }
+    };
+    compare();
+    CHECK(hits > 20);
+    for (int i = 0; i < 3; ++i) {
+        const auto pose = poses[i];
+        const auto local = locals[i];
+        const auto back = [&] { poses[i] = pose; locals[i] = local; };
+        for (int k = 0; k < 3; ++k) {
+            const float shift = 3.f + float(k);
+            (&poses[i].location.x)[k] += shift; compare(); back(); compare();
+            (&poses[i].axes.x)[k] = 1.5f; compare(); back(); compare();
+            (&poses[i].pivot.x)[k] = shift; compare(); back(); compare();
+            (&locals[i].translation.x)[k] = shift; compare(); back(); compare();
+            (&locals[i].axes.x)[k] = .5f; compare(); back(); compare();
+            (&poses[i].rotation.pitch)[k] = 5000; compare(); back(); compare();
+            (&locals[i].rotation.pitch)[k] = 5000; compare(); back(); compare();
+        }
+        poses[i].scale = 1.25f; compare(); back(); compare();
+        locals[i].scale = .75f; compare(); back(); compare();
+        poses[i].location.x += 9; locals[i].absolute = 1; compare(); back(); compare();
+        poses[i].flags = 0; compare(); back(); compare();
+        // The object takes another block of properties at the same place.
+        ActorPose other = pose;
+        other.location.z = 7;
+        actors[i]->props = reinterpret_cast<uint8_t*>(&other); compare();
+        actors[i]->props = reinterpret_cast<uint8_t*>(&poses[i]); compare();
+    }
+    CHECK_EQ(differences, 0);
+    // The rows of the movers behind a removed one move up with them.
+    kept.remove_objects({actors[0], components[0]});
+    CHECK(!kept.line_trace({0,-12,60}, {0,-12,-60}).hit);
+    poses[2].location.z = 9;
+    CHECK(kept.line_trace({100,-12,60}, {100,-12,-60}).actor == actors[1]);
+    CHECK(kept.line_trace({200,-12,60}, {200,-12,-60}).actor == actors[2]);
+    CHECK(kept.line_trace({200,-12,60}, {200,-12,-60}).location.z > 8.5f);
+    for (int i = 0; i < 3; ++i) {
+        actors[i]->props = components[i]->props = nullptr;
+        actors[i]->cls = components[i]->cls = nullptr;
+    }
+}
+
 TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     Linker linker;
     amrtest::PkgBuilder pkg;
@@ -1373,6 +1555,49 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     live_pose.flags |= 4;
     CHECK(drop().component == component);
     CHECK_NEAR(drop().time, .2f, .001f);
+
+    // A mover that stands still keeps its leaves and its last sweeps. Any
+    // move, also back to an earlier place, must give what the full tree gives.
+    alc3::Cook relief;
+    relief.meshes.emplace_back();
+    CollisionGeometry shape, whole;
+    const auto height = [](int x, int y) { return float((x * 7 + y * 3) & 15); };
+    for (int x = -40; x < 40; x += 8)
+        for (int y = -40; y < 40; y += 8) {
+            const Vec3 p[4] = {{float(x), float(y), height(x, y)}, {float(x + 8), float(y), height(x + 8, y)},
+                               {float(x), float(y + 8), height(x, y + 8)}, {float(x + 8), float(y + 8), height(x + 8, y + 8)}};
+            for (const auto& t : {std::array<int, 3>{0, 1, 2}, std::array<int, 3>{1, 3, 2}}) {
+                relief.meshes[0].push_back({{p[t[0]], p[t[1]], p[t[2]]}, CollisionSource::StaticMesh});
+                const auto at = [&](int k) { return Vec3{p[t[k]].x + 30, p[t[k]].y, p[t[k]].z}; };
+                shape.add_triangle(at(0), at(1), at(2), actor, component, CollisionSource::StaticMesh);
+            }
+        }
+    relief.placements.push_back({0, uint32_t(relief.meshes[0].size()), 0, {1,0,0, 0,1,0, 0,0,1, 30,0,0}, {1,1,1}});
+    shape.finalize();
+    File dense;
+    CHECK(shape.save_level_instanced(dense.path, linker, key, sources, &error, &relief));
+    CHECK(whole.load_level_cooked(dense.path, linker, key, sources, &error, 3));
+    LevelCollisionWorld lift;
+    auto placed = std::make_unique<CollisionGeometry>();
+    CHECK(placed->load_level_cooked(dense.path, linker, key, sources, &error, 3));
+    CHECK(lift.adopt("lift", std::move(placed)));
+    live_scale.x = 1.f;
+    int hits = 0;
+    for (const float z : {0.f, 3.f, 0.f, -2.f, 3.f}) {
+        live_location = {2030.f + z, 0, z};
+        for (int i = 0; i < 80; ++i) {
+            const float x = 2010.f + float(i % 8) * 5.f, y = float(i % 5) * 6.f - 12.f;
+            const Vec3 from{x, y, 34}, to{x + float(i % 3), y, 4};
+            const auto near = lift.trace(from, to, {4, 4, 8}, nullptr, -2.f, true, SweepContact::Blocking);
+            const auto full = whole.line_trace(from, to, {4, 4, 8}, nullptr, -2.f, true, SweepContact::Blocking);
+            hits += full.hit;
+            CHECK_EQ(near.hit, full.hit);
+            CHECK_EQ(near.time, full.time);
+            CHECK_EQ(near.mesh_triangle, full.mesh_triangle);
+            CHECK(!std::memcmp(&near.normal, &full.normal, sizeof(Vec3)));
+        }
+    }
+    CHECK(hits > 200);
     world.forget_objects({actor, component});
     CHECK(!drop().hit);
 

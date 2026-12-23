@@ -17,6 +17,10 @@
 
 #include <cstdint>
 
+#if defined(AMR_INLINE_SQRT) && !defined(AMR_DETMATH_STDLIB)
+#include <cmath>
+#endif
+
 #ifdef AMR_DETMATH_STDLIB
 // Measurement-only baseline: forward to the platform libm and let the
 // compiler contract as it did before the determinism work. Never use this for
@@ -45,8 +49,14 @@ inline float fmod(float x, float y) { return std::fmod(x, y); }
 inline uint64_t configure_fp() { return 0; }
 inline uint64_t fp_control() { return 0; }
 #else
+#ifdef AMR_INLINE_SQRT
+// The definition of detmath.cpp, where the caller can see it.
+inline float sqrt(float x) { return std::sqrt(x); }
+inline double sqrt(double x) { return std::sqrt(x); }
+#else
 float sqrt(float x);
 double sqrt(double x);
+#endif
 float sin(float x);
 float cos(float x);
 float tan(float x);

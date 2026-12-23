@@ -69,3 +69,38 @@ TEST(scene_chunk_remaps_local_indices_and_bindings) {
     CHECK(scene.draws[1].first_vertex == 3 && scene.draws[1].first_index == 3);
     CHECK(scene.draws[1].material_index == 0 && scene.draws[1].binding_index == 0);
 }
+
+// The game swaps a look in for its material, so a level needs both, and the name must give the new slot.
+TEST(scene_chunk_keeps_the_looks_of_a_material) {
+    SceneData src;
+    src.vertices = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}};
+    src.indices = {0, 1, 2};
+    src.textures = {"wall", "dark", "lit", "other"};
+    MeMaterialLook look;
+    look.scalars = {{"lightup", 1, 0}};
+    auto add = [&](const std::string& name, int texture) {
+        auto& m = src.materials.emplace_back();
+        m.name = name;
+        m.texture_index = texture;
+    };
+    add("Wall", 0);
+    add("Button", 1);
+    add(look.name("Button", 1), 2);
+    add(look.name("Lamp", 0), 3);
+    SceneDraw d;
+    d.vertex_count = d.index_count = 3;
+    d.material_index = 1;
+    Extract piece;
+    piece.append(src, d);
+    d.material_index = 0;
+    piece.append(src, d);
+    piece.append(src, d);
+    const auto& scene = piece.chunk.scene;
+    CHECK((scene.textures == std::vector<std::string>{"dark", "lit", "wall"}));
+    CHECK_EQ(scene.materials.size(), 3u);
+    CHECK(scene.materials[1].name == "Button@0:lightup=1/0");
+    CHECK_EQ(scene.materials[1].texture_index, 1);
+    CHECK_EQ(scene.draws[0].material_index, 0);
+    CHECK_EQ(scene.draws[1].material_index, 2);
+    CHECK_EQ(scene.draws[2].material_index, 2);
+}

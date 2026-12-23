@@ -153,7 +153,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         rec = self.release()
         cfg = self.root / "recipe.json"
         cfg.write_text(json.dumps(self.config), encoding="utf-8")
-        args = unittest.mock.Mock(config=cfg, commit="HEAD", data=None, minutes=1, checkpoint="Office",
+        args = unittest.mock.Mock(config=cfg, commit="HEAD", data=None, minutes=1, checkpoint="Office", option=[],
                                   test=["route_"])
         work = self.root / "candidate"
         work.mkdir()
@@ -243,7 +243,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.ftp.files[path + "flight.tsv"] = (
             b"checkpoint\tframe\tdeaths\tresult\nOffice\t0\t0\trunning\nChase\t1800\t1\twindow\n")
         frame = list(fp.RECORD.unpack(bytes(fp.RECORD.size)))
-        probe = fp.HEADER.pack(b"MEFP", 3, fp.RECORD.size, 1800, 0, b"Escape_p.vsc", b"Office")
+        probe = fp.HEADER.pack(b"MEFP", fp.VERSION, fp.RECORD.size, 1800, 0, b"Escape_p.vsc", b"Office")
         for gap in (200000, 200001, 99999):
             frame[1] = gap
             probe += fp.RECORD.pack(*frame)
@@ -285,10 +285,20 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.ftp.files[path + "boot.log"] = b""
         quick.restore(self.console(), work, plan)
         self.assertFalse([f for f in self.ftp.files if f.endswith(".flag")])
-        self.assertEqual(original, {k: self.ftp.files[k] for k in original} | {path + "boot.log": original[path + "boot.log"]}
-                         if path + "boot.log" in original else {k: self.ftp.files[k] for k in original})
+        self.assertEqual({**original, path + "boot.log": b""}, {k: self.ftp.files[k] for k in {*original, path + "boot.log"}})
         runs = {p.name for p in (work / "runs" / plan["id"]).iterdir()}
         self.assertEqual(runs, {"base", "trial", "trial+cores", "trial+cores+pose_chain", "trial+cores.2"})
+
+    def test_trial_can_start_without_a_run_of_the_base(self):
+        quick, work, plan = self.trial_fixture()
+        original = dict(self.ftp.files)
+        quick.arm(self.console(), work, plan, "trial", ["cores"], alone=True)
+        self.assertIn(release.TRIAL_MARKER, self.ftp.files["ux0:/app/X/eboot.bin"])
+        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        with self.assertRaisesRegex(release.Refused, "restore the active trial"):
+            quick.arm(self.console(), work, plan, "trial", alone=True)
+        quick.restore(self.console(), work, plan)
+        self.assertEqual(original, self.ftp.files)
 
     def test_trial_leaves_a_switch_that_was_already_there(self):
         quick, work, plan = self.trial_fixture()

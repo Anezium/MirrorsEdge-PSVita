@@ -102,7 +102,8 @@ simulated seconds. A complete minute at 30 Hz has 1,800 ticks.
    each launch. The run is named after its switches, `trial+cores`, and a
    repeated run gets a number. The boot log must show their values. The next
    run and the restoration remove them. A switch already on the console is
-   refused.
+   refused. A second program over the same base can start with
+   `arm "$W" trial --no-base`: the same checks, without a run of the base.
 3. Always finish with `bash "$Q" restore "$W"`, including after an interrupted
    transfer. Until then the device has no release receipt. Restoration checks
    the base app, restores the previous route and table, checks protected files

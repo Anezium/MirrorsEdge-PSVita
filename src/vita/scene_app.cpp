@@ -24,6 +24,7 @@
 #include "core/perf.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
+#include "vita/probes.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_characters.h"
 #include "vita/me_hud_gxm.h"
@@ -322,6 +323,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     std::vector<DemandSample> demands;
     std::vector<Need> needs;
     std::string last_checkpoint;
+    // Counts of the picture shown since the last line. The gate refuses anything but zero.
+    auto log_materials = [&](int zone) {
+        const auto seen = renderer.take_material_audit();
+        if (!seen.frames) return;
+        log_line(log, "scene_materials zone=E%d frames=%llu draws=%llu no_material=%llu no_texture=%llu first=%s",
+                 zone, (unsigned long long)seen.frames, (unsigned long long)seen.draws,
+                 (unsigned long long)seen.no_material, (unsigned long long)seen.no_texture,
+                 seen.lacks() ? seen.first.c_str() : "-");
+    };
     auto publish_levels = [&](unsigned frame, uint64_t tick) {
         auto& session = *options.me_sp01;
         auto& resident = *renderer.resident();
@@ -374,6 +384,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             restore_me_opacity(current, session.story().scene.world.linker());
             plan = SceneBindingPlan(current.bindings);
             runner_materials = MeRunnerMaterials(current);
+            material_states = MeMaterialStates(current);
             if (!renderer.bind_levels(current, textures)) {
                 log_line(log, "stream bind failed: %s", renderer.error());
                 return false;
@@ -384,6 +395,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             return false;
         }
         if (resident.generation() != before || from != zone) {
+            log_materials(from);
             renderer.mark_publication(from, zone);
             log_line(log, "stream_publish frame=%u from=E%d to=E%d visible=%u wait_ms=%.3f",
                      frame, from, zone, unsigned(resident.visible().size()), (now_us()-start)/1000.);
@@ -694,8 +706,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (!options.me_audio->pump(sample.dt)) return 1;
             } else {
                 if (options.me_sp01) {
+                    if (perf::root_border) pmu().begin_tick(uint32_t(frames));
                     perf::RootTickScope scope(&phases);
                     if (!options.me_sp01->tick_pad(sample)) return 1;
+                    if (perf::root_border) pmu().end_tick();
                     if (options.me_sp01_zone_swap && (streamed ? options.me_sp01->chapter_transition_pending()
                                                               : options.me_sp01->pending_zone_swap())) {
                         *options.me_sp01_zone_swap = true;
@@ -809,6 +823,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 cost->collision = us(perf::RootCollision);
                 cost->kismet = us(perf::RootKismet);
                 cost->audio = us(perf::RootAudio);
+                for (int p = 0; p < perf::RootCount; ++p)
+                    cost->own[p] = uint16_t(std::min<uint64_t>((phases.own[p] - previous_phases.own[p]) / 2000, 65535));
             }
             const auto view_start = cost ? now_us() : 0;
             if (!live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved,
@@ -1119,6 +1135,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     if (live_me) {
         render_owner.wait();
         renderer.wait_previous_frame();
+        log_materials(options.me_sp01 ? options.me_sp01->active_zone_index() : 0);
         if (options.loading_frame && ((options.me_sp01_zone_swap && *options.me_sp01_zone_swap) ||
             (options.me_exit_action && *options.me_exit_action == MeHudAction::Restart)))
             renderer.show_loading(*options.loading_frame, hud->state().language == MeHudLanguage::FRA);
@@ -1206,6 +1223,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  live_tag, frames, tick_us / scale, ms(perf::RootWorld), ms(perf::RootAnimTree),
                  ms(perf::RootScript), ms(perf::RootCollision), ms(perf::RootKismet), sync_us / scale,
                  perf::phase_timers ? "" : " (phase timers off)");
+        pmu().report([&](const char* format, auto... values) { log_line(log, format, values...); });
         const auto audio = options.me_audio->stats();
         const auto* mix = audio_instance();
         log_line(log, "%s audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "

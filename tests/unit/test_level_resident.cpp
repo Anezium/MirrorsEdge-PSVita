@@ -1,6 +1,7 @@
 #include "core/me_campaign.h"
 #include "vita/level_resident.h"
 #include "vita/me_level_display.h"
+#include "vita/me_scene_material.h"
 #include "vita/scene_batch.h"
 #include "../../tools/packed_image.h"
 #include "../../tools/scene_weld.h"
@@ -343,6 +344,7 @@ TEST(level_resident_flight_three_runs_and_continue) {
             CHECK(pools.used(p) == 0);
         }
     };
+    size_t all_looks = 0;
     auto visit = [&](unsigned current, unsigned next, bool warm = true) {
         const auto& visible = spec.zones[current];
         if (!display.update(visible, spec.zones[next], fence, why)) throw std::runtime_error(why);
@@ -367,6 +369,18 @@ TEST(level_resident_flight_three_runs_and_continue) {
         SceneData scene;
         std::vector<unsigned> textures;
         display.assemble(scene, textures);
+        size_t looks = 0;
+        for (size_t i = 0; i < scene.materials.size(); ++i) {
+            const auto& m = scene.materials[i];
+            CHECK(m.texture_index < int(scene.textures.size()));
+            MeMaterialLook look;
+            std::string path;
+            size_t slot = 0;
+            if (!look.parse(m.name, &path, &slot)) continue;
+            ++looks;
+            CHECK(slot < i && scene.materials[slot].name == path);
+        }
+        all_looks += looks;
         std::vector<SceneDraw> draws;
         std::vector<float> centers;
         Camera camera{10732,27865,3115,0,0,1.03f,10,1e6f};
@@ -376,7 +390,7 @@ TEST(level_resident_flight_three_runs_and_continue) {
         for (const auto& draw : draws) {
             CHECK(draw.first_vertex < d.header.capacity[Vertex]/24);
             CHECK(draw.first_index+draw.index_count <= d.header.capacity[Index]/2);
-            CHECK(draw.material_index < int(scene.materials.size()));
+            CHECK(draw.material_index >= 0 && draw.material_index < int(scene.materials.size()));
             CHECK(draw.lightmap_index < int(scene.lightmaps.size()));
             CHECK(draw.binding_index < int(scene.bindings.size()));
         }
@@ -387,6 +401,7 @@ TEST(level_resident_flight_three_runs_and_continue) {
         for (size_t i = 0; i < 8; ++i) visit(route[i], route[i+1]);
         restore();
     }
+    CHECK(all_looks > 0);  // the buttons of the lifts
     visit(4,6);
     visit(6,7);
     auto impossible = spec.zones[6];
@@ -609,7 +624,13 @@ TEST(level_resident_draws_and_textures_at_every_checkpoint) {
             for (size_t i = 0; i < ref.materials.size(); ++i) {
                 const auto& a = ref.materials[i];
                 const auto& b = scene.materials.at(c.material+i);
-                CHECK(a.flags == b.flags && a.name == b.name && a.runner_actor == b.runner_actor);
+                std::string name = a.name;
+                if (const auto at = name.rfind('@'); at != std::string::npos) {
+                    const auto end = name.find(':', at);
+                    const int slot = std::stoi(name.substr(at + 1, end - at - 1)) + c.material;
+                    name.replace(at + 1, end - at - 1, std::to_string(slot));
+                }
+                CHECK(a.flags == b.flags && name == b.name && a.runner_actor == b.runner_actor);
                 CHECK(!std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color));
                 image(a.texture_index, b.texture_index);
             }

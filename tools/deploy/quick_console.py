@@ -100,8 +100,9 @@ def drop_flags(console, saved, keep=()):
             console.delete(name + ".flag")
 
 
-def arm(console, work, plan, side, flags=()):
-    """Switches are files this trial puts on the console: only it removes them."""
+def arm(console, work, plan, side, flags=(), alone=False):
+    """Switches are files this trial puts on the console: only it removes them.
+    alone: open the session with the trial program, without a run of the base."""
     flags = sorted(set(flags))
     require(side == "trial" or not flags, "the base run has no switches")
     require(all(re.fullmatch(r"[a-z0-9_]+", name) for name in flags), "expected the name of a switch, without .flag")
@@ -111,7 +112,8 @@ def arm(console, work, plan, side, flags=()):
     require(not any(console.size(flag) is not None for flag in ("frames.off", "flight-pictures.flag")),
             "disable pictures and enable frame probes first")
     active = work / "active.json"
-    if side == "base":
+    first = side == "base" or alone
+    if first:
         require(not active.exists(), "restore the active trial first")
         files, receipt = install.console_state(console)
         require(receipt == plan["base"], "wrong or missing installed base receipt")
@@ -132,9 +134,9 @@ def arm(console, work, plan, side, flags=()):
                 "collect the last run first")
         require(console.get(ROUTE) == route, "route changed")
         install.check_app(install.app_changes(console, inventory(plan, saved["side"])))
-        ours = saved.get("flags", [])
-        for name in flags:
-            require(name in ours or console.size(name + ".flag") is None, name + ".flag is already on the console")
+    for name in flags:
+        require(name in saved.get("flags", []) or console.size(name + ".flag") is None,
+                name + ".flag is already on the console")
     require(install.protected(console, console.config) == saved["saves"], "protected files changed")
     run = "+".join([side, *flags])
     done, count = saved.setdefault("results", {}), 1
@@ -145,11 +147,11 @@ def arm(console, work, plan, side, flags=()):
                  offset=console.size("boot.log") or 0, armed=time.time())
     saved.pop("completed", None)
     write(active, saved)  # Keep a way back even if the transfer is interrupted.
-    if side == "base":
+    if first:
         console.delete(RECEIPT)
         console.put(ROUTE, route)
         require(console.get(ROUTE) == route, "route read-back failed")
-    else:
+    if side == "trial":
         send(console, work, plan["changed"], "trial")
         drop_flags(console, saved, flags)
         for name in flags:

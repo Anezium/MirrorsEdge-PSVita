@@ -3,7 +3,7 @@ title: Release jump once the player clears the Avenue rail
 kind: rule
 scope: game
 status: host-proven
-commits: [79925dd8]
+commits: [5c314b82]
 files: [tools/routes/flight.route, tests/unit/test_route.cpp]
 games: [Mirror's Edge]
 ---

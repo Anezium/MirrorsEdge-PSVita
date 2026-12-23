@@ -16,6 +16,7 @@
 #include <ctime>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace amr {
@@ -135,14 +136,31 @@ inline uint64_t exclusive_now() {
 // into the same phase shares its outer timer (e.g. VM -> native -> VM).
 enum RootPhase {
     RootWorld, RootScript, RootAudio, RootAnimTree, RootCollision, RootKismet,
-    RootParticle, RootUi, RootFight, RootStreaming, RootCount
+    RootParticle, RootUi, RootFight, RootStreaming,
+    // Native parts of the pawns and their controllers. RootPawn is what is left
+    // of their tick, RootWorld what is left of all the other actors.
+    RootPawn, RootMove, RootSpecial, RootSight, RootFocus, RootAim, RootState, RootPlayer, RootManager,
+    RootPose,  // reading clips and blending bones, whoever asks
+    RootCount
 };
 struct RootTick {
     uint64_t ns[RootCount]{};
+    // Without the zones opened inside: these add up to the outermost zones.
+    uint64_t own[RootCount]{};
+    uint64_t* inner = nullptr;  // where the open zone adds up the ones inside it
     unsigned calls[RootCount]{};
     unsigned active = 0;
 };
 inline thread_local RootTick* root_tick = nullptr;
+// A platform probe: called where a timed phase opens and closes, outside its
+// own time. Null unless a switch asks for one.
+inline void (*root_border)(int phase, bool enter) = nullptr;
+#ifndef __vita__
+// Host tools can count something else than time, such as instructions, and
+// see each outermost phase end. The streaming phase keeps the clock.
+inline uint64_t (*root_clock)() = nullptr;
+inline void (*root_ended)(RootPhase phase, uint64_t cost) = nullptr;
+#endif
 // Set before play. Off, only the streaming phase is timed: its budget reads it.
 inline bool phase_timers = true;
 
@@ -158,22 +176,40 @@ template<RootPhase Phase>
 class RootZone {
     static constexpr unsigned mask = 1u << Phase;
     RootTick* sample_ = nullptr;
-    uint64_t start_ = 0;
+    uint64_t start_ = 0, inner_ = 0;
+    uint64_t* outer_ = nullptr;
+    static uint64_t now() {
+#ifndef __vita__
+        if (Phase != RootStreaming && root_clock) return root_clock();
+#endif
+        return bench_now();
+    }
 
 public:
-    RootZone() {
+    explicit RootZone(bool when = true) {
+        if (!when) return;
         if (Phase != RootStreaming && !phase_timers) return;
         auto* sample = root_tick;
         if (!sample || (sample->active & mask)) return;
         sample_ = sample;
         sample_->active |= mask;
-        start_ = bench_now();
+        outer_ = std::exchange(sample_->inner, &inner_);
+        if (root_border) root_border(Phase, true);
+        start_ = now();
     }
     ~RootZone() {
         if (!sample_) return;
-        sample_->ns[Phase] += bench_now() - start_;
+        const uint64_t cost = now() - start_;
+        sample_->ns[Phase] += cost;
+        sample_->own[Phase] += cost - inner_;
+        if (outer_) *outer_ += cost;
+        sample_->inner = outer_;
         ++sample_->calls[Phase];
         sample_->active &= ~mask;
+        if (root_border) root_border(Phase, false);
+#ifndef __vita__
+        if (root_ended) root_ended(Phase, cost);
+#endif
     }
     RootZone(const RootZone&) = delete;
     RootZone& operator=(const RootZone&) = delete;

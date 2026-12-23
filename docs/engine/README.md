@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 78)
+## Optimisations (`perf`, 80)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -40,6 +40,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Clear references to a leaving zone from a list of holders](perf-departure-holders.md) | engine | host-proven | On the console the unload before the arrival in E3 stops the game thread for 802 ms, 717 ms of them in the collection (686 ms in the linker). |
 | [Clip static collision leaves to each short trace window](perf-trace-window-leaves.md) | engine | host-proven | A short movement probe can repeatedly walk a large building mesh even when only one wall is near the pawn. |
 | [Compare a stationary mover by contiguous property blocks](perf-mover-pose-blocks.md) | engine | host-proven | Most walking probes see the same door placement as the last sweep. |
+| [Compiler options that keep every bit of the game](perf-compiler-options.md) | engine | vita-measured | The slow frames wait for a tick spread over thousands of small functions, with no single one to repair. |
 | [Compose physics bones on demand for projectile traces](perf-projectile-pose.md) | engine | host-proven | On move30, 64 of 920 frames spent over 8 ms more in script on both wave 7 runs. |
 | [Cook the collision of each level offline, as instanced meshes](perf-instanced-level-collision.md) | engine | host-proven | Building the collision world at boot took 305.6 ms for one level and 3,155.7 ms for another on the host (3459acfa). |
 | [Cook the package bytes the parsers read into one blob](perf-package-body-blob.md) | engine | host-proven | Starting a level read the packages with thousands of small card reads: 3,543 reads and 33.61 MB for the nine startup packages of Alice, of which 12.26 MB were really used to create objects (6c35186a, 9c57c685). |
@@ -63,7 +64,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Merge packed boolean writes and trivial struct copies during instantiation](perf-stream-default-operations.md) | engine | host-proven | Building instances spends a large fraction of a synchronous tick copying class defaults. |
 | [Mix the sound below the threads that draw](perf-audio-mix-below-skin.md) | engine | proposed | The second skinning lane often starts late. |
 | [No environment read, no idle timer and no list search in the tick](perf-tick-bookkeeping.md) | engine | host-proven | Three small costs that give nothing to the game: every native event read an environment variable, the phase timers ran even when nobody recorded them, and each arriving actor was searched for in the list of all actors. |
-| [One table for all threads, and the game alone on its core](perf-thread-layout.md) | engine | host-proven | The slow frames wait for the game tick. |
+| [One table for all threads, and the game alone on its core](perf-thread-layout.md) | engine | vita-measured | The slow frames wait for the game tick. |
 | [One walk of the class graph for all levels that leave together](perf-detach-shared-walk.md) | engine | host-proven | The script levels that leave after a death stopped the console for 15.4 and 10.2 s. |
 | [Overlap bound mover checks with character capture](perf-snapshot-bindings.md) | engine | vita-measured | After the render join, character capture waited for all mover checks to finish. |
 | [Pack the sounds of a level in one bank and warm it in the background](perf-audio-bank.md) | engine | host-proven | Registering the sounds of a level took 3,795.505 ms on the Vita (direct start, build Q11), and a sound played for the first time stopped the game while its file was read. |
@@ -73,6 +74,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Read the next zone while the current one is played](perf-scene-prefetch.md) | engine | host-proven | At a zone change the player waits for the scene file, its LOD file and its textures to be read from the card. |
 | [Rebuild the collision of a mover only when its transform bits change](perf-mover-collision-poses.md) | engine | host-proven | Doors, lifts and other `InterpActor` meshes must collide at their live position, and each sweep computed it. |
 | [Record every frame of a run in memory and write it outside of play](perf-frame-probe.md) | engine | host-proven | An average frame time does not show where a run was slow, and writing a log line per frame makes the run slower. |
+| [Remember the leaves and sweeps of a mover until its placement changes](perf-standing-mover-leaves.md) | engine | host-proven | On the console the median collision time of the Avenue rose from 8.6 ms (a4577916) to 11.1 ms (e1b250d8). |
 | [Remember where the drawn movers are in the actor list](perf-scene-binding-plan.md) | engine | host-proven | The renderer draws a static scene cooked offline, with matrices for the few parts that move. |
 | [Remove a level in one pass over the native tables](perf-level-removal-set.md) | engine | host-proven | Removing a level took up to 52.8 million host instructions on the Flight route. |
 | [Replace a hot script function by C++ only when its bytecode is recognised](perf-vm-verified-fast-bodies.md) | engine | host-proven | A few small script functions run hundreds of times per frame, for example the predicates that ask whether a bot is walking or whether input is ignored. |
@@ -99,7 +101,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Filter teleport contacts in snapshot order](perf-destination-candidates.md) | engine-in-game-file | vita-measured | Teleporting bots pay for two passes over the level, including thousands of actors without usable collision bounds. |
 | [Let a falling ragdoll land on simple collision](perf-ragdoll-floor.md) | engine-in-game-file | host-proven | Nine dead bots kept falling below the street during Flight's Office vent. |
 | [Look up music banks in linker slot order](perf-music-bank-index.md) | engine-in-game-file | host-proven | Crossfades intermittently stall the game thread while resolving a named music bank. |
-| [Pose only the bones between the root and the one asked for](perf-pose-bone-chain.md) | engine-in-game-file | host-proven | `turn_bot_aim` asks each tick where the weapon of a policeman is. |
+| [Pose only the bones between the root and the one asked for](perf-pose-bone-chain.md) | engine-in-game-file | vita-measured | `turn_bot_aim` asks each tick where the weapon of a policeman is. |
 | [Read the previous route and bot settings once per path search](perf-path-search-inputs.md) | engine-in-game-file | host-proven | An Office guard can evaluate hundreds of links in one search. |
 | [Reject unchanged offscreen prop poses with a conservative sphere](perf-prop-pose-bounds.md) | engine-in-game-file | host-proven | Rooftop evaluated 14,584 prop poses in 970 frames, including static objects outside the camera. |
 | [Reuse guard weapon vertices across output slots](perf-guard-weapons.md) | engine-in-game-file | host-proven | E3 skinned 48,735 NPC and attachment vertices per frame on average. |
@@ -107,7 +109,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 85)
+## Behaviour of the original engine (`rule`, 86)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -137,6 +139,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Keep the mask of a cutout straight, so that thin wires stay at a distance](rule-cutout-mask-straight-line.md) | engine | host-proven | Grilles, wire meshes, leaves and catwalks lost their thin parts with distance: they broke into dots, then disappeared. |
 | [Let a box out of a hull by the nearer side](rule-box-leaves-hull-by-nearer-side.md) | engine | host-proven | 1. |
 | [Normalise a blended normal before the shader can take it for none](rule-short-skin-normal.md) | engine | host-proven | A few vertices of a skinned character were lit from above, whatever the light of the room. |
+| [One function replaces the materials, for a whole zone and for streamed levels](rule-streamed-materials.md) | engine | host-proven | Flight, streamed build 462a0b34 on the Vita. |
 | [Particle systems must finish at the right tick because script waits for them](rule-particle-finish-and-pool.md) | engine | host-proven | Effects look like decoration, but gameplay stops if `OnSystemFinished` never comes or comes too early. |
 | [Paths join the streamed parts of a level](rule-paths-between-level-parts.md) | engine | host-proven | No policeman could walk from one streamed part of a level to another. |
 | [Reverse the triangles of meshes placed with a negative scale](rule-mirrored-mesh-winding.md) | engine | host-proven | Some walls and props were seen from the inside, or disappeared, once hidden faces were removed. |
@@ -197,7 +200,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 
-## File formats (`format`, 10)
+## File formats (`format`, 11)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -209,13 +212,15 @@ Inside a kind, what any UE3 game can use comes first.
 | [What every cooked file must say about its origin](format-cooked-file-identity.md) | engine | host-proven | A cooked file from yesterday's code or from another copy of the game loads without error and gives a wrong game. |
 | [Where the light maps of BSP surfaces are stored](format-bsp-light-maps.md) | engine | host-proven | Floors and walls made of BSP were white, because their surface record contains no light map. |
 | [Chapters read from a generated table](format-chapter-table.md) | engine-in-game-file | host-proven | Each chapter was written by hand in C++: about 100 lines of level, zone, checkpoint and unload names read from the packages. |
+| [Name every part of the game tick in MEFP version 4](format-frame-probe-v4.md) | engine-in-game-file | host-proven | In the Office fight the console spent up to 5 ms of a tick in "world without a phase". |
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 
-## Vita constraints (`platform`, 10)
+## Vita constraints (`platform`, 11)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
+| [Ask the console whether the tick computes or waits on memory](platform-memory-and-counters.md) | engine | host-proven | [Compiler options](perf-compiler-options.md) took 8 % of the code away and no time. |
 | [Attach native threads to pthread before they run C++ code](platform-threads-and-tls.md) | engine | host-proven | A worker started with `sceKernelCreateThread` shares its `thread_local` variables with the main thread, leaks memory, or crashes when it ends. |
 | [Feed the audio output from a fixed queue, on the clock of the device](platform-audio-output.md) | engine | host-proven | Sound cracked when a frame was late, and a full queue could damage samples being played. |
 | [Give a large array a kernel block when the heap has no hole for it](platform-fragmented-heap.md) | engine | vita-measured | After a long session the change from zone E2 to E3 of Flight ended the game with `std::bad_alloc`, with 88,265,408 bytes free in the heap. |

@@ -5,6 +5,7 @@
 #include "me_route_draws.h"
 #include "me_route_aircraft.h"
 #include "me_route_limit.h"
+#include "me_route_cost.h"
 #include "me_console_stream.h"
 #include "vita/scene_file.h"
 #include <fstream>
@@ -161,6 +162,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     RouteAircraft aircraft(table_path);
     RouteLimit limit(table_path);
     RouteTicks ticks(table_path);
+    RouteCost cost(table_path);
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
@@ -181,12 +183,13 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
     HostDisplay display;
     display.open(chapter, stage);
-    const bool capture = draws.enabled() || limit.enabled() || aircraft.enabled();
+    const bool capture = draws.enabled() || limit.enabled() || aircraft.enabled() || cost.enabled();
     if (std::getenv("ME_SPLIT_SKIN")) game.characters().skin_layout(SkinLayout::Split);
     if (std::getenv("ME_FULL_MESHES")) game.characters().full_meshes(true);
     if (std::getenv("ME_LEVEL_PACK")) game.characters().keep_weapons(true);  // as the console does when it streams
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
+    cost.prepare(w);
     SkipButton skip;
     MappedStreams streams;
     if (limit.enabled()) streams.open(game.characters());
@@ -234,7 +237,10 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 pad.lx,pad.ly,pad.rx,unsigned(pad.buttons));
         }
         if (player.done() || timed) break;
-        if (!game.tick_pad(pad)) {
+        cost.begin(frame);
+        const bool ticked = game.tick_pad(pad);
+        if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
+        if (!ticked) {
             PlayerCameraPOV pov;
             game.player_view(pov,why);
             throw std::runtime_error("tick stopped: " + why);

@@ -37,7 +37,8 @@ extern bool me_mover_slow;
 // One collision world query result. `location` is the centre of the swept box
 // at the contact, as CollisionHit defines it.
 using SweepHit = CollisionHit;
-enum class RayPurpose : unsigned { Sight, Visibility, Obstruction };
+// Who asks: each purpose of an observer keeps its own last blocker.
+enum class RayPurpose : unsigned { Sight, Visibility, Obstruction, LineOfSight, Ground, Reach, Route };
 extern bool anyray_slow;
 
 // The seam the pawn physics and the Actor trace natives share.
@@ -46,6 +47,8 @@ public:
     virtual ~CollisionWorld() = default;
     // End the group before running script, reporting contacts or writing poses.
     uint64_t next_sweep_batch() { return ++sweep_batch_; }
+    // A group for one native probe, or 0 for casts that stand alone.
+    uint64_t next_probe_batch() { return probe_batch_slow ? 0 : next_sweep_batch(); }
     // A cylinder of Radius/HalfHeight, approximated by the box extent
     // (Radius, Radius, HalfHeight), swept from Start to End. Returns true when
     // something blocks the move. `hit` receives the contact.

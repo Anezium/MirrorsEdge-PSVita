@@ -25,8 +25,13 @@ class ProbeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "probe.bin"
             path.write_bytes(chunk(1, b"") + chunk(2, struct.pack("<8I", *range(100, 107), 81000))
-                             + chunk(3, struct.pack("<18I", *range(18))))
-            first, second, third = frame_probe.read(path)
+                             + chunk(3, struct.pack("<18I", *range(18)))
+                             + chunk(4, struct.pack("<18I24H", *range(18), *range(24))))
+            first, second, third, fourth = frame_probe.read(path)
+            self.assertNotIn("own_aim", third["rows"][0])
+            self.assertEqual(fourth["rows"][0]["own_script"], 2)  # units of 2 us
+            self.assertEqual(fourth["rows"][0]["own_pose"], 38)
+            self.assertEqual(frame_probe.summary(fourth["rows"])["own"]["aim"], .03)
             self.assertEqual(third["rows"][0]["path"], 8)
             self.assertEqual(third["rows"][0]["lane_wait"], 17)
             self.assertNotIn("path", second["rows"][0])

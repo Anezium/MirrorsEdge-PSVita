@@ -43,8 +43,12 @@
 namespace amr {
 #ifdef __vita__
 bool me_skel_slow = false;
+bool skel_ray_slow = false;
+bool skel_bots_only = false;
 #else
 bool me_skel_slow = std::getenv("ME_SKEL_SLOW") != nullptr;
+bool skel_ray_slow = std::getenv("ME_SKEL_RAY_SLOW") != nullptr;
+bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
 #endif
 
 const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {
@@ -89,8 +93,6 @@ struct CollisionClass {
     bool volume_touch = false;
 };
 std::unordered_map<Class*, CollisionClass> g_collision_classes;
-Class* g_last_class = nullptr;
-const CollisionClass* g_last_access = nullptr;
 // Avoid a hash-table bucket division on ARM for alternating actor/component
 // classes. Collisions only miss this small front cache; the owning map below
 // still compares full class pointers and retains all bindings.
@@ -100,26 +102,21 @@ ClassEntry g_class_cache[128];
 uint64_t g_collision_generation = 0;
 
 void clear_collision_classes() {
-    g_last_class = nullptr;
-    g_last_access = nullptr;
     for (ClassEntry& e : g_class_cache) e = ClassEntry{};
     g_collision_classes.clear();
 }
 
-const CollisionClass& collision_class(Class* cls) {
+ClassEntry& class_entry(Class* cls) {
+    const uintptr_t key = reinterpret_cast<uintptr_t>(cls);
+    return g_class_cache[((key >> 4) ^ (key >> 12)) & 127];
+}
+
+[[gnu::cold, gnu::noinline]] const CollisionClass& bind_collision_class(Class* cls) {
     // A destroyed linker frees its classes; a new one can reuse those
     // addresses with another layout, so its bindings must not survive.
     if (g_collision_generation != linker_generation()) {
         clear_collision_classes();
         g_collision_generation = linker_generation();
-    }
-    if (cls == g_last_class && g_last_access) return *g_last_access;
-    const uintptr_t key = reinterpret_cast<uintptr_t>(cls);
-    ClassEntry& entry = g_class_cache[((key >> 4) ^ (key >> 12)) & 127];
-    if (entry.cls == cls && entry.access) {
-        g_last_class = cls;
-        g_last_access = entry.access;
-        return *g_last_access;
     }
     auto it = g_collision_classes.find(cls);
     if (it == g_collision_classes.end()) {
@@ -170,10 +167,15 @@ const CollisionClass& collision_class(Class* cls) {
         }
         it = g_collision_classes.emplace(cls, access).first;
     }
-    g_last_class = cls;
-    g_last_access = &it->second; // unordered_map references survive rehash.
-    entry = ClassEntry{cls, g_last_access};
-    return *g_last_access;
+    class_entry(cls) = {cls, &it->second};  // unordered_map references survive rehash.
+    return it->second;
+}
+
+// Thousands of calls per tick: the hit stays small enough to inline.
+inline const CollisionClass& collision_class(Class* cls) {
+    const ClassEntry& entry = class_entry(cls);
+    if (entry.cls == cls && entry.access && g_collision_generation == linker_generation()) return *entry.access;
+    return bind_collision_class(cls);
 }
 
 Property* own_prop(const Object* o, FieldId name) {
@@ -3584,9 +3586,10 @@ float body_reach(apt::Value bodies) {
 }
 
 // USkeletalMeshComponent::LineCheck -> UPhysicsAsset::LineCheck. The pawn's
-// movement cylinder does not bound the animated limbs.
+// movement cylinder does not bound the animated limbs. A hit later than
+// `latest` may stay out, because it changes nothing for the caller.
 void skeletal_line_check(World& w, Object* actor, Object* component, const ActorLineTrace& script,
-                         Vec3 start, Vec3 end, CollisionHit& best) {
+                         Vec3 start, Vec3 end, float latest, CollisionHit& best) {
     if (!component || !script_shape_enabled(actor, component, {}, &script)) return;
     auto* mesh = w.get_object(component, "SkeletalMesh");
     if (!mesh || !apt::property(mesh, "bUseSimpleLineCollision").flag() ||
@@ -3619,6 +3622,18 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
                 };
                 reject = outside(start.x,end.x,at.x) || outside(start.y,end.y,at.y) ||
                          outside(start.z,end.z,at.z);
+                if (!reject && !skel_ray_slow) {
+                    // No point of a body is further than r from the actor. The
+                    // box above keeps nearly everything along a diagonal shot.
+                    const Vec3 delta = vsub(end, start), to = vsub(at, start);
+                    const float length = detmath::sqrt(dot3(delta, delta)), room = 1.01f * r;
+                    if (length > 1.f && length < 1.e6f) {
+                        const Vec3 along = vmul(delta, 1.f / length);
+                        const float centre = dot3(to, along);
+                        const Vec3 aside = vsub(to, vmul(along, std::clamp(centre, 0.f, length)));
+                        reject = dot3(aside, aside) > room * room || centre - room > latest * length;
+                    }
+                }
             }
         }
     }
@@ -3660,7 +3675,7 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
         ++audit.rejected;
         CollisionHit shadow{};
         test(shadow);
-        if (shadow.hit) {
+        if (shadow.hit && shadow.time <= latest) {
             ++audit.differences;
             throw std::logic_error("skeletal trace skipped a hit: " + actor->path());
         }
@@ -3767,7 +3782,8 @@ bool line_check_movement_shape(World& w, Object* actor, const ActorShape& shape,
 }
 
 bool line_check_actor_shape(World& w, Object* actor, const Vec3& start, const Vec3& end,
-                            const Vec3& extent, const ActorLineTrace* script, CollisionHit* hit) {
+                            const Vec3& extent, const ActorLineTrace* script, CollisionHit* hit,
+                            float latest = 1.f) {
     const bool found = line_check_movement_shape(w, actor, actor_shape(w, actor), start, end, extent, script, hit);
     if (!script || script->targets != ActorTraceTargets::Projectile ||
         extent.x || extent.y || extent.z || w.linker().profile() != GameProfile::MirrorsEdge ||
@@ -3777,8 +3793,8 @@ bool line_check_actor_shape(World& w, Object* actor, const Vec3& start, const Ve
     if (!found) *hit = {};
     auto* third = w.get_object(actor, "Mesh3p");
     auto* mesh = w.get_object(actor, "Mesh");
-    skeletal_line_check(w, actor, third, *script, start, end, *hit);
-    if (mesh != third) skeletal_line_check(w, actor, mesh, *script, start, end, *hit);
+    skeletal_line_check(w, actor, third, *script, start, end, latest, *hit);
+    if (mesh != third) skeletal_line_check(w, actor, mesh, *script, start, end, latest, *hit);
     return hit->hit;
 }
 
@@ -3928,7 +3944,8 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) return false;
         if (filter && !filter(other)) return false;
         CollisionHit h;
-        if (!line_check_actor_shape(w, other, start, end, extent, script, &h)) return false;
+        const float latest = std::min(script ? script->latest : 1.f, found ? best.time : 1.f);
+        if (!line_check_actor_shape(w, other, start, end, extent, script, &h, latest)) return false;
         if (found && !(h.time < best.time)) return false;
         h.actor = other;
         best = h;

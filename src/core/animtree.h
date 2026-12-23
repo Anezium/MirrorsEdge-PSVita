@@ -37,8 +37,8 @@ struct ScriptArray;
 class Linker;
 class World;
 
-// Evaluate only the ancestors of a bone that is asked for alone.
-extern bool pose_chain;
+// Build the whole pose for a bone that is asked for alone, not only its ancestors.
+extern bool pose_chain_slow;
 
 // --- pure state helpers (unit tested) --------------------------------------
 

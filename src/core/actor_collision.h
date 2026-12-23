@@ -29,6 +29,10 @@
 namespace amr {
 
 extern bool me_skel_slow;
+// A/B control for skipping bodies by their distance to the ray.
+extern bool skel_ray_slow;
+// A/B control: only bots have a bound for their sampled pose.
+extern bool skel_bots_only;
 
 inline bool teleport_full = false;  // Boot experiment for destination scans.
 
@@ -156,6 +160,7 @@ struct ActorLineTrace {
     bool skip_movers = false;
     bool complex = false;
     uint32_t flags = 0;
+    float latest = 1.f;       // the caller has a hit at this time: a later one is of no use
     bool skip_pawns = false;  // flags lack kTracePawns: only kTraceOthers with bStationary hits a pawn
 
     bool accepts(Object* actor, Object* component, CollisionSource geometry) const;
