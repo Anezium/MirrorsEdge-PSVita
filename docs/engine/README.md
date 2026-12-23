@@ -104,7 +104,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 85)
+## Behaviour of the original engine (`rule`, 86)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -134,6 +134,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Keep the mask of a cutout straight, so that thin wires stay at a distance](rule-cutout-mask-straight-line.md) | engine | host-proven | Grilles, wire meshes, leaves and catwalks lost their thin parts with distance: they broke into dots, then disappeared. |
 | [Let a box out of a hull by the nearer side](rule-box-leaves-hull-by-nearer-side.md) | engine | host-proven | 1. |
 | [Normalise a blended normal before the shader can take it for none](rule-short-skin-normal.md) | engine | host-proven | A few vertices of a skinned character were lit from above, whatever the light of the room. |
+| [One function replaces the materials, for a whole zone and for streamed levels](rule-streamed-materials.md) | engine | host-proven | Flight, streamed build 462a0b34 on the Vita. |
 | [Particle systems must finish at the right tick because script waits for them](rule-particle-finish-and-pool.md) | engine | host-proven | Effects look like decoration, but gameplay stops if `OnSystemFinished` never comes or comes too early. |
 | [Paths join the streamed parts of a level](rule-paths-between-level-parts.md) | engine | host-proven | No policeman could walk from one streamed part of a level to another. |
 | [Reverse the triangles of meshes placed with a negative scale](rule-mirrored-mesh-winding.md) | engine | host-proven | Some walls and props were seen from the inside, or disappeared, once hidden faces were removed. |

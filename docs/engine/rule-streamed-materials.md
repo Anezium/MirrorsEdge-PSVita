@@ -3,7 +3,7 @@ title: One function replaces the materials, for a whole zone and for streamed le
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [bf0bd670]
 files: [src/vita/scene_materials.h, src/vita/render.cpp, src/vita/render.h, src/vita/scene_app.cpp, src/vita/level_resident.cpp, src/vita/me_scene_material.h]
 games: [Mirror's Edge]
 ---
