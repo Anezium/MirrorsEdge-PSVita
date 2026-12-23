@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <unordered_set>
 #include <vector>
 
@@ -16,6 +17,10 @@ class ObjectSet;
 struct Object;
 struct Vec3;
 struct RouteRays;
+
+// Test hook: the paths that lead to another level's node, and how often their fields were searched by name.
+struct CrossingCount { uint64_t paths = 0, searches = 0; };
+extern CrossingCount me_crossings;
 
 // ULevel navigation lists share the nextNavigationPoint field with the
 // active world. Only splice at load boundaries, while the level is live.

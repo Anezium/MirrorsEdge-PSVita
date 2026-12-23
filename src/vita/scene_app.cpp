@@ -858,6 +858,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 renderer.set_aircraft_surface(sp01_cast.aircraft());
                 for (; sp01_undrawn < sp01_cast.undrawn().size(); ++sp01_undrawn)
                     snapshot_log("SP01 cast not drawn: %s", sp01_cast.undrawn()[sp01_undrawn].c_str());
+                if (auto* mix = audio_instance())
+                    for (const auto& late : mix->take_late())
+                        snapshot_log("sound_late frame=%d ms=%.1f ticks=%u start=%d wave=%s", frames + 1,
+                                     late.frames / 48., (late.frames + 1599) / 1600, int(late.start), late.wave.c_str());
                 if (!sp01_npc_vis.empty()) {
                     const size_t n_slots = sp01_npc_vis.size();
                     size_t visible_now = 0;

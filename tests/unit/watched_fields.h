@@ -85,8 +85,10 @@ struct StoreForms {
 
     template <class F>
     void heard(const char* form, const amr::Property* p, size_t stored, F&& store) {
-        // LifeSpan and bTickIsDisabled wake their actor, bStatic has the list read again.
-        const bool wakes = stored && amr::names().str(p->name) != "bStatic";
+        // LifeSpan and bTickIsDisabled wake their actor. bStatic has the list read again, the
+        // flag of an animation node has the trees visit all their nodes.
+        const auto& name = amr::names().str(p->name);
+        const bool wakes = stored && name != "bStatic" && name != "bSkipTickWhenZeroWeight";
         const uint32_t before = actor->lifetime;
         actor->lifetime |= amr::kAsleep;
         const size_t count = world.watched_stores();

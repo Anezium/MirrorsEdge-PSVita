@@ -3,6 +3,7 @@
 #include "audio_runtime.h"
 #include <system_error>
 #include "audio_pcm.h"
+#include "audio_worker_sync.h"
 
 #include <algorithm>
 #include <array>
@@ -414,56 +415,6 @@ double cpu_now_ms() {
 #endif
 double cpu_ms(double since) { return cpu_now_ms() - since; }
 
-// Host and Vita synchronization for audio workers. Two-way users signal
-// work and space separately so a waiter cannot consume its own notification.
-class AudioWorkerSync {
-public:
-#ifdef __vita__
-    explicit AudioWorkerSync(bool two_way = false)
-        : two_way_(two_way), mutex_(sceKernelCreateMutex("amr_audio_mutex", 0, 0, nullptr)),
-          work_(sceKernelCreateSema("amr_audio_work", 0, 0, 1, nullptr)),
-          space_(two_way ? sceKernelCreateSema("amr_audio_space", 0, 0, 1, nullptr) : work_) {}
-    ~AudioWorkerSync() {
-        if (space_ >= 0 && space_ != work_) sceKernelDeleteSema(space_);
-        if (work_ >= 0) sceKernelDeleteSema(work_);
-        if (mutex_ >= 0) sceKernelDeleteMutex(mutex_);
-    }
-    bool ok() const { return mutex_ >= 0 && work_ >= 0 && space_ >= 0; }
-    void lock() { sceKernelLockMutex(mutex_, 1, nullptr); }
-    void unlock() { sceKernelUnlockMutex(mutex_, 1); }
-    void signal(bool producer = false) { sceKernelSignalSema(producer ? space_ : work_, 1); }
-    bool wait_releasing(bool producer = false, bool timed = false) {
-        unlock();
-        SceUInt timeout = timed ? 10000 : 20000;
-        const int rc = sceKernelWaitSema(producer ? space_ : work_, 1,
-                                         two_way_ && !timed ? nullptr : &timeout);
-        lock();
-        return timed && rc < 0;
-    }
-private:
-    bool two_way_;
-    SceUID mutex_, work_, space_;
-#else
-    explicit AudioWorkerSync(bool = false) {}
-    bool ok() const { return true; }
-    void lock() { mutex_.lock(); }
-    void unlock() { mutex_.unlock(); }
-    void signal(bool producer = false) { (producer ? space_ : work_).notify_all(); }
-    bool wait_releasing(bool producer = false, bool timed = false) {
-        std::unique_lock<std::mutex> guard(mutex_, std::adopt_lock);
-        auto& cv = producer ? space_ : work_;
-        if (!timed) cv.wait(guard);
-        const bool timeout = timed && cv.wait_for(guard, std::chrono::milliseconds(10)) ==
-                                      std::cv_status::timeout;
-        guard.release();
-        return timeout;
-    }
-private:
-    std::mutex mutex_;
-    std::condition_variable work_, space_;
-#endif
-};
-
 // Decode-ahead queue for one Vorbis stream.
 //
 // The music voice used to decode 4096 source frames inline, in the middle of a
@@ -849,7 +800,7 @@ struct AudioMixer::Output {
         renderer.tick_frames(rendered, frame.paused);
         // Decoder failure can end a render voice early. Only the game clock
         // decides when its instance ends or gives up its slot.
-        for (uint32_t id : frame.finished) renderer.stop(id);
+        for (uint32_t id : frame.finished) renderer.end(id);
         if (sink && frame.frames) sink(renderer.block_.data(), rendered);
     }
 
@@ -895,6 +846,8 @@ struct AudioMixer::Output {
             frame = {};
 
             sync.lock();
+            for (auto& late : renderer.late_) this->late.push_back(std::move(late));
+            renderer.late_.clear();
             busy = false;
             if (!count) sync.signal(true);
             sync.unlock();
@@ -929,7 +882,27 @@ struct AudioMixer::Output {
     bool failed = false;
     std::vector<Command> commands;
     std::vector<std::string> level_lines;
+    std::vector<Late> late;  // protected by sync
 };
+
+bool AudioMixer::start_feed(bool wait) {
+    if (feed_ || !bank_ || !output_ || !output_->threaded) return bool(feed_);
+    feed_ = AudioFeed::start(bank_);
+    output_->pause([&] {
+        output_->renderer.feed_ = feed_;
+        output_->renderer.wait_for_data_ = wait;
+    });
+    return bool(feed_);
+}
+
+std::vector<AudioMixer::Late> AudioMixer::take_late() {
+    std::vector<Late> out;
+    if (!output_) return out;
+    output_->sync.lock();
+    out.swap(output_->late);
+    output_->sync.unlock();
+    return out;
+}
 
 bool AudioMixer::configure_output(bool threaded, OutputSink sink) {
     assert(!output_ && !frame_counter_ && instances_.empty());
@@ -969,6 +942,9 @@ void AudioMixer::flush_output() {
     stats_.voice_frames = render.voice_frames;
     stats_.silent_frames = render.silent_frames;
     stats_.ima_blocks = render.ima_blocks;
+    stats_.late_voices = render.late_voices;
+    stats_.late_frames = render.late_frames;
+    stats_.late_worst = render.late_worst;
     stats_.output_failed = output_->failed;
     stats_.output_threaded = output_->used_thread;
     stats_.output_queue_high_water = output_->high_water;
@@ -989,6 +965,8 @@ void AudioMixer::shutdown_output() {
     for (auto& instance : renderer.instances_)
         for (auto& voice : instance.second.voices) renderer.close_vorbis(voice);
 #endif
+    output_->renderer.feed_.reset();
+    feed_.reset();
 }
 
 void AudioMixer::set_capture(bool on) {
@@ -1072,13 +1050,34 @@ AudioMixer::Caption AudioMixer::caption() const {
 }
 
 void AudioMixer::add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded) {
+    const size_t bytes = encoded.size();
+    add_asset(asset, std::make_shared<AudioWave>(std::move(encoded)), bytes);
+}
+
+void AudioMixer::add_asset(const AudioAsset& asset, std::shared_ptr<AudioWave> wave, size_t bytes) {
     const auto key = asset.key();
     auto& entry = assets_[key];
-    if (entry) stats_.encoded_bytes -= entry->encoded.size();
-    stats_.encoded_bytes += encoded.size();
-    asset_storage_.push_back(std::make_unique<const Asset>(Asset{asset, captions_.find(key), std::move(encoded)}));
+    // The assets of one payload share its wave and count it once.
+    if (entry) let_go(*entry);
+    const size_t rest = asset.head && bytes > asset.head ? bytes - asset.head : 0;
+    ++wave->holders;
+    stats_.encoded_bytes += std::max(bytes, wave->held) - wave->held;
+    stats_.rest_bytes += std::max(rest, wave->rest) - wave->rest;
+    wave->held = std::max(bytes, wave->held);
+    wave->rest = std::max(rest, wave->rest);
+    asset_storage_.push_back(std::make_unique<const Asset>(Asset{asset, captions_.find(key), std::move(wave), bytes}));
     entry = asset_storage_.back().get();
+    if (feed_) feed_->set_held(stats_.encoded_bytes);
     stats_.assets_resident = bank_ ? int(bank_->size()) : int(assets_.size());
+}
+
+size_t AudioMixer::let_go(const Asset& asset) {
+    auto& wave = *asset.wave;
+    if (--wave.holders) return 0;
+    const size_t bytes = std::exchange(wave.held, 0);
+    stats_.encoded_bytes -= bytes;
+    stats_.rest_bytes -= std::exchange(wave.rest, 0);
+    return bytes;
 }
 
 bool AudioMixer::has_asset(const std::string& key) const {
@@ -1093,7 +1092,7 @@ size_t AudioMixer::release_assets(const std::function<bool(const AudioAsset&)>& 
     // Choose first: only the end needs the output thread to stand still.
     std::vector<const Asset*> leaving;
     for (const auto& asset : asset_storage_)
-        if (!asset->encoded.empty() && !keep(asset->info)) leaving.push_back(asset.get());
+        if (asset->bytes && !keep(asset->info)) leaving.push_back(asset.get());
     if (leaving.empty()) return 0;
     const auto release = [&] {
         std::unordered_set<const Asset*> held;
@@ -1110,27 +1109,37 @@ size_t AudioMixer::release_assets(const std::function<bool(const AudioAsset&)>& 
             ++next;
             if (held.count(asset.get())) return false;
             const auto key = asset->info.key();
-            bytes += asset->encoded.size();
-            assets_.erase(key);
+            const auto it = assets_.find(key);
+            if (it == assets_.end() || it->second != asset.get()) return true;  // replaced
+            bytes += let_go(*asset);
+            assets_.erase(it);
+            if (feed_) feed_->forget(asset->info);
             freed(key);
             return true;
         }), asset_storage_.end());
     };
     if (output_) output_->pause(release);
     else release();
-    stats_.encoded_bytes -= bytes;
+    if (feed_) feed_->set_held(stats_.encoded_bytes);
     return bytes;
+}
+
+std::unordered_set<uint64_t> AudioMixer::payloads() const {
+    std::unordered_set<uint64_t> found;
+    for (const auto& asset : asset_storage_) found.insert(asset->info.payload());
+    return found;
 }
 
 size_t AudioMixer::encoded_bytes() const {
     size_t total = stats_.encoded_bytes;
     for (const auto& plan : warm_) total += plan->reserved();
-    return total;
+    return total + (feed_ ? feed_->warm_bytes() : 0);
 }
 
 bool AudioMixer::prefetch_finished() const {
-    return !warm_.empty() && std::all_of(warm_.begin(), warm_.end(),
-                                         [](const auto& plan) { return plan->finished(); });
+    const bool reading = feed_ && feed_->warming(), read = feed_ && feed_->warm_bytes();
+    return !reading && (read || !warm_.empty()) &&
+           std::all_of(warm_.begin(), warm_.end(), [](const auto& plan) { return plan->finished(); });
 }
 
 void AudioMixer::emit(const Event& e) {
@@ -1201,36 +1210,110 @@ float AudioMixer::pan_of(const Voice& v) const {
     return clampf(dot, -1.0f, 1.0f) * 0.8f;
 }
 
-bool AudioMixer::ensure_block(Voice& v, uint32_t frame) {
-    if (!v.asset || !v.is_ima) return false;
+// The encoded block of the first channel. The others follow at `stride`.
+// `current` is the block at the cursor: only the block after it looks ahead.
+AudioMixer::Encoded AudioMixer::encoded_block(Voice& v, uint32_t block, uint32_t current,
+                                              const uint8_t** data, size_t* stride) {
+    constexpr size_t block_bytes = 260;
+    const AudioAsset& a = v.asset->info;
+    const uint32_t chunk = a.head ? block / AudioBank::kChunkBlocks : 0;
+    if (chunk && v.stream) {
+        // The first chunk is with the wave, so the ring starts at the second.
+        const uint32_t playing = current / AudioBank::kChunkBlocks;
+        const uint8_t* bytes = nullptr;
+        const auto found = chunk == playing || !playing ? v.stream->current(chunk, &bytes)
+                                                        : v.stream->next(chunk, &bytes);
+        if (found != AudioStream::Found::Ready)
+            return found == AudioStream::Found::Wait ? Encoded::Wait : Encoded::Failed;
+        *stride = AudioBank::kChunkBlocks * block_bytes;
+        *data = bytes + (block % AudioBank::kChunkBlocks) * block_bytes;
+        return Encoded::Ready;
+    }
+    const auto& wave = *v.asset->wave;
+    const auto state = (chunk ? wave.whole_state : wave.state).load(std::memory_order_acquire);
+    if (state != AudioWave::State::Ready)
+        return state == AudioWave::State::Pending ? Encoded::Wait : Encoded::Failed;
+    const auto& bytes = chunk ? wave.whole : wave.bytes;
+    const size_t channels = size_t(std::max(1, a.channels));
+    const size_t blocks = a.head && !chunk ? AudioBank::kChunkBlocks
+                                           : (size_t(a.frames) + kImaSamplesPerBlock - 1) / kImaSamplesPerBlock;
+    if ((channels - 1) * blocks + block >= bytes.size() / block_bytes) return Encoded::Failed;
+    *stride = blocks * block_bytes;
+    *data = bytes.data() + size_t(block) * block_bytes;
+    return Encoded::Ready;
+}
+
+AudioMixer::Encoded AudioMixer::try_block(Voice& v, uint32_t frame) {
+    if (!v.asset || !v.is_ima) return Encoded::Failed;
     const uint32_t block = frame / uint32_t(ima_samples_per_block());
-    if (v.block_index == block && !v.block.empty()) return true;
+    if (v.block_index == block && !v.block.empty()) return Encoded::Ready;
     const AudioAsset& a = v.asset->info;
     const size_t channels = size_t(std::max(1, a.channels));
-    const size_t blocks = (size_t(a.frames) + kImaSamplesPerBlock - 1) / kImaSamplesPerBlock;
     const uint32_t first = block * uint32_t(kImaSamplesPerBlock);
     const size_t frames = first < a.frames ? std::min<size_t>(kImaSamplesPerBlock, a.frames - first) : 0;
-    if (!frames) return false;
+    if (!frames) return Encoded::Failed;
     // Keep the decoded storage across refills. A busy landing can require
     // over 60 block decodes per tick, mostly mono ambience.
     constexpr size_t block_bytes = 260;
     constexpr size_t max_channels = 8;  // ima_decode format limit
-    const auto& encoded = v.asset->encoded;
-    if (channels > max_channels || (channels - 1) * blocks + block >= encoded.size() / block_bytes)
-        return false;
-    const uint8_t* src = encoded.data() + size_t(block) * block_bytes;
+    if (channels > max_channels) return Encoded::Failed;
+    const uint8_t* src = nullptr;
+    size_t stride = 0;
+    auto found = encoded_block(v, block, block, &src, &stride);
+    if (found != Encoded::Ready) return found;
+    const uint8_t* ahead = nullptr;
+    size_t ahead_stride = 0;
+    const uint32_t after = first + uint32_t(kImaSamplesPerBlock);
+    const uint32_t end = v.loop_end > v.loop_begin ? v.loop_end : a.frames;
+    if (after < a.frames && (!v.stream || after <= end)) {
+        found = encoded_block(v, block + 1, block, &ahead, &ahead_stride);
+        if (found == Encoded::Wait) return found;
+        if (found == Encoded::Failed) ahead = nullptr;
+    }
     // Files store all blocks of each channel together. Gather just one
     // compressed block per channel for the decoder's interleaving pass.
     uint8_t packed[max_channels * block_bytes];
     if (channels > 1) {
         for (size_t c = 0; c < channels; ++c)
-            std::memcpy(packed + c * block_bytes, src + c * blocks * block_bytes, block_bytes);
+            std::memcpy(packed + c * block_bytes, src + c * stride, block_bytes);
         src = packed;
     }
-    if (!ima_decode(src, block_bytes * channels, int(channels), frames, &v.block)) return false;
+    if (!ima_decode(src, block_bytes * channels, int(channels), frames, &v.block)) return Encoded::Failed;
     v.block_index = block;
+    v.next_block = ahead;
+    v.next_stride = ahead_stride;
     ++stats_.ima_blocks;
-    return true;
+    return Encoded::Ready;
+}
+
+AudioMixer::Encoded AudioMixer::ensure_block(Voice& v, uint32_t frame) {
+    auto found = try_block(v, frame);
+    while (found == Encoded::Wait && wait_for_data_ && feed_) {
+        feed_->wake();
+        feed_->wait_for_read();
+        found = try_block(v, frame);
+    }
+    return found;
+}
+
+// No data for these output frames. The source stands still, the envelope goes
+// on: a fade ends when the PC ends it.
+void AudioMixer::hold(Voice& v, size_t frames) {
+    v.held += frames;
+    stats_.late_frames += frames;
+    if (v.fade_time <= 0.f || v.fade_t >= v.fade_time) return;
+    v.fade_t = std::min(v.fade_time, v.fade_t + float(double(frames) / double(rate_)));
+    if (v.fade_t >= v.fade_time && v.fade_to <= 0.f) v.finished = true;
+}
+
+void AudioMixer::end(uint32_t instance) {
+    auto it = instances_.find(instance);
+    if (it == instances_.end()) return;
+    const auto& voices = it->second.voices;
+    if (std::any_of(voices.begin(), voices.end(), [](const Voice& v) {
+            return v.held && !v.finished && v.loops_left && !(v.fade_time > 0.f && v.fade_to <= 0.f);
+        })) return;
+    stop(instance);
 }
 
 bool AudioMixer::ensure_vorbis(Voice& v, double frame) {
@@ -1363,6 +1446,19 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     // behind and a single refill cannot skip that far. IMA reads its block at
     // random access, so a silent stretch costs it nothing.
     const bool silent = is_ima && gl == 0.0f && gr == 0.0f;
+    if (is_ima && !silent && ensure_block(v, uint32_t(v.cursor)) == Encoded::Wait) {
+        hold(v, frames - start);
+        if (v.finished) voice_event(v, Event::Kind::Finish);
+        return;
+    }
+    if (v.held != v.held_told) {
+        const uint64_t late = v.held - v.held_told;
+        v.held_told = v.held;
+        ++stats_.late_voices;
+        stats_.late_worst = std::max(stats_.late_worst, late);
+        if (late_.size() < 64) late_.push_back({v.asset_key, uint32_t(late), !v.started});
+    }
+    size_t missing = 0;
     // The start event fires on the first rendered sample of the voice; a voice
     // whose delay swallows this whole block does not fire it yet.
     stats_.voice_frames += frames - start;
@@ -1380,8 +1476,10 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                 // ima_samples_per_block() four times per output frame; the block
                 // transition is the only state the loop needs.
                 if (v.block_index != f0 / block_frames) {
-                    if (!ensure_block(v, f0)) {
-                        v.finished = true;
+                    const auto found = ensure_block(v, f0);
+                    if (found != Encoded::Ready) {
+                        if (found == Encoded::Wait) missing = frames - i;
+                        else v.finished = true;
                         break;
                     }
                 }
@@ -1407,17 +1505,11 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                         const size_t idx = next_base + size_t(c);
                         return idx < pcm_size ? float(pcm[idx]) / 32768.0f : 0.0f;
                     }
-                    if (f0 + 1 >= a.frames) return 0.0f;
-                    const size_t blocks = (size_t(a.frames) + block_frames - 1) / block_frames;
-                    const size_t at = (size_t(c) * blocks + (f0 + 1) / block_frames) * 260;
-                    if (at + 260 > v.asset->encoded.size()) return 0.0f;
+                    if (!v.next_block) return 0.0f;
                     // Reject invalid headers just as ima_decode does.
-                    for (size_t channel = 0; channel < vch; ++channel) {
-                        const size_t header = (channel * blocks + (f0 + 1) / block_frames) * 260;
-                        if (header + 260 > v.asset->encoded.size() || v.asset->encoded[header + 2] > 88)
-                            return 0.0f;
-                    }
-                    const auto* p = v.asset->encoded.data() + at;
+                    for (size_t channel = 0; channel < vch; ++channel)
+                        if (v.next_block[channel * v.next_stride + 2] > 88) return 0.0f;
+                    const auto* p = v.next_block + size_t(c) * v.next_stride;
                     return float(int16_t(uint16_t(p[0]) | (uint16_t(p[1]) << 8))) / 32768.0f;
                 };
                 if (a.channels > 0) {
@@ -1534,6 +1626,14 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             }
         }
         if (is_ima && v.cursor < 0.0) v.cursor = 0.0;
+    }
+    if (missing) hold(v, missing);
+    if (v.stream && !v.finished) {
+        // A silent voice moves without decoding: let its chunks go as well.
+        const uint32_t chunk = uint32_t(v.cursor) / block_frames / AudioBank::kChunkBlocks;
+        const uint8_t* unused;
+        if (chunk && uint32_t(v.cursor) / block_frames != v.block_index) v.stream->current(chunk, &unused);
+        if (v.stream->freed() && feed_) feed_->wake();
     }
     if (timing_ && vorbis_codec) stats_.vorbis_render_ms += cpu_ms(loop_t0);
     if (unheard && level_sum[0] + level_sum[1] > 0.0) {
@@ -1694,6 +1794,12 @@ uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
         for (auto& voice : it->second.voices)
             if (voice.is_ima && voice.channels > 0 && voice.channels <= 8)
                 voice.block.reserve(kImaSamplesPerBlock * size_t(voice.channels));
+        for (auto& voice : it->second.voices) {
+            if (!feed_ || !AudioStream::streams(voice.asset->info)) continue;
+            voice.stream = std::make_shared<AudioStream>(voice.asset->info, voice.loop_begin,
+                voice.loop_end > voice.loop_begin ? voice.loop_end : voice.frames, voice.loops_left);
+            feed_->open(voice.stream);
+        }
         output_->commands.emplace_back(Output::Start{pending.extract(it)});
     }
     instances_[id] = std::move(inst);
@@ -2243,6 +2349,10 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     if (test_request_) test_frame_ = options.test_frame;
     if (ready_ && !mixer_.configure_output(options.threaded, std::move(sink_)))
         world_.note_once("audio: mixer thread could not start; using inline output");
+    // The level trace needs every sample of a wave when it is requested.
+    if (ready_ && options.threaded && mixer_.bank_ && !sound_inline && !options.level_trace &&
+        !mixer_.start_feed(options.wait_for_sound))
+        world_.note_once("audio: no read thread; the game reads late sounds");
     if (options.capture) set_capture(true);
     if (!ready_) {
         error_ = "audio-manifest.txt has no wave rows";
@@ -2464,6 +2574,13 @@ void retire_warm_plans(std::vector<std::shared_ptr<AudioPrefetch>>& plans) {
 }
 }  // namespace
 
+// The same wave, with only its first chunk resident until it plays.
+AudioAsset AudioRuntime::planned(const AudioAsset& asset) const {
+    AudioAsset out = asset;
+    out.head = mixer_.feed_ ? AudioStream::head_bytes(asset) : 0;
+    return out;
+}
+
 bool AudioRuntime::load_encoded(const AudioAsset& asset) {
     if (asset.codec != "ima") return true;
     if (loaded_assets_.count(asset.key())) return true;
@@ -2472,12 +2589,29 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
     if (mixer_.bank_) {
         auto& warm = mixer_.warm_;
         const auto key = asset.key();
+        const auto want = planned(asset);
         const bool hit = std::any_of(warm.begin(), warm.end(), [&](const auto& plan) {
-            return plan->take(key, asset.bytes, bytes);
+            return plan->take(key, want.resident(), bytes);
         });
         retire_warm_plans(warm);
+        if (mixer_.feed_) {
+            // The game only asks. The mixer plays when the data is there.
+            bool ready = false;
+            auto wave = mixer_.feed_->take(want, ready, hit ? &bytes : nullptr);
+            if (!ready) {
+                ++stats_.bank_fallback_reads;
+                cold_reads_.push_back(key);
+            }
+            const size_t rest = want.head && !AudioStream::streams(want) ? want.bytes : 0;
+            mixer_.add_asset(want, std::move(wave), want.resident() + rest);
+            loaded_assets_.insert(key);
+            stats_.encoded_bytes = mixer_.stats().encoded_bytes;
+            stats_.assets_resident = stats_.assets;
+            return true;
+        }
         if (!hit) {
             ++stats_.bank_fallback_reads;
+            ++stats_.game_thread_reads;
             cold_reads_.push_back(key);
             if (!mixer_.bank_->read(asset, bytes)) {
                 ++stats_.errors;
@@ -3018,6 +3152,9 @@ void AudioRuntime::flush_output() {
     stats_.voice_frames = mixer_.stats().voice_frames;
     stats_.silent_frames = mixer_.stats().silent_frames;
     stats_.ima_blocks = mixer_.stats().ima_blocks;
+    stats_.late_voices = mixer_.stats().late_voices;
+    stats_.late_frames = mixer_.stats().late_frames;
+    stats_.late_worst = mixer_.stats().late_worst;
     stats_.mix_cpu_ms = mixer_.stats().mix_cpu_ms;
     stats_.output_failed = mixer_.stats().output_failed;
     stats_.output_threaded = mixer_.stats().output_threaded;
@@ -3133,8 +3270,17 @@ bool AudioRuntime::preload_priority_cues(const std::set<std::string>& required,
 bool AudioRuntime::preload_zone(unsigned zone) {
     auto& bank = mixer_.bank_;
     if (!ready_ || !bank) return false;
+    const auto label = "@warm." + std::to_string(zone);
+    if (mixer_.feed_) {
+        // The reader makes the list and finds the room, also during play.
+        std::vector<std::string_view> found;
+        if (!bank->cue(label, found)) return false;
+        for (const auto& plan : mixer_.warm_) plan->discard();
+        mixer_.feed_->warm(label);
+        return true;
+    }
     std::vector<std::string> keys;
-    if (!bank->cue("@warm." + std::to_string(zone), keys)) return false;
+    if (!bank->cue(label, keys)) return false;
     // Keep the cook's order, even when a previous level has already consumed
     // part of the budget. A missed large wave leaves room for shorter ones.
     mixer_.warm_.clear();
@@ -3144,9 +3290,10 @@ bool AudioRuntime::preload_zone(unsigned zone) {
     std::set<std::string> seen;
     for (const auto& key : keys) {
         AudioAsset asset;
-        if (loaded_assets_.count(key) || !bank->find(key, &asset) ||
-            asset.bytes > available || !seen.insert(key).second) continue;
-        available -= asset.bytes;
+        if (loaded_assets_.count(key) || !bank->find(key, &asset)) continue;
+        asset = planned(asset);
+        if (asset.resident() > available || !seen.insert(key).second) continue;
+        available -= asset.resident();
         plan.push_back(std::move(asset));
     }
     return start_warm_plan(std::move(plan), true);
@@ -3197,13 +3344,19 @@ bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string
     auto& warm = mixer_.warm_;
     retire_warm_plans(warm);
     std::vector<AudioAsset> plan;
+    // The feed keeps one copy of a payload, whatever its names.
+    const bool share = bool(mixer_.feed_);
+    const auto held = share ? mixer_.payloads() : std::unordered_set<uint64_t>{};
     for (const auto& key : keys) {
         if (loaded_assets_.count(key) || std::any_of(warm.begin(), warm.end(),
                 [&](const auto& w) { return w->contains(key); })) {
             required.erase(key);
-        } else if (auto* a = asset_by_key(key)) plan.push_back(*a);
+        } else if (auto* a = asset_by_key(key)) {
+            if (held.count(a->payload())) required.erase(key);
+            else plan.push_back(planned(*a));
+        }
     }
-    if (!AudioPrefetch::plan_bank(plan, required, mixer_.encoded_bytes())) return false;
+    if (!AudioPrefetch::plan_bank(plan, required, mixer_.encoded_bytes(), share)) return false;
     return start_warm_plan(std::move(plan), priority);
 }
 
@@ -3214,7 +3367,7 @@ bool AudioRuntime::start_warm_plan(std::vector<AudioAsset> plan, bool priority) 
     // one worker reads at a time. Legacy checkpoints retain inline fallback.
     if (options_.threaded && (warm.empty() || priority)) {
         if (!warm.empty() && !mixer_.prefetch_finished()) return false;
-        if (auto worker = AudioPrefetch::start_bank(mixer_.bank_, plan)) {
+        if (auto worker = AudioPrefetch::start_bank(mixer_.bank_, plan, bool(mixer_.feed_))) {
             warm.push_back(std::move(worker));
             return true;
         }

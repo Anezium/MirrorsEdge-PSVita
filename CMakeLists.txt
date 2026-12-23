@@ -127,6 +127,7 @@ set(AMR_CORE_SOURCES
   src/core/audio_runtime.cpp
   src/core/thread_layout.cpp
   src/core/audio_prefetch.cpp
+  src/core/audio_stream.cpp
   src/core/natives_audio.cpp
   src/core/ui_runtime.cpp
   src/core/ui_layout.cpp
@@ -567,6 +568,7 @@ else()
     tests/unit/test_me_captions.cpp
     tests/unit/test_audio_runtime.cpp
     tests/unit/test_audio_prefetch.cpp
+    tests/unit/test_audio_stream.cpp
     tests/unit/test_audio_ring.cpp
     tests/unit/test_gfx.cpp
     tests/unit/test_w1_natives.cpp tests/unit/test_w1_fight.cpp tests/unit/test_alice_outfit.cpp

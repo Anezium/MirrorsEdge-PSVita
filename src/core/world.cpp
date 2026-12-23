@@ -1035,7 +1035,9 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         actor_class_slots_.clear();
         known_revision = ++actor_list_revision_;
         if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_listed(a, actor_list_revision_);
+        if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
         note_tick_list(a, true);
+        note_controller(a, true);
         actor_classes_.clear();
         ++added;
         if (begun_play_ && !original_begin_route) {
@@ -1201,7 +1203,9 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
         if (class_is_a(a->cls, row.first)) row.second.push_back(actors_.size() - 1);
     ++actor_list_revision_;
     if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_listed(a, actor_list_revision_);
+    if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
     note_tick_list(a, true);
+    note_controller(a, true);
     // Grow with actors_ so a burst of spawns reallocates the class list no
     // more often than the actor list it shadows.
     if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
@@ -1347,7 +1351,9 @@ bool World::destroy(Object* a) {
     actor_class_slots_.clear();
     ++actor_list_revision_;
     if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_unlisted(a, actor_list_revision_);
+    if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
     note_tick_list(a, false);
+    note_controller(a, false);
     actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
     return true;
 }
@@ -1371,6 +1377,7 @@ void World::restore_checkpoint_clock(int frame, double seconds) {
     frame_ = frame;
     time_ = seconds;
     tick_dirty_ = true;  // the fields came back without a report
+    ++skip_zero_stores_;
     set_world_time(0.f);
 }
 
@@ -1464,6 +1471,7 @@ void World::field_stored(Object* owner, const Property* p) {
     ++watched_stores_;
     if (p == static_prop_) tick_dirty_ = true;
     else if (p == life_span_ || p == tick_disabled_) wake(owner);
+    else ++skip_zero_stores_;
 }
 
 void World::rouse(Object* actor) {
@@ -1484,6 +1492,25 @@ size_t World::next_awake(size_t slot) const {
         if (bits) return word * 64 + size_t(__builtin_ctzll(bits));
     }
     return tick_list_.size();
+}
+
+// Any other change of the actor list is a gap in the revisions: the next reader
+// then walks the list.
+void World::note_controller(Object* actor, bool joins) {
+    if (controllers_revision_ + 1 != actor_list_revision_) return;
+    controllers_revision_ = actor_list_revision_;
+    if (!joins) controllers_.erase(std::remove(controllers_.begin(), controllers_.end(), actor), controllers_.end());
+    else if (controller_class_ && actor->is_a(controller_class_)) controllers_.push_back(actor);
+}
+
+const std::vector<Object*>& World::controllers() {
+    if (unload_slow || controllers_revision_ != actor_list_revision_) {
+        controller_class_ = lk_.find_class("Engine.Controller");
+        controllers_.clear();
+        for (Object* a : actors_) if (a && controller_class_ && a->is_a(controller_class_)) controllers_.push_back(a);
+        controllers_revision_ = actor_list_revision_;
+    }
+    return controllers_;
 }
 
 // The walk of this tick keeps its snapshot. The next one starts from it.
@@ -2415,8 +2442,13 @@ void World::prune_level_objects(const ObjectSet& removed) {
         [&](const LevelRoute& route) { return removed.count(route.level); }), level_routes_.end());
     actor_class_slots_.clear();
     ++actor_list_revision_;
-    actors_.erase(std::remove_if(actors_.begin(), actors_.end(),
-        [&](Object* a) { return removed.count(a); }), actors_.end());
+    if (particle_life_) particle_life_->actor_moved(nullptr, actor_list_revision_);
+    const auto leaves = [&](Object* a) { return removed.count(a) != 0; };
+    actors_.erase(std::remove_if(actors_.begin(), actors_.end(), leaves), actors_.end());
+    if (controllers_revision_ + 1 == actor_list_revision_) {
+        controllers_.erase(std::remove_if(controllers_.begin(), controllers_.end(), leaves), controllers_.end());
+        controllers_revision_ = actor_list_revision_;
+    }
     actor_classes_.clear();
     tick_class_bindings_.fill({});
     tick_list_.clear();

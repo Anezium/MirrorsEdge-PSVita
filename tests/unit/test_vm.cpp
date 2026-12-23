@@ -908,6 +908,338 @@ TEST(vm_decoded_code_matches_the_original) {
     CHECK(stats.bytes > 0);
 }
 
+// The engine runs the code of a function that is not marked as defined
+// (Actor.PostBeginPlay). A call from script skips it.
+TEST(vm_decoded_code_skips_an_undefined_function_as_the_original_does) {
+    for (const VmCode mode : {VmCode::Original, VmCode::Decoded}) {
+        TestWorld w(build_world());
+        w.vm.configure_code(mode);
+        Function* bump = w.fn("Bump");
+        CHECK(bump != nullptr);
+        if (!bump) return;
+        bump->func_flags &= ~uint32_t(FUNC_Defined);
+        for (int i = 0; i < 40; ++i) {
+            auto parms = w.call("Bump", [&](Function* f, uint8_t* b) { put_int(b + f->own_props[0]->offset, i); });
+            int32_t x = 0;
+            std::memcpy(&x, parms.data() + bump->own_props[0]->offset, 4);
+            CHECK_EQ(x, i + 1);
+            CHECK_EQ(ret_int(w, "CallBump", w.call("CallBump", [](Function*, uint8_t*) {})), 5);
+        }
+        CHECK_EQ(bump->decoded.script != nullptr, mode == VmCode::Decoded);
+    }
+}
+
+namespace {
+
+// Thing has Pick() and Which() in the class and again in its state Waiting. The natives of the
+// test change the state, the state pointer itself, or the object that a call goes through.
+std::vector<uint8_t> build_calls() {
+    Fixture x;
+    PkgBuilder& b = x.b;
+    const int32_t objp = b.import("Core", "Class", x.core, "ObjectProperty");
+    const int32_t bytep = b.import("Core", "Class", x.core, "ByteProperty");
+    const int32_t thing = b.add_export(0, x.object, 0, "Thing");
+    const int32_t n_add = x.native("Add_IntInt", 146, {{x.intp, PARM}, {x.intp, PARM}, {x.intp, RET}}, x.object);
+    const int32_t n_less = x.native("Less_IntInt", 150, {{x.intp, PARM}, {x.intp, PARM}, {x.boolp, RET}}, x.object, n_add);
+    const int32_t n_inc = x.native("AddAdd_PreInt", 163, {{x.intp, OUT}, {x.intp, RET}}, x.object, n_less);
+    x.class_body(x.object, 0, n_inc);
+    const int32_t counter = b.add_export(x.intp, 0, thing, "Counter");
+    const int32_t other = b.add_export(objp, 0, thing, "Other");
+    x.prop_body(counter, other, 0);
+    int32_t next = counter;
+
+    // A script `int Name(parms) { code }` that ends with an ordinary epilogue.
+    struct Fn { int32_t id, ret; std::vector<int32_t> vars; };
+    const auto declare = [&](const std::string& name, std::vector<std::pair<std::string, uint64_t>> vars, int32_t outer) {
+        Fn f{b.add_export(x.fn_class, 0, outer, name), 0, {}};
+        for (const auto& v : vars) f.vars.push_back(b.add_export(x.intp, 0, f.id, v.first));
+        f.ret = b.add_export(x.intp, 0, f.id, "ReturnValue");
+        for (size_t i = 0; i < vars.size(); ++i)
+            x.prop_body(f.vars[i], i + 1 < vars.size() ? f.vars[i + 1] : f.ret, vars[i].second);
+        x.prop_body(f.ret, 0, RET);
+        return f;
+    };
+    const auto define = [&](const Fn& f, Asm& s, uint32_t flags = 0, bool chained = true) {
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.func_body(f.id, f.vars.empty() ? f.ret : f.vars[0], &s, FUNC_Defined | flags, 0, chained ? next : 0);
+        if (chained) next = f.id;
+    };
+    const auto action = [&](const std::string& name) {
+        const int32_t fn = b.add_export(x.fn_class, 0, thing, name);
+        const int32_t r = b.add_export(x.intp, 0, fn, "ReturnValue");
+        x.prop_body(r, 0, RET);
+        x.func_body(fn, r, nullptr, FUNC_Native | FUNC_Final, 0, next);
+        next = fn;
+        return fn;
+    };
+    const int32_t toggle = action("Toggle"), raw = action("RawToggle"), leave = action("Leave");
+
+    const auto constant = [&](const char* name, uint8_t value, int32_t outer, bool chained) {
+        const Fn f = declare(name, {}, outer);
+        Asm s(b);
+        s.t(EX_Return).byte_int(value);
+        define(f, s, 0, chained);
+        return f.id;
+    };
+    const auto pick = [&](uint8_t value, int32_t outer, bool chained) {
+        const Fn f = declare("Pick", {{"A", PARM}}, outer);
+        Asm s(b);
+        s.t(EX_Return).t(146).local(f.vars[0]).byte_int(value).t(EX_EndFunctionParms);
+        define(f, s, 0, chained);
+        return f.id;
+    };
+    constant("Which", 1, thing, true);
+    pick(100, thing, true);
+    const int32_t waiting = b.add_export(x.state_class, 0, thing, "Waiting");
+    {
+        const Fn w = declare("Which", {}, waiting);
+        const Fn p = declare("Pick", {{"A", PARM}}, waiting);
+        Asm sw(b), sp(b);
+        sw.t(EX_Return).byte_int(2).t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        sp.t(EX_Return).t(146).local(p.vars[0]).byte_int(200).t(EX_EndFunctionParms).t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.func_body(w.id, w.ret, &sw, FUNC_Defined, 0, p.id);
+        x.func_body(p.id, p.vars[0], &sp, FUNC_Defined, 0, 0);
+        Asm code(b);
+        code.t(EX_Stop).t(EX_EndOfScript);
+        Bytes& c = b.body(waiting);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(next).i32(w.id);
+        c.i32(code.mem).i32(int32_t(code.code.size())).raw(code.code);
+        c.u64(0).u64(UINT64_MAX).u16(0xFFFF).u32(0).i32(2);
+        b.put_name(c, "Which");
+        c.i32(w.id);
+        b.put_name(c, "Pick");
+        c.i32(p.id);
+        next = waiting;
+    }
+    {   // Both(out X, out Y) { X = X + 1; Y = Y + 10; return X; }
+        const Fn f = declare("Both", {{"X", OUT}, {"Y", OUT}}, thing);
+        Asm s(b);
+        for (int i = 0; i < 2; ++i)
+            s.t(EX_Let).t(EX_LocalOutVariable).obj(f.vars[size_t(i)]).t(146).t(EX_LocalOutVariable).obj(f.vars[size_t(i)])
+                .byte_int(i ? 10 : 1).t(EX_EndFunctionParms);
+        s.t(EX_Return).t(EX_LocalOutVariable).obj(f.vars[0]);
+        define(f, s, FUNC_HasOutParms);
+    }
+    {   // LeaveThenAnswer() { Leave(); return Which(); }: nobody points at this object any more.
+        const Fn f = declare("LeaveThenAnswer", {}, thing);
+        Asm s(b);
+        s.t(EX_FinalFunction).obj(leave).t(EX_EndFunctionParms);
+        s.t(EX_Return).t(EX_VirtualFunction).name("Which").t(EX_EndFunctionParms);
+        define(f, s);
+    }
+    const auto through = [&](Asm& s) -> Asm& { return s.t(EX_Context).inst(other).u16(0).obj(counter).t(4); };
+    {   // return Other.Pick(++Counter) + Counter
+        const Fn f = declare("ArgumentWithEffect", {}, thing);
+        Asm s(b);
+        s.t(EX_Return).t(146);
+        through(s).t(EX_VirtualFunction).name("Pick").t(163).inst(counter).t(EX_EndFunctionParms).t(EX_EndFunctionParms);
+        s.inst(counter).t(EX_EndFunctionParms);
+        define(f, s);
+    }
+    {   // return Pick(Toggle()): the function is found before its argument changes the state.
+        const Fn f = declare("StateInArgument", {}, thing);
+        Asm s(b);
+        s.t(EX_Return).t(EX_VirtualFunction).name("Pick").t(EX_FinalFunction).obj(toggle).t(EX_EndFunctionParms).t(EX_EndFunctionParms);
+        define(f, s);
+    }
+    {   // return Other.Pick(Toggle()) + Other.Which()
+        const Fn f = declare("ThroughOther", {}, thing);
+        Asm s(b);
+        s.t(EX_Return).t(146);
+        through(s).t(EX_VirtualFunction).name("Pick").t(EX_FinalFunction).obj(toggle).t(EX_EndFunctionParms).t(EX_EndFunctionParms);
+        through(s).t(EX_VirtualFunction).name("Which").t(EX_EndFunctionParms).t(EX_EndFunctionParms);
+        define(f, s);
+    }
+    {   // V = 5; Both(V, V); return V
+        const Fn f = declare("SameVariableTwice", {{"V", 0}}, thing);
+        Asm s(b);
+        s.t(EX_Let).local(f.vars[0]).byte_int(5);
+        s.t(EX_VirtualFunction).name("Both").local(f.vars[0]).local(f.vars[0]).t(EX_EndFunctionParms);
+        s.t(EX_Return).local(f.vars[0]);
+        define(f, s);
+    }
+    {   // I = 0; T = 0; while (I < 4) { T = T + T + Which() + RawToggle(); ++I; } return T
+        const Fn f = declare("RawStateBetweenCalls", {{"I", 0}, {"T", 0}}, thing);
+        Asm s(b);
+        const int32_t i = f.vars[0], total = f.vars[1];
+        const int32_t loop = s.mem;
+        s.t(EX_JumpIfNot);
+        const size_t end = s.hole();
+        s.t(150).local(i).byte_int(4).t(EX_EndFunctionParms);
+        s.t(EX_Let).local(total).t(146).t(146).local(total).local(total).t(EX_EndFunctionParms)
+            .t(146).t(EX_VirtualFunction).name("Which").t(EX_EndFunctionParms)
+            .t(EX_FinalFunction).obj(raw).t(EX_EndFunctionParms).t(EX_EndFunctionParms).t(EX_EndFunctionParms);
+        s.t(163).local(i).t(EX_EndFunctionParms);
+        s.t(EX_Jump).u16(uint16_t(loop));
+        s.patch(end, s.mem);
+        s.t(EX_Return).local(total);
+        define(f, s);
+    }
+    {   // return Other.LeaveThenAnswer() + Other.Which(): Other is None after the first call.
+        const Fn f = declare("GoneInsideTheCall", {}, thing);
+        Asm s(b);
+        s.t(EX_Return).t(146);
+        through(s).t(EX_VirtualFunction).name("LeaveThenAnswer").t(EX_EndFunctionParms);
+        through(s).t(EX_VirtualFunction).name("Which").t(EX_EndFunctionParms).t(EX_EndFunctionParms);
+        define(f, s);
+    }
+    // Near(A) { return Self; } and byte Little(A) { return 5; }
+    int32_t a_byte = 0;
+    for (const bool object : {true, false}) {
+        Fn f{b.add_export(x.fn_class, 0, thing, object ? "Near" : "Little"), 0, {}};
+        f.vars.push_back(b.add_export(x.intp, 0, f.id, "A"));
+        f.ret = b.add_export(object ? objp : bytep, 0, f.id, "ReturnValue");
+        x.prop_body(f.vars[0], f.ret, PARM);
+        x.prop_body(f.ret, 0, RET, object ? thing : 0, true);
+        a_byte = f.ret;
+        Asm s(b);
+        s.t(EX_Return);
+        if (object) s.t(EX_Self);
+        else s.t(EX_ByteConst).t(5);
+        define(f, s);
+    }
+    // Other is None where an object, an int or a byte is expected. Its arguments must not run.
+    const auto near_other = [&](Asm& s) -> Asm& {
+        return s.t(EX_Context).inst(other).u16(0).obj(other).t(Linker::kScriptPtrSize)
+            .t(EX_VirtualFunction).name("Near").t(163).inst(counter).t(EX_EndFunctionParms).t(EX_EndFunctionParms);
+    };
+    {   // return Other.Near(++Counter).Which() + Counter
+        const Fn f = declare("NoneForAnObject", {}, thing);
+        Asm s(b);
+        s.t(EX_Return).t(146).t(EX_Context);
+        near_other(s).u16(0).obj(counter).t(4).t(EX_VirtualFunction).name("Which").t(EX_EndFunctionParms);
+        s.inst(counter).t(EX_EndFunctionParms);
+        define(f, s);
+    }
+    for (const bool byte : {false, true}) {   // return Pick(Other.Pick(++Counter)) + Counter, the same with int(Other.Little())
+        const Fn f = declare(byte ? "NoneForAByte" : "NoneForAnInt", {}, thing);
+        Asm s(b);
+        s.t(EX_Return).t(146).t(EX_VirtualFunction).name("Pick");
+        if (byte) s.t(EX_PrimitiveCast).t(0x3A).t(EX_Context).inst(other).u16(0).obj(a_byte).t(1);
+        else through(s);
+        s.t(EX_VirtualFunction).name(byte ? "Little" : "Pick").t(163).inst(counter).t(EX_EndFunctionParms)
+            .t(EX_EndFunctionParms).t(EX_EndFunctionParms);
+        s.inst(counter).t(EX_EndFunctionParms);
+        define(f, s);
+    }
+    x.prop_body(other, 0, 0, thing, true);
+    x.class_body(thing, x.object, next);
+    // Kid is a Thing whose Which() answers 3.
+    const int32_t kid = b.add_export(0, thing, 0, "Kid");
+    next = 0;
+    constant("Which", 3, kid, true);
+    x.class_body(kid, thing, next);
+    return b.build();
+}
+
+bool in_a_state(const Vm& vm, const Object* o) {
+    const StateFrame* frame = vm.current_state_frame(o);
+    return frame && frame->state && frame->state != o->cls;
+}
+
+}  // namespace
+
+// Traps of a call through an object. A remembered target must follow the class and the state that
+// the object has at this moment.
+TEST(vm_calls_follow_the_object_and_its_state) {
+    struct Row {
+        int32_t result;
+        uint64_t steps, calls, natives;
+        std::vector<std::string> log;
+        bool operator==(const Row& o) const {
+            return result == o.result && steps == o.steps && calls == o.calls && natives == o.natives && log == o.log;
+        }
+    };
+    static Object* holder;
+    const auto play = [](VmCode mode, std::vector<int32_t>* last) {
+        bool kid_answered = false;
+        TestWorld w(build_calls());
+        w.vm.configure_code(mode);
+        Object* second = w.vm.new_object(w.thing, nullptr, names().make("Thing1"));
+        auto* kid_class = w.lk.find_class("TCore.Kid");
+        if (!kid_class) throw std::runtime_error("fixture without its second class");
+        Object* kid = w.vm.new_object(kid_class, nullptr, names().make("Kid0"));
+        const auto* link = w.thing->find_prop(names().make("Other"));
+        const auto* counter = w.thing->find_prop(names().make("Counter"));
+        if (!link || !counter) throw std::runtime_error("fixture without its variables");
+        const int32_t link_at = link->offset;
+        const auto point = [&](Object* to) { std::memcpy(w.self->props + link_at, &to, sizeof to); };
+        holder = w.self;
+        static int32_t other_at;
+        other_at = link_at;
+        w.vm.register_native("TCore.Thing.Toggle", [](Vm& vm, Frame& f, Object* self, uint8_t* result) {
+            vm.finish(f);
+            const bool in = in_a_state(vm, self);
+            vm.goto_state(self, in ? Name{} : names().make("Waiting"), Name{}, false, false);
+            put_int(result, 1000);
+        });
+        // Writes the pointer and nothing else, as a native of the engine could.
+        w.vm.register_native("TCore.Thing.RawToggle", [](Vm& vm, Frame& f, Object* self, uint8_t* result) {
+            vm.finish(f);
+            State* waiting = nullptr;
+            for (Field* field = self->cls->children; field; field = field->next)
+                if (field->kind == ObjKind::State) waiting = static_cast<State*>(field);
+            auto& frame = vm.state_of(self);
+            frame.state = in_a_state(vm, self) ? nullptr : waiting;
+            put_int(result, 0);
+        });
+        w.vm.register_native("TCore.Thing.Leave", [](Vm& vm, Frame& f, Object*, uint8_t* result) {
+            vm.finish(f);
+            Object* none = nullptr;
+            std::memcpy(holder->props + other_at, &none, sizeof none);
+            if (result) put_int(result, 0);
+        });
+        std::vector<Row> rows;
+        for (int round = 0; round < 40; ++round) {
+            last->clear();
+            for (const bool none : {false, true}) {
+                for (const char* name : {"ArgumentWithEffect", "StateInArgument", "ThroughOther", "SameVariableTwice",
+                                         "RawStateBetweenCalls", "GoneInsideTheCall", "NoneForAnObject", "NoneForAnInt",
+                                         "NoneForAByte"}) {
+                    point(none ? nullptr : round % 2 ? w.self : round % 4 ? kid : second);
+                    put_int(w.self->props + counter->offset, 0);
+                    w.vm.goto_state(w.self, Name{}, Name{}, false, false);
+                    w.vm.goto_state(second, round % 3 ? Name{} : names().make("Waiting"), Name{}, false, false);
+                    const auto start = w.vm.stats();
+                    const size_t log = w.vm.log().size();
+                    const auto parms = w.call(name, no_args);
+                    const auto& end = w.vm.stats();
+                    rows.push_back({ret_int(w, name, parms), end.steps - start.steps, end.calls - start.calls,
+                                    end.native_calls - start.native_calls,
+                                    {w.vm.log().begin() + std::ptrdiff_t(log), w.vm.log().end()}});
+                    last->push_back(rows.back().result);
+                    // Pick() put the kid in the state: its own class answers when it leaves it.
+                    kid_answered = kid_answered || (!none && round % 4 == 2 && name == std::string("GoneInsideTheCall") &&
+                                                    rows.back().result == 3);
+                }
+            }
+        }
+        CHECK_EQ(w.vm.decoded_stats().refused, 0u);
+        CHECK(kid_answered);
+        if (mode == VmCode::Decoded) CHECK(w.vm.decoded_stats().scripts >= 11u);
+        return rows;
+    };
+    std::vector<int32_t> last;
+    const auto original = play(VmCode::Original, &last);
+    // Round 39: Other is the object itself, in no state. Then Other is None.
+    const std::vector<int32_t> expected{102, 1100, 1102, 16, 1 * 8 + 2 * 4 + 1 * 2 + 2, 1, 2, 202, 106,
+                                        0, 1100, 0, 16, 20, 0, 0, 100, 100};
+    CHECK_EQ(last.size(), expected.size());
+    for (size_t i = 0; i < std::min(last.size(), expected.size()); ++i) CHECK_EQ(last[i], expected[i]);
+    const bool calls = calls_slow, contexts = context_slow;
+    for (int ways = 0; ways < 4; ++ways) {
+        calls_slow = ways & 1;
+        context_slow = ways & 2;
+        const auto decoded = play(VmCode::Decoded, &last);
+        CHECK_EQ(original.size(), decoded.size());
+        for (size_t i = 0; i < std::min(original.size(), decoded.size()); ++i) CHECK(original[i] == decoded[i]);
+    }
+    calls_slow = calls;
+    context_slow = contexts;
+}
+
 // Operands of a decoded script are addresses, and operators are those of Core.
 TEST(vm_decoded_code_follows_a_new_operator_and_a_cleared_script) {
     TestWorld w(build_world());

@@ -56,6 +56,10 @@ enum Op : uint8_t {
     ObjectAddress = 0x20,
     CallAddress = 0x1C,
     CastAddress = 0x2E,
+    // A context, a call by name and a call of a native, without a detour through run().
+    ContextOf = 0x1A,
+    CallName = 0x08,  // the number of the name is 0: its place holds the entry of the site
+    CallNative = 0x0E,
     // Operators of Core.Object with the same meaning in every package.
     Not = 0x3C,
     And = 0x3D,
@@ -91,11 +95,27 @@ enum Op : uint8_t {
 }  // namespace decoded
 using decoded::Op;
 
+// One parameter of a function, in the order of the arguments.
+struct DecodedParm {
+    enum : uint8_t { Four = 1, Out = 2, Optional = 4, Defaults = 8, Owns = 16 };
+    Property* property;
+    int32_t offset;
+    uint8_t flags;  // Four: a plain int, float or bool. Defaults: a struct type that has some.
+                    // Owns: holds memory of its own
+};
+
+// One block of memory: this, the parameters, the locals to destroy, the code.
 struct DecodedScript {
     uint32_t serial = 0;  // of the interpreter state it was made for, see Vm::forget_decoded
     int32_t size = 0;     // bytes of code
-    uint8_t* code() { return reinterpret_cast<uint8_t*>(this + 1); }
-    size_t bytes() const { return sizeof *this + size_t(size); }
+    int32_t frame = 0;    // bytes of locals, rounded as Vm::alloc_locals does
+    uint8_t width = 0;    // of an object operand, 0 when script may not call it through this
+    bool local_defaults = false;  // a local struct starts with the defaults of its type
+    uint16_t parms = 0, outs = 0, owning = 0;
+    DecodedParm* parm() { return reinterpret_cast<DecodedParm*>(this + 1); }
+    Property** owner() { return reinterpret_cast<Property**>(parm() + parms); }
+    uint8_t* code() { return reinterpret_cast<uint8_t*>(owner() + owning); }
+    size_t bytes() const { return sizeof *this + parms * sizeof(DecodedParm) + owning * sizeof(Property*) + size_t(size); }
 };
 
 // Where an address goes in an operand of W bytes. A 64-bit host has only four

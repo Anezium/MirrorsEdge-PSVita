@@ -449,12 +449,6 @@ void Vm::finish(Frame& f) {
 // --- object helpers -----------------------------------------------------------
 // The VM owns its frames. The object points directly to its frame, with
 // a chain only when multiple VMs share the same linked object graph.
-StateFrame* Vm::state_frame_of(const Object* o) const {
-    for (StateFrame* sf = o ? o->state : nullptr; sf; sf = sf->next_owner)
-        if (sf->owner == this) return sf;
-    return nullptr;
-}
-
 void Vm::field_written(Object* owner, const Property* p) {
     if (world) world->field_stored(owner, p);
 }
@@ -621,11 +615,6 @@ void Vm::track_departures() {
         may_leave_.push_back(o.get());
     }
     for (const auto& o : created_) if (lk_.holds_departing(o.get())) remember_references(o.get());
-}
-
-const State* Vm::dispatch_state(const Object* o) const {
-    const StateFrame* sf = state_frame_of(o);
-    return sf && sf->state != o->cls ? sf->state : nullptr;
 }
 
 Function* Vm::find_function(Object* self, Name name, bool global_only) const {
@@ -1023,6 +1012,44 @@ void Vm::call_native(Frame& caller, Object* self, Function* fn, uint8_t* result)
     run_native(fn, nf, caller, self, result);
 }
 
+// An argument that the function does not take.
+void Vm::surplus_argument(Frame& caller, Object* self, Function* fn, int argument) {
+    // GotoState does not unwind an already running body. A
+    // subsequent virtual call is resolved in the new state, but
+    // the call site still emits the lexical state's arguments
+    // (e.g. PlayerSlide -> PlayerWalking UpdateAccel). Evaluate
+    // surplus actuals with their original types, not the live
+    // function's return slot or unrelated locals.
+    Property* discarded = nullptr;
+    const auto* lexical = caller.node && caller.node->outer &&
+        caller.node->outer->kind == ObjKind::State && caller.object == self
+        ? static_cast<const State*>(caller.node->outer) : nullptr;
+    if (lexical && lexical != dispatch_state(self)) {
+        const auto* prototype = resolve_function(self->cls, lexical, fn->name);
+        int index = 0;
+        if (prototype && prototype != fn)
+            for (auto* property : prototype->own_props)
+                if ((property->prop_flags & CPF_Parm) &&
+                    !(property->prop_flags & CPF_ReturnParm) && index++ == argument) {
+                    discarded = property;
+                    break;
+                }
+    }
+    if (!discarded) fail(&caller, "too many arguments to " + fn->path());
+    Temp unused(discarded, discarded->size());
+    step(caller, caller.object, unused.data());
+}
+
+void Vm::default_locals(const Function* fn, uint8_t* locals) {
+    for (Property* lp : fn->own_props) {
+        if ((lp->prop_flags & CPF_Parm) || lp->pk != PropKind::Struct || !lp->ref) continue;
+        auto* ss = static_cast<ScriptStruct*>(lp->ref);
+        if (!ss->defaults.empty())
+            for (int32_t i = 0; i < lp->array_dim; ++i)
+                struct_copy(ss, locals + lp->offset + i * lp->elem_size, ss->defaults.data());
+    }
+}
+
 void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* result) {
 #ifdef AMR_FIGHT_DIAGNOSTICS
     if (!pc_script(fn)) {
@@ -1080,30 +1107,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
         while (caller.ip < caller.code_size && caller.code[caller.ip] != EX_EndFunctionParms) {
             p = next_parm();
             if (!p) {
-                // GotoState does not unwind an already running body. A
-                // subsequent virtual call is resolved in the new state, but
-                // the call site still emits the lexical state's arguments
-                // (e.g. PlayerSlide -> PlayerWalking UpdateAccel). Evaluate
-                // surplus actuals with their original types, not the live
-                // function's return slot or unrelated locals.
-                Property* discarded = nullptr;
-                const auto* lexical = caller.node && caller.node->outer &&
-                    caller.node->outer->kind == ObjKind::State && caller.object == self
-                    ? static_cast<const State*>(caller.node->outer) : nullptr;
-                if (lexical && lexical != dispatch_state(self)) {
-                    const auto* prototype = resolve_function(self->cls, lexical, fn->name);
-                    int index = 0;
-                    if (prototype && prototype != fn)
-                        for (auto* property : prototype->own_props)
-                            if ((property->prop_flags & CPF_Parm) &&
-                                !(property->prop_flags & CPF_ReturnParm) && index++ == argument) {
-                                discarded = property;
-                                break;
-                            }
-                }
-                if (!discarded) fail(&caller, "too many arguments to " + fn->path());
-                Temp unused(discarded, discarded->size());
-                step(caller, caller.object, unused.data());
+                surplus_argument(caller, self, fn, argument);
                 ++argument;
                 continue;
             }
@@ -1144,15 +1148,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
         }
         if (fn->has_out_parms) nf.out_parms = outs.head();
         // Local structs with defaults.
-        if (fn->func_flags & FUNC_HasDefaults) {
-            for (Property* lp : fn->own_props) {
-                if ((lp->prop_flags & CPF_Parm) || lp->pk != PropKind::Struct || !lp->ref) continue;
-                auto* ss = static_cast<ScriptStruct*>(lp->ref);
-                if (!ss->defaults.empty())
-                    for (int32_t i = 0; i < lp->array_dim; ++i)
-                        struct_copy(ss, locals + lp->offset + i * lp->elem_size, ss->defaults.data());
-            }
-        }
+        if (fn->func_flags & FUNC_HasDefaults) default_locals(fn, locals);
         struct DepthGuard {
             int& d;
             explicit DepthGuard(int& x) : d(x) { ++d; }
