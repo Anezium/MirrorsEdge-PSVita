@@ -2,6 +2,7 @@
 // player, every few ticks, in the same columns.
 //   T  tick frame time player_x player_y player_z view_pitch view_yaw
 //   A  tick id class name hidden drawn physics x y z pitch yaw roll vx vy vz animation state target
+//   S  tick class name rounds      rounds that left the weapon of an actor since the last row (ours only)
 // `id` stays with an actor for its life. `drawn` is always -1: this host has no renderer.
 #pragma once
 #include <cstdio>
@@ -23,6 +24,7 @@ public:
     void observe(World& w, Object* pawn, const Rot3& view) {
         if (tick_++ % every_ || !pawn) return;
         const int tick = tick_ - 1;
+        if (!tick) std::fprintf(out_.get(), "S\t0\t-\t-\t0\n");  // this table counts rounds
         const Vec3 eye = w.get_vec(pawn, "Location");
         std::fprintf(out_.get(), "T\t%d\t%d\t%.3f\t%.1f\t%.1f\t%.1f\t%d\t%d\n", tick, w.frame(), w.time(), eye.x, eye.y, eye.z, view.pitch & 0xffff, view.yaw & 0xffff);
         for (Object* a : w.actors()) {
@@ -34,6 +36,14 @@ public:
             const bool person = apt::is_a(a, "Pawn");
             Object* brain = person ? w.get_object(a, "Controller") : nullptr;
             Object* target = brain && w.prop_of(brain, "Enemy") ? w.get_object(brain, "Enemy") : nullptr;
+            Object* weapon = person && w.prop_of(a, "Weapon") ? w.get_object(a, "Weapon") : nullptr;
+            if (weapon && w.prop_of(weapon, "AmmoCount")) {
+                const int rounds = apt::property(weapon, "AmmoCount").as<int>(PropKind::Int);
+                const auto [last, first] = rounds_.emplace(weapon, rounds);
+                if (!first && rounds < last->second)  // a new magazine makes the number grow
+                    std::fprintf(out_.get(), "S\t%d\t%s\t%s\t%d\n", tick, text(a->cls->name).c_str(), text(a->name).c_str(), last->second - rounds);
+                last->second = rounds;
+            }
             const int id = ids_.emplace(a, int(ids_.size())).first->second;
             std::fprintf(out_.get(), "A\t%d\t%d\t%s\t%s\t%d\t-1\t%d\t%.1f\t%.1f\t%.1f\t%d\t%d\t%d\t%.1f\t%.1f\t%.1f\t%s\t%s\t%s\n", tick, id,
                          text(a->cls->name).c_str(), text(a->name).c_str(), w.get_bool(a, "bHidden"), w.get_byte(a, "Physics"), p.x, p.y, p.z,
@@ -77,7 +87,7 @@ private:
     std::unique_ptr<FILE, decltype(&std::fclose)> out_;
     int every_, tick_ = 0;
     float reach_;
-    std::map<Object*, int> ids_;
+    std::map<Object*, int> ids_, rounds_;
     std::map<const Class*, bool> kinds_;
 };
 }  // namespace amr

@@ -22,6 +22,8 @@ public:
         if (!out_) throw std::runtime_error(std::string("cannot write ") + path);
     }
 
+    bool enabled() const { return bool(out_); }
+
     // Before the button and the tick of a frame. `film`: a film that may be skipped is playing.
     void before(World& w, int frame, bool film, bool skip_released) {
         if (!out_ || !w.kismet()) return;
