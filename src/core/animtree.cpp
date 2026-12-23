@@ -327,6 +327,33 @@ struct NodeClass {
     std::shared_ptr<const void> tick;  // AnimTreeRuntime::Impl::TickProps
 };
 
+// The set that each sequence came with. Every departure reads all of it, so it
+// is two lists and not a tree.
+class SequenceSets {
+public:
+    void add(Object* sequence, Object* set) { if (sequences_.insert(sequence)) sets_.push_back(set); }
+    Object* of(const Object* sequence) const {
+        const size_t at = sequences_.place(sequence);
+        return at < sets_.size() ? sets_[at] : nullptr;
+    }
+    const std::vector<Object*>& sets() const { return sets_; }
+    void remove(const ObjectSet& removed) {
+        const auto leaves = [&](Object* o) { return removed.count(o) != 0; };
+        if (std::none_of(sequences_.begin(), sequences_.end(), leaves) &&
+            std::none_of(sets_.begin(), sets_.end(), leaves)) return;
+        const SequenceSets before = std::move(*this);
+        *this = {};
+        size_t at = 0;
+        for (Object* sequence : before.sequences_) {
+            Object* set = before.sets_[at++];
+            if (!leaves(sequence) && !leaves(set)) add(sequence, set);
+        }
+    }
+private:
+    ObjectSet sequences_;
+    std::vector<Object*> sets_;  // in the order of sequences_
+};
+
 // One per Linker, stored on it: the keys are that linker's objects.
 struct AnimCache : LinkerExtension {
     Linker* lk = nullptr;
@@ -338,7 +365,7 @@ struct AnimCache : LinkerExtension {
     std::map<Object*, SocketSkeleton> socket_skeletons;
     std::map<Object*, SeqEntry> sequences;
     std::map<Object*, std::vector<std::string>> set_bones;
-    std::map<Object*, Object*> seq_set;
+    SequenceSets seq_set;
     bool measure_deferred_decodes = false;
     AnimAssetDecodeSample largest_deferred_sequence;
     AnimAssetDecodeSample largest_deferred_mesh;
@@ -666,7 +693,7 @@ void build_seq_associations(AnimCache& c, Object* component) {
         if (!seqs || !seqs->data) continue;
         for (int32_t k = 0; k < seqs->num; ++k) {
             Object* seq = array_object(seqs, k);
-            if (seq) c.seq_set.emplace(seq, set);
+            if (seq) c.seq_set.add(seq, set);
         }
     }
 }
@@ -701,10 +728,7 @@ bool ensure_sequence(AnimCache& c, Object* seq_object, Object* set_hint, MeshEnt
     *out = &e;
     if (!inserted) return true;
     Object* set = set_hint;
-    if (!set) {
-        const auto it = c.seq_set.find(seq_object);
-        if (it != c.seq_set.end()) set = it->second;
-    }
+    if (!set) set = c.seq_set.of(seq_object);
     if (set && mesh) {
         std::vector<std::string>* bones = nullptr;
         ensure_set_bones(c, set, &bones);
@@ -789,7 +813,7 @@ Object* find_sequence_object(Object* component, Name sequence_name, AnimCache* r
             if (name != sequence_name) continue;
             // These sets can arrive after build_seq_associations. Preserve
             // the selected set's TrackBoneNames for the first pose decode.
-            if (pc) runtime->seq_set.try_emplace(seq, set);
+            if (pc) runtime->seq_set.add(seq, set);
             return seq;
         }
     }
@@ -6736,9 +6760,9 @@ void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe, b
                     seq_objects.insert(clip);
                 }
         if (!mesh) return;
-        for (const auto& kv : c.seq_set) {
+        for (Object* set : c.seq_set.sets()) {
             std::vector<std::string>* bones = nullptr;
-            ensure_set_bones(c, kv.second, &bones);
+            ensure_set_bones(c, set, &bones);
         }
         std::vector<Object*> deferred;
         for (Object* seq : seq_objects) {
@@ -7167,8 +7191,29 @@ void animtree_release_world(World& world) {
     world.animtree_runtimes_.clear();
 }
 
+uint64_t animtree_departure_poses;
+
 void animtree_remove_level(World& world, const ObjectSet& removed) {
-    PlanReader::settle_all();
+    auto& c = cache(world.linker());
+    // What a waiting plan can name: the clips and the skeletons of the cache.
+    std::vector<const SeqBinding*> clips;
+    std::vector<const SkelMesh*> skeletons;
+    for (auto& [sequence, entry] : c.sequences) {
+        const bool leaves = removed.count(sequence);
+        if (removed.count(entry.startup_mesh)) entry.startup_mesh = nullptr;
+        for (const auto& [mesh, binding] : entry.bindings)
+            if (leaves || removed.count(mesh)) clips.push_back(&binding);
+    }
+    for (const auto& [mesh, entry] : c.meshes) if (removed.count(mesh)) skeletons.push_back(&entry.mesh);
+    const auto among = [](const auto& list, const auto* one) {
+        return std::find(list.begin(), list.end(), one) != list.end();
+    };
+    const auto names_departing = [&](const PosePlan& plan) {
+        return among(skeletons, plan.mesh) || among(skeletons, plan.reference) ||
+            (!clips.empty() && std::any_of(plan.clips.begin(), plan.clips.end(),
+                [&](const ClipPose& pose) { return among(clips, pose.clip); }));
+    };
+    if (unload_slow || !clips.empty() || !skeletons.empty()) PlanReader::settle_all();
     // Drop trees whose topology or mesh is leaving the world. A sequence
     // lookup can be invalidated separately without resetting live slot blends.
     for (auto it = world.animtree_runtimes_.begin(); it != world.animtree_runtimes_.end();) {
@@ -7183,8 +7228,10 @@ void animtree_remove_level(World& world, const ObjectSet& removed) {
             it = world.animtree_runtimes_.erase(it);
             continue;
         }
-        // The plan may name a clip that leaves: read it now.
-        if (runtime.planned) build_pose(&runtime);
+        if (runtime.planned && (unload_slow || names_departing(runtime.plan))) {
+            ++animtree_departure_poses;
+            build_pose(&runtime);
+        }
         for (size_t ni = 0; ni < runtime.node_sequences.size(); ++ni)
             if (removed.count(runtime.node_sequences[ni]))
                 cache_node_sequence(&runtime, ni, runtime.node_sequence_name[ni], nullptr);
@@ -7192,22 +7239,12 @@ void animtree_remove_level(World& world, const ObjectSet& removed) {
     }
     for (World* other : live_worlds())
         if (other != &world && &other->linker() == &world.linker()) animtree_release_world(*other);
-    auto& c = cache(world.linker());
     erase_keys(c.meshes, removed);
     erase_keys(c.socket_skeletons, removed);
     erase_keys(c.sequences, removed);
     erase_keys(c.set_bones, removed);
-    erase_keys(c.seq_set, removed);
-    for (auto it = c.seq_set.begin(); it != c.seq_set.end(); )
-        if (removed.count(it->second)) it = c.seq_set.erase(it); else ++it;
-    for (auto& entry : c.sequences) {
-        if (removed.count(entry.second.startup_mesh)) entry.second.startup_mesh = nullptr;
-        auto& bindings = entry.second.bindings;
-        for (auto it = bindings.begin(); it != bindings.end(); ) {
-            if (removed.count(it->first)) it = bindings.erase(it);
-            else ++it;
-        }
-    }
+    c.seq_set.remove(removed);
+    if (!clips.empty()) for (auto& entry : c.sequences) erase_keys(entry.second.bindings, removed);
 }
 
 namespace {

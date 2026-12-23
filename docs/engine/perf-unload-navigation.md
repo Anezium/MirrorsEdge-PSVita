@@ -3,7 +3,7 @@ title: Unlink the navigation of a leaving level by class, not by name
 kind: perf
 scope: engine
 status: host-proven
-commits: []
+commits: [73082d77]
 files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/core/world.cpp, src/core/world.h, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---

@@ -3693,6 +3693,7 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         // The templates of a level are read before the tick in which its actors start.
         auto* particles = w.particle_life();
         const auto late = particles ? particles->late_templates() : 0;
+        const auto poses = animtree_departure_poses;
         size_t strangers = 0;
         size_t departures = 0, left_in_world = 0;
         w.add_unload_listener([&](const ObjectSet& removed) {
@@ -3837,6 +3838,9 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         CHECK(me_crossings.paths > 0 && me_crossings.searches * 10 < me_crossings.paths);
         // The list of the controllers follows the list of the actors.
         CHECK_EQ(strangers, size_t(0));
+        // A waiting pose stays one, unless it names something of the level that leaves.
+        std::printf("    %llu poses built by departures\n", (unsigned long long)(animtree_departure_poses - poses));
+        CHECK_EQ(animtree_departure_poses, poses);
         // The navigation points of an arriving level are measured once each.
         if (auto* state = w.vm().me_state) {
             const auto& tree = state->navigation;
