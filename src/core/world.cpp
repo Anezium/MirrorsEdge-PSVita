@@ -2418,6 +2418,7 @@ void World::prune_level_objects(const ObjectSet& removed) {
         [&](const LevelRoute& route) { return removed.count(route.level); }), level_routes_.end());
     actor_class_slots_.clear();
     ++actor_list_revision_;
+    if (particle_life_) particle_life_->actor_moved(nullptr, actor_list_revision_);
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(),
         [&](Object* a) { return removed.count(a); }), actors_.end());
     actor_classes_.clear();

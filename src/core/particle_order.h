@@ -22,6 +22,7 @@ public:
         bool eligible = false;
     };
     std::vector<Group>& groups() { return groups_; }
+    uint32_t builds() const { return builds_; }  // times the whole list was read
 
     // The owner of this record is another one, or the record is gone.
     void owner_changed(uint32_t serial) {
@@ -29,6 +30,7 @@ public:
         else whole_ = true;
     }
     // The actor came to the end of the list or left it. `revision` is that of the list with it.
+    // Null when actors left whose records are all reported as changed: only the revision is new.
     void actor_moved(Object* actor, uint64_t revision) {
         if (heard_ + 1 != revision || moved_.size() == kMost) return;
         heard_ = revision;
@@ -52,6 +54,7 @@ private:
 
     template <class OwnerOf>
     void build(const std::vector<Object*>& actors, uint32_t records, OwnerOf& owner_of) {
+        ++builds_;
         by_owner_.clear();
         filed_.assign(records, nullptr);
         for (uint32_t i = 0; i < records; ++i)
@@ -68,7 +71,9 @@ private:
     void follow(const std::vector<Object*>& actors, uint32_t records, OwnerOf& owner_of) {
         // An actor without a record has no group and needs none.
         wanted_.clear();
+        bool level_left = false;
         for (Object* actor : moved_) {
+            level_left |= !actor;
             if (!by_owner_.count(actor)) continue;
             drop(actor);
             want(actor);
@@ -76,22 +81,12 @@ private:
         filed_.resize(records, nullptr);
         for (uint32_t serial : changed_) {
             Object *&filed = filed_[serial], *now = owner_of(serial);
-            if (filed == now) continue;
-            if (filed) {
-                const auto it = by_owner_.find(filed);
-                auto& list = it->second;
-                list.erase(std::lower_bound(list.begin(), list.end(), serial));
-                if (list.empty()) {
-                    drop(filed);
-                    by_owner_.erase(it);
-                }
+            if (filed != now) refile(serial, filed, now);
+            // The owner may be one of the actors that left: ask the list.
+            if (level_left && now) {
+                drop(now);
+                want(now);
             }
-            if (now) {
-                auto& list = by_owner_[now];
-                if (list.empty()) want(now);
-                list.insert(std::lower_bound(list.begin(), list.end(), serial), serial);
-            }
-            filed = now;
         }
         wanted_.erase(std::remove_if(wanted_.begin(), wanted_.end(),
             [&](Object* actor) { return !by_owner_.count(actor); }), wanted_.end());
@@ -105,6 +100,23 @@ private:
             *it = wanted_.back();
             wanted_.pop_back();
         }
+    }
+    void refile(uint32_t serial, Object*& filed, Object* now) {
+        if (filed) {
+            const auto it = by_owner_.find(filed);
+            auto& list = it->second;
+            list.erase(std::lower_bound(list.begin(), list.end(), serial));
+            if (list.empty()) {
+                drop(filed);
+                by_owner_.erase(it);
+            }
+        }
+        if (now) {
+            auto& list = by_owner_[now];
+            if (list.empty()) want(now);
+            list.insert(std::lower_bound(list.begin(), list.end(), serial), serial);
+        }
+        filed = now;
     }
     void drop(const Object* actor) {
         const auto it = std::find_if(groups_.begin(), groups_.end(), [&](const Group& g) { return g.actor == actor; });
@@ -120,6 +132,7 @@ private:
     std::vector<uint32_t> changed_;  // records and actors to look at again
     std::vector<Object*> moved_, wanted_;
     uint64_t heard_ = 0;  // the revision of the actor list that groups_ and moved_ give together
+    uint32_t builds_ = 0;
     bool whole_ = true;
 };
 

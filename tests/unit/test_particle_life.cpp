@@ -1175,6 +1175,12 @@ struct OrderScene {
         order.actor_moved(a, ++revision);
         actors.erase(std::find(actors.begin(), actors.end(), a));
     }
+    void level_goes(size_t first, size_t count) {
+        const auto from = actors.begin() + std::ptrdiff_t(first), to = from + std::ptrdiff_t(count);
+        for (uint32_t i = 0; i < owners.size(); ++i) if (std::find(from, to, owners[i]) != to) own(i, nullptr);
+        order.actor_moved(nullptr, ++revision);
+        actors.erase(from, to);
+    }
     void own(uint32_t record, Object* owner) {
         if (record == owners.size()) owners.push_back(nullptr);
         if (owners[record] == owner) return;
@@ -1238,6 +1244,36 @@ TEST(particle_order_follows_an_arrival_a_departure_and_a_place_taken_again) {
     CHECK(s.rows() == s.expected());
 }
 
+TEST(particle_order_follows_a_level_that_goes) {
+    OrderScene s(12);
+    for (size_t i = 0; i < 10; ++i) s.come(s.at(i));
+    for (uint32_t i = 0; i < 10; ++i) s.own(i, i % 3 ? s.at(i) : nullptr);
+    CHECK(s.rows() == s.expected());
+    CHECK_EQ(s.order.builds(), 1u);
+    s.level_goes(2, 4);
+    s.come(s.at(11));
+    s.own(3, s.at(11));
+    CHECK(s.rows() == s.expected());
+    // One more leaves with an actor before and after it, one of them from the place of the level.
+    s.go(s.at(7));
+    s.level_goes(0, 2);
+    s.come(s.at(3));
+    s.own(4, s.at(3));
+    CHECK(s.rows() == s.expected());
+    CHECK_EQ(s.order.builds(), 1u);
+    // A record of the level goes back to its actor after the actor left: it has no group.
+    const uint32_t kept = 8;
+    Object* gone = s.owners[kept];
+    s.own(9, gone);
+    s.level_goes(size_t(std::find(s.actors.begin(), s.actors.end(), gone) - s.actors.begin()), 1);
+    s.own(kept, gone);
+    CHECK(s.rows() == s.expected());
+    CHECK_EQ(s.order.builds(), 1u);
+    s.actors.pop_back();
+    ++s.revision;  // nobody told
+    CHECK(s.rows() == s.expected());
+    CHECK_EQ(s.order.builds(), 2u);
+}
 TEST(particle_order_equals_the_whole_list_after_random_changes) {
     OrderScene s(300);
     uint32_t seed = 1;
@@ -1251,13 +1287,14 @@ TEST(particle_order_equals_the_whole_list_after_random_changes) {
         if (tick % 211 == 0 && s.actors.size() > 4) { s.actors.erase(s.actors.begin() + 1); ++s.revision; }
         for (size_t n = random(tick % 97 ? 5 : 400); n-- > 0;) {
             Object* a = s.at(random(s.pool.size()));
-            switch (random(8)) {
+            switch (random(9)) {
             case 0: case 1: if (!s.listed(a)) s.come(a); break;
             case 2: if (s.listed(a)) s.go(a); break;
             case 3: if (s.listed(a)) s.leave(a); break;  // its records stay for a moment
             case 4: if (s.owners.size() < 500) s.own(uint32_t(s.owners.size()), a); break;
             case 5: case 6: if (!s.owners.empty()) s.own(uint32_t(random(s.owners.size())), a); break;
             case 7: if (!s.owners.empty()) s.own(uint32_t(random(s.owners.size())), nullptr); break;
+            case 8: if (s.actors.size() > 40 && !random(8)) s.level_goes(random(s.actors.size() - 9), 1 + random(9)); break;
             }
         }
         const auto rows = s.rows(), expected = s.expected();

@@ -1182,9 +1182,10 @@ void ParticleLife::ensure_tick_order() {
     // ME_CHECK_PARTICLE_ORDER=1: the same groups as the whole actor list gives.
     static struct Audit {
         bool on = std::getenv("ME_CHECK_PARTICLE_ORDER") != nullptr;
-        unsigned long long ticks = 0, groups = 0;
+        unsigned long long ticks = 0, groups = 0, builds = 0;
         ~Audit() {
-            if (on) std::fprintf(stderr, "ME_CHECK_PARTICLE_ORDER ticks=%llu groups=%llu differences=0\n", ticks, groups);
+            if (on) std::fprintf(stderr, "ME_CHECK_PARTICLE_ORDER ticks=%llu groups=%llu builds=%llu differences=0\n",
+                                 ticks, groups, builds);
         }
     } audit;
     if (!audit.on) return;
@@ -1198,6 +1199,7 @@ void ParticleLife::ensure_tick_order() {
     }
     ++audit.ticks;
     audit.groups += a.size();
+    audit.builds = tick_cache_->order.builds();
 #endif
 }
 

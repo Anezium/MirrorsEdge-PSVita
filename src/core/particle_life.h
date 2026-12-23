@@ -81,7 +81,8 @@ public:
     // else happens: no record, no random number, no script.
     void prepare(Object* component);
     void actor_destroyed(Object* actor);
-    // The actor joined the end of the actor list, or left it.
+    // The actor joined the end of the actor list, or left it. Null for the actors of a level that
+    // leaves, after remove() has taken their records.
     void actor_moved(Object* actor, uint64_t revision);
     void remove(const ObjectSet& removed);
     // The component tick phase (TG_DuringAsyncWork): every attached component
