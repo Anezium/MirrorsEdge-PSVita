@@ -24,12 +24,13 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 108)
+## Optimisations (`perf`, 110)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A level that returns is not read twice to prove it did not change](perf-respawn-source-dates.md) | engine | host-proven | After a death the console stood still for 25.4 s, and for 20.3 s after the next one. |
 | [Append whole object names before folding path keys](perf-bulk-path-folding.md) | engine | host-proven | Path construction accounted for most export registration instructions on a streamed arrival. |
+| [Ask only the events that hear the end of an actor](perf-destroy-events.md) | engine | host-proven | On the Vita the tick that ends the policemen of `Escape_Off_Spt` spends 46.7 ms on it. |
 | [Ask only the leaving level what its code still needs](perf-departure-code-check.md) | engine | host-proven | A level with code stops the console for up to 658 ms when it leaves. |
 | [Bind Kismet fields once and scan outputs only after a write](perf-kismet-output-scan.md) | engine | host-proven | Kismet has almost nothing to do on most ticks, yet it was the largest user of name lookups: 2,906,177 calls of `find_prop` out of 3,402,517 over 900 ticks of Alice L1, 2,093,772 of them in Matinee (`docs/TICK_COST.md`). |
 | [Bind particle fields once and never create names while looking up](perf-particle-bindings.md) | engine | host-proven | The particle clock runs for each component on each tick, and spent its time searching fields by name and sorting. |
@@ -73,6 +74,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Leave the poses and the clips of others alone when a level leaves](perf-unload-animation.md) | engine | host-proven | A departure spends 4.8 of 31.9 ms in the animation trees (host, 41 departures of a Flight run), although the trees of the level itself are few. |
 | [List at cook time the native assets that must outlive their package](perf-native-retention.md) | engine | host-proven | Package bytes are freed after loading to save memory, but some assets are decoded later, when gameplay first uses them: animations of enemies to spawn, breakable meshes, terrain. |
 | [Look at the place of an actor's cylinder before its filters](perf-actor-scan-place.md) | engine | host-proven | A trace against the actors looks at 8 to 170 candidates. |
+| [Look for a destroyed actor at the end of the lists it joined](perf-destroy-lists.md) | engine | host-proven | The same tick as in `perf-destroy-events`. |
 | [Measure each navigation point once when its level enters the octree](perf-navigation-measure-once.md) | engine | host-proven | The navigation octree of an arriving level is filled in the tick in which its actors start. |
 | [Measure retained animation reads and compression separately](perf-animation-retention-timing.md) | engine | host-proven | The startup retention phase includes selecting assets, reading animation bodies, retaining meshes, copying tails and compressing them. |
 | [Measure the whole arrival tick with exclusive streaming timers](perf-streaming-arrival-timing.md) | engine | host-proven | The frame that makes a level visible can take seconds, and a separate stall can occur several frames earlier. |

@@ -3,7 +3,7 @@ title: Look for a destroyed actor at the end of the lists it joined
 kind: perf
 scope: engine
 status: host-proven
-commits: []
+commits: [05987b07]
 files: [src/core/world.cpp, src/core/world.h, src/vita/me_main.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -33,14 +33,13 @@ The same slots are emptied and the order of the others does not change.
 - Flight with fixed arrivals: the same state on seeds 1 to 3, with and without the switch.
 
 ## Gain
-Same binary, new and old arm at the same time on the host, two rounds:
-
-| End of the policemen | Lists of actors, host | Whole end with `perf-destroy-events`, host |
+| End of the policemen | Host | Vita |
 | --- | --- | --- |
-| `Escape_Off_Spt`, 103 actors | 448 to 542 -> 27 to 28 us | 1609 to 1766 -> 778 to 924 us |
-| `Escape_St1_Spt`, 69 actors | 253 to 270 -> 17 us | 1328 to 1331 -> 565 to 697 us |
+| `Escape_Off_Spt`, 103 actors | 448 to 542 -> 27 to 28 us | about 13 of the 46.7 ms, computed, not measured |
+| `Escape_St1_Spt`, 69 actors | 253 to 270 -> 17 us | not measured |
 
-About 13 of the 46.7 ms on the Vita, computed from these shares. Not measured there yet.
+Same binary on the host, new and old arm at the same time, two rounds. With `perf-destroy-events` the whole end of the
+103 actors goes from 1609 to 1766 us down to 778 to 924 us.
 
 ## Limits and reuse
 `leave_slow.flag` on the Vita and `ME_LEAVE_SLOW` on the host read the lists from end to end again.

@@ -3,7 +3,7 @@ title: Ask only the events that hear the end of an actor
 kind: perf
 scope: engine
 status: host-proven
-commits: []
+commits: [81f00244]
 files: [src/core/kismet.cpp, src/core/kismet.h, src/core/world.cpp, src/core/world.h, src/vita/me_main.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -34,14 +34,12 @@ level takes out of both.
 - Flight with fixed arrivals: the same state on seeds 1 to 3, with and without the switch.
 
 ## Gain
-Same binary, new and old arm at the same time on the host, two rounds:
+| End of the policemen | Host | Vita |
+| --- | --- | --- |
+| `Escape_Off_Spt`, 103 actors | 434 to 452 -> 16 to 18 us | about 12 of the 46.7 ms, computed, not measured |
+| `Escape_St1_Spt`, 69 actors | 375 to 381 -> 8 to 9 us | not measured |
 
-| End of the policemen | Kismet events, host |
-| --- | --- |
-| `Escape_Off_Spt`, 103 actors | 434 to 452 -> 16 to 18 us |
-| `Escape_St1_Spt`, 69 actors | 375 to 381 -> 8 to 9 us |
-
-About 12 of the 46.7 ms on the Vita, computed from these shares. Not measured there yet.
+Same binary on the host, new and old arm at the same time, two rounds.
 
 ## Limits and reuse
 `events_slow.flag` on the Vita and `ME_EVENTS_SLOW` on the host read all the events again.
