@@ -180,6 +180,8 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter,
             const bool player = shared.count(pkg);
             const bool continuous = player && (path.find(".Movement.") != path.npos ||
                                                 path.find("A_Bodyfalls.") == 0);
+            // Her breath comes after her steps and the main music of the zone.
+            const bool breath = player && path.find("A_Character_Female_01.Breath_") == 0;
             const bool impact = path.find("A_Effects_Bullet_") == 0;
             const bool combat = player && (impact || path.find(".Oral_Impact.") != path.npos ||
                                 path.find(".Body.") != path.npos || path.find("A_Character_Melee.") == 0);
@@ -189,10 +191,10 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter,
             int tier = 9;
             if (continuous || bed || transition ||
                 (film && (ends(pkg, "_CS") || path.find(".Music.CS") != path.npos))) tier = 0;
-            else if ((player && (path.find(".Cloth.") != path.npos || path.find("A_Material_Footstep.") == 0 ||
-                                 path.find("A_Character_Female_01.Breath_") == 0)) ||
+            else if ((player && (path.find(".Cloth.") != path.npos || path.find("A_Material_Footstep.") == 0)) ||
                      (path.find("A_Props_Interactive.") == 0 && sizes[i] < 64 * 1024)) tier = 1;
             else if (cue.category == "music") tier = !film && ends(path, "_01") ? 2 : 8;
+            else if (breath) tier = 2;
             else if (placed[i]) {
                 if (cue.sound_group == "OutdoorAmbientProps") tier = 7;
                 else if (cue.sound_group == "OutdoorAmbient") tier = 4;
@@ -201,7 +203,7 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter,
             } else if (zone && !film && combat) tier = 3;
             else if (impact && resident.count(pkg + "_Aud") && sizes[i] < 96 * 1024) tier = 5;
             else if (linked[i]) tier = 8;
-            order.emplace_back(tier, -placed[i] - linked[i], sizes[i], i);
+            order.emplace_back(tier, breath ? 1 : -placed[i] - linked[i], sizes[i], i);
         }
         std::sort(order.begin(), order.end());
         // Reserved VAP1 rows reuse the wave table's sizes, offsets and CRCs.

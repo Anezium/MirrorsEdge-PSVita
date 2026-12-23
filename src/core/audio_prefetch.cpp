@@ -234,6 +234,17 @@ bool AudioPrefetch::plan_bank(std::vector<AudioAsset>& candidates,
     return true;
 }
 
+void AudioPrefetch::fill_room(std::vector<AudioAsset>& plan, const std::vector<AudioAsset>& last, size_t resident) {
+    std::set<std::string> seen;
+    size_t used = resident;
+    for (const auto& a : plan) if (seen.insert(a.key()).second) used += a.bytes;
+    for (const auto& a : last) {
+        if (used + a.bytes > kMaxBankWarm || !seen.insert(a.key()).second) continue;
+        used += a.bytes;
+        plan.push_back(a);
+    }
+}
+
 std::shared_ptr<AudioPrefetch> AudioPrefetch::start_bank(std::shared_ptr<AudioBank> bank,
                                                          std::vector<AudioAsset> assets) {
     if (!bank || assets.empty()) return {};

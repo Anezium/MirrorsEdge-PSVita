@@ -25,6 +25,9 @@ public:
     // must fit together. Remaining headroom goes to the smallest extras.
     static bool plan_bank(std::vector<AudioAsset>& candidates,
                           const std::set<std::string>& required, size_t resident);
+    // Adds, in their order, the waves of `last` that fit beside the whole plan.
+    // A plan that is over the cap gets none.
+    static void fill_room(std::vector<AudioAsset>& plan, const std::vector<AudioAsset>& last, size_t resident);
     static std::shared_ptr<AudioPrefetch> start_bank(std::shared_ptr<AudioBank> bank,
                                                      std::vector<AudioAsset> assets);
     uint32_t reserved() const;
