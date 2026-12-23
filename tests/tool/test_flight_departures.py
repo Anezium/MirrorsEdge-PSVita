@@ -160,10 +160,14 @@ class FlightDepartures(unittest.TestCase):
                     with (root / (name + ".tsv")).open(encoding="utf-8") as file:
                         rows = list(csv.DictReader(file, delimiter="\t"))
                     self.assertEqual(rows[-1]["checkpoint"], "Plaza")
-                    # The policemen come with this level. The PC shows it 0.4 s after the film.
+                    # The policemen come with this level. The PC shows it 0.4 s after the film. The
+                    # white of the script starts 33 ticks after it, and the player moves after 49.
                     film = next(int(row["frame"]) for row in rows if row["checkpoint"] == "Office_AfterCS")
                     arrival = int(re.search(r"^stream owner f(\d+) Escape_Off-R1_Spt arrival", log, re.M)[1])
-                    self.assertLess(arrival - film, 75)
+                    self.assertLess(arrival - film, 33)
+                    # The larger share of a tick ends with the lock, and the film before it does not pay.
+                    held = [int(f) for f in re.findall(r"^stream held f(\d+) ", log, re.M)]
+                    self.assertTrue(all(film <= f < film + 49 for f in held), held)
                     self.assertEqual(re.findall(r"level wait begins .* frame=(\d+) missing=(.*)", log), [])
                     self.assertEqual(re.findall(r"^stream ahead f(\d+) (\S+) discard=(.*)", log, re.M), [])
 

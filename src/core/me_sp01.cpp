@@ -1370,9 +1370,13 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
 #ifdef __vita__
         std::ifstream setting(root + "/stream-units.txt");
         if (!(setting >> units)) units = 0;
+        std::ifstream held(root + "/stream-held-us.txt");
+        if (unsigned us; held >> us) streaming->set_held_slice_time(us);
 #else
         if (const char* setting = std::getenv("AMR_STREAM_UNITS"))
             units = unsigned(std::strtoul(setting, nullptr, 10));
+        if (const char* setting = std::getenv("AMR_STREAM_HELD_US"))
+            streaming->set_held_slice_time(unsigned(std::strtoul(setting, nullptr, 10)));
 #endif
         streaming->set_slice_units(units);
         // Same first candidate as read_collision, independent of the order
