@@ -47,6 +47,9 @@ struct PosePlan;
 extern bool nodes_slow;
 // A/B control: bound a waiting pose along every path of its graph.
 extern bool reach_walk_slow;
+// Mirror's Edge, to compare: the bodies that keep the poses of before docs/engine/rule-faith-pose-nodes.md. 1 the arms
+// and legs of the first person, 2 the outer body of Faith, 4 the policemen. faith_pose_old.flag puts all three.
+extern int old_poses;
 
 // --- pure state helpers (unit tested) --------------------------------------
 

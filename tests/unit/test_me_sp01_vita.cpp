@@ -6853,6 +6853,27 @@ TEST(me_flight_policemen_mix_their_chest_in_the_space_of_the_body) {
     }
 }
 
+// 01214B80. The save of the Chase puts her body on the spot with her legs left behind. She steps once before the player can
+// do anything: on the PC her legs rest at 26608.
+TEST(me_flight_chase_starts_with_a_step_of_her_legs) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase");
+    FlightLift game{session};
+    const auto legs = [&] { return apt::property(game.pawn(), "LegRotation").as<int32_t>(PropKind::Int); };
+    std::printf("    body %d, legs %d", game.w.get_rot(game.pawn(), "Rotation").yaw, legs());
+    for (int i = 0; i < 12; ++i) {
+        game.ticks(10);
+        std::printf(" %d", legs());
+    }
+    std::printf("\n");
+    CHECK_EQ(legs(), 26608);
+}
+
 // A policeman turns his chest, and with it his rifle, to where he aims (01212E30,
 // 00CFA8B0, 012329D0). The angles of the rifle come from the PC, his aim imposed
 // there as it is here. Whether he shoots in this time is random, and the recoil

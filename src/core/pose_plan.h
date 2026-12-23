@@ -170,6 +170,7 @@ struct ClipPose {
     float time = 0.f, length = 0.f;
     bool looping = false;
     bool still = false;       // the rotation of the root has already moved the actor
+    bool keep_facing = false;     // RootRotationOption: the root keeps the rotation of the first frame (00D03200)
     uint8_t options[3]{};     // RootBoneOption
     Quat mesh_to_comp, comp_to_mesh;
 
