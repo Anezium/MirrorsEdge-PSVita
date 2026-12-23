@@ -3826,6 +3826,13 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             CHECK(story.streaming->level_visible("Escape_Off-R1_Slc") == bool(missed & 4));
         }
         if (particles) CHECK_EQ(particles->late_templates(), late);
+        // The navigation points of an arriving level are measured once each.
+        if (auto* state = w.vm().me_state) {
+            const auto& tree = state->navigation;
+            std::printf("    %llu points entered, %llu measured\n", (unsigned long long)tree.entered(),
+                        (unsigned long long)tree.measures());
+            CHECK(tree.entered() > 0 && tree.measures() <= tree.entered());
+        }
         std::printf("    route=%d private=%d restored=%d ticks=%d\n", missed, saw_private, restored, w.frame());
         std::printf("    %zu departures, %zu components left in the world\n", departures, left_in_world);
         CHECK(departures);

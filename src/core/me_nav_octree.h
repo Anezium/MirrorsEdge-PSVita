@@ -21,10 +21,14 @@ public:
 
     NavOctree() : cells_(1) {}
     bool holds(Object* node) const { return nodes_.count(node) != 0; }
-    void note(Object* node) { nodes_.insert(node); }
+    void note(Object* node) { nodes_.insert(node); ++entered_; }
     void insert(const Entry& entry) { insert(0, entry, {}, root); }
     void remove(const ObjectSet& nodes);
     size_t size() const;
+    void measured() { ++measured_; }
+    // Test hooks: points entered, and boxes of points computed for it.
+    uint64_t entered() const { return entered_; }
+    uint64_t measures() const { return measured_; }
 
     // Every entry whose box touches this one, edges included.
     template<class Visit>
@@ -58,5 +62,6 @@ private:
 
     std::vector<Cell> cells_;
     std::unordered_set<Object*> nodes_;
+    uint64_t entered_ = 0, measured_ = 0;
 };
 }  // namespace amr

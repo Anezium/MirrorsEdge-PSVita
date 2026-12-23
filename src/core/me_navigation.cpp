@@ -8,6 +8,7 @@
 #include "movement.h"
 #include "me_trace.h"
 #include "natives_engine.h"
+#include "particle_life.h"
 #include "particle_source.h"
 #include "me_world.h"
 #include "world.h"
@@ -281,10 +282,16 @@ struct PathLine {
     float length, height;
     NavOctree::Box box;
 
-    // 00FA1520. A path enters only if its two ends do not touch.
+    struct End { Vec3 at, half; };
+
     static bool make(World& w, Object* from, Object* to, Object* spec, const path::SpecFields& edge, PathLine& out) {
-        const Vec3 p = w.get_vec(from, "Location"), q = w.get_vec(to, "Location"), way = minus(q, p);
-        const Vec3 a = actor_shape(w, from).half_extent, b = actor_shape(w, to).half_extent;
+        return make(w, {w.get_vec(from, "Location"), actor_shape(w, from).half_extent},
+                    {w.get_vec(to, "Location"), actor_shape(w, to).half_extent}, spec, edge, out);
+    }
+    // 00FA1520. A path enters only if its two ends do not touch.
+    static bool make(World& w, const End& from, const End& to, Object* spec, const path::SpecFields& edge,
+                     PathLine& out) {
+        const Vec3 p = from.at, q = to.at, a = from.half, b = to.half, way = minus(q, p);
         out.length = std::sqrt(dot(way, way));
         if (!(out.length > a.x + b.x)) return false;
         const float radius = float(edge.radius.number(w, spec));
@@ -305,6 +312,23 @@ void enter_octree(World& w, NavOctree& tree) {
          n = w.get_object(n, "nextNavigationPoint")) fresh.push_back(n);
     path::Rows<AnchorFields> rows{false};
     path::Rows<path::SpecFields> specs{false};
+    // A point is the end of many paths. Nothing moves here: measure it once.
+    std::unordered_map<Object*, PathLine::End> ends;
+    const auto end_of = [&](Object* node) -> const PathLine::End& {
+        const auto [row, first] = ends.try_emplace(node);
+        if (first || begin_slow) {
+            row->second = {w.get_vec(node, "Location"), actor_shape(w, node).half_extent};
+            tree.measured();
+        }
+        return row->second;
+    };
+    const auto way_back = [&](Object* from, Object* to) -> Object* {
+        if (begin_slow) return path::reach_spec(from, to);
+        const auto list = rows(from).paths(from);
+        for (int i = 0, count = list.array().num; i < count; ++i)
+            if (auto* spec = list.element(i).object(); spec && specs(spec).target(spec) == to) return spec;
+        return nullptr;
+    };
     // The list begins with the level that came last.
     for (size_t end = fresh.size(); end;) {
         size_t begin = end - 1;
@@ -312,8 +336,8 @@ void enter_octree(World& w, NavOctree& tree) {
         for (size_t i = begin; i < end; ++i) {
             auto* node = fresh[i];
             if (tree.holds(node)) continue;
-            const Vec3 at = w.get_vec(node, "Location"), half = actor_shape(w, node).half_extent;
-            tree.insert({{minus(at, half), along(at, half, 1.f)}, node, nullptr});
+            const PathLine::End here = end_of(node);
+            tree.insert({{minus(here.at, here.half), along(here.at, here.half, 1.f)}, node, nullptr});
             tree.note(node);
             const auto list = rows(node).paths(node);
             for (int k = 0, count = list.array().num; k < count; ++k) {
@@ -322,9 +346,9 @@ void enter_octree(World& w, NavOctree& tree) {
                 auto* to = specs(spec).target(spec);
                 if (!to || to == node || to->outer != node->outer) continue;
                 if (tree.holds(to))
-                    if (auto* back = path::reach_spec(to, node); back && specs(back).octree.flag(w, back)) continue;
+                    if (auto* back = way_back(to, node); back && specs(back).octree.flag(w, back)) continue;
                 PathLine line;
-                if (PathLine::make(w, node, to, spec, specs(spec), line)) tree.insert({line.box, node, spec});
+                if (PathLine::make(w, here, end_of(to), spec, specs(spec), line)) tree.insert({line.box, node, spec});
             }
         }
         end = begin;
