@@ -99,9 +99,9 @@ Inside a kind, what any UE3 game can use comes first.
 | [Check nearby movers once per walking substep](perf-walking-mover-window.md) | engine-in-game-file | host-proven | Office has 221 moving meshes. |
 | [Do not skin characters that are out of view or did not move](perf-skin-only-what-changed.md) | engine-in-game-file | host-proven | Cinematics place many skeletal actors, and most of them are behind the camera or stand still. |
 | [Filter teleport contacts in snapshot order](perf-destination-candidates.md) | engine-in-game-file | vita-measured | Teleporting bots pay for two passes over the level, including thousands of actors without usable collision bounds. |
+| [Keep each pose as a plan and evaluate only the bones asked for](perf-pose-bone-chain.md) | engine-in-game-file | host-proven | In the fights of Flight the bones of the characters take 57 to 65 % of the animation time. |
 | [Let a falling ragdoll land on simple collision](perf-ragdoll-floor.md) | engine-in-game-file | host-proven | Nine dead bots kept falling below the street during Flight's Office vent. |
 | [Look up music banks in linker slot order](perf-music-bank-index.md) | engine-in-game-file | host-proven | Crossfades intermittently stall the game thread while resolving a named music bank. |
-| [Pose only the bones between the root and the one asked for](perf-pose-bone-chain.md) | engine-in-game-file | vita-measured | `turn_bot_aim` asks each tick where the weapon of a policeman is. |
 | [Read the previous route and bot settings once per path search](perf-path-search-inputs.md) | engine-in-game-file | host-proven | An Office guard can evaluate hundreds of links in one search. |
 | [Reject unchanged offscreen prop poses with a conservative sphere](perf-prop-pose-bounds.md) | engine-in-game-file | host-proven | Rooftop evaluated 14,584 prop poses in 970 frames, including static objects outside the camera. |
 | [Reuse guard weapon vertices across output slots](perf-guard-weapons.md) | engine-in-game-file | host-proven | E3 skinned 48,735 NPC and attachment vertices per frame on average. |

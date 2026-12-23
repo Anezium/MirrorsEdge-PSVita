@@ -1,0 +1,250 @@
+#pragma once
+// The pose of a skeleton as a list of operations. The tree writes the list once
+// from its live nodes. Reading a bone then touches nothing but the list and
+// decoded clips, so it can wait, stop at a few bones or run on another thread
+// and still give the bytes of the moment the list was written.
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include "anim.h"
+#include "skelmesh.h"
+#include "vm.h"
+
+namespace amr {
+
+// Bones of one skeleton. A larger skeleton has no plan.
+struct BoneSet {
+    static constexpr size_t limit = 256;
+    std::array<uint64_t, limit / 64> bits{};
+
+    static BoneSet first(size_t count) {
+        BoneSet all;
+        for (size_t i = 0; i < all.bits.size() && count > i * 64; ++i)
+            all.bits[i] = count - i * 64 >= 64 ? ~uint64_t(0) : (uint64_t(1) << (count - i * 64)) - 1;
+        return all;
+    }
+    void set(size_t b) { bits[b / 64] |= uint64_t(1) << (b % 64); }
+    void clear(size_t b) { bits[b / 64] &= ~(uint64_t(1) << (b % 64)); }
+    bool has(size_t b) const { return (bits[b / 64] >> (b % 64)) & 1; }
+    bool any() const { return (bits[0] | bits[1] | bits[2] | bits[3]) != 0; }
+    void add(const BoneSet& other) {
+        for (size_t i = 0; i < bits.size(); ++i) bits[i] |= other.bits[i];
+    }
+    BoneSet without(const BoneSet& other) const {
+        BoneSet out;
+        for (size_t i = 0; i < bits.size(); ++i) out.bits[i] = bits[i] & ~other.bits[i];
+        return out;
+    }
+    template<class F> void each(F&& f) const {
+        for (size_t i = 0; i < bits.size(); ++i)
+            for (uint64_t left = bits[i]; left; left &= left - 1) f(i * 64 + size_t(__builtin_ctzll(left)));
+    }
+};
+
+// One PC clip can animate a pawn and the weapon attached to it. Decode the
+// keys once, but only use each track map with the skeleton it was built for.
+struct SeqBinding {
+    explicit SeqBinding(const AnimSequence& source) : seq(source) {}
+    const AnimSequence& seq;
+    std::vector<std::vector<int>> tracks_of_bone;  // mesh bone -> track indices
+    std::vector<int> bone_track_offsets;           // bone -> range in bone_tracks
+    std::vector<int> bone_tracks;                  // flattened tracks_of_bone
+    mutable float stretch = -1.f;  // summed positive excursions beyond local bind lengths
+    mutable float root_reach = 0.f;
+    float root_travel = 0.0f;  // net horizontal root motion over one loop (uu)
+};
+
+// --- pose accumulation ------------------------------------------------------
+struct PoseAcc {
+    std::vector<Vec3> pos;
+    std::vector<Quat> rot;
+    std::vector<float> weight;
+    // Accumulate in first contribution order. A pointer sort can change
+    // rounding in the sum of leaf weights across identical replays.
+    std::vector<std::pair<Object*, float>> leaves;
+    float& leaf(Object* node) {
+        for (auto& entry : leaves) if (entry.first == node) return entry.second;
+        return leaves.emplace_back(node, 0.f).second;
+    }
+    // Root motion of the leaves that extract it, weighted; UAnimNodeBlendBase
+    // normalises over those children only.
+    Vec3 root_delta{0, 0, 0};
+    float root_weight = 0.0f;
+
+    void reset(size_t bones) {
+        // add_bone overwrites both channels on the first contribution.
+        pos.resize(bones);
+        rot.resize(bones);
+        weight.assign(bones, 0.0f);
+        leaves.clear();
+        root_delta = Vec3{0, 0, 0};
+        root_weight = 0.0f;
+    }
+    void add_root(const Vec3& delta, float w) {
+        if (w <= 0.0f) return;
+        root_delta.x += delta.x * w;
+        root_delta.y += delta.y * w;
+        root_delta.z += delta.z * w;
+        root_weight += w;
+    }
+    void add_bone(size_t b, const Vec3& p, const Quat& q, float w) {
+        if (w <= 0.0f) return;
+        if (weight[b] <= 0.0f) {
+            pos[b] = Vec3{p.x * w, p.y * w, p.z * w};
+            rot[b] = Quat{q.x * w, q.y * w, q.z * w, q.w * w};
+        } else {
+            pos[b].x += p.x * w;
+            pos[b].y += p.y * w;
+            pos[b].z += p.z * w;
+            Quat qq = q;
+            const float dot = rot[b].x * qq.x + rot[b].y * qq.y + rot[b].z * qq.z +
+                              rot[b].w * qq.w;
+            if (dot < 0.0f) qq = Quat{-qq.x, -qq.y, -qq.z, -qq.w};
+            rot[b].x += qq.x * w;
+            rot[b].y += qq.y * w;
+            rot[b].z += qq.z * w;
+            rot[b].w += qq.w * w;
+        }
+        weight[b] += w;
+    }
+    BoneXform bone(size_t b, const BoneXform& fallback) const {
+        if (weight[b] <= 1e-6f) return fallback;
+        BoneXform x;
+        x.pos = weight[b] == 1.f ? pos[b] :
+            Vec3{pos[b].x / weight[b], pos[b].y / weight[b], pos[b].z / weight[b]};
+        Quat q{rot[b].x, rot[b].y, rot[b].z, rot[b].w};
+        x.rot = quat_normalize(q);
+        return x;
+    }
+};
+
+// Channels in a clip usually share a frame count. Keep the last multi-key
+// interval for just this leaf. Static channels don't displace it, and mixed
+// counts, wrapped endpoints and one-shots still use anim_keys unchanged.
+struct PoseSampler {
+    float time, length;
+    bool looping, pc;
+    size_t count = 0;
+    AnimKeys interval{};
+
+    AnimKeys keys(size_t n) {
+        if (n < 2) return {};
+        if (count != n) {
+            count = n;
+            interval = anim_keys(n, time, length, looping, pc);
+        }
+        return interval;
+    }
+
+    void sample(const AnimTrack& track, size_t bone, BoneXform& x) {
+        if (!track.pos.empty()) {
+            const auto k = keys(track.pos.size());
+            const auto a = track.pos[k.first], b = track.pos[k.second];
+            x.pos = {a.x + (b.x - a.x) * k.fraction, a.y + (b.y - a.y) * k.fraction,
+                     a.z + (b.z - a.z) * k.fraction};
+        }
+        if (!track.rot.empty()) {
+            const auto k = keys(track.rot.size());
+            const auto q = anim_rotation(track.rot[k.first], track.rot[k.second], k.fraction, pc);
+            x.rot = pc && bone == 0 ? q : Quat{-q.x, -q.y, -q.z, q.w};
+        }
+    }
+};
+
+// One clip at one time on one skeleton: a UAnimNodeSequence without its node.
+struct ClipPose {
+    const SeqBinding* clip = nullptr;
+    const SkelMesh* mesh = nullptr;
+    const SkelMesh* reference = nullptr;  // the bind pose, of the head for some policemen
+    float time = 0.f, length = 0.f;
+    bool looping = false;
+    bool still = false;       // the rotation of the root has already moved the actor
+    uint8_t options[3]{};     // RootBoneOption
+    Quat mesh_to_comp, comp_to_mesh;
+
+    BoneXform root_at(float t) const;
+    // `legs` places the hips of a policeman whose legs turn away from his body.
+    BoneXform bone(size_t b, PoseSampler& sampler, const float (*legs)[4]) const;
+    PoseSampler sampler() const { return {time, length, looping, clip->seq.pc_keys}; }
+};
+
+// A bone of an aim profile, or an ancestor of one. Parents come first.
+struct AimBone {
+    uint16_t bone;
+    int16_t parent;       // index in the same list
+    const uint8_t* poses; // AimComponent of the profile, null for an ancestor
+};
+struct AimLayout {
+    int pose[3][3] = {};  // left to right, down to up
+    int turn = 0, move = 0;
+};
+// UAnimNodeAimOffset::GetBoneAtoms 00CFA8B0. Its profile holds nine poses, as
+// changes of each bone in the space of the component. The four around the aim
+// are mixed over the pose of the child. `wanted` limits the work, null for all.
+struct AimPose {
+    float at[2] = {};
+    float stretch = 0.f;  // how much further it can put a bone
+    std::shared_ptr<const std::vector<AimBone>> bones;
+    void apply(const AimLayout& layout, const SkelMesh& reference, const BoneSet* wanted, PoseAcc& pose,
+               std::vector<BoneXform>& comp) const;
+};
+
+// Child2PerBoneWeight, and the bones where it is exactly 0 or 1.
+struct BoneMask {
+    std::vector<float> weight;
+    BoneSet none, all;
+};
+BoneXform mask_bone(const PoseAcc& a, const PoseAcc& b, size_t bone, const BoneXform& reference, float child2,
+                    const std::vector<float>& weight, bool pc);
+
+// SwingControl and RootControl of AT_C1P, both on the first bone.
+struct SwingPose {
+    float strength = 0.f, grip = 0.f;  // 0 for none
+    Rot3 turn{}, component{};
+    Vec3 shift{}, grip_shift{};
+    void apply(BoneXform& bone, const Quat& comp_to_mesh) const;
+};
+
+struct PosePlan {
+    enum class Do : uint8_t { Clip, Mask, Aim, Hide, Bind };
+    struct Step {
+        Do what;
+        int16_t into = 0;         // accumulator that receives the result
+        int16_t a = 0, b = 0;     // accumulators it reads
+        int16_t index = 0;        // clip, aim or bone
+        int16_t link = -1;        // clip: its leg matrix. Hide: its Bind
+        float weight = 0.f, child2 = 0.f;
+        const BoneMask* mask = nullptr;
+    };
+    std::vector<Step> steps;
+    std::vector<ClipPose> clips;
+    std::vector<AimPose> aims;
+    std::vector<std::array<float, 16>> legs;
+    AimLayout aim_layout;
+    int poses = 0;            // accumulators, the result is the first
+    const SkelMesh* mesh = nullptr;
+    const SkelMesh* reference = nullptr;
+    bool discard_root = false;
+    bool swings = false;
+    SwingPose swing;
+    Quat comp_to_mesh;
+
+    void clear();
+};
+
+// Working memory of one thread that evaluates plans.
+struct PoseWork {
+    std::vector<std::unique_ptr<PoseAcc>> poses;
+    std::vector<BoneSet> wanted;   // of each accumulator
+    std::vector<BoneSet> steps;    // of each step
+    std::vector<BoneXform> aim;
+};
+
+// Writes the local transforms of `bones` to `out`, indexed by bone.
+void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, BoneXform* out);
+
+}  // namespace amr
