@@ -44,9 +44,9 @@
 
 namespace amr {
 #ifdef __vita__
-bool pose_chain = false;
+bool pose_chain_slow = false;
 #else
-bool pose_chain = std::getenv("ME_POSE_CHAIN") != nullptr;
+bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
 #endif
 namespace {
 
@@ -4480,7 +4480,7 @@ std::vector<BoneXform> whole_pose(AnimTreeRuntime::Impl* im) {
 // on waiting for a reader that needs all of it.
 bool pending_component_bone(AnimTreeRuntime::Impl* im, size_t index, BoneXform* out) {
     const auto& mesh = im->mesh_entry->mesh;
-    if (!pose_chain || !im->pose_pending || !im->td_bot || !im->tree_root || im->swing ||
+    if (pose_chain_slow || !im->pose_pending || !im->td_bot || !im->tree_root || im->swing ||
         im->local_pose.size() == mesh.bones.size() || frame_observer()) return false;
     const auto* me = im->world->vm().me_state;
     if (me && me->matinee_cast && me->matinee_cast->player_track(im->component)) return false;
