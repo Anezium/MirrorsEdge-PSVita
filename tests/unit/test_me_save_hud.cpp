@@ -1,10 +1,13 @@
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "core/card_writer.h"
 #include "core/me_hud.h"
 #include "core/me_save.h"
 #include "temp_dir.h"
@@ -429,6 +432,40 @@ TEST(me_save_tutorial_practice_keeps_story_continue) {
     CHECK(load_me_profile(root.path, saved, error));
     CHECK(saved.sp00_completed && saved.current_chapter == MeChapter::SP01);
     CHECK(saved.last_checkpoint_name == "Rooftop_Action");
+}
+
+TEST(card_log_prints_without_the_card_and_loses_no_line) {
+    amrtest::TempDir root("card-log-XXXXXX");
+    const auto path = root.path + "/boot.log";
+    write_bytes(path, {'o', 'l', 'd', '\n'});
+    std::FILE* log = open_card_log(path.c_str(), "a");
+    CHECK(log != nullptr);
+    if (!(log != nullptr)) return;
+    std::atomic<bool> held{true}, reached{false};
+    CardWriter::shared().post([&] {
+        reached = true;
+        while (held) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+    while (!reached) std::this_thread::yield();
+    std::string expect = "old\n";
+    for (int i = 0; i < 3000; ++i) {
+        std::fprintf(log, "line %d\n", i);
+        expect += "line " + std::to_string(i) + "\n";
+    }
+    const std::string wide(5000, 'w');
+    std::fprintf(log, "%s\nno end", wide.c_str());
+    expect += wide + "\nno end";
+    std::fflush(log);
+    CHECK(read_bytes(path).size() == 4);  // the card still has nothing
+    CHECK(!finish_card_log(log, 20));
+    held = false;
+    CHECK(finish_card_log(log, 5000));
+    auto text = read_bytes(path);
+    CHECK(std::string(text.begin(), text.end()) == expect);
+    std::fprintf(log, " here\n");
+    CHECK_EQ(std::fclose(log), 0);  // closing waits for the last line
+    text = read_bytes(path);
+    CHECK(std::string(text.begin(), text.end()) == expect + " here\n");
 }
 
 TEST(me_save_hud_immediate_persistence_and_toast) {

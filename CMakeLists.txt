@@ -203,7 +203,7 @@ target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp sr
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
   src/core/me_path.cpp src/core/me_ai.cpp src/core/me_ragdoll.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
-  src/core/me_fade.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/me_parkour.cpp
+  src/core/me_fade.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
 target_sources(amr_core PRIVATE src/core/me_ladder.cpp)
 target_sources(amr_core PRIVATE src/core/me_swing.cpp src/core/me_zipline.cpp)

@@ -24,6 +24,7 @@
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
 #include "core/body_blob.h"
+#include "core/card_writer.h"
 #include "core/config.h"
 #include "core/me_hud.h"
 #include "core/me_post.h"
@@ -69,6 +70,7 @@ constexpr const char* profile_dir = amr::kMeVitaSaveDir;
 #endif
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 FILE* scene_log = nullptr;
+bool log_inline = false;  // write the log on the thread that prints, as before
 amr::vita::FrameProbe frame_probe;
 std::string frame_probe_path;
 amr::vita::DeviceRecord device_record;
@@ -129,7 +131,9 @@ void report(FILE* file, const std::string& line) {
                        "heap_used=%u heap_free=%u arena=%u\n",
                  line.c_str(), rc, mem.size_user, mem.size_cdram, mem.size_phycont,
                  unsigned(heap.uordblks), unsigned(heap.fordblks), unsigned(heap.arena));
-    std::fflush(file);
+    // Printed between two stages, and before the program ends: on the card before it goes on.
+    if (log_inline) std::fflush(file);
+    else amr::finish_card_log(file, 5000);
 }
 
 void render_log(const char* line) {
@@ -142,6 +146,8 @@ void render_log(const char* line) {
             !std::strncmp(line, "SP01 live frame ", 16) || !std::strncmp(line, "SP01 live checkpoint ", 21) ||
             !std::strncmp(line, "SP00 live challenge ", 20) || std::strstr(line, "failed"))
             std::fflush(scene_log);
+        // It may be the last line.
+        if (!log_inline && std::strstr(line, "failed")) amr::finish_card_log(scene_log, 1000);
     }
 }
 
@@ -863,10 +869,13 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
 
 int main() {
     sceIoMkdir(root, 0777);
-    FILE* file = std::fopen(AMR_VITA_DATA_ROOT "/boot.log", "a");
+    SceIoStat log_stat{};
+    log_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/log_inline.flag", &log_stat) == 0;
+    constexpr const char* log_path = AMR_VITA_DATA_ROOT "/boot.log";
+    FILE* file = log_inline ? std::fopen(log_path, "a") : amr::open_card_log(log_path, "a");
     if (!file) return 1;
     static char log_buffer[16384];
-    std::setvbuf(file, log_buffer, _IOFBF, sizeof log_buffer);
+    if (log_inline) std::setvbuf(file, log_buffer, _IOFBF, sizeof log_buffer);
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
 #if ME_TRIAL
@@ -1021,6 +1030,7 @@ int main() {
         std::fprintf(file, "ME events_slow=%d\n", amr::events_slow);
         amr::leave_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/leave_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
+        std::fprintf(file, "ME log_inline=%d\n", log_inline);
         amr::collect_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/collect_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME collect_slow=%d\n", amr::collect_slow);
         amr::dead_sounds_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/dead_sounds_stay.flag", &mode_stat) == 0;
