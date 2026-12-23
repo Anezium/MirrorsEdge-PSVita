@@ -128,6 +128,7 @@ projectile.cpp | 1 | caller | std::memcpy(bytes + p->offset, &value, sizeof valu
 props.cpp | 1 | caller | if (instance != original) std::memcpy(entry, &instance, sizeof instance);
 props.cpp | 1 | caller | if (st) struct_copy(st, dst, src);
 props.cpp | 1 | caller | prop_copy(p, dst + p->offset, src + p->offset);
+props.cpp | 1 | local | struct_copy(s, value.get(), src);
 streaming.cpp | 1 | load | if (op.property) prop_copy(op.property, dst + op.offset, src + op.offset);
 streaming.cpp | 1 | load | prop_copy(p, dst + p->offset, src + p->offset);
 streaming.cpp | 1 | local | struct_copy(cls, bytes.data(), o.props);
