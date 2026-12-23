@@ -1,4 +1,6 @@
 #include "automation/me_route.h"
+#include "me_census.h"
+#include "me_route_events.h"
 #include "me_host_audio.h"
 #include "me_host_display.h"
 #include "me_route_heap.h"
@@ -196,7 +198,18 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
     int line = -1, move = -1, health = 0;
     bool timed = false;
+    // ME_CENSUS=file: every actor near the player, for tools/difference_finder/compare.py.
+    std::unique_ptr<Census> census;
+    if (const char* path = std::getenv("ME_CENSUS")) census = std::make_unique<Census>(path,5,20000.f);
+    RouteEvents events;
+    bool skipping = false;
     for (int frame = 0; ; ++frame) {
+        if (census) {
+            PlayerCameraPOV view;
+            game.player_view(view,why);
+            const auto* player = w.local_player();
+            census->observe(w,player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr,view.rotation);
+        }
         if (display.enabled) display.frame(game);
         else if (game.pending_zone_swap()) {
             int zone = game.target_zone_index();
@@ -222,6 +235,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         heap.sample(w,frame,game.active_zone_index());
         auto v = observe(game,player.needs_film());
         const auto input = watch.drive(game, player, v);
+        const bool skip_key = input.key == route::Key::Skip;
+        events.before(w,frame,events.enabled() && film_to_skip(w,w.local_player()->controller()),skipping && !skip_key);  // the game answers to the release, see SkipButton
+        skipping = skip_key;
         skip.update(game,input.key);
         auto pad = controls(input);
         limit.sample(frame,game.active_zone_index(),v.checkpoint,-1,player.done());
@@ -239,6 +255,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (player.done() || timed) break;
         cost.begin(frame);
         const bool ticked = game.tick_pad(pad);
+        events.after(w,frame);
         if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
         if (!ticked) {
             PlayerCameraPOV pov;

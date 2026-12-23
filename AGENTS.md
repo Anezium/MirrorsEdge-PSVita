@@ -38,6 +38,8 @@ cookers. `docs/` holds one page per subsystem; start with `ME_SP01.md`, `MATINEE
 
 | Check | Command |
 | --- | --- |
+| Needs, kept faults, checker and expectation apart | `tools/gate.py merge` (docs/GATES.md); merge only on exit code 0 |
+| Tests of the gates | `tests/tool/test_gate_*.py`, `tests/tool/test_deploy.py` (on Linux) |
 | Unit and retail tests | gates of `tools/deploy/release.py` |
 | Simplified materials | `tools/cook_check/cook_check.py` |
 | Native stores of an object reference are reported | `tools/reference_stores.py build` (also a unit case) |

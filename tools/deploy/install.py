@@ -12,6 +12,8 @@ comes back last: a console without one holds an unfinished install, and running 
 completes it. Saves are never written; the install stops if they change.
 
 `plan` lists stale zone files that `install` will remove. `verify` and `adopt` refuse them.
+Only the chapters that the configuration names are cleaned ("chapters", what the release holds).
+A chapter leaves the console only when "remove_chapters" names it.
 `verify` compares the receipt, data sizes and every app file. With --full it also hashes all data.
 `adopt` is for a console filled by other means: it reads every file back, and writes the manifest
 and the receipt only when all of them are the ones of the release. It sends nothing else.
@@ -180,16 +182,30 @@ def load(config, override=""):
     return out, files, text, receipt, app
 
 
+# Which zone folder gives a package that several of them hold: Sp01VitaSession::prepare_chapter_content decides on
+# the console, and this is its text. A test compares the two, so the loader cannot change its order alone.
+LOADER_ORDER = ("std::vector<size_t> order; for (size_t i = 0; i < chapter_->zones.size(); ++i) order.push_back(i); "
+                "if (chapter_->id == \"SP01b\") std::rotate(order.begin() + 1, order.begin() + 2, order.end());")
+
+
+def loader_order(name):
+    """Sort key: the zones of a chapter as the loader asks them, by number, with E1 last in SP01b."""
+    zone = re.match(r"([^/]+)/E([0-9]+)/", name)
+    if not zone:
+        return name, 0, 0, name
+    return zone[1], zone[1] == "sp01b" and zone[2] == "1", int(zone[2]), name
+
+
 def shipped(files, config):
     """Data files only. The executable and VPK contents go to the app folder separately."""
     seen, names = {}, []
-    for name in sorted(files):
+    for name in sorted(files, key=loader_order):
         if name == EBOOT or name.lower().endswith(".vpk"):
             continue
         if name.endswith(tuple(config.get("host_only", []))):
             continue
         if any(fnmatch.fnmatch(name, p) for p in config.get("once", [])):
-            first = seen.setdefault(name.rpartition("/")[2], name)
+            first = seen.setdefault((name.partition("/")[0], name.rpartition("/")[2]), name)
             if files[first] != files[name]:
                 raise Refused(f"{first} and {name} should be the same file")
             if first != name:
@@ -226,9 +242,34 @@ CHARACTERS = (r"cast\.list|weapon-[\w.-]+-[1-9][0-9]*\.vsk|"
               r"(?:cop-patrol-(?:head[45]|riot)|cop-support|helicopter|bag|pigeon|kate|faith-cinematic)\.vsk")
 
 
+CHAPTER = re.compile(r"sp00|sp01_z0|sp01_z2|sp01b|sp0[2-9]")
+
+
+def chapters_in(names):
+    return {n.partition("/")[0] for n in names if "/" in n and CHAPTER.fullmatch(n.partition("/")[0])}
+
+
+def cleaned_chapters(config, owned):
+    """The chapters whose unlisted files may go. The configuration names what the release holds, so a chapter that a
+    recipe lost or gained by mistake is refused, and another chapter on the console is never touched unasked."""
+    if config.get("chapters") is None:
+        raise Refused("the configuration names no chapters: list the ones of this release under \"chapters\"")
+    held, named, removed = chapters_in(owned), set(config["chapters"]), set(config.get("remove_chapters", []))
+    for name in sorted(named | removed):
+        if not CHAPTER.fullmatch(name):
+            raise Refused("unknown chapter " + name)
+    for name in sorted(held - named):
+        raise Refused(f"{name} is in the release and the configuration does not name it")
+    for name in sorted(named - held):
+        raise Refused(f"{name} is named and the release holds none of it; to remove a chapter, use \"remove_chapters\"")
+    for name in sorted(held & removed):
+        raise Refused(f"{name} is in the release and in remove_chapters")
+    return named | removed
+
+
 def stale_zone_files(console, owned):
     """Find unowned files that can activate a zone or override its cooked data."""
-    data = console.config["data"]
+    data, cleaned = console.config["data"], cleaned_chapters(console.config, owned)
     protected = tuple(p.rstrip("/").casefold() + "/" for p in console.config.get("protect", []))
     stale = []
 
@@ -253,7 +294,7 @@ def stale_zone_files(console, owned):
         return dirs
 
     for chapter, size in console.folder(data, required=True).items():
-        if size is not None:
+        if size is not None or chapter not in cleaned:
             continue
         if chapter == "sp00":
             dirs = scan(chapter, r"SP00\.vsc(?:\.vsl)?|textures\.vtp")
@@ -262,7 +303,7 @@ def stale_zone_files(console, owned):
             continue
         if chapter in ("sp01_z0", "sp01_z2"):
             dirs = zone(chapter, r"zone[02]\.levels")
-        elif re.fullmatch(r"sp01b|sp0[2-9]", chapter):
+        else:
             dirs = scan(chapter, r"levels\.vlp")
             for name in dirs:
                 if re.fullmatch(r"E[0-9]+", name):
@@ -271,8 +312,6 @@ def stale_zone_files(console, owned):
                 scan(chapter + "/textures", r"textures\.gen")
             if "characters" in dirs:
                 scan(chapter + "/characters", CHARACTERS)
-        else:
-            continue
         if "audio" in dirs:
             audio = chapter + "/audio"
             languages = console.folder(data + "/" + audio, required=True)
@@ -433,6 +472,9 @@ def main():
             todo, changed, stale, there = difference(console, out, files, config, receipt["app_files"])
             for name in stale:
                 print("would remove", name)
+            there_too = {n for n, s in console.folder(config["data"], required=True).items() if s is None and CHAPTER.fullmatch(n)}
+            if there_too - cleaned_chapters(config, shipped(files, config)):
+                print("left alone:", ", ".join(sorted(there_too - cleaned_chapters(config, shipped(files, config)))))
             for name, reason in changed.items():
                 print(f"{APP}{name}: {reason}")
             size = sum((out / k).stat().st_size for k in todo) + sum(len(app[k]) for k in changed)
