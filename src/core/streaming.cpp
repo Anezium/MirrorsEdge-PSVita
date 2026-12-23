@@ -1302,18 +1302,23 @@ void Streaming::cancel_slice() {
 // Game thread time per tick for freeing departed objects, and for entering paths.
 constexpr uint64_t kReclaimUs = 1000;
 
-// The next level or departure needs all of them. Without a clock the count is fixed.
+// The next level or departure needs all of them. While the game waits for a
+// level they take all the room of the tick, and some time in a tick without
+// room. Else the preparation of a hint keeps half. Without a clock the count is fixed.
 void Streaming::settle_paths() {
-    constexpr size_t kStep = 64;
+    constexpr size_t kStep = 16;
+    constexpr uint64_t kWantedUs = 3000;
     if (!lk_.by_path_.unsettled()) return;
     uint64_t end = 0;
-    if (slice_us_ && !model_) {
+    if (slice_us_) {
         const auto now = clock();
-        // The preparation of the next levels keeps half of the room.
-        end = now + std::max(kReclaimUs, room_end_ > now ? (room_end_ - now) / 2 : 0);
+        const uint64_t room = room_end_ > now ? room_end_ - now : 0;
+        end = now + (waited_ ? std::max(kWantedUs, room) : std::max(kReclaimUs, room / 2));
     }
-    for (size_t n = 0; !lk_.by_path_.settle(kStep) && ++n < 8 * (end ? 8 : 1);)
+    for (size_t n = 0; !lk_.by_path_.settle(kStep) && ++n < 32 * (end ? 8 : 1);) {
+        charge("settle", kStep);
         if (end && clock() >= end) break;
+    }
 }
 
 // The private graph is part of the live one. Mark what can leave with it and
@@ -1388,6 +1393,12 @@ void Streaming::transfer_slice() {
         // Most objects keep the path of the private index: the live one takes them
         // over as a whole and enters them in the ticks that follow. The few others
         // enter now, all of them when one has a path of the private index.
+        if (const size_t left = lk_.by_path_.unsettled()) {
+            // This tick enters them all.
+            most_late_paths_ = std::max(most_late_paths_, left);
+            charge("settle", unsigned(left));
+            package_diagnostics_.push_back(format("stream paths f%d %s left=%u", frame_, name.c_str(), unsigned(left)));
+        }
         std::vector<Object*> spelled;
         bool whole = paths_at_once;
         size_t kept = 0;

@@ -7,6 +7,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -49,6 +50,15 @@ public:
     // Enter some more of them. True when none is left.
     bool settle(size_t paths = SIZE_MAX);
     size_t unsettled() const { return arriving_ ? arriving_->size() : 0; }
+    // While paths are left, a lookup can enter one. Only the thread that took the
+    // level over may ask then. The host fails for another one, with the path.
+#ifndef __vita__
+    void check_thread(const char* path) const {
+        if (arriving_ && owner_ != std::this_thread::get_id()) wrong_thread(path);
+    }
+#else
+    void check_thread(const char*) const {}
+#endif
     // This object is the only one of its path, under that path only.
     bool single(const Object* object) const;
     // Reinsert a returning provider ahead of later packages on the same path.
@@ -118,6 +128,10 @@ private:
     size_t arrived_ = 0;                   // the next entry of it
     std::string scratch_;
     uint32_t revision_ = 1;
+#ifndef __vita__
+    std::thread::id owner_;
+    [[noreturn]] static void wrong_thread(const char* path);
+#endif
 };
 
 extern bool paths_at_once;  // trial switch: enter all paths of a level in the tick that takes it over

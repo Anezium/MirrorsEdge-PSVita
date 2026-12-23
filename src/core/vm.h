@@ -135,6 +135,8 @@ extern bool vm_original_code;
 // Calls between decoded scripts as before vm_decoded.h listed the parameters: ME_CALLS_SLOW=1 on
 // the host, calls_slow.flag on the console.
 extern bool calls_slow;
+// Contexts and calls by name the longer way: ME_CONTEXT_SLOW=1, context_slow.flag.
+extern bool context_slow;
 
 struct VmTrace;
 
@@ -331,10 +333,18 @@ private:
     std::vector<NativeFn> by_index_;
     std::vector<CoreOp> inline_core_by_index_;
     bool skipped_optional_ = false;
-    StateFrame* state_frame_of(const Object* o) const;
+    StateFrame* state_frame_of(const Object* o) const {
+        for (StateFrame* sf = o ? o->state : nullptr; sf; sf = sf->next_owner)
+            if (sf->owner == this) return sf;
+        return nullptr;
+    }
     void forget_state(Object* o);
     ObjectSet unload_unmarked(ObjectSet removed);
-    const State* dispatch_state(const Object* o) const;
+    // The state whose functions a call by name sees first, null for the class alone.
+    const State* dispatch_state(const Object* o) const {
+        const StateFrame* sf = state_frame_of(o);
+        return sf && sf->state != o->cls ? sf->state : nullptr;
+    }
     Function* resolve_function(const Class* cls, const State* state, Name name) const;
     Function* virtual_function(Frame& f, Object* self, Name name, bool global_only);
     int32_t iterator_exit(Frame& f);
@@ -375,6 +385,9 @@ private:
     template <int W> uint8_t* local_address(Frame& f, const uint8_t* operand);
     template <int W, int Bytes> uint8_t* instance_address(Frame& f, Object* ctx, const uint8_t* operand);
     template <int W> void run_body(Frame& f, uint8_t* result);
+    template <int W> void call_named(Frame& f, Object* ctx, const uint8_t* at, uint8_t* result);
+    template <int W> void call_address(Frame& f, Object* ctx, const uint8_t* at, uint8_t* result);
+    void call_native_address(Frame& f, Object* ctx, Function* fn, uint8_t* result);
     template <int W> void call_any(Frame& caller, Object* self, Function* fn, uint8_t* result);
     template <int W> void call_decoded(Frame& caller, Object* self, Function* fn, DecodedScript& script,
                                        uint8_t* result);
@@ -459,7 +472,9 @@ private:
         const uint8_t* site = nullptr;
         FunctionCache target;
     };
-    VirtualCache virtual_cache_[512];
+    static constexpr uint32_t kVirtualSites = 512;
+    VirtualCache virtual_cache_[kVirtualSites];
+    uint32_t next_site_ = 0;
     struct TickCache {
         const Class* cls = nullptr;
         const State* state = nullptr;

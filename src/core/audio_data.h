@@ -49,8 +49,14 @@ struct AudioAsset {
     float pitch = 1.0f;
 
     uint32_t offset = 0, crc = 0; // VAP1 only
+    // Bytes of the first chunk when the rest is only read once it plays, or 0.
+    uint32_t head = 0;
+    uint32_t resident() const { return head ? head : bytes; }
 
     std::string key() const { return package + "|" + object; }
+    // VAP1 only: the same for every key of one payload. Each package that
+    // embeds a sound has a key of its own for it.
+    uint64_t payload() const { return uint64_t(offset) << 32 | bytes; }
 };
 
 class Linker;
@@ -414,9 +420,19 @@ public:
     std::string_view cue_label(size_t i) const { return cues_.at(i).key; }
     bool find(std::string_view key, AudioAsset* out = nullptr) const;
     bool cue(std::string_view label, std::vector<std::string>& keys) const;
+    // The same keys, valid as long as the bank.
+    bool cue(std::string_view label, std::vector<std::string_view>& keys) const;
     bool read(const AudioAsset& asset, std::vector<uint8_t>& data,
               const std::function<bool()>& cancelled = {}) const;
+    // IMA blocks per channel in a chunk. `data` receives the channels one
+    // after the other, each padded to a full chunk. The wave's checksum
+    // covers all of it, so a chunk alone is not checked.
+    static constexpr uint32_t kChunkBlocks = 64;
+    bool read_chunk(const AudioAsset& asset, uint32_t chunk, uint8_t* data) const;
+    // The next piece of a whole wave after `data`. The last one checks the wave.
+    bool read_more(const AudioAsset& asset, std::vector<uint8_t>& data, uint32_t& crc) const;
 private:
+    template <class Keys> bool cue_keys(std::string_view label, Keys& keys) const;
     struct Row { std::string_view key; const uint8_t* fields; };
     std::vector<uint8_t> index_;
     std::vector<Row> waves_, cues_;
