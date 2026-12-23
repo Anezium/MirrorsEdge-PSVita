@@ -30,7 +30,9 @@ The placed actors that leave in Flight have no other body for the four events.
 
 ## Proof
 PC, read in the code and not traced in a running game: see
-[the spawned actors](rule-spawn-in-level-of-owner.md) for the four names. `USeqEvent_Destroyed` (class pointer
+[the spawned actors](rule-spawn-in-level-of-owner.md) for the four names. This rule is for the actors of the level. What
+its Kismet actions made in the persistent level [is destroyed just before](rule-actions-clean-up-their-level.md), and
+that does call script. `USeqEvent_Destroyed` (class pointer
 0x01ffd524) is used at run time by one function, 0x00c10c50, and only `DestroyActor` (0x00c14120) calls it.
 
 Host: `me_flight_a_level_leaves_without_a_script_call` takes a whole zone out, 4068 actors. Before the change it made

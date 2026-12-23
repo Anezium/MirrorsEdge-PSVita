@@ -33,7 +33,9 @@ PC, no script when a level leaves:
   `UWorld::DestroyActor` (0x00c14120, read at 0x00c14273).
 - `RemoveFromWorld` (0x00b85110) ends the physics of each actor (virtual, offset 0x23c), takes the controllers of the
   level off their list and calls one event, `ServerUpdateLevelVisibility`. No direct call below it, and no function in
-  the two actor slots that it uses, gets to `DestroyActor`. The same is true for the collection (0x011317a0).
+  the two actor slots that it uses, gets to `DestroyActor`. The same is true for the collection (0x011317a0). One way
+  was missed at first: the virtual 0x14c of each sequence of the level. It destroys what some actions made, and never an
+  actor placed in the level. See [the actions of a leaving level](rule-actions-clean-up-their-level.md).
 - `LostChild`, `Detach` and `BaseChange` are read in 0x00b8f630, 0x00b8f460, 0x00b8f4b0 and 0x00b94230. The removal and
   the collection do not get there either.
 This was read in the code, not traced in a running game.
@@ -43,5 +45,6 @@ no owner. It also has a controller whose `Destroyed` would end another actor. It
 The Flight route from start to Plaza takes the same path, with the same orders, enemies and doors.
 
 ## Limits and reuse
-An actor that must survive the level of its maker must be spawned without an owner, as on the PC. The actors placed in
+An actor that must survive the level of its maker must be spawned without an owner, as on the PC. The policemen of a
+level are spawned in this way, and [its actions end them](rule-actions-clean-up-their-level.md). The actors placed in
 a level [leave in the same way](rule-level-leaves-without-script.md).

@@ -161,6 +161,9 @@ public:
     void populate_variables(Object* op);
     void publish_variables(Object* op);
     void abort_for(Object* actor);
+    // Before a level stops being visible: its actions end what they made. Runs script.
+    void clean_up_level(Object* level);
+    void level_shown(Object* level);
     void remove_level(const std::unordered_set<Object*>& removed);
     // What a running action, Matinee or subtitle uses, beyond its properties.
     void visit_objects(const std::function<void(Object*)>& visit) const;
@@ -305,7 +308,6 @@ private:
     void crowd_start(Object* op);
     bool crowd_update(Object* op, int input, float dt);
     void kill_agents(Object* op);
-    void remove_spawned(const std::unordered_set<Object*>& removed);
     void activate_dummy(Object* op);
     void release_dummy(Object* op);
     void own_streamed_actor(Object* op, Object* actor);
@@ -314,6 +316,7 @@ private:
     std::vector<Subtitle> subtitles_;
     float subtitle_time_ = 0.f;
     std::vector<Object*> crowds_; // first activation order
+    std::vector<Object*> left_levels_;  // cleaned up, not unloaded yet
     void actor_factory_activated(Object* op, int input_index);
     bool actor_factory_update(Object* op, float dt, bool* produced_output);
     Object* td_factory_team(Object* op);

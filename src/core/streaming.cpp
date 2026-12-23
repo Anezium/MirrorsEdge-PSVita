@@ -2521,6 +2521,16 @@ void Streaming::update_streaming(int frame) {
     };
     const bool grouped = !slicing && !actions.empty() && !checkpoint_boot_ && !deferred_ &&
         std::any_of(unload_groups_.begin(), unload_groups_.end(), matches);
+    // The actions of a level that leaves end their policemen first. That runs
+    // script, so it comes before the first object of the plan leaves.
+    if (Kismet* k = world_.kismet())
+        for (const auto& a : actions) {
+            if (a.kind != StreamingState::ActionKind::kHide) continue;
+            std::optional<ArrivalBlock> block;
+            if (slicing) block.emplace(departures_[a.index], "clean up", ArrivalPhase::Unload);
+            const auto it = objects_.find(state_.levels()[a.index].name);
+            if (it != objects_.end()) k->clean_up_level(it->second.level);
+        }
     Collection batch;
     for (size_t pos = 0; pos < actions.size(); ++pos) {
         const auto& a = actions[pos];
@@ -2553,6 +2563,7 @@ void Streaming::update_streaming(int frame) {
             std::optional<ArrivalBlock> hide;
             if (slicing && !show) hide.emplace(departures_[a.index], "hide", ArrivalPhase::Unload);
             if (show) departures_.erase(a.index);
+            if (show && world_.kismet()) world_.kismet()->level_shown(objects_[state_.levels()[a.index].name].level);
             apply_visibility(a.index, show);
         }
     }

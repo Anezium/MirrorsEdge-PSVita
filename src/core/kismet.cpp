@@ -3952,6 +3952,8 @@ void Kismet::actor_factory_activated(Object* op, int input_index) {
 }
 
 bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
+    if (!left_levels_.empty() && std::find(left_levels_.begin(), left_levels_.end(),
+                                           graph_owner(sequence_of(op))) != left_levels_.end()) return true;
     if (!kbool(op, KbEnabled) || !world_.get_bool(op, "bIsSpawning")) return true;
     Object* factory = object_ref(world_, op, "Factory");
     std::vector<Object*> points = object_array(world_, op, "SpawnPoints");
@@ -6581,42 +6583,56 @@ void Kismet::visit_objects(const std::function<void(Object*)>& visit) const {
     matinee_->visit_objects(visit);
 }
 
-// USequence::vf_14C (00e08da0) asks each object of a leaving sequence to clean up. The factories
-// and the team variables then destroy what they spawned, although it lives in the persistent level.
-void Kismet::remove_spawned(const std::unordered_set<Object*>& removed) {
-    auto* factory = lk_.profile() == GameProfile::MirrorsEdge ? lk_.find_class("TdGame.SeqAct_TdActorFactory") : nullptr;
-    if (!factory) return;
-    auto* helicopters = lk_.find_class("TdGame.SeqAct_TdHelicopterFactory");
-    auto* teams = lk_.find_class("TdGame.SeqVar_AITeam");
-    std::vector<Object*> actions;
-    for (auto* sequence : sequences_)
-        if (auto it = objects_of_.find(sequence); it != objects_of_.end())
-            for (auto* op : it->second.objects)
-                if (op && op->cls && removed.count(op) && (op->is_a(factory) || op->is_a(helicopters) || op->is_a(teams)))
-                    actions.push_back(op);
-    const auto take = [&](Object* owner, const char* field) {
-        std::vector<Object*> list;
-        const auto values = apt::property(owner, field);
-        for (int i = 0; i < values.array().num; ++i) list.push_back(values.element(i).object());
-        return list;
+// RemoveFromWorld (0x00b85110, call at 0x00b85183) calls CleanUp, virtual
+// 0x14c, on each sequence of the level, and USequence (0x00e08da0) on each of
+// its objects. This is how the policemen of a level leave: a factory makes them
+// in the persistent level, and nothing else takes them away.
+void Kismet::clean_up_level(Object* level) {
+    if (!level || lk_.profile() != GameProfile::MirrorsEdge) return;
+    const auto* factory = lk_.find_class("TdGame.SeqAct_TdActorFactory");
+    const auto* team = lk_.find_class("TdGame.SeqVar_AITeam");
+    const auto* helicopter = lk_.find_class("TdGame.SeqAct_TdHelicopterFactory");
+    // The script of a destroyed actor can start actions: choose first.
+    std::vector<Object*> ops;
+    const std::function<void(Object*)> visit = [&](Object* seq) {
+        for (auto* op : sequence_objects(seq)) {
+            if (!op) continue;
+            if (op->is_a(seq_class_)) visit(op);
+            else if (op->is_a(factory) || op->is_a(team) || op->is_a(helicopter)) ops.push_back(op);
+        }
     };
-    for (auto* op : actions) {
-        if (op->is_a(helicopters)) {  // 01259170
-            for (auto* helicopter : take(op, "SpawnedChoppers"))
-                if (world_.is_live(helicopter)) world_.destroy(helicopter);
+    for (auto* root : roots_) if (root->outer == level) visit(root);
+    // The original no longer ticks these sequences. Here they last until the
+    // level is unloaded: no factory may make one more.
+    left_levels_.push_back(level);
+    const auto destroy = [&](Object* actor) { if (world_.is_live(actor)) world_.destroy(actor); };
+    for (auto* op : ops) {
+        if (op->is_a(helicopter)) {  // 0x01259170
+            const auto made = object_array(world_, op, "SpawnedChoppers");
+            if (auto* list = object_array_field(op, "SpawnedChoppers")) list->num = 0;
+            for (auto* actor : made) destroy(actor);
             continue;
         }
-        auto* team = world_.get_object(op, "Team");  // 01254e30, 01254e70
-        if (!world_.is_live(team)) continue;
-        for (auto* bot : take(team, "Members")) {
-            auto* pawn = world_.is_live(bot) ? world_.get_object(bot, "Pawn") : nullptr;
-            if (world_.is_live(pawn)) world_.destroy(pawn);
-        }
-        world_.destroy(team);
+        // 0x01254e30 and 0x01254e70. The team decides, not the place: a man who
+        // has walked into the next level goes too, and the dead have no team.
+        auto* group = object_ref(world_, op, "Team");
+        if (!world_.is_live(group)) continue;
+        // 0x0122c4b0 takes the first member until none is left. His controller
+        // leaves the list when it ends, so this is the order of the list.
+        for (auto* member : object_array(world_, group, "Members"))
+            if (world_.is_live(member)) destroy(world_.get_object(member, "Pawn"));
+        destroy(group);
+        world_.set_object(op, "Team", nullptr);
     }
 }
 
+void Kismet::level_shown(Object* level) {
+    left_levels_.erase(std::remove(left_levels_.begin(), left_levels_.end(), level), left_levels_.end());
+}
+
 void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
+    left_levels_.erase(std::remove_if(left_levels_.begin(), left_levels_.end(),
+        [&](Object* level) { return removed.count(level); }), left_levels_.end());
     subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
         return removed.count(cue.source);
     }), subtitles_.end());
@@ -6631,7 +6647,6 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
     };
     for (auto* op : departing(dummy_actions_)) release_dummy(op);
     for (auto* op : departing(crowds_)) kill_agents(op);
-    remove_spawned(removed);
     // Persist only consumed one-shot touches wired straight to a Matinee.
     // Reusable triggers, remote events and unrelated pickup logic reset normally.
     for (auto* ev : events_) {

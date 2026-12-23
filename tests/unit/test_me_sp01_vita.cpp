@@ -4231,6 +4231,86 @@ TEST(me_flight_spawned_actors_leave_with_their_level) {
     check_no_script_gap(w);
 }
 
+// The factories of a level make their policemen in the persistent level, as on
+// the PC. When the level leaves, its actions end them (RemoveFromWorld
+// 0x00b85110, CleanUp 0x01254e30). Before, they fell for ever through the floor
+// that had left with the street.
+TEST(me_flight_policemen_leave_with_the_team_of_their_level) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Avenue");
+    auto& w = session.story().scene.world;
+    auto& streaming = *session.story().streaming;
+    auto& kismet = *w.kismet();
+    std::vector<Object*> factories;
+    for (auto* seq : kismet.sequences())
+        for (auto* op : kismet.sequence_objects(seq))
+            if (op && op->package && op->package->name() == "Escape_St1_Spt" && apt::is_a(op, "SeqAct_TdActorFactory"))
+                factories.push_back(op);
+    CHECK(factories.size() > 1);
+    const auto policemen = [&] {
+        std::vector<Object*> out;
+        for (auto* a : w.actors()) if (a->is_a(w.linker().find_class("TdGame.TdBotPawn"))) out.push_back(a);
+        return out;
+    };
+    const auto team_of = [&](Object* pawn) { return w.get_object(w.get_object(pawn, "Controller"), "Team"); };
+    const auto made_here = [&](Object* pawn) {
+        for (auto* op : factories) if (w.get_object(op, "Team") && w.get_object(op, "Team") == team_of(pawn)) return true;
+        return false;
+    };
+    std::vector<Object*> men;
+    for (size_t next = 0; next < factories.size() && men.size() < 3; ++next) {
+        kismet.activate_input(factories[next], 0);
+        for (int tick = 0; tick < 40; ++tick) idle_tick(session, tick);
+        men.clear();
+        for (auto* pawn : policemen()) if (made_here(pawn)) men.push_back(pawn);
+    }
+    std::printf("    %zu factories, %zu policemen\n", factories.size(), men.size());
+    CHECK(men.size() >= 3);
+    // What hangs on them: controller, weapon, team.
+    std::vector<Name> leave;
+    const auto expect = [&](Object* actor) { if (actor) leave.push_back(actor->name); };
+    Object* free_man = men.back();
+    men.pop_back();
+    for (auto* pawn : men) {
+        CHECK(pawn->outer == w.world_info()->outer);
+        expect(pawn), expect(w.get_object(pawn, "Controller")), expect(w.get_object(pawn, "Weapon"));
+        expect(team_of(pawn));
+    }
+    CHECK(leave.size() == men.size() * 4);
+    // One is far away, one is in no team any more, as the dead are.
+    w.set_vec(men.front(), "Location", {3000.f, 72000.f, 400.f});
+    auto* controller = w.get_object(free_man, "Controller");
+    w.call_with_object(team_of(free_man), names().make("RemoveMember"), controller, "RemoveMember");
+    const Name stays = free_man->name;
+    const auto alive = [&](Name name) {
+        return std::any_of(w.actors().begin(), w.actors().end(), [&](Object* a) { return a->name == name; });
+    };
+    for (const auto& name : leave) CHECK(alive(name));
+    // The way to the Plaza (as after the lift): the street leaves.
+    kismet.notify_touch(w.linker().resolve(w.world_info()->package, 2216),
+                        w.get_object(w.local_player()->controller(), "Pawn"), true);
+    int left = -1;
+    for (int tick = 0; tick < 600 && left < 0; ++tick) {
+        idle_tick(session, tick);
+        if (streaming.level_visible("Escape_St1_Spt")) for (const auto& name : leave) CHECK(alive(name));
+        else left = tick;
+    }
+    std::printf("    the street leaves at tick %d\n", left);
+    CHECK(left >= 0);
+    for (const auto& name : leave) {
+        if (alive(name)) std::printf("    still here: %s\n", names().str(name).c_str());
+        CHECK(!alive(name));
+    }
+    CHECK(alive(stays));
+    for (int tick = 0; tick < 60; ++tick) idle_tick(session, tick);
+    CHECK(!streaming.level_loaded("Escape_St1_Spt") && !streaming.stats().failed);
+    check_no_script_gap(w);
+}
+
 // Actors of a level that use the same animation tree each work on a copy. The
 // tree itself stays in its package for the next level, so it points to no one.
 TEST(me_flight_placed_actors_copy_their_animation_tree) {
