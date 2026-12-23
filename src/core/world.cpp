@@ -671,10 +671,13 @@ bool World::bot_in_setup(Object* pawn) {
 Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name) {
     if (!cls) return nullptr;
     if (name.none() && model) name = model->name;
-    Object* object = vm_.new_object(cls, owner, name);
+    // The defaults of the class would not survive the values of the model.
+    const bool filled = !copy_slow && model && model->cls == cls;
+    Object* object = vm_.new_object(cls, owner, name, filled ? model : nullptr);
     if (model && model->props) {
-        for (Property* p : cls->all_props)
-            prop_copy(p, object->props + p->offset, model->props + p->offset);
+        if (!filled)
+            for (Property* p : cls->all_props)
+                prop_copy(p, object->props + p->offset, model->props + p->offset);
         object->archetype = model;
         vm_.note_lifetime(object);
     }
@@ -1070,11 +1073,11 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     // level. An emitter of a script level leaves with that level.
     Object* level = world_info_ ? world_info_->outer : nullptr;
     if (owner && owner->outer) level = owner->outer;
-    Object* a = vm_.new_object(cls, level, Name{});
+    Object* a = vm_.new_object(cls, level, Name{}, copy_slow ? nullptr : tmpl);
     if (a->name.none())
         a->name = names().make(names().str(cls->name) + "_" + std::to_string(spawn_count_++));
     if (tmpl && tmpl->props) {
-        struct_copy(cls, a->props, tmpl->props);
+        if (copy_slow) struct_copy(cls, a->props, tmpl->props);
         a->archetype = tmpl;
         vm_.note_lifetime(a);
     }
