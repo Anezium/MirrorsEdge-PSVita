@@ -3,7 +3,7 @@ title: Pose only the bones between the root and the one asked for
 kind: perf
 scope: engine-in-game-file
 status: vita-measured
-commits: [622bc9dc, 6c3cdae9, a5736ed8]
+commits: [622bc9dc, 6c3cdae9, a5736ed8, 1dcd9055]
 files: [src/core/animtree.cpp, src/core/animtree.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
@@ -17,7 +17,7 @@ A place in the space of the component needs only the bones between the root and 
 
 ## Change
 
-With `pose_chain.flag` (`ME_POSE_CHAIN` on the host), a question about one bone of a waiting pose evaluates that chain alone, through the same nodes and with the same operations. The pose goes on waiting.
+A question about one bone of a waiting pose evaluates that chain alone, through the same nodes and with the same operations. The pose goes on waiting. `pose_chain_slow.flag` (`ME_POSE_CHAIN_SLOW` on the host) builds the whole pose as before.
 
 Nodes can move on between that question and a later reader of the whole pose, such as a footstep. The first question of a tick therefore keeps the inputs of the nodes it visited, and the whole pose is built from these. A level that leaves builds the waiting poses first, because the kept inputs may name its clips.
 
@@ -41,11 +41,12 @@ The later poses found two faults in the first versions: the inputs were not kept
 
 | Scene | Host | Vita |
 | --- | --- | --- |
-| Office fight | not measured | none: tick 36.2 and 36.9 ms with, 36.7 and 37.6 without |
+| Office fight, all 2,700 ticks | not measured | mean tick 37.4 to 36.5 ms |
+| the 653 ticks with policemen drawn | not measured | mean tick 41.5 to 39.8 ms |
 
-Four runs of the same 2,700 ticks over fdc0ed10f53d085d, 23 December 2026. Tick for tick, the two runs with the switch differ from the first plain run by -0.56 and +0.13 ms, the second plain run by +0.24 ms. The animation phase takes 0.1 to 0.2 ms more. The switch stays off.
+Eight runs of the same ticks over fdc0ed10f53d085d, 23 December 2026: four with the switch, four without, in two builds of one program. Each mean of the four with it is below each of the four without, except one pair over all the ticks (36.86 against 36.75). Frame by frame the pilot thread found -1.7 ms at the median and nothing at p90. The work outside the named phases falls from 6.0 to 4.1 ms, animation and collision each take 0.2 ms more.
 
-A policeman that is drawn needs his whole pose in the same frame anyway.
+A median over the whole window of two runs had first read as no gain: compare all the runs, and the ticks of the fight apart.
 
 ## Limits and reuse
 
