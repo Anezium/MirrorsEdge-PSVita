@@ -152,6 +152,8 @@ Property* Struct::find_prop(Name n) const {
 }
 
 uint64_t g_linker_generation = 0;
+uint64_t g_object_generation = 0;
+bool arrival_index_slow = std::getenv("ME_ARRIVAL_INDEX_SLOW") != nullptr;
 namespace {
 Collector g_collector = Collector::Indexed;
 
@@ -200,11 +202,14 @@ Linker::~Linker() {
             if (!ss->defaults.empty()) struct_destroy(ss, ss->defaults.data());
         }
     };
+    const bool owner = !shims_.empty() ||
+        std::any_of(objects_.begin(), objects_.end(), [](const Object* o) { return o != nullptr; });
     for (const auto& shim : shims_) clear(shim.get());
     for (Object* o : objects_) clear(o);
     for (Object* o : objects_) delete o;
     perf::native_slot.clear();
     ++g_linker_generation;
+    if (owner || arrival_index_slow) ++g_object_generation;
 }
 
 Class* Linker::own_class_shim(std::unique_ptr<Class> shim) {
@@ -2429,6 +2434,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     last_outer_ = last_child_ = nullptr;
     ++binding_revision_;
     ++g_linker_generation;
+    if (arrival_index_slow) ++g_object_generation;
     if (exports) *exports = link.exports;
     return true;
 }
@@ -2859,6 +2865,7 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
     }
     for (size_t i = 0; i < packages_.size(); ++i) packages_[i]->link_slot_ = i;
     g_linker_generation += names.size();
+    g_object_generation += names.size();
     binding_revision_ += names.size();
 
     if (indexed && collector_ == Collector::Check) {

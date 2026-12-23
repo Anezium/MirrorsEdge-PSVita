@@ -2072,6 +2072,8 @@ void unload_and_reuse(Fixture& f, std::vector<std::string>& log, bool component)
         put_float(wide, "CollisionHeight", 25.f);
         reuse_address(comp, wide);
         Linker ended;
+        ended.add_package(Package::load("Ended", f.s.level.b.build(), nullptr));
+        ended.link();
     } else {
         // A trigger of the next level gets the volume's address and the same
         // list position, on top of the pawn.
@@ -2097,6 +2099,36 @@ TEST(touch_broadphase_drops_entries_when_unloaded_addresses_are_reused) {
         compare_modes(scenario, TouchBroadphaseMode::On);
         compare_modes(scenario);
     }
+}
+
+// The private linker of an arriving level has given its objects to the live one
+// when it goes. No address of the live world has gone with it.
+TEST(touch_broadphase_stays_when_an_empty_linker_goes) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    f.world->configure_touch_broadphase(TouchBroadphaseMode::On);
+    auto* pawn = f.by_name("ThePawn");
+    f.component(pawn, 34.f, 78.f);
+    std::vector<std::string> log;
+    const auto built_after = [&](bool owner, bool slow) {
+        tick_and_log(f, pawn, log);
+        const auto before = touch_index_builds;
+        {
+            arrival_index_slow = slow;
+            Linker gone;
+            if (owner) {
+                gone.add_package(Package::load("Gone", f.s.level.b.build(), nullptr));
+                gone.link();
+            }
+        }
+        arrival_index_slow = false;
+        tick_and_log(f, pawn, log);
+        return touch_index_builds - before;
+    };
+    CHECK_EQ(built_after(false, false), 0u);
+    CHECK_EQ(built_after(true, false), 1u);  // a cancelled arrival still owns its objects
+    CHECK_EQ(built_after(false, true), 1u);  // the former way
 }
 
 TEST(actor_collision_physics_asset_zero_extent) {

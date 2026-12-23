@@ -47,6 +47,7 @@ bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
 bool skel_bodies_slow = std::getenv("ME_SKEL_BODIES_SLOW") != nullptr;
 bool skel_ball_slow = std::getenv("ME_SKEL_BALL_SLOW") != nullptr;
 bool actor_scan_slow = std::getenv("ME_ACTOR_SCAN_SLOW") != nullptr;
+uint64_t touch_index_builds = 0;
 bool touch_gates_slow = std::getenv("ME_TOUCH_GATES_SLOW") != nullptr;
 
 const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {
@@ -109,70 +110,76 @@ ClassEntry& class_entry(Class* cls) {
     return g_class_cache[((key >> 4) ^ (key >> 12)) & 127];
 }
 
+CollisionClass make_collision_class(Class* cls);
+
 [[gnu::cold, gnu::noinline]] const CollisionClass& bind_collision_class(Class* cls) {
     // A destroyed linker frees its classes; a new one can reuse those
     // addresses with another layout, so its bindings must not survive.
-    if (g_collision_generation != linker_generation()) {
+    if (g_collision_generation != object_generation()) {
         clear_collision_classes();
-        g_collision_generation = linker_generation();
+        g_collision_generation = object_generation();
     }
     auto it = g_collision_classes.find(cls);
     if (it == g_collision_classes.end()) {
-        CollisionClass access;
-        static const char* const fields[] = {
-            "Location", "bBlockActors", "bCollideActors", "bHidden", "bWorldGeometry",
-            "CollisionComponent", "CollisionCylinder", "CylinderComponent",
-            "CollisionRadius", "CollisionHeight", "BoxExtent", "Brush", "Touching",
-            "Owner", "bCollideWorld", "bProjTarget", "bIgnoreEncroachers", "bBlockedByInstigator",
-            "bCollideAsEncroacher", "bIgnoreRigidBodyPawns", "bPawnsOnly", "Physics", "Instigator",
-            "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn", "Base",
-            "bSkipBlockingCheckWithAlice", "bSkipBlockingCheckWithOtherNPC",
-            "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn", "Controller", "bIsPlayer", "bBlockNPCOnly",
-            "Health", "bIgnoreAIPawnBlockingVolumes", "MovementState", "BrushComponent", "BrushAggGeom",
-            "Rotation", "DrawScale", "DrawScale3D", "PrePivot", "bPainCausing", "bStationary",
-            "bIgnoreForAITraces", "bIsTransparentToPlayerAndAI", "BoneName"
-        };
-        static const char* const classes[] = {
-            "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
-            "LevelStreamingVolume", "Pawn", "Controller", "InterpActor", "Brush",
-            "DynamicBlockingVolume", "BlockingVolume", "Trigger_PawnsOnly", "KActor", "KAsset",
-            "KActorFromStatic", "PlayerController", "Projectile", "Vehicle", "AlicePawn", "KynapseExclusionVolume",
-            "TdAIPawnBlockingVolume", "TdAIBlockingVolume", "TdAIKeepMovingVolume",
-            "TdCoverGroupVolume", "TdPathLimitsVolume", "TdBotPawn", "TdScout"
-        };
-        for (int i = 0; i < Owner; ++i)
-            access.fields[i] = cls->find_prop(names().make(fields[i]));
-        // A lookup for an optional trace flag or class must not add a name
-        // before a streamed package introduces it.
-        for (int i = Owner; i < FieldCount; ++i) {
-            const uint32_t index = names().find(fields[i]);
-            if (index != UINT32_MAX) access.fields[i] = cls->find_prop(Name{index});
-        }
-        for (int i = 0; i < ClassCount; ++i) {
-            const Name n{i < Pawn ? names().intern(classes[i]) : names().find(classes[i])};
-            for (const Class* k = cls; k; k = k->super_class())
-                if (k->name == n) { access.types[i] = true; break; }
-        }
-        // A Volume subclass can override Touch without deriving from
-        // TriggerVolume. Don't count Actor's generic event declaration.
-        const Name touch{names().find("Touch")}, volume{names().find("Volume")};
-        for (auto* k = cls; k; k = k->super_class()) {
-            if (k->name == volume) break;
-            if (k->funcs.count(name_key(touch))) {
-                access.volume_touch = true;
-                break;
-            }
-        }
-        it = g_collision_classes.emplace(cls, access).first;
+        it = g_collision_classes.emplace(cls, make_collision_class(cls)).first;
     }
     class_entry(cls) = {cls, &it->second};  // unordered_map references survive rehash.
     return it->second;
 }
 
+CollisionClass make_collision_class(Class* cls) {
+    CollisionClass access;
+    static const char* const fields[] = {
+        "Location", "bBlockActors", "bCollideActors", "bHidden", "bWorldGeometry",
+        "CollisionComponent", "CollisionCylinder", "CylinderComponent",
+        "CollisionRadius", "CollisionHeight", "BoxExtent", "Brush", "Touching",
+        "Owner", "bCollideWorld", "bProjTarget", "bIgnoreEncroachers", "bBlockedByInstigator",
+        "bCollideAsEncroacher", "bIgnoreRigidBodyPawns", "bPawnsOnly", "Physics", "Instigator",
+        "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn", "Base",
+        "bSkipBlockingCheckWithAlice", "bSkipBlockingCheckWithOtherNPC",
+        "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn", "Controller", "bIsPlayer", "bBlockNPCOnly",
+        "Health", "bIgnoreAIPawnBlockingVolumes", "MovementState", "BrushComponent", "BrushAggGeom",
+        "Rotation", "DrawScale", "DrawScale3D", "PrePivot", "bPainCausing", "bStationary",
+        "bIgnoreForAITraces", "bIsTransparentToPlayerAndAI", "BoneName"
+    };
+    static const char* const classes[] = {
+        "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
+        "LevelStreamingVolume", "Pawn", "Controller", "InterpActor", "Brush",
+        "DynamicBlockingVolume", "BlockingVolume", "Trigger_PawnsOnly", "KActor", "KAsset",
+        "KActorFromStatic", "PlayerController", "Projectile", "Vehicle", "AlicePawn", "KynapseExclusionVolume",
+        "TdAIPawnBlockingVolume", "TdAIBlockingVolume", "TdAIKeepMovingVolume",
+        "TdCoverGroupVolume", "TdPathLimitsVolume", "TdBotPawn", "TdScout"
+    };
+    for (int i = 0; i < Owner; ++i)
+        access.fields[i] = cls->find_prop(names().make(fields[i]));
+    // A lookup for an optional trace flag or class must not add a name
+    // before a streamed package introduces it.
+    for (int i = Owner; i < FieldCount; ++i) {
+        const uint32_t index = names().find(fields[i]);
+        if (index != UINT32_MAX) access.fields[i] = cls->find_prop(Name{index});
+    }
+    for (int i = 0; i < ClassCount; ++i) {
+        const Name n{i < Pawn ? names().intern(classes[i]) : names().find(classes[i])};
+        for (const Class* k = cls; k; k = k->super_class())
+            if (k->name == n) { access.types[i] = true; break; }
+    }
+    // A Volume subclass can override Touch without deriving from
+    // TriggerVolume. Don't count Actor's generic event declaration.
+    const Name touch{names().find("Touch")}, volume{names().find("Volume")};
+    for (auto* k = cls; k; k = k->super_class()) {
+        if (k->name == volume) break;
+        if (k->funcs.count(name_key(touch))) {
+            access.volume_touch = true;
+            break;
+        }
+    }
+    return access;
+}
+
 // Thousands of calls per tick: the hit stays small enough to inline.
 inline const CollisionClass& collision_class(Class* cls) {
     const ClassEntry& entry = class_entry(cls);
-    if (entry.cls == cls && entry.access && g_collision_generation == linker_generation()) return *entry.access;
+    if (entry.cls == cls && entry.access && g_collision_generation == object_generation()) return *entry.access;
     return bind_collision_class(cls);
 }
 
@@ -1353,6 +1360,33 @@ struct TouchGateAudit {
 } g_touch_gate_audit;
 #endif
 
+#ifndef __vita__
+bool check_level_index() {
+    static const bool on = std::getenv("ME_CHECK_LEVEL_INDEX") != nullptr;
+    return on;
+}
+struct LevelIndexAudit {
+    unsigned long long checks = 0, classes = 0, actors = 0, waiting = 0, queries = 0, more = 0;
+    ~LevelIndexAudit() {
+        if (checks)
+            std::fprintf(stderr, "ME_CHECK_LEVEL_INDEX checks=%llu classes=%llu actors=%llu waiting=%llu queries=%llu more=%llu differences=0\n",
+                         checks, classes, actors, waiting, queries, more);
+    }
+} g_level_index_audit;
+
+// A class that stayed must bind today as it did when it was first seen.
+void check_collision_classes() {
+    for (const auto& [cls, kept] : g_collision_classes) {
+        const CollisionClass now = make_collision_class(cls);
+        ++g_level_index_audit.classes;
+        if (!std::equal(std::begin(now.fields), std::end(now.fields), kept.fields) ||
+            !std::equal(std::begin(now.types), std::end(now.types), kept.types) ||
+            now.volume_touch != kept.volume_touch)
+            throw std::logic_error("stale collision class: " + cls->path());
+    }
+}
+#endif
+
 class TouchBroadphase {
 public:
     explicit TouchBroadphase(TouchBroadphaseMode mode) : mode(mode) {}
@@ -1401,7 +1435,7 @@ public:
         const bool counted = counts_stores(w);
         if (motion_revision_ == w.actor_list_revision() && motion_epoch_ == g_touch_epoch &&
             motion_write_epoch_ == (counted ? g_collision_stores : g_motion_write_epoch) &&
-            motion_generation_ == linker_generation()) {
+            motion_generation_ == object_generation()) {
 #ifndef __vita__
             if (counted && check_touch_gates()) check_motion(w);
 #endif
@@ -1440,7 +1474,7 @@ public:
         motion_revision_ = w.actor_list_revision();
         motion_epoch_ = g_touch_epoch;
         motion_write_epoch_ = counted ? settled_stores(w) : g_motion_write_epoch;
-        motion_generation_ = linker_generation();
+        motion_generation_ = object_generation();
         return pawn_sweep ? sweep_ : motion_;
     }
 
@@ -2103,11 +2137,83 @@ private:
     // reused by a new actor or component can therefore never match a kept
     // entry. Object::id is recycled by the linker too, so it is no better key.
     void sync(World& w) {
-        const bool reset = epoch_ != g_touch_epoch || linker_generation_ != linker_generation();
+#ifndef __vita__
+        if (check_level_index() && !full_build_) {
+            const bool same = revision_ == w.actor_list_revision() && epoch_ == g_touch_epoch;
+            update(w);
+            if (!same || checked_generation_ != linker_generation()) check_index(w);
+            checked_generation_ = linker_generation();
+            return;
+        }
+#endif
+        update(w);
+    }
+
+#ifndef __vita__
+    // The kept index has to answer like one built from nothing. An entry whose
+    // watched words have changed is brought up to date by the next poll.
+    void check_index(World& w) {
+        auto& audit = g_level_index_audit;
+        ++audit.checks;
+        check_collision_classes();
+        if (duplicate_) return;
+        TouchBroadphase full(mode);
+        full.full_build_ = true;
+        full.sync(w);
+        const auto fail = [&](size_t slot, const char* what) {
+            throw std::logic_error(std::string("kept touch index: ") + what + " of " +
+                                   (list_[slot] ? list_[slot]->path() : std::string("None")));
+        };
+        if (!list_matches(w) || entries_.size() - free_ids_.size() != list_.size())
+            throw std::logic_error("kept touch index: another list of actors");
+        const auto waits = [](const TouchBroadphase& index, uint32_t id) {
+            const Kind kind = index.entries_[id].kind;
+            if (kind == Kind::Excluded) return !index.exclusions_[index.touch_pos_[id]].unchanged();
+            return kind == Kind::Touch && index.watches_[index.touch_pos_[id]].changed();
+        };
+        for (size_t slot = 0; slot < list_.size(); ++slot) {
+            ++audit.actors;
+            const uint32_t id = slot_entry_[slot], other = full.slot_entry_[slot];
+            const Entry &a = entries_[id], &b = full.entries_[other];
+            if (a.actor != list_[slot] || a.slot != slot || map_.find(a.actor) != id) fail(slot, "entry");
+            if ((a.kind == Kind::Volume) != (b.kind == Kind::Volume) ||
+                (a.kind == Kind::Ignored) != (b.kind == Kind::Ignored)) fail(slot, "kind");
+            if (waits(*this, id)) { ++audit.waiting; continue; }
+            if (a.bin != b.bin || a.volume != b.volume || (a.bin == Bin::Cells && !(a.cells == b.cells)))
+                fail(slot, "place");
+        }
+        if (destinations_.ready != full.destinations_.ready) throw std::logic_error("kept touch index: destinations");
+        if (!destinations_.ready) return;
+        // Each query may keep more actors than a new index, never fewer.
+        std::vector<uint32_t> kept, now;
+        const auto query = [&](const ActorShape& shape, bool encroach) {
+            ++audit.queries;
+            destinations_.collect(0, kept, shape, encroach);
+            full.destinations_.collect(0, now, shape, encroach);
+            for (const uint32_t slot : now)
+                if (!std::binary_search(kept.begin(), kept.end(), slot)) fail(slot, "destination");
+            audit.more += kept.size() - now.size();
+        };
+        query({}, false);
+        for (size_t slot = 0; slot < list_.size(); slot += 1 + list_.size() / 16) {
+            const ActorShape shape = actor_shape(w, list_[slot]);
+            query(shape, false);
+            query(shape, true);
+        }
+    }
+    bool full_build_ = false;
+    uint64_t checked_generation_ = UINT64_MAX;
+#endif
+
+    void update(World& w) {
+        const bool reset = epoch_ != g_touch_epoch || linker_generation_ != object_generation();
         const bool volumes = volume_generation_ != g_volume_shape_generation;
         if (!reset && !volumes && revision_ == w.actor_list_revision()) return;
         poll_frame_ = -1;
         if (reset) {
+#ifndef __vita__
+            touch_index_builds += !full_build_;
+#endif
             gate_stores_ = UINT64_MAX;
             entries_.clear();
             free_ids_.clear();
@@ -2126,7 +2232,7 @@ private:
             slot_entry_.clear();
             duplicate_ = false;
             epoch_ = g_touch_epoch;
-            linker_generation_ = linker_generation();
+            linker_generation_ = object_generation();
         }
         if (revision_ != w.actor_list_revision() || reset) {
             const std::vector<Object*>& now = w.actors();
