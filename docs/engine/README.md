@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 89)
+## Optimisations (`perf`, 90)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -37,6 +37,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Build the scenery list on the second skinning lane](perf-scenery-list-lane.md) | engine | host-proven | After the skin, the render thread chose the visible scenery clusters alone: 6 to 10 ms per frame in E3 (median, 22 December, no switch). |
 | [Cache fields needing destruction for the duration of a collection](perf-gc-owning-fields.md) | engine | host-proven | Collection repeatedly tests the entire class layout while freeing thousands of departing instances. |
 | [Cache function resolution per class, state and call site](perf-vm-call-caches.md) | engine | host-proven | Every virtual script call and every event searched its function by name through the state, its parents, then the class and its parents. |
+| [Cast at the wall before the free room in a ledge search](perf-ledge-wall-first.md) | engine | host-proven | While the player falls or jumps, the game looks for a ledge at hand height every few ticks. |
 | [Check cooked files against samples of the source, not the whole source](perf-sampled-source-identity.md) | engine | host-proven | At boot the console hashed 328,815,694 bytes of packages, only to prove that the collision files were cooked from them. |
 | [Clear references to a leaving zone from a list of holders](perf-departure-holders.md) | engine | host-proven | On the console the unload before the arrival in E3 stops the game thread for 802 ms, 717 ms of them in the collection (686 ms in the linker). |
 | [Clip static collision leaves to each short trace window](perf-trace-window-leaves.md) | engine | host-proven | A short movement probe can repeatedly walk a large building mesh even when only one wall is near the pawn. |
