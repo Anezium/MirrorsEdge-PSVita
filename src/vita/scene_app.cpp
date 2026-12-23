@@ -72,6 +72,18 @@ void log_line(LogFn log, const char* fmt, ...) {
 }
 
 #ifdef ME_VITA
+// How long this thread has run: time without it was spent waiting, or another thread had the core.
+struct ThreadTime {
+    unsigned long long run_us = 0;
+    unsigned preempted = 0, moved = 0;
+    static ThreadTime now() {
+        SceKernelThreadInfo info{};
+        info.size = sizeof info;
+        if (sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) < 0) return {};
+        return {info.runClocks, unsigned(info.threadPreemptCount), unsigned(info.changeCpuCount)};
+    }
+};
+
 bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Renderer& renderer,
                   Camera& camera, LogFn log, size_t* sp01_last_resolved,
                   FramePipeline* lane = nullptr, FrameRecord* cost = nullptr) {
@@ -383,25 +395,33 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             return false;
         }
         const auto updated = now_us();
+        const auto began = ThreadTime::now();
+        auto assembled = updated, lit = updated, planned = updated, dressed = updated;
         if (resident.generation() != before) {
             SceneData current;
             std::vector<unsigned> textures;
             resident.assemble(current, textures);
+            assembled = now_us();
             restore_me_opacity(current, session.story().scene.world.linker());
+            lit = now_us();
             plan = SceneBindingPlan(current.bindings);
+            planned = now_us();
             runner_materials = MeRunnerMaterials(current);
             material_states = MeMaterialStates(current);
+            dressed = now_us();
             if (!renderer.bind_levels(current, textures)) {
                 log_line(log, "stream bind failed: %s", renderer.error());
                 return false;
             }
         }
         const auto bound = now_us();
+        const auto bind_time = ThreadTime::now();
         if (from != zone && !session.commit_zone_swap(zone, plan, why)) {
             log_line(log, "stream validate failed: %s", why.c_str());
             return false;
         }
         const auto committed = now_us();
+        const auto commit_time = ThreadTime::now();
         if (resident.generation() != before || from != zone) {
             log_materials(from);
             renderer.mark_publication(from, zone);
@@ -410,6 +430,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             log_line(log, "stream_publish_parts frame=%u update_ms=%.3f bind_ms=%.3f commit_ms=%.3f files_ms=%.3f",
                      frame, (updated-start)/1000., (bound-updated)/1000., (committed-bound)/1000.,
                      from != zone ? session.swap_timing().files_ms : 0.);
+            log_line(log, "stream_publish_bind frame=%u assemble_ms=%.3f opacity_ms=%.3f plan_ms=%.3f looks_ms=%.3f "
+                     "tables_ms=%.3f run_ms=%.3f preempted=%u moved=%u commit_run_ms=%.3f commit_preempted=%u",
+                     frame, (assembled-updated)/1000., (lit-assembled)/1000., (planned-lit)/1000.,
+                     (dressed-planned)/1000., (bound-dressed)/1000., (bind_time.run_us-began.run_us)/1000.,
+                     bind_time.preempted-began.preempted, bind_time.moved-began.moved,
+                     (commit_time.run_us-bind_time.run_us)/1000., commit_time.preempted-bind_time.preempted);
             stream_memory("published");
             const auto& pools = resident.pools();
             log_line(log, "stream_usage frame=%u heap=%u vertex=%u index=%u texture=%u light=%u lod=%u",
