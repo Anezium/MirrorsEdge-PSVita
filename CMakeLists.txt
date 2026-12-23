@@ -797,7 +797,7 @@ else()
   add_test(NAME me_captions COMMAND test_me_captions)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_transfer.cpp)
   add_test(NAME test_me_transfer COMMAND amr_unit_tests me_transfer_)
-  add_executable(me_auto_player tools/me_auto_player.cpp tools/me_route_limit.cpp src/vita/me_audio_bridge.cpp
+  add_executable(me_auto_player tools/me_auto_player.cpp tools/me_route_limit.cpp tools/me_route_cost.cpp src/vita/me_audio_bridge.cpp
     src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
     src/vita/camera.cpp src/vita/npc_cull.cpp)

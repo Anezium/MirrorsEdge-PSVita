@@ -306,3 +306,14 @@ PS button without opening the pause menu loses the frames since the last write.
 and the mean of each stage per scene; `--worst 20` lists the slowest frames with their position and
 `--csv` exports all of them. An empty `ux0:data/me/frames.off` turns the probe off, to measure what
 the record itself costs.
+
+## Instructions per tick on a whole route
+
+`ME_ROUTE_COST=1` makes `me_auto_player` write `TABLE.cost.tsv`: per tick the retired instructions of the
+world, script, animation, collision and Kismet phases, and a hash of every actor's place, turn, speed and
+physics. It needs an Apple Silicon host. The touch index then runs as on the console, without its audit.
+`tools/route_cost.py table` prints median, p95 and mean per section, `same` compares two runs tick by tick.
+
+`ME_ROUTE_COST_STACKS=FROM:TO` adds the callers of each collision query between two frames and
+`ME_ROUTE_COST_SAMPLES=FROM:TO` a sampling profile of the tick. Build with `-gline-tables-only` to read the
+profile per source line (`lines`). The hooks in `perf.h` do not exist in the console build.

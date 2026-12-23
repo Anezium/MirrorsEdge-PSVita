@@ -143,6 +143,12 @@ struct RootTick {
     unsigned active = 0;
 };
 inline thread_local RootTick* root_tick = nullptr;
+#ifndef __vita__
+// Host tools can count something else than time, such as instructions, and
+// see each outermost phase end. The streaming phase keeps the clock.
+inline uint64_t (*root_clock)() = nullptr;
+inline void (*root_ended)(RootPhase phase, uint64_t cost) = nullptr;
+#endif
 // Set before play. Off, only the streaming phase is timed: its budget reads it.
 inline bool phase_timers = true;
 
@@ -159,6 +165,12 @@ class RootZone {
     static constexpr unsigned mask = 1u << Phase;
     RootTick* sample_ = nullptr;
     uint64_t start_ = 0;
+    static uint64_t now() {
+#ifndef __vita__
+        if (Phase != RootStreaming && root_clock) return root_clock();
+#endif
+        return bench_now();
+    }
 
 public:
     RootZone() {
@@ -167,13 +179,17 @@ public:
         if (!sample || (sample->active & mask)) return;
         sample_ = sample;
         sample_->active |= mask;
-        start_ = bench_now();
+        start_ = now();
     }
     ~RootZone() {
         if (!sample_) return;
-        sample_->ns[Phase] += bench_now() - start_;
+        const uint64_t cost = now() - start_;
+        sample_->ns[Phase] += cost;
         ++sample_->calls[Phase];
         sample_->active &= ~mask;
+#ifndef __vita__
+        if (root_ended) root_ended(Phase, cost);
+#endif
     }
     RootZone(const RootZone&) = delete;
     RootZone& operator=(const RootZone&) = delete;
