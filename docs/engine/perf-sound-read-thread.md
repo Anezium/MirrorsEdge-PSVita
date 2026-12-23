@@ -3,7 +3,7 @@ title: Play a sound without reading it on the game thread
 kind: perf
 scope: engine
 status: host-proven
-commits: [11cefd6f]
+commits: [11cefd6f, 0ee77bd7]
 files: [src/core/audio_stream.cpp, src/core/audio_stream.h, src/core/audio_worker_sync.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_prefetch.cpp, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/me_auto_player.cpp]
 games: [Mirror's Edge]
 ---
@@ -16,6 +16,10 @@ A wave had to be whole in memory before its voice could start. The warm list of 
 resume, so a zone that the player walked into had none. Whole waves also filled the 16 MiB early: 661 of the 2,544 waves
 in the list of zone 3 fitted.
 
+The bank stores a payload once, but each package that embeds a sound has a key of its own for it, and memory held it once
+per key. The list of zone 4 has 3,026 keys and 29.1 MB of first parts for 1,534 payloads and 15.0 MB. The cook puts the
+weapons and the steps of level packages near its end, so they never fitted.
+
 ## Change
 - One thread, `AudioFeed`, does every read of a bank wave during play. The game asks and goes on.
 - A wave longer than two chunks is kept as its first chunk, 64 blocks per channel, 0.7 s at 48 kHz. When it plays, the
@@ -24,7 +28,12 @@ in the list of zone 3 fitted.
 - Order of the reads: a voice without data, a new wave, the rest of the waves that play, the read-ahead of the streams,
   then the warm list.
 - The warm list changes when the story asks for a level that the drawn zone does not have (`arriving_zone`). The waves
-  of the old list stay until their room is needed. Long waves go first, since only their first chunk is read.
+  of the old list stay until their room is needed.
+- Memory holds a payload once, for the list and for the game. Place and size in the bank tell payloads apart, never a
+  name: the cook gives equal bytes one place, and other bytes another. A wave leaves with the last key that has it.
+- Order of the list: the waves that stream, since only their first chunk is read, then the sounds of up to two chunks
+  (shots, steps, hits), the longer ones, and the ambience last. Within each, the order of the cook. A wave that the game
+  let go is read ahead again.
 - The mixer thread holds a voice whose data is missing and plays it from its first sample when the data comes.
 
 ## Why it is safe
@@ -38,6 +47,8 @@ buffers, not the world. What the game holds, the warm list and the rings share 1
 - `audio_stream_late_voice_keeps_the_game_clock_and_its_end`: a card that does not answer for three ticks. The events
   keep their ticks and the sound comes 4,800 samples late, whole.
 - `audio_stream_game_thread_reads_no_wave` fails with `ME_SOUND_INLINE=1`: two reads on the game thread.
+- `audio_stream_holds_a_payload_once_whatever_its_names`: three keys share one wave, a sound with the same name and size
+  but other bytes stays apart, and the wave leaves with its last key.
 - `audio_stream_reads_a_zone_ahead_inside_its_budget`, and the cases of `arriving_zone` in `test_me_sp01_vita.cpp`.
 - The whole Flight route, seeds 1 to 3, with and without the switch: the same state hash on 18,074, 18,011 and 17,962
   ticks (`route_cost.py same`), all three pass.
@@ -45,9 +56,11 @@ buffers, not the world. What the game holds, the warm list and the rings share 1
 ## Gain
 | Flight route, seed 1 (`ME_ROUTE_SOUNDS=1`) | Host | Vita |
 | --- | --- | --- |
-| Waves not in memory when asked for | 638 to 187 | not measured |
+| Waves not in memory when asked for | 638 to 164 | not measured |
+| Of these, machines and ambience | 156 | not measured |
+| Of these, shots, steps, hits, doors and music | 0 | not measured |
 | Of these, read on the game thread | 638 to 0 | not measured |
-| Most encoded sound held, rings not counted | 26.1 to 17.1 MB | not measured |
+| Most encoded sound held, rings not counted | 26.1 to 16.8 MB | not measured |
 
 ## Limits and reuse
 `sound_inline.flag` on the Vita, `ME_SOUND_INLINE` on the host, bring back the old path. A sound that is not ready starts
