@@ -39,6 +39,8 @@ class World;
 
 // Build the whole pose for a bone that is asked for alone, not only its ancestors.
 extern bool pose_chain_slow;
+// The build of a tree resolves names for each node instead of each class. nodes_slow.flag
+extern bool nodes_slow;
 
 // --- pure state helpers (unit tested) --------------------------------------
 
