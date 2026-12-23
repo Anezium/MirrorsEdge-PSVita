@@ -4804,13 +4804,15 @@ TEST(me_flight_policemen_leave_with_the_team_of_their_level) {
         CHECK(!alive(name));
     }
     CHECK(alive(stays));
-    // The end of an actor looks at the events that can hear it, not at all of them.
+    // The end of an actor looks at the events that can hear it, and for the
+    // actor near the end of the lists. It does not read them all.
     const auto ended = destroy_reads.actors - before.actors;
-    const auto events = destroy_reads.events - before.events;
-    std::printf("    %llu actors ended: %llu events read of %zu\n", (unsigned long long)ended,
-                (unsigned long long)events, kismet.events().size());
+    const auto events = destroy_reads.events - before.events, slots = destroy_reads.slots - before.slots;
+    std::printf("    %llu actors ended: %llu events read of %zu, %llu slots read of %zu\n", (unsigned long long)ended,
+                (unsigned long long)events, kismet.events().size(), (unsigned long long)slots, w.actors().size());
     CHECK(ended >= leave.size());
     CHECK(events * 10 < ended * kismet.events().size());
+    CHECK(slots < ended * w.actors().size());
     for (int tick = 0; tick < 60; ++tick) idle_tick(session, tick);
     CHECK(!streaming.level_loaded("Escape_St1_Spt") && !streaming.stats().failed);
     check_no_script_gap(w);
