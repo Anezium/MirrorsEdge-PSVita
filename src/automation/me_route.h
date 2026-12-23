@@ -157,12 +157,13 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
 #endif
 }
 
-inline void record(MeReport& r, Sp01VitaSession& game, const route::View& v, const route::Player& p) {
-    const bool emit = r.begin_frame(v,game.active_zone_index(),p.done());
+inline void record(MeReport& r, Sp01VitaSession& game, const route::View& v, const route::Player& p,
+                   bool timed = false) {
+    const bool emit = r.begin_frame(v,game.active_zone_index(),p.done() || timed);
     r.movers(game.story().scene.world,emit);
     if (emit) {
         census(r,game);
-        r.row(v,p,p.done());
+        r.row(v,p,p.done() || timed,timed);
     }
     ++r.frame;
 }

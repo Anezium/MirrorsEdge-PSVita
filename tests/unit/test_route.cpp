@@ -1,6 +1,38 @@
 #include "automation/report.h"
 #include "test.h"
 
+TEST(route_timed_window_validates_checkpoint_and_duration) {
+    const std::string path = "check A 1\nwait 30\ncheck B 2\ncheck C 2\n";
+    for (const std::string prefix : {"window X 5", "window B -1", "window B 0", "window B 2.5",
+                                     "window B 60 extra", "window B 9999999999"}) {
+        std::istringstream input(prefix + "\n" + path);
+        bool refused = false;
+        try { route::Window window; route::read(input, &window); }
+        catch (const std::runtime_error&) { refused = true; }
+        CHECK(refused);
+    }
+    route::Window window;
+    std::istringstream plain(path);
+    CHECK_EQ(route::read(plain, &window).size(), 4u);
+    CHECK(!window.frames && window.start.empty());
+    std::istringstream named("window B 60\n" + path);
+    auto steps = route::read(named, &window);
+    CHECK(window.start == "B" && window.frames == 1800);
+    route::Player player(steps, 30, window.start);
+    CHECK(player.step()->name == "B");
+    FILE* out = std::tmpfile();
+    CHECK(out);
+    route::Report report(out, 30, steps, window.start);
+    report.actors = report.memory = 1;
+    CHECK(report.failed(player, true));
+    CHECK(report.checkpoint("B"));
+    CHECK(report.failed(player));
+    CHECK(!report.failed(player, true));
+    player.failure = "timeout";
+    CHECK(report.failed(player, true));
+    std::fclose(out);
+}
+
 TEST(route_waits_for_observed_signal_and_accepts_it_on_the_deadline) {
     std::istringstream input("check A 1\nuntil open 60\nrun 100 0 0 10 2\ncheck B 2\n");
     const auto path = route::read(input);
