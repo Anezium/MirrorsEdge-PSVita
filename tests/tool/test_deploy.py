@@ -139,6 +139,16 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.release()
         self.assertFalse((self.root / "work/receipt.json").exists())
 
+    def test_trial_program_can_never_receive_a_release_receipt(self):
+        self.release()
+        self.commit("fake SELF ME_TRIAL_ONLY_V1 trial installed=" + "a" * 64)
+        with self.assertRaisesRegex(release.Refused, "trial"):
+            self.release()
+        self.assertFalse((self.root / "work/receipt.json").exists())
+        with self.assertRaisesRegex(release.Refused, "trial"):
+            self.install(override="no escape via override")
+        self.assertFalse(self.ftp.writes)
+
     def test_flight_checker_and_files_are_required(self):
         self.flight()
         self.release()

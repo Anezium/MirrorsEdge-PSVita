@@ -47,7 +47,17 @@ def manifest_text(files):
     return "".join(f"{files[k]}  {k}\n" for k in sorted(files))
 
 
+TRIAL_MARKER = b"ME_TRIAL_ONLY_V1 trial installed="
+
+
 def app_payload(config, out, files):
+    app = read_app(config, out, files)
+    if TRIAL_MARKER in app.get(EBOOT, b""):
+        raise Refused("trial program cannot receive a release receipt")
+    return app
+
+
+def read_app(config, out, files):
     """App-relative bytes from the staged VPK. Never extract archive paths to disk."""
     packages = [name for name in files if name.lower().endswith(".vpk")]
     if not packages and not any(p.lower().endswith(".vpk") for p in config.get("makes", [])):

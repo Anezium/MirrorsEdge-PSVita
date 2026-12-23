@@ -26,6 +26,7 @@
 #include "core/me_post.h"
 #include "core/me_runtime.h"
 #include "core/me_save.h"
+#include "collision_revision.h"
 #include "core/me_sp01.h"
 #include "core/me_world.h"
 #include "core/scene_binding.h"
@@ -53,6 +54,11 @@ unsigned int sceUserMainThreadStackSize = 1024u * 1024u;
 }
 
 namespace {
+#if ME_TRIAL
+constexpr const char* profile_dir = "ux0:data/me/trial-save";
+#else
+constexpr const char* profile_dir = amr::kMeVitaSaveDir;
+#endif
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 FILE* scene_log = nullptr;
 amr::vita::FrameProbe frame_probe;
@@ -188,7 +194,7 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     }
     amr::ConfigDb empty_db;
     amr::MeHud hud(empty_db, profile.language);
-    hud.bind_profile(&profile, amr::kMeVitaSaveDir);
+    hud.bind_profile(&profile, profile_dir);
     const bool prologue = has_chapter(chapters, amr::MeChapter::SP01);
     hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()});
     hud_stream.stage(hud);
@@ -477,7 +483,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         return false;
     }
     if (auto* hud = session.hud()) {
-        hud->bind_profile(&profile, automated ? "" : amr::kMeVitaSaveDir);
+        hud->bind_profile(&profile, automated ? "" : profile_dir);
         hud->set_chapter_id(prologue ? "SP01" : spec.id);
         hud->set_resume_only(false);
     }
@@ -624,7 +630,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                 profile.current_chapter = following;
                 profile.last_checkpoint_name = destination->checkpoint;
                 profile.saved_pawn_pos = {};
-                if (!amr::save_me_profile(amr::kMeVitaSaveDir, profile, why))
+                if (!amr::save_me_profile(profile_dir, profile, why))
                     report(file, next_spec->title + " handoff save failed: " + why);
                 *exit_action = amr::MeHudAction::StartChapter;
             }
@@ -793,7 +799,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         }
         options.me_audio = &audio;
         options.me_hud = &session->enable_hud(profile.language);
-        options.me_hud->bind_profile(&profile, replay ? "" : amr::kMeVitaSaveDir);
+        options.me_hud->bind_profile(&profile, replay ? "" : profile_dir);
         options.me_hud->set_chapter_id("SP00");
         options.me_hud->set_resume_only(false);
         audio.set_master_volume(profile.audio_volume / 100.0f);
@@ -843,6 +849,9 @@ int main() {
     std::setvbuf(file, log_buffer, _IOFBF, sizeof log_buffer);
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
+#if ME_TRIAL
+    log("ME_TRIAL_ONLY_V1 trial installed=" ME_TRIAL_REVISION " current=" AMR_COLLISION_REVISION);
+#endif
     // Written by tools/deploy/install.py: ties this log to a commit.
     if (FILE* receipt = std::fopen(AMR_VITA_DATA_ROOT "/build.receipt", "rb")) {
         char text[64] = {};  // the id is the last field
@@ -873,8 +882,8 @@ int main() {
     SceIoStat route_stat{};
     route_boot = sceIoGetstat(AMR_VITA_DATA_ROOT "/flight.route", &route_stat) == 0;
 #endif
-    const bool loaded_profile = !route_boot && amr::load_me_profile(amr::kMeVitaSaveDir, profile, profile_error);
-    log(loaded_profile ? "ME profile loaded from ux0:data/me/save/profile.sav"
+    const bool loaded_profile = !route_boot && amr::load_me_profile(profile_dir, profile, profile_error);
+    log(loaded_profile ? std::string("ME profile loaded from ") + profile_dir + "/profile.sav"
                        : ("ME profile defaults (" + profile_error + ")"));
     {
         SceIoStat mode_stat{};

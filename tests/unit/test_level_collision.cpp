@@ -266,6 +266,38 @@ TEST(alc3_source_pipeline_handles_short_reads_errors_and_exact_eof) {
     CHECK(!stream.pipelined);
     CHECK(stream.digest == Sha256{}.digest());
 }
+TEST(alc3_trial_accepts_one_whole_index_only) {
+    File index;
+    const std::string alias = ME_TRIAL_REVISION;
+    const std::string current = AMR_COLLISION_REVISION;
+    const std::string other = alias == std::string(64, 'b') ? std::string(64, 'c') : std::string(64, 'b');
+    auto record = [](const std::string& rev) {
+        const std::string row(128, 'a');
+        const std::string input = "ME-ALC-SAMPLES-1:" + rev + row;
+        Sha256 sha;
+        sha.update(input.data(), input.size());
+        return row + sha256_hex(sha.digest()) + "\n";
+    };
+    auto valid = [&](const std::string& text) {
+        std::ofstream(index.path, std::ios::binary) << text;
+        LevelCollisionSourceHashes hashes;
+        return hashes.open_samples(index.path);
+    };
+    CHECK(valid(record(current)));
+    CHECK(!valid(record(other)));
+    CHECK(!sealed_stream_core_revision(other));
+    if (!alias.empty() && alias != current) {
+        CHECK(sealed_stream_core_revision(alias));
+        CHECK(!sealed_stream_retention_revision(alias));
+        CHECK(valid(record(alias)));
+        CHECK(valid("@" + alias + "\n" + record(alias)));
+        CHECK(!valid("@" + current + "\n" + record(alias)));
+        CHECK(!valid("@" + alias + "\n" + record(current)));
+        CHECK(!valid(record(alias) + record(current)));
+        CHECK(!valid(record(current) + record(alias)));
+    }
+}
+
 TEST(alc3_tiny_source_duplicate_and_conflicting_samples) {
     File source, index;
     amrtest::PkgBuilder pkg;

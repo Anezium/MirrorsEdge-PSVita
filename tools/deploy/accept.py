@@ -37,6 +37,8 @@ def accept(config, logs, first=None):
     if not files:
         raise Refused("no log")
     for path in files:
+        if b"ME_TRIAL_ONLY_V1" in path.read_bytes():
+            raise Refused(f"{path.name} contains a trial run")
         ids = set(re.findall(rb"build receipt: (\S+)", path.read_bytes()))
         if ids != {receipt["id"].encode()}:
             raise Refused(f"{path.name} is not a log of release {receipt['id']}: {sorted(ids) or 'no receipt'}")
