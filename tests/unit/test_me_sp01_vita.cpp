@@ -6607,60 +6607,86 @@ TEST(me_flight_policemen_do_not_stand_like_boxers) {
 
 // A policeman turns his chest, and with it his rifle, to where he aims (01212E30,
 // 00CFA8B0, 012329D0). The angles of the rifle come from the PC, his aim imposed
-// there as it is here.
+// there as it is here. Whether he shoots in this time is random, and the recoil
+// lifts the rifle by up to 8 degrees: it is compared with that of the PC.
 TEST(me_flight_policemen_aim_with_their_chest) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) {
         std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
         return;
     }
-    Sp01VitaSession session;
-    flight_at(session, data, stage, "Chase_SolarPanels");
-    FlightLift game{session};
-    auto& w = game.w;
-    game.corridor();
-    game.enter();
-    const auto squad = game.policemen();
     const struct { float aim, rifle; } pc[] = {{0.f, -.3f}, {-50.f, -44.4f}, {-30.f, -26.4f}, {-15.f, -13.2f},
                                                {15.f, 11.2f}, {30.f, 23.f}, {50.f, 39.f}};
-    int seen[std::size(pc)] = {};
-    float worst = 0.f;
-    for (int tick = 0; tick < 280; ++tick) {
-        const size_t at = size_t(tick) % std::size(pc);
-        w.set_float(game.pawn(), "Health", 100.f);
-        for (auto* bot : squad) {
-            auto* ai = w.is_live(bot) ? w.get_object(bot, "Controller") : nullptr;
-            if (!ai) continue;
-            auto aim = w.get_rot(ai, "AimingRotation");
-            aim.pitch = int(pc[at].aim * 65536.f / 360.f);
-            w.set_rot(ai, "AimingRotation", aim);
-        }
-        game.ticks(1);
-        for (auto* bot : squad) {
-            auto* tree = w.is_live(bot) ? animtree_runtime(w, w.get_object(bot, "Mesh")) : nullptr;
-            const auto plays = [&](const char* field, const char* name) {
-                return std::any_of(tree->nodes().begin(), tree->nodes().end(), [&](Object* node) {
-                    return apt::is_a(node, field[0] == 'A' ? "AnimNodeSequence" : "AnimNodeAimOffset") &&
-                           tree->node_weight(node) > .999f && w.get_name(node, field) == names().make(name);
-                });
-            };
-            // Not one who is hit, or whose body has just turned away from his aim.
-            if (!tree || !plays("AnimSeqName", "Stand") || !plays("NodeName", "IdleAimOffset") ||
-                std::abs(int16_t(w.get_rot(w.get_object(bot, "Controller"), "AimingRotation").yaw -
-                                 w.get_rot(bot, "Rotation").yaw)) > 8192) continue;
-            Quat turn{};
-            if (!tree->bone_transform(names().make("RightWeapon"), 0, nullptr, &turn)) continue;
-            const auto barrel = quat_rotate(turn, Vec3{0, 0, 1});
-            const float rifle = std::atan2(barrel.z, std::hypot(barrel.x, barrel.y)) * 57.29578f;
-            worst = std::max(worst, std::fabs(rifle - pc[at].rifle));
-            ++seen[at];
+    // The recoil of the PC at each 1/30 s of "standfire", from the second: medians of 20 shots.
+    const float recoil[] = {5.9f, 3.7f, 2.8f, 3.7f, 5.1f, 7.6f, 7.2f, 5.9f, 7.6f, 7.7f, 6.4f, 4.9f, 3.3f, 2.f,
+                            .8f, 0.f, -.7f, -1.2f, -1.5f, -1.6f, -1.6f, -1.6f, -1.4f, -1.2f, -.8f, -.4f, 0.f};
+    int seen[std::size(pc)] = {}, shots = 0;
+    float worst[2] = {};  // at rest, in the recoil
+    for (uint32_t seed = 1; seed <= 6; ++seed) {
+        core_natives_seed(seed);
+        Sp01VitaSession session;
+        flight_at(session, data, stage, "Chase_SolarPanels");
+        FlightLift game{session};
+        auto& w = game.w;
+        game.corridor();
+        game.enter();
+        for (int tick = 0; tick < 280; ++tick) {
+            const size_t at = size_t(tick) % std::size(pc);
+            w.set_float(game.pawn(), "Health", 100.f);
+            // Asked again on each side of the tick: they can shoot her down, and the restart frees them.
+            for (auto* bot : game.policemen()) {
+                auto* ai = w.get_object(bot, "Controller");
+                if (!ai) continue;
+                auto aim = w.get_rot(ai, "AimingRotation");
+                aim.pitch = int(pc[at].aim * 65536.f / 360.f);
+                w.set_rot(ai, "AimingRotation", aim);
+            }
+            game.ticks(1);
+            for (auto* bot : game.policemen()) {
+                auto* tree = animtree_runtime(w, w.get_object(bot, "Mesh"));
+                auto* ai = w.get_object(bot, "Controller");
+                if (!tree || !ai) continue;
+                Object* fire = nullptr;
+                bool stands = false, aims = false;
+                for (auto* node : tree->nodes()) {
+                    const float weight = tree->node_weight(node);
+                    if (weight <= 0.f) continue;
+                    if (apt::is_a(node, "AnimNodeSequence")) {
+                        const auto clip = w.get_name(node, "AnimSeqName");
+                        stands |= weight > .999f && clip == names().make("Stand");
+                        if (clip == names().make("standfire")) fire = node;
+                    } else if (apt::is_a(node, "AnimNodeAimOffset")) {
+                        aims |= weight > .999f && w.get_name(node, "NodeName") == names().make("IdleAimOffset");
+                    }
+                }
+                // Not one who is hit, or whose body has just turned away from his aim.
+                if (!stands || !aims ||
+                    std::abs(int16_t(w.get_rot(ai, "AimingRotation").yaw - w.get_rot(bot, "Rotation").yaw)) > 8192)
+                    continue;
+                float expected = pc[at].rifle;
+                if (fire) {
+                    // Not while the clip blends in or out: the PC lists it on every third tick only.
+                    const float when = w.get_float(fire, "CurrentTime") * 30.f - 2.f;
+                    if (tree->node_weight(fire) < .999f || when < 0.f || when > float(std::size(recoil) - 1)) continue;
+                    const size_t before = std::min(size_t(when), std::size(recoil) - 2);
+                    expected += recoil[before] + (recoil[before + 1] - recoil[before]) * (when - float(before));
+                }
+                Quat turn{};
+                if (!tree->bone_transform(names().make("RightWeapon"), 0, nullptr, &turn)) continue;
+                const auto barrel = quat_rotate(turn, Vec3{0, 0, 1});
+                const float rifle = std::atan2(barrel.z, std::hypot(barrel.x, barrel.y)) * 57.29578f;
+                worst[fire != nullptr] = std::max(worst[fire != nullptr], std::fabs(rifle - expected));
+                ++(fire ? shots : seen[at]);
+            }
         }
     }
-    std::printf("    %d to %d rows per angle, worst %.1f degrees from the PC\n",
+    std::printf("    %d to %d rows per angle, worst %.1f degrees from the PC; %d rows in the recoil, worst %.1f\n",
                 *std::min_element(std::begin(seen), std::end(seen)), *std::max_element(std::begin(seen), std::end(seen)),
-                double(worst));
-    CHECK(*std::min_element(std::begin(seen), std::end(seen)) > 3);
-    CHECK(worst < 4.5f);  // the breathing of the clip moves it by 2 to 4 on the PC
+                double(worst[0]), shots, double(worst[1]));
+    CHECK(*std::min_element(std::begin(seen), std::end(seen)) > 60);
+    CHECK(shots > 60);
+    CHECK(worst[0] < 4.5f);  // the breathing of the clip moves it by 2 to 4 on the PC
+    CHECK(worst[1] < 4.5f);
 }
 
 // Who throws a grenade when the player walks into an area (01247C20, 0124A0A0).

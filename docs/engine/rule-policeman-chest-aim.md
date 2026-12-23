@@ -47,8 +47,17 @@ Ours is within one degree at every step of five (median +0.09, 5 to 95 % within 
   the eyes within 0.75 units.
 - Body turned away from the aim, which lowers the rifle: -1.7 against -1.8 on the PC at 15 degrees, -4.1 against -4.0 at
   30, -14.1 against -14.5 beyond 100 (nine and two rows).
-- `me_flight_policemen_aim_with_their_chest`: seven angles, 36 to 39 rows each, 2.1 degrees from the PC at worst. Without
-  the change, 44.6.
+- A shot (`standfire`) lifts the rifle for half a second, on the PC as here. 20 shots of the PC with a known start
+  against ours, by time in the clip: at each of 27 steps of 1/30 s the medians are within 0.9 degrees.
+
+  | Seconds | 0.07 | 0.13 | 0.23 | 0.30 | 0.37 | 0.50 | 0.70 | 0.93 |
+  |---|---|---|---|---|---|---|---|---|
+  | Recoil on the PC | 5.9 | 2.8 | 7.6 | 5.9 | 7.7 | 2.0 | -1.6 | 0.0 |
+  | Ours | 6.7 | 2.5 | 7.5 | 6.4 | 7.5 | 2.5 | -2.5 | -0.8 |
+
+- `me_flight_policemen_aim_with_their_chest`: six random seeds, seven angles, 143 to 153 rows each, 2.4 degrees from the
+  PC at worst; 140 rows in the recoil, 1.4 from the recoil of the PC at worst. Without the change, RED. Seeds 7 to 24: 3.0
+  and 3.5. Before, the test took the recoil for an error of the aim: 7.7 to 9.0 with three seeds of six.
 - The difficulty does not move. Hits on the player: Plaza 14 of 152 (15 of 152 before), last lift 20 of 73 (20 of 71).
   On the PC, Office: 23 of 152 with fresh poses, 24 of 152 with frozen ones.
 
