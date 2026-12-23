@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE  // funopen
+#endif
 #include "core/card_writer.h"
 
 #include <exception>
