@@ -100,6 +100,6 @@ The first difference in time is the first spawn. Factories 4 and 5 of `Escape_St
 - The gunners of the ambush helicopter see the player and shoot on the PC. Here they never do.
 - `PS_Random` and `bCheckSpawnCollision` are not implemented. The PC action stays active until its dead reach
   `SpawnCount`; ours ends with the last spawn. `bForceStasis` does not stop a policeman here.
-- FindSpot is applied to the policemen of a factory only, not to every spawn.
+- A script `Spawn` asks FindSpot too, see [the spawn rule](rule-spawn-in-free-space.md).
 - For another game, look for a factory action with a `DeferState`. The number of ticks depends on the phases of
   its `SetupTemplate`.

@@ -37,6 +37,8 @@ landing itself touches the plate.
 - 159 starts from the checkpoints of chapters 2 to 9, 60 s each: all finish without an error row.
 
 ## Limits and reuse
+- The first form counted a sweep that misses (time 1) as a contact, see
+  [the box against the hull](rule-volume-overlap-box-against-hull.md).
 - Volumes only. The PC sweeps cylinder triggers in the same way; ours are still tested where the pawn stops.
 - The touches come once per tick, after the moves, not between two moves as on the PC.
 - The cost on the console was not measured.

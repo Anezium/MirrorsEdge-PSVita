@@ -3,36 +3,66 @@ title: Let a box out of a hull by the nearer side
 kind: rule
 scope: engine
 status: host-proven
-commits: [763b3345]
-files: [src/core/collision.cpp, tests/unit/hull_reference.h, tests/unit/test_collision.cpp]
+commits: [763b3345, 538d3fa8, c6c6e30d]
+files: [src/core/collision.cpp, tests/unit/hull_reference.h, tests/unit/test_collision.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
-In the tunnels before the Plaza a steel shutter comes down behind the player. When it closed through her while she
-crouched under it, she stood still for up to three seconds, until the shutter had passed below her feet.
+1. In the tunnels before the Plaza a steel shutter comes down behind the player. When it closed through her while she
+   crouched under it, she stood still for up to three seconds, until the shutter had passed below her feet.
+2. The first form of this rule (763b3345) blocked Jacknife in its first minute. After the first pipes she could not move
+   any more beside an air conditioner.
 
 ## Cause
-A mover may end up inside the player. A start that is deep in a hull could only leave through its nearest plane, here
-the underside of the shutter. It leans by .0008, so a horizontal step counted as a step into it, on every tick.
+A mover may end up inside the player. A pull-up also leaves her inside things, because its script switches her collision
+off until a timer ends: 21 units deep in the air conditioner. A start that is deep in a hull could only leave through its
+nearest plane.
 
 `FKConvexElem::LineCheck` (0x00dd2c84..0x00dd2f3c) has a branch for a start inside: when the way behind the box is longer
 than the way out in front, and the move goes to that side within 26 degrees (cosine .9), the sweep passes.
 
+The PC decides this once for the whole hull. Our first form decided it for each triangle. One side of the air conditioner
+opened while a triangle of its underside still held her, with the direction of its own diagonal as normal.
+
 ## Change
-`blocking_sweep` uses the same condition for a hull or a brush of Mirror's Edge, for a start deeper than two contact skins.
+- When a triangle of a hull or a brush stops a box that starts more than two contact skins behind its face,
+  `SolidHull::find` collects the triangles of the hull. The cook writes hulls one after the other, so a hull ends when each
+  edge has two faces. No format changes.
+- `leaves_hull` clips the move against all axes of the hull and answers for all its triangles.
+- A brush that is bent or hollow is no hull and keeps the old answer.
 
 ## Why it is safe
-It only opens sweeps that start inside a hull. We measure the two ways on one triangle at a time, not on the hull, so the
-moment can be a tick off. No recorded sweep that the PC closes was opened.
+It only opens sweeps that start inside a hull, and only where the PC opens them. The search runs for a deep start alone.
 
 ## Proof
-`collision_box_leaves_a_closing_door_by_the_nearer_side` moves a box in and out of a made-up shutter and compares with
-the reference of the PC function. Of 240 ways out 56 were closed, now 2, where the diagonal of a side passes the box.
+Moves that the PC lets out of a hull, and how many of them we closed:
 
-Flight Start to Plaza, 18 seeds: the crouch under the shutter took 62 to 77 ticks, 72 to 150 before, and nobody stops
-any more. In the recorded sweeps of seeds 1, 2 and 15, 148 more agree with the PC and none is lost.
+| Sweeps | 7747fca9 | 763b3345 | now |
+|---|---|---|---|
+| Made-up shutter, 240 ways out | 56 | 2 | 0 |
+| Walks along the air conditioner, 10,410 | 426 | 292 | 0 |
+| Flight, seed 1, 1,092 of 119,701 sweeps | 598 | 553 | 0 |
+| Flight, seed 2, 1,051 of 116,921 | 564 | 527 | 0 |
+| Jacknife, stuck run, 390 of 991 | 184 | 184 | 0 |
+
+- `collision_recorded_sweeps_neither_sink_nor_hold` makes this comparison on recorded sweeps, named in
+  `ME_SWEEP_RECORDINGS`. It also counts moves that end deeper in a hull than on the PC: none in the three versions, so
+  that count alone would have missed the fault.
+- `collision_box_leaves_a_closing_door_by_the_nearer_side` and `collision_box_walks_out_of_a_hull_it_starts_in` need no data.
+- `me_campaign_walks_out_of_the_unit_beside_the_pipes` starts her inside the air conditioner. She stays there with 763b3345.
+- Flight, 18 seeds to the Plaza, all pass. Two steps of the route were changed: she turns to the railing before she
+  climbs it, and one run has three seconds more.
+- Jacknife from its start to `Sluice_out1` in one run, with damage, on seeds 2, 3 and 4. Seeds 1, 5 and 6 stop on the way, at
+  steps of the route where she is shot or falls from the turning girder.
 
 ## Limits and reuse
+- A sweep that leaves her in a wall now shows. The first one found was [the zip line](rule-zip-line-sweeps-the-full-box.md).
 - A start inside that does not leave by the nearer side stops at once on the PC. Ours lets her out through the nearest
-  plane too (.2 percent of the sweeps of Flight).
+  plane too.
+- The time of the search on the console was not measured. It grows with the triangles of the mesh.
+- For the merge of me/next-b4: me/round-2-final took from it, alone, the route step `face` of c19564d9 (`route.h` and its
+  test), because the route of Flight turns to the railing with it. The rest of c19564d9 is the route of Jacknife. It did
+  not take 44e5bae7, which needs 0e95731f and serves the end of Jacknife. The tests on SP02 to SP05 of c93e0a25, bb278204
+  and 538d3fa8 also wait there with their helpers.
+- Take it with 5af6e434. Alone, 538d3fa8 breaks the landing after the first zip line.
 - For another UE3 game: a player held by a closing door or a lift is this rule.
