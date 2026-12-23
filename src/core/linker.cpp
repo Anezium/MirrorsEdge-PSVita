@@ -1256,7 +1256,8 @@ void Linker::link_inner_props() {
 
 // The fields World::field_stored() answers for. All are scalars of a class.
 static bool watched_field(const std::string& name) {
-    return name == "LifeSpan" || name == "bStatic" || name == "bTickIsDisabled";
+    return name == "LifeSpan" || name == "bStatic" || name == "bTickIsDisabled" ||
+           name == "bSkipTickWhenZeroWeight";
 }
 
 bool Linker::link_struct(Struct* s, int depth) {

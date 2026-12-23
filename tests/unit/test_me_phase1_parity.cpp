@@ -1489,6 +1489,27 @@ TEST(me_parkour_phase1c_engine_anim_parity) {
         call_native(vm, comp, "UpdateAnimations", [](Function*, uint8_t*) {}, [](Function*, const uint8_t*) {});
         CHECK(w.get_object(td_seq, "AnimSeq") && w.get_name(w.get_object(td_seq, "AnimSeq"), "SequenceName") == names().make("RunFwd"));
 
+        // A clip that the walk passes over comes back in the tick that gives it weight.
+        const int idle_tag = read_int(shared, "NodeTickTag");
+        rt->tick(0.01f);
+        CHECK(!w.get_bool(shared, "bRelevant"));
+        CHECK_EQ(read_int(shared, "NodeTickTag"), idle_tag);
+        rt->set_active_child(pA, 0, 0.f);
+        rt->tick(0.05f);
+        CHECK(w.get_bool(shared, "bRelevant") && w.get_bool(shared, "bJustBecameRelevant"));
+        CHECK_EQ(w.get_float(shared, "NodeTotalWeight"), 1.f);
+        CHECK_EQ(read_int(shared, "NodeTickTag"), read_int(comp, "TickTag"));
+        rt->tick(0.05f);
+        CHECK(w.get_bool(shared, "bRelevant") && !w.get_bool(shared, "bJustBecameRelevant"));
+        // It fades through two weights too small to count, then to 0, and has to hear of each.
+        rt->set_active_child(pA, 1, 0.5f);
+        rt->tick(0.5f - 4e-6f);
+        CHECK(!w.get_bool(shared, "bRelevant"));
+        rt->tick(2e-6f);
+        CHECK(w.get_float(shared, "NodeTotalWeight") > 0.f && w.get_float(shared, "NodeTotalWeight") < 1e-5f);
+        rt->tick(0.05f);
+        CHECK_EQ(w.get_float(shared, "NodeTotalWeight"), 0.f);
+
         // A fading slot can reach zero weight before OnAnimEnd. The Td script
         // consumes this flag in OnCeaseRelevant even while the clip is playing.
         w.set_bool(td_seq, "bCauseActorCeaseRelevant", true);

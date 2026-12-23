@@ -39,6 +39,8 @@ class World;
 
 // Mirror's Edge: build each pose whole, not as a plan that gives the bones asked for.
 extern bool pose_chain_slow;
+// The tick of a tree visits each node, also those that have no weight and do nothing. idle_nodes_slow.flag
+extern bool idle_nodes_slow;
 struct BoneSet;
 struct PosePlan;
 // The build of a tree resolves names for each node instead of each class. nodes_slow.flag

@@ -1371,6 +1371,7 @@ void World::restore_checkpoint_clock(int frame, double seconds) {
     frame_ = frame;
     time_ = seconds;
     tick_dirty_ = true;  // the fields came back without a report
+    ++skip_zero_stores_;
     set_world_time(0.f);
 }
 
@@ -1464,6 +1465,7 @@ void World::field_stored(Object* owner, const Property* p) {
     ++watched_stores_;
     if (p == static_prop_) tick_dirty_ = true;
     else if (p == life_span_ || p == tick_disabled_) wake(owner);
+    else ++skip_zero_stores_;
 }
 
 void World::rouse(Object* actor) {
