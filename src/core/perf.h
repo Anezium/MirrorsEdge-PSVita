@@ -152,6 +152,9 @@ struct RootTick {
     unsigned active = 0;
 };
 inline thread_local RootTick* root_tick = nullptr;
+// A platform probe: called where a timed phase opens and closes, outside its
+// own time. Null unless a switch asks for one.
+inline void (*root_border)(int phase, bool enter) = nullptr;
 #ifndef __vita__
 // Host tools can count something else than time, such as instructions, and
 // see each outermost phase end. The streaming phase keeps the clock.
@@ -191,6 +194,7 @@ public:
         sample_ = sample;
         sample_->active |= mask;
         outer_ = std::exchange(sample_->inner, &inner_);
+        if (root_border) root_border(Phase, true);
         start_ = now();
     }
     ~RootZone() {
@@ -202,6 +206,7 @@ public:
         sample_->inner = outer_;
         ++sample_->calls[Phase];
         sample_->active &= ~mask;
+        if (root_border) root_border(Phase, false);
 #ifndef __vita__
         if (root_ended) root_ended(Phase, cost);
 #endif
