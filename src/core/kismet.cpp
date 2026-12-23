@@ -1258,15 +1258,15 @@ void Kismet::process_impulses(SequenceObjects& entries) {
             }
             const float output_delay = float_at(n_.ol_delay, e);
             if (targets.empty()) {
-                trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
-                      std::to_string(i) + "] \"" + desc + "\" (no linked op)");
+                if (trace_on_) trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
+                                      std::to_string(i) + "] \"" + desc + "\" (no linked op)");
                 stop(op, "output \"" + desc + "\" has no linked op");
                 continue;
             }
             for (size_t k = 0; k < targets.size(); ++k) {
-                trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
-                      std::to_string(i) + "] \"" + desc + "\" -> " + op_label(targets[k]) +
-                      " [" + std::to_string(input_idx[k]) + "]");
+                if (trace_on_) trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
+                                      std::to_string(i) + "] \"" + desc + "\" -> " + op_label(targets[k]) +
+                                      " [" + std::to_string(input_idx[k]) + "]");
                 const int index = std::max(0, input_idx[k]);
                 uint8_t* input = input_link(targets[k], index);
                 // USequence::ExecuteActiveOps: the output and destination
@@ -1297,7 +1297,7 @@ bool Kismet::activate_sequence(Object* seq, Object* entry) {
     bool old = kbool(seq, KbActive);
     kset_bool(seq, KbActive, true);
     ++activations_;
-    trace("f" + std::to_string(frame_) + " activate sequence " + op_label(seq));
+    if (trace_on_) trace("f" + std::to_string(frame_) + " activate sequence " + op_label(seq));
     if (!old) call_event(seq, "Activated");
     // USequence::Activated only fires the SequenceActivated event of the
     // impulse's input; the op's update and DeActivated (which would auto-fire
@@ -1423,7 +1423,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
             }
         ++activations_;
         ++op_class_counts_[op->cls ? op->cls->path() : "?"];
-        trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+        if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
         if (!matinee_) return false;
         if (!matinee_->has_data(op)) {
             stop(op, "SeqAct_Interp has no InterpData; the outputs fire at once");
@@ -1537,7 +1537,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
         }
     ++activations_;
     ++op_class_counts_[op->cls ? op->cls->path() : "?"];
-    trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+    if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
     if (action_observer_) action_observer_(op, input_index);
     // USequenceOp: the activated input carries bHasImpulse while the op runs
     // its Activated step (scripts such as SeqAct_Checkpoint.Activated branch
@@ -3276,8 +3276,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                     if (object_at(n_.ol_linked_op, e) != op) continue;
                     if (fire_output(seq, i)) {
                         fired = true;
-                        trace("f" + std::to_string(frame_) + " finish sequence " + op_label(seq) +
-                              " output [" + std::to_string(i) + "] \"" + str_at(n_.ol_desc, e) + "\"");
+                        if (trace_on_) trace("f" + std::to_string(frame_) + " finish sequence " + op_label(seq) +
+                                              " output [" + std::to_string(i) + "] \"" + str_at(n_.ol_desc, e) + "\"");
                     }
                 }
             }
@@ -3921,7 +3921,7 @@ void Kismet::tick_sequences(float dt) {
                         kfloat(a.op, KActivationTime), float(world_.time()), actors ? actors->num : 0);
                 }
                 if (!keep || !kbool(a.op, KbActive)) {
-                    trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
+                    if (trace_on_) trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
                     deactivate(a.op);
                     list.erase(list.begin() + long(i));
                     continue;
@@ -3933,7 +3933,7 @@ void Kismet::tick_sequences(float dt) {
             run_native_update(a.op, a.input, dt, &finished, &produced, a.grenade_targeted);
             if (!finished && update_kind(a.op) == KindCrowd) a.input = 3; // no pending impulse
             if (finished) {
-                trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
+                if (trace_on_) trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
                 auto* completed = a.op;
                 deactivate(completed);
                 list.erase(list.begin() + long(i));
@@ -4133,8 +4133,8 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         const Rot3 rot = world_.get_rot(point, "Rotation");
         spawned = factory_create_actor(factory, loc, rot, op, recycled);
         if (!spawned) {
-            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " failed to spawn at " +
-                  names().str(point->name));
+            if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " failed to spawn at " +
+                                  names().str(point->name));
             stop(op, "the factory created no actor at the spawn point");
             continue;
         }
@@ -4155,7 +4155,7 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
 // The new actor joins the script: its count, its variable, the output links.
 bool Kismet::actor_factory_publish(Object* op, Object* factory, Object* spawned, int32_t index, bool recycled,
                                    bool* produced_output) {
-    trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " SpawnedByKismet " + spawned->path());
+    if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " SpawnedByKismet " + spawned->path());
     world_.event(spawned, "SpawnedByKismet");
     const int32_t spawn_number = int_field(world_, op, "SpawnedCount") + 1;
     set_int_field(world_, op, "SpawnedCount", spawn_number);
@@ -4166,8 +4166,8 @@ bool Kismet::actor_factory_publish(Object* op, Object* factory, Object* spawned,
             if (!kprop(v, KObjValue)) target = resolve_named(v);
             if (target) kset_object(target, KObjValue, spawned);
             wrote = true;
-            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " " + desc + " -> " +
-                  (target ? target->path() : std::string("unresolved ") + v->path()));
+            if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " " + desc + " -> " +
+                                  (target ? target->path() : std::string("unresolved ") + v->path()));
         }
         return wrote;
     };
@@ -4462,7 +4462,8 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             const auto points = object_array(world_, op, "SpawnPoints");
             if (!points.empty() && points.front())
                 world_.set_object(actor, "SteamingLevel", points.front()->outer);
-            for (const std::string& line : spawned_report(frame_)) trace(line);
+            if (trace_on_)
+                for (const std::string& line : spawned_report(frame_)) trace(line);
             return actor;
         };
         Object* tmpl = nullptr;
@@ -4510,7 +4511,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             world_.set_rot(pawn, "Rotation", rot);
             td_spawn_flag(world_, pawn, "SetPawnRunnerVision", world_.get_bool(op, "bUseRunnerVision"));
             world_.event(ctrl, "UpdateDifficultyLevel");
-            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " recycle " + pawn->path());
+            if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " recycle " + pawn->path());
         } else {
             Class* actor_cls = nullptr;
             if (td_ai) {
@@ -4539,10 +4540,10 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                                                                   actor_cls->path() + " was refused (" + why + ")");
                 return nullptr;
             }
-            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
-                  " class " + pawn->cls->path() +
-                  format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
-                                double(loc.z), int(rot.yaw)));
+            if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
+                                  " class " + pawn->cls->path() +
+                                  format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
+                                                double(loc.z), int(rot.yaw)));
             spawned_.push_back({pawn, nullptr});
 
             if (ctrl_cls) ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, at, rot, nullptr, &why);
@@ -4550,8 +4551,8 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 stop(op, ctrl_cls ? "Td controller spawn refused: " + why
                                   : "Td actor factory has no ControllerClass");
             } else {
-                trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
-                      ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
+                if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
+                                      ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
                 spawned_.back().controller = ctrl;
                 if (!possess(ctrl, pawn)) stop(op, "Td factory controller Possess failed");
                 world_.associate_spawned_controller(pawn, ctrl);
@@ -4623,10 +4624,10 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                                                       " was refused (" + why + ")");
         return nullptr;
     }
-    trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
-          " class " + pawn->cls->path() + " archetype " + arch->path() +
-          format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
-                        double(loc.z), int(rot.yaw)));
+    if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
+                          " class " + pawn->cls->path() + " archetype " + arch->path() +
+                          format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
+                                        double(loc.z), int(rot.yaw)));
     spawned_.push_back({pawn, nullptr});
     Object* ctrl_obj = object_ref(world_, factory, "ControllerClass");
     Class* ctrl_cls = ctrl_obj && ctrl_obj->kind == ObjKind::Class ? static_cast<Class*>(ctrl_obj)
@@ -4637,8 +4638,8 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
         stop(op, ctrl_cls ? "controller spawn refused: " + why
                           : "AliceActorFactoryArchetypeAI has no ControllerClass");
     } else {
-        trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
-              ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
+        if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
+                              ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
         spawned_.back().controller = ctrl;
         if (!possess(ctrl, pawn))
             stop(op, "factory controller Possess failed");
@@ -4666,7 +4667,8 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
     const auto points = object_array(world_, op, "SpawnPoints");
     if (!points.empty() && points.front())
         world_.set_object(pawn, "SteamingLevel", points.front()->outer);
-    for (const std::string& line : spawned_report(frame_)) trace(line);
+    if (trace_on_)
+        for (const std::string& line : spawned_report(frame_)) trace(line);
     return pawn;
 }
 // ---------------------------------------------------------------------------

@@ -324,6 +324,7 @@ struct NodeClass {
     SelectorKind selector{};
     Property *blend_times = nullptr, *blend_time = nullptr, *child2_weight = nullptr,
              *anim_seq_name = nullptr, *root_bone_option = nullptr;
+    std::shared_ptr<const void> tick;  // AnimTreeRuntime::Impl::TickProps
 };
 
 // One per Linker, stored on it: the keys are that linker's objects.
@@ -1225,7 +1226,8 @@ struct AnimTreeRuntime::Impl {
             }
         }
     };
-    std::unordered_map<Class*, TickProps> tick_classes;
+    // Shared by the trees of one linker, and kept by each tree that uses it.
+    std::unordered_map<Class*, std::shared_ptr<const TickProps>> tick_classes;
     struct ClipProps {
         Property* length;
         Property* rate;
@@ -2028,7 +2030,14 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             im->node_sequence_name[ni] = get_name(n, "AnimSeqName");
         }
         if (im->is_me()) {
-            const auto& bindings = im->tick_classes.try_emplace(n->cls, n).first->second;
+            auto& held = im->tick_classes[n->cls];
+            if (!held) {
+                std::shared_ptr<const void> made;
+                auto& shared = nodes_slow || !n->cls ? made : node_class(*im->anim_cache, n).tick;
+                if (!shared) shared = std::make_shared<const AnimTreeRuntime::Impl::TickProps>(n);
+                held = std::static_pointer_cast<const AnimTreeRuntime::Impl::TickProps>(shared);
+            }
+            const auto& bindings = *held;
             im->node_props[ni].tick = &bindings;
             im->node_relevant[ni] = read_bool(n, bindings.relevant) ? 1 : 0;
             im->node_issuing_notifies[ni] = get_bool(n, "bIsIssuingNotifies", false) ? 1 : 0;

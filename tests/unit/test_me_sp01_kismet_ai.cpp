@@ -301,6 +301,71 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     CHECK(rt.vm->missing_natives().empty());
 }
 
+// The factory builds the text of its trace only for a reader. With a reader every line is there.
+TEST(me_sp01_factory_trace_has_its_text_only_for_a_reader) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime rt;
+    sp01::boot(rt, data, root + "/plain", levels, "FRA");
+    sp01::Session session(rt);
+    session.prepare(levels, root);
+    CHECK(session.start().error.empty());
+    auto& w = session.scene.world;
+    auto& k = *w.kismet();
+    const auto node = [&](int id) -> Object* {
+        for (auto* o : w.linker().objects())
+            if (o && o->export_index + 1 == id && o->package && o->package->name() == "Edge_Pt2_Spt") return o;
+        throw std::runtime_error("missing factory node");
+    };
+    const auto spawn = [&](int action, int variable) {
+        CHECK(k.activate_input(node(action), 0));
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        for (int i = 0; i < 34 && !w.get_object(node(variable), "ObjValue"); ++i) CHECK(session.tick(pad));
+        auto* pawn = w.get_object(node(variable), "ObjValue");
+        if (!pawn) throw std::runtime_error("no pawn from the factory");
+        return pawn;
+    };
+    k.set_trace(false);
+    CHECK(w.get_object(spawn(8162, 8449), "Controller"));
+    CHECK(k.trace_lines().empty());
+
+    k.set_trace(true);
+    auto* pawn = spawn(8158, 8410);
+    k.set_trace(false);
+    const size_t lines = k.trace_lines().size();
+    auto* controller = w.get_object(pawn, "Controller");
+    CHECK(controller);
+    if (!controller) return;
+    const std::string factory = " factory TdGame.SeqAct_TdActorFactory ";
+    const auto has = [&](const std::string& start, const std::string& end) {
+        return std::any_of(k.trace_lines().begin(), k.trace_lines().end(), [&](const auto& line) {
+            const auto& text = line.second;
+            const auto at = text.find(start);
+            return text.rfind("f" + std::to_string(line.first) + " ", 0) == 0 && at != std::string::npos &&
+                   text.find(end, at + start.size()) != std::string::npos;
+        });
+    };
+    CHECK(has(" activate ", "SeqAct_TdActorFactory"));
+    CHECK(has(factory, " spawn " + pawn->path() + " class " + pawn->cls->path() + " at ("));
+    CHECK(has(factory, " controller " + controller->path() + " class " + controller->cls->path() +
+                           " Possess " + pawn->path()));
+    CHECK(has(factory, " SpawnedByKismet " + pawn->path()));
+    CHECK(has(factory, " -> " + node(8410)->path()));
+    CHECK(has(" spawned " + pawn->path() + " class ", " Controller " + controller->path()));
+    CHECK(has(" out ", "SeqAct_TdActorFactory"));
+
+    PadSample pad;
+    pad.dt = 1.f / 30;
+    for (int i = 0; i < 3; ++i) CHECK(session.tick(pad));
+    CHECK_EQ(k.trace_lines().size(), lines);
+}
+
 TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
