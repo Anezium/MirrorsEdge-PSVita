@@ -1249,7 +1249,7 @@ TEST(me_sp01_bot_release_starts_from_the_pose_of_the_last_tick) {
             CHECK(length > 1.6f);
             const float time = length * .4f;
             std::vector<BoneXform> last, start;
-            stand_at(shot, time);
+            for (int i = 0; i < 60; ++i) stand_at(shot, time);  // the spring of his chest comes to rest
             CHECK(shot.tree->render_bones(&last));
             stand_at(shot, time);
             if (seen) CHECK(shot.tree->bone_transform(names().make("Head"), 0, nullptr, nullptr));

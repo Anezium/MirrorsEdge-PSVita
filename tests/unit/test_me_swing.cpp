@@ -632,8 +632,10 @@ TEST(me_swing_sp00_first_person_bar_pivot) {
             const auto radius = [&](Vec3 v) { return std::hypot(v.y - grip.y, v.z - grip.z); };
             const auto left = joint("LeftHand"), right = joint("RightHand"), eye = joint("EyeJoint");
             CHECK(left.x > grip.x + 20.f && right.x < grip.x - 20.f);
-            CHECK_NEAR(radius(left), 15.f, 1.f);
-            CHECK_NEAR(radius(right), 15.f, 1.f);
+            // Behind the bar the clip of the swing back closes the hands a little.
+            const float play = a < 0.f ? 2.f : 1.f;
+            CHECK_NEAR(radius(left), 15.f, play);
+            CHECK_NEAR(radius(right), 15.f, play);
             CHECK_NEAR(eye.x, grip.x, .1f);
             CHECK_NEAR(radius(eye), 48.f, 1.f);
             PlayerCameraPOV view;
