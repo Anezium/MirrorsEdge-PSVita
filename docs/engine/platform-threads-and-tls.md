@@ -3,8 +3,8 @@ title: Attach native threads to pthread before they run C++ code
 kind: platform
 scope: engine
 status: host-proven
-commits: [94bda5aa, b4a2b3f1, be22df7a, 77c69376, ac828f30]
-files: [src/core/native_thread.h, src/core/async_level_loader.cpp, src/vita/main.cpp, CMakeLists.txt]
+commits: [94bda5aa, b4a2b3f1, be22df7a, 77c69376, ac828f30, 798fbb9f]
+files: [src/core/native_thread.h, src/core/audio_stream.cpp, src/core/audio_runtime.cpp, src/core/async_level_loader.cpp, src/vita/main.cpp, CMakeLists.txt]
 games: [Alice, Mirror's Edge]
 ---
 ## Problem
@@ -22,6 +22,10 @@ Every native worker starts with `NativeThreadScope` (`src/core/native_thread.h`)
 `pthread_self`, and detaches at the end, after the local C++ objects are destroyed. `CMakeLists.txt` links the whole
 pthread library, **after** zstd, which pulls its own weak references. At start the program runs a short test thread and
 stops with an error if thread storage is not separate.
+
+The same header holds `NativeThread`, a worker started at the place that `thread_layout.h` gives to its role, and
+`WorkerSync`, a lock with its signals: kernel objects on the Vita, std on the host. The sound code uses both, so it has
+no platform branch of its own for them.
 
 ## Why it is safe
 Kernel threads are kept, so stack size, priority and core choice do not change. If the start of a worker fails, the

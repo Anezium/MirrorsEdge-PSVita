@@ -465,7 +465,8 @@ struct AudioRuntimeOptions {
 #ifdef __vita__
     bool wait_for_sound = false;
 #else
-    bool wait_for_sound = true;
+    inline static bool host_waits = true;  // false: a late sound starts late here too
+    bool wait_for_sound = host_waits;
 #endif
     // Host diagnostic: play this cue at this frame (empty = none).
     std::string test_cue;
