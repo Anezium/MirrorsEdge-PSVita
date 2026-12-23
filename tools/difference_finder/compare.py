@@ -1,17 +1,19 @@
 """Compare the actors of the PC game with ours, start by start, while the player stands still.
 
-    python compare.py PC_DIR OUR_DIR --out DIR
+    python compare.py PC_DIR OUR_DIR --out DIR [--places places.tsv]
 
 Both directories hold MAP.CHECKPOINT.census.tsv: tools/pc_oracle/census.inl writes the PC half,
 tools/me_census.h ours. Two PC runs of one start (MAP.CHECKPOINT.census.tsv and
 MAP.CHECKPOINT.run2.census.tsv, .run3 ...) give the spread: what already differs between them is dropped.
 
-An actor of the PC is paired with ours by class, name and first place when it comes from a level, and by
-class and place when the game made it. Then five questions are asked of each pair or single actor:
+An actor of the PC is paired with ours by class, name and first place, then by class and name (a car has
+driven on before the table starts), then by class and place (the game made it). Six questions follow:
   missing  the PC has it, we do not          extra    we have it, the PC does not
   still    it moves on the PC, not here      moves    it moves here, not on the PC
   turns    it turns much more in one game    hidden   seen in one game, hidden in the other
   leaves   it goes away on the PC only       stays    it goes away here only
+--places is written by places.py for the classes of interest: it gives the level and the editor group of an
+actor, and the group PhysXOnly explains many of the hidden ones.
 OUT/differences.tsv has one row per actor and question, OUT/differences.md the classes with the most
 first. `drawn` is the share of the time that the PC drew the actor: above 0, a player who stands at the
 start sees it.
@@ -21,7 +23,10 @@ from pathlib import Path
 
 STILL, FAR, TURN, WAIT = 5., 100., 8192, 2.   # units, units, rotation units (45 degrees), seconds
 NEAR = 1500.                                   # a spawned actor is paired up to this distance
-TRACES = ("DefaultPhysicsVolume", "PlayerStart", "Trigger", "Td_Sound", "AmbientSound")  # nothing to see
+EDGE = 18500.                                  # both tables end 20,000 units from the player: cars cross that line
+NOTHING = ("DefaultPhysicsVolume", "PlayerStart", "Trigger", "TdTrigger", "AmbientSound", "MatineeActor", "CrowdReplicationActor", "PrefabInstance",
+           "TdPlayerController", "TdPlayerCamera", "TdInventoryManager")  # nothing to see
+PATTERN = re.compile(r"Arc\d+$")  # the model of a prefab, which is no actor of the level
 
 
 class Track:
@@ -60,7 +65,7 @@ def read(path):
                 now = float(f[3])
                 zero = now if zero is None else zero
                 eye = eye or tuple(float(v) for v in f[4:7])
-            elif f[0] == "A" and len(f) == 20 and not f[3].startswith(TRACES):
+            elif f[0] == "A" and len(f) == 20 and not f[3].startswith(NOTHING) and not PATTERN.search(f[4]):
                 tracks.setdefault((f[2], f[3], f[4]), Track(f[3], f[4])).add(now - zero, f)
     return tracks, now - (zero or 0), eye
 
@@ -78,6 +83,13 @@ def pairs(pc, ours):
             out.append((t, same[0]))
         else:
             todo.append(t)
+    for t in list(todo):
+        same = [o for o in left[t.cls] if o.name == t.name and o.first == t.first == 0]
+        if same:
+            o = min(same, key=lambda o: math.dist(o.place, t.place))
+            left[t.cls].remove(o)
+            todo.remove(t)
+            out.append((t, o))
     # The rest: the nearest in place and time of birth goes first.
     near = sorted(((math.dist(o.place, t.place) + 100 * abs(o.first - t.first), i, j) for i, t in enumerate(todo)
                    for j, o in enumerate(left[t.cls]) if math.dist(o.place, t.place) < NEAR), key=lambda n: n[0])
@@ -92,8 +104,14 @@ def pairs(pc, ours):
     return out
 
 
-def judge(a, b, end):
+def inside(track, eye):
+    return max(math.dist(eye, track.place), math.dist(eye, track.at[-1][1])) < EDGE
+
+
+def judge(a, b, end, eye):
     """Questions with a different answer, as (kind, PC, ours). `end` is the shorter of the two runs."""
+    if not inside(a or b, eye) or not inside(b or a, eye):
+        return []
     if b is None:
         return [("missing", f"from {a.first:.1f} s", "-")]
     if a is None:
@@ -114,6 +132,17 @@ def judge(a, b, end):
     return out
 
 
+def origins(path):
+    """{class: [(place, level, group)]}"""
+    out = collections.defaultdict(list)
+    if path:
+        with open(path, encoding="utf-8") as f:
+            for r in csv.DictReader(f, delimiter="\t"):
+                if r["x"]:
+                    out[r["class"]].append(((float(r["x"]), float(r["y"]), float(r["z"])), r["level"], r["group"]))
+    return out
+
+
 def key(track):
     return track.cls, re.sub(r"_\d+$", "", track.name), tuple(round(v / 200) for v in track.place)
 
@@ -126,7 +155,7 @@ def compare(pc_files, our_file):
     unsure = set()
     for other, end, _ in runs[1:]:
         for a, b in pairs(pc, other):
-            for kind, *_ in judge(a, b, min(pc_end, end)):
+            for kind, *_ in judge(a, b, min(pc_end, end), eye):
                 unsure.add((key(a or b), {"missing": "extra", "extra": "missing"}.get(kind, kind)))
                 unsure.add((key(a or b), kind))
     end = min(pc_end, our_end)
@@ -135,7 +164,7 @@ def compare(pc_files, our_file):
             del t[k]
     for a, b in pairs(pc, ours):
         t = a or b
-        for kind, here, there in judge(a, b, end):
+        for kind, here, there in judge(a, b, end, eye):
             if (key(t), kind) not in unsure:
                 yield dict(question=kind, cls=t.cls, name=t.name, pc=here, ours=there, drawn=f"{a.drawn / a.rows:.2f}" if a else "",
                            metres=f"{math.dist(eye, t.place) / 100:.0f}", x=f"{t.place[0]:.0f}", y=f"{t.place[1]:.0f}", z=f"{t.place[2]:.0f}")
@@ -146,7 +175,9 @@ def main():
     ap.add_argument("pc", type=Path)
     ap.add_argument("ours", type=Path)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--places", type=Path)
     a = ap.parse_args()
+    known = origins(a.places)
     a.out.mkdir(parents=True, exist_ok=True)
     rows, starts, alone = [], 0, []
     for path in sorted(a.ours.glob("*.census.tsv")):
@@ -157,24 +188,29 @@ def main():
             continue
         found = [dict(start=start, **r) for r in compare(runs, path)]
         print(f"{start}: {len(found)} differences, {sum(float(r['drawn'] or 0) > 0 for r in found)} of things that the PC drew, {len(runs)} PC runs")
+        for r in found:
+            at, story = tuple(float(r[c]) for c in "xyz"), start.split("_")[0] + "_"
+            away, r["level"], r["group"] = min(((math.dist(p, at), l, g) for p, l, g in known[r["cls"]] if l.startswith(story)), default=(0, "", ""))
+            if away > STILL * 4:
+                r["level"] = r["group"] = ""
         rows += found
         starts += 1
     with open(a.out / "differences.tsv", "w", encoding="utf-8", newline="\n") as f:
-        w = csv.DictWriter(f, ["start", "question", "cls", "name", "pc", "ours", "drawn", "metres", "x", "y", "z"], delimiter="\t", lineterminator="\n")
+        w = csv.DictWriter(f, ["start", "question", "cls", "name", "pc", "ours", "drawn", "metres", "x", "y", "z", "level", "group"], delimiter="\t", lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
     groups = collections.defaultdict(list)
     for r in rows:
-        groups[r["question"], r["cls"]].append(r)
+        groups[r["question"], r["cls"], "PhysXOnly" if r["group"] == "PhysXOnly" else ""].append(r)
     order = sorted(groups.items(), key=lambda g: (-sum(float(r["drawn"] or 0) > 0 for r in g[1]), -len({r["start"] for r in g[1]}), -len(g[1])))
     with open(a.out / "differences.md", "w", encoding="utf-8", newline="\n") as f:
         f.write(f"# Actors that differ while the player stands still: {starts} starts\n\n")
         if alone:
             f.write(f"No PC table for: {', '.join(alone)}\n\n")
-        f.write("| Question | Class | Drawn on the PC | All | Starts | Example |\n|---|---|---|---|---|---|\n")
-        for (kind, cls), l in order:
+        f.write("| Question | Class | Group | Drawn on the PC | All | Starts | Example |\n|---|---|---|---|---|---|---|\n")
+        for (kind, cls, group), l in order:
             best = max(l, key=lambda r: float(r["drawn"] or 0))
-            f.write(f"| {kind} | {cls} | {sum(float(r['drawn'] or 0) > 0 for r in l)} | {len(l)} | {len({r['start'] for r in l})} | "
+            f.write(f"| {kind} | {cls} | {group} | {sum(float(r['drawn'] or 0) > 0 for r in l)} | {len(l)} | {len({r['start'] for r in l})} | "
                     f"{best['start']}: {best['name']}, PC {best['pc']}, ours {best['ours']}, {best['metres']} m |\n")
 
 

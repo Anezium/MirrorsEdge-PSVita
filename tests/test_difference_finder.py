@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/difference_finder"))
 import chapter_proof
+import compare
 import pc_calls
 import pc_states
 import rank
@@ -103,6 +104,42 @@ class Proof(unittest.TestCase):
         self.write("M.Office.v01.within.tsv", head, ("TdReverbVolume", "b", "2", "1", "6"))
         self.write("M.Chase.v00.within.tsv", head)
         self.assertEqual(chapter_proof.echoes(self.dir, ["M.Office.v00", "M.Office.v01", "M.Chase.v00"]), [("Office", "Hallway"), ("Chase", "Default")])
+
+
+class Compare(unittest.TestCase):
+    """Two runs of 10 seconds with one row per second."""
+
+    def run_of(self, name, *actors):
+        path = Path(self.folder.name) / name
+        with open(path, "w", encoding="utf-8") as f:
+            for t in range(11):
+                f.write(f"T\t{t}\t{t}\t{t}.0\t0\t0\t0\t0\t0\n")
+                for i, (cls, actor, at, yaw, hidden, until) in enumerate(actors):
+                    if t <= until:
+                        x, y, z = at(t)
+                        f.write("\t".join(map(str, ("A", t, i, cls, actor, hidden, 1, 0, x, y, z, 0, yaw(t) % 65536, 0, 0, 0, 0, "-", "-", "-"))) + "\n")
+        return path
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+
+    def found(self, pc, ours):
+        return sorted((r["question"], r["name"]) for r in compare.compare([self.run_of(f"pc{i}", *run) for i, run in enumerate(pc)], self.run_of("ours", *ours)))
+
+    def test_each_question(self):
+        still, fly, none, spin = lambda t: (0, 0, 0), lambda t: (100 * t, 0, 0), lambda t: 0, lambda t: 9000 * t
+        far = lambda t: (19900 + 100 * t, 0, 0)
+        pc = [("Heli", "H_0", fly, none, 0, 99), ("Cop", "C_1", still, none, 0, 99), ("Strip", "S_0", still, none, 0, 99), ("Bird", "B_0", still, none, 0, 99),
+              ("Gas", "G_0", still, none, 0, 4), ("Car", "K_0", far, none, 0, 99), ("Crane", "Moving_Arc0", still, none, 0, 99)]
+        ours = [("Heli", "H_0", still, none, 0, 99), ("Cop", "C_77", still, spin, 0, 99), ("Strip", "S_0", still, none, 1, 99), ("Gas", "G_0", still, none, 0, 99)]
+        self.assertEqual(self.found([pc], ours), [("hidden", "S_0"), ("leaves", "G_0"), ("missing", "B_0"), ("still", "H_0"), ("turns", "C_1")])
+
+    def test_what_differs_between_two_pc_runs_is_no_difference(self):
+        still, none = lambda t: (0, 0, 0), lambda t: 0
+        one = [("Gas", "G_0", still, none, 0, 4), ("Bird", "B_0", still, none, 0, 99)]
+        two = [("Gas", "G_0", still, none, 0, 99), ("Bird", "B_0", still, none, 0, 99)]
+        self.assertEqual(self.found([one, two], two), [])
 
 
 class Register(unittest.TestCase):

@@ -3,7 +3,7 @@
     python places.py CHAPTERS.tsv PLAIN_DIR --out places.tsv CLASS...
 
 CHAPTERS.tsv and PLAIN_DIR are those of chapter_classes.py. One row per object: chapter, level, class, name, x y z, nearest
-checkpoint with its distance in metres, sequence, comment. An actor has its own place. A Kismet node
+checkpoint with its distance in metres, sequence, comment, group of the level editor. An actor has its own place. A Kismet node
 has none: its place is that of the actor whose event leads to it, else of an actor it is linked to.
 CLASS can also be a guard template, such as AITemplate_SniperCop: then each factory that makes such a
 guard is a row.
@@ -94,12 +94,16 @@ class Level(Graph):
         if n < 0 and self.pkg.imports[-n - 1] in self.wanted:
             yield self.pkg.imports[-n - 1]
 
+    def group(self, i):
+        name = self.nodes[i].get("Group", b"")
+        return self.name_of(name) if len(name) == 8 else ""
+
     def rows(self):
         for i in list(self.nodes):
             kinds = [self.kind[i]] if self.kind[i] in self.wanted else list(self.uses(self.nodes[i]))
             for kind in kinds:
                 comment = text(self.nodes[i]["ObjComment"]) if "ObjComment" in self.nodes[i] else ""
-                yield kind, f"{self.kind[i]}#{i}", self.around(i), self.sequence(i), " ".join(comment.split())
+                yield kind, f"{self.kind[i]}#{i}", self.around(i), self.sequence(i), " ".join(comment.split()), self.group(i)
 
     def checkpoints(self):
         for i in self.of_type("TdCheckpoint"):
@@ -135,14 +139,14 @@ def main():
                 print(f"not read: {path.name}: {error}")
     lines = 0
     with open(a.out, "w", encoding="utf-8", newline="\n") as f:
-        f.write("chapter\tlevel\tclass\tobject\tx\ty\tz\tcheckpoint\tmetres\tsequence\tcomment\n")
+        f.write("chapter\tlevel\tclass\tobject\tx\ty\tz\tcheckpoint\tmetres\tsequence\tcomment\tgroup\n")
         for name, paths in maps.items():
             points = [c for p in paths for c in done[p][1]]
             for path in paths:
-                for kind, obj, at, sequence, comment in done[path][0]:
+                for kind, obj, at, sequence, comment, group in done[path][0]:
                     near = min(((math.dist(at, q) / UNIT, n) for n, q in points), default=(0, "")) if at else (0, "")
                     f.write("\t".join((name, path.stem, kind, obj, *(f"{v:.0f}" for v in at or ()), *([""] * (0 if at else 3)),
-                                       near[1], f"{near[0]:.0f}" if at else "", sequence, comment)) + "\n")
+                                       near[1], f"{near[0]:.0f}" if at else "", sequence, comment, group)) + "\n")
                     lines += 1
     print(lines, "objects in", len(done), "levels")
 
