@@ -31,6 +31,7 @@
 #include "core/level_collision.h"
 #include "core/me_ai.h"
 #include "core/me_sp01.h"
+#include "core/me_trace.h"
 #include "core/me_matinee.h"
 #include "core/me_navigation.h"
 #include "core/particle_source.h"
@@ -5345,6 +5346,38 @@ void check_zone_spawn_points(const char* point, size_t expected, const std::vect
 TEST(me_flight_spawn_points_of_the_office_are_at_the_pc_height) {
     check_zone_spawn_points("Office_AfterCS", 21u,
         {{6128, 6024, 0}, {7176, 7656, 0}, {7176, 7112, 0}, {7176, 7352, 0}});
+}
+
+// AActor::ShouldTrace (PC 00b92180) with the flags of a policeman's eyes. The glass of the
+// Office carries bIgnoreForAITraces. Eyes, places of the player and EnemyVisible are rows of
+// PC recordings; a concrete support in line with the glass still hides him.
+TEST(me_flight_office_policemen_see_through_the_glass) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    auto& w = session.story().scene.world;
+    for (int i = 0; i < 20; ++i) idle_tick(session, i);
+    auto* player = w.get_object(w.local_player()->controller(), "Pawn");
+    CHECK(player != nullptr);
+    if (!player) return;
+    struct Row { Vec3 eye, target; bool visible; };
+    const Row rows[] = {
+        {{5733, 4735, 12431}, {8359, 3316, 12453}, true},  {{5616, 4622, 12431}, {8360, 3372, 12453}, true},
+        {{5594, 4778, 12431}, {8360, 3372, 12453}, true},  {{5546, 4805, 12431}, {8360, 3462, 12453}, true},
+        {{5511, 4848, 12431}, {8360, 3558, 12453}, true},  {{5268, 4731, 12431}, {8360, 3372, 12453}, true},
+        {{5246, 4760, 12431}, {8360, 3510, 12453}, true},  {{5741, 4404, 12431}, {8359, 3316, 12453}, false},
+        {{5438, 4498, 12431}, {8359, 3316, 12453}, false}, {{5434, 4508, 12431}, {8359, 3316, 12453}, false}};
+    for (const auto& row : rows) {
+        SweepHit hit;
+        const bool visible = !me_trace::world_ray(player, row.eye, row.target, 0xa2286, hit, player);
+        if (visible != row.visible)
+            std::printf("    from %.0f %.0f to %.0f %.0f: visible %d, PC %d\n", double(row.eye.x), double(row.eye.y),
+                        double(row.target.x), double(row.target.y), int(visible), int(row.visible));
+        CHECK_EQ(visible, row.visible);
+        // A bullet of the same policeman meets the glass or the support.
+        CHECK(me_trace::world_ray(player, row.eye, row.target, 0x2286, hit));
+    }
 }
 
 TEST(me_flight_spawn_points_after_the_office_are_at_the_pc_height) {

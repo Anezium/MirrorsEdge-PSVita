@@ -308,6 +308,7 @@ struct Synth {
                 {"bBlockActors", eng.boolp},
                 {"bProjTarget", eng.boolp},
                 {"bWorldGeometry", eng.boolp},
+                {"bIgnoreForAITraces", eng.boolp},
                 {"bHidden", eng.boolp},
                 {"Touching", eng.arrp, 0, touch_inner},
                 {"CollisionComponent", eng.compp},
@@ -1198,6 +1199,29 @@ TEST(actor_trace_mover_gate_covers_kactors_and_kassets) {
     CHECK(!skip.accepts(kactor, nullptr, CollisionSource::Brush));
     CHECK(!skip.accepts(kasset, nullptr, CollisionSource::Brush));
     CHECK(!skip.accepts(interp, nullptr, CollisionSource::Brush));
+}
+
+// AActor::ShouldTrace (PC 0x00b92180) and AInterpActor's (0x00b92200) with the flags of
+// a policeman's eyes, 0xa2286: the glass of the Office is marked bIgnoreForAITraces.
+TEST(actor_trace_ai_sight_goes_through_marked_actors) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.by_name("ThePawn");
+    Object* pane = f.by_name("InterpActor_0");
+    Object* wall = f.by_name("Trigger_0");
+    CHECK(pawn && pane && wall);
+    if (!pawn || !pane || !wall) return;
+    put_bool(wall, "bWorldGeometry", true);
+    ActorLineTrace sight{pawn, ActorTraceTargets::World}, bullet = sight;
+    sight.flags = 0xa2286;
+    bullet.flags = 0x2286;
+    for (Object* actor : {pane, wall}) {
+        CHECK(sight.accepts(actor, nullptr, CollisionSource::Brush));
+        put_bool(actor, "bIgnoreForAITraces", true);
+        CHECK(!sight.accepts(actor, nullptr, CollisionSource::Brush));
+        CHECK(bullet.accepts(actor, nullptr, CollisionSource::Brush));
+    }
 }
 
 // UE3's octree skips a primitive whose owner is null before ShouldTrace runs
