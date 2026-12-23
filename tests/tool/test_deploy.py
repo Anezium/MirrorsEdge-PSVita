@@ -139,6 +139,115 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.release()
         self.assertFalse((self.root / "work/receipt.json").exists())
 
+    def test_prepare_uses_the_receipted_route_and_refuses_a_failed_recook_offline(self):
+        import quick
+        main = self.root / "repo/src/vita/me_main.cpp"
+        main.parent.mkdir(parents=True)
+        main.write_text("Flight window complete", encoding="utf-8")
+        self.commit()
+        self.config["build"][0]["run"] += " # -DME_AUTO_PLAYER=ON"
+        self.config["pack"] += (
+            '; mkdir "$OUT/plain"; printf "AMB1\\002\\000\\000\\000" >"$OUT/plain/Core.amb"; '
+            'printf "%064d" 0 >>"$OUT/plain/Core.amb"; '
+            'printf "check Start 1\\ncheck Office 5\\ncheck Plaza 12\\n" >"$OUT/flight.route"')
+        rec = self.release()
+        cfg = self.root / "recipe.json"
+        cfg.write_text(json.dumps(self.config), encoding="utf-8")
+        args = unittest.mock.Mock(config=cfg, commit="HEAD", data=None, minutes=1, checkpoint="Office",
+                                  test=["route_"])
+        work = self.root / "candidate"
+        work.mkdir()
+        with unittest.mock.patch.object(quick, "build") as build, contextlib.redirect_stdout(io.StringIO()):
+            build.side_effect = release.Refused("ALC payload changed")
+            with self.assertRaisesRegex(release.Refused, "ALC payload"):
+                quick.prepare(work, args)
+            self.assertFalse((work / "plan.json").exists())
+            build.side_effect = None
+            program = release.TRIAL_MARKER + b"0"*64 + b" current=" + b"b"*64
+            build.return_value = ({"AMB1": 1, "ALC": 1, "indices": 1}, "b"*64, {"eboot.bin": program})
+            quick.prepare(work, args)
+            self.assertEqual(build.call_args.args[1], b"0"*64)
+        self.assertEqual(quick.qa.read(work / "plan.json")["base"], rec)
+        self.assertEqual((work / "flight.route").read_bytes(),
+                         b"window Office 60\n" + (self.root / "out/flight.route").read_bytes())
+        self.assertFalse(self.ftp.writes)
+
+    def trial_fixture(self):
+        import quick_console as quick
+        rec = self.release()
+        self.install()
+        self.ftp.writes.clear()
+        work = self.root / "trial"
+        work.mkdir()
+        plan = dict(base=rec, installed="a"*64, current="b"*64, checkpoint="Office", frames=1800,
+                    proof={"AMB1": 2, "ALC": 1, "indices": 1}, tests=["route_"])
+        app = {"eboot.bin": release.TRIAL_MARKER + b"a"*64 + b" current=" + b"b"*64}
+        quick.package(work, plan, {"eboot.bin": b"one"}, app, b"window Office 60\ncheck Office 5\n")
+        return quick, work, plan
+
+    def test_trial_dry_run_and_recovery(self):
+        quick, work, plan = self.trial_fixture()
+        self.assertEqual(list(plan["changed"]), ["eboot.bin"])
+        self.assertFalse(self.ftp.writes)
+        path = "ux0:/data/me/"
+        self.ftp.files[path + "flight.route"] = b"old"
+        before = dict(self.ftp.files)
+        quick.arm(self.console(), work, plan, "base")
+        self.assertFalse(any("/app/" in p for p in self.ftp.writes))
+        self.assertNotIn(path + "build.receipt", self.ftp.files)
+        with self.assertRaises(release.Refused):
+            quick.arm(self.console(), work, plan, "trial")
+        quick.restore(self.console(), work, plan)
+        self.assertEqual(self.ftp.files, before)
+
+    def test_trial_collects_both_probes_and_restores_just_the_changed_app(self):
+        quick, work, plan = self.trial_fixture()
+        fp = quick.frame_probe
+        path, app = "ux0:/data/me/", "ux0:/app/X/"
+        self.ftp.folders.add(path + "frames")
+        self.ftp.files[path + "flight.tsv"] = b"previous"
+        original = dict(self.ftp.files)
+        for side in ("base", "trial"):
+            quick.arm(self.console(), work, plan, side)
+            marker = quick.marker(plan) if side == "trial" else b""
+            self.ftp.files[path + "boot.log"] = self.ftp.files.get(path + "boot.log", b"") + (
+                b"MEDG00001 boot\n" + marker + b"\nframe probe: ux0:data/me/frames/123.bin\n"
+                b"Flight window Office frames=1800\nFlight window complete\n")
+            self.ftp.files[path + "flight.tsv"] = (
+                b"checkpoint\tframe\tdeaths\tresult\nOffice\t0\t0\trunning\nChase\t1800\t1\twindow\n")
+            frame = list(fp.RECORD.unpack(bytes(fp.RECORD.size)))
+            probe = fp.HEADER.pack(b"MEFP", 3, fp.RECORD.size, 1800, 0, b"Escape_p.vsc", b"Office")
+            for gap in (200000, 200001, 99999):
+                frame[1] = gap
+                probe += fp.RECORD.pack(*frame)
+            frame[1] = 100000
+            self.ftp.files[path + "frames/123.bin"] = probe + fp.RECORD.pack(*frame) * 1797
+            quick.collect(self.console(), work, plan, side)
+            stats = quick.read(work / "runs" / plan["id"] / side / "numbers.json")
+            self.assertAlmostEqual(stats["fps"], 1800e6 / 180200000)
+            self.assertEqual((stats["freezes"], stats["deaths"]), (1, 1))
+        quick.restore(self.console(), work, plan)
+        self.assertEqual([p for p in self.ftp.writes if p.startswith(app)], [app + "eboot.bin"] * 2)
+        self.assertEqual(original, {k: self.ftp.files[k] for k in original})
+        self.assertNotIn(path + "flight.route", self.ftp.files)
+        self.assertEqual(self.ftp.writes[-1], path + "build.receipt")
+
+    def test_trial_refuses_wrong_console_or_changed_program(self):
+        quick, work, plan = self.trial_fixture()
+        path = "ux0:/data/me/build.receipt"
+        receipt = self.ftp.files.pop(path)
+        with self.assertRaises(release.Refused):
+            quick.arm(self.console(), work, plan, "base")
+        self.ftp.files[path] = receipt
+        self.ftp.files["ux0:/data/me/sp/deep/a.amb"] = b"cut short"
+        with self.assertRaisesRegex(release.Refused, "base data differs"):
+            quick.arm(self.console(), work, plan, "base")
+        self.ftp.files["ux0:/data/me/sp/deep/a.amb"] = b"one"
+        (work / "trial/eboot.bin").write_bytes(b"edited")
+        with self.assertRaises(release.Refused):
+            quick.arm(self.console(), work, plan, "base")
+        self.assertFalse(self.ftp.writes)
+
     def test_trial_program_can_never_receive_a_release_receipt(self):
         self.release()
         self.commit("fake SELF ME_TRIAL_ONLY_V1 trial installed=" + "a" * 64)
