@@ -5717,8 +5717,10 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         // him towards the player, who is 150 units further left on the PC.
         {0, 3, 95, 41, 5884.97f, 63359.55f, 1.f, 0}, {0, 4, 126, 1, 6009.82f, 63361.69f, 1.f, 0, 6.f},
         // The second one meets the third on the stairs and passes beside him
-        // without losing a tick (01239730).
-        {1, 4, 186, 1, 6004.10f, 63559.41f, 1.f, 0}};
+        // without losing a tick (01239730). At the contact the PC slips past one
+        // tick before ours: -0.056 against a limit of -0.1 (00D33A7D), where a
+        // rounding of his place is worth 0.08. That puts him 12 units aside.
+        {1, 4, 186, 1, 6004.10f, 63559.41f, 4.f, 0, 12.f}};
     for (const auto& c : pc) {
         const bool there = c.bot < seen.size() && c.change < seen[c.bot].size();
         CHECK(there);
