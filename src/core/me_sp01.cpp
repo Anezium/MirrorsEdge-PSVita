@@ -680,10 +680,29 @@ void tick_bot_legs(World& w, Object* pawn) {
     if (!w.get_bool(pawn, "bUseLegRotation")) write_int(w, pawn, "LegRotation", yaw);
 }
 
+// 012329D0 turns the aim from the weapon towards the focus, at twice the turning
+// speed of the bot. The aim nodes of his body follow it.
+void turn_bot_aim(World& w, Object* bot, Object* pawn, Vec3 to) {
+    auto* body = animtree_runtime(w, w.get_object(pawn, "Mesh"));
+    Vec3 from{};
+    if (!body || !body->bone_transform(names().make("RightWeapon"), 0, &from, nullptr)) return;
+    const float way[3] = {to.x - from.x, to.y - from.y, to.z - from.z};
+    int32_t want[3];
+    vector_to_rot(way, want);
+    const auto rate = w.get_rot(bot, "RotationRate");
+    const float dt = w.get_float(pawn, "ThisTick") * 2.f;
+    const auto turn = [dt](int now, int to, int speed) {
+        const int step = std::abs(int(std::nearbyint(float(speed) * dt)));
+        return (now + std::clamp(int(int16_t(to - now)), -step, step)) & 65535;
+    };
+    const auto aim = w.get_rot(bot, "AimingRotation");
+    w.set_rot(bot, "AimingRotation", {turn(aim.pitch, want[0], rate.pitch), turn(aim.yaw, want[1], rate.yaw),
+                                      turn(aim.roll, 0, rate.roll)});
+}
+
 // ATdAIController's 011E8FE0, which AController::Tick (00B51950) calls last.
 // An aiming bot wants to face its focus, whatever it is standing on; the
-// pawn's rotation physics then turns it. The aim pitch it also computes
-// (AimingRotation) has no reader in this runtime.
+// pawn's rotation physics then turns it.
 void tick_bot_focus(World& w, Object* bot) {
     if (!w.get_object(bot, "Pawn")) return;
     auto* pawn = w.get_object(bot, "myPawn");
@@ -691,11 +710,13 @@ void tick_bot_focus(World& w, Object* bot) {
     auto* focus = w.get_object(bot, "PawnFocus");
     if (!has_focus(w, focus) || !w.get_bool(bot, "bAllowFocus")) {
         w.set_rot(pawn, "DesiredRotation", w.get_rot(pawn, "Rotation"));
-    } else if (w.get_bool(bot, "bAllowFocusRotation") && !w.get_bool(pawn, "bIsUsingRootRotation") &&
-               w.get_byte(w.get_object(pawn, "myAnimationController"), "AimState") == 1) {
+    } else {
         const auto at = w.get_vec(pawn, "Location"), to = focus_location(w, focus);
-        w.set_rot(pawn, "DesiredRotation",
-                  {0, MeBotTurn::yaw_of({to.x - at.x, to.y - at.y, to.z - at.z}) & 65535, 0});
+        if (w.get_bool(bot, "bAllowFocusRotation") && !w.get_bool(pawn, "bIsUsingRootRotation") &&
+            w.get_byte(w.get_object(pawn, "myAnimationController"), "AimState") == 1)
+            w.set_rot(pawn, "DesiredRotation",
+                      {0, MeBotTurn::yaw_of({to.x - at.x, to.y - at.y, to.z - at.z}) & 65535, 0});
+        turn_bot_aim(w, bot, pawn, to);
     }
     w.set_rot(bot, "Rotation", w.get_rot(pawn, "Rotation"));
 }
