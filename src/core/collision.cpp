@@ -1773,10 +1773,9 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
     float enter = 0.0f, leave = 1.0f;       // of the blocked region, in move fractions
     float nearest = -1e30f, nearest_speed = 0.0f, face = 0.0f;
     Vec3 nearest_normal = normal;
-    // The hull test of the PC: when the box is behind every plane, and when it
-    // is out again.
-    float entry = -1e30f, exit = 1e30f;
-    Vec3 entry_normal{}, exit_normal{};
+    // The hull test of the PC: when the box is behind every plane.
+    float entry = -1e30f;
+    Vec3 entry_normal{};
     // Only the front, last limiting and horizontal planes survive
     // clipping. Keep those three instead of writing every edge to a stack array.
     bool limiting = false;
@@ -1795,14 +1794,9 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
             face = clearance;
             front = {n, clearance, speed};
         }
-        if (box_axes && save != &horizontal) {
-            if (speed < 0.f && clearance / -speed > entry) {
-                entry = clearance / -speed;
-                entry_normal = n;
-            } else if (speed > 0.f && clearance / -speed < exit) {
-                exit = clearance / -speed;
-                exit_normal = n;
-            }
+        if (box_axes && save != &horizontal && speed < 0.f && clearance / -speed > entry) {
+            entry = clearance / -speed;
+            entry_normal = n;
         }
         if (clearance > nearest) {
             nearest = clearance;
@@ -1859,9 +1853,6 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
     // towards the nearest boundary by at most one recovery step per sweep.
     if (nearest < -2.0f * kContactSkin) {
         if (nearest_speed >= 0.0f) return false;
-        // FKConvexElem::LineCheck (GOG 0xdd2c84) lets a box out that is past the
-        // middle of the hull and moves to the nearer side.
-        if (box_axes && -entry > exit && dot(motion, exit_normal) > .9f * length(motion)) return false;
         *t = 0.0f;
         *hit_normal = nearest_normal;
         *depth = -nearest;
@@ -1918,6 +1909,96 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
                  ? inside
                  : 0.0f;
     return true;
+}
+
+// The triangles of one convex hull or brush, found from one of them. The cook
+// writes them one hull after the other, so a hull ends when all its edges have
+// two faces.
+struct SolidHull {
+    std::vector<std::array<uint16_t, 3>> faces;
+    uint32_t first = 0, end = 0;  // ordinals
+
+    bool find(const alc3::Triangle* triangles, uint32_t count, uint8_t source, uint32_t ordinal) {
+        std::vector<const alc3::Triangle*> run(count);
+        for (uint32_t i = 0; i < count; ++i)
+            if (triangles[i].source == source && triangles[i].ordinal < count) run[triangles[i].ordinal] = &triangles[i];
+        std::vector<std::array<uint16_t, 2>> open;
+        faces.clear();
+        for (uint32_t i = 0; i < count; ++i) {
+            if (!run[i]) continue;
+            const auto* corner = run[i]->vertex;
+            if (faces.empty()) first = i;
+            faces.push_back({corner[0], corner[1], corner[2]});
+            for (int k = 0; k < 3; ++k) {
+                const std::array<uint16_t, 2> edge{std::min(corner[k], corner[(k + 1) % 3]),
+                                                   std::max(corner[k], corner[(k + 1) % 3])};
+                const auto other = std::find(open.begin(), open.end(), edge);
+                if (other == open.end()) open.push_back(edge);
+                else { *other = open.back(); open.pop_back(); }
+            }
+            if (!open.empty()) continue;
+            end = i + 1;
+            if (ordinal < end) return ordinal >= first;
+            faces.clear();
+        }
+        return false;
+    }
+};
+
+// FKConvexElem::LineCheck (GOG 0xdd2c84..0xdd2f3c): a box that starts inside a
+// hull, past its middle, passes when it moves to the nearer side. The PC
+// decides this once for the hull. One triangle of it cannot tell: it would
+// open while its neighbour still holds the box.
+bool leaves_hull(const SolidHull& hull, const alc3::Instance& in, const Vec3* positions,
+                 const Vec3& start, const Vec3& motion, const Vec3& extent) {
+    std::vector<std::array<Vec3, 3>> faces;
+    faces.reserve(hull.faces.size());
+    for (const auto& f : hull.faces)
+        faces.push_back({sub(in.world(positions[f[0]]), start), sub(in.world(positions[f[1]]), start),
+                         sub(in.world(positions[f[2]]), start)});
+    float enter = -1e30f, leave = 1e30f;
+    Vec3 out{};
+    const auto axis = [&](const Vec3& n, const Vec3* face = nullptr) {
+        float low = 1e30f, high = -1e30f;
+        for (const auto& f : faces)
+            for (const auto& corner : f) {
+                const float at = dot(n, corner);
+                low = std::min(low, at);
+                high = std::max(high, at);
+            }
+        // A brush can be hollow or bent. The PC cuts those into pieces that we do not have.
+        if (face && std::min(high - dot(n, *face), dot(n, *face) - low) > .25f) return false;
+        const float reach = std::fabs(n.x) * extent.x + std::fabs(n.y) * extent.y + std::fabs(n.z) * extent.z;
+        low -= reach;
+        high += reach;
+        // Not deep: an ordinary contact, whatever the rest of the hull says.
+        if (low > -2.f * kContactSkin || high < 2.f * kContactSkin) return false;
+        const float speed = dot(n, motion);
+        if (std::fabs(speed) < 1e-8f) return true;
+        enter = std::max(enter, (speed > 0.f ? low : high) / speed);
+        const float away = (speed > 0.f ? high : low) / speed;
+        if (away < leave) {
+            leave = away;
+            out = speed > 0.f ? n : mul(n, -1.f);
+        }
+        return true;
+    };
+    const Vec3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (const auto& n : axes)
+        if (!axis(n)) return false;
+    for (const auto& f : faces) {
+        const Vec3 n = cross(sub(f[1], f[0]), sub(f[2], f[0]));
+        if (dot(n, n) > 1e-6f && !axis(normalize(n), &f[0])) return false;
+    }
+    for (const auto& f : faces)
+        for (int k = 0; k < 3; ++k) {
+            const Vec3 edge = normalize(sub(f[(k + 1) % 3], f[k]));
+            for (const auto& a : axes) {
+                const Vec3 n = cross(a, edge);
+                if (dot(n, n) >= 1e-4f && !axis(normalize(n))) return false;
+            }
+        }
+    return -enter > leave && dot(motion, out) > .9f * length(motion);
 }
 
 bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, const Vec3& a,
@@ -2365,9 +2446,26 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // exactly. The guard affects traversal only.
         return slab_test(lo, hi, start, slabs, 1.0f, &near) && (collect || near <= best + 4e-6f);
     };
+    // The last hull of the current instance that a deep box was tested against.
+    struct {
+        const alc3::Instance* in = nullptr;
+        uint32_t first = 0, end = 0;
+        bool leaves = false;
+    } solid;
+    auto leaves_solid = [&](const alc3::Instance& in, uint8_t source, uint32_t ordinal) {
+        if (solid.in != &in || ordinal < solid.first || ordinal >= solid.end) {
+            const auto& mesh = view.meshes[in.mesh()];
+            SolidHull hull;
+            const bool found = hull.find(view.triangles + mesh.triangle, mesh.triangles, source, ordinal);
+            solid = {&in, found ? hull.first : ordinal, found ? hull.end : ordinal + 1,
+                     found && leaves_hull(hull, in, view.vertices + mesh.vertex, start, motion, extent)};
+        }
+        return solid.leaves;
+    };
+    // `placed` is the instance of a triangle that belongs to a PC hull.
     auto triangle = [&](const Vec3& a, const Vec3& b, const Vec3& c, uint32_t rank,
-                        uint32_t id, const Group& group, int32_t mesh_triangle = -1, bool box_axes = false,
-                        const Vec3* projected_normal = nullptr) {
+                        uint32_t id, const Group& group, int32_t mesh_triangle = -1,
+                        const alc3::Instance* placed = nullptr, const Vec3* projected_normal = nullptr) {
         Vec3 normal{};
         float time = 0.0f, depth = 0.0f;
         if (point) {
@@ -2386,8 +2484,12 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 const bool found = retail
                     ? retail_sweep_triangle(start, dir, extent, a, b, c, face, &time, &normal)
                     : sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, contact, motion,
-                                     &time, &normal, &depth, box_axes);
+                                     &time, &normal, &depth, placed != nullptr);
                 if (!found) return false;
+                if (placed && contact != SweepContact::Any && (time <= best || collect) &&
+                    dot(face, sub(start, a)) - std::fabs(face.x) * extent.x - std::fabs(face.y) * extent.y -
+                        std::fabs(face.z) * extent.z < -2.f * kContactSkin &&
+                    leaves_solid(*placed, group.source, uint32_t(mesh_triangle))) return false;
             }
             if (!(time >= 0.0f && time < 1.0f)) return false;
         }
@@ -2412,6 +2514,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     };
     auto instance = [&](const alc3::Instance& in, bool bounds_checked = false, size_t slot = 0) {
         if (!bounds_checked && !intersects(in.box)) return false;
+        solid.in = nullptr;  // movers share one storage
         uint32_t eligible = 0;
         for (unsigned source = 1; source < alc3::kSources; ++source) {
             if (in.groups[source] == alc3::kNoGroup) continue;
@@ -2511,13 +2614,13 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 if (cache) {
                     const auto& t = cache->project(in, tri, positions, reverse);
                     if (triangle(t.a, t.b, t.c, rank, in.first_id + tri.ordinal, group,
-                                 int32_t(tri.ordinal), box_axes, &t.normal)) return true;
+                                 int32_t(tri.ordinal), box_axes ? &in : nullptr, &t.normal)) return true;
                 } else {
                     const Vec3 a = in.world(positions[tri.vertex[0]]);
                     const Vec3 b = in.world(positions[tri.vertex[reverse ? 2 : 1]]);
                     const Vec3 c = in.world(positions[tri.vertex[reverse ? 1 : 2]]);
                     if (triangle(a, b, c, rank, in.first_id + tri.ordinal, group,
-                                 int32_t(tri.ordinal), box_axes)) return true;
+                                 int32_t(tri.ordinal), box_axes ? &in : nullptr)) return true;
                 }
             }
             return false;

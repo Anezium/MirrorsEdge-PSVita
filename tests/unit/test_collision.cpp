@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
+#include <sstream>
 
 #include "core/collision_instanced.h"
 #include "hull_reference.h"
@@ -558,55 +560,72 @@ TEST(collision_point_filter_keeps_searching_for_a_blocking_surface) {
 // whole hull like the PC. Ours goes triangle by triangle and must give the same time and the same side.
 // Box-like hulls of eight corners, cooked and loaded like the brushes of a level. Hull i stands at x = 1024 i.
 struct HullLevel {
+    using Meshes = std::vector<std::vector<std::array<Vec3, 3>>>;
     amrtest::TempDir dir{"amr-hull-sweep-XXXXXX"};
     Linker linker;
     CollisionGeometry level;
     std::vector<hull_reference::Hull> hulls;
-    std::vector<std::vector<std::array<Vec3, 3>>> shapes;
+    Meshes shapes;
+    std::vector<Object*> actors;
 
     static hull_reference::V v(const Vec3& p) { return {p.x, p.y, p.z}; }
 
     explicit HullLevel(const std::vector<std::array<Vec3, 8>>& corners) {
         namespace hr = hull_reference;
+        for (const auto& p : corners) {
+            constexpr int quads[6][4] = {{0,2,3,1}, {4,5,7,6}, {0,1,5,4}, {2,6,7,3}, {0,4,6,2}, {1,3,7,5}};
+            auto& shape = shapes.emplace_back();
+            auto& hull = hulls.emplace_back();
+            for (const auto& c : p) hull.points.push_back(v(c));
+            for (const auto& q : quads)
+                for (const auto& t : {std::array<int, 3>{q[0], q[1], q[2]}, std::array<int, 3>{q[0], q[2], q[3]}}) {
+                    shape.push_back({p[t[0]], p[t[1]], p[t[2]]});
+                    hull.faces.push_back(hr::unit(hr::cross(v(p[t[1]]) - v(p[t[0]]), v(p[t[2]]) - v(p[t[0]]))));
+                    for (int k = 0; k < 3; ++k) hull.edges.push_back(hr::unit(v(p[t[(k + 1) % 3]]) - v(p[t[k]])));
+                }
+        }
+        cook(1024.f);
+    }
+    // Shapes that keep their place in the world, each with its own actor.
+    explicit HullLevel(const Meshes& meshes) : shapes(meshes) { cook(0.f); }
+
+    void cook(float apart) {
         const auto source = dir.path + "/Hull.upk", path = dir.path + "/hull.alc";
         const std::vector<uint8_t> key{1,2,3,4,5,6,7,8};
         amrtest::PkgBuilder pkg;
         const int core = pkg.import("Core", "Package", 0, "Core");
         const int object = pkg.import("Core", "Class", core, "Object");
-        pkg.add_export(object, 0, 0, "Volume");
-        pkg.add_export(object, 0, 1, "Component");
+        for (size_t i = 0; i < shapes.size(); ++i) {
+            pkg.add_export(object, 0, 0, "Volume" + std::to_string(i));
+            pkg.add_export(object, 0, int(2 * i + 1), "Component");
+        }
         const auto data = pkg.build();
         std::ofstream(source, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), data.size());
         std::string error;
         linker.add_package(Package::load_file(source, &error));
         CHECK(linker.link());
         auto* package = linker.packages().front().get();
-        auto* actor = linker.resolve(package, 1);
-        auto* component = linker.resolve(package, 2);
         // The PC shape rules follow the version of the package.
         auto& summary = const_cast<PackageSummary&>(package->summary());
         summary.version = 536;
         summary.licensee = 43;
         CollisionGeometry flat;
         alc3::Cook cook;
-        for (size_t i = 0; i < corners.size(); ++i) {
-            const auto& p = corners[i];
-            const float at = i * 1024.f;
-            constexpr int quads[6][4] = {{0,2,3,1}, {4,5,7,6}, {0,1,5,4}, {2,6,7,3}, {0,4,6,2}, {1,3,7,5}};
+        uint32_t first = 0;
+        for (size_t i = 0; i < shapes.size(); ++i) {
+            const float at = i * apart;
+            auto* actor = actors.emplace_back(linker.resolve(package, int(2 * i + 1)));
+            auto* component = linker.resolve(package, int(2 * i + 2));
             std::vector<alc3::LocalTriangle> mesh;
-            auto& shape = shapes.emplace_back();
-            auto& hull = hulls.emplace_back();
-            for (const auto& c : p) hull.points.push_back(v(c));
-            for (const auto& q : quads)
-                for (const auto& t : {std::array<int, 3>{q[0], q[1], q[2]}, std::array<int, 3>{q[0], q[2], q[3]}}) {
-                    mesh.push_back({{p[t[0]], p[t[1]], p[t[2]]}, CollisionSource::Brush});
-                    shape.push_back({p[t[0]], p[t[1]], p[t[2]]});
-                    hull.faces.push_back(hr::unit(hr::cross(v(p[t[1]]) - v(p[t[0]]), v(p[t[2]]) - v(p[t[0]]))));
-                    for (int k = 0; k < 3; ++k) hull.edges.push_back(hr::unit(v(p[t[(k + 1) % 3]]) - v(p[t[k]])));
-                    flat.add_triangle({p[t[0]].x + at, p[t[0]].y, p[t[0]].z}, {p[t[1]].x + at, p[t[1]].y, p[t[1]].z},
-                                      {p[t[2]].x + at, p[t[2]].y, p[t[2]].z}, actor, component, CollisionSource::Brush);
-                }
-            cook.placements.push_back({uint32_t(i * 12), 12, uint32_t(i), {1,0,0, 0,1,0, 0,0,1, at,0,0}, {1,1,1}});
+            for (const auto& t : shapes[i]) {
+                const size_t before = flat.triangle_count();
+                flat.add_triangle({t[0].x + at, t[0].y, t[0].z}, {t[1].x + at, t[1].y, t[1].z},
+                                  {t[2].x + at, t[2].y, t[2].z}, actor, component, CollisionSource::Brush);
+                if (flat.triangle_count() != before) mesh.push_back({{t[0], t[1], t[2]}, CollisionSource::Brush});
+            }
+            if (mesh.empty()) continue;
+            cook.placements.push_back({first, uint32_t(mesh.size()), uint32_t(cook.meshes.size()), {1,0,0, 0,1,0, 0,0,1, at,0,0}, {1,1,1}});
+            first += uint32_t(mesh.size());
             cook.meshes.push_back(std::move(mesh));
         }
         flat.finalize();
@@ -618,6 +637,13 @@ struct HullLevel {
         from.x += hull * 1024.f;
         return level.line_trace(from, {from.x + move.x, from.y + move.y, from.z + move.z}, extent, nullptr, -2.f, true,
                                 SweepContact::Blocking, &move);
+    }
+    SweepHit sweep_world(size_t shape, Vec3 from, Vec3 dir, Vec3 extent, float min_z, bool cull, Vec3 motion) const {
+        const CollisionActorFilter filter = [&](const Object* actor) { return actor == actors[shape]; };
+        LineTraceQuery query;
+        query.filter = &filter;
+        return level.line_trace(from, {from.x + dir.x, from.y + dir.y, from.z + dir.z}, extent, nullptr, min_z, cull,
+                                SweepContact::Blocking, &motion, &query);
     }
 };
 
@@ -744,8 +770,159 @@ TEST(collision_box_leaves_a_closing_door_by_the_nearer_side) {
                     ++held;
                 }
             }
-    // Ours works per triangle: the diagonal of a side can hold her for the tick in which the door passes it.
     std::printf("  %d ways out on the PC, %d closed here\n", out, wrong);
     CHECK(out > 200 && held > 100);
-    CHECK(wrong * 50 < out);
+    CHECK_EQ(wrong, 0);
+}
+
+// The air conditioner beside the first pipes of Jacknife, 79 by 126 by 286. A pull-up runs without collision and leaves the
+// player 21 units deep in its side. She walks on along that side and must come out where the PC lets her.
+TEST(collision_box_walks_out_of_a_hull_it_starts_in) {
+    namespace hr = hull_reference;
+    std::array<Vec3, 8> p;
+    for (int k = 0; k < 8; ++k) p[k] = {k & 1 ? 39.4f : -39.4f, k & 2 ? 63.f : -63.f, k & 4 ? 143.25f : -143.25f};
+    const HullLevel scene({p});
+    const Vec3 extent{30, 30, 90};
+    int out = 0, held = 0;
+    for (float deep = .5f; deep < 45; deep += 1.7f)
+        for (int turn = -20; turn <= 20; turn += 2) {
+            const float yaw = turn * .017453f;
+            Vec3 at{-69.4f + deep, -.6f, -107.f};
+            for (int tick = 0; tick < 30; ++tick) {
+                const Vec3 move{10.76f * std::sin(yaw), -10.76f * std::cos(yaw), 0.f};
+                const auto pc = hr::line_check(scene.hulls[0], HullLevel::v(at),
+                                               HullLevel::v({at.x + move.x, at.y + move.y, at.z}), HullLevel::v(extent));
+                if (pc.kind != hr::Hit::Miss) break;  // she turned to a side that the PC closes
+                const auto hit = scene.sweep(0, at, move, extent);
+                ++out;
+                held += hit.hit;
+                at = {at.x + move.x, at.y + move.y, at.z};
+            }
+        }
+    std::printf("  %d ways out on the PC, %d closed here\n", out, held);
+    CHECK(out > 5000);
+    CHECK_EQ(held, 0);
+}
+
+// Sweeps recorded while the automatic player crosses a level, kept outside the repository: NAME.geo holds the hulls in
+// world space, NAME.rec one row per sweep and hull. ME_SWEEP_RECORDINGS is a list of NAMEs separated by colons.
+// Against the reference of the PC function, no move may end deeper in a hull than it began, and a box that starts deep in
+// a hull may not be held where the PC lets it go.
+TEST(collision_recorded_sweeps_neither_sink_nor_hold) {
+    namespace hr = hull_reference;
+    const char* list = std::getenv("ME_SWEEP_RECORDINGS");
+    if (!list) { std::puts("  SKIP needs ME_SWEEP_RECORDINGS"); return; }
+    struct Row {
+        uint32_t query; int32_t frame, line; uint32_t shape;
+        uint8_t source, contact, cull, spare;
+        Vec3 start, dir, motion, extent; float min_z;
+    };
+    static_assert(sizeof(Row) == 72);
+    const auto v = HullLevel::v;
+    // How deep the box sits in the hull: the shortest way out over all axes, 0 when they are apart.
+    const auto depth = [](const hr::Hull& hull, hr::V at, hr::V half) {
+        float least = 1e30f;
+        const auto axis = [&](hr::V n) {
+            const float size = hr::dot(n, n);
+            if (size < 1e-4f) return;
+            const float reach = std::fabs(n.x) * half.x + std::fabs(n.y) * half.y + std::fabs(n.z) * half.z;
+            float low = 1e30f, high = -1e30f;
+            for (const auto& p : hull.points) { const float d = hr::dot(p - at, n); low = std::min(low, d); high = std::max(high, d); }
+            least = std::min(least, std::min(reach - low, high + reach) / std::sqrt(size));
+        };
+        const hr::V axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        for (const auto& a : axes) axis(a);
+        for (const auto& n : hull.faces) axis(n);
+        for (const auto& e : hull.edges) for (const auto& a : axes) axis(hr::cross(a, e));
+        return std::max(least, 0.f);
+    };
+    std::stringstream names(list);
+    for (std::string base; std::getline(names, base, ':');) {
+        // An element is a closed surface. Its triangles follow each other.
+        struct Shape { std::string name; std::vector<hr::Hull> hulls; };
+        std::vector<Shape> shapes;
+        HullLevel::Meshes meshes;
+        std::ifstream geo(base + ".geo", std::ios::binary), rec(base + ".rec", std::ios::binary);
+        CHECK(geo.good() && rec.good());
+        uint32_t head[3];
+        char name[96];
+        while (geo.read(reinterpret_cast<char*>(head), sizeof head) && geo.read(name, sizeof name)) {
+            auto& shape = shapes.emplace_back();
+            shape.name = name;
+            auto& mesh = meshes.emplace_back(head[2]);
+            geo.read(reinterpret_cast<char*>(mesh.data()), std::streamsize(head[2] * sizeof mesh[0]));
+            std::map<std::pair<std::array<float, 3>, std::array<float, 3>>, int> edges;
+            int open = 0;
+            hr::Hull hull;
+            for (const auto& t : mesh) {
+                for (const auto& p : t) hull.points.push_back(v(p));
+                const auto n = hr::unit(hr::cross(v(t[1]) - v(t[0]), v(t[2]) - v(t[0])));
+                if (hr::dot(n, n) > .5f) hull.faces.push_back(n);
+                for (int k = 0; k < 3; ++k) {
+                    std::array<float, 3> a{t[k].x, t[k].y, t[k].z};
+                    std::array<float, 3> b{t[(k + 1) % 3].x, t[(k + 1) % 3].y, t[(k + 1) % 3].z};
+                    hull.edges.push_back(hr::unit(v(t[(k + 1) % 3]) - v(t[k])));
+                    if (b < a) std::swap(a, b);
+                    open += ++edges[{a, b}] & 1 ? 1 : -1;
+                }
+                if (open) continue;
+                // A bent brush is no hull. The PC cuts it into pieces that the recording does not hold.
+                bool bent = false;
+                for (size_t f = 0; f < hull.faces.size() && !bent; ++f) {
+                    float low = 0, high = 0;
+                    for (const auto& p : hull.points) {
+                        const float d = hr::dot(hull.faces[f], p - hull.points[f * 3]);
+                        low = std::min(low, d);
+                        high = std::max(high, d);
+                    }
+                    bent = std::min(-low, high) > .25f;
+                }
+                if (!bent) shape.hulls.push_back(hull);
+                else shape.hulls.clear();
+                hull = {};
+                edges.clear();
+                if (bent) break;
+            }
+            if (open) shape.hulls.clear();
+        }
+        const HullLevel scene(meshes);
+        int rows = 0, sunk = 0, deep = 0, held = 0, shown = 0;
+        Row row;
+        while (rec.read(reinterpret_cast<char*>(&row), sizeof row)) {
+            if (row.contact != uint8_t(SweepContact::Blocking) || row.shape >= shapes.size() || shapes[row.shape].hulls.empty()) continue;
+            if (hr::dot(v(row.motion), v(row.motion)) < 1e-6f) continue;
+            const auto& shape = shapes[row.shape];
+            const auto from = v(row.start), along = v(row.dir), half = v(row.extent);
+            ++rows;
+            float pc_time = 1.f;
+            bool inside = false;
+            for (const auto& hull : shape.hulls) {
+                const auto pc = hr::line_check(hull, from, from + along, half);
+                if (pc.kind != hr::Hit::Miss) pc_time = std::min(pc_time, pc.time);
+                inside |= pc.kind == hr::Hit::Miss && pc.enter < 0.f && pc.leave > 0.f && pc.enter > -1e30f &&
+                          depth(hull, from, half) > .2f;
+            }
+            const auto hit = scene.sweep_world(row.shape, row.start, row.dir, row.extent, row.min_z, row.cull, row.motion);
+            const float time = hit.hit ? hit.time : 1.f;
+            bool sinks = false;
+            for (const auto& hull : shape.hulls) {
+                const float after = depth(hull, from + along * time, half);
+                if (after < .1f) continue;
+                sinks |= after > depth(hull, from, half) + .02f && after > depth(hull, from + along * pc_time, half) + .02f;
+            }
+            const bool holds = inside && pc_time == 1.f && hit.hit;
+            deep += inside && pc_time == 1.f;
+            sunk += sinks;
+            held += holds;
+            if ((sinks || holds) && shown++ < 8)
+                std::printf("  %s frame %d line %d %s at %.2f %.2f %.2f move %.3f %.3f %.3f time %.4f pc %.4f\n", sinks ? "sinks" : "held",
+                            row.frame, row.line, shape.name.c_str(), row.start.x, row.start.y, row.start.z,
+                            row.motion.x, row.motion.y, row.motion.z, time, pc_time);
+        }
+        std::printf("  %s: %d sweeps, %d end deeper than on the PC, %d of %d ways out closed\n",
+                    base.substr(base.rfind('/') + 1).c_str(), rows, sunk, held, deep);
+        CHECK(rows > 900);
+        CHECK_EQ(sunk, 0);
+        CHECK_EQ(held, 0);
+    }
 }
