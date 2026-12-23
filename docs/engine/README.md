@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 117)
+## Optimisations (`perf`, 119)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -124,6 +124,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Unlink the navigation of a leaving level by class, not by name](perf-unload-navigation.md) | engine | host-proven | A departure spends about a tenth of its time in the navigation: 3.5 of 31.9 ms on the host, over 41 departures of a Flight run. |
 | [Unload a group of levels with one garbage collection](perf-level-unload-batch.md) | engine | host-proven | Leaving a zone freezes the game: at build Q12 the unload actions of Mirror's Edge took 2,707.248 ms, of which 1,835.829 ms were garbage collection (`q12-2a9307c/hardware-report.md`). |
 | [Visit each node of a guard's graph once to bound his waiting pose](perf-pose-reach-walk.md) | engine | host-proven | A footstep ray asks 6.7 guards how far their bodies can reach. |
+| [Write the log on another thread](perf-log-thread.md) | engine | host-proven | Frame 1687 of the Office route spent 6.2 to 7.7 ms in its log lines (trial 8, runs A1 to A3, field `logging`). |
 | [Write the text of a spawn trace only for a reader](perf-factory-trace-text.md) | engine | host-proven | The tick in which a factory creates a policeman of the Office fight ran 15.2 M host instructions. |
 | [Bind navigation fields per search and group walking sweeps](perf-path-fields.md) | engine-in-game-file | vita-measured | One controller can retry a blocked route and walk probe every tick. |
 | [Bind repeated movement and firing reads by class](perf-native-field-reads.md) | engine-in-game-file | host-proven | Walking, velocity integration and bot fire decisions repeatedly resolve the same field names on the same pawn or controller. |
@@ -140,6 +141,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Read the previous route and bot settings once per path search](perf-path-search-inputs.md) | engine-in-game-file | host-proven | An Office guard can evaluate hundreds of links in one search. |
 | [Reject unchanged offscreen prop poses with a conservative sphere](perf-prop-pose-bounds.md) | engine-in-game-file | host-proven | Rooftop evaluated 14,584 prop poses in 970 frames, including static objects outside the camera. |
 | [Reuse guard weapon vertices across output slots](perf-guard-weapons.md) | engine-in-game-file | host-proven | E3 skinned 48,735 NPC and attachment vertices per frame on average. |
+| [Save the profile without stopping the frame](perf-profile-save-thread.md) | engine-in-game-file | host-proven | At each new checkpoint of a chapter, the frame that reached it wrote the profile to the card. |
 | [Tick only the actors that have work, wake the others from the store](perf-awake-actors.md) | engine-in-game-file | host-proven | About 540 actors of a level are not static. |
 | [Tick only the animation nodes that have weight](perf-idle-anim-nodes.md) | engine-in-game-file | host-proven | A tick of an AnimTree went through every node, in the order of the PC. |
 | [Cook ordered audio warm plans for chapter zones](perf-zone-audio.md) | game | host-proven | The short E3 replay had no cold audio reads. |
