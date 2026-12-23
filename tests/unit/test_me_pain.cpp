@@ -457,11 +457,12 @@ void edge(const std::string& data, const std::string& root, bool pt2) {
     CHECK_EQ(hp(pawn), 100);
     if (pt2) {
         auto* diagonal = placed(w, "Edge_Pt2", 10224);
-        // Empty corner of the diagonal brush's enclosing box.
+        // Empty corner of the diagonal brush's enclosing box. The PC tests the box around her cylinder: it
+        // still reaches 8 units into the wire at 90.
         const auto bounds = actor_shape(w, diagonal);
         auto corner = bounds.location;
-        corner.x -= 90;
-        corner.y += 90;
+        corner.x -= 105;
+        corner.y += 105;
         w.set_vec(pawn, "Location", corner);
         CHECK(shapes_overlap(bounds, actor_shape(w, pawn)));
         CHECK(!volume_encompasses(w, diagonal, pawn));
@@ -481,8 +482,9 @@ void edge(const std::string& data, const std::string& root, bool pt2) {
     auto* stumble = apt::property(pawn, "Moves").element(35).object();
     const auto momentum = w.get_vec(stumble, "damageMomentum");
     CHECK_NEAR(momentum.x, 0, .001);
-    CHECK_NEAR(momentum.y, .707107, .001);
-    CHECK_NEAR(momentum.z, -.707107, .001);
+    // The shortest way out is along the side of her box, not along the inclined face (PC 0x00dd2f50).
+    CHECK_NEAR(momentum.y, 1, .001);
+    CHECK_NEAR(momentum.z, 0, .001);
     CHECK(session.active_checkpoint() == checkpoint);
     actor_refresh_destination_touches(w, pawn);
     tick_actor_collision(w, pawn);

@@ -371,6 +371,7 @@ Class* g_volume_class = nullptr;
 Class* g_physics_volume_class = nullptr;
 Class* g_trigger_volume_class = nullptr;
 Class* g_checkpoint_volume_class = nullptr;
+bool g_box_against_hull = false;  // Mirror's Edge: the overlap test of hull_box_overlap
 
 void touching_add(Object* a, Object* b) {
     if (!a || !b || !a->props) return;
@@ -2211,6 +2212,7 @@ void actor_collision_bind(Linker& linker) {
     g_trigger_volume_class = linker.find_class("Engine.TriggerVolume");
     g_checkpoint_volume_class = linker.profile() == GameProfile::MirrorsEdge
         ? linker.find_class("TdGame.TdCheckpointVolume") : nullptr;
+    g_box_against_hull = linker.profile() == GameProfile::MirrorsEdge;
 }
 
 namespace {
@@ -2424,8 +2426,9 @@ bool move_crosses_volume(Object* volume, const ActorShape& bounds, const ActorSh
         if (!shapes_overlap(bounds, swept_shape(body, move.delta))) continue;
         SweepHit hit;
         hit.time = 1.f;
-        // A move that starts inside is a pair of the pass before.
-        if (!brush_hull_overlap(volume, body, false, &move.delta, &hit.time, normal) || !(hit.time > 0.f)) continue;
+        // A miss keeps time 1. A move that starts inside is a pair of the pass before.
+        if (!brush_hull_overlap(volume, body, false, &move.delta, &hit.time, normal) || !(hit.time > 0.f) ||
+            !(hit.time < 1.f)) continue;
         hit.source = CollisionSource::Convex;
         me_trace::component_contact(hit, move.from, vadd(move.from, move.delta), body.half_extent);
         if (hit.time < move.time) return true;
@@ -2643,9 +2646,85 @@ void tick_actor_collision(World& w, Object* pawn) {
         resolve_pawn_zone(w, pawn, now);
 }
 
+// FKConvexElem::PointCheck (PC 0x00dd3390) and the box branch of LineCheck (0x00dd23b5) separate a box from a hull
+// along the axes of the box, the faces of the hull and each edge of the hull crossed with the box axes. The caller has
+// tested the faces. All in the frame of the hull: `rows` are the world axes there, `ray` the move or null.
+// The least depth (0x00dd2f50) or the last side entered (0x00dd1bd0) gives the normal.
+struct HullContact {
+    float enter = 0.f, leave = 1.f, depth = 3.4e38f;
+    Vec3 normal{};
+};
+
+static bool hull_box_overlap(const apt::Value& hull, const Vec3 (&rows)[3], Vec3 extent, Vec3 at, const Vec3* ray,
+                             bool want_normal, HullContact& out) {
+    const auto list = [&](const char* name) {
+        const auto field = hull.field(name);
+        return std::pair{static_cast<const Vec3*>(field.array().data), field.array().num};
+    };
+    const auto dot = [](Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    const auto cross = [](Vec3 a, Vec3 b) {
+        return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    };
+    const auto [vertices, count] = list("VertexData");
+    if (!vertices || count < 1) return true;
+    const auto separated = [&, vertices = vertices, count = count](Vec3 axis) {
+        const float square = dot(axis, axis);
+        if (square < .0001f) return false;  // parallel edges give no axis
+        float low = 3.4e38f, high = -3.4e38f;
+        for (int32_t i = 0; i < count; ++i) {
+            const float d = dot(vertices[i], axis);
+            low = std::min(low, d);
+            high = std::max(high, d);
+        }
+        const float radius = std::fabs(dot(rows[0], axis)) * extent.x + std::fabs(dot(rows[1], axis)) * extent.y +
+                             std::fabs(dot(rows[2], axis)) * extent.z;
+        const float point = dot(at, axis);
+        low -= radius;
+        high += radius;
+        if (!ray) {
+            if (point < low || point > high) return true;
+            if (!want_normal) return false;
+            const float length = detmath::sqrt(square), before = out.depth;
+            // The PC compares both sides with the depth before this axis.
+            if ((point - low) / length < before) {
+                out.depth = (point - low) / length;
+                out.normal = vmul(axis, -1.f / length);
+            }
+            if ((high - point) / length < before) {
+                out.depth = (high - point) / length;
+                out.normal = vmul(axis, 1.f / length);
+            }
+            return false;
+        }
+        const float speed = dot(*ray, axis);
+        if (speed == 0.f) return point < low || point > high;
+        const float first = ((speed > 0.f ? low : high) - point) / speed;
+        const float last = ((speed > 0.f ? high : low) - point) / speed;
+        if (first > out.enter) {
+            out.enter = first;
+            out.normal = vmul(axis, speed > 0.f ? -1.f : 1.f);
+        }
+        out.leave = std::min(out.leave, last);
+        return out.enter > out.leave;
+    };
+    if (separated(cross(rows[1], rows[2])) || separated(cross(rows[2], rows[0])) ||
+        separated(cross(rows[0], rows[1]))) return false;
+    if (!ray && want_normal) {
+        const auto [faces, faces_count] = list("FaceNormalDirections");
+        for (int32_t i = 0; i < faces_count; ++i)
+            if (separated(faces[i])) return false;
+    }
+    const auto [edges, edges_count] = list("EdgeDirections");
+    for (int32_t i = 0; i < edges_count; ++i)
+        for (const auto& row : rows)
+            if (separated(cross(edges[i], row))) return false;
+    return true;
+}
+
 // A trigger brush is a union of convex hulls. The enclosing Model box
-// is only a broad phase. Test each cooked plane against the pawn support
-// extent (a cylinder for Pawns), in the brush actor's local frame.
+// is only a broad phase. Test each cooked plane against the support extent
+// of the body, in the brush actor's local frame. AActor::IsOverlapping
+// (PC 0x00b93a80) passes the box around the cylinder of a pawn.
 static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bool fallback,
                                const Vec3* ray, float* time, Vec3* normal) {
     Object* component = object_prop(volume, CollisionComponent);
@@ -2691,7 +2770,7 @@ static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bo
             const Vec3 n{a * x[0] + b * y[0] + c * z[0], a * x[1] + b * y[1] + c * z[1],
                          a * x[2] + b * y[2] + c * z[2]};
             const auto extent = shape.half_extent;
-            const float support = (shape.kind == ActorShape::Kind::Cylinder
+            const float support = (shape.kind == ActorShape::Kind::Cylinder && !g_box_against_hull
                 ? detmath::sqrt(n.x * n.x + n.y * n.y) * extent.x
                 : std::fabs(n.x) * extent.x + std::fabs(n.y) * extent.y) +
                 std::fabs(n.z) * extent.z;
@@ -2722,6 +2801,29 @@ static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bo
                         face = vmul(n, 1.f / length);
                     }
                 }
+            }
+        }
+        const auto body = shape.half_extent;
+        if (inside && g_box_against_hull && (body.x > 0.f || body.y > 0.f || body.z > 0.f)) {
+            const Vec3 by{scale * axis_scale.x, scale * axis_scale.y, scale * axis_scale.z};
+            const auto local = [&](Vec3 v) {
+                return Vec3{(v.x * x[0] + v.y * x[1] + v.z * x[2]) / by.x, (v.x * y[0] + v.y * y[1] + v.z * y[2]) / by.y,
+                            (v.x * z[0] + v.y * z[1] + v.z * z[2]) / by.z};
+            };
+            const Vec3 rows[3] = {local({1, 0, 0}), local({0, 1, 0}), local({0, 0, 1})};
+            HullContact contact;
+            contact.enter = enter;
+            contact.leave = leave;
+            const Vec3 delta = ray ? local(*ray) : Vec3{};
+            inside = hull_box_overlap(hulls.element(h), rows, body, local(offset), ray ? &delta : nullptr,
+                                      normal != nullptr, contact);
+            if (inside && (ray ? contact.enter > enter : normal != nullptr)) {
+                enter = contact.enter;
+                const Vec3 n{contact.normal.x / by.x, contact.normal.y / by.y, contact.normal.z / by.z};
+                entry = {n.x * x[0] + n.y * y[0] + n.z * z[0], n.x * x[1] + n.y * y[1] + n.z * z[1],
+                         n.x * x[2] + n.y * y[2] + n.z * z[2]};
+                const float length = detmath::sqrt(entry.x * entry.x + entry.y * entry.y + entry.z * entry.z);
+                if (length > kTiny) face = vmul(entry, 1.f / length);
             }
         }
         if (inside && normal && have_depth) *normal = face;
