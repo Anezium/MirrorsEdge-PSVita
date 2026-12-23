@@ -317,3 +317,11 @@ physics. It needs an Apple Silicon host. The touch index then runs as on the con
 `ME_ROUTE_COST_STACKS=FROM:TO` adds the callers of each collision query between two frames and
 `ME_ROUTE_COST_SAMPLES=FROM:TO` a sampling profile of the tick. Build with `-gline-tables-only` to read the
 profile per source line (`lines`). The hooks in `perf.h` do not exist in the console build.
+
+`ME_ROUTE_COST_OVER=N` keeps only the callers of the ticks whose collision costs at least N instructions, to see what
+fills the slow ticks. The number of ticks kept goes to the error output.
+
+`cmake -DME_CACHE_MODEL=ON` builds a player that sends every load and store through a model of the console's data cache:
+32 KB L1, 2 MB L2 (`ME_CACHE_L2_KB` for a smaller share), 32-byte lines. `ME_ROUTE_COST_CACHE=FROM:TO` counts between two
+frames and `route_cost.py cache` prints the misses per source line, collision apart from the rest. The model runs the
+host's code, with 64-bit pointers, no prefetch and one core. Use it to compare two layouts, not to predict a time.
