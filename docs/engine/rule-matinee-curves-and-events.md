@@ -67,6 +67,18 @@ A base that has not moved since the start gives the same bits as before.
 This covers position for a walking pawn. View rotation, script callbacks
 for base rotation and rollback after encroachment still need separate checks.
 
+**A restart stops the Matinees that play**
+
+`SeqAct_Interp.Reset` rewinds the action and, when it is active, sets the impulse of its third input, `Stop`. The
+next update of the original reads the inputs in this order: Play, Reverse, Stop (`UpdateOp` 0x00E522E0, Stop at
+0x00E5232A), and clears them all. Here nothing read the impulse. A restart during the cutscene of the Office played it
+again from the start: after 0.43 s its event `AttachPlayer` put the player on a rig, 148 units away in a wall of the
+first lift. A locked player rose through the ceiling of the shaft. A carried player is swept, as on the PC: the ceiling
+stopped him at z 11941 and he fell.
+- The action now stops with its next update and ends with the one after it. Its actors stay at the start pose.
+- An action that ends at its start fires `Aborted` (0x00E44F80).
+- A Play or Reverse of the same frame wins over the Stop.
+
 ## Why it is safe
 Exact limits replaced a small tolerance that fired a key early and then again.
 
@@ -93,6 +105,9 @@ restarts from the menu 80 ticks after the checkpoint, before the next one: witho
 without him and he falls for ever, also at 50 and 110 ticks. `me_sp01_kismet_ai_flight_lift` checks that a locked
 player stays within 0.02 units of his place in the cabin. That a death there has this end on the PC is read in the
 code and the script, not played.
+
+`me_flight_first_lift_starts_again_after_a_*`: six cases for the first lift, restart and death, standing and walking, and
+two during the cutscene. In those two he fell from z 11941 before; now he arrives above z 12370 and walks out.
 
 Curve evaluator in the recompiled Xbox code of Alice (sub_82300E08). Unit tests in `tests/unit/test_matinee.cpp`.
 Reverse after completion: the lift door of Flight closes on the PC at x 8397.5, 8422.5, 8445.4

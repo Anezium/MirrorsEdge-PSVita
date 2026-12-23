@@ -4191,6 +4191,56 @@ TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) { lift_s
 // The menu, with the lift on its way up and the next checkpoint not reached.
 TEST(me_flight_lift_carries_the_player_after_a_restart_on_its_way_up) { lift_starts_again(80, false); }
 
+// The first lift takes the player up again from the Office checkpoint. Kate's cutscene starts in front of
+// it. When it goes on after a restart, one of its events puts the player on a rig, in a wall of the lift.
+static void first_lift_starts_again(bool cutscene, bool death, bool walk) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    FlightLift lift{session};
+    const auto playing = [&] {
+        for (auto* seq : lift.w.kismet()->sequences())
+            for (auto* op : lift.w.kismet()->sequence_objects(seq))
+                if (op && op->path().rfind("Escape_Off_CS.", 0) == 0 && op->cls->path() == "Engine.SeqAct_Interp" &&
+                    lift.w.get_bool(op, "bActive")) return true;
+        return false;
+    };
+    lift.ticks(240);
+    if (cutscene) {  // walk through its trigger, in front of the lift
+        lift.put({6010, 5700, 12381}, 32768);
+        lift.ticks(330, 0, true);
+    } else {
+        lift.put({5698, 5690, 12381}, 32768);
+        lift.ticks(60);
+    }
+    CHECK(session.story().active_checkpoint() == "Office");
+    CHECK_EQ(playing(), cutscene);
+    auto* victim = lift.pawn();
+    if (death) CHECK(lift.w.event(victim, "Suicide"));
+    else CHECK(session.story().reload_last_checkpoint());
+    float lowest = 1e9f, highest = 0;
+    for (int i = 0; i < 400; ++i) {
+        lift.ticks(1, 0, walk);
+        if (!lift.pawn() || lift.pawn() == victim) continue;
+        const Vec3 at = lift.w.get_vec(lift.pawn(), "Location");
+        if (i % 50 == 0) std::printf("    %d: %.1f %.1f %.1f move %d\n", i, double(at.x), double(at.y), double(at.z), lift.move());
+        lowest = std::min(lowest, at.z);
+        highest = std::max(highest, at.z);
+    }
+    CHECK(lowest > 10690.f);
+    CHECK(highest > 12370.f);
+    lift.ticks(60, 0, true);
+    CHECK(lift.w.get_vec(lift.pawn(), "Location").x < 5900.f);
+}
+
+TEST(me_flight_first_lift_starts_again_after_a_restart) { first_lift_starts_again(false, false, false); }
+TEST(me_flight_first_lift_starts_again_after_a_restart_walking) { first_lift_starts_again(false, false, true); }
+TEST(me_flight_first_lift_starts_again_after_a_death) { first_lift_starts_again(false, true, false); }
+TEST(me_flight_first_lift_starts_again_after_a_death_walking) { first_lift_starts_again(false, true, true); }
+TEST(me_flight_first_lift_starts_again_after_a_restart_in_a_cutscene) { first_lift_starts_again(true, false, false); }
+TEST(me_flight_first_lift_starts_again_after_a_death_in_a_cutscene_walking) { first_lift_starts_again(true, true, true); }
+
 namespace {
 
 Object* office_actor(World& w) {

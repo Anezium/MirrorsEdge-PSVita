@@ -1392,6 +1392,9 @@ bool Kismet::activate_input(Object* op, int input_index) {
             kset_bool(op, KbActive, false);
             return true;
         }
+        // One update of the PC reads Play and Reverse before Stop (0x00e522e0)
+        // and clears them all: a restart of this frame wins over a Reset.
+        if (uint8_t* halt = input_link(op, 2); halt && input_index <= 2) bool_put(n_.il_impulse, halt, false);
         LockedFloor floor(world_);
         matinee_->activate(op, input_index);
         floor.carry();
@@ -3532,6 +3535,14 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     case KindInterp: {
         if (!matinee_) {
             *finished = true;
+            break;
+        }
+        // SeqAct_Interp.Reset rewinds an active Matinee and sets the impulse of
+        // its Stop input. Without it a cutscene goes on after a restart.
+        if (uint8_t* halt = input_link(op, 2); halt && lk_.profile() == GameProfile::MirrorsEdge &&
+            bool_at(n_.il_impulse, halt)) {
+            bool_put(n_.il_impulse, halt, false);
+            matinee_->halt(op);
             break;
         }
         bool done;

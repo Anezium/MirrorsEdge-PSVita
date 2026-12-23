@@ -1281,6 +1281,7 @@ void Matinee::activate(Object* op, int input) {
     if (!play.initialized) init_play(op, &play);
     const int in = input < 0 ? 0 : input;
     const char* what = "play";
+    play.halted = false;
     // A replay after completion re-saves the pose the tracks start from. The
     // actor stands where the action left it, so the key at that position is
     // the reference of a relative movement, whichever way it now plays.
@@ -1491,7 +1492,12 @@ bool Matinee::update(Object* op, float dt) {
     }
     Play& p = it->second;
     if (!p.data) return true;
-    if (!p.playing) return true;
+    if (!p.playing) {
+        // DeActivated (0x00e44f80): an action that ends at its start gives Aborted.
+        if (p.halted && p.position < 1e-4f) fire_output(&p, 1);
+        p.halted = false;
+        return true;
+    }
     if (p.paused) return false;
     if (p.length <= 0.f) {
         if (p.looping) {
@@ -1574,6 +1580,15 @@ void Matinee::stop_input(Object* op) {
     auto it = plays_.find(op);
     if (it == plays_.end()) return;
     stop_play(&it->second, true);
+}
+
+// The Stop that a script sets on the input link (0x00e5232a). The action ends
+// with its next update, and its actors stay where the rewind put them.
+void Matinee::halt(Object* op) {
+    auto it = plays_.find(op);
+    if (it == plays_.end() || !it->second.playing) return;
+    stop_play(&it->second, false);
+    it->second.halted = true;
 }
 
 void Matinee::stop_play(Play* play, bool restore) {

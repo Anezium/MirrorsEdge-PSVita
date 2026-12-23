@@ -54,6 +54,7 @@ public:
     bool skippable_cutscenes(bool skip, bool* seeked = nullptr);
     void set_position(Object* op, float position, bool jump);
     void stop_input(Object* op);
+    void halt(Object* op);
     void add_player_to_director_tracks(Object* op, Object* pc);
 
     // A missing InterpData drops the action; the caller logs and completes it.
@@ -220,6 +221,7 @@ private:
         bool looping = false;
         bool initialized = false;
         bool finished = false;
+        bool halted = false;  // stopped by script, ends with the next update
         // Include the initial event position once when playback first advances.
         bool include_initial_position = false;
         std::vector<GroupInst> groups;
