@@ -1354,6 +1354,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     bool player_dispatched = false;
     auto dispatch_player = [&] {
         player_dispatched = true;
+        perf::RootZone<perf::RootPlayer> root;
         perf::Zone z(perf::kPlayer);
 #ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::Player);
@@ -1419,6 +1420,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // This cache binds class roles only. Flags and liveness are still
         // checked at their original callback boundaries on the actor snapshot.
         const uint16_t roles = tick_class_roles(a->cls);
+        perf::RootZone<perf::RootPawn> pawn_root(roles & (TickPawn | TickTdAI));
         const bool kynapse = roles & TickKynapse;
         if (kynapse && get_bool(a, "bPauseTick")) continue;
         if (iterating_me_actors_ && (roles & (TickPawn | TickTdAI)) &&
@@ -1439,7 +1441,10 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 perf::RootZone<perf::RootFight> root;
                 weapon_melee_tick(*this, a, dt);
             }
-            if (roles & TickTdAIManager) me_tick_ai_manager(*this, a, dt);
+            if (roles & TickTdAIManager) {
+                perf::RootZone<perf::RootManager> root;
+                me_tick_ai_manager(*this, a, dt);
+            }
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty) {
@@ -1472,6 +1477,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 // TickAuthoritative 00B5641E..643C skips +1E4 for None
                 // and simulated proxies. TickSpecial still runs below.
                 if (get_byte(a, "Physics")==0 || get_byte(a, "Role")==2) return;
+                perf::RootZone<perf::RootMove> root;
                 if (local_player_ && get_object(local_player_->controller(), "Pawn") == a)
                     me_tick_player_move(*this, a, dt);
                 else
@@ -1491,6 +1497,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         if (!iterating_me_actors_) pawn_physics(dt);
         if (!is_live(a)) continue;
         try {
+            perf::RootZone<perf::RootState> root(roles & (TickPawn | TickTdAI));
             perf::Zone z(perf::kState);
 #ifndef __vita__
             script_profile::Origin profile_origin(script_profile::Phase::State, this, a);
@@ -1502,6 +1509,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         }
         if (!is_live(a)) continue;
         {
+            perf::RootZone<perf::RootState> root(roles & (TickPawn | TickTdAI));
             perf::Zone z(perf::kTimers);
             update_timers(a, dt);
         }
@@ -1509,8 +1517,12 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // AController runs sight notifications after TickAuthoritative.
         // State code and timers above see the previous sight result.
         if (roles & TickTdAI) {
-            me_tick_bot_sight(*this, a);
+            {
+                perf::RootZone<perf::RootSight> root;
+                me_tick_bot_sight(*this, a);
+            }
             if (!is_live(a)) continue;
+            perf::RootZone<perf::RootFocus> root;
             sp01::tick_bot_focus(*this, a);
         }
         if (roles & TickPilot) me_tick_pilot_sight(*this, a);
@@ -1530,8 +1542,10 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         const int steps = falls ? std::clamp(int(std::ceil(dt / me_fall_step - .01f)), 1, 4) : 1;
         for (int step = 0; step < steps && is_live(a); ++step) {
             if (iterating_me_actors_) pawn_physics(dt / steps);
-            if ((roles & TickPawn) && iterating_me_actors_ && is_live(a))
+            if ((roles & TickPawn) && iterating_me_actors_ && is_live(a)) {
+                perf::RootZone<perf::RootSpecial> root;
                 me_tick_pawn_special(*this, a, dt / steps);
+            }
         }
         if ((roles & TickHelicopter) && is_live(a)) me_tick_helicopter(*this, a, dt);
         if ((roles & TickAnchor) && is_live(a)) me_tick_dynamic_anchor(*this, a);
@@ -1570,6 +1584,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     // the same completed pose the renderer will use, including a slot change
     // made by this frame's PlayerTick.
     if (local_player_ && vm_.me_state) {
+        perf::RootZone<perf::RootPlayer> root;
         perf::Zone z(perf::kPlayer);
 #ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::Player);

@@ -19,11 +19,16 @@ import sys
 HEADER = struct.Struct("<4sIIII64s44s")
 V1 = struct.Struct("<Q16I3fI2HI")
 V2 = struct.Struct("<Q16I3fI2HI8I")
-RECORD = struct.Struct("<Q16I3fI2HI18I")
+V3 = struct.Struct("<Q16I3fI2HI18I")
+RECORD, VERSION = struct.Struct("<Q16I3fI2HI18I24H"), 4
 TIMERS = "path walk destination factory mesh music view bound full lane_wait".split()
 SNAPSHOT = "bindings player guards props weapons hud logging".split()
 FIELDS = ("start interval tick join snapshot world anim script collision kismet audio skin prepare wait draw "
           "gpu_vertex gpu_fragment x y z triangles draws flags frame").split() + SNAPSHOT + ["skinned_vertices"] + TIMERS
+# perf::RootPhase, each without the phases inside it. own_world: actors that are no pawns.
+OWN = ["own_" + name for name in ("world script audio anim collision kismet particle ui fight streaming pawn move "
+                                  "special sight focus aim state player manager pose").split()]
+FIELDS += OWN
 PAUSED, REPLAY, BOUND_MISS = 1, 2, 4
 BODY_SHIFT = 8
 STAGES = "tick world anim script collision kismet audio join snapshot skin prepare wait draw gpu_vertex gpu_fragment".split()
@@ -41,13 +46,17 @@ def read(path):
         if len(data) - at < HEADER.size:
             raise ValueError(f"{path}: truncated header at {at}")
         magic, version, size, count, lost, scene, checkpoint = HEADER.unpack_from(data, at)
-        layout = {1: V1, 2: V2, 3: RECORD}.get(version)
+        layout = {1: V1, 2: V2, 3: V3, 4: RECORD}.get(version)
         if magic != b"MEFP" or not layout or size != layout.size:
             raise ValueError(f"{path}: unsupported frame record v{version} size {size} at {at}")
         at += HEADER.size
         if len(data) - at < count * size:
             raise ValueError(f"{path}: truncated records at {at}")
         rows = [dict(zip(FIELDS, r)) for r in layout.iter_unpack(data[at:at + count * size])]
+        for r in rows:
+            for name in OWN:
+                if name in r:
+                    r[name] *= 2
         at += count * size
         chunks.append(dict(scene=scene.split(b"\0")[0].decode(), checkpoint=checkpoint.split(b"\0")[0].decode(),
                            lost=lost, rows=rows))
@@ -125,6 +134,7 @@ def summary(rows):
         values = [r[name] for r in rows if name in r]
         if values:
             out["stages"][name] = statistics.fmean(values) / 1000
+    out["own"] = {n[4:]: statistics.fmean(r[n] for r in rows) / 1000 for n in OWN if all(n in r for r in rows)}
     return out
 
 
@@ -154,6 +164,9 @@ def main():
             print(f"{path} {scene} {checkpoint}: {s['frames']} frames {s['fps']:.2f} FPS, late {s['late']:.1f} %, "
                   f"ms p50 {s['p50']:.1f} p95 {s['p95']:.1f} p99 {s['p99']:.1f} max {s['max']:.1f}")
             print("   mean ms " + " ".join(f"{k} {v:.2f}" for k, v in s["stages"].items()))
+            if s["own"]:
+                print("   own ms " + " ".join(f"{k} {v:.2f}" for k, v in sorted(s["own"].items(), key=lambda x: -x[1])
+                                              if v >= .005) + f" (tick {s['stages']['tick']:.2f})")
             probes = [r for r in rows if "bound" in r]
             if probes:
                 print(f"   sync_bound misses {sum(bool(r['flags'] & BOUND_MISS) for r in probes)}")

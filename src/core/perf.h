@@ -16,6 +16,7 @@
 #include <ctime>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace amr {
@@ -135,10 +136,18 @@ inline uint64_t exclusive_now() {
 // into the same phase shares its outer timer (e.g. VM -> native -> VM).
 enum RootPhase {
     RootWorld, RootScript, RootAudio, RootAnimTree, RootCollision, RootKismet,
-    RootParticle, RootUi, RootFight, RootStreaming, RootCount
+    RootParticle, RootUi, RootFight, RootStreaming,
+    // Native parts of the pawns and their controllers. RootPawn is what is left
+    // of their tick, RootWorld what is left of all the other actors.
+    RootPawn, RootMove, RootSpecial, RootSight, RootFocus, RootAim, RootState, RootPlayer, RootManager,
+    RootPose,  // reading clips and blending bones, whoever asks
+    RootCount
 };
 struct RootTick {
     uint64_t ns[RootCount]{};
+    // Without the zones opened inside: these add up to the outermost zones.
+    uint64_t own[RootCount]{};
+    uint64_t* inner = nullptr;  // where the open zone adds up the ones inside it
     unsigned calls[RootCount]{};
     unsigned active = 0;
 };
@@ -164,7 +173,8 @@ template<RootPhase Phase>
 class RootZone {
     static constexpr unsigned mask = 1u << Phase;
     RootTick* sample_ = nullptr;
-    uint64_t start_ = 0;
+    uint64_t start_ = 0, inner_ = 0;
+    uint64_t* outer_ = nullptr;
     static uint64_t now() {
 #ifndef __vita__
         if (Phase != RootStreaming && root_clock) return root_clock();
@@ -173,18 +183,23 @@ class RootZone {
     }
 
 public:
-    RootZone() {
+    explicit RootZone(bool when = true) {
+        if (!when) return;
         if (Phase != RootStreaming && !phase_timers) return;
         auto* sample = root_tick;
         if (!sample || (sample->active & mask)) return;
         sample_ = sample;
         sample_->active |= mask;
+        outer_ = std::exchange(sample_->inner, &inner_);
         start_ = now();
     }
     ~RootZone() {
         if (!sample_) return;
         const uint64_t cost = now() - start_;
         sample_->ns[Phase] += cost;
+        sample_->own[Phase] += cost - inner_;
+        if (outer_) *outer_ += cost;
+        sample_->inner = outer_;
         ++sample_->calls[Phase];
         sample_->active &= ~mask;
 #ifndef __vita__

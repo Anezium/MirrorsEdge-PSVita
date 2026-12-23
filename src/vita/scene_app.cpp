@@ -820,6 +820,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 cost->collision = us(perf::RootCollision);
                 cost->kismet = us(perf::RootKismet);
                 cost->audio = us(perf::RootAudio);
+                for (int p = 0; p < perf::RootCount; ++p)
+                    cost->own[p] = uint16_t(std::min<uint64_t>((phases.own[p] - previous_phases.own[p]) / 2000, 65535));
             }
             const auto view_start = cost ? now_us() : 0;
             if (!live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved,

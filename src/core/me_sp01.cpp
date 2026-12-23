@@ -683,6 +683,7 @@ void tick_bot_legs(World& w, Object* pawn) {
 // 012329D0 turns the aim from the weapon towards the focus, at twice the turning
 // speed of the bot. The aim nodes of his body follow it.
 void turn_bot_aim(World& w, Object* bot, Object* pawn, Vec3 to) {
+    perf::RootZone<perf::RootAim> root;
     auto* body = animtree_runtime(w, w.get_object(pawn, "Mesh"));
     Vec3 from{};
     if (!body || !body->bone_transform(names().make("RightWeapon"), 0, &from, nullptr)) return;

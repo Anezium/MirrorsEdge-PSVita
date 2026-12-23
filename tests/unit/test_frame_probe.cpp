@@ -69,7 +69,7 @@ std::vector<Chunk> read(const std::string& path) {
         if (b.size() - at < 128 || b.compare(at, 4, "MEFP")) throw std::runtime_error("bad chunk");
         uint32_t h[4];
         std::memcpy(h, b.data() + at + 4, sizeof h);
-        CHECK_EQ(h[0], 3u);
+        CHECK_EQ(h[0], 4u);
         CHECK_EQ(h[1], uint32_t(sizeof(FrameRecord)));
         Chunk c{h[2], h[3], b.data() + at + 20, b.data() + at + 84, {}};
         c.frames.resize(c.records);
@@ -125,6 +125,28 @@ TEST(frame_probe_off_records_nothing) {
     FrameProbe probe;
     CHECK(!probe.begin() && !probe.at(0) && probe.count() == 0);
     CHECK(probe.write("/nonexistent/frames.bin", "a", "", 1));
+}
+
+TEST(frame_probe_phases_without_their_inner_ones_add_up) {
+    using namespace amr::perf;
+    RootTick row{};
+    {
+        RootTickScope scope(&row);
+        RootZone<RootWorld> world;
+        {
+            RootZone<RootPawn> pawn;
+            RootZone<RootMove> skipped(false);
+            RootZone<RootScript> script;
+            RootZone<RootCollision> collision;
+            RootZone<RootScript> again;  // the time stays with the zone that is open
+        }
+        RootZone<RootAnimTree> anim;
+    }
+    uint64_t sum = 0;
+    for (int p = 0; p < RootCount; ++p) sum += row.own[p];
+    CHECK_EQ(sum, row.ns[RootWorld]);
+    CHECK(row.own[RootScript] == row.ns[RootScript] - row.ns[RootCollision]);
+    CHECK(!row.inner && !row.active && !row.calls[RootMove] && row.calls[RootScript] == 1);
 }
 
 TEST(frame_probe_timers_unwind) {

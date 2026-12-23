@@ -243,7 +243,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.ftp.files[path + "flight.tsv"] = (
             b"checkpoint\tframe\tdeaths\tresult\nOffice\t0\t0\trunning\nChase\t1800\t1\twindow\n")
         frame = list(fp.RECORD.unpack(bytes(fp.RECORD.size)))
-        probe = fp.HEADER.pack(b"MEFP", 3, fp.RECORD.size, 1800, 0, b"Escape_p.vsc", b"Office")
+        probe = fp.HEADER.pack(b"MEFP", fp.VERSION, fp.RECORD.size, 1800, 0, b"Escape_p.vsc", b"Office")
         for gap in (200000, 200001, 99999):
             frame[1] = gap
             probe += fp.RECORD.pack(*frame)

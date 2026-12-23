@@ -3,6 +3,7 @@
 // Animation tree runtime (animtree.h): component tree instances, node ticking,
 // blending and pose evaluation for the game's own AnimTree classes.
 #include "animtree.h"
+#include "perf.h"
 #include "activation_timing.h"
 #include "audio_runtime.h"
 #include "me_matinee.h"
@@ -4442,6 +4443,7 @@ bool compose_component_bones(const AnimTreeRuntime::Impl* im, std::vector<BoneXf
 }
 
 void build_pose(AnimTreeRuntime::Impl* im) {
+    perf::RootZone<perf::RootPose> root;
     {
         AsAsked inputs(im);
         build_pose_now(im);
@@ -4482,6 +4484,7 @@ bool pending_component_bone(AnimTreeRuntime::Impl* im, size_t index, BoneXform* 
         im->local_pose.size() == mesh.bones.size() || frame_observer()) return false;
     const auto* me = im->world->vm().me_state;
     if (me && me->matinee_cast && me->matinee_cast->player_track(im->component)) return false;
+    perf::RootZone<perf::RootPose> root;
     PoseScratch scratch;
     std::swap(scratch, im->pose_scratch);
     scratch.used = 0;
