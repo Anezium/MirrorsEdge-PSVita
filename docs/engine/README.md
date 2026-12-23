@@ -24,12 +24,13 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 73)
+## Optimisations (`perf`, 74)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A level that returns is not read twice to prove it did not change](perf-respawn-source-dates.md) | engine | host-proven | After a death the console stood still for 25.4 s, and for 20.3 s after the next one. |
 | [Append whole object names before folding path keys](perf-bulk-path-folding.md) | engine | host-proven | Path construction accounted for most export registration instructions on a streamed arrival. |
+| [Ask only the leaving level what its code still needs](perf-departure-code-check.md) | engine | host-proven | A level with code stops the console for up to 658 ms when it leaves. |
 | [Bind Kismet fields once and scan outputs only after a write](perf-kismet-output-scan.md) | engine | host-proven | Kismet has almost nothing to do on most ticks, yet it was the largest user of name lookups: 2,906,177 calls of `find_prop` out of 3,402,517 over 900 ticks of Alice L1, 2,093,772 of them in Matinee (`docs/TICK_COST.md`). |
 | [Bind particle fields once and never create names while looking up](perf-particle-bindings.md) | engine | host-proven | The particle clock runs for each component on each tick, and spent its time searching fields by name and sorting. |
 | [Build the scenery list on the second skinning lane](perf-scenery-list-lane.md) | engine | host-proven | After the skin, the render thread chose the visible scenery clusters alone: 6 to 10 ms per frame in E3 (median, 22 December, no switch). |
