@@ -91,17 +91,17 @@ struct Report {
         was_dead = v.dead;
         return changed || done || !(frame % (60*hz));
     }
-    bool failed(const Player& p) const {
-        return !p.done() || !p.failure.empty() || order || reached != expected.size() ||
+    bool failed(const Player& p, bool timed = false) const {
+        return (timed ? reached == 0 : (!p.done() || reached != expected.size())) || !p.failure.empty() || order ||
                scripts > 0 || natives > 0 || actions > 0 || streaming > 0 || missing_draws > 0 || actors <= 0 ||
                p.max_stale >= hz*5 || memory <= 0 || p.deaths != p.planned;
     }
-    void row(const View& v, const Player& p, bool end) {
+    void row(const View& v, const Player& p, bool end, bool timed = false) {
         std::fprintf(out,"%d\t%d\t%d\t%s\t%d\t%.1f\t%.1f\t%.1f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%u\t%u\t%d\t%lld\t%d\t%d\t%lld\t%lld\t%lld\t%d\t%d\t%s\n",
             frame,hz,zone,v.checkpoint.c_str(),p.line(),v.x,v.y,v.z,v.move,order,scripts,natives,actions,
             streaming,actors,enemies,unsigned(doors.size()),unsigned(lifts.size()),unsigned(moved.size()),
             int(1000LL*p.max_stale/hz),memory,p.deaths,p.planned,cdram,heap,gap,handled_actions,missing_draws,
-            !end ? "running" : failed(p) ? "fail" : "pass");
+            !end ? "running" : failed(p,timed) ? "fail" : timed ? "window" : "pass");
         std::fflush(out);
     }
 };

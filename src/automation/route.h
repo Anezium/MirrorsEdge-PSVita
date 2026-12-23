@@ -42,7 +42,15 @@ inline std::string absent_after_resume(const std::vector<Step>& steps, const std
     return "";
 }
 
-inline std::vector<Step> read(std::istream& file) {
+// Optional QA prefix. Older players reject the directive instead of silently
+// measuring a full chapter. Keep the whole route for resume and death handling.
+struct Window {
+    std::string start;
+    int frames = 0;
+};
+
+inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
+    if (window) *window = {};
     std::vector<Step> steps;
     std::string line;
     int n = 0;
@@ -51,6 +59,14 @@ inline std::vector<Step> read(std::istream& file) {
         s.line = ++n;
         std::istringstream row(line.substr(0, line.find('#')));
         if (!(row >> s.op)) continue;
+        if (window && s.op == "window" && steps.empty() && !window->frames) {
+            int seconds;
+            std::string extra;
+            if (!(row >> window->start >> seconds) || seconds < 1 || seconds > 3600 || row >> extra)
+                throw std::runtime_error("invalid route window");
+            window->frames = 30 * seconds;
+            continue;
+        }
         bool valid = true;
         if (s.op == "wait" || s.op == "use" || s.op == "attack") row >> s.seconds;
         else if (s.op == "check") {
@@ -89,6 +105,9 @@ inline std::vector<Step> read(std::istream& file) {
     }
     if (steps.empty() || steps.front().op != "check" || steps.back().op != "check" || file.bad())
         throw std::runtime_error("route must begin and end at a checkpoint");
+    if (window && window->frames && std::none_of(steps.begin(), steps.end(), [&](const Step& s) {
+            return s.op == "check" && s.name == window->start;
+        })) throw std::runtime_error("unknown route checkpoint");
     return steps;
 }
 

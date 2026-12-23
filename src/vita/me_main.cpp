@@ -397,7 +397,22 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                            has_chapter(chapters, following);
     boot.continue_to_next = continues;
     const bool checkpoint_replay = replay && !replay->checkpoint().empty();
-    const auto checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
+    auto checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
+#ifdef ME_AUTO_PLAYER
+    route::Window window;
+    std::vector<route::Step> path;
+    if (route_boot) {
+        std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
+        path = route::read(input, &window);
+        if (path.front().name != spec.default_checkpoint) throw std::runtime_error("invalid route start");
+        if (window.frames) {
+            checkpoint = window.start;
+            if (!spec.checkpoint(checkpoint)) throw std::runtime_error("unknown story checkpoint");
+            resume = checkpoint != spec.default_checkpoint;
+            report(file, "Flight window " + checkpoint + " frames=" + std::to_string(window.frames));
+        }
+    }
+#endif
     if (checkpoint_replay || resume) boot.audio_checkpoint = checkpoint;
     report(file, "Booting " + spec.title);
     boot.language = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
@@ -418,10 +433,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     watch.open(AMR_VITA_DATA_ROOT "/flight.watch", file, session);
     std::unique_ptr<amr::vita::VitaRoute> driver;
     if (route_boot) {
-        std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
-        const auto path = route::read(input);
-        if (path.front().name != spec.default_checkpoint) throw std::runtime_error("invalid route start");
-        driver = std::make_unique<amr::vita::VitaRoute>(path);
+        driver = std::make_unique<amr::vita::VitaRoute>(
+            path, window.frames ? window.start : path.front().name, window.frames);
         driver->observe_actions(session, watch);
     } else if (!watch.markers.empty()) {
         session.story().set_action_observer([&](amr::Object* op, int pin) { watch.action(session, op, pin); });
@@ -484,7 +497,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     }
     if (resume && !play_intro && !session.resume_checkpoint(checkpoint, why)) {
         report(file, "SP01 Continue unavailable: " + why);
-        if (checkpoint_replay) return false;
+        if (checkpoint_replay || route_boot) return false;
         *exit_action = amr::MeHudAction::QuitToMenu;
         return true;
     }
@@ -685,7 +698,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
 #ifdef ME_AUTO_PLAYER
     if (driver) {
         const bool passed = rc == 0 && driver->passed();
-        report(file, passed ? "Flight route passed" : "Flight route failed");
+        if (window.frames) report(file, passed ? "Flight window complete" : "Flight window failed");
+        else report(file, passed ? "Flight route passed" : "Flight route failed");
         return passed;
     }
 #endif
