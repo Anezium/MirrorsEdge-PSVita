@@ -3,7 +3,7 @@ title: The first person view leans when she turns
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [PENDING]
+commits: [d66dbd41]
 files: [src/core/animtree.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---

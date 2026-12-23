@@ -17,7 +17,7 @@ Nearly all of these bones had no reader. The body `Mesh3p` of the player is neve
 
 ## Change
 
-A tick no longer evaluates bones. `pose_chain_slow.flag` (`ME_POSE_CHAIN_SLOW` on the host) builds each pose whole, as before. It walks the tree once and writes a plan: the clips with their times and weights, the masks, the aims, the swing. Root motion comes out of the same walk. A reader then gets its bone from the plan:
+A tick no longer evaluates bones. `pose_chain_slow.flag` (`ME_POSE_CHAIN_SLOW` on the host) builds each pose whole, as before. It walks the tree once and writes a plan: the clips with their times and weights, the masks, the aims, the swing and the controls that turn one bone. Root motion comes out of the same walk. A reader then gets its bone from the plan:
 
 - a bone, a socket, a socket of an effect: the bone and its ancestors
 - a trace against the bodies of a character: these bodies and their ancestors, in one go
