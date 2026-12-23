@@ -70,7 +70,7 @@ before, with 8192 and with 512 records.
 
 - `test_console_delays_hold_no_level`: the whole route at the console's speed and 30 % below it, no wait and no discard.
 - `test_prepared_level_survives_eight_clears`: rows equal with one hint and with all of them.
-- `me_campaign_prepared_code_gets_its_final_slots`: every script operand of `Escape_Off_Spt` names the same object
+- `me_campaign_prepared_code_gets_its_final_slots`: every script operand of `Escape_Plaza_Spt` names the same object
   after a cold read and after a preparation that another level's departure moved to other slots.
 - `me_flight_death_before_the_preparation_is_ready` and its three neighbours.
 

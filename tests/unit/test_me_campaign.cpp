@@ -458,7 +458,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Ahead, Code, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -581,10 +581,10 @@ void batch_case(BatchCase mode) try {
         CHECK(rt.linker.objects().size() > initial_slots.size());
         return;
     }
-    if (mode == BatchCase::Code) {
+    if (mode == BatchCase::Code || mode == BatchCase::CodeCold) {
         // Scripts name objects by slot. A departure between the preparation
         // and the demand changes the slots that the level gets.
-        const std::string code = "Escape_Off_Spt";
+        const std::string code = "Escape_Plaza_Spt";
         stream.set_stock_kismet_actions(true);
         stream.set_slice_units(8192);
         stream.set_display_gate(gate);
@@ -604,10 +604,7 @@ void batch_case(BatchCase mode) try {
             CHECK(stream.request(name, true));
             until([&] { return stream.level_visible(name); });
         };
-        const auto hide = [&](const std::string& name) {
-            CHECK(stream.release_request(name));
-            until([&] { return !stream.level_loaded(name); });
-        };
+        static std::vector<std::string> cold;
         uint32_t slot = 0;
         const auto operands = [&] {
             std::vector<std::string> rows;
@@ -626,20 +623,26 @@ void batch_case(BatchCase mode) try {
             std::sort(rows.begin(), rows.end());
             return rows;
         };
-        show(code);
-        const auto cold = operands();
-        const auto cold_slot = slot;
-        CHECK(!cold.empty());
-        hide(code);
+        if (mode == BatchCase::CodeCold) {
+            show(code);
+            cold = operands();
+            CHECK(!cold.empty());
+            return;
+        }
         show(first);
         CHECK(stream.prepare_after(resident, code));
         until([&] { return stream.prepared(); });
-        hide(first);
+        const auto planned = rt.linker.objects().size();
+        CHECK(stream.release_request(first));
+        until([&] { return !stream.level_loaded(first); });
         CHECK(stream.prepared());
         show(code);
-        CHECK(operands() == cold);
-        CHECK(slot != cold_slot);
-        std::printf("    %zu operands\n", cold.size());
+        const auto rows = operands();
+        CHECK(rows == cold);
+        CHECK(slot && slot < planned);  // in the slots of the level that left
+        CHECK(stream.stats().failed == 0);
+        for (const auto& line : stream.activation_report()) CHECK(line.find(" discard=") == std::string::npos);
+        std::printf("    %zu operands\n", rows.size());
         return;
     }
     if (mode == BatchCase::Stress) {
@@ -1630,7 +1633,10 @@ TEST(me_campaign_exchange_cancel_linked) { exchange(Exchange::CancelLinked, 60);
 TEST(me_campaign_exchange_bad_image) { exchange(Exchange::BadImage, 60); }
 TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingCollision, 30); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
-TEST(me_campaign_prepared_code_gets_its_final_slots) { batch_case(BatchCase::Code); }
+TEST(me_campaign_prepared_code_gets_its_final_slots) {
+    batch_case(BatchCase::CodeCold);
+    batch_case(BatchCase::Code);
+}
 TEST(me_campaign_held_flush_uses_prepared_level_immediately) {
     batch_case(BatchCase::HeldCold);
     batch_case(BatchCase::Held);
