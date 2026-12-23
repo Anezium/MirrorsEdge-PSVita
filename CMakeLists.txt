@@ -550,7 +550,7 @@ else()
     tests/unit/test_tv0002_particle_setactive.cpp
     tests/unit/test_particle_life.cpp
     tests/unit/test_unload_keys.cpp
-    tests/unit/test_particle_visual.cpp
+    tests/unit/test_particle_visual.cpp tests/unit/test_particle_tape.cpp
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp src/vita/combat_visual.cpp
