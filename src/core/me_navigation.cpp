@@ -69,6 +69,22 @@ struct CrossingFields {
     const Property *links, *id;
 };
 
+// Where a path keeps its other end and the identifier of it.
+struct CrossingEnd {
+    explicit CrossingEnd(Object* o) : type(o ? o->cls : nullptr) {
+        ++me_crossings.searches;
+        const auto* end = apt::find_property(type, "End");
+        const auto* record = end ? prop_struct_type(end) : nullptr;
+        const auto* link = apt::find_property(record, "Nav");
+        const auto* key = apt::find_property(record, "Guid");
+        if (!link || !key) return;
+        nav = end->offset + link->offset;
+        id = end->offset + key->offset;
+    }
+    Class* type;
+    int32_t nav = -1, id = -1;
+};
+
 template<class Visit>
 void each_node(World& w, Visit visit) {
     path::Rows<CrossingFields> rows(false);
@@ -82,20 +98,20 @@ void each_node(World& w, Visit visit) {
 // Visit the end of every path of the marked nodes that has an identifier.
 template<class Visit>
 void each_crossing(World& w, Visit visit) {
+    path::Rows<CrossingEnd> ends(false);
     each_node(w, [&](Object* node, const CrossingFields& row) {
         if (!row.links || !node->props || !row.crosses.flag(w, node)) return;
         const apt::Value list{row.links, node->props + row.links->offset};
         for (int i = 0, n = list.array().num; i < n; ++i) {
             auto* spec = list.element(i).object();
             if (!spec || !spec->props) continue;
-            const auto* end = apt::find_property(spec->cls, "End");
-            const auto* type = end ? prop_struct_type(end) : nullptr;
-            const auto* nav = apt::find_property(type, "Nav");
-            const auto* key = apt::find_property(type, "Guid");
-            if (!nav || !key) continue;
+            if (unload_slow) ends = path::Rows<CrossingEnd>(false);
+            const auto& end = ends(spec);
+            ++me_crossings.paths;
+            if (end.nav < 0) continue;
             Guid id;
-            std::memcpy(id.data(), spec->props + end->offset + key->offset, sizeof id);
-            if (id != Guid{}) visit(spec, spec->props + end->offset + nav->offset, id);
+            std::memcpy(id.data(), spec->props + end.id, sizeof id);
+            if (id != Guid{}) visit(spec, spec->props + end.nav, id);
         }
     });
 }
@@ -148,6 +164,8 @@ void forget_nodes(World& w, Object* bot, const ObjectSet& removed) {
 }
 }  // namespace
 
+CrossingCount me_crossings;
+
 void me_link_navigation(World& w, Object* level, const std::vector<Object*>& actors) {
     if (!level || !level->package || !level->package->summary().is_me()) return;
     auto* nav = w.linker().find_class("Engine.NavigationPoint");
@@ -193,9 +211,8 @@ void me_link_navigation(World& w, Object* level, const std::vector<Object*>& act
 void me_unlink_navigation(World& w, const ObjectSet& removed) {
     if (!w.world_info() || removed.empty()) return;
     if (auto* state = w.vm().me_state) state->navigation.remove(removed);
-    const auto* controller = w.linker().find_class("Engine.Controller");
-    for (auto* a : w.actors())
-        if (a && !removed.count(a) && controller && a->is_a(controller) && w.is_live(a)) forget_nodes(w, a, removed);
+    for (auto* a : w.controllers())
+        if (!removed.count(a) && w.is_live(a)) forget_nodes(w, a, removed);
     each_crossing(w, [&](Object*, uint8_t* nav, const Guid&) {
         Object* target;
         std::memcpy(&target, nav, sizeof target);

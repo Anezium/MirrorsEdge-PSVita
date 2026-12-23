@@ -255,6 +255,8 @@ void animtree_teardown();
 void animtree_attach_world(World& world);
 void animtree_detach_world(World& world);
 void animtree_remove_level(World& world, const ObjectSet& removed);
+// Test hook: the waiting poses that departures had to build.
+extern uint64_t animtree_departure_poses;
 // Drops the runtimes `world` owns. animtree_release calls it.
 void animtree_release_world(World& world);
 

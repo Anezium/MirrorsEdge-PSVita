@@ -220,6 +220,8 @@ public:
 
     const std::vector<Object*>& actors() const { return actors_; }
     uint64_t actor_list_revision() const { return actor_list_revision_; }
+    // The controllers among actors(), in the same order.
+    const std::vector<Object*>& controllers();
     void configure_touch_broadphase(TouchBroadphaseMode mode);
     uint64_t touch_broadphase_checks() const;
     const std::vector<Object*>& motion_candidates(bool pawn_sweep = false);
@@ -324,6 +326,10 @@ private:
     void pre_begin(Object* actor);
     void sphinx_begin(Object* actor);
     std::unordered_map<Object*, Object*> spawned_controllers_;
+    std::vector<Object*> controllers_;
+    const Class* controller_class_ = nullptr;
+    uint64_t controllers_revision_ = UINT64_MAX;  // of the actor list they were read from
+    void note_controller(Object* actor, bool joins);
     const ConfigDb* game_config_ = nullptr;
     ChapterTravel chapter_travel_;
     int chapter_arrival_ = -1;

@@ -45,6 +45,11 @@ public:
         if (!(maybe_[bit / 32] >> (bit % 32) & 1)) return 0;
         return slots_[find(o)] != 0;
     }
+    // Its position in the order of insertion, size() when it is not in the set.
+    size_t place(const Object* o) const {
+        const size_t slot = slots_.empty() ? 0 : slots_[find(o)];
+        return slot ? slot - 1 : size();
+    }
 
     const_iterator begin() const { return list_.begin(); }
     const_iterator end() const { return list_.end(); }
