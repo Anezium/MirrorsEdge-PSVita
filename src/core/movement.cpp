@@ -137,6 +137,7 @@ Name delta_time_name() { static const Name value = names().make("DeltaTime"); re
 struct MovementClasses {
     const Linker* linker;
     uint64_t generation, revision;
+    Class* game_pawn;
     Class* pawn;
     Class* player;
     Class* bot;
@@ -148,7 +149,7 @@ const MovementClasses& movement_classes(World& world) {
     auto& lk = world.linker();
     const auto generation = linker_generation();
     if (cached.linker != &lk || cached.generation != generation || cached.revision != lk.binding_revision()) {
-        cached = {&lk, generation, lk.binding_revision(), lk.find_class("TdGame.TdPawn"),
+        cached = {&lk, generation, lk.binding_revision(), lk.find_class("GameFramework.GamePawn"), lk.find_class("TdGame.TdPawn"),
                   lk.find_class("TdGame.TdPlayerPawn"), lk.find_class("TdGame.TdBotPawn"),
                   lk.find_class("Engine.PlayerController")};
     }
@@ -2078,6 +2079,24 @@ struct TdPhysics {
         return success;
     }
 
+    // 012C3790 (player), 01239730 (policeman). Nobody sidesteps a character, except one running policeman
+    // another, when neither is in a melee and the other was not passed in the last 1.5 seconds.
+    bool may_sidestep(const SweepHit& h) {
+        const auto& classes = movement_classes(w);
+        if (!h.actor || !h.actor->is_a(classes.game_pawn)) return true;
+        if (!pawn->is_a(classes.bot) || !h.actor->is_a(classes.bot)) return false;
+        const auto calm = [&](Object* bot) { // 011E8110
+            auto* c = w.get_object(bot, "myController");
+            return c && (!w.get_bool(c, "bIsInMeleeState") || w.get_float(c, "TimeSincePlayerLookedAtMe") > .05f);
+        };
+        const float now = w.get_float(w.world_info(), "TimeSeconds");
+        if (!(w.get_float(pawn, "VelocityMagnitude2D") > w.get_float(pawn, "AnimationWalkSpeed") + 100.f) ||
+            !calm(pawn) || !calm(h.actor) || !(now - w.get_float(h.actor, "EvadedTimeStamp") > 1.5f)) // 011E8140
+            return false;
+        w.set_float(pawn, "EvadedTimeStamp", now);
+        return true;
+    }
+
     // 012B7860. Re-enter with the remaining displacement on a second riser.
     void step_up(Vec3 desired, Vec3 delta, SweepHit& h) {
         const Vec3 down{0,0,-(max_step_height(w,pawn)+2)};
@@ -2105,13 +2124,10 @@ struct TdPhysics {
                 delta = vmul(delta,1-h.time);
                 continue;
             }
-            const auto eligible = [&] {
-                return side_allowed && h.normal.z < walkable && player() &&
-                    !(h.actor && h.actor->is_a(movement_classes(w).pawn));
-            };
             const auto tangent = me_safe_normal(vsub(delta,vmul(h.normal,vdot(delta,h.normal))),true);
             auto candidate = delta;
-            if (eligible() && side_probe(tangent,candidate,h,w.get_bool(current(),"bUseCustomCollision"),false)) break;
+            if (side_allowed && h.normal.z < walkable && may_sidestep(h) &&
+                side_probe(tangent,candidate,h,w.get_bool(current(),"bUseCustomCollision"),false)) break;
             hit_wall(h);
             if (mode() == PHYS_Falling) return;
             const auto n = me_safe_normal(h.normal,true);
@@ -2124,8 +2140,8 @@ struct TdPhysics {
             if (h.time < 1) {
                 const auto second = me_safe_normal(h.normal,true);
                 const float alignment = vdot(n,second);
-                if (!side_allowed) break;
-                if (eligible() && vdot(me_safe_normal(along,true),second) < -.707) {
+                if (!side_allowed || h.normal.z >= 1) break; // 012B858A: any slope here, not only a steep one
+                if (vdot(me_safe_normal(along,true),second) < -.707 && may_sidestep(h)) {
                     const auto lateral = me_safe_normal(vsub(along,vmul(h.normal,vdot(along,h.normal))),true);
                     if (side_probe(vmul(lateral,-1),along,h,false,true)) break;
                 }
