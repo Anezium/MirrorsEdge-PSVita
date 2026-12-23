@@ -1746,13 +1746,26 @@ MeHud& Session::enable_hud(MeHudLanguage language) {
     return *hud_;
 }
 
+// What the pause menu of the PC asks before it offers the last checkpoint
+// (TdUIScene_SPPause.PostInitialize, 0129E780). Level scripts forbid it for a
+// while, in the second lift of Flight for example.
+static bool can_restart(World& w) {
+    bool allowed = false;
+    auto* name = "CanLoadFromLastCheckpoint";
+    if (!w.event_parms(w.local_player()->controller(), name, nullptr, [&](Function* fn, const uint8_t* args) {
+            allowed = bool_get(fn->return_prop, args + fn->return_prop->offset);
+        }))
+        throw std::runtime_error(std::string("missing ") + name);
+    return allowed && !me_loading_level(w);
+}
+
 MeHudAction Session::press_hud(MeHudKey key) {
     if (!hud_ || !player_) throw std::logic_error("no active story HUD");
     // The PC reads no key while it blocks on its levels.
     if (hold_.active && hud_->state().menu == MeHudMenu::None) return MeHudAction::None;
     if (me_cutscene_menu(scene.world, key, hud_->state().menu)) return MeHudAction::None;
     if (key == MeHudKey::Start && hud_->state().menu == MeHudMenu::None)
-        hud_->set_checkpoint_available(!active_checkpoint().empty());
+        hud_->set_checkpoint_available(!active_checkpoint().empty() && can_restart(scene.world));
     const auto action = hud_->press(key);
     if (action == MeHudAction::LastCheckpoint) {
         hud_->press(MeHudKey::Circle);

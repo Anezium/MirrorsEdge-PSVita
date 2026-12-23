@@ -4283,6 +4283,54 @@ TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) { lift_s
 // The menu, with the lift on its way up and the next checkpoint not reached.
 TEST(me_flight_lift_carries_the_player_after_a_restart_on_its_way_up) { lift_starts_again(80, false); }
 
+static bool menu_offers_restart(sp01::Session& story) {
+    CHECK(story.press_hud(MeHudKey::Start) == MeHudAction::Pause);
+    const auto rows = story.hud()->state().items.size();
+    CHECK(story.press_hud(MeHudKey::Circle) == MeHudAction::Resume);
+    return rows == 2;  // to resume, to restart
+}
+
+// The level script forbids the restart from the cabin on, before the button is
+// pressed. The next checkpoint, on the roof, gives it back.
+TEST(me_flight_menu_offers_no_restart_in_the_second_lift) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        CHECK(menu_offers_restart(story));
+        lift.corridor();
+        CHECK(menu_offers_restart(story));
+        lift.enter();
+        CHECK(!menu_offers_restart(story));
+        lift.ticks(3, MeCross);
+        int refused = 0, ride = 0;
+        for (; ride < 1500 && story.active_checkpoint() != "Avenue"; ++ride) {
+            lift.ticks(1, 0, ride > 200);
+            refused += !menu_offers_restart(story);
+        }
+        std::printf("    refused in %d of %d ticks from the button to %s\n", refused, ride, story.active_checkpoint().c_str());
+        CHECK(ride > 150);
+        CHECK_EQ(refused, ride);
+    });
+}
+
+// The menu of the PC also refuses the restart while a level loads. That ends at every checkpoint.
+TEST(me_flight_menu_offers_the_restart_at_every_checkpoint) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    for (const auto& point : campaign::chapter_for_id("SP01b")->checkpoints) {
+        if (point.name == "Start") continue;
+        if (point.name == "ChaseFlyby" && !std::filesystem::exists(std::filesystem::path(stage) / "E1" / "zone.levels")) {
+            std::printf("    ChaseFlyby skipped (E1 absent)\n");
+            continue;
+        }
+        Sp01VitaSession session;
+        flight_at(session, data, stage, std::string(point.name));
+        int wait = 0;
+        while (wait < 900 && !menu_offers_restart(session.story())) idle_tick(session, wait++);
+        std::printf("    %s: offered after %d ticks\n", std::string(point.name).c_str(), wait);
+        CHECK(wait < 900);
+    }
+}
+
 // The first lift takes the player up again from the Office checkpoint. Kate's cutscene starts in front of
 // it. When it goes on after a restart, one of its events puts the player on a rig, in a wall of the lift.
 static void first_lift_starts_again(bool cutscene, bool death, bool walk) {
