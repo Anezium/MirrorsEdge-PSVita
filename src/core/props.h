@@ -66,6 +66,9 @@ inline bool prop_requires_destroy(const Property* p) {
 }
 
 
+// Boot experiment. Copy a struct or an object property by property.
+extern bool copy_slow;
+
 // Whole structs (all_props), value points at the struct's first byte.
 void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src);
 void struct_destroy(const Struct* s, uint8_t* value);

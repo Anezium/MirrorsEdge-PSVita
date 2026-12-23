@@ -44,7 +44,14 @@
 #include "script.h"
 
 namespace amr {
+#ifdef __vita__
+bool pose_chain_slow = false;
+bool nodes_slow = false;
+#else
 bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
+bool nodes_slow = std::getenv("ME_NODES_SLOW") != nullptr;
+#endif
+enum class SelectorKind : uint8_t;
 namespace {
 
 constexpr float kEpsilon = 1e-4f;
@@ -309,9 +316,25 @@ struct SocketSkeleton {
     std::map<std::pair<uint32_t,int32_t>,Socket> sockets;
 };
 
+// What the build of a tree asks about each node and depends only on its class.
+enum class Kind;
+struct NodeClass {
+    // A reference that can lead to another node: at `offset` of the object, or at each of
+    // `fields` in the elements of the array there.
+    struct Link { int32_t offset, stride; std::vector<int32_t> fields; };
+    bool anim = false, kinds = false, bound = false;
+    std::vector<Link> links;
+    Kind kind{};
+    SelectorKind selector{};
+    Property *blend_times = nullptr, *blend_time = nullptr, *child2_weight = nullptr,
+             *anim_seq_name = nullptr, *root_bone_option = nullptr;
+};
+
 // One per Linker, stored on it: the keys are that linker's objects.
 struct AnimCache : LinkerExtension {
     Linker* lk = nullptr;
+    std::unordered_map<const Class*, NodeClass> node_classes;
+    uint64_t node_generation = 0, node_revision = 0;
     Class* anim_node = nullptr;
     bool anim_node_resolved = false;
     std::map<Object*, MeshEntry> meshes;
@@ -393,7 +416,8 @@ bool is_anim_object(AnimCache& c, Object* o) {
     return cn.compare(0, 4, "Skel") == 0;
 }
 
-void collect_nodes(AnimCache& c, Object* root, std::vector<Object*>* out) {
+// The former walk, for a comparison.
+void collect_nodes_by_name(AnimCache& c, Object* root, std::vector<Object*>* out) {
     out->clear();
     if (!root) return;
     static const uint32_t object_scope = names().intern("Object");
@@ -453,6 +477,87 @@ void collect_nodes(AnimCache& c, Object* root, std::vector<Object*>* out) {
             }
         }
     }
+}
+
+// The row of the class of `o`, made at its first node.
+NodeClass& node_class(AnimCache& c, Object* o) {
+    if (c.node_generation != linker_generation() || c.node_revision != c.lk->binding_revision()) {
+        c.node_classes.clear();
+        c.node_generation = linker_generation();
+        c.node_revision = c.lk->binding_revision();
+    }
+    const auto [it, fresh] = c.node_classes.try_emplace(o->cls);
+    NodeClass& row = it->second;
+    if (!fresh) return row;
+    row.anim = is_anim_object(c, o);
+    const auto reference = [](const Property* p) {
+        return p && (p->pk == PropKind::Object || p->pk == PropKind::Component);
+    };
+    static const uint32_t object_scope = names().intern("Object");
+    const Name component_backlink = names().make("SkelComponent");
+    for (const Property* p : o->cls->all_props) {
+        if (!p || p->name == component_backlink) continue;
+        // Core.Object's ObjectArchetype and Outer lead out of this tree:
+        // an instanced root's archetype is the cooked template, whose
+        // nodes another spawn's runtime may already reference.
+        if (p->outer && p->outer->kind == ObjKind::Class && p->outer->name.index == object_scope) continue;
+        if (reference(p)) {
+            row.links.push_back({p->offset, 0, {}});
+        } else if (p->pk == PropKind::Array) {
+            Property* inner = prop_inner(p);
+            NodeClass::Link link{p->offset, inner ? prop_element_stride(inner) : 0, {}};
+            if (link.stride <= 0) continue;
+            if (reference(inner)) link.fields.push_back(0);
+            else if (Struct* type = inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr)
+                for (const Property* q : type->all_props)
+                    if (reference(q)) link.fields.push_back(q->offset);
+            if (!link.fields.empty()) row.links.push_back(std::move(link));
+        }
+    }
+    return row;
+}
+
+void collect_nodes_by_class(AnimCache& c, Object* root, std::vector<Object*>* out) {
+    out->clear();
+    if (!root) return;
+    std::vector<Object*> stack{root};
+    std::unordered_set<Object*> seen;
+    while (!stack.empty()) {
+        Object* o = stack.back();
+        stack.pop_back();
+        if (!seen.insert(o).second) continue;
+        out->push_back(o);
+        if (!o->props || !o->cls) continue;
+        const auto enqueue = [&](const uint8_t* at) {
+            Object* x = nullptr;
+            std::memcpy(&x, at, sizeof x);
+            if (x && x->cls && !seen.count(x) && node_class(c, x).anim) stack.push_back(x);
+        };
+        for (const auto& link : node_class(c, o).links) {
+            const uint8_t* v = o->props + link.offset;
+            if (!link.stride) {
+                enqueue(v);
+                continue;
+            }
+            const auto* a = reinterpret_cast<const ScriptArray*>(v);
+            const auto* data = static_cast<const uint8_t*>(a->data);
+            for (int32_t i = 0; data && i < a->num; ++i, data += link.stride)
+                for (const int32_t field : link.fields) enqueue(data + field);
+        }
+    }
+}
+
+void collect_nodes(AnimCache& c, Object* root, std::vector<Object*>* out) {
+    if (nodes_slow) return collect_nodes_by_name(c, root, out);
+    collect_nodes_by_class(c, root, out);
+#ifndef __vita__
+    static const bool check = std::getenv("ME_CHECK_NODES") != nullptr;
+    if (!check) return;
+    std::vector<Object*> expected;
+    collect_nodes_by_name(c, root, &expected);
+    std::fprintf(stderr, "ME_CHECK_NODES nodes=%zu same=%d\n", out->size(), int(*out == expected));
+    if (*out != expected) std::abort();
+#endif
 }
 
 void read_children(Object* node, std::vector<Object*>* children, std::vector<float>* weights) {
@@ -1492,6 +1597,28 @@ void mark_subtree(AnimTreeRuntime::Impl* im, Object* node, bool locomotion, bool
         mark_subtree(im, child, locomotion, scale, base_speed, scale_value, depth + 1);
 }
 
+// Two halves, each made when the build of a tree asked for it before, so that an absent name
+// still enters the name table at the same moment.
+const NodeClass& node_kinds(AnimCache& c, Object* node, const Class* control) {
+    NodeClass& row = node_class(c, node);
+    if (row.kinds) return row;
+    row.kinds = true;
+    row.kind = control && node->is_a(control) ? Kind::SkelControl : kind_of(node);
+    row.selector = selector_kind_of(node);
+    return row;
+}
+const NodeClass& node_fields(AnimCache& c, Object* node) {
+    NodeClass& row = node_class(c, node);
+    if (row.bound) return row;
+    row.bound = true;
+    row.blend_times = prop(node, "BlendTimes");
+    row.blend_time = prop(node, "BlendTime");
+    row.child2_weight = prop(node, "Child2Weight");
+    row.anim_seq_name = prop(node, "AnimSeqName");
+    row.root_bone_option = prop(node, "RootBoneOption");
+    return row;
+}
+
 bool init_graph(AnimTreeRuntime::Impl* im) {
     if (im->tree_root) return true;
     im->tree_root = get_object(im->component, "AnimTreeTemplate");
@@ -1521,7 +1648,14 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
         im->world->linker().find_class("Engine.SkelControlBase") : nullptr;
     for (size_t ni = 0; ni < im->nodes.size(); ++ni) {
         Object* n = im->nodes[ni];
-        im->kinds[ni] = control && n->is_a(control) ? Kind::SkelControl : kind_of(n);
+        if (nodes_slow || !n->cls) {
+            im->kinds[ni] = control && n->is_a(control) ? Kind::SkelControl : kind_of(n);
+            im->selector_kinds[ni] = selector_kind_of(n);
+        } else {
+            const auto& row = node_kinds(*im->anim_cache, n, control);
+            im->kinds[ni] = row.kind;
+            im->selector_kinds[ni] = row.selector;
+        }
         if (control && !n->package) set_object(n, "SkelComponent", im->component);
     }
     return true;
@@ -1816,14 +1950,22 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->children[ni] = ch;
         im->child_indices[ni].reserve(ch.size());
         for (Object* child : ch) im->child_indices[ni].push_back(node_index(im, child));
-        im->selector_kinds[ni] = selector_kind_of(n);
         if ((im->td_player || im->td_bot || im->td_training) && im->selector_kinds[ni] >= SelectorKind::TdMovement)
             im->kinds[ni] = Kind::BlendList;
-        im->node_props[ni].blend_times = prop(n, "BlendTimes");
-        im->node_props[ni].blend_time = prop(n, "BlendTime");
-        im->node_props[ni].child2_weight = prop(n, "Child2Weight");
-        im->node_props[ni].anim_seq_name = prop(n, "AnimSeqName");
-        im->node_props[ni].root_bone_option = prop(n, "RootBoneOption");
+        NodeClass named;
+        if (nodes_slow || !n->cls) {
+            named.blend_times = prop(n, "BlendTimes");
+            named.blend_time = prop(n, "BlendTime");
+            named.child2_weight = prop(n, "Child2Weight");
+            named.anim_seq_name = prop(n, "AnimSeqName");
+            named.root_bone_option = prop(n, "RootBoneOption");
+        }
+        const NodeClass& row = nodes_slow || !n->cls ? named : node_fields(*im->anim_cache, n);
+        im->node_props[ni].blend_times = row.blend_times;
+        im->node_props[ni].blend_time = row.blend_time;
+        im->node_props[ni].child2_weight = row.child2_weight;
+        im->node_props[ni].anim_seq_name = row.anim_seq_name;
+        im->node_props[ni].root_bone_option = row.root_bone_option;
         // 00D053D0 reads it for the clips of the full-body slot only.
         if (im->td_bot && get_name(n, "NodeName") == names().make("Custom_FullBody"))
             for (Object* clip : ch)

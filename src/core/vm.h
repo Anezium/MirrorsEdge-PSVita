@@ -170,7 +170,9 @@ public:
 
     // Object creation for EX_New and tests: allocates property storage and
     // copies the class defaults.
-    Object* new_object(Class* cls, Object* outer, Name name);
+    // The values are those of `model`, an object of the same class, or else
+    // the defaults of the class. The archetype stays the default object.
+    Object* new_object(Class* cls, Object* outer, Name name, const Object* model = nullptr);
     // For ordering live snapshots only. Slot recycling and VM compaction
     // can change these ranks, so never store one in a persistent index.
     uint64_t object_order(const Object* object) const;

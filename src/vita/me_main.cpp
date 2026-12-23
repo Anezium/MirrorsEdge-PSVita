@@ -931,6 +931,10 @@ int main() {
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME travel_slow=%d\n", amr::travel_slow);
+        amr::copy_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/copy_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME copy_slow=%d\n", amr::copy_slow);
+        amr::search_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/search_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME search_slow=%d\n", amr::search_slow);
         amr::anyray_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/anyray_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME anyray_slow=%d\n", amr::anyray_slow);
         amr::pose_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_slow.flag", &mode_stat) == 0;
@@ -939,6 +943,8 @@ int main() {
         std::fprintf(file, "ME mover_tree_slow=%d\n", amr::mover_tree_slow);
         amr::pose_chain_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
+        amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME nodes_slow=%d\n", amr::nodes_slow);
         experiments.arm_333 = sceIoGetstat(AMR_VITA_DATA_ROOT "/arm_333.flag", &mode_stat) == 0;
         std::fprintf(file, "ME arm_333=%d\n", experiments.arm_333);
         const bool memory = sceIoGetstat(AMR_VITA_DATA_ROOT "/memory_probe.flag", &mode_stat) == 0;

@@ -3,6 +3,7 @@
 // and property storage. Natives are reimplemented against this model.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -125,6 +126,18 @@ struct DecodedSlot {
     uint8_t runs = 0;  // before the copy is worth making
 };
 
+struct CopyPlan;
+
+// How to copy a value of a struct or class (props.cpp), made on its first
+// copy. Copying a Struct leaves it out.
+struct CopySlot {
+    CopySlot() = default;
+    CopySlot(const CopySlot&) {}
+    CopySlot& operator=(const CopySlot&) = delete;
+    ~CopySlot();
+    std::atomic<const CopyPlan*> plan{nullptr};
+};
+
 struct Struct : Field {
     Struct* super = nullptr;           // SuperField (stored in UField before v756)
     Field* children = nullptr;
@@ -132,6 +145,7 @@ struct Struct : Field {
     int32_t script_size_disk = 0;      // ScriptStorageSize (on-disk layout)
     std::vector<uint8_t> script;       // bytecode in the runtime's memory layout
     DecodedSlot decoded;
+    mutable CopySlot copy;
     // Layout, computed by Linker::link_struct.
     int32_t props_size = 0;
     int32_t min_align = 1;

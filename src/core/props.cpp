@@ -10,8 +10,12 @@
 #include "departures.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <stdexcept>
 
 namespace amr {
 
@@ -359,7 +363,110 @@ void struct_destroy(const Struct* s, uint8_t* value) {
 // ---------------------------------------------------------------------------
 // Copy.
 // ---------------------------------------------------------------------------
+#ifdef __vita__
+bool copy_slow = false;
+#else
+bool copy_slow = std::getenv("ME_COPY_SLOW") != nullptr;
+#endif
+
+// The copy of a struct as runs of plain bytes, with the strings and arrays
+// between them. Nested structs are laid out flat. A run holds only bytes that
+// belong to a property, so padding keeps what it had.
+struct CopyPlan {
+    struct Step {
+        const Property* owned;  // Str or Array, else a run
+        int32_t offset, bytes;
+    };
+    std::vector<Step> steps;
+    size_t properties = 0;  // of the struct when the plan was made
+    int32_t block = 0;      // the size of a struct that is one run from its start
+
+    void run(int32_t at, int32_t bytes) {
+        if (!steps.empty() && !steps.back().owned) {
+            auto& last = steps.back();
+            const int32_t end = last.offset + last.bytes;
+            if (at >= last.offset && at <= end) {
+                last.bytes = std::max(end, at + bytes) - last.offset;
+                return;
+            }
+        }
+        steps.push_back({nullptr, at, bytes});
+    }
+    // Follows struct_copy, prop_copy and copy_elem below.
+    void add(const Property* p, int32_t at) {
+        const int32_t es = prop_element_stride(p);
+        if (es <= 0) return;
+        if (p->array_dim <= 1 && es <= 8 && !prop_owns_memory(p)) return run(at, es);
+        for (int32_t i = 0, dim = std::max(p->array_dim, 1); i < dim; ++i, at += es) {
+            switch (p->pk) {
+            case PropKind::Byte: run(at, 1); break;
+            case PropKind::Int: case PropKind::Float: case PropKind::Name: case PropKind::Object:
+            case PropKind::Class: case PropKind::Component: case PropKind::Map: run(at, es); break;
+            case PropKind::Bool: run(at, 4); break;
+            case PropKind::Interface: run(at, sizeof(ScriptInterface)); break;
+            case PropKind::Delegate: run(at, sizeof(ScriptDelegate)); break;
+            case PropKind::Str: case PropKind::Array: steps.push_back({p, at, 0}); break;
+            case PropKind::Struct:
+                if (const auto* child = prop_struct_type(p)) add(child, at);
+                break;
+            default: break;
+            }
+        }
+    }
+    void add(const Struct* s, int32_t at) {
+        for (const Property* p : s->all_props)
+            if (p->offset >= 0) add(p, at + p->offset);
+    }
+};
+
+#ifdef __vita__
+static bool by_property() { return copy_slow; }
+#else
+// ME_CHECK_COPY=1 repeats each planned copy property by property.
+static thread_local bool checking_copy = false;
+static bool by_property() { return copy_slow || checking_copy; }
+#endif
+
+CopySlot::~CopySlot() { delete plan.load(std::memory_order_relaxed); }
+
 namespace {
+
+// Two threads that make the same plan keep the first one.
+const CopyPlan* copy_plan(const Struct* s) {
+    auto& slot = s->copy.plan;
+    const auto* plan = slot.load(std::memory_order_acquire);
+    if (plan && plan->properties == s->all_props.size()) return plan;
+    auto fresh = std::make_unique<CopyPlan>();
+    fresh->properties = s->all_props.size();
+    fresh->add(s, 0);
+    fresh->steps.shrink_to_fit();
+    if (fresh->steps.size() == 1 && !fresh->steps[0].owned && !fresh->steps[0].offset)
+        fresh->block = fresh->steps[0].bytes;
+    const auto* made = fresh.get();
+    if (slot.compare_exchange_strong(plan, made, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        delete plan;  // the properties of an unlinked fixture changed
+        fresh.release();
+        return made;
+    }
+    return plan;
+}
+
+bool plain_scalar(PropKind pk) {
+    switch (pk) {
+    case PropKind::Byte: case PropKind::Int: case PropKind::Float: case PropKind::Name:
+    case PropKind::Object: case PropKind::Class: case PropKind::Component: return true;
+    default: return false;
+    }
+}
+
+void copy_elem(const Property* p, uint8_t* dst, const uint8_t* src);
+
+void run_plan(const CopyPlan& plan, uint8_t* dst, const uint8_t* src) {
+    for (const auto& step : plan.steps) {
+        if (step.owned) copy_elem(step.owned, dst + step.offset, src + step.offset);
+        else std::memcpy(dst + step.offset, src + step.offset, size_t(step.bytes));
+    }
+}
 
 void copy_elem(const Property* p, uint8_t* dst, const uint8_t* src) {
     switch (p->pk) {
@@ -430,6 +537,23 @@ void copy_elem(const Property* p, uint8_t* dst, const uint8_t* src) {
         for (int32_t i = n; i < old; ++i)
             destroy_elem(inner, static_cast<uint8_t*>(d.data) + size_t(i) * size_t(es));
         array_resize(d, n, es);
+        if (!by_property() && n > 0 && d.num > 0) {
+            const int32_t count = std::min(n, d.num);
+            auto* to = static_cast<uint8_t*>(d.data);
+            const auto* from = static_cast<const uint8_t*>(s.data);
+            if (plain_scalar(inner->pk)) {
+                std::memcpy(to, from, size_t(count) * size_t(es));
+                break;
+            }
+            const auto* type = inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+            if (type) {
+                const auto& plan = *copy_plan(type);
+                if (plan.block == es) std::memcpy(to, from, size_t(count) * size_t(es));
+                else
+                    for (int32_t i = 0; i < count; ++i) run_plan(plan, to + size_t(i) * size_t(es), from + size_t(i) * size_t(es));
+                break;
+            }
+        }
         for (int32_t i = 0; i < n && i < d.num; ++i)
             copy_elem(inner, static_cast<uint8_t*>(d.data) + size_t(i) * size_t(es),
                       static_cast<const uint8_t*>(s.data) + size_t(i) * size_t(es));
@@ -520,6 +644,10 @@ bool prop_identical_elem(const Property* p, const uint8_t* a, const uint8_t* b) 
     return identical_elem(p, a, b);
 }
 
+#ifndef __vita__
+static void check_copy(const Struct* s, const uint8_t* dst, const uint8_t* src);
+#endif
+
 void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src) {
     if (!s || !dst || !src || dst == src) return;
     if (s->kind == ObjKind::ScriptStruct && static_cast<const ScriptStruct*>(s)->trivial_copy) {
@@ -530,6 +658,17 @@ void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src) {
         if ((a < b ? b - a : a - b) >= size) {
             if (size == 12) std::memcpy(dst, src, 12);
             else std::memcpy(dst, src, size);
+            return;
+        }
+    }
+    if (!by_property() && s->props_size > 0) {
+        const uintptr_t a = reinterpret_cast<uintptr_t>(dst), b = reinterpret_cast<uintptr_t>(src);
+        if ((a < b ? b - a : a - b) >= size_t(s->props_size)) {
+            run_plan(*copy_plan(s), dst, src);
+#ifndef __vita__
+            static const bool check = std::getenv("ME_CHECK_COPY") != nullptr;
+            if (check) check_copy(s, dst, src);
+#endif
             return;
         }
     }
@@ -547,6 +686,24 @@ void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src) {
         prop_copy(p, dst + p->offset, src + p->offset);
     }
 }
+
+#ifndef __vita__
+static void check_copy(const Struct* s, const uint8_t* dst, const uint8_t* src) {
+    struct Audit {
+        std::atomic<unsigned long long> copies{0};
+        ~Audit() { std::fprintf(stderr, "ME_CHECK_COPY copies=%llu differences=0\n", copies.load()); }
+    };
+    static Audit audit;
+    ++audit.copies;
+    std::unique_ptr<uint8_t, decltype(&std::free)> value(static_cast<uint8_t*>(std::calloc(1, size_t(s->props_size))), &std::free);
+    checking_copy = true;
+    struct_copy(s, value.get(), src);
+    checking_copy = false;
+    if (!struct_identical(s, dst, value.get()))
+        throw std::logic_error("planned copy of " + s->path() + " differs");
+    struct_destroy(s, value.get());
+}
+#endif
 
 bool struct_identical(const Struct* s, const uint8_t* a, const uint8_t* b) {
     if (!s) return true;

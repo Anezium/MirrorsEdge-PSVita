@@ -1644,6 +1644,71 @@ TEST(literal_is_told_from_a_buffer) {
     literals_slow = slow;
 }
 
+TEST(world_typed_reads_agree_first_and_again) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    auto* a = f.level_pawn_obj();
+    CHECK(a);
+    if (!a) return;
+    const bool slow = literals_slow;
+    const auto at = [&](const char* name) {
+        const auto* p = a->cls->find_prop(names().make(name));
+        CHECK(p);
+        return p;
+    };
+    const Property *eye = at("EyeHeight"), *turning = at("bDesiredRotationSet"),
+                   *neighbour = at("bLockDesiredRotation"), *pitch = at("RemoteViewPitch"),
+                   *place = at("Location"), *owner = at("Owner"), *component = at("CollisionComponent");
+    if (!eye || !turning || !neighbour || !pitch || !place || !owner || !component) return;
+    CHECK(component->pk == PropKind::Component);
+    // The first pass has no slots. The second one fills them and the others use them.
+    for (int pass = 0; pass < 4; ++pass) {
+        literals_slow = pass == 0;
+        const float height = 2.5f + float(pass);
+        w.set_float(a, "EyeHeight", height);
+        float stored;
+        std::memcpy(&stored, a->props + eye->offset, 4);
+        CHECK_EQ(stored, height);
+        CHECK_EQ(w.get_float(a, "EyeHeight"), height);
+        for (const bool value : {true, false}) {
+            const bool beside = bool_get(neighbour, a->props + neighbour->offset);
+            bool_set(turning, a->props + turning->offset, value);
+            CHECK_EQ(w.get_bool(a, "bDesiredRotationSet"), value);
+            CHECK_EQ(w.get_bool(a, "bLockDesiredRotation"), beside);
+        }
+        a->props[pitch->offset] = uint8_t(pass + 1);
+        CHECK_EQ(int(w.get_byte(a, "RemoteViewPitch")), pass + 1);
+        const Vec3 spot{float(pass), 20.f, -3.f};
+        w.set_vec(a, "Location", spot);
+        CHECK(!std::memcmp(a->props + place->offset, &spot, sizeof spot));
+        const Vec3 read = w.get_vec(a, "Location");
+        CHECK(!std::memcmp(&read, &spot, sizeof spot));
+        Object* const before = w.get_object(a, "CollisionComponent");
+        w.set_object(a, "Owner", a);
+        CHECK(w.get_object(a, "Owner") == a);
+        w.set_object(a, "Owner", nullptr);
+        CHECK(!w.get_object(a, "Owner"));
+        Object* held = nullptr;
+        std::memcpy(&held, a->props + component->offset, sizeof held);
+        CHECK(before == held);
+        // Another kind reads as nothing and stores nothing, with a slot or without.
+        CHECK_EQ(w.get_float(a, "bDesiredRotationSet"), 0.f);
+        CHECK(!w.get_bool(a, "EyeHeight"));
+        w.set_float(a, "RemoteViewPitch", 9.f);
+        CHECK_EQ(int(w.get_byte(a, "RemoteViewPitch")), pass + 1);
+        CHECK_EQ(w.get_float(a, "NoSuchField"), 0.f);
+        CHECK_EQ(w.get_float(nullptr, "EyeHeight"), 0.f);
+        // An object without a buffer has no fields, even when its class has slots.
+        Object bare;
+        bare.cls = a->cls;
+        CHECK_EQ(w.get_float(&bare, "EyeHeight"), 0.f);
+        CHECK(!w.get_bool(&bare, "bDesiredRotationSet"));
+    }
+    literals_slow = slow;
+}
+
 TEST(world_property_cache_rechecks_both_colliding_spellings) {
     Fixture f;
     CHECK(f.ok);

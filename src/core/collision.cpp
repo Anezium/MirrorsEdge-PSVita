@@ -2842,7 +2842,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // Keep only an ordered subsequence. Never use the closest hit so far
         // to build this list. The next cast may travel in another direction.
         auto& window = mover_window_;
-        const bool cache = batch && query->nearby_movers && !only && !any && !window.busy;
+        // A yes/no cast that stops early leaves the window unbuilt.
+        const bool cache = batch && query->nearby_movers && !only && !window.busy;
         // A cast that leaves the window looks at every mover anyway, so it
         // draws the window anew around itself.
         const bool same_batch = cache && window.batch == batch;
