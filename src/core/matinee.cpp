@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <string>
@@ -36,7 +37,22 @@
 #include "detmath.h"
 
 namespace amr {
+#ifdef __vita__
+bool base_list_slow = false;
+#else
+bool base_list_slow = std::getenv("ME_BASE_LIST_SLOW") != nullptr;
+#endif
 namespace {
+#ifndef __vita__
+// ME_CHECK_BASE_LIST=1: each reader also builds the index from all the actors and compares, order included.
+struct BaseCheck {
+    const bool on = std::getenv("ME_CHECK_BASE_LIST") != nullptr;
+    size_t reads = 0, moves = 0, rebuilds = 0, wrong = 0;
+    ~BaseCheck() {
+        if (on) std::printf("ME_CHECK_BASE_LIST reads=%zu moves=%zu rebuilds=%zu wrong=%zu\n", reads, moves, rebuilds, wrong);
+    }
+} base_check;
+#endif
 
 constexpr uint8_t kPhysInterpolating = 7;  // Engine.Actor.EPhysics
 
@@ -356,18 +372,7 @@ void Matinee::ensure_actor_fields() {
     p_ignore_base_rot_ = bind("bIgnoreBaseRotation", PropKind::Bool);
 }
 
-void Matinee::ensure_base_cache() {
-    ensure_actor_fields();
-    const int frame = world_.frame();
-    const uint64_t rev = world_.actor_list_revision();
-    const uint64_t vm_ops = vm_.stats().calls + vm_.stats().native_calls;
-    if (base_cache_valid_ && base_cache_rev_ == rev) {
-        // ME Actor.Base is script-const. World::set_object invalidates on
-        // reassignment and the actor revision covers spawn/stream changes.
-        // Attached, physics and attachment flags are still read live.
-        if (vm_.me_state && p_base_ && (p_base_->prop_flags & CPF_Const)) return;
-        if (frame > 0 && base_cache_frame_ == frame && base_cache_vm_ops_ == vm_ops) return;
-    }
+void Matinee::rebuild_base_children() {
     base_children_.clear();
     Class* last_cls = nullptr;
     bool last_is_actor = false;
@@ -389,6 +394,89 @@ void Matinee::ensure_base_cache() {
         }
         if (b) base_children_[b].push_back(child);
     }
+}
+
+void Matinee::base_changes(Object* actor, Object* from) {
+    if (!base_followed_) return invalidate_base_cache();
+    if (!base_cache_valid_) return;
+    for (const auto& move : base_moves_)
+        if (move.first == actor) return;  // still listed where it was
+    // Past this a whole pass costs less than one search for each.
+    if (base_moves_.size() == 64) return invalidate_base_cache();
+    base_moves_.emplace_back(actor, from);
+}
+
+void Matinee::actor_listed(Object* actor, uint64_t revision) {
+    if (!base_followed_ || !base_cache_valid_ || base_cache_rev_ + 1 != revision) return;
+    base_cache_rev_ = revision;
+    base_changes(actor, nullptr);
+}
+
+void Matinee::actor_unlisted(Object* actor, uint64_t revision) {
+    if (!base_followed_ || !base_cache_valid_ || base_cache_rev_ + 1 != revision) return;
+    base_cache_rev_ = revision;
+    base_changes(actor, world_.get_object(actor, "Base"));
+}
+
+void Matinee::move_base_children() {
+    const auto& actors = world_.actors();
+    // From the end: what moves is mostly spawned, and joined the list late.
+    const auto place = [&](const Object* actor) {
+        size_t i = actors.size();
+        while (i && actors[i - 1] != actor) --i;
+        return i;  // 0 when it is gone
+    };
+    for (const auto& [actor, from] : base_moves_) {
+        if (const auto row = from ? base_children_.find(from) : base_children_.end(); row != base_children_.end()) {
+            auto& list = row->second;
+            list.erase(std::remove(list.begin(), list.end(), actor), list.end());
+            if (list.empty()) base_children_.erase(row);
+        }
+        // An actor that left may be freed: only the list says that it can be read.
+        const size_t at = place(actor);
+        if (!at || !actor->props || !actor->cls) continue;
+        Object* base = world_.get_object(actor, "Base");
+        if (!base) continue;
+        auto& list = base_children_[base];
+        list.insert(std::partition_point(list.begin(), list.end(), [&](const Object* o) { return place(o) < at; }), actor);
+    }
+#ifndef __vita__
+    base_check.moves += base_moves_.size();
+#endif
+    base_moves_.clear();
+}
+
+void Matinee::ensure_base_cache() {
+    ensure_actor_fields();
+    const int frame = world_.frame();
+    const uint64_t rev = world_.actor_list_revision();
+    const uint64_t vm_ops = vm_.stats().calls + vm_.stats().native_calls;
+    // ME Actor.Base is script-const. World::set_object reports each
+    // reassignment, and the actor list its spawns and arrivals.
+    // Attached, physics and attachment flags are still read live.
+    const bool constant = vm_.me_state && p_base_ && (p_base_->prop_flags & CPF_Const);
+    if (base_cache_valid_ && base_cache_rev_ == rev) {
+        if (constant) {
+            if (!base_moves_.empty()) move_base_children();
+#ifndef __vita__
+            if (base_check.on) {
+                auto followed = std::move(base_children_);
+                rebuild_base_children();
+                ++base_check.reads;
+                base_check.wrong += followed != base_children_;
+                base_children_ = std::move(followed);
+            }
+#endif
+            return;
+        }
+        if (frame > 0 && base_cache_frame_ == frame && base_cache_vm_ops_ == vm_ops) return;
+    }
+    rebuild_base_children();
+#ifndef __vita__
+    ++base_check.rebuilds;
+#endif
+    base_moves_.clear();
+    base_followed_ = constant && !base_list_slow;
     base_cache_frame_ = frame;
     base_cache_rev_ = rev;
     base_cache_vm_ops_ = vm_ops;
@@ -1683,7 +1771,7 @@ void Matinee::abort_for(Object* actor) {
 
 void Matinee::remove_actor(Object* actor) {
     anim_channels_.erase(actor);
-    invalidate_base_cache();
+    bases_may_change();
     for (auto& kv : plays_) {
         for (GroupInst& gi : kv.second.groups)
             if (gi.actor == actor) gi.actor = nullptr;
@@ -1695,7 +1783,7 @@ void Matinee::remove_actor(Object* actor) {
 
 void Matinee::fire_output(Play* play, int index) {
     if (!play || !play->op) return;
-    invalidate_base_cache();
+    bases_may_change();
     kismet_.activate_output_link(play->op, index);
 }
 
@@ -2012,7 +2100,7 @@ void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, float time, 
 }
 
 void Matinee::notify_event(Play* play, const std::string& name) {
-    invalidate_base_cache();
+    bases_may_change();
     // InterpTrackEvent names the owning SeqAct_Interp output (for example
     // Sound_Violinist), not a global SeqEvent_RemoteEvent with the same name.
     if (play && play->op && kismet_.activate_named_output_link(play->op, name)) {
@@ -2026,7 +2114,7 @@ void Matinee::notify_event(Play* play, const std::string& name) {
 
 void Matinee::call_actor_event(Object* actor, const char* name) {
     if (actor) {
-        invalidate_base_cache();
+        bases_may_change();
         world_.event(actor, name);
     }
 }

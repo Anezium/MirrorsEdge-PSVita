@@ -17,6 +17,7 @@
 #include "core/cache_hash.h"
 #include "core/actor_collision.h"
 #include "core/pose_blocks.h"
+#include "core/matinee.h"
 #include "core/me_navigation.h"
 #include "core/movement.h"
 #include "core/me_parkour.h"
@@ -956,6 +957,8 @@ int main() {
         std::fprintf(file, "ME probe_batch_slow=%d\n", amr::probe_batch_slow);
         amr::wide_window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/wide_window_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME wide_window_slow=%d\n", amr::wide_window_slow);
+        amr::base_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/base_list_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME base_list_slow=%d\n", amr::base_list_slow);
         amr::window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/window_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME window_slow=%d\n", amr::window_slow);
         amr::vita::zone_commit_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/zone_commit_slow.flag", &mode_stat) == 0;

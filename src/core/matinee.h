@@ -22,6 +22,10 @@ class World;
 // its placed skeletal actor explicitly while its own package streams are open.
 inline constexpr bool kMatineeConsumesAnimControl = false;
 
+// The index of attached actors is built from all the actors after each change,
+// as before. base_list_slow.flag on the console, ME_BASE_LIST_SLOW on the host.
+extern bool base_list_slow;
+
 class Matinee {
 public:
     Matinee(Linker& lk, Vm& vm, World& world, Kismet& kismet);
@@ -47,6 +51,13 @@ public:
     void checkpoint_capture(Object* op, CheckpointWriter& w) const;
     void checkpoint_clear() { directors_.clear(); plays_.clear(); invalidate_base_cache(); }
     void invalidate_base_cache() { base_cache_valid_ = false; }
+    // One actor whose Base changes, or that joins or leaves World::actors(). `from` is
+    // the Base it had. The next reader moves this actor alone and reads no other.
+    void base_changes(Object* actor, Object* from);
+    // The same with the revision of the list that this actor made. Any other
+    // change of the list builds the index again.
+    void actor_listed(Object* actor, uint64_t revision);
+    void actor_unlisted(Object* actor, uint64_t revision);
     void checkpoint_restore(Object* op, CheckpointReader& r);
     void advance_for_skip(Object* op, float threshold);
     // Single-player TdPlayerController queries and executes the same set of plays.
@@ -271,6 +282,11 @@ private:
     // TrackMove updates do not rescan world.actors() for every moving actor.
     void ensure_actor_fields();
     void ensure_base_cache();
+    bool actor_base(Object* actor, Object** base);
+    void rebuild_base_children();
+    void move_base_children();
+    // Script or an event runs next. Where World reports each change, nothing is lost.
+    void bases_may_change() { if (!base_followed_) invalidate_base_cache(); }
     Vec3 actor_loc(Object* actor);
     Rot3 actor_rot(Object* actor);
     void set_actor_loc(Object* actor, const Vec3& v);
@@ -315,7 +331,9 @@ private:
     int base_cache_frame_ = -1;
     uint64_t base_cache_rev_ = 0;
     uint64_t base_cache_vm_ops_ = 0;
-    std::unordered_map<Object*, std::vector<Object*>> base_children_;
+    std::unordered_map<Object*, std::vector<Object*>> base_children_;  // in the order of World::actors()
+    bool base_followed_ = false;  // World reports each change (ME, where script cannot write Base)
+    std::vector<std::pair<Object*, Object*>> base_moves_;  // actor, and the Base it is listed under
 
     std::map<Object*, Play> plays_;
     std::vector<Object*> ordered_plays() const;
