@@ -180,6 +180,16 @@ TEST(scene_tables_show_the_same_for_a_zone_and_for_its_levels) {
         whole.publish(zone, names, slots);
         streamed.publish(scene, scene.textures, places);
         compare();  // a new scene starts with the authored looks
+        // The same levels again, by the number of each image. The missing one is not in memory.
+        SceneTables numbered;
+        auto taken = scene;
+        const auto lost = std::find(scene.textures.begin(), scene.textures.end(), "missing") - scene.textures.begin();
+        for (auto& m : taken.materials) if (m.texture_index == int(lost)) m.texture_index = int(scene.textures.size());
+        const auto* text = taken.materials.data();
+        numbered.publish_levels(std::move(taken), scene.textures.size());
+        CHECK(&numbered.materials()[0] == text);  // no copy of the texts
+        CHECK(numbered.movers().size() == streamed.movers().size() && numbered.bindings().size() == streamed.bindings().size());
+        for (const auto& d : draws) CHECK(shown(numbered, d, scene.textures) == shown(streamed, d, scene.textures));
 #ifdef AMR_TEST_SWITCHES
         // The fault that this file is for: a zone whose looks nobody filled. No draw has a material.
         streamed.lose_looks();
@@ -200,6 +210,67 @@ struct Memory : levels::Allocator {
     }
     void give(levels::Block& b) override { delete[] b.base; }
 };
+
+TEST(scene_tables_of_a_pack_are_the_same_without_the_texts) {
+    const char* pack = std::getenv("ME_LEVEL_PACK");
+    if (!pack) {
+        amrtest::skip("set ME_LEVEL_PACK to bind the levels of each zone both ways");
+        return;
+    }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    Memory memory;
+    levels::Resident display(memory);
+    SceneLodOptions options;
+    options.enabled = options.index16 = options.index_cdram = true;
+    std::string why;
+    if (!display.open(pack, 80 * levels::MiB, true, options, nullptr, why)) throw std::runtime_error(why);
+    struct Restore { bool prior = levels::bind_slow; ~Restore() { levels::bind_slow = prior; } } restore;
+    SceneTables old, now;  // the same two all along, as in the renderer
+    size_t looks = 0, compared = 0;
+    for (const auto& zone : spec.zones) {
+        const levels::Resident::Names names(zone.begin(), zone.end());
+        if (!display.update(names, {}, [] {}, why)) throw std::runtime_error(why);
+        SceneData scene, light;
+        std::vector<unsigned> images, same_images;
+        levels::bind_slow = true;
+        display.assemble(scene, images);
+        const auto* first = display.visible().back();
+        const levels::LevelTables at = *first;
+        std::vector<int> slots(images.size());
+        std::iota(slots.begin(), slots.end(), 0);
+        old.publish(scene, scene.textures, slots);
+        levels::bind_slow = false;
+        display.assemble(light, same_images);
+        CHECK(images == same_images);
+        CHECK(at.material == first->material && at.binding == first->binding && at.light == first->light);
+        CHECK_EQ(MeMaterialStates(light).slots(), MeMaterialStates(scene).slots());
+        now.publish_levels(std::move(light), same_images.size());
+        CHECK(old.materials().size() == now.materials().size() && old.movers().size() == now.movers().size());
+        for (size_t i = 0; i < std::min(old.materials().size(), now.materials().size()); ++i) {
+            const auto &a = old.materials()[i], &b = now.materials()[i];
+            CHECK(a.name == b.name && a.runner_actor == b.runner_actor && a.flags == b.flags &&
+                  !std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color) && old.base(i) == now.base(i));
+            MeMaterialLook look;
+            std::string path;
+            size_t slot = 0;
+            looks += look.parse(b.name, &path, &slot);
+        }
+        for (const auto* chunk : display.visible())
+            for (auto d : chunk->scene.draws) {
+                chunk->move(d);
+                const auto a = old.picture(d), b = now.picture(d);
+                CHECK(a.base == b.base && a.light == b.light && !a.material == !b.material);
+                if (d.binding_index >= 0) {
+                    const auto &m = old.bindings().at(size_t(d.binding_index)), &n = now.bindings().at(size_t(d.binding_index));
+                    CHECK(m.actor == n.actor && m.component == n.component && m.level == n.level &&
+                          !std::memcmp(m.baked_actor, n.baked_actor, sizeof m.baked_actor));
+                }
+                ++compared;
+            }
+    }
+    std::printf("    %zu draws, %zu looks\n", compared, looks);
+    CHECK(compared > 0);
+}
 
 TEST(scene_tables_of_the_flight_levels_show_what_the_zones_show) {
     const char* pack = std::getenv("ME_LEVEL_PACK");
@@ -243,9 +314,10 @@ TEST(scene_tables_of_the_flight_levels_show_what_the_zones_show) {
         std::vector<unsigned> images;
         if (!display.update(names, {}, [] {}, why)) throw std::runtime_error(why);
         display.assemble(scene, images);
-        slots.resize(images.size());
-        std::iota(slots.begin(), slots.end(), 0);
-        streamed.publish(scene, scene.textures, slots);
+        std::vector<std::string> places;
+        for (const unsigned id : images) places.push_back(std::to_string(id));
+        CHECK(scene.textures.empty());
+        streamed.publish_levels(std::move(scene), images.size());
 
         // Batches differ, so compare the set of things that the draws show.
         using Row = std::tuple<std::string, uint32_t, std::string, bool>;
@@ -261,7 +333,7 @@ TEST(scene_tables_of_the_flight_levels_show_what_the_zones_show) {
         for (const auto* c : display.visible())
             for (auto d : c->scene.draws) {
                 c->move(d);
-                note(got, streamed, d, scene.textures);
+                note(got, streamed, d, places);
             }
         size_t absent = 0, extra = 0, other_image = 0;
         for (const auto& [row, image] : want) {

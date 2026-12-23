@@ -205,7 +205,7 @@ public:
     void begin_exchange(uint64_t tick) { zone_timings_.begin(frame_index_ + 1, tick); }
     void mark_publication(int from, int to);
     bool open_levels(const std::string& path, size_t video_limit, bool phy_lights);
-    bool bind_levels(const SceneData& scene, const std::vector<unsigned>& ids);
+    bool bind_levels(SceneData&& scene, const std::vector<unsigned>& ids);
     struct BindTimes { uint64_t shaders_us = 0, images_us = 0, tables_us = 0; };
     const BindTimes& bind_times() const { return bind_times_; }  // of the last bind_levels
     // Render thread, before draw_frame: what this frame leaves in the record when it is on the screen.
@@ -715,6 +715,7 @@ private:
 #endif
     bool bind_scene_textures(const SceneData& scene, const std::vector<std::string>& names,
                              const std::vector<int>& slot_of_name);
+    bool bind_material_views();  // of the tables just published
     std::vector<Texture> textures_;
     std::vector<SceneDraw> scene_draws_;
     SceneTables tables_;

@@ -409,7 +409,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             runner_materials = MeRunnerMaterials(current);
             material_states = MeMaterialStates(current);
             dressed = now_us();
-            if (!renderer.bind_levels(current, textures)) {
+            if (!renderer.bind_levels(std::move(current), textures)) {
                 log_line(log, "stream bind failed: %s", renderer.error());
                 return false;
             }

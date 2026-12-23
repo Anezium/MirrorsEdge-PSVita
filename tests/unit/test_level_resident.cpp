@@ -372,7 +372,7 @@ TEST(level_resident_flight_three_runs_and_continue) {
         size_t looks = 0;
         for (size_t i = 0; i < scene.materials.size(); ++i) {
             const auto& m = scene.materials[i];
-            CHECK(m.texture_index < int(scene.textures.size()));
+            CHECK(m.texture_index < int(textures.size()));
             MeMaterialLook look;
             std::string path;
             size_t slot = 0;

@@ -15,8 +15,8 @@ namespace amr::vita {
 // The table of looks has no other owner than the materials, so it cannot stay behind them.
 class SceneMaterials {
 public:
-    void reset(const std::vector<SceneMaterial>& materials) {
-        all_ = materials;
+    void reset(std::vector<SceneMaterial> materials) {
+        all_ = std::move(materials);
         look_.resize(all_.size());
         for (size_t i = 0; i < look_.size(); ++i) look_[i] = int(i);
     }
@@ -62,6 +62,19 @@ public:
         light_.clear();
         for (const auto& l : scene.lightmaps) light_.push_back(slot(l.texture_index));
         bindings_ = scene.bindings;
+        movers_.assign(bindings_.size(), SceneBindingState{});
+    }
+
+    // The same for streamed levels, whose textures are places in memory already. The tables take the
+    // texts of the scene: a copy of the names of a thousand materials takes longer than all the rest.
+    void publish_levels(SceneData&& scene, size_t images) {
+        const auto slot = [&](int texture) { return texture >= 0 && size_t(texture) < images ? texture : -1; };
+        base_.clear();
+        for (const auto& m : scene.materials) base_.push_back(slot(m.texture_index));
+        light_.clear();
+        for (const auto& l : scene.lightmaps) light_.push_back(slot(l.texture_index));
+        materials_.reset(std::move(scene.materials));
+        bindings_ = std::move(scene.bindings);
         movers_.assign(bindings_.size(), SceneBindingState{});
     }
 

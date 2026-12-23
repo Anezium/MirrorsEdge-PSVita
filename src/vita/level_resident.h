@@ -76,6 +76,7 @@ struct LevelTables {
 };
 // Adds the tables of `level` to `scene`. image(i) gives the image i of the level as an image of the scene.
 LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image);
+extern bool bind_slow;  // name the images of the scene and copy its texts at each change, as before
 
 struct Chunk : LevelTables {
     SceneData scene;
@@ -104,6 +105,7 @@ public:
     bool update(const Names& visible, const Names& ahead, const Retire& retire, std::string& why,
                 const Requests& requests = {});
     void clear(const Retire& retire);
+    // The images of `scene` are places in `textures`. It names them, and its lights, with bind_slow only.
     void assemble(SceneData& scene, std::vector<unsigned>& textures);
     void select(const Camera& camera, float pixels, float aspect, float bias);
     void upload(std::vector<SceneDraw>& draws, std::vector<float>& centers);
@@ -137,6 +139,7 @@ private:
     std::vector<std::unique_ptr<Chunk>> chunks_;
     std::vector<Chunk*> visible_;
     std::vector<unsigned> refs_, fresh_;
+    std::vector<int> place_;  // of each image in the scene that assemble() makes, -1
     std::vector<uint8_t> failed_;  // predictions not to read again until they are demanded or dropped
     std::vector<Span> image_spans_;  // One claim per shared image until its last owner leaves.
     std::map<std::string, unsigned> by_name_;

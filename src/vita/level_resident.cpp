@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #ifdef __vita__
@@ -578,6 +579,8 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
     return true;
 }
 
+bool bind_slow = std::getenv("ME_BIND_SLOW") != nullptr;
+
 LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image) {
     LevelTables at;
     at.material = int(scene.materials.size());
@@ -594,6 +597,11 @@ LevelTables join_level(SceneData& scene, const SceneData& level, const std::func
             m.name = look.name(path, slot + size_t(at.material));
         scene.materials.push_back(std::move(m));
     }
+    if (!bind_slow) {
+        for (const auto& lm : level.lightmaps)
+            scene.lightmaps.emplace_back().texture_index = image(lm.texture_index);
+        return at;
+    }
     for (auto lm : level.lightmaps) {
         lm.texture_index = image(lm.texture_index);
         scene.lightmaps.push_back(std::move(lm));
@@ -604,6 +612,32 @@ LevelTables join_level(SceneData& scene, const SceneData& level, const std::func
 void Resident::assemble(SceneData& scene, std::vector<unsigned>& textures) {
     scene = {};
     textures.clear();
+    if (!bind_slow) {
+        size_t materials = 0, bindings = 0, lights = 0;
+        for (const auto* chunk : visible_) {
+            materials += chunk->scene.materials.size();
+            bindings += chunk->scene.bindings.size();
+            lights += chunk->scene.lightmaps.size();
+        }
+        scene.materials.reserve(materials);
+        scene.bindings.reserve(bindings);
+        scene.lightmaps.reserve(lights);
+        place_.resize(dir_.images.size(), -1);
+        for (auto* chunk : visible_) {
+            const auto first = dir_.levels[chunk->level].first;
+            static_cast<LevelTables&>(*chunk) = join_level(scene, chunk->scene, [&](int local) {
+                if (local < 0) return -1;
+                const unsigned global = dir_.refs[first + local];
+                if (place_[global] < 0) {
+                    place_[global] = int(textures.size());
+                    textures.push_back(global);
+                }
+                return place_[global];
+            });
+        }
+        for (const unsigned global : textures) place_[global] = -1;
+        return;
+    }
     std::map<unsigned, int> slots;
     for (auto* chunk : visible_) {
         auto& l = dir_.levels[chunk->level];
