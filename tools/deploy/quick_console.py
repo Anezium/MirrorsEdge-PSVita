@@ -101,7 +101,8 @@ def arm(console, work, plan, side):
         files, receipt = install.console_state(console)
         require(receipt == plan["base"], "wrong or missing installed base receipt")
         out = Path(console.config["out"]).expanduser()
-        todo, changed, _ = install.difference(console, out, files, console.config, receipt["app_files"])
+        todo, changed, stale, _ = install.difference(console, out, files, console.config, receipt["app_files"])
+        install.check_zones(stale)
         require(not todo, "base data differs: " + ", ".join(todo[:5]))
         install.check_app(changed)
         for name, info in receipt["app_files"].items():
