@@ -14,6 +14,7 @@
 #include "pose_plan.h"
 #include "kismet.h"
 #include "weapon_contact.h"
+#include "work_counts.h"
 
 #include <algorithm>
 #include <array>
@@ -4419,6 +4420,7 @@ bool discards_root(AnimTreeRuntime::Impl* im) {
 }
 
 void build_pose_now(AnimTreeRuntime::Impl* im) {
+    AMR_COUNT_WORK((++n->poses[work::asking_phase()], n->bones += im->mesh_entry->mesh.bones.size()));
     perf::RootZone<perf::RootPose> zone;
     im->sampled_reach = -1.f;
     im->ball_bodies = 0;
@@ -4737,6 +4739,7 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     if (mesh.bones.empty() || mesh.bones.size() > BoneSet::limit) return false;
     const auto* me = im->world->vm().me_state;
     if (me && me->matinee_cast && me->matinee_cast->player_track(im->component)) return false;
+    AMR_COUNT_WORK(++n->plans);
     perf::RootZone<perf::RootPose> zone;
     auto& plan = im->plan;
     im->planned = false;
@@ -4779,6 +4782,7 @@ const BoneXform* local_bones(AnimTreeRuntime::Impl* im, const BoneSet& bones) {
     if (!im->planned) return nullptr;
     const auto missing = bones.without(im->part_known);
     if (missing.any()) {
+        AMR_COUNT_WORK(n->add_bones(missing.count(), im->part.size()));
         perf::RootZone<perf::RootPose> zone;
         evaluate_pose(im->plan, missing, im->anim_cache->pose_work, im->part.data());
         im->part_known.add(missing);

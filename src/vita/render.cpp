@@ -28,6 +28,7 @@
 #include <psp2/kernel/threadmgr.h>
 
 #include "core/gxm_swizzle.h"
+#include "core/test_switch.h"
 #include "core/texture.h"
 #include "core/thread_layout.h"
 
@@ -70,6 +71,7 @@ struct DisplayData {
     PresentTiming* timing;
     bool cadence = false;
     unsigned vsync_interval = 1;
+    DeviceRecord::Shown device{};
 };
 
 void display_callback(const void* callback_data) {
@@ -93,6 +95,12 @@ void display_callback(const void* callback_data) {
         ? (data->vsync_interval > 1 ? sceDisplayWaitSetFrameBufMulti(data->vsync_interval)
                                     : sceDisplayWaitSetFrameBuf())
         : 0;
+    // The picture is on the screen and the GPU has done with it. This thread owns it until it returns.
+    if (data->device.record && !set_rc) {
+        const auto now = sceKernelGetProcessTimeWide();
+        data->device.record->present(data->device, uint32_t(now / 1000), data->address, 960, 960, 544);
+        data->device.record->spent(uint32_t(sceKernelGetProcessTimeWide() - now));
+    }
 #ifdef ME_AUTO_PLAYER
     if (!set_rc && !wait_rc) route_present(unsigned(sceKernelGetProcessTimeWide()));
 #endif
@@ -1877,7 +1885,11 @@ bool Renderer::bind_levels(const SceneData& scene, const std::vector<unsigned>& 
         if (t.flags & 2) sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
     }
     stats_.textures = int(textures_.size());
-    return bind_scene_textures(scene, scene.textures, slots);
+    if (!bind_scene_textures(scene, scene.textures, slots)) return false;
+#ifdef AMR_TEST_SWITCHES
+    if (test_switch::streamed_zone_without_looks) tables_.lose_looks();
+#endif
+    return true;
 }
 #endif
 
@@ -3500,7 +3512,11 @@ void Renderer::draw_upscale_quad() {
     }
     unsigned scene_unit = fragment_post_ ? post_texture_unit_ : texture_unit_, table_unit = post_lut_unit_;
 #ifdef ME_VITA
-    if (fade_.fs && screen_fade_.amount > 0.f) {
+    bool fades = fade_.fs && screen_fade_.amount > 0.f;
+#ifdef AMR_TEST_SWITCHES
+    fades = fades && !test_switch::fade_not_drawn;
+#endif
+    if (fades) {
         scene_unit = fade_.scene;
         table_unit = fade_.table;
         sceGxmSetFragmentProgram(context_, fade_.fs);
@@ -3895,6 +3911,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // and sort opaque/masked by GXM pipeline/texture state to avoid redundant
     // program, uniform and sampler binds on large scenes (SP01: 4310 draws).
     ++material_audit_.frames;
+    const auto lacks_before = material_audit_.no_material + material_audit_.no_texture;
+    effect_batches_ = 0;
+    if (effect_meshes_ > 0) effect_meshes_ = 0;
     opaque_order_.clear();
     masked_order_.clear();
     blended_order_.clear();
@@ -4440,7 +4459,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     timestamp |= bool(levels_);
 #endif
     DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_,
-                     timestamp, vsync_interval_};
+                     timestamp, vsync_interval_, std::exchange(device_frame_, {})};
+    data.device.lacks = uint32_t(material_audit_.no_material + material_audit_.no_texture - lacks_before);
+    data.device.sprites = effect_batches_;
+    data.device.meshes = effect_meshes_;
     sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     const uint64_t t_after_end = sceKernelGetProcessTimeWide();
     last_draw_phases_ = {pre_select_us,

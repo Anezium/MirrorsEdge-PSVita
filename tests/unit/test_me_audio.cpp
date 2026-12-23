@@ -1024,6 +1024,47 @@ TEST(me_audio_pc_stereo_buffer_gain_and_clamp) {
     }
 }
 
+TEST(me_audio_tells_only_the_voices_that_can_be_heard) {
+    std::vector<int16_t> pcm(48000, 8000);
+    std::vector<uint8_t> bytes;
+    CHECK(ima_encode(pcm.data(), pcm.size(), 1, &bytes));
+    AudioAsset wave{"Test", "Line", "ima", {}, "dialogue", 48000, 1, 48000, uint32_t(bytes.size())};
+    AudioHeardRing ring;
+    AudioMixer mixer;
+    mixer.set_heard(&ring);
+    mixer.add_asset(wave, bytes);
+    mixer.set_listener({}, 0, 0);
+    AudioPlan plan;
+    plan.pc_audio = true;
+    auto& leaf = plan.leaves.emplace_back();
+    leaf.asset_key = wave.key();
+    leaf.radius_min = 100;
+    leaf.radius_max = 700;
+    leaf.distance_model = 2;
+    const auto play = [&](Vec3 source, float volume) {
+        leaf.volume = volume;
+        const auto id = mixer.play(plan, "Line", "SFX", &source);
+        for (int i = 0; i < 3; ++i) mixer.tick(1.f / 30);
+        return id;
+    };
+    AudioHeard row{};
+    play({90, 0, 0}, 0.f);
+    CHECK(!ring.pop(row));  // the cue plays, at gain zero
+    const auto distant = play({9000, 0, 0}, 1.f);
+    CHECK(!ring.pop(row));  // too far
+    const auto id = play({90, 0, 0}, 1.f);
+    CHECK(ring.pop(row));
+    CHECK_EQ(row.instance, id);
+    CHECK(row.energy > 1000.f && row.energy < 8000.f);
+    CHECK(!ring.pop(row));  // once for each voice
+    // The far voice is heard from the moment that the player comes near.
+    mixer.set_listener({8910, 0, 0}, 0, 0);
+    for (int i = 0; i < 3; ++i) mixer.tick(1.f / 30);
+    CHECK(ring.pop(row));
+    CHECK_EQ(row.instance, distant);
+    CHECK(!ring.pop(row));
+}
+
 TEST(me_audio_contact_ring_wrap_and_backpressure) {
     AudioContactRing ring;
     AudioContact row{};

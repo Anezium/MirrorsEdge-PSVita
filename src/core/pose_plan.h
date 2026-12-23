@@ -31,6 +31,11 @@ struct BoneSet {
     void clear(size_t b) { bits[b / 64] &= ~(uint64_t(1) << (b % 64)); }
     bool has(size_t b) const { return (bits[b / 64] >> (b % 64)) & 1; }
     bool any() const { return (bits[0] | bits[1] | bits[2] | bits[3]) != 0; }
+    size_t count() const {
+        size_t n = 0;
+        for (const uint64_t word : bits) n += size_t(__builtin_popcountll(word));
+        return n;
+    }
     void add(const BoneSet& other) {
         for (size_t i = 0; i < bits.size(); ++i) bits[i] |= other.bits[i];
     }

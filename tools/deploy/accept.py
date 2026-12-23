@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Accept a release from its runs on the console, or refuse it.
 
+    python accept.py CONFIG RUNS --collect ROUTE   once the game has left the screen: fetch its run into RUNS/ROUTE
     python accept.py CONFIG RUNS --read-card       ask the console what it holds, into RUNS/card.json
     python accept.py CONFIG RUNS                   compare with the last accepted release
     python accept.py CONFIG RUNS --first WHY       accept without a reference, once, and keep the reason
@@ -16,7 +17,9 @@ may be a single <route>.log. It refuses
 * a card that is not the one of the receipt, and a route file that the release does not hold;
 * a route of the reference that was not played, a run that did not finish, a place that was not reached;
 * any red line of tools/perf_check.py, tools/scene_materials_check.py and tools/film_check.py;
-* a seek of RUNS/expected.tsv that no run did, and a seek in a run where nobody pressed the skip button.
+* a seek of RUNS/expected.tsv that no run did, and a seek in a run where nobody pressed the skip button;
+* any red line of tools/device_check.py: a white screen, a voice or a material that the list in games/ expects and
+  the console did not give, and an event of that list that no run of its chapter met.
 
 What could not be judged is printed as GREY. An accepted release goes to <accepted>/<receipt id> with its runs,
 without the films, and becomes the reference of the next one. A pull request into main names this id.
@@ -28,17 +31,21 @@ import json
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import device_check  # noqa: E402
 import film_check  # noqa: E402
 import install  # noqa: E402
 import perf_check  # noqa: E402
 import scene_materials_check  # noqa: E402
-from release import MANIFEST, Refused, identity, parse_manifest  # noqa: E402
+from release import EBOOT, MANIFEST, Refused, app_payload, identity, parse_manifest  # noqa: E402
 
 KEEP = ("boot.log", "flight.tsv", "frames.bin", "film.json")
 SKIP_FRAMES = 90  # a skip moves its film within this time
+CLOSED = 360  # seconds for a program to write the last file of its run, once it has left the screen
+DEVICE_CELLS = Path(__file__).resolve().parents[2] / "games/mirrors-edge.device.tsv"
 
 
 def sha(data):
@@ -120,6 +127,26 @@ def check_seeks(paths, expected):
     return red, lines
 
 
+def check_device(paths, cells):
+    """What the screen showed and what was heard around the events of all runs."""
+    runs, red, lines = {}, [], []
+    for path in paths:
+        if path.is_file():
+            continue  # a log alone is grey already
+        if "device record: off" in log_of(path).read_text(encoding="utf-8", errors="replace"):
+            lines.append(f"GREY {path.name}: the record of the screen was off")
+            continue
+        try:
+            runs[path.name] = device_check.read(path)
+        except (OSError, ValueError) as e:
+            red.append(str(e))
+    try:
+        r, more = device_check.check(device_check.cells_of(cells), runs, "console")
+    except (OSError, ValueError) as e:
+        return red + [str(e)], lines
+    return red + r, lines + more
+
+
 def check_pictures(path, reference):
     """Scenery counts and film of one run folder. `reference`: the film.json of the last accepted release."""
     if path.is_file():
@@ -139,6 +166,36 @@ def check_pictures(path, reference):
     except (OSError, ValueError, KeyError) as e:
         return red + [f"{path.name}: film: {e}"], []
     return red + [f"{path.name}: {x}" for x in r], [f"{path.name}: {line}"] if line else []
+
+
+def collect(config, runs, name, connect=None, clock=time.time, sleep=time.sleep):
+    """The files of the last launch, into runs/name. Called once the game has left the screen: a question while it
+    plays costs it frames, and a read while it closes can freeze the console."""
+    target = runs / name
+    if target.exists():
+        raise Refused(f"{target} is there already")
+    connect = connect or (lambda: install.Console(config))
+    out = Path(config["out"]).expanduser()
+    staged = [p.relative_to(out).as_posix() for p in out.rglob("*") if p.name == EBOOT or p.suffix.lower() == ".vpk"]
+    if install.signs_end(app_payload(config, out, staged)[EBOOT]):
+        install.wait_done(connect, clock() + CLOSED, clock, sleep)
+    else:
+        print(f"this program does not say when it has closed: reading in {install.CLOSING} s", flush=True)
+        sleep(install.CLOSING)
+    console = connect()
+    log = console.get("boot.log") or b""
+    log = log[max(0, log.rfind(b"MEDG00001 boot")):]
+    probe = re.search(rb"frame probe: ux0:data/me/(frames/[0-9-]+\.bin)\r?\n", log)
+    table = console.get("flight.tsv")
+    frames = console.get(probe[1].decode()) if probe else None
+    missing = [what for what, data in (("boot.log", log), ("flight.tsv", table), ("frames.bin", frames)) if not data]
+    if missing:
+        raise Refused("the console has no " + ", ".join(missing) + " of this run")
+    target.mkdir(parents=True)
+    for what, data in (("boot.log", log), ("flight.tsv", table), ("frames.bin", frames)):
+        (target / what).write_bytes(data)
+    console.delete(install.DONE)  # the next collect must not take it for its own
+    print(f"collected {target}")
 
 
 def read_card(config, runs):
@@ -201,6 +258,8 @@ def accept(config, runs, first=None):
         red, lines = red + r, lines + more
     r, more = check_seeks([path for _, path in found], runs / "expected.tsv")
     red, lines = red + r, lines + more
+    r, more = check_device([path for _, path in found], config.get("device_cells", DEVICE_CELLS))
+    red, lines = red + r, lines + more
     print("\n".join(lines))
     if red:
         raise Refused("; ".join(red))
@@ -225,12 +284,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("config", type=Path)
     parser.add_argument("runs", type=Path)
+    parser.add_argument("--collect", metavar="ROUTE")
     parser.add_argument("--read-card", action="store_true")
     parser.add_argument("--first", metavar="WHY")
     a = parser.parse_args()
     config = json.loads(a.config.read_text(encoding="utf-8"))
     try:
-        if a.read_card:
+        if a.collect:
+            collect(config, a.runs, a.collect)
+        elif a.read_card:
             read_card(config, a.runs)
         else:
             accept(config, a.runs, a.first)

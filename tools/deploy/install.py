@@ -36,6 +36,9 @@ from release import (EBOOT, FLIGHT_PACK, MANIFEST, RECEIPT, Refused, app_invento
                      check_level_pack, digests, identity, manifest_text, parse_manifest)
 
 APP = "app0:/"
+DONE = "flight.done"  # the last file of a run, for a program that knows it
+LEAVE = 15  # seconds after it: the process itself still has to end
+CLOSING = 240  # seconds after the end of a run, for a program that does not write it
 
 
 class Console:
@@ -144,6 +147,28 @@ class Console:
                 if name.rpartition("/")[2] in remaining:
                     raise Refused("still present after removal: " + name)
                 print("removed", name, flush=True)
+
+
+def signs_end(eboot):
+    """This program writes DONE when it has closed its other files."""
+    return DONE.encode() in eboot
+
+
+def wait_done(connect, limit, clock=time.time, sleep=time.sleep):
+    """Return when the files of the run may be read. Reads in the seconds when the program closes once left the
+    console frozen, with its FTP silent, so it is asked for nothing else than the size of DONE."""
+    while True:
+        console = connect()
+        try:
+            console.ftp.size(console.path(DONE))
+            break
+        except ftplib.error_perm:  # not there yet
+            if clock() >= limit:
+                raise Refused(f"no {DONE} after the time limit: the program did not close, read nothing") from None
+        finally:
+            console.ftp.close()
+        sleep(10)
+    sleep(LEAVE)
 
 
 def load(config, override=""):
@@ -374,6 +399,7 @@ def install(console, config, override=""):
     before = protected(console, config)
     there, _ = console_state(console)
     console.delete(RECEIPT)
+    console.delete(DONE)
     console.remove_stale(stale)
     # The manifest only names files that are whole on the console, so a stopped install resumes.
     whole = {k: h for k, h in there.items() if k in files and k not in todo}

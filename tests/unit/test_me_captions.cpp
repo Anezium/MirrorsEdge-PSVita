@@ -1,4 +1,5 @@
 #include "core/audio_runtime.h"
+#include "core/engine_events.h"
 #include "core/kismet.h"
 #include "core/matinee.h"
 #include "core/props.h"
@@ -561,12 +562,24 @@ TEST(me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback) {
         tick();
         CHECK(text == line);
         CHECK(k.matinee()->skippable_cutscenes(false));
-        // The seek cuts no voice by itself, and a second skip has nothing to move.
+        // The seek cuts no voice by itself, and a second skip has nothing to move. Only a film that moved is told.
+        struct : EngineEvents {
+            std::string seen;
+            void event(const char* marker, Object* object) override {
+                seen += std::string(marker) + (object ? ":" + names().str(object->name) : "") + " ";
+            }
+        } events;
+        engine_events = &events;
         bool seeked = false;
+        k.matinee()->skippable_cutscenes(false);
+        CHECK(events.seen.empty());
         k.matinee()->skippable_cutscenes(true, &seeked);
         CHECK(seeked && text == line);
+        CHECK(events.seen == "skip_input matinee_seek:Test ");
         k.matinee()->skippable_cutscenes(true, &seeked);
         CHECK(!seeked);
+        CHECK(events.seen == "skip_input matinee_seek:Test skip_input ");
+        engine_events = nullptr;
         k.matinee()->detach(interp);
         audio.stop_group({}, 0);
     }

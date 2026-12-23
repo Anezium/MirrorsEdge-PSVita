@@ -32,6 +32,7 @@
 #include "particle_source.h"
 #include "player.h"
 #include "props.h"
+#include "test_switch.h"
 #include "world.h"
 #include "../third_party/stb_vorbis_amr.h"
 
@@ -936,6 +937,7 @@ bool AudioMixer::configure_output(bool threaded, OutputSink sink) {
     // Gameplay slots plus the reserved menu instance can all finish in one block.
     output_->renderer.done_.reserve(size_t(max_voices_) + 1);
     output_->renderer.contacts_ = contacts_;
+    output_->renderer.heard_ = heard_;
     output_->renderer.underruns_ = underruns_;
     output_->renderer.set_timing(timing_);
     if (!threaded) return true;
@@ -1345,7 +1347,8 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     const double loop_end_d = double(loop_end);
     const bool fading = v.fade_time > 0.0;
     const bool contact = contacts_ && !v.started;
-    const bool sink = level_sink_ != nullptr || contact;
+    const bool unheard = heard_ && !v.heard && (gl != 0.0f || gr != 0.0f);
+    const bool sink = level_sink_ != nullptr || contact || unheard;
     // A voice whose two channel gains are exactly zero cannot change a single
     // output sample: out_l[i] += l * 0.0f * env is a signed zero for any finite
     // l and env, and mix_l/mix_r are zeroed per block. In this level every
@@ -1533,6 +1536,10 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
         if (is_ima && v.cursor < 0.0) v.cursor = 0.0;
     }
     if (timing_ && vorbis_codec) stats_.vorbis_render_ms += cpu_ms(loop_t0);
+    if (unheard && level_sum[0] + level_sum[1] > 0.0) {
+        v.heard = true;
+        heard_->push({v.instance, float(std::sqrt(std::max(level_sum[0], level_sum[1]) / double(frames)))});
+    }
     if (contact) {
         const auto& marker = instances_.at(v.instance).marker;
         const auto q = [](double x) { return uint16_t(std::min(65535., std::max(0., x + .5))); };
@@ -2153,6 +2160,7 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     trace_ = options.trace;
     mix_ = options.mix;
     mixer_.set_contacts(options.contacts, options.underruns);
+    mixer_.set_heard(options.heard);
     if (lk_.profile() == GameProfile::MirrorsEdge) {
         const auto* cls = lk_.find_class("Engine.AudioDevice");
         groups_.load(cls ? cls->cdo : nullptr);
@@ -2580,6 +2588,10 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     const bool allow_spatialization = !score && location &&
                                       (!component || obj_bool(component, "bAllowSpatialization", true));
     audio_plan_allow_spatialization(&plan, allow_spatialization);
+#ifdef AMR_TEST_SWITCHES
+    if (test_switch::silent_voices && entry->info.category == "dialogue")
+        for (auto& leaf : plan.leaves) leaf.volume = 0.f;
+#endif
     if (options_.level_trace)
         trace_line(std::string("level policy cue=") + cue_label(cue) + " allow_spatial=" +
             (allow_spatialization ? "1" : "0") + " source_rule=" +
@@ -2642,6 +2654,12 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     for (size_t i = 0; i < plan.leaves.size(); ++i)
         if (!plan.leaves[i].velocity.empty())
             b.speed_paths.push_back({int(i), std::move(plan.leaves[i].velocity)});
+    if (options_.heard && entry->info.category == "dialogue") {
+        // Speech in a level that leaves is never heard: keep the last ones only.
+        if (speech_.size() == AudioHeardRing::capacity) speech_.erase(speech_.begin());
+        auto* speaker = owner ? owner : component ? component->outer : nullptr;
+        speech_[id] = {b.cue_label, speaker ? speaker->path() : "-"};
+    }
     bindings_[id] = std::move(b);
     if (component) {
         ComponentState& c = components_[component];
@@ -2849,6 +2867,18 @@ void AudioRuntime::invalidate_captions() {
     mixer_.invalidate_captions();
     if (auto* sequence = world_.kismet()) sequence->clear_subtitles();
     if (caption_observer_) caption_observer_(mixer_, world_.kismet());
+}
+
+void AudioRuntime::take_heard(
+    const std::function<void(const std::string& cue, const std::string& speaker, float energy)>& fn) {
+    if (!options_.heard) return;
+    AudioHeard row{};
+    while (options_.heard->pop(row)) {
+        const auto it = speech_.find(row.instance);
+        if (it == speech_.end()) continue;
+        fn(it->second.cue, it->second.speaker, row.energy);
+        speech_.erase(it);
+    }
 }
 
 void AudioRuntime::tick(float dt, bool paused) {
