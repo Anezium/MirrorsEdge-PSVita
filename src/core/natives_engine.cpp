@@ -410,7 +410,7 @@ void n_SetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (vm.me_state && f.node && f.node->name == names().make("ResetPlayer") &&
         f.node->outer == vm.linker().find_class("TdGame.TdSPTutorialGame") &&
         vm.world->get_byte(self, "MovementState") == me_uncontrolled_fall) {
-        // The script has just started its own white blink.
+        // The script has just started its own blink, black at once.
         if (auto* hud = vm.me_state->hud) white_fades_off ? hud->checkpoint_blackout() : hud->clear_death();
         me_fall_pose(*vm.world, self, false);
         me_fall_impact(vm, self);

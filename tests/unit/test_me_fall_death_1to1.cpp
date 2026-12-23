@@ -4,10 +4,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
+#include "core/me_fade.h"
 #include "core/me_sp01.h"
 #include "core/me_ui_pack.h"
 #include "core/movement.h"
@@ -102,6 +105,8 @@ struct FallTrace {
     bool camera_motion = false, sampled_view = false, combat_pose = false;
     Rot3 first_view{};
     float peak = 0.f;
+    bool fading = false;
+    std::vector<MeScreenFade> blink;  // the last fade of the HUD, from its first tick to its last
     void observe_audio(AudioRuntime& audio) {
         audio.set_voice_observer([this](const AudioMixer::Event& e) {
             if (e.kind != AudioMixer::Event::Kind::Start) return;
@@ -111,6 +116,10 @@ struct FallTrace {
     }
     void sample(World& w, Object* pawn, const MeHud& hud, const PlayerCameraPOV& view) {
         peak = std::max(peak, hud.state().death_fade);
+        const auto fade = me_screen_fade(w);
+        if (fade.amount > 0.f && !std::exchange(fading, true)) blink.clear();
+        if (fade.amount > 0.f) blink.push_back(fade);
+        else fading = false;
         if (!pawn) return;
         const auto* sf = w.script_state(pawn);
         uncontrolled |= w.get_byte(pawn, "MovementState") == 72 && sf && sf->state &&
@@ -154,6 +163,18 @@ void complete_chapter(World& w, MeHud& hud, const char* action) {
     throw std::runtime_error(std::string("missing chapter action ") + action);
 }
 }  // namespace
+
+// The restarts of TdSPTutorialGame call TriggerCustomColorBlink(0, 0.4, 0, 0, 0) before the pawn moves:
+// black in the first tick, then the picture comes back in 0.4 s.
+static void check_blink(const FallTrace& trace, float step = .025f) {
+    float t = 0.f;
+    for (const auto& fade : trace.blink) {
+        CHECK_NEAR(fade.amount, 1 - t * t * (3 - 2 * t), 2e-3f);
+        for (float c : fade.color) CHECK_EQ(c, 0.f);
+        t = std::min(1.f, t + step / .4f);
+    }
+    CHECK(trace.blink.size() == 16 || trace.blink.size() == 17);
+}
 
 TEST(me_fall_death_sp00_first_gap) {
     const char* data = std::getenv("ME_SIM_PERF_PACK");
@@ -230,7 +251,8 @@ TEST(me_fall_death_sp00_first_gap) {
     drop_past_lower_lip();
     step(260);
     trace.report();
-    CHECK(trace.uncontrolled && trace.loop && trace.camera_motion && trace.peak == 1.f);
+    CHECK(trace.uncontrolled && trace.loop && trace.camera_motion);
+    check_blink(trace);
     if (banks) {
         CHECK(trace.fall_sound && trace.impact_sound);
         CHECK(audio->mixer().encoded_bytes() == warm_bytes && !audio->stats().errors);
@@ -257,9 +279,9 @@ TEST(me_fall_death_sp00_first_gap) {
     w.set_float(w.world_info(), "KillZ", position().z + 1.f);
     step(1);
     w.set_float(w.world_info(), "KillZ", kill_z);
-    CHECK(trace.peak == 1.f);
     step(140);
     trace.report();
+    check_blink(trace);
     CHECK(!w.get_bool(game.pawn, "bHidden") && w.get_byte(game.pawn, "MovementState") == 1);
     CHECK(std::abs(position().x - checkpoint.x) < 25.f && hud.state().death_fade == 0.f);
     if (banks) CHECK(trace.fall_sound && trace.impact_sound);

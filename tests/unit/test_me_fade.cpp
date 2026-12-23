@@ -115,6 +115,35 @@ TEST(me_fade_material_is_the_one_of_the_pc) {
             }
 }
 
+// FadeInEffect is above the effects of the player and below the HUD. The white of a reload is above both.
+TEST(me_fade_is_under_the_hud_and_over_the_effects_of_the_player) {
+    ConfigDb db;
+    std::string why;
+    CHECK(merge_pc_config("TdGameUI.int", "[TdTutorialMessages]\nStep=<StringAliasBindings:GBA_Jump>\n", &db, &why));
+    MeHud hud(db, MeHudLanguage::INT);
+    CHECK(hud.prompt("Step"));
+    std::vector<MeHudRect> plain, hit, faded, covered;
+    hud.draw(plain);
+    hud.set_hit_flash(1.f);
+    hud.draw(hit);
+    CHECK(hit.size() > plain.size());
+    const auto effects = hit.size() - plain.size();
+    hud.set_screen_fade({.5f, {1, 1, 1}});
+    hud.draw(faded);
+    CHECK_EQ(faded.size(), hit.size());
+    for (size_t i = 0; i < std::min(faded.size(), hit.size()); ++i) {
+        CHECK_EQ(faded[i].rgba >> 8, hit[i].rgba >> 8);
+        CHECK_NEAR(float(faded[i].rgba & 255), float(hit[i].rgba & 255) * (i < effects ? .5f : 1.f), 1.f);
+    }
+    hud.set_screen_fade({1.f, {1, 1, 1}, true});
+    hud.draw(covered);
+    CHECK(covered.empty());
+    hud.set_hit_flash(0.f);
+    hud.set_screen_fade({});
+    hud.draw(covered);
+    CHECK_EQ(covered.size(), plain.size());
+}
+
 // The dying pose has no fade. Then 0.1 s of PlayerRespawnTime, white for the reload, 1.0 s from white.
 TEST(me_fade_death_opens_from_white) {
     const char *data = story_data(), *stage = flight_stage();

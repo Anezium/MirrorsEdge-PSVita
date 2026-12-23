@@ -38,7 +38,8 @@ Four links were missing, and each one hid the next.
 ## Why it is safe
 - With the switch on, every value of every actor is the same as before the change, in 3 routes of Flight.
 - With the fades on, every actor but the HUD is the same in those routes.
-- No screen stays covered: the checkpoints of the story were started and watched (`covered` rows of `me_campaign_play`).
+- No screen stays covered: 159 checkpoints of chapters 2 to 9 were started and watched for 15 s (`covered` rows of
+  `me_campaign_play`): none. Five of them stop for older reasons, with or without the fades.
 
 ## Proof
 `tests/unit/test_me_fade.cpp` compares each tick with values of the PC scripts and of a recorded play.
@@ -51,6 +52,10 @@ Four links were missing, and each one hid the next.
 | Saved checkpoint | 1.0 s from black | same |
 | Office, skipped cutscene | white 1.12 s after the checkpoint, back at 1.33 s, control at 1.62 s | 1.07 s, 1.30 s, 1.63 s |
 | Every time, direction and colour of the 124 nodes | curve of 0x01267330 | same within 0.002 |
+| Restart in the training | black in one tick, 0.4 s back | same |
+
+A bag that is picked up has a blink too, white, 0.06 s and 0.4 s (`TriggerPickupFlash`). It runs through the same path;
+no test plays it.
 
 `tests/test_fade_shader.py` evaluates the text of the shader against the nodes of the material.
 
@@ -65,5 +70,5 @@ console.
   23 December 2026), and it stays white for as long as the reload takes.
 - While the player dies, the picture still goes to black before the white. The death effect of the PC is another effect of
   the same chain. It and the other effects of the chain are still missing (`TdHUD.TickSpecial` in `me_native_gaps.cpp`).
-- `bUseRealTimeFade` gets game time. Only the blink of the training uses it.
+- `bUseRealTimeFade` gets game time. Only the blinks use it.
 - To reuse for another UE3 game: give the player the post-process chain first. Scripts that find no effect fail in silence.
