@@ -197,12 +197,11 @@ void td_keep_firing_time(Vm& vm, Frame& f, Object* weapon, uint8_t* result) {
 
 // 011EBAA0. The first sighting uses the pawn's centre. Once the target is
 // the enemy, test the manager's tracked viewpoint plus the look-at offset.
-bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Object* pawn) {
-    const auto from = w.get_vec(pawn, "ViewPointLocation");
+bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Vec3 from, uint32_t flags = 0xa2286) {
     const auto pos = w.get_vec(player, "Location");
     auto clear = [&](Vec3 to) {
         SweepHit hit;
-        return !me_trace::world_ray(bot, from, to, 0xa2286, hit, player);
+        return !me_trace::world_ray(bot, from, to, flags, hit, player);
     };
     if (player == w.get_object(bot, "Enemy")) {
         auto target = w.get_vec(manager, "PlayerViewpointLocation");
@@ -435,7 +434,7 @@ void me_tick_bot_sight(World& w, Object* bot) {
     if (count <= 0) return;
     const int index = int_field(manager, "UpdateVisibilityIndex");
     if (bots.element(index >= 0 && index < count ? index : count - 1).object() != bot) return;
-    if (can_see_player(w, bot, manager, player, pawn)) {
+    if (can_see_player(w, bot, manager, player, w.get_vec(pawn, "ViewPointLocation"))) {
         const auto event = names().make("SeePlayer");
         if (w.vm().is_event_probed(bot, event))
             w.call_with_object(bot, event, player, "SeePlayer");
@@ -443,6 +442,18 @@ void me_tick_bot_sight(World& w, Object* bot) {
                w.vm().is_event_probed(bot, names().make("EnemyNotVisible"))) {
         w.event(bot, "EnemyNotVisible");
     }
+}
+
+void me_tick_pilot_sight(World& w, Object* bot) {
+    // TdAI_HeliController (012300D0) looks on every tick. Its SeePlayer only stores the enemy and
+    // nothing handles a lost one, so a look at the enemy it has cannot change anything.
+    auto *player = w.get_object(bot, "Player"), *pawn = w.get_object(bot, "Pawn");
+    if (!w.is_live(player) || !w.is_live(pawn) || player == w.get_object(bot, "Enemy")) return;
+    auto eye = w.get_vec(pawn, "Location");
+    eye.z += w.get_float(pawn, "BaseEyeHeight");
+    const auto event = names().make("SeePlayer");
+    if (can_see_player(w, bot, nullptr, player, eye, 0x22286) && w.vm().is_event_probed(bot, event))
+        w.call_with_object(bot, event, player, "SeePlayer");
 }
 
 namespace {

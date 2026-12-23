@@ -1265,12 +1265,13 @@ public:
 
     // Keep an ordered superset independent of the touch grid. In particular
     // world geometry and volumes can both participate in a destination test.
-    static bool destinations(World& w, size_t first, std::vector<uint32_t>& slots) {
+    static bool destinations(World& w, size_t first, std::vector<uint32_t>& slots,
+                             const ActorShape& moved, bool encroach) {
         auto* index = w.touch_broadphase_.get();
         if (!index || !index->index_destinations(w)) return false;
         index->sync(w);
         if (index->duplicate_ || !index->destinations_.ready) return false;
-        index->destinations_.collect(first, slots);
+        index->destinations_.collect(first, slots, moved, encroach);
         return true;
     }
 
@@ -1320,13 +1321,17 @@ public:
         return true;
     }
 
-    // Only successfully decoded models enter this table. A live link to one
-    // guarantees actor_shape has a valid fallback, even if a component wins.
+    // Only successfully decoded models enter this table. Destination boxes
+    // require the exact primary model. A point probe just needs a valid fallback.
+    static Object* captured_model(const World& w, Object* owner) {
+        auto* model = object_prop(owner, Brush);
+        return w.volume_model_bounds_.count(model) ? model : nullptr;
+    }
+
     static bool has_captured_brush(const World& w, Object* volume) {
-        if (w.volume_model_bounds_.count(object_prop(volume, Brush))) return true;
+        if (captured_model(w, volume)) return true;
         auto* component = collision_component(volume);
-        return class_contains(component, BrushComp) &&
-               w.volume_model_bounds_.count(object_prop(component, Brush));
+        return class_contains(component, BrushComp) && captured_model(w, component);
     }
 
     // The legacy pass caches a volume shape on its first visit; bin the
@@ -1356,7 +1361,7 @@ private:
                (mode == TouchBroadphaseMode::Check || w.linker().profile() == GameProfile::MirrorsEdge);
     }
 
-    // Each omitted slot has one reason. Re-read that word for every pass,
+    // Re-read the evidence for each omitted slot on every pass,
     // including writes through raw VM addresses which don't bump an epoch.
     struct Destinations {
         struct Disabled {
@@ -1368,18 +1373,68 @@ private:
             Object* component;
             uint32_t slot;
         };
+        // A primary brush with captured model bounds wins over all actor
+        // fallbacks. A disjoint box is conclusive only while the inputs to
+        // collision_actor_transform and the two links still match.
+        struct BrushBox {
+            uint32_t slot;
+            Object* actor;
+            Object* component;
+            Object* model;
+            const Property* primary;
+            const Property* brush;
+            int32_t offsets[5];
+            uint32_t pose[13];
+            ActorShape bounds;
+
+            bool bind(World& w, const CollisionClass& cls) {
+                primary = cls.fields[CollisionComponent];
+                component = object_prop(actor, primary);
+                if (!class_contains(component, BrushComp) || class_contains(component, CylinderComp) ||
+                    class_contains(component, BoxComp)) return false;
+                brush = own_prop(component, Brush);
+                model = captured_model(w, component);
+                if (!model) return false;
+                constexpr FieldId vectors[] = {Location, Rotation, PrePivot, DrawScale3D};
+                for (int i = 0; i < 4; ++i) {
+                    const auto* p = cls.fields[vectors[i]];
+                    if (!p || p->pk != PropKind::Struct || p->size() < 12) return false;
+                    offsets[i] = p->offset;
+                    std::memcpy(pose + i * 3, actor->props + p->offset, 12);
+                }
+                const auto* scale = cls.fields[DrawScale];
+                if (!scale || scale->pk != PropKind::Float) return false;
+                offsets[4] = scale->offset;
+                pose[12] = load(actor->props + scale->offset);
+                bounds = actor_shape(w, actor);
+                return bounds.kind == ActorShape::Kind::Bounds;
+            }
+
+            bool possible(const ActorShape& moved, bool encroach) const {
+                if (object_prop(actor, primary) != component) return true;
+                // in_world_geometry excludes every primary brush here.
+                if (encroach) return false;
+                if (!moved.valid() || shapes_overlap(moved, bounds) ||
+                    object_prop(component, brush) != model) return true;
+                for (int i = 0; i < 4; ++i)
+                    if (std::memcmp(pose + i * 3, actor->props + offsets[i], 12)) return true;
+                return pose[12] != load(actor->props + offsets[4]);
+            }
+        };
+        std::vector<BrushBox> brushes;
         bool ready = false;
         std::vector<Disabled> disabled;
         std::vector<Unsupported> unsupported;
         std::vector<uint32_t> candidates;
 
         void truncate(size_t first) {
+            while (!brushes.empty() && brushes.back().slot >= first) brushes.pop_back();
             while (!disabled.empty() && disabled.back().slot >= first) disabled.pop_back();
             while (!unsupported.empty() && unsupported.back().slot >= first) unsupported.pop_back();
             while (!candidates.empty() && candidates.back() >= first) candidates.pop_back();
         }
 
-        void append(Object* actor, uint32_t slot) {
+        void append(World& w, Object* actor, uint32_t slot) {
             if (!actor || !actor->cls || !actor->props || is_level_streaming_volume(actor)) return;
             const auto& cls = collision_class(actor->cls);
             const auto* flag = cls.fields[CollideActors];
@@ -1400,7 +1455,11 @@ private:
                     }
                 }
             }
-            candidates.push_back(slot);
+            BrushBox box{};
+            box.slot = slot;
+            box.actor = actor;
+            if (box.bind(w, cls)) brushes.push_back(box);
+            else candidates.push_back(slot);
         }
 
         // A callback can change any later gate through a raw pointer. The
@@ -1422,7 +1481,7 @@ private:
                 if (changed(*gate)) slots.push_back(gate->slot);
         }
 
-        void collect(size_t first, std::vector<uint32_t>& slots) const {
+        void collect(size_t first, std::vector<uint32_t>& slots, const ActorShape& moved, bool encroach) const {
             auto begin = candidates.begin();
             if (first) begin = std::lower_bound(begin, candidates.end(), first);
             slots.assign(begin, candidates.end());
@@ -1435,6 +1494,13 @@ private:
                 std::memcpy(&current, gate.link, sizeof current);
                 return current != gate.component;
             });
+            if (!brushes.empty()) {
+                auto it = brushes.begin();
+                if (first) it = std::lower_bound(it, brushes.end(), first,
+                    [](const BrushBox& box, size_t slot) { return box.slot < slot; });
+                for (; it != brushes.end(); ++it)
+                    if (it->possible(moved, encroach)) slots.push_back(it->slot);
+            }
             if (slots.size() != count) std::sort(slots.begin(), slots.end());
         }
     } destinations_;
@@ -1872,7 +1938,7 @@ private:
             destinations_.truncate(prefix);
             if (destinations_.ready)
                 for (size_t i = prefix; i < now.size(); ++i)
-                    destinations_.append(now[i], uint32_t(i));
+                    destinations_.append(w, now[i], uint32_t(i));
             slot_entry_.swap(next_slot_entry_);
             list_.assign(now.begin(), now.end());
             revision_ = w.actor_list_revision();
@@ -2676,20 +2742,22 @@ class DestinationScan {
     const uint64_t revision;
     std::vector<uint32_t> slots;
     size_t cursor = 0, index = 0;
+    const ActorShape& moved;
+    const bool encroach;
     bool indexed;
 
 public:
-    DestinationScan(World& world, const std::vector<Object*>& snapshot)
-        : w(world), actors(snapshot), revision(w.actor_list_revision()),
-          indexed(TouchBroadphase::destinations(w, 0, slots)) {}
+    DestinationScan(World& world, const std::vector<Object*>& snapshot, const ActorShape& shape, bool check)
+        : w(world), actors(snapshot), revision(w.actor_list_revision()), moved(shape), encroach(check),
+          indexed(TouchBroadphase::destinations(w, 0, slots, moved, encroach)) {}
 
     void after_event() {
         indexed = indexed && revision == w.actor_list_revision() &&
-                  TouchBroadphase::destinations(w, cursor, slots);
+                  TouchBroadphase::destinations(w, cursor, slots, moved, encroach);
         index = 0;
     }
 
-    bool next(Object* actor, const ActorShape& moved, bool encroach, Object*& other, ActorShape& candidate) {
+    bool next(Object* actor, Object*& other, ActorShape& candidate) {
         while (cursor < actors.size()) {
             if (indexed) {
                 const size_t slot = index == slots.size() ? actors.size() : slots[index++];
@@ -2783,10 +2851,10 @@ bool actor_destination_encroached(World& world, Object* actor, const Vec3& desti
         ? vadd(shape.location, vsub(destination, origin)) : destination;
     const auto actors = world.actors();
     std::vector<Object*> encroached;
-    DestinationScan scan(world, actors);
+    DestinationScan scan(world, actors, shape, true);
     Object* other;
     ActorShape candidate;
-    while (scan.next(actor, shape, true, other, candidate)) {
+    while (scan.next(actor, other, candidate)) {
         if (!blocks_source(actor, other, candidate.component)) continue;
         bool veto = false;
         world.event_parms(actor, "EncroachingOn", [&](Function* fn, uint8_t* parms) {
@@ -2883,10 +2951,10 @@ void actor_refresh_destination_touches(World& world, Object* actor) {
             }
         }
     }
-    DestinationScan scan(world, actors);
+    DestinationScan scan(world, actors, shape, false);
     Object* other;
     ActorShape candidate;
-    while (world.is_live(actor) && scan.next(actor, shape, false, other, candidate)) {
+    while (world.is_live(actor) && scan.next(actor, other, candidate)) {
         if (is_volume(other) || is_volume(actor)) {
             Object* vol = is_volume(other) ? other : actor;
             Object* pawn = vol == actor ? other : actor;

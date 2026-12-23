@@ -3,6 +3,7 @@
 #include "me_host_display.h"
 #include "me_route_heap.h"
 #include "me_route_draws.h"
+#include "me_route_aircraft.h"
 #include "me_route_limit.h"
 #include "me_console_stream.h"
 #include "vita/scene_file.h"
@@ -157,6 +158,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     MeReport report(table.get(),30,steps,start);
     RouteHeap heap(table_path);
     RouteDraws draws(table_path);
+    RouteAircraft aircraft(table_path);
     RouteLimit limit(table_path);
     RouteTicks ticks(table_path);
     me_fall_step = 1.f/60;
@@ -179,7 +181,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
     HostDisplay display;
     display.open(chapter, stage);
-    const bool capture = draws.enabled() || limit.enabled();
+    const bool capture = draws.enabled() || limit.enabled() || aircraft.enabled();
     if (std::getenv("ME_SPLIT_SKIN")) game.characters().skin_layout(SkinLayout::Split);
     if (std::getenv("ME_FULL_MESHES")) game.characters().full_meshes(true);
     if (std::getenv("ME_LEVEL_PACK")) game.characters().keep_weapons(true);  // as the console does when it streams
@@ -212,6 +214,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             if (!game.tick_pad(idle)) throw std::runtime_error("tick stopped while the levels arrive");
             continue;
         }
+        aircraft.row(game,frame,game.story().active_checkpoint(),frame && capture);
         report.missing_draws = draws.missing_count();
         heap.sample(w,frame,game.active_zone_index());
         auto v = observe(game,player.needs_film());

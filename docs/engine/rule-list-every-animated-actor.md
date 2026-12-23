@@ -3,8 +3,8 @@ title: Draw every animated actor and pawn, and report the ones that cannot be dr
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [6bda9ed0, b301045a, 194bab37, 06f364f1]
-files: [src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tests/unit/test_me_sp01_vita.cpp, tools/presence_check/presence_check.py]
+commits: [6bda9ed0, b301045a, 194bab37, 06f364f1, 20c2dc0a, 71bf7e80]
+files: [src/core/animtree.cpp, src/vita/render.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tests/unit/test_me_sp01_vita.cpp, tools/presence_check/presence_check.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -25,6 +25,12 @@ The cook had a fixed list of cinematic meshes. An actor out of this list was ski
 - `tools/presence_check` compares the list of meshes drawn by the PC game in a scene with our cooked files.
 - Four flags name a clip that is in none of their sets. On PC they keep the bind pose, and so here.
 
+The [pursuit helicopter](rule-pursuit-helicopter.md) also comes from a factory. Cook the E4 aircraft and E7
+crew with `me_cook_characters --bots`. Choose the aircraft by the mesh on the component. Flight needs
+`helicopter-swat.vsk` and the prologue uses `helicopter.vsk`. Read the import origin and rotation even
+when Matinee supplies no pose. Between skin updates, apply the change in the actor transform since the
+last skin to the world-space vertices of the aircraft and its attached crew.
+
 ## Why it is safe
 A skip must always leave a line that a test can find. `tools/perf_check.py` also fails on that line.
 
@@ -40,6 +46,17 @@ matrices the cooked meshes differ from the package meshes by 0.00006 units at mo
 patrol body, 85 vertices of the officer move, by up to 2.7 units.
 `me_flight_factory_bots_have_a_cooked_body` reads every AI factory of Flight E3 to E8 from the packages, met on the
 route or not, and asks for a cooked mesh with the same bones.
+
+In `me_flight_helicopter_is_drawn_where_it_flies`, three points on each body follow the current transform.
+Disabling the correction produced errors of 68.32 units on the aircraft and 70.00 on the gunners.
+With the correction, both rounded to 0.00 across 878 aircraft captures and 1,756 gunner captures.
+Only 426 aircraft poses were needed.
+
+Measure the prologue factory mesh along the chassis up axis in both vertex layouts. After 240 ticks
+on 0cb26aa7 pitch and roll were zero and height was 0 to 380.7432. With the pilot flying, pitch
+and roll were 70 and 38 rotator units. The world vertical interval became -1.2813 to 375.6992
+but the same vertices measured -0.0004 to 380.7437 along the chassis. The original one-unit
+tolerance and radius check apply in both cases.
 
 ## Limits and reuse
 The rule is for every port: never filter by a list of names without a log. Limits of the present code: 40 props of
