@@ -17,7 +17,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <fcntl.h>
 #include <sys/mman.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 
 using namespace amr;
 using namespace amr::vita;
@@ -329,6 +333,21 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     return !player.failure.empty() ? 2 : report.failed(player,timed) ? 1 : 0;
 }
 
+// What a finished session left open in this process.
+static void report_left_open() {
+    if (!std::getenv("ME_ROUTE_EXIT_STEPS")) return;
+    int files = 0;
+    for (int fd = 0; fd < 1024; ++fd) files += fcntl(fd, F_GETFD) != -1;
+#ifdef __APPLE__
+    thread_act_array_t list = nullptr;
+    mach_msg_type_number_t threads = 0;
+    task_threads(mach_task_self(), &list, &threads);
+    std::fprintf(stderr, "left open files=%d threads=%u\n", files, threads);
+#else
+    std::fprintf(stderr, "left open files=%d\n", files);
+#endif
+}
+
 int main(int argc, char** argv) try {
     std::string chapter = "SP01b";
     if (argc > 2 && std::string(argv[1]) == "--chapter") {
@@ -343,8 +362,11 @@ int main(int argc, char** argv) try {
     const auto steps = route::read(file, &window);
     if (window.frames) {
         if (argc != 5) throw std::runtime_error("window already specifies a checkpoint");
-        return run(chapter,argv[1],argv[2],steps,argv[4],window.start,
-                   window.start != steps.front().name,window.frames);
+        report_left_open();
+        const int result = run(chapter,argv[1],argv[2],steps,argv[4],window.start,
+                               window.start != steps.front().name,window.frames);
+        report_left_open();
+        return result;
     }
     if (argc != 8)
         return run(chapter,argv[1],argv[2],steps,argv[4],argc == 6 ? argv[5] : steps.front().name,argc == 6);
