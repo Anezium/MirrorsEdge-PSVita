@@ -4151,19 +4151,20 @@ TEST(me_flight_lift_button_works_after_a_death_and_leads_to_the_plaza) {
     });
 }
 
-// A policeman follows the player into the lift and ends the game there, just
-// after the lift has given its checkpoint. The ride starts again from it.
-TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) {
-    at_flight_lift([](FlightLift& lift) {
+// The second lift starts again from its checkpoint, some ticks after it was given.
+static void lift_starts_again(int after, bool death) {
+    at_flight_lift([&](FlightLift& lift) {
         auto& story = lift.session.story();
         lift.corridor();
         lift.enter();
         lift.ticks(3, MeCross);
         for (int i = 0; i < 300 && story.active_checkpoint() != "Elev_R1-St1"; ++i) lift.ticks(1);
+        lift.ticks(after);
         CHECK(story.active_checkpoint() == "Elev_R1-St1");
-        lift.ticks(26);
         auto* victim = lift.pawn();
-        CHECK(lift.w.event(victim, "Suicide"));
+        std::printf("    ends at %.1f\n", double(lift.w.get_vec(victim, "Location").z));
+        if (death) CHECK(lift.w.event(victim, "Suicide"));
+        else CHECK(story.reload_last_checkpoint());
         float lowest = 1e9f, highest = 0;
         for (int i = 0; i < 700; ++i) {
             lift.ticks(1);
@@ -4183,6 +4184,12 @@ TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) {
         CHECK(lift.w.get_vec(lift.pawn(), "Location").y < 48300.f);
     });
 }
+
+// A policeman follows the player into the lift and ends the game there, just
+// after the lift has given its checkpoint.
+TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) { lift_starts_again(26, true); }
+// The menu, with the lift on its way up and the next checkpoint not reached.
+TEST(me_flight_lift_carries_the_player_after_a_restart_on_its_way_up) { lift_starts_again(80, false); }
 
 namespace {
 

@@ -88,7 +88,9 @@ place on the base after a move at 0x00F04761. Unit test `matinee_me_door_opens_o
 
 `me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint` replays that death: with the changes the
 player arrives above z 4200, the cabin doors are open at the same place as after a normal ride (x 8372) and he
-walks out. Before, he fell from 3346; with him carried but the doors not, he was shut in. `me_sp01_kismet_ai_flight_lift` checks that a locked
+walks out. Before, he fell from 3346; with him carried but the doors not, he was shut in. `me_flight_lift_carries_the_player_after_a_restart_on_its_way_up`
+restarts from the menu 80 ticks after the checkpoint, before the next one: without the change (70485f1b) the lift leaves
+without him and he falls for ever, also at 50 and 110 ticks. `me_sp01_kismet_ai_flight_lift` checks that a locked
 player stays within 0.02 units of his place in the cabin. That a death there has this end on the PC is read in the
 code and the script, not played.
 
