@@ -4139,6 +4139,33 @@ void at_flight_lift(Run run) {
 
 }  // namespace
 
+// A level arrives once its display is there. The host reads the display on a real thread: while the
+// player only looked whether it was done, a busy machine moved arrivals by some ticks, and the story after them.
+TEST(me_flight_host_display_read_takes_one_tick_however_slow) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!std::getenv("ME_LEVEL_PACK") || !data || !stage) {
+        amrtest::skip("set ME_LEVEL_PACK, ME_SP01_DATA and ME_FLIGHT_STAGE for the display reads");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    HostDisplay display;
+    display.open("SP01b", stage);
+    setenv("ME_DISPLAY_DELAY_US", "5000", 1);
+    int slow = 0;
+    for (int i = 0; i < 12; ++i) {
+        const bool pending = display.resident.pending();
+        const auto reads = display.resident.reads();
+        display.frame(session);
+        if (!pending) continue;
+        ++slow;
+        CHECK(!display.resident.pending() || display.resident.reads() > reads);  // ended, perhaps the next one began
+    }
+    unsetenv("ME_DISPLAY_DELAY_US");
+    CHECK(slow > 0);
+}
+
 TEST(me_flight_display_keeps_visible_levels_through_respawn) {
     if (!std::getenv("ME_LEVEL_PACK") || !std::getenv("ME_SP01_DATA") || !std::getenv("ME_FLIGHT_STAGE")) {
         amrtest::skip("set ME_LEVEL_PACK, ME_SP01_DATA and ME_FLIGHT_STAGE for display respawn");
