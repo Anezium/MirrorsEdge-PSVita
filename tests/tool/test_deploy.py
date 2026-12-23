@@ -78,7 +78,7 @@ class Deploy(unittest.TestCase):
                           'echo cooked >> "$WORK/cooks"'),
             pack='cp "$SRC/source.txt" "$OUT/eboot.bin"; echo x > "$OUT/list.csv"',
             gates=[dict(name="gate", run='! grep -q bad "$OUT/eboot.bin"')],
-            data="ux0:/data/me", app="ux0:/app/X", protect=["save"], host_only=[".csv"])
+            data="ux0:/data/me", app="ux0:/app/X", protect=["save"], host_only=[".csv"], chapters=[])
         self.ftp = FakeFtp()
         self.ftp.folders.add("ux0:/data/me/save")
         self.ftp.files["ux0:/data/me/save/profile.sav"] = b"mine"
@@ -122,6 +122,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.config["cook"]["tools"].append((self.root / "work/me_stream_pack").as_posix())
         self.config["pack"] += ('; mkdir -p "$OUT/sp01b/E0/scene"; echo a > "$OUT/sp01b/E0/scene/Escape_p.vsc"; '
                                 'echo a > "$OUT/sp01b/levels.vlp"')
+        self.config["chapters"] = ["sp01b"]
 
     def test_a_planned_gate_that_is_not_in_the_recipe_refuses_the_receipt(self):
         (self.root / "repo/game.json").write_text('{"programs": {}, "images": [], "gates": ["gate", "other"]}')
@@ -246,6 +247,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(self.ftp.files, before)
 
     def test_trial_refuses_a_base_with_an_unlisted_zone(self):
+        self.chapter("sp01b")
         quick, work, plan = self.trial_fixture()
         self.console().put("sp01b/E1/zone.levels", b"stale")
         before = dict(self.ftp.files)
@@ -394,6 +396,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def test_rollback_removes_unlisted_zone_files_even_with_a_matching_receipt(self):
         self.config["pack"] += ('; mkdir -p "$OUT/sp01b/E0"; echo live > "$OUT/sp01b/E0/zone.levels"; '
                                 'echo index > "$OUT/sp01b/E0/alc3.sources"')
+        self.config["chapters"] = ["sp01b"]
         self.release()
         self.install()
         root = "ux0:/data/me/"
@@ -433,9 +436,55 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(self.ftp.files, before)
         self.assertNotIn("would remove", self.plan())
 
+    def chapter(self, *names):
+        """Recipe and configuration of a release that holds these chapters."""
+        for name in names:
+            self.config["pack"] += f'; mkdir -p "$OUT/{name}/E0"; echo live > "$OUT/{name}/E0/zone.levels"'
+        self.config["chapters"] = list(names)
+
+    def test_a_release_leaves_the_chapters_that_it_does_not_hold(self):
+        self.chapter("sp02")
+        self.release()
+        other = ["sp01b/levels.vlp", "sp01b/E1/zone.levels", "sp01b/E0/stream-units.txt", "sp03/levels.vlp"]
+        for name in (*other, "sp02/E1/zone.levels"):
+            self.console().put(name, b"other release")
+        plan = self.plan()
+        self.assertIn("would remove sp02/E1/zone.levels", plan)
+        self.assertNotIn("would remove sp01b", plan)
+        self.assertIn("left alone: sp01b, sp03", plan)
+        self.install()
+        self.assertNotIn("ux0:/data/me/sp02/E1/zone.levels", self.ftp.files)
+        for name in other:
+            self.assertEqual(self.ftp.files["ux0:/data/me/" + name], b"other release")
+
+    def test_a_chapter_goes_only_when_asked_and_the_plan_prints_each_file(self):
+        self.chapter("sp02")
+        self.release()
+        self.console().put("sp01b/levels.vlp", b"other release")
+        self.config["remove_chapters"] = ["sp01b"]
+        self.assertIn("would remove sp01b/levels.vlp", self.plan())
+        self.install()
+        self.assertNotIn("ux0:/data/me/sp01b/levels.vlp", self.ftp.files)
+        self.config["remove_chapters"] = ["sp02"]
+        with self.assertRaisesRegex(release.Refused, "sp02 is in the release and in remove_chapters"):
+            self.install()
+
+    def test_the_configuration_names_the_chapters_that_the_release_holds(self):
+        self.chapter("sp02")
+        self.release()
+        self.install()
+        before = dict(self.ftp.files)
+        for named, message in ((None, "names no chapters"), (["sp01b", "sp02"], "sp01b is named and the release holds none of it"),
+                               ([], "sp02 is in the release and the configuration does not name it"), (["sp02", "save"], "unknown chapter save")):
+            self.config["chapters"] = named
+            with self.assertRaisesRegex(release.Refused, message):
+                self.install()
+        self.assertEqual(self.ftp.files, before)
+
     def test_cleanup_only_matches_known_zone_paths(self):
         self.release()
         self.install()
+        self.config["remove_chapters"] = ["sp00", "sp01_z0", "sp01_z2", "sp01b", "sp02"]
         stale = ["sp00/collision/alc3.sources", "sp01_z0/zone2.levels", "sp01_z2/scene/Edge_Pt2.vsc",
                  "sp02/E10/alc3.receipt", "sp02/E10/plain/me-boot.id", "sp02/E10/plain/Core.amb",
                  "sp01b/E0/scene/scene.meta", "sp01b/E0/scene/textures.vtp", "sp01b/E0/scene/textures.vtp.gen",
@@ -452,6 +501,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(self.ftp.files, before)
 
     def test_cleanup_must_succeed_before_receipt_and_can_resume(self):
+        self.config["remove_chapters"] = ["sp01b"]
         self.release()
         self.install()
         self.console().put("sp01b/E1/zone.levels", b"old")
@@ -470,6 +520,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertNotIn("ux0:/data/me/sp01b/E1/zone.levels", self.ftp.files)
 
     def test_cleanup_refuses_protected_or_unreadable_zones_before_writing(self):
+        self.config["remove_chapters"] = ["sp01b"]
         self.release()
         self.install()
         self.console().put("sp01b/E1/zone.levels", b"old")

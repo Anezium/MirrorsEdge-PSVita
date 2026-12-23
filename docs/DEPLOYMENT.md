@@ -56,6 +56,8 @@ The configuration is a JSON file outside the repository, since it names private 
 | `protect` | folders under `data` that must not change, such as `save` |
 | `accepted` | folder of the accepted releases and their logs |
 | `host_only`, `once` | endings that stay on the host; patterns sent once when zones share a file |
+| `chapters` | the chapter folders that this release holds, such as `["sp01b", "sp02"]`; only these are cleaned |
+| `remove_chapters` | chapter folders to take off the console: their recognized files go, and `plan` prints each one |
 | `guard` | command that must succeed before anything is written to the console |
 
 ### Short Flight trials
@@ -150,7 +152,10 @@ writing the receipt. The checks cover zone manifests, collision indexes and
 receipts, `levels.vlp`, `stream-*.txt`, package stamps and body caches, scenes
 and their sidecars, texture packs and generation files, optional cast and
 weapon files, and chapter audio banks and manifests. The scan is limited to
-the tutorial, prologue and numbered story chapters. It leaves directories,
+the chapters that the configuration names. A chapter of the release that is not
+named, or a named one that the release lacks, is refused before anything is
+written. Another chapter on the console stays, and `plan` prints it as left
+alone. To take it off, name it under `remove_chapters`. The scan leaves directories,
 unrecognized files, saves, player files, `*.flag` and `alc3.strict` alone.
 
 `verify`, `adopt` and the base check for a short trial refuse unlisted zone
