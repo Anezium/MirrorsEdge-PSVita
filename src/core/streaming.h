@@ -193,6 +193,17 @@ struct StreamingStats {
 
 class NativeRetention;
 
+// Host tests only: what the same work costs on the console. A host is faster
+// by a factor that differs for each step, so its own clock and its own disk
+// prove nothing about a deadline. Time in the model moves with the work alone.
+struct StreamModel {
+    struct Reader { unsigned bodies = 0, meshes = 0; };  // ticks from request to result
+    std::map<std::string, double> record_us;             // by step, as the log names it
+    std::map<std::string, Reader, AsciiCaseInsensitiveLess> reader;
+    double now_us = 1;
+    unsigned tick = 0, reader_ready = 0;
+};
+
 class Streaming {
 public:
     Streaming(Linker& lk, Vm& vm, World& world);
@@ -259,6 +270,7 @@ public:
     void set_slice_units(unsigned units) { slice_units_ = units; }
     unsigned slice_units() const { return slice_units_; }
     void set_slice_time(unsigned microseconds) { slice_us_ = microseconds; }
+    void simulate(std::shared_ptr<StreamModel> console) { model_ = std::move(console); }
     bool sliced() const { return slice_units_ && arrivals_.prepare && stock_kismet_actions_; }
     // Bind the display's chapter gate before the first live demand. A host
     // without scenery uses the same protocol with immediate display readiness.
@@ -378,6 +390,11 @@ private:
     };
     ArrivalHooks arrivals_;
     unsigned slice_units_ = 0, slice_us_ = 0;
+    std::shared_ptr<StreamModel> model_;
+    uint64_t clock() const;
+    bool expired(uint64_t deadline) const { return deadline && clock() >= deadline; }
+    void charge(const char* step, unsigned records);
+    bool reader_waits() const { return model_ && model_->tick < model_->reader_ready; }
     StreamVisits visits_;
     struct Slice;
     std::unique_ptr<Slice> slice_, ahead_;

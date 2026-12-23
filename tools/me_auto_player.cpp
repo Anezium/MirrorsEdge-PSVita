@@ -4,6 +4,7 @@
 #include "me_route_heap.h"
 #include "me_route_draws.h"
 #include "me_route_limit.h"
+#include "me_console_stream.h"
 #include "vita/scene_file.h"
 #include <fstream>
 #include <cstdio>
@@ -172,6 +173,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     SkipButton skip;
     MappedStreams streams;
     if (limit.enabled()) streams.open(game.characters());
+    ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
     int line = -1, move = -1;
     for (int frame = 0; ; ++frame) {
         if (display.enabled) display.frame(game);
@@ -187,6 +189,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             draws.sample(game,frame);
             streams.skin(game.characters());
         }
+        console.frame(game.story(), frame);
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
             PadSample idle{};
             idle.dt = 1.f / 30;

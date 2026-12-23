@@ -1079,7 +1079,7 @@ void Streaming::prepare_next() {
     const auto start = wall_us();
     try {
         const auto before = units;
-        advance_private(job, units, slice_us_ ? activation_clock() + slice_us_ : 0);
+        advance_private(job, units, slice_us_ ? clock() + slice_us_ : 0);
         if (job.paced) job.prepared_records += before - units;
     } catch (const std::exception& e) {
         // A hint cannot fail the route. Retry from disk at actual demand.
@@ -1216,12 +1216,16 @@ void Streaming::transfer_slice() {
     stats_.tags_parsed += job.stats.tags_parsed;
 }
 
-static bool expired(uint64_t deadline) {
-    return deadline && activation_clock() >= deadline;
+uint64_t Streaming::clock() const { return model_ ? uint64_t(model_->now_us) : activation_clock(); }
+
+void Streaming::charge(const char* step, unsigned records) {
+    if (!model_) return;
+    const auto cost = model_->record_us.find(step);
+    if (cost != model_->record_us.end()) model_->now_us += cost->second * records;
 }
 
 void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool held) {
-    const auto deadline = slice_us_ ? activation_clock() + slice_us_ : 0;
+    const auto deadline = slice_us_ ? clock() + slice_us_ : 0;
     using Kind = StreamingState::ActionKind;
     if (ahead_ && ahead_->requested < 0 && state_.wants_loaded(state_.levels()[ahead_->index].name))
         ahead_->requested = frame_;
@@ -1352,18 +1356,21 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
         if (!files_.empty()) {
             auto path = files_.find(name);
             if (path == files_.end()) throw std::runtime_error("unstaged package " + name);
+            if (reader_waits()) return;
             if (!job.started) {
                 auto image = collision_files_.find(name);
                 job.started = package_worker_->start_bodies(name, path->second,
                     image == collision_files_.end() ? AsyncPackageLoader::CollisionFiles{} : image->second);
+                if (model_ && job.started) model_->reader_ready = model_->tick + model_->reader[name].bodies;
                 return;
             }
             AsyncPackageLoader::Result read;
             for (;;) {
                 const auto count = deadline ? std::min(units, 32u) : units;
                 auto batch = count;
-                const bool ready = package_worker_->poll_bodies(name, batch, read, job.prediction);
+                const bool ready = package_worker_->poll_bodies(name, batch, read, job.prediction && !model_);
                 units -= count - batch;
+                charge(Slice::label(step), count - batch);
                 if (ready) break;
                 if (batch == count || !units || expired(deadline)) {
                     if (!job.prediction && units != allowance) log_slice("names", name, allowance - units, start);
@@ -1432,9 +1439,13 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
             }
             if (deadline) --until_check;
             if (phase == Slice::Meshes) {
-                if (!job.started && !job.meshes.empty())
+                if (reader_waits()) break;
+                if (!job.started && !job.meshes.empty()) {
                     job.started = package_worker_->start_meshes(pkg, job.meshes, job.mesh_budget);
-                if (job.started && !package_worker_->poll_meshes(pkg, job.prediction)) break;
+                    if (model_ && job.started) model_->reader_ready = model_->tick + model_->reader[name].meshes;
+                    if (reader_waits()) break;
+                }
+                if (job.started && !package_worker_->poll_meshes(pkg, job.prediction && !model_)) break;
                 job.started = false;
                 job.next();
                 continue;
@@ -1477,6 +1488,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
                 continue;
             }
             --units;
+            if (model_) charge(Slice::label(phase), 1);
             size_t i = job.cursor++;
             if (phase == Slice::Imports) {
                 job.progress |= bind_import(src, 0, i, true, job.pass == 7, job.synthesized, &lk_);
@@ -1585,6 +1597,7 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
     unsigned used = 0;
     auto debit = [&](unsigned count) {
         remaining -= std::min(count, remaining);
+        charge(Slice::label(job.phase), count);
         if (expired(deadline)) remaining = 0;
         used += count;
     };
@@ -2434,6 +2447,7 @@ void Streaming::update_streaming(int frame) {
     // A script flush ticks streaming again without advancing the world.
     const bool held = frame == frame_;
     frame_ = frame;
+    if (model_) ++model_->tick;
     if (package_worker_ && !files_.empty()) package_worker_->release_cancelled();
     if (ahead_ && (!sliced() || frame == 0 || draining_ || checkpoint_boot_ || !pending_assets_.empty())) {
         discard_preparation("barrier");
