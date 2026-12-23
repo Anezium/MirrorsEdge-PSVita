@@ -113,10 +113,33 @@ struct MeCubeImage {
     }
 };
 
+// The glass of an aircraft: its material graph as a function of the Fresnel edge
+// (1 - N.V) and of the two reflections.
+struct MeAircraftGlass {
+    const char* material;
+    const char* texture;
+    float (*shade)(float edge, float sky, float shine);
+};
+inline constexpr MeAircraftGlass kMeAircraftGlasses[] = {
+    {"VH_Helicopter_01.M_Windows", "AircraftGlass",
+     [](float edge, float sky, float shine) { return sky * (edge * std::sqrt(edge)) + .2f * shine; }},
+    // Its opacity is 0.75, but the shader of both has the 0.6 of the first: scale the light of the glass.
+    {"SWAT_Blackhawk.Materials.M_Blackhawk_Glass", "AircraftGlassSwat",
+     [](float edge, float sky, float shine) {
+         const float fresnel = edge * edge * edge;
+         return (.01f + (.3f * sky - .01f) * fresnel + .5f * shine) * (.75f / .6f);
+     }},
+};
+inline const MeAircraftGlass* me_aircraft_glass(const std::string& material) {
+    for (const auto& glass : kMeAircraftGlasses)
+        if (material == glass.material) return &glass;
+    return nullptr;
+}
+
 // The PC reflection and its Fresnel term use the same normalized
 // tangent-space direction. Bake their combination once, leaving only
 // the view-dependent direction and one filtered sample on the GPU.
-inline TextureData me_glass_map(const std::string& id, const MeCubeImage& outdoors,
+inline TextureData me_glass_map(const MeAircraftGlass& glass, const MeCubeImage& outdoors,
                                 const MeCubeImage& highlights) {
     constexpr int n = 256;
     std::vector<float> rgb(n * n * 3);
@@ -126,12 +149,11 @@ inline TextureData me_glass_map(const std::string& id, const MeCubeImage& outdoo
             auto out = outdoors.sample(dir);
             auto shine = highlights.sample(dir);
             const float edge = std::max(1.f - std::max(dir.z, 0.f), .0001f);
-            const float fresnel = edge * std::sqrt(edge);
             for (int c = 0; c < 3; ++c)
-                rgb[3*(y*n+x)+c] = out[c] * fresnel + .2f * shine[c];
+                rgb[3*(y*n+x)+c] = glass.shade(edge, out[c], shine[c]);
         }
     }
-    return encode_linear_bc1(id, std::move(rgb), n, n);
+    return encode_linear_bc1(glass.texture, std::move(rgb), n, n);
 }
 
 }  // namespace amr

@@ -378,12 +378,12 @@ struct Cook {
     VitaMeshMaterial material(Object* obj) {
         if (!obj) throw std::runtime_error("missing material");
         const auto info = resolve_material(lk, obj);
-        if (obj->path() == "VH_Helicopter_01.M_Windows") {
-            const std::string id = "AircraftGlass";
+        if (const auto* glass = me_aircraft_glass(obj->path())) {
+            const std::string id = glass->texture;
             if (textures.insert(id).second) {
                 const auto outdoors = cube_image("M_GenericCubemaps.Outdoors.CM_GenericOutdoors");
                 const auto highlights = cube_image("M_GenericCubemaps.Materials.CM_GenericHighlights_01");
-                const auto map = me_glass_map(id, outdoors, highlights);
+                const auto map = me_glass_map(*glass, outdoors, highlights);
                 const auto path = (dst / (id + ".vtex")).string();
                 std::string why;
                 TextureData check;
@@ -405,7 +405,8 @@ struct Cook {
         // The rotor's direction comes from its authored coordinate node.
         // Pin these two effects to their graph, not to a material slot.
         const bool pan = obj->path() == "VH_Helicopter_01.M_Helicopter_RotorBlur_2";
-        const bool spin = obj->path() == "VH_Helicopter_01.M_Helicopter_RotorBlur";
+        const bool spin = obj->path() == "VH_Helicopter_01.M_Helicopter_RotorBlur" ||
+                          obj->path() == "SWAT_Blackhawk.Materials.M_UH_60_RotorBlur";
         const auto id = asset_id(tex) + (pan || spin ? "-blur" : "");
         report << "  " << obj->path() << " -> " << tex->path() << " " << id << ".vtex\n";
         if (textures.insert(id).second) {
@@ -447,7 +448,7 @@ struct Cook {
         std::vector<uint8_t> window(mesh.materials.size(), 0);
         for (size_t i = 0; i < mesh.materials.size(); ++i) {
             if (!mesh.materials[i]) continue;
-            window[i] = mesh.materials[i]->path() == "VH_Helicopter_01.M_Windows";
+            window[i] = me_aircraft_glass(mesh.materials[i]->path()) != nullptr;
             const auto info = resolve_material(lk, mesh.materials[i]);
             if (info.texture) coordinates[i] = info.coordinates_for_mesh(mesh.num_uv_sets);
         }
@@ -999,7 +1000,7 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
     std::puts(cook.report.str().c_str());
 }
 
-// The bodies that the AI factories of one zone can create and that the --sp01
+// The bodies that the factories of one zone can create and that the --sp01
 // cook, which only sees the packages of Edge, does not write. Both are drawn as
 // one mesh: the PC game leaves out the head that the shotgun template names.
 // The shotgun is in the package of that zone alone. The FN Minimi of the gunner
@@ -1011,15 +1012,31 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
         {"TdGame.AITemplate_Gunner", "cop-support.vsk"},
         {"TdGame.AITemplate_PatrolCop_Remington", "cop-patrol-riot.vsk"},
     };
+    const std::map<std::string, std::string> aircraft = {
+        {"VH_Helicopter_01.SK_VH_Helicopter_01", ""},  // the --sp01 cook writes it
+        {"SWAT_Blackhawk.SK_SWAT_Blackhawk_01", "helicopter-swat.vsk"},
+    };
     MeRuntime runtime;
     boot_cast(runtime, data, zone);
     auto& lk = runtime.linker;
     Cook cook(lk, data / "game/TdGame/CookedPC", output, 256, "Flight bots " + zone.string(), false);
     cook.lighter_levels = true;
     std::set<Class*> seen;
+    std::set<Object*> flown;
     for (Object* op : lk.objects()) {
         if (!exported_asset(op) || (op->flags & RF_ClassDefaultObject) || !apt::is_a(op, "SeqAct_ActorFactory")) continue;
         Object* factory = object_property(op, "Factory");
+        if (factory && apt::is_a(factory, "TdActorFactoryHelicopter")) {
+            Object* mesh = asset_property(lk, factory, "HelicopterSkeletalMesh");
+            const auto entry = aircraft.find(mesh ? mesh->path() : "");
+            if (entry == aircraft.end())
+                throw std::runtime_error(op->path() + ": no aircraft for " + (mesh ? mesh->path() : "null"));
+            if (entry->second.empty() || !flown.insert(mesh).second) continue;
+            Part body{entry->second, mesh};
+            cook.report << '\n' << entry->first << '\n';
+            cook.mesh(body);
+            continue;
+        }
         if (!factory || !apt::is_a(factory, "TdActorFactoryAI")) continue;
         Class* type = td_factory_template(lk, op, factory);
         const auto entry = files.find(type ? type->path() : "");

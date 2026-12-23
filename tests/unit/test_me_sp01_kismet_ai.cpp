@@ -175,6 +175,7 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     CHECK(gaps.count("TdVehicle_Helicopter.TickSpecial"));
     CHECK(gaps.at("TdVehicle_Helicopter.TickSpecial").rfind("PC 0122FB80, ", 0) == 0);
     CHECK(!gaps.count("TdPawn.TickSpecial"));
+    CHECK(!gaps.count("TdVehicle_Helicopter.moveToward"));
     std::vector<std::string> lines;
     w.report_native_gaps([&](const std::string& line) { lines.push_back(line); });
     CHECK_EQ(lines.size(), gaps.size());
@@ -2567,6 +2568,125 @@ TEST(me_sp01_kismet_ai_flight_swat_glass) {
             CHECK(w.get_bool(office(id), "bHidden"));
             CHECK(!w.get_bool(office(id), "bCollideActors"));
         }
+    });
+}
+
+// The pursuit helicopter of the cooked level sees the player, then flies from air node to air node.
+TEST(me_sp01_kismet_ai_flight_helicopter_flies_its_air_route) {
+    flight_world(4, [](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        CHECK(w.kismet()->send_remote(names().make("Heli_Spawn"), game.pawn));
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        Object* heli = nullptr;
+        for (int i = 0; i < 150 && !heli; ++i) {
+            CHECK(session.tick(pad));
+            heli = w.get_object(flight_export(w, "Escape_R1_Spt", 11363), "ObjValue");
+        }
+        auto* pilot = w.get_object(heli, "Controller");
+        CHECK(w.is_live(heli) && w.is_live(pilot));
+        if (!w.is_live(heli) || !w.is_live(pilot)) return;
+        const auto gap = [](Vec3 a, Vec3 b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); };
+        const Vec3 start = w.get_vec(heli, "Location");
+
+        // Without an enemy the PC aircraft stands still in the air.
+        w.set_object(pilot, "Enemy", nullptr);
+        w.set_object(pilot, "Player", nullptr);
+        const Vec3 waits = w.get_vec(heli, "Location");
+        for (int i = 0; i < 10; ++i) CHECK(session.tick(pad));
+        CHECK(gap(w.get_vec(heli, "Location"), waits) == 0.f);
+
+        // From the roof of the Chase checkpoint a wall hides the aircraft. A look from the open air
+        // gives it an enemy, and it keeps that one behind the wall.
+        const Vec3 roof{922.64f, 1560.96f, 12509.15f}, open{waits.x, waits.y + 1500.f, waits.z};
+        w.set_object(pilot, "Player", game.pawn);
+        w.set_bool(w.get_object(game.pawn, "Controller"), "bGodMode", true);
+        std::set<Object*> goals;
+        float top = 0.f, step = 0.f, lean = 0.f, off_seat = 0.f;
+        int still = 0;
+        Vec3 last = w.get_vec(heli, "Location");
+        // The crew sits in the doors: a fixed place and yaw in the frame of the aircraft.
+        std::vector<std::pair<Object*, Vec3>> crew;
+        std::vector<int> yaws;
+        for (int i = 0; i < 2; ++i) {
+            auto* gunner = apt::property(heli, "Seats").element(i).field("StoragePawn").object();
+            CHECK(w.is_live(gunner) && w.get_object(gunner, "Base") == heli);
+            if (!w.is_live(gunner)) return;
+            crew.push_back({gunner, w.get_vec(gunner, "RelativeLocation")});
+            yaws.push_back(w.get_rot(gunner, "RelativeRotation").yaw);
+        }
+        CHECK(std::abs(std::abs(int16_t(yaws[0] - yaws[1])) - 0x8000) < 0x2000);
+        for (int i = 0; i < 900; ++i) {
+            w.set_vec(game.pawn, "Location", i >= 10 && i < 15 ? open : roof);
+            CHECK(session.tick(pad));
+            CHECK((w.get_object(pilot, "Enemy") == game.pawn) == (i >= 10));
+            const Vec3 at = w.get_vec(heli, "Location");
+            still += at.x == last.x && at.y == last.y && at.z == last.z;
+            step = std::max(step, gap(at, last));
+            top = std::max(top, gap(w.get_vec(heli, "Velocity"), {}));
+            last = at;
+            const Rot3 pose = w.get_rot(heli, "Rotation");
+            lean = std::max(lean, float(std::abs(int16_t(pose.roll)) + std::abs(int16_t(pose.pitch))));
+            for (size_t k = 0; k < crew.size(); ++k) {
+                const auto turn = quat_from_rot(pose);
+                const Vec3 arm = quat_rotate(turn, crew[k].second);
+                off_seat = std::max(off_seat, gap(w.get_vec(crew[k].first, "Location"),
+                                                  {at.x + arm.x, at.y + arm.y, at.z + arm.z}));
+                const Vec3 looks = quat_rotate(quat_from_rot(w.get_rot(crew[k].first, "Rotation")), {1, 0, 0});
+                const Vec3 door = quat_rotate(turn, quat_rotate(quat_from_rot({0, yaws[k], 0}), {1, 0, 0}));
+                CHECK(gap(looks, door) < .01f);
+            }
+            if (auto* goal = w.get_object(pilot, "BestAttackNode"))
+                if (gap(at, w.get_vec(goal, "Location")) < 1000.f) goals.insert(goal);
+        }
+        CHECK(!goals.empty());
+        CHECK(gap(last, start) > 3000.f);
+        CHECK(still <= 11);
+        CHECK(top > 400.f && top <= 2050.f);
+        CHECK(step < 2050.f / 30 + 1.f);
+        CHECK(lean > 1000.f);
+        CHECK(off_seat < .5f);
+        CHECK(!w.native_gaps().count("TdVehicle_Helicopter.moveToward"));
+    });
+}
+
+// The PC recordings of this chapter: every bot of a level is gone on the tick before that level is.
+TEST(me_sp01_kismet_ai_flight_level_takes_its_helicopter_and_bots) {
+    flight_world(4, [](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        const char* level = "Escape_R1_Spt";
+        CHECK(w.kismet()->send_remote(names().make("Heli_Spawn"), game.pawn));
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        Object* heli = nullptr;
+        for (int i = 0; i < 150 && !heli; ++i) {
+            CHECK(session.tick(pad));
+            heli = w.get_object(flight_export(w, level, 11363), "ObjValue");
+        }
+        const auto alive = [&](const char* type) {
+            auto* cls = w.linker().find_class(type);
+            size_t at = 0;
+            int count = 0;
+            while (auto* actor = cls ? w.next_actor_of_class(cls, &at) : nullptr) count += w.is_live(actor);
+            return count;
+        };
+        CHECK(w.is_live(heli));
+        CHECK_EQ(alive("TdGame.TdVehicle_Helicopter"), 1);
+        CHECK_EQ(alive("TdSpContent.TdBotPawn_SupportHelicopterGunner"), 2);
+        const int brains = alive("TdGame.TdAIController"), teams = alive("TdGame.AITeam");
+        std::printf("    %d controllers, %d teams\n", brains, teams);
+        CHECK(brains >= 2 && teams >= 1);
+
+        auto& stream = *session.streaming;
+        CHECK(stream.release_request(level));
+        for (int i = 0; i < 300 && stream.level_loaded(level); ++i) CHECK(session.tick(pad));
+        CHECK(!stream.level_loaded(level));
+        CHECK_EQ(alive("TdGame.TdVehicle_Helicopter"), 0);
+        CHECK_EQ(alive("TdGame.TdBotPawn"), 0);
+        CHECK_EQ(alive("TdGame.TdAIController"), 0);
+        CHECK_EQ(alive("TdGame.AITeam"), 0);
+        CHECK(w.is_live(game.pawn));
+        for (int i = 0; i < 30; ++i) CHECK(session.tick(pad));
     });
 }
 

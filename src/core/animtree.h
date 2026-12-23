@@ -223,6 +223,8 @@ const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh);
 // exports. Its default then keeps an empty import. Returns the export once that
 // level is in memory, and `mesh` itself in every other case.
 Object* animtree_loaded_mesh(const Linker& lk, Object* mesh);
+// The frame in which a mesh was imported (Origin and RotOrigin), without its vertices.
+bool animtree_mesh_import(Linker& lk, Object* mesh, Vec3* origin, Rot3* rotation);
 void animtree_bind_blade_probe(Linker& lk, Object* component);
 // Diagnostics for the unit tests: the tree runtimes `world` owns, and the
 // linker itself when it holds a decoded cache (null when it holds none).

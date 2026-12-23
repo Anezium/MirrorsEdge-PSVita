@@ -350,6 +350,9 @@ private:
     Class* pepper_projectile_class_ = nullptr;
     Class* kynapse_pawn_class_ = nullptr;
     Class* td_ai_controller_class_ = nullptr;
+    Class* helicopter_class_ = nullptr;
+    Class* pilot_class_ = nullptr;
+    Class* dynamic_anchor_class_ = nullptr;
     std::vector<Object*> actors_;
     mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;
     mutable std::vector<Class*> actor_classes_;  // parallel to actors_, kept in step

@@ -44,6 +44,7 @@
 #include "mesh.h"
 #include "me_matinee.h"
 #include "me_parkour.h"
+#include "me_helicopter.h"
 #include "me_native_gaps.h"
 #include "me_navigation.h"
 #include "me_world.h"
@@ -853,8 +854,11 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
         if (const auto* children = object_array(actor, "Attached"); children && children->num > 0) {
             const auto* begin = static_cast<Object* const*>(children->data);
             const std::vector<Object*> based(begin, begin + children->num);
+            const bool helicopter = me_is_helicopter(world, actor);
             for (Object* child : based) {
                 if (!child || child == actor || world.get_object(child, "Base") != actor) continue;
+                // Its flight step puts the crew in place after the turn (me_helicopter.cpp).
+                if (helicopter && world.get_bool(child, "bHardAttach")) continue;
                 const Vec3 origin = world.get_vec(child, "Location");
                 far_move_actor(world, child, {origin.x + (destination.x - before.x),
                                                origin.y + (destination.y - before.y),
@@ -1324,6 +1328,10 @@ void n_SetAnchor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* anchor = vm.get_object(f);
     vm.finish(f);
     (void)r;
+    if (vm.me_state && self) {
+        me_set_bot_anchor(W(vm, f), self, anchor);
+        return;
+    }
     if (self && self->props) {
         if (Property* p = class_prop(self, "Anchor"))
             if (p->pk == PropKind::Object) store_reference(self, p->offset, anchor);
@@ -6563,17 +6571,13 @@ void n_LineOfSightTo(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, los);
 }
 
-// AController::RouteCache_Empty reports whether the navigation route cache
-// holds any nodes. This runtime never builds routes, but the answer still
-// reads the scripted array so any path the scripts do store is honored.
-void n_RouteCacheEmpty(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+// AController::RouteCache_Empty (00FA93B0) releases the node pointer array.
+void n_RouteCacheEmpty(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    bool empty = true;
-    if (self && self->props)
-        if (Property* rc = class_prop(self, "RouteCache"))
-            if (rc->pk == PropKind::Array)
-                empty = reinterpret_cast<const ScriptArray*>(self->props + rc->offset)->num == 0;
-    if (r) put_bool(r, empty);
+    auto* rc = self && self->props ? class_prop(self, "RouteCache") : nullptr;
+    if (!rc || rc->pk != PropKind::Array || !prop_inner(rc) || prop_inner(rc)->pk != PropKind::Object)
+        vm.fail(&f, "invalid controller route cache");
+    array_free(*reinterpret_cast<ScriptArray*>(self->props + rc->offset));
 }
 
 // AController::CanSeeByPoints: a point-to-point visibility query used by the
@@ -6642,6 +6646,10 @@ void n_MoveToward(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
     if (vm.me_state && pawn->is_a(w.linker().find_class("TdGame.TdBotPawn"))) {
         me_start_move_toward(vm, self, pawn, goal, view_focus, dest_offset, strafe);
+        return;
+    }
+    if (me_is_helicopter(w, pawn)) {
+        me_helicopter_move_toward(vm, self, pawn, goal, view_focus, dest_offset);
         return;
     }
     if (self && self->props) {
@@ -6775,6 +6783,10 @@ void n_ReachedDestination(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     World& w = W(vm, f);
     if (vm.me_state && self && self->is_a(w.linker().find_class("TdGame.TdBotPawn"))) {
         if (r) put_bool(r, goal && me_bot_reached_destination(w, self, goal));
+        return;
+    }
+    if (me_is_helicopter(w, self)) {
+        if (r) put_bool(r, goal && me_helicopter_reached(w, self, goal));
         return;
     }
     const bool reached = goal && self && reached_destination_test(w, self, goal);

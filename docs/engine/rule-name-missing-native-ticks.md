@@ -3,7 +3,7 @@ title: Name every native tick that an actor needs and the runtime does not have
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [2a3cbfbb]
+commits: [2a3cbfbb, ecdc247f, d1347786, 40c786ac]
 files: [src/core/me_native_gaps.cpp, src/core/me_native_gaps.h, src/core/world.cpp, src/core/world.h, src/core/natives_engine.cpp, src/vita/me_main.cpp, tools/me_auto_player.cpp, tools/me_campaign_play.cpp]
 games: [Mirror's Edge]
 ---
@@ -20,22 +20,26 @@ empty. The generic tick runs the script of the actor, and the generic `MoveTowar
 `src/core/me_native_gaps.cpp` lists the PC overrides that have no counterpart here: class, function, PC address and
 effect. The first tick of a class looks its parents up. The generic `MoveToward` and an actor that enters a physics mode
 without an integrator report the same way. Each function is named once per world:
-`native gap: TdVehicle_Helicopter.TickSpecial: PC 0122FB80, the flight, first on TdVehicle_Helicopter`.
+`native gap: TdVehicle_Helicopter.TickSpecial: PC 0122FB80, the dust under the rotor, first on TdVehicle_Helicopter`.
 The line goes to `boot.log` on the console, to stderr in `me_auto_player` and to a `gap` row in `me_campaign_play`.
-Remove a row with the commit that implements it.
+Remove a row with the commit that implements it. When only part of a tick is implemented,
+name the remaining effect. The [pursuit helicopter](rule-pursuit-helicopter.md) now flies, so its
+entry reports dust. Its pilot, air movement and temporary navigation anchor have left the table.
 
 ## Why it is safe
 The report writes nothing to the game state. The lookup is in the miss path of the class cache of the tick, once per
 class.
 
 ## Proof
-`me_sp01_td_factories_spawn_possessed_bots_and_helicopter` ticks the prologue's helicopter. It asserts that its missing
-`TickSpecial` is named once with its address, and that a policeman, whose tick exists, is not named.
+`me_sp01_td_factories_spawn_possessed_bots_and_helicopter` ticks the prologue's helicopter. It checks the remaining
+`TickSpecial` report and its address. Neither the implemented helicopter move nor the policeman's tick
+should appear.
 
-Host runs of chapter 1 with the automatic player, from the start (16,397 ticks) and from the Avenue (3,187 ticks), reach
-the Plaza with exit code 0. They name 20 functions, each once. Before this change they named none.
+The first two host runs with the report reached Plaza with exit code 0. The automatic player took
+16,397 ticks from Start and 3,187 from Avenue. The log named 20 functions once each. Before this change
+it named none.
 
-Not run on the console: the `boot.log` line is not compiled or seen there yet.
+The console log has not been verified on hardware.
 
 ## Limits and reuse
 The table is made from the virtual tables of GOG 41238 with the class layout of UE3-RE, then compared with the code by

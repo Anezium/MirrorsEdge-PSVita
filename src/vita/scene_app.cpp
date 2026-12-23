@@ -838,6 +838,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                                 sp01_npc_meshes[i] = mesh;
                                 sp01_props[i] = prop;
                             }
+                            renderer.set_npc_carry(i, sp01_cast.draw_carry(i));
                             sp01_npc_vis[i] = 1;
                             ++visible_now;
                         } else {
