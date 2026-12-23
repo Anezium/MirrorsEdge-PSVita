@@ -977,21 +977,40 @@ struct PreparedCollision {
     }
 };
 
-PreparedCollision read_collision(const campaign::ChapterSpec& chapter,
-                                  MeWorld& scene, LevelCollisionSourceHashes& hashes,
-                                  const std::string& level, const std::string& directory,
-                                  const Levels& zones, const LevelCollisionProviders* providers = nullptr,
-                                  std::shared_ptr<PrivateCollision> ahead = {}) {
-    auto& lk = scene.world.linker();
+struct CollisionLoad {
+    std::shared_ptr<PrivateCollision> ahead;
     LevelCollisionIdentity id;
+    LevelCollisionWalk walk;
+    CollisionGeometry::BindCursor cursor;
+    PreparedCollision result;
+};
+
+bool read_collision(const campaign::ChapterSpec& chapter, MeWorld& scene,
+                    LevelCollisionSourceHashes& hashes, const std::string& level,
+                    const std::string& directory, const Levels& zones, CollisionLoad& load,
+                    const LevelCollisionProviders* providers = nullptr, uint64_t deadline = 0) {
+    auto& lk = scene.world.linker();
+    auto& id = load.id;
+    auto& ahead = load.ahead;
+    auto& result = load.result;
     std::string why;
-    // Overlap cold source reads with SHA-256. Receipt hits need no worker.
-    if (ahead) hashes.remember_sample(ahead->path, ahead->version, ahead->sample);
-    if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3, true, providers))
-        throw std::runtime_error(level + ": " + why);
-    auto load = [&](const char* suffix, PrivateCollision* prepared) {
-        if (prepared) {
-            if (auto bound = prepared->bind(lk, id)) return bound;
+    if (ahead && load.walk.phase == LevelCollisionWalk::Start)
+        hashes.remember_sample(ahead->path, ahead->version, ahead->sample);
+    if (load.walk.phase != LevelCollisionWalk::Done) {
+        if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3, true, providers,
+                                      &load.walk, deadline))
+            throw std::runtime_error(level + ": " + why);
+        if (load.walk.phase != LevelCollisionWalk::Done ||
+            (deadline && activation_clock() >= deadline)) return false;
+    }
+    auto bind = [&](const char* suffix, PrivateCollision* prepared,
+                    std::unique_ptr<CollisionGeometry>& destination) {
+        if (prepared && prepared->geometry && prepared->key == id.key &&
+            prepared->geometry->bind_level_cooked(lk, id.sources, nullptr, &load.cursor, deadline)) {
+            if (!load.cursor.done) return false;
+            prepared->bound = true;
+            destination = std::move(prepared->geometry);
+            return true;
         }
         auto image = std::make_unique<CollisionGeometry>();
         std::string file = directory + "/" + level + suffix;
@@ -1009,23 +1028,30 @@ PreparedCollision read_collision(const campaign::ChapterSpec& chapter,
         }
         if (!image->load_level_cooked(file, lk, id.key, id.sources, &why, 3))
             throw std::runtime_error(file + ": " + why);
-        return image;
+        destination = std::move(image);
+        return true;
     };
-    PreparedCollision result{level, load(".alc", ahead.get()), nullptr, id.cost};
-    if (contains(chapter.volume_levels, level)) {
-        me_volume_key(id.key);
-        result.volumes = load(".volumes.alc", ahead ? ahead->volumes.get() : nullptr);
+    if (!result.collision) {
+        if (!bind(".alc", ahead.get(), result.collision)) return false;
+        result.level = level;
+        result.cost = id.cost;
+        if (contains(chapter.volume_levels, level)) {
+            me_volume_key(id.key);
+            load.cursor = {};
+        }
     }
-    return result;
+    return !contains(chapter.volume_levels, level) ||
+        bind(".volumes.alc", ahead ? ahead->volumes.get() : nullptr, result.volumes);
 }
 
 LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapter,
                                             MeWorld& scene, LevelCollisionSourceHashes& hashes,
                                             const std::string& level, const std::string& directory,
                                             const Levels& zones) {
-    auto row = read_collision(chapter, scene, hashes, level, directory, zones);
-    row.attach(scene);
-    return row.cost;
+    CollisionLoad load;
+    read_collision(chapter, scene, hashes, level, directory, zones, load);
+    load.result.attach(scene);
+    return load.result.cost;
 }
 }  // namespace
 
@@ -1362,7 +1388,9 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 }
                 attached_arrivals_.clear();
                 cast_attempts_ = 0;
-            }
+                arrival_.reset();
+            },
+            [this](const Levels& batch, uint64_t deadline) { return prepare_arrivals(batch, deadline); }
         });
     }
     for (const auto& pkg : lk.packages()) pkg->release_bytes();
@@ -1492,43 +1520,80 @@ void Session::levels_left() {
         " sound_bytes=" + std::to_string(sounds) + " sounds_us=" + std::to_string(activation_clock() - actors));
 }
 
-void Session::prepare_arrivals(const Levels& levels) {
-    ArrivalZone instances(ArrivalPhase::Instantiate);
-    attached_arrivals_.clear();
-    cast_attempts_ = 0;
-    auto& w = scene.world;
-    auto& lk = w.linker();
+// The post-transfer ticket prevents any clear or second transfer while
+// these references are borrowed. Neither image enters the scene on a yield.
+struct Session::ArrivalWork {
     LevelCollisionProviders providers;
     std::vector<Object*> inherited, volumes;
+    std::vector<PreparedCollision> images;
+    std::unique_ptr<CollisionLoad> load;
+    size_t package = 0, cursor = 0;
+    bool instanced = false, retained = false;
+};
+
+bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
+    ArrivalZone instances(ArrivalPhase::Instantiate);
+    if (!arrival_) {
+        attached_arrivals_.clear();
+        cast_attempts_ = 0;
+        arrival_ = std::make_shared<ArrivalWork>();
+    }
+    auto& work = *arrival_;
+    auto& w = scene.world;
+    auto& lk = w.linker();
+    auto& providers = work.providers;
+    auto& inherited = work.inherited;
+    auto& volumes = work.volumes;
+    auto& images = work.images;
+    auto expired = [&] { return deadline && activation_clock() >= deadline; };
     auto* volume = lk.find_class("Engine.Volume");
-    for (size_t i = 0; i < lk.packages().size(); ++i) {
+    for (auto& i = work.package; i < lk.packages().size(); ++i) {
         const auto& name = lk.packages()[i]->name();
         const bool arriving = contains(levels, name);
         // A retained field graph is not necessarily an active sublevel.
         // Core, game, assets and the persistent map remain roots throughout.
-        if (lk.package_has_fields(i) &&
+        if (!work.cursor && lk.package_has_fields(i) &&
             (arriving || !chapter_->sublevel(name) || streaming->level_loaded(name)))
             providers.push_back(name);
         if (!arriving) continue;
         if (!chapter_->sublevel(name) || scene.collision.level(name) || scene.volumes.level(name))
             throw std::runtime_error("unexpected story arrival " + name);
-        for (auto* object : lk.package_exports(i)) {
-            if (!object || (object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
-            if (object->archetype && (object->archetype->flags & RF_ArchetypeObject) &&
-                me_placed_actor(object)) inherited.push_back(object);
-            if (object->is_a(volume)) volumes.push_back(object);
+        const auto& exports = lk.package_exports(i);
+        while (work.cursor < exports.size()) {
+            auto* object = exports[work.cursor++];
+            if (object && !(object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) {
+                if (object->archetype && (object->archetype->flags & RF_ArchetypeObject) &&
+                    me_placed_actor(object)) inherited.push_back(object);
+                if (object->is_a(volume)) volumes.push_back(object);
+            }
+            if (work.cursor % 64 == 0 && expired()) return false;
         }
+        work.cursor = 0;
     }
-    std::sort(inherited.begin(), inherited.end(),
-              [](const Object* a, const Object* b) { return a->id < b->id; });
-    instance_me_meshes(w, inherited);
-    retain_story_animations(lk, levels, &templates_);
+    if (!work.instanced) {
+        std::sort(inherited.begin(), inherited.end(),
+                  [](const Object* a, const Object* b) { return a->id < b->id; });
+        instance_me_meshes(w, inherited);
+        work.instanced = true;
+        if (expired()) return false;
+    }
+    if (!work.retained) {
+        retain_story_animations(lk, levels, &templates_);
+        work.retained = true;
+        if (expired()) return false;
+    }
     ArrivalZone collision(ArrivalPhase::Collision);
-    std::vector<PreparedCollision> images;
-    for (const auto& name : levels) {
-        auto prepared = streaming->take_collision(name);
-        images.push_back(read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_,
-                                        &providers, prepared));
+    while (images.size() < levels.size()) {
+        const auto& name = levels[images.size()];
+        if (!work.load) {
+            work.load = std::make_unique<CollisionLoad>();
+            work.load->ahead = streaming->take_collision(name);
+        }
+        if (!read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_,
+                            *work.load, &providers, deadline)) return false;
+        auto prepared = std::move(work.load->ahead);
+        images.push_back(std::move(work.load->result));
+        work.load.reset();
         if (prepared || streaming->sliced()) {
             const auto& cost = images.back().cost;
             const bool hit = prepared && prepared->bound && (!images.back().volumes ||
@@ -1539,6 +1604,7 @@ void Session::prepare_arrivals(const Levels& levels) {
                     " sample_bytes=" + std::to_string(cost.sample_bytes));
             else streaming->record_publication("stream collision " + name + " bound");
         }
+        if (expired()) return false;
     }
     w.capture_volume_model_bounds(volumes);
     for (auto& image : images) {
@@ -1547,6 +1613,8 @@ void Session::prepare_arrivals(const Levels& levels) {
         attached_arrivals_.push_back(image.level);
         image.attach(scene);
     }
+    arrival_.reset();
+    return true;
 }
 
 void Session::publish_level(const std::string& name) {

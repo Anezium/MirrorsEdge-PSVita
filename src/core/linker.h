@@ -37,6 +37,8 @@ public:
 
     void reserve(size_t paths);
     void add(const std::string& path, Object* object);
+    // Transfer a single unchanged spelling before discarding a private index.
+    bool adopt_path(const PathIndex& source, Object* object, std::string& scratch);
     // Reinsert a returning provider ahead of later packages on the same path.
     void restore(const std::string& path, Object* object, Object* before);
     bool contains(const std::string& path) const { return lookup(path, nullptr) != nullptr; }
@@ -80,6 +82,7 @@ private:
     static bool taken(uint32_t slot) { return slot && slot != kGone; }
     const char* text(const Entry& e) const { return chunks_[e.text / kChunk].data.get() + e.text % kChunk; }
     uint32_t store(const std::string& path);
+    void add_hashed(const std::string& path, uint32_t hash, Object* object);
     // The slot of `path`, or the one an insertion would take.
     size_t find_slot(const std::string& path, uint32_t hash) const;
     void rehash(size_t capacity);

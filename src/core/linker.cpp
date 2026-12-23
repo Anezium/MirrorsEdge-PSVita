@@ -300,9 +300,23 @@ void PathIndex::refer(Object* object, size_t entry) {
     else if (old != ref) object->lifetime |= kManyPaths;
 }
 
+bool PathIndex::adopt_path(const PathIndex& source, Object* object, std::string& scratch) {
+    const auto ref = object->lifetime & kPathEntry;
+    if (!ref || (object->lifetime & kManyPaths) || ref > source.entries_.size()) return false;
+    const auto& entry = source.entries_[ref - 1];
+    if (entry.count != 1 || entry.first != object) return false;
+    scratch.assign(source.text(entry));
+    object->lifetime &= ~kPathEntry;
+    add_hashed(scratch, entry.hash, object);
+    return true;
+}
+
 void PathIndex::add(const std::string& path, Object* object) {
+    add_hashed(path, path_hash(path), object);
+}
+
+void PathIndex::add_hashed(const std::string& path, uint32_t hash, Object* object) {
     if (slots_.empty()) rehash(1);
-    const uint32_t hash = path_hash(path);
     size_t slot = find_slot(path, hash);
     if (taken(slots_[slot])) {
         Entry& e = entries_[slots_[slot] - 1];

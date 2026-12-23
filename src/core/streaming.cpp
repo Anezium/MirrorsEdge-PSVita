@@ -964,7 +964,7 @@ struct Streaming::Slice {
     size_t index = 0, cursor = 0;
     unsigned pass = 0;
     bool started = false, progress = false, synthesized = false;
-    bool visible = false, rebound = false;
+    bool visible = false, rebound = false, binding = false;
     uint64_t revision = 0, waiting = 0;
     LevelStreamGate::Ticket gate = 0;
     size_t pending_clear = size_t(-1);
@@ -1185,9 +1185,29 @@ void Streaming::transfer_slice() {
         for (auto& pair : src.package_objects_) lk_.package_objects_.emplace(pair);
         lk_.add_package(std::move(src.packages_[0]));
         lk_.links_.back() = std::move(src.links_[0]);
+        // Paths precede import binding. An imported outer anywhere in
+        // the chain can change the spelling, as can a synthetic object.
+        const auto& entries = job.pre.package->exports();
+        auto unchanged = [&](const Object* o) {
+            for (unsigned depth = 0; o && depth < 64; ++depth, o = o->outer) {
+                if (o->package != job.pre.package || size_t(o->export_index) >= entries.size()) return false;
+                const auto& ex = entries[o->export_index];
+                if (ex.outer < 0 || ex.name != o->name) return false;
+                if (ex.outer > 0) {
+                    if (!o->outer || o->outer->export_index != ex.outer - 1) return false;
+                } else if (o->kind == ObjKind::Package && ex.forced_export()) {
+                    return !o->outer;
+                } else {
+                    return o->outer == job.root && !job.root->outer && job.root->name == job.pre.package->fname();
+                }
+            }
+            return false;
+        };
         for (Object* object : src.objects_) {
             if (!object) continue;
             lk_.allocate_object_id(object);
+            if (object != job.root && unchanged(object) &&
+                lk_.by_path_.adopt_path(src.by_path_, object, job.path_key)) continue;
             object->lifetime &= ~(kPathEntry | kManyPaths);  // of the private index
             Linker::lowered_path(object, &job.path_key);
             lk_.by_path_.add(job.path_key, object);
@@ -1234,9 +1254,14 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     if (slice_ && slice_->phase > Slice::Ready) {
         actions.clear();
         visits_.begin_tick();
-        if (visits_.eligible()) {
+        // A paused bind belongs to the visit that started it. Its private
+        // work can fill the gap without resetting the public visit clock.
+        const bool resume = slice_->binding;
+        if (resume || visits_.eligible()) {
             publish_slice(slice_units_, deadline);
-            visits_.consume();
+            // The final private batch may use the whole budget after the
+            // interval has elapsed. Keep startup eligible for the next tick.
+            if (!resume || !slice_ || slice_->phase > Slice::Startup) visits_.consume();
         }
         return;
     }
@@ -1635,9 +1660,16 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
         if (job.phase == Slice::Collision && remaining) {
             ArrivalBlock block(job.profile, "collision", ArrivalPhase::Collision);
             const auto after = wall_us();
-            arrivals_.prepare(levels);
+            if (arrivals_.prepare_step && (deadline || job.binding)) {
+                job.binding = !arrivals_.prepare_step(levels, deadline);
+                if (job.binding) {
+                    log_slice("binding", name, 0, after);
+                    return;
+                }
+            } else arrivals_.prepare(levels);
             log_slice("collision", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
+            if (deadline && !visits_.eligible()) remaining = 0;
             job.next();
         }
         if (job.phase == Slice::Startup && remaining) {
