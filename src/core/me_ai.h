@@ -6,6 +6,8 @@ class World;
 struct Object;
 
 void register_me_ai_natives(Vm& vm);
+// ATdAIManager::Tick: who throws a grenade, and how fast the bots turn.
+void me_tick_ai_manager(World& world, Object* manager, float dt);
 void me_check_bot_fire(World& world, Object* controller);
 // ATdBotPawn::IsCrouching: down, or on his way down or up.
 bool me_bot_crouches(World& world, Object* pawn);

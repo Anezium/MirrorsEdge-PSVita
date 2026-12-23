@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <stdexcept>
 #include <map>
 #include <set>
@@ -28,6 +29,7 @@
 #include "core/departures.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
+#include "core/me_ai.h"
 #include "core/me_sp01.h"
 #include "core/me_matinee.h"
 #include "core/me_navigation.h"
@@ -5922,6 +5924,137 @@ TEST(me_flight_plaza_policemen_hips_follow_their_legs) {
     CHECK(widest > .1f);
     CHECK_EQ(wrong, 0);
     CHECK_EQ(left_on, 0);
+    check_no_script_gap(w);
+}
+
+// The AI manager sets how fast a policeman turns (01248110, 01247D50): 60000 a
+// second from his template, where his class says 45000. In the PC recordings of
+// chapter 1 they turn by 1936 in a tick of 16.13 ms, twice per tick at 60000.
+// A wall run, a springboard or a vault next to one of them slows him down.
+TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.corridor();
+    const auto squad = game.policemen();
+    CHECK(!squad.empty());
+    if (squad.empty()) return;
+    const auto rate = [&](Object* pawn) { return w.get_rot(w.get_object(pawn, "myController"), "RotationRate").yaw; };
+    for (auto* bot : squad) CHECK_EQ(rate(bot), 60000);
+
+    // The widest turn of one tick while he stands and she runs around him.
+    int widest = 0;
+    game.enter();
+    std::map<Object*, int> before;
+    for (int tick = 0; tick < 120; ++tick) {
+        for (auto* bot : squad) before[bot] = w.is_live(bot) ? w.get_rot(bot, "Rotation").yaw : 0;
+        game.ticks(1);
+        for (auto* bot : squad)
+            if (w.is_live(bot) && w.get_byte(bot, "MovementState") == 1)
+                widest = std::max(widest, std::abs(int(int16_t(w.get_rot(bot, "Rotation").yaw - before[bot]))));
+    }
+    std::printf("    widest turn %d in 1/30 s\n", widest);
+    CHECK_EQ(widest, 4000);
+
+    auto* manager = w.get_object(w.get_object(squad.front(), "myController"), "AIManager");
+    auto* player = game.pawn();
+    const float dt = 1.f / 30;
+    const auto tick_with = [&](int move) {
+        const auto was = w.get_byte(player, "MovementState");
+        w.set_byte(player, "MovementState", uint8_t(move));
+        me_tick_ai_manager(w, manager, dt);
+        w.set_byte(player, "MovementState", was);
+    };
+    const auto at = w.get_vec(squad.front(), "Location");
+    w.set_vec(player, "Location", {at.x + 399, at.y, at.z + 900});
+    for (int move : {4, 5, 7, 8}) {
+        tick_with(move);
+        CHECK_EQ(rate(squad.front()), 6000);
+        w.set_vec(player, "Location", {at.x + 401, at.y, at.z});
+        tick_with(move);
+        CHECK_EQ(rate(squad.front()), 60000);
+        w.set_vec(player, "Location", {at.x + 399, at.y, at.z + 900});
+        tick_with(1);
+        CHECK_EQ(rate(squad.front()), 0);
+        for (int i = 0; i < 75; ++i) tick_with(2);
+        CHECK(std::abs(rate(squad.front()) - 30000) <= 30);
+        for (int i = 0; i < 76; ++i) tick_with(6);
+        CHECK_EQ(rate(squad.front()), 60000);
+    }
+}
+
+// Who throws a grenade when the player walks into an area (01247C20, 0124A0A0).
+// The two areas of this chapter have no place to throw from and wait for their
+// script, so the test makes one usable.
+TEST(me_flight_policeman_answers_a_grenade_area) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "After_Office");
+    FlightLift game{session};
+    auto& w = game.w;
+    auto* area = game.named("Escape_Off-R1_Spt.TheWorld.PersistentLevel.TdGrenadeTargetArea_0");
+    auto* manager = w.get_object(area, "AIManager");
+    if (!manager) throw std::runtime_error("the area has no AI manager");
+    for (int tick = 0; tick < 1800 && !apt::property(manager, "AIControllers").array().num; ++tick) game.ticks(1);
+    game.ticks(30);
+    const auto waiting = [&] {
+        const auto areas = apt::property(manager, "GrenadeTargetAreas");
+        for (int i = 0; i < areas.array().num; ++i)
+            if (areas.element(i).object() == area) return true;
+        return false;
+    };
+    const auto tick = [&] { me_tick_ai_manager(w, manager, 1.f / 30); };
+    const auto here = w.get_vec(game.pawn(), "Location");
+    w.set_vec(area, "Location", {here.x + 139, here.y, here.z + 79});
+    CHECK(waiting());
+    tick();  // not a trigger
+    CHECK(waiting());
+    w.set_bool(area, "bUsedAsTrigger", true);
+    w.set_vec(area, "Location", {here.x + 141, here.y, here.z});
+    tick();  // outside its radius of 140
+    CHECK(waiting());
+    w.set_vec(area, "Location", {here.x + 139, here.y, here.z + 81});
+    tick();  // above its height of 80
+    CHECK(waiting());
+    w.set_vec(area, "Location", {here.x + 139, here.y, here.z + 79});
+    tick();  // no place to throw from
+    CHECK(!waiting());
+    CHECK(!w.get_object(manager, "GrenadeThrowingBot"));
+
+    // With a place to throw from (the other area, put at his feet), the first
+    // policeman of the list throws.
+    w.event_parms(manager, "AddGrenadeArea", [&](Function* fn, uint8_t* parms) {
+        std::memcpy(parms + fn->find_prop(names().make("TargetArea"))->offset, &area, sizeof area);
+    });
+    auto* bot = w.get_object(apt::property(manager, "AIControllers").element(0).object(), "myPawn");
+    auto* place = game.named("Escape_Off-R1_Spt.TheWorld.PersistentLevel.TdGrenadeTargetArea_1");
+    w.set_vec(place, "Location", w.get_vec(bot, "Location"));
+    auto& nodes = *reinterpret_cast<ScriptArray*>(area->props + w.prop_of(area, "GrenadeNodes")->offset);
+    array_resize(nodes, 1, sizeof(Object*));
+    std::memcpy(nodes.data, &place, sizeof place);
+    w.set_bool(area, "bForceAIThrow", true);
+    tick();
+    auto* thrower = w.get_object(manager, "GrenadeThrowingBot");
+    CHECK(thrower == w.get_object(bot, "myController"));
+    CHECK(waiting());
+    bool thrown = false;
+    for (int i = 0; i < 300 && w.get_object(manager, "GrenadeThrowingBot"); ++i) {
+        w.set_bool(area, "bForceAIThrow", false);
+        game.ticks(1);
+        for (auto* actor : w.actors()) thrown |= w.is_live(actor) && apt::is_a(actor, "TdProj_Grenade");
+    }
+    CHECK(thrown);
+    CHECK(!w.get_object(manager, "GrenadeThrowingBot"));
     check_no_script_gap(w);
 }
 
