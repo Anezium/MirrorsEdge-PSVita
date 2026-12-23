@@ -166,8 +166,8 @@ struct MemoryReport {
 // Bumped whenever a Linker is destroyed. Caches keyed by Class*/Property*
 // pointers compare it so that a later linker reusing freed addresses can never
 // hit a binding made for a different class layout.
-extern uint64_t linker_generation_count;
-inline uint64_t linker_generation() { return linker_generation_count; }
+extern uint64_t g_linker_generation;
+inline uint64_t linker_generation() { return g_linker_generation; }
 
 // State a subsystem keeps per linker. It is destroyed with the linker, before
 // the packages and objects its keys point at.

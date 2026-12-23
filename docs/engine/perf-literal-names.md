@@ -44,8 +44,9 @@ ARM instructions per tick, counted under QEMU on one seed, before and after:
 | Plaza | 4.699 M to 4.242 M | 6.781 M to 6.245 M |
 
 ### Vita
-Not timed yet.
+Not timed yet. Compare the same Office fight with and without `literals_slow.flag`.
 
 ## Limits and reuse
 The tables take 40 KB on the console. A platform without the section marks gets `false` from
-`is_literal` and keeps the former cost.
+`is_literal` and keeps the former cost. So does `ME_LITERALS_SLOW=1` on the host and
+`literals_slow.flag` on the console.
