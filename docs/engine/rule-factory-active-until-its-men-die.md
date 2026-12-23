@@ -3,7 +3,7 @@ title: A factory of policemen stays active until its men have died
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [8230751b]
+commits: [cc1082ae]
 files: [src/core/kismet.cpp, src/core/kismet.h]
 games: [Mirror's Edge]
 ---

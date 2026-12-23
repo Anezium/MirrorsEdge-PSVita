@@ -3,7 +3,7 @@ title: How Matinee reads curves, fires events and gives back actors
 kind: rule
 scope: engine
 status: host-proven
-commits: [197a87b8, c2f9cb7c, 9e6a7469, 1b3a3e3a, cd58dc9d]
+commits: [197a87b8, c2f9cb7c, 9e6a7469, 1b3a3e3a, dbdcd064, 978424bc]
 files: [src/core/kismet.cpp, src/core/matinee.cpp, src/core/matinee.h, src/core/movement.cpp, src/core/movement.h, src/core/actor_collision.cpp, src/core/actor_collision.h]
 games: [Alice, Mirror's Edge]
 ---

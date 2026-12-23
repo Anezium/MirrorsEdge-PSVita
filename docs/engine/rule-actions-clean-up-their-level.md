@@ -3,7 +3,7 @@ title: The actions of a leaving level end the policemen they made
 kind: rule
 scope: game
 status: host-proven
-commits: [b71129fe]
+commits: [b71129fe, 8230751b]
 files: [src/core/kismet.cpp, src/core/kismet.h, src/core/streaming.cpp]
 games: [Mirror's Edge]
 ---
