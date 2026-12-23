@@ -2,7 +2,7 @@
 title: Find names and fields of a literal by its address
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [904c1c24]
 files: [src/core/literal.h, src/core/names.h, src/core/particle_source.h, src/core/world.cpp, src/core/world.h, src/core/linker.cpp, src/core/linker.h]
 games: [Mirror's Edge, Alice]
@@ -44,7 +44,8 @@ ARM instructions per tick, counted under QEMU on one seed, before and after:
 | Plaza | 4.699 M to 4.242 M | 6.781 M to 6.245 M |
 
 ### Vita
-Not timed yet. Compare the same Office fight with and without `literals_slow.flag`.
+Timed together with the [decoded scripts](perf-vm-decoded-code.md): -4.27 ms on the median tick of the Office, spread
+0.40 ms. The share of the names alone is not known.
 
 ## Limits and reuse
 The tables take 40 KB on the console. A platform without the section marks gets `false` from

@@ -2,7 +2,7 @@
 title: Keep each pose as a plan and evaluate only the bones asked for
 kind: perf
 scope: engine-in-game-file
-status: host-proven
+status: vita-measured
 commits: [622bc9dc, 6c3cdae9, a5736ed8, 1dcd9055, 25297eae]
 files: [src/core/pose_plan.cpp, src/core/pose_plan.h, src/core/animtree.cpp, src/core/animtree.h, src/core/actor_collision.cpp, src/vita/me_main.cpp]
 games: [Mirror's Edge]
@@ -54,15 +54,25 @@ Flight seed 1, Office ticks with policemen, instructions of the game thread per 
 
 | Part | Host | Vita |
 | --- | --- | --- |
-| Animation tick, median | 1,043 k to 331 k | not measured |
+| Animation tick, median | 1,043 k to 331 k | -3.06 ms |
 | Animation tick, p95 | 2,359 k to 1,320 k | not measured |
 | Snapshot, median | 151 k to 249 k | not measured |
 | Snapshot, p95 | 676 k to 761 k | not measured |
 | Tick and snapshot together, median of the difference | 885 k fewer | not measured |
 
-By the fit of `fps-tick.md`, 885 k instructions are about 4 ms on the Vita. That is computed, not measured.
+By the fit of `fps-tick.md`, 885 k instructions are about 4 ms on the Vita.
 
-An earlier version, a chain of bones for the one question of a policeman, was tried on the console in the Office: two runs with it and two without over fdc0ed10f53d085d. Median tick -0.84 ms, with 0.84 ms between two identical runs; p90 +0.42 ms, with 1.39 ms. Not proven there. In the Avenue, 45 s, two runs each of e1530d98, it is:
+The console measured more than that. Office, 90 s, three runs with the plans and three without, over bd73f32b, taken in turn. The spread is the largest difference between runs of one arm:
+
+| Phase | Median, ms | Spread | p90, ms | Spread |
+| --- | --- | --- | --- | --- |
+| Pose | -4.95 | 0.22 | -7.48 | 0.29 |
+| Tick | -5.38 | 0.75 | -7.21 | 1.42 |
+| Streaming | -0.18 | 0.05 | +1.54 | 0.37 |
+
+The frames under 20 FPS fall from 15.0 - 17.1 % to 8.3 - 8.9 %, those held at 30 FPS rise from 23 - 25 % to 38 - 41 %. The rise of the streaming is not explained.
+
+An earlier version, a chain of bones for the one question of a policeman, was not proven in the Office: median tick -0.84 ms, with 0.84 ms between two identical runs. In the Avenue, 45 s, two runs each of e1530d98, it is:
 
 | Phase | Median, ms | Spread | p90, ms | Spread |
 | --- | --- | --- | --- | --- |
