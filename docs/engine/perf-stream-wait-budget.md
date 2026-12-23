@@ -3,7 +3,7 @@ title: Give a requested level more time the longer the game waits for it
 kind: perf
 scope: engine
 status: host-proven
-commits: []
+commits: [ce632bb5]
 files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, tools/me_console_stream.h, tests/unit/test_me_campaign.cpp]
 games: [Mirror's Edge]
 ---

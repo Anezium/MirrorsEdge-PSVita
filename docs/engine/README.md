@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 114)
+## Optimisations (`perf`, 115)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -62,6 +62,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
 | [Flip each skinned row only when its pose changes](perf-row-skin-streams.md) | engine | vita-measured | Guard weapon caching saved skin work but left the two frame banks receiving the same vertices. |
 | [Follow single arrivals and departures in the order of the particle tick](perf-particle-order.md) | engine | host-proven | In the Office fight of Flight, 343 of 1,687 ticks spent about 1.1 million ARM instructions to find in which order the particle components tick. |
+| [Give a requested level more time the longer the game waits for it](perf-stream-wait-budget.md) | engine | host-proven | On the host model with a console 1.3 times slower, six levels of the plaza were shown only at tick 3,084, 683 ticks after their request. |
 | [Give casts of up to 224 units wider windows of their own](perf-wide-trace-windows.md) | engine | host-proven | Hands, ledge probes and tests of a point are longer than a walking step. |
 | [Give hot property names two ways per set](perf-property-cache-ways.md) | engine | host-proven | Competing spellings evicted names before the next property lookup. |
 | [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md) | engine | vita-measured | The GPU shaded walls that are hidden behind other walls. |
