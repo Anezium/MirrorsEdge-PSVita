@@ -3694,7 +3694,7 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         auto* particles = w.particle_life();
         const auto late = particles ? particles->late_templates() : 0;
         const auto poses = animtree_departure_poses;
-        size_t strangers = 0;
+        size_t strangers = 0, unheard = 0, most_heard = 0;
         size_t departures = 0, left_in_world = 0;
         w.add_unload_listener([&](const ObjectSet& removed) {
             ++departures;
@@ -3708,6 +3708,13 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
                 const auto* controller = w.linker().find_class("Engine.Controller");
                 for (Object* a : w.actors()) if (a->is_a(controller)) walk.push_back(a);
                 strangers += walk != w.controllers();
+                walk.clear();
+                const auto *death = w.linker().find_class("Engine.SeqEvent_Death"),
+                           *destroyed = w.linker().find_class("Engine.SeqEvent_Destroyed");
+                for (Object* event : w.kismet()->events())
+                    if ((death && event->is_a(death)) || (destroyed && event->is_a(destroyed))) walk.push_back(event);
+                unheard += walk != w.kismet()->ending_events();
+                most_heard = std::max(most_heard, walk.size());
                 if (session.pending_zone_swap()) {
                     swaps.push_back(session.target_zone_index());
                     std::printf("    %s swap E%d to E%d\n", at.c_str(), session.active_zone_index(), swaps.back());
@@ -3838,6 +3845,10 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         CHECK(me_crossings.paths > 0 && me_crossings.searches * 10 < me_crossings.paths);
         // The list of the controllers follows the list of the actors.
         CHECK_EQ(strangers, size_t(0));
+        // So does the list of the events that hear the end of an actor, in the order of all events.
+        std::printf("    at most %zu events hear the end of an actor\n", most_heard);
+        CHECK_EQ(unheard, size_t(0));
+        CHECK(most_heard > 0);
         // A waiting pose stays one, unless it names something of the level that leaves.
         std::printf("    %llu poses built by departures\n", (unsigned long long)(animtree_departure_poses - poses));
         CHECK_EQ(animtree_departure_poses, poses);
@@ -4776,6 +4787,7 @@ TEST(me_flight_policemen_leave_with_the_team_of_their_level) {
         return std::any_of(w.actors().begin(), w.actors().end(), [&](Object* a) { return a->name == name; });
     };
     for (const auto& name : leave) CHECK(alive(name));
+    const auto before = destroy_reads;
     // The way to the Plaza (as after the lift): the street leaves.
     kismet.notify_touch(w.linker().resolve(w.world_info()->package, 2216),
                         w.get_object(w.local_player()->controller(), "Pawn"), true);
@@ -4792,6 +4804,13 @@ TEST(me_flight_policemen_leave_with_the_team_of_their_level) {
         CHECK(!alive(name));
     }
     CHECK(alive(stays));
+    // The end of an actor looks at the events that can hear it, not at all of them.
+    const auto ended = destroy_reads.actors - before.actors;
+    const auto events = destroy_reads.events - before.events;
+    std::printf("    %llu actors ended: %llu events read of %zu\n", (unsigned long long)ended,
+                (unsigned long long)events, kismet.events().size());
+    CHECK(ended >= leave.size());
+    CHECK(events * 10 < ended * kismet.events().size());
     for (int tick = 0; tick < 60; ++tick) idle_tick(session, tick);
     CHECK(!streaming.level_loaded("Escape_St1_Spt") && !streaming.stats().failed);
     check_no_script_gap(w);

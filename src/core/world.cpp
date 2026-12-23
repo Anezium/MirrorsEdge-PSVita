@@ -1286,6 +1286,10 @@ void World::detach_actor_components(Object* actor) {
     array_free(list);
 }
 
+bool events_slow = std::getenv("ME_EVENTS_SLOW") != nullptr;
+bool destroy_check = std::getenv("ME_CHECK_DESTROY") != nullptr;
+DestroyReads destroy_reads;
+
 bool World::destroy(Object* a) {
     if (!a || !a->props) return false;
     if (!is_live(a)) return true;
@@ -1293,6 +1297,7 @@ bool World::destroy(Object* a) {
         return p && bool_get(p, a->props + p->offset);
     };
     if (flag(static_prop_) || flag(no_delete_prop_)) return false;
+    ++destroy_reads.actors;
     if (sphinx_) {
         sphinx_->destroy_actor(a);
         if (!sphinx_->active()) sphinx_.reset();

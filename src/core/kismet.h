@@ -186,6 +186,7 @@ public:
 
     const std::vector<Object*>& sequences() const { return sequences_; }
     const std::vector<Object*>& events() const { return events_; }
+    const std::vector<Object*>& ending_events() const { return ending_events_; }
     void prepare_music_banks();
     const std::vector<Object*>& sequence_objects(Object* seq) const;
     size_t latent_count() const;
@@ -428,6 +429,8 @@ private:
     std::vector<Object*> sequences_;
     std::vector<Object*> roots_;
     std::vector<Object*> events_;
+    std::vector<Object*> ending_events_;  // those of a death or a destroyed actor, in the order of events_
+    void check_ending_events() const;
     struct SequenceObjects {
         struct Output {
             Object* op;

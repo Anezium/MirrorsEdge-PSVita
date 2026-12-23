@@ -990,6 +990,8 @@ int main() {
         std::fprintf(file, "ME paths_at_once=%d\n", amr::paths_at_once);
         amr::begin_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/begin_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME begin_slow=%d\n", amr::begin_slow);
+        amr::events_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/events_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME events_slow=%d\n", amr::events_slow);
         amr::sp01::retain_whole = sceIoGetstat(AMR_VITA_DATA_ROOT "/retain_whole.flag", &mode_stat) == 0;
         std::fprintf(file, "ME retain_whole=%d\n", amr::sp01::retain_whole);
         experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_fixed_budget.flag", &mode_stat) == 0;

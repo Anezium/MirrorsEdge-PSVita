@@ -948,6 +948,7 @@ std::vector<Object*> Kismet::find_seq_objects_by_class(Object* seq, Class* cls,
 void Kismet::register_event(Object* ev) {
     if (!ev || !ev->is_a(seq_event_class_)) return;
     events_.push_back(ev);
+    if (is_a(ev, death_event_class_) || is_a(ev, destroyed_event_class_)) ending_events_.push_back(ev);
     if (is_a(ev, gfx_event_class_))
         if (Object* movie = world_.get_object(ev, "Movie")) ui_events_[movie].push_back(ev);
     world_.event(ev, "RegisterEvent");
@@ -5384,6 +5385,13 @@ void Kismet::notify_touch(Object* originator, Object* instigator, bool begin) {
     for (Object* ev : events) touch_check(ev, originator, instigator, begin, false);
 }
 
+void Kismet::check_ending_events() const {
+    std::vector<Object*> all;
+    for (Object* ev : events_)
+        if (ev && (is_a(ev, death_event_class_) || is_a(ev, destroyed_event_class_))) all.push_back(ev);
+    if (all != ending_events_) throw std::logic_error("ME_CHECK_DESTROY: the list of the ending events is not complete");
+}
+
 // APawn::Died / AController death notification: TriggerEventClass fires the
 // registered SeqEvent_Death events of the pawn and of its controller.
 int Kismet::notify_death(Object* pawn, Object* instigator) {
@@ -5391,7 +5399,9 @@ int Kismet::notify_death(Object* pawn, Object* instigator) {
     if (!pawn || !death_event_class_) return 0;
     Object* controller = kobject(pawn, KController);
     // Copy: firing an event can attach new ones (SeqAct_AttachToEvent).
-    const std::vector<Object*> events = events_;
+    if (destroy_check) check_ending_events();
+    const std::vector<Object*> events = events_slow ? events_ : ending_events_;
+    destroy_reads.events += events.size();
     int fired = 0;
     for (Object* ev : events) {
         if (!ev || !ev->props || !ev->is_a(death_event_class_)) continue;
@@ -5411,7 +5421,9 @@ int Kismet::notify_death(Object* pawn, Object* instigator) {
 int Kismet::notify_destroyed(Object* actor) {
     if (checkpoint_boot_) return 0;
     if (!actor || !destroyed_event_class_) return 0;
-    const std::vector<Object*> events = events_;
+    if (destroy_check) check_ending_events();
+    const std::vector<Object*> events = events_slow ? events_ : ending_events_;
+    destroy_reads.events += events.size();
     int fired = 0;
     for (Object* ev : events) {
         if (!ev || !ev->props || !ev->is_a(destroyed_event_class_)) continue;
@@ -6907,7 +6919,7 @@ void Kismet::remove_level(const ObjectSet& removed) {
             if (removed.count(root)) object_array_remove(game, "SequenceObjects", root);
     if (unload_slow) for (auto* o : removed) root_arrival_.erase(o);
     else erase_keys(root_arrival_, removed);
-    prune(sequences_); prune(roots_); prune(events_);
+    prune(sequences_); prune(roots_); prune(events_); prune(ending_events_);
     for (auto it = objects_of_.begin(); it != objects_of_.end(); ) {
         if (removed.count(it->first)) it = objects_of_.erase(it);
         else {

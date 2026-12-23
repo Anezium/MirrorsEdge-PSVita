@@ -37,6 +37,14 @@ namespace sphinx { class WorldService; }
 // generation changes.
 bool class_is_a(const Class* cls, const Class* base);
 
+// A/B control: search every Kismet event for those of a destroyed actor. events_slow.flag
+extern bool events_slow;
+// Host check (ME_CHECK_DESTROY): read the whole lists as well, and stop at the first difference.
+extern bool destroy_check;
+// Test hook: what the end of actors has read so far.
+struct DestroyReads { uint64_t actors = 0, events = 0; };
+extern DestroyReads destroy_reads;
+
 // DW_HOST_TRACE, read once: begin-play rows for tools/dw_compare_routes.py.
 extern const bool host_trace;
 
