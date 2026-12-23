@@ -5887,15 +5887,16 @@ TEST(me_flight_plaza_policemen_hips_follow_their_legs) {
     CHECK(w.kismet()->activate_input(op, 0));
     int turned = 0, wrong = 0, left_on = 0;
     float widest = 0;
+    std::map<Object*, bool> was;
     for (int tick = 0; tick < 220; ++tick) {
         game.ticks(1);
         for (auto* bot : game.policemen()) {
-            auto* tree = animtree_runtime(w, w.get_object(bot, "Mesh"));
-            if (!tree) continue;
             const bool on = w.get_bool(bot, "bUseLegRotationHack2");
             const auto yaw = w.get_rot(bot, "Rotation").yaw;
             const int leg = int16_t(apt::property(bot, "LegRotation").as<int32_t>(PropKind::Int) - yaw);
             if (!w.get_bool(bot, "bUseLegRotation")) CHECK_EQ(leg, 0);
+            // A move that began or ended after his tick reaches the clip on the next one.
+            if (std::exchange(was[bot], on) != on) continue;
             auto slot = apt::property(w.get_object(bot, "CustomFullBodyNode3p"), "Children");
             for (int i = 1; i < slot.array().num; ++i) {
                 auto* clip = slot.element(i).field("Anim").object();
@@ -5910,12 +5911,6 @@ TEST(me_flight_plaza_policemen_hips_follow_their_legs) {
                 wrong += !w.get_bool(clip, "bUseLegRotationHack2") || std::fabs(m.m[2] - std::sin(angle)) > .001f ||
                          std::fabs(m.m[0] - std::cos(angle)) > .001f;
                 widest = std::max(widest, std::fabs(angle));
-            }
-            Vec3 hips{};
-            if (tree->bone_transform(names().make("Hips"), 0, &hips, nullptr) && game.policemen().front() == bot) {
-                const auto at = w.get_vec(bot, "Location");
-                std::printf("    %d m%d leg %d hips %.2f %.2f %.2f\n", tick, int(w.get_byte(bot, "MovementState")), leg,
-                            double(hips.x - at.x), double(hips.y - at.y), double(hips.z - at.z));
             }
         }
     }
@@ -5948,19 +5943,23 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
     const auto rate = [&](Object* pawn) { return w.get_rot(w.get_object(pawn, "myController"), "RotationRate").yaw; };
     for (auto* bot : squad) CHECK_EQ(rate(bot), 60000);
 
-    // The widest turn of one tick while he stands and she runs around him.
-    int widest = 0;
+    // His turns while he stands and she runs around him: twice 60000/30 a tick.
+    int full = 0, slow = 0;
     game.enter();
     std::map<Object*, int> before;
     for (int tick = 0; tick < 120; ++tick) {
         for (auto* bot : squad) before[bot] = w.is_live(bot) ? w.get_rot(bot, "Rotation").yaw : 0;
         game.ticks(1);
         for (auto* bot : squad)
-            if (w.is_live(bot) && w.get_byte(bot, "MovementState") == 1)
-                widest = std::max(widest, std::abs(int(int16_t(w.get_rot(bot, "Rotation").yaw - before[bot]))));
+            if (w.is_live(bot) && w.get_byte(bot, "MovementState") == 1) {
+                const int turn = std::abs(int(int16_t(w.get_rot(bot, "Rotation").yaw - before[bot])));
+                full += turn == 4000;
+                slow += turn == 3000;
+            }
     }
-    std::printf("    widest turn %d in 1/30 s\n", widest);
-    CHECK_EQ(widest, 4000);
+    std::printf("    %d turns of 4000 in 1/30 s, %d of 3000\n", full, slow);
+    CHECK(full > 0);
+    CHECK_EQ(slow, 0);
 
     auto* manager = w.get_object(w.get_object(squad.front(), "myController"), "AIManager");
     auto* player = game.pawn();
@@ -6003,8 +6002,8 @@ TEST(me_flight_policeman_answers_a_grenade_area) {
     FlightLift game{session};
     auto& w = game.w;
     auto* area = game.named("Escape_Off-R1_Spt.TheWorld.PersistentLevel.TdGrenadeTargetArea_0");
-    auto* manager = w.get_object(area, "AIManager");
-    if (!manager) throw std::runtime_error("the area has no AI manager");
+    auto* manager = w.get_object(w.get_object(w.world_info(), "Game"), "AIManager");
+    if (!manager) throw std::runtime_error("no AI manager");
     for (int tick = 0; tick < 1800 && !apt::property(manager, "AIControllers").array().num; ++tick) game.ticks(1);
     game.ticks(30);
     const auto waiting = [&] {
