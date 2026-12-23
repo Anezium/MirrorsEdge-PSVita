@@ -1543,6 +1543,7 @@ void Session::stream_changed(const StreamingEvent& change) {
     const auto& name = *disk;
     if (!change.loaded) {
         left_.insert(change.package);
+        ArrivalZone collision(ArrivalPhase::Collision);
         scene.collision.drop(name);
         scene.volumes.drop(name);
         matinee_cast_->drop(name);
@@ -1555,6 +1556,7 @@ void Session::stream_changed(const StreamingEvent& change) {
 
 // The game already stands still for the collection of the levels that left.
 void Session::levels_left() {
+    ArrivalZone zone(ArrivalPhase::Dead);
     auto& w = scene.world;
     const auto start = activation_clock();
     std::vector<Object*> used{input_.checkpoint_pawn()};
@@ -1958,6 +1960,7 @@ bool Session::reload_script_levels(std::string& error) {
     ArrivalTick unload;
     Levels levels;
     std::string kept;
+    std::optional<ArrivalZone> select(std::in_place, ArrivalPhase::Select);
     // level_can_unload has the answers of the preflight in drop_levels.
     std::optional<Linker::SharedPreflight> once(std::in_place, scene.world.linker());
     for (const auto& level : chapter_->sublevels) {
@@ -1972,6 +1975,7 @@ bool Session::reload_script_levels(std::string& error) {
         else kept += " " + level;
     }
     once.reset();
+    select.reset();
     if (!kept.empty()) boot_log(runtime_.data_root, "script levels kept:" + kept);
     if (levels.empty()) return true;
     // An exchange of zones can be under way. It goes on in slices.
@@ -1987,7 +1991,11 @@ bool Session::reload_script_levels(std::string& error) {
     if (!load_levels(levels, error)) return false;
     const auto loaded = load.finish();
     const auto line = "script levels reloaded count=" + std::to_string(levels.size());
-    boot_log(runtime_.data_root, line + " drop " + describe(unloaded));
+    const auto part = [&](const char* name, ArrivalPhase phase) {
+        return std::string(" ") + name + "=" + std::to_string(unloaded[phase]);
+    };
+    boot_log(runtime_.data_root, line + " drop " + describe(unloaded) + part("select_us", ArrivalPhase::Select) +
+             part("discard_us", ArrivalPhase::Discard) + part("dead_us", ArrivalPhase::Dead));
     boot_log(runtime_.data_root, line + " load " + describe(loaded) + " reads=" + std::to_string(loaded.card_reads) +
              " bytes=" + std::to_string(loaded.card_bytes) + " natives_held=" + std::to_string(natives.count()) +
              " natives_held_bytes=" + std::to_string(natives.bytes()));

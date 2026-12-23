@@ -1039,6 +1039,7 @@ void Streaming::discard_preparation(size_t at, const char* reason) {
 }
 
 void Streaming::discard_preparations(const char* reason) {
+    ArrivalZone zone(ArrivalPhase::Discard);
     while (preparing()) discard_preparation(ahead_.size() - 1, reason);
     for (auto& hint : hints_) hint.attempted = false;
     cold_.clear();
@@ -3378,7 +3379,8 @@ std::string describe(const ArrivalTiming& timing) {
         "kismet_us=%llu unload_us=%llu detach_us=%llu gc_us=%llu other_us=%llu total_us=%llu",
         us(Phase::Read), us(Phase::Decompress), us(Phase::Link), us(Phase::Instantiate),
         us(Phase::Collision), us(Phase::BeginPlay), us(Phase::Kismet), us(Phase::Unload), us(Phase::Detach),
-        us(Phase::GC), us(Phase::Other), static_cast<unsigned long long>(timing.total()));
+        us(Phase::GC), static_cast<unsigned long long>(timing.other()),
+        static_cast<unsigned long long>(timing.total()));
 }
 
 void Streaming::record_arrival(int frame, const ArrivalTiming& timing) {

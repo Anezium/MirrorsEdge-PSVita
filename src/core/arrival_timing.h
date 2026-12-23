@@ -8,7 +8,9 @@
 
 namespace amr {
 enum class ArrivalPhase : size_t {
-    Read, Decompress, Link, Instantiate, Collision, BeginPlay, Kismet, Unload, Detach, GC, Other, Count
+    Read, Decompress, Link, Instantiate, Collision, BeginPlay, Kismet, Unload, Detach, GC, Other,
+    // Parts of Other that the log of a respawn names.
+    Select, Discard, Dead, Count
 };
 
 struct ArrivalTiming {
@@ -28,6 +30,11 @@ struct ArrivalTiming {
         return previous;
     }
     uint64_t total() const { return last - start; }
+    uint64_t other() const {
+        uint64_t sum = 0;
+        for (size_t i = size_t(Phase::Other); i < us.size(); ++i) sum += us[i];
+        return sum;
+    }
 };
 
 // Every phase in microseconds, for the log (streaming.cpp).
