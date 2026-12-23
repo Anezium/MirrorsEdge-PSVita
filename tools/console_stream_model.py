@@ -106,7 +106,8 @@ def main(directories):
             reader[level] = max(ticks, reader.get(level, 0))
             meshes[level] = max(extra[level], meshes.get(level, 0))
     for step, (us, units) in total.items():
-        print(f"record {step} {us / units:.2f}")
+        if units:  # a step can be timed without any record
+            print(f"record {step} {us / units:.2f}")
     for level, ticks in reader.items():
         print(f"reader {level} {ticks} {meshes[level]}")
     _, _, _, marks, free = runs[0]
