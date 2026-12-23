@@ -132,6 +132,69 @@ TEST(npc_sphere_contains_bind_vertices) {
     }
 }
 
+// Whatever the time, the turn and the scale, each bone sphere of the pose lies in the sphere of the clip.
+TEST(npc_clip_sphere_holds_every_pose) {
+    uint32_t seed = 7;
+    const auto random = [&](float lo, float hi) {
+        seed = seed * 1664525u + 1013904223u;
+        return lo + (hi - lo) * float(seed >> 8) / float(1u << 24);
+    };
+    const auto turn = [&] {
+        return quat_normalize({random(-1, 1), random(-1, 1), random(-1, 1), random(-1, 1)});
+    };
+    const auto place = [&](float size) { return Vec3{random(-size, size), random(-size, size), random(-size, size)}; };
+    size_t poses = 0;
+    float fullest = 0;
+    for (int body = 0; body < 40; ++body) {
+        AliceMesh mesh;
+        AliceAnim anim;
+        mesh.bones.resize(size_t(random(1, 24)));
+        for (size_t i = 0; i < mesh.bones.size(); ++i) {
+            auto& bone = mesh.bones[i];
+            bone.parent = i ? int16_t(random(0, float(i))) : int16_t(-1);
+            bone.ref = {turn(), place(20)};
+            bone.inv_bind = mat4_from_xform({turn(), place(60)});
+            if (i && random(0, 1) < .2f) continue;  // a bone without a track keeps its bind pose
+            AliceTrack track;
+            track.bone = uint16_t(i);
+            for (size_t k = 0, n = size_t(random(0, 9)); k < n; ++k) track.pos.push_back(place(i ? 15.f : 400.f));
+            for (size_t k = 0, n = size_t(random(1, 9)); k < n; ++k) track.rot.push_back(turn());
+            anim.tracks.push_back(std::move(track));
+        }
+        anim.duration = 3;
+        anim.pc_keys = body % 2;
+        const NpcSphere bind{place(40), random(5, 50)};
+        const auto reach = npc_clip_sphere(mesh, anim, bind);
+        CHECK(std::isfinite(reach.radius));
+        for (int k = 0; k < 60; ++k, ++poses) {
+            std::vector<BoneXform> pose;
+            std::vector<Mat4> palette;
+            Mat4 frame = mat4_from_xform({turn(), place(30000)});
+            const float even = random(.3f, 3);
+            for (int axis = 0; axis < 3; ++axis) {
+                const float scale = k % 2 ? even : random(.3f, 3);
+                for (int row = 0; row < 3; ++row) frame.m[4 * axis + row] *= scale;
+            }
+            alice_pose(mesh, anim, random(0, 20), true, false, &pose);
+            alice_skin_palette(mesh, pose, frame, &palette);
+            const auto all = npc_world_sphere(reach, frame);
+            bool inside = true;
+            for (const auto& bone : palette) {
+                const auto one = npc_world_sphere(bind, bone);
+                const Vec3 d{one.center.x - all.center.x, one.center.y - all.center.y, one.center.z - all.center.z};
+                const float far = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) + one.radius;
+                inside = inside && far <= all.radius;
+                fullest = std::max(fullest, far / all.radius);
+            }
+            CHECK(inside);
+        }
+    }
+    CHECK(fullest > .8f);  // the sphere is not needlessly large
+    CHECK_EQ(poses, 2400u);
+    AliceMesh none;
+    CHECK(!std::isfinite(npc_clip_sphere(none, {}, {}).radius));
+}
+
 TEST(npc_world_sphere_scales_with_draw_scale) {
     const NpcSphere local{Vec3{0, 0, 20}, 10.0f};
     const Mat4 actor = alice_actor_matrix_scaled(Vec3{100, 200, 300}, 0, 2.0f);

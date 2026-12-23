@@ -174,11 +174,28 @@ struct ScanCheck {
     unsigned long long answers = 0, wrong = 0;
     ~ScanCheck() { if (on) std::printf("ME_CHECK_NPC_SCAN answers=%llu wrong=%llu\n", answers, wrong); }
 } scan_check;
+struct ClipCheck {
+    const bool on = std::getenv("ME_CHECK_PROP_CLIPS") != nullptr;
+    unsigned long long in_view = 0, posed_for_nothing = 0, passed_over = 0, wrong = 0;
+    ~ClipCheck() {
+        if (on) std::printf("ME_CHECK_PROP_CLIPS in_view=%llu posed_out_of_view=%llu passed_over=%llu wrong=%llu\n",
+                            in_view, posed_for_nothing, passed_over, wrong);
+    }
+} clip_check;
+bool checking_prop_clips() { return clip_check.on; }
+void note_prop_clip(bool seen, bool skipped) {
+    ++(seen ? clip_check.in_view : skipped ? clip_check.passed_over : clip_check.posed_for_nothing);
+    clip_check.wrong += seen && skipped;
+}
+#else
+bool checking_prop_clips() { return false; }
+void note_prop_clip(bool, bool) {}
 #endif
 
 }  // namespace
 
 bool npc_scan_slow = std::getenv("ME_NPC_SCAN_SLOW") != nullptr;
+bool prop_clips_slow = std::getenv("ME_PROP_CLIPS_SLOW") != nullptr;
 
 #ifdef __vita__
 void NpcScan::check(bool) {}
@@ -860,6 +877,8 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
                 error = "cast clip and skeleton differ: " + clip;
                 return false;
             }
+            entry_actor.reach = npc_clip_sphere(npcs[size_t(entry_actor.rig)], cast_clips_[size_t(entry_actor.clip)],
+                                                npc_rigs_[size_t(entry_actor.rig)].bounds);
         }
         cast_[{level, std::atoi(id.c_str())}] = entry_actor;
     }
@@ -884,6 +903,7 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
     auto pose = [&](PropActor& prop, float* distance_sq) {
         const auto& mesh = npcs[size_t(prop.mesh)];
         Mat4 frame;
+        bool out_of_reach = false;
         if (hidden_npc(w, prop.actor, prop.component)) return false;
         const bool cacheable = cache_prop_bounds_ && frustum && (!prop.placed || prop.placed->clip < 0);
         auto rejected = [&] {
@@ -894,6 +914,11 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
             if (!animtree_mesh_matrix(w, prop.component, own->origin, own->rotation, frame)) return false;
             if (rejected()) return false;
             if (own->clip >= 0) {
+                if (frustum && !prop_clips_slow) {
+                    const auto reach = npc_world_sphere(own->reach, frame);
+                    out_of_reach = !sphere_in_frustum(*frustum, reach.center, reach.radius);
+                    if (out_of_reach && !checking_prop_clips()) return false;
+                }
                 alice_pose(mesh, cast_clips_[size_t(own->clip)], float(w.time()) * own->rate, true, false, &prop_pose_);
             } else {
                 prop_pose_.resize(mesh.bones.size());
@@ -915,9 +940,13 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         NpcPoseBounds envelope;
         for (const auto& bone : prop_palette_) {
             const auto sphere = npc_world_sphere(bounds, bone);
-            if (sphere_in_frustum(*frustum, sphere.center, sphere.radius)) return true;
+            if (sphere_in_frustum(*frustum, sphere.center, sphere.radius)) {
+                if (prop.placed && prop.placed->clip >= 0) note_prop_clip(true, out_of_reach);
+                return !out_of_reach;
+            }
             if (cacheable) envelope.include(sphere);
         }
+        if (prop.placed && prop.placed->clip >= 0) note_prop_clip(false, out_of_reach);
         // Only a full traversal proves the envelope. A placed looping clip
         // changes independently of its placement and always takes the full path.
         if (cacheable) {

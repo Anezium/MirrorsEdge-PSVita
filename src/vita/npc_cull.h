@@ -25,6 +25,10 @@ struct NpcSphere {
 // vertex bounds, grown by `margin * radius` and `pad` UE units.
 NpcSphere npc_bind_sphere(const AliceMesh& mesh, float margin, float pad);
 
+// A sphere in component space around the bone spheres of every frame of a clip, whatever its time.
+// Each bone carries `bind`, the sphere of the whole mesh, as in the test of one pose.
+NpcSphere npc_clip_sphere(const AliceMesh& mesh, const AliceAnim& anim, const NpcSphere& bind);
+
 // The same sphere placed by an actor matrix with a uniform scale (the level's
 // DrawScale); rotation and uniform scale preserve distances.
 NpcSphere npc_world_sphere(const NpcSphere& local, const Mat4& actor);

@@ -1004,6 +1004,8 @@ int main() {
         std::fprintf(file, "ME drawn_poses_slow=%d\n", amr::drawn_poses_slow);
         amr::idle_nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/idle_nodes_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME idle_nodes_slow=%d\n", amr::idle_nodes_slow);
+        amr::vita::prop_clips_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/prop_clips_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME prop_clips_slow=%d\n", amr::vita::prop_clips_slow);
         amr::vita::npc_scan_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/npc_scan_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME npc_scan_slow=%d\n", amr::vita::npc_scan_slow);
         amr::mesh_frame_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mesh_frame_slow.flag", &mode_stat) == 0;

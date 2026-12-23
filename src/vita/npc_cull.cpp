@@ -37,6 +37,43 @@ NpcSphere npc_bind_sphere(const AliceMesh& mesh, float margin, float pad) {
     return sphere;
 }
 
+NpcSphere npc_clip_sphere(const AliceMesh& mesh, const AliceAnim& anim, const NpcSphere& bind) {
+    const size_t bones = mesh.bones.size();
+    if (!bones || anim.tracks.empty()) return {{}, INFINITY};
+    const auto length = [](const Vec3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); };
+    // A sample lies between two keys, so it is no farther than the farther of them.
+    const auto each_place = [&](size_t bone, auto visit) {
+        visit(mesh.bones[bone].ref.pos);
+        for (const auto& track : anim.tracks)
+            if (track.bone == bone) for (const auto& at : track.pos) visit(at);
+    };
+    Vec3 lo = mesh.bones[0].ref.pos, hi = lo;
+    each_place(0, [&](const Vec3& at) {
+        lo = {std::min(lo.x, at.x), std::min(lo.y, at.y), std::min(lo.z, at.z)};
+        hi = {std::max(hi.x, at.x), std::max(hi.y, at.y), std::max(hi.z, at.z)};
+    });
+    NpcSphere all;
+    all.center = {(lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f};
+    // A turn keeps lengths: a bone is never farther from its parent than its longest offset.
+    std::vector<float> reach(bones, 0.f);
+    for (size_t i = 0; i < bones; ++i) {
+        const int parent = mesh.bones[i].parent;
+        const Vec3 from = parent < 0 ? all.center : Vec3{};
+        each_place(i, [&](const Vec3& at) {
+            reach[i] = std::max(reach[i], length({at.x - from.x, at.y - from.y, at.z - from.z}));
+        });
+        if (parent >= int(i)) return {{}, INFINITY};
+        if (parent >= 0) reach[i] += reach[size_t(parent)];
+        const auto carried = npc_world_sphere(bind, mesh.bones[i].inv_bind);
+        // The radius of a bone sphere is an upper bound that depends on the turn when the actor is scaled
+        // unevenly, by at most the fourth root of 3.
+        all.radius = std::max(all.radius, reach[i] + length(carried.center) + 1.3161f * carried.radius);
+    }
+    all.radius = all.radius * 1.001f + 1.f;
+    if (!std::isfinite(all.radius)) all.radius = INFINITY;
+    return all;
+}
+
 NpcSphere npc_world_sphere(const NpcSphere& local, const Mat4& actor) {
     NpcSphere world;
     world.center = mat4_point(actor, local.center);

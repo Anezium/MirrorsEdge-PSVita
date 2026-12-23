@@ -159,6 +159,10 @@ Mat4 rigid_carry(Vec3 from, const Rot3& from_rot, Vec3 to, const Rot3& to_rot);
 // actors, as before. npc_scan_slow.flag on the console, ME_NPC_SCAN_SLOW on the host.
 extern bool npc_scan_slow;
 
+// Pose every placed object that plays a looping clip, also out of view, as before.
+// prop_clips_slow.flag on the console, ME_PROP_CLIPS_SLOW on the host.
+extern bool prop_clips_slow;
+
 // What a search for the drawn actors knows from the one before. Every actor is still read as it is now.
 class NpcScan {
 public:
@@ -362,6 +366,7 @@ private:
         float rate = 1;
         Vec3 origin;
         Rot3 rotation;
+        NpcSphere reach;  // holds every frame of the clip
     };
     struct PropActor {
         Object* actor;
