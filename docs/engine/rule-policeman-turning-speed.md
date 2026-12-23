@@ -31,10 +31,10 @@ kept the default of the class.
 - One pass over the policemen per tick. Areas are tested only when no grenade is in the air.
 
 ## Proof
-- Rows of two recorded games on the PC, at 16.13 ms per tick: policemen turn by exactly 968 or 1,936 units, once or twice
-  60,000 per second, in 130 rows. 45,000 per second appears 4 times.
-- `me_flight_policemen_turn_at_the_speed_of_their_template`: the full turns of ours are of 4,000 units at 30 Hz, none of
-  3,000. A vault nearby slows them to a tenth, and five seconds later the speed is back.
+- Rows of two recorded games on the PC, 32.26 ms apart: 106 full turns are of exactly 1,936 units, 60,000 per second. One
+  is of 1,452, 45,000 per second.
+- `me_flight_policemen_turn_at_the_speed_of_their_template`: the full turns of ours are of 2,000 units at 30 Hz, none of
+  1,500. A vault nearby slows them to a tenth, and five seconds later the speed is back.
 - `me_flight_policeman_answers_a_grenade_area`.
 - Policemen who circle, come back or spin, per 100 s of life, 8 seeds, with [the hips](rule-policeman-hips.md):
 
@@ -44,5 +44,8 @@ kept the default of the class.
 | Lift | 0.00 | 0.14 | 0.14, one return trip |
 
 ## Limits and reuse
-- Chapter 1 has two grenade areas and neither has a place to throw from. There the manager never throws, only scripts do.
+- Chapter 1 has two grenade areas and neither has a place to throw from. The manager drops both on its first tick, so
+  there only scripts throw.
+- The rows of the policemen in the recordings of a human player are two ticks apart: row 1 is tick 12 of the player, row 0
+  is tick 10. Read per tick, they seem to walk and turn twice too fast.
 - `RotationRate` read in the default properties is not the speed of the game. Look for who writes it each tick.

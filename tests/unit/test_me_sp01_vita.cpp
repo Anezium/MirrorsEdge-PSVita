@@ -5924,7 +5924,7 @@ TEST(me_flight_plaza_policemen_hips_follow_their_legs) {
 
 // The AI manager sets how fast a policeman turns (01248110, 01247D50): 60000 a
 // second from his template, where his class says 45000. In the PC recordings of
-// chapter 1 they turn by 1936 in a tick of 16.13 ms, twice per tick at 60000.
+// chapter 1 they turn by 1936 from one row to the next, 32.26 ms apart.
 // A wall run, a springboard or a vault next to one of them slows him down.
 TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
@@ -5943,7 +5943,7 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
     const auto rate = [&](Object* pawn) { return w.get_rot(w.get_object(pawn, "myController"), "RotationRate").yaw; };
     for (auto* bot : squad) CHECK_EQ(rate(bot), 60000);
 
-    // His turns while he stands and she runs around him: twice 60000/30 a tick.
+    // His turns while she runs around him: 60000/30 in a tick, 45000/30 before.
     int full = 0, slow = 0;
     game.enter();
     std::map<Object*, int> before;
@@ -5951,15 +5951,15 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
         for (auto* bot : squad) before[bot] = w.is_live(bot) ? w.get_rot(bot, "Rotation").yaw : 0;
         game.ticks(1);
         for (auto* bot : squad)
-            if (w.is_live(bot) && w.get_byte(bot, "MovementState") == 1) {
+            if (w.is_live(bot)) {
                 const int turn = std::abs(int(int16_t(w.get_rot(bot, "Rotation").yaw - before[bot])));
-                full += turn == 4000;
-                slow += turn == 3000;
+                full += turn == 2000;
+                slow += turn == 1500;
             }
     }
-    std::printf("    %d turns of 4000 in 1/30 s, %d of 3000\n", full, slow);
-    CHECK(full > 0);
-    CHECK_EQ(slow, 0);
+    std::printf("    %d turns of 2000 in 1/30 s, %d of 1500\n", full, slow);
+    CHECK(full > 20);
+    CHECK(slow < 3);  // the end of a turn can have any length
 
     auto* manager = w.get_object(w.get_object(squad.front(), "myController"), "AIManager");
     auto* player = game.pawn();
@@ -5989,8 +5989,8 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
 }
 
 // Who throws a grenade when the player walks into an area (01247C20, 0124A0A0).
-// The two areas of this chapter have no place to throw from and wait for their
-// script, so the test makes one usable.
+// The two areas of this chapter have no place to throw from, so the manager
+// drops them on its first tick. The test puts one back and makes it usable.
 TEST(me_flight_policeman_answers_a_grenade_area) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) {
@@ -6004,8 +6004,17 @@ TEST(me_flight_policeman_answers_a_grenade_area) {
     auto* area = game.named("Escape_Off-R1_Spt.TheWorld.PersistentLevel.TdGrenadeTargetArea_0");
     auto* manager = w.get_object(w.get_object(w.world_info(), "Game"), "AIManager");
     if (!manager) throw std::runtime_error("no AI manager");
+    CHECK_EQ(apt::property(manager, "GrenadeTargetAreas").array().num, 2);
     for (int tick = 0; tick < 1800 && !apt::property(manager, "AIControllers").array().num; ++tick) game.ticks(1);
     game.ticks(30);
+    CHECK_EQ(apt::property(manager, "GrenadeTargetAreas").array().num, 0);
+    const auto put_back = [&] {
+        w.event_parms(manager, "AddGrenadeArea", [&](Function* fn, uint8_t* parms) {
+            std::memcpy(parms + fn->find_prop(names().make("TargetArea"))->offset, &area, sizeof area);
+        });
+    };
+    put_back();
+    w.set_bool(area, "bForceAIThrow", false);
     const auto waiting = [&] {
         const auto areas = apt::property(manager, "GrenadeTargetAreas");
         for (int i = 0; i < areas.array().num; ++i)
@@ -6032,9 +6041,7 @@ TEST(me_flight_policeman_answers_a_grenade_area) {
 
     // With a place to throw from (the other area, put at his feet), the first
     // policeman of the list throws.
-    w.event_parms(manager, "AddGrenadeArea", [&](Function* fn, uint8_t* parms) {
-        std::memcpy(parms + fn->find_prop(names().make("TargetArea"))->offset, &area, sizeof area);
-    });
+    put_back();
     auto* bot = w.get_object(apt::property(manager, "AIControllers").element(0).object(), "myPawn");
     auto* place = game.named("Escape_Off-R1_Spt.TheWorld.PersistentLevel.TdGrenadeTargetArea_1");
     w.set_vec(place, "Location", w.get_vec(bot, "Location"));
