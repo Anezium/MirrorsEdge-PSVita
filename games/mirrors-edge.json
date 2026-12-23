@@ -23,5 +23,17 @@
   {"name": "flight_office", "chapter": "SP01b", "cameras": "tools/image_check/flight_office.tsv"},
   {"name": "flight_end", "chapter": "SP01b", "cameras": "tools/image_check/flight_end.tsv"}
  ],
- "gates": ["units", "cases", "cook-check", "register", "image", "presence", "targeted"]
+ "gates": ["units", "cases", "cook-check", "register", "image", "presence", "targeted"],
+ "night": {
+  "scenes": [
+   {"name": "chase", "chapter": "SP01b", "route": "tools/routes/still-chase.route", "pc": "Escape_p.Chase", "seconds": 10,
+    "classes": ["TdVehicle_Helicopter", "TdBotPawn_SupportHelicopterGunner"], "questions": ["turns", "spins", "still", "moves"]},
+   {"name": "office", "chapter": "SP01b", "route": "tools/routes/still-office.route", "pc": "Escape_p.Office_AfterCS", "seconds": 10,
+    "classes": ["TdBotPawn_Assault"], "questions": ["turns", "spins", "still", "moves"]}
+  ],
+  "films": [
+   {"name": "office-film", "chapter": "SP01b", "from": "Office", "film": "Escape_Off_CS.SeqAct_Interp_8",
+    "skip": "tools/routes/flight-skip.route", "watch": "tools/routes/flight-watch.route"}
+  ]
+ }
 }

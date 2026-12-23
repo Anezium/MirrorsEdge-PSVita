@@ -280,7 +280,7 @@ def refusal(path):
             why.append("no rate")
         if not re.fullmatch(r"[0-9a-f]{64}", str(m.get("exe"))):
             why.append("no hash of the program")
-        if m.get("file") != path.name or m.get("sha256") != hashlib.sha256(path.read_bytes()).hexdigest():
+        if (m.get("files") or {}).get(path.name) != hashlib.sha256(path.read_bytes()).hexdigest():
             why.append("the manifest is of another recording")
         return ", ".join(why)
     except (ValueError, AttributeError) as e:

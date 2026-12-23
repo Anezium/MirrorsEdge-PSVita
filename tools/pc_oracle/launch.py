@@ -8,24 +8,31 @@ outside every monitor. Windowed mode is forced in process, Documents points at a
 process is killed on timeout on any
 display mode change, or if a window touches a monitor. inject.exe never
 resumes the game if one of the guards is missing.
+
+The game plays its films and its sound, as the player's does. A manifest beside the recording (manifest.py)
+says so; --silent leaves both out, and `gate.py night` refuses such a recording.
 """
 import argparse, hashlib, os, re, shutil, subprocess, sys, time
 from pathlib import Path
+
+import manifest
 
 EXE_SHA = "58de3df21f40e9953e00be92f7749097832bad02e5b657d8485cdb61f360a3dd"
 MAX_SECONDS = 120
 
 
-def windowed_ini(path):
+def windowed_ini(path, physx=True):
     raw = path.read_bytes()
     enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "latin-1"
     text = raw.decode(enc)
     for key, value in (("Fullscreen", "False"), ("AllowD3D10", "False"), ("ResX", "640"), ("ResY", "360"),
-                       ("UseVsync", "False")):
+                       ("UseVsync", "False"), ("PhysXEnhanced", str(physx))):
         text = re.sub(rf"(?im)^{key}=.*?(\r?)$", rf"{key}={value}\1", text)
     path.write_bytes(text.encode(enc))
     if re.search(r"(?im)^Fullscreen=True", text):
         sys.exit("ini still asks for full screen")
+    if not re.search(rf"(?im)^PhysXEnhanced={physx}\r?$", text):
+        sys.exit("ini has no PhysX switch")
 
 
 def game_processes():
@@ -50,6 +57,8 @@ def main():
     ap.add_argument("--hz", type=int, default=30, help="fixed step rate; the console runs at 30")
     ap.add_argument("--bin", default="bin", help="directory of the recorder build, inside --data")
     ap.add_argument("--extra", nargs="*", default=[], help="extra switches, without the leading dash")
+    ap.add_argument("--silent", action="store_true", help="no films and no sound; the gate refuses the recording")
+    ap.add_argument("--physx", choices=("on", "off"), default="on")
     a = ap.parse_args()
     if a.route:
         if not a.checkpoint or not re.fullmatch(r"[a-zA-Z0-9_-]+", a.checkpoint) or a.hz != 60 or a.no_fixed_step:
@@ -65,14 +74,14 @@ def main():
     if docs.exists():
         shutil.rmtree(docs)
     shutil.copytree(data / "docs-template", docs)
-    windowed_ini(docs / "EA Games/Mirror's Edge/TdGame/Config/TdEngine.ini")
+    windowed_ini(docs / "EA Games/Mirror's Edge/TdGame/Config/TdEngine.ini", a.physx == "on")
     a.out.parent.mkdir(parents=True, exist_ok=True)
     log = a.out.with_suffix(".log")
     env = dict(os.environ, ORACLE_DOCS=str(docs), ORACLE_LOG=str(log.resolve()),
                ORACLE_TAPE=str((a.tape or a.route).resolve()),
                ORACLE_SEQUENCE=a.watch_sequence, ORACLE_ROUTE=a.checkpoint if a.route else "", ORACLE_TRACE=str(a.out.resolve()),
                ORACLE_SHOTS=str(a.out.resolve().parent), ORACLE_HZ=str(a.hz))
-    args = [a.map, "-nostartupmovies", "-nosound", "-unattended", "-WINDOWED", "-ResX=640", "-ResY=360"]
+    args = [a.map] + ["-nostartupmovies", "-nosound"] * a.silent + ["-unattended", "-WINDOWED", "-ResX=640", "-ResY=360"]
     if not a.no_fixed_step:
         args.append("-BENCHMARK")
     env.pop("ORACLE_OFFSCREEN", None)
@@ -89,6 +98,9 @@ def main():
     print(f"{a.mode} exit {r.returncode} after {time.time() - began:.1f} s; {r.stdout.strip()} {r.stderr.strip()}")
     print("game processes left:", len(game_processes()))
     print("switches:", " ".join(args))
+    written = manifest.write(a.out.resolve(), data, EXE_SHA, args[1:], a.tape or a.route, None if a.no_fixed_step else a.hz,
+                             a.physx == "on", began, r.returncode)
+    print("manifest:", manifest.path_of(a.out) if written else "none, no recording was written")
     return r.returncode
 
 
