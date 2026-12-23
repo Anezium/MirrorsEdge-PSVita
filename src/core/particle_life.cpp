@@ -1,8 +1,11 @@
 #include "animtree.h"
 #include "particle_life.h"
+#include "particle_order.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <optional>
@@ -313,15 +316,7 @@ struct TickFields {
 }
 
 struct ParticleLife::TickCache {
-    struct Owner {
-        Object* actor;
-        const std::vector<uint32_t>* serials;
-        bool eligible = false;
-    };
-    bool owners_dirty = true;
-    uint64_t actor_revision = uint64_t(-1);
-    std::unordered_map<const Object*, std::vector<uint32_t>> by_owner;
-    std::vector<Owner> order;
+    ParticleOrder order;
     uint64_t binding_revision = uint64_t(-1), generation = uint64_t(-1);
     std::unordered_map<const Class*, std::vector<int32_t>> components;  // offsets of the component fields
     // Component, owner and socket mesh are read together. Separate their
@@ -336,6 +331,12 @@ struct ParticleLife::TickCache {
     };
     Row properties[3];
 };
+
+#ifdef __vita__
+bool particle_order_slow = false;
+#else
+bool particle_order_slow = std::getenv("ME_PARTICLE_ORDER_SLOW") != nullptr;
+#endif
 
 ParticleLife::ParticleLife(World& world, Vm& vm, ParticleLifeConfig config)
     : world_(world), vm_(vm), config_(config), programs_(std::make_unique<Programs>()),
@@ -1053,14 +1054,14 @@ void ParticleLife::detach_record(Record& r) {
     r.attached = false;
     r.owner = nullptr;
     r.visual_mesh = nullptr;
-    tick_cache_->owners_dirty = true;
+    tick_cache_->order.owner_changed(r.serial);
 }
 
 void ParticleLife::attached(Object* component, Object* owner, Object* mesh, Name socket) {
     Record* rp = record(component);
     if (!rp) return;
     Record& r = *rp;
-    if (r.owner != owner) tick_cache_->owners_dirty = true;
+    if (r.owner != owner) tick_cache_->order.owner_changed(r.serial);
     r.owner = owner;
     r.attached = owner != nullptr;
     if (config_.visual && mesh) {
@@ -1148,8 +1149,8 @@ void ParticleLife::remove(const ObjectSet& removed) {
         if (removed.count(r->component)) {
             visual_remove(*r);
             programs_->records.erase(r->component);
+            tick_cache_->order.owner_changed(r->serial);
             r.reset();
-            tick_cache_->owners_dirty = true;
             continue;
         }
         if (removed.count(r->visual_mesh)) r->visual_mesh = nullptr;
@@ -1169,24 +1170,35 @@ void ParticleLife::remove(const ObjectSet& removed) {
 
 // --- tick ------------------------------------------------------------------
 
+void ParticleLife::actor_moved(Object* actor, uint64_t revision) { tick_cache_->order.actor_moved(actor, revision); }
+
 void ParticleLife::ensure_tick_order() {
-    auto& cache = *tick_cache_;
-    const uint64_t actor_revision = world_.actor_list_revision();
-    if (!cache.owners_dirty && cache.actor_revision == actor_revision) return;
-    if (cache.owners_dirty) {
-        cache.by_owner.clear();
-        for (auto& r : records_)
-            if (r && r->owner) cache.by_owner[r->owner].push_back(r->serial);
-        cache.owners_dirty = false;
-    }
-    cache.order.clear();
-    if (!cache.by_owner.empty()) {
-        for (Object* actor : world_.actors()) {
-            auto it = cache.by_owner.find(actor);
-            if (it != cache.by_owner.end()) cache.order.push_back({actor, &it->second});
+    const auto owner_of = [&](uint32_t serial) { return records_[serial] ? records_[serial]->owner : nullptr; };
+    const auto refresh = [&](ParticleOrder& order, bool rebuild) {
+        order.refresh(world_.actors(), world_.actor_list_revision(), uint32_t(records_.size()), owner_of, rebuild);
+    };
+    refresh(tick_cache_->order, particle_order_slow);
+#ifndef __vita__
+    // ME_CHECK_PARTICLE_ORDER=1: the same groups as the whole actor list gives.
+    static struct Audit {
+        bool on = std::getenv("ME_CHECK_PARTICLE_ORDER") != nullptr;
+        unsigned long long ticks = 0, groups = 0;
+        ~Audit() {
+            if (on) std::fprintf(stderr, "ME_CHECK_PARTICLE_ORDER ticks=%llu groups=%llu differences=0\n", ticks, groups);
         }
+    } audit;
+    if (!audit.on) return;
+    ParticleOrder whole;
+    refresh(whole, true);
+    const auto &a = tick_cache_->order.groups(), &b = whole.groups();
+    if (!std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                    [](const auto& x, const auto& y) { return x.actor == y.actor && *x.serials == *y.serials; })) {
+        std::fprintf(stderr, "ME_CHECK_PARTICLE_ORDER another order at tick %llu\n", audit.ticks);
+        std::abort();
     }
-    cache.actor_revision = actor_revision;
+    ++audit.ticks;
+    audit.groups += a.size();
+#endif
 }
 
 void ParticleLife::refresh_bindings() const {
@@ -1230,7 +1242,7 @@ void ParticleLife::tick(float dt) {
         }
     }
     ensure_tick_order();
-    auto& order = tick_cache_->order;
+    auto& order = tick_cache_->order.groups();
     // Eligibility is snapshotted before any component callback, as before.
     // Attachment/actor mutations only dirty the order for the next tick.
     for (auto& group : order) group.eligible = world_.ticks_actor(group.actor);

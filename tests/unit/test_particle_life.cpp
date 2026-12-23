@@ -23,6 +23,7 @@
 #include "core/natives_engine.h"
 #include "core/package.h"
 #include "core/particle_life.h"
+#include "core/particle_order.h"
 #include "core/particle_program.h"
 #include "core/props.h"
 #include "core/script.h"
@@ -1150,6 +1151,120 @@ TEST(particle_life_seed_ignores_attach_order) {
     const int reverse = finish_tick(false);
     CHECK(forward > 0);
     CHECK_EQ(forward, reverse);
+}
+
+namespace {
+
+// The actor list and the records of the effects, with the reports that World and ParticleLife give.
+struct OrderScene {
+    std::vector<std::unique_ptr<Object>> pool;
+    std::vector<Object*> actors, owners;
+    uint64_t revision = 7;
+    ParticleOrder order;
+    explicit OrderScene(size_t objects) {
+        for (size_t i = 0; i < objects; ++i) pool.push_back(std::make_unique<Object>());
+    }
+    Object* at(size_t i) { return pool[i].get(); }
+    bool listed(Object* a) const { return std::find(actors.begin(), actors.end(), a) != actors.end(); }
+    void come(Object* a) { actors.push_back(a); order.actor_moved(a, ++revision); }
+    void go(Object* a) {
+        for (uint32_t i = 0; i < owners.size(); ++i) if (owners[i] == a) own(i, nullptr);
+        leave(a);
+    }
+    void leave(Object* a) {
+        order.actor_moved(a, ++revision);
+        actors.erase(std::find(actors.begin(), actors.end(), a));
+    }
+    void own(uint32_t record, Object* owner) {
+        if (record == owners.size()) owners.push_back(nullptr);
+        if (owners[record] == owner) return;
+        order.owner_changed(record);
+        owners[record] = owner;
+    }
+    using Rows = std::vector<std::pair<Object*, std::vector<uint32_t>>>;
+    Rows rows() {
+        order.refresh(actors, revision, uint32_t(owners.size()), [&](uint32_t i) { return owners[i]; });
+        Rows out;
+        for (const auto& g : order.groups()) out.emplace_back(g.actor, *g.serials);
+        return out;
+    }
+    // One pass over the actor list, as the order was made before.
+    Rows expected() const {
+        Rows out;
+        for (Object* a : actors) {
+            std::vector<uint32_t> mine;
+            for (uint32_t i = 0; i < owners.size(); ++i) if (owners[i] == a) mine.push_back(i);
+            if (!mine.empty()) out.emplace_back(a, std::move(mine));
+        }
+        return out;
+    }
+};
+
+}  // namespace
+
+// Within one tick an actor appears, another goes, and a third takes the address of the one that went.
+TEST(particle_order_follows_an_arrival_a_departure_and_a_place_taken_again) {
+    OrderScene s(8);
+    for (size_t i = 0; i < 6; ++i) s.come(s.at(i));
+    for (uint32_t i = 0; i < 6; ++i) s.own(i, s.at(5 - i));
+    CHECK(s.rows() == s.expected());
+    s.come(s.at(6));
+    s.own(6, s.at(6));
+    Object* gone = s.at(2);
+    s.go(gone);
+    s.come(gone);
+    s.own(7, gone);
+    const auto rows = s.rows();
+    CHECK(rows == s.expected());
+    CHECK_EQ(rows.size(), 7u);
+    CHECK(rows.back().first == gone && rows.back().second == std::vector<uint32_t>{7});
+    // A record moves to an owner early in the list, one goes to an actor that already has some.
+    s.own(6, s.at(0));
+    s.own(4, s.at(0));
+    CHECK(s.rows() == s.expected());
+    // An owner that is not in the list yet, then is.
+    s.own(5, s.at(7));
+    CHECK(s.rows() == s.expected());
+    s.come(s.at(7));
+    CHECK(s.rows() == s.expected());
+    // A level goes: many actors at once, and only the revision tells.
+    s.actors.erase(s.actors.begin(), s.actors.begin() + 3);
+    ++s.revision;
+    CHECK(s.rows() == s.expected());
+    // The same, with an actor that comes after it in the same tick.
+    s.actors.erase(s.actors.begin());
+    ++s.revision;
+    s.come(s.at(0));
+    CHECK(s.rows() == s.expected());
+}
+
+TEST(particle_order_equals_the_whole_list_after_random_changes) {
+    OrderScene s(300);
+    uint32_t seed = 1;
+    const auto random = [&](size_t below) {
+        seed = seed * 1664525u + 1013904223u;
+        return size_t(seed >> 8) % below;
+    };
+    size_t followed = 0;
+    for (int tick = 0; tick < 4000; ++tick) {
+        // A change without a report, before the reported ones of this tick.
+        if (tick % 211 == 0 && s.actors.size() > 4) { s.actors.erase(s.actors.begin() + 1); ++s.revision; }
+        for (size_t n = random(tick % 97 ? 5 : 400); n-- > 0;) {
+            Object* a = s.at(random(s.pool.size()));
+            switch (random(8)) {
+            case 0: case 1: if (!s.listed(a)) s.come(a); break;
+            case 2: if (s.listed(a)) s.go(a); break;
+            case 3: if (s.listed(a)) s.leave(a); break;  // its records stay for a moment
+            case 4: if (s.owners.size() < 500) s.own(uint32_t(s.owners.size()), a); break;
+            case 5: case 6: if (!s.owners.empty()) s.own(uint32_t(random(s.owners.size())), a); break;
+            case 7: if (!s.owners.empty()) s.own(uint32_t(random(s.owners.size())), nullptr); break;
+            }
+        }
+        const auto rows = s.rows(), expected = s.expected();
+        if (rows != expected) { CHECK(rows == expected); return; }
+        followed += rows.size();
+    }
+    CHECK(followed > 100000);
 }
 
 // Unload: a Destroyed or Detach callback can create a particle component
