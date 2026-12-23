@@ -6745,7 +6745,8 @@ void animtree_remove_level(World& world, const ObjectSet& removed) {
             it = world.animtree_runtimes_.erase(it);
             continue;
         }
-        runtime.asked_count = 0;
+        // The kept inputs may name a clip that leaves: read them now.
+        if (runtime.asked_count) build_pose(&runtime);
         for (size_t ni = 0; ni < runtime.node_sequences.size(); ++ni)
             if (removed.count(runtime.node_sequences[ni]))
                 cache_node_sequence(&runtime, ni, runtime.node_sequence_name[ni], nullptr);
