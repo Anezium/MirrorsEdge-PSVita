@@ -228,6 +228,7 @@ struct Property : Field {
     uint32_t bool_mask = 0;
     HeaderProperty header = HeaderProperty::Unlinked;
     mutable uint8_t refers = 0;  // cache of holds_references(): 0 unknown, 1 no, 2 yes
+    bool watched = false;  // the tick keeps an answer that hangs on this field: see World::stored
     int32_t size() const { return elem_size * array_dim; }
 };
 

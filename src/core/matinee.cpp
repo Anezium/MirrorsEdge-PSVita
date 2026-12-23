@@ -1987,7 +1987,6 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             const float v = eval_curve(m.pos, time, float_at(ti->track, m.curve_tension));
             if (ti->prop->pk == PropKind::Float) {
                 std::memcpy(actor->props + ti->prop->offset, &v, 4);
-                world_.note_float_store(ti->prop, actor);
             } else if (ti->prop->pk == PropKind::Byte) {
                 actor->props[ti->prop->offset] = uint8_t(std::lround(double(v)));
             } else if (ti->prop->pk == PropKind::Int) {
@@ -1996,6 +1995,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             } else if (ti->prop->pk == PropKind::Bool) {
                 bool_set(ti->prop, actor->props + ti->prop->offset, v != 0.f);
             }
+            world_.stored(actor, ti->prop);
         }
         break;
     case TrackVectorProp:

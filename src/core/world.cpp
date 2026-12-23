@@ -153,7 +153,6 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     tick_disabled_ = pick("bTickIsDisabled", PropKind::Bool);
     stasis_prop_ = pick("bStasis", PropKind::Bool);
     life_span_ = pick("LifeSpan", PropKind::Float);
-    vm.wake_prop = life_span_;
     timers_prop_ = prop("Timers");
     static_prop_ = pick("bStatic", PropKind::Bool);
     filter_static_ = lk.profile() == GameProfile::MirrorsEdge;
@@ -229,7 +228,7 @@ void World::fill_slot(FieldSlot& slot, const Object* o, const char* name, Proper
     slot.name = name;
     slot.cls = o->cls;
     slot.prop = p;
-    if (!p || !o->props || uint32_t(p->offset) >= 1u << 21) return;
+    if (!p || !o->props || uint32_t(p->offset) >= 1u << 20) return;
     unsigned bit = 0;
     if (p->pk == PropKind::Bool) {
         while (bit < 32 && p->bool_mask != 1u << bit) ++bit;
@@ -237,6 +236,7 @@ void World::fill_slot(FieldSlot& slot, const Object* o, const char* name, Proper
     }
     slot.offset = uint32_t(p->offset);
     slot.bit = bit;
+    slot.watched = p->watched;
     slot.kind = slot_kind(p) | (check_slots ? kSlotChecked : 0);
 }
 
@@ -267,10 +267,13 @@ template<class T>
 }
 template<class T>
 inline void World::write_field(Object* o, const char* name, PropKind kind, const T& value) {
-    if (const FieldSlot* slot = known_field(o, name, kind))
+    if (const FieldSlot* slot = known_field(o, name, kind)) {
         std::memcpy(o->props + slot->offset, &value, sizeof value);
-    else if (uint8_t* a = field(o, name, kind))
+        if (slot->watched) field_stored(o, slot->prop);
+    } else if (uint8_t* a = field(o, name, kind)) {
         std::memcpy(a, &value, sizeof value);
+        stored(o, prop_of(o, name));
+    }
 }
 
 uint8_t* World::field(Object* o, const char* name, PropKind kind) {
@@ -349,7 +352,7 @@ void World::set_bool(Object* o, const char* n, bool v) {
     if (!o || !o->props || !p || p->pk != PropKind::Bool) return;
     if (bool_get(p, o->props + p->offset) == v) return;
     bool_set(p, o->props + p->offset, v);
-    note_bool_store(p, o);
+    stored(o, p);
     // The touch and motion snapshots share these eligibility flags.
     static const uint32_t collide = names().make("CollideActors").index;
     static const uint32_t bcollide = names().make("bCollideActors").index;
@@ -368,7 +371,6 @@ float World::get_float(Object* o, const char* n) {
 }
 void World::set_float(Object* o, const char* n, float v) {
     write_field(o, n, PropKind::Float, v);
-    if (o && (o->lifetime & kAsleep) && prop_of(o, n) == life_span_) rouse(o);
 }
 Object* World::get_object(Object* o, const char* n) {
     return read_field<Object*>(o, n, PropKind::Object);
@@ -674,7 +676,7 @@ World::~World() {
     // Take the world out of the Vm before the instance goes away: a script
     // native still running (or a later one on this Vm) must find no world
     // rather than a dead one, since Kismet natives resolve through it.
-    if (vm_.world == this) vm_.world = nullptr, vm_.wake_prop = nullptr;
+    if (vm_.world == this) vm_.world = nullptr;
     vm_.remove_unload_listener(unload_listener_);
     particle_life_.reset();
     kismet_.reset();
@@ -1458,6 +1460,12 @@ void World::sleep_tick(size_t slot) {
     if (!filter_static_ || awake_slow) return;
     tick_awake_[slot / 64] &= ~(uint64_t(1) << (slot % 64));
     tick_list_[slot]->lifetime |= kAsleep;
+}
+
+void World::field_stored(Object* owner, const Property* p) {
+    ++watched_stores_;
+    if (p == static_prop_) tick_dirty_ = true;
+    else if (p == life_span_ || p == tick_disabled_) wake(owner);
 }
 
 void World::rouse(Object* actor) {

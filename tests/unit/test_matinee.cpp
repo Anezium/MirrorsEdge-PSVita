@@ -35,6 +35,7 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "synthetic_package.h"
+#include "watched_fields.h"
 #include "test.h"
 
 #ifndef AMR_SOURCE_DIR
@@ -847,6 +848,33 @@ TEST(world_sleeping_actor_wakes_with_every_store) {
     CHECK(!seen[0].empty());
 }
 
+// The same forms with the packages of the game, where an operand has four bytes and the operators exist.
+TEST(watched_fields_of_the_game_hear_every_store) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    Fixture f;
+    std::string err;
+    for (auto name : {"Core", "Engine"}) {
+        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+        if (!package) throw std::runtime_error(err);
+        f.lk.add_package(std::move(package));
+    }
+    if (!f.load({})) { CHECK(false); return; }
+    auto& world = *f.world;
+    world.filter_static_ticks(true);
+    auto* actor = world.spawn(f.lk.find_class("Engine.InterpActor"), nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(actor);
+    if (!actor) return;
+    const auto at = [&](const char* name) { return actor->cls->find_prop(names().make(name)); };
+    CHECK_EQ(amrtest::watched_fields_are_scalars(f.lk), 2u);
+    CHECK(f.lk.natives_by_index().count(184));
+    amrtest::StoreForms forms{*f.vm, world, actor, f.lk.find_function(actor->cls, names().make("PostBeginPlay"))};
+    CHECK_EQ(forms.width, 4);
+    forms.floats(at("LifeSpan"));
+    forms.bools(at("bStatic"));
+    forms.unwatched(at("NetPriority"), at("bCollideWorld"));
+}
+
 // The door of a cabin opens while the cabin goes up and turns. Its track starts from
 // a place on the cabin (0x00e51ad0, 0x00e3ca00) and it keeps the place it reaches (0x00f04761).
 TEST(matinee_me_door_opens_on_a_moving_cabin_and_stays_open) {
@@ -1113,6 +1141,45 @@ TEST(matinee_float_property_track) {
     CHECK(near(get_float(actor, "DrawScale"), 2.f, 0.01f));
     for (int i = 0; i < 5; ++i) f.kismet->tick(0.1f);
     CHECK(near(get_float(actor, "DrawScale"), 3.f, 0.01f));
+}
+
+// A track is a store of the engine like any other.
+TEST(matinee_property_track_reports_a_watched_field) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    Fixture f;
+    std::string load_error;
+    for (auto name : {"Core", "Engine"}) {
+        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &load_error);
+        if (!package) throw std::runtime_error(load_error);
+        f.lk.add_package(std::move(package));
+    }
+    if (!f.load({})) { CHECK(false); return; }
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    CHECK(r.interp && r.track);
+    if (!r.interp || !r.track) return;
+    Object* actor = b.make("Engine.InterpActor", nullptr, "ShortLived");
+    Object* track = b.make("Engine.InterpTrackFloatProp", r.group, "LifeTrack");
+    CHECK(actor && track);
+    if (!actor || !track) return;
+    bind_actor(f, r, actor);
+    Builder::set_name(track, "PropertyName", "LifeSpan");
+    Builder::float_curve(track, "FloatTrack", {{0.f, 1.f}, {1.f, 3.f}});
+    Property* tp = Builder::prop(r.group, "InterpTracks");
+    auto* arr = reinterpret_cast<ScriptArray*>(r.group->props + tp->offset);
+    array_resize(*arr, 1, prop_element_stride(prop_inner(tp)));
+    std::memcpy(arr->data, &track, sizeof track);
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    for (int i = 0; i < 5; ++i) {
+        const size_t before = f.world->watched_stores();
+        actor->lifetime |= kAsleep;
+        f.kismet->tick(0.1f);
+        CHECK(f.world->watched_stores() > before && !(actor->lifetime & kAsleep));
+    }
+    CHECK(near(get_float(actor, "LifeSpan"), 2.f, 0.01f));
 }
 
 // The bound curve metadata must not freeze the keys: a script write to a key

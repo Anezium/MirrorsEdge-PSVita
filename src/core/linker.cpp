@@ -1144,6 +1144,11 @@ void Linker::link_inner_props() {
     }
 }
 
+// The fields World::field_stored() answers for. All are scalars of a class.
+static bool watched_field(const std::string& name) {
+    return name == "LifeSpan" || name == "bStatic" || name == "bTickIsDisabled";
+}
+
 bool Linker::link_struct(Struct* s, int depth) {
     if (s->linked) return true;
     if (depth > 64) { error(s->path() + ": layout recursion"); return false; }
@@ -1175,6 +1180,7 @@ bool Linker::link_struct(Struct* s, int depth) {
             align = std::max(align, ea);
         }
         pr->header = HeaderProperty::None;
+        pr->watched = s->kind == ObjKind::Class && watched_field(names().str(pr->name));
         const bool pc_object = pr->pk == PropKind::Object && pr->package && pr->package->summary().is_me();
         if ((pr->pk == PropKind::Class || pr->pk == PropKind::Name || pc_object) &&
             pr->outer && pr->outer->path() == "Core.Object") {
