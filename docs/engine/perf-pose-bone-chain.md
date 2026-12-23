@@ -3,8 +3,8 @@ title: Keep each pose as a plan and evaluate only the bones asked for
 kind: perf
 scope: engine-in-game-file
 status: vita-measured
-commits: [622bc9dc, 6c3cdae9, a5736ed8, 1dcd9055, 25297eae]
-files: [src/core/pose_plan.cpp, src/core/pose_plan.h, src/core/animtree.cpp, src/core/animtree.h, src/core/actor_collision.cpp, src/vita/me_main.cpp]
+commits: [622bc9dc, 6c3cdae9, a5736ed8, 1dcd9055, 25297eae, 23010b33]
+files: [src/core/pose_plan.cpp, src/core/pose_plan.h, src/core/animtree.cpp, src/core/animtree.h, src/core/actor_collision.cpp, src/vita/me_main.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -29,6 +29,8 @@ The plan holds copies and decoded clips, nothing live. The nodes can move on aft
 
 A policeman without root motion has no plan until the first question of the tick, as before, so a script that changes a node in between still counts.
 
+`GetBoneLocation` and `GetBoneMatrix` ask the same question after the pose is made. They composed the matrices of the whole skeleton and kept one. They now compose the ancestors of the bone only, with the same operations in the same order. The same switch gives the whole skeleton again. A component that hangs on a socket still composes everything.
+
 ## Why it is safe
 
 The plan uses the operations of the tree in the same order, through the same functions (`ClipPose::bone`, `mask_bone`, `AimPose::apply`). Each bone depends on its own tracks and weights only. A Matinee pose of the player, a trace observer and a skeleton above 256 bones keep the old path.
@@ -47,6 +49,8 @@ The plan uses the operations of the tree in the same order, through the same fun
 On these four runs the hash of all actors and the hash of all drawn poses equal those of the old path on every tick. On the three Flight seeds that old path is the program before this change. The 79,317 hashes of skinned meshes of `ME_ROUTE_DRAWS=1` on Flight seed 1 are the same too. The address and undefined-behaviour sanitizers report nothing on Flight seed 1 and on the route with deaths, with the drawn poses. On Flight seed 1 no question of the gameplay builds a whole pose any more. `test_pose_plan.cpp` holds the public cases.
 
 Of the 578 selected cases of Mirror's Edge, on data cooked for this revision, 548 pass with the check on and no byte differs. 23 are skipped for lack of data and 2 names are not in the host program. Five fail, with the same messages as on the program before this change: `me_audio_sp00_first_course_has_no_cold_wave_variants`, `me_controls_30fps_sp00_intro_and_gap`, `me_fall_death_sp00_first_gap`, `me_ledgewalk_sp00_pad` and `me_walking_sp00_plank_edge_and_railings`.
+
+`ME_CHECK_BONES=1` compares each answer to a script with the whole skeleton, byte by byte: 4,073, 4,065 and 4,089 bones in the Office fight, seeds 1 to 3, no difference. `me_sp01_one_bone_has_the_bytes_of_the_whole_pose` does it for 753 bones of seven meshes, with a scaled component and actor, bones on sockets, and a policeman whose controls force a bone. It fails when the chain leaves out the pivot or is used on a socket. All 17 routes of `tools/vm_compare.py` are the same.
 
 ## Gain
 
@@ -82,6 +86,8 @@ An earlier version, a chain of bones for the one question of a policeman, was no
 The median frame of the Avenue is held at 30 FPS, so it does not change.
 
 The snapshot pays more than before: the drawn poses are now evaluated there and no longer in the tick.
+
+One bone for a script, host instructions, Office fight, seeds 1 to 3: the mean went from 3.951 M to 3.935 M per tick. That is 0.08 ms by the usual fit, COMPUTED. Two identical runs differed by 0.003 M. The heaviest 10 % shows no gain, 6.236 M against 6.256 M.
 
 ## Limits and reuse
 
