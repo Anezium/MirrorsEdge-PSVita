@@ -5739,6 +5739,72 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
     check_no_script_gap(w);
 }
 
+// The blow of a policeman throws the player (move 35). They fall for a tick with
+// the speed they had, then a clip carries them: forward when it comes from
+// behind, backward and for .8 s when it comes from the front. Two blows of the
+// PC recordings of the Plaza, 30 Hz.
+TEST(me_flight_plaza_blow_throws_the_player) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    struct Place { int tick; float x, y; };
+    struct Blow { Vec3 at, speed; int yaw; Vec3 bot; int bot_yaw; Place path[5]; int ticks; };
+    static const Blow pc[] = {
+        {{11341.77f, 66371.66f, 349.15f}, {-18.f, -23.f, 0.f}, 27193, {11318.f, 66236.f, 349.15f}, 14647,
+         {{1, 11341.15f, 66370.90f}, {4, 11304.75f, 66392.45f}, {8, 11252.43f, 66423.41f}, {11, 11193.75f, 66458.16f}, {14, 11166.67f, 66513.77f}}, 29},
+        {{11333.02f, 66376.05f, 349.15f}, {304.f, -247.f, 0.f}, -21946, {11321.f, 66249.f, 349.15f}, 17318,
+         {{1, 11343.17f, 66367.82f}, {4, 11378.02f, 66426.84f}, {11, 11433.40f, 66520.61f}, {23, 11498.16f, 66630.28f}, {24, 11501.33f, 66635.65f}}, 23}};
+    for (const auto& blow : pc) {
+        Sp01VitaSession session;
+        flight_at(session, data, stage, "01bPlaza_Tunnels");
+        FlightLift game{session};
+        auto& w = game.w;
+        game.ticks(5);
+        Object* op = nullptr;
+        for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+                 w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+            if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
+        if (!op) throw std::runtime_error("first squad");
+        CHECK(w.kismet()->activate_input(op, 0));
+        game.ticks(20);
+        const auto squad = game.policemen();
+        if (squad.empty()) throw std::runtime_error("no policeman");
+        auto* bot = squad.front();
+        const auto home = w.get_vec(bot, "Location");
+        const auto move = w.get_byte(bot, "MovementState");
+        game.put(blow.at, blow.yaw);
+        game.ticks(5);
+        game.put(blow.at, blow.yaw);
+        w.set_vec(game.pawn(), "Velocity", blow.speed);
+        // He strikes from his melee move, which decides how far the player goes.
+        w.set_vec(bot, "Location", blow.bot);
+        w.set_rot(bot, "Rotation", {0, blow.bot_yaw, 0});
+        w.set_byte(bot, "MovementState", 84);
+        w.set_object(w.get_object(bot, "myController"), "Enemy", game.pawn());
+        CHECK(w.event(apt::property(bot, "Moves").element(84).object(), "TriggerHitPlayer"));
+        CHECK_EQ(game.move(), 35);
+        w.set_byte(bot, "MovementState", move);
+        w.set_vec(bot, "Location", home);
+        int stumbles = 0;
+        for (int i = 1; i <= blow.ticks + 4; ++i) {
+            game.ticks(1);
+            const auto at = w.get_vec(game.pawn(), "Location");
+            if (game.move() == 35) ++stumbles;
+            std::printf("    +%d: move %d physics %d at %.2f %.2f %.2f\n", i, game.move(),
+                        int(w.get_byte(game.pawn(), "Physics")), double(at.x), double(at.y), double(at.z));
+            for (const auto& place : blow.path)
+                if (place.tick == i) {
+                    CHECK_NEAR(at.x, place.x, .2f);
+                    CHECK_NEAR(at.y, place.y, .2f);
+                }
+        }
+        CHECK_EQ(stumbles, blow.ticks);
+        check_no_script_gap(w);
+    }
+}
+
 // A clip that comes back plays from its start, and a stride cycle from the
 // phase the move gives (TdAnimNodeSequence.OnBecomeRelevant). Read on the
 // first squad of the Plaza, who start, run, stop and turn.
