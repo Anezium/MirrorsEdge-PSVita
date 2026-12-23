@@ -3,7 +3,7 @@ title: Find names and fields of a literal by its address
 kind: perf
 scope: engine
 status: host-proven
-commits: [904c1c24]
+commits: [904c1c24, d7b4e702]
 files: [src/core/literal.h, src/core/names.h, src/core/particle_source.h, src/core/world.cpp, src/core/world.h, src/core/linker.cpp, src/core/linker.h]
 games: [Mirror's Edge, Alice]
 ---
