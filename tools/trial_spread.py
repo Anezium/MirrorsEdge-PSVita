@@ -21,6 +21,9 @@ SMALL = 0.05  # ms; a phase below is noise
 
 
 def load(path):
+    path = Path(path)
+    if path.is_dir():
+        path = path / "frames.bin"
     rows = [r for chunk in frame_probe.read(path) for r in frame_probe.played(chunk["rows"])]
     if not rows:
         raise ValueError(f"{path}: no frame")

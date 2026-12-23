@@ -2042,9 +2042,20 @@ void World::remove_level(const ObjectSet& removed) {
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
+        // Its components leave the world with it, as for a destroyed actor:
+        // one can be read until the collection. One that stays is a holder,
+        // below.
+        const Property* p = prop_of(a, "Components");
+        const Property* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+        if (!a->props || !inner || prop_element_stride(inner) != int32_t(sizeof(Object*))) continue;
+        const auto& list = *reinterpret_cast<const ScriptArray*>(a->props + p->offset);
+        for (int32_t i = 0; i < list.num; ++i) {
+            Object* component = static_cast<Object**>(list.data)[i];
+            if (component && removed.count(component)) detach_component(nullptr, component);
+        }
     }
-    // What leaves together keeps its ties, nothing reads them again. A
-    // survivor with a tie to it is a holder.
+    // Every other tie among what leaves together stays, nothing reads it
+    // again. A survivor with a tie to it is a holder.
     if (lk_.uses_index()) {
         std::vector<Object*> holders;
         lk_.for_each_holder([&](Object* o) { if (!removed.count(o)) holders.push_back(o); });
