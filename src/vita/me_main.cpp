@@ -892,6 +892,8 @@ int main() {
         SceIoStat mode_stat{};
         amr::me_names_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
+        amr::vm_original_code = sceIoGetstat(AMR_VITA_DATA_ROOT "/vm_original.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME vm_original=%d\n", amr::vm_original_code);
         experiments.path_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/path_slow.flag", &mode_stat) == 0;
         amr::me_path_slow = experiments.path_slow;
         amr::me_skel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_slow.flag", &mode_stat) == 0;

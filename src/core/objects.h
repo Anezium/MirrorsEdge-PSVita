@@ -107,12 +107,28 @@ struct PropSlot {
     Property* prop = nullptr;
 };
 
+struct DecodedScript;
+
+// The decoded copy of a script (vm_decoded.h). Copying a Struct leaves it out.
+struct DecodedSlot {
+    DecodedSlot() = default;
+    DecodedSlot(const DecodedSlot&) {}
+    DecodedSlot& operator=(const DecodedSlot&) = delete;
+    ~DecodedSlot() { reset(); }
+    void reset();
+    // The next run makes another copy. A frame that runs this one goes on.
+    void outdate();
+    DecodedScript* script = nullptr;
+    uint8_t runs = 0;  // before the copy is worth making
+};
+
 struct Struct : Field {
     Struct* super = nullptr;           // SuperField (stored in UField before v756)
     Field* children = nullptr;
     int32_t script_size_mem = 0;       // ScriptBytecodeSize (in-memory layout)
     int32_t script_size_disk = 0;      // ScriptStorageSize (on-disk layout)
     std::vector<uint8_t> script;       // bytecode in the runtime's memory layout
+    DecodedSlot decoded;
     // Layout, computed by Linker::link_struct.
     int32_t props_size = 0;
     int32_t min_align = 1;

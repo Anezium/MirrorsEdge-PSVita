@@ -2485,8 +2485,10 @@ bool Linker::clear_scripts(Struct* s) {
         each_object_constant(s, [&](size_t at) {
             const Object* target = object(mem_u32(s->script.data() + at));
             if (!target) return;
-            if (target->lifetime & kLeft) std::memset(s->script.data() + at, 0, script_ptr_size(s));
-            else holds |= can_outlive(s, target);
+            if (target->lifetime & kLeft) {
+                std::memset(s->script.data() + at, 0, script_ptr_size(s));
+                s->decoded.outdate();
+            } else holds |= can_outlive(s, target);
         });
     if (s->kind == ObjKind::ScriptStruct)
         if (auto& defaults = static_cast<ScriptStruct*>(s)->defaults; !defaults.empty())
@@ -2557,6 +2559,7 @@ size_t Linker::sweep_references(const ObjectSet& removed,
                 const auto id = mem_u32(code.data() + at);
                 if (id >= dead_ids.size() || !dead_ids[id]) return;
                 std::memset(s->script.data() + at, 0, script_ptr_size(s));
+                s->decoded.outdate();
                 count(o, "script constant", 1);
             });
             break;
