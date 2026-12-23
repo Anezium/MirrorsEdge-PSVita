@@ -4,7 +4,8 @@
 
 Outputs go to WORK/cases/<program>/<case>.txt. The first program folder that holds a program is used. When the
 same commit runs again, the output of a case that failed before moves to WORK/first-failures: a retry that
-passes does not hide it. TEST_JOBS is the number of processes, TEST_TIMEOUT the seconds for one case.
+passes does not hide it. A case that fails runs once more at the end, with nothing beside it, into WORK/alone: some
+runs depend on how fast a streamed level arrives. The gate prints both results and stays red. TEST_JOBS is the number of processes, TEST_TIMEOUT the seconds for one case.
 """
 import concurrent.futures
 import os
@@ -37,12 +38,12 @@ def main():
     keep_failures(work, sha)
     limit = float(os.environ.get("TEST_TIMEOUT", 1500))
 
-    def one(row):
+    def one(row, folder="cases"):
         _, program, case = row["id"].split("/")
         path = next((f / program for f in folders if (f / program).is_file()), None)
         if not path:
             return "no program"
-        out = work / "cases" / program / (case + ".txt")
+        out = work / folder / program / (case + ".txt")
         out.parent.mkdir(parents=True, exist_ok=True)
         with open(out, "wb") as f:
             try:
@@ -55,10 +56,14 @@ def main():
                 f.write(f"\n    FAIL the program stopped: {code}\nFAIL {case}\n".encode())
         return commit.judge_output(plan.read(out), case)
 
-    count = {}
+    count, planned, failed = {}, [r for r in rows if r["kind"] == "case"], []
+    shutil.rmtree(work / "alone", ignore_errors=True)
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("TEST_JOBS", 2))) as pool:
-        for result in pool.map(one, [r for r in rows if r["kind"] == "case"]):
+        for row, result in zip(planned, pool.map(one, planned)):
             count[result] = count.get(result, 0) + 1
+            failed += [row] if result == "FAIL" else []
+    for row in failed:
+        print(row["id"], "FAIL, alone again:", one(row, "alone"))
     print(" ".join(f"{k} {v}" for k, v in sorted(count.items())))
 
 

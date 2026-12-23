@@ -61,14 +61,16 @@ def known_failures(path, today, verdict):
 
 
 def out_of_scope(game, bodies, verdict):
-    """Cases of another game on the same engine. The program checks that each one reads that game's input."""
+    """Cases that do not apply to this game: listed one by one, each with its reason and the input that it lacks.
+    The prefix accepts nothing. It only refuses an entry whose input belongs to this game."""
     prefix, found = game.get("other_game_prefix", "\0"), {}
-    for case, name in game.get("other_game", {}).items():
+    for case, entry in game.get("other_game", {}).items():
+        name, why = entry["needs"], entry["why"].strip()
         body = next((b for (_, c), b in bodies.items() if c == case), "")
-        if name.startswith(prefix) and f'getenv("{name}")' in body:
-            found[case] = name
+        if why and name.startswith(prefix) and f'getenv("{name}")' in body:
+            found[case] = f"{why} ({name})"
         else:
-            verdict.red("scope", case, f"the case does not read {name} of another game")
+            verdict.red("scope", case, f"no reason, or the case does not read {name} of another game")
     return found
 
 
@@ -97,8 +99,11 @@ def check_cases(work, rows, bodies, game, known, verdict):
         kinds = {kind for kind, _ in runs}
         why = "; ".join(sorted({w for kind, w in runs if kind != "PASS"}))
         if case in scope and kinds <= {"SKIP", "FAIL"}:  # a case may fail, not skip, without its input
-            verdict.grey("another-game", case, scope[case])
+            verdict.grey("does-not-apply", case, scope[case])
         elif "FAIL" in kinds:
+            again = [plan.read(p) for p in sorted((work / "alone").glob(f"*/{case}.txt"))]
+            for text in again:  # printed, never a pardon
+                why += f"; alone again: {judge_output(text, case)}" + ("" if judge_output(text, case) == "PASS" else f", {reason(text)}")
             if case in known:
                 verdict.grey("known-failure", case, f"{known[case][0]} ({known[case][1]} days)")
             else:

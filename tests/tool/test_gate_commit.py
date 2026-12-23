@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from gates import commit, plan  # noqa: E402
 
 GAME = {"programs": {"tests": ["ZLIB"], "more": []}, "not_built": {"without_zlib": "ZLIB"},
-        "other_game_prefix": "OTHER_", "other_game": {"other": "OTHER_DATA"},
+        "other_game_prefix": "OTHER_", "other_game": {"other": {"needs": "OTHER_DATA", "why": "its level is not here"}},
         "images": [{"name": "end", "chapter": "C1", "cameras": "end.tsv"}], "gates": ["units", "cases"]}
 SUM = "{} cases, 0 failed, 0 checks failed, 0 passed, 0 partial, {} skipped\n"
 TODAY = datetime.date(2026, 12, 23)
@@ -68,7 +68,7 @@ class CommitGate(unittest.TestCase):
     def test_a_clean_build_is_green_and_the_other_game_stays_grey(self):
         verdict = self.check()
         self.assertEqual(verdict.reds, {})
-        self.assertEqual(verdict.greys, {"another-game": {"other": "OTHER_DATA"}})
+        self.assertEqual(verdict.greys, {"does-not-apply": {"other": "its level is not here (OTHER_DATA)"}})
 
     def test_a_skip_is_red_with_or_without_its_reason(self):
         self.case("tests", "data", skipped("data"))
@@ -130,6 +130,17 @@ class CommitGate(unittest.TestCase):
     def test_a_retry_keeps_the_first_failure(self):
         self.put("first-failures/tests/data.txt", "    FAIL a.cpp:1: x\nFAIL data\n")
         self.assertRed("case-failed-before", "data")
+
+    def test_a_second_run_alone_is_printed_and_stays_red(self):
+        self.case("tests", "data", "    FAIL a.cpp:9: hash == 5 (4 vs 5)\nFAIL data\n")
+        self.put("alone/tests/data.txt", "PASS data\n")
+        self.assertEqual(self.check().reds["case-fails"]["data"], "FAIL a.cpp:9: hash == 5 (4 vs 5); alone again: PASS")
+
+    def test_a_case_that_does_not_apply_needs_its_reason(self):
+        game = dict(GAME, other_game={"other": {"needs": "OTHER_DATA", "why": ""}})
+        verdict = Verdict()
+        self.assertEqual(commit.out_of_scope(game, {("tests", "other"): 'getenv("OTHER_DATA")'}, verdict), {})
+        self.assertEqual(list(verdict.reds["scope"]), ["other"])
 
     def test_the_scope_is_checked_against_the_case(self):
         self.put("src/tests/unit/test_a.cpp", plan.read(self.src / "tests/unit/test_a.cpp").replace("OTHER_DATA", "ME_DATA"))
