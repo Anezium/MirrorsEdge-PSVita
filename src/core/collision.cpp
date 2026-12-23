@@ -56,8 +56,10 @@
 namespace amr {
 #ifdef __vita__
 bool pose_slow = false;
+bool mover_tree_slow = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
+bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
 #endif
 
 struct MeshData {
@@ -1049,6 +1051,10 @@ struct CollisionGeometry::InstancedMover {
     mutable MoverPoseBlocks blocks;
     mutable uint64_t sweep_batch = 0;
     mutable alc3::Instance placed{};
+    // The number of this placement, new for each one, and the sweeps that
+    // reached its box since. The high bit keeps it apart from the static ones.
+    mutable uint32_t pose_id = 0;
+    mutable uint32_t visits = 0;
 
     uint32_t index;
     mutable int32_t location = -1, rotation = -1, draw_scale = -1;
@@ -1076,7 +1082,7 @@ struct CollisionGeometry::SweepCache {
     std::unique_ptr<alc3::SweepMemo::Entry[]> original;
 
     // Keep a small working set of projected leaves per resident geometry.
-    // These are static placement indices and copied bounds, never live poses.
+    // `instance` is a static placement or the number of a mover's placement.
     struct Leaves {
         uint32_t instance = UINT32_MAX;
         Vec3 center;
@@ -2384,6 +2390,8 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
 
     // Neither comparison may reuse a placement while it is being rebuilt.
     mover.valid = false;
+    mover.pose_id = 0x80000000u | ++mover_pose_;
+    mover.visits = 0;
     auto& instance = mover.placed;
     instance = instanced_->instances[mover.index];
     InstanceTransform transform;
@@ -2522,7 +2530,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         }
         return false;
     };
-    auto instance = [&](const alc3::Instance& in, bool bounds_checked = false, size_t slot = 0) {
+    // `pose` is the number of a mover's placement that is worth remembering.
+    auto instance = [&](const alc3::Instance& in, bool bounds_checked = false, size_t slot = 0, uint32_t pose = 0) {
         if (!bounds_checked && !intersects(in.box)) return false;
         solid.in = nullptr;  // movers share one storage
         uint32_t eligible = 0;
@@ -2644,12 +2653,13 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             return false;
         }
         alc3::SweepMemo::Entry* memo = nullptr;
-        // Only the short-sweep window supplies projections. Its placements
-        // are static and trace_level passes the requested motion as dir.
-        // Multi-hit collectors and moving instances always visit the mesh.
-        if (projections && !bounds_checked && !collect && !point) {
+        // Only the short-sweep window supplies projections, and trace_level
+        // passes the requested motion as dir. A mover takes part under the
+        // number of its placement, which no later placement gets.
+        // Multi-hit collectors always visit the mesh.
+        if (projections && (!bounds_checked || pose) && !collect && !point) {
             if (!sweep_cache_) sweep_cache_ = std::make_unique<SweepCache>();
-            const uint32_t index = uint32_t(&in - view.instances);
+            const uint32_t index = pose ? pose : uint32_t(&in - view.instances);
             const uint32_t mode = (uint32_t(pc_brush) << 6) | (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
                 (uint32_t(reverse_pc_faces) << 2) | (uint32_t(pc_body) << 1) |
                 uint32_t(query && query->retail_kdop);
@@ -2837,7 +2847,11 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
             if (!intersects(live.box)) continue;
             const auto placed = live;
-            if (instance(placed, true)) return hit;
+            // Filling a leaf set costs a few sweeps. A mover on its way has a
+            // new placement each tick and would never earn that back.
+            constexpr uint32_t settled = 8;
+            const uint32_t pose = !mover_tree_slow && mover.visits++ >= settled ? mover.pose_id : 0;
+            if (instance(placed, true, 0, pose)) return hit;
         }
         if (build) window.batch = batch;
     }

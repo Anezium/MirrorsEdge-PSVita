@@ -27,6 +27,7 @@
 namespace amr {
 class Package;
 extern bool window_slow;
+extern bool mover_tree_slow;
 
 class Linker;
 namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; }
@@ -334,6 +335,7 @@ private:
         bool busy = false;
     };
     mutable MoverWindow mover_window_;
+    mutable uint32_t mover_pose_ = 0;
 
     struct Triangle {
         uint32_t v[3];   // indices into vertices_

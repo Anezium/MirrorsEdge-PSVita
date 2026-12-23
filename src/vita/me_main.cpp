@@ -904,6 +904,8 @@ int main() {
         std::fprintf(file, "ME anyray_slow=%d\n", amr::anyray_slow);
         amr::pose_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_slow=%d\n", amr::pose_slow);
+        amr::mover_tree_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_tree_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME mover_tree_slow=%d\n", amr::mover_tree_slow);
         amr::pose_chain = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_chain=%d\n", amr::pose_chain);
         amr::window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/window_slow.flag", &mode_stat) == 0;

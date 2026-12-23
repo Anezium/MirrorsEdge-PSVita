@@ -1373,6 +1373,49 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     live_pose.flags |= 4;
     CHECK(drop().component == component);
     CHECK_NEAR(drop().time, .2f, .001f);
+
+    // A mover that stands still keeps its leaves and its last sweeps. Any
+    // move, also back to an earlier place, must give what the full tree gives.
+    alc3::Cook relief;
+    relief.meshes.emplace_back();
+    CollisionGeometry shape, whole;
+    const auto height = [](int x, int y) { return float((x * 7 + y * 3) & 15); };
+    for (int x = -40; x < 40; x += 8)
+        for (int y = -40; y < 40; y += 8) {
+            const Vec3 p[4] = {{float(x), float(y), height(x, y)}, {float(x + 8), float(y), height(x + 8, y)},
+                               {float(x), float(y + 8), height(x, y + 8)}, {float(x + 8), float(y + 8), height(x + 8, y + 8)}};
+            for (const auto& t : {std::array<int, 3>{0, 1, 2}, std::array<int, 3>{1, 3, 2}}) {
+                relief.meshes[0].push_back({{p[t[0]], p[t[1]], p[t[2]]}, CollisionSource::StaticMesh});
+                const auto at = [&](int k) { return Vec3{p[t[k]].x + 30, p[t[k]].y, p[t[k]].z}; };
+                shape.add_triangle(at(0), at(1), at(2), actor, component, CollisionSource::StaticMesh);
+            }
+        }
+    relief.placements.push_back({0, uint32_t(relief.meshes[0].size()), 0, {1,0,0, 0,1,0, 0,0,1, 30,0,0}, {1,1,1}});
+    shape.finalize();
+    File dense;
+    CHECK(shape.save_level_instanced(dense.path, linker, key, sources, &error, &relief));
+    CHECK(whole.load_level_cooked(dense.path, linker, key, sources, &error, 3));
+    LevelCollisionWorld lift;
+    auto placed = std::make_unique<CollisionGeometry>();
+    CHECK(placed->load_level_cooked(dense.path, linker, key, sources, &error, 3));
+    CHECK(lift.adopt("lift", std::move(placed)));
+    live_scale.x = 1.f;
+    int hits = 0;
+    for (const float z : {0.f, 3.f, 0.f, -2.f, 3.f}) {
+        live_location = {2030.f + z, 0, z};
+        for (int i = 0; i < 80; ++i) {
+            const float x = 2010.f + float(i % 8) * 5.f, y = float(i % 5) * 6.f - 12.f;
+            const Vec3 from{x, y, 34}, to{x + float(i % 3), y, 4};
+            const auto near = lift.trace(from, to, {4, 4, 8}, nullptr, -2.f, true, SweepContact::Blocking);
+            const auto full = whole.line_trace(from, to, {4, 4, 8}, nullptr, -2.f, true, SweepContact::Blocking);
+            hits += full.hit;
+            CHECK_EQ(near.hit, full.hit);
+            CHECK_EQ(near.time, full.time);
+            CHECK_EQ(near.mesh_triangle, full.mesh_triangle);
+            CHECK(!std::memcmp(&near.normal, &full.normal, sizeof(Vec3)));
+        }
+    }
+    CHECK(hits > 200);
     world.forget_objects({actor, component});
     CHECK(!drop().hit);
 
