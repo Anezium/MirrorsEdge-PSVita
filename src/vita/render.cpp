@@ -70,6 +70,7 @@ struct DisplayData {
     PresentTiming* timing;
     bool cadence = false;
     unsigned vsync_interval = 1;
+    DeviceRecord::Shown device{};
 };
 
 void display_callback(const void* callback_data) {
@@ -93,6 +94,12 @@ void display_callback(const void* callback_data) {
         ? (data->vsync_interval > 1 ? sceDisplayWaitSetFrameBufMulti(data->vsync_interval)
                                     : sceDisplayWaitSetFrameBuf())
         : 0;
+    // The picture is on the screen and the GPU has done with it. This thread owns it until it returns.
+    if (data->device.record && !set_rc) {
+        const auto now = sceKernelGetProcessTimeWide();
+        data->device.record->present(data->device, uint32_t(now / 1000), data->address, 960, 960, 544);
+        data->device.record->spent(uint32_t(sceKernelGetProcessTimeWide() - now));
+    }
 #ifdef ME_AUTO_PLAYER
     if (!set_rc && !wait_rc) route_present(unsigned(sceKernelGetProcessTimeWide()));
 #endif
@@ -3895,6 +3902,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // and sort opaque/masked by GXM pipeline/texture state to avoid redundant
     // program, uniform and sampler binds on large scenes (SP01: 4310 draws).
     ++material_audit_.frames;
+    const auto lacks_before = material_audit_.no_material + material_audit_.no_texture;
     opaque_order_.clear();
     masked_order_.clear();
     blended_order_.clear();
@@ -4440,7 +4448,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     timestamp |= bool(levels_);
 #endif
     DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_,
-                     timestamp, vsync_interval_};
+                     timestamp, vsync_interval_, std::exchange(device_frame_, {})};
+    data.device.lacks = uint32_t(material_audit_.no_material + material_audit_.no_texture - lacks_before);
     sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     const uint64_t t_after_end = sceKernelGetProcessTimeWide();
     last_draw_phases_ = {pre_select_us,

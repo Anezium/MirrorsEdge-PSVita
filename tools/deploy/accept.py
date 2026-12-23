@@ -16,7 +16,9 @@ may be a single <route>.log. It refuses
 * a card that is not the one of the receipt, and a route file that the release does not hold;
 * a route of the reference that was not played, a run that did not finish, a place that was not reached;
 * any red line of tools/perf_check.py, tools/scene_materials_check.py and tools/film_check.py;
-* a seek of RUNS/expected.tsv that no run did, and a seek in a run where nobody pressed the skip button.
+* a seek of RUNS/expected.tsv that no run did, and a seek in a run where nobody pressed the skip button;
+* any red line of tools/device_check.py: a white screen, a voice or a material that the list in games/ expects and
+  the console did not give, and an event of that list that no run of its chapter met.
 
 What could not be judged is printed as GREY. An accepted release goes to <accepted>/<receipt id> with its runs,
 without the films, and becomes the reference of the next one. A pull request into main names this id.
@@ -31,6 +33,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import device_check  # noqa: E402
 import film_check  # noqa: E402
 import install  # noqa: E402
 import perf_check  # noqa: E402
@@ -39,6 +42,7 @@ from release import MANIFEST, Refused, identity, parse_manifest  # noqa: E402
 
 KEEP = ("boot.log", "flight.tsv", "frames.bin", "film.json")
 SKIP_FRAMES = 90  # a skip moves its film within this time
+DEVICE_CELLS = Path(__file__).resolve().parents[2] / "games/mirrors-edge.device.tsv"
 
 
 def sha(data):
@@ -118,6 +122,26 @@ def check_seeks(paths, expected):
         else:
             red.append(f"{row['id']}: no console run did it")
     return red, lines
+
+
+def check_device(paths, cells):
+    """What the screen showed and what was heard around the events of all runs."""
+    runs, red, lines = {}, [], []
+    for path in paths:
+        if path.is_file():
+            continue  # a log alone is grey already
+        if "device record: off" in log_of(path).read_text(encoding="utf-8", errors="replace"):
+            lines.append(f"GREY {path.name}: the record of the screen was off")
+            continue
+        try:
+            runs[path.name] = device_check.read(path)
+        except (OSError, ValueError) as e:
+            red.append(str(e))
+    try:
+        r, more = device_check.check(device_check.cells_of(cells), runs, "console")
+    except (OSError, ValueError) as e:
+        return red + [str(e)], lines
+    return red + r, lines + more
 
 
 def check_pictures(path, reference):
@@ -200,6 +224,8 @@ def accept(config, runs, first=None):
         r, more = check_pictures(path, films[0] if films else None)
         red, lines = red + r, lines + more
     r, more = check_seeks([path for _, path in found], runs / "expected.tsv")
+    red, lines = red + r, lines + more
+    r, more = check_device([path for _, path in found], config.get("device_cells", DEVICE_CELLS))
     red, lines = red + r, lines + more
     print("\n".join(lines))
     if red:

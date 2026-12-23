@@ -9,6 +9,7 @@
 //   colour property, visibility, event), and a non-looping action fires
 //   Completed or Reversed and restores the actors' physics.
 #include "matinee.h"
+#include "engine_events.h"
 #include "checkpoint_store.h"
 
 #include <algorithm>
@@ -1570,6 +1571,7 @@ bool Matinee::update(Object* op, float dt) {
         } else {
             ++completions_;
             trace("matinee complete " + label(op));
+            if (engine_events && get_bool(op, "bIsSkippable")) engine_event("matinee_completed", op);
             fire_output(&p, 0);
         }
         terminate(&p, false);
@@ -2111,8 +2113,12 @@ bool Matinee::skippable_cutscenes(bool skip, bool* seeked) {
         if (play.position < end) seeks.emplace_back(op, end);
     }
     if (seeked) *seeked = !seeks.empty();
+    engine_event("skip_input");
     // A seek can activate other actions. Don't retain a play iterator.
-    for (const auto& [op, end] : seeks) set_position(op, end, true);
+    for (const auto& [op, end] : seeks) {
+        engine_event("matinee_seek", op);
+        set_position(op, end, true);
+    }
     return false;  // SkipCutscene returns false even when it did seek.
 }
 

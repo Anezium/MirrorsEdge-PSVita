@@ -1,8 +1,10 @@
+#include "automation/device_record.h"
 #include "automation/me_route.h"
 #include "me_census.h"
 #include "me_route_events.h"
 #include "me_host_audio.h"
 #include "me_host_display.h"
+#include "core/me_fade.h"
 #include "me_route_heap.h"
 #include "me_route_draws.h"
 #include "me_route_aircraft.h"
@@ -152,6 +154,38 @@ public:
     }
 };
 
+// ME_DEVICE_RECORD=file: the record of the console (automation/device_record.h) without its pixels. The quad is
+// what the renderer would be given: an intent, never a proof that a console drew it.
+class RouteDevice {
+    std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose};
+    DeviceRecord record;
+public:
+    RouteDevice(const std::string& chapter, const std::string& start) {
+        const char* path = std::getenv("ME_DEVICE_RECORD");
+        if (!path) return;
+        out.reset(std::fopen(path,"w"));
+        if (!out) throw std::runtime_error("cannot open the device record");
+        record.reserve(false);
+        record.open_scene(chapter,start);
+    }
+    ~RouteDevice() { flush(); }
+    AudioHeardRing* heard() { return record.heard(); }
+    void tick(Sp01VitaSession& game, int frame) {
+        if (!out) return;
+        auto& story = game.story();
+        const auto fade = me_screen_fade(story.scene.world);
+        const ScreenQuad quad{{fade.color[0],fade.color[1],fade.color[2],fade.amount}};
+        const uint32_t ms = uint32_t(int64_t(frame)*1000/30);
+        record.tick(&story.scene.world,story.streaming ? &story.streaming->state() : nullptr,story.active_checkpoint(),
+                    uint32_t(frame),ms,quad);
+        if (const auto shown = record.shown(quad); shown.record) record.present(shown,ms,nullptr,0,0,0);
+        if (frame % 300 == 0) flush();
+    }
+    void flush() {
+        if (out) record.write([&](const std::string& line) { std::fprintf(out.get(),"%s\n",line.c_str()); });
+    }
+};
+
 // Keep independent sessions in one process for Continue, as the title screen does.
 static int run(const std::string& chapter, const char* root, const char* stage, const std::vector<route::Step>& steps,
                const std::string& table_path, const std::string& start, bool resume, int frames = 0) {
@@ -168,6 +202,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
+    RouteDevice device(chapter,start);
+    opt.heard = device.heard();
     opt.chapter = chapter;
     opt.root = root;
     opt.stage = stage;
@@ -256,6 +292,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         cost.begin(frame);
         const bool ticked = game.tick_pad(pad);
         events.after(w,frame);
+        if (ticked) device.tick(game,frame);
         if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
         if (!ticked) {
             PlayerCameraPOV pov;

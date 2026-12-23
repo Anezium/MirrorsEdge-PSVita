@@ -100,6 +100,7 @@ bool MeAudioBridge::init(const std::string& bank_dir, void (*log)(const char*), 
     options.threaded = true;
     options.timing = false;
     options.contacts = contacts;
+    options.heard = heard_;
     if (contacts) options.underruns = [] { return audio_out_stats().underruns; };
     previous_ = audio_options();
     if (!audio_out_open(48000, log, false, true)) {

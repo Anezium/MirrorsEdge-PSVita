@@ -66,6 +66,7 @@ struct SceneAppOptions {
     class VitaRoute* route = nullptr;
 #endif
     class FrameProbe* frame_probe = nullptr;
+    class DeviceRecord* device_record = nullptr;
     std::string frame_probe_path;
     class Sp01VitaSession* me_sp01 = nullptr;
     bool serial_lanes = false;

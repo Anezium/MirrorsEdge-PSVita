@@ -863,8 +863,10 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         (runs / "card.json").write_text(json.dumps(dict(receipt=receipt["id"], manifest_sha256=receipt["manifest_sha256"])))
 
     ROUTE = b"check Start 5\nrun 1 2 3 60 4\n"
+    NO_LIST = "no expected.tsv: the films that a run must skip or watch are not judged"
 
-    def fly(self, folder, build, tick=20., colour=60., route=ROUTE, material=0, events="", card=True, name="flight"):
+    def fly(self, folder, build, tick=20., colour=60., route=ROUTE, material=0, events="", card=True, name="flight",
+            first="ff", device="on"):
         """One run of a route on the console, as it is collected."""
         run = self.root / folder / name
         run.mkdir(parents=True, exist_ok=True)
@@ -878,7 +880,10 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             places={f"{i},0,0": [colour, 8., 120.] for i in range(50)})))
         (run / "boot.log").write_text(
             f"build receipt: {build}\nroute file: sha256={hashlib.sha256(route).hexdigest()} bytes={len(route)}\n"
-            f"scene_materials zone=E0 frames=400 draws=9000 no_material={material} no_texture=0 first=-\n{events}"
+            f"scene_materials zone=E0 frames=400 draws=9000 no_material={material} no_texture=0 first=-\n"
+            f"device record: {device}\ndevice part=1 chapter=C1 from=Start\n{events}"
+            f"device f=1 ev=- id=- quad=- grid={first * 432} nomat=0 ms=33\n"
+            f"device f=30 ev=- id=- quad=- grid={'50' * 432} nomat=0 ms=1000\ndevice lost=0 longest_read_us=9\n"
             "scene frames 400 in 13 s, frame ms p99 40.0 max 50, 30.0 fps\n")
         return run.parent
 
@@ -926,6 +931,10 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         """A release that ships the route file, and is accepted as the first one."""
         self.config["accepted"] = (self.root / "accepted").as_posix()
         self.config["pack"] = 'cp "$SRC/source.txt" "$OUT/eboot.bin"; cp "$SRC/flight.route" "$OUT/flight.route"'
+        self.config["device_cells"] = (self.root / "device.tsv").as_posix()
+        (self.root / "device.tsv").write_text(
+            "id\tside\tkind\tchapter\ttrigger\tbranch\twindow\texpected\n"
+            "materials\tconsole\tnomat\tC1\t-\t-\t-\t0\nwhite\tconsole\tcover\tC1\tstart:Start\t-\t0-1\tffffff>=0.94\n")
         (self.root / "repo/flight.route").write_bytes(self.ROUTE)
         self.commit()
         one = self.release()["id"]
@@ -939,14 +948,21 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
                 ("slow", dict(tick=20.6), "Start: tick 20.00 -> 20.60"),
                 ("grey", dict(colour=30.), "colour 0.50 of the reference"),
                 ("lack", dict(material=9), "9 draws without material"),
+                ("dim", dict(first="50"), "cover-absent white: flight: frame 1: at most 0.31"),
                 ("other", dict(route=b"check Start 5\n"), "a route file that is not in the release"),
                 ("nocard", dict(card=False), "no card.json")):
             with self.subTest(name), self.assertRaisesRegex(release.Refused, why):
                 self.accept(self.fly(name, two, **change))
         done = self.accept(self.fly("good", two, tick=20.4))
         self.assertEqual((done["reference"], done["route_files"]), (one, {"flight": "flight.route"}))
+        self.assertEqual(done["grey"], [self.NO_LIST])
         kept = self.root / "accepted" / two / "logs/flight"
         self.assertEqual(sorted(p.name for p in kept.iterdir()), ["boot.log", "film.json", "flight.tsv", "frames.bin"])
+
+    def test_a_flight_without_a_record_of_the_screen_is_grey(self):
+        _, two = self.routed()
+        self.assertEqual(self.accept(self.fly("off", two, first="50", device="off"))["grey"], [
+            self.NO_LIST, "flight: the record of the screen was off", "materials: no run of C1", "white: no run of C1"])
 
     def test_a_flight_without_one_of_its_files_is_refused(self):
         _, two = self.routed()
@@ -983,7 +999,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def test_the_films_to_skip_and_to_watch_are_played(self):
         _, two = self.routed()
         def line(frame, event, film="-"):
-            return f"device f={frame} ev={event} id={film} quad=- grid=- nomat=0\n"
+            return f"device f={frame} ev={event} id={film} quad=- grid=- nomat=0 ms={frame * 33}\n"
         skip = line(10, "skip_input") + line(12, "matinee_seek", "Office.Interp_1") + line(13, "matinee_completed", "Office.Interp_1")
         watch = line(300, "matinee_completed", "Office.Interp_1")
         expected = ("# commit x\nid\tside\tkind\tchapter\ttrigger\tbranch\twindow\texpected\n"
