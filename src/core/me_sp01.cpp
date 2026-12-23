@@ -661,6 +661,25 @@ void tick_bot_turn(World& w, Object* pawn, Object* move, float dt) {
               t * read_int(w, move, "DeltaLegRotationYaw")));
 }
 
+// ATdBotPawn::TickSpecial 01233B30, after the pawn's own. While a clip turns the
+// legs away from the body, the place of the hips inside that clip follows the
+// legs. The root of the rig has its height along Y, so the turn is a pitch.
+void tick_bot_legs(World& w, Object* pawn) {
+    const int yaw = w.get_rot(pawn, "Rotation").yaw;
+    if (auto* clip = active_slot_sequence(w, w.get_object(pawn, "CustomFullBodyNode3p"))) {
+        const bool turned = w.get_bool(pawn, "bUseLegRotationHack2");
+        if (turned)
+            if (auto* p = w.prop_of(clip, "AdjustForLegRotationSpaceHack"); p && p->size() == 64) {
+                const int leg = signed_yaw(read_int(w, pawn, "LegRotation") - yaw);
+                const float s = UeMath::get().sin_u(leg), c = UeMath::get().cos_u(leg);
+                const float m[4][4] = {{c, 0, s, 0}, {0, 1, 0, 0}, {-s, 0, c, 0}, {0, 0, 0, 1}};
+                std::memcpy(clip->props + p->offset, m, sizeof m);
+            }
+        w.set_bool(clip, "bUseLegRotationHack2", turned);
+    }
+    if (!w.get_bool(pawn, "bUseLegRotation")) write_int(w, pawn, "LegRotation", yaw);
+}
+
 // ATdAIController's 011E8FE0, which AController::Tick (00B51950) calls last.
 // An aiming bot wants to face its focus, whatever it is standing on; the
 // pawn's rotation physics then turns it. The aim pitch it also computes

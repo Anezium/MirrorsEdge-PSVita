@@ -1189,6 +1189,7 @@ struct AnimTreeRuntime::Impl {
         TickOffset<PropKind::Float> child2_weight;
         TickOffset<PropKind::Name> anim_seq_name;
         Property* root_bone_option = nullptr;
+        Property* leg_space = nullptr;
     };
     std::vector<NodeProps> node_props;
     struct ObjectPropCacheEntry {
@@ -1666,6 +1667,11 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->node_props[ni].child2_weight = prop(n, "Child2Weight");
         im->node_props[ni].anim_seq_name = prop(n, "AnimSeqName");
         im->node_props[ni].root_bone_option = prop(n, "RootBoneOption");
+        // 00D053D0 reads it for the clips of the full-body slot only.
+        if (im->td_bot && get_name(n, "NodeName") == names().make("Custom_FullBody"))
+            for (Object* clip : ch)
+                if (const int ci = node_index(im, clip); ci >= 0)
+                    im->node_props[size_t(ci)].leg_space = prop(clip, "AdjustForLegRotationSpaceHack");
         im->base_weights[ni] = w;
         if (im->kinds[ni] == Kind::PerBone) {
             im->per_bone[ni] = float_array(n, "Child2PerBoneWeight");
@@ -3593,6 +3599,9 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         const Quat mesh_to_comp = im->mesh_to_comp;
         const Quat comp_to_mesh = im->comp_to_mesh;
         PoseSampler sampler{st, entry->seq.pc_keys};
+        const float (*leg_space)[4][4] = nullptr;
+        if (const auto* p = im->node_props[size_t(ni)].leg_space; p && get_bool(node, "bUseLegRotationHack2"))
+            leg_space = reinterpret_cast<const float (*)[4][4]>(node->props + p->offset);
         BoneXform x;
         for (size_t b = 0; b < mesh.bones.size(); ++b) {
             x = im->reference(b);
@@ -3615,6 +3624,12 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
                 if (options[1]) current.y = first.y;
                 if (options[2]) current.z = first.z;
                 x.pos = quat_rotate(comp_to_mesh, current);
+            }
+            if (b == 1 && leg_space) { // 00D053D0: the hips, only their place
+                const auto& m = *leg_space;
+                x.pos = {x.pos.x * m[0][0] + x.pos.y * m[1][0] + x.pos.z * m[2][0] + m[3][0],
+                         x.pos.x * m[0][1] + x.pos.y * m[1][1] + x.pos.z * m[2][1] + m[3][1],
+                         x.pos.x * m[0][2] + x.pos.y * m[1][2] + x.pos.z * m[2][2] + m[3][2]};
             }
             acc->add_bone(b, x.pos, x.rot, weight);
         }
