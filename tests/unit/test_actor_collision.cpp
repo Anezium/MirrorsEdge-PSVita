@@ -556,6 +556,69 @@ TEST(actor_touch_pass_fires_touch_and_untouch) {
     CHECK_EQ(array_count(trigger, "Touching"), 0);
 }
 
+// The corner of the box around the two circles is outside both.
+TEST(actor_touch_of_two_cylinders_is_round_in_mirrors_edge) {
+    for (const bool edge : {false, true}) {
+        Fixture f;
+        CHECK(f.ok);
+        if (!f.ok) return;
+        Object* pawn = f.by_name("ThePawn");
+        Object* trigger = f.by_name("Trigger_0");
+        CHECK(pawn && trigger);
+        if (!pawn || !trigger) return;
+        if (edge) {
+            auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+            summary.version = 536;
+            summary.licensee = 43;
+        }
+        CHECK((f.lk.profile() == GameProfile::MirrorsEdge) == edge);
+        reset_counters();
+        f.component(pawn, 30.f, 78.f);
+        f.component(trigger, 256.f, 40.f);
+        put_bool(pawn, "bCollideActors", true);
+        put_bool(trigger, "bCollideActors", true);
+        put_bool(trigger, "bBlockActors", false);
+        put_vec(trigger, "Location", Vec3{0.f, 0.f, 78.f});
+        const auto at = [&](float x, float y, float z) {
+            put_vec(pawn, "Location", Vec3{x, y, z});
+            tick_actor_collision(*f.world, pawn);
+            return array_count(pawn, "Touching") == 1;
+        };
+        CHECK(at(268.f, 180.f, 78.f) == !edge);  // 323 from the axis, 286 is a touch
+        CHECK_EQ(g_touch, edge ? 0 : 2);
+        CHECK(at(226.f, 162.f, 78.f));           // 278
+        CHECK_EQ(g_touch, 2);
+        CHECK(at(268.f, 180.f, 78.f) == !edge);  // and it ends in the round too
+        CHECK_EQ(g_untouch, edge ? 2 : 0);
+        CHECK(at(285.f, 0.f, 78.f));
+        CHECK(!at(287.f, 0.f, 78.f));
+        CHECK(at(0.f, 0.f, 195.f));
+        CHECK(!at(0.f, 0.f, 197.f));
+        // One move enters two triggers: the first on its way is touched first, whatever the list says.
+        Object* second = f.by_name("BrushTrigger_0");
+        CHECK(second);
+        if (!second) return;
+        f.component(second, 100.f, 40.f);
+        put_bool(second, "bCollideActors", true);
+        put_bool(second, "bBlockActors", false);
+        for (const bool reverse : {false, true}) {
+            put_vec(trigger, "Location", Vec3{reverse ? 400.f : 0.f, 0.f, 78.f});
+            put_vec(second, "Location", Vec3{200.f, 0.f, 78.f});
+            CHECK(!at(-600.f, 0.f, 78.f));
+            const Vec3 from{-600.f, 0.f, 78.f}, step{800.f, 0.f, 0.f};
+            set_pawn_use_desired_speed(pawn, false);  // creates the record of the pawn
+            const_cast<PawnMovementInfo&>(pawn_movement_info(pawn)).moves = {{from, step, 1.f, 30.f, 78.f}};
+            put_vec(pawn, "Location", Vec3{200.f, 0.f, 78.f});
+            tick_actor_collision(*f.world, pawn);
+            Property* list = pawn->cls->find_prop(names().make("Touching"));
+            const auto* touching = reinterpret_cast<const ScriptArray*>(pawn->props + list->offset);
+            CHECK_EQ(touching->num, 2);
+            if (edge) CHECK(static_cast<Object**>(touching->data)[0] == (reverse ? second : trigger));
+            clear_pawn_moves(pawn);
+        }
+    }
+}
+
 TEST(actor_touch_rejects_non_colliding_actor) {
     Fixture f;
     CHECK(f.ok);

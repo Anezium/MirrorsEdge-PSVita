@@ -2,7 +2,7 @@
 title: Change zone without opening a file
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [13471e78]
 files: [src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/vita/me_main.cpp]
 games: [Mirror's Edge]
@@ -43,7 +43,21 @@ route covers the file check. The unit test covers the bound plan.
 ## Gain
 | Scene | Host | Vita |
 | --- | --- | --- |
-| Flight, E3 to E4 | not visible, the host does not wait | not measured |
+| Flight, E3 to E4 | not visible, the host does not wait | `files_ms` 88.4 and 112.9 to 0.02 and 0.02 |
+
+Vita, Office_AfterCS, 23 December, two launches per arm (971e7267, with and without `zone_commit_slow.flag`), in ms. The spread is the larger
+difference between the two launches of one arm.
+
+| Zone change, one per launch | Old | New | Change | Spread |
+| --- | --- | --- | --- | --- |
+| `files_ms` | 88.4, 112.9 | 0.02, 0.02 | -100.6 | 24.4 |
+| `commit_ms` | 101.9, 125.5 | 52.5, 32.1 | -71.4 | 23.6 |
+| `wait_ms` of the publication | 184.4, 228.7 | 116.6, 141.3 | -77.6 | 44.3, not proven |
+| The frame | 281, 332 | 199, 239 | -87.5 | 51, not proven |
+
+So the two opens do hold most of the commit. The commit falls by less than the files took: about 30 ms of waiting moved elsewhere in it.
+The rest of the frame is the bind (63 to 108 ms, in both arms), and that is the next thing to cut. Nothing else in the Office moved: tick median +0.13 (0.35),
+p90 -0.35 (0.54), 9.8 to 10.9 % of the time under 20 FPS in both arms.
 
 ## Limits and reuse
 `zone_commit_slow.flag` on the Vita, `ME_ZONE_COMMIT_SLOW` on the host, bring back the old path. Compare

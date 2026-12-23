@@ -48,7 +48,12 @@ class FakeFtp:
         self.writes.append(path)
         self.files[path] = stream.read()
 
+    def close(self):
+        pass
+
     def size(self, path):
+        if path not in self.files:
+            raise ftplib.error_perm("550")
         return len(self.files[path])
 
     def delete(self, path):
@@ -277,6 +282,41 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         frame[1] = 100000
         self.ftp.files[path + "frames/123.bin"] = probe + fp.RECORD.pack(*frame) * 1797
         quick.collect(self.console(), work, plan, side)
+
+    def test_trial_is_not_read_while_the_program_closes(self):
+        quick, _, plan = self.trial_fixture()
+        plan["frames"] = 2250
+        self.assertEqual(quick.closing(plan, 1000, 1010), 235)
+        self.assertEqual(quick.closing(plan, 1000, 1300), 0)
+
+    def test_trial_waits_for_the_last_file_of_a_program_that_writes_it(self):
+        quick, work, plan = self.trial_fixture()
+        quick.write(work / "active.json", dict(side="trial", armed=1000))
+        path, now, asked = "ux0:/data/me/flight.done", [1000.0], []
+
+        def connect():
+            asked.append(now[0])
+            return self.console()
+
+        def wait(appears):
+            now[0] = 1000.0
+            asked.clear()
+            self.ftp.files.pop(path, None)
+
+            def sleep(seconds):
+                now[0] += seconds
+                if now[0] >= appears:
+                    self.ftp.files[path] = b""
+            quick.wait_closed(connect, work, plan, lambda: now[0], sleep)
+            return now[0]
+
+        self.assertEqual(wait(1e9), 1230)  # the fixed time, no question
+        self.assertFalse(asked)
+        (work / "trial" / "eboot.bin").write_bytes(b"flight.done")
+        self.assertAlmostEqual(wait(1160), 1085 + 1800 / 27 + 10 + 15)
+        self.assertEqual([round(t) for t in asked], [1152, 1162])
+        with self.assertRaises(release.Refused):
+            wait(1e9)
 
     def test_trial_collects_both_probes_and_restores_just_the_changed_app(self):
         quick, work, plan = self.trial_fixture()
@@ -823,8 +863,10 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         (runs / "card.json").write_text(json.dumps(dict(receipt=receipt["id"], manifest_sha256=receipt["manifest_sha256"])))
 
     ROUTE = b"check Start 5\nrun 1 2 3 60 4\n"
+    NO_LIST = "no expected.tsv: the films that a run must skip or watch are not judged"
 
-    def fly(self, folder, build, tick=20., colour=60., route=ROUTE, material=0, events="", card=True, name="flight"):
+    def fly(self, folder, build, tick=20., colour=60., route=ROUTE, material=0, events="", card=True, name="flight",
+            first="ff", device="on"):
         """One run of a route on the console, as it is collected."""
         run = self.root / folder / name
         run.mkdir(parents=True, exist_ok=True)
@@ -838,7 +880,10 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             places={f"{i},0,0": [colour, 8., 120.] for i in range(50)})))
         (run / "boot.log").write_text(
             f"build receipt: {build}\nroute file: sha256={hashlib.sha256(route).hexdigest()} bytes={len(route)}\n"
-            f"scene_materials zone=E0 frames=400 draws=9000 no_material={material} no_texture=0 first=-\n{events}"
+            f"scene_materials zone=E0 frames=400 draws=9000 no_material={material} no_texture=0 first=-\n"
+            f"device record: {device}\ndevice part=1 chapter=C1 from=Start\n{events}"
+            f"device f=1 ev=- id=- quad=- grid={first * 432} nomat=0 ms=33\n"
+            f"device f=30 ev=- id=- quad=- grid={'50' * 432} nomat=0 ms=1000\ndevice lost=0 longest_read_us=9\n"
             "scene frames 400 in 13 s, frame ms p99 40.0 max 50, 30.0 fps\n")
         return run.parent
 
@@ -886,6 +931,10 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         """A release that ships the route file, and is accepted as the first one."""
         self.config["accepted"] = (self.root / "accepted").as_posix()
         self.config["pack"] = 'cp "$SRC/source.txt" "$OUT/eboot.bin"; cp "$SRC/flight.route" "$OUT/flight.route"'
+        self.config["device_cells"] = (self.root / "device.tsv").as_posix()
+        (self.root / "device.tsv").write_text(
+            "id\tside\tkind\tchapter\ttrigger\tbranch\twindow\texpected\n"
+            "materials\tconsole\tnomat\tC1\t-\t-\t-\t0\nwhite\tconsole\tcover\tC1\tstart:Start\t-\t0-1\tffffff>=0.94\n")
         (self.root / "repo/flight.route").write_bytes(self.ROUTE)
         self.commit()
         one = self.release()["id"]
@@ -899,14 +948,21 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
                 ("slow", dict(tick=20.6), "Start: tick 20.00 -> 20.60"),
                 ("grey", dict(colour=30.), "colour 0.50 of the reference"),
                 ("lack", dict(material=9), "9 draws without material"),
+                ("dim", dict(first="50"), "cover-absent white: flight: frame 1: at most 0.31"),
                 ("other", dict(route=b"check Start 5\n"), "a route file that is not in the release"),
                 ("nocard", dict(card=False), "no card.json")):
             with self.subTest(name), self.assertRaisesRegex(release.Refused, why):
                 self.accept(self.fly(name, two, **change))
         done = self.accept(self.fly("good", two, tick=20.4))
         self.assertEqual((done["reference"], done["route_files"]), (one, {"flight": "flight.route"}))
+        self.assertEqual(done["grey"], [self.NO_LIST])
         kept = self.root / "accepted" / two / "logs/flight"
         self.assertEqual(sorted(p.name for p in kept.iterdir()), ["boot.log", "film.json", "flight.tsv", "frames.bin"])
+
+    def test_a_flight_without_a_record_of_the_screen_is_grey(self):
+        _, two = self.routed()
+        self.assertEqual(self.accept(self.fly("off", two, first="50", device="off"))["grey"], [
+            self.NO_LIST, "flight: the record of the screen was off", "materials: no run of C1", "white: no run of C1"])
 
     def test_a_flight_without_one_of_its_files_is_refused(self):
         _, two = self.routed()
@@ -919,6 +975,51 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         (runs / "roof.log").write_bytes((runs / "flight/boot.log").read_bytes())
         with self.assertRaisesRegex(release.Refused, "roof: a run is a folder"):
             self.accept(runs)
+
+    def test_a_run_is_fetched_once_the_program_has_closed(self):
+        self.routed()
+        self.install()
+        path, now, asked = "ux0:/data/me/", [0.0], []
+        old = b"MEDG00001 boot v1\nframe probe: ux0:data/me/frames/1.bin\n"
+        self.ftp.folders.add(path + "frames")
+        self.ftp.files[path + "frames/2.bin"] = b"probe"
+        self.ftp.files[path + "boot.log"] = old + b"MEDG00001 boot v2\nframe probe: ux0:data/me/frames/2.bin\nFlight window complete\n"
+        runs = self.root / "fetched"
+
+        def connect():
+            asked.append(now[0])
+            return self.console()
+
+        def fetch(name, appears=1e9):
+            now[0] = 0.0
+            asked.clear()
+
+            def sleep(seconds):
+                now[0] += seconds
+                if now[0] >= appears:
+                    self.ftp.files[path + "flight.done"] = b""
+            with contextlib.redirect_stdout(io.StringIO()):
+                accept.collect(self.config, runs, name, connect, lambda: now[0], sleep)
+
+        with self.assertRaisesRegex(release.Refused, "no flight.tsv of this run"):
+            fetch("early")
+        self.assertFalse((runs / "early").exists())
+        self.ftp.files[path + "flight.tsv"] = b"table"
+        fetch("flight")
+        self.assertEqual(asked, [240])  # no question before the fixed time
+        self.assertEqual({p.name: p.read_bytes() for p in (runs / "flight").iterdir()}, {
+            "boot.log": self.ftp.files[path + "boot.log"][len(old):], "flight.tsv": b"table", "frames.bin": b"probe"})
+        with self.assertRaisesRegex(release.Refused, "is there already"):
+            fetch("flight")
+        # A program that signs its end: only the size of that file is asked, then 15 seconds more.
+        (self.root / "out/eboot.bin").write_bytes(b"flight.done")
+        fetch("flight~2", appears=25)
+        self.assertEqual(asked, [0, 10, 20, 30, 45])
+        self.assertNotIn(path + "flight.done", self.ftp.files)
+        with self.assertRaisesRegex(release.Refused, "did not close, read nothing"):
+            fetch("flight~3")
+        self.assertEqual(asked[-1], 360)
+        self.assertFalse((runs / "flight~3").exists())
 
     def test_the_card_of_another_release_is_refused(self):
         self.routed()
@@ -943,7 +1044,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def test_the_films_to_skip_and_to_watch_are_played(self):
         _, two = self.routed()
         def line(frame, event, film="-"):
-            return f"device f={frame} ev={event} id={film} quad=- grid=- nomat=0\n"
+            return f"device f={frame} ev={event} id={film} quad=- grid=- nomat=0 ms={frame * 33}\n"
         skip = line(10, "skip_input") + line(12, "matinee_seek", "Office.Interp_1") + line(13, "matinee_completed", "Office.Interp_1")
         watch = line(300, "matinee_completed", "Office.Interp_1")
         expected = ("# commit x\nid\tside\tkind\tchapter\ttrigger\tbranch\twindow\texpected\n"

@@ -273,6 +273,7 @@ public:
     ~AnimTreeRuntime();
     bool valid() const;
     bool graph_ready() const;
+    size_t masks_in_body_space() const;  // for the tests
     Object* component() const;
     Object* owner() const;
     const SkelMesh* mesh() const;

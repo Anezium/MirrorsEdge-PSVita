@@ -2,7 +2,7 @@
 title: Prepare the next levels only in the room that a frame has left
 kind: perf
 scope: engine
-status: host-proven
+status: proposed
 commits: [2e448f31]
 files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, tools/me_console_stream.h, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp]
 games: [Mirror's Edge]
@@ -51,6 +51,27 @@ How long before the request the levels are ready, in ticks, seed 1:
 At 1.5 the last three of the plaza are not prepared when the game asks for them. They arrive in the normal way, and the
 story still does not wait.
 
+### On the Vita it did not work
+Trial 9b, 23 December, window from the checkpoint `Office_AfterCS`. The game asks for the seven levels of `Escape_R1` at
+tick 1,687.
+
+| Arm | Launches | All seven prepared at | Shown at | After the request |
+|---|---|---|---|---|
+| This rule | 1 | not before the request | 2,400 | 24.6 s |
+| This rule, `awake_slow` | 2 | not before the request | 2,402 and 2,402 | 24.8 s |
+| This rule, `parse_slow` | 2 | not before the request | 2,402 and 2,406 | 24.7 and 24.9 s |
+| Old rule | 2 | 462 and 459 | 1,984 and 1,984 | 10.8 s |
+
+Two causes:
+- The end of the frame came from the process time and was compared with `steady_clock`, which is the date in our SDK. The
+  frame always seemed over. Only the floors were left, 1 ms per tick, also in ticks where the game thread waited 22 ms.
+  The host model has one clock, so it could not show this.
+- A window that starts at the checkpoint has 1,687 ticks before the request. The table above comes from Flight played from
+  its start. In the fight few ticks have room, and the rule then waits 1,200 ticks before it takes any.
+
+So the old rule is the default again. `stream_elastic.flag` on the Vita and `ME_STREAM_ELASTIC` for the host model turn this
+one on. It comes back when both causes are repaired and each level is ready in time from every checkpoint.
+
 ## Gain
 | Part | Host | Vita |
 | --- | --- | --- |
@@ -59,6 +80,6 @@ story still does not wait.
 190 of the 230 are in the preparation of `Escape_R1`, which would end about 400 ticks before its request.
 
 ## Limits and reuse
-`stream_fixed_budget.flag` on the Vita and `ME_STREAM_FIXED` for the host model bring back the old rule. The binding of
+The binding of
 the stories, the transfer of the names, the startup of the actors and the clear are single steps of up to 91 ms. They
 start when their turn comes, room or not.

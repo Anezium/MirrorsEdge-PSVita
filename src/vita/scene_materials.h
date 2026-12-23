@@ -21,6 +21,9 @@ public:
         for (size_t i = 0; i < look_.size(); ++i) look_[i] = int(i);
     }
     size_t size() const { return all_.size(); }
+#ifdef AMR_TEST_SWITCHES
+    void lose_looks() { look_.clear(); }
+#endif
     SceneMaterial& operator[](size_t i) { return all_[i]; }
     const SceneMaterial& operator[](size_t i) const { return all_[i]; }
 
@@ -79,6 +82,9 @@ public:
         return out;
     }
 
+#ifdef AMR_TEST_SWITCHES
+    void lose_looks() { materials_.lose_looks(); }
+#endif
     const SceneMaterials& materials() const { return materials_; }
     void show(size_t material, size_t look) { materials_.show(material, look); }
     void set_runner_strength(size_t material, float strength) {

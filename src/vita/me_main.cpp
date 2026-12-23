@@ -50,7 +50,9 @@
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
+#include "automation/device_record.h"
 #include "vita/scene_app.h"
+#include "core/test_switch.h"
 #include "vita/scene_file.h"
 
 extern "C" {
@@ -68,6 +70,7 @@ constexpr const char* root = AMR_VITA_DATA_ROOT;
 FILE* scene_log = nullptr;
 amr::vita::FrameProbe frame_probe;
 std::string frame_probe_path;
+amr::vita::DeviceRecord device_record;
 struct Experiments {
     bool path_slow;
     bool teleport_full;
@@ -405,6 +408,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     amr::vita::Sp01VitaOptions boot;
     boot.root = root;
     boot.chapter = amr::me_chapter_id(chapter);
+    boot.heard = device_record.heard();
     const auto& spec = *amr::campaign::chapter_for_id(boot.chapter);
     amr::MeChapter following{};
     const auto* next_spec = amr::campaign::chapter_for_map(spec.completion.map);
@@ -554,6 +558,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.route = driver.get();
 #endif
     options.frame_probe = &frame_probe;
+    options.device_record = &device_record;
     options.frame_probe_path = frame_probe_path;
     options.scene_path = startup_path;
     options.texture_dir = session.zone_texture_dir(0);
@@ -758,6 +763,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     options.loading_frame = &loading;
     options.me_replay = replay;
     options.frame_probe = &frame_probe;
+    options.device_record = &device_record;
     options.frame_probe_path = frame_probe_path;
     options.scene_path = std::string(root) + "/sp00/SP00.vsc";
     options.texture_dir = std::string(root) + "/sp00";
@@ -788,6 +794,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     if (!live && !read_views(file, options)) return false;
     std::unique_ptr<amr::MeWorld> session;
     amr::vita::MeAudioBridge audio;
+    audio.set_heard(device_record.heard());
     GeometryRead initial;
     if (live) {
         initial.start(file, options.scene_path, true);
@@ -864,6 +871,14 @@ int main() {
 #if ME_TRIAL
     log("ME_TRIAL_ONLY_V1 trial installed=" ME_TRIAL_REVISION " current=" AMR_COLLISION_REVISION);
 #endif
+#ifdef AMR_TEST_SWITCHES
+    // One trial program shows every check red: this file holds the names of the faults to put back.
+    if (FILE* faults = std::fopen(AMR_VITA_DATA_ROOT "/test_switch.txt", "r")) {
+        for (char name[64]; std::fscanf(faults, "%63s", name) == 1;)
+            log(std::string("test switch: ") + name + (amr::test_switch::set(name) ? " on" : " unknown"));
+        std::fclose(faults);
+    }
+#endif
     // Written by tools/deploy/install.py: ties this log to a commit.
     if (FILE* receipt = std::fopen(AMR_VITA_DATA_ROOT "/build.receipt", "rb")) {
         char text[64] = {};  // the id is the last field
@@ -887,6 +902,9 @@ int main() {
         frame_probe.reserve(amr::vita::FrameProbe::kFrames);
         log("frame probe: " + frame_probe_path);
     }
+    // The pictures and events that tools/device_check.py judges, in this log. device.off leaves them out.
+    if (sceIoGetstat(AMR_VITA_DATA_ROOT "/device.off", &probe_stat) != 0) device_record.reserve(true);
+    log(std::string("device record: ") + (device_record.on() ? "on" : "off"));
     amr::perf::phase_timers = frame_probe.on();
     log(std::string("phase timers: ") + (amr::perf::phase_timers ? "on" : "off"));
     amr::MeProfile profile = amr::default_me_profile();
@@ -1004,7 +1022,7 @@ int main() {
         std::fprintf(file, "ME begin_slow=%d\n", amr::begin_slow);
         amr::sp01::retain_whole = sceIoGetstat(AMR_VITA_DATA_ROOT "/retain_whole.flag", &mode_stat) == 0;
         std::fprintf(file, "ME retain_whole=%d\n", amr::sp01::retain_whole);
-        experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_fixed_budget.flag", &mode_stat) == 0;
+        experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_elastic.flag", &mode_stat) != 0;
         std::fprintf(file, "ME stream_fixed_budget=%d\n", experiments.stream_fixed);
         amr::sound_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_inline.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sound_inline=%d\n", amr::sound_inline);

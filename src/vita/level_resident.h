@@ -117,6 +117,7 @@ public:
     size_t reads() const { return reads_; }
     bool pending() const { return job_ != nullptr; }
     bool completed() const { return job_ && done_.load(); }
+    void (*before_read)() = nullptr;  // on the reader thread, for a test that plays a slow card
     LevelStreamGate& gate() { return chapter_ ? *chapter_ : local_; }
     std::shared_ptr<LevelStreamGate> share_gate() {
         if (!chapter_) chapter_ = std::make_shared<LevelStreamGate>();

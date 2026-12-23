@@ -4405,7 +4405,7 @@ TEST(me_flight_host_display_read_takes_one_tick_however_slow) {
     flight_at(session, data, stage, "Office");
     HostDisplay display;
     display.open("SP01b", stage);
-    setenv("ME_DISPLAY_DELAY_US", "5000", 1);
+    display.resident.before_read = [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); };
     int slow = 0;
     for (int i = 0; i < 12; ++i) {
         const bool pending = display.resident.pending();
@@ -4415,7 +4415,6 @@ TEST(me_flight_host_display_read_takes_one_tick_however_slow) {
         ++slow;
         CHECK(!display.resident.pending() || display.resident.reads() > reads);  // ended, perhaps the next one began
     }
-    unsetenv("ME_DISPLAY_DELAY_US");
     CHECK(slow > 0);
 }
 
@@ -6958,6 +6957,29 @@ TEST(me_flight_policemen_do_not_stand_like_boxers) {
     std::printf("    standing %d, boxing %d\n", standing, boxing);
     CHECK(standing > 20);
     CHECK_EQ(boxing, 0);
+}
+
+// His tree is made on the body of another character. The masks follow when he gets his own.
+TEST(me_flight_policemen_mix_their_chest_in_the_space_of_the_body) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    game.corridor();
+    game.enter();
+    game.ticks(1);
+    const auto squad = game.policemen();
+    CHECK(!squad.empty());
+    for (auto* bot : squad) {
+        auto* tree = animtree_runtime(game.w, game.w.get_object(bot, "Mesh"));
+        CHECK(tree);
+        // Two for the chest and one for the weapon. The face keeps the other way.
+        if (tree) CHECK_EQ(tree->masks_in_body_space(), 3u);
+    }
 }
 
 // A policeman turns his chest, and with it his rifle, to where he aims (01212E30,

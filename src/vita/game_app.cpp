@@ -1,4 +1,5 @@
 #include "core/particle_life.h"
+#include "core/engine_clock.h"
 #include "core/vita_paths.h"
 #include "vita/game_app.h"
 
@@ -105,7 +106,7 @@ constexpr int kDefaultViewPitchMax = 10977;
 constexpr float kPi = 3.14159265358979323846f;
 
 unsigned long long now_us() {
-    return static_cast<unsigned long long>(sceKernelGetProcessTimeWide());
+    return amr::engine_clock_us();
 }
 
 void log_line(LogFn log, const char* fmt, ...) {

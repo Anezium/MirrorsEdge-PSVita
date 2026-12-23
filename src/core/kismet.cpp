@@ -6251,7 +6251,7 @@ void n_CheckTouchActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         vm.world->get_bool(self, "bForceOverlapping")) {
         auto* actor = touch_instigator(*vm.world, self, instigator);
         if (!actor || !originator ||
-            !shapes_overlap(actor_shape(*vm.world, actor), actor_shape(*vm.world, originator))) {
+            !bodies_touch(*vm.world, actor_shape(*vm.world, actor), actor_shape(*vm.world, originator))) {
             if (r) put_bool(r, false);
             return;
         }

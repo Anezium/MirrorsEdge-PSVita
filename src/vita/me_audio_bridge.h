@@ -43,6 +43,8 @@ public:
     // Optional diagnostic storage must outlive the audio runtime.
     bool init(const std::string& bank_dir, void (*log)(const char*) = nullptr,
               AudioContactRing* contacts = nullptr);
+    // Before init: where the mixer says which voices can be heard. It must outlive the audio runtime.
+    void set_heard(AudioHeardRing* ring) { heard_ = ring; }
     enum class Output { Immediate, Deferred };
     bool bind(Output output = Output::Immediate);
     // Called after offscreen startup, before the first live HUD or pad tick.
@@ -64,6 +66,7 @@ public:
     void shutdown();
 
 private:
+    AudioHeardRing* heard_ = nullptr;
     void install_live_sink(AudioRuntime& audio);
     bool bound() const { return runtime_ && runtime_ == audio_instance(); }
     AudioRuntimeOptions previous_;

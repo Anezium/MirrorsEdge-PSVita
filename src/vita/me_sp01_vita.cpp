@@ -1435,7 +1435,8 @@ void warm_legacy_bank(AudioRuntime& mix, const campaign::ChapterSpec& chapter) {
         if (opening.bed(pkg, path) || opening.incoming_script(pkg) ||
             path.find("A_Bodyfalls.") == 0 || path.find(".Movement.") != path.npos)
             required.insert(pkg + "." + path);
-        else if (opening.initial_script(pkg) || path.find("A_Material_Footstep.") == 0)
+        else if (opening.initial_script(pkg) || path.find("A_Material_Footstep.") == 0 ||
+                 path.find("A_Character_Female_01.Breath_") == 0)
             optional.insert(pkg + "." + path);
     });
     if (!mix.preload_priority_cues(required, optional)) mix.preload_priority_cues({}, required);
@@ -1525,6 +1526,7 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
         sp01::boot(runtime_, options.root, first + "/plain", levels_, options.language);
         if (!read_me_post(runtime_.linker, chapter_->persistent, post_, error)) return false;
         story_ = std::make_unique<sp01::Session>(runtime_);
+        audio_.set_heard(options.heard);
         if (!audio_.init(zone_audio_dir(0))) {
             error = "SP01 audio open failed: " + std::to_string(audio_.stats().output.open_error);
             return false;

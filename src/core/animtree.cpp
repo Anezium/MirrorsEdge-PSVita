@@ -6,6 +6,7 @@
 #include "animtree.h"
 #include "activation_timing.h"
 #include "audio_runtime.h"
+#include "me_body.h"
 #include "me_matinee.h"
 #include "me_training.h"
 #include "me_ragdoll.h"
@@ -14,6 +15,7 @@
 #include "pose_plan.h"
 #include "kismet.h"
 #include "weapon_contact.h"
+#include "work_counts.h"
 
 #include <algorithm>
 #include <array>
@@ -40,6 +42,7 @@
 #include "props.h"
 #include "world.h"
 #include "collision.h"
+#include "host_checks.h"
 #include "movement.h"
 #include "script.h"
 
@@ -220,14 +223,15 @@ Object* array_object(const ScriptArray* a, int i) {
     std::memcpy(&o, static_cast<const uint8_t*>(a->data) + size_t(i) * sizeof(Object*), sizeof o);
     return o;
 }
-std::vector<float> float_array(Object* o, const char* name) {
-    std::vector<float> out;
+template<class T> std::vector<T> plain_array(Object* o, const char* name) {
+    std::vector<T> out;
     ScriptArray* a = get_array(o, name);
     if (!a || !a->data) return out;
     out.resize(size_t(std::max(0, a->num)));
-    if (a->num > 0) std::memcpy(out.data(), a->data, size_t(a->num) * sizeof(float));
+    if (a->num > 0) std::memcpy(out.data(), a->data, size_t(a->num) * sizeof(T));
     return out;
 }
+std::vector<float> float_array(Object* o, const char* name) { return plain_array<float>(o, name); }
 
 }  // namespace
 
@@ -576,7 +580,7 @@ void collect_nodes_by_class(AnimCache& c, Object* root, std::vector<Object*>* ou
 void collect_nodes(AnimCache& c, Object* root, std::vector<Object*>* out) {
     if (nodes_slow) return collect_nodes_by_name(c, root, out);
     collect_nodes_by_class(c, root, out);
-#ifndef __vita__
+#if ME_HOST_CHECKS
     static const bool check = std::getenv("ME_CHECK_NODES") != nullptr;
     if (!check) return;
     std::vector<Object*> expected;
@@ -890,7 +894,7 @@ Object* find_owner(World& world, Object* component) {
     return nullptr;
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // ME_CHECK_POSE_CHAIN: each pose of a plan against the pose built at once from
 // the live tree at the moment of the plan, byte by byte.
 struct PoseChainCheck {
@@ -1064,6 +1068,8 @@ enum class SelectorKind : uint8_t {
     TdClimb,
     TdBalanceWalk,
     TdBalanceBlend,
+    TdSpeed,
+    TdCinematic,
     TdInCover,
     TdMeleeIdle,
     TdAiAnimation,
@@ -1093,6 +1099,8 @@ SelectorKind selector_kind_of(Object* node) {
     if (cn == "TdAnimNodeClimb") return SelectorKind::TdClimb;
     if (cn == "TdAnimNodeBalanceWalk") return SelectorKind::TdBalanceWalk;
     if (cn == "TdAnimNodeBalanceBlend") return SelectorKind::TdBalanceBlend;
+    if (cn == "TdAnimNodeBlendBySpeed") return SelectorKind::TdSpeed;
+    if (cn == "TdAnimNodeCinematicSwitch") return SelectorKind::TdCinematic;
     if (cn.find("BlendByMovement") != std::string::npos) return SelectorKind::Movement;
     if (cn.find("BlendByAliceWeaponType") != std::string::npos) return SelectorKind::WeaponType;
     if (cn.find("BlendByStance") != std::string::npos) return SelectorKind::Stance;
@@ -1135,7 +1143,7 @@ struct AnimTreeRuntime::Impl {
     bool planned = false;
     BoneSet part_known;
     std::vector<BoneXform> part;
-#ifndef __vita__
+#if ME_HOST_CHECKS
     std::vector<BoneXform> checked;  // ME_CHECK_POSE_CHAIN: the same pose built at once
 #endif
     float bind_reach = -1.f, sampled_reach = -1.f;
@@ -1188,6 +1196,9 @@ struct AnimTreeRuntime::Impl {
         TickOffset<PropKind::Float> interp_time;
         Property* blend_in;
         Property* blend_out;
+        Property* constraints;
+        TickOffset<PropKind::Float> down_share, up_time, down_time;
+        TickBool average_speed;
         TickOffset<PropKind::Int> active_child, prev_enum, current_enum;
         TickOffset<PropKind::Float> lean_target, lean, balance;
 
@@ -1239,6 +1250,11 @@ struct AnimTreeRuntime::Impl {
             custom_blend = prop(n, "bUseCustomBlend");
             blend_in = prop(n, "BlendWeight");
             blend_out = prop(n, "BlendOutWeight");
+            constraints = prop(n, "Constraints");
+            down_share = prop(n, "BlendDownPerc");
+            up_time = prop(n, "BlendUpTime");
+            down_time = prop(n, "BlendDownTime");
+            average_speed = prop(n, "bUseAverageSpeed");
             active_child = prop(n, "ActiveChildIndex");
             prev_enum = prop(n, "PreviousUsedEnum");
             current_enum = prop(n, "CurrentUsedEnum");
@@ -1346,6 +1362,7 @@ struct AnimTreeRuntime::Impl {
     Property* owner_moves = nullptr;
     Property* owner_weapon = nullptr;
     Property* owner_controller = nullptr;
+    TickBool cinematic_mode;  // of a PlayerController
     Class* player_controller = nullptr;
     Property* pawn_controller = nullptr;
     TickOffset<PropKind::Struct> actor_rotation;
@@ -1853,6 +1870,21 @@ void tick_noise(AnimTreeRuntime::Impl* im, Object* control, float dt) {
     im->control_fields.rotation.write(control, rotation);
 }
 
+// The bones around the edge of a mask, on the skeleton of the moment: a
+// policeman gets his own after his tree.
+void bind_masks(AnimTreeRuntime::Impl* im) {
+    if (im->world->linker().profile() != GameProfile::MirrorsEdge) return;
+    for (size_t ni = 0; ni < im->kinds.size(); ++ni) {
+        if (im->kinds[ni] != Kind::PerBone) continue;
+        Object* node = im->nodes[ni];
+        const auto bones = get_bool(node, "bForceLocalSpaceBlend") ? std::vector<uint8_t>()
+                                                                   : plain_array<uint8_t>(node, "LocalToCompReqBones");
+        if (!im->masks[ni]->set_body(bones, im->mesh_entry->mesh))
+            im->world->note_once("mask " + node->path() + " does not fit " + im->mesh_object->path() +
+                                 ": every bone mixed against its parent");
+    }
+}
+
 void bind_ignored_transforms(AnimTreeRuntime::Impl* im) {
     im->ignored.clear();
     // The bones of a profile belong to the old skeleton.
@@ -1915,13 +1947,14 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         if (im->bot_mesh_prop) {
             Object* mesh = read_object(im->component, im->bot_mesh_prop);
             if (mesh != im->mesh_object) {
+                PlanReader::settle_all();  // a waiting plan reads the masks
                 im->ragdoll.reset();
                 std::fill(im->sequence_entries.begin(), im->sequence_entries.end(), nullptr);
                 im->planned = false;
                 im->local_pose.clear();
                 im->particle_bones_current = im->skinned_valid = im->has_root_motion = false;
                 im->pose_pending = im->init_ok = bind_skeleton(im, mesh);
-                if (im->init_ok) bind_ignored_transforms(im);
+                if (im->init_ok) bind_ignored_transforms(im), bind_masks(im);
             }
         }
         return im->init_ok;
@@ -1964,6 +1997,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->owner_weapon = prop(im->owner, "MyWeapon");
         im->owner_controller = prop(im->owner, "myController");
         im->player_controller = im->world->linker().find_class("Engine.PlayerController");
+        if (im->player_controller) im->cinematic_mode = im->player_controller->find_prop(names().make("bCinematicMode"));
         im->pawn_controller = prop(im->owner, "Controller");
         // Both the pawn and its controller inherit Engine.Actor.Rotation.
         im->actor_rotation = prop(im->owner, "Rotation");
@@ -2094,6 +2128,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             im->node_issuing_notifies[ni] = get_bool(n, "bIsIssuingNotifies", false) ? 1 : 0;
         }
     }
+    bind_masks(im);
     // Build topological AnimTickArray order (parents before shared children)
     // for ME PC TickAnimNodes (0x00d1dbe0) additive weight accumulation.
     {
@@ -2461,6 +2496,24 @@ int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
         const float factor = read_float(move, im->move_balance.resolve(move, "BalanceFactor"));
         return factor < 0.f ? 0 : factor > 0.f ? 2 : 1;
     }
+    case SelectorKind::TdCinematic: {
+        // 0x01214100, 0x0120e270. Children: Yes, No.
+        auto* ctrl = read_object(pawn, im->pawn_controller);
+        return im->player_controller && ctrl && ctrl->is_a(im->player_controller) && read_bool(ctrl, im->cinematic_mode) ? 0 : 1;
+    }
+    case SelectorKind::TdSpeed: {
+        // UTdAnimNodeBlendBySpeed::CalcSpeed, GOG 0x01213ce0.
+        const auto* limits = read_array(n, fields.constraints);
+        if (!limits || !limits->data) return -1;
+        const auto velocity = [&] {
+            const Vec3 v = read_vec(pawn, im->pawn_velocity.resolve(pawn, "Velocity"));
+            return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        };
+        const float speed = read_bool(n, fields.average_speed)
+                                ? read_float(pawn, im->pawn_speed.resolve(pawn, "AverageSpeed")) : velocity();
+        return body::speed_child(speed, static_cast<const float*>(limits->data), limits->num,
+                                 int(im->children[ni].size()), read_float(n, fields.down_share));
+    }
     default: return -1;
     }
     Property* p = fields.mapping;
@@ -2552,7 +2605,9 @@ void update_td_selector(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
             };
             seconds = std::max(duration(previous), duration(current));
         }
-        if (im->selector_kinds[ni] == SelectorKind::TdAimNode) {
+        if (im->selector_kinds[ni] == SelectorKind::TdSpeed) {
+            seconds = read_float(n, child < old ? fields.down_time : fields.up_time);
+        } else if (im->selector_kinds[ni] == SelectorKind::TdAimNode) {
             auto* anim = read_object(im->owner, im->owner_anim_controller);
             seconds = read_float(anim, im->aim_blend.resolve(anim, "AimStateBlendValue"), .2f);
         } else if (seconds <= 0.0f)
@@ -3898,7 +3953,7 @@ void me_tick_synch_node(AnimTreeRuntime::Impl* im, size_t ni, float dt, float w)
     }
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // ME_CHECK_ANIM_NODES=1: reads each node that the walk passes over.
 struct NodeCheck {
     const bool on = std::getenv("ME_CHECK_ANIM_NODES") != nullptr;
@@ -3947,7 +4002,7 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
             im->visit_all();
         }
         if (!idle_nodes_slow) place = im->next_due(from);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         node_check.skipped(im, from, place);
 #endif
         if (place >= im->tick_order.size()) break;
@@ -4309,9 +4364,14 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         const auto& b = input(ch[1]);
         const float child2 = child2_weight(im, ni);
         const auto& per_bone = im->masks[size_t(ni)]->weight;
-        for (size_t bone = 0; bone < mesh.bones.size(); ++bone) {
-            const auto x = mask_bone(a, b, bone, im->reference(bone), child2, per_bone, pc);
-            acc->add_bone(bone, x.pos, x.rot, weight);
+        if (pc && mesh.bones.size() <= BoneSet::limit) {
+            mask_pose(a, b, im->reference_mesh(), *im->masks[size_t(ni)], child2, BoneSet::first(mesh.bones.size()),
+                      weight, *acc);
+        } else {
+            for (size_t bone = 0; bone < mesh.bones.size(); ++bone) {
+                const auto x = mask_bone(a, b, bone, im->reference(bone), child2, per_bone, pc);
+                acc->add_bone(bone, x.pos, x.rot, weight);
+            }
         }
         float trace_mix = child2;
         if (im->td_player && frame_observer() && !per_bone.empty() && !mesh.bones.empty()) {
@@ -4519,6 +4579,7 @@ bool discards_root(AnimTreeRuntime::Impl* im) {
 }
 
 void build_pose_now(AnimTreeRuntime::Impl* im) {
+    AMR_COUNT_WORK((++n->poses[work::asking_phase()], n->bones += im->mesh_entry->mesh.bones.size()));
     perf::RootZone<perf::RootPose> zone;
     im->sampled_reach = -1.f;
     im->ball_bodies = 0;
@@ -4812,7 +4873,7 @@ bool pose_whole(const AnimTreeRuntime::Impl* im) {
     return im->local_pose.size() == im->mesh_entry->mesh.bones.size();
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // Builds the pose at once, as the serial path does, and leaves no other trace.
 void check_plan(AnimTreeRuntime::Impl* im, bool root) {
     const auto motion = im->root_motion;
@@ -4837,6 +4898,7 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     if (mesh.bones.empty() || mesh.bones.size() > BoneSet::limit) return false;
     const auto* me = im->world->vm().me_state;
     if (me && me->matinee_cast && me->matinee_cast->player_track(im->component)) return false;
+    AMR_COUNT_WORK(++n->plans);
     perf::RootZone<perf::RootPose> zone;
     auto& plan = im->plan;
     im->planned = false;
@@ -4860,7 +4922,7 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     im->has_root_motion = root && !plan.discard_root && sum.weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{sum.delta.x / sum.weight, sum.delta.y / sum.weight, sum.delta.z / sum.weight} : Vec3{0, 0, 0};
-#ifndef __vita__
+#if ME_HOST_CHECKS
     if (pose_chain_check.on) check_plan(im, root);
 #endif
     im->leaves.clear();
@@ -4879,10 +4941,11 @@ const BoneXform* local_bones(AnimTreeRuntime::Impl* im, const BoneSet& bones) {
     if (!im->planned) return nullptr;
     const auto missing = bones.without(im->part_known);
     if (missing.any()) {
+        AMR_COUNT_WORK(n->add_bones(missing.count(), im->part.size()));
         perf::RootZone<perf::RootPose> zone;
         evaluate_pose(im->plan, missing, im->anim_cache->pose_work, im->part.data());
         im->part_known.add(missing);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         if (pose_chain_check.on) missing.each([&](size_t b) { pose_chain_check.bone(im->checked[b], im->part[b]); });
 #endif
     }
@@ -4961,6 +5024,10 @@ bool find_bone(const SkelMesh& mesh, Name name, int* index) {
 
 }  // namespace
 
+size_t AnimTreeRuntime::masks_in_body_space() const {
+    return valid() ? size_t(std::count_if(impl_->masks.begin(), impl_->masks.end(),
+                                          [](const auto& mask) { return mask && !mask->body.empty(); })) : 0;
+}
 bool AnimTreeRuntime::valid() const { return const_cast<AnimTreeRuntime*>(this)->impl_ && init_runtime(impl_); }
 
 const SkelMesh* AnimTreeRuntime::mesh() const {
@@ -5998,7 +6065,7 @@ Mat4 AnimTreeRuntime::bone_matrix(int32_t index) {
     // One bone needs its own ancestors only, like the bodies of a physics query.
     if (index < 0 || !bone_matrices(matrices, !pose_chain_slow)) return result;
     matrices.get(index, result);
-#ifndef __vita__
+#if ME_HOST_CHECKS
     // ME_CHECK_BONES=1: the same bone from the whole pose, byte by byte.
     static struct Audit {
         bool on = std::getenv("ME_CHECK_BONES") != nullptr;

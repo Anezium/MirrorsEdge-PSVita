@@ -76,17 +76,17 @@ static_assert(sizeof(AudioContact) == 32);
 
 // Optional caller-owned SPSC. Install before playback and retain through
 // shutdown. Drop newest on overflow so unread records are never overwritten.
-class AudioContactRing {
+template<class Row> class AudioRowRing {
 public:
     static constexpr uint32_t capacity = 128;
-    bool pop(AudioContact& out) {
+    bool pop(Row& out) {
         const auto n = read_.load(std::memory_order_relaxed);
         if (n == write_.load(std::memory_order_acquire)) return false;
         out = rows_[n % capacity];
         read_.store(n + 1, std::memory_order_release);
         return true;
     }
-    void push(const AudioContact& row) {
+    void push(const Row& row) {
         const auto n = write_.load(std::memory_order_relaxed);
         if (n - read_.load(std::memory_order_acquire) == capacity) {
             dropped_.fetch_add(1, std::memory_order_relaxed);
@@ -99,9 +99,17 @@ public:
 
 private:
     static_assert(std::atomic<uint32_t>::is_always_lock_free);
-    AudioContact rows_[capacity];
+    Row rows_[capacity];
     std::atomic<uint32_t> read_{0}, write_{0}, dropped_{0};
 };
+class AudioContactRing : public AudioRowRing<AudioContact> {};
+
+// The first block of a voice that is not silent after every gain. A voice that nobody can hear has none.
+struct AudioHeard {
+    uint32_t instance;
+    float energy;  // RMS of the louder channel, PCM16 units, before summation
+};
+class AudioHeardRing : public AudioRowRing<AudioHeard> {};
 
 struct AudioPlan {
     std::vector<AudioLeaf> leaves;
@@ -271,6 +279,7 @@ public:
 
     void set_listener(const Vec3& position, float yaw_radians, float pitch_radians, float roll_radians = 0);
     // Configure before playback. The caller owns the ring through shutdown.
+    void set_heard(AudioHeardRing* ring) { heard_ = ring; }
     void set_contacts(AudioContactRing* ring, uint64_t (*underruns)() = nullptr) {
         contacts_ = ring;
         underruns_ = underruns;
@@ -352,6 +361,7 @@ private:
         size_t vbuf_frames = 0;
         bool vorbis_eof = false;
         uint64_t frames_played = 0;
+        bool heard = false;
     };
     struct Instance {
         AudioMarker marker;
@@ -396,6 +406,7 @@ private:
     AudioRandom rng_;
     friend class AudioRuntime;
     AudioContactRing* contacts_ = nullptr;
+    AudioHeardRing* heard_ = nullptr;
     uint64_t (*underruns_)() = nullptr;
     void move_source(uint32_t instance, const Vec3& location);
     void modulate(uint32_t instance, int leaf, float gain, float pitch);
@@ -461,6 +472,7 @@ struct AudioRuntimeOptions {
     int test_frame = -1;
     bool test_request = false;  // host: activate the first SeqAct_PlaySound at test_frame
     bool capture = false;  // host: keep the mixed blocks for write_wav
+    AudioHeardRing* heard = nullptr;       // first audible block per leaf
     AudioContactRing* contacts = nullptr;  // first rendered block per leaf, including non-notify voices
     uint64_t (*underruns)() = nullptr;
     std::weak_ptr<AudioPrefetch> startup_reads;  // owned by the scenario caller
@@ -559,6 +571,8 @@ public:
     void set_voice_observer(std::function<void(const AudioMixer::Event&)> fn) {
         voice_observer_ = std::move(fn);
     }
+    // Game thread. The speech that became audible since the last call.
+    void take_heard(const std::function<void(const std::string& cue, const std::string& speaker, float energy)>& fn);
     using CaptionObserver = std::function<void(const AudioMixer&, const Kismet*)>;
     void invalidate_captions();
     void set_caption_observer(CaptionObserver fn) { caption_observer_ = std::move(fn); }
@@ -641,6 +655,9 @@ private:
         std::vector<SpeedPath> speed_paths;
         bool ambient = false;
     };
+    // Speech that nobody heard yet, for take_heard().
+    struct Speech { std::string cue, speaker; };
+    std::map<uint32_t, Speech> speech_;
     struct AmbientCycle {
         int node;
         double wait;
@@ -704,7 +721,8 @@ private:
     mutable std::map<std::string, AudioAsset> assets_;
     const AudioAsset* asset_by_key(const std::string& key) const;
     bool start_warm_plan(std::vector<AudioAsset> plan, bool priority);
-    bool warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority);
+    bool warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority,
+                   const std::vector<std::string>& spare = {});
     std::set<std::string> loaded_assets_;
     std::vector<std::string> cold_reads_;
     std::vector<std::string> trace_lines_;

@@ -35,6 +35,19 @@ class SpreadTest(unittest.TestCase):
         rows = [dict(interval=i, join=j) for i, j in ((33400, 5000), (33400, 100), (28000, 2000), (45000, 5000))]
         self.assertEqual(trial_spread.held(rows), 50)
 
+    def test_a_late_frame_waits_for_its_own_tick_or_for_the_frame_before(self):
+        def frame(interval, tick, draw=5000, gpu=9000):
+            return dict(interval=interval, tick=tick, snapshot=1000, skin=8000, prepare=0, draw=draw, gpu_vertex=3000,
+                        gpu_fragment=gpu, own_script=tick // 2)
+        rows = [frame(33000, 9000), frame(45000, 41000), frame(33000, 9000, draw=30000), frame(41000, 21000),
+                frame(33000, 9000, gpu=39000), frame(40000, 19000)]
+        share, longest, own = trial_spread.late(rows)
+        self.assertEqual(share, 60)
+        for name in ("tick", "render job", "GPU"):
+            self.assertAlmostEqual(longest[name], 100 / 3)
+        self.assertAlmostEqual(own["own_script"], 13.5)
+        self.assertEqual(trial_spread.late([frame(33000, 9000)] * 3)[0], 0)
+
     def test_another_route_is_refused(self):
         with self.assertRaisesRegex(ValueError, "not the same route, 100 of 100"):
             trial_spread.same_route([("a", [run(1)]), ("b", [run(1, x=3.)])])
