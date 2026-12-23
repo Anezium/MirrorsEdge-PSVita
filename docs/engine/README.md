@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 115)
+## Optimisations (`perf`, 118)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -71,6 +71,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Inline the lookup of a class's collision bindings](perf-class-binding-inline.md) | engine | host-proven | The function that finds the bindings of a class took 2% of the Office tick. |
 | [Keep an object's owner, class and properties in one cache line](perf-object-cache-line.md) | engine | host-proven | On the console the Office collision costs about 9 ms per million host instructions against 4.8 for the whole tick. |
 | [Keep the animations of an arriving level in steps](perf-retain-animations-in-steps.md) | engine | host-proven | The first tick that binds a level took 23 to 54 ms on the Vita. |
+| [Keep the drawn movers resolved when packages come or go](perf-mover-bindings-kept.md) | engine | host-proven | On 156 of the 18,024 frames of Flight the picture searched all its moving parts by path again, about 95 at a time. |
 | [Keep the non-static tick order between actor changes](perf-static-tick-list.md) | engine | vita-measured | Thousands of static actors enter the snapshot each frame and fail the tick eligibility check. |
 | [Keep the steps to copy the subobjects of a template](perf-template-copy-list.md) | engine | host-proven | A guard who appears gets his own copy of an animation tree of 90 nodes, and two more trees for his weapon. |
 | [Leave early in the actor tick loop](perf-actor-tick-loop.md) | engine | host-proven | The world tick called script `Tick`, state code and timers on every actor. |
@@ -93,6 +94,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Prefetch actors without changing callback order](perf-actor-prefetch.md) | engine | host-proven | The Rooftop tape ended with 4,414 actors. |
 | [Prepare the next levels only in the room that a frame has left](perf-elastic-preparation.md) | engine | proposed | In the trial of the whole Flight route the streaming took 4.9 ms of the mean late frame. |
 | [Read an array of plain numbers in one go](perf-plain-number-arrays.md) | engine | host-proven | The preparation of a level can only stop between two objects. |
+| [Read the frame and the bones of a mesh without decoding it](perf-mesh-frame-from-kept-bytes.md) | engine | host-proven | On two frames of Flight, ticks 10,077 and 17,210, the picture capture cost 16.7 M host instructions instead of 0.7 M. |
 | [Read the next zone while the current one is played](perf-scene-prefetch.md) | engine | host-proven | At a zone change the player waits for the scene file, its LOD file and its textures to be read from the card. |
 | [Read the particle templates of a level before its actors start](perf-particle-templates-ahead.md) | engine | host-proven | All actors of an arriving level start in one tick. |
 | [Rebuild the collision of a mover only when its transform bits change](perf-mover-collision-poses.md) | engine | host-proven | Doors, lifts and other `InterpActor` meshes must collide at their live position, and each sweep computed it. |
