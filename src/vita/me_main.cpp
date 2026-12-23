@@ -980,6 +980,8 @@ int main() {
         std::fprintf(file, "ME drawn_poses_slow=%d\n", amr::drawn_poses_slow);
         amr::idle_nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/idle_nodes_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME idle_nodes_slow=%d\n", amr::idle_nodes_slow);
+        amr::mover_bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_bind_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME mover_bind_slow=%d\n", amr::mover_bind_slow);
         amr::window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/window_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME window_slow=%d\n", amr::window_slow);
         amr::vita::zone_commit_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/zone_commit_slow.flag", &mode_stat) == 0;

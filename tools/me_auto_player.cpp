@@ -236,6 +236,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     // The capture as the console does it, with the time of each part replaced by its cost.
     const bool snapshot = cost.enabled() && std::getenv("ME_ROUTE_COST_SNAPSHOT");
     SceneBindingPlan plan({});
+    size_t full_syncs = 0, forced_paths = 0;
     static std::function<void()> next_part;
     const auto capture_snapshot = [&](int frame) {
         bool captured = false;
@@ -250,9 +251,15 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             capture_clock = [] { next_part(); return uint64_t(0); };
             captured = game.capture_characters(why,&record);
             capture_clock = perf::bench_now;
-            if (bound) return;
-            enter(1);
-            plan.sync(w,stream);
+            if (!bound) {
+                const auto waiting = w.linker().unsettled_paths();
+                enter(1);
+                plan.sync(w,stream);
+                enter(-1);
+                ++full_syncs;
+                forced_paths += waiting - w.linker().unsettled_paths();
+            }
+            plan.check(w,stream);
         }, frame, game.story().active_checkpoint());
         return captured;
     };
@@ -275,7 +282,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         }
         streams.join();
         if (display.enabled) {
-            if (display.frame(game) && snapshot) plan = SceneBindingPlan(display.scene.bindings);
+            if (display.frame(game) && snapshot) plan.replace(display.scene.bindings);
         }
         else if (game.pending_zone_swap()) {
             int zone = game.target_zone_index();
@@ -338,6 +345,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             reason.second,cls.first.c_str(),reason.first.c_str());
     if (!player.failure.empty()) std::fprintf(stderr,"%s\n",player.failure.c_str());
     for (const auto& name : report.moved) std::fprintf(stderr,"moved %s\n",name.c_str());
+    if (snapshot) std::fprintf(stderr,"mover bindings: full syncs %llu, searched by path %llu, path entries forced %llu\n",
+        static_cast<unsigned long long>(full_syncs),static_cast<unsigned long long>(plan.questions()),static_cast<unsigned long long>(forced_paths));
     streams.join();
     if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
     draws.finish();

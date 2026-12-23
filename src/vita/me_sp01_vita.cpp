@@ -1692,6 +1692,9 @@ void Sp01VitaSession::poll_stream_events() {
 const std::vector<SceneBindingState>& Sp01VitaSession::sync_bindings(SceneBindingPlan& plan) {
     if (!story_ || !story_->streaming) throw std::logic_error("missing SP01 streaming world");
     const auto& states = plan.sync(story_->scene.world, &story_->streaming->state());
+#ifndef __vita__
+    plan.check(story_->scene.world, &story_->streaming->state());
+#endif
     count_bindings(states);
     return states;
 }
@@ -1726,6 +1729,9 @@ const std::vector<SceneBindingState>* Sp01VitaSession::capture_snapshot(
         perf::FrameTimer timer(cost ? &cost->timers.full : nullptr);
         return &sync_bindings(plan);
     }
+#ifndef __vita__
+    plan.check(world, &stream);
+#endif
     count_bindings(*states);
     return states;
 }
