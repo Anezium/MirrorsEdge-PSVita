@@ -1,3 +1,5 @@
+#include "core/template_copy.h"
+#include "tree_text.h"
 #include "core/perf.h"
 #include "vita/scene_batch.h"
 #include "../../tools/me_host_display.h"
@@ -1194,6 +1196,135 @@ TEST(me_sp01_vita_warms_factory_meshes) {
     const auto loaded = animtree_asset_memory(lk).mesh.decoded;
     CHECK(animtree_cached_mesh(lk, lk.find("CH_TKY_Cop_Patrol.SK_TKY_Cop_Patrol")));
     CHECK_EQ(animtree_asset_memory(lk).mesh.decoded, loaded);
+}
+
+// Each step compares the plan, on the render thread and on the game thread, with
+// a search of every binding by its path.
+TEST(mover_bindings_follow_actors_and_packages) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE");
+        return;
+    }
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    SceneData scene;
+    if (!session.boot(options, why) || !session.start(why) ||
+        !load_scene_file(std::string(stage) + "/scene/Edge_p.vsc", &scene, &why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto& lk = w.linker();
+    const auto* stream = &session.story().streaming->state();
+    auto rows = scene.bindings;
+    if (rows.size() < 10) throw std::runtime_error("few movers");
+    SceneBindingPlan plan(rows);
+    size_t asked = 0;
+    // `questions`: how many bindings the step may search. `bound`: the render thread knows them all.
+    const auto same = [&](const char* step, size_t questions, bool bound) {
+        const auto expected = sync_scene_bindings(rows, w, stream);
+        const auto equal = [&](const std::vector<SceneBindingState>& states) {
+            size_t wrong = 0;
+            for (size_t i = 0; i < expected.size(); ++i)
+                wrong += states[i].visible != expected[i].visible || states[i].resolved != expected[i].resolved ||
+                         std::memcmp(states[i].delta, expected[i].delta, sizeof expected[i].delta) != 0;
+            return wrong == 0;
+        };
+        const auto* early = plan.sync_bound(w, stream);
+        bool good = bool(early) == bound && (!early || equal(*early));
+        const auto& states = plan.sync(w, stream);
+        good = good && states.size() == expected.size() && equal(states) && plan.questions() == asked + questions;
+        if (!good) std::printf("    %s: bound=%d questions=%zu\n", step, int(early != nullptr), plan.questions() - asked);
+        CHECK(good);
+        asked = plan.questions();
+        return size_t(std::count_if(expected.begin(), expected.end(), [](const auto& b) { return b.resolved; }));
+    };
+    CHECK_EQ(same("first", rows.size(), false), rows.size());
+    same("again", 0, true);
+
+    auto* emitter = lk.find_class("Engine.EmitterSpawnable");
+    const auto spawn = [&] {
+        auto* a = w.spawn(emitter, nullptr, Name{}, {}, {}, nullptr, &why);
+        if (!a) throw std::runtime_error("spawn: " + why);
+        return a;
+    };
+    // An actor below the movers leaves the list, and all of them move down.
+    size_t lowest = SIZE_MAX;
+    for (const auto& b : rows)
+        lowest = std::min(lowest, size_t(std::find(w.actors().begin(), w.actors().end(), lk.find(b.actor)) - w.actors().begin()));
+    Object* early = nullptr;
+    for (size_t i = 0; i < lowest && !early; ++i)
+        if (w.actors()[i] && w.actors()[i] != w.world_info() && w.destroy(w.actors()[i])) early = w.actors()[i];
+    CHECK(early);
+    same("an actor below them left", 0, true);
+    auto* extra = spawn();
+    CHECK(extra);
+    same("an actor joined", 0, true);
+
+    // Packages came: the classes are read again, the paths are not.
+    CHECK(lk.link());
+    same("packages came", 0, false);
+    same("after the packages", 0, true);
+
+    // A new draw list: other order, one new row, one with another baked place.
+    std::reverse(rows.begin(), rows.end());
+    const auto held = rows.back();
+    rows.pop_back();
+    plan.replace(rows);
+    same("a shorter list", 0, true);
+    rows.push_back(held);
+    rows[3].baked_actor[12] += 64.f;
+    plan.replace(rows);
+    same("a longer list", 1, false);
+    CHECK(lk.link());
+    rows[3].baked_actor[12] -= 64.f;
+    plan.replace(rows);
+    same("a new list and new packages", 0, false);
+
+    // A script gives a living mover the component of another one.
+    auto* mover = lk.find(rows[0].actor);
+    auto* own = w.get_object(mover, "StaticMeshComponent");
+    auto* other = w.get_object(lk.find(rows[1].actor), "StaticMeshComponent");
+    CHECK(mover && own && other && own != other);
+    w.set_object(mover, "StaticMeshComponent", other);
+    CHECK_EQ(same("another component", 1, false), rows.size() - 1);
+    w.set_object(mover, "StaticMeshComponent", own);
+    w.destroy(spawn());  // a missing binding is searched when the actor list has changed
+    CHECK_EQ(same("its own component", 1, false), rows.size());
+
+    // The name of a living mover changes, as when another actor takes its memory.
+    const Name name = mover->name;
+    mover->name = names().make("AnotherMover");
+    CHECK_EQ(same("another name", 1, false), rows.size() - 1);
+    mover->name = name;
+    CHECK(lk.link());
+    w.destroy(spawn());
+    CHECK_EQ(same("its own name", 1, false), rows.size());
+
+    // A mover that is marked as deleted and still stands in the list, then packages come.
+    w.set_bool(mover, "bDeleteMe", true);
+    CHECK_EQ(same("a deleted mover", 0, true), rows.size() - 1);
+    CHECK(lk.link());
+    CHECK_EQ(same("a deleted mover and new packages", 1, false), rows.size() - 1);
+    w.set_bool(mover, "bDeleteMe", false);
+    same("back in the world", 0, true);
+
+    // A level leaves in the tick in which another actor joins.
+    auto* level = mover->outer;
+    ObjectSet leaving;
+    size_t gone = 0;
+    for (auto* a : w.actors()) if (a && a->outer == level && a != w.world_info()) leaving.insert(a);
+    for (const auto& b : rows) gone += leaving.count(lk.find(b.actor));
+    CHECK(gone > 0);
+    CHECK(spawn());
+    w.detach_level_objects(leaving);
+    CHECK(spawn());
+    CHECK(lk.link());
+    CHECK_EQ(same("a level left", gone, false), rows.size() - gone);
+    CHECK_EQ(same("and stays away", 0, true), rows.size() - gone);
 }
 
 TEST(me_sp01_vita_adapter_boots_edge_start_on_host) {
@@ -3710,7 +3841,7 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         auto* particles = w.particle_life();
         const auto late = particles ? particles->late_templates() : 0;
         const auto poses = animtree_departure_poses;
-        size_t strangers = 0;
+        size_t strangers = 0, unheard = 0, most_heard = 0;
         size_t departures = 0, left_in_world = 0;
         w.add_unload_listener([&](const ObjectSet& removed) {
             ++departures;
@@ -3724,6 +3855,13 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
                 const auto* controller = w.linker().find_class("Engine.Controller");
                 for (Object* a : w.actors()) if (a->is_a(controller)) walk.push_back(a);
                 strangers += walk != w.controllers();
+                walk.clear();
+                const auto *death = w.linker().find_class("Engine.SeqEvent_Death"),
+                           *destroyed = w.linker().find_class("Engine.SeqEvent_Destroyed");
+                for (Object* event : w.kismet()->events())
+                    if ((death && event->is_a(death)) || (destroyed && event->is_a(destroyed))) walk.push_back(event);
+                unheard += walk != w.kismet()->ending_events();
+                most_heard = std::max(most_heard, walk.size());
                 if (session.pending_zone_swap()) {
                     swaps.push_back(session.target_zone_index());
                     std::printf("    %s swap E%d to E%d\n", at.c_str(), session.active_zone_index(), swaps.back());
@@ -3854,6 +3992,10 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         CHECK(me_crossings.paths > 0 && me_crossings.searches * 10 < me_crossings.paths);
         // The list of the controllers follows the list of the actors.
         CHECK_EQ(strangers, size_t(0));
+        // So does the list of the events that hear the end of an actor, in the order of all events.
+        std::printf("    at most %zu events hear the end of an actor\n", most_heard);
+        CHECK_EQ(unheard, size_t(0));
+        CHECK(most_heard > 0);
         // A waiting pose stays one, unless it names something of the level that leaves.
         std::printf("    %llu poses built by departures\n", (unsigned long long)(animtree_departure_poses - poses));
         CHECK_EQ(animtree_departure_poses, poses);
@@ -4276,7 +4418,7 @@ TEST(me_flight_host_display_read_takes_one_tick_however_slow) {
     flight_at(session, data, stage, "Office");
     HostDisplay display;
     display.open("SP01b", stage);
-    setenv("ME_DISPLAY_DELAY_US", "5000", 1);
+    display.resident.before_read = [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); };
     int slow = 0;
     for (int i = 0; i < 12; ++i) {
         const bool pending = display.resident.pending();
@@ -4286,7 +4428,6 @@ TEST(me_flight_host_display_read_takes_one_tick_however_slow) {
         ++slow;
         CHECK(!display.resident.pending() || display.resident.reads() > reads);  // ended, perhaps the next one began
     }
-    unsetenv("ME_DISPLAY_DELAY_US");
     CHECK(slow > 0);
 }
 
@@ -4792,6 +4933,7 @@ TEST(me_flight_policemen_leave_with_the_team_of_their_level) {
         return std::any_of(w.actors().begin(), w.actors().end(), [&](Object* a) { return a->name == name; });
     };
     for (const auto& name : leave) CHECK(alive(name));
+    const auto before = destroy_reads;
     // The way to the Plaza (as after the lift): the street leaves.
     kismet.notify_touch(w.linker().resolve(w.world_info()->package, 2216),
                         w.get_object(w.local_player()->controller(), "Pawn"), true);
@@ -4808,6 +4950,15 @@ TEST(me_flight_policemen_leave_with_the_team_of_their_level) {
         CHECK(!alive(name));
     }
     CHECK(alive(stays));
+    // The end of an actor looks at the events that can hear it, and for the
+    // actor near the end of the lists. It does not read them all.
+    const auto ended = destroy_reads.actors - before.actors;
+    const auto events = destroy_reads.events - before.events, slots = destroy_reads.slots - before.slots;
+    std::printf("    %llu actors ended: %llu events read of %zu, %llu slots read of %zu\n", (unsigned long long)ended,
+                (unsigned long long)events, kismet.events().size(), (unsigned long long)slots, w.actors().size());
+    CHECK(ended >= leave.size());
+    CHECK(events * 10 < ended * kismet.events().size());
+    CHECK(slots < ended * w.actors().size());
     for (int tick = 0; tick < 60; ++tick) idle_tick(session, tick);
     CHECK(!streaming.level_loaded("Escape_St1_Spt") && !streaming.stats().failed);
     check_no_script_gap(w);
@@ -5077,6 +5228,73 @@ TEST(me_flight_destroyed_actors_go_with_the_next_level) {
     w.set_object(user, "Instigator", nullptr);
     die_once(session);
     CHECK(!script_made(session, held) && w.is_live(live) && w.is_live(user));
+    check_no_script_gap(w);
+}
+
+// PC: the component of an animation notify is a part of the actor, and the
+// collection stops its voice. The one of Actor.PlaySound is nobody's: the
+// sound goes on. Neither holds the actor.
+TEST(me_flight_sounds_of_a_collected_actor_end_as_on_the_pc) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    auto& vm = *session.runtime().vm;
+    auto* audio = audio_instance(vm);
+    if (!audio || !audio->ready()) throw std::runtime_error("Flight mixer");
+    auto* cue = audio->find_cue("Escape_Off_Spt.A_SP01B.Arriving_Elevators.Ding");
+    if (!cue) throw std::runtime_error("missing cue");
+    uint32_t last = 0;
+    audio->set_voice_observer([&](const AudioMixer::Event& e) {
+        if (e.kind == AudioMixer::Event::Kind::Start && e.cue.find("Ding") != std::string::npos) last = e.instance;
+    });
+    const auto started = [&] {
+        idle_tick(session, 0);  // a voice starts in the mixer
+        CHECK(last != 0);
+        return std::exchange(last, 0u);
+    };
+    const auto notify = [&](Object* actor) {
+        auto* sound = vm.new_object(w.linker().find_class("Engine.AnimNotify_Sound"), nullptr, Name{});
+        w.set_object(sound, "SoundCue", cue);
+        w.set_bool(sound, "bFollowActor", true);
+        CHECK(audio_anim_notify(w, actor, nullptr, sound, nullptr, 0));
+        return started();
+    };
+    const auto play = [&](Object* actor) {
+        CHECK(w.event_parms(actor, "PlaySound", [&](Function* fn, uint8_t* parms) {
+            for (auto* prop : fn->all_props)
+                if (prop->pk == PropKind::Object) { std::memcpy(parms + prop->offset, &cue, sizeof cue); return; }
+        }));
+        return started();
+    };
+    const auto own = [&](Object* actor) {
+        CHECK(audio->create_component(actor, cue, true, false, nullptr));
+        return started();
+    };
+    auto team = [&] { return spawn_actor(w, "Engine.TeamInfo"); };
+    Object *speaker = team(), *player = team(), *holder = team(), *live = team();
+    const auto voice = notify(speaker), loose = play(player), part = own(holder);
+    const auto other_voice = notify(live), other_loose = play(live), other_part = own(live);
+    CHECK(w.destroy(speaker) && w.destroy(player) && w.destroy(holder));
+    const auto& mix = audio->mixer();
+    CHECK(mix.playing(voice) && mix.playing(loose) && mix.playing(part));  // the end of the actor stops nothing
+
+    const auto dead = w.collect_dead_actors();
+    std::printf("    %zu actors collected, %zu held\n", dead.actors, dead.kept);
+    CHECK_EQ(dead.kept, size_t(0));
+    CHECK(dead.actors >= 3);
+    CHECK(!mix.playing(voice) && !mix.playing(part));
+    CHECK(mix.playing(loose));
+    CHECK(mix.playing(other_voice) && mix.playing(other_loose) && mix.playing(other_part));
+    // Nobody died since: the next collection reads nothing.
+    const auto reads = destroy_reads.created;
+    CHECK_EQ(w.collect_dead_actors().actors, size_t(0));
+    CHECK(destroy_check || destroy_reads.created == reads);
+    for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+    audio->set_voice_observer({});
     check_no_script_gap(w);
 }
 
@@ -6186,6 +6404,70 @@ TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
     check_no_script_gap(w);
 }
 
+// The trees of a squad, of the player and of the weapons, copied by the lists of
+// their templates and by the walk. A death loads the script levels again.
+TEST(me_flight_template_lists_copy_each_tree_as_the_walk) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    struct Restore {
+        bool before = template_list_slow;
+        ~Restore() { template_list_slow = before; }
+    } restore;
+    template_list_slow = false;
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    uint64_t revision = 0;
+    for (int life = 0; life < 2; ++life) {
+        game.ticks(90);
+        CHECK(!game.policemen().empty());
+        CHECK(w.linker().binding_revision() != revision);
+        revision = w.linker().binding_revision();
+        std::set<Object*> trees;
+        size_t players = 0, policemen = 0, weapons = 0;
+        const auto add = [&](Object* component, size_t& count) {
+            auto* tree = component ? w.get_object(component, "AnimTreeTemplate") : nullptr;
+            if (tree && tree->cls && trees.insert(tree).second) ++count;
+        };
+        for (auto* a : w.actors()) {
+            if (!w.is_live(a)) continue;
+            const bool bot = a->is_a(w.linker().find_class("TdGame.TdBotPawn"));
+            const bool weapon = a->is_a(w.linker().find_class("Engine.Weapon"));
+            if (a == game.pawn()) add(w.get_object(a, "Mesh1p"), players), add(w.get_object(a, "Mesh3p"), players);
+            else if (bot) add(w.get_object(a, "Mesh3p"), policemen);
+            else if (weapon)
+                for (const auto* p : a->cls->all_props) {
+                    if (p->pk != PropKind::Object && p->pk != PropKind::Component) continue;
+                    Object* o;
+                    std::memcpy(&o, a->props + p->offset, sizeof o);
+                    if (o && o->outer == a && o->is_a(w.linker().find_class("Engine.SkeletalMeshComponent"))) add(o, weapons);
+                }
+        }
+        CHECK(players == 2 && policemen == 1 && weapons >= 1);
+        for (auto* tree : trees) {
+            std::string text[4];
+            for (int i = 0; i < 4; ++i) {
+                template_list_slow = i == 0;
+                auto* made = w.new_subobject(tree->cls, game.pawn(), tree);
+                w.instance_template_children(made, tree);
+                text[i] = test_support::tree_text(made);
+            }
+            const uint64_t used = w.template_copies()->used();
+            CHECK(used >= 2);
+            CHECK(text[1] == text[0] && text[2] == text[0] && text[3] == text[0]);
+        }
+        CHECK_EQ(w.template_copies()->refused(), 0);
+        std::printf("    life %d: %zu trees, %zu lists, %zu bytes, %llu copies by a list\n", life, trees.size(),
+                    w.template_copies()->lists(), w.template_copies()->bytes(),
+                    static_cast<unsigned long long>(w.template_copies()->used()));
+        if (!life) game.die();
+    }
+}
+
 // A policeman of the Plaza keeps the distance of his weapon, as in the PC
 // recording: 3000 units, 400 more while he advances.
 TEST(me_flight_plaza_policemen_keep_the_distance_of_their_weapon) {
@@ -6796,6 +7078,49 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
     }
 }
 
+// The clips that bring two policemen out of the lift of the Office also turn them
+// (00D03200, 00D235C0). The angles are those of eight recordings of the PC.
+TEST(me_flight_policemen_turn_with_the_clip_that_brings_them_out) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    struct Exit { const char* clip; int before, after; int first = 0, last = 0, ticks = 0; };
+    Exit exits[] = {{"exitelevator_second", 39124, 31625}, {"exitelevator_first", 32768, 24591}};
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    FlightLift game{session};
+    auto& w = game.w;
+    for (int tick = 0; tick < 150; ++tick) {
+        game.ticks(1);
+        for (auto* bot : game.policemen()) {
+            auto* mesh = w.get_object(bot, "Mesh");
+            auto* tree = animtree_runtime(w, mesh);
+            if (!tree || w.get_byte(mesh, "RootMotionRotationMode") != 1) continue;
+            for (auto* node : tree->nodes()) {
+                if (tree->node_weight(node) <= .99f || !apt::is_a(node, "AnimNodeSequence")) continue;
+                for (auto& out : exits) {
+                    if (w.get_name(node, "AnimSeqName") != names().make(out.clip)) continue;
+                    const int yaw = uint16_t(w.get_rot(bot, "Rotation").yaw);
+                    if (!out.ticks++) out.first = yaw;
+                    out.last = yaw;
+                    // He keeps the heading: his controller has it too.
+                    auto* ai = w.get_object(bot, "Controller");
+                    CHECK(ai && uint16_t(w.get_rot(ai, "Rotation").yaw) == yaw);
+                }
+            }
+        }
+    }
+    for (const auto& out : exits) {
+        std::printf("    %s: %d ticks, %d to %d, PC %d to %d\n", out.clip, out.ticks, out.first, out.last, out.before,
+                    out.after);
+        CHECK(out.ticks > 60);
+        CHECK_NEAR(float(out.first), float(out.before), 100.f);
+        CHECK_NEAR(float(out.last), float(out.after), 100.f);  // half a degree
+    }
+}
+
 // Only Celeste stands with her fists up (0120E500). An armed policeman who
 // waits plays "Stand" on the PC, his rifle in front of him.
 TEST(me_flight_policemen_do_not_stand_like_boxers) {
@@ -6829,6 +7154,29 @@ TEST(me_flight_policemen_do_not_stand_like_boxers) {
     std::printf("    standing %d, boxing %d\n", standing, boxing);
     CHECK(standing > 20);
     CHECK_EQ(boxing, 0);
+}
+
+// His tree is made on the body of another character. The masks follow when he gets his own.
+TEST(me_flight_policemen_mix_their_chest_in_the_space_of_the_body) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    game.corridor();
+    game.enter();
+    game.ticks(1);
+    const auto squad = game.policemen();
+    CHECK(!squad.empty());
+    for (auto* bot : squad) {
+        auto* tree = animtree_runtime(game.w, game.w.get_object(bot, "Mesh"));
+        CHECK(tree);
+        // Two for the chest and one for the weapon. The face keeps the other way.
+        if (tree) CHECK_EQ(tree->masks_in_body_space(), 3u);
+    }
 }
 
 // A policeman turns his chest, and with it his rifle, to where he aims (01212E30,
@@ -6873,7 +7221,7 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                 auto* ai = w.get_object(bot, "Controller");
                 if (!tree || !ai) continue;
                 Object* fire = nullptr;
-                bool stands = false, aims = false;
+                bool stands = false, aims = false, chest = false;
                 for (auto* node : tree->nodes()) {
                     const float weight = tree->node_weight(node);
                     if (weight <= 0.f) continue;
@@ -6891,6 +7239,14 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                     continue;
                 float expected = pc[at].rifle;
                 if (fire) {
+                    // A shot that began in a walk plays on his arms alone (Custom_Weapon). Those of the PC are of men who
+                    // stand: their whole upper body plays it. This leaves out 4 rows of 162 over the six seeds.
+                    for (auto* node : tree->nodes()) {
+                        if (!apt::is_a(node, "AnimNodeSlot") || w.get_name(node, "NodeName") != names().make("Custom_UpperBody")) continue;
+                        const auto children = apt::property(node, "Children");
+                        for (int i = 0; i < children.array().num; ++i) chest |= children.element(i).field("Anim").object() == fire;
+                    }
+                    if (!chest) continue;
                     // Not while the clip blends in or out: the PC lists it on every third tick only.
                     const float when = w.get_float(fire, "CurrentTime") * 30.f - 2.f;
                     if (tree->node_weight(fire) < .999f || when < 0.f || when > float(std::size(recoil) - 1)) continue;

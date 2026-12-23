@@ -1,4 +1,5 @@
 #include "core/native_thread.h"
+#include "core/engine_clock.h"
 #include "core/thread_layout.h"
 #include "core/vita_paths.h"
 #include "core/native_probe.h"
@@ -234,7 +235,7 @@ void log_heap(const char* when) {
 
 // Microsecond wall clock of the process (sceKernelGetProcessTimeWide).
 unsigned long long now_us() {
-    return static_cast<unsigned long long>(sceKernelGetProcessTimeWide());
+    return amr::engine_clock_us();
 }
 
 std::string trim(const std::string& s) {

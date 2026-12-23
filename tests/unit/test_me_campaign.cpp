@@ -481,7 +481,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Room, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Room, Wait, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode, int binding_steps = 0) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -585,15 +585,15 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         int frame = 0;
         // The rule before this one gave 1 ms to a tick that had none.
         const bool fixed = std::getenv("ME_STREAM_FIXED") != nullptr;
-        auto tick = [&](unsigned room, bool held = false) {
+        auto tick = [&](unsigned room, bool held = false, unsigned wanted = 0) {
             const auto before = model->now_us;
             if (fixed) stream.set_slice_time(std::max(room, 1000u));
-            else stream.set_tick_end(uint64_t(before) + room);
+            else stream.set_tick_end(uint64_t(before) + room, wanted);
             stream.tick(held ? frame : ++frame);
             return model->now_us - before;
         };
         double spent = 0;
-        for (int i = 0; i < 200; ++i) spent += tick(0);
+        for (int i = 0; i < 200; ++i) spent += tick(0, false, 4000);  // nobody asked: no share
         CHECK(stream.preparing());
         CHECK_EQ(spent, 0.);
         CHECK_EQ(tick(900), 0.);
@@ -606,10 +606,41 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         CHECK(stream.request(first, true));
         const auto asked = tick(0);
         CHECK(asked > 900 && asked < 1100);
+        const auto share = tick(0, false, 4000);
+        CHECK(share > 3900 && share < 4100);
         const auto held = tick(0, true);
         CHECK(held > 10000 && held < 18200);
         CHECK(stream.release_request(first));
         tick(0);
+        return;
+    }
+    if (mode == BatchCase::Wait) {
+        auto model = std::make_shared<StreamModel>();
+        for (const char* step : {"read_names", "shells", "outers", "paths", "imports", "classes", "fields",
+                                 "layout", "instantiate", "gather"}) model->record_us[step] = 9000;
+        model->reader[first] = {};
+        stream.simulate(model);
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(8192);
+        stream.set_display_gate(gate);
+        stream.set_package_files({{first, (fs::path(plain) / (first + ".upk")).string()}});
+        int frame = 0;
+        auto tick = [&](unsigned budget) {
+            stream.set_slice_time(budget);
+            stream.tick(++frame);
+            return stream.slice_time();
+        };
+        stream.set_wait_rise(Streaming::kWaitMostUs);
+        CHECK(stream.prepare_after(resident, first));
+        for (int i = 0; i < 100; ++i) CHECK_EQ(tick(1000), 1000u);  // nobody waits
+        CHECK(stream.preparing());
+        CHECK(stream.request(first, true));
+        for (int waited = 1; waited <= 600; ++waited) CHECK_EQ(tick(1000), std::min(8000u, 1000u * (1 + waited / 60)));
+        CHECK_EQ(tick(12000), 12000u);  // the frame has more
+        stream.set_wait_rise(0);
+        CHECK_EQ(tick(1000), 1000u);
+        CHECK(stream.release_request(first));
+        tick(1000);
         return;
     }
     if (mode == BatchCase::Ahead || mode == BatchCase::Held || mode == BatchCase::HeldCold) {
@@ -1735,6 +1766,7 @@ TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingColli
 TEST(me_campaign_slice_keeps_binding_private) { batch_case(BatchCase::Slice, 4); }
 TEST(me_campaign_slice_keeps_startup_eligible_after_long_bind) { batch_case(BatchCase::Slice, 12); }
 TEST(me_campaign_preparation_waits_for_a_tick_with_room) { batch_case(BatchCase::Room); }
+TEST(me_campaign_budget_rises_while_the_game_waits) { batch_case(BatchCase::Wait); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
 TEST(me_campaign_prepared_code_gets_its_final_slots) {
     batch_case(BatchCase::CodeCold);

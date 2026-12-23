@@ -66,13 +66,15 @@ struct SceneAppOptions {
     class VitaRoute* route = nullptr;
 #endif
     class FrameProbe* frame_probe = nullptr;
+    class DeviceRecord* device_record = nullptr;
     std::string frame_probe_path;
     class Sp01VitaSession* me_sp01 = nullptr;
     bool serial_lanes = false;
     bool snapshot_serial = false;
     bool skin_copy = false;
     bool serial_list = false;  // build the scenery list after the skin
-    bool stream_fixed = false;  // the streaming time follows the frame before
+    bool stream_fixed = true;  // the streaming time follows the frame before, else the room of the running one
+    bool stream_wait_flat = false;  // that time does not rise while the game waits for a level
     MeHud* me_hud = nullptr;
     class MeAudioBridge* me_audio = nullptr;
     MeHudAction* me_exit_action = nullptr;

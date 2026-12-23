@@ -50,9 +50,9 @@ BoneXform ClipPose::bone(size_t b, PoseSampler& sampler, const float (*m)[4]) co
     // PreviousTime to CurrentTime as root motion (in component axes,
     // through the mesh RotOrigin). The root-motion bone is RefBox on a
     // mesh with bUseRefBoxBone (SPEC-W1-vorpal-slide-and-pose), else 0.
+    if (b == size_t(mesh->root_motion_bone) && still) x.rot = root_at(0.0f).rot;
     if (b == size_t(mesh->root_motion_bone) && (options[0] || options[1] || options[2])) {
         const auto initial = root_at(0.0f);
-        if (still) x.rot = initial.rot;
         const Vec3 first = quat_rotate(mesh_to_comp, initial.pos);
         Vec3 current = quat_rotate(mesh_to_comp, x.pos);
         if (options[0]) current.x = first.x;
@@ -113,19 +113,106 @@ void AimPose::apply(const AimLayout& layout, const SkelMesh& reference, const Bo
     }
 }
 
+// 00CF8D40 takes one side whole below and above these.
+constexpr float kMaskNone = 1e-5f, kMaskAll = .99999f;
+
 BoneXform mask_bone(const PoseAcc& a, const PoseAcc& b, size_t bone, const BoneXform& reference, float child2,
                     const std::vector<float>& weight, bool pc) {
     float per = child2;
     if (bone < weight.size()) per = child2 * weight[bone];
-    if (pc && (per == 0.f || per == 1.f)) return (per == 0.f ? a : b).bone(bone, reference);
+    if (pc && (per <= kMaskNone || per >= kMaskAll)) return (per <= kMaskNone ? a : b).bone(bone, reference);
     const BoneXform xa = a.bone(bone, reference);
     const BoneXform xb = b.bone(bone, reference);
     BoneXform x;
     x.pos = Vec3{xa.pos.x + (xb.pos.x - xa.pos.x) * per,
                  xa.pos.y + (xb.pos.y - xa.pos.y) * per,
                  xa.pos.z + (xb.pos.z - xa.pos.z) * per};
-    x.rot = quat_slerp(xa.rot, xb.rot, per);
+    x.rot = anim_rotation(xa.rot, xb.rot, per, pc);
     return x;
+}
+
+bool BoneMask::set_body(const std::vector<uint8_t>& bones, const SkelMesh& mesh) {
+    body.clear();
+    turned = {};
+    bool fits = bones.size() <= max_body;
+    for (size_t i = 0; fits && i < bones.size(); ++i) {
+        const size_t bone = bones[i];
+        if (!(fits = bone < mesh.bones.size())) break;
+        const int above = mesh.bones[bone].parent;
+        int parent = -1;
+        if (above >= 0) {
+            for (parent = int(body.size()) - 1; parent >= 0 && body[size_t(parent)].bone != above;) --parent;
+            if (!(fits = parent >= 0)) break;
+        }
+        body.push_back({uint16_t(bone), int16_t(parent)});
+        // A bone whose line of parents is all from the first pose keeps it.
+        if ((bone < weight.size() ? weight[bone] : 1.f) != 0.f || (above >= 0 && turned.has(size_t(above))))
+            turned.set(bone);
+    }
+    if (!fits) {
+        body.clear();
+        turned = {};
+    }
+    return fits;
+}
+
+namespace {
+// The bones that mask_pose reads in each pose for the ones it turns.
+struct BodyNeed {
+    BoneSet any, a, b;
+    BodyNeed(const BoneMask& mask, float child2, const BoneSet& wanted) {
+        if (child2 <= kMaskNone) return;
+        for (size_t i = mask.body.size(); i-- > 0;) {
+            const size_t bone = mask.body[i].bone;
+            if (wanted.has(bone) && mask.turned.has(bone)) any.set(bone);
+            if (!any.has(bone)) continue;
+            const float per = child2 * (bone < mask.weight.size() ? mask.weight[bone] : 1.f);
+            if (per < kMaskAll) a.set(bone);
+            if (per > kMaskNone) b.set(bone);
+            if (mask.body[i].parent < 0) continue;
+            const size_t parent = mask.body[size_t(mask.body[i].parent)].bone;
+            any.set(parent);
+            if (a.has(bone)) a.set(parent);
+            if (b.has(bone)) b.set(parent);
+        }
+    }
+};
+}  // namespace
+
+void mask_pose(const PoseAcc& a, const PoseAcc& b, const SkelMesh& reference, const BoneMask& mask, float child2,
+               const BoneSet& wanted, float weight, PoseAcc& into) {
+    if (child2 <= kMaskNone) child2 = 0.f;
+    const bool turns = child2 > 0.f && &a != &b && !mask.body.empty();
+    (turns ? wanted.without(mask.turned) : wanted).each([&](size_t bone) {
+        const auto x = mask_bone(a, b, bone, reference.bones[bone].ref, child2, mask.weight, true);
+        into.add_bone(bone, x.pos, x.rot, weight);
+    });
+    if (!turns) return;
+    const BodyNeed need(mask, child2, wanted);
+    using Turns = std::array<Quat, BoneMask::max_body>;
+    Turns of_a, of_b, mixed;
+    for (size_t i = 0; i < mask.body.size(); ++i) {
+        const size_t bone = mask.body[i].bone;
+        if (!need.any.has(bone)) continue;
+        const int parent = mask.body[i].parent;
+        const auto& rest = reference.bones[bone].ref;
+        const auto turn = [&](const PoseAcc& pose, const Turns& body) {
+            const auto local = pose.bone(bone, rest).rot;
+            return parent < 0 ? local : quat_mul(body[size_t(parent)], local);
+        };
+        if (need.a.has(bone)) of_a[i] = turn(a, of_a);
+        if (need.b.has(bone)) of_b[i] = turn(b, of_b);
+        const float per = child2 * (bone < mask.weight.size() ? mask.weight[bone] : 1.f);
+        mixed[i] = per <= kMaskNone ? of_a[i] : per >= kMaskAll ? of_b[i] : anim_rotation(of_a[i], of_b[i], per, true);
+        if (!wanted.has(bone) || !mask.turned.has(bone)) continue;
+        auto x = mask_bone(a, b, bone, rest, child2, mask.weight, true);
+        x.rot = mixed[i];
+        if (parent >= 0) {
+            const auto& up = mixed[size_t(parent)];
+            x.rot = quat_mul({-up.x, -up.y, -up.z, up.w}, x.rot);
+        }
+        into.add_bone(bone, x.pos, x.rot, weight);
+    }
 }
 
 void BoneTurn::apply(BoneXform& bone) const {
@@ -191,6 +278,11 @@ void ask_steps(const PosePlan& plan, const BoneSet& bones, PoseWork& work) {
             auto &a = work.wanted[size_t(step.a)], &b = work.wanted[size_t(step.b)];
             if (step.child2 != 0.f) b.add(wanted.without(step.mask->none));
             a.add(step.child2 == 1.f ? wanted.without(step.mask->all) : wanted);
+            if (step.a != step.b && !step.mask->body.empty()) {
+                const BodyNeed need(*step.mask, step.child2, wanted);
+                a.add(need.a);
+                b.add(need.b);
+            }
             break;
         }
         case PosePlan::Do::Aim: {
@@ -237,11 +329,8 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
             break;
         }
         case PosePlan::Do::Mask: {
-            const auto &a = *work.poses[size_t(step.a)], &other = *work.poses[size_t(step.b)];
-            wanted.each([&](size_t b) {
-                const auto x = mask_bone(a, other, b, reference[b].ref, step.child2, step.mask->weight, true);
-                into.add_bone(b, x.pos, x.rot, step.weight);
-            });
+            mask_pose(*work.poses[size_t(step.a)], *work.poses[size_t(step.b)], *plan.reference, *step.mask, step.child2,
+                      wanted, step.weight, into);
             break;
         }
         case PosePlan::Do::Aim: {

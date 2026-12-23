@@ -38,3 +38,6 @@ aim profile to the tree's template: when the template leaves, the tree goes and 
 ## Limits and reuse
 `unload_slow.flag` on the Vita and `ME_UNLOAD_SLOW` on the host build the poses as before. A pose that is not built here
 is built when something asks for it, with the bones that it needs.
+
+A new pointer in `struct PosePlan` (`pose_plan.h`) must be known to `names_departing`, or a waiting plan can outlive what it
+points at.

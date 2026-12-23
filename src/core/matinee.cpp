@@ -9,6 +9,7 @@
 //   colour property, visibility, event), and a non-looping action fires
 //   Completed or Reversed and restores the actors' physics.
 #include "matinee.h"
+#include "engine_events.h"
 #include "checkpoint_store.h"
 
 #include <algorithm>
@@ -35,11 +36,12 @@
 #include "ue_math.h"
 #include "world.h"
 #include "detmath.h"
+#include "host_checks.h"
 
 namespace amr {
 bool base_list_slow = std::getenv("ME_BASE_LIST_SLOW") != nullptr;
 namespace {
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // ME_CHECK_BASE_LIST=1: each reader also builds the index from all the actors and compares, order included.
 struct BaseCheck {
     const bool on = std::getenv("ME_CHECK_BASE_LIST") != nullptr;
@@ -436,7 +438,7 @@ void Matinee::move_base_children() {
         auto& list = base_children_[base];
         list.insert(std::partition_point(list.begin(), list.end(), [&](const Object* o) { return place(o) < at; }), actor);
     }
-#ifndef __vita__
+#if ME_HOST_CHECKS
     base_check.moves += base_moves_.size();
 #endif
     base_moves_.clear();
@@ -454,7 +456,7 @@ void Matinee::ensure_base_cache() {
     if (base_cache_valid_ && base_cache_rev_ == rev) {
         if (constant) {
             if (!base_moves_.empty()) move_base_children();
-#ifndef __vita__
+#if ME_HOST_CHECKS
             if (base_check.on) {
                 auto followed = std::move(base_children_);
                 rebuild_base_children();
@@ -468,7 +470,7 @@ void Matinee::ensure_base_cache() {
         if (frame > 0 && base_cache_frame_ == frame && base_cache_vm_ops_ == vm_ops) return;
     }
     rebuild_base_children();
-#ifndef __vita__
+#if ME_HOST_CHECKS
     ++base_check.rebuilds;
 #endif
     base_moves_.clear();
@@ -1654,6 +1656,7 @@ bool Matinee::update(Object* op, float dt) {
         } else {
             ++completions_;
             trace("matinee complete " + label(op));
+            if (engine_events && get_bool(op, "bIsSkippable")) engine_event("matinee_completed", op);
             fire_output(&p, 0);
         }
         terminate(&p, false);
@@ -2196,8 +2199,12 @@ bool Matinee::skippable_cutscenes(bool skip, bool* seeked) {
         if (play.position < end) seeks.emplace_back(op, end);
     }
     if (seeked) *seeked = !seeks.empty();
+    engine_event("skip_input");
     // A seek can activate other actions. Don't retain a play iterator.
-    for (const auto& [op, end] : seeks) set_position(op, end, true);
+    for (const auto& [op, end] : seeks) {
+        engine_event("matinee_seek", op);
+        set_position(op, end, true);
+    }
     return false;  // SkipCutscene returns false even when it did seek.
 }
 

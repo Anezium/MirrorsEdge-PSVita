@@ -24,10 +24,12 @@
 #include "npc_notifies.h"
 #include "npc_projectile.h"
 #include "clock_bomb.h"
+#include "host_checks.h"
 #include "weapon_contact.h"
 #include "projectile.h"
 #include "perf.h"
 #include "streaming.h"
+#include "template_copy.h"
 
 #include <algorithm>
 #include <atomic>
@@ -210,7 +212,7 @@ Property* World::prop(const char* name) {
     return it->second.prop;
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // ME_CHECK_NAMES=1: no typed access takes the short way, and each one compares its slot with the
 // Property.
 static const bool check_slots = std::getenv("ME_CHECK_NAMES") != nullptr;
@@ -778,115 +780,14 @@ Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name
     return object;
 }
 
-namespace {
-// Animation graph templates contain large arrays of scalars and vectors.
-// Only object/component slots participate in instancing. Keep the exact
-// depth-first property order (including cycles through already cloned nodes).
-// Flatten fixed offsets only. A dynamic array keeps its element descriptor
-// and is traversed from the current instance at the point it occurs.
-struct TemplateSlots {
-    struct Slot {
-        size_t offset;
-        const Property* element;
-        int stride;
-    };
-    using List = std::vector<Slot>;
-    uint32_t owner = 0;
-    uint64_t revision = 0;
-    std::unordered_map<const Struct*, List> layouts;
-    std::unordered_map<const Property*, List> elements;
-
-    void append(List& slots, const Property* p, size_t offset) {
-        if (p->pk != PropKind::Object && p->pk != PropKind::Component &&
-            p->pk != PropKind::Struct && p->pk != PropKind::Array) return;
-        const int stride = p->array_dim > 1 ? prop_element_stride(p) : 0;
-        for (int i = 0; i < p->array_dim; ++i, offset += stride) {
-            if (p->pk == PropKind::Object || p->pk == PropKind::Component) {
-                slots.push_back({offset, nullptr, 0});
-            } else if (p->pk == PropKind::Struct) {
-                auto* type = static_cast<ScriptStruct*>(prop_struct_type(p));
-                if (type && !type->trivial_copy)
-                    for (const auto& field : layout(type))
-                        slots.push_back({offset + field.offset, field.element, field.stride});
-            } else if (p->pk == PropKind::Array) {
-                auto* inner = prop_inner(p);
-                if (!inner || (inner->pk != PropKind::Object && inner->pk != PropKind::Component &&
-                               inner->pk != PropKind::Array && inner->pk != PropKind::Struct)) continue;
-                const int step = prop_element_stride(inner);
-                if (step > 0) slots.push_back({offset, inner, step});
-            }
-        }
-    }
-
-    const List& layout(const Struct* type) {
-        auto [it, fresh] = layouts.try_emplace(type);
-        auto& slots = it->second;  // References survive nested map insertions.
-        if (fresh)
-            for (auto* field : type->all_props) append(slots, field, field->offset);
-        return slots;
-    }
-
-    template<class Remap>
-    void visit(const List& slots, uint8_t* base, Remap& remap) {
-        for (const auto& slot : slots) {
-            auto* value = base + slot.offset;
-            if (slot.element) {
-                const auto& array = *reinterpret_cast<const ScriptArray*>(value);
-                if (array.num <= 0) continue;
-                auto [it, fresh] = elements.try_emplace(slot.element);
-                auto& nested = it->second;
-                if (fresh) append(nested, slot.element, 0);
-                if (!nested.empty())
-                    for (int j = 0; j < array.num; ++j)
-                        visit(nested, static_cast<uint8_t*>(array.data) + size_t(j) * slot.stride, remap);
-            } else {
-                Object* original;
-                std::memcpy(&original, value, sizeof original);
-                if (!original) continue;
-                Object* copy = remap(remap, original);
-                if (copy != original) std::memcpy(value, &copy, sizeof copy);
-            }
-        }
-    }
-};
-}  // namespace
-
-void World::instance_template_children(Object* instance, Object* model, const Class* child_class) {
-    if (!instance || !model) return;
-    std::unordered_map<Object*, Object*> instances;
-    for (Object* base = model; base && instances.emplace(base, instance).second; base = base->archetype) {}
-    // Only immutable descriptors cross calls. Drop all of them before
-    // touching a different world or a changed set of linked packages.
-    static thread_local TemplateSlots slots;
-    if (slots.owner != generation_ || slots.revision != lk_.binding_revision()) {
-        slots.layouts.clear();
-        slots.elements.clear();
-        slots.owner = generation_;
-        slots.revision = lk_.binding_revision();
-    }
-    auto visit = [&](Object* object, auto& remap) {
-        auto report = [&](auto&, Object* ref) -> Object* {
-            Object* copy = remap(remap, ref);
-            note_reference(object, copy);
-            return copy;
-        };
-        if (object->cls && object->props)
-            slots.visit(slots.layout(object->cls), object->props, report);
-    };
-    auto remap = [&](auto& self, Object* ref) -> Object* {
-        if (auto it = instances.find(ref); it != instances.end()) return it->second;
-        if (!ref || !ref->outer || !ref->cls || !ref->props || ref->kind != ObjKind::Object) return ref;
-        if (child_class && !ref->is_a(child_class)) return ref;
-        Object* outer = self(self, ref->outer);
-        if (outer == ref->outer) return ref;
-        Object* child = new_subobject(ref->cls, outer, ref);
-        instances.emplace(ref, child);
-        visit(child, self);
-        set_object(child, "ObjectArchetype", ref);
-        return child;
-    };
-    visit(instance, remap);
-    set_object(instance, "ObjectArchetype", model);
+// The same for a model whose class properties are known by offset.
+Object* World::new_subobject_at(Object* model, Object* owner, int32_t outer_at, int32_t owner_at) {
+    Object* object = vm_.new_object(model->cls, owner, model->name, model);
+    object->archetype = model;
+    vm_.note_lifetime(object);
+    if (outer_at >= 0) store_reference(object, outer_at, owner);
+    if (owner_at >= 0) store_reference(object, owner_at, owner);
+    return object;
 }
 
 ObjectSet World::level_unload_candidates(ObjectSet exports) const {
@@ -1293,6 +1194,56 @@ void World::detach_actor_components(Object* actor) {
     array_free(list);
 }
 
+bool events_slow = std::getenv("ME_EVENTS_SLOW") != nullptr;
+bool leave_slow = std::getenv("ME_LEAVE_SLOW") != nullptr;
+bool collect_slow = std::getenv("ME_COLLECT_SLOW") != nullptr;
+bool destroy_check = std::getenv("ME_CHECK_DESTROY") != nullptr;
+DestroyReads destroy_reads;
+
+// The slot of an actor stays, empty, in the list that it joined.
+void World::leave_routes(Object* a) {
+    // One made by script joined at the end, once, and may have changed its
+    // level since (Kismet::own_streamed_actor). It is mostly still in the
+    // list of the persistent level.
+    const auto made = [&](LevelRoute& route) {
+        for (size_t i = route.actors.size(); i--;) {
+            ++destroy_reads.slots;
+            if (route.actors[i] == a) { route.actors[i] = nullptr; return true; }
+        }
+        return false;
+    };
+    const auto whole = [&](LevelRoute& route) {
+        destroy_reads.slots += route.actors.size();
+        bool found = false;
+        for (Object*& entry : route.actors) if (entry == a) { entry = nullptr; found = true; }
+        return found;
+    };
+    bool found = false;
+    if (!leave_slow) {
+        const Object* persistent = world_info_ ? world_info_->outer : nullptr;
+        for (const Object* level : {a->id ? nullptr : persistent, static_cast<const Object*>(a->outer)})
+            for (auto& route : level_routes_)
+                if (!found && level && route.level == level) found = a->id ? whole(route) : made(route);
+    }
+    if (!found) for (auto& route : level_routes_) whole(route);
+    if (!destroy_check) return;
+    for (const auto& route : level_routes_)
+        if (std::find(route.actors.begin(), route.actors.end(), a) != route.actors.end())
+            throw std::logic_error("ME_CHECK_DESTROY: in the list of another level: " + a->path());
+}
+
+// Most of what is destroyed was made by script, and joined the list late.
+size_t World::actor_slot(const Object* a) const {
+    size_t at = actors_.size();
+    if (leave_slow) at = size_t(std::find(actors_.begin(), actors_.end(), a) - actors_.begin());
+    else {
+        while (at && actors_[at - 1] != a) --at;
+        at = at ? at - 1 : actors_.size();
+    }
+    destroy_reads.slots += leave_slow ? at : actors_.size() - at;
+    return at;
+}
+
 bool World::destroy(Object* a) {
     if (!a || !a->props) return false;
     if (!is_live(a)) return true;
@@ -1300,6 +1251,7 @@ bool World::destroy(Object* a) {
         return p && bool_get(p, a->props + p->offset);
     };
     if (flag(static_prop_) || flag(no_delete_prop_)) return false;
+    ++destroy_reads.actors;
     if (sphinx_) {
         sphinx_->destroy_actor(a);
         if (!sphinx_->active()) sphinx_.reset();
@@ -1345,12 +1297,12 @@ bool World::destroy(Object* a) {
         else ++it;
     }
     set_bool(a, "bDeleteMe", true);
+    if (!a->id) ended_.push_back(a);
     if (particle_life_) particle_life_->actor_destroyed(a);
-    for (auto& route : level_routes_)
-        for (Object*& entry : route.actors) if (entry == a) entry = nullptr;
+    leave_routes(a);
     clear_all_timers(a, nullptr);
     // actors_ never holds an object twice, so one slot leaves both lists.
-    const size_t at = size_t(std::find(actors_.begin(), actors_.end(), a) - actors_.begin());
+    const size_t at = actor_slot(a);
     if (at < actors_.size() && actor_classes_.size() == actors_.size())
         actor_classes_.erase(actor_classes_.begin() + std::ptrdiff_t(at));
     actor_class_slots_.clear();
@@ -1359,7 +1311,11 @@ bool World::destroy(Object* a) {
     if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
     note_tick_list(a, false);
     note_controller(a, false);
-    actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
+    if (leave_slow || at >= actors_.size() || actors_[at] != a)
+        actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
+    else actors_.erase(actors_.begin() + std::ptrdiff_t(at));
+    if (destroy_check && std::find(actors_.begin(), actors_.end(), a) != actors_.end())
+        throw std::logic_error("ME_CHECK_DESTROY: still an actor: " + a->path());
     return true;
 }
 
@@ -1423,7 +1379,7 @@ uint16_t World::tick_class_roles(const Class* cls) {
 }
 
 bool awake_slow = std::getenv("ME_AWAKE_SLOW") != nullptr;
-#ifndef __vita__
+#if ME_HOST_CHECKS
 namespace {
 // ME_CHECK_AWAKE=1: each tick tests every sleeping actor in full, at its place in the order.
 struct AwakeCheck {
@@ -1486,7 +1442,7 @@ void World::rouse(Object* actor) {
             tick_awake_[i / 64] |= uint64_t(1) << (i % 64);
             break;
         }
-#ifndef __vita__
+#if ME_HOST_CHECKS
     ++awake_check.woken;
 #endif
 }
@@ -1550,7 +1506,7 @@ void World::refresh_tick_list() {
                     break;
                 }
         }
-#ifndef __vita__
+#if ME_HOST_CHECKS
         awake_check.moves += tick_moves_.size();
 #endif
         tick_moves_.clear();
@@ -1561,7 +1517,7 @@ void World::refresh_tick_list() {
     tick_dirty_ = false;
     tick_moves_.clear();
     tick_holes_ = 0;
-#ifndef __vita__
+#if ME_HOST_CHECKS
     ++awake_check.rebuilds;
 #endif
     if (!filter_static_) return;
@@ -1577,7 +1533,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     perf::TickAllocScope tick_allocations;
     perf::Zone tick_zone(perf::kTick);
     ++frame_;
-#ifndef __vita__
+#if ME_HOST_CHECKS
     script_profile::Tick script_tick(frame_);
 #endif
     const bool was_paused = ui_.runtime().gameplay_paused();
@@ -1596,7 +1552,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     {
         perf::RootZone<perf::RootStreaming> root;
         perf::Zone z(perf::kStreaming);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         script_profile::Origin profile_origin(script_profile::Phase::Streaming);
 #endif
         if (!streaming_instance() || !streaming_instance()->sliced()) streaming_tick(frame_);
@@ -1608,7 +1564,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     {
         perf::RootZone<perf::RootKismet> root;
         perf::Zone z(perf::kKismet);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         script_profile::Origin profile_origin(script_profile::Phase::Kismet);
 #endif
         {
@@ -1626,7 +1582,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         player_dispatched = true;
         perf::RootZone<perf::RootPlayer> root;
         perf::Zone z(perf::kPlayer);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         script_profile::Origin profile_origin(script_profile::Phase::Player);
 #endif
         local_player_->tick(dt);
@@ -1663,7 +1619,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         if (filter_static_ && !tick_dirty_) {
             const size_t from = i;
             i = next_awake(from);
-#ifndef __vita__
+#if ME_HOST_CHECKS
             if (awake_check.on) awake_check.slots(*this, tick_list_, from, i);
 #endif
             if (i == tick_list_.size()) break;
@@ -1713,7 +1669,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty) {
-#ifndef __vita__
+#if ME_HOST_CHECKS
                 script_profile::Origin profile_origin(script_profile::Phase::Tick, this, a);
 #endif
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
@@ -1767,7 +1723,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         try {
             perf::RootZone<perf::RootState> root(roles & (TickPawn | TickTdAI));
             perf::Zone z(perf::kState);
-#ifndef __vita__
+#if ME_HOST_CHECKS
             script_profile::Origin profile_origin(script_profile::Phase::State, this, a);
 #endif
             vm_.process_state(a, dt);
@@ -1844,7 +1800,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     {
         perf::RootZone<perf::RootAnimTree> root;
         perf::Zone z(perf::kAnimTree);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         script_profile::Origin profile_origin(script_profile::Phase::AnimTree);
 #endif
         animtree_world_tick(*this, dt);
@@ -1855,7 +1811,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     if (local_player_ && vm_.me_state) {
         perf::RootZone<perf::RootPlayer> root;
         perf::Zone z(perf::kPlayer);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         script_profile::Origin profile_origin(script_profile::Phase::Player);
 #endif
         local_player_->update_camera(dt);
@@ -1933,7 +1889,7 @@ void World::update_timers(Object* actor, float dt) {
             while (calls-- > 0) {
                 ParmBuf parms(fn->props_size);
                 try {
-#ifndef __vita__
+#if ME_HOST_CHECKS
                     script_profile::Origin profile_origin(script_profile::Phase::Timer, this, actor, rate);
 #endif
                     vm_.call(obj, fn, parms.data, true);
@@ -2393,6 +2349,7 @@ void World::forget_unloaded_objects(const ObjectSet& removed) {
     // release_level had, so the same size is the same set.
     const bool released = std::exchange(released_, 0) == removed.size();
     if (sphinx_) sphinx_->forget_packages(removed);
+    if (template_copies_) template_copies_->forget();
     if (!released) {
         ui_.remove(removed);
         if (particle_life_) particle_life_->remove(removed);
@@ -2450,6 +2407,7 @@ void World::prune_level_objects(const ObjectSet& removed) {
     if (particle_life_) particle_life_->actor_moved(nullptr, actor_list_revision_);
     const auto leaves = [&](Object* a) { return removed.count(a) != 0; };
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(), leaves), actors_.end());
+    ended_.erase(std::remove_if(ended_.begin(), ended_.end(), leaves), ended_.end());
     if (controllers_revision_ + 1 == actor_list_revision_) {
         controllers_.erase(std::remove_if(controllers_.begin(), controllers_.end(), leaves), controllers_.end());
         controllers_revision_ = actor_list_revision_;

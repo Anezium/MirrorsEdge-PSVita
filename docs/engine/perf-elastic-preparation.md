@@ -2,7 +2,7 @@
 title: Prepare the next levels only in the room that a frame has left
 kind: perf
 scope: engine
-status: host-proven
+status: proposed
 commits: [2e448f31]
 files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, tools/me_console_stream.h, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp]
 games: [Mirror's Edge]
@@ -24,7 +24,7 @@ what the game thread still did after the streaming in the frames before.
 |---|---|
 | Of a hint | the room of this tick, nothing under 1 ms |
 | Of a hint, 1,200 ticks after its trigger appeared | the room, or 1 ms for all of them together |
-| Asked for by the game | the room, at least 1 ms, and 1 ms more for every 60 ticks of waiting |
+| Asked for by the game | the room, at least the time that the old rule gives, and 1 ms for every 60 ticks of waiting |
 | The world stands still for them | 18 ms |
 
 The clock is read before each object. The navigation of a level is one long step. It waits for a tick whose room is
@@ -51,14 +51,59 @@ How long before the request the levels are ready, in ticks, seed 1:
 At 1.5 the last three of the plaza are not prepared when the game asks for them. They arrive in the normal way, and the
 story still does not wait.
 
+### On the Vita it did not work
+Trial 9b, 23 December, window from the checkpoint `Office_AfterCS`. The game asks for the seven levels of `Escape_R1` at
+tick 1,687.
+
+| Arm | Launches | All seven prepared at | Shown at | After the request |
+|---|---|---|---|---|
+| This rule | 3 | not before the request | 2,400, 2,401, 2,400 | 24.6 s |
+| This rule, `awake_slow` | 3 | not before the request | 2,402 in each | 24.8 s |
+| This rule, `parse_slow` | 3 | not before the request | 2,402, 2,406, 2,402 | 24.7 to 24.9 s |
+| Old rule | 3 | about 460 | 1,984 in each | 10.8 s |
+
+In the ticks 0 to 470, where the old rule prepares these levels, 32 to 34 % of its frames are late, against 14 to 15 %
+with this rule. That is not a gain: this rule did not do the work there, it moved it behind the request.
+
+Two causes:
+- The end of the frame came from the process time and was compared with `steady_clock`, which is the date in our SDK. The
+  frame always seemed over. Only the floors were left, 1 ms per tick, also in ticks where the game thread waited 22 ms.
+  The host model has one clock, so it could not show this.
+- A window that starts at the checkpoint has 1,687 ticks before the request. The table above comes from Flight played from
+  its start. In the fight few ticks have room, and the rule then waits 1,200 ticks before it takes any.
+
+So the old rule is the default again. `stream_elastic.flag` on the Vita and `ME_STREAM_ELASTIC` for the host model turn this
+one on. It comes back when both causes are repaired and each level is ready in time from every checkpoint.
+
+### Repaired, on the host model
+The clock is [one clock](platform-one-clock.md) now, and a requested level gets the time of the old rule at once. The model
+runs on the figures of two launches of the Vita from the Office to the plaza (trial 9b). With the old rule it has the Office
+levels ready at tick 443; the Vita had 459 to 462. No tick is held in any run.
+
+| Start, last level shown | Speed 1, old -> new | 1.3 times slower | 1.5 times slower |
+|---|---|---|---|
+| `Office_AfterCS` | 1,951 -> 1,951 | 1,951 -> 1,972 | 2,003 -> 2,183 |
+| `Chase` | 1,905 -> 1,905 | 1,916 -> 1,916 | 1,916 -> 1,916 |
+| `Chase_SolarPanels` | 2,010 -> 2,011 | 2,145 -> 2,172 | 2,387 -> 2,384 |
+| `Avenue` | 2,603 -> 2,603 | 2,636 -> 2,636 | 2,658 -> 2,695 |
+| Ticks made late by the streaming alone, all four | 910 -> 128 | 2,909 -> 1,817 | 4,657 -> 2,909 |
+
+Seeds 2 and 3 give the same counts at speed 1. The weak place is the Office on a slow console.
+
+Tried and left out: a floor by the date of the first possible request (never better, up to 180 ticks later), the larger of the
+old time and the room (as many late ticks as the old rule), half the old time as a floor (late from `Avenue`).
+
+It becomes the default when the Vita shows every level no later than the old rule and fewer late frames, each beyond the
+spread of identical launches.
+
 ## Gain
 | Part | Host | Vita |
 | --- | --- | --- |
-| Late frames of the trial, 880 | does not apply | not measured, about 230 fewer computed |
+| Late frames of the trial, 880 | does not apply | not measured, about 230 fewer computed. Trial 9b says nothing about it, see above |
 
 190 of the 230 are in the preparation of `Escape_R1`, which would end about 400 ticks before its request.
 
 ## Limits and reuse
-`stream_fixed_budget.flag` on the Vita and `ME_STREAM_FIXED` for the host model bring back the old rule. The binding of
+The binding of
 the stories, the transfer of the names, the startup of the actors and the clear are single steps of up to 91 ms. They
 start when their turn comes, room or not.

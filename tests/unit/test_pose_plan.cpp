@@ -125,6 +125,90 @@ TEST(pose_plan_gives_a_bone_alone_the_bytes_of_the_whole_pose) {
     CHECK(!std::memcmp(whole.data(), alone.data(), kBones * sizeof(BoneXform)));
 }
 
+// 00CF8D40: the bones at the edge of a mask turn in the space of the body, so
+// the chest of an aiming guard does not swing with the hips of his run.
+TEST(pose_plan_mask_mixes_rotations_in_the_space_of_the_body) {
+    Rig rig;
+    PoseWork work;
+    std::vector<BoneXform> local(kBones), run, aim, both;
+    const auto body = [&](std::vector<BoneXform>& out) {
+        evaluate_pose(rig.plan, BoneSet::first(kBones), work, local.data());
+        compose_pose(rig.mesh, local, out);
+    };
+    const auto same = [](const Quat& a, const Quat& b) {
+        return std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w) > 1.f - 1e-5f;
+    };
+    const auto only = [&](int which) {
+        rig.plan.clear();
+        rig.plan.poses = 1;
+        rig.step(PosePlan::Do::Clip, 0, 1.f, rig.clip(which, .3f));
+    };
+    only(0);
+    body(run);
+    only(2);
+    body(aim);
+    // Bone 5 is the spine: everything below it, from the second clip.
+    BoneMask mask;
+    std::vector<bool> chest(kBones);
+    for (int b = 0; b < kBones; ++b) {
+        chest[size_t(b)] = b == 5 || (b && chest[size_t(rig.mesh.bones[size_t(b)].parent)]);
+        mask.weight.push_back(chest[size_t(b)] ? 1.f : 0.f);
+        (chest[size_t(b)] ? mask.all : mask.none).set(size_t(b));
+    }
+    rig.plan.clear();
+    rig.plan.poses = 3;
+    rig.step(PosePlan::Do::Clip, 1, 1.f, rig.clip(0, .3f));
+    rig.step(PosePlan::Do::Clip, 2, 1.f, rig.clip(2, .3f));
+    auto& mix = rig.step(PosePlan::Do::Mask, 0, 1.f);
+    mix.a = 1;
+    mix.b = 2;
+    mix.mask = &mask;
+    for (const float child2 : {1.f, .4f}) {
+        mix.child2 = child2;
+        mask.body.clear();
+        body(both);
+        CHECK(!same(both[5].rot, anim_rotation(run[5].rot, aim[5].rot, child2, true)));  // bForceLocalSpaceBlend
+        CHECK(mask.set_body({0, 2, 5}, rig.mesh));
+        CHECK(!mask.turned.has(0) && !mask.turned.has(2) && mask.turned.has(5));
+        body(both);
+        for (size_t b = 0; b < kBones; ++b) {
+            if (!chest[b]) CHECK(same(both[b].rot, run[b].rot));
+            else if (child2 == 1.f) CHECK(same(both[b].rot, aim[b].rot));
+        }
+        CHECK(same(both[5].rot, anim_rotation(run[5].rot, aim[5].rot, child2, true)));
+    }
+    // The place of the bone is still mixed against its parent.
+    evaluate_pose(rig.plan, BoneSet::first(kBones), work, local.data());
+    PoseSampler sampler{.3f, 1.f, true, true};
+    BoneXform from, to;
+    sampler.sample(rig.sequences[0].tracks[5], 5, from);
+    sampler.sample(rig.sequences[2].tracks[5], 5, to);
+    CHECK_NEAR(local[5].pos.x, from.pos.x + (to.pos.x - from.pos.x) * .4f, 1e-5);
+    // A list that lacks a parent, or a bone of another skeleton, is refused whole.
+    CHECK(!mask.set_body({0, 5}, rig.mesh) && mask.body.empty() && !mask.turned.any());
+    CHECK(!mask.set_body({0, 200}, rig.mesh) && mask.body.empty());
+}
+
+TEST(pose_plan_gives_a_bone_alone_the_same_bytes_in_the_space_of_the_body) {
+    Rig rig;
+    CHECK(rig.mask.set_body({0, 1, 2, 4, 9}, rig.mesh));
+    PoseWork whole_work, work;
+    std::vector<BoneXform> whole(kBones), alone(kBones);
+    for (auto& step : rig.plan.steps) {
+        if (step.what != PosePlan::Do::Mask) continue;
+        for (const float child2 : {1.f, .7f, 1e-6f, 0.f}) {
+            step.child2 = child2;
+            evaluate_pose(rig.plan, BoneSet::first(kBones), whole_work, whole.data());
+            for (size_t b = 0; b < kBones; ++b) {
+                BoneSet one;
+                one.set(b);
+                evaluate_pose(rig.plan, one, work, alone.data());
+                CHECK(!std::memcmp(&whole[b], &alone[b], sizeof alone[b]));
+            }
+        }
+    }
+}
+
 TEST(pose_plan_hides_only_the_branch_behind_the_node) {
     Rig rig;
     PoseWork work;

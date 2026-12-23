@@ -1,0 +1,51 @@
+---
+title: Save the profile without stopping the frame
+kind: perf
+scope: engine-in-game-file
+status: host-proven
+commits: [4cfcb79a]
+files: [src/core/me_save.cpp, src/core/me_save.h, src/core/card_writer.cpp, src/core/card_writer.h, src/core/thread_layout.cpp, src/core/thread_layout.h, src/core/me_hud.cpp, src/core/me_hud.h, src/vita/me_hud_gxm.cpp, src/vita/scene_app.cpp, src/vita/me_main.cpp, tests/unit/test_me_save_hud.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+At each new checkpoint of a chapter, the frame that reached it wrote the profile to the card. No trial could show it: an
+automatic run had no save folder.
+
+## Cause
+`scene_app.cpp` called `save_me_profile` on the game thread. For 144 bytes that is a file written and synced, the old one
+read, the backup written and synced, two removals, two renames, and a sync of the whole device. The time on the Vita is
+not measured. The frame record counts it in `hud`.
+
+## Change
+- `save_me_profile_later` checks the profile and makes the bytes in the frame of the checkpoint. A thread does the card
+  work (`CardWriter`, thread `amr_card`). It never reads the live profile.
+- One save is with the card and at most one waits. A newer one takes the place of the waiting one.
+- `take_me_profile_receipt` tells the game when a save has ended. The HUD shows its panel when the file is there, or
+  "SAVE FAILED" for four seconds. A failed checkpoint save was silent before.
+- Leaving the story or the tutorial waits up to five seconds for the card, and the next screen shows a failure.
+  `save_me_profile` (options, end of a chapter) and `load_me_profile` wait too, so an older save never lands on a newer one.
+- An automatic run saves too, in `route-save` under the data folder, never in the folder of the player.
+
+## Why it is safe
+The steps on the card and their order are the same as before. The backup is complete before the first file is removed, so
+at any moment one of the two loads. `sceIoSync` on `ux0:` stays: the sync of a file covers its bytes, and nothing we have
+proves that it covers the names after a rename.
+
+When the console goes to sleep by itself, `sceKernelPowerLock` holds it off during a save. A program cannot stop the sleep
+that the player asks for. The save goes on when the console wakes, and one that fails is tried once more.
+
+## Proof
+`tests/unit/test_me_save_hud.cpp`, with a fault or a stop injected before each of the 10 steps on the card:
+- `me_save_checkpoint_leaves_the_card_to_another_thread`: two more checkpoints while the card holds the first. No step on
+  the game thread, the last one wins, the backup is the one before, and a later change of the live profile is not in it.
+  Red with `ME_SAVE_INLINE=1`.
+- `me_save_menu_save_comes_after_the_one_of_the_checkpoint`.
+- `me_save_full_card_keeps_a_profile_and_tells_the_player`: the card refuses at each step.
+- `me_save_profile_loads_after_the_program_ends_at_any_step`: the process ends at each step, and the old profile loads.
+
+## Gain
+Host: not measured. Vita: not measured. The log has one line per save, `profile saved checkpoint= card_ms= thread=`.
+
+## Limits and reuse
+`save_inline.flag` brings back the save in the frame. The panel comes later than before by the time the card takes.
+On the Vita the pause menu still saves on the game thread, where nothing moves.

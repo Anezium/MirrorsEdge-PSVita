@@ -195,7 +195,8 @@ the order it follows:
 
 The narrow phase treats a cylinder as its axis-aligned box
 `(radius, radius, half height)` and a brush volume as its oriented
-`FBoxSphereBounds` box. `Actor.Trace` with `bTraceActors` and `TraceActors`
+`FBoxSphereBounds` box. In Mirror's Edge two cylinders touch as circles
+(`bodies_touch`). `Actor.Trace` with `bTraceActors` and `TraceActors`
 return the actor's `CollisionComponent` in `HitInfo.Component` only for
 components that exist; a level `BlockingVolume` is not an actor hit (its brush
 is world geometry).

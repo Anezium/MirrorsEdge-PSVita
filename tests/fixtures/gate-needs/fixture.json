@@ -63,6 +63,14 @@
     "vita-conditionals"
    ]
   },
+  "host check without its header": {
+   "append": {
+    "src/src/core/engine.cpp": "#if ME_HOST_CHECKS\n#endif\n"
+   },
+   "red": [
+    "host-checks-header"
+   ]
+  },
   "called but not needed": {
    "append": {
     "data/needs/states.tsv": "pc/000000a2\tFlyer.vf_008\tnot-needed\tempty-body\t\t\t\n"

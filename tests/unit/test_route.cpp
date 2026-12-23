@@ -177,6 +177,16 @@ TEST(route_visible_pawn_missing_from_display_fails_run) {
     CHECK_EQ(audit.checked, 3);
     CHECK_EQ(audit.hidden, 1);
     CHECK_EQ(audit.missing, 1);
+    report.missing_draws = 0;
+    CHECK(!report.failed(player));
+    for (int* count : {&report.hull_sinks, &report.hull_held}) {
+        *count = 0;
+        CHECK(!report.failed(player));
+        *count = 1;
+        CHECK(report.failed(player));
+        *count = -1;  // nobody watched
+        CHECK(!report.failed(player));
+    }
     std::fclose(out);
 }
 

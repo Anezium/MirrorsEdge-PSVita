@@ -2,10 +2,10 @@
 #pragma once
 #include <chrono>
 #include <cstdint>
+#include "engine_clock.h"
 namespace amr {
 inline uint64_t activation_clock() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+    return engine_clock_us();
 }
 // Scoped to a single startup retention pass. Mesh retention uses the same
 // encoder but never goes through the animation-tail operation.

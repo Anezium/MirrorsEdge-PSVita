@@ -1,17 +1,24 @@
+#include "automation/device_record.h"
 #include "automation/me_route.h"
 #include "me_census.h"
 #include "me_route_events.h"
 #include "me_host_audio.h"
 #include "me_host_display.h"
+#include "core/me_fade.h"
+#include "core/test_switch.h"
+#include "hull_watch.h"
 #include "me_route_heap.h"
 #include "me_route_draws.h"
 #include "me_route_aircraft.h"
 #include "me_route_limit.h"
 #include "me_route_cost.h"
+#include "me_route_work.h"
 #include "me_console_stream.h"
 #include "vita/frame_pipeline.h"
+#include "vita/frame_probe.h"
 #include "vita/scene_file.h"
 #include <fstream>
+#include <optional>
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
@@ -195,6 +202,43 @@ public:
     }
 };
 
+// ME_DEVICE_RECORD=file: the record of the console (automation/device_record.h) without its pixels. The quad is
+// what the renderer would be given: an intent, never a proof that a console drew it.
+class RouteDevice {
+    std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose};
+    DeviceRecord record;
+public:
+    RouteDevice(const std::string& chapter, const std::string& start) {
+        const char* path = std::getenv("ME_DEVICE_RECORD");
+        if (!path) return;
+        out.reset(std::fopen(path,"w"));
+        if (!out) throw std::runtime_error("cannot open the device record");
+        record.reserve(false);
+        record.open_scene(chapter,start);
+    }
+    ~RouteDevice() { flush(); }
+    AudioHeardRing* heard() { return record.heard(); }
+    void tick(Sp01VitaSession& game, int frame) {
+        if (!out) return;
+        auto& story = game.story();
+        const auto fade = me_screen_fade(story.scene.world);
+        const ScreenQuad quad{{fade.color[0],fade.color[1],fade.color[2],fade.amount}};
+        const uint32_t ms = uint32_t(int64_t(frame)*1000/30);
+        record.tick(&story.scene.world,story.streaming ? &story.streaming->state() : nullptr,story.active_checkpoint(),
+                    uint32_t(frame),ms,quad);
+        if (auto shown = record.shown(quad); shown.record) {
+            PlayerCameraPOV view;
+            std::string none;
+            if (game.player_view(view,none)) record.count_effects(shown,story.scene.world,view,960.f/544);
+            record.present(shown,ms,nullptr,0,0,0);
+        }
+        if (frame % 300 == 0) flush();
+    }
+    void flush() {
+        if (out) record.write([&](const std::string& line) { std::fprintf(out.get(),"%s\n",line.c_str()); });
+    }
+};
+
 // Keep independent sessions in one process for Continue, as the title screen does.
 static int run(const std::string& chapter, const char* root, const char* stage, const std::vector<route::Step>& steps,
                const std::string& table_path, const std::string& start, bool resume, int frames = 0) {
@@ -208,13 +252,22 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     RouteLimit limit(table_path);
     RouteTicks ticks(table_path);
     RouteCost cost(table_path);
+    RouteWork work(table_path);
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
+    RouteDevice device(chapter,start);
+    opt.heard = device.heard();
     opt.chapter = chapter;
     opt.root = root;
     opt.stage = stage;
     if (resume) opt.audio_checkpoint = start;
+    sound_inline = std::getenv("ME_SOUND_INLINE") != nullptr;
+    // ME_ROUTE_LATE_SOUNDS=N: the mix does not wait for a late sound, as on the console, and no read
+    // begins during every other N ticks. 0: the card always answers.
+    const char* late_sounds = std::getenv("ME_ROUTE_LATE_SOUNDS");
+    const int card_ticks = late_sounds ? std::atoi(late_sounds) : 0;
+    AudioRuntimeOptions::host_waits = !late_sounds;
     Sp01VitaSession game;
     std::string why;
     if (!game.boot(opt,why)) throw std::runtime_error(why);
@@ -226,6 +279,14 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     w.report_native_gaps([](const std::string& gap) { std::fprintf(stderr,"%s\n",gap.c_str()); });
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
     if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
+    // It allocates and it computes: not in a run that measures either.
+    std::optional<HullWatch> hulls;
+    if (!limit.enabled() && !cost.enabled() && !work.enabled() && !std::getenv("ME_ROUTE_HEAP"))
+        hulls.emplace(game.story().scene.collision);
+#ifdef AMR_TEST_SWITCHES
+    if (const char* fault = std::getenv("ME_TEST_SWITCH"); fault && !test_switch::set(fault))
+        throw std::runtime_error(std::string("no test switch ") + fault);
+#endif
     HostDisplay display;
     display.open(chapter, stage);
     MappedStreams streams(table_path);
@@ -236,11 +297,41 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     cost.prepare(w);
+    // The capture as the console does it, with the time of each part replaced by its cost.
+    const bool snapshot = cost.enabled() && std::getenv("ME_ROUTE_COST_SNAPSHOT");
+    SceneBindingPlan plan({});
+    size_t full_syncs = 0, forced_paths = 0;
+    static std::function<void()> next_part;
+    const auto capture_snapshot = [&](int frame) {
+        bool captured = false;
+        cost.capture([&](const std::function<void(int)>& enter) {
+            const auto* stream = &game.story().streaming->state();
+            enter(0);
+            const bool bound = plan.sync_bound(w,stream) != nullptr;
+            enter(-1);
+            FrameRecord record{};
+            int part = 2;
+            next_part = [&] { enter(part < 6 ? part++ : -1); };
+            capture_clock = [] { next_part(); return uint64_t(0); };
+            captured = game.capture_characters(why,&record);
+            capture_clock = perf::bench_now;
+            if (!bound) {
+                const auto waiting = w.linker().unsettled_paths();
+                enter(1);
+                plan.sync(w,stream);
+                enter(-1);
+                ++full_syncs;
+                forced_paths += waiting - w.linker().unsettled_paths();
+            }
+            plan.check(w,stream);
+        }, frame, game.story().active_checkpoint());
+        return captured;
+    };
     SkipButton skip;
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
     // The sounds that were not in memory when the game asked, and the bytes held.
-    auto* sounds = std::getenv("ME_ROUTE_SOUNDS") ? audio_instance(*game.runtime().vm) : nullptr;
+    auto* sounds = std::getenv("ME_ROUTE_SOUNDS") || late_sounds ? audio_instance(*game.runtime().vm) : nullptr;
     size_t cold = 0, most = 0;
     int line = -1, move = -1, health = 0;
     bool timed = false;
@@ -257,7 +348,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             census->observe(w,player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr,view.rotation);
         }
         streams.join();
-        if (display.enabled) display.frame(game);
+        if (display.enabled) {
+            if (display.frame(game) && snapshot) plan.replace(display.scene.bindings);
+        }
         else if (game.pending_zone_swap()) {
             int zone = game.target_zone_index();
             if (limit.enabled()) limit.sample(frame,game.active_zone_index(),game.story().active_checkpoint(),zone);
@@ -266,7 +359,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 !game.commit_zone_swap(zone,SceneBindingPlan(rows),why)) throw std::runtime_error(why);
         }
         if (frame && capture) {
-            if (!game.capture_characters(why)) throw std::runtime_error(why);
+            if (!(snapshot ? capture_snapshot(frame-1) : game.capture_characters(why))) throw std::runtime_error(why);
             draws.sample(game,frame);
             streams.skin(game.characters(),frame);
         }
@@ -279,6 +372,11 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         }
         aircraft.row(game,frame,game.story().active_checkpoint(),frame && capture);
         report.missing_draws = draws.missing_count();
+        if (hulls) {
+            report.hull_sinks = int(hulls->count().sinks);
+            report.hull_held = int(hulls->count().held);
+            hulls->frame = frame;
+        }
         heap.sample(w,frame,game.active_zone_index());
         auto v = observe(game,player.needs_film());
         const auto input = watch.drive(game, player, v);
@@ -301,8 +399,13 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         }
         if (player.done() || timed) break;
         cost.begin(frame);
+        if (card_ticks && frame%card_ticks == 0 && sounds && sounds->mixer().feed())
+            sounds->mixer().feed()->pause(frame/card_ticks%2 == 0);
+        work.begin(w);
         const bool ticked = game.tick_pad(pad);
+        if (ticked) work.end(w,frame,game.story().active_checkpoint(),display.enabled ? long(display.draws().size()) : -1);
         events.after(w,frame);
+        if (ticked) device.tick(game,frame);
         if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
         if (sounds) {
             most = std::max(most, sounds->mixer().encoded_bytes());
@@ -316,8 +419,17 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             throw std::runtime_error("tick stopped: " + why);
         }
     }
+    if (hulls) {
+        const auto& n = hulls->count();
+        std::fprintf(stderr,"hulls: %ld sweeps of pawns, %ld began inside with a way out, %ld held, %ld sank\n",
+                     n.sweeps,n.inside,n.held,n.sinks);
+        for (const auto& fault : hulls->faults()) std::fprintf(stderr,"hull %s\n",fault.c_str());
+    }
     if (sounds) std::fprintf(stderr,"sounds cold=%zu game_thread=%d held=%zu most=%zu errors=%d\n",cold,
         sounds->stats().game_thread_reads,sounds->mixer().stats().encoded_bytes,most,sounds->stats().errors);
+    if (late_sounds && sounds) sounds->flush_output();  // brings the counts of the mix
+    if (late_sounds && sounds) std::fprintf(stderr,"sounds late=%llu ms=%.0f worst_ms=%.0f\n",
+        static_cast<unsigned long long>(sounds->stats().late_voices),sounds->stats().late_frames/48.,sounds->stats().late_worst/48.);
     if (std::getenv("AMR_TRACE_ARRIVALS"))
         for (const auto& line : game.story().streaming->activation_report())
             if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload "))
@@ -327,6 +439,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             reason.second,cls.first.c_str(),reason.first.c_str());
     if (!player.failure.empty()) std::fprintf(stderr,"%s\n",player.failure.c_str());
     for (const auto& name : report.moved) std::fprintf(stderr,"moved %s\n",name.c_str());
+    if (snapshot) std::fprintf(stderr,"mover bindings: full syncs %llu, searched by path %llu, path entries forced %llu\n",
+        static_cast<unsigned long long>(full_syncs),static_cast<unsigned long long>(plan.questions()),static_cast<unsigned long long>(forced_paths));
     streams.join();
     if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
     draws.finish();

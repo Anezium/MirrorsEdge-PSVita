@@ -1,4 +1,5 @@
 #include "activation_bundle.h"
+#include "engine_clock.h"
 #include "package_load_context.h"
 #include "cache_hash.h"
 #include "lz_block.h"
@@ -19,8 +20,7 @@ namespace {
 std::mutex notes_mutex;
 std::vector<std::string> notes;
 constexpr size_t block_size=65536, window_size=256*1024, budget=32*1024*1024;
-uint64_t clock_us() { return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-    std::chrono::steady_clock::now().time_since_epoch()).count()); }
+uint64_t clock_us() { return engine_clock_us(); }
 std::string digest(const std::string& s) { Sha256 h; h.update(s.data(),s.size()); return sha256_hex(h.digest()); }
 bool safe(const std::string& s) { return !s.empty() && s.size()<256 && s.find_first_not_of(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")==std::string::npos; }

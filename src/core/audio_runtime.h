@@ -76,17 +76,17 @@ static_assert(sizeof(AudioContact) == 32);
 
 // Optional caller-owned SPSC. Install before playback and retain through
 // shutdown. Drop newest on overflow so unread records are never overwritten.
-class AudioContactRing {
+template<class Row> class AudioRowRing {
 public:
     static constexpr uint32_t capacity = 128;
-    bool pop(AudioContact& out) {
+    bool pop(Row& out) {
         const auto n = read_.load(std::memory_order_relaxed);
         if (n == write_.load(std::memory_order_acquire)) return false;
         out = rows_[n % capacity];
         read_.store(n + 1, std::memory_order_release);
         return true;
     }
-    void push(const AudioContact& row) {
+    void push(const Row& row) {
         const auto n = write_.load(std::memory_order_relaxed);
         if (n - read_.load(std::memory_order_acquire) == capacity) {
             dropped_.fetch_add(1, std::memory_order_relaxed);
@@ -99,9 +99,17 @@ public:
 
 private:
     static_assert(std::atomic<uint32_t>::is_always_lock_free);
-    AudioContact rows_[capacity];
+    Row rows_[capacity];
     std::atomic<uint32_t> read_{0}, write_{0}, dropped_{0};
 };
+class AudioContactRing : public AudioRowRing<AudioContact> {};
+
+// The first block of a voice that is not silent after every gain. A voice that nobody can hear has none.
+struct AudioHeard {
+    uint32_t instance;
+    float energy;  // RMS of the louder channel, PCM16 units, before summation
+};
+class AudioHeardRing : public AudioRowRing<AudioHeard> {};
 
 struct AudioPlan {
     std::vector<AudioLeaf> leaves;
@@ -263,6 +271,7 @@ public:
     bool playing(uint32_t instance) const;
     // Plays until somebody stops it.
     bool endless(uint32_t instance) const;
+    float seconds_left(uint32_t instance) const;  // of its longest voice, one pass of a loop
     void stop(uint32_t instance);
     void fade(uint32_t instance, float duration, float target_volume);
     void fade_in(uint32_t instance, float duration, float target_volume);
@@ -271,6 +280,7 @@ public:
 
     void set_listener(const Vec3& position, float yaw_radians, float pitch_radians, float roll_radians = 0);
     // Configure before playback. The caller owns the ring through shutdown.
+    void set_heard(AudioHeardRing* ring) { heard_ = ring; }
     void set_contacts(AudioContactRing* ring, uint64_t (*underruns)() = nullptr) {
         contacts_ = ring;
         underruns_ = underruns;
@@ -352,6 +362,7 @@ private:
         size_t vbuf_frames = 0;
         bool vorbis_eof = false;
         uint64_t frames_played = 0;
+        bool heard = false;
     };
     struct Instance {
         AudioMarker marker;
@@ -396,6 +407,7 @@ private:
     AudioRandom rng_;
     friend class AudioRuntime;
     AudioContactRing* contacts_ = nullptr;
+    AudioHeardRing* heard_ = nullptr;
     uint64_t (*underruns_)() = nullptr;
     void move_source(uint32_t instance, const Vec3& location);
     void modulate(uint32_t instance, int leaf, float gain, float pitch);
@@ -454,13 +466,15 @@ struct AudioRuntimeOptions {
 #ifdef __vita__
     bool wait_for_sound = false;
 #else
-    bool wait_for_sound = true;
+    inline static bool host_waits = true;  // false: a late sound starts late here too
+    bool wait_for_sound = host_waits;
 #endif
     // Host diagnostic: play this cue at this frame (empty = none).
     std::string test_cue;
     int test_frame = -1;
     bool test_request = false;  // host: activate the first SeqAct_PlaySound at test_frame
     bool capture = false;  // host: keep the mixed blocks for write_wav
+    AudioHeardRing* heard = nullptr;       // first audible block per leaf
     AudioContactRing* contacts = nullptr;  // first rendered block per leaf, including non-notify voices
     uint64_t (*underruns)() = nullptr;
     std::weak_ptr<AudioPrefetch> startup_reads;  // owned by the scenario caller
@@ -500,6 +514,16 @@ struct AudioRuntimeStats {
     int errors = 0;
 };
 
+// A/B control: the sound of a collected actor plays to its end and holds the actor. dead_sounds_stay.flag
+extern bool dead_sounds_stay;
+
+// Whose the component is that the PC makes for a sound with an actor.
+enum class SoundTie : uint8_t {
+    Unknown,  // not read in the PC game: the sound goes on and holds the actor
+    Part,     // the actor's: it goes with the actor
+    Loose,    // nobody's: the sound goes on without the actor
+};
+
 class AudioRuntime {
 public:
     AudioRuntime(Linker& lk, World& world, Vm& vm);
@@ -512,7 +536,7 @@ public:
 
     // Native surface.
     Object* actor_play_sound(Object* actor, Object* cue, const Vec3* location, bool use_location,
-                             bool* started);
+                             bool* started, SoundTie tie = SoundTie::Unknown);
     void play_ui_sound(Object* cue);
     // Listener-relative unless a Matinee actor supplies the source.
     uint32_t play_director_cue(Object* cue, float volume, float pitch, Object* source = nullptr,
@@ -549,8 +573,8 @@ public:
 
     void tick(float dt, bool paused = false);
     void remove_level(const ObjectSet& removed);
-    // Stops the sounds of these components that never end by themselves.
-    void stop_loops(const std::function<bool(Object*)>& component);
+    // The actors that these objects belong to are destroyed and collected.
+    void collect_dead(const std::function<bool(Object*)>& dead);
     // What a sound that plays uses. It goes on after its actor is destroyed.
     void visit_objects(const std::function<void(Object*)>& visit) const;
     void set_listener(const Vec3& position, float yaw, float pitch);
@@ -559,6 +583,8 @@ public:
     void set_voice_observer(std::function<void(const AudioMixer::Event&)> fn) {
         voice_observer_ = std::move(fn);
     }
+    // Game thread. The speech that became audible since the last call.
+    void take_heard(const std::function<void(const std::string& cue, const std::string& speaker, float energy)>& fn);
     using CaptionObserver = std::function<void(const AudioMixer&, const Kismet*)>;
     void invalidate_captions();
     void set_caption_observer(CaptionObserver fn) { caption_observer_ = std::move(fn); }
@@ -634,6 +660,7 @@ private:
         std::string sound_class;
         bool spatial = false;
         bool follow_owner = false;
+        SoundTie tie = SoundTie::Unknown;
         struct SpeedPath {
             int leaf;
             std::vector<AudioVelocity> nodes;
@@ -641,6 +668,9 @@ private:
         std::vector<SpeedPath> speed_paths;
         bool ambient = false;
     };
+    // Speech that nobody heard yet, for take_heard().
+    struct Speech { std::string cue, speaker; };
+    std::map<uint32_t, Speech> speech_;
     struct AmbientCycle {
         int node;
         double wait;
@@ -704,7 +734,8 @@ private:
     mutable std::map<std::string, AudioAsset> assets_;
     const AudioAsset* asset_by_key(const std::string& key) const;
     bool start_warm_plan(std::vector<AudioAsset> plan, bool priority);
-    bool warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority);
+    bool warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority,
+                   const std::vector<std::string>& spare = {});
     std::set<std::string> loaded_assets_;
     std::vector<std::string> cold_reads_;
     std::vector<std::string> trace_lines_;
@@ -742,7 +773,7 @@ void audio_remove_level(const World& world, const ObjectSet& removed);
 size_t audio_release_waves(const World& world, const std::unordered_set<std::string>& left);
 bool audio_output_rests(const World& world);  // a release would not wait for the mix
 void audio_visit_objects(const World& world, const std::function<void(Object*)>& visit);
-void audio_stop_loops(const World& world, const std::function<bool(Object*)>& component);
+void audio_collect_dead(const World& world, const std::function<bool(Object*)>& dead);
 void audio_forget_native_objects(const ObjectSet& removed);
 void audio_poll_kismet();                           // natives_audio.cpp
 AudioRuntime* audio_instance();

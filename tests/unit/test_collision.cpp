@@ -10,6 +10,7 @@
 
 #include "core/collision_instanced.h"
 #include "hull_reference.h"
+#include "../../tools/hull_watch.h"
 #include <random>
 #include "pkg_builder.h"
 
@@ -19,6 +20,7 @@
 #include "core/me_placement.h"
 #include "core/me_runtime.h"
 #include "core/mesh.h"
+#include "core/test_switch.h"
 #include "core/world.h"
 #include "temp_dir.h"
 #include "test.h"
@@ -564,6 +566,7 @@ struct HullLevel {
     amrtest::TempDir dir{"amr-hull-sweep-XXXXXX"};
     Linker linker;
     CollisionGeometry level;
+    std::unique_ptr<CollisionGeometry> spare;  // a second copy, for a world of levels
     std::vector<hull_reference::Hull> hulls;
     Meshes shapes;
     std::vector<Object*> actors;
@@ -632,6 +635,8 @@ struct HullLevel {
         const std::vector<std::string> sources{package->name()};
         CHECK(flat.save_level_instanced(path, linker, key, sources, &error, &cook));
         CHECK(level.load_level_cooked(path, linker, key, sources, &error, 3));
+        spare = std::make_unique<CollisionGeometry>();
+        CHECK(spare->load_level_cooked(path, linker, key, sources, &error, 3));
     }
     SweepHit sweep(size_t hull, Vec3 from, Vec3 move, Vec3 extent) const {
         from.x += hull * 1024.f;
@@ -804,6 +809,59 @@ TEST(collision_box_walks_out_of_a_hull_it_starts_in) {
     CHECK_EQ(held, 0);
 }
 
+// Every run of the host asks this of each sweep of a pawn (tools/hull_watch.h). The same walks, through the watch: it has
+// nothing to say, until each triangle decides alone who may leave. It must also find a box that goes into a hull.
+TEST(collision_hull_watch_finds_a_player_who_is_held) {
+    namespace hr = hull_reference;
+    std::array<Vec3, 8> p;
+    for (int k = 0; k < 8; ++k) p[k] = {k & 1 ? 39.4f : -39.4f, k & 2 ? 63.f : -63.f, k & 4 ? 143.25f : -143.25f};
+    HullLevel scene({p});
+    LevelCollisionWorld world;
+    CHECK(world.adopt("Hull", std::move(scene.spare)));
+    const auto walk = [&](HullWatch& watch) {
+        for (float deep = .5f; deep < 45; deep += 1.7f)
+            for (int turn = -20; turn <= 20; turn += 2) {
+                const float yaw = turn * .017453f;
+                Vec3 at{-69.4f + deep, -.6f, -107.f};
+                for (watch.frame = 0; watch.frame < 30; ++watch.frame) {
+                    const Vec3 move{10.76f * std::sin(yaw), -10.76f * std::cos(yaw), 0.f};
+                    const Vec3 to{at.x + move.x, at.y + move.y, at.z};
+                    CHECK(collision_world() == &watch);
+                    SweepHit hit;
+                    if (collision_world()->sweep_cylinder(at, to, 30, 90, &hit, &move)) break;
+                    at = to;
+                }
+            }
+    };
+    auto* before = collision_world();
+    {
+        HullWatch watch(world);
+        walk(watch);
+        std::printf("  %ld sweeps, %ld began inside with a way out, %ld held, %ld sank\n", watch.count().sweeps,
+                    watch.count().inside, watch.count().held, watch.count().sinks);
+        CHECK(watch.count().inside > 2000);
+        CHECK_EQ(watch.count().held + watch.count().sinks, 0);
+        CHECK(watch.faults().empty());
+    }
+    CHECK(collision_world() == &world);
+    {
+        CHECK(!test_switch::set("no such switch"));
+        CHECK(test_switch::set("exit_per_triangle"));
+        HullWatch watch(world);
+        walk(watch);
+        test_switch::exit_per_triangle = false;
+        std::printf("  each triangle alone: %ld held of %ld\n", watch.count().held, watch.count().inside);
+        CHECK(watch.count().held > 0);
+        CHECK(!watch.faults().empty() && watch.faults()[0].rfind("held ", 0) == 0);
+    }
+    set_collision_world(before);
+    // The box stands beside the hull and ends 20 units in it. The PC stops it at the side.
+    const auto sunk = hr::judge(scene.hulls, {-80, 0, 0}, {30, 0, 0}, {30, 30, 90}, 1.f, false);
+    CHECK(sunk.sinks && !sunk.held);
+    const auto stopped = hr::judge(scene.hulls, {-80, 0, 0}, {30, 0, 0}, {30, 30, 90}, (80 - 39.4f - 30) / 30, true);
+    CHECK(!stopped.sinks && !stopped.held);
+}
+
 // Sweeps recorded while the automatic player crosses a level, kept outside the repository: NAME.geo holds the hulls in
 // world space, NAME.rec one row per sweep and hull. ME_SWEEP_RECORDINGS is a list of NAMEs separated by colons.
 // Against the reference of the PC function, no move may end deeper in a hull than it began, and a box that starts deep in
@@ -819,23 +877,6 @@ TEST(collision_recorded_sweeps_neither_sink_nor_hold) {
     };
     static_assert(sizeof(Row) == 72);
     const auto v = HullLevel::v;
-    // How deep the box sits in the hull: the shortest way out over all axes, 0 when they are apart.
-    const auto depth = [](const hr::Hull& hull, hr::V at, hr::V half) {
-        float least = 1e30f;
-        const auto axis = [&](hr::V n) {
-            const float size = hr::dot(n, n);
-            if (size < 1e-4f) return;
-            const float reach = std::fabs(n.x) * half.x + std::fabs(n.y) * half.y + std::fabs(n.z) * half.z;
-            float low = 1e30f, high = -1e30f;
-            for (const auto& p : hull.points) { const float d = hr::dot(p - at, n); low = std::min(low, d); high = std::max(high, d); }
-            least = std::min(least, std::min(reach - low, high + reach) / std::sqrt(size));
-        };
-        const hr::V axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-        for (const auto& a : axes) axis(a);
-        for (const auto& n : hull.faces) axis(n);
-        for (const auto& e : hull.edges) for (const auto& a : axes) axis(hr::cross(a, e));
-        return std::max(least, 0.f);
-    };
     std::stringstream names(list);
     for (std::string base; std::getline(names, base, ':');) {
         // An element is a closed surface. Its triangles follow each other.
@@ -855,28 +896,15 @@ TEST(collision_recorded_sweeps_neither_sink_nor_hold) {
             int open = 0;
             hr::Hull hull;
             for (const auto& t : mesh) {
-                for (const auto& p : t) hull.points.push_back(v(p));
-                const auto n = hr::unit(hr::cross(v(t[1]) - v(t[0]), v(t[2]) - v(t[0])));
-                if (hr::dot(n, n) > .5f) hull.faces.push_back(n);
+                hr::add_triangle(hull, {v(t[0]), v(t[1]), v(t[2])});
                 for (int k = 0; k < 3; ++k) {
                     std::array<float, 3> a{t[k].x, t[k].y, t[k].z};
                     std::array<float, 3> b{t[(k + 1) % 3].x, t[(k + 1) % 3].y, t[(k + 1) % 3].z};
-                    hull.edges.push_back(hr::unit(v(t[(k + 1) % 3]) - v(t[k])));
                     if (b < a) std::swap(a, b);
                     open += ++edges[{a, b}] & 1 ? 1 : -1;
                 }
                 if (open) continue;
-                // A bent brush is no hull. The PC cuts it into pieces that the recording does not hold.
-                bool bent = false;
-                for (size_t f = 0; f < hull.faces.size() && !bent; ++f) {
-                    float low = 0, high = 0;
-                    for (const auto& p : hull.points) {
-                        const float d = hr::dot(hull.faces[f], p - hull.points[f * 3]);
-                        low = std::min(low, d);
-                        high = std::max(high, d);
-                    }
-                    bent = std::min(-low, high) > .25f;
-                }
+                const bool bent = hr::bent(hull);
                 if (!bent) shape.hulls.push_back(hull);
                 else shape.hulls.clear();
                 hull = {};
@@ -894,30 +922,15 @@ TEST(collision_recorded_sweeps_neither_sink_nor_hold) {
             const auto& shape = shapes[row.shape];
             const auto from = v(row.start), along = v(row.dir), half = v(row.extent);
             ++rows;
-            float pc_time = 1.f;
-            bool inside = false;
-            for (const auto& hull : shape.hulls) {
-                const auto pc = hr::line_check(hull, from, from + along, half);
-                if (pc.kind != hr::Hit::Miss) pc_time = std::min(pc_time, pc.time);
-                inside |= pc.kind == hr::Hit::Miss && pc.enter < 0.f && pc.leave > 0.f && pc.enter > -1e30f &&
-                          depth(hull, from, half) > .2f;
-            }
             const auto hit = scene.sweep_world(row.shape, row.start, row.dir, row.extent, row.min_z, row.cull, row.motion);
-            const float time = hit.hit ? hit.time : 1.f;
-            bool sinks = false;
-            for (const auto& hull : shape.hulls) {
-                const float after = depth(hull, from + along * time, half);
-                if (after < .1f) continue;
-                sinks |= after > depth(hull, from, half) + .02f && after > depth(hull, from + along * pc_time, half) + .02f;
-            }
-            const bool holds = inside && pc_time == 1.f && hit.hit;
-            deep += inside && pc_time == 1.f;
-            sunk += sinks;
-            held += holds;
-            if ((sinks || holds) && shown++ < 8)
-                std::printf("  %s frame %d line %d %s at %.2f %.2f %.2f move %.3f %.3f %.3f time %.4f pc %.4f\n", sinks ? "sinks" : "held",
+            const auto verdict = hr::judge(shape.hulls, from, along, half, hit.hit ? hit.time : 1.f, hit.hit);
+            deep += verdict.way_out;
+            sunk += verdict.sinks;
+            held += verdict.held;
+            if ((verdict.sinks || verdict.held) && shown++ < 8)
+                std::printf("  %s frame %d line %d %s at %.2f %.2f %.2f move %.3f %.3f %.3f time %.4f\n", verdict.sinks ? "sinks" : "held",
                             row.frame, row.line, shape.name.c_str(), row.start.x, row.start.y, row.start.z,
-                            row.motion.x, row.motion.y, row.motion.z, time, pc_time);
+                            row.motion.x, row.motion.y, row.motion.z, hit.hit ? hit.time : 1.f);
         }
         std::printf("  %s: %d sweeps, %d end deeper than on the PC, %d of %d ways out closed\n",
                     base.substr(base.rfind('/') + 1).c_str(), rows, sunk, held, deep);

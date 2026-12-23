@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "host_checks.h"
 #include "pose_plan.h"
 
 namespace amr {
@@ -28,7 +29,7 @@ public:
     // settle() for the game thread.
     void finish() { run(render_work_); }
     void settle() override { run(game_work_); }
-#ifndef __vita__
+#if ME_HOST_CHECKS
     // ME_CHECK_DRAWN_POSES=1: the pose the game thread would have made, compared bone by bone.
     struct Check {
         ~Check();
@@ -47,7 +48,7 @@ private:
         PosePlan plan;  // its memory stays for the next picture
         std::vector<BoneXform>* out = nullptr;
         std::atomic<bool> taken{false};
-#ifndef __vita__
+#if ME_HOST_CHECKS
         std::vector<BoneXform> expected;
 #endif
     };

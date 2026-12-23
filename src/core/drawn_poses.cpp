@@ -1,18 +1,15 @@
 #include "drawn_poses.h"
+#include "host_checks.h"
+#include "native_thread.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef __vita__
-#include <psp2/kernel/threadmgr.h>
-#else
-#include <thread>
-#endif
 
 namespace amr {
 
 bool drawn_poses_slow = std::getenv("ME_DRAWN_POSES_SLOW") != nullptr;
-#ifndef __vita__
+#if ME_HOST_CHECKS
 DrawnPoses::Check DrawnPoses::check;
 DrawnPoses::Check::~Check() {
     if (on) std::printf("ME_CHECK_DRAWN_POSES poses=%llu bones=%llu wrong=%llu on_game_thread=%llu\n",
@@ -32,7 +29,7 @@ void DrawnPoses::add(const PosePlan& plan, std::vector<BoneXform>& out) {
     job.out = &out;
     out.resize(plan.mesh->bones.size());
     job.taken.store(false, std::memory_order_release);
-#ifndef __vita__
+#if ME_HOST_CHECKS
     if (check.on) {
         game_work_.local.resize(out.size());
         evaluate_pose(plan, BoneSet::first(out.size()), game_work_.pose, game_work_.local.data());
@@ -50,7 +47,7 @@ void DrawnPoses::run(Work& work) {
         work.local.resize(mesh.bones.size());
         evaluate_pose(job.plan, BoneSet::first(work.local.size()), work.pose, work.local.data());
         compose_pose(mesh, work.local, *job.out);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         if (check.on) {
             ++check.poses;
             check.bones += job.out->size();
@@ -63,11 +60,7 @@ void DrawnPoses::run(Work& work) {
     }
     // The other thread is inside its last pose, a fraction of a millisecond.
     while (done_.load(std::memory_order_acquire) != count_) {
-#ifdef __vita__
-        sceKernelDelayThread(20);
-#else
-        std::this_thread::yield();
-#endif
+        short_wait();
     }
 }
 

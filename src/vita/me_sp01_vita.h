@@ -1,4 +1,5 @@
 #pragma once
+#include "core/perf.h"
 
 #include <array>
 #include <atomic>
@@ -26,6 +27,8 @@ namespace amr::vita {
 inline constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
 
 struct FrameRecord;
+// The clock between the parts of Sp01VitaCharacters::capture. tools/me_auto_player counts instead.
+inline uint64_t (*capture_clock)() = perf::bench_now;
 class FramePipeline;
 
 // Immutable inputs for one render dispatch. With `bones`, the lanes skin the
@@ -75,6 +78,8 @@ struct Sp01VitaOptions {
     bool continue_to_next = false;
     // A preload hint only. resume_checkpoint still validates and restores the save.
     std::string audio_checkpoint;
+    // Where the mixer says which voices can be heard, for a record. It must outlive the session.
+    AudioHeardRing* heard = nullptr;
 };
 
 enum class Sp01RenderZone { Zone0, Zone2 };
@@ -430,6 +435,7 @@ public:
     // resolve them again. The const form checks a copy.
     bool commit_zone_swap(int zone, SceneBindingPlan& plan, std::string& error);
     bool commit_zone_swap(int zone, const SceneBindingPlan& plan, std::string& error);
+    std::string chapter_id() const { return chapter_ ? chapter_->id : "SP01a"; }
     bool chapter_transition_pending() const;
     // True from the first request to retire Pt1, before the blocking
     // package teardown. pending_zone_swap waits for all the Pt2 arrivals.
@@ -445,6 +451,7 @@ public:
     }
     bool commit_zone_swap(Sp01RenderZone zone, const SceneBindingPlan& plan, std::string& error);
     struct SwapTiming {
+        double sync_ms = 0, weapons_ms = 0, sounds_ms = 0;  // parts of a commit that keeps the audio bank
         double files_ms = 0, validate_ms = 0, shutdown_ms = 0, init_ms = 0, register_ms = 0, bind_ms = 0;
     };
     const SwapTiming& swap_timing() const { return swap_timing_; }

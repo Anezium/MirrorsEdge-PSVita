@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -28,8 +29,14 @@ class ConsoleStream {
     int since_ = 0;
     static constexpr int kGroup = 25;            // STEP of the figures
     static constexpr float kUncounted = 3000.f;  // microseconds
-    // The rule before the room of the running tick was known.
-    const bool fixed_ = std::getenv("ME_STREAM_FIXED") != nullptr;
+    // ME_STREAM_SPENT names a file: tick, room of the tick, time of the streaming, 1 for a tick that was slow anyway.
+    std::FILE* spent_ = std::getenv("ME_STREAM_SPENT") ? std::fopen(std::getenv("ME_STREAM_SPENT"), "w") : nullptr;
+    float room_ = 0;
+    double before_ = 0;
+    bool slow_ = false;
+    const bool flat_ = std::getenv("ME_STREAM_WAIT_FLAT") != nullptr;
+    // The rule of the game. With ME_STREAM_ELASTIC, the room of the running tick.
+    const bool fixed_ = std::getenv("ME_STREAM_ELASTIC") == nullptr;
 
 public:
     explicit ConsoleStream(const char* path) {
@@ -73,22 +80,30 @@ public:
             left = (after == free_.begin() ? after : std::prev(after))->second;
             place = tick;
         }
-        if (!fixed_) {
-            // The table holds means, floors included. Give the share of the slow
-            // ticks no room at all, and the others what is left of the mean after
-            // the snapshot, which the table does not count.
-            const int slow = int(std::ceil(left.late * float(kGroup)));
-            float room = float(left.us);
-            if (slow < kGroup) room = (room - 1000.f * left.late) / (1.f - left.late) - kUncounted;
-            const bool full = left.us >= 18000;
-            const bool none = !full && place % kGroup < slow;
-            stream.set_tick_end(uint64_t(model_->now_us + (full ? 18000 : none ? 0.f : std::max(0.f, room))));
-            return;
-        }
         // The frame's own rule, fed with the time that the console had left.
         vita::ArrivalBudget budget;
         budget.sample(30333 - std::min(30333u, left.us), 0);
+        // The table holds means, floors included. Give the share of the slow
+        // ticks no room at all, and the others what is left of the mean after
+        // the snapshot, which the table does not count.
+        const int slow = int(std::ceil(left.late * float(kGroup)));
+        float room = float(left.us);
+        if (slow < kGroup) room = (room - 1000.f * left.late) / (1.f - left.late) - kUncounted;
+        const bool full = left.us >= 18000;
+        const bool none = !full && place % kGroup < slow;
+        room = full ? 18000.f : none ? 0.f : std::max(0.f, room);
+        if (spent_) {
+            if (frame) std::fprintf(spent_, "%d %.0f %.0f %d\n", frame - 1, room_, model_->now_us - before_, int(slow_));
+            room_ = room;
+            before_ = model_->now_us;
+            slow_ = none;
+        }
+        if (!fixed_) {
+            stream.set_tick_end(uint64_t(model_->now_us + room), budget.target_us);
+            return;
+        }
         stream.set_slice_time(budget.target_us);
+        stream.set_wait_rise(flat_ ? 0 : Streaming::kWaitMostUs);
     }
 };
 

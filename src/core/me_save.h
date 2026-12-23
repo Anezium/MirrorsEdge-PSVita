@@ -85,6 +85,27 @@ bool ensure_me_save_dir(const std::string& dir, std::string& error);
 bool save_me_profile(const std::string& dir, const MeProfile& profile, std::string& error);
 bool load_me_profile(const std::string& dir, MeProfile& out, std::string& error);
 
+// The same save for a frame of play. The bytes are made now, a thread does the card work, and
+// the receipt comes when the file is there or when it failed. A save that still waits is replaced
+// by a newer one. save_me_profile and load_me_profile first let the card finish.
+struct MeProfileReceipt {
+    bool ok = false;
+    std::string checkpoint, error;
+    unsigned card_us = 0, tries = 0;
+    unsigned replaced = 0;  // older saves that this one took the place of
+};
+std::string describe(const MeProfileReceipt& receipt);  // for the log
+constexpr unsigned kMeSaveLimitMs = 5000;
+inline bool me_save_inline = false;  // write in the frame, as before
+void save_me_profile_later(const std::string& dir, const MeProfile& profile);
+bool take_me_profile_receipt(MeProfileReceipt& out);
+// False when the card needs longer than the limit.
+bool finish_me_profile_saves(unsigned limit_ms);
+#ifndef __vita__
+// Called before each step on the card. False fails the step. A test can also end the process.
+extern bool (*me_save_step)(const char* step);
+#endif
+
 // std::string* convenience overloads matching the codebase's usual error-out
 // style. nullptr discards the diagnostic.
 inline bool ensure_me_save_dir(const std::string& dir, std::string* error) {

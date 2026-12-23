@@ -39,9 +39,13 @@ folder per run, named after its route, `<route>~2` for a second pass:
 
 | File | From |
 | --- | --- |
-| `boot.log`, `flight.tsv` | the data folder of the console, after the run |
-| `frames.bin` | the file that `boot.log` names after `frame probe:` |
+| `boot.log`, `flight.tsv`, `frames.bin` | `accept.py CONFIG RUNS --collect ROUTE`, after each run |
 | `film.mkv` | the film of the screen, from before the loading screen; `film.json` is made of it |
+
+Never read the console by hand while the game plays or closes: "Flight window complete" is not the end, and reads in
+those seconds once left the console frozen. Start `--collect` when the game has left the screen. A program that writes
+`flight.done` as its last file is then asked for the size of that file alone, and read 15 seconds after it. Any other
+program is read after 4 minutes. The `collect` of the quick trial holds the same rule and knows the time of the end.
 
 `accept.py CONFIG RUNS --read-card` first asks the console what it holds. The gate then refuses a log or a card of
 another release, a route file that the release does not hold, a run that did not finish and a place that was not

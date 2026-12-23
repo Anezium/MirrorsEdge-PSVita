@@ -1,5 +1,6 @@
 #include "me_route_limit.h"
 #include "core/me_campaign.h"
+#include "core/work_counts.h"
 #include <algorithm>
 #include <cstdint>
 #include <charconv>
@@ -73,6 +74,7 @@ void row(int frame, int zone, int next, const char* phase, const char* checkpoin
 
 #if defined(__APPLE__) || defined(__GLIBC__)
 void* allocate(size_t n, size_t align = 0) {
+    AMR_COUNT_WORK(++n->allocations);
     void* p = nullptr;
     if (n == 0) n = 1;
     if (!align) p = std::malloc(n);

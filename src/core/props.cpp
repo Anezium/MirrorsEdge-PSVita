@@ -8,6 +8,7 @@
 // storage in dst is released first, and dst == src is a no-op.
 #include "props.h"
 #include "departures.h"
+#include "host_checks.h"
 
 #include <algorithm>
 #include <atomic>
@@ -415,12 +416,12 @@ struct CopyPlan {
     }
 };
 
-#ifdef __vita__
-static bool by_property() { return copy_slow; }
-#else
+#if ME_HOST_CHECKS
 // ME_CHECK_COPY=1 repeats each planned copy property by property.
 static thread_local bool checking_copy = false;
 static bool by_property() { return copy_slow || checking_copy; }
+#else
+static bool by_property() { return copy_slow; }
 #endif
 
 CopySlot::~CopySlot() { delete plan.load(std::memory_order_relaxed); }
@@ -640,7 +641,7 @@ bool prop_identical_elem(const Property* p, const uint8_t* a, const uint8_t* b) 
     return identical_elem(p, a, b);
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 static void check_copy(const Struct* s, const uint8_t* dst, const uint8_t* src);
 #endif
 
@@ -661,7 +662,7 @@ void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src) {
         const uintptr_t a = reinterpret_cast<uintptr_t>(dst), b = reinterpret_cast<uintptr_t>(src);
         if ((a < b ? b - a : a - b) >= size_t(s->props_size)) {
             run_plan(*copy_plan(s), dst, src);
-#ifndef __vita__
+#if ME_HOST_CHECKS
             static const bool check = std::getenv("ME_CHECK_COPY") != nullptr;
             if (check) check_copy(s, dst, src);
 #endif
@@ -683,7 +684,7 @@ void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src) {
     }
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 static void check_copy(const Struct* s, const uint8_t* dst, const uint8_t* src) {
     struct Audit {
         std::atomic<unsigned long long> copies{0};

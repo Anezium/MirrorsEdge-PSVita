@@ -31,6 +31,11 @@ struct BoneSet {
     void clear(size_t b) { bits[b / 64] &= ~(uint64_t(1) << (b % 64)); }
     bool has(size_t b) const { return (bits[b / 64] >> (b % 64)) & 1; }
     bool any() const { return (bits[0] | bits[1] | bits[2] | bits[3]) != 0; }
+    size_t count() const {
+        size_t n = 0;
+        for (const uint64_t word : bits) n += size_t(__builtin_popcountll(word));
+        return n;
+    }
     void add(const BoneSet& other) {
         for (size_t i = 0; i < bits.size(); ++i) bits[i] |= other.bits[i];
     }
@@ -75,6 +80,7 @@ struct PoseAcc {
     // Root motion of the leaves that extract it, weighted; UAnimNodeBlendBase
     // normalises over those children only.
     Vec3 root_delta{0, 0, 0};
+    float root_yaw = 0.0f;
     float root_weight = 0.0f;
 
     void reset(size_t bones) {
@@ -84,13 +90,15 @@ struct PoseAcc {
         weight.assign(bones, 0.0f);
         leaves.clear();
         root_delta = Vec3{0, 0, 0};
+        root_yaw = 0.0f;
         root_weight = 0.0f;
     }
-    void add_root(const Vec3& delta, float w) {
+    void add_root(const Vec3& delta, float yaw, float w) {
         if (w <= 0.0f) return;
         root_delta.x += delta.x * w;
         root_delta.y += delta.y * w;
         root_delta.z += delta.z * w;
+        root_yaw += yaw * w;
         root_weight += w;
     }
     void add_bone(size_t b, const Vec3& p, const Quat& q, float w) {
@@ -164,7 +172,7 @@ struct ClipPose {
     const SkelMesh* reference = nullptr;  // the bind pose, of the head for some policemen
     float time = 0.f, length = 0.f;
     bool looping = false;
-    bool still = false;       // the rotation of the root has already moved the actor
+    bool still = false;       // the root keeps its first rotation: it is discarded, or turns the actor
     uint8_t options[3]{};     // RootBoneOption
     Quat mesh_to_comp, comp_to_mesh;
 
@@ -197,11 +205,23 @@ struct AimPose {
 
 // Child2PerBoneWeight, and the bones where it is exactly 0 or 1.
 struct BoneMask {
+    static constexpr size_t max_body = 32;
+    struct BodyBone { uint16_t bone; int16_t parent; };  // parent: index in the same list
     std::vector<float> weight;
     BoneSet none, all;
+    // LocalToCompReqBones of the PC: the bones around the edge of the mask and
+    // their ancestors, parents first. Their rotation is mixed in the space of
+    // the component. Empty when the node mixes every bone against its parent.
+    std::vector<BodyBone> body;
+    BoneSet turned;  // of these, the ones where it makes a difference
+    // False if the list does not fit the skeleton: it then stays empty.
+    bool set_body(const std::vector<uint8_t>& bones, const SkelMesh& mesh);
 };
 BoneXform mask_bone(const PoseAcc& a, const PoseAcc& b, size_t bone, const BoneXform& reference, float child2,
                     const std::vector<float>& weight, bool pc);
+// UAnimNodeBlendPerBone::GetBoneAtoms 00CF8D40: adds the mix of two poses.
+void mask_pose(const PoseAcc& a, const PoseAcc& b, const SkelMesh& reference, const BoneMask& mask, float child2,
+               const BoneSet& wanted, float weight, PoseAcc& into);
 
 // SwingControl and RootControl of AT_C1P, both on the first bone.
 struct SwingPose {
@@ -219,6 +239,8 @@ struct BoneTurn {
     void apply(BoneXform& bone) const;
 };
 
+// A plan can wait while a level leaves. animtree_remove_level reads it before that only if it points at
+// something that goes: a new pointer here has to be known to `names_departing` there.
 struct PosePlan {
     enum class Do : uint8_t { Clip, Mask, Aim, Hide, Bind };
     struct Step {

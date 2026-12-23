@@ -149,7 +149,7 @@ int32_t key_size(int32_t format, bool quat) {
 
 // --- generic cooked body ----------------------------------------------------
 static bool read_body(const Package& pkg, size_t export_index, size_t limit, CookedBody* out,
-                      NameTable& table) {
+                      NameTable& table, bool retained = false) {
     out->ok = false;
     out->owned.clear();
     out->data = nullptr;
@@ -165,7 +165,12 @@ static bool read_body(const Package& pkg, size_t export_index, size_t limit, Coo
         return false;
     }
     size_t omitted_prefix = 0;
-    if (limit < size_t(ex.serial_size)) {
+    if (retained && pkg.released()) {
+        if (!pkg.peek_native_export(export_index, std::min(limit, size_t(ex.serial_size)), out->owned)) {
+            out->error = "export not retained";
+            return false;
+        }
+    } else if (limit < size_t(ex.serial_size)) {
         // A prefix read never consumes the retained cooked bytes; after the
         // package releases its storage, callers fall back to the full read.
         if (pkg.released()) {
@@ -267,8 +272,9 @@ static bool read_body(const Package& pkg, size_t export_index, size_t limit, Coo
     return true;
 }
 
-bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t limit, CookedBody* out) {
-    return read_body(pkg, export_index, limit, out, names());
+bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t limit, CookedBody* out,
+                             bool retained) {
+    return read_body(pkg, export_index, limit, out, names(), retained);
 }
 
 size_t Package::stage_native_assets(size_t budget) {
