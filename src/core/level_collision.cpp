@@ -1281,11 +1281,12 @@ bool LevelCollisionWorld::replace_static_mesh(Linker& lk, Object* component) {
     return true; // The level has no baked collider to replace.
 }
 
-bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out,bool complex) const {
+bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out,bool complex,
+                                      const CollisionActorFilter* filter) const {
     if(out)*out={};size_t base=0;
     for(const auto& e:levels_) {
         CollisionHit hit;
-        if(e.geometry->point_check(at,extent,out ? &hit : nullptr,complex)){if(hit.triangle>=0)hit.triangle+=int32_t(base);if(out)*out=hit;return true;}
+        if(e.geometry->point_check(at,extent,out ? &hit : nullptr,complex,filter)){if(hit.triangle>=0)hit.triangle+=int32_t(base);if(out)*out=hit;return true;}
         base+=e.geometry->triangle_count();
     }return false;
 }

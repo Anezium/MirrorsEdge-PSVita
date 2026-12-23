@@ -2630,6 +2630,9 @@ struct TdPhysics {
         if (mode()==2) actor_set_physics(w,pawn,dead_pawn(w,pawn) ? 0 : 1,hit.actor,hit.normal);
         info.on_floor = mode()==1;
         if (mode()==1) w.set_vec(pawn,"Acceleration",me_safe_normal(w.get_vec(pawn,"Acceleration")));
+        // Landed can restore the standing cylinder after a coil. The
+        // remaining walk must measure floor distance with that height.
+        shape = pawn_shape(w,pawn);
         dispatch(left,iteration);
         notify_post_landed(w,pawn);
     }

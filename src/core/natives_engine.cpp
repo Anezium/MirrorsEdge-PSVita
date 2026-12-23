@@ -745,15 +745,19 @@ bool find_destination_spot(World& world, Object* actor, Vec3 extent, Vec3& desti
     auto* collision = movement_collision_for(destination);
     if (!collision) return true;
     const bool complex = world.get_bool(actor, "bCollideComplex");
+    const bool retail = world.linker().profile() == GameProfile::MirrorsEdge;
+    // The full box, clearance slices and floor sweeps must agree about
+    // which volumes block the actor being placed.
+    const auto filter = retail ? blocking_volume_trace_filter(actor) : CollisionActorFilter{};
+    LineTraceQuery query;
+    query.complex = complex;
+    query.filter = filter ? &filter : nullptr;
     const auto blocked = [&](const Vec3& at, const Vec3& size) {
-        return collision->point_check(at, size, nullptr, complex);
+        return collision->point_check(at, size, nullptr, complex, query.filter);
     };
     if (!blocked(destination, extent)) return true;
     if (extent.x == 0.f && extent.y == 0.f && extent.z == 0.f) return false;
 
-    LineTraceQuery query;
-    query.complex = complex;
-    const bool retail = world.linker().profile() == GameProfile::MirrorsEdge;
     query.simple_line = query.simple_box = retail && !complex;
     const auto trace = [&](const Vec3& from, const Vec3& to, const Vec3& size, SweepHit& hit) {
         if (!collision->line_trace(from, to, size, &hit, nullptr, -2.f, false, SweepContact::Any, &query)) return false;

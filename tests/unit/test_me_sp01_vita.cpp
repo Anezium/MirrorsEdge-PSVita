@@ -33,6 +33,7 @@
 #include "core/particle_source.h"
 #include "core/me_parkour.h"
 #include "core/me_save.h"
+#include "core/movement.h"
 #include "core/natives_engine.h"
 #include "core/scene_binding.h"
 #include "core/skelmesh.h"
@@ -5751,3 +5752,57 @@ TEST(me_flight_death_before_the_preparation_is_ready) { interrupt_preparation(tr
 TEST(me_flight_death_after_the_preparation_is_ready) { interrupt_preparation(true, true); }
 TEST(me_flight_restart_before_the_preparation_is_ready) { interrupt_preparation(false, false); }
 TEST(me_flight_restart_after_the_preparation_is_ready) { interrupt_preparation(false, true); }
+
+// PC recording 2026-12-22_202832_Start, tick 8777. The support probe missed
+// the edge. Landed searches again with 110% of the tucked cylinder.
+TEST(me_flight_roof_edge_landing) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    for (int i = 0; i < 60; ++i) idle_tick(session, i);
+    LedgeStage player{session};
+    Vec3 spot{4118.486f, 1533.054f, 13213.748f};
+    player.put(spot, -17651);
+    CHECK(actor_find_spot(player.w, player.pawn, {33.f, 33.f, 67.1f}, spot));
+    std::printf("    roof edge %.3f %.3f %.3f\n", spot.x, spot.y, spot.z);
+    CHECK(std::fabs(spot.x - 4118.477f) < .2f);
+    CHECK(std::fabs(spot.y - 1533.182f) < .2f);
+    CHECK(std::fabs(spot.z - 13222.1f) < .2f);
+
+    // Reproduce the fall from tick 8776 as well as the isolated placement.
+    auto& w = player.w;
+    auto* pawn = player.pawn;
+    CHECK(w.event_parms(pawn, "SetMove", [](Function* fn, uint8_t* args) {
+        args[fn->find_prop(names().make("NewMove"))->offset] = 61; // Coil
+    }));
+    player.put({4119.1704f, 1559.3862f, 13243.4346f}, -17651);
+    w.set_byte(pawn, "Physics", 2);
+    CHECK_NEAR(w.get_float(w.get_object(pawn, "CollisionComponent"), "CollisionHeight"), 61.f, .01f);
+    w.set_vec(pawn, "Velocity", {-17.5446f, -666.0976f, -716.6563f});
+    w.set_vec(pawn, "Acceleration", {-.5f, 52.f, 0.f});
+    tick_pawn(w, pawn, .0441585f);
+    const auto recovered = player.place();
+    std::printf("    recovered %.3f %.3f %.3f\n", recovered.x, recovered.y, recovered.z);
+    CHECK_NEAR(recovered.x, 4118.477f, .3f);
+    CHECK_NEAR(recovered.y, 1533.182f, .3f);
+    CHECK_NEAR(recovered.z, 13222.1f, .2f);
+    // Recovery adds two random horizontal impulses. Start the next
+    // physics tick with the recorded result, independent of the test RNG.
+    w.set_vec(pawn, "Velocity", {17.07691f, -687.6697f, -751.9882f});
+    CHECK(w.event(pawn, "UpdateVelocityVariables"));
+    w.set_float(pawn, "GroundSpeed", 720.f);
+    w.set_rot(player.pc, "Rotation", {0, -19278, 0});
+    tick_pawn(w, pawn, .0441564f);
+    std::printf("    landed %.3f %.3f %.3f m%d\n", player.place().x, player.place().y, player.place().z, player.state());
+    CHECK_EQ(w.get_byte(pawn, "Physics"), 1);
+    CHECK_EQ(player.state(), 1);
+    CHECK_NEAR(w.get_float(w.get_object(pawn, "CollisionComponent"), "CollisionHeight"), 90.f, .01f);
+    // The PC records the centre after expanding at 13242.756, then
+    // maintains a walking gap of 2.15 above that height.
+    CHECK_NEAR(w.get_float(pawn, "EnterFallingHeight"), 13242.756f, .05f);
+    tick_pawn(w, pawn, .0441564f);
+    std::printf("    walking %.3f %.3f %.3f\n", player.place().x, player.place().y, player.place().z);
+    CHECK_EQ(w.get_byte(pawn, "Physics"), 1);
+    CHECK_NEAR(player.place().z, 13244.9f, .3f);
+}

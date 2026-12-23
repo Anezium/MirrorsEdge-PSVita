@@ -130,7 +130,8 @@ public:
                        float = -2.f, bool = false, SweepContact = SweepContact::Any,
                        const Vec3* requested_delta = nullptr,
                        const LineTraceQuery* query = nullptr) const;
-    bool point_check(const Vec3&, const Vec3&, CollisionHit* = nullptr, bool complex = false) const override;
+    bool point_check(const Vec3&, const Vec3&, CollisionHit* = nullptr, bool complex = false,
+                     const CollisionActorFilter* filter = nullptr) const override;
     const CollisionStats& stats() const override { return stats_; }
     bool contains(const Vec3&, float) const override;
     bool triangle_vertices(size_t index, Vec3 out[3]) const;

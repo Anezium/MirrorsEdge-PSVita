@@ -72,7 +72,7 @@ public:
         return r.hit;
     }
     const CollisionStats& stats() const override { return empty_stats; }
-    bool point_check(const Vec3& location, const Vec3& extent, SweepHit*, bool) const override {
+    bool point_check(const Vec3& location, const Vec3& extent, SweepHit*, bool, const CollisionActorFilter*) const override {
         const_cast<ScriptedCollisionWorld*>(this)->point_calls.push_back({location, extent});
         return point_hit_result;
     }
