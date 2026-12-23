@@ -370,6 +370,10 @@ private:
     void bind_npcs(World& world, bool force = false);
 };
 
+// Trial switch: look for the scene files and resolve a copy of the movers at
+// every zone change, as before.
+extern bool zone_commit_slow;
+
 // Owning SP01 story adapter. It keeps the boot order in one place so the
 // renderer entry point only selects this object instead of SP00 and forwards
 // pad/camera/binding calls. The adapter is platform-neutral except for the
@@ -416,6 +420,9 @@ public:
     std::string zone_scene_path(int zone) const;
     std::string zone_texture_dir(int zone) const;
     std::string zone_audio_dir(int zone) const;
+    // Leaves the plan bound to the live movers, so the next view does not
+    // resolve them again. The const form checks a copy.
+    bool commit_zone_swap(int zone, SceneBindingPlan& plan, std::string& error);
     bool commit_zone_swap(int zone, const SceneBindingPlan& plan, std::string& error);
     bool chapter_transition_pending() const;
     // True from the first request to retire Pt1, before the blocking
@@ -432,7 +439,7 @@ public:
     }
     bool commit_zone_swap(Sp01RenderZone zone, const SceneBindingPlan& plan, std::string& error);
     struct SwapTiming {
-        double validate_ms = 0, shutdown_ms = 0, init_ms = 0, register_ms = 0, bind_ms = 0;
+        double files_ms = 0, validate_ms = 0, shutdown_ms = 0, init_ms = 0, register_ms = 0, bind_ms = 0;
     };
     const SwapTiming& swap_timing() const { return swap_timing_; }
     Sp01VitaTelemetry telemetry() const;
@@ -468,6 +475,10 @@ private:
     const campaign::ChapterSpec* chapter_ = nullptr;
     bool edge() const { return !chapter_ || chapter_->id == "SP01a"; }
     int active_zone_ = 0;
+    // Zones whose scene files were found at boot. An open during play waits
+    // behind the level reads of the other threads.
+    std::vector<char> zone_files_;
+    bool zone_files_present(int zone) const;
     bool continue_to_next_ = false;
     unsigned audio_zone_ = 0;
     std::string zone_root(int zone) const;
