@@ -50,4 +50,4 @@ The game never reads these timers. Zones open only for pawns and controllers, ab
 
 ## Limits and reuse
 
-A phase opened again inside itself, such as script that calls script through collision, counts for the zone that is open. A phase above 131 ms in one frame reads 131. Compare `pose` with older files as a part of `anim` and of the unnamed time.
+A phase opened again inside itself, such as script that calls script through collision, counts for the zone that is open. A phase above 131 ms in one frame reads 131. `tools/frame_probe.py` names such frames, prints `>=131.1` and fills the column `capped` of the CSV; the real time is the tick minus the other phases. Compare `pose` with older files as a part of `anim` and of the unnamed time.
