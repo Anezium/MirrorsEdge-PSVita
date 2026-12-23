@@ -96,6 +96,18 @@ class Rules(unittest.TestCase):
         self.commit("tools/cook_check/cook_check.py", "tools/cook_check/known.tsv")
         self.assertEqual(list(rules.check(self.repo, self.base).reds), ["checker-and-expected"])
 
+    def test_an_accepted_commit_is_grey_and_the_next_one_red(self):
+        self.commit("tools/cook_check/cook_check.py", "tools/cook_check/known.tsv")
+        read = {self.git("rev-parse", "HEAD"): "read by a reviewer"}
+        v = rules.check(self.repo, self.base, accepted=read)
+        self.assertEqual((v.reds, list(v.greys), v.greens), ({}, ["accepted-commit"], {}))
+        self.commit("tools/cook_check/cook_check.py", "tools/cook_check/known.tsv")
+        self.assertEqual(list(rules.check(self.repo, self.base, accepted=read).reds), ["checker-and-expected"])
+        bad = self.repo / "accepted.tsv"
+        bad.write_text("1692aeba\tshort\n")
+        with self.assertRaises(ValueError):
+            rules.accepted_commits(bad)
+
     def test_two_commits_or_new_files_are_green(self):
         self.commit("tools/cook_check/cook_check.py", "other.txt")
         self.commit("tools/cook_check/known.tsv")

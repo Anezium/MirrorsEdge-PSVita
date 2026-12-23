@@ -44,3 +44,6 @@ or a switch in the engine turns it red.
 an entry lasts seven days. A case that fails runs once more alone, and the gate prints both results: the second one
 never turns it green. A case of the other game of this engine is named in the game file, with the data that it lacks
 and the reason.
+
+`tools/gates/accepted-commits.tsv` names the commits that changed a checker with what it expects and that a reviewer
+read and accepted: the whole SHA and the reason. The gate prints them in grey. The rule stays the same for all others.
