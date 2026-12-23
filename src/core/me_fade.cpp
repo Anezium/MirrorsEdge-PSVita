@@ -14,11 +14,7 @@
 #include "world.h"
 
 namespace amr {
-#ifdef __vita__
-bool white_fades_off = false;
-#else
 bool white_fades_off = std::getenv("ME_WHITE_FADES_OFF") != nullptr;
-#endif
 
 namespace {
 Object* fading_hud(World& w) {
