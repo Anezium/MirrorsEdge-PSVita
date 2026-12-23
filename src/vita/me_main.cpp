@@ -983,6 +983,8 @@ int main() {
         std::fprintf(file, "ME unload_slow=%d\n", amr::unload_slow);
         amr::parse_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/parse_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME parse_slow=%d\n", amr::parse_slow);
+        amr::sp01::retain_whole = sceIoGetstat(AMR_VITA_DATA_ROOT "/retain_whole.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME retain_whole=%d\n", amr::sp01::retain_whole);
         experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_fixed_budget.flag", &mode_stat) == 0;
         std::fprintf(file, "ME stream_fixed_budget=%d\n", experiments.stream_fixed);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;

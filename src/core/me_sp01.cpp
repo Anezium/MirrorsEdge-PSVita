@@ -1081,9 +1081,21 @@ Object* weapon_mesh(Linker& lk, const Class* bot, bool local) {
     return mesh && mesh->package && mesh->export_index >= 0 ? mesh : nullptr;
 }
 
+#ifdef __vita__
+bool retain_whole = false;
+#else
+bool retain_whole = std::getenv("ME_RETAIN_WHOLE") != nullptr;
+#endif
+
 void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates* cache) {
     StoryTemplates scratch;
-    auto& templates = cache ? *cache : scratch;
+    StoryRetention work;
+    retain_story_animations(lk, packages, cache ? *cache : scratch, work, [] { return false; });
+}
+
+bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates& templates, StoryRetention& work,
+                             const std::function<bool()>& over) {
+    const auto expired = [&] { return !retain_whole && over(); };
     const auto* anim_set = lk.find_class("Engine.AnimSet");
     const auto* skel_mesh = lk.find_class("Engine.SkeletalMesh");
     const auto* bot = lk.find_class("TdGame.TdBotPawn");
@@ -1096,10 +1108,13 @@ void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates*
     const auto* group = lk.find_class("Engine.InterpGroup");
     const auto* play = lk.find_class("TdGame.SeqAct_TdAIPlayAnimation");
     const auto* add = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets");
-    std::set<Object*> sets, meshes, components;
-    std::vector<Object*> roots, assets;
-    std::set<std::string_view> template_paths;
-    if (ai) {
+    auto& template_paths = work.template_paths;
+    auto& sets = work.sets;
+    auto& meshes = work.meshes;
+    auto& components = work.components;
+    auto& roots = work.roots;
+    auto& assets = work.assets;
+    if (ai && !work.listed) {
         auto record_path = [&](const std::string& path) {
             if (path.empty()) return;
             auto [entry, fresh] = templates.paths.try_emplace(path);
@@ -1168,7 +1183,7 @@ void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates*
     };
     // A later zone's TdUsed can be the first event to reference a valve.
     // Its component inherits clips from TdGame, released at startup.
-    if (const auto* valve = lk.find_class("TdGame.TdValveSkeletalMeshActor"); valve && valve->cdo)
+    if (const auto* valve = lk.find_class("TdGame.TdValveSkeletalMeshActor"); !work.listed && valve && valve->cdo)
         component(apt::property(valve->cdo, "SkeletalMeshComponent").object());
     auto scan = [&](Object* o) {
         if (!o || !o->props || !o->cls || o->kind != ObjKind::Object) return;
@@ -1207,17 +1222,30 @@ void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates*
         for (const auto* field : {"AnimationSetCharacter1p", "AnimationSetFemale3p", "AnimationSetMale3p"})
             keep_set(apt::property(o, field).object());
     };
-    for (size_t i = 0; i < lk.packages().size(); ++i) {
-        if (!packages.empty() && !contains(packages, lk.packages()[i]->name())) continue;
-        for (auto* object : lk.package_exports(i)) scan(object);
+    if (!std::exchange(work.listed, true) && expired()) return false;
+    for (; work.package < lk.packages().size(); ++work.package, work.cursor = 0) {
+        if (!packages.empty() && !contains(packages, lk.packages()[work.package]->name())) continue;
+        const auto& exports = lk.package_exports(work.package);
+        while (work.cursor < exports.size()) {
+            scan(exports[work.cursor++]);
+            if (work.cursor % 64 == 0 && expired()) return false;
+        }
     }
     const auto by = packages.empty() ? std::string("story startup") : packages.front();
     // The animation cache owns decoded entries through respawn. Unload drops
     // them with their exports, so a detached package must run this pass again.
-    animtree_retain_native_assets(lk, assets, by, true);
+    while (work.kept < assets.size()) {
+        const auto first = assets.begin() + ptrdiff_t(work.kept);
+        // One call has one encoder. The startup has many clips to compress and no deadline.
+        const auto count = std::min<size_t>(packages.empty() ? SIZE_MAX : 4, assets.size() - work.kept);
+        animtree_retain_native_assets(lk, {first, first + ptrdiff_t(count)}, by, true);
+        work.kept += count;
+        if (expired()) return false;
+    }
     if (!roots.empty()) animtree_retain_level_assets(lk, roots, {}, by, true);
     const auto failures = take_native_export_errors();
     if (!failures.empty()) throw std::runtime_error(failures.front());
+    return true;
 }
 
 bool is_pt2_checkpoint(const std::string& name) {
@@ -1558,6 +1586,7 @@ struct Session::ArrivalWork {
     std::vector<Object*> inherited, volumes;
     std::vector<PreparedCollision> images;
     std::unique_ptr<CollisionLoad> load;
+    StoryRetention retention;
     size_t package = 0, cursor = 0;
     bool instanced = false, retained = false;
 };
@@ -1609,7 +1638,10 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
         if (expired()) return false;
     }
     if (!work.retained) {
-        retain_story_animations(lk, levels, &templates_);
+        // Without a deadline it stops at every point and goes on in this tick.
+        const auto over = [&] { return !deadline || expired(); };
+        while (!retain_story_animations(lk, levels, templates_, work.retention, over))
+            if (expired()) return false;
         work.retained = true;
         if (expired()) return false;
     }
