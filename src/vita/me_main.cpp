@@ -995,6 +995,8 @@ int main() {
         std::fprintf(file, "ME events_slow=%d\n", amr::events_slow);
         amr::leave_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/leave_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
+        amr::collect_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/collect_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME collect_slow=%d\n", amr::collect_slow);
         amr::dead_sounds_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/dead_sounds_stay.flag", &mode_stat) == 0;
         std::fprintf(file, "ME dead_sounds_stay=%d\n", amr::dead_sounds_stay);
         amr::sp01::retain_whole = sceIoGetstat(AMR_VITA_DATA_ROOT "/retain_whole.flag", &mode_stat) == 0;

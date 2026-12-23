@@ -1288,6 +1288,7 @@ void World::detach_actor_components(Object* actor) {
 
 bool events_slow = std::getenv("ME_EVENTS_SLOW") != nullptr;
 bool leave_slow = std::getenv("ME_LEAVE_SLOW") != nullptr;
+bool collect_slow = std::getenv("ME_COLLECT_SLOW") != nullptr;
 bool destroy_check = std::getenv("ME_CHECK_DESTROY") != nullptr;
 DestroyReads destroy_reads;
 
@@ -1388,6 +1389,7 @@ bool World::destroy(Object* a) {
         else ++it;
     }
     set_bool(a, "bDeleteMe", true);
+    if (!a->id) ended_.push_back(a);
     if (particle_life_) particle_life_->actor_destroyed(a);
     leave_routes(a);
     clear_all_timers(a, nullptr);
@@ -2492,6 +2494,7 @@ void World::prune_level_objects(const ObjectSet& removed) {
     ++actor_list_revision_;
     const auto leaves = [&](Object* a) { return removed.count(a) != 0; };
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(), leaves), actors_.end());
+    ended_.erase(std::remove_if(ended_.begin(), ended_.end(), leaves), ended_.end());
     if (controllers_revision_ + 1 == actor_list_revision_) {
         controllers_.erase(std::remove_if(controllers_.begin(), controllers_.end(), leaves), controllers_.end());
         controllers_revision_ = actor_list_revision_;

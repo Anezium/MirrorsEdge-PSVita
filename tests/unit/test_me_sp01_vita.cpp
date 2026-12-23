@@ -5143,6 +5143,10 @@ TEST(me_flight_sounds_of_a_collected_actor_end_as_on_the_pc) {
     CHECK(!mix.playing(voice) && !mix.playing(part));
     CHECK(mix.playing(loose));
     CHECK(mix.playing(other_voice) && mix.playing(other_loose) && mix.playing(other_part));
+    // Nobody died since: the next collection reads nothing.
+    const auto reads = destroy_reads.created;
+    CHECK_EQ(w.collect_dead_actors().actors, size_t(0));
+    CHECK(destroy_check || destroy_reads.created == reads);
     for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
     audio->set_voice_observer({});
     check_no_script_gap(w);
