@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [763b3345, 538d3fa8, c6c6e30d]
-files: [src/core/collision.cpp, tests/unit/hull_reference.h, tests/unit/test_collision.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
+files: [src/core/collision.cpp, src/core/test_switch.h, tools/hull_watch.h, tools/me_auto_player.cpp, tools/refuse_test_switches.cmake, tests/unit/hull_reference.h, tests/unit/test_collision.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -30,6 +30,11 @@ opened while a triangle of its underside still held her, with the direction of i
   edge has two faces. No format changes.
 - `leaves_hull` clips the move against all axes of the hull and answers for all its triangles.
 - A brush that is bent or hollow is no hull and keeps the old answer.
+- Every run of `me_auto_player` watches this rule (`HullWatch`). It judges each sweep of a pawn against the hulls around it,
+  with the test of the PC, and the run fails on one that sinks deeper or that is held. The two counts are columns of its
+  table. The watch computes and allocates, so a run that measures time or memory leaves it out and shows -1.
+- `ME_TEST_SWITCH=exit_per_triangle` puts the fault of 763b3345 back. Only test and trial programs know such a switch, and the
+  link of a release that holds one fails (`tools/refuse_test_switches.cmake`).
 
 ## Why it is safe
 It only opens sweeps that start inside a hull, and only where the PC opens them. The search runs for a deep start alone.
@@ -54,6 +59,11 @@ Moves that the PC lets out of a hull, and how many of them we closed:
   climbs it, and one run has three seconds more.
 - Jacknife from its start to `Sluice_out1` in one run, with damage, on seeds 2, 3 and 4. Seeds 1, 5 and 6 stop on the way, at
   steps of the route where she is shot or falls from the turning girder.
+
+- Whole Flight under the watch, seeds 1, 2 and 3, some 50,000 sweeps of pawns each: 28 to 29 begin inside a hull with a way
+  out. None is held or sinks, and the route passes. With `exit_per_triangle` one is held in each run, on a door that
+  moves in the Chase (`InterpActor_47`), and `tools/flight_check.py` is red (`hull_held=1`).
+- Canals not proven at this head: `me_campaign_walks_out_of_the_unit_beside_the_pipes` is skipped without a cook of chapter 2.
 
 ## Limits and reuse
 - A sweep that leaves her in a wall now shows. The first one found was [the zip line](rule-zip-line-sweeps-the-full-box.md).

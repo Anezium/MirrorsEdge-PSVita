@@ -5,6 +5,8 @@
 #include "me_host_audio.h"
 #include "me_host_display.h"
 #include "core/me_fade.h"
+#include "core/test_switch.h"
+#include "hull_watch.h"
 #include "me_route_heap.h"
 #include "me_route_draws.h"
 #include "me_route_aircraft.h"
@@ -13,6 +15,7 @@
 #include "me_console_stream.h"
 #include "vita/scene_file.h"
 #include <fstream>
+#include <optional>
 #include <cstdio>
 #include <cstdlib>
 #include <sys/mman.h>
@@ -219,6 +222,14 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     w.report_native_gaps([](const std::string& gap) { std::fprintf(stderr,"%s\n",gap.c_str()); });
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
     if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
+    // It allocates and it computes: not in a run that measures either.
+    std::optional<HullWatch> hulls;
+    if (!limit.enabled() && !cost.enabled() && !std::getenv("ME_ROUTE_HEAP"))
+        hulls.emplace(game.story().scene.collision);
+#ifdef AMR_TEST_SWITCHES
+    if (const char* fault = std::getenv("ME_TEST_SWITCH"); fault && !test_switch::set(fault))
+        throw std::runtime_error(std::string("no test switch ") + fault);
+#endif
     HostDisplay display;
     display.open(chapter, stage);
     const bool capture = draws.enabled() || limit.enabled() || aircraft.enabled() || cost.enabled();
@@ -268,6 +279,11 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         }
         aircraft.row(game,frame,game.story().active_checkpoint(),frame && capture);
         report.missing_draws = draws.missing_count();
+        if (hulls) {
+            report.hull_sinks = int(hulls->count().sinks);
+            report.hull_held = int(hulls->count().held);
+            hulls->frame = frame;
+        }
         heap.sample(w,frame,game.active_zone_index());
         auto v = observe(game,player.needs_film());
         const auto input = watch.drive(game, player, v);
@@ -299,6 +315,12 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             game.player_view(pov,why);
             throw std::runtime_error("tick stopped: " + why);
         }
+    }
+    if (hulls) {
+        const auto& n = hulls->count();
+        std::fprintf(stderr,"hulls: %ld sweeps of pawns, %ld began inside with a way out, %ld held, %ld sank\n",
+                     n.sweeps,n.inside,n.held,n.sinks);
+        for (const auto& fault : hulls->faults()) std::fprintf(stderr,"hull %s\n",fault.c_str());
     }
     if (std::getenv("AMR_TRACE_ARRIVALS"))
         for (const auto& line : game.story().streaming->activation_report())

@@ -207,6 +207,15 @@ if(NOT AMR_VITA)
   endif()
 endif()
 target_include_directories(amr_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+# Faults that tests put back (src/core/test_switch.h). On the console only a trial program may have them.
+if(AMR_VITA)
+  option(AMR_TEST_SWITCHES "Compile the faults that tests put back" OFF)
+else()
+  option(AMR_TEST_SWITCHES "Compile the faults that tests put back" ON)
+endif()
+if(AMR_TEST_SWITCHES)
+  target_compile_definitions(amr_core PUBLIC AMR_TEST_SWITCHES)
+endif()
 if(NOT MSVC)
   target_compile_options(amr_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
   if(AMR_DET_BASELINE)
@@ -310,6 +319,10 @@ if(AMR_VITA)
     -Wl,-u,pthread_cond_broadcast
   )
   target_link_libraries(${vita_app} pthread)
+  if(NOT ME_TRIAL)
+    add_custom_command(TARGET ${vita_app} POST_BUILD COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+      -DPROGRAM=$<TARGET_FILE:${vita_app}> -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/refuse_test_switches.cmake VERBATIM)
+  endif()
   # vita-elf-create appends its SCE data (module info, exports, relocations)
   # to the end of segment 0 and fails if it runs into segment 1. The default
   # script leaves only the gap to the next 64 KiB boundary, which can shrink

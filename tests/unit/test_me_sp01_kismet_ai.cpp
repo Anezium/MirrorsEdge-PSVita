@@ -28,6 +28,7 @@
 #include "core/movement.h"
 #include "core/particle_source.h"
 #include "core/skelmesh.h"
+#include "core/test_switch.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
 
@@ -3749,4 +3750,47 @@ TEST(me_flight_office_prepivot_trigger_overlaps_retail_touch) {
     CHECK(shapes_overlap(brush,player));
     CHECK(volume_contains_point(w,volume,{8380,5500,12381}));
     CHECK(volume_line_time(w,volume,{8380,5700,12381},{8380,5400,12381}) < 1.f);
+}
+
+// The pull-up from the first pipes of the Canals runs without collision and leaves her 21 units deep in an air
+// conditioner. She walks on along it. Held there, the chapter ends in its first minute.
+TEST(me_campaign_walks_out_of_the_unit_beside_the_pipes) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP02_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_SP02_STAGE"); return; }
+    vita::Sp01VitaSession game;
+    vita::Sp01VitaOptions opt;
+    opt.chapter = "SP02";
+    opt.root = data;
+    opt.stage = stage;
+    opt.audio_checkpoint = "Canals_checkpoint_1";
+    std::string why;
+    if (!game.boot(opt, why) || !game.start(why)) throw std::runtime_error(why);
+    auto& w = game.story().scene.world;
+    const auto walk = [&](float x) {
+        if (!game.resume_checkpoint(opt.audio_checkpoint, why)) throw std::runtime_error(why);
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        const auto run = [&](int frames) {
+            for (int frame = 0; frame < frames; ++frame)
+                if (!game.tick_pad(pad)) throw std::runtime_error("run stopped");
+        };
+        run(30);
+        auto* player = w.get_object(w.local_player()->controller(), "Pawn");
+        w.set_vec(player, "Location", {x, -28931.8f, 399.15f});
+        w.set_rot(player, "Rotation", {0, -14578, 0});
+        w.set_rot(w.local_player()->controller(), "Rotation", {0, -14578, 0});
+        pad.ly = 2;
+        run(45);
+        const auto at = w.get_vec(player, "Location");
+        std::printf("    %.1f: %.1f %.1f %.1f\n", x, at.x, at.y, at.z);
+        return at.y < -28994.f - 30.f;
+    };
+    for (const float x : {-20645.f, -20638.8f, -20632.f}) CHECK(walk(x));
+#ifdef AMR_TEST_SWITCHES
+    // The fault that this test is for: it stops her in the middle of the side.
+    test_switch::exit_per_triangle = true;
+    const bool out = walk(-20638.8f);
+    test_switch::exit_per_triangle = false;
+    CHECK(!out);
+#endif
 }
