@@ -6830,6 +6830,29 @@ TEST(me_flight_policemen_do_not_stand_like_boxers) {
     CHECK_EQ(boxing, 0);
 }
 
+// His tree is made on the body of another character. The masks follow when he gets his own.
+TEST(me_flight_policemen_mix_their_chest_in_the_space_of_the_body) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    game.corridor();
+    game.enter();
+    game.ticks(1);
+    const auto squad = game.policemen();
+    CHECK(!squad.empty());
+    for (auto* bot : squad) {
+        auto* tree = animtree_runtime(game.w, game.w.get_object(bot, "Mesh"));
+        CHECK(tree);
+        // Two for the chest and one for the weapon. The face keeps the other way.
+        if (tree) CHECK_EQ(tree->masks_in_body_space(), 3u);
+    }
+}
+
 // A policeman turns his chest, and with it his rifle, to where he aims (01212E30,
 // 00CFA8B0, 012329D0). The angles of the rifle come from the PC, his aim imposed
 // there as it is here. Whether he shoots in this time is random, and the recoil
