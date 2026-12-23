@@ -6,7 +6,8 @@
 Every arm is the same window played at least twice. Beside each difference from the first arm stands the
 spread: how far apart the identical runs of one arm are, the larger of the two arms. A difference below
 twice the spread is "not proven". Then the single frames of each run: the worst second, the time under
-20 FPS and the longest frame, which a median and a p90 do not show.
+20 FPS and the longest frame, which a median and a p90 do not show. Last, the late frames alone: their share,
+what was the longest in them, and the mean of each own part of the tick there.
 """
 import argparse
 from pathlib import Path
@@ -69,6 +70,27 @@ def held(rows):
     return 100 * sum(r["interval"] <= CAP and r["join"] >= WAIT for r in rows) / len(rows)
 
 
+def late(rows):
+    """The frames past the cap: percent of all, percent of them by what was the longest, mean ms of each own part.
+
+    The render job of a frame runs beside the tick of the next one, so a frame is late for its own tick or for
+    the job and the GPU work of the frame before it.
+    """
+    longest, frames = dict.fromkeys(("tick", "render job", "GPU"), 0), []
+    for before, r in zip(rows, rows[1:]):
+        if r["interval"] <= CAP:
+            continue
+        took = {"tick": r["tick"] + r["snapshot"], "render job": before["skin"] + before["prepare"] + before["draw"],
+                "GPU": max(before["gpu_vertex"], before["gpu_fragment"])}
+        longest[max(took, key=took.get)] += 1
+        frames.append(r)
+    count = len(frames)
+    if not count:
+        return 0.0, longest, {}
+    own = {f: statistics.fmean(r[f] for r in frames) / 1000 for f in frame_probe.OWN if f in frames[0]}
+    return 100 * count / max(1, len(rows) - 1), {k: 100 * v / count for k, v in longest.items()}, own
+
+
 def same_route(arms):
     """Refuse runs that did not play the same ticks."""
     first = None
@@ -113,6 +135,13 @@ def main():
             fps = 1e6 * len(rows) / sum(r["interval"] for r in rows)
             shown = "-" if worst is None else f"{worst:.1f} FPS"
             print(f"{name + ' ' + str(i):16s}{shown:>14s}{slow:12.1f} %{longest:7.0f} ms{fps:10.2f}{held(rows):10.1f} %")
+    print(f"{'late frames':16s}{'share':>8s}{'tick':>9s}{'render':>9s}{'GPU':>9s}  longest, then the own parts in ms")
+    for name, runs in arms:
+        for i, rows in enumerate(runs, 1):
+            share, longest, own = late(rows)
+            parts = sorted(((v, k[4:]) for k, v in own.items() if v >= 0.3), reverse=True)
+            print(f"{name + ' ' + str(i):16s}{share:6.1f} %" + "".join(f"{v:7.1f} %" for v in longest.values())
+                  + "  " + " ".join(f"{k} {v:.1f}" for v, k in parts))
 
 
 if __name__ == "__main__":
