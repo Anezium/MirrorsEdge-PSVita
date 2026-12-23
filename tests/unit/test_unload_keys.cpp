@@ -100,6 +100,75 @@ TEST(unload_keys_detaches_past_a_live_actor_of_another_level) {
     CHECK(why.find(leaving->path()) != std::string::npos);
 }
 
+// With the holder list the question about a leaving level is put to its own
+// code and to the holders. Each answer must be that of the walk over all code.
+TEST(unload_keys_near_walk_answers_like_the_full_walk) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* actor = f.level_pawn_obj();
+    const auto name = actor->package->name();
+    auto* cdo = f.lk.find_class("Engine.Pawn")->cdo;
+    // An asset: no root, does not play, and nothing names it. The defaults of
+    // a class without subclasses become one.
+    Class* type = nullptr;
+    for (auto* o : f.lk.objects()) {
+        if (!o || o->kind != ObjKind::Class || o->package == actor->package) continue;
+        auto* c = static_cast<Class*>(o);
+        bool plays = !c->cdo || !c->cdo->id || !c->cdo->package;
+        for (const char* base : {"Engine.Actor", "Engine.Level", "Engine.World", "Engine.SequenceObject"})
+            plays = plays || c->cdo->is_a(f.lk.find_class(base));
+        const bool used = std::any_of(f.lk.objects().begin(), f.lk.objects().end(), [&](const Object* other) {
+            return other && other != c->cdo && (other->archetype == c->cdo || other->outer == c->cdo ||
+                (other->kind == ObjKind::Class && static_cast<const Class*>(other)->super == c));
+        });
+        if (!plays && !used) { type = c; break; }
+    }
+    CHECK(type != nullptr);
+    if (!type) return;
+    auto* plain = type->cdo;
+    type->cdo = nullptr;
+    plain->flags &= ~RF_ClassDefaultObject;
+    f.lk.set_collector(Collector::Check);  // tracks a synthetic story too, and compares the walks
+    f.lk.index_code({name});
+    f.lk.track_departures({name}, f.vm);
+    CHECK(f.lk.tracks_departures());
+    Linker::FieldDetach split;
+    std::string why;
+    const auto walks = [&](Collector mode) {
+        f.lk.set_collector(mode);
+        const auto near = f.lk.stats().near_walks, full = f.lk.stats().metadata_walks;
+        const bool free = f.lk.preflight_field_detach(name, split, &why);
+        return std::array<int, 3>{int(free), int(f.lk.stats().near_walks - near), int(f.lk.stats().metadata_walks - full)};
+    };
+    CHECK((walks(Collector::Indexed) == std::array<int, 3>{1, 1, 0}));
+    CHECK(split.removable.count(actor));
+    CHECK(walks(Collector::Check)[0] == 1);
+
+    // A default is a root wherever it is: the level stays.
+    f.world->set_object(cdo, "Owner", actor);
+    CHECK((walks(Collector::Indexed) == std::array<int, 3>{0, 1, 0}));
+    CHECK(why.find(actor->path()) != std::string::npos);
+    CHECK(walks(Collector::Check)[0] == 0);
+    f.world->set_object(cdo, "Owner", nullptr);
+    CHECK((walks(Collector::Indexed) == std::array<int, 3>{1, 1, 0}));
+
+    // An object that is no root and does not play can be required through
+    // others. Only the walk over everything knows.
+    auto* archetype = plain->archetype;
+    plain->archetype = actor;
+    note_reference(plain, actor);
+    CHECK((walks(Collector::Indexed) == std::array<int, 3>{1, 2, 1}));
+    CHECK(walks(Collector::Check)[0] == 1);
+    f.world->set_object(cdo, "Owner", plain);
+    CHECK((walks(Collector::Indexed) == std::array<int, 3>{0, 2, 1}));
+    CHECK(walks(Collector::Check)[0] == 0);
+    f.world->set_object(cdo, "Owner", nullptr);
+    plain->archetype = archetype;
+    plain->flags |= RF_ClassDefaultObject;
+    type->cdo = plain;
+}
+
 namespace {
 uint64_t live_bytes(const Linker& lk) {
 #ifdef AMR_DETACH_ASAN_HEAP
@@ -440,7 +509,7 @@ namespace {
 struct Unload {
     Fixture& f;
     Object* owner = nullptr;
-    std::unordered_set<Object*> first;
+    ObjectSet first;
 
     explicit Unload(Fixture& fixture) : f(fixture), owner(fixture.level_pawn_obj()) {
         if (owner) first.insert(owner);

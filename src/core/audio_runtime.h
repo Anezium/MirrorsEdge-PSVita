@@ -33,6 +33,7 @@ class Linker;
 class World;
 class Kismet;
 class Vm;
+class ObjectSet;
 struct Object;
 
 // One resolved wave leaf of a cue graph.
@@ -501,7 +502,7 @@ public:
     void kismet_sound_mode(Object* op);
 
     void tick(float dt, bool paused = false);
-    void remove_level(const std::unordered_set<Object*>& removed);
+    void remove_level(const ObjectSet& removed);
     // Stops the sounds of these components that never end by themselves.
     void stop_loops(const std::function<bool(Object*)>& component);
     // What a sound that plays uses. It goes on after its actor is destroyed.
@@ -684,12 +685,12 @@ void register_audio_runtime(Vm& vm, World& world);  // audio_runtime.cpp
 void register_audio_natives(Vm& vm, World& world);  // natives_audio.cpp
 // Returns true for native v536 sound markers, including silent/disabled keys.
 bool audio_anim_notify(World& world, Object* owner, Object* component, Object* notify, Object* node, int key = 0);
-void audio_remove_level(const World& world, const std::unordered_set<Object*>& removed);
+void audio_remove_level(const World& world, const ObjectSet& removed);
 // Frees the encoded sounds that only a zone that left could play.
 size_t audio_release_waves(const World& world, const std::unordered_set<std::string>& left);
 void audio_visit_objects(const World& world, const std::function<void(Object*)>& visit);
 void audio_stop_loops(const World& world, const std::function<bool(Object*)>& component);
-void audio_forget_native_objects(const std::unordered_set<Object*>& removed);
+void audio_forget_native_objects(const ObjectSet& removed);
 void audio_poll_kismet();                           // natives_audio.cpp
 AudioRuntime* audio_instance();
 AudioRuntime* audio_instance(const Vm& vm);

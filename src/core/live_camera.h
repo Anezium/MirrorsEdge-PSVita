@@ -4,6 +4,7 @@
 
 namespace amr {
 
+class ObjectSet;
 struct Object;
 class World;
 
@@ -12,7 +13,7 @@ class LiveCameraTarget {
 public:
     Object* select(const World& world, Object* current, Object* controller_view,
                    Object* pawn, Object* camera, bool handoff);
-    void clear_references(const std::unordered_set<Object*>& removed);
+    void clear_references(const ObjectSet& removed);
 
 private:
     Object* previous_ = nullptr;

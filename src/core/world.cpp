@@ -773,7 +773,7 @@ void World::instance_template_children(Object* instance, Object* model, const Cl
     set_object(instance, "ObjectArchetype", model);
 }
 
-std::unordered_set<Object*> World::level_unload_candidates(std::unordered_set<Object*> exports) const {
+ObjectSet World::level_unload_candidates(ObjectSet exports) const {
     auto removed = vm_.unload_candidates(std::move(exports));
     const size_t before = removed.size();
     for (const auto& pair : spawned_controllers_)
@@ -1917,12 +1917,14 @@ void World::set_streamed_level_visible(Object* level, bool visible) {
     else invisible_streamed_levels_.insert(level);
 }
 
-std::unordered_set<Object*> World::detach_level_objects(const std::unordered_set<Object*>& exports) {
+ObjectSet World::detach_level_objects(const ObjectSet& exports,
+                                                        DepartureTimes* times) {
     if (exports.empty() || iterating_me_actors_ || !vm_.at_unload_safe_point()) return {};
+    DepartureTimes unused;
+    auto& spent = times ? *times : unused;
     auto removed = level_unload_candidates(exports);
-    if (kismet_) kismet_->remove_level(removed);
-    actor_collision_remove(*this, removed);
-    remove_level(removed);
+    spent.lap(spent.candidates);
+    release_level(removed, spent);
     // Destroyed may have added owned objects. Notify listeners while the
     // complete graph (including every property layout) is still accessible.
     ArrivalZone gc(ArrivalPhase::GC);
@@ -1930,13 +1932,24 @@ std::unordered_set<Object*> World::detach_level_objects(const std::unordered_set
     props_.clear();
     for (auto& entry : prop_of_cache_) entry = {};
     vm_.invalidate_unload_caches();
+    spent.lap(spent.vm);
     return removed;
 }
 
-void World::remove_level(const std::unordered_set<Object*>& removed) {
+void World::release_level(const ObjectSet& removed, DepartureTimes& times) {
+    if (kismet_) kismet_->remove_level(removed);
+    times.lap(times.kismet);
+    actor_collision_remove(*this, removed);
+    times.lap(times.collision);
+    remove_level(removed);
+    released_ = removed.size();
+    times.lap(times.world);
+}
+
+void World::remove_level(const ObjectSet& removed) {
     ui_.remove(removed);
     clear_camera_preset_references(*this, removed);
-    for (Object* o : removed) invisible_streamed_levels_.erase(o);
+    forget_streamed_levels(removed);
     if (particle_life_) particle_life_->remove(removed);
     if (sphinx_) {
         sphinx_->remove_level(removed);
@@ -1950,11 +1963,9 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
     }
     // The owner can be freed/reused: a reload must validate fresh package refs.
     // forget_unloaded_objects repeats this on the final set.
-    for (Object* object : removed) {
-        cooked_actor_refs_.erase(object);
-        forget_pawn_movement(object);
-        volume_model_bounds_.erase(object);
-    }
+    erase_keys(cooked_actor_refs_, removed);
+    forget_pawn_movement(removed);
+    erase_keys(volume_model_bounds_, removed);
     // The original tells no script when a level leaves. RemoveFromWorld
     // (0x00b85110) ends the physics of the actors and takes the controllers
     // off their list; Destroyed, LostChild, Detach and BaseChange are only
@@ -1962,63 +1973,100 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
     // collection gets there. The Kismet event of a destroyed actor starts in
     // DestroyActor too.
     for (Object* a : actors_) {
-        Object* base = get_object(a, "Base");
-        if (base && (removed.count(a) || removed.count(base))) {
-            Property* attached = prop_of(base, "Attached");
-            if (attached && attached->pk == PropKind::Array && base->props) {
-                auto& list = *reinterpret_cast<ScriptArray*>(base->props + attached->offset);
-                const Property* inner = prop_inner(attached);
-                const int32_t stride = inner ? prop_element_stride(inner) : 0;
-                if (stride == sizeof(Object*)) {
-                    auto** items = static_cast<Object**>(list.data);
-                    int32_t count = 0;
-                    for (int32_t i = 0; i < list.num; ++i) if (items[i] != a) items[count++] = items[i];
-                    array_resize(list, count, stride);
-                }
-            }
-            set_object(a, "Base", nullptr);
-        }
         if (!removed.count(a)) continue;
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
-        detach_actor_components(a);
     }
-    const Class* component = lk_.find_class("Engine.ActorComponent");
-    for (Object* object : removed) {
-        melee_activations_.erase(object);
-        turret_fire_states_.erase(object);
-        weapon_hit_rumble_damage_.erase(object);
-        if (object && object->is_a(component)) {
-            Object* owner = get_object(object, "Owner");
-            if (owner && !removed.count(owner)) detach_component(owner, object);
-        }
+    // What leaves together keeps its ties, nothing reads them again. A
+    // survivor with a tie to it is a holder.
+    if (lk_.uses_index()) {
+        std::vector<Object*> holders;
+        lk_.for_each_holder([&](Object* o) { if (!removed.count(o)) holders.push_back(o); });
+        for (Object* o : holders) let_go(o, removed);
+    }
+    if (!lk_.uses_index() || lk_.collector() == Collector::Check) {
+        const auto look = [&](Object* o) {
+            if (o && !removed.count(o) && let_go(o, removed) && lk_.uses_index()) lk_.report_unlisted(o, "tie");
+        };
+        for (Object* o : lk_.objects()) look(o);
+        vm_.for_each_created([&](Object& o) { look(&o); });
     }
     prune_level_objects(removed);
 }
 
-void World::forget_unloaded_objects(const std::unordered_set<Object*>& removed) {
-    // The final set, while the property storage is still valid.
-    ui_.remove(removed);
-    if (particle_life_) particle_life_->remove(removed);
-    if (sphinx_) {
-        sphinx_->forget_packages(removed);
-        sphinx_->remove_level(removed);
-        if (!sphinx_->active()) sphinx_.reset();
+bool World::let_go(Object* o, const ObjectSet& removed) {
+    if (!o->props || !o->cls) return false;
+    bool tied = false;
+    if (o->is_a(lk_.find_class("Engine.ActorComponent"))) {
+        Object* owner = get_object(o, "Owner");
+        if (!owner || !removed.count(owner)) return false;
+        Property* p = prop_of(owner, "Components");
+        if (!p || p->pk != PropKind::Array || !owner->props) return false;
+        const auto& list = *reinterpret_cast<const ScriptArray*>(owner->props + p->offset);
+        auto** items = static_cast<Object**>(list.data);
+        if (list.num <= 0 || std::find(items, items + list.num, o) == items + list.num) return false;
+        animtree_reset_component(*this, o);
+        detach_component(nullptr, o);
+        return true;
+    }
+    if (!o->is_a(actor_class_)) return false;
+    if (Object* base = get_object(o, "Base"); base && removed.count(base)) {
+        set_object(o, "Base", nullptr);
+        tied = true;
+    }
+    // Only the ties that the other side confirms: the collection clears the
+    // slot of any other reference and leaves the length of the list.
+    const auto drop = [&](const char* field, const char* back) {
+        Property* p = prop_of(o, field);
+        const Property* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+        if (!inner || prop_element_stride(inner) != int32_t(sizeof(Object*))) return;
+        auto& list = *reinterpret_cast<ScriptArray*>(o->props + p->offset);
+        if (list.num <= 0) return;
+        auto** items = static_cast<Object**>(list.data);
+        auto** end = std::remove_if(items, items + list.num, [&](Object* item) {
+            return item && removed.count(item) && get_object(item, back) == o;
+        });
+        if (end == items + list.num) return;
+        array_resize(list, int32_t(end - items), sizeof(Object*));
+        tied = true;
+    };
+    drop("Attached", "Base");
+    drop("Components", "Owner");
+    return tied;
+}
+
+void World::forget_streamed_levels(const ObjectSet& removed) {
+    for (auto it = invisible_streamed_levels_.begin(); it != invisible_streamed_levels_.end();)
+        if (removed.count(*it)) it = invisible_streamed_levels_.erase(it);
+        else ++it;
+}
+
+void World::forget_unloaded_objects(const ObjectSet& removed) {
+    // The final set, while the property storage is still valid. It holds what
+    // release_level had, so the same size is the same set.
+    const bool released = std::exchange(released_, 0) == removed.size();
+    if (sphinx_) sphinx_->forget_packages(removed);
+    if (!released) {
+        ui_.remove(removed);
+        if (particle_life_) particle_life_->remove(removed);
+        if (sphinx_) {
+            sphinx_->remove_level(removed);
+            if (!sphinx_->active()) sphinx_.reset();
+        }
+        clear_camera_preset_references(*this, removed);
+        if (kismet_) kismet_->remove_level(removed);
+        actor_collision_forget_objects(removed);
+        erase_keys(cooked_actor_refs_, removed);
+        erase_keys(volume_model_bounds_, removed);
+        forget_streamed_levels(removed);
+        prune_level_objects(removed);
     }
     kynapse_remove_objects(removed);
     gfx_forget_objects(removed);
-    clear_camera_preset_references(*this, removed);
-    if (kismet_) kismet_->remove_level(removed);
     audio_remove_level(*this, removed);
     animtree_remove_level(*this, removed);
-    actor_collision_forget_objects(removed);
     forget_movement_objects(removed);
-    for (Object* object : removed) {
-        cooked_actor_refs_.erase(object);
-        volume_model_bounds_.erase(object);
-        invisible_streamed_levels_.erase(object);
-    }
     if (removed.count(world_info_)) world_info_ = nullptr;
     if (removed.count(game_engine_)) game_engine_ = nullptr;
     if (pending_unload_player_) {
@@ -2026,21 +2074,18 @@ void World::forget_unloaded_objects(const std::unordered_set<Object*>& removed) 
         pending_unload_player_ = nullptr;
     }
     if (local_player_ && local_player_->forget_unloaded_objects(removed)) local_player_ = nullptr;
-    prune_level_objects(removed);
 }
 
-void World::prune_level_objects(const std::unordered_set<Object*>& removed) {
+void World::prune_level_objects(const ObjectSet& removed) {
     if (vm_.me_state) {
         me_unlink_navigation(*this, removed);
         vm_.me_state->runner_vision.remove(removed);
         if (removed.count(vm_.me_state->last_movement_trace_actor))
             vm_.me_state->last_movement_trace_actor = nullptr;
     }
-    for (Object* object : removed) {
-        melee_activations_.erase(object);
-        turret_fire_states_.erase(object);
-        weapon_hit_rumble_damage_.erase(object);
-    }
+    erase_keys(melee_activations_, removed);
+    erase_keys(turret_fire_states_, removed);
+    erase_keys(weapon_hit_rumble_damage_, removed);
     for (auto it = spawned_controllers_.begin(); it != spawned_controllers_.end(); ) {
         if (removed.count(it->first) || removed.count(it->second)) it = spawned_controllers_.erase(it);
         else ++it;

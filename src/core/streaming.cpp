@@ -2287,7 +2287,7 @@ void Streaming::tick(int frame) {
         ++stats_.failed;
         callback_requests_.clear();
         queue_.reset();
-        std::unordered_set<Object*> exports;
+        ObjectSet exports;
         for (const auto& ticket : tickets_) {
             const auto& row = state_.levels()[ticket.index];
             // A throwing observer sees an already committed group.
@@ -3217,7 +3217,7 @@ void StreamingQueue::cancel(size_t index) {
     if (active_ == index) { active_ = kNone; frames_left_ = 0; }
 }
 
-void Streaming::collect(Collection& batch) {
+void Streaming::collect(Collection& batch, DepartureTimes* times) {
     ArrivalZone zone(ArrivalPhase::GC);
     const auto begin = wall_us();
     auto removed = vm_.unload_objects(std::move(batch.objects));
@@ -3230,6 +3230,10 @@ void Streaming::collect(Collection& batch) {
         frame_, unsigned(batch.packages.size()), unsigned(removed.size()),
         (unsigned long long)(link_begin - begin), (unsigned long long)(end - link_begin),
         (unsigned long long)(end - begin)));
+    if (!times) return;
+    times->objects = removed.size();
+    times->vm = link_begin - begin;
+    times->linker = end - link_begin;
 }
 
 bool Streaming::preflight_unload(const std::string& package, std::string& error) const {
@@ -3297,7 +3301,7 @@ void Streaming::clear_member(size_t index) {
 
 void Streaming::unload_level(size_t index, Collection* batch) {
     ArrivalZone zone(ArrivalPhase::Unload);
-    const uint64_t begin = wall_us();
+    DepartureTimes spent;
     const auto l = state_.levels()[index];
     auto cancel = [&] {
         if (package_worker_) package_worker_->cancel(l.package);
@@ -3313,9 +3317,19 @@ void Streaming::unload_level(size_t index, Collection* batch) {
         entry.level = nullptr;
         if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
     };
+    auto describe = [&] {
+        uint64_t rest = 0;
+        spent.lap(rest);
+        const auto us = [](uint64_t n) { return (unsigned long long)n; };
+        package_diagnostics_.push_back(format(
+            "unload detail f%d %s objects=%u check_us=%llu candidates_us=%llu kismet_us=%llu "
+            "actor_collision_us=%llu world_us=%llu vm_us=%llu linker_us=%llu rest_us=%llu",
+            frame_, l.package.c_str(), unsigned(spent.objects), us(spent.check), us(spent.candidates),
+            us(spent.kismet), us(spent.collision), us(spent.world), us(spent.vm), us(spent.linker), us(rest)));
+    };
     // Both startup and incremental linkers retain the package export
     // table. Synthetic import placeholders have no owning package.
-    std::unordered_set<Object*> exports;
+    ObjectSet exports;
     const Package* linked = nullptr;
     for (size_t i = 0; i < lk_.packages().size(); ++i) {
         if (compare_package_names(lk_.packages()[i]->name(), l.package) != 0) continue;
@@ -3336,10 +3350,11 @@ void Streaming::unload_level(size_t index, Collection* batch) {
             volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
                 [&](const Volume& v) { return v.actor && v.actor->package == linked; }), volumes_.end());
             std::string why;
-            if (!lk_.collect_detached_package(world_, linked->name(), &why))
+            if (!lk_.collect_detached_package(world_, linked->name(), &why, true, &spent))
                 throw std::runtime_error("Cannot detach " + l.package + ": " + why);
             clear_level();
             publish_unload(index);
+            describe();
             return;
         }
         if (lk_.package_has_metadata_dependency(i)) {
@@ -3356,15 +3371,10 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     if (entry.streaming) set_bool(entry.streaming, "bHasUnloadRequestPending", true);
     cancel();
     auto removed = world_.level_unload_candidates(std::move(exports));
-    const auto candidates = wall_us();
+    spent.lap(spent.candidates);
     // No actor tick or script stack is active here, and none starts. The
     // object graph stays valid until the collection.
-    if (Kismet* k = world_.kismet()) k->remove_level(removed);
-    const auto kismet = wall_us();
-    actor_collision_remove(world_, removed);
-    const auto collision = wall_us();
-    world_.remove_level(removed);
-    const auto actors = wall_us();
+    world_.release_level(removed, spent);
     // Include what the steps above gave to the level.
     removed = vm_.unload_candidates(std::move(removed));
     volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
@@ -3375,18 +3385,15 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     auto& garbage = batch ? *batch : single;
     // Linker collection uses the exact spelling from the loaded file.
     garbage.packages.push_back(linked->name());
-    if (garbage.objects.empty()) garbage.objects.swap(removed);
-    else garbage.objects.merge(removed);
-    const auto detached = wall_us();
-    if (!batch) collect(single);
-    const auto publish = wall_us();
+    if (garbage.objects.empty()) garbage.objects = std::move(removed);
+    else for (Object* o : removed) garbage.objects.insert(o);
+    if (!batch) {
+        uint64_t both = 0;
+        collect(single, &spent);
+        spent.lap(both);
+    }
     publish_unload(index);
-    package_diagnostics_.push_back(format(
-        "unload detail f%d %s candidates_us=%llu kismet_us=%llu actor_collision_us=%llu world_us=%llu detach_us=%llu publish_us=%llu",
-        frame_, l.package.c_str(), (unsigned long long)(candidates - begin),
-        (unsigned long long)(kismet - candidates), (unsigned long long)(collision - kismet),
-        (unsigned long long)(actors - collision), (unsigned long long)(detached - actors),
-        (unsigned long long)(wall_us() - publish)));
+    describe();
 }
 
 }  // namespace amr

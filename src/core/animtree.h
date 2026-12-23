@@ -63,6 +63,7 @@ struct AnimBlendState {
 // AnimNodeSequence playback position. Loop wraps the time; a non-looping
 // sequence clamps at the length and reports the end exactly once.
 class World;
+class ObjectSet;
 struct Object;
 // True when the pawn's mesh is in RMM_Accel and its AnimTree is ticked: its
 // physics then runs right after root-motion extraction, not in the regular
@@ -237,7 +238,7 @@ void animtree_teardown();
 // the last live world on that linker drops when it detaches.
 void animtree_attach_world(World& world);
 void animtree_detach_world(World& world);
-void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed);
+void animtree_remove_level(World& world, const ObjectSet& removed);
 // Drops the runtimes `world` owns. animtree_release calls it.
 void animtree_release_world(World& world);
 

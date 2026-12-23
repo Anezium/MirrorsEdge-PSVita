@@ -72,7 +72,7 @@ public:
     void detached(Object* component);
     void begin_actor(Object* actor);
     void actor_destroyed(Object* actor);
-    void remove(const std::unordered_set<Object*>& removed);
+    void remove(const ObjectSet& removed);
     // The component tick phase (TG_DuringAsyncWork): every attached component
     // of every ticking actor, in actor order.
     void tick(float dt);

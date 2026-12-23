@@ -3750,7 +3750,7 @@ void audio_tick(float dt, bool paused) {
     if (!paused && g_audio && g_audio->needs_kismet_poll()) audio_poll_kismet();
 }
 
-void audio_remove_level(const World& world, const std::unordered_set<Object*>& removed) {
+void audio_remove_level(const World& world, const ObjectSet& removed) {
     if (g_audio && g_audio->owns_world(world)) {
         g_audio->remove_level(removed);
         audio_forget_native_objects(removed);
@@ -3920,7 +3920,7 @@ void AudioRuntime::stop_loops(const std::function<bool(Object*)>& component) {
     for (auto* object : stop) component_stop(object);
 }
 
-void AudioRuntime::remove_level(const std::unordered_set<Object*>& removed) {
+void AudioRuntime::remove_level(const ObjectSet& removed) {
     ranged_ambients_.erase(std::remove_if(ranged_ambients_.begin(), ranged_ambients_.end(),
         [&](Object* comp) {
             auto& state = components_.at(comp);
@@ -3949,7 +3949,7 @@ void AudioRuntime::remove_level(const std::unordered_set<Object*>& removed) {
             ++it;
         }
     }
-    for (Object* o : removed) cues_.erase(o);
+    erase_keys(cues_, removed);
     if (caption_observer_) caption_observer_(mixer_, world_.kismet());
     scanned_ambients_ = false;
 }

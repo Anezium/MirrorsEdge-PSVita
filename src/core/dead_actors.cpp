@@ -6,7 +6,6 @@
 #include "linker.h"
 #include "player.h"
 #include "props.h"
-#include "removal_filter.h"
 
 #include <functional>
 #include <unordered_map>
@@ -39,7 +38,7 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
         return nullptr;
     };
     const bool listed = lk_.lists_dead_actors();
-    std::unordered_set<Object*> dead;
+    ObjectSet dead;
     std::unordered_map<Object*, std::vector<Object*>> parts;  // of each destroyed actor, itself included
     vm_.for_each_created([&](Object& o) {
         if (listed && !(o.lifetime & kMayDie)) return;
@@ -59,10 +58,9 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
 
     std::unordered_set<Object*> kept;
     std::vector<Object*> work;
-    const RemovalFilter filter(dead);
     const Object* from = nullptr;
     const std::function<void(Object*)> keep = [&](Object* o) {
-        if (!o || !filter.contains(o)) return;
+        if (!o || !dead.count(o)) return;
         if (holder) holder(from, o);
         // The whole tree stays: its parts find each other by name and Outer.
         Object* actor = owner_of(o);
@@ -78,7 +76,7 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
     };
     const auto scan = [&](Object* o) {
         from = o;
-        layouts.clear_if(o->cls, o->props, filter, clear);
+        layouts.clear_if(o->cls, o->props, dead, clear);
         keep(o->archetype);
         keep(o->outer);
         vm_.visit_latent_objects(o, keep);
@@ -102,7 +100,7 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
             walk(o);
             if (o->kind == ObjKind::ScriptStruct) {
                 auto* type = static_cast<ScriptStruct*>(o);
-                if (!type->defaults.empty()) layouts.clear_if(type, type->defaults.data(), filter, clear);
+                if (!type->defaults.empty()) layouts.clear_if(type, type->defaults.data(), dead, clear);
             }
         }
         vm_.for_each_created([&](Object& o) { if (!dead.count(&o)) walk(&o); });
@@ -117,13 +115,15 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
         work.pop_back();
         scan(o);
     }
+    ObjectSet stay, gone;
     for (auto* actor : kept)
-        for (auto* part : parts.at(actor)) dead.erase(part);
+        for (auto* part : parts.at(actor)) stay.insert(part);
+    for (Object* o : dead) if (!stay.count(o)) gone.insert(o);
 
     out.kept = kept.size();
     out.actors = parts.size() - kept.size();
-    out.objects = dead.size();
-    if (!dead.empty()) vm_.free_objects(dead);
+    out.objects = gone.size();
+    if (!gone.empty()) vm_.free_objects(gone);
     return out;
 }
 

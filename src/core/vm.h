@@ -161,8 +161,8 @@ public:
         for (const auto& object : created_) if (object) visit(static_cast<const Object&>(*object));
     }
 #endif
-    std::unordered_set<Object*> unload_candidates(std::unordered_set<Object*> exports) const;
-    std::unordered_set<Object*> unload_objects(std::unordered_set<Object*> exports);
+    ObjectSet unload_candidates(ObjectSet exports) const;
+    ObjectSet unload_objects(ObjectSet exports);
     // Departure tracking (departures.h). Call note_lifetime again after giving
     // an object of new_object() another outer or archetype.
     void note_lifetime(Object* object);
@@ -177,7 +177,7 @@ public:
     };
     // Frees script-made objects that no survivor refers to. The listeners run
     // first, as for an unload.
-    void free_objects(const std::unordered_set<Object*>& removed);
+    void free_objects(const ObjectSet& removed);
     template <class Fn> void for_each_created(Fn&& fn) { for (const auto& o : created_) fn(*o); }
     void visit_latent_objects(const Object* o, const std::function<void(Object*)>& visit) const;
     void visit_latent_owners(const std::function<void(Object*)>& visit) const;
@@ -187,7 +187,7 @@ public:
     // to be freed (runtime subobjects included), before anything is freed.
     // Caches keyed by Object* must drop those keys here: an address can be
     // reused by the next allocation.
-    using UnloadListener = std::function<void(const std::unordered_set<Object*>&)>;
+    using UnloadListener = std::function<void(const ObjectSet&)>;
     uint32_t add_unload_listener(UnloadListener listener);
     void remove_unload_listener(uint32_t id);
 
@@ -288,7 +288,7 @@ private:
     bool skipped_optional_ = false;
     StateFrame* state_frame_of(const Object* o) const;
     void forget_state(Object* o);
-    std::unordered_set<Object*> unload_unmarked(std::unordered_set<Object*> removed);
+    ObjectSet unload_unmarked(ObjectSet removed);
     const State* dispatch_state(const Object* o) const;
     Function* resolve_function(const Class* cls, const State* state, Name name) const;
     Function* virtual_function(Frame& f, Object* self, Name name, bool global_only);

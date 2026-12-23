@@ -22,7 +22,7 @@
 
 namespace amr {
 
-bool LocalPlayer::forget_unloaded_objects(const std::unordered_set<Object*>& removed) {
+bool LocalPlayer::forget_unloaded_objects(const ObjectSet& removed) {
     bool lost = false;
     for (Object** held : {&object_, &controller_, &input_}) {
         if (*held && removed.count(*held)) { *held = nullptr; lost = true; }

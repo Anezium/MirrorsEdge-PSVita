@@ -45,7 +45,7 @@ public:
     sphinx::WorldService* sphinx_service() { return sphinx_.get(); }
     Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr, Name name = {});
     void instance_template_children(Object* instance, Object* model, const Class* child_class = nullptr);
-    std::unordered_set<Object*> level_unload_candidates(std::unordered_set<Object*> exports) const;
+    ObjectSet level_unload_candidates(ObjectSet exports) const;
     void associate_spawned_controller(Object* pawn, Object* controller);
 
     void set_game_config(const ConfigDb& config) { game_config_ = &config; }
@@ -130,8 +130,12 @@ public:
                   Object* actor_template, std::string* why, Object* instigator = nullptr);
     // UWorld::DestroyActor. Returns false for bStatic/bNoDelete actors.
     bool destroy(Object* actor);
-    std::unordered_set<Object*> detach_level_objects(const std::unordered_set<Object*>& exports);
-    void remove_level(const std::unordered_set<Object*>& removed);
+    ObjectSet detach_level_objects(const ObjectSet& exports,
+                                                     DepartureTimes* times = nullptr);
+    // Kismet, the collision and every table here let go of a level. The objects
+    // go with Vm::unload_objects in the same tick.
+    void release_level(const ObjectSet& removed, DepartureTimes& times);
+    void remove_level(const ObjectSet& removed);
     // The collection of the original for destroyed actors: each reference to
     // one becomes None, then it is freed with the objects it owns. An actor
     // stays while one of its parts, or native code, is still in use. Reads
@@ -289,7 +293,7 @@ private:
     friend AnimTreeRuntime* animtree_runtime_for_object(World&, Object*);
     friend void animtree_reset_component(World&, Object*);
     friend void animtree_release_world(World&);
-    friend void animtree_remove_level(World&, const std::unordered_set<Object*>&);
+    friend void animtree_remove_level(World&, const ObjectSet&);
     friend size_t animtree_runtime_count(const World&);
     friend bool animtree_visual_socket(World&, const Object*, Name, Vec3*, Rot3*);
     std::map<Object*, std::unique_ptr<AnimTreeRuntime>> animtree_runtimes_;
@@ -317,8 +321,13 @@ private:
     friend void register_kismet_natives(Vm&, World&, bool);
     std::unique_ptr<Kismet> kismet_;
     std::unique_ptr<ParticleLife> particle_life_;
-    void forget_unloaded_objects(const std::unordered_set<Object*>& removed);
-    void prune_level_objects(const std::unordered_set<Object*>& removed);
+    void forget_unloaded_objects(const ObjectSet& removed);
+    void prune_level_objects(const ObjectSet& removed);
+    size_t released_ = 0;  // objects of the release_level that the collection has yet to follow
+    void forget_streamed_levels(const ObjectSet& removed);
+    // Undoes what ties a survivor to an actor or a component that leaves.
+    // True when there was something.
+    bool let_go(Object* survivor, const ObjectSet& removed);
     uint32_t unload_listener_ = 0;
     UiBridge ui_;
     Linker& lk_;

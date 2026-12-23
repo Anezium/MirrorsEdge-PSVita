@@ -1011,7 +1011,7 @@ TEST(game_natives_iterators) {
         recycled.new_export(cls, 0, "SpareB");
         recycled.new_export(cls, 0, "SpareC");
         CHECK(f.lk.link_package(Package::load("IteratorSpare", recycled.b.build(), nullptr), &spare, &error));
-        std::unordered_set<Object*> removed;
+        ObjectSet removed;
         for (auto* object : f.lk.objects())
             if (object && object->package && object->package->name() == "IteratorSpare")
                 removed.insert(object);

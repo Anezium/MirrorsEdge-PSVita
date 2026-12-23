@@ -9,6 +9,7 @@ namespace amr {
 
 class Vm;
 class World;
+class ObjectSet;
 struct Object;
 
 // The middleware brain the retail accessors reach. `compatible` stands for the
@@ -58,7 +59,7 @@ using PreAttackHitObserver = std::function<void(Object* weapon, Object* pawn, in
                                                 int32_t shield_index)>;
 void set_pre_attack_hit_observer(PreAttackHitObserver observer);
 void kynapse_clear_entity(Object* controller);
-void kynapse_remove_objects(const std::unordered_set<Object*>& removed);
+void kynapse_remove_objects(const ObjectSet& removed);
 void kynapse_reset_entities();
 KynapseEntity* kynapse_entity(Object* controller);
 

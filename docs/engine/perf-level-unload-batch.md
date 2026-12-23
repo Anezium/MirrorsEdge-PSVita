@@ -4,7 +4,7 @@ kind: perf
 scope: engine
 status: host-proven
 commits: [b0a6cefc, 20fca865, 1f51ffad, 6a3ca479, 7f7b75a0, ced19e01, 54f15d22]
-files: [src/core/streaming.cpp, src/core/me_sp01.cpp, src/core/removal_filter.h, src/core/props.cpp, src/core/linker.cpp]
+files: [src/core/streaming.cpp, src/core/me_sp01.cpp, src/core/object_set.h, src/core/props.cpp, src/core/linker.cpp]
 games: [Alice, Mirror's Edge]
 ---
 ## Problem

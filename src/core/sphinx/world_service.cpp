@@ -660,7 +660,7 @@ struct WorldService::Impl {
             world().set_bool(pawn, "bDesiredRotationSet", false);
         }
 
-        void invalidate_references(const std::unordered_set<Object*>& removed) {
+        void invalidate_references(const ObjectSet& removed) {
             auto* player = world().local_player();
             const bool lost_target = removed.count(target) ||
                 (target && player && removed.count(player->controller()));
@@ -1580,7 +1580,7 @@ struct WorldService::Impl {
     std::map<const Package*, std::shared_ptr<const Image>> images;
     std::vector<std::unique_ptr<Entity>> entities;
     std::vector<std::unique_ptr<Team>> teams;
-    std::unordered_set<Object*> destroyed_during_tick;
+    ObjectSet destroyed_during_tick;
     bool ticking = false;
     std::string failure;
 
@@ -1861,7 +1861,7 @@ void WorldService::destroy_actor(Object* actor) {
     remove_level({actor});
 }
 
-void WorldService::remove_level(const std::unordered_set<Object*>& removed) {
+void WorldService::remove_level(const ObjectSet& removed) {
     auto& p = *impl_;
     if (removed.count(p.actor)) p.actor = nullptr;
     auto drop = [&](const std::unique_ptr<Impl::Entity>& entity) {
@@ -1881,10 +1881,15 @@ void WorldService::remove_level(const std::unordered_set<Object*>& removed) {
         [&](const auto& team) { return removed.count(team->owner); }), p.teams.end());
 }
 
-void WorldService::forget_packages(const std::unordered_set<Object*>& removed) {
+void WorldService::forget_packages(const ObjectSet& removed) {
     // An image can be compiled from an archetype package with no ULevel export.
-    for (Object* object : removed)
-        if (object && object->package) impl_->images.erase(object->package);
+    if (impl_->images.empty()) return;
+    const Package* last = nullptr;
+    for (Object* object : removed) {
+        if (!object || !object->package || object->package == last) continue;
+        last = object->package;
+        impl_->images.erase(last);
+    }
 }
 
 #ifdef AMR_FIGHT_DIAGNOSTICS

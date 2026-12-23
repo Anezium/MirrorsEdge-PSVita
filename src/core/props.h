@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "objects.h"
-#include "removal_filter.h"
+#include "object_set.h"
 
 namespace amr {
 
@@ -77,15 +77,14 @@ public:
     using Visitor = std::function<void(Object*)>;
     // Non-null targets only. Read the current values, including nested array contents.
     void visit(const Struct* s, const uint8_t* value, const Visitor& visitor);
-    size_t clear(const Struct* s, uint8_t* value, const RemovalFilter& dead);  // how many
+    size_t clear(const Struct* s, uint8_t* value, const ObjectSet& dead);  // how many
     // Asks `clear` about each reference to an object of `dead`.
     template<class Clear>
-    void clear_if(const Struct* s, uint8_t* value, const RemovalFilter& dead, const Clear& clear) {
+    void clear_if(const Struct* s, uint8_t* value, const ObjectSet& dead, const Clear& clear) {
         if (s && value) scan(layout_for(s), value, [&](Object* target, uint8_t* slot, size_t bytes) {
-            if (dead.contains(target) && clear(target)) std::memset(slot, 0, bytes);
+            if (dead.count(target) && clear(target)) std::memset(slot, 0, bytes);
         });
     }
-    void clear(const Struct* s, uint8_t* value, const std::unordered_set<Object*>& removed);
     // Clears what `owner` still holds of the objects marked kLeft. True when
     // one of the references that remain can leave before the owner does.
     bool clear_left(const Object* owner, const Struct* s, uint8_t* value);
@@ -128,8 +127,7 @@ void ReferenceCleaner::scan(const Layout& layout, Byte* value, const Action& act
     }
 }
 
-void struct_clear_references(const Struct* s, uint8_t* value,
-                             const std::unordered_set<Object*>& removed);
+void struct_clear_references(const Struct* s, uint8_t* value, const ObjectSet& removed);
 bool struct_identical(const Struct* s, const uint8_t* a, const uint8_t* b);
 // Remap object and component references recursively through copied properties.
 void struct_remap_objects(const Struct* s, uint8_t* value,
