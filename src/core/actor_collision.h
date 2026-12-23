@@ -31,6 +31,8 @@ namespace amr {
 extern bool me_skel_slow;
 // A/B control for skipping bodies by their distance to the ray.
 extern bool skel_ray_slow;
+// A/B control: only bots have a bound for their sampled pose.
+extern bool skel_bots_only;
 
 inline bool teleport_full = false;  // Boot experiment for destination scans.
 

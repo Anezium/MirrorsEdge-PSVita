@@ -44,9 +44,11 @@ namespace amr {
 #ifdef __vita__
 bool me_skel_slow = false;
 bool skel_ray_slow = false;
+bool skel_bots_only = false;
 #else
 bool me_skel_slow = std::getenv("ME_SKEL_SLOW") != nullptr;
 bool skel_ray_slow = std::getenv("ME_SKEL_RAY_SLOW") != nullptr;
+bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
 #endif
 
 const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {

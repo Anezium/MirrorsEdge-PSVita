@@ -5634,8 +5634,10 @@ bool AnimTreeRuntime::BoneMatrices::get(int32_t index, Mat4& result) const {
 
 float AnimTreeRuntime::trace_reach(Object* actor, Object* mesh) {
     auto* im = impl_;
-    if (!im->init_ok || !im->td_bot || im->owner != actor || im->mesh_object != mesh ||
-        im->ragdoll || im->swing || !im->convex_masks ||
+    if (!im->init_ok || im->owner != actor || im->mesh_object != mesh || im->ragdoll ||
+        // A sampled pose holds its controls and locks already. Only the bound
+        // of a pose that still waits depends on the rig.
+        ((im->pose_pending || skel_bots_only) && (!im->td_bot || im->swing || !im->convex_masks)) ||
         get_object(im->component, "ParentAnimComponent") ||
         im->world->skeletal_attachment(im->component).parent) return -1.f;
     const auto& skeleton = im->mesh_entry->mesh;
