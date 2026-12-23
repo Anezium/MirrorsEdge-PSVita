@@ -3,7 +3,7 @@ title: Bound a guard's bodies from his hips before posing him
 kind: perf
 scope: engine
 status: host-proven
-commits: [a696d6e8, a0b32d93, fd054897]
+commits: [a696d6e8, a0b32d93, fd054897, fbb66554]
 files: [src/core/actor_collision.h, src/core/actor_collision.cpp, src/core/animtree.h, src/core/animtree.cpp, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
@@ -30,7 +30,7 @@ correction moves a bone below the hips there is no ball. The question about the 
 later reader gets the pose of that moment, as when the whole pose was built. The nodes visited do not depend on the bones asked for. The
 order of the bodies and the exact test are unchanged. Loading and unloading clear the kept bodies.
 With the [pose plan](perf-pose-bone-chain.md) the ball reads the clips and the aim of the plan, and the hips come from it, camera controls included. A body
-whose BoneName was written since its list was made is left out: me_sp01_patrol_disarm_fire_and_drop clears one, and the kept list answered for it.
+whose BoneName changes makes the list again: me_sp01_patrol_disarm_fire_and_drop clears one and moves one to another bone, and compares with the full loop.
 
 ## Proof
 Every actor is the same on all 56,093 ticks from Start to Plaza, seeds 1 to 3, and with both switches on seed 1.
