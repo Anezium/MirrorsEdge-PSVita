@@ -1,0 +1,150 @@
+"""The program that computes the stream-ahead list of a chapter, and the list of Jacknife at the console's speed."""
+import argparse
+import contextlib
+import csv
+import io
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import stream_ahead  # noqa: E402
+from flight_stream_route import patient, skipping  # noqa: E402
+
+TABLE = """chapter\tT\tToy\tToy_p\t3
+level\tYard\t0
+level\tDoor\t0\t1
+level\tHall\t1\t2
+level\tSong
+level\tRoof\t2
+checkpoint\tstart\t0
+checkpoint\tmiddle\t1
+checkpoint\tlate\t1
+checkpoint\ttop\t2
+default\tstart
+"""
+FIGURES = "record instantiate 100\nreader Hall 100 0\nreader Song 10 0\nreader Roof 200 0\nmark start 0\nfree 0 1000 0\n"
+# Hall is asked for at 1000, and shown at 1050. Song comes at 2000, Roof is asked for at 4000.
+LOG = """0 E0 start L1 0 0 0
+stream slice f1000 Hall instantiate units=1000 us=5
+stream owner f1050 Hall arrival reads=0
+1100 E1 middle L2 0 0 0
+stream owner f1200 Yard departure reads=0
+stream ahead f2000 Song begin
+stream owner f2010 Song arrival reads=0
+{late}stream ahead f4000 Roof begin
+stream slice f4001 Roof instantiate units=1000 us=5
+stream owner f4040 Roof arrival reads=0
+4500 E2 top L3 0 0 0
+"""
+
+
+class PlanTest(unittest.TestCase):
+    def plan(self, *logs, **options):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "table").write_text(TABLE)
+            (root / "figures").write_text(FIGURES)
+            paths = []
+            for n, log in enumerate(logs):
+                paths.append(root / ("log%d" % n))
+                paths[-1].write_text(log)
+            args = argparse.Namespace(table=root / "table", chapter="T", figures=root / "figures", logs=paths,
+                                      **{"spare": 1.0, "reserve": 0, **options})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                stream_ahead.plan(args)
+        return dict(reversed(line.split()[:2]) for line in out.getvalue().splitlines() if line[0] != "#")
+
+    def test_latest_trigger_that_leaves_the_time(self):
+        plan = self.plan(LOG.format(late=""))
+        self.assertEqual(plan["Hall"], "Yard")  # the first of those there from the start
+        self.assertEqual(plan["Roof"], "Song")
+        # Slower than that, and Song comes too late.
+        self.assertEqual(self.plan(LOG.format(late=""), spare=8.0)["Roof"], "Hall")
+
+    def test_respawn_keeps_the_trigger(self):
+        # A respawn at a checkpoint after Song brings neither Song nor Roof back.
+        plan = self.plan(LOG.format(late="3000 E1 late L2 0 0 0\n"))
+        self.assertEqual(plan["Roof"], "Hall")
+
+    def test_trigger_holds_on_every_route(self):
+        plan = self.plan(LOG.format(late=""), LOG.format(late="stream owner f3000 Song departure reads=0\n"))
+        self.assertEqual(plan["Roof"], "Hall")
+
+    def test_estimate_covers_the_measured_levels(self):
+        points = [(size, 20 + 3 * size) for size in range(1, 41)] + [(5, 400)]
+        start, slope = stream_ahead.cover(points)
+        self.assertGreaterEqual(sum(start + slope * size >= ticks - 1e-9 for size, ticks in points), 0.9 * len(points))
+        self.assertLess(start + slope * 40, 200)
+
+    def test_skipping_route(self):
+        self.assertEqual(skipping("check A 5\n#skip event film 9\nwait 14\nrun 1 2 3 4 5\n"),
+                         "check A 5\nevent film 9\nskip\nrun 1 2 3 4 5\n")
+        with self.assertRaises(ValueError):
+            skipping("check A 5\n")
+
+
+class JacknifeTest(unittest.TestCase):
+    def test_no_level_wait_at_the_console_speed(self):
+        """Watching and skipping the films, at the computed speed of the console and 30 % below it."""
+        need = ("ME_PLAYER_EXE", "ME_CAMPAIGN_DATA_ROOT", "ME_STORY_STAGE", "ME_STORY_TABLE")
+        if not all(os.environ.get(key) for key in need):
+            self.skipTest("needs " + ", ".join(need))
+        player, data, story, table = (os.environ[key] for key in need)
+        routes = ROOT / "tools/routes"
+        figures = (routes / "jacknife.console-stream.txt").read_text(encoding="utf-8")
+        route = (routes / "jacknife.route").read_text(encoding="utf-8")
+
+        def slower(line):
+            kind, *cells = line.split()
+            if kind == "record":
+                cells[1] = str(float(cells[1]) * 1.3)
+            elif kind == "reader":
+                cells[1:] = [str(round(int(cell) * 1.3)) for cell in cells[1:]]
+            return " ".join([kind, *cells])
+
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            stage, original = root / "story/sp02", Path(story).resolve() / "sp02"
+            (stage / "E0").mkdir(parents=True)
+            (root / "story/plain").symlink_to(original.parent / "plain", target_is_directory=True)
+            for source, target in ((original, stage), (original / "E0", stage / "E0")):
+                for path in source.iterdir():
+                    if path.name not in ("E0", "stream-ahead.txt"):
+                        (target / path.name).symlink_to(path.resolve(), target_is_directory=path.is_dir())
+            (stage / "E0/stream-ahead.txt").write_text(
+                (routes / "jacknife.stream-ahead.txt").read_text(encoding="utf-8"), encoding="utf-8")
+            (root / "console.txt").write_text(figures, encoding="utf-8")
+            (root / "slower.txt").write_text("\n".join(map(slower, figures.splitlines())), encoding="utf-8")
+            (root / "watch.route").write_text(patient(route), encoding="utf-8")
+            (root / "skip.route").write_text(patient(skipping(route)), encoding="utf-8")
+
+            for speed in ("console", "slower"):
+                runs = {}
+                for way in ("watch", "skip"):
+                    env = dict(os.environ, AMR_STREAM_UNITS="8192", AMR_TRACE_ARRIVALS="1", ME_ROUTE_UNHURT="1",
+                               ME_STREAM_CONSOLE=str(root / (speed + ".txt")))
+                    with (root / (way + ".log")).open("w", encoding="utf-8") as log:
+                        runs[way] = subprocess.Popen([player, "--chapters", table, "--chapter", "SP02", data, stage,
+                                                      root / (way + ".route"), root / (way + ".tsv"), "Canals"],
+                                                     env=env, stdout=log, stderr=log)
+                for way, run in runs.items():
+                    run.wait(timeout=600)
+                    log = (root / (way + ".log")).read_text(encoding="utf-8", errors="replace")
+                    with self.subTest(speed=speed, way=way):
+                        self.assertEqual(run.returncode, 3, log[-500:])  # 3 is a pass of a run without damage
+                        with (root / (way + ".tsv")).open(encoding="utf-8") as file:
+                            self.assertEqual(list(csv.DictReader(file, delimiter="\t"))[-1]["checkpoint"], "jk_lastjump")
+                        self.assertIn("stream ahead ", log)
+                        self.assertEqual(re.findall(r"level wait begins .* frame=(\d+) missing=(.*)", log), [])
+                        self.assertEqual(re.findall(r"^stream ahead f(\d+) (\S+) discard=(.*)", log, re.M), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
