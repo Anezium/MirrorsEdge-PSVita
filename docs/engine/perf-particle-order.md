@@ -3,12 +3,12 @@ title: Follow single arrivals and departures in the order of the particle tick
 kind: perf
 scope: engine
 status: host-proven
-commits: [d999c9c8, 57324d18]
+commits: [d999c9c8, 57324d18, 90dbcd32]
 files: [src/core/particle_order.h, src/core/particle_life.cpp, src/core/particle_life.h, src/core/world.cpp, src/vita/me_main.cpp, tests/unit/test_particle_life.cpp]
 games: [Mirror's Edge, Alice]
 ---
 ## Problem
-In the Office fight of Flight, 367 of 1,687 ticks spent about 1.1 million ARM instructions to find in which order
+In the Office fight of Flight, 343 of 1,687 ticks spent about 1.1 million ARM instructions to find in which order
 the particle components tick. A shot makes and destroys actors, so these are the ticks of the fight.
 
 ## Cause
@@ -57,6 +57,7 @@ Flight from Start to Plaza builds the whole order 7 times in 16,658 ticks. Witho
 Not timed yet.
 
 ## Limits and reuse
-`ME_PARTICLE_ORDER_SLOW=1` on the host and `particle_order_slow.flag` on the console build the whole order at each change.
+`ME_PARTICLE_ORDER_SLOW=1` on the host and `particle_order_slow.flag` on the console build the whole order at each change,
+as the former program did: 343, 335 and 338 times in the Office with seeds 1 to 3, the same numbers in both.
 Code that changes the actor list one actor at a time should call `ParticleLife::actor_moved` with the new
 revision. Without the call the order is still right, but built whole.

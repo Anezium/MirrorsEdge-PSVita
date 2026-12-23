@@ -1188,8 +1188,9 @@ struct OrderScene {
         owners[record] = owner;
     }
     using Rows = std::vector<std::pair<Object*, std::vector<uint32_t>>>;
+    bool rebuild = false;
     Rows rows() {
-        order.refresh(actors, revision, uint32_t(owners.size()), [&](uint32_t i) { return owners[i]; });
+        order.refresh(actors, revision, uint32_t(owners.size()), [&](uint32_t i) { return owners[i]; }, rebuild);
         Rows out;
         for (const auto& g : order.groups()) out.emplace_back(g.actor, *g.serials);
         return out;
@@ -1273,6 +1274,22 @@ TEST(particle_order_follows_a_level_that_goes) {
     ++s.revision;  // nobody told
     CHECK(s.rows() == s.expected());
     CHECK_EQ(s.order.builds(), 2u);
+}
+// The switch gives the former cost: a whole build after a change, and none without one.
+TEST(particle_order_switch_builds_only_after_a_change) {
+    OrderScene s(6);
+    s.rebuild = true;
+    for (size_t i = 0; i < 4; ++i) s.come(s.at(i));
+    for (uint32_t i = 0; i < 4; ++i) s.own(i, s.at(3 - i));
+    for (int i = 0; i < 3; ++i) CHECK(s.rows() == s.expected());
+    CHECK_EQ(s.order.builds(), 1u);
+    s.come(s.at(4));
+    for (int i = 0; i < 3; ++i) CHECK(s.rows() == s.expected());
+    CHECK_EQ(s.order.builds(), 2u);
+    s.own(1, s.at(4));
+    s.go(s.at(0));
+    for (int i = 0; i < 3; ++i) CHECK(s.rows() == s.expected());
+    CHECK_EQ(s.order.builds(), 3u);
 }
 TEST(particle_order_equals_the_whole_list_after_random_changes) {
     OrderScene s(300);
