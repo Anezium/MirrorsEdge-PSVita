@@ -32,6 +32,7 @@ Read the flags once at the data root next to `quality30.flag`. The boot log alwa
 | `audio_low.flag` | Turns something new **on**: [mix the sound below the threads that draw](perf-audio-mix-below-skin.md). |
 | `cores.flag` | Turns something new **on**: [the game alone on its core](perf-thread-layout.md). |
 | `pose_chain.flag` | Turns something new **on**: [a plan for each pose, evaluated bone by bone](perf-pose-bone-chain.md). Printed on its own line. |
+| `drawn_poses_slow.flag` | [The poses of the drawn characters](perf-drawn-pose-in-render-job.md) on the game thread, as before. Only matters with `pose_chain.flag`. Printed on its own line. |
 | `frames.off` | No frame record, and [no phase timers](perf-tick-bookkeeping.md). |
 
 The two-way property cache has no switch. Compare the builds before and after aaf30ed8 to isolate it.
