@@ -2215,6 +2215,31 @@ void actor_collision_bind(Linker& linker) {
 
 namespace {
 
+// The box around both, for the broad phase. The margin covers the rounding.
+ActorShape united_shape(ActorShape a, const ActorShape& b) {
+    const Vec3 low{std::min(a.location.x - a.half_extent.x, b.location.x - b.half_extent.x),
+                   std::min(a.location.y - a.half_extent.y, b.location.y - b.half_extent.y),
+                   std::min(a.location.z - a.half_extent.z, b.location.z - b.half_extent.z)};
+    const Vec3 high{std::max(a.location.x + a.half_extent.x, b.location.x + b.half_extent.x),
+                    std::max(a.location.y + a.half_extent.y, b.location.y + b.half_extent.y),
+                    std::max(a.location.z + a.half_extent.z, b.location.z + b.half_extent.z)};
+    a.location = vmul(vadd(low, high), .5f);
+    a.half_extent = vadd(vmul(vsub(high, low), .5f), {.125f, .125f, .125f});
+    return a;
+}
+
+ActorShape move_shape(ActorShape body, const PawnMove& move) {
+    body.location = move.from;
+    body.half_extent = {move.radius, move.radius, move.half_height};
+    return body;
+}
+
+ActorShape swept_shape(const ActorShape& body, Vec3 delta) {
+    ActorShape end = body;
+    end.location = vadd(body.location, delta);
+    return united_shape(body, end);
+}
+
 // Keep the live actor-list cursor across callbacks, with the original pass
 // length as the limit. Recollect the suffix after any callback so earlier
 // events can move, spawn, destroy, or change the collision of later actors.
@@ -2224,14 +2249,14 @@ class CollisionPass {
 public:
     CollisionPass(World& world, Object* pawn, const ActorShape& shape, bool volumes,
                   const std::set<Object*>& touching, TouchBroadphase* index)
-        : world_(world), pawn_(pawn), shape_(shape), volumes_(volumes), touching_(touching),
+        : world_(world), pawn_(pawn), shape_(shape), reach_(shape), volumes_(volumes), touching_(touching),
           index_(index), limit_(world.actors().size()) {}
 
     bool next(size_t& slot) {
         const size_t end = std::min(limit_, world_.actors().size());
         if (next_ >= end) return false;
         if (refresh_) {
-            if (volumes_) shape_ = actor_shape(world_, pawn_);
+            if (volumes_) shape_ = united_shape(actor_shape(world_, pawn_), reach_);
             indexed_ = index_->collect(world_, shape_, volumes_, touching_, candidates_, next_ != 0);
             candidate_ = indexed_ ? size_t(std::lower_bound(candidates_.begin(), candidates_.end(),
                                                             uint32_t(next_)) -
@@ -2295,7 +2320,7 @@ private:
 
     World& world_;
     Object* pawn_;
-    ActorShape shape_;
+    ActorShape shape_, reach_;
     bool volumes_;
     const std::set<Object*>& touching_;
     TouchBroadphase* index_;
@@ -2390,9 +2415,27 @@ bool volume_narrow_phase(World& w, Object* volume, const ActorShape& vs, const A
     return brush_hull_overlap(volume, as, true);
 }
 
+// PC MoveActor 00C12E66..00C12EE4 touches every contact of the sweep that comes
+// before the blocking one, then 00B96660 ends the pairs that no longer overlap.
+bool move_crosses_volume(Object* volume, const ActorShape& bounds, const ActorShape& pawn,
+                         const std::vector<PawnMove>& moves, Vec3* normal) {
+    for (const auto& move : moves) {
+        const auto body = move_shape(pawn, move);
+        if (!shapes_overlap(bounds, swept_shape(body, move.delta))) continue;
+        SweepHit hit;
+        hit.time = 1.f;
+        // A move that starts inside is a pair of the pass before.
+        if (!brush_hull_overlap(volume, body, false, &move.delta, &hit.time, normal) || !(hit.time > 0.f)) continue;
+        hit.source = CollisionSource::Convex;
+        me_trace::component_contact(hit, move.from, vadd(move.from, move.delta), body.half_extent);
+        if (hit.time < move.time) return true;
+    }
+    return false;
+}
+
 // 2. Volumes the pawn is inside: ActorEnteredVolume and PhysicsVolume.
 template<class Cursor>
-void volume_pass(World& w, Object* pawn, VolumeSet& inside,
+void volume_pass(World& w, Object* pawn, VolumeSet& inside, const std::vector<PawnMove>& moves,
                  std::vector<Object*>& now, Cursor cursor) {
     size_t slot = 0;
     ActorShape shape;
@@ -2408,14 +2451,28 @@ void volume_pass(World& w, Object* pawn, VolumeSet& inside,
             refresh = false;
         }
         cursor.visited_volume(slot);
-        if (!shapes_overlap(bounds, shape)) continue;
+        const auto crossed = [&] {
+            Vec3 face{};
+            if (moves.empty() || inside.count(vol) || !volume_contact(pawn, vol) ||
+                !move_crosses_volume(vol, bounds, shape, moves, &face)) return;
+            volume_begin(w, pawn, vol, face);
+            if (w.is_live(vol) && w.is_live(pawn)) volume_end(w, pawn, vol);
+            refresh = true;
+            cursor.after_callbacks();
+        };
+        if (!shapes_overlap(bounds, shape)) {
+            crossed();
+            continue;
+        }
         const auto it = inside.find(vol);
         const bool held = it != inside.end();
         const bool paired = held && it->second;
         const bool contact = volume_contact(pawn, vol);
         Vec3 normal{};
-        if (!volume_narrow_phase(w, vol, bounds, shape, contact, held && !paired ? &normal : nullptr))
+        if (!volume_narrow_phase(w, vol, bounds, shape, contact, held && !paired ? &normal : nullptr)) {
+            crossed();
             continue;
+        }
         now.push_back(vol);
         if (held && paired == contact) continue;
         if (!held) {
@@ -2554,8 +2611,15 @@ void tick_actor_collision(World& w, Object* pawn) {
     auto& inside = tracked_volumes(w, pawn);
     Scratch<Object*> now_buffer;
     std::vector<Object*>& now = now_buffer.get();
-    if (index) volume_pass(w, pawn, inside, now, IndexCursor(w, pawn, ps, true, touching, index));
-    else volume_pass(w, pawn, inside, now, ScanCursor(w));
+    // Taken before any callback, which can move the pawn again.
+    Scratch<PawnMove> moves_buffer;
+    std::vector<PawnMove>& moves = moves_buffer.get();
+    moves = pawn_movement_info(pawn).moves;
+    clear_pawn_moves(pawn);
+    ActorShape reach = ps;
+    for (const auto& move : moves) reach = united_shape(reach, swept_shape(move_shape(ps, move), move.delta));
+    if (index) volume_pass(w, pawn, inside, moves, now, IndexCursor(w, pawn, reach, true, touching, index));
+    else volume_pass(w, pawn, inside, moves, now, ScanCursor(w));
     // UnTouch may itself refresh collision, invalidating a set iterator.
     seen.clear();
     for (const auto& entry : inside)
@@ -2614,6 +2678,7 @@ static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bo
         valid = true;
         bool inside = true;
         float enter = 0, leave = 1;
+        Vec3 entry{};
         float depth = 0.f;
         bool have_depth = false;
         Vec3 face{};
@@ -2630,10 +2695,14 @@ static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bo
                 ? detmath::sqrt(n.x * n.x + n.y * n.y) * extent.x
                 : std::fabs(n.x) * extent.x + std::fabs(n.y) * extent.y) +
                 std::fabs(n.z) * extent.z;
-            const float distance = n.x * offset.x + n.y * offset.y + n.z * offset.z - plane.w;
+            float distance = n.x * offset.x + n.y * offset.y + n.z * offset.z - plane.w;
             if (ray) {
+                distance -= support;
                 const float speed = n.x*ray->x + n.y*ray->y + n.z*ray->z;
-                if (speed<0) enter = std::max(enter,-distance/speed);
+                if (speed<0) {
+                    if (-distance/speed > enter) entry = n;
+                    enter = std::max(enter,-distance/speed);
+                }
                 else if (speed>0) leave = std::min(leave,-distance/speed);
                 else if (distance>0) inside = false;
                 if (enter>leave) inside = false;
@@ -2656,7 +2725,13 @@ static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bo
             }
         }
         if (inside && normal && have_depth) *normal = face;
-        if (inside && time) *time = std::min(*time,enter);
+        if (inside && time) {
+            if (normal && enter < *time) {
+                const float length = detmath::sqrt(entry.x*entry.x + entry.y*entry.y + entry.z*entry.z);
+                *normal = length > kTiny ? vmul(entry, 1.f / length) : Vec3{};
+            }
+            *time = std::min(*time,enter);
+        }
         else if (inside) return true;
     }
     return valid ? time!=nullptr : fallback;

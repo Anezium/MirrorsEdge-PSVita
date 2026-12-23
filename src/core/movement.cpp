@@ -1706,6 +1706,8 @@ struct TdPhysics {
             h.location = vadd(pos, vmul(d, h.time));
         }
         w.set_vec(pawn, "Location", h.location);
+        if ((d.x != 0 || d.y != 0 || d.z != 0) && info.moves.size() < 64)
+            info.moves.push_back({pos, d, h.time, shape.radius, shape.half_height});
         // 00C120AB returns early for a zero delta. 00C12BF8..C86 refreshes the
         // offset from Base after any other move. SetBase leaves it alone.
         if (d.x != 0 || d.y != 0 || d.z != 0) {
@@ -3933,6 +3935,10 @@ const PawnMovementInfo& pawn_movement_info(const Object* pawn) {
     static const PawnMovementInfo kNone;
     auto it = g_pawn_info.find(pawn);
     return it == g_pawn_info.end() ? kNone : it->second;
+}
+
+void clear_pawn_moves(const Object* pawn) {
+    if (auto it = g_pawn_info.find(pawn); it != g_pawn_info.end()) it->second.moves.clear();
 }
 
 std::string movement_pose_suffix(const Object* pawn) {

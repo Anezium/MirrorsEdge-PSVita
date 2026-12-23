@@ -254,9 +254,17 @@ void tick_desired_rotation(World& world, Object* pawn, float dt);
 // the floor. Writes Location, Floor, Base and the movement state; no Landed.
 bool place_pawn_on_floor(World& world, Object* pawn);
 
+// One MoveActor of a pawn, with the size it had then. `time` is the share
+// of `delta` before the blocking contact, pulled back as the PC does.
+struct PawnMove {
+    Vec3 from, delta;
+    float time, radius, half_height;
+};
+
 // The floor and wall state the last tick produced, for the pose line and the
 // unit tests.
 struct PawnMovementInfo {
+    std::vector<PawnMove> moves;  // since the last contact pass
     bool native_braking = false;
     bool use_desired_speed = false;
     bool kynapse_rotation = false;
@@ -281,6 +289,7 @@ void forget_pawn_movement(const Object* pawn);
 void forget_pawn_movement(const ObjectSet& removed);
 void set_pawn_use_desired_speed(Object* pawn, bool enabled);
 const PawnMovementInfo& pawn_movement_info(const Object* pawn);
+void clear_pawn_moves(const Object* pawn);
 
 // " floor (x, y, z) onfloor 1 wall (x, y, z) wallhits 3 lands 1" appended to
 // the scenario's pose line; empty when no tick has measured this pawn.
