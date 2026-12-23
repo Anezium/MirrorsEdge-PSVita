@@ -1644,7 +1644,10 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
         bool stood = false, recovered = false, fence = false, vaulted = false;
         for (int i = 0; i < 14 * hz; ++i) {
             // Steer on the run-up and add a distinct airborne correction.
-            pad.lx = 128 + side * (i < run ? 48 : (i > run && landed < 0 ? 64 : 0));
+            // The right lane steers less: pressed against the parapet at y -3410,
+            // stepUp (012B7860) scales the rest of each move twice and she slows down.
+            const int steer = side > 0 ? 40 : 48;
+            pad.lx = 128 + side * (i < run ? steer : (i > run && landed < 0 ? 64 : 0));
             pad.buttons = i >= run && i < run + 3 * scale ? uint32_t(MeL1) : 0;
             if (landed >= 0 && i >= landed + scale && i < landed + 9 * scale) pad.buttons = MeL2;
             if (stood && gap < 0 && progress(location()) >= 1680.f) gap = i;
@@ -1871,7 +1874,7 @@ TEST(me_parkour_after_balance_off_center_brush_seam) {
             CHECK(std::abs(pos.z - previous.z) < 4.f); // previously +17.69 at 114
         }
         if (i == 114) {
-            CHECK_NEAR(pos.x, -790.f, 1.f);
+            CHECK_NEAR(pos.x, -788.1f, 1.f);
             CHECK_NEAR(pos.y, -2077.f, 1.f);
         }
         previous = pos;

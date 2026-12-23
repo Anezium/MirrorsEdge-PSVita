@@ -7,6 +7,8 @@
 #include <fstream>
 
 #include "core/collision_instanced.h"
+#include "hull_reference.h"
+#include <random>
 #include "pkg_builder.h"
 
 #include "core/collision.h"
@@ -550,4 +552,200 @@ TEST(collision_point_filter_keeps_searching_for_a_blocking_surface) {
     CollisionHit hit;
     CHECK(g.point_check({1, 0, 0}, extent, &hit, false, &filter));
     CHECK(hit.actor == &floor);
+}
+
+// Boxes with a leaning top, swept from outside. The reference (tests/unit/hull_reference.h) clips the sweep against the
+// whole hull like the PC. Ours goes triangle by triangle and must give the same time and the same side.
+// Box-like hulls of eight corners, cooked and loaded like the brushes of a level. Hull i stands at x = 1024 i.
+struct HullLevel {
+    amrtest::TempDir dir{"amr-hull-sweep-XXXXXX"};
+    Linker linker;
+    CollisionGeometry level;
+    std::vector<hull_reference::Hull> hulls;
+    std::vector<std::vector<std::array<Vec3, 3>>> shapes;
+
+    static hull_reference::V v(const Vec3& p) { return {p.x, p.y, p.z}; }
+
+    explicit HullLevel(const std::vector<std::array<Vec3, 8>>& corners) {
+        namespace hr = hull_reference;
+        const auto source = dir.path + "/Hull.upk", path = dir.path + "/hull.alc";
+        const std::vector<uint8_t> key{1,2,3,4,5,6,7,8};
+        amrtest::PkgBuilder pkg;
+        const int core = pkg.import("Core", "Package", 0, "Core");
+        const int object = pkg.import("Core", "Class", core, "Object");
+        pkg.add_export(object, 0, 0, "Volume");
+        pkg.add_export(object, 0, 1, "Component");
+        const auto data = pkg.build();
+        std::ofstream(source, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), data.size());
+        std::string error;
+        linker.add_package(Package::load_file(source, &error));
+        CHECK(linker.link());
+        auto* package = linker.packages().front().get();
+        auto* actor = linker.resolve(package, 1);
+        auto* component = linker.resolve(package, 2);
+        // The PC shape rules follow the version of the package.
+        auto& summary = const_cast<PackageSummary&>(package->summary());
+        summary.version = 536;
+        summary.licensee = 43;
+        CollisionGeometry flat;
+        alc3::Cook cook;
+        for (size_t i = 0; i < corners.size(); ++i) {
+            const auto& p = corners[i];
+            const float at = i * 1024.f;
+            constexpr int quads[6][4] = {{0,2,3,1}, {4,5,7,6}, {0,1,5,4}, {2,6,7,3}, {0,4,6,2}, {1,3,7,5}};
+            std::vector<alc3::LocalTriangle> mesh;
+            auto& shape = shapes.emplace_back();
+            auto& hull = hulls.emplace_back();
+            for (const auto& c : p) hull.points.push_back(v(c));
+            for (const auto& q : quads)
+                for (const auto& t : {std::array<int, 3>{q[0], q[1], q[2]}, std::array<int, 3>{q[0], q[2], q[3]}}) {
+                    mesh.push_back({{p[t[0]], p[t[1]], p[t[2]]}, CollisionSource::Brush});
+                    shape.push_back({p[t[0]], p[t[1]], p[t[2]]});
+                    hull.faces.push_back(hr::unit(hr::cross(v(p[t[1]]) - v(p[t[0]]), v(p[t[2]]) - v(p[t[0]]))));
+                    for (int k = 0; k < 3; ++k) hull.edges.push_back(hr::unit(v(p[t[(k + 1) % 3]]) - v(p[t[k]])));
+                    flat.add_triangle({p[t[0]].x + at, p[t[0]].y, p[t[0]].z}, {p[t[1]].x + at, p[t[1]].y, p[t[1]].z},
+                                      {p[t[2]].x + at, p[t[2]].y, p[t[2]].z}, actor, component, CollisionSource::Brush);
+                }
+            cook.placements.push_back({uint32_t(i * 12), 12, uint32_t(i), {1,0,0, 0,1,0, 0,0,1, at,0,0}, {1,1,1}});
+            cook.meshes.push_back(std::move(mesh));
+        }
+        flat.finalize();
+        const std::vector<std::string> sources{package->name()};
+        CHECK(flat.save_level_instanced(path, linker, key, sources, &error, &cook));
+        CHECK(level.load_level_cooked(path, linker, key, sources, &error, 3));
+    }
+    SweepHit sweep(size_t hull, Vec3 from, Vec3 move, Vec3 extent) const {
+        from.x += hull * 1024.f;
+        return level.line_trace(from, {from.x + move.x, from.y + move.y, from.z + move.z}, extent, nullptr, -2.f, true,
+                                SweepContact::Blocking, &move);
+    }
+};
+
+TEST(collision_hull_sweep_matches_the_pc_line_check) {
+    namespace hr = hull_reference;
+    std::mt19937 rng(7);
+    const auto pick = [&](float lo, float hi) { return lo + (hi - lo) * float(rng() >> 8) / float(1 << 24); };
+    std::vector<std::array<Vec3, 8>> corners;
+    for (int i = 0; i < 48; ++i) {
+        // The top leans by a hair up to 60 degrees, the sides stand or lean inwards by up to 20.
+        const float turn = pick(0, 6.28f), lean = i % 3 == 0 ? .015f : i % 3 == 1 ? pick(.05f, .4f) : pick(.4f, 1.7f);
+        const float x = pick(20, 90), y = pick(20, 90), z = pick(170, 220), in = i % 2 ? pick(.8f, .97f) : 1.f;
+        auto& p = corners.emplace_back();
+        for (int k = 0; k < 8; ++k) {
+            const float shrink = k & 4 ? in : 1.f, px = (k & 1 ? x : -x) * shrink, py = (k & 2 ? y : -y) * shrink;
+            p[k] = {px * std::cos(turn) - py * std::sin(turn), px * std::sin(turn) + py * std::cos(turn),
+                    k & 4 ? z + py * lean : -z};
+        }
+    }
+    const HullLevel scene(corners);
+    const auto& [hulls, shapes] = std::tie(scene.hulls, scene.shapes);
+    const auto v = HullLevel::v;
+
+    const Vec3 extent{30, 30, 90};
+    int hits = 0, hit_or_not = 0, time = 0, side = 0, flush_time = 0;
+    for (int i = 0; i < 80000; ++i) {
+        const int at = int(rng() % hulls.size());
+        const auto& t = shapes[at][rng() % 12];
+        const auto n = hr::unit(hr::cross(v(t[1]) - v(t[0]), v(t[2]) - v(t[0])));
+        float a = pick(0, 1), b = pick(0, 1);
+        if (a + b > 1) a = 1 - a, b = 1 - b;
+        const hr::V on = v(t[0]) + (v(t[1]) - v(t[0])) * a + (v(t[2]) - v(t[0])) * b;
+        hr::V from = on + hr::V{pick(-32, 32), pick(-32, 32), pick(-92, 92)};
+        const float reach = extent.x * (std::fabs(n.x) + std::fabs(n.y)) + extent.z * std::fabs(n.z);
+        from = from + n * (reach + pick(.1f, 12) - hr::dot(n, from - on));
+        const bool flush = i % 4 == 0;
+        if (flush) {
+            // Flush with a second face, like feet at the height of a ledge beside a wall.
+            const auto& o = shapes[at][rng() % 12];
+            const auto m = hr::unit(hr::cross(v(o[1]) - v(o[0]), v(o[2]) - v(o[0])));
+            const auto along = m - n * hr::dot(m, n);
+            const float size = hr::dot(along, along), out = extent.x * (std::fabs(m.x) + std::fabs(m.y)) + extent.z * std::fabs(m.z);
+            if (size < .2f) continue;
+            from = from + along * ((pick(-.004f, .004f) - (hr::dot(m, from - v(o[0])) - out)) / size);
+        }
+        const float speed = pick(1, 25), angle = pick(0, 6.28f);
+        const hr::V move = i % 3 == 0 ? hr::V{0, 0, i % 2 ? 37.f : -37.f}
+                                      : hr::V{speed * std::cos(angle), speed * std::sin(angle), i % 3 == 1 ? 0.f : pick(-25, 15)};
+        const auto pc = hr::line_check(hulls[at], from, from + move, v(extent));
+        if (pc.kind != hr::Hit::Entry && !(pc.kind == hr::Hit::Miss && pc.enter < -1e30f)) continue;
+        const auto hit = scene.sweep(at, {from.x, from.y, from.z}, {move.x, move.y, move.z}, extent);
+        const bool expected = pc.kind == hr::Hit::Entry && pc.time < 1.f;
+        hits += expected;
+        // Flush with a face the ride slack decides between hit and no hit.
+        if (hit.hit != expected) hit_or_not += !flush;
+        else if (expected && std::fabs(hit.time - pc.time) * std::sqrt(hr::dot(move, move)) > .1f) ++(flush ? flush_time : time);
+        else if (expected && hr::dot(v(hit.normal), pc.normal) < .99985f) ++side;
+    }
+    std::printf("  %d hits of the PC, differences: hit %d, time %d, time beside a flush face %d, normal %d\n",
+                hits, hit_or_not, time, flush_time, side);
+    CHECK(hits > 10000);
+    // What is left grazes an edge by less than the contact skin, or meets a face and an edge plane within .1 unit: the
+    // PC then answers with either. The two earlier forms of the rule gave 1.8 and 2.1 percent.
+    CHECK(hit_or_not * 1000 < hits);
+    CHECK(time * 1000 < hits);
+    CHECK(flush_time * 1000 < hits);
+    CHECK(side * 100 < hits);
+}
+
+// A press like the one on the training wall that dropped the player. The hull beside her begins at the height of her feet
+// and its underside leans by a hair. She meets the side, the underside is no floor.
+TEST(collision_underside_at_foot_height_is_no_floor) {
+    namespace hr = hull_reference;
+    // Turned by 5 degrees. The underside falls by .0052 along the wall and by .0286 across it.
+    const float c = std::cos(.0868f), si = std::sin(.0868f);
+    std::array<Vec3, 8> p;
+    for (int k = 0; k < 8; ++k) {
+        const float x = k & 1 ? 300.f : -300.f, y = k & 2 ? 14.f : 0.f;
+        p[k] = {x * c - y * si, x * si + y * c, k & 4 ? 143.f : -.0052f * x - .0286f * y};
+    }
+    const HullLevel scene({p});
+    const Vec3 extent{30, 30, 90}, press{-37.f * si, 37.f * c, 0.f};
+    int sides = 0, floors = 0;
+    for (float x = -200; x <= 200; x += 5)
+        for (float sunk = -.3f; sunk < .3f; sunk += .01f) {
+            // The corner of the box is .06 in front of the side.
+            const float away = 30.f * (c + si) + .06f;
+            const Vec3 at{x * c + away * si, x * si - away * c, 90.f - .0052f * (x - 30.f) - sunk};
+            const auto pc = hr::line_check(scene.hulls[0], HullLevel::v(at), HullLevel::v({at.x + press.x, at.y + press.y, at.z}),
+                                           HullLevel::v(extent));
+            CHECK(pc.kind == hr::Hit::Entry && std::fabs(pc.normal.z) < .1f);
+            const auto hit = scene.sweep(0, at, press, extent);
+            CHECK(hit.hit);
+            ++sides;
+            floors += hit.normal.z > .1f;
+        }
+    std::printf("  %d sides on the PC, %d floors here\n", sides, floors);
+    CHECK(sides > 3000);
+    CHECK_EQ(floors, 0);
+}
+
+// A shutter that comes down through a crouched player. Past its middle and on the way out she may go on.
+TEST(collision_box_leaves_a_closing_door_by_the_nearer_side) {
+    namespace hr = hull_reference;
+    std::array<Vec3, 8> p;
+    for (int k = 0; k < 8; ++k) {
+        const float x = k & 1 ? 8.27f : -8.27f;
+        p[k] = {x, k & 2 ? 250.f : -250.f, (k & 4 ? 280.f : 0.f) - .00078f * x};
+    }
+    const HullLevel scene({p});
+    const Vec3 extent{30, 30, 61};
+    int out = 0, held = 0, wrong = 0;
+    for (float x = -36; x <= 36; x += 3)
+        for (float overlap : {.4f, 1.6f, 7.f, 40.f, 90.f})
+            for (float dx : {-4.7f, -1.35f, 1.35f, 4.7f}) {
+                const Vec3 at{x, 12.f, overlap - 61.f}, move{dx, .13f * dx, 0.f};
+                const auto pc = hr::line_check(scene.hulls[0], HullLevel::v(at),
+                                               HullLevel::v({at.x + move.x, at.y + move.y, at.z}), HullLevel::v(extent));
+                const auto hit = scene.sweep(0, at, move, extent);
+                if (pc.kind == hr::Hit::Miss) {
+                    ++out;
+                    wrong += hit.hit;
+                } else if (pc.kind == hr::Hit::Inside) {
+                    ++held;
+                }
+            }
+    // Ours works per triangle: the diagonal of a side can hold her for the tick in which the door passes it.
+    std::printf("  %d ways out on the PC, %d closed here\n", out, wrong);
+    CHECK(out > 200 && held > 100);
+    CHECK(wrong * 50 < out);
 }

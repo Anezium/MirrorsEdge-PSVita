@@ -1773,6 +1773,10 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
     float enter = 0.0f, leave = 1.0f;       // of the blocked region, in move fractions
     float nearest = -1e30f, nearest_speed = 0.0f, face = 0.0f;
     Vec3 nearest_normal = normal;
+    // The hull test of the PC: when the box is behind every plane, and when it
+    // is out again.
+    float entry = -1e30f, exit = 1e30f;
+    Vec3 entry_normal{}, exit_normal{};
     // Only the front, last limiting and horizontal planes survive
     // clipping. Keep those three instead of writing every edge to a stack array.
     bool limiting = false;
@@ -1790,6 +1794,15 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
             first = false;
             face = clearance;
             front = {n, clearance, speed};
+        }
+        if (box_axes && save != &horizontal) {
+            if (speed < 0.f && clearance / -speed > entry) {
+                entry = clearance / -speed;
+                entry_normal = n;
+            } else if (speed > 0.f && clearance / -speed < exit) {
+                exit = clearance / -speed;
+                exit_normal = n;
+            }
         }
         if (clearance > nearest) {
             nearest = clearance;
@@ -1846,6 +1859,9 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
     // towards the nearest boundary by at most one recovery step per sweep.
     if (nearest < -2.0f * kContactSkin) {
         if (nearest_speed >= 0.0f) return false;
+        // FKConvexElem::LineCheck (GOG 0xdd2c84) lets a box out that is past the
+        // middle of the hull and moves to the nearer side.
+        if (box_axes && -entry > exit && dot(motion, exit_normal) > .9f * length(motion)) return false;
         *t = 0.0f;
         *hit_normal = nearest_normal;
         *depth = -nearest;
@@ -1872,9 +1888,10 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
     if (front.speed < 0.0f) {
         const float reach = std::max(when, front.clearance / -front.speed);
         float on_face = front.clearance + front.speed * reach;
-        // Laid flat, only a wall still measures itself. The top of a hull that
-        // leans by a hair would pass for the side it shares an edge with.
-        if (flat > (box_axes ? .5f : 1e-6f))
+        // FKConvexElem::LineCheck (GOG 0xdd26be) has no such second measure of
+        // a face. With it the top of a hull that leans by a hair passes for
+        // the side it shares an edge with, and a leaning side for its corner.
+        if (!box_axes && flat > 1e-6f)
             on_face = std::max(on_face, horizontal.clearance + horizontal.speed * reach);
         // A horizontal move can start on that same bevel. Promoting
         // the adjacent, steeper face through the whole skin turns a
@@ -1887,6 +1904,13 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
             when = reach;
             inside = -on_face;
         }
+    }
+    // FKConvexElem::LineCheck keeps the last plane the box crosses on its way
+    // in. Without this the underside of a hull at the height of the feet
+    // answered as a floor for a box that was still beside it.
+    if (box_axes && when < entry) {
+        when = entry;
+        stop = entry_normal;
     }
     *t = when;
     *hit_normal = stop;
