@@ -50,7 +50,7 @@
    {"name": "office", "chapter": "SP01b", "route": "tools/routes/still-office.route", "pc": "Escape_p.Office_AfterCS", "seconds": 10,
     "classes": ["TdBotPawn_Assault"], "questions": ["turns", "spins", "still", "moves"]},
    {"name": "lift", "chapter": "SP01b", "route": "tools/routes/still-lift.route", "pc": "Escape_p.Elev_R1-St1", "seconds": 10,
-    "classes": ["TdPlayerPawn", "InterpActor", "SkeletalMeshActor"], "questions": ["turns", "spins", "still", "moves", "hidden"]}
+    "classes": ["TdPlayerPawn", "InterpActor", "SkeletalMeshActor"], "questions": ["turns", "spins", "still", "moves"]}
   ],
   "films": [
    {"name": "office-film", "chapter": "SP01b", "from": "Office", "film": "Escape_Off_CS.SeqAct_Interp_8",

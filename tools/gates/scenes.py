@@ -190,16 +190,17 @@ def judge_hits(theirs, ours):
     apart = lambda x, y: bool(x) != bool(y) or bool(x) and abs(x.time - y.time) > HIT_TIME  # noqa: E731
     if apart(a, b):
         out.append(("scene-first-hit", "player", f"PC {when(a, 'never')}, ours {when(b, 'never')}"))
-    if a and b and {h.loss for h in theirs} != {h.loss for h in ours}:
-        out.append(("scene-damage", "player", "health lost by a hit: PC {}, ours {}".format(*(sorted({h.loss for h in hits}) for hits in (theirs, ours)))))
+    for cls in sorted({who[0] for h in ours for who in h.by}):  # of the hits that only this class can have made on the PC
+        there, here = ({h.loss for h in hits if {c for c, _ in h.by} == {cls}} for hits in (theirs, ours))
+        if there and there != here:
+            out.append(("scene-damage", cls, f"health lost by a hit: PC {sorted(there)}, ours {sorted(here)}"))
     a, b = death(theirs), death(ours)
     if apart(a, b):
         out.append(("scene-death", "player", f"PC {when(a, 'lives')}, ours {when(b, 'lives')}"))
-    if a and b and a.by:
-        who = next(iter(b.by))
-        same = who in a.by if len(a.by) == 1 else who[0] in {cls for cls, _ in a.by}
-        if not same:
-            out.append(("scene-shooter", "player", f"PC {' or '.join(sorted(n for _, n in a.by))}, ours {who[1]}"))
+    if a and b and a.by:  # by class: the number in the name of a spawned pawn is not the PC's
+        there, here = ({cls for cls, _ in h.by} for h in (a, b))
+        if not here <= there:
+            out.append(("scene-shooter", "player", f"PC {' or '.join(sorted(there))}, ours {' '.join(here)}"))
     return out
 
 
@@ -365,9 +366,10 @@ def refusal(path):
 
 
 def recordings(folder):
-    """The tables of the recorder below a folder: each has the log of its launch beside it."""
+    """The tables of the recorder below a folder: each has the log of its launch beside it. The runs in physx/ are the
+    proof of the switch itself (record_needed.py), not recordings to compare with."""
     for at, folders, names in os.walk(folder):
-        folders[:] = sorted(d for d in folders if d not in ("game", "backup", "extract", "extract2", "docs-run", "docs-template", "__pycache__"))
+        folders[:] = sorted(d for d in folders if d not in ("physx", "game", "backup", "extract", "extract2", "docs-run", "docs-template", "__pycache__"))
         here = set(names)
         for log in sorted(n for n in names if n.endswith(".log")):
             tables = [n for n in (log[:-4] + ".csv", log[:-4] + ".census.tsv") if n in here]

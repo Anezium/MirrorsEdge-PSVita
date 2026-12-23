@@ -111,21 +111,27 @@ class Night(unittest.TestCase):
         return self.reds()
 
     def test_same_death_is_green(self):
-        # The table of the PC names no pawn, so any shooter is right there.
+        # No pawn of these tables is a Pawn by class, so any shooter is right.
         self.assertEqual(self.hits((11, 40), (12, -5), ours=((11.5, 40, "Bot_0"), (13, -5, "Bot_1"))), {})
         self.assertEqual(self.hits(), {})
 
     def test_death_at_another_time_by_other_damage(self):
         self.assertEqual(self.hits((11, 40), (12, -5), ours=((11, 40, "Bot_0"), (15, -20, "Bot_0"))),
-                         {"scene-death": ["fight/player"], "scene-damage": ["fight/player"]})
+                         {"scene-death": ["fight/player"]})
         self.assertEqual(self.hits((11, 40), (12, -20)), {"scene-first-hit": ["fight/player"], "scene-death": ["fight/player"]})
         self.assertEqual(self.hits(ours=((3, 60, "Bot_0"),)), {"scene-first-hit": ["fight/player"]})
 
     def test_shooter(self):
-        a, b = ("BotPawn", "BotPawn_0"), ("BotPawn", "BotPawn_1")
+        a, b, heli = ("BotPawn", "BotPawn_0"), ("BotPawn", "BotPawn_1"), ("HeliPawn", "HeliPawn_0")
         judge = lambda theirs, ours: [c for c, *_ in scenes.judge_hits([scenes.Hit(9, 100, 0, theirs)], [scenes.Hit(9, 100, 0, {ours})])]  # noqa: E731
-        self.assertEqual((judge({a}, a), judge({a}, b), judge({a, b}, ("BotPawn", "BotPawn_7")), judge({a, b}, ("Heli", "Heli_0"))),
-                         ([], ["scene-shooter"], [], ["scene-shooter"]))
+        self.assertEqual((judge({a}, a), judge({a}, b), judge({a, heli}, b), judge({a, b}, heli), judge(set(), heli)), ([], [], [], ["scene-shooter"], []))
+
+    def test_damage_of_a_hit(self):
+        a, heli = ("BotPawn", "BotPawn_0"), ("HeliPawn", "HeliPawn_0")
+        hits = lambda *rows: [scenes.Hit(9, loss, 50, by) for loss, by in rows]  # noqa: E731
+        pc = hits((18, {heli}), (17, {a, heli}))
+        self.assertEqual(scenes.judge_hits(pc, hits((18, {heli}), (17, {a}))), [])
+        self.assertEqual([r[:2] for r in scenes.judge_hits(pc, hits((25, {heli}), (17, {a})))], [("scene-damage", "HeliPawn")])
 
     def test_what_happens_after_a_death_does_not_count(self):
         calm, wild = table(turn=20, rounds=9), table(turn=9000)
