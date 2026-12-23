@@ -4,6 +4,8 @@
 // the output:
 //   native <chapter> <missing native> <calling functions> <one caller>
 //   action <chapter> <Kismet class> <objects> <1 when a script runs its activation>
+//   class <chapter> <class that the chapter can create>
+//   used <chapter> <native that we have> <calling functions>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -23,8 +25,9 @@ namespace {
 using namespace amr;
 
 struct Calls {
-    std::vector<const Function*> missing;
+    std::vector<const Function*> missing, present;
     std::vector<Name> by_name;
+    std::vector<const Class*> named;  // class constants: what the script spawns or creates
 };
 
 struct Survey {
@@ -35,18 +38,27 @@ struct Survey {
     bool absent(const Function* fn) const {
         return fn && (fn->func_flags & FUNC_Native) && !vm.native_of(fn);
     }
+    static bool native(const Function* fn) { return fn && (fn->func_flags & FUNC_Native); }
+    void keep(Calls& calls, const Function* fn) const {
+        if (native(fn)) (absent(fn) ? calls.missing : calls.present).push_back(fn);
+    }
     const Calls& of(const Struct* node) {
         auto [it, fresh] = calls.try_emplace(node);
         if (!fresh || node->script.empty()) return it->second;
         ScriptVisitor v;
         v.on_function_ref = [&](int32_t, uint32_t id) {
             const auto* fn = id < lk.objects().size() ? dynamic_cast<const Function*>(lk.objects()[id]) : nullptr;
-            if (absent(fn)) it->second.missing.push_back(fn);
+            keep(it->second, fn);
+        };
+        uint8_t token = 0;
+        v.on_token = [&](int32_t, uint8_t t) { token = t; };
+        v.on_object_ref = [&](int32_t, uint32_t id) {
+            if (token != EX_ObjectConst || id >= lk.objects().size()) return;
+            if (const auto* cls = dynamic_cast<const Class*>(lk.objects()[id])) it->second.named.push_back(cls);
         };
         v.on_native = [&](int32_t, int index) {
             const auto found = lk.natives_by_index().find(index);
-            if (found != lk.natives_by_index().end() && absent(found->second))
-                it->second.missing.push_back(found->second);
+            if (found != lk.natives_by_index().end()) keep(it->second, found->second);
         };
         v.on_virtual_call = [&](int32_t, Name name) { it->second.by_name.push_back(name); };
         std::string error;
@@ -136,7 +148,7 @@ int main(int argc, char** argv) {
                             int(scripted));
         }
         std::unordered_set<const Class*> seen;
-        std::map<std::string, std::set<std::string>> missing;
+        std::map<std::string, std::set<std::string>> missing, used;
         while (!todo.empty()) {
             const auto* cls = todo.back();
             todo.pop_back();
@@ -146,6 +158,8 @@ int main(int argc, char** argv) {
             auto visit = [&](const Struct* node) {
                 const auto& calls = survey.of(node);
                 for (const auto* fn : calls.missing) missing[fn->path()].insert(node->path());
+                for (const auto* fn : calls.present) used[fn->path()].insert(node->path());
+                todo.insert(todo.end(), calls.named.begin(), calls.named.end());
                 // The receiver is unknown. Count a name only when no function of that name works.
                 for (const auto name : calls.by_name) {
                     const auto found = functions.find(name_key(name));
@@ -153,6 +167,8 @@ int main(int argc, char** argv) {
                     bool all = true;
                     for (const auto* fn : found->second) all &= survey.absent(fn);
                     if (all) missing[found->second.front()->path()].insert(node->path());
+                    for (const auto* fn : found->second)
+                        if (Survey::native(fn) && !survey.absent(fn)) used[fn->path()].insert(node->path());
                 }
             };
             for (const auto* object = cls->children; object; object = object->next) {
@@ -167,6 +183,9 @@ int main(int argc, char** argv) {
         for (const auto& [native, callers] : missing)
             std::printf("native\t%s\t%s\t%zu\t%s\n", chapter.c_str(), native.c_str(), callers.size(),
                         callers.begin()->c_str());
+        for (const auto& [native, callers] : used)
+            std::printf("used\t%s\t%s\t%zu\n", chapter.c_str(), native.c_str(), callers.size());
+        for (const auto* cls : seen) std::printf("class\t%s\t%s\n", chapter.c_str(), names().str(cls->name).c_str());
         std::fprintf(stderr, "%s: %zu classes\n", chapter.c_str(), seen.size());
     }
     return 0;

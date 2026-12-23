@@ -5,7 +5,8 @@ host=${1:?host build directory}
 stage=${2:?staged sp01b directory}
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-chunks="$scratch/chunks"
+chunks=${3:-$scratch/chunks}  # a third argument keeps the sublevels, which two unit cases read
+rm -rf -- "$chunks"
 "$host/me_stream_cook" SP01b "$stage" "$chunks" \
     4+6 0+2 2+3 3+4 4+5 5+6 6+7 7+8 1+6 1+7 0+2+3 2+3+4 3+4+5 4+5+6 5+6+7 6+7+8 1+8 6+7+4 --verify
 # The first row covers missing both 2210 and 2214. Keep row order for placement.
