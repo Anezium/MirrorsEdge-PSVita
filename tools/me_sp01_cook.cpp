@@ -425,6 +425,7 @@ struct Cook {
     };
     std::map<std::string, std::vector<Panel>> panels;  // by level
     bool joining = false;  // the next draw becomes a part of the last one
+    std::vector<std::string> draw_levels;  // the level of each draw
 
     static bool is_backdrop_texture(const std::string& package, const std::string& mat_name) {
         if (mat_name.compare(0, 16, "M_Advertisement.") == 0 ||
@@ -1058,7 +1059,7 @@ struct Cook {
             if (pose && pose->mirrored && (j - first) % 3 == 2)
                 std::iter_swap(scene.indices.end() - 1, scene.indices.end() - 2);
         }
-        levels << draw.first_index << ',' << count << ',' << level << '\n';
+        if (!joining) draw_levels.push_back(level);
         scene.draws.push_back(draw);
     }
 
@@ -1659,6 +1660,10 @@ struct Cook {
     void finish(size_t map_count) {
         survey.run(stem, "scene", "strip doors", [&] { emit_strip_doors(); });
         emit_wire_meshes();
+        // One row for each draw of the scene, so only now: a fence joins several panels.
+        if (draw_levels.size() != scene.draws.size()) throw std::runtime_error("a draw without its level");
+        for (size_t i = 0; i < draw_levels.size(); ++i)
+            levels << scene.draws[i].first_index << ',' << scene.draws[i].index_count << ',' << draw_levels[i] << '\n';
         levels.close(); views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
                   << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
