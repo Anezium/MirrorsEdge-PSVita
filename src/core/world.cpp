@@ -1189,6 +1189,56 @@ void World::detach_actor_components(Object* actor) {
     array_free(list);
 }
 
+bool events_slow = std::getenv("ME_EVENTS_SLOW") != nullptr;
+bool leave_slow = std::getenv("ME_LEAVE_SLOW") != nullptr;
+bool collect_slow = std::getenv("ME_COLLECT_SLOW") != nullptr;
+bool destroy_check = std::getenv("ME_CHECK_DESTROY") != nullptr;
+DestroyReads destroy_reads;
+
+// The slot of an actor stays, empty, in the list that it joined.
+void World::leave_routes(Object* a) {
+    // One made by script joined at the end, once, and may have changed its
+    // level since (Kismet::own_streamed_actor). It is mostly still in the
+    // list of the persistent level.
+    const auto made = [&](LevelRoute& route) {
+        for (size_t i = route.actors.size(); i--;) {
+            ++destroy_reads.slots;
+            if (route.actors[i] == a) { route.actors[i] = nullptr; return true; }
+        }
+        return false;
+    };
+    const auto whole = [&](LevelRoute& route) {
+        destroy_reads.slots += route.actors.size();
+        bool found = false;
+        for (Object*& entry : route.actors) if (entry == a) { entry = nullptr; found = true; }
+        return found;
+    };
+    bool found = false;
+    if (!leave_slow) {
+        const Object* persistent = world_info_ ? world_info_->outer : nullptr;
+        for (const Object* level : {a->id ? nullptr : persistent, static_cast<const Object*>(a->outer)})
+            for (auto& route : level_routes_)
+                if (!found && level && route.level == level) found = a->id ? whole(route) : made(route);
+    }
+    if (!found) for (auto& route : level_routes_) whole(route);
+    if (!destroy_check) return;
+    for (const auto& route : level_routes_)
+        if (std::find(route.actors.begin(), route.actors.end(), a) != route.actors.end())
+            throw std::logic_error("ME_CHECK_DESTROY: in the list of another level: " + a->path());
+}
+
+// Most of what is destroyed was made by script, and joined the list late.
+size_t World::actor_slot(const Object* a) const {
+    size_t at = actors_.size();
+    if (leave_slow) at = size_t(std::find(actors_.begin(), actors_.end(), a) - actors_.begin());
+    else {
+        while (at && actors_[at - 1] != a) --at;
+        at = at ? at - 1 : actors_.size();
+    }
+    destroy_reads.slots += leave_slow ? at : actors_.size() - at;
+    return at;
+}
+
 bool World::destroy(Object* a) {
     if (!a || !a->props) return false;
     if (!is_live(a)) return true;
@@ -1196,6 +1246,7 @@ bool World::destroy(Object* a) {
         return p && bool_get(p, a->props + p->offset);
     };
     if (flag(static_prop_) || flag(no_delete_prop_)) return false;
+    ++destroy_reads.actors;
     if (sphinx_) {
         sphinx_->destroy_actor(a);
         if (!sphinx_->active()) sphinx_.reset();
@@ -1241,12 +1292,12 @@ bool World::destroy(Object* a) {
         else ++it;
     }
     set_bool(a, "bDeleteMe", true);
+    if (!a->id) ended_.push_back(a);
     if (particle_life_) particle_life_->actor_destroyed(a);
-    for (auto& route : level_routes_)
-        for (Object*& entry : route.actors) if (entry == a) entry = nullptr;
+    leave_routes(a);
     clear_all_timers(a, nullptr);
     // actors_ never holds an object twice, so one slot leaves both lists.
-    const size_t at = size_t(std::find(actors_.begin(), actors_.end(), a) - actors_.begin());
+    const size_t at = actor_slot(a);
     if (at < actors_.size() && actor_classes_.size() == actors_.size())
         actor_classes_.erase(actor_classes_.begin() + std::ptrdiff_t(at));
     actor_class_slots_.clear();
@@ -1255,7 +1306,11 @@ bool World::destroy(Object* a) {
     if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
     note_tick_list(a, false);
     note_controller(a, false);
-    actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
+    if (leave_slow || at >= actors_.size() || actors_[at] != a)
+        actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
+    else actors_.erase(actors_.begin() + std::ptrdiff_t(at));
+    if (destroy_check && std::find(actors_.begin(), actors_.end(), a) != actors_.end())
+        throw std::logic_error("ME_CHECK_DESTROY: still an actor: " + a->path());
     return true;
 }
 
@@ -2347,6 +2402,7 @@ void World::prune_level_objects(const ObjectSet& removed) {
     if (particle_life_) particle_life_->actor_moved(nullptr, actor_list_revision_);
     const auto leaves = [&](Object* a) { return removed.count(a) != 0; };
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(), leaves), actors_.end());
+    ended_.erase(std::remove_if(ended_.begin(), ended_.end(), leaves), ended_.end());
     if (controllers_revision_ + 1 == actor_list_revision_) {
         controllers_.erase(std::remove_if(controllers_.begin(), controllers_.end(), leaves), controllers_.end());
         controllers_revision_ = actor_list_revision_;

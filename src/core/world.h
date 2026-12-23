@@ -38,6 +38,18 @@ namespace sphinx { class WorldService; }
 // generation changes.
 bool class_is_a(const Class* cls, const Class* base);
 
+// A/B control: search every Kismet event for those of a destroyed actor. events_slow.flag
+extern bool events_slow;
+// A/B control: read every actor list from end to end for a destroyed actor. leave_slow.flag
+extern bool leave_slow;
+// A/B control: read everything that script made at each collection of destroyed actors. collect_slow.flag
+extern bool collect_slow;
+// Host check (ME_CHECK_DESTROY): read the whole lists as well, and stop at the first difference.
+extern bool destroy_check;
+// Test hook: what the end of actors has read so far.
+struct DestroyReads { uint64_t actors = 0, events = 0, slots = 0, created = 0; };
+extern DestroyReads destroy_reads;
+
 // DW_HOST_TRACE, read once: begin-play rows for tools/dw_compare_routes.py.
 extern const bool host_trace;
 
@@ -372,6 +384,9 @@ private:
     uint32_t live_rearm_mask_ = 0;
     struct LevelRoute { Object* level; std::vector<Object*> actors; };
     std::vector<LevelRoute> level_routes_;
+    std::vector<Object*> ended_;  // made by script, destroyed, waiting for collect_dead_actors
+    void leave_routes(Object* actor);
+    size_t actor_slot(const Object* actor) const;  // actors_.size() when it is not listed
     std::unordered_set<const Object*> invisible_streamed_levels_;
     std::unordered_map<Object*, std::vector<int32_t>> cooked_actor_refs_;
     friend ActorShape actor_shape(World&, Object*);

@@ -1,10 +1,17 @@
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
+#include "core/card_writer.h"
 #include "core/me_hud.h"
 #include "core/me_save.h"
 #include "temp_dir.h"
@@ -429,6 +436,205 @@ TEST(me_save_tutorial_practice_keeps_story_continue) {
     CHECK(load_me_profile(root.path, saved, error));
     CHECK(saved.sp00_completed && saved.current_chapter == MeChapter::SP01);
     CHECK(saved.last_checkpoint_name == "Rooftop_Action");
+}
+
+// What the card does while a test runs. Each step calls step().
+namespace card {
+std::thread::id game;
+std::atomic<bool> held{false};
+std::atomic<int> steps{0}, on_game{0}, stop_at{-1};
+bool step(const char*) {
+    const int n = steps++;
+    // Never hold the thread that has to let go.
+    if (std::this_thread::get_id() == game) ++on_game;
+    else while (held) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return stop_at < 0 || n < stop_at;
+}
+struct Watch {
+    explicit Watch(bool hold = false, int stop = -1) {
+        MeProfileReceipt old;
+        while (take_me_profile_receipt(old)) {}
+        game = std::this_thread::get_id();
+        steps = on_game = 0;
+        stop_at = stop;
+        held = hold;
+        me_save_inline = std::getenv("ME_SAVE_INLINE") != nullptr;
+        me_save_step = step;
+    }
+    ~Watch() {
+        held = false;
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        me_save_step = nullptr;
+        me_save_inline = false;
+    }
+};
+std::vector<MeProfileReceipt> receipts() {
+    std::vector<MeProfileReceipt> out;
+    for (MeProfileReceipt r; take_me_profile_receipt(r);) out.push_back(r);
+    return out;
+}
+MeProfile at(const char* checkpoint, uint8_t volume = 50) {
+    MeProfile p = default_me_profile();
+    p.current_chapter = MeChapter::SP01b;
+    p.last_checkpoint_name = checkpoint;
+    p.audio_volume = volume;
+    return p;
+}
+}  // namespace card
+
+TEST(me_save_checkpoint_leaves_the_card_to_another_thread) {
+    amrtest::TempDir root("me-save-later-XXXXXX");
+    const std::string dir = root.path + "/save";
+    std::string error;
+    CHECK(save_me_profile(dir, card::at("Start"), error));
+    card::Watch watch(true);
+    auto profile = card::at("Office", 60);
+    save_me_profile_later(dir, profile);
+    // The frame goes on and changes the live profile.
+    profile.audio_volume = 10;
+    if (!me_save_inline) while (!card::steps) std::this_thread::yield();
+    CHECK(card::receipts().empty());  // nothing is said before the file is there
+    CHECK(!finish_me_profile_saves(20));
+    // Two more while the first one is with the card: the last one takes the waiting place.
+    save_me_profile_later(dir, card::at("After_Office", 70));
+    save_me_profile_later(dir, card::at("Plaza", 80));
+    CHECK_EQ(card::on_game.load(), 0);
+    card::held = false;
+    CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+    const auto saved = card::receipts();
+    CHECK(saved.size() == 2);
+    if (!(saved.size() == 2)) return;
+    CHECK(saved[0].ok && saved[0].checkpoint == "Office" && saved[0].replaced == 0);
+    CHECK(saved[1].ok && saved[1].checkpoint == "Plaza" && saved[1].replaced == 1);
+    MeProfile loaded;
+    CHECK(load_me_profile(dir, loaded, error));
+    CHECK(loaded.last_checkpoint_name == "Plaza" && loaded.audio_volume == 80);
+    // The backup is the save before it, as the frame of the checkpoint saw it.
+    write_bytes(me_profile_path(dir), {});
+    CHECK(load_me_profile(dir, loaded, error));
+    CHECK(loaded.last_checkpoint_name == "Office" && loaded.audio_volume == 60);
+}
+
+TEST(me_save_menu_save_comes_after_the_one_of_the_checkpoint) {
+    amrtest::TempDir root("me-save-order-XXXXXX");
+    std::string error;
+    card::Watch watch(true);
+    save_me_profile_later(root.path, card::at("Office"));
+    std::thread release([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        card::held = false;
+    });
+    CHECK(save_me_profile(root.path, card::at("Office", 20), error));
+    release.join();
+    MeProfile loaded;
+    CHECK(load_me_profile(root.path, loaded, error));
+    CHECK_EQ(loaded.audio_volume, 20u);
+}
+
+TEST(me_save_full_card_keeps_a_profile_and_tells_the_player) {
+    std::string error;
+    int stop = 0;
+    for (;; ++stop) {
+        amrtest::TempDir root("me-save-full-XXXXXX");
+        CHECK(save_me_profile(root.path, card::at("Start"), error));
+        CHECK(save_me_profile(root.path, card::at("Office"), error));
+        card::Watch watch(false, stop);
+        save_me_profile_later(root.path, card::at("Plaza"));
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        const auto saved = card::receipts();
+        CHECK(saved.size() == 1);
+        if (!(saved.size() == 1)) return;
+        if (saved[0].ok) break;
+        CHECK(!saved[0].error.empty() && saved[0].tries == 2);
+        me_save_step = nullptr;
+        MeProfile loaded;
+        CHECK(load_me_profile(root.path, loaded, error));
+        CHECK(loaded.last_checkpoint_name == "Office" || loaded.last_checkpoint_name == "Start");
+        // The next one goes through.
+        CHECK(save_me_profile(root.path, card::at("Plaza"), error));
+        CHECK(load_me_profile(root.path, loaded, error) && loaded.last_checkpoint_name == "Plaza");
+    }
+    CHECK_EQ(stop, 10);  // two files of three steps, two renames of two
+
+    ConfigDb db;
+    MeProfile profile;
+    MeHud hud(db, MeHudLanguage::FRA);
+    hud.bind_profile(&profile);
+    hud.enter_game();
+    std::vector<MeHudRect> good, bad;
+    hud.notify_saved(1200);
+    hud.draw(good);
+    hud.notify_save_failed(4000, "write-temp rc=-28");
+    hud.draw(bad);
+    CHECK(hud.save_error() == "write-temp rc=-28");
+    CHECK(good.size() != bad.size());
+    check_rects_in_bounds(bad);
+}
+
+#ifndef _WIN32
+TEST(me_save_profile_loads_after_the_program_ends_at_any_step) {
+    std::string error;
+    int stop = 0;
+    for (;; ++stop) {
+        amrtest::TempDir root("me-save-killed-XXXXXX");
+        CHECK(save_me_profile(root.path, card::at("Start"), error));
+        CHECK(save_me_profile(root.path, card::at("Office"), error));
+        card::Watch watch;
+        const pid_t child = fork();
+        if (!child) {
+            card::stop_at = stop;
+            me_save_step = [](const char* name) { return card::step(name) ? true : (_exit(9), false); };
+            std::string why;
+            _exit(save_me_profile(root.path, card::at("Plaza"), why) ? 0 : 1);
+        }
+        int status = 0;
+        CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status));
+        MeProfile loaded;
+        CHECK(load_me_profile(root.path, loaded, error));
+        const auto& name = loaded.last_checkpoint_name;
+        if (!WEXITSTATUS(status)) {
+            CHECK(name == "Plaza");
+            break;
+        }
+        CHECK_EQ(WEXITSTATUS(status), 9);
+        CHECK(name == "Office");
+    }
+    CHECK_EQ(stop, 10);
+}
+#endif
+
+TEST(card_log_prints_without_the_card_and_loses_no_line) {
+    amrtest::TempDir root("card-log-XXXXXX");
+    const auto path = root.path + "/boot.log";
+    write_bytes(path, {'o', 'l', 'd', '\n'});
+    std::FILE* log = open_card_log(path.c_str(), "a");
+    CHECK(log != nullptr);
+    if (!(log != nullptr)) return;
+    std::atomic<bool> held{true}, reached{false};
+    CardWriter::shared().post([&] {
+        reached = true;
+        while (held) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+    while (!reached) std::this_thread::yield();
+    std::string expect = "old\n";
+    for (int i = 0; i < 3000; ++i) {
+        std::fprintf(log, "line %d\n", i);
+        expect += "line " + std::to_string(i) + "\n";
+    }
+    const std::string wide(5000, 'w');
+    std::fprintf(log, "%s\nno end", wide.c_str());
+    expect += wide + "\nno end";
+    std::fflush(log);
+    CHECK(read_bytes(path).size() == 4);  // the card still has nothing
+    CHECK(!finish_card_log(log, 20));
+    held = false;
+    CHECK(finish_card_log(log, 5000));
+    auto text = read_bytes(path);
+    CHECK(std::string(text.begin(), text.end()) == expect);
+    std::fprintf(log, " here\n");
+    CHECK_EQ(std::fclose(log), 0);  // closing waits for the last line
+    text = read_bytes(path);
+    CHECK(std::string(text.begin(), text.end()) == expect + " here\n");
 }
 
 TEST(me_save_hud_immediate_persistence_and_toast) {

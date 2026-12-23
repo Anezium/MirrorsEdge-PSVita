@@ -47,6 +47,7 @@ const ThreadRow thread_table[int(ThreadRole::Count)] = {
     {ThreadRole::Save, "amr_save", {kCore2, kLoad}, {kCore2, kLoad}},
     {ThreadRole::UiRead, "amr_ui_io", {kCore2, kLoad}, {kCore2, kLoad}},
     {ThreadRole::TlsCheck, "amr_tls_check", {kCore2, kLoad}, {kCore2, kLoad}},
+    {ThreadRole::CardWrite, "amr_card", {kAny, kLoad}, {kCore2, kLoad}},
 };
 
 bool threads_pinned() { return pinned.load(std::memory_order_relaxed); }
@@ -69,6 +70,11 @@ int pin_threads() {
     }
 #endif
     pinned.store(true, std::memory_order_relaxed);
+#ifdef __vita__
+    // The log started this thread with its first line.
+    const int card = ids[int(ThreadRole::CardWrite)].load(std::memory_order_acquire);
+    if (card > 0) sceKernelChangeThreadCpuAffinityMask(card, thread_place(ThreadRole::CardWrite).cores);
+#endif
     adopt_thread(ThreadRole::Game);
     return 0;
 }

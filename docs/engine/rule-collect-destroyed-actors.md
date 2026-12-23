@@ -3,8 +3,8 @@ title: A destroyed actor is freed at the next collection
 kind: rule
 scope: engine
 status: host-proven
-commits: [2f902002]
-files: [src/core/dead_actors.cpp, src/core/world.h, src/core/vm.cpp, src/core/vm.h, src/core/props.h, src/core/props.cpp, src/core/streaming.cpp, src/core/streaming.h, src/core/me_sp01.cpp, src/core/me_sp01.h, src/core/me_parkour.h, src/core/kismet.cpp, src/core/kismet.h, src/core/matinee.cpp, src/core/matinee.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/core/player.h]
+commits: [2f902002, fc9f2e54]
+files: [src/core/dead_actors.cpp, src/core/natives_audio.cpp, src/core/world.h, src/core/vm.cpp, src/core/vm.h, src/core/props.h, src/core/props.cpp, src/core/streaming.cpp, src/core/streaming.h, src/core/me_sp01.cpp, src/core/me_sp01.h, src/core/me_parkour.h, src/core/kismet.cpp, src/core/kismet.h, src/core/matinee.cpp, src/core/matinee.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/core/player.h]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -21,8 +21,8 @@ level, so nothing ever freed their pawn, controller, weapon and animation trees.
 When levels have left, `World::collect_dead_actors` reads all objects once. Each reference to a destroyed actor made by
 script becomes None. The actor is then freed with all the objects it owns.
 
-First the endless sounds of these actors stop. A sound that ends by itself goes on, and its actor waits for the next
-collection.
+First the sounds of these actors stop, as on the PC: those of an animation notify, of a Matinee track and of the
+components that the actor owns. A sound of `Actor.PlaySound` goes on, without its actor. Neither holds the actor.
 
 An actor also stays when a part of it that is not an actor is still referred to, or when native code uses it: a latent
 move, a subtitle, the player, the pawn of a checkpoint.
@@ -44,11 +44,19 @@ PC, collection at 0x01130fc0:
 - The removal of a level asks for this collection at 0x00b8c28d.
 
 PC, the sound of a destroyed actor. `Detach` of the component (0x00b707a0) lets it play when `bStopWhenOwnerDestroyed`
-is off. The component then counts as destroyed through its `Outer` (0x010f4350), and its end stops the voice
-(0x00b70790, 0x00b6f130).
+is off, and takes the actor off the component (0x00b707d4). The collection decides by the `Outer` of the component:
+- It counts as destroyed when its `Outer` does (0x010f4350). Its end calls `Stop` (0x00b70790, 0x00b6f130), which takes
+  it out of the device (0x00b6b490). The source stops at once with `alSourceStop` (0x010da5d0). No fade, no output.
+- `CreateComponent` (0x00b6b550) makes the component inside the actor that it gets, or in the transient package.
+  `AnimNotify_Sound` gives the owner of the mesh (0x00d0834f), a Matinee sound track its actor (0x00e4ef9d),
+  `Actor.CreateAudioComponent` the actor itself unless the script says no (0x00eedbb0).
+- `Actor.PlaySound` goes to `HearSound` of each player (0x00ef81a0, 0x00ef4480). `ClientHearSound` takes a pooled
+  component, made without an actor (0x00ef6a79) and held by the player controller. It stays, so the sound goes on.
 
 Host, each test fails without its part of the change:
 - `me_flight_destroyed_actors_go_with_the_next_level`: a property, an array, a delegate, and a part still in use.
+- `me_flight_sounds_of_a_collected_actor_end_as_on_the_pc`: a voice of a notify and one of an own component stop, one of
+  `PlaySound` goes on, no actor is held. The same three on a living actor go on.
 - `me_flight_ten_deaths_keep_nothing`: the script objects stay at 0.70 MB. They grew to 2.61 MB with the wind.
 - `me_flight_three_passes_keep_nothing`: all checkpoints three times in one session.
 
@@ -58,8 +66,12 @@ The route takes the same path, with the same orders, enemies and doors.
 ## Limits and reuse
 The original also collects at intervals of its own. Here a destroyed actor waits for the next level that leaves.
 
-A one-shot sound of a destroyed actor plays to its end here. The original cuts it at the collection: the component of a
-destroyed actor counts as destroyed (0x010f4350) and its voice is stopped (0x00b70790, 0x00b6f130). Kept on purpose.
+The sound of a Kismet `PlaySound` on a destroyed actor and the breathing of `TdAnimNotify_CharacterSound` still play to
+their end here and hold the actor. How the PC makes their components was not read. A sound with
+`bStopWhenOwnerDestroyed` ends with its actor on the PC, and later here. No call on the Flight route sets it.
+
+`dead_sounds_stay.flag` on the Vita and `ME_DEAD_SOUNDS_STAY` on the host let every sound that ends by itself play on
+and hold its actor, as before.
 
 Nobody destroys the slide emitter of a pawn that ended, in the original script either: 2.6 KB for each death. The AI
 teams made by Kismet stay too, about 0.1 MB for each pass through Flight with the emitters.

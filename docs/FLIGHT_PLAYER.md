@@ -218,8 +218,8 @@ Never combine cold legs into evidence of a continuous playthrough.
 The option is `-DME_AUTO_PLAYER=ON` on a `-DME_VITA=ON` build. It defaults
 off. A QA build without `ux0:data/me/flight.route` follows normal startup.
 The file takes precedence over direct boot flags and qa.pad. QA starts a
-default profile with no profile reads or writes and keeps START + SELECT
-available to stop. Use the existing deployment gates. The following WSL
+default profile, never touches the player's save (its own goes to `route-save`)
+and keeps START + SELECT available to stop. Use the existing deployment gates. The following WSL
 commands are for the console owner in an exclusive release window. Generate the
 configuration once in a new directory, then reuse it. The generator leaves the
 original recipe and build directories alone, enables the option on the QA
@@ -245,6 +245,26 @@ write one 960 by 544 RGB PPM per checkpoint, including `flight-Start.ppm`
 and `flight-Office.ppm`. Remove the flag before measuring frame gaps.
 Reinstall the ordinary release for normal play.
 
+## What an automatic run does not do like a real play
+
+A cost in this list cannot show in a trial.
+
+| | Real play | Automatic run on the Vita |
+| --- | --- | --- |
+| Title and menus | drawn before the chapter, and at the end | never opened |
+| Pause, objectives, options | the world stands still, the menu is drawn, the sound pauses, options are saved | never: only START + SELECT is read |
+| Controller | read and shaped on each frame, with the player's sensitivity | read for START + SELECT only, the route gives the input |
+| Length of a tick | the real time since the last frame, at most 50 ms | always 1/30 s |
+| Profile | loaded at the start, with its video mode | defaults, 30 FPS mode, never loaded |
+| Profile save | at each checkpoint | since `save_inline.flag` exists: at each checkpoint, in `route-save`. Before: never |
+| End of the chapter | goes on to the next one, or to the title | the program ends |
+| Chapter | any | Flight (`SP01b`) |
+| Fall step, push off an edge | the flags `fall_frame` and `edge_evade` can change them | always the console's values |
+| Trophies | the game has none here | none |
+
+It also does more: the route reads the state of the game on each tick, writes `flight.tsv`, and the marks of
+`flight.watch` go to the log.
+
 ## Timed checkpoint runs
 
 For a cold checkpoint run, prepend one line to the complete route and keep
@@ -258,7 +278,8 @@ play_flight build/flight/minute.route build/flight/minute.tsv
 The same file works as `flight.route` in an `ME_AUTO_PLAYER` Vita build.
 The checkpoint must be a named check on the route and a real story checkpoint.
 Start uses the original boot. Other checkpoints use Continue with an in-memory
-profile. The automatic player neither loads nor saves the player's profile.
+profile. The automatic player neither loads nor saves the player's profile. On
+the Vita it saves at each checkpoint in `ux0:data/me/route-save`.
 The limit is 1 to 3600 simulated seconds at 30 Hz, excluding waits for
 streaming. A timed stop produces a terminal `window` row, never a full-route
 pass. A failure or the end of the route can stop play earlier. Compare only

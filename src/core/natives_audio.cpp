@@ -63,7 +63,6 @@ void n_PlaySound(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool no_rep_to_owner = vm.get_bool(f);
     (void)no_rep_to_owner;
     const bool stop_with_owner = vm.get_bool(f);
-    (void)stop_with_owner;
     Vec3 location{0, 0, 0};
     vm.get_struct(f, &location, sizeof location);
     const bool use_location = vm.last_parm_given();
@@ -79,7 +78,8 @@ void n_PlaySound(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     AudioRuntime* a = audio_instance(vm);
     if (!a || !self) return;
-    a->actor_play_sound(self, cue, use_location ? &location : nullptr, use_location, nullptr);
+    a->actor_play_sound(self, cue, use_location ? &location : nullptr, use_location, nullptr,
+                        stop_with_owner ? SoundTie::Unknown : SoundTie::Loose);
 }
 
 void n_CreateAudioComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {

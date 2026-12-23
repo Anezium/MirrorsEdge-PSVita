@@ -3841,7 +3841,7 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         auto* particles = w.particle_life();
         const auto late = particles ? particles->late_templates() : 0;
         const auto poses = animtree_departure_poses;
-        size_t strangers = 0;
+        size_t strangers = 0, unheard = 0, most_heard = 0;
         size_t departures = 0, left_in_world = 0;
         w.add_unload_listener([&](const ObjectSet& removed) {
             ++departures;
@@ -3855,6 +3855,13 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
                 const auto* controller = w.linker().find_class("Engine.Controller");
                 for (Object* a : w.actors()) if (a->is_a(controller)) walk.push_back(a);
                 strangers += walk != w.controllers();
+                walk.clear();
+                const auto *death = w.linker().find_class("Engine.SeqEvent_Death"),
+                           *destroyed = w.linker().find_class("Engine.SeqEvent_Destroyed");
+                for (Object* event : w.kismet()->events())
+                    if ((death && event->is_a(death)) || (destroyed && event->is_a(destroyed))) walk.push_back(event);
+                unheard += walk != w.kismet()->ending_events();
+                most_heard = std::max(most_heard, walk.size());
                 if (session.pending_zone_swap()) {
                     swaps.push_back(session.target_zone_index());
                     std::printf("    %s swap E%d to E%d\n", at.c_str(), session.active_zone_index(), swaps.back());
@@ -3985,6 +3992,10 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         CHECK(me_crossings.paths > 0 && me_crossings.searches * 10 < me_crossings.paths);
         // The list of the controllers follows the list of the actors.
         CHECK_EQ(strangers, size_t(0));
+        // So does the list of the events that hear the end of an actor, in the order of all events.
+        std::printf("    at most %zu events hear the end of an actor\n", most_heard);
+        CHECK_EQ(unheard, size_t(0));
+        CHECK(most_heard > 0);
         // A waiting pose stays one, unless it names something of the level that leaves.
         std::printf("    %llu poses built by departures\n", (unsigned long long)(animtree_departure_poses - poses));
         CHECK_EQ(animtree_departure_poses, poses);
@@ -4922,6 +4933,7 @@ TEST(me_flight_policemen_leave_with_the_team_of_their_level) {
         return std::any_of(w.actors().begin(), w.actors().end(), [&](Object* a) { return a->name == name; });
     };
     for (const auto& name : leave) CHECK(alive(name));
+    const auto before = destroy_reads;
     // The way to the Plaza (as after the lift): the street leaves.
     kismet.notify_touch(w.linker().resolve(w.world_info()->package, 2216),
                         w.get_object(w.local_player()->controller(), "Pawn"), true);
@@ -4938,6 +4950,15 @@ TEST(me_flight_policemen_leave_with_the_team_of_their_level) {
         CHECK(!alive(name));
     }
     CHECK(alive(stays));
+    // The end of an actor looks at the events that can hear it, and for the
+    // actor near the end of the lists. It does not read them all.
+    const auto ended = destroy_reads.actors - before.actors;
+    const auto events = destroy_reads.events - before.events, slots = destroy_reads.slots - before.slots;
+    std::printf("    %llu actors ended: %llu events read of %zu, %llu slots read of %zu\n", (unsigned long long)ended,
+                (unsigned long long)events, kismet.events().size(), (unsigned long long)slots, w.actors().size());
+    CHECK(ended >= leave.size());
+    CHECK(events * 10 < ended * kismet.events().size());
+    CHECK(slots < ended * w.actors().size());
     for (int tick = 0; tick < 60; ++tick) idle_tick(session, tick);
     CHECK(!streaming.level_loaded("Escape_St1_Spt") && !streaming.stats().failed);
     check_no_script_gap(w);
@@ -5207,6 +5228,73 @@ TEST(me_flight_destroyed_actors_go_with_the_next_level) {
     w.set_object(user, "Instigator", nullptr);
     die_once(session);
     CHECK(!script_made(session, held) && w.is_live(live) && w.is_live(user));
+    check_no_script_gap(w);
+}
+
+// PC: the component of an animation notify is a part of the actor, and the
+// collection stops its voice. The one of Actor.PlaySound is nobody's: the
+// sound goes on. Neither holds the actor.
+TEST(me_flight_sounds_of_a_collected_actor_end_as_on_the_pc) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    auto& vm = *session.runtime().vm;
+    auto* audio = audio_instance(vm);
+    if (!audio || !audio->ready()) throw std::runtime_error("Flight mixer");
+    auto* cue = audio->find_cue("Escape_Off_Spt.A_SP01B.Arriving_Elevators.Ding");
+    if (!cue) throw std::runtime_error("missing cue");
+    uint32_t last = 0;
+    audio->set_voice_observer([&](const AudioMixer::Event& e) {
+        if (e.kind == AudioMixer::Event::Kind::Start && e.cue.find("Ding") != std::string::npos) last = e.instance;
+    });
+    const auto started = [&] {
+        idle_tick(session, 0);  // a voice starts in the mixer
+        CHECK(last != 0);
+        return std::exchange(last, 0u);
+    };
+    const auto notify = [&](Object* actor) {
+        auto* sound = vm.new_object(w.linker().find_class("Engine.AnimNotify_Sound"), nullptr, Name{});
+        w.set_object(sound, "SoundCue", cue);
+        w.set_bool(sound, "bFollowActor", true);
+        CHECK(audio_anim_notify(w, actor, nullptr, sound, nullptr, 0));
+        return started();
+    };
+    const auto play = [&](Object* actor) {
+        CHECK(w.event_parms(actor, "PlaySound", [&](Function* fn, uint8_t* parms) {
+            for (auto* prop : fn->all_props)
+                if (prop->pk == PropKind::Object) { std::memcpy(parms + prop->offset, &cue, sizeof cue); return; }
+        }));
+        return started();
+    };
+    const auto own = [&](Object* actor) {
+        CHECK(audio->create_component(actor, cue, true, false, nullptr));
+        return started();
+    };
+    auto team = [&] { return spawn_actor(w, "Engine.TeamInfo"); };
+    Object *speaker = team(), *player = team(), *holder = team(), *live = team();
+    const auto voice = notify(speaker), loose = play(player), part = own(holder);
+    const auto other_voice = notify(live), other_loose = play(live), other_part = own(live);
+    CHECK(w.destroy(speaker) && w.destroy(player) && w.destroy(holder));
+    const auto& mix = audio->mixer();
+    CHECK(mix.playing(voice) && mix.playing(loose) && mix.playing(part));  // the end of the actor stops nothing
+
+    const auto dead = w.collect_dead_actors();
+    std::printf("    %zu actors collected, %zu held\n", dead.actors, dead.kept);
+    CHECK_EQ(dead.kept, size_t(0));
+    CHECK(dead.actors >= 3);
+    CHECK(!mix.playing(voice) && !mix.playing(part));
+    CHECK(mix.playing(loose));
+    CHECK(mix.playing(other_voice) && mix.playing(other_loose) && mix.playing(other_part));
+    // Nobody died since: the next collection reads nothing.
+    const auto reads = destroy_reads.created;
+    CHECK_EQ(w.collect_dead_actors().actors, size_t(0));
+    CHECK(destroy_check || destroy_reads.created == reads);
+    for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+    audio->set_voice_observer({});
     check_no_script_gap(w);
 }
 
