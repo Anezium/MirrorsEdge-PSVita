@@ -119,11 +119,11 @@ sp01b/E1/scene	M_LCDScreens.RPandA.MI_RPandA_Widescreen_01	EmissiveColor=unsuppo
 sp01b/E1/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	1
 sp01b/E1/scene	M_Rooftops.M_C_RooftopsMat_02	averaged-slow-layer	1
 sp01b/E1/scene	None	blend-not-compiled	2
-sp01b/E1/scene	P_Generic.Fences.M_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	6
+sp01b/E1/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	6
 sp01b/E1/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	2
 sp01b/E1/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	2
 sp01b/E1/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	3
-sp01b/E1/scene	P_SP01.Fences.MI_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	1
+sp01b/E1/scene	P_SP01.Fences.MI_TestFence_01	averaged-slow-layer	1
 sp01b/E1/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
 sp01b/E1/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	3
 sp01b/E1/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	4
