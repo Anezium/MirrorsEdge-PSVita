@@ -2,6 +2,7 @@
 """Release and install scripts, with a small recipe and a console in memory."""
 import contextlib
 import ftplib
+import hashlib
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "deploy"))
@@ -137,6 +139,172 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.release()
         self.assertFalse((self.root / "work/receipt.json").exists())
 
+    def test_prepare_uses_the_receipted_route_and_refuses_a_failed_recook_offline(self):
+        import quick
+        main = self.root / "repo/src/vita/me_main.cpp"
+        main.parent.mkdir(parents=True)
+        main.write_text("Flight window complete", encoding="utf-8")
+        self.commit()
+        self.config["build"][0]["run"] += " # -DME_AUTO_PLAYER=ON"
+        self.config["pack"] += (
+            '; mkdir "$OUT/plain"; printf "AMB1\\002\\000\\000\\000" >"$OUT/plain/Core.amb"; '
+            'printf "%064d" 0 >>"$OUT/plain/Core.amb"; '
+            'printf "check Start 1\\ncheck Office 5\\ncheck Plaza 12\\n" >"$OUT/flight.route"')
+        rec = self.release()
+        cfg = self.root / "recipe.json"
+        cfg.write_text(json.dumps(self.config), encoding="utf-8")
+        args = unittest.mock.Mock(config=cfg, commit="HEAD", data=None, minutes=1, checkpoint="Office",
+                                  test=["route_"])
+        work = self.root / "candidate"
+        work.mkdir()
+        with unittest.mock.patch.object(quick, "build") as build, contextlib.redirect_stdout(io.StringIO()):
+            build.side_effect = release.Refused("ALC payload changed")
+            with self.assertRaisesRegex(release.Refused, "ALC payload"):
+                quick.prepare(work, args)
+            self.assertFalse((work / "plan.json").exists())
+            build.side_effect = None
+            program = release.TRIAL_MARKER + b"0"*64 + b" current=" + b"b"*64
+            build.return_value = ({"AMB1": 1, "ALC": 1, "indices": 1}, "b"*64, {"eboot.bin": program})
+            quick.prepare(work, args)
+            self.assertEqual(build.call_args.args[1], b"0"*64)
+        self.assertEqual(quick.qa.read(work / "plan.json")["base"], rec)
+        self.assertEqual((work / "flight.route").read_bytes(),
+                         b"window Office 60\n" + (self.root / "out/flight.route").read_bytes())
+        self.assertFalse(self.ftp.writes)
+
+    def test_trial_build_checks_the_loose_program_against_the_real_zip_path(self):
+        import quick
+        rev = b"a"*64
+        for side in ("host", "vita"):
+            folder = self.root / side / "generated"
+            folder.mkdir(parents=True)
+            (folder / "collision_revision.h").write_bytes(
+                b'#define AMR_COLLISION_REVISION "' + rev + b'"\n#define ME_TRIAL_REVISION "' + rev + b'"\n')
+        program = release.TRIAL_MARKER + rev + b" current=" + rev
+        loose = self.root / "vita/eboot.bin"
+        loose.write_bytes(program)
+        with zipfile.ZipFile(self.root / "vita/me_vita.vpk", "w") as package:
+            package.writestr("eboot.bin", program)
+            package.writestr("shaders/test.gxp", b"shader")
+        with unittest.mock.patch.object(quick, "run"), unittest.mock.patch.object(quick.trial_cook, "check"):
+            args = (self.root, rev, self.root, self.root, ["route_"])
+            self.assertEqual(quick.build(*args)[2]["shaders/test.gxp"], b"shader")
+            loose.write_bytes(b"stale")
+            with self.assertRaisesRegex(release.Refused, "differs"):
+                quick.build(*args)
+
+    def trial_fixture(self):
+        import quick_console as quick
+        rec = self.release()
+        self.install()
+        self.ftp.writes.clear()
+        work = self.root / "trial"
+        work.mkdir()
+        plan = dict(base=rec, installed="a"*64, current="b"*64, checkpoint="Office", frames=1800,
+                    proof={"AMB1": 2, "ALC": 1, "indices": 1}, tests=["route_"])
+        app = {"eboot.bin": release.TRIAL_MARKER + b"a"*64 + b" current=" + b"b"*64}
+        quick.package(work, plan, {"eboot.bin": b"one"}, app, b"window Office 60\ncheck Office 5\n")
+        return quick, work, plan
+
+    def test_trial_dry_run_and_recovery(self):
+        quick, work, plan = self.trial_fixture()
+        self.assertEqual(list(plan["changed"]), ["eboot.bin"])
+        self.assertFalse(self.ftp.writes)
+        path = "ux0:/data/me/"
+        self.ftp.files[path + "flight.route"] = b"old"
+        before = dict(self.ftp.files)
+        quick.arm(self.console(), work, plan, "base")
+        self.assertFalse(any("/app/" in p for p in self.ftp.writes))
+        self.assertNotIn(path + "build.receipt", self.ftp.files)
+        with self.assertRaises(release.Refused):
+            quick.arm(self.console(), work, plan, "trial")
+        quick.restore(self.console(), work, plan)
+        self.assertEqual(self.ftp.files, before)
+
+    def test_trial_refuses_a_base_with_an_unlisted_zone(self):
+        quick, work, plan = self.trial_fixture()
+        self.console().put("sp01b/E1/zone.levels", b"stale")
+        before = dict(self.ftp.files)
+        with self.assertRaisesRegex(release.Refused, "sp01b/E1/zone.levels"):
+            quick.arm(self.console(), work, plan, "base")
+        self.assertEqual(self.ftp.files, before)
+        self.assertFalse((work / "active.json").exists())
+
+    def test_trial_collects_both_probes_and_restores_just_the_changed_app(self):
+        quick, work, plan = self.trial_fixture()
+        fp = quick.frame_probe
+        path, app = "ux0:/data/me/", "ux0:/app/X/"
+        self.ftp.folders.add(path + "frames")
+        self.ftp.files[path + "flight.tsv"] = b"previous"
+        original = dict(self.ftp.files)
+        for side in ("base", "trial"):
+            quick.arm(self.console(), work, plan, side)
+            marker = quick.marker(plan) if side == "trial" else b""
+            self.ftp.files[path + "boot.log"] = self.ftp.files.get(path + "boot.log", b"") + (
+                b"MEDG00001 boot\n" + marker + b"\nframe probe: ux0:data/me/frames/123.bin\n"
+                b"Flight window Office frames=1800\nFlight window complete\n")
+            self.ftp.files[path + "flight.tsv"] = (
+                b"checkpoint\tframe\tdeaths\tresult\nOffice\t0\t0\trunning\nChase\t1800\t1\twindow\n")
+            frame = list(fp.RECORD.unpack(bytes(fp.RECORD.size)))
+            probe = fp.HEADER.pack(b"MEFP", 3, fp.RECORD.size, 1800, 0, b"Escape_p.vsc", b"Office")
+            for gap in (200000, 200001, 99999):
+                frame[1] = gap
+                probe += fp.RECORD.pack(*frame)
+            frame[1] = 100000
+            self.ftp.files[path + "frames/123.bin"] = probe + fp.RECORD.pack(*frame) * 1797
+            quick.collect(self.console(), work, plan, side)
+            stats = quick.read(work / "runs" / plan["id"] / side / "numbers.json")
+            self.assertAlmostEqual(stats["fps"], 1800e6 / 180200000)
+            self.assertEqual((stats["freezes"], stats["deaths"]), (1, 1))
+        quick.restore(self.console(), work, plan)
+        self.assertEqual([p for p in self.ftp.writes if p.startswith(app)], [app + "eboot.bin"] * 2)
+        self.assertEqual(original, {k: self.ftp.files[k] for k in original})
+        self.assertNotIn(path + "flight.route", self.ftp.files)
+        self.assertEqual(self.ftp.writes[-1], path + "build.receipt")
+
+    def test_trial_lost_connection_during_app_transfer_can_restore(self):
+        quick, work, plan = self.trial_fixture()
+        original = dict(self.ftp.files)
+        quick.arm(self.console(), work, plan, "base")
+        # Stop exactly at the first app upload following collection.
+        state = quick.read(work / "active.json")
+        state["completed"] = "base"
+        quick.write(work / "active.json", state)
+        self.ftp.fail_after = len(self.ftp.writes)
+        with self.assertRaises(OSError):
+            quick.arm(self.console(), work, plan, "trial")
+        self.assertEqual(self.ftp.files["ux0:/app/X/eboot.bin"], b"half")
+        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        self.ftp.fail_after = None
+        quick.restore(self.console(), work, plan)
+        self.assertEqual(self.ftp.files, original)
+
+    def test_trial_refuses_wrong_console_or_changed_program(self):
+        quick, work, plan = self.trial_fixture()
+        path = "ux0:/data/me/build.receipt"
+        receipt = self.ftp.files.pop(path)
+        with self.assertRaises(release.Refused):
+            quick.arm(self.console(), work, plan, "base")
+        self.ftp.files[path] = receipt
+        self.ftp.files["ux0:/data/me/sp/deep/a.amb"] = b"cut short"
+        with self.assertRaisesRegex(release.Refused, "base data differs"):
+            quick.arm(self.console(), work, plan, "base")
+        self.ftp.files["ux0:/data/me/sp/deep/a.amb"] = b"one"
+        (work / "trial/eboot.bin").write_bytes(b"edited")
+        with self.assertRaises(release.Refused):
+            quick.arm(self.console(), work, plan, "base")
+        self.assertFalse(self.ftp.writes)
+
+    def test_trial_program_can_never_receive_a_release_receipt(self):
+        self.release()
+        self.commit("fake SELF ME_TRIAL_ONLY_V1 trial installed=" + "a" * 64)
+        with self.assertRaisesRegex(release.Refused, "trial"):
+            self.release()
+        self.assertFalse((self.root / "work/receipt.json").exists())
+        with self.assertRaisesRegex(release.Refused, "trial"):
+            self.install(override="no escape via override")
+        self.assertFalse(self.ftp.writes)
+
     def test_flight_checker_and_files_are_required(self):
         self.flight()
         self.release()
@@ -152,13 +320,104 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.install(override="try without tool")
         self.assertEqual(self.ftp.writes, [])
 
-    def test_zone_install_does_not_leave_an_unlisted_pack_active(self):
+    def test_rollback_removes_unlisted_zone_files_even_with_a_matching_receipt(self):
+        self.config["pack"] += ('; mkdir -p "$OUT/sp01b/E0"; echo live > "$OUT/sp01b/E0/zone.levels"; '
+                                'echo index > "$OUT/sp01b/E0/alc3.sources"')
         self.release()
-        self.ftp.folders.add("ux0:/data/me/sp01b")
-        self.ftp.files["ux0:/data/me/sp01b/levels.vlp"] = b"old"
-        with self.assertRaisesRegex(release.Refused, "would remain"):
+        self.install()
+        root = "ux0:/data/me/"
+        self.ftp.folders.add(root + "sp01b/E1")
+        for name in ("sp01b/E1/zone.levels", "sp01b/E1/alc3.sources"):
+            self.ftp.files[root + name] = b"old trial"
+        with self.assertRaisesRegex(release.Refused, "sp01b/E1/zone.levels"):
+            install.verify(self.console(), self.config)
+        stale = ["sp01b/E1/zone.levels", "sp01b/E1/alc3.sources", "sp01b/levels.vlp",
+                 "sp01b/E0/stream-ahead.txt", "sp01b/E0/stream-ahead.first.txt", "sp01b/E0/stream-units.txt",
+                 "sp01b/E1/scene/Escape_p.vsc", "sp01b/E1/scene/Escape_p.vsc.vsl"]
+        keep = ["sp01b/E1/alc3.strict", "sp01b/E1/player.sav", "sp01b/E1/stream.flag", "sp01b/E1/notes.txt",
+                "sp01b/E1/plain/data.upk", "sp01b/E1/scene/player.txt", "sp01b/levels_user.flag",
+                "sp01b/Extra/zone.levels", "save/zone.levels", "player/E1/alc3.sources", "stream-ahead.txt",
+                "sp01b/qa.pad", "sp01b/E1/save/zone.levels", "sp01b/E1old/zone.levels", "sp99/E1/zone.levels"]
+        for name in stale + keep:
+            self.console().put(name, b"old trial")
+        before = dict(self.ftp.files)
+        self.ftp.writes.clear()
+        with self.assertRaises(release.Refused) as refused:
+            install.verify(self.console(), self.config, full=True)
+        with self.assertRaisesRegex(release.Refused, "sp01b/E1/alc3.sources"):
+            install.adopt(self.console(), self.config)
+        plan = self.plan()
+        for name in stale:
+            self.assertIn(name, str(refused.exception))
+            self.assertIn("would remove " + name, plan)
+        self.assertEqual(self.ftp.files, before)
+        self.assertFalse(self.ftp.writes)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            install.install(self.console(), self.config)
+            install.verify(self.console(), self.config)
+        for name in stale:
+            self.assertIn("removed " + name, output.getvalue())
+            del before[root + name]
+        self.assertEqual(self.ftp.files, before)
+        self.assertNotIn("would remove", self.plan())
+
+    def test_cleanup_only_matches_known_zone_paths(self):
+        self.release()
+        self.install()
+        stale = ["sp00/collision/alc3.sources", "sp01_z0/zone2.levels", "sp01_z2/scene/Edge_Pt2.vsc",
+                 "sp02/E10/alc3.receipt", "sp02/E10/plain/me-boot.id", "sp02/E10/plain/Core.amb",
+                 "sp01b/E0/scene/scene.meta", "sp01b/E0/scene/textures.vtp", "sp01b/E0/scene/textures.vtp.gen",
+                 "sp01b/textures/textures.gen", "sp01b/characters/cast.list", "sp01b/characters/weapon-Pkg-1.vsk",
+                 "sp01b/characters/cop-swat.vsk", "sp01b/audio/INT/audio.vap", "sp01b/audio/FRA/audio-manifest.txt"]
+        for name in ("sp01b/characters/player.vsk", "sp01b/characters/weapon-Pkg-1.l1.vsk",
+                     "sp01b/characters/weapon-Pkg-0.vsk", "sp01b/audio/player/audio.vap",
+                     "sp01b/E1/plain/notes.txt", "sp01b/E1/scene/other.txt", "sp01b/textures/a.vtex"):
+            self.console().put(name, b"keep")
+        before = dict(self.ftp.files)
+        for name in stale:
+            self.console().put(name, b"old")
+        self.install()
+        self.assertEqual(self.ftp.files, before)
+
+    def test_cleanup_must_succeed_before_receipt_and_can_resume(self):
+        self.release()
+        self.install()
+        self.console().put("sp01b/E1/zone.levels", b"old")
+        delete = self.ftp.delete
+
+        def ignore_zone(path):
+            if not path.endswith("/zone.levels"):
+                delete(path)
+            self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+
+        with unittest.mock.patch.object(self.ftp, "delete", ignore_zone):
+            with self.assertRaisesRegex(release.Refused, "still present after removal: sp01b/E1/zone.levels"):
+                self.install()
+        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        self.install()
+        self.assertNotIn("ux0:/data/me/sp01b/E1/zone.levels", self.ftp.files)
+
+    def test_cleanup_refuses_protected_or_unreadable_zones_before_writing(self):
+        self.release()
+        self.install()
+        self.console().put("sp01b/E1/zone.levels", b"old")
+        before = dict(self.ftp.files)
+        self.config["protect"].append("sp01b/E1")
+        with self.assertRaisesRegex(release.Refused, "protected folder: sp01b/E1/zone.levels"):
             self.install()
-        self.assertEqual(self.ftp.writes, [])
+        self.config["protect"].pop()
+        listing = self.ftp.retrlines
+
+        def denied(command, add):
+            if command.endswith("/sp01b/E1"):
+                raise ftplib.error_perm("550")
+            listing(command, add)
+
+        with unittest.mock.patch.object(self.ftp, "retrlines", denied):
+            with self.assertRaisesRegex(release.Refused, "cannot list .*sp01b/E1"):
+                self.install()
+        self.assertEqual(self.ftp.files, before)
 
     def test_install_sends_the_difference_and_leaves_the_saves(self):
         self.release()
@@ -170,6 +429,111 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.ftp.writes.clear()
         self.install()
         self.assertFalse([w for w in self.ftp.writes if not w.rpartition("/")[2].startswith("build.")])
+
+    def stage_vpk(self, app):
+        with zipfile.ZipFile(self.root / "repo/me_vita.vpk", "w", zipfile.ZIP_DEFLATED) as package:
+            package.writestr("shaders/", b"")
+            package.writestr("sce_sys/param.sfo", b"original")
+            for name, data in app.items():
+                package.writestr(name, data)
+        self.commit()
+        self.config["host_only"].append(".vpk")
+        self.config["pack"] += '; cp "$SRC/me_vita.vpk" "$OUT/"'
+
+    def test_install_repairs_missing_and_changed_vpk_files(self):
+        names = ("tex_beam_v", "tex_beam_f", "tex_beam_noise_f", "tex_add_f")
+        shaders = {f"shaders/{name}.gxp": name.encode() for name in names}
+        app = {"eboot.bin": b"one", "assets/sub/list.csv": b"keep", **shaders}
+        self.stage_vpk(app)
+        receipt = self.release()
+        root = "ux0:/app/X/"
+        self.ftp.files[root + "sce_sys/param.sfo"] = b"promoted"
+        self.install()
+        self.assertEqual({name for name in shaders if root + name in self.ftp.files}, set(shaders))
+        self.assertEqual(receipt["app_files"], {
+            name: dict(size=len(data), sha256=hashlib.sha256(data).hexdigest()) for name, data in app.items()})
+        self.assertEqual(json.loads(self.ftp.files["ux0:/data/me/build.receipt"]), receipt)
+        self.assertEqual(self.ftp.writes[-3], root + "eboot.bin")
+        self.assertEqual(self.ftp.files[root + "sce_sys/param.sfo"], b"promoted")
+        self.assertEqual(self.ftp.files[root + "assets/sub/list.csv"], b"keep")
+        self.assertNotIn("ux0:/data/me/me_vita.vpk", self.ftp.files)
+        for name in shaders:
+            del self.ftp.files[root + name]
+        self.ftp.writes.clear()
+        plan = self.plan()
+        self.assertIn("4 files", plan)
+        for name in shaders:
+            self.assertIn("app0:/" + name + ": missing", plan)
+        with self.assertRaisesRegex(release.Refused, "shaders/tex_beam_v.gxp: missing"):
+            install.verify(self.console(), self.config)
+        with self.assertRaisesRegex(release.Refused, "shaders/tex_beam_v.gxp: missing"):
+            install.adopt(self.console(), self.config)
+        self.assertFalse(self.ftp.writes)
+        self.install()
+        self.assertEqual({path for path in self.ftp.writes if path.startswith(root)}, {root + n for n in shaders})
+        changed = root + "shaders/tex_add_f.gxp"
+        self.ftp.files[changed] = b"tex_add_F"
+        with self.assertRaisesRegex(release.Refused, "shaders/tex_add_f.gxp: SHA-256 differs"):
+            install.verify(self.console(), self.config)
+        self.ftp.writes.clear()
+        self.install()
+        self.assertEqual([path for path in self.ftp.writes if path.startswith(root)], [changed])
+
+    def plan(self):
+        config = self.root / "config.json"
+        config.write_text(json.dumps(self.config), encoding="utf-8")
+        output = io.StringIO()
+        with (unittest.mock.patch.object(install, "Console", return_value=self.console()),
+              unittest.mock.patch.object(sys, "argv", ["install.py", str(config), "plan"]),
+              contextlib.redirect_stdout(output)):
+            self.assertIsNone(install.main())
+        return output.getvalue()
+
+    def test_bad_shader_readback_leaves_no_receipt_and_resumes(self):
+        self.stage_vpk({"eboot.bin": b"one", "shaders/a.gxp": b"good"})
+        self.release()
+        store = self.ftp.storbinary
+        shader = "ux0:/app/X/shaders/a.gxp"
+
+        def corrupt(command, stream, blocksize):
+            store(command, stream, blocksize)
+            if command == "STOR " + shader:
+                self.ftp.files[shader] = b"oops"
+
+        with unittest.mock.patch.object(self.ftp, "storbinary", corrupt):
+            with self.assertRaisesRegex(release.Refused, "shaders/a.gxp: SHA-256 differs"):
+                install.install(self.console(), self.config)
+        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        self.ftp.writes.clear()
+        self.install()
+        self.assertEqual(self.ftp.files[shader], b"good")
+        self.assertEqual([path for path in self.ftp.writes if path.startswith("ux0:/app/")], [shader])
+
+    def test_old_receipt_cannot_certify_app_files(self):
+        self.stage_vpk({"eboot.bin": b"one", "shaders/a.gxp": b"a"})
+        old = self.release()
+        self.install()
+        del old["app_files"]
+        old["version"] = 1
+        old["id"] = release.identity(old)
+        self.ftp.files["ux0:/data/me/build.receipt"] = json.dumps(old).encode()
+        with self.assertRaisesRegex(release.Refused, "console receipt has no app file list"):
+            install.verify(self.console(), self.config)
+        self.install()
+        self.ftp.writes.clear()
+        (self.root / "work/receipt.json").write_text(json.dumps(old), encoding="utf-8")
+        with self.assertRaisesRegex(release.Refused, "no app file list: rerun release.py"):
+            self.install()
+        self.assertFalse(self.ftp.writes)
+
+    def test_vpk_cannot_replace_another_executable_or_write_outside_app(self):
+        self.stage_vpk({"eboot.bin": b"two"})
+        with self.assertRaisesRegex(release.Refused, "eboot.bin differs"):
+            self.release()
+        self.stage_vpk({"eboot.bin": b"one", "../bad": b"bad"})
+        with self.assertRaisesRegex(release.Refused, "unsafe"):
+            self.release()
+        self.assertFalse((self.root / "work/receipt.json").exists())
 
     def test_a_wrong_size_is_asked_again_in_a_new_session(self):
         self.release()
@@ -301,7 +665,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.release()
         self.install()
         self.ftp.files["ux0:/app/X/eboot.bin"] = b"xyz"
-        with self.assertRaisesRegex(release.Refused, "executable"):
+        with self.assertRaisesRegex(release.Refused, "app0:/eboot.bin: SHA-256 differs"):
             install.verify(self.console(), self.config)
 
     def play(self, folder, build, **fps):
@@ -343,6 +707,14 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             f.write("SP01 cast not drawn: Office_Paper\n")
         with self.assertRaisesRegex(release.Refused, "not drawn"):
             self.accept(logs, "first")
+
+    def test_a_known_gap_is_accepted(self):
+        self.config["accepted"] = (self.root / "accepted").as_posix()
+        logs = self.play("one", self.release()["id"], roof=30)
+        with open(logs / "roof.log", "a") as f:
+            f.write(next(iter(accept.perf_check.KNOWN)) + "\n")
+        done = self.accept(logs, "first")
+        self.assertEqual(done["routes"]["roof"]["known"], list(accept.perf_check.KNOWN))
 
 
 if __name__ == "__main__":

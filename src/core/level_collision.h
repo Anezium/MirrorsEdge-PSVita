@@ -4,6 +4,10 @@
 #include <memory>
 #include <functional>
 #include <map>
+#include <array>
+#include <unordered_map>
+#include <unordered_set>
+#include <set>
 #include "cache_hash.h"
 #include "file_version.h"
 #include "async_level_loader.h"
@@ -70,10 +74,29 @@ struct PrivateCollision {
 // Optional exact field roots for a campaign exchange. Geometry references
 // reached from the target remain mandatory even outside this view.
 using LevelCollisionProviders = std::vector<std::string>;
+// One walk belongs to one admitted package. Call again with the same
+// inputs after a yield. A zero deadline drains it, including on restore.
+struct LevelCollisionWalk {
+    struct Props {
+        std::array<Property*, 4> refs{};
+        Property* array = nullptr;
+    };
+    enum Phase { Start, Graph, Sources, Inputs, Done } phase = Start;
+    std::set<std::string> sources;
+    std::unordered_map<const Class*, Props> properties;
+    std::unordered_set<const Package*> visited_packages;
+    std::unordered_set<Object*> visited;
+    std::vector<Object*> pending;
+    const std::vector<Object*>* exports = nullptr;
+    const Package* target = nullptr;
+    size_t cursor = 0;
+    bool wide_indices = false;
+};
 bool level_collision_identity(Linker& lk, const std::string& level,
                               const std::string& coalesced, LevelCollisionIdentity* out,
                               std::string* error, LevelCollisionSourceHashes* hashes = nullptr, unsigned format = 1,
-                              bool hash_pipeline = false, const LevelCollisionProviders* providers = nullptr);
+                              bool hash_pipeline = false, const LevelCollisionProviders* providers = nullptr,
+                              LevelCollisionWalk* walk = nullptr, uint64_t deadline = 0);
 class LevelCollisionWorld final : public CollisionWorld {
 public:
     std::string cache_dir, cook_dir, coalesced;
@@ -94,7 +117,7 @@ public:
              const std::string* next_startup_level = nullptr);
     bool replace_static_mesh(Linker& lk, Object* component);
     void drop(const std::string& level);
-    void forget_objects(const std::unordered_set<Object*>& removed);
+    void forget_objects(const ObjectSet& removed);
     bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*,
                         const Vec3* requested_delta = nullptr,
                         const LineTraceQuery* query = nullptr) override;

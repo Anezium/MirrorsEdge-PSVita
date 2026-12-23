@@ -460,7 +460,7 @@ Object* map_export(World& world, int id) {
 // callbacks and no gameplay. The full Session exchange is exercised below.
 enum class BatchCase { Slice, Ahead, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
-void batch_case(BatchCase mode) try {
+void batch_case(BatchCase mode, int binding_steps = 0) try {
     const auto* data = std::getenv("ME_SP01_DATA");
     const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
     if (!data || !plain) {
@@ -512,6 +512,40 @@ void batch_case(BatchCase mode) try {
     auto* descriptor = map_export(world, 1091);
     CHECK(stream.descriptor_level(descriptor) == stream.state().find(resident));
     CHECK(stream.level_visible(resident));
+    if (binding_steps) {
+        const bool late = binding_steps > 11;
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(8192);
+        stream.set_slice_time(100000);
+        const auto actors = world.actors();
+        int frame = 0, first_bind = 0, steps = 0, finishes = 0;
+        stream.set_arrival_hooks({
+            [&](const Levels&) { CHECK(false); },
+            [&](const Levels&) {
+                CHECK_EQ(frame, first_bind + (late ? binding_steps : 11));
+                ++finishes;
+            },
+            ignore,
+            [&](const Levels&, uint64_t deadline) {
+                if (!steps) first_bind = frame;
+                CHECK(deadline != 0);
+                CHECK_EQ(frame, first_bind + steps);
+                CHECK(!stream.level_loaded(first) && !stream.level_visible(first));
+                CHECK(world.actors() == actors && !finishes);
+                ++steps;
+                // Exhaust the last batch exactly when startup becomes eligible.
+                if (late && steps == binding_steps - 1) stream.set_slice_units(1);
+                if (late && steps == binding_steps) stream.set_slice_units(8192);
+                return steps == binding_steps;
+            }
+        });
+        CHECK(stream.request(first, true));
+        while (!stream.level_visible(first) && frame < 200) stream.tick(++frame);
+        CHECK(stream.level_visible(first) && stream.level_loaded(first));
+        CHECK_EQ(steps, binding_steps);
+        CHECK_EQ(finishes, 1);
+        return;
+    }
     if (mode == BatchCase::Ahead || mode == BatchCase::Held || mode == BatchCase::HeldCold) {
         stream.set_stock_kismet_actions(true);
         stream.set_slice_units(512);
@@ -1572,6 +1606,8 @@ TEST(me_campaign_exchange_cancel) { exchange(Exchange::Cancel, 30); }
 TEST(me_campaign_exchange_cancel_linked) { exchange(Exchange::CancelLinked, 60); }
 TEST(me_campaign_exchange_bad_image) { exchange(Exchange::BadImage, 60); }
 TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingCollision, 30); }
+TEST(me_campaign_slice_keeps_binding_private) { batch_case(BatchCase::Slice, 4); }
+TEST(me_campaign_slice_keeps_startup_eligible_after_long_bind) { batch_case(BatchCase::Slice, 12); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
 TEST(me_campaign_held_flush_uses_prepared_level_immediately) {
     batch_case(BatchCase::HeldCold);

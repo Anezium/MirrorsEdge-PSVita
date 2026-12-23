@@ -422,6 +422,99 @@ TEST(me_material_graph_slow_mask_is_baked_over_its_own_period) {
     CHECK_NEAR(common_rate({.5f,1,2}),.5,1e-6);
 }
 
+// The wire mesh of the PC takes a coarser pattern with distance. The mips of the port do the same.
+TEST(me_material_graph_fade_over_distance_goes_into_the_mips) {
+    Expression depth("MaterialExpressionPixelDepth"), slope("MaterialExpressionConstant"), start("MaterialExpressionConstant");
+    Expression product("MaterialExpressionMultiply"), sum("MaterialExpressionAdd"), fade("MaterialExpressionConstantClamp");
+    Expression near("MaterialExpressionConstant"), far("MaterialExpressionConstant"), lerp("MaterialExpressionLinearInterpolate");
+    slope.field("R",PropKind::Float,.0015f);
+    start.field("R",PropKind::Float,-.7f);
+    near.field("R",PropKind::Float,.2f);
+    far.field("R",PropKind::Float,.6f);
+    product.pin("A",&depth); product.pin("B",&slope);
+    sum.pin("A",&product); sum.pin("B",&start);
+    fade.pin("Input",&sum);
+    fade.field("Min",PropKind::Float,0.f);
+    fade.field("Max",PropKind::Float,1.f);
+    lerp.pin("A",&near); lerp.pin("B",&far); lerp.pin("Alpha",&fade);
+    Expression base("Material");
+    base.pin("Opacity",&lerp);
+    CHECK(Compiler(&base).compile(MaterialBlend::Translucent).alpha_error);
+    const auto opacity=[](const Program& p) {
+        std::vector<Vec> reg;
+        CHECK(p.complete() && p.fades && p.alpha>=0 && p.evaluate({},{},reg));
+        return reg.at(p.alpha)[0];
+    };
+    const auto pc=[](float d) { return .2f+.4f*std::clamp(.0015f*d-.7f,0.f,1.f); };
+    for (float d : {0.f,400.f,800.f,2000.f}) {
+        Settings settings;
+        settings.depth=d;
+        CHECK_NEAR(opacity(Compiler(&base,settings).compile(MaterialBlend::Translucent)),pc(d),1e-5);
+    }
+    // One turn of the image is 64 units long: a texel of the first mip is as large as a pixel at 240 units.
+    const auto plain=[](float a) {
+        Result r;
+        r.valid=true;
+        r.image=encode_linear_bc1("fade",std::vector<float>(128*128*3,.5f),128,128);
+        pack_alpha(r.image,std::vector<float>(128*128,a));
+        return r;
+    };
+    auto fading=plain(.2f), longer=fading;
+    const auto again=[&](const Program& p) { return plain(opacity(p)); };
+    fade_mips(&base,MaterialBlend::Translucent,64,fading,again);
+    fade_mips(&base,MaterialBlend::Translucent,75,longer,again);
+    for (size_t i=0;i<fading.image.mips.size();++i) {
+        std::vector<uint8_t> bytes;
+        std::string err;
+        CHECK(decode_texture_mip(fading.image.mips[i],fading.image.format,&bytes,&err));
+        CHECK_NEAR(bytes.at(3)/255.f,i ? pc(240.f*(1<<i)) : .2f,.004);
+        CHECK(longer.image.mips[i].data==fading.image.mips[i].data);
+    }
+    RenderMesh panel;
+    panel.num_tex_coords=1;
+    for (auto [x,y] : {std::pair{0.f,0.f},{100.f,0.f},{0.f,100.f},{100.f,100.f}}) {
+        auto& v=panel.vertices.emplace_back();
+        v.pos={x,5,y}; v.u=x/50; v.v=y/50;
+    }
+    panel.indices={0,1,2,2,1,3};
+    CHECK_NEAR(uv_length(panel,0,6,0),50,1e-3);
+
+    // The wire turns 30 times per unit and a stain once: the image is one turn of the wire.
+    const auto image=[](auto texel) {
+        TextureData t;
+        t.format=TextureFormat::A8R8G8B8;
+        auto& mip=t.mips.emplace_back();
+        mip.width=mip.height=16;
+        for (int y=0;y<16;++y) for (int x=0;x<16;++x) for (int k=0;k<4;++k) mip.data.push_back(texel(x,y));
+        return t;
+    };
+    Object wire, stain;
+    const auto load=[&](Object* t) {
+        return t==&wire ? image([](int x,int) { return uint8_t(x<4 ? 255 : 0); })
+                        : image([](int x,int y) { return uint8_t((x<8)!=(y<8) ? 255 : 0); });
+    };
+    Program q;
+    q.fades=true;
+    q.textures={&wire,&stain};
+    q.alpha=q.select(q.emit({Op::Sample,q.emit({Op::Coord,0,0,0,{30,30}}),0}),1);
+    q.color=q.select(q.emit({Op::Sample,q.emit({Op::Coord,0,0,0,{1,1}}),1}),7);
+    const auto out=bake(q,load,16);
+    CHECK(out.valid && out.averaged && std::string(out.averaged)=="slow-layer");
+    CHECK(out.uv.u==30 && out.uv.v==30 && out.image.width==16 && out.image.height==16);
+    const ads::Plane plane(out.image);
+    CHECK_NEAR(plane.at(1,8,3),1,.02);
+    CHECK_NEAR(plane.at(12,8,3),0,.02);
+    CHECK_NEAR(plane.at(1,8,0),.5,.05);
+    // With the coarser pattern the image is one turn of that, and two of the wire.
+    const int coarse=q.select(q.emit({Op::Sample,q.emit({Op::Coord,0,0,0,{15,15}}),0}),1);
+    q.alpha=q.emit({Op::Lerp,q.alpha,coarse,q.constant(0)});
+    const auto both=bake(q,load,16);
+    CHECK(both.valid && both.uv.u==15 && both.image.width==16);  // nothing changes along v
+    const ads::Plane two(both.image);
+    for (int x : {0,1,8,9}) CHECK_NEAR(two.at(x,8,3),x%8<2,.02);
+    CHECK_NEAR(two.at(5,8,3),0,.02);
+}
+
 TEST(me_material_graph_coordinate_lines_follow_products_and_pairs) {
     Program p;
     const int uv=p.emit({Op::Coord,1,0,0,{2,3}});
@@ -583,10 +676,10 @@ TEST(me_material_graph_solid_vertex_light_and_clipped_coverage) {
     CHECK_NEAR(*lit.opacity,.15,1e-6);
     p.masked=true;
     p.clip=.3f;
-    for (float a : {.15f,.3f,.65f}) {
+    for (float a : {.15f,.3f,.65f,1.f}) {
         p.code[p.alpha].value=scalar(a);
         auto masked=bake(p,load,4);
-        CHECK_NEAR(ads::Plane(masked.image).at(0,0,3),a<.3f ? .25 : a==.3f ? .5 : .75,.004);
+        CHECK_NEAR(ads::Plane(masked.image).at(0,0,3),.5+(a-.3)*.5/.7,.004);  // a straight line through the clip
     }
     auto image=encode_linear_bc1("wide",std::vector<float>(16*8*3,.5f),16,8);
     std::vector<float> alpha(16*8);

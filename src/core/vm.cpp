@@ -2,7 +2,6 @@
 #include "actor_collision.h"
 #include "core_operators.h"
 #include "script_profile.h"
-#include "removal_filter.h"
 
 #include "perf.h"
 #include "ue_math.h"
@@ -2728,7 +2727,7 @@ void Vm::primitive_cast(Frame& f, Object* ctx, uint8_t kind, uint8_t* result) {
 }
 
 
-std::unordered_set<Object*> Vm::unload_candidates(std::unordered_set<Object*> removed) const {
+ObjectSet Vm::unload_candidates(ObjectSet removed) const {
     // Runtime subobjects inherit the lifetime of their outer, transitively.
     const Class* actor = lk_.find_class("Engine.Actor");
     auto grow = [&](const auto& objects) {
@@ -2793,7 +2792,7 @@ void Vm::visit_latent_objects(const Object* o, const std::function<void(Object*)
             for (auto* held : frame->latent_objects) if (held) visit(held);
 }
 
-void Vm::free_objects(const std::unordered_set<Object*>& removed) {
+void Vm::free_objects(const ObjectSet& removed) {
     for (const auto& entry : unload_listeners_) entry.second(removed);
     for (Object* o : removed) {
         if (o->state) forget_state(o);
@@ -2814,7 +2813,7 @@ void Vm::free_objects(const std::unordered_set<Object*>& removed) {
     lk_.purge_departed();
 }
 
-std::unordered_set<Object*> Vm::unload_objects(std::unordered_set<Object*> exports) {
+ObjectSet Vm::unload_objects(ObjectSet exports) {
     auto removed = unload_candidates(std::move(exports));
     for (const auto& entry : unload_listeners_) entry.second(removed);
     prop_addr = nullptr; prop = nullptr; prop_object = nullptr;
@@ -2827,25 +2826,26 @@ std::unordered_set<Object*> Vm::unload_objects(std::unordered_set<Object*> expor
     }
     if (!indexed) removed = unload_unmarked(std::move(removed));
     else {
-        std::unordered_set<Object*> gone;
+        size_t created = 0;
         for (Object* o : removed) {
             o->lifetime |= kLeft;
-            if (!o->id) gone.insert(o);
+            created += !o->id;
         }
         lk_.clear_holders(true);
-        const auto left = [](const Object* o) { return (o->lifetime & kLeft) != 0; };
-        may_leave_.erase(std::remove_if(may_leave_.begin(), may_leave_.end(), left), may_leave_.end());
-        // The creation order stays. The memory goes with the linker's own.
-        const RemovalFilter dead(gone);
-        created_.erase(std::remove_if(created_.begin(), created_.end(), [&](auto& o) {
-            if (!dead.contains(o.get())) return false;
-            lk_.retire(o.release());
-            return true;
-        }), created_.end());
+        if (created) {
+            const auto left = [&](const Object* o) { return removed.count(o) != 0; };
+            may_leave_.erase(std::remove_if(may_leave_.begin(), may_leave_.end(), left), may_leave_.end());
+            // The creation order stays. The memory goes with the linker's own.
+            created_.erase(std::remove_if(created_.begin(), created_.end(), [&](auto& o) {
+                if (!left(o.get())) return false;
+                lk_.retire(o.release());
+                return true;
+            }), created_.end());
+        }
         lk_.indexed_drop_ = true;
         lk_.dropped_slots_ = slots;
         if (lk_.collector() == Collector::Check) {
-            const RemovalFilter all(removed);
+            const ObjectSet& all = removed;
             ReferenceCleaner cleaner;
             for (auto& o : created_) {
                 if (cleaner.clear(o->cls, o->props, all)) lk_.report_missed(o.get(), "property");
@@ -2858,7 +2858,7 @@ std::unordered_set<Object*> Vm::unload_objects(std::unordered_set<Object*> expor
 }
 
 // The walk over every created object, for removals nobody tracked.
-std::unordered_set<Object*> Vm::unload_unmarked(std::unordered_set<Object*> removed) {
+ObjectSet Vm::unload_unmarked(ObjectSet removed) {
     if (lk_.uses_index()) {
         const auto complete = [&] {
             const Class* actor = lk_.find_class("Engine.Actor");
@@ -2869,10 +2869,10 @@ std::unordered_set<Object*> Vm::unload_unmarked(std::unordered_set<Object*> remo
         };
         while (!complete()) {}
     }
-    const RemovalFilter dead(removed);
+    const ObjectSet& dead = removed;
     ReferenceCleaner cleaner;
     if (lk_.tracks_departures()) {
-        for (auto& o : created_) if (dead.contains(o.get())) o->lifetime |= kLeft;
+        for (auto& o : created_) if (dead.count(o.get())) o->lifetime |= kLeft;
         lk_.forget_holders();
         may_leave_.erase(std::remove_if(may_leave_.begin(), may_leave_.end(),
             [](const Object* o) { return (o->lifetime & kLeft) != 0; }), may_leave_.end());

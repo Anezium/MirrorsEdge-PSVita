@@ -1,5 +1,38 @@
 #include "automation/report.h"
 #include "test.h"
+#include <fstream>
+
+TEST(route_timed_window_validates_checkpoint_and_duration) {
+    const std::string path = "check A 1\nwait 30\ncheck B 2\ncheck C 2\n";
+    for (const std::string prefix : {"window X 5", "window B -1", "window B 0", "window B 2.5",
+                                     "window B 60 extra", "window B 9999999999"}) {
+        std::istringstream input(prefix + "\n" + path);
+        bool refused = false;
+        try { route::Window window; route::read(input, &window); }
+        catch (const std::runtime_error&) { refused = true; }
+        CHECK(refused);
+    }
+    route::Window window;
+    std::istringstream plain(path);
+    CHECK_EQ(route::read(plain, &window).size(), 4u);
+    CHECK(!window.frames && window.start.empty());
+    std::istringstream named("window B 60\n" + path);
+    auto steps = route::read(named, &window);
+    CHECK(window.start == "B" && window.frames == 1800);
+    route::Player player(steps, 30, window.start);
+    CHECK(player.step()->name == "B");
+    FILE* out = std::tmpfile();
+    CHECK(out);
+    route::Report report(out, 30, steps, window.start);
+    report.actors = report.memory = 1;
+    CHECK(report.failed(player, true));
+    CHECK(report.checkpoint("B"));
+    CHECK(report.failed(player));
+    CHECK(!report.failed(player, true));
+    player.failure = "timeout";
+    CHECK(report.failed(player, true));
+    std::fclose(out);
+}
 
 TEST(route_waits_for_observed_signal_and_accepts_it_on_the_deadline) {
     std::istringstream input("check A 1\nuntil open 60\nrun 100 0 0 10 2\ncheck B 2\n");
@@ -340,4 +373,28 @@ TEST(route_steps_before_skip_and_look_give_the_same_pad) {
         b.view.y += (128 - b.pad.ly) * .1f * std::sin(b.view.yaw * 6.2831853f / 65536);
     }
     CHECK_EQ(p.line(), 6);
+}
+
+// A restart at frame 8469 changes the approach to the Avenue rail. A fast
+// vault puts the player back on the ground before the next jump pulse.
+TEST(route_flight_releases_jump_after_the_avenue_rail) {
+    std::ifstream file(AMR_SOURCE_DIR "/tools/routes/flight.route");
+    const auto path = route::read(file);
+    const auto approach = std::find_if(path.begin(), path.end(), [](const route::Step& s) {
+        return s.op == "jump" && s.x == 10960 && s.y == 47460;
+    });
+    CHECK(approach != path.end());
+    if (approach == path.end()) return;
+    std::vector<route::Step> steps{{"check", "Avenue"}};
+    steps.insert(steps.end(), approach, path.end());
+    route::Player player(std::move(steps), 30, "Avenue");
+    auto sample = [&](float x, float y, float z, int move) {
+        return player.tick({x, y, z, -13031, move, false, "Avenue"});
+    };
+    CHECK(sample(11038, 47647, 3667, 5).key == route::Key::Jump);
+    CHECK(sample(11042, 47607, 3604, 3).key == route::Key::Jump);
+    CHECK(sample(11085, 47529, 3787, 1).key == route::Key::None);
+    CHECK(sample(11128, 47439, 3677, 1).key == route::Key::None);
+    CHECK(sample(11143, 47384, 3677, 1).key == route::Key::None);
+    CHECK(!player.done());
 }

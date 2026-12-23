@@ -18,5 +18,6 @@ bool collision_cache_key(Linker& lk, const std::vector<std::string>& levels,
                          const std::string& pack_id_file = "", bool verify = false,
                          CollisionIdentityCost* cost = nullptr);
 void collision_cache_inputs(Linker& lk, const std::vector<std::string>& levels,
-                            std::vector<uint8_t>* out, bool stable = false);
+                            std::vector<uint8_t>* out, bool stable = false,
+                            size_t first = 0, size_t count = SIZE_MAX);
 }  // namespace amr

@@ -95,7 +95,7 @@ void MeRunnerVision::refresh(World& w) {
     }
 }
 
-void MeRunnerVision::remove(const std::unordered_set<Object*>& removed) {
+void MeRunnerVision::remove(const ObjectSet& removed) {
     if (removed.count(controller_)) controller_ = nullptr;
     for (auto& pair : groups_) {
         auto& members = pair.second;

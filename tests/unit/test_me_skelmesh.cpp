@@ -140,6 +140,79 @@ TEST(me_skel_pc_chunk_local_influences) {
     CHECK(!read(mesh));
 }
 
+// The PC package holds the lighter levels of a mesh after the detailed one,
+// with the same layout and the same skeleton.
+TEST(me_skel_pc_reads_each_level) {
+    Bytes b;
+    b.u32(1);
+    b.zeros(24); b.f32(9);
+    b.u32(2); b.zeros(8);  // two materials
+    b.zeros(24);
+    b.u32(2);
+    for (int i = 0; i < 2; ++i) {
+        b.zeros(24); b.f32(1); b.zeros(12);
+        b.u32(1-i); b.u32(0); b.u32(UINT32_MAX);
+    }
+    b.u32(2);
+    const size_t count_at = b.data.size();
+    b.u32(2);
+    auto level = [&](uint16_t material, uint32_t triangles, float x) {
+        const uint32_t vertices = 3 * triangles;
+        b.u32(1); b.u16(material); b.u16(0); b.u32(0); b.u16(uint16_t(triangles));
+        b.u32(2); b.u32(vertices);
+        for (uint32_t i = 0; i < vertices; ++i) b.u16(uint16_t(i));
+        b.u32(0); b.u32(0); b.u32(0);  // shadow indices, active bones, triangle flags
+        b.u32(1); b.u32(0);
+        b.u32(vertices); b.zeros(vertices * 49); b.u32(0);
+        b.u32(1); b.u16(1);
+        b.u32(vertices); b.u32(0); b.u32(1);
+        b.u32(0); b.u32(vertices);
+        b.u32(0); b.u32(0);
+        b.u32(0); b.u32(5); b.u32(7); b.u32(0); b.zeros(7);  // raw points
+        b.u32(1); b.u32(0); b.u32(32); b.u32(vertices);
+        for (uint32_t i = 0; i < vertices; ++i) {
+            b.f32(x + float(i)); b.f32(0); b.f32(0);
+            b.u32(0x808080ff); b.u32(0xffff8080);
+            b.u32(0); b.u32(255);
+            b.u16(0); b.u16(0);
+        }
+    };
+    level(1, 4, 100);
+    level(0, 2, 200);
+    auto read = [&](SkelMesh& mesh, uint32_t wanted) {
+        return read_skeletal_mesh(b.data.data(), b.data.size(), 0, nullptr, nullptr,
+                                  &mesh, nullptr, SkelPlatform::GogPC, wanted);
+    };
+    SkelMesh detailed, light, none;
+    CHECK(read(detailed, 0));
+    CHECK(read(light, 1));
+    CHECK(!read(none, 2));
+    CHECK_EQ(none.error.find("v536 no such level"), 0u);
+    if (!detailed.ok || !light.ok) return;
+    CHECK_EQ(detailed.levels, 2u);
+    CHECK_EQ(light.levels, 2u);
+    CHECK_EQ(detailed.vertices.size(), 12u);
+    CHECK_EQ(light.vertices.size(), 6u);
+    CHECK_EQ(light.indices.size(), 6u);
+    CHECK_NEAR(detailed.vertices[11].pos.x, 111, 1e-6);
+    CHECK_NEAR(light.vertices[5].pos.x, 205, 1e-6);
+    CHECK_EQ(light.vertices[0].bone[0], 1);
+    CHECK_EQ(light.sections.size(), 1u);
+    CHECK_EQ(detailed.sections.at(0).material_index, 1);
+    CHECK_EQ(light.sections.at(0).material_index, 0);
+    CHECK_EQ(light.bytes_positions, 72u);
+    CHECK_EQ(light.bones.size(), detailed.bones.size());
+    CHECK_NEAR(light.bounds_radius, 9, 1e-6);
+    // A broken light level leaves the detailed one readable.
+    b.data.pop_back();
+    CHECK(read(detailed, 0));
+    CHECK(!read(light, 1));
+    b.data[count_at] = 1;
+    CHECK(read(detailed, 0));
+    CHECK_EQ(detailed.levels, 1u);
+    CHECK(!read(light, 1));
+}
+
 namespace {
 // A one-leaf graph isolates UE3 track-to-bone mapping from game-specific
 // blend selectors. Use fresh instances so the test never edits cooked defaults.

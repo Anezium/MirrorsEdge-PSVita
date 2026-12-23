@@ -24,6 +24,7 @@
 #include "core/movement.h"
 #include "core/natives_engine.h"
 #include "core/particle_source.h"
+#include "core/perf.h"
 #include "core/props.h"
 #include "core/vm.h"
 #include "core/world.h"
@@ -702,6 +703,53 @@ TEST(actor_collision_destination_callbacks_keep_snapshot_order) {
     teleport_full = false;
 }
 
+TEST(actor_collision_destination_uses_captured_brush_only_for_point_probes) {
+    Fixture f(false, true);
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    auto* volume = f.by_name("PhysicsVolume_0");
+    auto* pawn = f.by_name("ThePawn");
+    f.component(pawn, 34.f, 78.f);
+    put_bool(volume, "bCollideActors", true);
+    w.set_object(volume, "Brush", f.lk.find("Chapter1_L1_P.TestBrush"));
+    w.set_float(volume, "DrawScale", 1.f);
+    w.set_vec(volume, "DrawScale3D", {1,1,1});
+    w.capture_volume_model_bounds({volume});
+    auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+    const auto saved = summary;
+    summary.version = 536;
+    summary.licensee = 43;
+    put_vec(pawn, "Location", {128,0,0});
+    actor_refresh_destination_zone(w, pawn);
+    CHECK(w.get_object(pawn, "PhysicsVolume") == volume);
+    auto& count = perf::rows[perf::kActorShape].calls;
+    const auto before = count;
+    const bool profiling = perf::on;
+    perf::on = true;
+    actor_refresh_destination_zone(w, pawn);
+    perf::on = profiling;
+    CHECK_EQ(count, before);
+    count = before;
+
+    // A raw move leaves the point cache alone. Contact needs the new box.
+    put_vec(volume, "Location", {500,0,0});
+    put_vec(pawn, "Location", {800,0,0});
+    actor_refresh_destination_zone(w, pawn);
+    CHECK(w.get_object(pawn, "PhysicsVolume") != volume);
+    put_bool(volume, "bPhysicsOnContact", true);
+    actor_refresh_destination_zone(w, pawn);
+    CHECK(w.get_object(pawn, "PhysicsVolume") == volume);
+    put_vec(volume, "Location", {900,0,0});
+    actor_refresh_destination_zone(w, pawn);
+    CHECK(w.get_object(pawn, "PhysicsVolume") != volume);
+    w.set_object(volume, "Brush", nullptr);
+    put_vec(pawn, "Location", {128,0,0});
+    actor_refresh_destination_zone(w, pawn);
+    CHECK(w.get_object(pawn, "PhysicsVolume") != volume);
+    summary = saved;
+}
+
 TEST(actor_collision_destination_contact_resamples_live_cylinder) {
     Fixture f;
     CHECK(f.ok);
@@ -856,6 +904,39 @@ TEST(actor_extent_trace_can_leave_a_trigger_cylinder_upward) {
     CHECK(actor_trace(*f.world, source, {}, {10.f, 0.f, 0.f}, extent, false, &hit, &query));
     CHECK(hit.actor == trigger);
     CHECK_EQ(hit.time, 0.f);
+}
+
+TEST(actor_blocking_sweep_checks_pawn_flags_only_on_contact) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* pawn = f.by_name("ThePawn");
+    auto* blocker = f.by_name("Blocker");
+    for (auto* p : {pawn, blocker}) {
+        f.component(p, 34.f, 78.f);
+        put_bool(p, "bCollideActors", true);
+        put_bool(p, "bBlockActors", true);
+    }
+    CollisionHit hit;
+    const auto sweep = [&] {
+        return actor_blocking_sweep(*f.world, pawn, {0,0,78}, {400,0,78}, 34, 78, &hit);
+    };
+    auto& count = perf::rows[perf::kTraceCandidate].calls;
+    const bool saved = perf::on;
+    const auto before = count;
+    perf::on = true;
+    put_vec(blocker, "Location", {200,100,78});
+    CHECK(!sweep());
+    CHECK_EQ(count, before);
+    put_vec(blocker, "Location", {200,0,78});
+    CHECK(sweep());
+    CHECK(hit.actor == blocker);
+    CHECK_EQ(count, before + 1);
+    put_bool(pawn, "bBlockActors", false);
+    CHECK(!sweep());
+    CHECK_EQ(count, before + 2);
+    perf::on = saved;
+    count = before;
 }
 
 TEST(actor_blocking_sweep_stops_the_pawn_move) {
@@ -1803,7 +1884,7 @@ TEST(touch_broadphase_matches_full_scan_for_volumes) {
         tick_and_log(f, pawn, log);
         put_vec(pawn, "Location", Vec3{50.f, 0.f, 78.f});
         tick_and_log(f, pawn, log);
-        std::unordered_set<Object*> removed{trigger_volume};
+        ObjectSet removed{trigger_volume};
         actor_collision_remove(w, removed);
         w.destroy(trigger_volume);
         tick_and_log(f, pawn, log);
@@ -1895,7 +1976,7 @@ void unload_and_reuse(Fixture& f, std::vector<std::string>& log, bool component)
     tick_and_log(f, pawn, log);
 
     // The notifications of Streaming::unload_level.
-    std::unordered_set<Object*> removed{volume};
+    ObjectSet removed{volume};
     actor_collision_remove(w, removed);
     w.remove_level(removed);
 

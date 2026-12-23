@@ -76,10 +76,28 @@ struct PackedSkinVertex {
     uint8_t weight[4];
     uint16_t total, u, v;
 };
+// The same vertex and its bind normal in one Cortex-A9 cache line, for
+// skin_kernel.h. The nonzero weights come first, in their stored order.
+struct alignas(32) SkinLine {
+    float x, y, z;
+    uint8_t normal[3], influences;
+    uint8_t bone[4], weight[4];
+    uint16_t u, v;
+    uint32_t run;  // vertices from this one on that follow this one bone alone, or 0
+};
+static_assert(sizeof(SkinLine) == 32, "one cache line per vertex");
+// What the loader prepares for the skin lanes: PackedSkinVertex and
+// bind_normals (52 bytes per vertex), or SkinLine alone (32 bytes).
+enum class SkinLayout { Split, Lines };
 enum class SkinImpl { Scalar, Neon };
 // Set once before starting render workers. No gameplay state depends on it.
 void set_skin_impl(SkinImpl impl);
 SkinImpl skin_impl();
+
+// When a lighter level of a mesh is drawn, from the mesh's LODInfo.
+struct AliceLevelRule {
+    float factor = 0, hysteresis = 0;
+};
 
 struct AliceMesh {
     std::vector<AliceBone> bones;
@@ -90,6 +108,11 @@ struct AliceMesh {
     std::vector<std::string> textures;
     Vec3 bounds_min{0, 0, 0};
     Vec3 bounds_max{0, 0, 0};
+    // A mesh with lighter levels keeps each one in a file of its own. All zero
+    // in a mesh with a single level and in the packs cooked before the levels.
+    uint16_t level = 0, levels = 0;
+    float bounds_radius = 0;
+    AliceLevelRule rule;
     int root_bone = -1;        // "Bip01", whose baked translation is root motion
     std::vector<BoneXform> bind_world;  // filled by load_alice_mesh
     // Smooth bind-space normals, 4 bytes per vertex (nx, ny, nz, 0), packed the
@@ -98,6 +121,8 @@ struct AliceMesh {
     // buffer is only ever written, never read back.
     std::vector<uint8_t> bind_normals;
     std::vector<PackedSkinVertex> skin_stream; // immutable, prepared at mesh load
+    std::vector<SkinLine> lines;  // replaces both arrays above with SkinLayout::Lines
+    bool unit_normals = false;    // no bind normal in `lines` is far from unit length
     size_t file_bytes = 0;
     bool ok = false;
 };
@@ -119,8 +144,12 @@ void mesh_smooth_normals(const float* positions, size_t vertex_count,
 // PC characters have authored split normals. Keep the area-weighted
 // reconstruction available to legacy meshes and generated geometry.
 enum class BindNormals { Smooth, Authored };
-void alice_mesh_bind_normals(AliceMesh* mesh, BindNormals source = BindNormals::Smooth);
+void alice_mesh_bind_normals(AliceMesh* mesh, BindNormals source = BindNormals::Smooth,
+                             SkinLayout layout = SkinLayout::Split);
 void alice_prepare_skin_stream(AliceMesh* mesh);
+// Fills mesh->lines from the vertices and bind normals, then releases the bind
+// normals. False when a vertex has weights the format cannot hold.
+bool alice_prepare_skin_lines(AliceMesh* mesh);
 
 // Unpacks one vertex's cached bind normal into three components.
 inline void alice_bind_normal(const AliceMesh& mesh, size_t i, float* x, float* y, float* z) {
@@ -186,6 +215,14 @@ inline void alice_pack_normal(float nx, float ny, float nz, uint8_t* out_nx, uin
 // most 1 long and the packed bytes are a direction with a bounded magnitude;
 // the vertex program's normalize makes the magnitude irrelevant.
 constexpr float kNormalHeadroom = 0.988f;  // see alice_mesh_bind_normals
+// Squared length every bind normal of AliceMesh::unit_normals exceeds. A packed
+// unit normal keeps .981 of its length: the headroom less three roundings.
+constexpr float kUnitNormal = 0.9f;
+// Squared length, in the stream's units, under which a blended normal takes the
+// exact normalize. tex_char_v.cg reads less than half a unit as "no normal" and
+// lights the vertex from +Z. A stored component is up to half a step short, so
+// three of them can take .87 step from the length: the limit is above both.
+constexpr float kShortNormal = (.5f * 127.5f + .9f) * (.5f * 127.5f + .9f);
 
 struct AliceWeightTables {
     float weight[256];   // float(w), no int-to-float conversion in the loop
@@ -277,13 +314,11 @@ inline void alice_skin_normal(const AliceVertex& v, const uint8_t* bind_normal, 
         ny += (m[1] * bx + m[4] * by + m[7] * bz) * f;
         nz += (m[2] * bx + m[5] * by + m[8] * bz) * f;
     }
-    // Two influences more than about 120 degrees apart nearly cancel: the
-    // packed vector would fall under the vertex program's 0.5 "no normal"
-    // guard and light the vertex from +Z. Those rare vertices take the exact
-    // normalize, which is one sqrt and one divide but is not paid per vertex.
+    // Two influences more than about 120 degrees apart nearly cancel. Those
+    // rare vertices take the exact normalize, which is one sqrt and one divide
+    // but is not paid per vertex.
     const float dx = nx - 128.0f, dy = ny - 128.0f, dz = nz - 128.0f;
-    if (dx * dx + dy * dy + dz * dz <
-        0.25f * 127.5f * 127.5f * kNormalHeadroom * kNormalHeadroom) {
+    if (dx * dx + dy * dy + dz * dz < kShortNormal) {
         alice_pack_normal(dx, dy, dz, out_nx, out_ny, out_nz);
         return;
     }
@@ -292,9 +327,11 @@ inline void alice_skin_normal(const AliceVertex& v, const uint8_t* bind_normal, 
     *out_nz = uint8_t(nz);
 }
 
+// The file of a lighter level, beside the detailed one: body.vsk, body.l1.vsk, body.l2.vsk.
+std::string alice_level_file(const std::string& file, int level);
 // Reads and validates one VSK1 file. On failure sets *error and returns false.
 bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error,
-                     BindNormals normals = BindNormals::Smooth);
+                     BindNormals normals = BindNormals::Smooth, SkinLayout layout = SkinLayout::Split);
 
 // Builds the runtime mesh from the live AnimTree's SkelMesh: bones, vertices,
 // indices and sections as decoded, and each material resolved to its diffuse

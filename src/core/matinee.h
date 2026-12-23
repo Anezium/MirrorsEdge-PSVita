@@ -40,7 +40,7 @@ public:
     void detach(Object* op);
     void abort_for(Object* actor);
     void remove_actor(Object* actor);
-    void remove_level(const std::unordered_set<Object*>& removed);
+    void remove_level(const ObjectSet& removed);
     void visit_objects(const std::function<void(Object*)>& visit) const;
 
     // Engine.SeqAct_Interp natives.

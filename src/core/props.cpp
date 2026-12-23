@@ -8,7 +8,6 @@
 // storage in dst is released first, and dst == src is a no-op.
 #include "props.h"
 #include "departures.h"
-#include "removal_filter.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -70,10 +69,10 @@ void ReferenceCleaner::visit(const Struct* s, const uint8_t* value, const Visito
     });
 }
 
-size_t ReferenceCleaner::clear(const Struct* s, uint8_t* value, const RemovalFilter& dead) {
+size_t ReferenceCleaner::clear(const Struct* s, uint8_t* value, const ObjectSet& dead) {
     size_t cleared = 0;
     if (s && value) scan(layout_for(s), value, [&](Object* target, uint8_t* slot, size_t bytes) {
-        if (!dead.contains(target)) return;
+        if (!dead.count(target)) return;
         std::memset(slot, 0, bytes);
         ++cleared;
     });
@@ -121,13 +120,7 @@ void note_store(Object* owner, const Property* p, const uint8_t* value) {
     }
 }
 
-void ReferenceCleaner::clear(const Struct* s, uint8_t* value,
-                             const std::unordered_set<Object*>& removed) {
-    clear(s, value, RemovalFilter(removed));
-}
-
-void struct_clear_references(const Struct* s, uint8_t* value,
-                             const std::unordered_set<Object*>& removed) {
+void struct_clear_references(const Struct* s, uint8_t* value, const ObjectSet& removed) {
     ReferenceCleaner{}.clear(s, value, removed);
 }
 

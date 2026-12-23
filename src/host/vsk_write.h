@@ -24,10 +24,16 @@ struct VitaMeshMaterial {
     uint32_t surface_flags = 0;
 };
 
+// Which level of a mesh a file holds, when the mesh has several.
+struct VitaMeshLevel {
+    uint16_t level = 0, levels = 0;
+    float factor = 0, hysteresis = 0;  // LODInfo.DisplayFactor and LODHysteresis
+};
+
 // Writes `mesh` and `materials` as VSK1. `materials` is indexed like
 // `SkelMesh::sections::material_index`.
 bool write_vita_mesh(const SkelMesh& mesh, const std::vector<VitaMeshMaterial>& materials,
-                     const std::string& path, std::string* error);
+                     const std::string& path, std::string* error, const VitaMeshLevel& level = {});
 
 // Writes one AnimSequence from `set` as VAN1, mapping its tracks to `mesh`'s
 // skeleton by bone name.

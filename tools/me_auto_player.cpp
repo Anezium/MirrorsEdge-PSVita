@@ -8,9 +8,42 @@
 #include <fstream>
 #include <cstdio>
 #include <cstdlib>
+#include <sys/mman.h>
 
 using namespace amr;
 using namespace amr::vita;
+
+// Skin for the memory table without a trace in the heap it measures: on the
+// console these streams are GPU memory, not newlib's.
+class MappedStreams {
+    AliceDrawVertex* base = nullptr;
+    size_t bytes = 0;
+    AliceDrawVertex *arms = nullptr, *legs = nullptr;
+    std::array<AliceDrawVertex*,2*Sp01VitaCharacters::kMaxDraws> rows{};
+    size_t count = 0;
+    Sp01VitaCharacters::NpcSkinSlot kept;
+public:
+    void open(const Sp01VitaCharacters& cast) {
+        const auto sizes = cast.draw_capacities();
+        size_t total = cast.upper.vertices.size() + cast.parts.at(0).vertices.size();
+        for (auto n : sizes) total += 2*n;
+        bytes = total*sizeof(AliceDrawVertex);
+        void* map = mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+        if (map == MAP_FAILED) throw std::runtime_error("cannot map the skin streams");
+        auto* at = base = static_cast<AliceDrawVertex*>(map);
+        const auto take = [&](size_t n) { auto* p = at; at += n; return p; };
+        arms = take(cast.upper.vertices.size());
+        legs = take(cast.parts[0].vertices.size());
+        count = sizes.size();
+        for (size_t bank = 0; bank < 2; ++bank)
+            for (size_t i = 0; i < count; ++i) rows[bank*count+i] = take(sizes[i]);
+    }
+    ~MappedStreams() { if (base) munmap(base,bytes); }
+    void skin(Sp01VitaCharacters& cast) {
+        if (base && !cast.skin_multi(arms,legs,rows.data(),count,&kept,rows.data()+count))
+            throw std::runtime_error("cannot skin the cast");
+    }
+};
 
 static void trace_inputs(World& world, Object* factory) {
     auto* k = world.kismet();
@@ -101,7 +134,7 @@ public:
 
 // Keep independent sessions in one process for Continue, as the title screen does.
 static int run(const std::string& chapter, const char* root, const char* stage, const std::vector<route::Step>& steps,
-               const std::string& table_path, const std::string& start, bool resume) {
+               const std::string& table_path, const std::string& start, bool resume, int frames = 0) {
     route::Player player(steps,30,start);
     std::unique_ptr<FILE,decltype(&std::fclose)> table(std::fopen(table_path.c_str(),"w"),std::fclose);
     if (!table) throw std::runtime_error("cannot open table");
@@ -131,10 +164,16 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     HostDisplay display;
     display.open(chapter, stage);
     const bool capture = draws.enabled() || limit.enabled();
+    if (std::getenv("ME_SPLIT_SKIN")) game.characters().skin_layout(SkinLayout::Split);
+    if (std::getenv("ME_FULL_MESHES")) game.characters().full_meshes(true);
+    if (std::getenv("ME_LEVEL_PACK")) game.characters().keep_weapons(true);  // as the console does when it streams
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     SkipButton skip;
+    MappedStreams streams;
+    if (limit.enabled()) streams.open(game.characters());
     int line = -1, move = -1;
+    bool timed = false;
     for (int frame = 0; ; ++frame) {
         if (display.enabled) display.frame(game);
         else if (game.pending_zone_swap()) {
@@ -147,6 +186,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (frame && capture) {
             if (!game.capture_characters(why)) throw std::runtime_error(why);
             draws.sample(game,frame);
+            streams.skin(game.characters());
         }
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
             PadSample idle{};
@@ -161,7 +201,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         skip.update(game,input.key);
         auto pad = controls(input);
         limit.sample(frame,game.active_zone_index(),v.checkpoint,-1,player.done());
-        record(report,game,v,player);
+        timed = frames && report.frame >= frames;
+        record(report,game,v,player,timed);
         ticks.row(game,frame,player.line(),pad);
         if (frame%15 == 0 || player.line()!=line || move!=v.move || player.done()) {
             line = player.line();
@@ -170,7 +211,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 frame,game.active_zone_index(),v.checkpoint.c_str(),line,v.x,v.y,v.z,v.yaw,move,int(v.dead),
                 pad.lx,pad.ly,pad.rx,unsigned(pad.buttons));
         }
-        if (player.done()) break;
+        if (player.done() || timed) break;
         if (!game.tick_pad(pad)) {
             PlayerCameraPOV pov;
             game.player_view(pov,why);
@@ -188,7 +229,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     for (const auto& name : report.moved) std::fprintf(stderr,"moved %s\n",name.c_str());
     if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
     draws.finish();
-    return !player.failure.empty() ? 2 : report.failed(player) ? 1 : 0;
+    return !player.failure.empty() ? 2 : report.failed(player,timed) ? 1 : 0;
 }
 
 int main(int argc, char** argv) try {
@@ -201,7 +242,13 @@ int main(int argc, char** argv) try {
     if (argc != 5 && argc != 6 && !(argc == 8 && std::string(argv[5]) == "--continue"))
         throw std::runtime_error("usage: me_auto_player [--chapter ID] DATA STAGE ROUTE TABLE [FROM | --continue AT EARLIER]");
     std::ifstream file(argv[3]);
-    const auto steps = route::read(file);
+    route::Window window;
+    const auto steps = route::read(file, &window);
+    if (window.frames) {
+        if (argc != 5) throw std::runtime_error("window already specifies a checkpoint");
+        return run(chapter,argv[1],argv[2],steps,argv[4],window.start,
+                   window.start != steps.front().name,window.frames);
+    }
     if (argc != 8)
         return run(chapter,argv[1],argv[2],steps,argv[4],argc == 6 ? argv[5] : steps.front().name,argc == 6);
     auto find = [&](const std::string& name) {

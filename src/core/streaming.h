@@ -253,6 +253,7 @@ public:
     struct ArrivalHooks {
         using Levels = std::vector<std::string>;
         std::function<void(const Levels&)> prepare, finish, discard;
+        std::function<bool(const Levels&, uint64_t)> prepare_step;
     };
     void set_arrival_hooks(ArrivalHooks hooks) { arrivals_ = std::move(hooks); }
     // Zero retains the synchronous story transaction, including checkpoint setup.
@@ -471,12 +472,12 @@ private:
     void load_level(size_t index);
     struct Collection {
         std::vector<std::string> packages;
-        std::unordered_set<Object*> objects;
+        ObjectSet objects;
     };
     void unload_level(size_t index, Collection* batch);
     void publish_unload(size_t index);
     void clear_member(size_t index);
-    void collect(Collection& batch);
+    void collect(Collection& batch, DepartureTimes* times = nullptr);
     std::vector<std::vector<std::string>> unload_groups_;
     void apply_visibility(size_t index, bool visible);
     void write_flags(size_t index);

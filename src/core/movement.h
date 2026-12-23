@@ -141,7 +141,7 @@ void uninstall_level_collision();
 void remove_level_collision(const std::string& level);
 // Forgets the objects of a final unload set (World's unload listener): the
 // collision groups and the per-pawn movement records that name them.
-void forget_movement_objects(const std::unordered_set<Object*>& removed);
+void forget_movement_objects(const ObjectSet& removed);
 // Clears every per-pawn movement record (the last World is going).
 void reset_pawn_movement();
 bool replace_level_static_mesh(Linker& lk, Object* component);
@@ -276,6 +276,7 @@ struct PawnMovementInfo {
 };
 void set_pawn_kynapse_rotation(Object* pawn, bool enabled);
 void forget_pawn_movement(const Object* pawn);
+void forget_pawn_movement(const ObjectSet& removed);
 void set_pawn_use_desired_speed(Object* pawn, bool enabled);
 const PawnMovementInfo& pawn_movement_info(const Object* pawn);
 

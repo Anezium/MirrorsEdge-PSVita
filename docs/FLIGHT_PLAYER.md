@@ -239,6 +239,26 @@ write one 960 by 544 RGB PPM per checkpoint, including `flight-Start.ppm`
 and `flight-Office.ppm`. Remove the flag before measuring frame gaps.
 Reinstall the ordinary release for normal play.
 
+## Timed checkpoint runs
+
+For a cold checkpoint run, prepend one line to the complete route and keep
+the other lines unchanged. For example, on a host with the data above
+
+~~~sh
+{ echo 'window Office 60'; cat tools/routes/flight.route; } > build/flight/minute.route
+play_flight build/flight/minute.route build/flight/minute.tsv
+~~~
+
+The same file works as `flight.route` in an `ME_AUTO_PLAYER` Vita build.
+The checkpoint must be a named check on the route and a real story checkpoint.
+Start uses the original boot. Other checkpoints use Continue with an in-memory
+profile. The automatic player neither loads nor saves the player's profile.
+The limit is 1 to 3600 simulated seconds at 30 Hz, excluding waits for
+streaming. A timed stop produces a terminal `window` row, never a full-route
+pass. A failure or the end of the route can stop play earlier. Compare only
+runs with the same start, route and duration. An ordinary route without the
+directive still starts at the chapter's default checkpoint on Vita.
+
 ## Interpreting a row
 
 The table records checkpoint and zone transitions, deaths, respawns, every simulated

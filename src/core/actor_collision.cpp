@@ -1320,6 +1320,15 @@ public:
         return true;
     }
 
+    // Only successfully decoded models enter this table. A live link to one
+    // guarantees actor_shape has a valid fallback, even if a component wins.
+    static bool has_captured_brush(const World& w, Object* volume) {
+        if (w.volume_model_bounds_.count(object_prop(volume, Brush))) return true;
+        auto* component = collision_component(volume);
+        return class_contains(component, BrushComp) &&
+               w.volume_model_bounds_.count(object_prop(component, Brush));
+    }
+
     // The legacy pass caches a volume shape on its first visit; bin the
     // volume by that shape from then on.
     void learn_volume(World& w, size_t slot) {
@@ -2939,8 +2948,11 @@ void actor_refresh_destination_zone(World& world, Object* actor) {
             continue;
         }
         if (precise && !bool_prop(volume, CollideActors)) continue;
-        const auto bounds = actor_shape(world, volume);
-        if (!bounds.valid()) continue;
+        ActorShape bounds;
+        if (!precise || !TouchBroadphase::has_captured_brush(world, volume)) {
+            bounds = actor_shape(world, volume);
+            if (!bounds.valid()) continue;
+        }
         // No callback between the body and head probes. Keep the legacy
         // cached shape separate from the live contact bounds above.
         const auto point_bounds = precise ? cached_volume_shape(world, volume) : bounds;
@@ -2948,7 +2960,12 @@ void actor_refresh_destination_zone(World& world, Object* actor) {
             if (precise) return contains_point(volume, point_bounds, point);
             return segment_box(point, point, bounds.location, bounds.half_extent, nullptr, nullptr);
         };
-        if ((inside(location) || (world.get_bool(volume, "bPhysicsOnContact") && overlaps(volume, bounds))) &&
+        const auto contact = [&] {
+            if (!world.get_bool(volume, "bPhysicsOnContact")) return false;
+            if (!bounds.valid()) bounds = actor_shape(world, volume);
+            return overlaps(volume, bounds);
+        };
+        if ((inside(location) || contact()) &&
             (!body_volume || volume_priority(world, volume) > volume_priority(world, body_volume)))
             body_volume = volume;
         if (pawn && inside(head) &&
@@ -3480,15 +3497,17 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
             !retail_move_blocker(self, other, os.component)) return;
         CollisionHit h;
         if (moving_pawn && cls.types[Pawn]) {
-            if (!bool_prop(self, CollideActors) || !blocks_source(self, other, os.component) ||
-                !trace_flag(os.component, ComponentCollides) ||
-                !trace_flag(os.component, BlockNonZeroExtent) ||
-                is_owned_by(other, self) || is_owned_by(self, other)) return;
+            // The sweep is pure. A miss needs no ownership or blocking policy.
             const float width = td ? radius : (retail_extent ? r : radius) * 1.001f;
             const bool blocked = os.kind == ActorShape::Kind::Cylinder
                 ? sweep_cylinder_component(os, start, end, {width, width, half_height}, &h)
                 : shape_sweep(os, start, end, extent, &h);
             if (!blocked) return;
+            if (perf::on) perf::bump(perf::kTraceCandidate);
+            if (!bool_prop(self, CollideActors) || !blocks_source(self, other, os.component) ||
+                !trace_flag(os.component, ComponentCollides) ||
+                !trace_flag(os.component, BlockNonZeroExtent) ||
+                is_owned_by(other, self) || is_owned_by(self, other)) return;
         } else if (!shape_sweep(os, start, end, extent, &h)) {
             return;
         }
@@ -3598,7 +3617,7 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
 }
 
 
-void actor_collision_remove(World& world, const std::unordered_set<Object*>& removed) {
+void actor_collision_remove(World& world, const ObjectSet& removed) {
     // Snapshot only the affected pairs. Callbacks can edit both tables.
     // Collect volumes after UnTouch, as before.
     using Pair = std::pair<Object*, Object*>;
@@ -3647,7 +3666,7 @@ void actor_collision_remove(World& world, const std::unordered_set<Object*>& rem
     actor_collision_forget_objects(removed);
 }
 
-void actor_collision_forget_objects(const std::unordered_set<Object*>& removed) {
+void actor_collision_forget_objects(const ObjectSet& removed) {
     g_body_reach.clear();
     // The final unload set: objects Destroyed created are in it too. Walk the
     // small per-pawn sets, not the removal set (tens of thousands of objects).

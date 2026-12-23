@@ -575,7 +575,12 @@ void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
         // Confirm the same wall at the pawn centre before projecting the
         // test out of it. The second full sweep still checks headroom.
         const bool side = hit.time == 0 && std::fabs(hit.normal.z) < .1f;
-        const auto n = side ? hit.normal : w.get_vec(move, "WallNormal");
+        auto n = side ? hit.normal : w.get_vec(move, "WallNormal");
+        // The overlap can report the back of a thin wall. Its normal then
+        // points into the wall, and the wall lies on the other side.
+        SweepHit behind;
+        if (side && !movement_hit(w, pawn, start, {start.x - n.x * 2 * extent.x, start.y - n.y * 2 * extent.x, start.z},
+                                  {}, flags, behind)) n = {-n.x, -n.y, -n.z};
         const float reach = 2 * extent.x;
         SweepHit wall;
         if ((side || n.x * n.x + n.y * n.y > .96f) &&

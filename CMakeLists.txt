@@ -114,6 +114,16 @@ string(SHA256 AMR_NATIVE_RETENTION_REVISION "${AMR_COLLISION_REVISION}${AMR_NRM_
 # EE's optional att22 A/B consumes the owner's exact immutable baseline pack.
 # Enable only after the retained host recook proves identical cache payloads.
 option(AMR_ATT22_CACHE_AB "Accept the audited att22 cache revision for the EE A/B" OFF)
+set(ME_TRIAL_REVISION "" CACHE STRING "Private ME trial only: one installed AMB1/ALC sample revision")
+set(ME_TRIAL OFF)
+if(NOT ME_TRIAL_REVISION STREQUAL "")
+  string(LENGTH "${ME_TRIAL_REVISION}" trial_length)
+  if(NOT trial_length EQUAL 64 OR NOT ME_TRIAL_REVISION MATCHES "^[0-9a-f]+$"
+     OR (AMR_VITA AND NOT ME_VITA) OR AMR_ATT22_CACHE_AB)
+    message(FATAL_ERROR "ME_TRIAL_REVISION needs one 64-digit lowercase hex revision and a host or ME build")
+  endif()
+  set(ME_TRIAL ON)
+endif()
 set(AMR_ATT22_CACHE_REVISION "")
 if(AMR_ATT22_CACHE_AB)
   set(AMR_ATT22_CACHE_REVISION "c6d31bf8836166a9bf850845424756f7beaa8be6523ee7b65ffe8a759c636e29")
@@ -184,11 +194,15 @@ endif()
 # Render-only workers are also linked by the real-data host proof/benchmark.
 set(AMR_SKIN_WORKERS 3 CACHE STRING "Skin participants including main (1..3)")
 add_library(amr_skin STATIC src/vita/skin_workers.cpp)
-target_sources(amr_skin PRIVATE src/vita/frame_pipeline.cpp src/vita/frame_probe.cpp)
+target_sources(amr_skin PRIVATE src/vita/frame_pipeline.cpp src/vita/frame_probe.cpp src/vita/skin_kernel.cpp
+               src/vita/me_mesh_level.cpp)
 target_link_libraries(amr_skin PUBLIC amr_core)
 target_compile_definitions(amr_skin PUBLIC AMR_SKIN_WORKERS=${AMR_SKIN_WORKERS})
 if(AMR_VITA)
   target_compile_options(amr_skin PRIVATE -mcpu=cortex-a9)
+  # Scheduling before register allocation spills the palette of the
+  # four-vertex loop: 124 instructions instead of 113. The later pass stays.
+  set_source_files_properties(src/vita/skin_kernel.cpp PROPERTIES COMPILE_OPTIONS "-fno-schedule-insns")
 else()
   target_sources(amr_skin PRIVATE src/vita/alice_file.cpp)
   find_package(Threads REQUIRED)
@@ -277,7 +291,13 @@ if(AMR_VITA)
         CACHE STRING "vita-mksfoex flags" FORCE)
   endif()
   if(ME_VITA)
-    vita_create_self(eboot.bin me_vita)
+    target_include_directories(me_vita PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    if(ME_TRIAL)
+      # Keep the denial marker readable even in an eboot-only release recipe.
+      vita_create_self(eboot.bin me_vita UNCOMPRESSED)
+    else()
+      vita_create_self(eboot.bin me_vita)
+    endif()
   else()
     vita_create_self(eboot.bin amr_vita UNSAFE)
   endif()
@@ -518,6 +538,8 @@ else()
   target_link_libraries(amr_unit_tests amr_skin)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_skin_neon.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_skin_perf.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_level_file.cpp src/host/vsk_write.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_mesh_level.cpp)
   target_compile_definitions(amr_unit_tests PRIVATE
     AMR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_qualification.cpp)
@@ -783,6 +805,10 @@ else()
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
     src/vita/camera.cpp src/vita/npc_cull.cpp)
   target_link_libraries(me_pad_bench PRIVATE amr_core amr_skin Threads::Threads)
+  add_executable(skin_kernel_proof EXCLUDE_FROM_ALL tools/skin_kernel_proof.cpp)
+  target_link_libraries(skin_kernel_proof PRIVATE amr_core amr_skin)
+  add_executable(me_level_pictures EXCLUDE_FROM_ALL tools/me_level_pictures.cpp src/vita/camera.cpp)
+  target_link_libraries(me_level_pictures PRIVATE amr_core amr_skin)
 
   # Includes the host port stub and the production SP01 adapter used by
   # the bank tests. Keep focused sanitizer builds independent of the suite.
@@ -913,7 +939,7 @@ else()
   target_link_libraries(me_path_view PRIVATE amr_core)
   target_sources(amr_unit_tests PRIVATE src/vita/texture_pack.cpp tests/unit/test_me_texture_pack.cpp)
   target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_wire_mesh.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
     tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp
     src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp)

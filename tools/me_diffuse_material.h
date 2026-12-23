@@ -216,6 +216,10 @@ struct Node {
     int width = 1;
     unsigned streams = 0;
     bool clamp_u = false, clamp_v = false;
+    bool operator==(const Node& n) const {
+        return op == n.op && a == n.a && b == n.b && c == n.c && value == n.value && width == n.width &&
+               streams == n.streams && clamp_u == n.clamp_u && clamp_v == n.clamp_v;
+    }
 };
 
 inline Vec scalar(float v) { return {v,v,v,v}; }
@@ -233,10 +237,16 @@ struct Program {
     bool sheen = false;    // an additive material that light also touches, which is not drawn
     bool color_error = false, alpha_error = false;
     bool complete() const { return !color_error && !alpha_error; }
+    // True when both give the same image.
+    bool same(const Program& p) const {
+        return code == p.code && textures == p.textures && color == p.color && alpha == p.alpha && glow == p.glow &&
+               masked == p.masked && clip == p.clip && fades == p.fades;
+    }
     bool reflection = false, fresnel = false, masked = false, emitter = false;
     float clip = .5f;
     std::map<std::string,float> scalars;  // authored value of each scalar parameter, lower-case
     bool runner = false;                  // reads the strength of Runner Vision
+    bool fades = false;                   // reads the distance to the eye, taken from the settings
     std::string trace, error;
 
     int emit(Node n) {
@@ -382,6 +392,7 @@ struct Settings {
     std::map<std::string,float> scalars;  // instead of the authored values, lower-case
     float runner = 0;                     // strength of Runner Vision
     bool keep_dark = false;               // keep a glow that is black in this look
+    std::optional<float> depth;           // the distance to the eye, for a graph that reads it
 };
 
 struct Compiler {
@@ -547,6 +558,10 @@ struct Compiler {
             return p.emit({Op::Constant,0,0,0,
                 inputs.value(e,"VectorParameterValues","DefaultValue").as<Vec>(PropKind::Struct),4});
         if (type == "Constant") return p.constant(number(e,"R"));
+        if (settings.depth && type == "PixelDepth") {
+            p.fades = true;
+            return p.constant(*settings.depth);
+        }
         if (type == "Constant2Vector" || type == "Constant3Vector" || type == "Constant4Vector")
             return p.emit({Op::Constant,0,0,0,
                 {number(e,"R"),number(e,"G"),number(e,"B"),number(e,"A")},type[8]-'0'});
@@ -760,6 +775,13 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
     return table;
 }
 
+// The mask of a cutout for the test at one half that the console does. It must be a straight line: the smaller
+// mips, the texture filter and the blend of two mips all take means, and a mean of a bent mask falls on the
+// other side of the test. A thin wire then breaks into dots or disappears with distance.
+inline float cutout_alpha(float mask, float clip) {
+    return .5f + (mask - clip) * .5f / std::max(clip, 1 - clip);
+}
+
 inline void pack_alpha(TextureData& t, std::vector<float> coverage) {
     for (auto& m : t.mips) {
         int w=m.width, h=m.height;
@@ -903,7 +925,7 @@ inline std::optional<Period> period(const Program& p, const std::vector<ads::Pla
         }
         layers.emplace(int(i),*l);
     }
-    if (whole || layers.empty()) return {};
+    if ((whole && !p.fades) || layers.empty()) return {};  // one unit holds all of it; a fine pattern needs less
     Period out;
     for (int k=0;k<2;++k) out.rate[k]=common_rate(rates[k]);
     auto& q = out.program;
@@ -1095,6 +1117,24 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         out.averaged = "second-UV";
         out.uv.channel = keep;
     }
+    // A pattern that fades with distance is fine and repeats often. Its opacity sets the repeat of the
+    // image, and a stain over many repeats keeps its mean.
+    if (p.fades && !mixed && p.alpha >= 0) {
+        auto opacity = p;
+        opacity.color = opacity.glow = -1;
+        const auto used_by = reads(opacity);
+        float u = 0, v = 0;
+        for (size_t i=0;i<p.code.size();++i)
+            if (p.code[i].op == Op::Sample && used_by.bits[i])
+                if (const auto l = lines(p,p.code[i].a)) u=std::max(u,std::abs((*l)[0].u)), v=std::max(v,std::abs((*l)[1].v));
+        bool slow = false;
+        auto q = flatten(p,sources,[&](const Lines& l) {
+            const bool drop = std::abs(l[0].u) < u/4 && std::abs(l[1].v) < v/4;
+            slow |= drop;
+            return drop;
+        });
+        if (slow) { p = std::move(q); out.averaged = "slow-layer"; }
+    }
     // A layer that is slow both ways needs an image up to 64 times larger, and the bricks or grain
     // under it lose their texels. It is a soft stain: keep its mean, unless it is all there is.
     if (const auto whole = mixed || p.alpha >= 0 ? std::nullopt : period(p,sources);
@@ -1182,7 +1222,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             if (!std::isfinite(a)) return {};
             a=std::clamp(a,0.f,1.f);
             if (p.masked && p.clip>0 && p.clip<1)
-                a=.5f*(a<p.clip ? a/p.clip : 1+(a-p.clip)/(1-p.clip));
+                a=cutout_alpha(a,p.clip);
             if (pack) alpha[i]=a;
             else out.opacity=a;
         }
@@ -1198,6 +1238,46 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     }
     out.valid=true;
     return out;
+}
+
+// The length in the world of one unit of a UV channel, on the middle triangle.
+inline float uv_length(const RenderMesh& mesh, unsigned first, unsigned count, int channel) {
+    std::vector<float> all;
+    for (unsigned j=first;j+2<first+count;j+=3) {
+        const auto *t = &mesh.indices.at(j);
+        const auto& a=mesh.vertices.at(t[0]).pos;
+        const auto& b=mesh.vertices.at(t[1]).pos;
+        const auto& c=mesh.vertices.at(t[2]).pos;
+        const float e[3]={b.x-a.x,b.y-a.y,b.z-a.z}, f[3]={c.x-a.x,c.y-a.y,c.z-a.z};
+        const float area=std::hypot(e[1]*f[2]-e[2]*f[1],e[2]*f[0]-e[0]*f[2],e[0]*f[1]-e[1]*f[0]);
+        const auto p=mesh.uv(t[0],channel), q=mesh.uv(t[1],channel), r=mesh.uv(t[2],channel);
+        const float uv=std::abs((q[0]-p[0])*(r[1]-p[1])-(r[0]-p[0])*(q[1]-p[1]));
+        if (uv > 0) all.push_back(std::sqrt(area/uv));
+    }
+    if (all.empty()) return 0;
+    std::nth_element(all.begin(),all.begin()+all.size()/2,all.end());
+    return all[all.size()/2];
+}
+
+// The screen of the console is 960 pixels wide, for 90 degrees.
+constexpr float kPixelAtOneUnit = 2.f/960;
+
+// The PC changes a pattern with the distance to the eye. The console picks a mip by that same distance, so
+// each mip takes the look that the PC has where its texels are as large as the pixels. `again` bakes a program
+// like `out` was baked, and `length` is that of one turn of the image.
+template<class Again>
+void fade_mips(Object* material, MaterialBlend blend, float length, Result& out, Again again) {
+    if (!out.valid || out.image.mips.empty() || !(length > 0)) return;
+    // Rounded to a power of two, so that surfaces with nearly the same length share one image.
+    const float texel = std::exp2(std::round(std::log2(length)))/out.image.mips[0].width;
+    for (size_t i=1;i<out.image.mips.size();++i) {
+        Settings settings;
+        settings.depth = std::ldexp(texel,int(i))/kPixelAtOneUnit;
+        const Result r = again(Compiler(material,settings).compile(blend));
+        if (!r.valid || r.uv.u != out.uv.u || r.uv.v != out.uv.v || r.image.format != out.image.format ||
+            r.image.mips.size() != out.image.mips.size()) throw std::runtime_error("a fade changes its image");
+        out.image.mips[i] = r.image.mips[i];
+    }
 }
 
 } // namespace amr::me::graph

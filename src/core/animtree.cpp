@@ -6163,7 +6163,7 @@ void animtree_release_world(World& world) {
     world.animtree_runtimes_.clear();
 }
 
-void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed) {
+void animtree_remove_level(World& world, const ObjectSet& removed) {
     // Drop trees whose topology or mesh is leaving the world. A sequence
     // lookup can be invalidated separately without resetting live slot blends.
     for (auto it = world.animtree_runtimes_.begin(); it != world.animtree_runtimes_.end();) {
@@ -6186,10 +6186,11 @@ void animtree_remove_level(World& world, const std::unordered_set<Object*>& remo
     for (World* other : live_worlds())
         if (other != &world && &other->linker() == &world.linker()) animtree_release_world(*other);
     auto& c = cache(world.linker());
-    for (Object* o : removed) {
-        c.meshes.erase(o); c.socket_skeletons.erase(o);
-        c.sequences.erase(o); c.set_bones.erase(o); c.seq_set.erase(o);
-    }
+    erase_keys(c.meshes, removed);
+    erase_keys(c.socket_skeletons, removed);
+    erase_keys(c.sequences, removed);
+    erase_keys(c.set_bones, removed);
+    erase_keys(c.seq_set, removed);
     for (auto it = c.seq_set.begin(); it != c.seq_set.end(); )
         if (removed.count(it->second)) it = c.seq_set.erase(it); else ++it;
     for (auto& entry : c.sequences) {

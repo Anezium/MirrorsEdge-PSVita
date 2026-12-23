@@ -38,7 +38,7 @@ Object* LiveCameraTarget::select(const World& world, Object* current, Object* co
     return world.is_live(target) ? target : nullptr;
 }
 
-void LiveCameraTarget::clear_references(const std::unordered_set<Object*>& removed) {
+void LiveCameraTarget::clear_references(const ObjectSet& removed) {
     if (removed.count(previous_)) previous_ = nullptr;
     if (removed.count(directed_)) directed_ = nullptr;
 }
@@ -449,7 +449,7 @@ void check_view_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!vm.world->is_live(actor)) vm.fail(&f, "live camera has no valid view target");
 }
 }
-void clear_camera_preset_references(World& world, const std::unordered_set<Object*>& removed) {
+void clear_camera_preset_references(World& world, const ObjectSet& removed) {
     auto saved = world_presets.find(&world);
     if (saved == world_presets.end()) return;
     auto& presets = saved->second;

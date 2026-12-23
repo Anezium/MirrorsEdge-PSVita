@@ -1109,7 +1109,7 @@ void ParticleLife::actor_destroyed(Object* actor) {
         if (r && r->owner == actor) detach_record(*r);
 }
 
-void ParticleLife::remove(const std::unordered_set<Object*>& removed) {
+void ParticleLife::remove(const ObjectSet& removed) {
     if (trail_notifies_) {
         for (auto it = trail_notifies_->templates.begin(); it != trail_notifies_->templates.end();)
             it = removed.count(it->first) ? trail_notifies_->templates.erase(it) : std::next(it);

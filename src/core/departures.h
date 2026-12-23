@@ -23,9 +23,23 @@
 
 #include <cstring>
 
+#include "activation_timing.h"
 #include "objects.h"
 
 namespace amr {
+
+// Where the time of one level departure went, in microseconds.
+struct DepartureTimes {
+    uint64_t check = 0, candidates = 0, kismet = 0, collision = 0, world = 0, vm = 0, linker = 0;
+    size_t objects = 0;
+    void lap(uint64_t& step) {
+        const auto now = activation_clock();
+        step += now - last_;
+        last_ = now;
+    }
+private:
+    uint64_t last_ = activation_clock();
+};
 
 // Puts an object on the holder list of the linker that tracks departures.
 void remember_references(Object* owner);

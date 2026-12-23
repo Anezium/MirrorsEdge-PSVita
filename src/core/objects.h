@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "names.h"
+#include "object_set.h"
+#include "object_set.h"
 
 namespace amr {
 

@@ -1163,7 +1163,7 @@ TEST(particle_life_unload_drops_components_made_during_unload) {
     Object* system = f->system("UnloadSystem");
     f->life().set_program(system, program({{lod(0, 1.f, 2, 0.5f)}}));
     // First pass, as Streaming::unload_level calls World::remove_level.
-    std::unordered_set<Object*> first{actor};
+    ObjectSet first{actor};
     f->world->remove_level(first);
     // The callback creates a level-owned component and starts it.
     Class* psc_class = f->lk.find_class("Engine.ParticleSystemComponent");

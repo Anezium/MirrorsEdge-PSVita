@@ -11,7 +11,8 @@ receipt of what it holds, so an install sends the difference. The receipt goes a
 comes back last: a console without one holds an unfinished install, and running install again
 completes it. Saves are never written; the install stops if they change.
 
-`verify` compares the receipt, the sizes and the executable; with --full it reads every file back.
+`plan` lists stale zone files that `install` will remove. `verify` and `adopt` refuse them.
+`verify` compares the receipt, data sizes and every app file. With --full it also hashes all data.
 `adopt` is for a console filled by other means: it reads every file back, and writes the manifest
 and the receipt only when all of them are the ones of the release. It sends nothing else.
 
@@ -23,15 +24,16 @@ import ftplib
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from release import (FLIGHT_PACK, MANIFEST, RECEIPT, Refused, check_level_pack, digests, identity,
-                     manifest_text, parse_manifest)
+from release import (EBOOT, FLIGHT_PACK, MANIFEST, RECEIPT, Refused, app_inventory, app_payload,
+                     check_level_pack, digests, identity, manifest_text, parse_manifest)
 
-EBOOT = "eboot.bin"
+APP = "app0:/"
 
 
 class Console:
@@ -49,17 +51,21 @@ class Console:
         self.ftp.voidcmd("TYPE I")
 
     def path(self, name):
-        assert ".." not in name and ":" not in name and not name.startswith("/"), name
-        return (self.config["app"] if name == EBOOT else self.config["data"]) + "/" + name
+        root = self.config["app" if name.startswith(APP) else "data"]
+        name = name.removeprefix(APP)
+        assert ".." not in name.split("/") and ":" not in name and not name.startswith("/"), name
+        return root + "/" + name
 
-    def folder(self, path):
+    def folder(self, path, required=False):
         """Sizes by name, None for a folder. Empty when the path does not exist."""
         if path not in self.listed:
             rows = []
             try:
                 self.ftp.retrlines("LIST " + path, rows.append)
-            except ftplib.error_perm:
-                pass
+            except ftplib.error_perm as e:
+                if required:
+                    raise Refused(f"cannot list {path}: {e}") from e
+                return {}
             split = [r.split(maxsplit=8) for r in rows]
             self.listed[path] = {r[8]: None if r[0][0] == "d" else int(r[4]) for r in split
                                  if len(r) == 9 and r[8] not in (".", "..")}
@@ -118,6 +124,25 @@ class Console:
             parent, _, last = self.path(name).rpartition("/")
             del self.folder(parent)[last]
 
+    def remove_stale(self, names):
+        """Check each affected directory again before publishing a receipt."""
+        folders = {}
+        for name in names:
+            parent = self.path(name).rpartition("/")[0]
+            folders.setdefault(parent, []).append(name)
+        for parent, paths in folders.items():
+            for name in paths:
+                try:
+                    self.delete(name)
+                except ftplib.error_perm as e:
+                    raise Refused(f"cannot remove {name}: {e}") from e
+            self.listed.pop(parent, None)
+            remaining = self.folder(parent, required=True)
+            for name in paths:
+                if name.rpartition("/")[2] in remaining:
+                    raise Refused("still present after removal: " + name)
+                print("removed", name, flush=True)
+
 
 def load(config, override=""):
     """The files to send and their receipt. Refuses anything that the receipt does not describe."""
@@ -127,16 +152,24 @@ def load(config, override=""):
     sha = hashlib.sha256(text.encode()).hexdigest()
     path = work / "receipt.json"
     if override:
-        receipt = dict(version=1, override=override, files=len(files), manifest_sha256=sha)
-        receipt["id"] = identity(receipt)
+        receipt = dict(version=2, override=override, files=len(files), manifest_sha256=sha)
     elif not path.is_file():
         raise Refused("no receipt: run release.py")
     else:
         receipt = json.loads(path.read_text(encoding="utf-8"))
         if receipt["id"] != identity(receipt):
             raise Refused("the receipt was edited")
+        if "app_files" not in receipt:
+            raise Refused("receipt has no app file list: rerun release.py")
         if receipt["manifest_sha256"] != sha:
             raise Refused("the files are not the ones of the receipt")
+    app = app_payload(config, out, files)
+    inventory = app_inventory(app)
+    if override:
+        receipt["app_files"] = inventory
+        receipt["id"] = identity(receipt)
+    elif receipt["app_files"] != inventory:
+        raise Refused("the app files differ from the receipt")
     check_level_pack(config, files, receipt)
     if FLIGHT_PACK in files:
         sent = set(shipped(files, config))
@@ -144,13 +177,15 @@ def load(config, override=""):
             if name == FLIGHT_PACK or (name.startswith("sp01b/E") and name.endswith((".vsc", ".vsc.vsl"))):
                 if name not in sent:
                     raise Refused("install would omit " + name)
-    return out, files, text, receipt
+    return out, files, text, receipt, app
 
 
 def shipped(files, config):
-    """The files that go to the console: no reports, and one copy of the packages that zones share."""
+    """Data files only. The executable and VPK contents go to the app folder separately."""
     seen, names = {}, []
     for name in sorted(files):
+        if name == EBOOT or name.lower().endswith(".vpk"):
+            continue
         if name.endswith(tuple(config.get("host_only", []))):
             continue
         if any(fnmatch.fnmatch(name, p) for p in config.get("once", [])):
@@ -164,8 +199,8 @@ def shipped(files, config):
 
 
 def order(name):
-    """The executable last, and indexes after the files they name."""
-    return (2 if name == EBOOT else 1 if name.endswith((".gen", ".vsc", ".sources", ".id")) else 0, name)
+    """Indexes after the files they name."""
+    return (name.endswith((".gen", ".vsc", ".sources", ".id")), name)
 
 
 def console_state(console):
@@ -180,18 +215,108 @@ def console_state(console):
     return parse_manifest(text.decode()), receipt
 
 
-def check_existing_pack(console, files):
-    # The game discovers a pack by its filename, even outside the manifest.
-    if FLIGHT_PACK not in files and console.size(FLIGHT_PACK) is not None:
-        raise Refused("a previous sp01b/levels.vlp would remain installed")
+# The game discovers these files even when neither manifest names them. Only
+# descend into known build folders. Never prune a whole zone or follow a path
+# from a previous manifest. alc3.strict is a switch, like the .flag files.
+COLLISION = r"alc3\.(?:sources|receipt)"
+SCENE = r"(?:[\w.-]+\.vsc(?:\.vsl)?|scene\.meta|textures\.vtp(?:\.gen)?)"
+# Sp01VitaCharacters probes optional rigs and enumerates cooked weapon exports.
+CHARACTERS = (r"cast\.list|weapon-[\w.-]+-[1-9][0-9]*\.vsk|"
+              r"(?:celeste|cop-(?:patrol|swat|assault|gunner))(?:\.vsk|-stand\.van)|"
+              r"(?:cop-patrol-(?:head[45]|riot)|cop-support|helicopter|bag|pigeon|kate|faith-cinematic)\.vsk")
 
 
-def difference(console, out, files, config):
-    check_existing_pack(console, files)
+def stale_zone_files(console, owned):
+    """Find unowned files that can activate a zone or override its cooked data."""
+    data = console.config["data"]
+    protected = tuple(p.rstrip("/").casefold() + "/" for p in console.config.get("protect", []))
+    stale = []
+
+    def scan(folder, pattern):
+        rows = console.folder(data + "/" + folder, required=True)
+        for name, size in rows.items():
+            path = folder + "/" + name
+            if size is not None and re.fullmatch(pattern, name) and path not in owned:
+                if path.casefold().startswith(protected):
+                    raise Refused("stale zone file in protected folder: " + path)
+                stale.append(path)
+        return {name for name, size in rows.items() if size is None}
+
+    def zone(folder, markers):
+        dirs = scan(folder, markers + "|" + COLLISION + r"|stream-[^/\\:\r\n]*\.txt")
+        if "plain" in dirs:
+            scan(folder + "/plain", r"me-boot\.id|[\w.-]+\.amb")
+        if "scene" in dirs:
+            scene = scan(folder + "/scene", SCENE)
+            if "characters" in scene:
+                scan(folder + "/scene/characters", CHARACTERS)
+        return dirs
+
+    for chapter, size in console.folder(data, required=True).items():
+        if size is not None:
+            continue
+        if chapter == "sp00":
+            dirs = scan(chapter, r"SP00\.vsc(?:\.vsl)?|textures\.vtp")
+            if "collision" in dirs:
+                scan(chapter + "/collision", COLLISION)
+            continue
+        if chapter in ("sp01_z0", "sp01_z2"):
+            dirs = zone(chapter, r"zone[02]\.levels")
+        elif re.fullmatch(r"sp01b|sp0[2-9]", chapter):
+            dirs = scan(chapter, r"levels\.vlp")
+            for name in dirs:
+                if re.fullmatch(r"E[0-9]+", name):
+                    zone(chapter + "/" + name, r"zone\.levels")
+            if "textures" in dirs:
+                scan(chapter + "/textures", r"textures\.gen")
+            if "characters" in dirs:
+                scan(chapter + "/characters", CHARACTERS)
+        else:
+            continue
+        if "audio" in dirs:
+            audio = chapter + "/audio"
+            languages = console.folder(data + "/" + audio, required=True)
+            for lang, size in languages.items():
+                if size is None and lang in ("FRA", "INT"):
+                    scan(audio + "/" + lang, r"audio\.vap|audio-manifest\.txt")
+    return sorted(stale)
+
+
+def check_zones(stale):
+    if stale:
+        raise Refused("unlisted zone files: " + ", ".join(stale))
+
+
+def app_changes(console, inventory):
+    """Compare actual bytes even if the previous receipt says the app is complete."""
+    changes = {}
+    for name, info in inventory.items():
+        size = console.size(APP + name)
+        if size is None:
+            changes[name] = "missing"
+        elif size != info["size"]:
+            changes[name] = "size differs"
+        else:
+            try:
+                if console.sha256(APP + name) != info["sha256"]:
+                    changes[name] = "SHA-256 differs"
+            except ftplib.error_perm as e:
+                raise Refused(f"cannot read {APP}{name}: {e}") from e
+    return changes
+
+
+def check_app(changes):
+    if changes:
+        raise Refused(", ".join(f"{APP}{name}: {reason}" for name, reason in changes.items()))
+
+
+def difference(console, out, files, config, inventory):
+    names = shipped(files, config)
+    stale = stale_zone_files(console, set(names))
     there, receipt = console_state(console)
-    todo = [k for k in shipped(files, config) if
+    todo = [k for k in names if
             there.get(k) != files[k] or console.size(k) != (out / k).stat().st_size]
-    return sorted(todo, key=order), receipt
+    return sorted(todo, key=order), app_changes(console, inventory), stale, receipt
 
 
 def protected(console, config):
@@ -205,11 +330,12 @@ def protected(console, config):
 
 
 def install(console, config, override=""):
-    out, files, text, receipt = load(config, override)
-    todo, old = difference(console, out, files, config)
+    out, files, text, receipt, app = load(config, override)
+    todo, changed, stale, old = difference(console, out, files, config, receipt["app_files"])
     before = protected(console, config)
     there, _ = console_state(console)
     console.delete(RECEIPT)
+    console.remove_stale(stale)
     # The manifest only names files that are whole on the console, so a stopped install resumes.
     whole = {k: h for k, h in there.items() if k in files and k not in todo}
     console.put(MANIFEST, manifest_text(whole).encode())
@@ -225,16 +351,19 @@ def install(console, config, override=""):
     wrong = [k for k in todo if hashlib.sha256(console.get(k)).hexdigest() != files[k]]
     if wrong:
         raise Refused("read-back differs: " + ", ".join(wrong[:5]))
+    for name in sorted(changed, key=lambda n: (n == EBOOT, n)):
+        console.put(APP + name, app[name])
+    check_app(app_changes(console, {name: receipt["app_files"][name] for name in changed}))
     if protected(console, config) != before:
         raise Refused("a protected file changed")
     console.put(MANIFEST, text.encode())
     console.put(RECEIPT, json.dumps(receipt).encode())
-    print(f"installed {receipt['id']}, {len(todo)} files sent and read back"
+    print(f"installed {receipt['id']}, {len(todo) + len(changed)} files sent and read back"
           + (f", was {old['id']}" if old else ""))
 
 
-def read_back(console, out, files, config):
-    """Read every file of the release on the console, and refuse at the first difference."""
+def read_back(console, out, files, config, inventory):
+    """Finish the full read-back after checking the app files."""
     names = shipped(files, config)
     wrong = [k for k in names if console.size(k) != (out / k).stat().st_size]
     if wrong:
@@ -248,14 +377,16 @@ def read_back(console, out, files, config):
             shown = time.monotonic()
             print(f"{i}/{len(names)} {done / 1e6:.0f}/{total / 1e6:.0f} MB, "
                   f"{done / 1e6 / max(shown - begin, 1):.1f} MB/s", flush=True)
-    print(f"{len(names)} files read back, {total / 1e6:.0f} MB, all equal")
+    total += sum(info["size"] for info in inventory.values())
+    print(f"{len(names) + len(inventory)} files read back, {total / 1e6:.0f} MB, all equal")
 
 
 def adopt(console, config):
-    out, files, text, receipt = load(config)
-    check_existing_pack(console, files)
+    out, files, text, receipt, _ = load(config)
+    check_zones(stale_zone_files(console, set(shipped(files, config))))
     before = protected(console, config)
-    read_back(console, out, files, config)
+    check_app(app_changes(console, receipt["app_files"]))
+    read_back(console, out, files, config, receipt["app_files"])
     if protected(console, config) != before:
         raise Refused("a protected file changed")
     console.delete(RECEIPT)
@@ -265,17 +396,21 @@ def adopt(console, config):
 
 
 def verify(console, config, full=False):
-    """The console holds exactly this release: the receipt, the executable and every size."""
-    out, files, _, receipt = load(config)
-    todo, there = difference(console, out, files, config)
+    """Check the receipt, every app file and the sizes of all shipped data."""
+    out, files, _, receipt, _ = load(config)
+    todo, changed, stale, there = difference(console, out, files, config, receipt["app_files"])
+    check_zones(stale)
+    check_app(changed)
+    if there and "app_files" not in there:
+        raise Refused("console receipt has no app file list: reinstall the release")
     if not there or there["id"] != receipt["id"]:
         raise Refused(f"the console holds {there and there['id']}, not {receipt['id']}")
+    if there != receipt:
+        raise Refused("the console receipt was edited")
     if todo:
         raise Refused(f"{len(todo)} files differ: " + ", ".join(todo[:5]))
-    if hashlib.sha256(console.get(EBOOT)).hexdigest() != files[EBOOT]:
-        raise Refused("another executable is installed")
     if full:
-        read_back(console, out, files, config)
+        read_back(console, out, files, config, receipt["app_files"])
     print("the console holds", receipt["id"])
 
 
@@ -294,10 +429,15 @@ def main():
                 raise Refused("the guard command refused the console")
         console = Console(config)
         if a.action == "plan":
-            out, files, _, receipt = load(config, a.override)
-            todo, there = difference(console, out, files, config)
-            print(f"console {there and there['id']}, release {receipt['id']}: {len(todo)} files, "
-                  f"{sum((out / k).stat().st_size for k in todo) / 1e6:.0f} MB")
+            out, files, _, receipt, app = load(config, a.override)
+            todo, changed, stale, there = difference(console, out, files, config, receipt["app_files"])
+            for name in stale:
+                print("would remove", name)
+            for name, reason in changed.items():
+                print(f"{APP}{name}: {reason}")
+            size = sum((out / k).stat().st_size for k in todo) + sum(len(app[k]) for k in changed)
+            print(f"console {there and there['id']}, release {receipt['id']}: "
+                  f"{len(todo) + len(changed)} files, {size / 1e6:.0f} MB, {len(stale)} removals")
         elif a.action == "install":
             install(console, config, a.override)
         elif a.action == "adopt":

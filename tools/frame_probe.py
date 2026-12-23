@@ -4,6 +4,7 @@
     python tools/frame_probe.py RUN.bin [RUN.bin ...]     summary per scene
     python tools/frame_probe.py --csv OUT.csv RUN.bin     every frame
     python tools/frame_probe.py --worst 20 RUN.bin        slowest frames, with position
+    python tools/frame_probe.py --near 4745,7698,12824 RUN.bin   only the frames played there
 
 Display stats use the matching .log beside the capture or one level above frames/.
 Layout: src/vita/frame_probe.h. Paused frames are left out of the summary.
@@ -24,6 +25,7 @@ SNAPSHOT = "bindings player guards props weapons hud logging".split()
 FIELDS = ("start interval tick join snapshot world anim script collision kismet audio skin prepare wait draw "
           "gpu_vertex gpu_fragment x y z triangles draws flags frame").split() + SNAPSHOT + ["skinned_vertices"] + TIMERS
 PAUSED, REPLAY, BOUND_MISS = 1, 2, 4
+BODY_SHIFT = 8
 STAGES = "tick world anim script collision kismet audio join snapshot skin prepare wait draw gpu_vertex gpu_fragment".split()
 BUDGET_US = 1e6 / 30
 # Vsync waits put a steady 30 FPS frame a few microseconds either side of the budget.
@@ -87,6 +89,30 @@ def played(rows):
     return [r for r in rows if r["interval"] and not r["flags"] & PAUSED]
 
 
+def bodies(row):
+    """NPC bodies drawn. Files older than the count: from the vertices of a SWAT guard and rifle."""
+    return row["flags"] >> BODY_SHIFT or max(0, round((row.get("skinned_vertices", 0) - 7157) / 14201))
+
+
+def by_bodies(rows):
+    """Render thread in ms by number of bodies: frames, skin + list, its work with the draw, over 33 ms."""
+    groups = {}
+    for r in rows:
+        groups.setdefault(bodies(r), []).append(r)
+    out = []
+    for n, group in sorted(groups.items()):
+        lists = [(r["skin"] + r["prepare"]) / 1000 for r in group]
+        work = [(r["skin"] + r["prepare"] + r["draw"]) / 1000 for r in group]
+        out.append(dict(bodies=n, frames=len(group), skin_list=statistics.median(lists),
+                        skin_list_p90=percentile(lists, 90), work=statistics.median(work),
+                        work_p90=percentile(work, 90), over=100 * sum(w > 33.3 for w in work) / len(work)))
+    return out
+
+
+def near(rows, place, radius):
+    return [r for r in rows if all(abs(r[a] - p) <= radius for a, p in zip("xyz", place))]
+
+
 def summary(rows):
     intervals = [r["interval"] for r in rows]
     out = dict(frames=len(rows), fps=1e6 * len(rows) / sum(intervals),
@@ -107,6 +133,8 @@ def main():
     parser.add_argument("files", nargs="+")
     parser.add_argument("--csv")
     parser.add_argument("--worst", type=int, default=0)
+    parser.add_argument("--near", help="X,Y,Z of the pawn")
+    parser.add_argument("--radius", type=float, default=150)
     args = parser.parse_args()
     table = []
     for path in args.files:
@@ -118,6 +146,8 @@ def main():
         for (scene, checkpoint), rows in scenes.items():
             table += [dict(file=path, scene=scene, checkpoint=checkpoint, **r) for r in rows]
             rows = played(rows)
+            if args.near:
+                rows = near(rows, [float(v) for v in args.near.split(",")], args.radius)
             if not rows:
                 continue
             s = summary(rows)
@@ -130,6 +160,10 @@ def main():
             counts = [r["skinned_vertices"] for r in rows if "skinned_vertices" in r]
             if counts:
                 print(f"   skinned vertices mean {statistics.fmean(counts):.0f} peak {max(counts)}")
+            for g in by_bodies(rows):
+                print(f"   {g['bodies']} bodies: {g['frames']} frames, skin+list {g['skin_list']:.2f} ms "
+                      f"(p90 {g['skin_list_p90']:.2f}), with draw {g['work']:.2f} (p90 {g['work_p90']:.2f}), "
+                      f"over 33 ms {g['over']:.1f} %")
             for r in sorted(rows, key=lambda r: -r["interval"])[:args.worst]:
                 print(f"   {r['interval'] / 1000:7.1f} ms frame {r['frame']} at {r['x']:.0f},{r['y']:.0f},{r['z']:.0f} "
                       + " ".join(f"{k} {r[k] / 1000:.1f}" for k in STAGES + SNAPSHOT + TIMERS if r.get(k, 0) >= 1000) + f" draws {r['draws']}")

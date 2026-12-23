@@ -164,7 +164,7 @@ bool UiBridge::invoke(Object* object, std::string_view method, const UiValue& ar
 
 Object* UiBridge::focused() const { return movie(runtime_.focused()); }
 
-void UiBridge::remove(const std::unordered_set<Object*>& removed) {
+void UiBridge::remove(const ObjectSet& removed) {
     // Visit registration order so a bulk unload has a deterministic trace.
     for (UiMovie id = 1; id < objects_.size(); ++id) {
         Object* object = movie(id);

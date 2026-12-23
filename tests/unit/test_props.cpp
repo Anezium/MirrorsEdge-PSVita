@@ -735,7 +735,7 @@ TEST(props_gc_walks_static_struct_arrays_and_recursive_dynamic_children) {
     Class root;
     root.all_props = {&nodes};
 
-    std::unordered_set<Object*> removed;
+    ObjectSet removed;
     for (int i = 0; i < 32; ++i) removed.insert(&actors[i]);
     ReferenceCleaner cleaner;
     auto referenced = [&] {

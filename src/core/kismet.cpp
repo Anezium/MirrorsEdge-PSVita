@@ -4319,7 +4319,13 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 return nullptr;
             }
             std::string why;
-            pawn = world_.spawn(actor_cls, nullptr, Name{}, loc, rot, nullptr, &why);
+            // UWorld::SpawnActor 00c15774 fits the new actor in the world. A
+            // path node is at the height of the scout, not of a policeman.
+            Vec3 at = loc;
+            if (!td_ai || actor_test_spot(world_, actor_cls->cdo, at))
+                pawn = world_.spawn(actor_cls, nullptr, Name{}, at, rot, nullptr, &why);
+            else
+                why = "no room at the spawn point";
             if (!pawn) {
                 stop(op, "Td actor spawn refused: " + why);
                 log_once("factory-spawn:" + actor_cls->path(), "Kismet actor factory: spawning " +
@@ -4332,7 +4338,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                                 double(loc.z), int(rot.yaw)));
             spawned_.push_back({pawn, nullptr});
 
-            if (ctrl_cls) ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, loc, rot, nullptr, &why);
+            if (ctrl_cls) ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, at, rot, nullptr, &why);
             if (!ctrl) {
                 stop(op, ctrl_cls ? "Td controller spawn refused: " + why
                                   : "Td actor factory has no ControllerClass");
@@ -6660,7 +6666,7 @@ void Kismet::level_shown(Object* level) {
     left_levels_.erase(std::remove(left_levels_.begin(), left_levels_.end(), level), left_levels_.end());
 }
 
-void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
+void Kismet::remove_level(const ObjectSet& removed) {
     left_levels_.erase(std::remove_if(left_levels_.begin(), left_levels_.end(),
         [&](Object* level) { return removed.count(level); }), left_levels_.end());
     subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
@@ -6694,13 +6700,9 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
         }
         if (play && cinematic) spent_movie_touches_.insert(ev->path());
     }
-    if (!checkpoint_baselines_.empty())
-        for (auto* o : removed) checkpoint_baselines_.erase(o);
+    erase_keys(checkpoint_baselines_, removed);
     // A modded streamed package can define classes and property layouts.
-    if (!checkpoint_descriptors_.empty())
-        for (auto* o : removed)
-            if (o && o->kind == ObjKind::Class)
-                checkpoint_descriptors_.erase(static_cast<Class*>(o));
+    erase_keys(checkpoint_descriptors_, removed);
     if (removed.count(modal_.movie) || removed.count(modal_.action)) modal_ = {};
     gfx_closing_.erase(std::remove_if(gfx_closing_.begin(), gfx_closing_.end(),
         [&](const auto& entry) { return removed.count(entry.first); }), gfx_closing_.end());
@@ -6713,10 +6715,8 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
     for (Spawned& entry : spawned_)
         if (removed.count(entry.controller)) entry.controller = nullptr;
     matinee_->remove_level(removed);
-    for (auto* op : removed) {
-        if (bink_owner_ && op == bink_owner_) release_bink(op);
-        bink_actions_.erase(op);
-    }
+    if (bink_owner_ && removed.count(bink_owner_)) release_bink(bink_owner_);
+    erase_keys(bink_actions_, removed);
     for (auto& spawn : spawned_) {
         if (removed.count(spawn.pawn)) spawn.pawn = nullptr;
         if (removed.count(spawn.controller)) spawn.controller = nullptr;

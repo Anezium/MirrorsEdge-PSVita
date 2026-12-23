@@ -754,6 +754,7 @@ bool find_destination_spot(World& world, Object* actor, Vec3 extent, Vec3& desti
     LineTraceQuery query;
     query.complex = complex;
     const bool retail = world.linker().profile() == GameProfile::MirrorsEdge;
+    query.simple_line = query.simple_box = retail && !complex;
     const auto trace = [&](const Vec3& from, const Vec3& to, const Vec3& size, SweepHit& hit) {
         if (!collision->line_trace(from, to, size, &hit, nullptr, -2.f, false, SweepContact::Any, &query)) return false;
         // Component LineCheck pulls every contact back, here as in a walk.

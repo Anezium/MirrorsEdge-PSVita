@@ -164,7 +164,7 @@ public:
     // Before a level stops being visible: its actions end what they made. Runs script.
     void clean_up_level(Object* level);
     void level_shown(Object* level);
-    void remove_level(const std::unordered_set<Object*>& removed);
+    void remove_level(const ObjectSet& removed);
     // What a running action, Matinee or subtitle uses, beyond its properties.
     void visit_objects(const std::function<void(Object*)>& visit) const;
     // A level that is loaded again after a death starts with fresh triggers.

@@ -156,7 +156,7 @@ bool is_first_person_view(Vm& vm, Object* controller);
 void register_ability_camera_natives(Vm& vm);
 void register_live_camera_natives(Vm& vm);
 void register_previous_ability_camera_natives(Vm& vm);
-void clear_camera_preset_references(World& world, const std::unordered_set<Object*>& removed);
+void clear_camera_preset_references(World& world, const ObjectSet& removed);
 void release_world_camera_presets(World& world);
 
 // A context-button sample, not a generic Use command. Shipped Xe-AliceInput.ini
@@ -222,7 +222,7 @@ public:
     Object* player_camera() const { return camera_; }
     // Clears the objects in `removed`. Returns true when the player lost its
     // engine object, controller or input, so the world must drop it.
-    bool forget_unloaded_objects(const std::unordered_set<Object*>& removed);
+    bool forget_unloaded_objects(const ObjectSet& removed);
     void visit_objects(const std::function<void(Object*)>& visit) const {
         for (auto* o : {object_, controller_, input_, camera_}) if (o) visit(o);
     }

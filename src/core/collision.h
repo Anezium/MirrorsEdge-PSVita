@@ -25,6 +25,7 @@
 #include "vm.h"  // Vec3
 
 namespace amr {
+class Package;
 extern bool window_slow;
 
 class Linker;
@@ -235,8 +236,14 @@ public:
                               std::string* error, LevelPrepareCost* cost = nullptr,
                               std::unique_ptr<uint8_t[]> image = {}, size_t image_bytes = 0, size_t image_capacity = 0, unsigned format = 1);
     // Game-owner relocation after private validation; geometry stays unpublished.
+    struct BindCursor {
+        std::vector<const Package*> packages;
+        size_t group = 0;
+        uint32_t instance = 0;
+        bool done = false;
+    };
     bool bind_level_cooked(Linker& lk, const std::vector<std::string>& sources,
-                           std::string* error);
+                           std::string* error, BindCursor* cursor = nullptr, uint64_t deadline = 0);
     const void* resident_block() const { return level_block_.get(); }
     bool same_triangles(const CollisionGeometry& other, std::string* error) const;
 
@@ -278,7 +285,7 @@ public:
     // Synthetic geometry for tests and tools. finalize() must be called after
     // the last add_* and before a query; build() calls it itself.
     void clear();
-    void remove_objects(const std::unordered_set<Object*>& removed);
+    void remove_objects(const ObjectSet& removed);
     bool append_level(Linker& lk, const std::string& level, std::string* error);
     bool replace_static_mesh(Linker& lk, Object* component);
     void add_triangle(const Vec3& a, const Vec3& b, const Vec3& c, Object* actor = nullptr,
@@ -390,7 +397,7 @@ private:
     bool write_level_image(std::vector<uint8_t>& image, const std::string& path, Linker& lk,
                            const std::vector<std::string>& sources, std::string* error) const;
     bool prepare_instanced_arrays(std::string* error);
-    void bind_instanced_movers();
+    bool bind_instanced_movers(uint32_t& index, uint64_t deadline);
     const InstancedMover* instanced_mover(uint32_t index) const;
     const alc3::Instance& live_instance(const InstancedMover& mover) const;
     bool cook_terrain(Linker&, const std::string&, alc3::Cook&, std::string*);

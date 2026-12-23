@@ -86,7 +86,7 @@ void me_link_navigation(World& w, Object* level, const std::vector<Object*>& act
     }
 }
 
-void me_unlink_navigation(World& w, const std::unordered_set<Object*>& removed) {
+void me_unlink_navigation(World& w, const ObjectSet& removed) {
     if (!w.world_info() || removed.empty()) return;
     // 00B82D20. Unlink before VM reference cleanup would cut the chain
     // shared by the remaining levels. A batch can span several levels.

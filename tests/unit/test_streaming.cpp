@@ -435,6 +435,28 @@ TEST(streaming_queue_cancel_active_and_queued) {
     CHECK(!q.busy());
 }
 
+TEST(streaming_path_index_transfers_only_unambiguous_keys) {
+    PathIndex live;
+    Object earlier, incoming, alias, missing;
+    live.add("map.actor_2", &earlier);
+    std::string scratch;
+    {
+        PathIndex staged;
+        staged.add("map.actor_2", &incoming);
+        staged.add("first", &alias);
+        staged.add("second", &alias);
+        CHECK(!live.adopt_path(staged, &missing, scratch));
+        CHECK(!live.adopt_path(staged, &alias, scratch));
+        CHECK(live.adopt_path(staged, &incoming, scratch));
+    }
+    size_t count = 0;
+    const auto* candidates = live.lookup("map.actor_2", &count);
+    CHECK(count == 2 && candidates[0] == &earlier && candidates[1] == &incoming);
+    live.remove({&incoming});
+    candidates = live.lookup("map.actor_2", &count);
+    CHECK(count == 1 && candidates[0] == &earlier);
+}
+
 TEST(streaming_path_index_collects_duplicates_and_allows_same_path_reload) {
     PathIndex p; Object a,b,c;
     p.add("pkg.room.actor",&a);p.add("pkg.room.actor",&b);p.add("other",&c);
@@ -836,7 +858,7 @@ TEST(streaming_linker_unload_preserves_survivors_in_a_large_removal_set) {
     CHECK_EQ(drop.size(), keep.size());
     if (keep.size() != 128 || drop.size() != keep.size()) return;
 
-    std::unordered_set<Object*> removed(drop.begin(), drop.end());
+    ObjectSet removed(drop.begin(), drop.end());
     for (size_t i = 0; i < peers.size(); i += 2) removed.insert(&peers[i]);
     std::vector<uint32_t> ids;
     for (size_t i = 0; i < keep.size(); ++i) {
@@ -898,7 +920,7 @@ struct DepartureFixture {
         CHECK(lk.link_package(Package::load("Room", image, &error), &room, &error));
         CHECK_EQ(room.size(), 8u);
     }
-    std::unordered_set<Object*> exports() const { return {room.begin(), room.end()}; }
+    ObjectSet exports() const { return {room.begin(), room.end()}; }
     Object* held(Object* owner) const {
         Object* value;
         std::memcpy(&value, owner->props, sizeof value);

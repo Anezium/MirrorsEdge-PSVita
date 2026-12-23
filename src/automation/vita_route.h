@@ -11,15 +11,17 @@ class VitaRoute {
     route::Player player;
     StreamWatch* signals = nullptr;
     MeReport report;
+    int limit;
+    bool timed = false;
     bool pictures = false;
     SkipButton skip;
     std::string capture;
     std::set<std::string> photographed;
 public:
-    explicit VitaRoute(const std::vector<route::Step>& steps)
+    VitaRoute(const std::vector<route::Step>& steps, const std::string& start, int frames)
         : output(std::fopen(AMR_VITA_DATA_ROOT "/flight.tsv","w"),std::fclose),
-          player(steps,30,steps.front().name),
-          report(output.get(),30,steps,steps.front().name) {
+          player(steps,30,start),
+          report(output.get(),30,steps,start), limit(frames) {
         // Reading back the display queue and writing a PPM stalls the timed route.
         if (auto* flag = std::fopen(AMR_VITA_DATA_ROOT "/flight-pictures.flag", "rb")) {
             pictures = true;
@@ -32,8 +34,8 @@ public:
         signals = &watch;
         watch_actions(report,game,nullptr,&watch);
     }
-    bool done() const { return player.done(); }
-    bool passed() const { return !report.failed(player) && capture.empty() && !std::ferror(output.get()); }
+    bool done() const { return timed || player.done(); }
+    bool passed() const { return !report.failed(player,timed) && capture.empty() && !std::ferror(output.get()); }
     PadSample next(Sp01VitaSession& game) {
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
             PadSample idle{};
@@ -57,7 +59,8 @@ public:
                 != std::string::npos) throw std::runtime_error("invalid capture name");
             capture = AMR_VITA_DATA_ROOT "/flight-" + v.checkpoint + ".ppm";
         }
-        record(report,game,v,player);
+        timed = limit && report.frame >= limit;
+        record(report,game,v,player,timed);
         return pad;
     }
     bool pending() const { return !capture.empty(); }

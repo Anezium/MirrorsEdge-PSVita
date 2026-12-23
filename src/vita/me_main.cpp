@@ -26,6 +26,7 @@
 #include "core/me_post.h"
 #include "core/me_runtime.h"
 #include "core/me_save.h"
+#include "collision_revision.h"
 #include "core/me_sp01.h"
 #include "core/me_world.h"
 #include "core/scene_binding.h"
@@ -53,6 +54,11 @@ unsigned int sceUserMainThreadStackSize = 1024u * 1024u;
 }
 
 namespace {
+#if ME_TRIAL
+constexpr const char* profile_dir = "ux0:data/me/trial-save";
+#else
+constexpr const char* profile_dir = amr::kMeVitaSaveDir;
+#endif
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 FILE* scene_log = nullptr;
 amr::vita::FrameProbe frame_probe;
@@ -64,7 +70,7 @@ struct Experiments {
     bool edge_evade;
     bool scene_blocks;
     bool gc_full, gc_check;
-    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial;
+    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, audio_low, full_meshes;
 } experiments{};
 
 // Request the maximum application clocks. ScePower rejects a 222 MHz GPU
@@ -188,7 +194,7 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     }
     amr::ConfigDb empty_db;
     amr::MeHud hud(empty_db, profile.language);
-    hud.bind_profile(&profile, amr::kMeVitaSaveDir);
+    hud.bind_profile(&profile, profile_dir);
     const bool prologue = has_chapter(chapters, amr::MeChapter::SP01);
     hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()});
     hud_stream.stage(hud);
@@ -397,7 +403,22 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                            has_chapter(chapters, following);
     boot.continue_to_next = continues;
     const bool checkpoint_replay = replay && !replay->checkpoint().empty();
-    const auto checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
+    auto checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
+#ifdef ME_AUTO_PLAYER
+    route::Window window;
+    std::vector<route::Step> path;
+    if (route_boot) {
+        std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
+        path = route::read(input, &window);
+        if (path.front().name != spec.default_checkpoint) throw std::runtime_error("invalid route start");
+        if (window.frames) {
+            checkpoint = window.start;
+            if (!spec.checkpoint(checkpoint)) throw std::runtime_error("unknown story checkpoint");
+            resume = checkpoint != spec.default_checkpoint;
+            report(file, "Flight window " + checkpoint + " frames=" + std::to_string(window.frames));
+        }
+    }
+#endif
     if (checkpoint_replay || resume) boot.audio_checkpoint = checkpoint;
     report(file, "Booting " + spec.title);
     boot.language = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
@@ -418,10 +439,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     watch.open(AMR_VITA_DATA_ROOT "/flight.watch", file, session);
     std::unique_ptr<amr::vita::VitaRoute> driver;
     if (route_boot) {
-        std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
-        const auto path = route::read(input);
-        if (path.front().name != spec.default_checkpoint) throw std::runtime_error("invalid route start");
-        driver = std::make_unique<amr::vita::VitaRoute>(path);
+        driver = std::make_unique<amr::vita::VitaRoute>(
+            path, window.frames ? window.start : path.front().name, window.frames);
         driver->observe_actions(session, watch);
     } else if (!watch.markers.empty()) {
         session.story().set_action_observer([&](amr::Object* op, int pin) { watch.action(session, op, pin); });
@@ -429,6 +448,10 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
 #endif
     session.story().scene.world.filter_static_ticks(!experiments.tick_all);
     session.characters().cache_prop_bounds(!experiments.prop_full);
+    session.characters().skin_layout(experiments.split_skin ? amr::vita::SkinLayout::Split
+                                                            : amr::vita::SkinLayout::Lines);
+    session.characters().full_meshes(experiments.full_meshes);
+    session.audio().mix_below_skin(experiments.audio_low);
     report(file, "Starting " + spec.persistent + "/" + spec.default_checkpoint);
     const auto start = sceKernelGetProcessTimeWide();
     GeometryRead initial, next;
@@ -460,7 +483,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         return false;
     }
     if (auto* hud = session.hud()) {
-        hud->bind_profile(&profile, automated ? "" : amr::kMeVitaSaveDir);
+        hud->bind_profile(&profile, automated ? "" : profile_dir);
         hud->set_chapter_id(prologue ? "SP01" : spec.id);
         hud->set_resume_only(false);
     }
@@ -480,7 +503,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     }
     if (resume && !play_intro && !session.resume_checkpoint(checkpoint, why)) {
         report(file, "SP01 Continue unavailable: " + why);
-        if (checkpoint_replay) return false;
+        if (checkpoint_replay || route_boot) return false;
         *exit_action = amr::MeHudAction::QuitToMenu;
         return true;
     }
@@ -513,6 +536,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.serial_lanes = experiments.serial_lanes;
     options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
+    options.serial_list = experiments.serial_list;
     options.loading_frame = &loading;
     options.me_replay = replay;
 #ifdef ME_AUTO_PLAYER
@@ -606,7 +630,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                 profile.current_chapter = following;
                 profile.last_checkpoint_name = destination->checkpoint;
                 profile.saved_pawn_pos = {};
-                if (!amr::save_me_profile(amr::kMeVitaSaveDir, profile, why))
+                if (!amr::save_me_profile(profile_dir, profile, why))
                     report(file, next_spec->title + " handoff save failed: " + why);
                 *exit_action = amr::MeHudAction::StartChapter;
             }
@@ -680,7 +704,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
 #ifdef ME_AUTO_PLAYER
     if (driver) {
         const bool passed = rc == 0 && driver->passed();
-        report(file, passed ? "Flight route passed" : "Flight route failed");
+        if (window.frames) report(file, passed ? "Flight window complete" : "Flight window failed");
+        else report(file, passed ? "Flight route passed" : "Flight route failed");
         return passed;
     }
 #endif
@@ -717,6 +742,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     options.serial_lanes = experiments.serial_lanes;
     options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
+    options.serial_list = experiments.serial_list;
     options.loading_frame = &loading;
     options.me_replay = replay;
     options.frame_probe = &frame_probe;
@@ -765,6 +791,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
             report(file, "SP00 prepare failed: " + why);
             return false;
         }
+        audio.mix_below_skin(experiments.audio_low);
         if (!audio.bind()) {
             auto* mix = amr::audio_instance(*runtime.vm);
             report(file, "SP00 audio bind failed: " + (mix ? mix->error() : std::string("missing mixer")));
@@ -772,7 +799,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         }
         options.me_audio = &audio;
         options.me_hud = &session->enable_hud(profile.language);
-        options.me_hud->bind_profile(&profile, replay ? "" : amr::kMeVitaSaveDir);
+        options.me_hud->bind_profile(&profile, replay ? "" : profile_dir);
         options.me_hud->set_chapter_id("SP00");
         options.me_hud->set_resume_only(false);
         audio.set_master_volume(profile.audio_volume / 100.0f);
@@ -822,6 +849,9 @@ int main() {
     std::setvbuf(file, log_buffer, _IOFBF, sizeof log_buffer);
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
+#if ME_TRIAL
+    log("ME_TRIAL_ONLY_V1 trial installed=" ME_TRIAL_REVISION " current=" AMR_COLLISION_REVISION);
+#endif
     // Written by tools/deploy/install.py: ties this log to a commit.
     if (FILE* receipt = std::fopen(AMR_VITA_DATA_ROOT "/build.receipt", "rb")) {
         char text[64] = {};  // the id is the last field
@@ -852,8 +882,8 @@ int main() {
     SceIoStat route_stat{};
     route_boot = sceIoGetstat(AMR_VITA_DATA_ROOT "/flight.route", &route_stat) == 0;
 #endif
-    const bool loaded_profile = !route_boot && amr::load_me_profile(amr::kMeVitaSaveDir, profile, profile_error);
-    log(loaded_profile ? "ME profile loaded from ux0:data/me/save/profile.sav"
+    const bool loaded_profile = !route_boot && amr::load_me_profile(profile_dir, profile, profile_error);
+    log(loaded_profile ? std::string("ME profile loaded from ") + profile_dir + "/profile.sav"
                        : ("ME profile defaults (" + profile_error + ")"));
     {
         SceIoStat mode_stat{};
@@ -892,11 +922,15 @@ int main() {
         experiments.prop_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/prop_full.flag", &mode_stat) == 0;
         experiments.serial_lanes = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_lanes.flag", &mode_stat) == 0;
         experiments.snapshot_serial = sceIoGetstat(AMR_VITA_DATA_ROOT "/snapshot_serial.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d path_slow=%d teleport_full=%d fall_frame=%d edge_evade=%d scene_blocks=%d gc_full=%d gc_check=%d\n",
+        experiments.split_skin = sceIoGetstat(AMR_VITA_DATA_ROOT "/split_skin.flag", &mode_stat) == 0;
+        experiments.serial_list = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_list.flag", &mode_stat) == 0;
+        experiments.audio_low = sceIoGetstat(AMR_VITA_DATA_ROOT "/audio_low.flag", &mode_stat) == 0;
+        experiments.full_meshes = sceIoGetstat(AMR_VITA_DATA_ROOT "/full_meshes.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d path_slow=%d teleport_full=%d fall_frame=%d edge_evade=%d scene_blocks=%d gc_full=%d gc_check=%d split_skin=%d serial_list=%d audio_low=%d full_meshes=%d\n",
                      experiments.tick_all, experiments.skin_copy, experiments.prop_full,
                      experiments.serial_lanes, experiments.snapshot_serial, experiments.path_slow, experiments.teleport_full,
-                     experiments.fall_frame, experiments.edge_evade, experiments.scene_blocks,
-                     experiments.gc_full, experiments.gc_check);
+                     experiments.fall_frame, experiments.edge_evade, experiments.scene_blocks, experiments.gc_full,
+                     experiments.gc_check, experiments.split_skin, experiments.serial_list, experiments.audio_low, experiments.full_meshes);
         std::fflush(file);
         if (sceIoGetstat(AMR_VITA_DATA_ROOT "/quality30.flag", &mode_stat) == 0) {
             profile.perf_mode = amr::MePerfMode::Quality30;

@@ -2203,7 +2203,7 @@ void Matinee::visit_objects(const std::function<void(Object*)>& visit) const {
     }
 }
 
-void Matinee::remove_level(const std::unordered_set<Object*>& removed) {
+void Matinee::remove_level(const ObjectSet& removed) {
     invalidate_base_cache();
     for (auto it = anim_channels_.begin(); it != anim_channels_.end();) {
         if (removed.count(it->first)) it = anim_channels_.erase(it);

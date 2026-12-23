@@ -6,8 +6,20 @@
 2. The build steps, the cook, the pack. The first failure stops the run. The cook is skipped when
    its tools, recipe and inputs are the same and its files are untouched.
 3. The gates, on the host: unit tests, retail-data tests, cook check, presence check, image check.
-4. The receipt, only if everything is green: commit, hash of each cook tool, results, hash of the
-   manifest of every file.
+4. When every gate passes, the receipt records the commit, cook tool hashes, results, manifest
+   hash and the size and SHA-256 of each app file in `app_files`.
+
+Stage one VPK in `out` for a packaged build. If the recipe also stages a loose `eboot.bin`, it
+must match the executable inside the VPK. Every VPK file goes under `app` at its archive path,
+including `shaders/*.gxp`. The installer skips `sce_sys/` because the promoter rewrites
+`param.sfo`. The archive stays on the host. The `host_only` and `once` filters apply to data
+files only. Recipes that declare a VPK in `makes` must stage it.
+
+`plan`, `install`, `verify` and `adopt` check actual app file sizes and hashes on the console.
+`plan` names missing or changed app files. An incremental install sends only those app files,
+with the executable last. Rerun `release.py` for old local receipts without `app_files`, then
+run `install` to replace the old console receipt. Use the same checkout of the deploy tools for
+both commands, including when a streaming trial calls them through a shell wrapper.
 
 `tools/deploy/install.py CONFIG install` sends the difference to the console and refuses files that
 the receipt does not describe. It reads back every file it sent. The console keeps
@@ -46,6 +58,55 @@ The configuration is a JSON file outside the repository, since it names private 
 | `host_only`, `once` | endings that stay on the host; patterns sent once when zones share a file |
 | `guard` | command that must succeed before anything is written to the console |
 
+### Short Flight trials
+
+Run this in WSL on the machine that cooked the installed base. Use the same
+compiler, the original unpacked stage and a separate, reusable build directory.
+The base needs the timed player (`da314b29`), `ME_AUTO_PLAYER=ON` and a release
+receipt with `app_files`. The candidate also needs the trial readers. Keep
+the release checkout, stage and configuration intact until restoration.
+
+~~~sh
+Q=tools/deploy/quick.sh
+W="$HOME/me-quick"
+bash "$Q" prepare "$CONFIG" "$COMMIT" "$W" --checkpoint Office --minutes 1 \
+    --test route_timed_window --test alc3_trial
+~~~
+
+`prepare` stays offline. It verifies the local release receipt, exports the
+commit, builds host tools and runs every requested unit-test filter with
+`--no-skip`. Add one `--test` for each case or substring. The installed AMB1
+revision comes from Core.amb covered by the receipt's manifest. The
+[recook check](engine/format-cooked-file-identity.md) must pass before the Vita
+build and plan. Changes to other cooked formats need a full release. A
+successful comparison is specific to these files and this candidate.
+
+The script prints step times, the changed app files, and the commands for the
+console owner. The two runs use the same staged route, or the candidate's
+tracked Flight route if the stage has none. Use an intermediate checkpoint
+with enough route left for the requested duration. The clock measures
+simulated seconds. A complete minute at 30 Hz has 1,800 ticks.
+
+1. In an exclusive window, follow the printed `arm`, launch and `collect`
+   commands for the installed base, then the trial. Wait for the game to
+   exit each time. The launch command uses the release machine's wave6
+   environment. Each device step runs the configured ownership guard.
+2. Read the table and keep `$W/runs/<plan id>/{base,trial}`. Each folder has
+   the boot log for just that launch, the route table, the binary frame probe
+   and the numbers. FPS comes from unpaused frame intervals. Each interval
+   strictly over 200,000 microseconds counts once. Wall time includes the
+   operator's delay between arming and collecting. A failed or short run is
+   labelled separately.
+3. Always finish with `bash "$Q" restore "$W"`, including after an interrupted
+   transfer. Until then the device has no release receipt. Restoration checks
+   the base app, restores the previous route and table, checks protected files
+   and writes the original receipt last. Keep the workspace until it succeeds.
+
+The first build creates two build trees. Reuse them for small changes.
+The host comparison took 134 seconds against the b2s files in WSL and
+100 seconds for a same-host pair on Mac. The 15-minute goal includes both
+console runs and needs a measurement on hardware.
+
 ### Flight display packs
 
 Build the scene and stream tools under $WORK/host from the exported tree. Include
@@ -67,8 +128,26 @@ For a release containing sp01b/levels.vlp, release.py and install.py both run
 
 This hashes each installed VSC even on a cached cook and under --override. A
 failure prevents a new receipt or any upload. Keep the pack and its VSC and VSL
-files together in the install. A zone-only install refuses to leave a previous
-pack active. It never removes such a file automatically.
+files together in the install.
+
+### Returning to a build with fewer zones
+
+Run `plan` to see each proposed removal. The installer lists the actual chapter
+directories because a leftover `sp01b/E1/zone.levels` activates E1 even when
+neither manifest mentions it. A stale `alc3.sources` there can disable fast
+collision reads for every zone. The boot log names the offending directory.
+
+`install` removes only recognized files absent from the incoming set of shipped
+files. It prints each removal and checks the affected directories again before
+writing the receipt. The checks cover zone manifests, collision indexes and
+receipts, `levels.vlp`, `stream-*.txt`, package stamps and body caches, scenes
+and their sidecars, texture packs and generation files, optional cast and
+weapon files, and chapter audio banks and manifests. The scan is limited to
+the tutorial, prologue and numbered story chapters. It leaves directories,
+unrecognized files, saves, player files, `*.flag` and `alc3.strict` alone.
+
+`verify`, `adopt` and the base check for a short trial refuse unlisted zone
+files by name. Run `install` again to complete an interrupted cleanup.
 
 Run the deployment tests with python tests/tool/test_deploy.py.
 

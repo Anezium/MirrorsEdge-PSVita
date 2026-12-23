@@ -15,7 +15,6 @@
 #include "instance.h"
 #include "perf.h"
 #include "props.h"
-#include "removal_filter.h"
 #include "script.h"
 #include "world.h"
 
@@ -300,9 +299,23 @@ void PathIndex::refer(Object* object, size_t entry) {
     else if (old != ref) object->lifetime |= kManyPaths;
 }
 
+bool PathIndex::adopt_path(const PathIndex& source, Object* object, std::string& scratch) {
+    const auto ref = object->lifetime & kPathEntry;
+    if (!ref || (object->lifetime & kManyPaths) || ref > source.entries_.size()) return false;
+    const auto& entry = source.entries_[ref - 1];
+    if (entry.count != 1 || entry.first != object) return false;
+    scratch.assign(source.text(entry));
+    object->lifetime &= ~kPathEntry;
+    add_hashed(scratch, entry.hash, object);
+    return true;
+}
+
 void PathIndex::add(const std::string& path, Object* object) {
+    add_hashed(path, path_hash(path), object);
+}
+
+void PathIndex::add_hashed(const std::string& path, uint32_t hash, Object* object) {
     if (slots_.empty()) rehash(1);
-    const uint32_t hash = path_hash(path);
     size_t slot = find_slot(path, hash);
     if (taken(slots_[slot])) {
         Entry& e = entries_[slots_[slot] - 1];
@@ -389,7 +402,7 @@ void PathIndex::drop(size_t entry) {
 }
 
 void PathIndex::remove(Object* const* objects, size_t count) {
-    std::unordered_set<Object*> many;
+    ObjectSet many;
     for (size_t i = 0; i < count; ++i) {
         Object* o = objects[i];
         const uint32_t ref = o->lifetime & kPathEntry;
@@ -1490,10 +1503,10 @@ MemoryReport Linker::memory_report() const {
 }
 
 
-size_t PathIndex::remove(const std::unordered_set<Object*>& removed) {
+size_t PathIndex::remove(const ObjectSet& removed) {
     if (removed.empty()) return 0;
     size_t found = 0;
-    const RemovalFilter dead(removed);
+    const ObjectSet& dead = removed;
     for (size_t i = 0; i < entries_.size(); ++i) {
         Entry& e = entries_[i];
         if (!e.count) continue;
@@ -1501,7 +1514,7 @@ size_t PathIndex::remove(const std::unordered_set<Object*>& removed) {
         uint32_t live = 0;
         for (uint32_t j = 0; j < e.count; ++j) {
             Object* o = list[j];
-            if (dead.contains(o)) o->lifetime &= ~(kPathEntry | kManyPaths);
+            if (dead.count(o)) o->lifetime &= ~(kPathEntry | kManyPaths);
             else list[live++] = o;
         }
         if (live == e.count) continue;
@@ -1586,8 +1599,9 @@ bool detach_error(std::string* error, const std::string& why) {
     return false;
 }
 
-// What plays in a level is not metadata, wherever a default points to it.
-// It is cleaned like every survivor, so nothing behind it is required.
+// What plays in a level is not metadata, wherever a default points to it, and
+// neither are its parts. It is cleaned like every survivor, so nothing behind
+// it is required.
 struct Playing {
     const Class* actor, *level, *sequence, *world;
     explicit Playing(const Linker& lk)
@@ -1595,12 +1609,16 @@ struct Playing {
           sequence(lk.find_class("Engine.SequenceObject")), world(lk.find_class("Engine.World")) {}
     bool operator()(const Object* o) const {
         if (!o->id) return true;
-        if (o->kind != ObjKind::Object || (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) ||
-            !(o->is_a(actor) || o->is_a(level) || o->is_a(sequence) || o->is_a(world))) return false;
+        if (o->kind != ObjKind::Object) return false;
         // Sequence templates beneath a CDO need not have archetype flags.
-        const auto* owner = o->outer;
-        while (owner && !(owner->flags & RF_ClassDefaultObject)) owner = owner->outer;
-        return !owner;
+        bool plays = false;
+        for (; o; o = o->outer) {
+            if (o->flags & RF_ClassDefaultObject) return false;
+            if (plays) continue;
+            if (o->flags & RF_ArchetypeObject) return false;
+            plays = o->is_a(actor) || o->is_a(level) || o->is_a(sequence) || o->is_a(world);
+        }
+        return plays;
     }
 };
 
@@ -1615,6 +1633,7 @@ struct Linker::MetadataWalk {
     std::vector<uint8_t> packages;   // by link slot: has a required object that is no field
     std::unordered_map<const Package*, Edge> playing;  // found in a level, and from where
     std::string error;
+    bool unsure = false;             // near walk: an object it did not follow may be required
     bool requires(const Object* o) const { return o->is_field() || state[o->id] == kRequired; }
 };
 
@@ -1629,6 +1648,8 @@ Linker::MetadataRoots Linker::metadata_roots(const PackageLinks& links) const {
     for (Object* o : links.exports) {
         if (!o) continue;
         if (o->is_field()) {
+            ++roots.fields;
+            if (!o->parsed && !roots.unparsed) roots.unparsed = o;
             if (visit_metadata(*this, o, layout, add)) continue;
             roots.error = "invalid metadata bytecode: " + o->path();
             break;
@@ -1650,12 +1671,151 @@ void Linker::index_code(const std::vector<std::string>& levels) {
         auto& link = links_[i];
         if (link.permanent || std::find(levels.begin(), levels.end(), packages_[i]->name()) != levels.end()) continue;
         link.code = metadata_roots(link);
-        link.permanent = true;
+        link.code_read = link.permanent = true;
+    }
+}
+
+void Linker::note_foreign_code(size_t index) const {
+    auto& code = links_[index].code;
+    code.foreign = std::any_of(code.objects.begin(), code.objects.end(), [&](const Object* o) {
+        return (o->lifetime & kMayLeave) && o->package != packages_[index].get();
+    });
+}
+
+const Linker::MetadataRoots& Linker::code_roots(size_t index) const {
+    const auto& link = links_[index];
+    if (!link.code_read) {
+        link.code = metadata_roots(link);
+        link.code_read = true;
+        note_foreign_code(index);
+    } else if (collector_ == Collector::Check && !link.permanent) {
+        const auto now = metadata_roots(link);
+        if (now.error != link.code.error || now.fields != link.code.fields ||
+            std::unordered_set<Object*>(now.objects.begin(), now.objects.end()) !=
+                std::unordered_set<Object*>(link.code.objects.begin(), link.code.objects.end()))
+            throw std::logic_error("ME_GC=check: the code of " + packages_[index]->name() + " names other objects");
+    }
+    return link.code;
+}
+
+// The walk, kept to the packages in `near`. A path into one of them starts at
+// a root of its own or comes through an object of another package, and every
+// such object is a holder. A class default or a field among the holders is
+// required, what plays is not. Any other makes the answer unsure.
+std::shared_ptr<const Linker::MetadataWalk> Linker::walk_near(const std::vector<uint8_t>& near) const {
+    ++stats_.near_walks;
+    auto walk = std::make_shared<MetadataWalk>();
+    walk->state.resize(objects_.size());
+    walk->packages.resize(packages_.size());
+    const Playing plays(*this);
+    ReferenceCleaner layouts;
+    std::vector<Object*> work;
+    const Object* from = nullptr;
+    const auto home = [](const Object* o) {
+        while (o && !o->id) o = o->outer;
+        return o ? o->package : nullptr;
+    };
+    const auto is_near = [&](const Package* p) { return p && near[p->link_slot_]; };
+    const auto pin = [&](Object* o, const Package* package) {
+        if (o->id && walk->state[o->id]) return;
+        if (plays(o)) {
+            if (o->id) walk->state[o->id] = MetadataWalk::kPlaying;
+            walk->playing.try_emplace(package, MetadataWalk::Edge{from, o});
+            return;
+        }
+        walk->state[o->id] = MetadataWalk::kRequired;
+        work.push_back(o);
+    };
+    // Which other packages the pins may hold: too many here cost a second
+    // look in field_split and change nothing.
+    for (size_t i = 0; i < packages_.size(); ++i)
+        walk->packages[i] = links_[i].has_defaults && !links_[i].has_fields;
+    bool root = false;
+    const Package* owner = nullptr;
+    const ReferenceCleaner::Visitor held = [&](Object* o) {
+        if (!o || o->is_field() || !(o->lifetime & kMayLeave)) return;
+        const Package* package = home(o);
+        if (!package || package == owner) return;
+        if (!is_near(package)) walk->packages[package->link_slot_] |= !plays(o);
+        else if (root) pin(o, package);
+        else walk->unsure = true;
+    };
+    for (Object* o : holders_) {
+        if ((o->lifetime & kLeft) || plays(o)) continue;
+        owner = o->package;
+        if (is_near(owner)) continue;
+        root = o->is_field();
+        for (const auto* outer = o; !root && outer; outer = outer->outer)
+            root = (outer->flags & RF_ClassDefaultObject) != 0;
+        from = o;
+        if (!visit_metadata(*this, o, layouts, held)) walk->error = "invalid metadata bytecode: " + o->path();
+    }
+    from = nullptr;
+    for (size_t i = 0; i < packages_.size(); ++i) {
+        if (!near[i]) continue;
+        const auto& roots = code_roots(i);
+        for (auto* o : roots.objects)
+            if (const auto* package = home(o); is_near(package)) pin(o, package);
+        if (walk->error.empty()) walk->error = roots.error;
+    }
+    const ReferenceCleaner::Visitor inside = [&](Object* o) {
+        if (!o || o->is_field()) return;
+        if (const auto* package = home(o); is_near(package)) pin(o, package);
+        else if (package && (o->lifetime & kMayLeave)) walk->packages[package->link_slot_] |= !plays(o);
+    };
+    while (!work.empty() && walk->error.empty()) {
+        Object* o = work.back();
+        work.pop_back();
+        from = o;
+        visit_metadata(*this, o, layouts, inside);
+    }
+    return walk;
+}
+
+// What metadata requires of one package. Looks near it first, then in every
+// package that can leave, and only then everywhere.
+std::shared_ptr<const Linker::MetadataWalk> Linker::walk_for(size_t index) const {
+    if (shared_walk_ && (shared_index_ == SIZE_MAX || shared_index_ == index)) return shared_walk_;
+    std::shared_ptr<const MetadataWalk> walk;
+    if (uses_index()) {
+        std::vector<uint8_t> near(packages_.size());
+        size_t reach = index;
+        near[index] = 1;
+        // The second question of a plan gets the answer for all the others.
+        if (!shared_walk_) walk = walk_near(near);
+        if (!walk || walk->unsure) {
+            reach = SIZE_MAX;
+            for (size_t i = 0; i < packages_.size(); ++i) near[i] = links_[i].may_leave;
+            if (near[index]) walk = walk_near(near);
+        }
+        if (walk && walk->unsure) walk = nullptr;
+        if (walk && collector_ == Collector::Check) compare_walks(*walk, near);
+        if (walk && shared_preflights_) {
+            shared_walk_ = walk;
+            shared_index_ = reach;
+        }
+    }
+    return walk ? walk : walk_metadata();
+}
+
+void Linker::compare_walks(const MetadataWalk& walk, const std::vector<uint8_t>& near) const {
+    const auto all = walk_metadata();
+    auto differs = [&](const std::string& what) {
+        throw std::logic_error("ME_GC=check: the walk near a level differs from the full one: " + what);
+    };
+    if (walk.error != all->error) differs(walk.error + " / " + all->error);
+    for (size_t i = 0; i < packages_.size(); ++i) {
+        if (all->packages[i] && !walk.packages[i] && !near[i] && links_[i].may_leave && !links_[i].has_fields)
+            differs("holds " + packages_[i]->name());
+        if (!near[i]) continue;
+        if (walk.playing.count(packages_[i].get()) != all->playing.count(packages_[i].get()))
+            differs("plays in " + packages_[i]->name());
+        for (const Object* o : links_[i].exports)
+            if (o && walk.requires(o) != all->requires(o)) differs(o->path());
     }
 }
 
 std::shared_ptr<const Linker::MetadataWalk> Linker::walk_metadata() const {
-    if (shared_walk_) return shared_walk_;
     ++stats_.metadata_walks;
     auto walk = std::make_shared<MetadataWalk>();
     walk->state.resize(objects_.size());
@@ -1677,10 +1837,8 @@ std::shared_ptr<const Linker::MetadataWalk> Linker::walk_metadata() const {
         if (o->package) walk->packages[o->package->link_slot_] = 1;
         work.push_back(o);
     };
-    for (const auto& link : links_) {
-        MetadataRoots now;
-        if (!link.permanent) now = metadata_roots(link);
-        const auto& roots = link.permanent ? link.code : now;
+    for (size_t i = 0; i < links_.size(); ++i) {
+        const auto& roots = code_roots(i);
         for (auto* o : roots.objects) pin(o);
         if (walk->error.empty()) walk->error = roots.error;
     }
@@ -1692,7 +1850,10 @@ std::shared_ptr<const Linker::MetadataWalk> Linker::walk_metadata() const {
         const auto* code = o->cls ? o->cls->package : nullptr;
         visit_metadata(*this, o, code && links_[code->link_slot_].permanent ? code_layouts_ : layouts, pin);
     }
-    if (shared_preflights_) shared_walk_ = walk;
+    if (shared_preflights_) {
+        shared_walk_ = walk;
+        shared_index_ = SIZE_MAX;
+    }
     return walk;
 }
 
@@ -1701,19 +1862,15 @@ std::shared_ptr<const Linker::MetadataWalk> Linker::detach_walk(size_t index, si
                                                                 std::string* error) const {
     ArrivalZone zone(ArrivalPhase::Detach);
     const auto& package = *packages_[index];
-    size_t count = 0;
     auto refuse = [&](const std::string& why) {
         detach_error(error, why);
         return nullptr;
     };
-    for (const auto* o : links_[index].exports) {
-        if (!o || !o->is_field()) continue;
-        ++count;
-        if (!o->parsed) return refuse("unparsed field: " + o->path());
-    }
-    if (fields) *fields = count;
-    if (!count) return refuse("no field exports: " + package.name());
-    auto walk = walk_metadata();
+    const auto& code = code_roots(index);
+    if (fields) *fields = code.fields;
+    if (code.unparsed) return refuse("unparsed field: " + code.unparsed->path());
+    if (!code.fields) return refuse("no field exports: " + package.name());
+    auto walk = walk_for(index);
     if (!walk->error.empty()) return refuse(walk->error);
     if (const auto it = walk->playing.find(&package); it != walk->playing.end())
         return refuse("unsafe metadata reference from " +
@@ -1936,7 +2093,8 @@ bool Linker::preflight_field_detach(const std::string& name, FieldDetach& split,
 void trust_source_dates(bool on) { g_source_dates = on; }
 bool source_dates_trusted() { return g_source_dates; }
 
-bool Linker::collect_detached_package(World& world, const std::string& name, std::string* error, bool purge) {
+bool Linker::collect_detached_package(World& world, const std::string& name, std::string* error, bool purge,
+                                      DepartureTimes* times) {
     if (&world.linker() != this || world.vm().world != &world || !world.vm().at_unload_safe_point())
         return detach_error(error, "field detach requires an idle owning VM");
     for (size_t i = 0; i < packages_.size(); ++i) {
@@ -1952,7 +2110,8 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         uint64_t hash = links_[i].source_receipt;
         if (!hash && pkg->source_version() == FileVersion{} && !receipt(*pkg, hash))
             return detach_error(error, "missing source receipt: " + name);
-        auto removed = world.detach_level_objects(split.removable);
+        if (times) times->lap(times->check);
+        auto removed = world.detach_level_objects(split.removable, times);
         if (removed.empty()) return detach_error(error, "no removable objects at this safe point: " + name);
         // Keep required foreign providers alive for this session. A provider
         // with fields may itself detach through the same graph split.
@@ -1971,6 +2130,10 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
             else ++it;
         }
         pkg->release_bytes();
+        if (times) {
+            times->objects = removed.size();
+            times->lap(times->linker);
+        }
         return true;
     }
     return detach_error(error, "no active package: " + name);
@@ -1995,7 +2158,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     const auto held = link.exports;
     auto old_imports = link.imports;
     std::vector<std::unique_ptr<Object>> fresh;
-    std::unordered_set<Object*> published;
+    ObjectSet published;
     auto rollback = [&](const std::string& why) {
         by_path_.remove(published);
         link.exports = held;
@@ -2117,6 +2280,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
         for (Object* o : link.imports) note_import(pi, o);
     }
     link.detached = false;
+    link.code_read = false;
     // Only repair holes. Existing imports can deliberately point at a
     // different forced copy with its own configured defaults.
     for (size_t p = 0; p < packages_.size(); ++p) {
@@ -2147,7 +2311,7 @@ bool Linker::can_unload_package(const std::string& name) const {
     return found;
 }
 
-bool Linker::unload_package(const std::string& name, const std::unordered_set<Object*>& removed) {
+bool Linker::unload_package(const std::string& name, const ObjectSet& removed) {
     if (!can_unload_package(name)) return false;
     collect_unloaded_packages({name}, removed);
     return true;
@@ -2276,6 +2440,7 @@ void Linker::track_departures(const std::vector<std::string>& levels, Vm& vm) {
     for (size_t i = 0; i < packages_.size(); ++i)
         for (const Object* o : links_[i].imports) note_import(i, o);
     vm.track_departures();
+    for (size_t i = 0; i < packages_.size(); ++i) note_foreign_code(i);
     const Object* info = vm.world ? vm.world->world_info() : nullptr;
     for (size_t i = 0; i < packages_.size(); ++i) {
         const auto& link = links_[i];
@@ -2320,10 +2485,10 @@ void Linker::clear_holders(bool vm_objects) {
     holders_.resize(kept);
 }
 
-size_t Linker::sweep_references(const std::unordered_set<Object*>& removed,
+size_t Linker::sweep_references(const ObjectSet& removed,
                                 const std::vector<uint8_t>& dead_ids) {
     size_t cleared = 0;
-    const RemovalFilter dead(removed);
+    const ObjectSet& dead = removed;
     ReferenceCleaner cleaner;
     const bool check = collector_ == Collector::Check;
     auto count = [&](const Object* owner, const char* what, size_t n) {
@@ -2333,11 +2498,11 @@ size_t Linker::sweep_references(const std::unordered_set<Object*>& removed,
     for (Object* o : objects_) {
         if (!o || dead_ids[o->id]) continue;
         count(o, "property", cleaner.clear(o->cls, o->props, dead));
-        if (dead.contains(o->outer)) {
+        if (dead.count(o->outer)) {
             o->outer = nullptr;
             count(o, "outer", 1);
         }
-        if (o->archetype && dead.contains(o->archetype)) {
+        if (o->archetype && dead.count(o->archetype)) {
             o->archetype = nullptr;
             count(o, "archetype", 1);
         }
@@ -2413,7 +2578,7 @@ size_t Linker::audit_holders(const Vm& vm) {
     return missed_ - before;
 }
 
-void Linker::clear_departed(const std::vector<std::string>& names, const std::unordered_set<Object*>& removed,
+void Linker::clear_departed(const std::vector<std::string>& names, const ObjectSet& removed,
                             Package* retain) {
     last_outer_ = last_child_ = nullptr;
     std::vector<size_t> at(names.size(), SIZE_MAX);
@@ -2449,12 +2614,12 @@ void Linker::clear_departed(const std::vector<std::string>& names, const std::un
     } else {
         for (auto& group : dead) group.clear();
         by_path_.remove(removed);
-        const RemovalFilter filter(removed);
+        const ObjectSet& filter = removed;
         // VM-created objects can share IDs or be gone already. Classify live
         // linker slots by pointer once, then use a dense mask for bytecode and
         // recycling instead of building another hash set of all departing IDs.
         std::vector<uint8_t> dead_ids(objects_.size());
-        for (Object* o : objects_) if (o && filter.contains(o)) dead_ids[o->id] = 1;
+        for (Object* o : objects_) if (o && filter.count(o)) dead_ids[o->id] = 1;
         sweep_references(removed, dead_ids);
         for (size_t id = 0; id < objects_.size(); ++id) {
             if (!dead_ids[id]) continue;
@@ -2491,9 +2656,11 @@ void Linker::clear_departed(const std::vector<std::string>& names, const std::un
             if (o && (o->lifetime & kLeft)) o = nullptr;
     for (auto& l : links_) {
         // Its constant or default was cleared above.
-        auto& named = l.code.objects;
-        named.erase(std::remove_if(named.begin(), named.end(),
-            [](const Object* o) { return (o->lifetime & kLeft) != 0; }), named.end());
+        if (l.code.foreign || !indexed) {
+            auto& named = l.code.objects;
+            named.erase(std::remove_if(named.begin(), named.end(),
+                [](const Object* o) { return (o->lifetime & kLeft) != 0; }), named.end());
+        }
         bool affected = !indexed;
         for (size_t n = 0; n < names.size(); ++n) {
             if (at[n] == SIZE_MAX) continue;
@@ -2522,11 +2689,11 @@ void Linker::clear_departed(const std::vector<std::string>& names, const std::un
         for (auto id : departed_ids_) dead_ids[id] = 1;
         sweep_references(removed, dead_ids);
         if (by_path_.remove(removed)) report_missed(nullptr, "path");
-        const RemovalFilter filter(removed);
+        const ObjectSet& filter = removed;
         for (const auto& l : links_)
-            for (const auto* table : {&l.imports, &l.exports})
-                for (Object* o : *table) if (o && filter.contains(o)) report_missed(o, "import or export");
-        for (Object* o : objects_) if (o && filter.contains(o)) report_missed(o, "slot");
+            for (const auto* table : {&l.imports, &l.exports, &std::as_const(l.code.objects)})
+                for (Object* o : *table) if (o && filter.count(o)) report_missed(o, "import, export or code");
+        for (Object* o : objects_) if (o && filter.count(o)) report_missed(o, "slot");
         require_exact();
     }
 }
@@ -2570,7 +2737,7 @@ bool Linker::reclaim(uint64_t budget_us) {
 }
 
 void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
-                                       const std::unordered_set<Object*>& removed, Package* retain) {
+                                       const ObjectSet& removed, Package* retain) {
     clear_departed(names, removed, retain);
     purge_departed();
 }
