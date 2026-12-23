@@ -87,6 +87,44 @@ the aircraft spent longer hovering, with median speed 50 against 148–338. The 
 runs counted 1,633 gunner rounds and the eight PC recordings 926. No health loss coincided with
 a firing tick in either set. This test cannot attribute delayed damage to a particular weapon.
 
+### Firing rate
+
+Use each PC tick's delta and 1/30 s per host tick. Count ammunition decreases smaller than 20
+rounds, separately for each recorded PC gunner and across the host crew. The FN Minimi's
+WeaponRange is 20,000 units. The firing check at 011EA200 uses that value. CombatRange_Max is
+15,000 and FallOffDistance is 6,000. Count time with at least one gunner in weapon range of
+the player. Use the same PC seat validation as for the path comparison and the recorded position
+for a single gunner. Reconstruct the second host seat by reflecting the first across the midpoint.
+This measures proximity, including time when the target is out of sight or outside the door arc.
+
+Each PC column below is one recording in acquisition order. Entries are rounds per second.
+A dash means no sample. The Avenue row includes the brief transition from SolarPanels.
+Tunnels recorded no rounds in either set.
+
+| Segment | PC 1 | PC 2 | PC 3 | PC 4 | PC 5 | PC 6 | PC 7 | PC 8 | Host range |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Chase | 3.797 | - | - | - | - | - | 4.367 | - | 3.160 to 3.771 |
+| SoftLanding | 2.445 | - | - | - | - | - | - | - | 1.724 to 1.910 |
+| SolarPanels | 2.024 | - | - | - | 1.136 | 1.495 | - | - | 1.541 to 2.048 |
+| Avenue | 0 | 0 | 2.061 | 2.322 | - | - | - | 1.652 | 0 to 1.141 |
+| Plaza position replay | - | 1.403 | - | 1.699 | - | - | - | 0.850 | 0.855 to 2.197 |
+
+The four Avenue resumes alone gave 0.920, 0.776, 1.084 and 1.141. Through Tunnels the host
+counted 1,633 rounds in 800.60 s and PC counted 837 in 401.76 s, or 2.040 and 2.083 per second.
+The other 89 PC rounds were in Plaza. Time in each segment varies sharply between runs.
+
+SolarPanels averaged 1.790 against 1.449. All shots there occurred within 6,000 units.
+The host spent 65.0% of its time that close against 55.9% on PC. Over those shorter windows
+the rates were 2.752 and 2.593. Recordings 5 and 6 include a restart. Splitting at death,
+recording 6 went from 1.180 to 2.082 rounds per second. The highest host rate was 2.048.
+
+Plaza replays followed the player from recordings 8 and 4, respectively. Using a 0.35 s
+gap to separate groups, both recordings and both replays have two groups. For recording 4,
+the host spent 14.57 s in range against 15.30 s and fired 21 + 11 rounds against 18 + 8.
+The mean interval within groups was 0.118 s against 0.110 s. The higher rate here came
+from more rounds per group and a shorter exposure. The PC script chooses a random length
+in TdBotPawn.StartNewBurst. These runs do not establish equal random sequences.
+
 ## Limits and reuse
 When several links qualify the PC takes the first in octree order. This implementation tries the
 nearest projection first. UE3 controller cache and anchor semantics can be reused separately from

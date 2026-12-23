@@ -2373,11 +2373,16 @@ static void factory_npcs(SkinLayout layout) {
         w.set_vec(pawn, "Location", saved_pawn);
         CHECK(cast.live_npc(i).visible);
         CHECK(cast.live_npc(i).fallback_pose);
+        // The factory pilot can already be banking after 240 ticks.
+        // Measure the imported mesh along the chassis up axis.
+        const auto up = quat_rotate(quat_from_rot(w.get_rot(npc.actor, "Rotation")), {0.f, 0.f, 1.f});
         float radius = 0, bottom = 1.e9f, top = -1.e9f;
         for (const auto& v : npc_storage[i]) {
-            radius = std::max(radius, std::hypot(v.x - at.x, v.y - at.y, v.z - at.z));
-            bottom = std::min(bottom, v.z - at.z);
-            top = std::max(top, v.z - at.z);
+            const Vec3 delta{v.x - at.x, v.y - at.y, v.z - at.z};
+            const float height = up.x * delta.x + up.y * delta.y + up.z * delta.z;
+            radius = std::max(radius, std::hypot(delta.x, delta.y, delta.z));
+            bottom = std::min(bottom, height);
+            top = std::max(top, height);
         }
         CHECK(radius > 980.f && radius < 1000.f);
         CHECK_NEAR(bottom, 0.f, 1.f);
