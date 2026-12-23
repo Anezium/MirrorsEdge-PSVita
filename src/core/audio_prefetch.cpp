@@ -207,7 +207,7 @@ bool AudioPrefetch::plan_bank(std::vector<AudioAsset>& candidates,
     // exports have identical offsets. A shared key inherits the highest tier.
     std::set<std::string> seen;
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const AudioAsset& a) {
-        return !a.bytes || !seen.insert(a.key()).second;
+        return !a.resident() || !seen.insert(a.key()).second;
     }), candidates.end());
     auto extras = candidates.begin();
     if (!required.empty()) {
@@ -220,16 +220,16 @@ bool AudioPrefetch::plan_bank(std::vector<AudioAsset>& candidates,
         }
     }
     std::stable_sort(extras, candidates.end(), [](const auto& a, const auto& b) {
-        return a.bytes < b.bytes;
+        return a.resident() < b.resident();
     });
     size_t remaining = kMaxBankWarm - std::min<size_t>(resident, kMaxBankWarm);
     for (auto it = candidates.begin(); it != candidates.end(); ++it) {
-        if (it->bytes > remaining) {
+        if (it->resident() > remaining) {
             const bool fit = it >= extras;
             candidates.erase(fit ? it : candidates.begin(), candidates.end());
             return fit;
         }
-        remaining -= it->bytes;
+        remaining -= it->resident();
     }
     return true;
 }
@@ -244,11 +244,11 @@ std::shared_ptr<AudioPrefetch> AudioPrefetch::start_bank(std::shared_ptr<AudioBa
         impl->entries = std::vector<Entry>(impl->assets.size());
         std::set<std::string> keys;
         for (const auto& a : impl->assets) {
-            if (!a.bytes || a.bytes > kMaxBankWarm - impl->bytes || !keys.insert(a.key()).second)
+            if (!a.resident() || a.resident() > kMaxBankWarm - impl->bytes || !keys.insert(a.key()).second)
                 return {};
             auto& e = impl->entries[impl->count++];
             e.path = a.key();
-            e.size = a.bytes;
+            e.size = a.resident();
             impl->bytes += e.size;
         }
         impl->reserved = impl->bytes;

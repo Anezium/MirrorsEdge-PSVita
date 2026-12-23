@@ -1412,7 +1412,9 @@ TEST(me_audio_flight_start_elevator_office_share_one_packed_bank) {
         CHECK(audio.preload_priority_cues({film, kate, bed}, {button, motor, foot, intro, tv}));
         wait();
         const auto reserved = audio.mixer().encoded_bytes();
-        CHECK(start > 2 * 1024 * 1024 && reserved > start + 6 * 1024 * 1024);
+        // Megabytes with whole waves, first chunks with the read thread.
+        const size_t least = sound_inline ? 2 * 1024 * 1024 : 64 * 1024;
+        CHECK(start > least && reserved > start + least);
         CHECK_EQ(audio.mixer().stats().encoded_bytes, 0u);
         CHECK_EQ(audio.stats().requests, 0);
         // The loose TV spot is imported by the static VO package, not a
@@ -1454,7 +1456,7 @@ TEST(me_audio_flight_start_elevator_office_share_one_packed_bank) {
             audio.stop_director_cue(id);
             CHECK(audio.preload_cue(cue));  // Every branch, independent of RNG
             CHECK_EQ(audio.stats().bank_fallback_reads, 0);
-            CHECK_EQ(audio.mixer().encoded_bytes(), reserved);
+            CHECK_EQ(audio.mixer().encoded_bytes() - audio.mixer().stats().rest_bytes, reserved);
         }
         CHECK_EQ(audio.stats().bank_opens, 1);
         CHECK_EQ(audio.mixer().stats().voice_steals, 0);
@@ -1468,6 +1470,11 @@ TEST(me_audio_flight_start_elevator_office_share_one_packed_bank) {
 }
 
 TEST(me_audio_vap_warm_budget_applies_to_inline_worker_and_checkpoint_reloads) {
+    // Whole waves. A streamed wave counts with its first chunk only.
+    struct Inline {
+        const bool before = std::exchange(sound_inline, true);
+        ~Inline() { sound_inline = before; }
+    } whole;
     amrtest::TempDir dir("me-budget-XXXXXX");
     const auto path = dir.path + "/audio.vap";
     // The logical waves share a zero-filled payload. The mixer caches by

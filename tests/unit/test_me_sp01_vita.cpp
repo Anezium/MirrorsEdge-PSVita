@@ -452,6 +452,21 @@ TEST(me_sp01_vita_chapter_paths) {
         if (level != flight.persistent && !office.is_loaded(level)) office.add_level(level, level, true);
     CHECK_EQ(committed_render_zone(flight, office, 0), 0);  // all of the first zone is still there
 
+    // The sounds of a zone are read from the first level that the story asks for.
+    auto lift = committed(3);
+    CHECK_EQ(arriving_zone(flight, lift, 3), -1);
+    lift.add_level("Escape_Intro", "Escape_Intro", true);  // left over, not asked for
+    CHECK_EQ(arriving_zone(flight, lift, 3), -1);
+    lift.add_level("Escape_R1", "Escape_R1");
+    CHECK_EQ(arriving_zone(flight, lift, 3), -1);
+    lift.request("Escape_R1", true);
+    CHECK_EQ(arriving_zone(flight, lift, 3), 4);
+    CHECK_EQ(arriving_zone(flight, lift, 4), -1);
+    auto roof = committed(6);
+    roof.add_level("Escape_St1", "Escape_St1");
+    roof.request("Escape_St1", true);
+    CHECK_EQ(arriving_zone(flight, roof, 6), 7);
+
     // The story loads the music of the avenue on the last roof and keeps it in the plaza. A player who
     // does not touch trigger 2284 also takes a level of the first roof along.
     for (const auto& [zone, extra] : {std::pair<int, const char*>{6, "Edge_SL01_Mus"}, {8, "Edge_SL01_Mus"},
@@ -1652,7 +1667,8 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_EQ(session.audio().stats().output.frames_submitted, 800u);
         CHECK(audio->stats().requests > 0);
         CHECK_EQ(audio->stats().errors, 0);
-        const auto resident = audio->mixer().encoded_bytes();
+        const auto planned = [&] { return audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes; };
+        const auto resident = planned();
         auto& w = story.scene.world;
         auto* pc = w.local_player()->controller();
         auto pawn = [&] { return w.get_object(pc, "Pawn"); };
@@ -1695,7 +1711,7 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_NEAR(location().y, start.y, 1.f);
         CHECK(story.active_checkpoint() == name);
         CHECK(!session.pending_zone_swap());
-        CHECK_EQ(audio->mixer().encoded_bytes(), resident);
+        CHECK_EQ(planned(), resident);
         CHECK_EQ(audio->stats().errors, 0);
     }
 }
@@ -2156,7 +2172,7 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
         if (key.rfind("TdGame|A_Material_Footstep.", 0) != 0) throw std::runtime_error("read late: " + key);
     }
     // Nothing else came in: a wave of a step is under 8 KB.
-    const auto grown = audio->mixer().encoded_bytes() - resident;
+    const auto grown = audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes - resident;
     CHECK(late.empty() ? grown == 0 : grown > 0 && grown < late.size() * 8 * 1024);
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
@@ -5099,7 +5115,8 @@ TEST(me_flight_sounds_of_a_zone_leave_and_come_back) {
     const int reads = mix->stats().bank_fallback_reads;
     go("Office");
     play();
-    CHECK(mix->stats().bank_fallback_reads > reads);
+    // Freed, so read again: in this tick, or by the thread that read the zone ahead.
+    CHECK(!sound_inline || mix->stats().bank_fallback_reads > reads);
     CHECK_EQ(play(), 0);
     CHECK(mix->mixer().encoded_bytes() <= office + office / 10);
     CHECK(avenue <= AudioPrefetch::kMaxBankWarm);

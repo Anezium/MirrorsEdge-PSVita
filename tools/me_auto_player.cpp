@@ -235,6 +235,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     SkipButton skip;
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
+    // The sounds that were not in memory when the game asked, and the bytes held.
+    auto* sounds = std::getenv("ME_ROUTE_SOUNDS") ? audio_instance(*game.runtime().vm) : nullptr;
+    size_t cold = 0, most = 0;
     int line = -1, move = -1, health = 0;
     bool timed = false;
     // ME_CENSUS=file: every actor near the player, for tools/difference_finder/compare.py.
@@ -297,12 +300,20 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         const bool ticked = game.tick_pad(pad);
         events.after(w,frame);
         if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
+        if (sounds) {
+            most = std::max(most, sounds->mixer().encoded_bytes());
+            for (const auto& waves = sounds->cold_waves(); cold < waves.size(); ++cold)
+                std::fprintf(stderr,"sound_cold frame=%d zone=%d held=%zu bytes=%zu wave=%s\n",frame,
+                    game.active_zone_index(),sounds->mixer().stats().encoded_bytes,sounds->mixer().encoded_bytes(),waves[cold].c_str());
+        }
         if (!ticked) {
             PlayerCameraPOV pov;
             game.player_view(pov,why);
             throw std::runtime_error("tick stopped: " + why);
         }
     }
+    if (sounds) std::fprintf(stderr,"sounds cold=%zu game_thread=%d held=%zu most=%zu errors=%d\n",cold,
+        sounds->stats().game_thread_reads,sounds->mixer().stats().encoded_bytes,most,sounds->stats().errors);
     if (std::getenv("AMR_TRACE_ARRIVALS"))
         for (const auto& line : game.story().streaming->activation_report())
             if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload "))
