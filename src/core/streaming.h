@@ -271,6 +271,8 @@ public:
     void set_slice_units(unsigned units) { slice_units_ = units; }
     unsigned slice_units() const { return slice_units_; }
     void set_slice_time(unsigned microseconds) { slice_us_ = microseconds; }
+    // The share of a tick for a wanted level while a film holds the player. Zero: no difference.
+    void set_held_slice_time(unsigned microseconds) { held_slice_us_ = microseconds; }
     void simulate(std::shared_ptr<StreamModel> console) { model_ = std::move(console); }
     bool sliced() const { return slice_units_ && arrivals_.prepare && stock_kismet_actions_; }
     // Bind the display's chapter gate before the first live demand. A host
@@ -390,7 +392,7 @@ private:
         std::unique_ptr<Package> package;
     };
     ArrivalHooks arrivals_;
-    unsigned slice_units_ = 0, slice_us_ = 0;
+    unsigned slice_units_ = 0, slice_us_ = 0, held_slice_us_ = 60000;
     std::shared_ptr<StreamModel> model_;
     uint64_t clock() const;
     bool expired(uint64_t deadline) const { return deadline && clock() >= deadline; }
@@ -402,7 +404,10 @@ private:
     struct Hint { size_t trigger, target; bool paced, attempted = false; };
     std::vector<Hint> hints_;
     std::set<size_t> cold_;  // cannot be prepared ahead: read when their turn comes
-    uint64_t slice_deadline_ = 0;
+    uint64_t slice_deadline_ = 0, wanted_deadline_ = 0;
+    bool player_held_ = false;  // this tick, by a film that locks movement and view
+    bool long_tick_ = false;    // a wanted level took more than the normal share for it
+    bool film_holds_player() const;
     std::unique_ptr<AsyncPackageLoader> mesh_worker_;
     void discard_preparation(size_t at, const char* reason);
     void discard_preparations(const char* reason);
