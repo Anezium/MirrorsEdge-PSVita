@@ -54,6 +54,7 @@ struct MeNativeState {
     Object* last_movement_trace_actor = nullptr;
     float near_clip = 10.f;
     double hit_flash_time = -1.0;
+    float bot_turn_delay = 0.f;  // 020563F4: seconds before every bot turns at full speed again
 };
 
 struct MeHudLiveTelemetry {

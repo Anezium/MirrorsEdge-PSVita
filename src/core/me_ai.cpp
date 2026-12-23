@@ -5,6 +5,7 @@
 #include "linker.h"
 #include "me_navigation.h"
 #include "me_trace.h"
+#include "me_world.h"
 #include "movement.h"
 #include "particle_source.h"
 #include "ue_math.h"
@@ -572,6 +573,66 @@ void td_update_base_speed(Vm& vm, Frame& f, Object* node, uint8_t*) {
     else if (type == 9) w.set_float(node, "BaseSpeed", w.get_float(owner, "AnimationRunSpeed"));
 }
 
+// ATdGrenadeTargetArea::IsPawnInArea 0124A0A0: inside this area or one of its
+// trigger areas, when it is used as a trigger. A forced throw needs no visit.
+bool in_grenade_area(World& w, Object* area, Object* pawn) {
+    const auto at = w.get_vec(pawn, "Location");
+    const auto inside = [&](Object* a) {
+        if (!a || !w.get_bool(a, "bUsedAsTrigger")) return false;
+        const auto c = w.get_vec(a, "Location");
+        return std::hypot(c.x - at.x, c.y - at.y) <= w.get_float(a, "Radius") &&
+               std::fabs(at.z - c.z) < w.get_float(a, "Height");
+    };
+    if (inside(area)) return true;
+    const auto triggers = apt::property(area, "TriggerAreas");
+    for (int i = 0; i < triggers.array().num; ++i)
+        if (inside(triggers.element(i).object())) return true;
+    return w.get_bool(area, "bForceAIThrow");
+}
+
+void td_in_grenade_area(Vm& vm, Frame& f, Object* area, uint8_t* result) {
+    auto* pawn = vm.get_object(f);
+    vm.finish(f);
+    if (result) put_bool(result, pawn && in_grenade_area(*vm.world, area, pawn));
+}
+
+// 01247C20: the first bot of the list that accepts throws for this area.
+void ask_for_grenade(World& w, Object* manager, Object* area) {
+    const auto with_area = [area](Function* fn, uint8_t* parms) {
+        if (auto* p = fn->find_prop(names().make("TargetArea"))) std::memcpy(parms + p->offset, &area, sizeof area);
+    };
+    const auto ask = [&](Object* bot, const char* request) {
+        bool yes = false;
+        w.event_parms(bot, request, with_area, [&](Function* fn, const uint8_t* parms) {
+            if (auto* p = fn->return_prop) yes = bool_get(p, parms + p->offset);
+        });
+        return yes;
+    };
+    const bool shot = apt::is_a(area, "TdExplosiveTargetArea");
+    const auto bots = apt::property(manager, "AIControllers");
+    for (int i = 0; i < bots.array().num; ++i) {
+        auto* bot = bots.element(i).object();
+        if (!bot) continue;
+        if (shot) {
+            if (!ask(bot, "ForceShootAt")) continue;
+        } else if (apt::property(area, "GrenadeNodes").array().num <= 0) {
+            w.event_parms(manager, "RemoveGrenadeArea", with_area);
+            continue;
+        } else {
+            if (w.get_bool(area, "bForceAIThrow")) {
+                // This one keeps its area, even with bOnlyUseOnce.
+                ask(bot, "ForceGrenadeThrow");
+                w.set_object(manager, "GrenadeThrowingBot", bot);
+                return;
+            }
+            if (!ask(bot, "ThrowGrenadeRequest")) continue;
+            w.set_object(manager, "GrenadeThrowingBot", bot);
+        }
+        if (w.get_bool(area, "bOnlyUseOnce")) w.event_parms(manager, "RemoveGrenadeArea", with_area);
+        return;
+    }
+}
+
 // FindClosestUsableCover(out Link, out SlotId) (0x012d9440). Taking cover is
 // not implemented: no slot is ever usable, and FindNewCover answers false.
 void td_closest_cover(Vm& vm, Frame& f, Object*, uint8_t*) {
@@ -586,10 +647,56 @@ void td_closest_cover(Vm& vm, Frame& f, Object*, uint8_t*) {
 
 }  // namespace
 
+// ATdAIManager::Tick 01248110, before the actor's own tick. Without it the bots
+// keep the class default, 45000 a second, where their template says 60000.
+void me_tick_ai_manager(World& w, Object* manager, float dt) {
+    auto* player = w.get_object(manager, "Player");
+    if (!player) return;
+    if (!w.get_object(manager, "ActiveGrenade") && !w.get_object(manager, "GrenadeThrowingBot")) {
+        const auto areas = apt::property(manager, "GrenadeTargetAreas");
+        for (int i = 0; i < areas.array().num; ++i) {
+            auto* area = areas.element(i).object();
+            if (!area || !in_grenade_area(w, area, player)) continue;
+            ask_for_grenade(w, manager, area);
+            break;
+        }
+    }
+    if (w.get_object(manager, "ActiveGrenade")) w.event(manager, "GrenadeTick");
+
+    // 01247D50. A wall run, a springboard or a vault takes the bots near the
+    // player by surprise: they turn at a tenth of their speed, then not at all,
+    // and recover over five seconds.
+    float unused = 0.f;
+    float& delay = w.vm().me_state ? w.vm().me_state->bot_turn_delay : unused;
+    const int move = w.get_byte(player, "MovementState");
+    float speed = .1f;
+    if (move == 4 || move == 5 || move == 7 || move == 8) {
+        delay = 5.f;
+    } else {
+        delay = std::max(delay, 0.f);
+        speed = 1.f - delay * .2f;
+        delay -= dt;
+    }
+    const auto at = w.get_vec(player, "Location");
+    const auto bots = apt::property(manager, "AIControllers");
+    for (int i = 0; i < bots.array().num; ++i) {
+        auto* bot = bots.element(i).object();
+        auto* pawn = bot ? w.get_object(bot, "myPawn") : nullptr;
+        if (!pawn) continue;
+        const auto from = w.get_vec(pawn, "Location");
+        const bool near = std::hypot(from.x - at.x, from.y - at.y) < 400.f;
+        // The body of the event SetRotationReduction, which no class overrides.
+        auto rate = w.get_rot(bot, "RotationRate");
+        rate.yaw = int32_t(float(int_field(bot, "RotationSpeedCFG")) * (near ? speed : 1.f));
+        w.set_rot(bot, "RotationRate", rate);
+    }
+}
+
 void register_me_ai_natives(Vm& vm) {
     register_me_path_natives(vm);
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"Engine.Controller.PointReachable", td_point_reachable},
+        {"TdGame.TdGrenadeTargetArea.IsPawnInArea", td_in_grenade_area},
         {"Engine.Controller.StopLatentExecution", td_stop_latent},
         {"TdGame.TdAIManager.GetBlockingPawn", td_blocking_pawn},
         {"TdGame.TdAimBotBase.GetMaxOffset", td_max_offset},

@@ -1233,6 +1233,7 @@ enum TickRole : uint16_t {
     TickPawn = 1u << 0, TickKynapse = 1u << 1, TickClockBomb = 1u << 2,
     TickMelee = 1u << 3, TickNpcProjectile = 1u << 4, TickAliceProjectile = 1u << 5,
     TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
+    TickTdAIManager = 1u << 9,
 };
 }
 
@@ -1251,6 +1252,7 @@ uint16_t World::tick_class_roles(const Class* cls) {
         if (base == pepper_projectile_class_) roles |= TickPepperProjectile;
         if (base == camera_class_) roles |= TickCamera;
         if (base == td_ai_controller_class_) roles |= TickTdAI;
+        if (base == td_ai_manager_class_) roles |= TickTdAIManager;
     }
     entry = {cls, roles};
     return roles;
@@ -1344,6 +1346,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         kynapse_pawn_class_ = lk_.find_class("AliceGame.AliceGameKynapsePawn");
         pepper_projectile_class_ = lk_.find_class("AliceGame.PepperGrinderPrimaryProjectile");
         td_ai_controller_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIController") : nullptr;
+        td_ai_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIManager") : nullptr;
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
@@ -1389,6 +1392,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 perf::RootZone<perf::RootFight> root;
                 weapon_melee_tick(*this, a, dt);
             }
+            if (roles & TickTdAIManager) me_tick_ai_manager(*this, a, dt);
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty) {
