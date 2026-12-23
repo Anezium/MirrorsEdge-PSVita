@@ -2,8 +2,8 @@
 title: A point check tests one shape of a static mesh
 kind: rule
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [921aaf65]
 files: [src/core/collision.cpp, tests/unit/test_me_campaign.cpp]
 games: [Mirror's Edge]
 ---
@@ -31,7 +31,8 @@ the same rule since [static meshes use their simple collision](rule-static-mesh-
 `me_campaign_point_check_uses_one_shape` asks for the body of the player at the place of this grab, in the real level.
 The simple check must be free and the complex one blocked by a static mesh. It fails without the change.
 
-Not yet through the full suite: the status stays `proposed` until then.
+Full suite: only the six cases that failed before still fail. The 159 cold starts of chapters 2 to 9 play as before.
+Flight Start to Plaza passes on seeds 1 to 5 without a death.
 
 ## Limits and reuse
 Every placement that goes through `FindSpot` is concerned: grabs, spawn points, teleports.

@@ -2,8 +2,8 @@
 title: A two-sided box trace crosses the hull edges with the box axes
 kind: rule
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [3fa46448]
 files: [src/core/collision.cpp, tests/unit/test_me_campaign.cpp]
 games: [Mirror's Edge]
 ---
@@ -30,7 +30,11 @@ More separating axes can only make a hit later or remove one. Alice never sets t
 asks the box to stop there. Expected 171.6 units, 117.6 without the change. With it the automatic player climbs onto both
 containers of the silo.
 
-Not yet through the full suite: the status stays `proposed` until then.
+Full suite: only the six cases that failed before still fail. The 159 cold starts of chapters 2 to 9 play as before.
+Flight Start to Plaza passes on seeds 1 to 5 without a death. One line of it
+takes 95 frames more: she reaches the ledge of line 193 a few units to the side and catches it on the second try.
+This rule alone breaks `me_celeste_sp00_drop_and_camera_from_checkpoint`. Take it with
+[the top of a hull](rule-hull-top-is-not-its-side.md), which repairs the fault it uncovered.
 
 ## Limits and reuse
 - Triangles of the kDOP tree still use one axis for each edge in two-sided traces. Not compared with the PC yet.

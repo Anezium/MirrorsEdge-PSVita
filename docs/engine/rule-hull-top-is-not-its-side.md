@@ -2,8 +2,8 @@
 title: The nearly flat top of a hull does not answer for its side
 kind: rule
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [8005ab93]
 files: [src/core/collision.cpp, tests/unit/test_me_celeste.cpp]
 games: [Mirror's Edge]
 ---
@@ -35,6 +35,9 @@ where it has no meaning. The meshes with their own triangles and the other game 
 the normal is a floor (z = 1.000). With it every contact is the side.
 `me_celeste_sp00_drop_and_camera_from_checkpoint` jumped at the only point that worked. Take-off points that pass, out of
 14 between 40 and -251: 3 before the box axes rule, 1 with that rule, 13 with this one.
+
+Full suite: only the six cases that failed before still fail. The 159 cold starts of chapters 2 to 9 play as before.
+Flight Start to Plaza passes on seeds 1 to 5 without a death.
 
 ## Limits and reuse
 - The box axes rule ([two-sided box traces](rule-two-sided-box-trace-axes.md)) starts the wall run up to 5 ticks earlier,
