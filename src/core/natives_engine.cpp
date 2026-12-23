@@ -6593,17 +6593,13 @@ void n_LineOfSightTo(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, los);
 }
 
-// AController::RouteCache_Empty reports whether the navigation route cache
-// holds any nodes. This runtime never builds routes, but the answer still
-// reads the scripted array so any path the scripts do store is honored.
-void n_RouteCacheEmpty(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+// AController::RouteCache_Empty (00FA93B0) releases the node pointer array.
+void n_RouteCacheEmpty(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    bool empty = true;
-    if (self && self->props)
-        if (Property* rc = class_prop(self, "RouteCache"))
-            if (rc->pk == PropKind::Array)
-                empty = reinterpret_cast<const ScriptArray*>(self->props + rc->offset)->num == 0;
-    if (r) put_bool(r, empty);
+    auto* rc = self && self->props ? class_prop(self, "RouteCache") : nullptr;
+    if (!rc || rc->pk != PropKind::Array || !prop_inner(rc) || prop_inner(rc)->pk != PropKind::Object)
+        vm.fail(&f, "invalid controller route cache");
+    array_free(*reinterpret_cast<ScriptArray*>(self->props + rc->offset));
 }
 
 // AController::CanSeeByPoints: a point-to-point visibility query used by the
