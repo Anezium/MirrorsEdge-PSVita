@@ -1666,6 +1666,9 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                 im->ragdoll.reset();
                 std::fill(im->sequence_entries.begin(), im->sequence_entries.end(), nullptr);
                 im->asked_count = 0;
+#ifndef __vita__
+                im->first_pose.clear();
+#endif
                 im->local_pose.clear();
                 im->particle_bones_current = im->skinned_valid = im->has_root_motion = false;
                 im->pose_pending = im->init_ok = bind_skeleton(im, mesh);
@@ -4504,7 +4507,6 @@ bool pending_component_bone(AnimTreeRuntime::Impl* im, size_t index, BoneXform* 
         whole = whole_pose(im);
         ++pose_chain_check.calls;
         if (im->first_pose.empty()) im->first_pose = whole;
-        else pose_chain_check.later(im->first_pose, whole);
     }
 #endif
     BoneXform bone;
