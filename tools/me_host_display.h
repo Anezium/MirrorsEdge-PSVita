@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <stdexcept>
+#include <sys/mman.h>
 
 #include "core/player.h"
 #include "vita/level_resident.h"
@@ -20,12 +21,15 @@ class HostDisplay {
                 if (used + b.reserved() > 26*levels::MiB) return false;
                 used += b.reserved();
             }
-            b.base = new uint8_t[b.reserved()];
+            // Kernel blocks on the console. Keep them out of the heap that ME_ROUTE_LIMIT counts.
+            void* map = mmap(nullptr,b.reserved(),PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+            if (map == MAP_FAILED) return false;
+            b.base = static_cast<uint8_t*>(map);
             return true;
         }
         void give(levels::Block& b) override {
             if (b.memory == levels::Memory::Contiguous) used -= b.reserved();
-            delete[] b.base;
+            munmap(b.base,b.reserved());
         }
     } memory_;
     FlightDisplay request_;
