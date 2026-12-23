@@ -750,6 +750,63 @@ TEST(actor_collision_destination_uses_captured_brush_only_for_point_probes) {
     summary = saved;
 }
 
+TEST(actor_collision_destination_brush_reads_live_pose_and_both_links) {
+    Fixture f(false, true);
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    Object* volume = f.by_name("TriggerVolume_0");
+    Object* model = f.lk.find("Chapter1_L1_P.TestBrush");
+    auto* component = f.vm.new_object(f.lk.find_class("Engine.BrushComponent"), volume, names().make("Gate"));
+    f.component(pawn, 20.f, 20.f);
+    put_bool(pawn, "bCollideActors", true);
+    put_bool(volume, "bCollideActors", true);
+    put_vec(pawn, "Location", {0.f, 150.f, 0.f});
+    put_float(volume, "DrawScale", 1.f);
+    put_vec(volume, "DrawScale3D", {1.f, 1.f, 1.f});
+    w.set_object(component, "Brush", model);
+    const auto* primary = volume->cls->find_prop(names().make("CollisionComponent"));
+    std::memcpy(volume->props + primary->offset, &component, sizeof component);
+    w.capture_volume_model_bounds(f.lk.objects());
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    auto check = [&](int expected) {
+        actor_refresh_destination_touches(w, pawn);
+        CHECK_EQ(array_count(volume, "Touching"), expected);
+    };
+    // The box extends to y=64. Each change alone must bring it to the
+    // pawn, even after the initial disjoint query and within the same tick.
+    check(0);
+    put_vec(volume, "Location", {0.f, 150.f, 0.f});
+    check(1);
+    put_vec(volume, "Location", {});
+    check(0);
+    put_vec(volume, "PrePivot", {0.f, -150.f, 0.f});
+    check(1);
+    put_vec(volume, "PrePivot", {});
+    check(0);
+    w.set_rot(volume, "Rotation", {0, 16384, 0});
+    check(1);
+    w.set_rot(volume, "Rotation", {});
+    check(0);
+    put_float(volume, "DrawScale", 3.f);
+    check(1);
+    put_float(volume, "DrawScale", 1.f);
+    check(0);
+    put_vec(volume, "DrawScale3D", {1.f, 3.f, 1.f});
+    check(1);
+    put_vec(volume, "DrawScale3D", {1.f, 1.f, 1.f});
+    check(0);
+    put_float(volume, "CollisionRadius", 200.f);
+    put_float(volume, "CollisionHeight", 100.f);
+    w.set_object(component, "Brush", nullptr);
+    check(1);
+    w.set_object(component, "Brush", model);
+    check(0);
+    f.component(volume, 200.f, 100.f);
+    check(1);
+}
+
 TEST(actor_collision_destination_contact_resamples_live_cylinder) {
     Fixture f;
     CHECK(f.ok);
