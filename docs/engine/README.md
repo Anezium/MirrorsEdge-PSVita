@@ -143,7 +143,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 91)
+## Behaviour of the original engine (`rule`, 92)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -257,7 +257,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 
-## Vita constraints (`platform`, 13)
+## Vita constraints (`platform`, 14)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -267,6 +267,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Feed the audio output from a fixed queue, on the clock of the device](platform-audio-output.md) | engine | host-proven | Sound cracked when a frame was late, and a full queue could damage samples being played. |
 | [Finish an arriving level at once while a film holds the player](platform-held-player-streaming.md) | engine | host-proven | After the skipped film of the Office the console showed the policemen's level 2.2 s after the checkpoint. |
 | [Give a large array a kernel block when the heap has no hole for it](platform-fragmented-heap.md) | engine | vita-measured | After a long session the change from zone E2 to E3 of Flight ended the game with `std::bad_alloc`, with 88,265,408 bytes free in the heap. |
+| [Give the checks of the host one name, and prove that the game is the same without them](platform-host-checks.md) | engine | host-proven | Each fast way of the engine keeps a check on the host that compares it with the full one. |
 | [Keep display resources across sublevel changes](platform-level-residency.md) | engine | host-proven | Crossing a checkpoint can tear down the renderer and all persistent uploads. |
 | [Make the PC build and the Vita compute the same bits](platform-deterministic-floats.md) | engine | host-proven | A bug seen on the console cannot be studied on the PC if both play a slightly different game. |
 | [Prepare the next levels in the free time of a frame and keep them across departures](platform-level-preparation.md) | engine | host-proven | On the console the story of Flight [waited for its levels](rule-block-while-loading.md) three times in the middle of the map: 1.3 to 2.3 s at the vent and after the second lift, 14 s on the stairs to the plaza. |
