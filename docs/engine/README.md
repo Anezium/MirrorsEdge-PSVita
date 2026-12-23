@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 80)
+## Optimisations (`perf`, 85)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -33,6 +33,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Ask only the leaving level what its code still needs](perf-departure-code-check.md) | engine | host-proven | A level with code stops the console for up to 658 ms when it leaves. |
 | [Bind Kismet fields once and scan outputs only after a write](perf-kismet-output-scan.md) | engine | host-proven | Kismet has almost nothing to do on most ticks, yet it was the largest user of name lookups: 2,906,177 calls of `find_prop` out of 3,402,517 over 900 ticks of Alice L1, 2,093,772 of them in Matinee (`docs/TICK_COST.md`). |
 | [Bind particle fields once and never create names while looking up](perf-particle-bindings.md) | engine | host-proven | The particle clock runs for each component on each tick, and spent its time searching fields by name and sorting. |
+| [Build an animation tree from one row per node class](perf-anim-node-classes.md) | engine | host-proven | After [the copy plans](perf-object-copy-plan.md), the arrival of one guard still cost about 3.3 million host instructions in one tick. |
 | [Build the scenery list on the second skinning lane](perf-scenery-list-lane.md) | engine | host-proven | After the skin, the render thread chose the visible scenery clusters alone: 6 to 10 ms per frame in E3 (median, 22 December, no switch). |
 | [Cache fields needing destruction for the duration of a collection](perf-gc-owning-fields.md) | engine | host-proven | Collection repeatedly tests the entire class layout while freeing thousands of departing instances. |
 | [Cache function resolution per class, state and call site](perf-vm-call-caches.md) | engine | host-proven | Every virtual script call and every event searched its function by name through the state, its parents, then the class and its parents. |
@@ -44,11 +45,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [Compose physics bones on demand for projectile traces](perf-projectile-pose.md) | engine | host-proven | On move30, 64 of 920 frames spent over 8 ms more in script on both wave 7 runs. |
 | [Cook the collision of each level offline, as instanced meshes](perf-instanced-level-collision.md) | engine | host-proven | Building the collision world at boot took 305.6 ms for one level and 3,155.7 ms for another on the host (3459acfa). |
 | [Cook the package bytes the parsers read into one blob](perf-package-body-blob.md) | engine | host-proven | Starting a level read the packages with thousands of small card reads: 3,543 reads and 33.61 MB for the nine startup packages of Alice, of which 12.26 MB were really used to create objects (6c35186a, 9c57c685). |
+| [Copy objects and structs by a plan of plain runs](perf-object-copy-plan.md) | engine | host-proven | The tick in which a guard of the Office fight appears cost 11 to 13 million instructions. |
+| [Decode a script once into a copy at the same offsets](perf-vm-decoded-code.md) | engine | host-proven | In the Office fight of Flight the interpreter ran about 7,100 expressions per tick, at 109 host instructions each. |
 | [Do no mixing work for silent voices and decode music ahead](perf-audio-mixer.md) | engine | host-proven | The software mixer was 6.161 ms of a 16.04 ms tick on the Vita (Alice L1, console run att12, cb498839). |
 | [Do the colour grade with a small one-dimensional table](perf-post-lut.md) | engine | vita-measured | The last pass applies the PC colour grade to every pixel of the screen, with 43 shader instructions. |
 | [Draw distant characters with the lighter meshes of the PC game](perf-pc-mesh-levels.md) | engine | host-proven | Every guard cost its 7,776 vertices and its rifle 6,425, at any distance. |
 | [Draw frame N on another thread while the game computes frame N+1](perf-frame-pipeline.md) | engine | vita-measured | Game tick, skinning, draw submission and the wait for the GPU ran one after the other on one core. |
 | [Evaluate the AnimTree from flat tables and bound fields](perf-animtree-flat-tables.md) | engine | host-proven | The player's AnimTree has 86 sequence nodes, of which about 2.5 are active, and three components tick per frame (`docs/ME_SIM_PERF.md`). |
+| [Find names and fields of a literal by its address](perf-literal-names.md) | engine | host-proven | Natives read fields by name, about 3,800 times per tick in the Office fight of Flight. |
 | [Find the references to destroyed actors in the holder list](perf-dead-actors-from-holders.md) | engine | host-proven | The [collection of destroyed actors](rule-collect-destroyed-actors.md) read every object, right after the [holder list](perf-departure-holders.md) had made the collection of a level independent of what stays. |
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
 | [Flip each skinned row only when its pose changes](perf-row-skin-streams.md) | engine | vita-measured | Guard weapon caching saved skin work but left the two frame banks receiving the same vertices. |
@@ -102,6 +106,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Let a falling ragdoll land on simple collision](perf-ragdoll-floor.md) | engine-in-game-file | host-proven | Nine dead bots kept falling below the street during Flight's Office vent. |
 | [Look up music banks in linker slot order](perf-music-bank-index.md) | engine-in-game-file | host-proven | Crossfades intermittently stall the game thread while resolving a named music bank. |
 | [Pose only the bones between the root and the one asked for](perf-pose-bone-chain.md) | engine-in-game-file | vita-measured | `turn_bot_aim` asks each tick where the weapon of a policeman is. |
+| [Read route search fields by offset and share the mover list between its rays](perf-route-search-direct.md) | engine-in-game-file | host-proven | `FindPathToward` took 399,000 instructions per call in the Office fight of Flight. |
 | [Read the previous route and bot settings once per path search](perf-path-search-inputs.md) | engine-in-game-file | host-proven | An Office guard can evaluate hundreds of links in one search. |
 | [Reject unchanged offscreen prop poses with a conservative sphere](perf-prop-pose-bounds.md) | engine-in-game-file | host-proven | Rooftop evaluated 14,584 prop poses in 970 frames, including static objects outside the camera. |
 | [Reuse guard weapon vertices across output slots](perf-guard-weapons.md) | engine-in-game-file | host-proven | E3 skinned 48,735 NPC and attachment vertices per frame on average. |

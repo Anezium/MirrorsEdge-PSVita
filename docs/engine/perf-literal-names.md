@@ -3,8 +3,8 @@ title: Find names and fields of a literal by its address
 kind: perf
 scope: engine
 status: host-proven
-commits: [904c1c24, d7b4e702]
-files: [src/core/literal.h, src/core/names.h, src/core/particle_source.h, src/core/world.cpp, src/core/world.h, src/core/linker.cpp, src/core/linker.h]
+commits: [904c1c24, d7b4e702, 40509317]
+files: [src/core/literal.h, src/core/names.h, src/core/particle_source.h, src/core/world.cpp, src/core/world.h, src/core/linker.cpp, src/core/linker.h, tests/unit/test_player.cpp]
 games: [Mirror's Edge, Alice]
 ---
 ## Problem
@@ -21,18 +21,25 @@ instruction.
 change and its address is not used again. For a literal, one table maps the address and the class
 to the field, and another maps the address to the name. A hit is two comparisons.
 
+The slot of a field also holds its offset, its kind and its bit. A typed read such as `get_float`
+that hits does not touch the Property and makes no call.
+
 ## Why it is safe
 Any other text takes the former path, which compares it. Both tables sit in front of the former
 ones and are filled from them, so a name enters the name table at the same moment as before. A
 new linker or binding revision empties the field table. On the console the test stays inside the
 first segment, because the system loads the writable data elsewhere.
+A slot takes the offset only from an object that has its buffer, when the layout of its class is
+final.
 
 ## Proof
 `tools/vm_compare.py` ran the previous program on the original script path against this one. It
 found no difference on Flight from Start to Plaza (seeds 1, 2 and 3), on the Office fight (three
 seeds), and on the starts of chapters 2 to 9.
-Unit cases: `literal_is_told_from_a_buffer`,
-`world_property_cache_rechecks_both_colliding_spellings`.
+The same comparison passed for the slots with offsets, with and without `ME_LITERALS_SLOW`.
+`ME_CHECK_NAMES=1` compares each slot with its Property: 37 million accesses in the Office fight, no
+difference. Unit cases: `literal_is_told_from_a_buffer`,
+`world_property_cache_rechecks_both_colliding_spellings`, `world_typed_reads_agree_first_and_again`.
 
 ## Gain
 ### Host measurements
@@ -43,10 +50,14 @@ ARM instructions per tick, counted under QEMU on one seed, before and after:
 | Office fight | 6.506 M to 5.856 M | 9.974 M to 8.972 M |
 | Plaza | 4.699 M to 4.242 M | 6.781 M to 6.245 M |
 
+The offsets in the slots came later. Host instructions, Office fight, seeds 1 to 3: the mean went
+from 4.022 M to 3.974 M, and the heaviest 10 % from 6.403 M to 6.349 M. Two identical runs differ by up
+to 0.013 M.
+
 ### Vita
 Not timed yet. Compare the same Office fight with and without `literals_slow.flag`.
 
 ## Limits and reuse
-The tables take 40 KB on the console. A platform without the section marks gets `false` from
+The tables take 48 KB on the console. A platform without the section marks gets `false` from
 `is_literal` and keeps the former cost. So does `ME_LITERALS_SLOW=1` on the host and
 `literals_slow.flag` on the console.
