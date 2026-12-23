@@ -724,7 +724,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (options.me_sp01) {
                     if (perf::root_border) pmu().begin_tick(uint32_t(frames));
                     if (auto& stream = options.me_sp01->story().streaming; streamed && !options.stream_fixed && stream->sliced())
-                        stream->set_tick_end(frame_room.end(tick, present_interval));
+                        stream->set_tick_end(frame_room.end(tick, present_interval), budget.target_us);
                     perf::RootTickScope scope(&phases);
                     if (!options.me_sp01->tick_pad(sample)) return 1;
                     if (perf::root_border) pmu().end_tick();
@@ -789,9 +789,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 // tools/trial_spread.py reads them: a room that never changes is a fault.
                 if (!paused && !options.stream_fixed && story.streaming->sliced() && first_rooms.size() < 100)
                     first_rooms.push_back(story.streaming->room());
-                if (!paused && options.stream_fixed && story.streaming->sliced()) {
+                if (!paused && story.streaming->sliced()) {
                     budget.sample(unsigned(simulated-tick), work);
-                    story.streaming->set_slice_time(budget.target_us);
+                    if (options.stream_fixed) story.streaming->set_slice_time(budget.target_us);
                 }
                 if (!publish_levels(frames + 1, tick)) return 1;
             }

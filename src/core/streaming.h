@@ -278,7 +278,11 @@ public:
     void set_held_slice_time(unsigned microseconds) { held_slice_us_ = microseconds; }
     // Or the moment, on this object's clock, at which the frame of the coming
     // tick is full. Work for later levels then uses only what is left before it.
-    void set_tick_end(uint64_t when) { room_end_ = when ? when : 1; }
+    // `wanted_us` is what a level that the game waits for gets at least.
+    void set_tick_end(uint64_t when, unsigned wanted_us = 0) {
+        room_end_ = when ? when : 1;
+        wanted_us_ = wanted_us;
+    }
     unsigned slice_time() const { return slice_us_; }
     // What the last tick had before that moment, at most the longest slice.
     unsigned room() const { return room_us_; }
@@ -402,7 +406,7 @@ private:
         std::unique_ptr<Package> package;
     };
     ArrivalHooks arrivals_;
-    unsigned slice_units_ = 0, slice_us_ = 0, held_slice_us_ = 60000, room_us_ = 0;
+    unsigned slice_units_ = 0, slice_us_ = 0, held_slice_us_ = 60000, room_us_ = 0, wanted_us_ = 0;
     uint64_t room_end_ = 0, ahead_deadline_ = 0, late_deadline_ = 0, finished_at_ = 0;
     size_t most_late_paths_ = 0;
     unsigned waited_ = 0;          // ticks since the game began to ask for levels
@@ -416,7 +420,12 @@ private:
     struct Slice;
     std::unique_ptr<Slice> slice_;
     std::deque<std::unique_ptr<Slice>> ahead_;  // private work, the soonest level first
-    struct Hint { size_t trigger, target; bool paced, attempted = false; int since = -1; };  // since: the trigger is there
+    struct Hint {
+        size_t trigger, target;
+        bool paced;
+        bool attempted = false, asked = false;
+        int since = -1;  // the trigger is there
+    };
     std::vector<Hint> hints_;
     std::set<size_t> cold_;  // cannot be prepared ahead: read when their turn comes
     uint64_t slice_deadline_ = 0, wanted_deadline_ = 0;
@@ -433,6 +442,7 @@ private:
     void restart_slice(const char* reason);
     std::unique_ptr<Slice> unbind(Slice& job);
     uint64_t patience_deadline(const Slice& job);
+    void note_requests(const std::vector<StreamingState::Action>& actions);
     void prepare_ahead();
     void advance_private(Slice& job, unsigned& units, uint64_t deadline, bool patient = false);
     LevelStreamGate host_gate_;

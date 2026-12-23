@@ -982,6 +982,7 @@ struct Streaming::Slice {
     const Class* level = nullptr;
     std::shared_ptr<PrivateCollision> collision;
     uint64_t ticks = 0, elapsed = 0, longest = 0;
+    uint64_t spent = 0;  // like elapsed, on the clock of the streaming
     int born = 0;  // the tick from which it could be prepared
     Linker shadow;
     Linker::ExportKinds kinds;
@@ -1129,11 +1130,28 @@ void Streaming::open_slice(bool held, bool wanted) {
     late_deadline_ = 0;
     if (room_end_) {
         const auto room = room_us_ = unsigned(room_end_ > now ? std::min<uint64_t>(room_end_ - now, kFullSlice) : 0);
-        const auto least = std::min(kFullSlice, kLeastSlice * (1 + waited_ / 60));
+        const auto least = std::clamp(wanted ? wanted_us_ : 0, std::min(kFullSlice, kLeastSlice * (1 + waited_ / 60)), kFullSlice);
         slice_us_ = held ? kFullSlice : std::max(room, least);
         ahead_deadline_ = held ? now + kFullSlice : room >= kLeastSlice ? now + room : 0;
     }
     slice_deadline_ = slice_us_ ? now + slice_us_ : 0;
+}
+
+// The date of the first request of each level of a hint, and how far its preparation was.
+void Streaming::note_requests(const std::vector<StreamingState::Action>& actions) {
+    for (auto& hint : hints_) {
+        const bool asked = std::any_of(actions.begin(), actions.end(), [&](const auto& a) {
+            return a.kind == StreamingState::ActionKind::kLoad && a.index == hint.target;
+        });
+        if (asked && !hint.asked) {
+            const auto job = std::find_if(ahead_.begin(), ahead_.end(),
+                                          [&](const auto& j) { return j->index == hint.target; });
+            package_diagnostics_.push_back(format("stream ahead f%d %s asked ready=%d spent_us=%llu", frame_,
+                state_.levels()[hint.target].package.c_str(), int(job != ahead_.end() && (*job)->finished()),
+                (unsigned long long)(job == ahead_.end() ? 0 : (*job)->spent)));
+        }
+        hint.asked = asked;
+    }
 }
 
 // A level that the game did not ask for yet waits for a tick with room. After
@@ -1168,6 +1186,8 @@ void Streaming::prepare_ahead() {
         const bool here = levels[hint.trigger].visible;
         if (!here) hint.attempted = false;
         if (!here || hint.since < 0) hint.since = here ? frame_ : -1;
+        if (here && hint.since == frame_) package_diagnostics_.push_back(format("stream ahead f%d %s expected", frame_,
+            levels[hint.target].package.c_str()));
         const bool begun = std::any_of(ahead_.begin(), ahead_.end(),
                                        [&](const auto& job) { return job->index == hint.target; });
         if (here && (begun || !hint.attempted)) expect(hint.target, false, hint.paced);
@@ -1196,7 +1216,9 @@ void Streaming::prepare_ahead() {
         const auto before = share;
         const auto start = wall_us();
         try {
+            const auto begin = clock();
             advance_private(job, share, deadline, room_end_ && !wanted && frame_ - job.born <= kPatience);
+            job.spent += clock() - begin;
         } catch (const std::exception& e) {
             if (job.phase == Slice::Read) {
                 // Read again from the card when its turn comes.
@@ -2745,6 +2767,7 @@ void Streaming::update_streaming(int frame) {
         }), actions.end());
     const bool slicing = sliced() && frame > 0 && !draining_ && !checkpoint_boot_;
     if (slicing) {
+        note_requests(actions);
         open_slice(held, slice_ || std::any_of(actions.begin(), actions.end(), [](const auto& a) {
             return a.kind == StreamingState::ActionKind::kLoad;
         }));

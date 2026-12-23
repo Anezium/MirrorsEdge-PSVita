@@ -585,15 +585,15 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         int frame = 0;
         // The rule before this one gave 1 ms to a tick that had none.
         const bool fixed = std::getenv("ME_STREAM_FIXED") != nullptr;
-        auto tick = [&](unsigned room, bool held = false) {
+        auto tick = [&](unsigned room, bool held = false, unsigned wanted = 0) {
             const auto before = model->now_us;
             if (fixed) stream.set_slice_time(std::max(room, 1000u));
-            else stream.set_tick_end(uint64_t(before) + room);
+            else stream.set_tick_end(uint64_t(before) + room, wanted);
             stream.tick(held ? frame : ++frame);
             return model->now_us - before;
         };
         double spent = 0;
-        for (int i = 0; i < 200; ++i) spent += tick(0);
+        for (int i = 0; i < 200; ++i) spent += tick(0, false, 4000);  // nobody asked: no share
         CHECK(stream.preparing());
         CHECK_EQ(spent, 0.);
         CHECK_EQ(tick(900), 0.);
@@ -606,6 +606,8 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         CHECK(stream.request(first, true));
         const auto asked = tick(0);
         CHECK(asked > 900 && asked < 1100);
+        const auto share = tick(0, false, 4000);
+        CHECK(share > 3900 && share < 4100);
         const auto held = tick(0, true);
         CHECK(held > 10000 && held < 18200);
         CHECK(stream.release_request(first));
