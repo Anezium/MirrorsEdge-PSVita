@@ -16,11 +16,7 @@ namespace amr {
 
 using namespace vm_detail;
 
-#ifdef ME_VITA
-bool vm_original_code = false;
-#else
 bool vm_original_code = std::getenv("ME_VM_ORIGINAL") != nullptr;
-#endif
 
 namespace {
 
