@@ -74,7 +74,8 @@ enum FieldId {
     BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, SkipAliceBlock, SkipNPCBlock,
     BlockingDesiredNPC, SkipDesiredVolumeBlock, PawnController, IsPlayer, BlockNPCOnly,
     Health, IgnoreAIBlocking, MovementState, BrushComponent, BrushAggGeom,
-    Rotation, DrawScale, DrawScale3D, PrePivot, PainCausing, Stationary, FieldCount
+    Rotation, DrawScale, DrawScale3D, PrePivot, PainCausing, Stationary,
+    IgnoreForAITraces, TransparentToAI, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
@@ -133,7 +134,8 @@ const CollisionClass& collision_class(Class* cls) {
             "bSkipBlockingCheckWithAlice", "bSkipBlockingCheckWithOtherNPC",
             "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn", "Controller", "bIsPlayer", "bBlockNPCOnly",
             "Health", "bIgnoreAIPawnBlockingVolumes", "MovementState", "BrushComponent", "BrushAggGeom",
-            "Rotation", "DrawScale", "DrawScale3D", "PrePivot", "bPainCausing", "bStationary"
+            "Rotation", "DrawScale", "DrawScale3D", "PrePivot", "bPainCausing", "bStationary",
+            "bIgnoreForAITraces", "bIsTransparentToPlayerAndAI"
         };
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
@@ -734,6 +736,15 @@ bool traced_as_other(Object* pawn, const CollisionClass& cls, uint32_t flags) {
     return (flags & kTraceOthers) != 0 && bool_prop(pawn, cls.fields[Stationary]);
 }
 
+// AActor::ShouldTrace (PC 0x00b92180), AInterpActor (0x00b92200), AKActor (0x00ea0cb0),
+// AKAsset (0x00bd5030), AVolume (0x00b92260), APhysicsVolume (0x00b92340). Only the plain
+// actor reads the flag of the component.
+bool unseen_by_ai(Object* actor, const CollisionClass& cls, Object* component, uint32_t flags) {
+    if (!(flags & kTraceAiSight)) return false;
+    return bool_prop(actor, cls.fields[IgnoreForAITraces]) ||
+           (!is_mover(cls) && !is_volume(actor) && bool_prop(component, TransparentToAI));
+}
+
 bool trace_actor_candidate(World& w, Object* other, Object* source, bool only_blocking,
                            const ActorLineTrace* script) {
     if (!other || other == source || !other->props || !other->cls || !w.is_live(other)) return false;
@@ -873,10 +884,13 @@ bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource g
         return false;
     if ((cls.types[TriggerPawnsOnly] || (is_volume(actor) && bool_prop(actor, cls.fields[PawnsOnly]))) &&
         !class_contains(source, Pawn)) return false;
-    if (physics_volumes && has_class(actor, g_physics_volume_class)) return true;
     const bool mover = is_mover(cls);
+    const bool unseen = unseen_by_ai(actor, cls, component, flags);
+    if (unseen && (mover || bool_prop(actor, cls.fields[WorldGeometry]))) return false;
+    if (!unseen && physics_volumes && has_class(actor, g_physics_volume_class)) return true;
     if (mover && skip_movers) return false;
-    if (!mover && (bool_prop(actor, cls.fields[WorldGeometry]) || cls.types[DynamicBlockingVolume])) return true;
+    if (!mover && !unseen &&
+        (bool_prop(actor, cls.fields[WorldGeometry]) || cls.types[DynamicBlockingVolume])) return true;
     if (!mover && targets == ActorTraceTargets::World) return false;
     if (pawn_block_override(source, actor)) return false;
     if (targets == ActorTraceTargets::Blocking) return blocks_source(source, actor, component);

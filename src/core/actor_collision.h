@@ -142,6 +142,7 @@ enum class ActorTraceTargets { World, Projectile, Blocking, All, Pawns };
 constexpr uint32_t kTraceIncludeKynapseExclusion = 0x01000000u;
 constexpr uint32_t kTracePawns = 0x1u;
 constexpr uint32_t kTraceOthers = 0x10u;
+constexpr uint32_t kTraceAiSight = 0x80000u;  // the eyes of a bot: glass and railings marked so are not there
 
 struct ActorLineTrace {
     Object* source;
