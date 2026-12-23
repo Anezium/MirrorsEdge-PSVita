@@ -704,18 +704,19 @@ bool Renderer::load_program(const char* name, const std::string& shader_dir, boo
             break;
         }
     }
-    if (!f && !std::strcmp(name, "grade_w1_lut_fade_f")) {
-        f = fmemopen(const_cast<unsigned char*>(kTrialFade), sizeof kTrialFade, "rb");
-        path = "trial program";
-    }
-    if (!f) {
+    const bool built_in = !f && !std::strcmp(name, "grade_w1_lut_fade_f");
+    if (built_in) path = "trial program";
+    if (!f && !built_in) {
         error_ = std::string("shader not found: ") + name + ".gxp";
         if (log) log(error_.c_str());
         return false;
     }
-    std::fseek(f, 0, SEEK_END);
-    const long size = std::ftell(f);
-    std::rewind(f);
+    long size = sizeof kTrialFade;
+    if (f) {
+        std::fseek(f, 0, SEEK_END);
+        size = std::ftell(f);
+        std::rewind(f);
+    }
     if (size <= 0 || size > 64 * 1024) {
         std::fclose(f);
         error_ = std::string("bad shader size: ") + path;
@@ -723,14 +724,15 @@ bool Renderer::load_program(const char* name, const std::string& shader_dir, boo
         return false;
     }
     void* data = memalign(16, size_t(size));
-    if (!data || std::fread(data, 1, size_t(size), f) != size_t(size)) {
-        std::fclose(f);
+    if (data && built_in) std::memcpy(data, kTrialFade, sizeof kTrialFade);
+    if (!data || (f && std::fread(data, 1, size_t(size), f) != size_t(size))) {
+        if (f) std::fclose(f);
         std::free(data);
         error_ = std::string("cannot read shader: ") + path;
         if (log) log(error_.c_str());
         return false;
     }
-    std::fclose(f);
+    if (f) std::fclose(f);
     out->data = data;
     out->size = uint32_t(size);
     out->gxm = static_cast<const SceGxmProgram*>(data);
