@@ -1431,6 +1431,20 @@ TEST(me_audio_breath_takes_only_the_room_of_a_full_zone) {
     std::vector<AudioAsset> plan{wave("step", 1000), wave("music", 9 * mb), wave("chase", 10 * mb)};
     AudioPrefetch::fill_room(plan, breath, 0);
     CHECK(names(plan) == "step music chase ");
+    // A full zone: with the payload rule another name of a held wave costs nothing, a new wave still does.
+    const auto at = [&](const char* name, uint32_t offset) {
+        auto a = wave(name, 1000);
+        a.offset = offset;
+        return a;
+    };
+    for (const bool share : {false, true}) {
+        plan = {at("step", 5000)};
+        const size_t resident = AudioPrefetch::kMaxBankWarm - 1000;
+        AudioPrefetch::fill_room(plan, {at("new", 9000), at("twin", 5000)}, resident, share);
+        CHECK(names(plan) == (share ? "step twin " : "step "));
+        CHECK(AudioPrefetch::plan_bank(plan, {}, resident, share));
+        CHECK_EQ(plan.size(), share ? 2u : 1u);
+    }
 }
 
 TEST(me_audio_priority_reserves_music_before_small_ambient_variants) {
