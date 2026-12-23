@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import frame_probe  # noqa: E402
 
 ROUTE, TABLE = "flight.route", "flight.tsv"
-DONE = "flight.done"  # the last file of a run, for a program that knows it
+DONE = install.DONE
 
 
 def require(ok, message):
@@ -210,12 +210,11 @@ def closing(plan, armed, now):
 def signs_end(work, side):
     """The program of this run writes DONE when it has closed its other files."""
     eboot = work / side / EBOOT
-    return eboot.is_file() and DONE.encode() in eboot.read_bytes()
+    return eboot.is_file() and install.signs_end(eboot.read_bytes())
 
 
 def wait_closed(connect, work, plan, clock=time.time, sleep=time.sleep):
-    """Return when the files of the armed run may be read. While the program runs, it is asked for nothing else
-    than the size of DONE, and not before the window can be over."""
+    """Return when the files of the armed run may be read. The console is not asked before the window can be over."""
     saved = read(work / "active.json")
     armed = saved["armed"]
     if not signs_end(work, saved["side"]):
@@ -227,18 +226,8 @@ def wait_closed(connect, work, plan, clock=time.time, sleep=time.sleep):
     first = armed + 85 + plan["frames"] / 27  # no question while it still plays, at the speed it has
     limit = max(first, clock()) + 360
     sleep(max(0.0, first - clock()))
-    while True:
-        console = connect()
-        try:
-            console.ftp.size(console.path(DONE))
-            break
-        except ftplib.error_perm:  # not there yet
-            require(clock() < limit, "no " + DONE + " after 6 minutes: the program did not close, read nothing")
-        finally:
-            console.ftp.close()
-        sleep(10)
-    print(f"{DONE} is there, {clock() - armed:.0f} s after the arm", flush=True)
-    sleep(15)  # the process itself still has to leave
+    install.wait_done(connect, limit, clock, sleep)
+    print(f"{DONE} was there, {clock() - armed:.0f} s after the arm", flush=True)
 
 
 def collect(console, work, plan, side):

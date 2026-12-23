@@ -976,6 +976,51 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with self.assertRaisesRegex(release.Refused, "roof: a run is a folder"):
             self.accept(runs)
 
+    def test_a_run_is_fetched_once_the_program_has_closed(self):
+        self.routed()
+        self.install()
+        path, now, asked = "ux0:/data/me/", [0.0], []
+        old = b"MEDG00001 boot v1\nframe probe: ux0:data/me/frames/1.bin\n"
+        self.ftp.folders.add(path + "frames")
+        self.ftp.files[path + "frames/2.bin"] = b"probe"
+        self.ftp.files[path + "boot.log"] = old + b"MEDG00001 boot v2\nframe probe: ux0:data/me/frames/2.bin\nFlight window complete\n"
+        runs = self.root / "fetched"
+
+        def connect():
+            asked.append(now[0])
+            return self.console()
+
+        def fetch(name, appears=1e9):
+            now[0] = 0.0
+            asked.clear()
+
+            def sleep(seconds):
+                now[0] += seconds
+                if now[0] >= appears:
+                    self.ftp.files[path + "flight.done"] = b""
+            with contextlib.redirect_stdout(io.StringIO()):
+                accept.collect(self.config, runs, name, connect, lambda: now[0], sleep)
+
+        with self.assertRaisesRegex(release.Refused, "no flight.tsv of this run"):
+            fetch("early")
+        self.assertFalse((runs / "early").exists())
+        self.ftp.files[path + "flight.tsv"] = b"table"
+        fetch("flight")
+        self.assertEqual(asked, [240])  # no question before the fixed time
+        self.assertEqual({p.name: p.read_bytes() for p in (runs / "flight").iterdir()}, {
+            "boot.log": self.ftp.files[path + "boot.log"][len(old):], "flight.tsv": b"table", "frames.bin": b"probe"})
+        with self.assertRaisesRegex(release.Refused, "is there already"):
+            fetch("flight")
+        # A program that signs its end: only the size of that file is asked, then 15 seconds more.
+        (self.root / "out/eboot.bin").write_bytes(b"flight.done")
+        fetch("flight~2", appears=25)
+        self.assertEqual(asked, [0, 10, 20, 30, 45])
+        self.assertNotIn(path + "flight.done", self.ftp.files)
+        with self.assertRaisesRegex(release.Refused, "did not close, read nothing"):
+            fetch("flight~3")
+        self.assertEqual(asked[-1], 360)
+        self.assertFalse((runs / "flight~3").exists())
+
     def test_the_card_of_another_release_is_refused(self):
         self.routed()
         runs = self.fly("runs", json.loads((self.root / "work/receipt.json").read_text())["id"], card=False)
