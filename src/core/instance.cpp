@@ -23,11 +23,7 @@
 
 namespace amr {
 
-#ifdef __vita__
-bool parse_slow = false;
-#else
 bool parse_slow = std::getenv("ME_PARSE_SLOW") != nullptr;
-#endif
 
 namespace {
 
