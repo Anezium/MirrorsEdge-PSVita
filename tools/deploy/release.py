@@ -24,7 +24,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from gates import commit as commit_gate, plan  # noqa: E402
+from gates import commit as commit_gate, needs as needs_gate, plan  # noqa: E402
 
 RECEIPT, MANIFEST = "build.receipt", "build.manifest"
 FLIGHT_PACK = "sp01b/levels.vlp"
@@ -231,7 +231,11 @@ def release(config, commit):
                 red.append(str(e))
     # The verdict also names what each red gate hides, so it comes before the refusal.
     verdict = commit_gate.check(game, work, src, config, gates=[g["name"] for g in receipt["gates"]])
-    verdict.show(lambda line: print(line, flush=True))
+    if "needs" in config:
+        verdict.merge(needs_gate.from_config(config, game, src))
+    elif game.get("needs"):
+        verdict.red("needs-absent", "config", "the configuration names no table of needs")
+    verdict.show(lambda line: print(line, flush=True), limit=20)
     red += [f"{code}: {len(items)}" for code, items in sorted(verdict.reds.items())]
     if red:
         raise Refused("; ".join(red))

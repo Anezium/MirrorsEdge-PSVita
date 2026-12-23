@@ -130,6 +130,12 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.release()
         self.assertFalse((self.root / "work/receipt.json").exists())
 
+    def test_a_game_with_a_table_of_needs_is_not_released_without_it(self):
+        (self.root / "repo/game.json").write_text('{"programs": {}, "images": [], "gates": ["gate"], "needs": true}')
+        self.commit()
+        with self.assertRaisesRegex(release.Refused, "needs-absent"):
+            self.release()
+
     def test_a_release_needs_its_game_and_declared_paths_before_it_builds(self):
         self.config["gates"][0]["run"] += "; cat /home/someone/old/list"
         with self.assertRaisesRegex(release.Refused, "path-outside /home/someone/old/list"):

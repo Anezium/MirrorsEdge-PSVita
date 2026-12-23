@@ -3,11 +3,13 @@
 
     gate.py list   --game games/G.json [--src TREE] [--out expected.tsv]
     gate.py commit --game games/G.json --config CONFIG.json [--work DIR] [--src TREE]
+    gate.py needs  --game games/G.json --data DATA [--parent REV] [--src TREE]
     gate.py play   --game games/G.json --build DIR --data DIR --stage DIR --cook KEY --out RUN [--src TREE]
     gate.py night  --game games/G.json --run RUN --pc DIR --cook KEY [--src TREE] [--commit SHA] [--recordings DIR...]
 
 `list` writes what a build must prove, before anything runs. `commit` compares the outputs of a built
-work folder with that list. `play` makes the runs of a night and stamps them, `night` judges them. Exit code 0 is green, 1 is red with the reason codes, 2 is an input error.
+work folder with that list. `needs` compares the sources with the table of what the game asks of the engine, without a
+build: every merge runs it, with the head it goes on top of as --parent. `play` makes the runs of a night and stamps them, `night` judges them. Exit code 0 is green, 1 is red with the reason codes, 2 is an input error.
 Grey means not run, unknown or unproved: it is printed, and it is never green.
 """
 import argparse
@@ -16,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from gates import commit, plan, scenes
+from gates import commit, needs, plan, scenes
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,11 +43,19 @@ def do_commit(a):
     config = load(a.config)
     work = a.work or Path(config["work"]).expanduser()
     verdict = commit.check(load(a.game), work, a.src or work / "src", config)
+    if "needs" in config:
+        verdict.merge(needs.from_config(config, load(a.game), a.src or work / "src"))
     verdict.show()
     other = ROOT / "tools/gate_work.py"
     if other.is_file():
         code = subprocess.run([sys.executable, str(other), "commit", "--game", str(a.game), "--work", str(work)]).returncode
         return max(verdict.code, code)
+    return verdict.code
+
+
+def do_needs(a):
+    verdict = needs.from_config({"needs": {"data": a.data, "parent": a.parent}}, load(a.game), a.src)
+    verdict.show(limit=a.limit)
     return verdict.code
 
 
@@ -73,6 +83,12 @@ def main(argv=None):
     p.add_argument("--work", type=Path)
     p.add_argument("--src", type=Path)
     p.set_defaults(run=do_commit)
+    p = mode.add_parser("needs")
+    p.add_argument("--data", type=Path, required=True, help="the folder that holds needs/ and reports/")
+    p.add_argument("--parent", help="the commit that this one goes on top of")
+    p.add_argument("--src", type=Path, default=ROOT)
+    p.add_argument("--limit", type=int, default=5, help="grey items to print of each kind; needs/joined.tsv holds all")
+    p.set_defaults(run=do_needs)
     p = mode.add_parser("play")
     p.add_argument("--src", type=Path, default=ROOT)
     for name in ("--build", "--data", "--stage", "--out"):

@@ -24,14 +24,18 @@ class Verdict:
         for code, count in other.greens.items():
             self.green(code, count)
 
-    def show(self, out=print):
+    def show(self, out=print, limit=None):
+        """`limit` cuts the lists of grey items, never those of red ones."""
         for code, count in sorted(self.greens.items()):
             out(f"ok    {code} {count}")
         for word, group in (("grey", self.greys), ("RED", self.reds)):
             for code, items in sorted(group.items()):
                 out(f"{word:<5} {code} {len(items)}")
-                for item, detail in sorted(items.items()):
+                shown = sorted(items.items())[:limit if word == "grey" else None]
+                for item, detail in shown:
                     out(f"        {item}" + (f": {detail}" if detail else ""))
+                if len(shown) < len(items):
+                    out(f"        and {len(items) - len(shown)} more")
         reds, greys = (sum(len(v) for v in g.values()) for g in (self.reds, self.greys))
         out(f"{reds} red, {greys} grey, {sum(self.greens.values())} green")
 
