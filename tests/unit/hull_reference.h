@@ -2,6 +2,7 @@
 // branch 00DD23B5..00DD2F3C, one axis 00DD1BD0) computes it. Written from the disassembly, for tests only.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -77,6 +78,65 @@ inline Hit line_check(const Hull& hull, V start, V end, V extent) {
     out.kind = Hit::Inside;
     out.time = 0.f;
     out.normal = dir * -1.f;
+    return out;
+}
+
+inline void add_triangle(Hull& hull, const std::array<V, 3>& t) {
+    for (const V& p : t) hull.points.push_back(p);
+    const V n = unit(cross(t[1] - t[0], t[2] - t[0]));
+    if (dot(n, n) > .5f) hull.faces.push_back(n);
+    for (int k = 0; k < 3; ++k) hull.edges.push_back(unit(t[(k + 1) % 3] - t[k]));
+}
+// A bent brush is no hull. The PC cuts it into pieces that a cooked level does not hold.
+inline bool bent(const Hull& hull) {
+    for (size_t i = 0; i + 2 < hull.points.size(); i += 3) {
+        const V n = unit(cross(hull.points[i + 1] - hull.points[i], hull.points[i + 2] - hull.points[i]));
+        float below = 0, above = 0;
+        for (const V& p : hull.points) { const float d = dot(n, p - hull.points[i]); below = std::max(below, -d); above = std::max(above, d); }
+        if (std::min(below, above) > .25f) return true;
+    }
+    return false;
+}
+// How deep the box sits in the hull: the shortest way out over all axes, 0 when they are apart.
+inline float depth(const Hull& hull, V at, V half) {
+    float least = 1e30f;
+    const auto axis = [&](V n) {
+        const float size = dot(n, n);
+        if (size < 1e-4f) return;
+        const float reach = std::fabs(n.x) * half.x + std::fabs(n.y) * half.y + std::fabs(n.z) * half.z;
+        float low = 1e30f, high = -1e30f;
+        for (const V& p : hull.points) { const float d = dot(p - at, n); low = std::min(low, d); high = std::max(high, d); }
+        least = std::min(least, std::min(reach - low, high + reach) / std::sqrt(size));
+    };
+    const V axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (const V& a : axes) axis(a);
+    for (const V& n : hull.faces) axis(n);
+    for (const V& e : hull.edges) for (const V& a : axes) axis(cross(a, e));
+    return std::max(least, 0.f);
+}
+
+// One answered sweep of a pawn against the hulls of one component. `time` is the part of the move that it was given.
+struct Verdict {
+    bool sinks = false;  // it ends deeper in a hull than it began, and deeper than the PC would let it
+    bool way_out = false;  // it began inside and the PC lets it go
+    bool held = false;     // the same, and something of this component stopped it
+};
+inline Verdict judge(const std::vector<Hull>& hulls, V from, V along, V half, float time, bool hit) {
+    Verdict out;
+    float pc_time = 1.f;
+    bool inside = false;
+    for (const Hull& hull : hulls) {
+        const auto pc = line_check(hull, from, from + along, half);
+        if (pc.kind != Hit::Miss) pc_time = std::min(pc_time, pc.time);
+        inside |= pc.kind == Hit::Miss && pc.enter < 0.f && pc.leave > 0.f && pc.enter > -1e30f && depth(hull, from, half) > .2f;
+    }
+    for (const Hull& hull : hulls) {
+        const float after = depth(hull, from + along * time, half);
+        if (after < .1f) continue;
+        out.sinks |= after > depth(hull, from, half) + .02f && after > depth(hull, from + along * pc_time, half) + .02f;
+    }
+    out.way_out = inside && pc_time == 1.f;
+    out.held = out.way_out && hit;
     return out;
 }
 }  // namespace hull_reference

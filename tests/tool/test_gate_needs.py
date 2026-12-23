@@ -127,6 +127,13 @@ class Needs(unittest.TestCase):
         self.save()
         self.assertEqual(self.check().reds, {})
 
+    def test_a_host_check_needs_its_header(self):
+        check = "#if ME_HOST_CHECKS\n#endif\n" + ENGINE
+        self.engine(check)
+        self.reds("host-checks-header")
+        self.engine('#include "host_checks.h"\n' + check)
+        self.assertEqual(self.check().reds, {})
+
     def test_without_a_parent_the_conditionals_are_grey(self):
         self.assertIn("no-parent", self.check(parent=None).greys)
 

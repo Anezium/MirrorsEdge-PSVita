@@ -1,4 +1,5 @@
 #include "arrival_timing.h"
+#include "engine_clock.h"
 #include "activation_timing.h"
 #include "activation_bundle.h"
 #include "level_collision.h"
@@ -12,6 +13,7 @@
 #include "native_retention.h"
 #include "mesh.h"
 #include "perf.h"
+#include "work_counts.h"
 #include "props.h"
 #include <algorithm>
 #include <chrono>
@@ -45,8 +47,7 @@ size_t collision_read(void* data, size_t size, size_t count, FILE* file) {
 }
 
 uint64_t wall_us() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+    return engine_clock_us();
 }
 bool hex_text(const std::string& value) {
     return value.size()==64 && value.find_first_not_of("0123456789abcdef")==std::string::npos;
@@ -717,8 +718,7 @@ bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,
 bool CollisionGeometry::prepare_level_cooked(const std::string& path,
         const std::vector<uint8_t>& key,std::string* error,LevelPrepareCost* cost,
         std::unique_ptr<uint8_t[]> image,size_t image_bytes,size_t image_capacity,unsigned format) {
-    auto clock=[](){return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());};
+    const auto clock=engine_clock_us;
     const uint64_t begin=cost ? clock() : 0;
     if(cost)*cost={};
     clear();
@@ -1216,6 +1216,7 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
                                         const Object* only,float min_z,bool cull,
                                         SweepContact contact, const Vec3* requested_delta,
                                         const LineTraceQuery* query) const {
+    AMR_COUNT_WORK(++(extent.x || extent.y || extent.z ? n->boxes : n->rays)[int(contact)]);
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kCollision);
     CollisionHit best;
@@ -1290,6 +1291,7 @@ bool LevelCollisionWorld::replace_static_mesh(Linker& lk, Object* component) {
 
 bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out,bool complex,
                                       const CollisionActorFilter* filter) const {
+    AMR_COUNT_WORK(++n->overlaps);
     if(out)*out={};size_t base=0;
     for(const auto& e:levels_) {
         CollisionHit hit;
@@ -1309,6 +1311,7 @@ bool LevelCollisionWorld::ray_blocked(const Vec3& a, const Vec3& b, const LineTr
                                        const Object* caller, RayPurpose purpose, const Object* target) {
     auto nearest = [&] { return CollisionWorld::ray_blocked(a,b,query,caller,purpose,target); };
     if (anyray_slow || !all_instanced_ || (query && query->hits)) return nearest();
+    AMR_COUNT_WORK(++n->sights);
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kCollision);
     const Vec3 d{b.x-a.x,b.y-a.y,b.z-a.z};

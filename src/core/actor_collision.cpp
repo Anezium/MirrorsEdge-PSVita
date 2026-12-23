@@ -39,10 +39,12 @@
 #include "stream.h"
 #include "world.h"
 #include "detmath.h"
+#include "host_checks.h"
 
 namespace amr {
 bool me_skel_slow = std::getenv("ME_SKEL_SLOW") != nullptr;
 bool skel_ray_slow = std::getenv("ME_SKEL_RAY_SLOW") != nullptr;
+const bool box_touch = std::getenv("ME_BOX_TOUCH") != nullptr;  // the touches of before, to compare
 bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
 bool skel_bodies_slow = std::getenv("ME_SKEL_BODIES_SLOW") != nullptr;
 bool skel_ball_slow = std::getenv("ME_SKEL_BALL_SLOW") != nullptr;
@@ -1325,7 +1327,7 @@ struct CylinderPlace {
     }
 };
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // Repeats in full what the place alone has rejected.
 bool check_actor_scan() {
     static const bool on = std::getenv("ME_CHECK_ACTOR_SCAN") != nullptr;
@@ -2564,6 +2566,17 @@ bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
            std::fabs(a.location.z - b.location.z) <= a.half_extent.z + b.half_extent.z;
 }
 
+// AActor::IsOverlapping (00B93A80) and UCylinderComponent::PointCheck (00D33260).
+bool bodies_touch(World& w, const ActorShape& a, const ActorShape& b) {
+    constexpr auto round = ActorShape::Kind::Cylinder;
+    if (a.kind != round || b.kind != round || box_touch || w.linker().profile() != GameProfile::MirrorsEdge)
+        return shapes_overlap(a, b);
+    const float x = a.location.x - b.location.x, y = a.location.y - b.location.y;
+    const float z = a.location.z - b.location.z;
+    const float radius = a.half_extent.x + b.half_extent.x, height = a.half_extent.z + b.half_extent.z;
+    return z * z < height * height && x * x + y * y < radius * radius;
+}
+
 void actor_collision_release_world(const World& world) {
     g_body_sets.clear();
     const uint32_t id = world.generation();
@@ -2720,7 +2733,7 @@ private:
             }
             if (!eligible_touch(world_, pawn_, other)) return false;
             const ActorShape shape = actor_shape(world_, other);
-            return shape.valid() && (shapes_overlap(shape_, shape) || touching_.count(other));
+            return shape.valid() && (bodies_touch(world_, shape_, shape) || touching_.count(other));
         };
         size_t candidate = candidate_;
         for (size_t slot = next_; slot < end; ++slot) {
@@ -2791,10 +2804,52 @@ struct IndexCursor {
     CollisionPass pass;
 };
 
+// Where along the moves of the tick `body` first touches `other`: the number of the move and the share of it.
+float touch_time(const ActorShape& body, const std::vector<PawnMove>& moves, const ActorShape& other) {
+    for (size_t i = 0; i < moves.size(); ++i) {
+        const auto& move = moves[i];
+        const Vec3 at = vsub(move.from, other.location), step = vmul(move.delta, move.time);
+        const float radius = move.radius + other.half_extent.x, height = move.half_height + other.half_extent.z;
+        float enter = 0.f, leave = 1.f;
+        const auto slab = [&](float from, float delta, float reach) {
+            if (delta == 0.f) {
+                if (!(std::fabs(from) < reach)) leave = -1.f;
+                return;
+            }
+            const float a = (-reach - from) / delta, b = (reach - from) / delta;
+            enter = std::max(enter, std::min(a, b));
+            leave = std::min(leave, std::max(a, b));
+        };
+        slab(at.z, step.z, height);
+        const float a = step.x * step.x + step.y * step.y, b = at.x * step.x + at.y * step.y;
+        const float c = at.x * at.x + at.y * at.y - radius * radius;
+        if (other.kind != ActorShape::Kind::Cylinder) {
+            slab(at.x, step.x, radius);
+            slab(at.y, step.y, move.radius + other.half_extent.y);
+        } else if (a == 0.f) {
+            if (!(c < 0.f)) continue;
+        } else {
+            const float root = b * b - a * c;
+            if (!(root > 0.f)) continue;
+            enter = std::max(enter, (-b - detmath::sqrt(root)) / a);
+            leave = std::min(leave, (-b + detmath::sqrt(root)) / a);
+        }
+        if (enter <= leave) return float(i) + enter;
+    }
+    return float(moves.size());
+}
+
 // 1. Touch pairs: every non-volume collision actor that can take part.
 template<class Cursor>
 void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>& touching,
                  std::vector<Object*>& seen, Cursor cursor) {
+    // PC MoveActor 00C12050 sorts the contacts of a move by time and touches them in that order. Then 00B96660
+    // ends the pairs that no longer overlap.
+    const bool by_time = w.linker().profile() == GameProfile::MirrorsEdge && !box_touch;
+    Scratch<std::pair<float, Object*>> fresh_buffer;
+    Scratch<Object*> gone_buffer;
+    auto& fresh = fresh_buffer.get();
+    auto& gone = gone_buffer.get();
     size_t slot = 0;
     while (cursor.next(slot)) {
         Object* other = cursor.actor(slot);
@@ -2807,7 +2862,14 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
         const ActorShape os = actor_shape(w, other);
         if (!os.valid()) continue;
         seen.push_back(other);
-        const bool overlap = shapes_overlap(ps, os);
+        const bool overlap = bodies_touch(w, ps, os);
+        if (by_time) {
+            if (overlap != (touching.count(other) != 0)) {
+                if (overlap) fresh.push_back({touch_time(ps, pawn_movement_info(pawn).moves, os), other});
+                else gone.push_back(other);
+            }
+            continue;
+        }
         if (overlap && !touching.count(other)) {
             touch_begin(w, pawn, other, ps, os);
         } else if (!overlap && touching.count(other)) {
@@ -2817,6 +2879,17 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
         }
         cursor.after_callbacks();
     }
+    if (fresh.empty() && gone.empty()) return;
+    std::stable_sort(fresh.begin(), fresh.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    // A callback can remove either actor or end the pair.
+    const auto still = [&](Object* other, bool paired) {
+        return w.is_live(pawn) && w.is_live(other) && (touching.count(other) != 0) == paired;
+    };
+    for (const auto& [time, other] : fresh)
+        if (still(other, false) && bool_prop(other, CollideActors))
+            touch_begin(w, pawn, other, ps, actor_shape(w, other));
+    for (auto* other : gone)
+        if (still(other, true)) touch_end(w, pawn, other, ps, actor_shape(w, other));
 }
 
 bool resolves_pawn_zone(World& w, Object* pawn) {
@@ -3336,7 +3409,7 @@ bool destination_contact(World& w, Object* actor, Object* other, const ActorShap
         return true;
     };
     if (!possible()) {
-#ifndef __vita__
+#if ME_HOST_CHECKS
         static const bool check = std::getenv("ME_CHECK_TELEPORT");
         if (check && full()) throw VmError{"missing teleport candidate: " + other->path()};
 #endif
@@ -3375,7 +3448,7 @@ public:
         while (cursor < actors.size()) {
             if (indexed) {
                 const size_t slot = index == slots.size() ? actors.size() : slots[index++];
-#ifndef __vita__
+#if ME_HOST_CHECKS
                 static const bool check = std::getenv("ME_CHECK_TELEPORT");
                 if (check) {
                     for (; cursor < slot; ++cursor) {
@@ -3653,7 +3726,8 @@ void actor_refresh_destination_touches(World& world, Object* actor) {
             volume_begin(world, pawn, vol, normal);
             scan.after_event();
         } else {
-            if (blocks_source(actor, other, candidate.component)) continue;
+            if (blocks_source(actor, other, candidate.component) ||
+                (shape.valid() && !bodies_touch(world, shape, candidate))) continue;
             accepted.insert(other);
             if (std::find(old.begin(), old.end(), other) == old.end()) {
                 touch_begin(world, actor, other, shape, candidate);
@@ -4089,7 +4163,7 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
                 reject = clear(centre, radius);
         }
     }
-#ifndef __vita__
+#if ME_HOST_CHECKS
     static const bool check = std::getenv("ME_CHECK_SKEL") != nullptr;
     if (reject && !check) return;
 #else
@@ -4140,7 +4214,7 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
         }
     };
     const bool quick = set && measured && !skel_bodies_slow;
-#ifndef __vita__
+#if ME_HOST_CHECKS
     if (check) {
         struct Audit {
             unsigned long long rejected = 0, tested = 0, differences = 0;
@@ -4363,7 +4437,7 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
         for (const auto& gate : *gates) {
             if (!gate.enabled()) continue;
             if (moving_pawn && gate.place.pawn && !actor_scan_slow && gate.place.clear(gate.actor, start, end, wide)) {
-#ifndef __vita__
+#if ME_HOST_CHECKS
                 if (check_actor_scan()) {
                     CollisionHit h;
                     const ActorShape shape = actor_shape(w, gate.actor);
@@ -4471,7 +4545,7 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     auto far = [&](Object* other, const CylinderPlace& place) {
         if (!places || (!place.no_script && !(targets && place.no_target(other)) &&
                         ((limbs && place.pawn) || !place.clear(other, start, end, extent)))) return false;
-#ifndef __vita__
+#if ME_HOST_CHECKS
         if (check_actor_scan()) {
             CollisionHit h;
             audit_actor_scan(other, !trace_actor_candidate(w, other, self, only_blocking, script) ||

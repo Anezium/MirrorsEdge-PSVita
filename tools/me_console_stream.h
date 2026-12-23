@@ -28,8 +28,8 @@ class ConsoleStream {
     int since_ = 0;
     static constexpr int kGroup = 25;            // STEP of the figures
     static constexpr float kUncounted = 3000.f;  // microseconds
-    // The rule before the room of the running tick was known.
-    const bool fixed_ = std::getenv("ME_STREAM_FIXED") != nullptr;
+    // The rule of the game. With ME_STREAM_ELASTIC, the room of the running tick.
+    const bool fixed_ = std::getenv("ME_STREAM_ELASTIC") == nullptr;
 
 public:
     explicit ConsoleStream(const char* path) {

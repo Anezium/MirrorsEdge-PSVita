@@ -1,4 +1,5 @@
 #include "vita/probes.h"
+#include "core/engine_clock.h"
 #include "vita/memory_probe.h"
 #include <cstdlib>
 #include <psp2/kernel/processmgr.h>
@@ -7,7 +8,7 @@
 #include <psp2/sysmodule.h>
 
 namespace amr { namespace vita { namespace {
-uint64_t now_us() { return sceKernelGetProcessTimeWide(); }
+uint64_t now_us() { return amr::engine_clock_us(); }
 
 void memory_line(std::FILE* file, const char* name, char* base) {
     const auto t = memory_probe(base, now_us);

@@ -154,6 +154,8 @@ def main():
         config = qa.read(Path(plan["config"]))
         if config.get("guard"):
             subprocess.run(["bash", "-c", config["guard"]], check=True)
+        if args.action == "collect":
+            qa.wait_closed(lambda: install.Console(config), work, plan)
         with timed(args.action):
             console = install.Console(config)
             if args.action == "restore":

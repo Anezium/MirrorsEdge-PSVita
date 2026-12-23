@@ -75,6 +75,8 @@ struct Sp01VitaOptions {
     bool continue_to_next = false;
     // A preload hint only. resume_checkpoint still validates and restores the save.
     std::string audio_checkpoint;
+    // Where the mixer says which voices can be heard, for a record. It must outlive the session.
+    AudioHeardRing* heard = nullptr;
 };
 
 enum class Sp01RenderZone { Zone0, Zone2 };
@@ -430,6 +432,7 @@ public:
     // resolve them again. The const form checks a copy.
     bool commit_zone_swap(int zone, SceneBindingPlan& plan, std::string& error);
     bool commit_zone_swap(int zone, const SceneBindingPlan& plan, std::string& error);
+    std::string chapter_id() const { return chapter_ ? chapter_->id : "SP01a"; }
     bool chapter_transition_pending() const;
     // True from the first request to retire Pt1, before the blocking
     // package teardown. pending_zone_swap waits for all the Pt2 arrivals.

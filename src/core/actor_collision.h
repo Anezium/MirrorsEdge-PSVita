@@ -78,7 +78,8 @@ struct DeleteTouchBroadphase {
 //   Bounds:   the FBoxSphereBounds of a brush Model (TriggerVolume,
 //             PhysicsVolume); the actor transform makes it an oriented box.
 // The cylinder is treated as its axis-aligned box (radius, radius, half
-// height) by the narrow phase, the same approximation the pawn uses.
+// height) by the narrow phase, the same approximation the pawn uses, except
+// for the touch of two cylinders in Mirror's Edge (bodies_touch).
 struct ActorShape {
     enum class Kind : uint8_t { None, Cylinder, Box, Bounds };
     Kind kind = Kind::None;
@@ -107,6 +108,9 @@ bool actor_component_line_hit(World& world, Object* actor, Object* component,
                               const Vec3& start, const Vec3& end);
 // Axis-aligned overlap of two shapes (the narrow phase of the touch pass).
 bool shapes_overlap(const ActorShape& a, const ActorShape& b);
+// Whether two bodies touch. In Mirror's Edge two upright cylinders touch as
+// circles; every other pair is shapes_overlap.
+bool bodies_touch(World& world, const ActorShape& a, const ActorShape& b);
 const char* actor_shape_kind_name(ActorShape::Kind kind);
 
 // Forget runtime state without gameplay callbacks, unlinking reflected

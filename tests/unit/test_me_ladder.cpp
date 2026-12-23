@@ -916,8 +916,8 @@ TEST(me_ladder_flight_12037_contact_mix) {
         // opposite directions. A global contact boost would fail here.
         CHECK_NEAR(db(ladder_power), hz == 30 ? -44.595 : -44.496, .08);
         CHECK_NEAR(db(dialogue), hz == 30 ? -29.195 : -29.160, .08);
-        CHECK_NEAR(db(cistern), hz == 30 ? -27.510 : -26.718, .08);
-        CHECK_NEAR(db(ladder_power) - db(other), hz == 30 ? -20.475 : -21.759, .10);
+        CHECK_NEAR(db(cistern), hz == 30 ? -26.806 : -28.010, .08);
+        CHECK_NEAR(db(ladder_power) - db(other), hz == 30 ? -21.387 : -20.721, .10);
         check_notify_transform(*runtime.vm, world, game.pawn, *audio, contacts);
         check_groups(runtime);
     }

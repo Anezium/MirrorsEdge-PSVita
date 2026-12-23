@@ -23,6 +23,7 @@
 #include "npc_notifies.h"
 #include "npc_projectile.h"
 #include "clock_bomb.h"
+#include "host_checks.h"
 #include "weapon_contact.h"
 #include "projectile.h"
 #include "perf.h"
@@ -210,7 +211,7 @@ Property* World::prop(const char* name) {
     return it->second.prop;
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // ME_CHECK_NAMES=1: no typed access takes the short way, and each one compares its slot with the
 // Property.
 static const bool check_slots = std::getenv("ME_CHECK_NAMES") != nullptr;
@@ -1421,7 +1422,7 @@ uint16_t World::tick_class_roles(const Class* cls) {
 }
 
 bool awake_slow = std::getenv("ME_AWAKE_SLOW") != nullptr;
-#ifndef __vita__
+#if ME_HOST_CHECKS
 namespace {
 // ME_CHECK_AWAKE=1: each tick tests every sleeping actor in full, at its place in the order.
 struct AwakeCheck {
@@ -1486,7 +1487,7 @@ void World::rouse(Object* actor) {
             tick_awake_[i / 64] |= uint64_t(1) << (i % 64);
             break;
         }
-#ifndef __vita__
+#if ME_HOST_CHECKS
     ++awake_check.woken;
 #endif
 }
@@ -1550,7 +1551,7 @@ void World::refresh_tick_list() {
                     break;
                 }
         }
-#ifndef __vita__
+#if ME_HOST_CHECKS
         awake_check.moves += tick_moves_.size();
 #endif
         tick_moves_.clear();
@@ -1561,7 +1562,7 @@ void World::refresh_tick_list() {
     tick_dirty_ = false;
     tick_moves_.clear();
     tick_holes_ = 0;
-#ifndef __vita__
+#if ME_HOST_CHECKS
     ++awake_check.rebuilds;
 #endif
     if (!filter_static_) return;
@@ -1577,7 +1578,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     perf::TickAllocScope tick_allocations;
     perf::Zone tick_zone(perf::kTick);
     ++frame_;
-#ifndef __vita__
+#if ME_HOST_CHECKS
     script_profile::Tick script_tick(frame_);
 #endif
     const bool was_paused = ui_.runtime().gameplay_paused();
@@ -1596,7 +1597,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     {
         perf::RootZone<perf::RootStreaming> root;
         perf::Zone z(perf::kStreaming);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         script_profile::Origin profile_origin(script_profile::Phase::Streaming);
 #endif
         if (!streaming_instance() || !streaming_instance()->sliced()) streaming_tick(frame_);
@@ -1608,7 +1609,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     {
         perf::RootZone<perf::RootKismet> root;
         perf::Zone z(perf::kKismet);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         script_profile::Origin profile_origin(script_profile::Phase::Kismet);
 #endif
         {
@@ -1626,7 +1627,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         player_dispatched = true;
         perf::RootZone<perf::RootPlayer> root;
         perf::Zone z(perf::kPlayer);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         script_profile::Origin profile_origin(script_profile::Phase::Player);
 #endif
         local_player_->tick(dt);
@@ -1663,7 +1664,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         if (filter_static_ && !tick_dirty_) {
             const size_t from = i;
             i = next_awake(from);
-#ifndef __vita__
+#if ME_HOST_CHECKS
             if (awake_check.on) awake_check.slots(*this, tick_list_, from, i);
 #endif
             if (i == tick_list_.size()) break;
@@ -1713,7 +1714,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty) {
-#ifndef __vita__
+#if ME_HOST_CHECKS
                 script_profile::Origin profile_origin(script_profile::Phase::Tick, this, a);
 #endif
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
@@ -1767,7 +1768,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         try {
             perf::RootZone<perf::RootState> root(roles & (TickPawn | TickTdAI));
             perf::Zone z(perf::kState);
-#ifndef __vita__
+#if ME_HOST_CHECKS
             script_profile::Origin profile_origin(script_profile::Phase::State, this, a);
 #endif
             vm_.process_state(a, dt);
@@ -1844,7 +1845,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     {
         perf::RootZone<perf::RootAnimTree> root;
         perf::Zone z(perf::kAnimTree);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         script_profile::Origin profile_origin(script_profile::Phase::AnimTree);
 #endif
         animtree_world_tick(*this, dt);
@@ -1855,7 +1856,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     if (local_player_ && vm_.me_state) {
         perf::RootZone<perf::RootPlayer> root;
         perf::Zone z(perf::kPlayer);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         script_profile::Origin profile_origin(script_profile::Phase::Player);
 #endif
         local_player_->update_camera(dt);
@@ -1933,7 +1934,7 @@ void World::update_timers(Object* actor, float dt) {
             while (calls-- > 0) {
                 ParmBuf parms(fn->props_size);
                 try {
-#ifndef __vita__
+#if ME_HOST_CHECKS
                     script_profile::Origin profile_origin(script_profile::Phase::Timer, this, actor, rate);
 #endif
                     vm_.call(obj, fn, parms.data, true);

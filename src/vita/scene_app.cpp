@@ -1,4 +1,5 @@
 #include "vita/scene_app.h"
+#include "core/engine_clock.h"
 #ifdef ME_AUTO_PLAYER
 #include "automation/vita_route.h"
 #endif
@@ -51,7 +52,7 @@ constexpr float kPi = 3.14159265358979323846f;
 
 
 unsigned long long now_us() {
-    return static_cast<unsigned long long>(sceKernelGetProcessTimeWide());
+    return amr::engine_clock_us();
 }
 
 float axis(unsigned char value) {
@@ -529,15 +530,21 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
     perf::RootTick phases{};
     uint64_t swap_trigger = 0, banner_end = 0;
+    DeviceRecord::Shown device_frame;
     // Diagnostics stay off the critical path: both lanes write to a stable
     // slot of the probe, without a queue or logging.
     FrameProbe no_probe;
     FrameProbe& probe = live_me && options.frame_probe ? *options.frame_probe : no_probe;
     const uint64_t probe_first = probe.count();
+    DeviceRecord no_record;
+    DeviceRecord& record = live_me && options.device_record ? *options.device_record : no_record;
+    record.open_scene(options.me_sp01 ? options.me_sp01->chapter_id() : "SP00",
+                      options.me_sp01 ? options.me_sp01->story().active_checkpoint() : std::string());
     auto save_probe = [&](uint64_t end) {
         const auto checkpoint = options.me_sp01 ? options.me_sp01->story().active_checkpoint() : std::string();
         if (!probe.write(options.frame_probe_path, options.scene_path, checkpoint, end))
             log_line(log, "frame probe: cannot write %s", options.frame_probe_path.c_str());
+        if (log) record.write([&](const std::string& line) { log(line.c_str()); });
     };
     perf::RootTick previous_phases{};
     uint64_t tick_us = 0, sync_us = 0, skin_us = 0, draw_us = 0, join_us = 0;
@@ -933,6 +940,20 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     if (save_me_profile(hud->save_dir(), *prof, save_err)) hud->notify_saved(1200);
                 }
             }
+            const auto& fade = telemetry.fade;
+            const ScreenQuad quad{{fade.color[0], fade.color[1], fade.color[2], fade.amount}};
+            const auto* streaming = options.me_sp01 ? options.me_sp01->story().streaming.get() : nullptr;
+            if (record.on())
+                record.tick(&live_world, streaming ? &streaming->state() : nullptr,
+                            options.me_sp01 ? options.me_sp01->story().active_checkpoint() : std::string(),
+                            uint32_t(frames + 1), uint32_t(simulated / 1000), quad);
+            device_frame = record.shown(quad);
+            if (device_frame.record && options.me_sp01) {
+                PlayerCameraPOV view;
+                std::string none;
+                if (options.me_sp01->player_view(view, none))
+                    record.count_effects(device_frame, live_world, view, 960.f / 544);
+            }
             // Each checkpoint, and where a sound gap happens, at most every five seconds.
             const auto sound = audio_out_stats();
             if (log_audio || (sound.underruns != logged_underruns && joined >= next_gap_log)) {
@@ -1039,7 +1060,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // The wait for the renderer is not work of this thread.
             if (stream_end) frame_room.sample(unsigned(staged - stream_end - joined_for));
             stream_end = 0;
-            render_owner.submit([cost, last_cost, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
+            render_owner.submit([cost, last_cost, device_frame, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, &sp01_skin_rows, &copy_rows,
                                  copy = options.skin_copy, serial_list = options.serial_list, camera, frames] {
@@ -1087,6 +1108,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (last_cost) gpu_cost(renderer, *last_cost);
                 if (!hud_stream.flush()) throw std::runtime_error("ME HUD update failed");
                 const auto draw_start = now_us();
+                renderer.set_device_frame(device_frame);
                 renderer.draw_frame(camera, nullptr);
                 const auto submitted_at = now_us();
                 draw_us += submitted_at - draw_start;

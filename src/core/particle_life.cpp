@@ -1,4 +1,5 @@
 #include "animtree.h"
+#include "host_checks.h"
 #include "particle_life.h"
 #include "particle_order.h"
 
@@ -332,11 +333,7 @@ struct ParticleLife::TickCache {
     Row properties[3];
 };
 
-#ifdef __vita__
-bool particle_order_slow = false;
-#else
 bool particle_order_slow = std::getenv("ME_PARTICLE_ORDER_SLOW") != nullptr;
-#endif
 
 ParticleLife::ParticleLife(World& world, Vm& vm, ParticleLifeConfig config)
     : world_(world), vm_(vm), config_(config), programs_(std::make_unique<Programs>()),
@@ -1178,7 +1175,7 @@ void ParticleLife::ensure_tick_order() {
         order.refresh(world_.actors(), world_.actor_list_revision(), uint32_t(records_.size()), owner_of, rebuild);
     };
     refresh(tick_cache_->order, particle_order_slow);
-#ifndef __vita__
+#if ME_HOST_CHECKS
     // ME_CHECK_PARTICLE_ORDER=1: the same groups as the whole actor list gives.
     static struct Audit {
         bool on = std::getenv("ME_CHECK_PARTICLE_ORDER") != nullptr;

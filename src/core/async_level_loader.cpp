@@ -1,4 +1,5 @@
 #include "core/native_thread.h"
+#include "engine_clock.h"
 #include "core/thread_layout.h"
 #include "async_level_loader.h"
 #include "cache_hash.h"
@@ -28,8 +29,7 @@ namespace amr {
 namespace {
 uint64_t clock_us() {
     // Do not touch perf::now_calls, which belongs to the game owner.
-    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+    return engine_clock_us();
 }
 uint32_t word(const uint8_t* p) {
     return uint32_t(p[0])|uint32_t(p[1])<<8|uint32_t(p[2])<<16|uint32_t(p[3])<<24;

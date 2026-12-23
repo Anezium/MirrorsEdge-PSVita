@@ -1,6 +1,7 @@
 #pragma once
 #ifdef __vita__
 #include <cstdlib>
+#include <psp2/kernel/threadmgr.h>
 #include <pthread.h>
 #include <vitasdk/utils.h>
 
@@ -8,6 +9,17 @@
 // from the public header. pte_osInit returns PTE_OS_OK (0) on success.
 extern "C" int pte_osInit(void);
 extern "C" int pte_thread_detach_np(void);
+
+namespace amr {
+// For a wait of a fraction of a millisecond. A yield alone would not let a thread of lower priority run.
+inline void short_wait() { sceKernelDelayThread(20); }
+}
+#else
+#include <thread>
+
+namespace amr {
+inline void short_wait() { std::this_thread::yield(); }
+}
 #endif
 
 namespace amr {

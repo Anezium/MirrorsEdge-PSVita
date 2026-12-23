@@ -3,6 +3,7 @@
 // Every operation here does what the tokens it stands for do in vm.cpp, in the
 // same order: the same reads, writes, last lvalue, step count and messages.
 #include "vm_decoded.h"
+#include "host_checks.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -875,7 +876,7 @@ void Vm::call_any(Frame& caller, Object* self, Function* fn, uint8_t* result) {
 template <int W>
 void Vm::call_decoded(Frame& caller, Object* self, Function* fn, DecodedScript& script, uint8_t* result) {
     ++stats_.calls;
-#ifndef __vita__
+#if ME_HOST_CHECKS
     script_profile::Invocation profile_call(fn, self, caller.node);
 #endif
     // Locals and the list of out parameters come from the script stack.

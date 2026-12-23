@@ -180,6 +180,16 @@ TEST(scene_tables_show_the_same_for_a_zone_and_for_its_levels) {
         whole.publish(zone, names, slots);
         streamed.publish(scene, scene.textures, places);
         compare();  // a new scene starts with the authored looks
+#ifdef AMR_TEST_SWITCHES
+        // The fault that this file is for: a zone whose looks nobody filled. No draw has a material.
+        streamed.lose_looks();
+        SceneMaterialAudit bad;
+        for (const auto& d : draws) {
+            const auto picture = streamed.picture(d);
+            bad.draw(picture.material, picture.base, d.material_index);
+        }
+        CHECK_EQ(bad.no_material, uint64_t(draws.size()));
+#endif
     }
 }
 

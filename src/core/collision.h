@@ -14,6 +14,7 @@
 // must be resident, so load the level packages with Package::Mode::kWhole.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -288,6 +289,16 @@ public:
     bool point_check(const Vec3& location, const Vec3& extent,
                      CollisionHit* out = nullptr, bool complex = false,
                      const CollisionActorFilter* filter = nullptr) const;
+
+    // The hulls and brushes that stop this query and whose instance meets the box lo..hi, in world space. For checks: a
+    // mover has the place that the last sweep gave it.
+    struct WorldHull {
+        const Object* actor;
+        const Object* component;
+        std::vector<std::array<Vec3, 3>> triangles;
+    };
+    void each_hull(const Vec3& lo, const Vec3& hi, const LineTraceQuery* query,
+                   const std::function<void(const WorldHull&)>& visit) const;
 
     // Synthetic geometry for tests and tools. finalize() must be called after
     // the last add_* and before a query; build() calls it itself.

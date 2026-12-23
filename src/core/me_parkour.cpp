@@ -1,4 +1,5 @@
 #include "me_parkour.h"
+#include "host_checks.h"
 #include "perf.h"
 #include "me_sp01.h"
 
@@ -29,11 +30,7 @@
 #include "ue_math.h"
 
 namespace amr {
-#ifdef __vita__
-bool ledge_order_slow = false;
-#else
 bool ledge_order_slow = std::getenv("ME_LEDGE_ORDER_SLOW") != nullptr;
-#endif
 static void advance_traversal(World& w, Object* pawn, float dt);
 
 float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint) {
@@ -630,7 +627,7 @@ void is_overlapping(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
     const uint32_t hit = self != other && w.is_live(self) && w.is_live(other) &&
-                         shapes_overlap(actor_shape(w, self), actor_shape(w, other));
+                         bodies_touch(w, actor_shape(w, self), actor_shape(w, other));
     if (result) std::memcpy(result, &hit, sizeof hit);
 }
 
@@ -1259,7 +1256,7 @@ int32_t ledge_answer(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, 
 
 int32_t query_ledge(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, bool ex, Lip& lip,
                     uint64_t batch = 0) {
-#ifndef __vita__
+#if ME_HOST_CHECKS
     static const bool check = std::getenv("ME_CHECK_LEDGE") != nullptr;
     if (check && ex) {
         struct Audit {

@@ -50,8 +50,10 @@
 #include "package.h"
 #include "props.h"
 #include "stream.h"
+#include "test_switch.h"
 #include "ue_math.h"
 #include "detmath.h"
+#include "host_checks.h"
 
 namespace amr {
 #ifdef __vita__
@@ -1115,9 +1117,7 @@ struct CollisionGeometry::MoverRow {
                  ((word & rest->mask) ^ rest->saved_flags));
     }
 };
-#if defined(__vita__)
 static_assert(sizeof(alc3::Box) == 24);
-#endif
 
 // Stationary pawns repeat identical probes on a small set of placements.
 // Cache only the immutable mesh traversal, after all live group filters.
@@ -2385,7 +2385,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
     const auto* actor_data = owner ? owner->props : nullptr;
     const auto* local_data = mover.component->props;
     const bool fast = mover.unmoved();
-#ifndef __vita__
+#if ME_HOST_CHECKS
     static const bool check = std::getenv("ME_CHECK_POSE") != nullptr;
     if (fast && !check) return mover.placed;
 #else
@@ -2425,7 +2425,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
              (same(c, mover.translation, old.translation) &&
               same(c, mover.component_rotation, old.component_rotation) &&
               same(c, mover.uniform_scale, old.uniform_scale) && absolute_flags() == old.absolute));
-#ifndef __vita__
+#if ME_HOST_CHECKS
         if (check && !pose_slow && mover.blocks.ready) {
             struct Audit {
                 unsigned long long probes = 0, hits = 0, differences = 0;
@@ -2570,7 +2570,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         if (solid.in != &in || ordinal < solid.first || ordinal >= solid.end) {
             const auto& mesh = view.meshes[in.mesh()];
             SolidHull hull;
-            const bool found = hull.find(view.triangles + mesh.triangle, mesh.triangles, source, ordinal);
+            bool found = hull.find(view.triangles + mesh.triangle, mesh.triangles, source, ordinal);
+#ifdef AMR_TEST_SWITCHES
+            if (test_switch::exit_per_triangle && found) {
+                hull.faces = {hull.faces[ordinal - hull.first]};
+                hull.first = ordinal;
+                hull.end = ordinal + 1;
+            }
+#endif
             solid = {&in, found ? hull.first : ordinal, found ? hull.end : ordinal + 1,
                      found && leaves_hull(hull, in, view.vertices + mesh.vertex, start, motion, extent)};
         }
@@ -2875,7 +2882,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             ~Guard() { busy = old; }
         } guard{window.busy, window.busy};
         window.busy = true;
-#ifndef __vita__
+#if ME_HOST_CHECKS
         static const bool check = std::getenv("ME_CHECK_MOVERS") != nullptr;
         if (check && same_batch) {
             struct Audit {
@@ -2920,7 +2927,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             return bounded && ((b.hi.x < lo.x) | (b.lo.x > hi.x) | (b.hi.y < lo.y) | (b.lo.y > hi.y) |
                                (b.hi.z < lo.z) | (b.lo.z > hi.z));
         };
-#ifndef __vita__
+#if ME_HOST_CHECKS
         static const bool check_pose = std::getenv("ME_CHECK_POSE") != nullptr;
 #else
         constexpr bool check_pose = false;
@@ -3145,6 +3152,47 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
     }
     return point_node(node_index + 1, center, extent, out, complex, filter) ||
            point_node(node.start, center, extent, out, complex, filter);
+}
+
+void CollisionGeometry::each_hull(const Vec3& lo, const Vec3& hi, const LineTraceQuery* query,
+                                  const std::function<void(const WorldHull&)>& visit) const {
+    if (!instanced_) return;
+    const auto& view = *instanced_;
+    const auto meets = [&](const alc3::Box& b) {
+        return b.lo.x < hi.x && b.hi.x > lo.x && b.lo.y < hi.y && b.hi.y > lo.y && b.lo.z < hi.z && b.hi.z > lo.z;
+    };
+    const auto instance = [&](const alc3::Instance& in) {
+        if (!meets(in.box)) return;
+        const auto& mesh = view.meshes[in.mesh()];
+        for (const auto source : {CollisionSource::Convex, CollisionSource::Brush}) {
+            const auto id = in.groups[uint8_t(source)];
+            if (id == alc3::kNoGroup) continue;
+            const auto& group = level_groups_[id];
+            if (!trace_group_enabled(group, 2, nullptr, query)) continue;
+            WorldHull out{group.actor, group.component, {}};
+            // find() leaves the next hull in place when a triangle of something else lies before it.
+            for (SolidHull hull;; ) {
+                const uint32_t at = hull.end;
+                hull.end = 0;
+                hull.find(view.triangles + mesh.triangle, mesh.triangles, uint8_t(source), at);
+                if (hull.end <= at) break;
+                out.triangles.clear();
+                for (const auto& f : hull.faces) {
+                    const auto corner = [&](int k) { return in.world(view.vertices[mesh.vertex + f[k]]); };
+                    out.triangles.push_back({corner(0), corner(1), corner(2)});
+                }
+                visit(out);
+            }
+        }
+    };
+    if (view.instance_count)
+        visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, meets, [&](uint32_t first, uint32_t count) {
+            for (uint32_t i = first; i < first + count; ++i)
+                if (instanced_mover_mask_.empty() || !instanced_mover_mask_[view.order[i]]) instance(view.instances[view.order[i]]);
+            return false;
+        });
+    for (const auto& mover : instanced_movers_)
+        if (mover.valid && mover.shared_collision.read(mover.actor, true)) instance(mover.placed);
 }
 
 CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
