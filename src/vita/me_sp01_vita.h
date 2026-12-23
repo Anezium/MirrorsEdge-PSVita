@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/drawn_poses.h"
 #include "core/me_post.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
@@ -299,6 +300,7 @@ private:
     bool full_meshes_ = false;
     bool load_levels(size_t row, const std::string& detailed, std::string& error);
     int level_mesh(int mesh, int level) const { return level ? levels_[size_t(mesh)].first + level - 1 : mesh; }
+    bool bind_level(World& w, Level& level, Object* component, int mesh) const;
     void measure(World& w, Level& level, Object* component, int mesh, const std::vector<BoneXform>& pose,
                  const Mat4& placement) const;
     bool choose_level(Level& level, int mesh) const;
@@ -360,6 +362,7 @@ private:
     bool first_person_visible_ = false;
     std::vector<BoneXform> next_pose_;
     std::vector<BoneXform> pose_;
+    DrawnPoses drawn_;  // writes to pose_ and to the poses of npc_runtime_
     Mat4 placement_;
     std::vector<Mat4> palette_;
     std::vector<float> normals_;

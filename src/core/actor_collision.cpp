@@ -41,19 +41,11 @@
 #include "detmath.h"
 
 namespace amr {
-#ifdef __vita__
-bool me_skel_slow = false;
-bool skel_ray_slow = false;
-bool skel_bots_only = false;
-bool skel_bodies_slow = false;
-bool skel_ball_slow = false;
-#else
 bool me_skel_slow = std::getenv("ME_SKEL_SLOW") != nullptr;
 bool skel_ray_slow = std::getenv("ME_SKEL_RAY_SLOW") != nullptr;
 bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
 bool skel_bodies_slow = std::getenv("ME_SKEL_BODIES_SLOW") != nullptr;
 bool skel_ball_slow = std::getenv("ME_SKEL_BALL_SLOW") != nullptr;
-#endif
 
 const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {
     if (!model || !model->package || model->export_index < 0) return nullptr;

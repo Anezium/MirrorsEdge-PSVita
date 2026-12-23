@@ -37,11 +37,7 @@
 #include "detmath.h"
 
 namespace amr {
-#ifdef __vita__
-bool base_list_slow = false;
-#else
 bool base_list_slow = std::getenv("ME_BASE_LIST_SLOW") != nullptr;
-#endif
 namespace {
 #ifndef __vita__
 // ME_CHECK_BASE_LIST=1: each reader also builds the index from all the actors and compares, order included.

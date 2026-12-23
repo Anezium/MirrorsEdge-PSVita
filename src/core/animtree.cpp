@@ -1353,6 +1353,7 @@ Object* node_object(const AnimTreeRuntime::Impl* im, int index) {
 }
 
 void resize_node_tables(AnimTreeRuntime::Impl* im) {
+    PlanReader::settle_all();
     const size_t count = im->nodes.size();
     im->node_indices.clear();
     im->node_indices.reserve(count * 2 + 1);
@@ -1449,6 +1450,7 @@ AnimTreeRuntime::AnimTreeRuntime(World& world, Object* component) : impl_(new Im
 }
 
 AnimTreeRuntime::~AnimTreeRuntime() {
+    PlanReader::settle_all();
     // Cooked nodes outlive this runtime and can be reused by another world.
     // Instance nodes are owned by the VM with the rest of the component tree.
     for (auto* node : impl_->cooked_bound_nodes)
@@ -5642,6 +5644,26 @@ bool AnimTreeRuntime::live_render_bones(std::vector<BoneXform>* out, bool in_pla
     return compose_component_bones(impl_, out, in_place);
 }
 
+const PosePlan* AnimTreeRuntime::drawn_plan(bool live) {
+    if (live ? !impl_->init_ok : !init_runtime(impl_)) return nullptr;
+    if (!live) take_pose(impl_);
+    return impl_->planned ? &impl_->plan : nullptr;
+}
+
+bool AnimTreeRuntime::some_component_bones(const BoneSet& bones, std::vector<BoneXform>* out) {
+    const auto& mesh = impl_->mesh_entry->mesh;
+    BoneSet all;
+    bones.each([&](size_t b) { add_chain(mesh, b, all); });
+    const auto* local = local_bones(impl_, all);
+    if (!local) return false;
+    out->resize(mesh.bones.size());
+    all.each([&](size_t b) {
+        const int parent = mesh.bones[b].parent;
+        (*out)[b] = parent >= 0 && size_t(parent) < b ? xform_mul((*out)[size_t(parent)], local[b]) : local[b];
+    });
+    return true;
+}
+
 bool AnimTreeRuntime::component_bones(std::vector<BoneXform>* out) {
     if (!init_runtime(impl_)) return false;
     if (impl_->pose_pending) build_pose(impl_);
@@ -6911,6 +6933,7 @@ void animtree_release_world(World& world) {
 }
 
 void animtree_remove_level(World& world, const ObjectSet& removed) {
+    PlanReader::settle_all();
     // Drop trees whose topology or mesh is leaving the world. A sequence
     // lookup can be invalidated separately without resetting live slot blends.
     for (auto it = world.animtree_runtimes_.begin(); it != world.animtree_runtimes_.end();) {
@@ -6957,6 +6980,7 @@ namespace {
 void drop_cache(Linker& lk) {
     for (World* world : live_worlds())
         if (&world->linker() == &lk) animtree_release_world(*world);
+    PlanReader::settle_all();
     lk.animation_cache().reset();
 }
 }  // namespace

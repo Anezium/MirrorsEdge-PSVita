@@ -1,7 +1,10 @@
 // The plan of a pose gives the same bytes for a few bones as for all of them.
 #include <cstring>
+#include <thread>
 
 #include "core/animtree.h"
+#include "core/detmath.h"
+#include "core/drawn_poses.h"
 #include "core/pose_plan.h"
 #include "test.h"
 
@@ -178,4 +181,57 @@ TEST(pose_plan_turns_one_bone_in_the_order_of_the_controls) {
     CHECK(!std::memcmp(&alone[2], &out[2], sizeof out[2]));
     rig.plan.clear();
     CHECK(rig.plan.turns.empty());
+}
+
+// The poses of a picture, taken by the render job and by a game thread that needs them done.
+TEST(drawn_poses_are_the_same_on_whichever_thread) {
+    Rig rig;
+    PoseWork work;
+    std::vector<BoneXform> local(kBones), pose;
+    const auto now = [&] {
+        evaluate_pose(rig.plan, BoneSet::first(kBones), work, local.data());
+        compose_pose(rig.mesh, local, pose);
+        return pose;
+    };
+    DrawnPoses drawn;
+    constexpr size_t kCast = 5;
+    for (int picture = 0; picture < 200; ++picture) {
+        std::vector<BoneXform> out[kCast], want[kCast];
+        const size_t cast = size_t(picture) % (kCast + 1);
+        for (size_t i = 0; i < cast; ++i) {
+            rig.plan.clips[0].time = float(picture * 7 + int(i)) * .003f;
+            want[i] = now();
+            drawn.add(rig.plan, out[i]);
+            CHECK_EQ(out[i].size(), size_t(kBones));
+        }
+        std::thread render([&] {
+            detmath::configure_fp();
+            drawn.finish();
+        });
+        rig.plan.clips[0].time = 0.f;  // the tree goes on
+        if (picture % 3) PlanReader::settle_all();
+        if (picture % 3 == 1)
+            for (size_t i = 0; i < cast; ++i) CHECK(!std::memcmp(out[i].data(), want[i].data(), kBones * sizeof(BoneXform)));
+        render.join();
+        for (size_t i = 0; i < cast; ++i) CHECK(!std::memcmp(out[i].data(), want[i].data(), kBones * sizeof(BoneXform)));
+    }
+}
+
+TEST(drawn_poses_never_wait_for_a_render_job) {
+    Rig rig;
+    std::vector<BoneXform> out;
+    {
+        DrawnPoses drawn;
+        drawn.add(rig.plan, out);
+        const PosePlan before = rig.plan;
+        rig.plan.clear();
+        drawn.settle();
+        rig.plan = before;
+    }
+    PoseWork work;
+    std::vector<BoneXform> local(kBones), want;
+    evaluate_pose(rig.plan, BoneSet::first(kBones), work, local.data());
+    compose_pose(rig.mesh, local, want);
+    CHECK(!std::memcmp(out.data(), want.data(), kBones * sizeof(BoneXform)));
+    PlanReader::settle_all();  // the reader is gone
 }
