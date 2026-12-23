@@ -3,7 +3,7 @@ title: Read the frame and the bones of a mesh without decoding it
 kind: perf
 scope: engine
 status: host-proven
-commits: [0b9fa631]
+commits: [0b9fa631, dea8a0ab]
 files: [src/core/package.cpp, src/core/package.h, src/core/anim.cpp, src/core/anim.h, src/core/skelmesh.cpp, src/core/skelmesh.h, src/core/animtree.cpp, src/core/animtree.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
@@ -17,7 +17,9 @@ To place an aircraft the renderer needs two fields of its mesh, the import origi
 
 ## Change
 
-`Package::peek_native_export` gives the first bytes of a kept export and leaves the export as it is. A zstd stream decodes only the blocks that it needs. `peek_skeletal_bind_pose` reads the frame, the bones and the materials from the first 16 KB with the same parser as before. If they do not fit there, or the bytes are gone, the mesh is decoded as before.
+`Package::peek_native_export` gives the first bytes of a kept export and leaves the export as it is. A zstd stream decodes only the blocks that it needs. `load_skeletal_bind_pose` reads the frame, the bones and the materials from the first 16 KB with the same parser as before, and from the whole export if they do not fit there. Neither read uses up the bytes. If they are gone, the mesh is asked from the shared cache as before.
+
+Matinee uses the same function. Until dea8a0ab its question used up the bytes of a mesh of a closed package, and those of a mesh below 16 KB of any package, so a tree could not decode that mesh afterwards.
 
 `mesh_frame_slow.flag` (host: `ME_MESH_FRAME_SLOW`) brings the decode back. The log prints `ME mesh_frame_slow=`.
 
@@ -27,7 +29,7 @@ The parser and the bytes are the same, it only stops earlier. The kept bytes sta
 
 ## Proof
 
-- `me_skel_pc_sp00` (needs `D`, the data root): 22 retail meshes of closed packages give the same frame, bones, parents and bind pose as the decoded mesh, bit for bit. The question decodes nothing, the kept bytes stay, and the whole mesh can still be read after it. It fails with `ME_MESH_FRAME_SLOW=1`. It also found that a mesh below 16 KB was still used up by the read.
+- `me_skel_pc_sp00` (needs `D`, the data root): 22 retail meshes of closed packages give the same frame, bones, parents and bind pose as the decoded mesh, bit for bit. The question decodes nothing, the kept bytes stay, and the whole mesh can still be read after it. It fails with `ME_MESH_FRAME_SLOW=1`. It then asks for the bones as Matinee does, before and after the package closes, and reads the whole mesh. This fails without dea8a0ab.
 - `package_retained_native_export_survives_release_and_is_consumed`: the first byte, 100 bytes and all of an export, too many bytes, an export that was not kept.
 - Flight seeds 1 to 3 and the deaths route: same ticks, same skinned vertices, same flight and drawn place of every helicopter with the flag on and off.
 
@@ -42,8 +44,10 @@ Host: MEASURED, Flight seed 1, two runs each way, instructions of the part of th
 
 The decode does not come back on another tick.
 
-Vita: not measured. COMPUTED: 16 M less is 86 ms at the mean rate of a tick (5.4 ms per million).
+Vita: not measured. COMPUTED: at most 86 ms less on each of the two frames (16 M at 5.4 ms per million). This is an upper estimate. A decode takes many new pages of memory, and the counter of the Mac includes the work of its kernel, about 7,800 instructions per page.
 
 ## Limits and reuse
 
-`load_skeletal_bind_pose`, which Matinee uses, still uses up the kept bytes when the package is closed. By reading, a mesh that Matinee asks for that way could not be decoded afterwards. Not seen in a run.
+Who uses up kept bytes, MEASURED with a probe in `read_native_export` on Flight seed 1 and the deaths route: `decode_sequence` (231 and 139 clips) and `ensure_mesh` (12 and 5 meshes). Both keep what they decode in the shared cache. No question found its bytes gone.
+
+The other order is still open, by reading: a tree decodes a mesh of a closed package, then Matinee asks for its bones. The bytes are gone then, and the error list says so. It did not happen in these runs.
