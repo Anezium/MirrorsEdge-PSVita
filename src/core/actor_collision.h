@@ -37,6 +37,8 @@ extern bool skel_bots_only;
 extern bool skel_bodies_slow;
 // A/B control: build the whole pose before asking how far its bodies go.
 extern bool skel_ball_slow;
+// A/B control: filter every actor of a scan before looking at its place.
+extern bool actor_scan_slow;
 
 inline bool teleport_full = false;  // Boot experiment for destination scans.
 

@@ -46,6 +46,7 @@ bool skel_ray_slow = std::getenv("ME_SKEL_RAY_SLOW") != nullptr;
 bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
 bool skel_bodies_slow = std::getenv("ME_SKEL_BODIES_SLOW") != nullptr;
 bool skel_ball_slow = std::getenv("ME_SKEL_BALL_SLOW") != nullptr;
+bool actor_scan_slow = std::getenv("ME_ACTOR_SCAN_SLOW") != nullptr;
 
 const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {
     if (!model || !model->package || model->export_index < 0) return nullptr;
@@ -1229,6 +1230,106 @@ private:
 // only the actors whose words changed, so any writer (script, natives holding
 // out pointers, Kismet, Matinee, C++) is seen at the next query. Volumes use
 // the static shape cache the full scan uses and need no comparison.
+// What a scan can tell about an actor before the full filters, on the live bytes.
+// clear() is the first test of sweep_cylinder_component. The class of the component is compared, so a component replaced by a
+// raw write is measured as itself or not at all.
+struct CylinderPlace {
+    const Class* cylinder = nullptr;
+    uint16_t location = 0, component = 0, radius = 0, height = 0;
+    bool pawn = false;
+    bool no_script = false;  // a BlockingVolume, which the level holds
+    // The flags that can make a projectile target of an actor who is not a pawn:
+    // bWorldGeometry, bProjTarget and bBlockActors, in at most two words.
+    bool flagged = false;
+    uint16_t flag_at[2]{};
+    uint32_t flag_mask[2]{};
+
+    // Without any of them trace_actor_candidate drops him.
+    bool no_target(const Object* actor) const {
+        if (!flagged || !actor->props) return false;
+        uint32_t a, b;
+        std::memcpy(&a, actor->props + flag_at[0], 4);
+        std::memcpy(&b, actor->props + flag_at[1], 4);
+        return !((a & flag_mask[0]) | (b & flag_mask[1]));
+    }
+
+    static CylinderPlace of(const CollisionClass& cls, const Object* component) {
+        CylinderPlace out;
+        out.no_script = cls.types[BlockingVolume];
+        out.flagged = !cls.types[Pawn] && !cls.types[DynamicBlockingVolume];
+        int words = 0;
+        for (const FieldId id : {WorldGeometry, ProjTarget, BlockActors}) {
+            const auto* p = cls.fields[id];
+            if (!p || p->pk != PropKind::Bool) continue;
+            int w = 0;
+            while (w < words && out.flag_at[w] != p->offset) ++w;
+            if (w == 2 || p->offset < 0 || p->offset > UINT16_MAX) { out.flagged = false; break; }
+            if (w == words) {
+                out.flag_at[w] = uint16_t(p->offset);
+                if (++words == 1) out.flag_at[1] = out.flag_at[0];
+            }
+            out.flag_mask[w] |= p->bool_mask;
+        }
+        if (!words) out.flagged = false;
+        if (!component || !component->cls) return out;
+        const auto& comp = collision_class(component->cls);
+        const auto* at = cls.fields[Location];
+        const auto* slot = cls.fields[CollisionComponent];
+        const auto* r = comp.fields[CollisionRadius];
+        const auto* h = comp.fields[CollisionHeight];
+        const auto fits = [](const Property* p) { return p && p->offset >= 0 && p->offset <= UINT16_MAX; };
+        if (!comp.types[CylinderComp] || !fits(at) || !fits(slot) || !fits(r) || !fits(h) ||
+            at->pk != PropKind::Struct || at->size() < 12 || r->pk != PropKind::Float || h->pk != PropKind::Float)
+            return out;
+        out.cylinder = component->cls;
+        out.location = uint16_t(at->offset);
+        out.component = uint16_t(slot->offset);
+        out.radius = uint16_t(r->offset);
+        out.height = uint16_t(h->offset);
+        out.pawn = cls.types[Pawn];
+        return out;
+    }
+
+    bool clear(const Object* actor, const Vec3& start, const Vec3& end, const Vec3& extent) const {
+        if (!cylinder || !actor->props) return false;
+        const Object* comp;
+        std::memcpy(&comp, actor->props + component, sizeof comp);
+        if (!comp || comp->cls != cylinder || !comp->props) return false;
+        float r, h;
+        std::memcpy(&r, comp->props + radius, 4);
+        std::memcpy(&h, comp->props + height, 4);
+        if (!(r > 0.01f && h > 0.01f)) return false;
+        Vec3 at;
+        std::memcpy(&at, actor->props + location, 12);
+        const auto outside = [](float a, float b, float center, float limit) {
+            return (a < center - limit && b < center - limit) || (a > center + limit && b > center + limit);
+        };
+        return outside(start.x, end.x, at.x, r + extent.x) || outside(start.y, end.y, at.y, r + extent.y) ||
+               outside(start.z, end.z, at.z, h + extent.z);
+    }
+};
+
+#ifndef __vita__
+// Repeats in full what the place alone has rejected.
+bool check_actor_scan() {
+    static const bool on = std::getenv("ME_CHECK_ACTOR_SCAN") != nullptr;
+    return on;
+}
+void audit_actor_scan(const Object* actor, bool same) {
+    struct Audit {
+        unsigned long long rejected = 0, differences = 0;
+        ~Audit() {
+            std::fprintf(stderr, "ME_CHECK_ACTOR_SCAN rejected=%llu differences=%llu\n", rejected, differences);
+        }
+    };
+    static Audit audit;
+    ++audit.rejected;
+    if (same) return;
+    ++audit.differences;
+    throw std::logic_error("actor scan skipped a hit: " + actor->path());
+}
+#endif
+
 class TouchBroadphase {
 public:
     explicit TouchBroadphase(TouchBroadphaseMode mode) : mode(mode) {}
@@ -1241,6 +1342,7 @@ public:
         Object* actor;
         int32_t offset;
         uint32_t mask;
+        CylinderPlace place;
 
         bool enabled() const { return actor->props && (load(actor->props + offset) & mask) != 0; }
     };
@@ -1249,6 +1351,13 @@ public:
         if (!index || w.linker().profile() != GameProfile::MirrorsEdge) return nullptr;
         index->motion_candidates(w, sweep);
         return sweep ? &index->sweep_gates_ : &index->block_gates_;
+    }
+    // One place for each entry of motion_candidates(w, false), in its order.
+    static const std::vector<CylinderPlace>* places(World& w) {
+        auto* index = w.touch_broadphase_.get();
+        if (!index || w.linker().profile() != GameProfile::MirrorsEdge) return nullptr;
+        index->motion_candidates(w, false);
+        return &index->places_;
     }
 
     const std::vector<Object*>& motion_candidates(World& w, bool pawn_sweep) {
@@ -1263,7 +1372,9 @@ public:
         sweep_.clear();
         block_gates_.clear();
         sweep_gates_.clear();
+        places_.clear();
         for (auto* actor : w.actors()) {
+            CylinderPlace place;
             if (actor && actor->cls && actor->props) {
                 const auto& cls = collision_class(actor->cls);
                 auto* flag = cls.fields[CollideActors];
@@ -1274,16 +1385,18 @@ public:
                 if (class_contains(component, StaticMesh)) continue;
                 const auto* block = cls.fields[BlockActors];
                 const bool can_block = block && block->pk == PropKind::Bool;
+                place = CylinderPlace::of(cls, component);
                 if (!cls.types[BlockingVolume] && can_block)
-                    block_gates_.push_back({actor, block->offset, block->bool_mask});
+                    block_gates_.push_back({actor, block->offset, block->bool_mask, place});
                 if (!bool_prop(actor, cls.fields[WorldGeometry]) && !class_contains(component, BrushComp) &&
                     !is_volume(actor)) {
                     sweep_.push_back(actor);
                     if (can_block)
-                        sweep_gates_.push_back({actor, block->offset, block->bool_mask});
+                        sweep_gates_.push_back({actor, block->offset, block->bool_mask, place});
                 }
             }
             motion_.push_back(actor);
+            places_.push_back(place);
         }
         motion_revision_ = w.actor_list_revision();
         motion_epoch_ = g_touch_epoch;
@@ -1569,6 +1682,7 @@ private:
     uint64_t motion_write_epoch_ = 0;
     std::vector<Object*> motion_, sweep_;
     std::vector<BlockGate> block_gates_, sweep_gates_;
+    std::vector<CylinderPlace> places_;
     static constexpr int kMaxWords = 10 + 4 * kPointerWords;
 
     struct Entry {
@@ -3948,8 +4062,24 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
         found = true;
     };
     if (const auto* gates = TouchBroadphase::blockers(w, true)) {
-        for (const auto& gate : *gates)
-            if (gate.enabled()) consider(gate.actor);
+        // Only a pawn against the cylinder of a pawn takes the cylinder sweep.
+        const float width = td ? radius : (retail_extent ? r : radius) * 1.001f;
+        const Vec3 wide{width, width, half_height};
+        for (const auto& gate : *gates) {
+            if (!gate.enabled()) continue;
+            if (moving_pawn && gate.place.pawn && !actor_scan_slow && gate.place.clear(gate.actor, start, end, wide)) {
+#ifndef __vita__
+                if (check_actor_scan()) {
+                    CollisionHit h;
+                    const ActorShape shape = actor_shape(w, gate.actor);
+                    audit_actor_scan(gate.actor, shape.kind == ActorShape::Kind::Cylinder &&
+                                                     !sweep_cylinder_component(shape, start, end, wide, &h));
+                }
+#endif
+                continue;
+            }
+            consider(gate.actor);
+        }
     } else {
         for (Object* other : w.motion_candidates(true)) consider(other);
     }
@@ -4036,10 +4166,33 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         // inside the first few hundred actors.
         return h.time == 0.f;
     };
-    const auto* gates = only_blocking && script ? TouchBroadphase::blockers(w, false) : nullptr;
-    if (gates) {
+    // Leave out at once an actor who cannot be a target. The limbs of a pawn
+    // reach out of its cylinder, and a ray at projectile targets tests them.
+    // Every other cylinder far from the line is a miss whatever the filters say.
+    const bool places = script && !actor_scan_slow && w.linker().profile() == GameProfile::MirrorsEdge;
+    const bool limbs = script && script->targets == ActorTraceTargets::Projectile &&
+                       extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
+    const bool targets = script && script->targets == ActorTraceTargets::Projectile && !script->physics_volumes;
+    auto far = [&](Object* other, const CylinderPlace& place) {
+        if (!places || (!place.no_script && !(targets && place.no_target(other)) &&
+                        ((limbs && place.pawn) || !place.clear(other, start, end, extent)))) return false;
+#ifndef __vita__
+        if (check_actor_scan()) {
+            CollisionHit h;
+            audit_actor_scan(other, !trace_actor_candidate(w, other, self, only_blocking, script) ||
+                                        !line_check_actor_shape(w, other, start, end, extent, script, &h));
+        }
+#endif
+        if (perf::on) perf::bump(perf::kTraceCandidate);
+        return true;
+    };
+    if (const auto* gates = only_blocking && script ? TouchBroadphase::blockers(w, false) : nullptr) {
         for (const auto& gate : *gates)
-            if (gate.enabled() && consider(gate.actor)) break;
+            if (gate.enabled() && !far(gate.actor, gate.place) && consider(gate.actor)) break;
+    } else if (const auto* list = places ? TouchBroadphase::places(w) : nullptr) {
+        const auto& actors = w.motion_candidates();
+        for (size_t i = 0; i < actors.size(); ++i)
+            if (actors[i] && !far(actors[i], (*list)[i]) && consider(actors[i])) break;
     } else {
         for (Object* other : w.motion_candidates())
             if (consider(other)) break;

@@ -2792,6 +2792,86 @@ static void factory_npcs(SkinLayout layout) {
 
 namespace {
 
+// PlayFootStepSound casts a box and then a ray, with script between them. What
+// the script changes on another actor in that moment must be seen by the ray.
+void check_change_between_traces(World& w, Object* player) {
+    const bool scan_slow = actor_scan_slow;
+    ActorLineTrace step{player, ActorTraceTargets::Projectile};
+    step.flags = retail_script_trace_flags(true, true, 1, false);
+    step.complex = true;
+    unsigned volumes = 0, triggers = 0;
+    const auto actors = w.actors();
+    for (Object* actor : actors) {
+        if (!actor || !actor->props || !w.is_live(actor) || w.get_bool(actor, "bWorldGeometry") ||
+            !w.get_bool(actor, "bCollideActors")) continue;
+        const std::string cls = names().str(actor->cls->name);
+        const bool volume = cls == "TdTriggerVolume" || cls == "TriggerVolume";
+        if (volume ? volumes >= 4 || w.get_bool(actor, "bProjTarget") || w.get_bool(actor, "bBlockActors")
+                   : cls != "Trigger" || triggers >= 4) continue;
+        const ActorShape shape = actor_shape(w, actor);
+        if (!shape.valid()) continue;
+        const Vec3 end = shape.location, start{end.x, end.y, end.z + shape.half_extent.z + 20.f};
+        // Both answers after the box has filled every list.
+        const auto change = [&](auto&& edit) {
+            CollisionHit box, quick, whole;
+            actor_trace(w, player, start, end, {5, 5, 5}, false, &box, &step);
+            edit();
+            actor_scan_slow = false;
+            const bool some = actor_trace(w, player, start, end, {}, false, &quick, &step);
+            actor_scan_slow = true;
+            const bool all = actor_trace(w, player, start, end, {}, false, &whole, &step);
+            actor_scan_slow = scan_slow;
+            CHECK_EQ(some, all);
+            CHECK(quick.actor == whole.actor && quick.time == whole.time && quick.component == whole.component);
+            return some && quick.actor == actor;
+        };
+        const auto raw = [&](const char* flag, bool on) {
+            const auto* p = w.prop_of(actor, flag);
+            CHECK(p != nullptr);
+            bool_set(p, actor->props + p->offset, on);
+        };
+        const bool target = w.get_bool(actor, "bProjTarget"), blocks = w.get_bool(actor, "bBlockActors");
+        // The brush of a trigger volume may refuse rays.
+        auto* component = w.get_object(actor, "CollisionComponent");
+        const bool rays = w.get_bool(component, "BlockZeroExtent"), solid = w.get_bool(component, "CollideActors");
+        w.set_bool(component, "BlockZeroExtent", true);
+        w.set_bool(component, "CollideActors", true);
+        const auto restore = [&] {
+            raw("bProjTarget", target);
+            raw("bBlockActors", blocks);
+            w.set_bool(component, "BlockZeroExtent", rays);
+            w.set_bool(component, "CollideActors", solid);
+        };
+        if (!change([&] { raw("bProjTarget", true); })) {  // something else is in the way
+            restore();
+            continue;
+        }
+        ++(volume ? volumes : triggers);
+        CHECK(!change([&] { raw("bProjTarget", false); raw("bBlockActors", false); }));
+        change([&] { raw("bBlockActors", true); });
+        CHECK(!change([&] { raw("bBlockActors", false); }));
+        CHECK(change([&] { raw("bProjTarget", true); }));
+        CHECK(!change([&] { w.set_bool(actor, "bCollideActors", false); }));
+        CHECK(change([&] { w.set_bool(actor, "bCollideActors", true); }));
+        // The component that the class gives him, taken away and given back.
+        change([&] { w.set_object(actor, "CollisionComponent", nullptr); });
+        CHECK(change([&] { w.set_object(actor, "CollisionComponent", component); }));
+        const Vec3 at = w.get_vec(actor, "Location");
+        CHECK(!change([&] { w.set_vec(actor, "Location", {at.x + 4.f * shape.half_extent.x + 4000.f, at.y, at.z}); }) ||
+              volume);  // a volume does not move in play
+        CHECK(change([&] { w.set_vec(actor, "Location", at); }));
+        if (!volume) {
+            const float radius = w.get_float(component, "CollisionRadius");
+            change([&] { w.set_float(component, "CollisionRadius", 0.f); });
+            CHECK(change([&] { w.set_float(component, "CollisionRadius", radius); }));
+        }
+        restore();
+    }
+    CHECK(volumes > 0);
+    CHECK(triggers > 0);
+    std::printf("    changed between two traces volumes=%u triggers=%u\n", volumes, triggers);
+}
+
 void check_patrol_trace(World& w, Object* player, Object* target, int item, const char* expected) {
     auto* mesh = w.get_object(target, "Mesh3p");
     const auto bodies = apt::property(w.get_object(mesh, "PhysicsAsset"), "BodySetup");
@@ -2991,6 +3071,7 @@ void patrol_weapon_run(const char* data, const char* stage, int hz, int item, co
         const int u = i - 3*hz;
         if (u >= -2 && u < duration) place(second, 400, y, z);
         if (u == 0) check_patrol_trace(w, player, second, item, bone);
+        if (u == 1 && item == 1) check_change_between_traces(w, player);
         pad.buttons = i < hz/10 || u == duration ? MeTriangle :
                       u >= 0 && u < duration && u % (hz/2) < 3 ? MeSquare : 0;
         step();

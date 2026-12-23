@@ -36,7 +36,9 @@ whose BoneName changes makes the list again: me_sp01_patrol_disarm_fire_and_drop
 Every actor is the same on all 56,093 ticks from Start to Plaza, seeds 1 to 3, and with both switches on seed 1.
 ME_CHECK_SKEL runs the old loop over every body beside each answer and compares time, body, place and normal: 25,997
 rejected and 1,358 tested on seeds 1 to 3, 0 differences. ME_CHECK_POSE_CHAIN: 634,654 bones and 13,713 later poses, 0 differences. A
-quarter of the size, for the hips ball or for the ball of one body, stops the run at the first wrong skip.
+quarter of the size, for the hips ball or for the ball of one body, stops the run at the first wrong skip. The first version
+kept its list after a bone name had changed, and me_sp01_patrol_disarm_fire_and_drop failed. That case now also ties a body to
+another bone and compares six rays with the full loop.
 
 ## Gain
 Host, mean of seeds 1 to 3, millions of instructions per Office tick. Collision median 1.142 to 1.117, p95 2.352 to 2.192, mean

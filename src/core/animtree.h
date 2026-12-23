@@ -43,6 +43,8 @@ struct BoneSet;
 struct PosePlan;
 // The build of a tree resolves names for each node instead of each class. nodes_slow.flag
 extern bool nodes_slow;
+// A/B control: bound a waiting pose along every path of its graph.
+extern bool reach_walk_slow;
 
 // --- pure state helpers (unit tested) --------------------------------------
 

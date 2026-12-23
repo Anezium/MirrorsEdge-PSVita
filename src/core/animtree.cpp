@@ -46,6 +46,7 @@
 namespace amr {
 bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
 bool nodes_slow = std::getenv("ME_NODES_SLOW") != nullptr;
+bool reach_walk_slow = std::getenv("ME_REACH_WALK_SLOW") != nullptr;
 enum class SelectorKind : uint8_t;
 namespace {
 
@@ -4274,6 +4275,72 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
     }
 }
 
+// The reach question of eval_pose with one visit per node. The masks of a guard
+// share their branches, so eval_pose meets the same clip many times. A bone is a
+// blend of its inputs, whichever way they come, and each clip and each aim need
+// to count once. Weights are only compared with zero, because a branch that is
+// faint on one path may be strong on another.
+void reach_once(AnimTreeRuntime::Impl* im, int root, PoseReach& reach) {
+    constexpr size_t most = 1024;
+    if (reach_walk_slow || im->nodes.size() > most) {
+        eval_pose(im, im->pose_scratch, root, 1.f, nullptr, 0, &reach);
+        return;
+    }
+    uint32_t seen[most / 32]{};
+    int16_t open[most];
+    size_t count = 0;
+    const auto visit = [&](int ni) {
+        if (ni < 0 || (seen[ni >> 5] >> (ni & 31) & 1)) return;
+        seen[ni >> 5] |= 1u << (ni & 31);
+        open[count++] = int16_t(ni);
+    };
+    visit(root);
+    while (count) {
+        const int ni = open[--count];
+        const auto n = size_t(ni);
+        const auto& ch = im->child_indices[n];
+        switch (im->kinds[n]) {
+        case Kind::Sequence:
+        case Kind::Directional: {
+            Object* clip = sequence_for_node(im, ni);
+            SeqBinding* entry = nullptr;
+            if (!clip || !im->has_sequence[n] || !ensure_node_sequence(im, ni, clip, &entry) ||
+                entry->tracks_of_bone.empty()) break;
+            const auto& mesh = im->mesh_entry->mesh;
+            reach.distance += clip_stretch(*entry, mesh, reach.discard_root);
+            break;
+        }
+        case Kind::Tree:
+        case Kind::BlendList:
+        case Kind::Random:
+        case Kind::Slot:
+            if (ch.empty()) break;
+            if (!im->has_blend[n]) visit(ch[0]);
+            else
+                for (size_t i = 0; i < ch.size(); ++i)
+                    if (im->blends[n].weight_of(int(i)) != 0.f) visit(ch[i]);
+            break;
+        case Kind::PerBone:
+        case Kind::Additive:
+            for (size_t i = 0; i < std::min<size_t>(ch.size(), 2); ++i) visit(ch[i]);
+            break;
+        case Kind::AimOffset:
+            if (ch.empty()) break;
+            reach.distance += aim_stretch(im, ni);
+            visit(ch[0]);
+            break;
+        case Kind::IgnoreTransforms:
+        case Kind::ScaleRate:
+        case Kind::Synch:
+        case Kind::Other:
+            if (!ch.empty()) visit(ch[0]);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
 bool matinee_player_pose(AnimTreeRuntime::Impl* im, const MeMatineeActor& rig) {
     const auto* seq = rig.sequence();
     SeqBinding* entry = nullptr;
@@ -5954,7 +6021,7 @@ float AnimTreeRuntime::trace_reach(Object* actor, Object* mesh) {
         return distance;
     }
     PoseReach reach{radius, cached_bool(im, im->component, "bForceDiscardRootMotion")};
-    if (im->tree_root) eval_pose(im, im->pose_scratch, im->root_index, 1.f, nullptr, 0, &reach);
+    if (im->tree_root) reach_once(im, im->root_index, reach);
     return reach.distance;
 }
 
