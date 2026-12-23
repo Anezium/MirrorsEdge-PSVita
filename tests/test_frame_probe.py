@@ -1,8 +1,11 @@
 """Multiple frame probe formats can occur in an appended file."""
+import contextlib
+import io
 import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -32,6 +35,7 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(fourth["rows"][0]["own_script"], 2)  # units of 2 us
             self.assertEqual(fourth["rows"][0]["own_pose"], 38)
             self.assertEqual(frame_probe.summary(fourth["rows"])["own"]["aim"], .03)
+            self.assertEqual(fourth["rows"][0]["capped"], "")
             self.assertEqual(third["rows"][0]["path"], 8)
             self.assertEqual(third["rows"][0]["lane_wait"], 17)
             self.assertNotIn("path", second["rows"][0])
@@ -41,6 +45,14 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(b["props"], 103)
             self.assertEqual(b["skinned_vertices"], 81000)
             self.assertEqual(frame_probe.summary([a, b])["stages"]["bindings"], .1)
+            path.write_bytes(chunk(4, struct.pack("<18I24H", *range(18), *range(5), 0xffff, *range(18))))
+            row = frame_probe.read(path)[0]["rows"][0]
+            self.assertEqual((row["own_kismet"], row["capped"]), (131070, "own_kismet"))
+            shown = io.StringIO()
+            with contextlib.redirect_stdout(shown), unittest.mock.patch("sys.argv", ["probe", "--worst", "1", str(path)]):
+                frame_probe.main()
+            self.assertIn("frame 7: own_kismet at the 131.1 ms", shown.getvalue())
+            self.assertIn("own_kismet >=131.1", shown.getvalue())
             path.write_bytes(chunk(2, b""))
             with self.assertRaises(ValueError):
                 frame_probe.read(path)

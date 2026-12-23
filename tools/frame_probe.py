@@ -29,6 +29,7 @@ FIELDS = ("start interval tick join snapshot world anim script collision kismet 
 OWN = ["own_" + name for name in ("world script audio anim collision kismet particle ui fight streaming pawn move "
                                   "special sight focus aim state player manager pose").split()]
 FIELDS += OWN
+OWN_CAP = 2 * 0xffff  # a phase at this value lasted at least that long
 PAUSED, REPLAY, BOUND_MISS = 1, 2, 4
 BODY_SHIFT = 8
 STAGES = "tick world anim script collision kismet audio join snapshot skin prepare wait draw gpu_vertex gpu_fragment".split()
@@ -57,6 +58,7 @@ def read(path):
             for name in OWN:
                 if name in r:
                     r[name] *= 2
+            r["capped"] = " ".join(name for name in OWN if r.get(name) == OWN_CAP)
         at += count * size
         chunks.append(dict(scene=scene.split(b"\0")[0].decode(), checkpoint=checkpoint.split(b"\0")[0].decode(),
                            lost=lost, rows=rows))
@@ -188,6 +190,9 @@ def main():
             if s["own"]:
                 print("   own ms " + " ".join(f"{k} {v:.2f}" for k, v in sorted(s["own"].items(), key=lambda x: -x[1])
                                               if v >= .005) + f" (tick {s['stages']['tick']:.2f})")
+            for r in rows:
+                if r["capped"]:
+                    print(f"   frame {r['frame']}: {r['capped']} at the {OWN_CAP / 1000:.1f} ms that the file can hold, the real time is longer")
             probes = [r for r in rows if "bound" in r]
             if probes:
                 print(f"   sync_bound misses {sum(bool(r['flags'] & BOUND_MISS) for r in probes)}")
@@ -200,7 +205,9 @@ def main():
                       f"over 33 ms {g['over']:.1f} %")
             for r in sorted(rows, key=lambda r: -r["interval"])[:args.worst]:
                 print(f"   {r['interval'] / 1000:7.1f} ms frame {r['frame']} at {r['x']:.0f},{r['y']:.0f},{r['z']:.0f} "
-                      + " ".join(f"{k} {r[k] / 1000:.1f}" for k in STAGES + SNAPSHOT + TIMERS if r.get(k, 0) >= 1000) + f" draws {r['draws']}")
+                      + " ".join(f"{k} {r[k] / 1000:.1f}" for k in STAGES + SNAPSHOT + TIMERS if r.get(k, 0) >= 1000)
+                      + "".join(f" {k} {'>=' if k in r['capped'].split() else ''}{r[k] / 1000:.1f}"
+                                for k in OWN if r.get(k, 0) >= 5000) + f" draws {r['draws']}")
         log = Path(path).with_suffix(".log")
         if not log.exists() and log.parent.name == "frames":
             log = log.parent.parent / log.name
@@ -213,7 +220,7 @@ def main():
                       f"vblanks lost {display['lost']}")
     if args.csv:
         with open(args.csv, "w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, ["file", "scene", "checkpoint", *FIELDS])
+            w = csv.DictWriter(f, ["file", "scene", "checkpoint", *FIELDS, "capped"])
             w.writeheader()
             w.writerows(table)
 
