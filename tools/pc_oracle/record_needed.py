@@ -6,7 +6,9 @@
    twice and off once. Without a difference it stops, and nothing else runs.
 2. Each start of `night.scenes` and `night.pc_starts` of the game file, three times, 20 s with nobody playing.
 A recording that `gate.py night` accepts is not made again, so the command may be stopped and started.
-It gives way to a person who wants to play. The game is heard: its sound is on. --list starts nothing.
+The game runs above normal priority: at a low one, beside builds that take every core, it is stopped at 300 s
+before its end; --priority changes that. It gives way to a person who wants to play. The game is heard: its
+sound is on. --list starts nothing.
 """
 import argparse
 import json
@@ -17,6 +19,7 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(Path(__file__).resolve().parent)]
+import launch  # noqa: E402
 import manifest  # noqa: E402
 from gates import scenes  # noqa: E402
 
@@ -53,6 +56,7 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--bin", default="bin-census", help="recorder build with the actor table, inside --data")
     ap.add_argument("--game", type=Path, default=ROOT / "games/mirrors-edge.json")
+    ap.add_argument("--priority", choices=tuple(launch.PRIORITY), default="above")
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
     game = json.loads(a.game.read_text(encoding="utf-8"))
@@ -81,7 +85,7 @@ def main():
         tape.write_text(f"ready r 900 20\nshot door {shot}\n" if kind == "view" else
                         f"ready r 900 20\ncensus {name} 6 20000\nticks stay {SECONDS * 30} 0 0\n")
         began = time.time()
-        r, said = census.play(SimpleNamespace(data=data, bin=a.bin, mode="d3d", out=at, physx=physx), name, tape, level, point)
+        r, said = census.play(SimpleNamespace(data=data, bin=a.bin, mode="d3d", out=at, physx=physx, priority=a.priority), name, tape, level, point)
         bad = missing(out, item)
         failed += bad
         print(f"{name}: exit {r.returncode}, {time.time() - began:.0f} s, {'NOT RECORDED' if bad else 'recorded'}", flush=True)

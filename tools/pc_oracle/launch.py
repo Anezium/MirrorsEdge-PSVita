@@ -40,6 +40,22 @@ def game_processes():
     return [l for l in out.splitlines() if "MirrorsEdge.exe" in l]
 
 
+PRIORITY = {"idle": 0x40, "below": 0x4000, "normal": 0x20, "above": 0x8000}
+
+
+def set_priority(pid, name):
+    """False when the process is gone or refuses."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    h = kernel32.OpenProcess(0x1200, False, pid)  # PROCESS_SET_INFORMATION and PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    h = ctypes.c_void_p(h)
+    done = kernel32.SetPriorityClass(h, PRIORITY[name]) and kernel32.GetPriorityClass(h) == PRIORITY[name]
+    kernel32.CloseHandle(h)
+    return bool(done)
+
+
 def owner_waits():
     """human.py holds this name while a person wants to play. Every automatic run gives way at once."""
     kernel32 = ctypes.WinDLL("kernel32")
@@ -67,6 +83,7 @@ def main():
     ap.add_argument("--bin", default="bin", help="directory of the recorder build, inside --data")
     ap.add_argument("--physx", choices=("on", "off"), default="on", help="PhysX effects")
     ap.add_argument("--silent", action="store_true", help="no films and no sound; the gate refuses the recording")
+    ap.add_argument("--priority", choices=tuple(PRIORITY), help="of the game; without it, the one that inject.exe gives (below)")
     ap.add_argument("--extra", nargs="*", default=[], help="extra switches, without the leading dash")
     a = ap.parse_args()
     if a.route:
@@ -108,6 +125,7 @@ def main():
     r = subprocess.Popen([str(data / a.bin / "inject.exe"), str(min(a.timeout, MAX_SECONDS)),
                           str(data / a.bin / "recorder.dll"), str(exe)],
                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    raised = not a.priority
     while True:
         try:
             said = r.communicate(timeout=.3)[0]
@@ -115,7 +133,11 @@ def main():
         except subprocess.TimeoutExpired:
             if owner_waits() or time.time() - began > MAX_SECONDS + 30:
                 r.kill()  # the game is in its job and ends with it
+            elif not raised:  # no other game runs: this program refuses to start beside one
+                raised = any(set_priority(int(l.split('","')[1]), a.priority) for l in game_processes())
     print(f"{a.mode} exit {r.returncode} after {time.time() - began:.1f} s; {said.strip()}")
+    if a.priority:
+        print(f"priority {a.priority}:", "set" if raised else "NOT SET")
     print("game processes left:", len(game_processes()))
     print("switches:", " ".join(args))
     written = manifest.write(a.out.resolve(), data, EXE_SHA, args[1:], a.tape or a.route, None if a.no_fixed_step else a.hz,
