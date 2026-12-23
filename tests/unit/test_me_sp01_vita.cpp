@@ -1566,6 +1566,8 @@ TEST(me_sp01_vita_rooftop_zipline) {
     for (int i = 0; i < 7 * 60 && !landed; ++i) {
         CHECK(session.tick_pad(forward));
         const auto pos = w.get_vec(pawn, "Location");
+        // The cable ends at a wall that leans by .0101. Her box, 30 wide, stops at its face. A narrower one went 8.8 in.
+        if (i == 170) CHECK_NEAR(pos.x, 7045.86f, .2f);
         landed = w.get_byte(pawn, "MovementState") == 1 && pos.x < 7500.f && pos.z > 5800.f;
     }
     CHECK(landed && w.get_object(pc, "Pawn") == pawn);

@@ -3059,6 +3059,8 @@ static void fly_zipline(World& w, Object* pawn, Vec3 pos, Vec3 extent,
     const auto filter = blocking_volume_trace_filter(pawn);
     LineTraceQuery query{};
     query.filter = &filter;
+    // 00C123E2: MoveActor sweeps the whole cylinder box, (R,R,H).
+    query.td_move_extent = true;
     if (step.on_cable && w.get_bool(pawn, "bCollideWorld") &&
         collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query)) {
         w.set_vec(pawn, "Location", hit.location);
