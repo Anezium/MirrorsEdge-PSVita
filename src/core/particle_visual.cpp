@@ -62,7 +62,7 @@ struct OrbitPayload {
 
 struct Live {
     XYZ position, velocity, base_velocity, size, base_size, color, base_color, orbit;
-    std::vector<float> rotation, rotation_rate, age, lifetime, relative, alpha, base_alpha;
+    std::vector<float> rotation, rotation_rate, base_rotation_rate, age, lifetime, relative, alpha, base_alpha;
     std::vector<float> subuv_time, blend;
     std::vector<uint8_t> first, second;
     std::vector<std::array<float,4>> dynamic;
@@ -70,13 +70,13 @@ struct Live {
     size_t count() const { return age.size(); }
     auto vectors() { return std::tie(position,velocity,base_velocity,size,base_size,color,base_color,orbit); }
     auto scalars() {
-        return std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
+        return std::tie(rotation,rotation_rate,base_rotation_rate,age,lifetime,relative,alpha,base_alpha,
                         subuv_time,blend,first,second,dynamic,mesh_rotation,mesh_rotation_rate);
     }
     void reserve(size_t n, bool has_dynamic, bool mesh) {
         std::apply([&](auto&... c) { (c.reserve(n), ...); }, vectors());
         std::apply([&](auto&... c) { (c.reserve(n), ...); },
-                   std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
+                   std::tie(rotation,rotation_rate,base_rotation_rate,age,lifetime,relative,alpha,base_alpha,
                             subuv_time,blend,first,second));
         if (has_dynamic) dynamic.reserve(n);
         if (mesh) { mesh_rotation.reserve(n); mesh_rotation_rate.reserve(n); }
@@ -85,7 +85,7 @@ struct Live {
         std::apply([&](auto&... c) { (c.resize(n), ...); }, vectors());
         const size_t nd = has_dynamic ? n : 0;
         std::apply([&](auto&... c) { (c.resize(n), ...); },
-                   std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
+                   std::tie(rotation,rotation_rate,base_rotation_rate,age,lifetime,relative,alpha,base_alpha,
                             subuv_time,blend,first,second));
         dynamic.resize(nd);
         mesh_rotation.resize(mesh ? n : 0);
@@ -629,7 +629,10 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
         if (birth) p.rotation[i] += scalar(m.value,t)*tau;
         break;
     case Kind::RotationRate:
-        if (birth) p.rotation_rate[i] += scalar(m.value,t)*tau;
+        if (birth) p.rotation_rate[i] = p.base_rotation_rate[i] += scalar(m.value,t)*tau;
+        break;
+    case Kind::RotationRateLife:
+        p.rotation_rate[i] *= scalar(m.value,life,1);
         break;
     case Kind::MeshRotation:
         if (birth && l.mesh) p.mesh_rotation[i] = value(m.value,t);
@@ -778,6 +781,7 @@ void simulate(Component& c, Emitter& e, size_t births) {
         if (l.mesh) p.mesh_rotation[i] = add(p.mesh_rotation[i],mul(p.mesh_rotation_rate[i],c.dt));
         if (p.lifetime[i] > 0) p.relative[i] += c.dt/p.lifetime[i];
         p.velocity.set(i,p.base_velocity.get(i));
+        p.rotation_rate[i] = p.base_rotation_rate[i];
         p.size.set(i,p.base_size.get(i));
         p.color.set(i,p.base_color.get(i));
         p.alpha[i]=p.base_alpha[i];

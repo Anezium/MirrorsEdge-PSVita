@@ -605,3 +605,19 @@ TEST(particle_visual_scaled_socket_attachment) {
     CHECK_NEAR(absolute.axes[0].x,1,1e-5);
     CHECK_NEAR(absolute.scale.z,2,1e-5);
 }
+
+// PC: birth 00d6c550, update 00d6c590. Both multiply the turning speed alone by the curve at the relative
+// time, and the tick puts the speed of the birth back first (01095460), so the curve never piles up.
+TEST(particle_visual_rotation_rate_over_life) {
+    const auto p = effect();
+    auto& mods = p->slots[0].lods[0].modules;
+    mods.push_back(op(Kind::RotationRate,scalar(1)));
+    mods.push_back(op(Kind::RotationRateLife,table(1,0)));
+    VisualSimulator s;
+    s.advance({start(p),step()});  // two seconds of life, a quarter of a second old
+    CHECK_NEAR(sample(s).rotation_rate,.875*6.28318531,1e-5);
+    CHECK_NEAR(sample(s).rotation,.25*.875*6.28318531,1e-5);
+    s.advance({step()});
+    CHECK_NEAR(sample(s).rotation_rate,.75*6.28318531,1e-5);
+    CHECK_NEAR(sample(s).rotation,.25*(.875+.75)*6.28318531,1e-5);
+}

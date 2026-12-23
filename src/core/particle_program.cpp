@@ -298,6 +298,9 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
     } else if (is(type, "ParticleModuleRotationRate")) {
         m.kind = Kind::RotationRate;
         m.value = raw("StartRotationRate");
+    } else if (type == "ParticleModuleRotationRateMultiplyLife") {
+        m.kind = Kind::RotationRateLife;
+        m.value = raw("LifeMultiplier");
     } else if (is(type, "ParticleModuleMeshRotation")) {
         m.kind = Kind::MeshRotation;
         m.value = raw("StartRotation");

@@ -154,6 +154,7 @@ Deadline lod_deadline(const Object* lod, TemplateDelay template_delay = {}) {
             "ParticleModuleLocationPrimitiveCylinder", "ParticleModuleLocationPrimitiveSphere",
             "ParticleModuleMeshRotation", "ParticleModuleMeshRotationRate", "ParticleModuleOrbit",
             "ParticleModuleParameterDynamic", "ParticleModuleRotation", "ParticleModuleRotationRate",
+            "ParticleModuleRotationRateMultiplyLife",
             "ParticleModuleSize", "ParticleModuleSizeMultiplyLife", "ParticleModuleSizeScale",
             "ParticleModuleSizeScaleByTime", "ParticleModuleSubUV", "ParticleModuleVelocity",
             "ParticleModuleVelocityOverLifetime"

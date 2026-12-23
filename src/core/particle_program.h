@@ -73,7 +73,7 @@ enum class Kind : uint8_t {
     Lifetime, Location, Sphere, Cylinder, Velocity, Acceleration,
     AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, Sibling,
     Color, ColorLife, ColorScale, Size, SizeLife, SizeScale, SizeTime,
-    Rotation, RotationRate, SubUV, Orbit, Dynamic, MeshRotation, MeshRotationRate
+    Rotation, RotationRate, RotationRateLife, SubUV, Orbit, Dynamic, MeshRotation, MeshRotationRate
 };
 
 struct DynamicParameter {
