@@ -1035,6 +1035,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         actor_class_slots_.clear();
         known_revision = ++actor_list_revision_;
         if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_listed(a, actor_list_revision_);
+        if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
         note_tick_list(a, true);
         actor_classes_.clear();
         ++added;
@@ -1201,6 +1202,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
         if (class_is_a(a->cls, row.first)) row.second.push_back(actors_.size() - 1);
     ++actor_list_revision_;
     if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_listed(a, actor_list_revision_);
+    if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
     note_tick_list(a, true);
     // Grow with actors_ so a burst of spawns reallocates the class list no
     // more often than the actor list it shadows.
@@ -1347,6 +1349,7 @@ bool World::destroy(Object* a) {
     actor_class_slots_.clear();
     ++actor_list_revision_;
     if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_unlisted(a, actor_list_revision_);
+    if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
     note_tick_list(a, false);
     actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
     return true;
@@ -2417,6 +2420,7 @@ void World::prune_level_objects(const ObjectSet& removed) {
         [&](const LevelRoute& route) { return removed.count(route.level); }), level_routes_.end());
     actor_class_slots_.clear();
     ++actor_list_revision_;
+    if (particle_life_) particle_life_->actor_moved(nullptr, actor_list_revision_);
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(),
         [&](Object* a) { return removed.count(a); }), actors_.end());
     actor_classes_.clear();

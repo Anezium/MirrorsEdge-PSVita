@@ -917,6 +917,8 @@ int main() {
         std::fprintf(file, "ME vm_original=%d\n", amr::vm_original_code);
         amr::calls_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/calls_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME calls_slow=%d\n", amr::calls_slow);
+        amr::context_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/context_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME context_slow=%d\n", amr::context_slow);
         amr::literals_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/literals_slow.flag", &mode_stat) == 0;
         if (amr::literals_slow) amr::names().forget_literals();
         std::fprintf(file, "ME literals_slow=%d\n", amr::literals_slow);
@@ -950,6 +952,8 @@ int main() {
         std::fprintf(file, "ME mover_tree_slow=%d\n", amr::mover_tree_slow);
         amr::pose_chain_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
+        amr::particle_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_order_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
         amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME nodes_slow=%d\n", amr::nodes_slow);
         amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;
