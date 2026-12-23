@@ -4,6 +4,7 @@
 #include "me_route_heap.h"
 #include "me_route_draws.h"
 #include "me_route_limit.h"
+#include "me_console_stream.h"
 #include "vita/scene_file.h"
 #include <fstream>
 #include <cstdio>
@@ -96,6 +97,21 @@ static void trace_action(const route::Report& r, Sp01VitaSession& game, Object* 
         std::fprintf(stderr,"factory frame=%d E%d %s pin=%d\n",r.frame,game.active_zone_index(),op->path().c_str(),pin);
 }
 
+// A death on a route is a shot, a fall or a fault. Name who took the health.
+static void trace_hit(const route::Report& r, Sp01VitaSession& game, int& health) {
+    auto& w = game.story().scene.world;
+    auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+    const int now = pawn && w.is_live(pawn) ? apt::property(pawn, "Health").as<int>(PropKind::Int) : health;
+    if (now < health) {
+        auto* by = w.get_object(pawn, "LastHitBy");
+        auto* body = by ? w.get_object(by, "Pawn") : nullptr;
+        const auto at = body ? w.get_vec(body, "Location") : Vec3{};
+        std::fprintf(stderr, "hit frame=%d E%d health=%d->%d by=%s at=%.0f,%.0f,%.0f\n", r.frame, game.active_zone_index(),
+                     health, now, body ? body->path().c_str() : "none", double(at.x), double(at.y), double(at.z));
+    }
+    health = now;
+}
+
 // ME_ROUTE_TICKS=1 writes one row per tick beside the table. The names shared
 // with the PC recorder let tools/pc_oracle/diff.py compare the two.
 class RouteTicks {
@@ -172,7 +188,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     SkipButton skip;
     MappedStreams streams;
     if (limit.enabled()) streams.open(game.characters());
-    int line = -1, move = -1;
+    ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
+    int line = -1, move = -1, health = 0;
     bool timed = false;
     for (int frame = 0; ; ++frame) {
         if (display.enabled) display.frame(game);
@@ -188,6 +205,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             draws.sample(game,frame);
             streams.skin(game.characters());
         }
+        console.frame(game.story(), frame);
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
             PadSample idle{};
             idle.dt = 1.f / 30;
@@ -204,6 +222,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         timed = frames && report.frame >= frames;
         record(report,game,v,player,timed);
         ticks.row(game,frame,player.line(),pad);
+        if (std::getenv("ME_ROUTE_AI_TRACE")) trace_hit(report,game,health);
         if (frame%15 == 0 || player.line()!=line || move!=v.move || player.done()) {
             line = player.line();
             move = v.move;

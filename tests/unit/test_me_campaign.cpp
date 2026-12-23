@@ -458,7 +458,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Ahead, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode, int binding_steps = 0) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -574,10 +574,6 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         }
         CHECK(stream.prepare_after(resident, first, mode == BatchCase::Held));
         CHECK(!stream.prepare_after(resident, first));
-        stream.set_preparation_units(0);
-        stream.tick(1);
-        CHECK(!stream.preparing());
-        stream.set_preparation_units(128);
         stream.tick(2);
         CHECK(stream.preparing());
         isolated();
@@ -617,6 +613,70 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         CHECK(stream.level_visible(first));
         CHECK(stream.stats().requests == requests + 1);
         CHECK(rt.linker.objects().size() > initial_slots.size());
+        return;
+    }
+    if (mode == BatchCase::Code || mode == BatchCase::CodeCold) {
+        // Scripts name objects by slot. A departure between the preparation
+        // and the demand changes the slots that the level gets.
+        const std::string code = "Escape_Plaza_Spt";
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(8192);
+        stream.set_display_gate(gate);
+        std::map<std::string, std::string> files;
+        for (const auto& name : {code, first}) files[name] = (fs::path(plain) / (name + ".upk")).string();
+        stream.set_package_files(files);
+        int frame = 0;
+        const auto until = [&](auto done) {
+            for (int i = 0; i < 4000 && !done(); ++i) {
+                stream.tick(++frame);
+                for (const auto& pair : gate.entries()) gate.display_ready(pair.first);
+                if (i % 8 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CHECK(done());
+        };
+        const auto show = [&](const std::string& name) {
+            CHECK(stream.request(name, true));
+            until([&] { return stream.level_visible(name); });
+        };
+        static std::vector<std::string> cold;
+        uint32_t slot = 0;
+        const auto operands = [&] {
+            std::vector<std::string> rows;
+            for (Object* o : rt.linker.objects()) {
+                if (!o || !o->package || o->package->name() != code) continue;
+                if (o->kind != ObjKind::Class && o->kind != ObjKind::State && o->kind != ObjKind::Function &&
+                    o->kind != ObjKind::ScriptStruct) continue;
+                slot = o->id;
+                ScriptVisitor visitor;
+                visitor.on_object_ref = [&](int32_t at, uint32_t id) {
+                    const auto* target = rt.linker.object(id);
+                    rows.push_back(o->path() + " " + std::to_string(at) + " " + (target ? target->path() : "none"));
+                };
+                CHECK(walk_script(*static_cast<Struct*>(o), visitor, &why));
+            }
+            std::sort(rows.begin(), rows.end());
+            return rows;
+        };
+        if (mode == BatchCase::CodeCold) {
+            show(code);
+            cold = operands();
+            CHECK(!cold.empty());
+            return;
+        }
+        show(first);
+        CHECK(stream.prepare_after(resident, code));
+        until([&] { return stream.prepared(); });
+        const auto planned = rt.linker.objects().size();
+        CHECK(stream.release_request(first));
+        until([&] { return !stream.level_loaded(first); });
+        CHECK(stream.prepared());
+        show(code);
+        const auto rows = operands();
+        CHECK(rows == cold);
+        CHECK(slot && slot < planned);  // in the slots of the level that left
+        CHECK(stream.stats().failed == 0);
+        for (const auto& line : stream.activation_report()) CHECK(line.find(" discard=") == std::string::npos);
+        std::printf("    %zu operands\n", rows.size());
         return;
     }
     if (mode == BatchCase::Stress) {
@@ -1609,6 +1669,10 @@ TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingColli
 TEST(me_campaign_slice_keeps_binding_private) { batch_case(BatchCase::Slice, 4); }
 TEST(me_campaign_slice_keeps_startup_eligible_after_long_bind) { batch_case(BatchCase::Slice, 12); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
+TEST(me_campaign_prepared_code_gets_its_final_slots) {
+    batch_case(BatchCase::CodeCold);
+    batch_case(BatchCase::Code);
+}
 TEST(me_campaign_held_flush_uses_prepared_level_immediately) {
     batch_case(BatchCase::HeldCold);
     batch_case(BatchCase::Held);

@@ -432,6 +432,7 @@ private:
     void forget_holders();  // drops those marked kLeft
     void note_import(size_t package, const Object* target);
     void note_scripts(size_t package);
+    void plan_object_ids(const Linker& live);
     // Any reference that can leave before its owner. Reads the whole object.
     bool holds_departing(Object* o);
     // Clears references to what is marked kLeft in the listed holders and
