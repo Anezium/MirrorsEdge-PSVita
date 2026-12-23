@@ -63,11 +63,11 @@ program. The PC column is eight recordings.
   With `ME_BOX_TOUCH=1` the three old hashes come back. Same 42 actions, no death, the checkpoints at the same ticks up to
   `Chase`, the Plaza 87 to 196 ticks earlier.
 
-| Seed | before | circles | + upper body blend, from tick 1,760 | + breath, from tick 540 |
-|---|---|---|---|---|
-| 1 | 328a6048da0b9a33 | 0aafaa16a9469e57 | e7d06e5ce1d7f198 | b23dc824bf569834 |
-| 2 | 64f1ce95362c5eaa | 940205114d875dd7 | 48d977e026760227 | b314ca8b6f0c89bc |
-| 3 | 2a94a5cf9c3ac4dc | 32890c001100c566 | 3f44b41c8a629ea3 | 7047f374fd826dbc |
+| Seed | before | circles | + upper body blend, from tick 1,760 | + breath, from tick 540 | + [turn of a clip](rule-clip-turns-policeman.md), from tick 6,744 |
+|---|---|---|---|---|---|
+| 1 | 328a6048da0b9a33 | 0aafaa16a9469e57 | e7d06e5ce1d7f198 | b23dc824bf569834 | e31439739d5324b2 |
+| 2 | 64f1ce95362c5eaa | 940205114d875dd7 | 48d977e026760227 | b314ca8b6f0c89bc | 53b31e7cd4310bb3 |
+| 3 | 2a94a5cf9c3ac4dc | 32890c001100c566 | 3f44b41c8a629ea3 | 7047f374fd826dbc | 5dec1758f5046c39 |
 
 The breath changes no place, speed, move or count of the route. The blend moves the route of seeds 1 and 3 after `Chase`.
 

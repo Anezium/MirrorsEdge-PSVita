@@ -47,6 +47,8 @@ yaw is compared every 0.2 s while the clip plays, in seven of them.
 
 - `me_flight_policemen_turn_with_the_clip_that_brings_them_out` compares the first and last heading of both clips with
   the PC.
+- Whole Flight with the state hash: the first difference is tick 6,744 to 6,749 on the three seeds, `AimingRotation` of a
+  policeman of the Office. Same 42 actions, no death, the same ticks at every checkpoint up to `Chase`.
 - Cost: not measurable in instructions per tick, Office, Chase and Flight.
 
 ## Limits and reuse
