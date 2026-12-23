@@ -3,7 +3,7 @@ title: Draw every animated actor and pawn, and report the ones that cannot be dr
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [6bda9ed0, b301045a, 194bab37, 06f364f1, 20c2dc0a]
+commits: [6bda9ed0, b301045a, 194bab37, 06f364f1, 20c2dc0a, 71bf7e80]
 files: [src/core/animtree.cpp, src/vita/render.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tests/unit/test_me_sp01_vita.cpp, tools/presence_check/presence_check.py]
 games: [Mirror's Edge]
 ---
@@ -51,6 +51,12 @@ In `me_flight_helicopter_is_drawn_where_it_flies`, three points on each body fol
 Disabling the correction produced errors of 68.32 units on the aircraft and 70.00 on the gunners.
 With the correction, both rounded to 0.00 across 878 aircraft captures and 1,756 gunner captures.
 Only 426 aircraft poses were needed.
+
+Measure the prologue factory mesh along the chassis up axis in both vertex layouts. After 240 ticks
+on 0cb26aa7 pitch and roll were zero and height was 0 to 380.7432. With the pilot flying, pitch
+and roll were 70 and 38 rotator units. The world vertical interval became -1.2813 to 375.6992
+but the same vertices measured -0.0004 to 380.7437 along the chassis. The original one-unit
+tolerance and radius check apply in both cases.
 
 ## Limits and reuse
 The rule is for every port: never filter by a list of names without a log. Limits of the present code: 40 props of
