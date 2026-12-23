@@ -2065,7 +2065,10 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
         if (type == "placed" || !rig) cast.insert(file);
     }
     CHECK_EQ(session.characters().npc_mesh_count(), 6u + cast.size() +
-        std::filesystem::exists(characters / "bag.vsk") + std::filesystem::exists(characters / "pigeon.vsk"));
+        std::filesystem::exists(characters / "bag.vsk") + std::filesystem::exists(characters / "pigeon.vsk") +
+        // Two more policemen, in the casts cooked since the lighter levels.
+        std::filesystem::exists(characters / "cop-patrol-riot.vsk") +
+        std::filesystem::exists(characters / "cop-support.vsk"));
     CHECK_EQ(session.characters().live_npc_count(), 10u);
     auto* pc = w.local_player()->controller();
     auto* before = w.get_object(pc, "Pawn");
@@ -2219,11 +2222,38 @@ static void factory_npcs(SkinLayout layout) {
     CHECK(session.capture_characters(why));
     if (!why.empty()) return;
     auto& cast = session.characters();
+    // A mesh with a short bind normal takes the exact path of the skin kernel.
+    // The package has an empty normal there, on triangles without a surface.
+    const std::map<std::string, float> empty_normals{
+        {"cop-support.vsk", .000046f}, {"cop-patrol-riot.l1.vsk", .000046f}, {"cop-patrol-riot.l2.vsk", .000046f}};
+    std::map<std::pair<size_t, size_t>, std::string> files;
+    for (const auto& file : std::filesystem::directory_iterator(std::filesystem::path(stage) / "scene" / "characters")) {
+        if (!lines || file.path().extension() != ".vsk") continue;
+        const auto name = file.path().filename().string();
+        AliceMesh mesh;
+        CHECK(load_alice_mesh(file.path().string(), &mesh, &why, BindNormals::Authored, layout));
+        files[{mesh.file_bytes, mesh.vertices.size()}] = name;
+        const auto known = empty_normals.find(name);
+        CHECK_EQ(mesh.unit_normals, known == empty_normals.end());
+        if (mesh.unit_normals) continue;
+        float shortest = 9;
+        size_t at = 0;
+        for (size_t i = 0; i < mesh.lines.size(); ++i) {
+            float sum = 0;
+            for (uint8_t b : mesh.lines[i].normal) sum += (float(b) / 127.5f - 1) * (float(b) / 127.5f - 1);
+            if (sum < shortest) shortest = sum, at = i;
+        }
+        const auto& n = mesh.vertices[at].normal;
+        std::printf("    %s: squared bind normal %.6f at vertex %zu, in the package %.4f %.4f %.4f\n", name.c_str(),
+                    double(shortest), at, double(n.x), double(n.y), double(n.z));
+        if (known != empty_normals.end()) CHECK_NEAR(shortest, known->second, 1e-6f);
+        CHECK(n.x*n.x + n.y*n.y + n.z*n.z < .001f);
+    }
     for (const auto& mesh : cast.npcs) {
         CHECK_EQ(mesh.lines.size(), lines ? mesh.vertices.size() : 0u);
         CHECK_EQ(mesh.skin_stream.size(), lines ? 0u : mesh.vertices.size());
         CHECK_EQ(mesh.bind_normals.size(), lines ? 0u : 4 * mesh.vertices.size());
-        CHECK(!lines || mesh.unit_normals);
+        CHECK(!lines || mesh.unit_normals == !empty_normals.count(files[{mesh.file_bytes, mesh.vertices.size()}]));
     }
     auto* bot_class = session.story().scene.world.linker().find_class("TdGame.TdBotPawn");
     auto* helicopter_class = session.story().scene.world.linker().find_class("TdGame.TdVehicle_Helicopter");
