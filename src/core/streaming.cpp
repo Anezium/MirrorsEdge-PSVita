@@ -1505,8 +1505,9 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
             if (model_ && model_->tick < model_->bodies_ready) return;
 #ifndef __vita__
             // The host's ticks do not wait for its own disk, except for a level
-            // that the game wants now. Then no other read may be in the way.
-            if (!ahead && !job.started && package_worker_->busy(true))
+            // that the game wants now. Then no other read may be in the way. With
+            // the console's loading times it waits for the reader, as there.
+            if (!model_ && !ahead && !job.started && package_worker_->busy(true))
                 for (size_t at = ahead_.size(); at-- > 0;)
                     if (ahead_[at]->started && ahead_[at]->phase == Slice::Read)
                         discard_preparation(at, "the reader is needed");
