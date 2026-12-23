@@ -49,7 +49,10 @@ public:
 
 private:
     void row(int frame, const char* event, const std::string& id) {
-        std::fprintf(out_.get(), "device f=%d ev=%s id=%s quad=- grid=- nomat=0\n", frame, event, id.c_str());
+        // "Package.Class Name" of the trace becomes "Package.Name": one word in the line.
+        const auto dot = id.find('.'), space = id.rfind(' ');
+        const std::string word = dot < space && space != std::string::npos ? id.substr(0, dot + 1) + id.substr(space + 1) : id;
+        std::fprintf(out_.get(), "device f=%d ev=%s id=%s quad=- grid=- nomat=0\n", frame, event, word.c_str());
     }
 
     struct Close { void operator()(FILE* f) const { if (f) std::fclose(f); } };
