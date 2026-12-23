@@ -65,6 +65,7 @@ constexpr uint32_t kMayLeave = 0x08000000;   // can go with a streamed level, se
 constexpr uint32_t kHolder = 0x10000000;     // on the linker's list of holders
 constexpr uint32_t kLeft = 0x20000000;       // gone; only its memory is still there
 constexpr uint32_t kMayDie = 0x40000000;     // an actor made by script, or a part of one
+constexpr uint32_t kAsleep = 0x80000000;     // the actor loop passes it by, see World::wake
 
 struct Object {
     ObjKind kind = ObjKind::Object;
@@ -227,6 +228,7 @@ struct Property : Field {
     uint32_t bool_mask = 0;
     HeaderProperty header = HeaderProperty::Unlinked;
     mutable uint8_t refers = 0;  // cache of holds_references(): 0 unknown, 1 no, 2 yes
+    bool watched = false;  // the tick keeps an answer that hangs on this field: see World::stored
     int32_t size() const { return elem_size * array_dim; }
 };
 

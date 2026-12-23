@@ -186,6 +186,7 @@ uint32_t Vm::value(Frame& f, Object* ctx) {
         prop_object = nullptr;
         run<W>(f, f.object, reinterpret_cast<uint8_t*>(&discarded));
         auto* target = prop_addr ? reinterpret_cast<float*>(prop_addr) : &discarded;
+        if (prop_addr) wrote(prop_object, prop);
         skipped_optional_ = false;
         b = value<W>(f, f.object);
         end_arguments(f);
@@ -438,7 +439,7 @@ next:
         length_target_ = nullptr;
         uint8_t* address = instance_address<W, 4>(f, ctx, at + 2);
         if (!address) return missing_assignment(f, ctx);
-        store(address, value<W>(f, ctx));
+        store(address, value<W>(f, ctx));  // no watched field, see decode_as
         return;
     }
     case Op::LetBoolLocal: {
@@ -447,7 +448,6 @@ next:
         uint8_t* address = local_address<W>(f, at + 3);
         Property* p = prop;
         bool_set(p, address, value<W>(f, ctx) != 0);
-        if (world) world->note_bool_store(p);
         return;
     }
     case Op::LetBoolInstance: {
@@ -459,8 +459,7 @@ next:
         Property* p = prop;
         const bool v = value<W>(f, ctx) != 0;
         if (!address) return warn(f, "bool assignment through None");
-        bool_set(p, address, v);
-        if (world) world->note_bool_store(p);
+        bool_set(p, address, v);  // no watched field, see decode_as
         return;
     }
     case Op::ObjectAddress:
@@ -545,6 +544,7 @@ next:
         if (!target) return missing_assignment(f, ctx);
         run<W>(f, ctx, target);
         if (owner) note_store(owner, p, target);
+        wrote(owner, p);
         if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component)) note_collision_write(p);
         return;
     }
@@ -553,13 +553,15 @@ next:
         ++f.ip;
         prop_addr = nullptr;
         prop = nullptr;
+        prop_object = nullptr;
         run<W>(f, ctx, nullptr);
         uint8_t* target = prop_addr;
         Property* p = prop;
+        Object* owner = prop_object;
         const bool v = value<W>(f, ctx) != 0;
         if (target && p && p->pk == PropKind::Bool) {
             bool_set(p, target, v);
-            if (world) world->note_bool_store(p);
+            wrote(owner, p);
             note_collision_write(p);
         } else if (!target) warn(f, "bool assignment through None");
         return;
@@ -959,7 +961,7 @@ bool Vm::decode_as(Struct* node) {
             const bool instance = raw[at + 1] == EX_InstanceVariable;
             if ((!instance && raw[at + 1] != EX_LocalVariable) || is(at + 1, Op::Original)) break;
             const auto* p = Operand<W>::template load<Property>(code + at + 2);
-            if ((p->pk == PropKind::Object || p->pk == PropKind::Component) && reports_collision(p)) break;
+            if (p->watched || ((p->pk == PropKind::Object || p->pk == PropKind::Component) && reports_collision(p))) break;
             const bool four = is_scalar4(p) && gives_value(code + at + 2 + W);
             if (four) put(at, instance ? Op::LetInstance4 : Op::LetLocal4);
             else if (!instance) put(at, Op::LetLocal);
@@ -968,7 +970,8 @@ bool Vm::decode_as(Struct* node) {
         case EX_LetBool: {
             const bool instance = is(at + 1, Op::BoolInstance);
             if (!instance && !is(at + 1, Op::BoolLocal)) break;
-            if (reports_collision(Operand<W>::template load<Property>(code + at + 3))) break;
+            const auto* p = Operand<W>::template load<Property>(code + at + 3);
+            if (p->watched || reports_collision(p)) break;
             put(at, instance ? Op::LetBoolInstance : Op::LetBoolLocal);
             break;
         }

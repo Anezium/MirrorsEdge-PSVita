@@ -105,14 +105,14 @@ struct Field {
             const auto old = at<uint32_t>(o), now = value ? old | mask : old & ~mask;
             if (now == old) return;
             std::memcpy(o->props + offset, &now, sizeof now);
-            return w.note_bool_store(prop);
+            return w.stored(o, prop);
         }
         if (!prop) return w.set_bool(o, name, value);
         if (!o->props || prop->pk != PropKind::Bool) return;
         auto* addr = o->props + prop->offset;
         if (bool_get(prop, addr) == value) return;
         bool_set(prop, addr, value);
-        w.note_bool_store(prop);
+        w.stored(o, prop);
     }
     template<bool direct = false>
     void store(World& w, Object* o, int32_t n) const {

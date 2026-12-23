@@ -417,6 +417,7 @@ uint8_t* Vm::get_ref(Frame& f, uint8_t* temp, Property** prop_out) {
     skipped_optional_ = false;
     step(f, f.object, temp);
     if (prop_addr) lend(prop_object, prop);
+    if (prop_addr) wrote(prop_object, prop);
     if (prop_out) *prop_out = prop;
     return prop_addr ? prop_addr : temp;
 }
@@ -454,7 +455,12 @@ StateFrame* Vm::state_frame_of(const Object* o) const {
     return nullptr;
 }
 
+void Vm::field_written(Object* owner, const Property* p) {
+    if (world) world->field_stored(owner, p);
+}
+
 StateFrame& Vm::state_of(Object* o) {
+    if (world) world->wake(o);  // the caller may give it state code to run
     if (StateFrame* sf = state_frame_of(o)) return *sf;
     StateFrame& sf = states_.try_emplace(o).first->second;
     sf.owner = this;
@@ -1113,6 +1119,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
                 cur = prop_addr ? prop_addr : locals + p->offset;
                 if (prop_addr) lend(prop_object, p);
                 else prop_copy(p, locals + p->offset, t.data());
+                if (prop_addr) wrote(prop_object, prop);
                 outs.push(p, cur);
             } else {
                 cur = locals + p->offset;
@@ -1542,6 +1549,7 @@ void Vm::step_token(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         }
         step(f, ctx, var);
         if (let_owner) note_store(let_owner, let_prop, var);
+        wrote(let_owner, let_prop);
         if (let_prop && (let_prop->pk == PropKind::Object || let_prop->pk == PropKind::Component))
             note_collision_write(let_prop);
         return;
@@ -1549,14 +1557,16 @@ void Vm::step_token(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     case EX_LetBool: {
         prop_addr = nullptr;
         prop = nullptr;
+        prop_object = nullptr;
         step(f, ctx, nullptr);
         uint8_t* var = prop_addr;
         Property* vp = prop;
+        Object* owner = prop_object;
         uint32_t v = 0;
         step(f, ctx, reinterpret_cast<uint8_t*>(&v));
         if (var && vp && vp->pk == PropKind::Bool) {
             bool_set(vp, var, v != 0);
-            if (world) world->note_bool_store(vp);
+            wrote(owner, vp);
             note_collision_write(vp);
         } else if (!var) warn(f, "bool assignment through None");
         return;

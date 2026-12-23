@@ -1995,6 +1995,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             } else if (ti->prop->pk == PropKind::Bool) {
                 bool_set(ti->prop, actor->props + ti->prop->offset, v != 0.f);
             }
+            world_.stored(actor, ti->prop);
         }
         break;
     case TrackVectorProp:

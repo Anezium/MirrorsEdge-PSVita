@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "player_fixture.h"
+#include "watched_fields.h"
 #include "core/streaming.h"
 #include "core/bound_reads.h"
 
@@ -1612,6 +1613,62 @@ TEST(world_static_tick_list_observes_script_stores) {
     script_static(f.vm, first, false);
     world.tick(0.01f);
     CHECK(seen == std::vector<Object*>({first, later}));
+}
+
+TEST(watched_fields_hear_every_store) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& world = *f.world;
+    world.filter_static_ticks(true);
+    auto* actor = f.level_pawn_obj();
+    const auto at = [&](const char* name) {
+        auto* p = actor->cls->find_prop(names().make(name));
+        if (!p) throw std::runtime_error(std::string("no field ") + name);
+        return p;
+    };
+    auto *life = at("LifeSpan"), *frozen = at("bStatic");
+    CHECK(life->watched && frozen->watched);
+    CHECK_EQ(watched_fields_are_scalars(f.lk), 2u);
+    StoreForms forms{f.vm, world, actor, f.lk.find_function(actor->cls, names().make("GiveFloat"))};
+    forms.floats(life);
+    forms.bools(frozen);
+    forms.unwatched(at("GroundSpeed"), at("bCollideWorld"));
+    const auto literal = [&] { world.set_float(actor, "LifeSpan", 1.f); };
+    forms.heard("first set_float of a literal", life, 1, literal);
+    forms.heard("next set_float of a literal", life, 1, literal);
+    forms.heard("restored clock", life, 0, [&] { world.restore_checkpoint_clock(3, 1.); });
+
+    // An out parameter: the caller names the field, the callee stores.
+    for (auto* field : {life, frozen}) {
+        auto* give = f.lk.find_function(actor->cls, names().make(field == life ? "GiveFloat" : "GiveFlag"));
+        const auto call = [&] {
+            forms.t(EX_FinalFunction).object(give).instance(field).t(EX_EndFunctionParms);
+        };
+        static float given;
+        given = 0.f;
+        f.vm.register_native(field == life ? "Engine.Actor.GiveFloat" : "Engine.Actor.GiveFlag",
+                             [](Vm& vm, Frame& frame, Object*, uint8_t*) {
+            float discarded = 0.f;
+            auto* out = vm.get_ref(frame, reinterpret_cast<uint8_t*>(&discarded));
+            vm.finish(frame);
+            CHECK(out != reinterpret_cast<uint8_t*>(&discarded));
+            const float v = ++given;
+            std::memcpy(out, &v, sizeof v);
+        });
+        call();
+        forms.run("out parameter of a native", field);
+        CHECK_EQ(given, 40.f);
+        give->func_flags = FUNC_Defined | FUNC_HasOutParms;
+        give->native_fn = nullptr;
+        const auto* p = give->own_props.front();
+        if (field == life) forms.t(EX_Let).t(EX_LocalOutVariable).object(p).number(7.f);
+        else forms.t(EX_LetBool).t(EX_BoolVariable).t(EX_LocalOutVariable).object(p).t(EX_False);
+        give->script = forms.function()->script;
+        call();
+        forms.run("out parameter of a script", field);
+        if (field == life) CHECK_EQ(world.get_float(actor, "LifeSpan"), 7.f);
+    }
 }
 
 TEST(literal_is_told_from_a_buffer) {

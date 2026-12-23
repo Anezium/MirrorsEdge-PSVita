@@ -302,6 +302,11 @@ public:
 
     double now = 0.0;  // game time in seconds, advanced by the host loop
     World* world = nullptr;  // set by World's constructor; engine natives need it
+    // Each store of a script into a field of an object goes through here, and so does each
+    // address of a field that a callee may write to. Any new form of store has to call it, see
+    // the unit case watched_fields_hear_every_store.
+    void wrote(Object* owner, const Property* p) { if (p && p->watched) field_written(owner, p); }
+    [[gnu::noinline, gnu::cold]] void field_written(Object* owner, const Property* p);
     MeNativeState* me_state = nullptr;  // owned by the active PC session only
 
 private:

@@ -21,7 +21,7 @@ Bind one layout per node or reach-spec class per search, with a smaller layout f
 
 ## Why it is safe
 
-Keep every search and every sweep. No script runs between the walk sweeps. Binding never interns optional names. Missing fields take the same named access on first use. Direct stores cover scalar navigation links, ints and search flags. Changed bits call World::note_bool_store. References into the class table survive growth. The route and users are always read live. The pawn and trace policy stay fixed during a walk. Every cast still checks the exact shape intersection and component flags in the original order, including first-hit ties. Projectile and ordinary movement traces do not use this batch.
+Keep every search and every sweep. No script runs between the walk sweeps. Binding never interns optional names. Missing fields take the same named access on first use. Direct stores cover scalar navigation links, ints and search flags. Changed bits call World::stored. References into the class table survive growth. The route and users are always read live. The pawn and trace policy stay fixed during a walk. Every cast still checks the exact shape intersection and component flags in the original order, including first-hit ties. Projectile and ordinary movement traces do not use this batch.
 
 ## Proof
 

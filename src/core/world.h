@@ -40,6 +40,10 @@ bool class_is_a(const Class* cls, const Class* base);
 // DW_HOST_TRACE, read once: begin-play rows for tools/dw_compare_routes.py.
 extern const bool host_trace;
 
+// The actor loop visits every actor that is not static, as before.
+// awake_slow.flag on the console, ME_AWAKE_SLOW on the host.
+extern bool awake_slow;
+
 class World {
 public:
     World(Linker& lk, Vm& vm);
@@ -159,7 +163,16 @@ public:
     // A bot of Mirror's Edge in the deferred setup of its factory.
     bool bot_in_setup(Object* pawn);
     void filter_static_ticks(bool enabled) { filter_static_ = enabled; tick_dirty_ = true; }
-    void note_bool_store(const Property* p) { if (p == static_prop_) tick_dirty_ = true; }
+    // An actor whose tick does nothing leaves the actor loop: no script state,
+    // no timer, no LifeSpan, an empty Tick and no engine role, or a disabled
+    // tick. Every write that can end this calls wake(). The actor is then
+    // tested in full at its place in the order, in this tick if that is still to come.
+    void wake(Object* actor) { if (actor && (actor->lifetime & kAsleep)) rouse(actor); }
+    // A store of the engine into field `p` of `owner`. Those of scripts come from Vm::wrote.
+    void stored(Object* owner, const Property* p) { if (p->watched) field_stored(owner, p); }
+    void field_stored(Object* owner, const Property* p);
+    size_t watched_stores() const { return watched_stores_; }
+    bool tick_idle(const Object* actor);
 
     // The authoritative particle lifecycle (particle_life 1). Null when off.
     ParticleLife* particle_life() const { return particle_life_.get(); }
@@ -403,8 +416,8 @@ private:
         const Class* cls = nullptr;
         Property* prop = nullptr;
         // Offset, bit number of a Bool, kind. Kind None: ask the Property.
-        uint32_t offset : 21, bit : 5, kind : 6;
-        FieldSlot() : offset(0), bit(0), kind(0) {}
+        uint32_t offset : 20, bit : 5, kind : 6, watched : 1;
+        FieldSlot() : offset(0), bit(0), kind(0), watched(0) {}
     };
     FieldSlot& field_slot(const Class* cls, const char* name) {
         return fields_[address_slot(name, cls, kFieldBits)];
@@ -430,7 +443,15 @@ private:
     bool dispatch_event(Object* o, Function* fn, const char* name,
                         void (*fill)(Function*, uint8_t*, const void*), const void* arg);
     std::vector<Object*> tick_list_;  // full snapshot for the current iteration
-    std::vector<size_t> tick_indices_; // non-static slots in that same snapshot
+    std::vector<uint64_t> tick_awake_;  // a bit for each slot of it to visit: neither static nor asleep
+    std::vector<std::pair<Object*, bool>> tick_moves_;  // what joined or left since, for the next tick
+    size_t tick_holes_ = 0;
+    size_t watched_stores_ = 0;
+    void rouse(Object* actor);
+    void sleep_tick(size_t slot);
+    void note_tick_list(Object* actor, bool joins);
+    void refresh_tick_list();
+    size_t next_awake(size_t slot) const;
     uint64_t tick_revision_ = 0;
     bool tick_dirty_ = true, filter_static_ = false;
     struct TickClassBinding { const Class* cls = nullptr; uint16_t roles = 0; };
