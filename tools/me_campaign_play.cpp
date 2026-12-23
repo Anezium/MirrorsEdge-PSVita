@@ -1,8 +1,9 @@
 // Load one checkpoint of any story chapter, let it live, and list what the engine lacks.
-//   me_campaign_play <data root> <chapter dir> <chapters.tsv> <chapter> <checkpoint> <seconds>
+//   me_campaign_play <data root> <chapter dir> <chapters.tsv> <chapter> <checkpoint> <seconds> [<census.tsv>]
 // The chapter directory is the one of tools/me_campaign_survey.py: plain packages and the cooked
 // collision of each zone. The player does nothing. One line for each problem:
 //   <kind> <tab> <text> <tab> <times>
+// With <census.tsv> it also writes every actor within 200 m, 6 times per second (me_census.h).
 // Exit code 1 when the checkpoint did not start or did not last.
 #include <cstdio>
 #include <exception>
@@ -12,14 +13,15 @@
 
 #include "core/kismet.h"
 #include "core/me_sp01.h"
+#include "me_census.h"
 
 using namespace amr;
 namespace fs = std::filesystem;
 
 int main(int argc, char** argv) {
-    if (argc != 7) {
+    if (argc != 7 && argc != 8) {
         std::fprintf(stderr, "usage: me_campaign_play <data root> <chapter dir> <chapters.tsv> <chapter> "
-                             "<checkpoint> <seconds>\n");
+                             "<checkpoint> <seconds> [<census.tsv>]\n");
         return 2;
     }
     const fs::path root(argv[2]);
@@ -64,7 +66,16 @@ int main(int argc, char** argv) {
         PadSample pad;
         pad.dt = 1.f / 30;
         const int ticks = 30 * std::atoi(argv[6]);
+        std::unique_ptr<Census> census;
+        if (argc == 8) census = std::make_unique<Census>(argv[7], 5, 20000.f);
         for (; tick < ticks; ++tick) {
+            if (census) {
+                PlayerCameraPOV view;
+                session->player_view(view, why);
+                auto& w = session->scene.world;
+                const auto* player = w.local_player();
+                census->observe(w, player && player->controller() ? w.get_object(player->controller(), "Pawn") : nullptr, view.rotation);
+            }
             if (session->tick(pad)) continue;
             PlayerCameraPOV view;
             session->player_view(view, why);
