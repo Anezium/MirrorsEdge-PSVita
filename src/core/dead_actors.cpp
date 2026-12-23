@@ -143,7 +143,8 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
     out.actors = actors - kept.size();
     out.objects = leave.size();
     if (destroy_check)
-        std::fprintf(stderr, "collected f%d dead_actors=%zu objects=%zu held=%zu\n", frame_, out.actors, out.objects, out.kept);
+        std::fprintf(stderr, "collected f%d dead_actors=%u objects=%u held=%u\n", frame_,
+                     unsigned(out.actors), unsigned(out.objects), unsigned(out.kept));
     ended_.assign(kept.begin(), kept.end());
     if (!leave.empty()) vm_.free_objects(leave);
     return out;
