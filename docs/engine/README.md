@@ -84,7 +84,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 37)
+## Behaviour of the original engine (`rule`, 39)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -124,7 +124,9 @@ Inside a kind, what any UE3 game can use comes first.
 | [A fresh TdActorFactoryAI spawn resolves the default template to Assault](rule-default-assault.md) | game | host-proven | At 01bPlaza_Tunnels six officers spawned without weapons. |
 | [A policeman is carried by a clip when he starts and stops, and turns before his node](rule-bot-start-stop.md) | game | host-proven | Policemen went round in circles, or turned on the spot, before the lift `Elev_R1-St1` (end of E6) and in the Plaza. |
 | [A policeman keeps the distance of his weapon, updated every tick](rule-combat-distances.md) | game | host-proven | Every policeman wanted to come closer, whatever his weapon and his distance. |
+| [A policeman's route starts where he stands](rule-policeman-route-start.md) | game | host-proven | Policemen went back to a node behind them before they left, and took other nodes than on the PC. |
 | [Street officers receive their action impulses and crowd spawners update live agents](rule-street-actions.md) | game | host-proven | The continuous Flight route reached Plaza with six missing action reports after Avenue. |
+| [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |
 
 ## File formats (`format`, 8)
 

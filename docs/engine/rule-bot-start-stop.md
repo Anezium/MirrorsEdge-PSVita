@@ -3,7 +3,7 @@ title: A policeman is carried by a clip when he starts and stops, and turns befo
 kind: rule
 scope: game
 status: host-proven
-commits: [4980f123, d257cce5]
+commits: [4980f123, d257cce5, 334c604d]
 files: [src/core/me_path.cpp, src/core/me_bot_motion.h, src/core/me_navigation.h, src/core/me_parkour.cpp, src/core/me_sp01.cpp, src/core/animtree.cpp, src/core/animtree.h, src/core/world.cpp, tests/unit/test_me_sp01_vita.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
@@ -32,6 +32,8 @@ Five rules of the PC were missing. The first two make the circles.
 - `TdSetRotation` (0x01232ee0): the direction of movement follows, the turn in progress stops.
 - A policeman's meshes tick after him and before his controller. He uses the root motion of the tick before (0x00d23e73,
   0x00efc460). With `bUseLegRotationHack1` it follows the matrix of the legs.
+- A policeman nobody has drawn for a second keeps the root motion mode of his last clip (0x00d24d64, `PreviousRMM`), so
+  the next clip holds him for one tick: off screen, a stop is 17 units shorter.
 
 ## Why it is safe
 - Every rule and constant comes from the code of the PC. Nothing was tuned.
@@ -42,6 +44,7 @@ Five rules of the PC were missing. The first two make the circles.
 - `me_flight_plaza_policemen_start_and_stop_as_on_the_pc`: first squad of the Plaza against the PC recording. Starts at
   ticks 12, 40 and 68; end of the start at ticks 43, 71 and 99 within 0.1 unit, at (5018.56, 63348.56),
   (4575.59, 63539.30) and (5005.71, 63581.98). Without the change no start is ever played: 23 checks fail.
+  The first stop ends within 1 unit of the PC along his way, 17 units too far without the rule of the undrawn body.
 - `me_flight_lift_policemen_run_to_the_door_the_player_came_by`: the player follows the path of a recorded human game.
   The three policemen turn, start and run at 500 to the door. After 7 s they are within 400 units of the PC on the way.
 - `me_sp01_bot_heading_follows_a_set_rotation`: 11 checks fail without the change.
@@ -59,12 +62,10 @@ Five rules of the PC were missing. The first two make the circles.
 - The heading alone (4980f123) does not remove the circles: 1.56 at the lift.
 
 ## Limits and reuse
-- What remains after the change is short, 5 to 6 s: two policemen who hesitate before the lift, one near `PathNode_48`,
-  two who turn close to the player in the Plaza.
+- What remains after these commits is short, 5 to 6 s. [The start of a route](rule-policeman-route-start.md) removes most
+  of it.
 - The second policeman of the Plaza stops 14 ticks late. On the PC he runs 50 units further from the third one, here he
   meets him on the stairs. What pushes him aside on the PC is not found.
-- A stop begins with one tick at rest in the PC recordings, 17 units. It comes from bodies that are not drawn
-  (`bUpdateSkelWhenNotRendered`) and is not imitated.
 - Move 44 (turn while running), the start of a crouched policeman and the heading of a focus are not done.
 - For another game: a character that must reach the exact point of a node turns round it as soon as
   speed / turn rate is larger than the reach.
