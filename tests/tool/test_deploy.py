@@ -48,7 +48,12 @@ class FakeFtp:
         self.writes.append(path)
         self.files[path] = stream.read()
 
+    def close(self):
+        pass
+
     def size(self, path):
+        if path not in self.files:
+            raise ftplib.error_perm("550")
         return len(self.files[path])
 
     def delete(self, path):
@@ -283,6 +288,35 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         plan["frames"] = 2250
         self.assertEqual(quick.closing(plan, 1000, 1010), 235)
         self.assertEqual(quick.closing(plan, 1000, 1300), 0)
+
+    def test_trial_waits_for_the_last_file_of_a_program_that_writes_it(self):
+        quick, work, plan = self.trial_fixture()
+        quick.write(work / "active.json", dict(side="trial", armed=1000))
+        path, now, asked = "ux0:/data/me/flight.done", [1000.0], []
+
+        def connect():
+            asked.append(now[0])
+            return self.console()
+
+        def wait(appears):
+            now[0] = 1000.0
+            asked.clear()
+            self.ftp.files.pop(path, None)
+
+            def sleep(seconds):
+                now[0] += seconds
+                if now[0] >= appears:
+                    self.ftp.files[path] = b""
+            quick.wait_closed(connect, work, plan, lambda: now[0], sleep)
+            return now[0]
+
+        self.assertEqual(wait(1e9), 1230)  # the fixed time, no question
+        self.assertFalse(asked)
+        (work / "trial" / "eboot.bin").write_bytes(b"flight.done")
+        self.assertEqual(wait(1160), 1180)
+        self.assertEqual(asked, [1145, 1155, 1165])
+        with self.assertRaises(release.Refused):
+            wait(1e9)
 
     def test_trial_collects_both_probes_and_restores_just_the_changed_app(self):
         quick, work, plan = self.trial_fixture()

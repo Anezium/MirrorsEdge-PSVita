@@ -1,5 +1,6 @@
 """Temporary QA deployment. Only the console owner calls arm, collect or restore."""
 import csv
+import ftplib
 import hashlib
 import io
 import json
@@ -15,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import frame_probe  # noqa: E402
 
 ROUTE, TABLE = "flight.route", "flight.tsv"
+DONE = "flight.done"  # the last file of a run, for a program that knows it
 
 
 def require(ok, message):
@@ -157,6 +159,7 @@ def arm(console, work, plan, side, flags=(), alone=False):
         for name in flags:
             console.put(name + ".flag", b"1\n")
     console.delete(TABLE)
+    console.delete(DONE)
     print(f"{saved['run']} armed, launch MEDG00001 once")
 
 
@@ -164,6 +167,7 @@ def restore(console, work, plan):
     saved = state(console, work, plan, restoring=True)
     base = plan["base"]["app_files"]
     drop_flags(console, saved)
+    console.delete(DONE)
     send(console, work, base, "base")
     for name in (ROUTE, TABLE):
         old = saved["backup"][name]
@@ -201,6 +205,40 @@ def closing(plan, armed, now):
     """Seconds until the program has surely closed. Reads in the seconds when it closes once left the console
     frozen, with its FTP silent, so nothing is read before: 85 s to load, the window, then a margin."""
     return max(0.0, armed + 170 + plan["frames"] / 30 - now)
+
+
+def signs_end(work, side):
+    """The program of this run writes DONE when it has closed its other files."""
+    eboot = work / side / EBOOT
+    return eboot.is_file() and DONE.encode() in eboot.read_bytes()
+
+
+def wait_closed(connect, work, plan, clock=time.time, sleep=time.sleep):
+    """Return when the files of the armed run may be read. While the program runs, it is asked for nothing else
+    than the size of DONE, and not before the window can be over."""
+    saved = read(work / "active.json")
+    armed = saved["armed"]
+    if not signs_end(work, saved["side"]):
+        left = closing(plan, armed, clock())
+        if left:
+            print(f"the program may still be closing, collect in {left:.0f} s", flush=True)
+            sleep(left)
+        return
+    first = armed + 85 + plan["frames"] / 30
+    limit = max(first, clock()) + 360
+    sleep(max(0.0, first - clock()))
+    while True:
+        console = connect()
+        try:
+            console.ftp.size(console.path(DONE))
+            break
+        except ftplib.error_perm:  # not there yet
+            require(clock() < limit, "no " + DONE + " after 6 minutes: the program did not close, read nothing")
+        finally:
+            console.ftp.close()
+        sleep(10)
+    print(f"{DONE} is there, {clock() - armed:.0f} s after the arm", flush=True)
+    sleep(15)  # the process itself still has to leave
 
 
 def collect(console, work, plan, side):

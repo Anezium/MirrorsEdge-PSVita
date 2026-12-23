@@ -155,10 +155,7 @@ def main():
         if config.get("guard"):
             subprocess.run(["bash", "-c", config["guard"]], check=True)
         if args.action == "collect":
-            left = qa.closing(plan, qa.read(work / "active.json")["armed"], time.time())
-            if left:
-                print(f"the program may still be closing, collect in {left:.0f} s", flush=True)
-                time.sleep(left)
+            qa.wait_closed(lambda: install.Console(config), work, plan)
         with timed(args.action):
             console = install.Console(config)
             if args.action == "restore":
