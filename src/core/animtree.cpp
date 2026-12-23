@@ -850,8 +850,8 @@ struct PoseChainCheck {
                  std::memcmp(first.data(), now.data(), now.size() * sizeof(BoneXform)) != 0;
     }
     ~PoseChainCheck() {
-        if (calls) std::fprintf(stderr, "ME_CHECK_POSE_CHAIN calls=%zu bones=%zu wrong=%zu later=%zu moved=%zu\n",
-                                calls, bones, wrong, reads, moved);
+        if (calls) std::fprintf(stderr, "ME_CHECK_POSE_CHAIN calls=%u bones=%u wrong=%u later=%u moved=%u\n",
+                                unsigned(calls), unsigned(bones), unsigned(wrong), unsigned(reads), unsigned(moved));
     }
 } pose_chain_check;
 #endif
