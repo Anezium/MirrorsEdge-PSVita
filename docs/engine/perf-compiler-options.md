@@ -53,7 +53,7 @@ The code of `me_vita` goes from 5,611,548 to 5,175,172 bytes, its call instructi
 
 Four runs with the options and four without, over fdc0ed10f53d085d, 23 December 2026. Frame by frame the difference is +0.09 and -0.07 ms. The same holds with the bone chain on. The options stay off. A profile-guided build was dropped with them.
 
-8 % less code for no time suggests that the tick waits on memory. The [probes of the console](platform-memory-and-counters.md) are there to tell.
+8 % less code for no time suggested that the tick waits on memory. The [probes of the console](platform-memory-and-counters.md) say 30 % of it does.
 
 ## Limits and reuse
 

@@ -60,7 +60,8 @@ pose capture as [the window comparison](perf-trace-window-leaves.md). Whole tick
 means in millions, each frame represented by its median across three passes,
 fell from 5.121 to 4.812 in the Office fight (6.03% fewer) and 5.932 to 5.550
 in the climb (6.43% fewer). The 22 slowest climb frames averaged 10.351 versus
-9.746. All three pairs improved both means. Vita time is unmeasured.
+9.746. All three pairs improved both means. On the Vita it was measured
+with two other repairs only, see [the leaves of a mover](perf-standing-mover-leaves.md).
 
 ## Limits and reuse
 The snapshot adds storage per bound moving component. Only use this for layouts

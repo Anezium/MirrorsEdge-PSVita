@@ -2,8 +2,8 @@
 title: Ask the console whether the tick computes or waits on memory
 kind: platform
 scope: engine
-status: host-proven
-commits: [97b1213c]
+status: vita-measured
+commits: [97b1213c, 738f11ba, 5e1bbf6f]
 files: [src/vita/phase_pmu.h, src/vita/memory_probe.h, src/vita/probes.h, src/vita/probes.cpp, src/core/perf.h, src/vita/me_main.cpp, src/vita/scene_app.cpp, tools/clock_share.py, tests/unit/test_phase_pmu.cpp, tests/test_clock_share.py]
 games: [Mirror's Edge]
 ---
@@ -13,7 +13,7 @@ games: [Mirror's Edge]
 
 ## Cause
 
-Deduced, to be measured. The heap is one block of 272 MiB: newlib asks for it with `sceKernelAllocMemBlock`, type `0x0C20D060`, without options (disassembly of `_init_vita_heap`). Cut in pages of 4 KiB, it has far more pages than the 128 translations a Cortex-A9 keeps.
+The first guess was small pages. It was wrong, see Gain. The heap is one block of 272 MiB: newlib asks for it with `sceKernelAllocMemBlock`, type `0x0C20D060`, without options (disassembly of `_init_vita_heap`). Cut in pages of 4 KiB, it would have far more pages than the 128 translations a Cortex-A9 keeps.
 
 How the kernel picks the size of its pages is not written in a source we could read. The largest option of the call has a word for a unit of 4 KiB, 64 KiB, 1 MiB or 16 MiB, the four page sizes of the processor, with attribute `0x2000` ([Vita3K, pull request 4639](https://github.com/Vita3K/Vita3K/pull/4639), an emulator checked against a console). It rounds the block. Whether the pages follow is not said there.
 
@@ -46,9 +46,26 @@ The counters may be refused on a retail console. A [rewrite of the library for r
 
 | Scene | Host | Vita |
 | --- | --- | --- |
-| Office fight | does not apply | not measured |
+| Office fight | does not apply | no gain by itself, a tool |
 
-A tool, no gain by itself.
+What it told on the console, 23 December 2026, Office fight, two runs per clock, e1530d98:
+
+| Phase | ms at 444 MHz | Waits on memory |
+| --- | --- | --- |
+| Whole tick | 34.96 | 30 % |
+| Collision | 8.12 | 26 % |
+| Script | 8.08 | 28 % |
+| Pose | 4.40 | 17 % |
+| Animation | 2.54 | 49 % |
+| World | 2.05 | 42 % |
+| Pawns | 1.60 | 24 % |
+| Kismet | 1.36 | 61 % |
+| Particles | 1.23 | 32 % |
+
+- Collision, script and pose mostly compute: less code helps. Kismet, animation and world wait: their data should lie closer.
+- The dearest tenth of the ticks cannot be read this way. Card reads do not follow the clock, and streaming came out above 100 %.
+- Pages: a read costs 12 ns packed, 4 KiB apart and 64 KiB apart, in the heap and in blocks with every option. So the pages are 1 MiB or more already and the options change nothing. A read past the caches costs 290 ns (at 333 MHz).
+- Counters: `sceSysmoduleLoadModule(SCE_SYSMODULE_PERF)` answers 0x805a1000 on this console. The game plays on without them.
 
 ## Limits and reuse
 
