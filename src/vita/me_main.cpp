@@ -72,6 +72,7 @@ constexpr const char* profile_dir = amr::kMeVitaSaveDir;
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 FILE* scene_log = nullptr;
 bool log_inline = false;  // write the log on the thread that prints, as before
+bool log_wait = false;    // hunt for a crash: each line is on the card before the game goes on
 constexpr const char* route_save_dir = AMR_VITA_DATA_ROOT "/route-save";
 amr::vita::FrameProbe frame_probe;
 std::string frame_probe_path;
@@ -167,7 +168,7 @@ void render_log(const char* line) {
             !std::strncmp(line, "SP00 live challenge ", 20) || std::strstr(line, "failed"))
             std::fflush(scene_log);
         // It may be the last line.
-        if (!log_inline && std::strstr(line, "failed")) amr::finish_card_log(scene_log, 1000);
+        if (!log_inline && (log_wait || std::strstr(line, "failed"))) amr::finish_card_log(scene_log, 1000);
     }
 }
 
@@ -902,6 +903,8 @@ int main() {
     if (!file) return 1;
     static char log_buffer[16384];
     if (log_inline) std::setvbuf(file, log_buffer, _IOFBF, sizeof log_buffer);
+    else amr::keep_last_lines(file);
+    log_wait = !log_inline && sceIoGetstat(AMR_VITA_DATA_ROOT "/log_wait.flag", &log_stat) == 0;
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
 #if ME_TRIAL
@@ -1057,7 +1060,7 @@ int main() {
         amr::leave_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/leave_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
         amr::me_save_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/save_inline.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME save_inline=%d log_inline=%d\n", amr::me_save_inline, log_inline);
+        std::fprintf(file, "ME save_inline=%d log_inline=%d log_wait=%d\n", amr::me_save_inline, log_inline, log_wait);
         amr::collect_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/collect_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME collect_slow=%d\n", amr::collect_slow);
         amr::dead_sounds_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/dead_sounds_stay.flag", &mode_stat) == 0;
@@ -1232,6 +1235,7 @@ int main() {
         ok = false;
         log(std::string("exception: ") + error.what());
     }
+    amr::keep_last_lines(nullptr);
     std::fclose(file);
     if (!ok) return 1;
     if (replay || route_boot) return 0;
