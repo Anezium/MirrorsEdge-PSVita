@@ -18,6 +18,8 @@ import frame_probe  # noqa: E402
 
 FIELDS = "interval tick world anim script collision kismet".split() + frame_probe.OWN
 SMALL = 0.05  # ms; a phase below is noise
+CAP = 1e6 / 30 + 1000  # us; the game shows 30 frames a second at most
+WAIT = 500  # us; below, the game thread did not really wait for the display thread
 
 
 def load(path):
@@ -62,6 +64,11 @@ def singles(rows):
     return worst, 100 * sum(t for t in times if t > 50000) / sum(times), max(times) / 1000
 
 
+def held(rows):
+    """Percent of the frames at the 30 FPS cap whose tick was done early: a shorter tick shows nothing there."""
+    return 100 * sum(r["interval"] <= CAP and r["join"] >= WAIT for r in rows) / len(rows)
+
+
 def same_route(arms):
     """Refuse runs that did not play the same ticks."""
     first = None
@@ -98,13 +105,14 @@ def main():
                 continue
             print(f"  {field:14s}" + " ".join(
                 f"{v:8.2f}{c:+8.2f}{s:8.2f} {'' if ok else 'not proven':12s}" for v, c, s, ok in cells).rstrip())
-    print(f"{'single frames':16s}{'worst second':>14s}{'under 20 FPS':>14s}{'longest':>10s}{'mean FPS':>10s}")
+    print(f"{'single frames':16s}{'worst second':>14s}{'under 20 FPS':>14s}{'longest':>10s}{'mean FPS':>10s}"
+          f"{'held at 30':>12s}")
     for name, runs in arms:
         for i, rows in enumerate(runs, 1):
             worst, slow, longest = singles(rows)
             fps = 1e6 * len(rows) / sum(r["interval"] for r in rows)
             shown = "-" if worst is None else f"{worst:.1f} FPS"
-            print(f"{name + ' ' + str(i):16s}{shown:>14s}{slow:12.1f} %{longest:7.0f} ms{fps:10.2f}")
+            print(f"{name + ' ' + str(i):16s}{shown:>14s}{slow:12.1f} %{longest:7.0f} ms{fps:10.2f}{held(rows):10.1f} %")
 
 
 if __name__ == "__main__":

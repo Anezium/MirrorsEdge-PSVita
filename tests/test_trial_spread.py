@@ -31,6 +31,10 @@ class SpreadTest(unittest.TestCase):
         self.assertEqual(longest, 100)
         self.assertIsNone(trial_spread.singles(run(1, [40000] * 5))[0])
 
+    def test_held_frames_wait_at_the_cap(self):
+        rows = [dict(interval=i, join=j) for i, j in ((33400, 5000), (33400, 100), (28000, 2000), (45000, 5000))]
+        self.assertEqual(trial_spread.held(rows), 50)
+
     def test_another_route_is_refused(self):
         with self.assertRaisesRegex(ValueError, "not the same route, 100 of 100"):
             trial_spread.same_route([("a", [run(1)]), ("b", [run(1, x=3.)])])
