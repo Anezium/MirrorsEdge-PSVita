@@ -52,8 +52,8 @@ struct CookedBody {
 // Handles the RF_HasStack prefix and the subobject template record, and scores
 // the few candidate starts the way the mesh reader does.
 bool read_cooked_body(const Package& pkg, size_t export_index, CookedBody* out);
-bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t limit, CookedBody* out,
-                             bool retained = false);  // also from the bytes that a released package kept
+// At most `limit` bytes from the start. A closed package gives them from what it kept, which stays.
+bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t limit, CookedBody* out);
 
 // --- compression formats (AnimationCompressionFormat) ----------------------
 enum AnimCompression : int32_t {

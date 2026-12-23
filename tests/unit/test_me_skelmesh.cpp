@@ -393,11 +393,18 @@ TEST(me_skel_pc_sp00) {
         kept.push_back({object, std::move(mesh), package->retained_native_export_bytes(index), vertices});
     }
     CHECK(kept.size() >= std::size(meshes));
+    for (const auto& k : kept) {  // also while the package is still open
+        SkelMesh bind;
+        CHECK(load_skeletal_bind_pose(lk, k.object, &bind, &error));
+        CHECK_EQ(k.object->package->retained_native_export_bytes(size_t(k.object->export_index)), k.bytes);
+    }
     for (const auto& k : kept) if (!k.object->package->released()) const_cast<Package*>(k.object->package)->release_bytes();
     for (const auto& k : kept) {
         const auto index = size_t(k.object->export_index);
         SkelMesh bind;
-        CHECK(peek_skeletal_bind_pose(lk, k.object, &bind));
+        // Matinee and the sockets ask for the bones, then a tree for the whole mesh.
+        CHECK(load_skeletal_bind_pose(lk, k.object, &bind, &error));
+        CHECK(bind.vertices.empty());
         CHECK_EQ(k.object->package->retained_native_export_bytes(index), k.bytes);
         CHECK_EQ(bind.bones.size(), k.bind.bones.size());
         bool same = bind.bones.size() == k.bind.bones.size() && bind.mesh_origin.x == k.bind.mesh_origin.x &&

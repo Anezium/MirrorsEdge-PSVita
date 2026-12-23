@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
 
 #include "core/detmath.h"
 #include "core/linker.h"
@@ -148,8 +149,9 @@ int32_t key_size(int32_t format, bool quat) {
 }  // namespace
 
 // --- generic cooked body ----------------------------------------------------
-static bool read_body(const Package& pkg, size_t export_index, size_t limit, CookedBody* out,
-                      NameTable& table, bool retained = false) {
+// Without a limit the read uses up the kept bytes of the export.
+static bool read_body(const Package& pkg, size_t export_index, CookedBody* out, NameTable& table,
+                      std::optional<size_t> limit = {}) {
     out->ok = false;
     out->owned.clear();
     out->data = nullptr;
@@ -165,20 +167,15 @@ static bool read_body(const Package& pkg, size_t export_index, size_t limit, Coo
         return false;
     }
     size_t omitted_prefix = 0;
-    if (retained && pkg.released()) {
-        if (!pkg.peek_native_export(export_index, std::min(limit, size_t(ex.serial_size)), out->owned)) {
-            out->error = "export not retained";
-            return false;
-        }
-    } else if (limit < size_t(ex.serial_size)) {
-        // A prefix read never consumes the retained cooked bytes; after the
-        // package releases its storage, callers fall back to the full read.
+    if (limit) {
+        // The full read of a mesh or a clip comes later and needs the kept bytes.
+        const auto size = std::min(*limit, size_t(ex.serial_size));
         if (pkg.released()) {
-            out->error = "package storage released";
-            return false;
-        }
-        out->owned.resize(limit);
-        if (!pkg.read_range(uint64_t(ex.serial_offset), out->owned.data(), out->owned.size())) {
+            if (!pkg.peek_native_export(export_index, size, out->owned)) {
+                out->error = "export not retained";
+                return false;
+            }
+        } else if (out->owned.resize(size); !pkg.read_range(uint64_t(ex.serial_offset), out->owned.data(), size)) {
             out->error = "short package read";
             return false;
         }
@@ -272,9 +269,8 @@ static bool read_body(const Package& pkg, size_t export_index, size_t limit, Coo
     return true;
 }
 
-bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t limit, CookedBody* out,
-                             bool retained) {
-    return read_body(pkg, export_index, limit, out, names(), retained);
+bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t limit, CookedBody* out) {
+    return read_body(pkg, export_index, out, names(), limit);
 }
 
 size_t Package::stage_native_assets(size_t budget) {
@@ -312,7 +308,7 @@ size_t Package::stage_native_assets(size_t budget) {
         CookedBody body;
         size_t tail = 0;
         if (type == sequence) {
-            if (read_body(*this, i, SIZE_MAX, &body, name_table()) && body.tail < size)
+            if (read_body(*this, i, &body, name_table()) && body.tail < size)
                 tail = body.tail;
         } else if (!read_native_export(i, body.owned)) continue;
         if (body.owned.size() != size) continue;
@@ -333,7 +329,7 @@ size_t Package::stage_native_assets(size_t budget) {
 }
 
 bool read_cooked_body(const Package& pkg, size_t export_index, CookedBody* out) {
-    return read_cooked_body_prefix(pkg,export_index,SIZE_MAX,out);
+    return read_body(pkg, export_index, out, names());
 }
 
 // --- key decoders -----------------------------------------------------------

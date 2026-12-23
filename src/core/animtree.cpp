@@ -6493,7 +6493,7 @@ const SocketSkeleton* particle_socket_skeleton(Linker& lk, Object* mesh) {
         // Only the retained cooked bytes remain, and a full read consumes them. The skeleton stands at
         // their start; else decode the mesh once into the shared cache.
         MeshEntry* entry = nullptr;
-        if (!mesh_frame_slow && peek_skeletal_bind_pose(*anim.lk,mesh,&skeleton)) source = &skeleton;
+        if (!mesh_frame_slow && load_skeletal_bind_pose(*anim.lk,mesh,&skeleton,nullptr)) source = &skeleton;
         else if (ensure_mesh(anim,mesh,&entry)) source = &entry->mesh;
     }
     else if (anim.lk && load_skeletal_bind_pose(*anim.lk,mesh,&skeleton,nullptr)) source = &skeleton;
