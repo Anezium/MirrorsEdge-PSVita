@@ -629,14 +629,15 @@ TEST(matinee_me_carries_walking_pawns_with_a_rotating_and_descending_base) {
     auto* rider = b.make("Engine.Pawn", nullptr, "Rider");
     auto* fixed = b.make("Engine.Pawn", nullptr, "IgnoreRotation");
     auto* loose = b.make("Engine.Pawn", nullptr, "Detached");
-    CHECK(base && rider && fixed && loose);
-    if (!base || !rider || !fixed || !loose) return;
-    w.adopt_streamed_level(nullptr, {base, rider, fixed, loose});
+    auto* hard = b.make("Engine.Pawn", nullptr, "HardAttached");  // blocks actors, so 00C127C7 moves it as any other
+    CHECK(base && rider && fixed && loose && hard);
+    if (!base || !rider || !fixed || !loose || !hard) return;
+    w.adopt_streamed_level(nullptr, {base, rider, fixed, loose, hard});
     w.set_vec(base, "Location", {50, 0, 0});
     w.set_rot(base, "Rotation", {0, 16384, 0});
-    for (auto* p : {rider, fixed, loose}) {
+    for (auto* p : {rider, fixed, loose, hard}) {
         w.set_byte(p, "Physics", 1);
-        w.set_bool(p, "bHardAttach", false);
+        w.set_bool(p, "bHardAttach", p == hard);
         w.set_bool(p, "bBlockActors", true);
         w.set_bool(p, "bCollideActors", false);
         w.set_bool(p, "bIgnoreBaseRotation", p == fixed);
@@ -658,6 +659,9 @@ TEST(matinee_me_carries_walking_pawns_with_a_rotating_and_descending_base) {
     CHECK(near(c.x, 110.f) && near(c.y, 25.f) && near(c.z, 48.f));
     CHECK(near(w.get_vec(rider, "RelativeLocation").y, 10.f));
     CHECK(near(w.get_vec(loose, "Location").z, 92.f));
+    const auto h = w.get_vec(hard, "Location");
+    CHECK(near(h.x, a.x) && near(h.y, a.y) && near(h.z, a.z));
+    CHECK(near(w.get_vec(hard, "RelativeLocation").y, 0.f));  // 00C12C08 does not refresh it
 }
 
 // The door of a cabin opens while the cabin goes up and turns. Its track starts from

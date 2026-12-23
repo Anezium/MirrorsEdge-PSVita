@@ -1345,7 +1345,7 @@ struct LockedFloor {
         if (w.linker().profile() != GameProfile::MirrorsEdge || !w.local_player()) return;
         pawn = w.get_object(w.local_player()->controller(), "Pawn");
         if (!pawn || !w.get_bool(pawn, "bLockBase") || !w.get_bool(pawn, "bBlockActors")) return;
-        if (w.get_byte(pawn, "Physics") == PHYS_Walking && !w.get_bool(pawn, "bHardAttach")) return;
+        if (w.get_byte(pawn, "Physics") == PHYS_Walking) return;
         base = w.get_object(pawn, "Base");
         if (base) start = w.get_vec(base, "Location");
     }

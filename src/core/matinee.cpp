@@ -538,7 +538,9 @@ void Matinee::move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotati
                 read_obj(child, p_base_skel_, "BaseSkelComponent")) return;
             const auto physics = read_byte(child, p_physics_, "Physics");
             const bool hard = read_bool(child, p_hard_attach_, "bHardAttach");
-            if (physics == PHYS_Walking && !hard && lk_.profile() == GameProfile::MirrorsEdge &&
+            // 00C127BD..00C127CB: a hard attachment that blocks actors is swept as the others.
+            if (physics == PHYS_Walking && (!hard || read_bool(child, p_block_actors_, "bBlockActors")) &&
+                lk_.profile() == GameProfile::MirrorsEdge &&
                 child->is_a(world_.pawn_class()) && read_obj(child, p_base_, "Base") == parent) {
                 visited.insert(child);
                 const Vec3 pos = actor_loc(child);
