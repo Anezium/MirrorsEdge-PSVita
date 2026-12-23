@@ -938,8 +938,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (auto* prof = hud->profile(); prof && !hud->save_dir().empty() &&
                     prof->last_checkpoint_name != prev_sp01_checkpoint) {
                     prof->last_checkpoint_name = prev_sp01_checkpoint;
-                    std::string save_err;
-                    if (save_me_profile(hud->save_dir(), *prof, save_err)) hud->notify_saved(1200);
+                    save_me_profile_later(hud->save_dir(), *prof);
                 }
             }
             const auto& fade = telemetry.fade;
@@ -955,6 +954,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 std::string none;
                 if (options.me_sp01->player_view(view, none))
                     record.count_effects(device_frame, live_world, view, 960.f / 544);
+            }
+            for (MeProfileReceipt saved; take_me_profile_receipt(saved);) {
+                if (saved.ok) hud->notify_saved(1200);
+                else hud->notify_save_failed(4000, saved.error);
+                snapshot_log("%s", describe(saved).c_str());
             }
             // Each checkpoint, and where a sound gap happens, at most every five seconds.
             const auto sound = audio_out_stats();

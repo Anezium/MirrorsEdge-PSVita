@@ -172,7 +172,7 @@ void MeHudGxm::stage(const MeHud& hud) {
         s.reticle == d.reticle && s.language == d.language && s.title == d.title &&
         s.items == d.items && s.prompt == d.prompt && s.subtitle == d.subtitle &&
         s.objective == d.objective && s.checkpoint == d.checkpoint &&
-        (s.save_toast_ms != 0) == (d.save_toast_ms != 0) && s.loading == d.loading &&
+        (s.save_toast_ms != 0) == (d.save_toast_ms != 0) && s.save_failed == d.save_failed && s.loading == d.loading &&
         s.health_ratio == d.health_ratio && s.hit_flash == d.hit_flash &&
         s.death_fade == d.death_fade && s.dying == d.dying &&
         s.disarm_window == d.disarm_window && s.fade == d.fade && s.covered == d.covered &&

@@ -6,6 +6,7 @@
 #include <malloc.h>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include <psp2/ctrl.h>
 #include <psp2/io/stat.h>
@@ -71,6 +72,7 @@ constexpr const char* profile_dir = amr::kMeVitaSaveDir;
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 FILE* scene_log = nullptr;
 bool log_inline = false;  // write the log on the thread that prints, as before
+constexpr const char* route_save_dir = AMR_VITA_DATA_ROOT "/route-save";
 amr::vita::FrameProbe frame_probe;
 std::string frame_probe_path;
 amr::vita::DeviceRecord device_record;
@@ -134,6 +136,24 @@ void report(FILE* file, const std::string& line) {
     // Printed between two stages, and before the program ends: on the card before it goes on.
     if (log_inline) std::fflush(file);
     else amr::finish_card_log(file, 5000);
+}
+
+// The next screen shows it once.
+std::string save_error;
+template<class Hud>
+void show_save_error(Hud& hud) {
+    if (!save_error.empty()) hud.notify_save_failed(6000, std::exchange(save_error, {}));
+}
+
+// Before the game is left: the last checkpoint is in the file, or the player is told.
+void finish_saves(FILE* file) {
+    const bool done = amr::finish_me_profile_saves(amr::kMeSaveLimitMs);
+    for (amr::MeProfileReceipt saved; amr::take_me_profile_receipt(saved);) {
+        std::fprintf(file, "%s\n", amr::describe(saved).c_str());
+        save_error = saved.ok ? "" : saved.error;
+    }
+    if (!done) save_error = "the card does not answer";
+    if (!save_error.empty()) report(file, "profile save failed: " + save_error);
 }
 
 void render_log(const char* line) {
@@ -215,6 +235,7 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     amr::ConfigDb empty_db;
     amr::MeHud hud(empty_db, profile.language);
     hud.bind_profile(&profile, profile_dir);
+    show_save_error(hud);
     const bool prologue = has_chapter(chapters, amr::MeChapter::SP01);
     hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()});
     hud_stream.stage(hud);
@@ -504,7 +525,9 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         return false;
     }
     if (auto* hud = session.hud()) {
-        hud->bind_profile(&profile, automated ? "" : profile_dir);
+        // A route saves like the real game, in a folder of its own.
+        hud->bind_profile(&profile, route_boot ? route_save_dir : replay ? "" : profile_dir);
+        show_save_error(*hud);
         hud->set_chapter_id(prologue ? "SP01" : spec.id);
         hud->set_resume_only(false);
     }
@@ -653,8 +676,10 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                 profile.current_chapter = following;
                 profile.last_checkpoint_name = destination->checkpoint;
                 profile.saved_pawn_pos = {};
-                if (!amr::save_me_profile(profile_dir, profile, why))
+                if (!amr::save_me_profile(profile_dir, profile, why)) {
                     report(file, next_spec->title + " handoff save failed: " + why);
+                    save_error = why;
+                }
                 *exit_action = amr::MeHudAction::StartChapter;
             }
             break;
@@ -826,6 +851,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         options.me_audio = &audio;
         options.me_hud = &session->enable_hud(profile.language);
         options.me_hud->bind_profile(&profile, replay ? "" : profile_dir);
+        show_save_error(*options.me_hud);
         options.me_hud->set_chapter_id("SP00");
         options.me_hud->set_resume_only(false);
         audio.set_master_volume(profile.audio_volume / 100.0f);
@@ -1030,7 +1056,8 @@ int main() {
         std::fprintf(file, "ME events_slow=%d\n", amr::events_slow);
         amr::leave_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/leave_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
-        std::fprintf(file, "ME log_inline=%d\n", log_inline);
+        amr::me_save_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/save_inline.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME save_inline=%d log_inline=%d\n", amr::me_save_inline, log_inline);
         amr::collect_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/collect_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME collect_slow=%d\n", amr::collect_slow);
         amr::dead_sounds_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/dead_sounds_stay.flag", &mode_stat) == 0;
@@ -1188,6 +1215,7 @@ int main() {
                 ok = render_sp00(file, false, profile, &exit_action, loading);
                 log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
             }
+            finish_saves(file);
             if (!ok || replay || route_boot) break;
             if (exit_action == amr::MeHudAction::QuitToMenu) target = Target::Title;
             else if (exit_action == amr::MeHudAction::StartChapter) {
