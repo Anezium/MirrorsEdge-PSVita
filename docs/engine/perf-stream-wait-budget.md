@@ -41,7 +41,9 @@ From the other three checkpoints the ticks are the same at speed 1. No level is 
 | --- | --- | --- |
 | Last level of the plaza, 1.3 times slower | 152 ticks sooner, 5 s | not measured |
 
-It has a price: while the wait lasts, a full frame gets up to 7 ms longer.
+At speed 1 it costs nothing: the time beyond the room of the ticks and the number of ticks that the streaming alone makes
+late are the same from the four checkpoints (`ME_STREAM_SPENT`). From `Avenue` 16 ticks differ, 9 of them late before and
+after. On a slower console a full frame gets up to 7 ms longer while the wait lasts.
 
 ## Limits and reuse
 `stream_wait_flat.flag` on the Vita and `ME_STREAM_WAIT_FLAT` on the host bring back the flat time. The
