@@ -3701,6 +3701,39 @@ TEST(me_flight_lift_policemen_shoot_the_player_down) {
     check_no_script_gap(w);
 }
 
+// PC 00C10830: a spawned pawn knows its volume before anything else happens to
+// it. Possess reads there whether the policeman has to keep moving.
+TEST(me_flight_lift_spawned_policeman_knows_his_volume_at_once) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    game.put({8442, 43690, 3350}, 16384);
+    game.ticks(30);
+    Object* bot = nullptr;
+    for (int i = 0; i < 120 && !bot; ++i) {
+        game.ticks(1, 0, true);
+        for (auto* one : game.policemen())
+            if (const auto at = w.get_vec(one, "Location"); at.y > 48300.f && at.y < 48700.f) bot = one;
+    }
+    CHECK(bot != nullptr);
+    if (!bot) return;
+    game.ticks(2);
+    auto* volume = w.get_object(bot, "PhysicsVolume");
+    CHECK(volume != nullptr);
+    std::string why;
+    auto* fresh = w.spawn(bot->cls, nullptr, Name{}, w.get_vec(bot, "Location"), Rot3{}, nullptr, &why);
+    if (!fresh) throw std::runtime_error("no pawn: " + why);
+    CHECK(w.get_object(fresh, "PhysicsVolume") == volume);
+    std::printf("    %s\n", volume ? volume->path().c_str() : "-");
+}
+
 // A policeman does not leave at full speed: a clip carries him for its first
 // second (move 43) and brings him to a stop (move 41). Ticks and places of the
 // first two policemen of the Plaza on the PC, seed 1, 30 Hz.
