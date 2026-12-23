@@ -6,6 +6,7 @@
 #include "animtree.h"
 #include "activation_timing.h"
 #include "audio_runtime.h"
+#include "me_body.h"
 #include "me_matinee.h"
 #include "me_training.h"
 #include "me_ragdoll.h"
@@ -940,6 +941,8 @@ enum class SelectorKind : uint8_t {
     TdClimb,
     TdBalanceWalk,
     TdBalanceBlend,
+    TdSpeed,
+    TdCinematic,
     TdInCover,
     TdMeleeIdle,
     TdAiAnimation,
@@ -969,6 +972,8 @@ SelectorKind selector_kind_of(Object* node) {
     if (cn == "TdAnimNodeClimb") return SelectorKind::TdClimb;
     if (cn == "TdAnimNodeBalanceWalk") return SelectorKind::TdBalanceWalk;
     if (cn == "TdAnimNodeBalanceBlend") return SelectorKind::TdBalanceBlend;
+    if (cn == "TdAnimNodeBlendBySpeed") return SelectorKind::TdSpeed;
+    if (cn == "TdAnimNodeCinematicSwitch") return SelectorKind::TdCinematic;
     if (cn.find("BlendByMovement") != std::string::npos) return SelectorKind::Movement;
     if (cn.find("BlendByAliceWeaponType") != std::string::npos) return SelectorKind::WeaponType;
     if (cn.find("BlendByStance") != std::string::npos) return SelectorKind::Stance;
@@ -1060,6 +1065,9 @@ struct AnimTreeRuntime::Impl {
         TickOffset<PropKind::Float> interp_time;
         Property* blend_in;
         Property* blend_out;
+        Property* constraints;
+        TickOffset<PropKind::Float> down_share, up_time, down_time;
+        TickBool average_speed;
         TickOffset<PropKind::Int> active_child, prev_enum, current_enum;
         TickOffset<PropKind::Float> lean_target, lean, balance;
 
@@ -1111,6 +1119,11 @@ struct AnimTreeRuntime::Impl {
             custom_blend = prop(n, "bUseCustomBlend");
             blend_in = prop(n, "BlendWeight");
             blend_out = prop(n, "BlendOutWeight");
+            constraints = prop(n, "Constraints");
+            down_share = prop(n, "BlendDownPerc");
+            up_time = prop(n, "BlendUpTime");
+            down_time = prop(n, "BlendDownTime");
+            average_speed = prop(n, "bUseAverageSpeed");
             active_child = prop(n, "ActiveChildIndex");
             prev_enum = prop(n, "PreviousUsedEnum");
             current_enum = prop(n, "CurrentUsedEnum");
@@ -1217,6 +1230,7 @@ struct AnimTreeRuntime::Impl {
     Property* owner_moves = nullptr;
     Property* owner_weapon = nullptr;
     Property* owner_controller = nullptr;
+    TickBool cinematic_mode;  // of a PlayerController
     Class* player_controller = nullptr;
     Property* pawn_controller = nullptr;
     TickOffset<PropKind::Struct> actor_rotation;
@@ -1611,6 +1625,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->owner_weapon = prop(im->owner, "MyWeapon");
         im->owner_controller = prop(im->owner, "myController");
         im->player_controller = im->world->linker().find_class("Engine.PlayerController");
+        if (im->player_controller) im->cinematic_mode = im->player_controller->find_prop(names().make("bCinematicMode"));
         im->pawn_controller = prop(im->owner, "Controller");
         // Both the pawn and its controller inherit Engine.Actor.Rotation.
         im->actor_rotation = prop(im->owner, "Rotation");
@@ -2086,6 +2101,24 @@ int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
         const float factor = read_float(move, im->move_balance.resolve(move, "BalanceFactor"));
         return factor < 0.f ? 0 : factor > 0.f ? 2 : 1;
     }
+    case SelectorKind::TdCinematic: {
+        // 0x01214100, 0x0120e270. Children: Yes, No.
+        auto* ctrl = read_object(pawn, im->pawn_controller);
+        return im->player_controller && ctrl && ctrl->is_a(im->player_controller) && read_bool(ctrl, im->cinematic_mode) ? 0 : 1;
+    }
+    case SelectorKind::TdSpeed: {
+        // UTdAnimNodeBlendBySpeed::CalcSpeed, GOG 0x01213ce0.
+        const auto* limits = read_array(n, fields.constraints);
+        if (!limits || !limits->data) return -1;
+        const auto velocity = [&] {
+            const Vec3 v = read_vec(pawn, im->pawn_velocity.resolve(pawn, "Velocity"));
+            return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        };
+        const float speed = read_bool(n, fields.average_speed)
+                                ? read_float(pawn, im->pawn_speed.resolve(pawn, "AverageSpeed")) : velocity();
+        return body::speed_child(speed, static_cast<const float*>(limits->data), limits->num,
+                                 int(im->children[ni].size()), read_float(n, fields.down_share));
+    }
     default: return -1;
     }
     Property* p = fields.mapping;
@@ -2177,7 +2210,9 @@ void update_td_selector(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
             };
             seconds = std::max(duration(previous), duration(current));
         }
-        if (im->selector_kinds[ni] == SelectorKind::TdAimNode) {
+        if (im->selector_kinds[ni] == SelectorKind::TdSpeed) {
+            seconds = read_float(n, child < old ? fields.down_time : fields.up_time);
+        } else if (im->selector_kinds[ni] == SelectorKind::TdAimNode) {
             auto* anim = read_object(im->owner, im->owner_anim_controller);
             seconds = read_float(anim, im->aim_blend.resolve(anim, "AimStateBlendValue"), .2f);
         } else if (seconds <= 0.0f)
