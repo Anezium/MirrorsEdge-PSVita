@@ -215,14 +215,15 @@ Object* array_object(const ScriptArray* a, int i) {
     std::memcpy(&o, static_cast<const uint8_t*>(a->data) + size_t(i) * sizeof(Object*), sizeof o);
     return o;
 }
-std::vector<float> float_array(Object* o, const char* name) {
-    std::vector<float> out;
+template<class T> std::vector<T> plain_array(Object* o, const char* name) {
+    std::vector<T> out;
     ScriptArray* a = get_array(o, name);
     if (!a || !a->data) return out;
     out.resize(size_t(std::max(0, a->num)));
-    if (a->num > 0) std::memcpy(out.data(), a->data, size_t(a->num) * sizeof(float));
+    if (a->num > 0) std::memcpy(out.data(), a->data, size_t(a->num) * sizeof(T));
     return out;
 }
+std::vector<float> float_array(Object* o, const char* name) { return plain_array<float>(o, name); }
 
 }  // namespace
 
@@ -1670,6 +1671,21 @@ void tick_noise(AnimTreeRuntime::Impl* im, Object* control, float dt) {
     im->control_fields.rotation.write(control, rotation);
 }
 
+// The bones around the edge of a mask, on the skeleton of the moment: a
+// policeman gets his own after his tree.
+void bind_masks(AnimTreeRuntime::Impl* im) {
+    if (im->world->linker().profile() != GameProfile::MirrorsEdge) return;
+    for (size_t ni = 0; ni < im->kinds.size(); ++ni) {
+        if (im->kinds[ni] != Kind::PerBone) continue;
+        Object* node = im->nodes[ni];
+        const auto bones = get_bool(node, "bForceLocalSpaceBlend") ? std::vector<uint8_t>()
+                                                                   : plain_array<uint8_t>(node, "LocalToCompReqBones");
+        if (!im->masks[ni]->set_body(bones, im->mesh_entry->mesh))
+            im->world->note_once("mask " + node->path() + " does not fit " + im->mesh_object->path() +
+                                 ": every bone mixed against its parent");
+    }
+}
+
 void bind_ignored_transforms(AnimTreeRuntime::Impl* im) {
     im->ignored.clear();
     // The bones of a profile belong to the old skeleton.
@@ -1732,13 +1748,14 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         if (im->bot_mesh_prop) {
             Object* mesh = read_object(im->component, im->bot_mesh_prop);
             if (mesh != im->mesh_object) {
+                PlanReader::settle_all();  // a waiting plan reads the masks
                 im->ragdoll.reset();
                 std::fill(im->sequence_entries.begin(), im->sequence_entries.end(), nullptr);
                 im->planned = false;
                 im->local_pose.clear();
                 im->particle_bones_current = im->skinned_valid = im->has_root_motion = false;
                 im->pose_pending = im->init_ok = bind_skeleton(im, mesh);
-                if (im->init_ok) bind_ignored_transforms(im);
+                if (im->init_ok) bind_ignored_transforms(im), bind_masks(im);
             }
         }
         return im->init_ok;
@@ -1896,6 +1913,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             im->node_issuing_notifies[ni] = get_bool(n, "bIsIssuingNotifies", false) ? 1 : 0;
         }
     }
+    bind_masks(im);
     // Build topological AnimTickArray order (parents before shared children)
     // for ME PC TickAnimNodes (0x00d1dbe0) additive weight accumulation.
     {
@@ -4062,9 +4080,14 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         const auto& b = input(ch[1]);
         const float child2 = child2_weight(im, ni);
         const auto& per_bone = im->masks[size_t(ni)]->weight;
-        for (size_t bone = 0; bone < mesh.bones.size(); ++bone) {
-            const auto x = mask_bone(a, b, bone, im->reference(bone), child2, per_bone, pc);
-            acc->add_bone(bone, x.pos, x.rot, weight);
+        if (pc && mesh.bones.size() <= BoneSet::limit) {
+            mask_pose(a, b, im->reference_mesh(), *im->masks[size_t(ni)], child2, BoneSet::first(mesh.bones.size()),
+                      weight, *acc);
+        } else {
+            for (size_t bone = 0; bone < mesh.bones.size(); ++bone) {
+                const auto x = mask_bone(a, b, bone, im->reference(bone), child2, per_bone, pc);
+                acc->add_bone(bone, x.pos, x.rot, weight);
+            }
         }
         float trace_mix = child2;
         if (im->td_player && frame_observer() && !per_bone.empty() && !mesh.bones.empty()) {
@@ -4648,6 +4671,10 @@ bool find_bone(const SkelMesh& mesh, Name name, int* index) {
 
 }  // namespace
 
+size_t AnimTreeRuntime::masks_in_body_space() const {
+    return valid() ? size_t(std::count_if(impl_->masks.begin(), impl_->masks.end(),
+                                          [](const auto& mask) { return mask && !mask->body.empty(); })) : 0;
+}
 bool AnimTreeRuntime::valid() const { return const_cast<AnimTreeRuntime*>(this)->impl_ && init_runtime(impl_); }
 
 const SkelMesh* AnimTreeRuntime::mesh() const {
