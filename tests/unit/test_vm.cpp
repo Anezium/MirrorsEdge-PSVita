@@ -937,6 +937,7 @@ std::vector<uint8_t> build_calls() {
     Fixture x;
     PkgBuilder& b = x.b;
     const int32_t objp = b.import("Core", "Class", x.core, "ObjectProperty");
+    const int32_t bytep = b.import("Core", "Class", x.core, "ByteProperty");
     const int32_t thing = b.add_export(0, x.object, 0, "Thing");
     const int32_t n_add = x.native("Add_IntInt", 146, {{x.intp, PARM}, {x.intp, PARM}, {x.intp, RET}}, x.object);
     const int32_t n_less = x.native("Less_IntInt", 150, {{x.intp, PARM}, {x.intp, PARM}, {x.boolp, RET}}, x.object, n_add);
@@ -1084,6 +1085,45 @@ std::vector<uint8_t> build_calls() {
         through(s).t(EX_VirtualFunction).name("Which").t(EX_EndFunctionParms).t(EX_EndFunctionParms);
         define(f, s);
     }
+    // Near(A) { return Self; } and byte Little(A) { return 5; }
+    int32_t a_byte = 0;
+    for (const bool object : {true, false}) {
+        Fn f{b.add_export(x.fn_class, 0, thing, object ? "Near" : "Little"), 0, {}};
+        f.vars.push_back(b.add_export(x.intp, 0, f.id, "A"));
+        f.ret = b.add_export(object ? objp : bytep, 0, f.id, "ReturnValue");
+        x.prop_body(f.vars[0], f.ret, PARM);
+        x.prop_body(f.ret, 0, RET, object ? thing : 0, true);
+        a_byte = f.ret;
+        Asm s(b);
+        s.t(EX_Return);
+        if (object) s.t(EX_Self);
+        else s.t(EX_ByteConst).t(5);
+        define(f, s);
+    }
+    // Other is None where an object, an int or a byte is expected. Its arguments must not run.
+    const auto near_other = [&](Asm& s) -> Asm& {
+        return s.t(EX_Context).inst(other).u16(0).obj(other).t(Linker::kScriptPtrSize)
+            .t(EX_VirtualFunction).name("Near").t(163).inst(counter).t(EX_EndFunctionParms).t(EX_EndFunctionParms);
+    };
+    {   // return Other.Near(++Counter).Which() + Counter
+        const Fn f = declare("NoneForAnObject", {}, thing);
+        Asm s(b);
+        s.t(EX_Return).t(146).t(EX_Context);
+        near_other(s).u16(0).obj(counter).t(4).t(EX_VirtualFunction).name("Which").t(EX_EndFunctionParms);
+        s.inst(counter).t(EX_EndFunctionParms);
+        define(f, s);
+    }
+    for (const bool byte : {false, true}) {   // return Pick(Other.Pick(++Counter)) + Counter, the same with int(Other.Little())
+        const Fn f = declare(byte ? "NoneForAByte" : "NoneForAnInt", {}, thing);
+        Asm s(b);
+        s.t(EX_Return).t(146).t(EX_VirtualFunction).name("Pick");
+        if (byte) s.t(EX_PrimitiveCast).t(0x3A).t(EX_Context).inst(other).u16(0).obj(a_byte).t(1);
+        else through(s);
+        s.t(EX_VirtualFunction).name(byte ? "Little" : "Pick").t(163).inst(counter).t(EX_EndFunctionParms)
+            .t(EX_EndFunctionParms).t(EX_EndFunctionParms);
+        s.inst(counter).t(EX_EndFunctionParms);
+        define(f, s);
+    }
     x.prop_body(other, 0, 0, thing, true);
     x.class_body(thing, x.object, next);
     // Kid is a Thing whose Which() answers 3.
@@ -1156,7 +1196,8 @@ TEST(vm_calls_follow_the_object_and_its_state) {
             last->clear();
             for (const bool none : {false, true}) {
                 for (const char* name : {"ArgumentWithEffect", "StateInArgument", "ThroughOther", "SameVariableTwice",
-                                         "RawStateBetweenCalls", "GoneInsideTheCall"}) {
+                                         "RawStateBetweenCalls", "GoneInsideTheCall", "NoneForAnObject", "NoneForAnInt",
+                                         "NoneForAByte"}) {
                     point(none ? nullptr : round % 2 ? w.self : round % 4 ? kid : second);
                     put_int(w.self->props + counter->offset, 0);
                     w.vm.goto_state(w.self, Name{}, Name{}, false, false);
@@ -1183,8 +1224,8 @@ TEST(vm_calls_follow_the_object_and_its_state) {
     std::vector<int32_t> last;
     const auto original = play(VmCode::Original, &last);
     // Round 39: Other is the object itself, in no state. Then Other is None.
-    const std::vector<int32_t> expected{102, 1100, 1102, 16, 1 * 8 + 2 * 4 + 1 * 2 + 2, 1,
-                                        0, 1100, 0, 16, 20, 0};
+    const std::vector<int32_t> expected{102, 1100, 1102, 16, 1 * 8 + 2 * 4 + 1 * 2 + 2, 1, 2, 202, 106,
+                                        0, 1100, 0, 16, 20, 0, 0, 100, 100};
     CHECK_EQ(last.size(), expected.size());
     for (size_t i = 0; i < std::min(last.size(), expected.size()); ++i) CHECK_EQ(last[i], expected[i]);
     const bool calls = calls_slow, contexts = context_slow;
