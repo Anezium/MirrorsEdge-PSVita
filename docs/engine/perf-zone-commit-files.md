@@ -3,7 +3,7 @@ title: Change zone without opening a file
 kind: perf
 scope: engine
 status: host-proven
-commits: []
+commits: [13471e78]
 files: [src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
