@@ -40,6 +40,19 @@ def cases(text, defines=()):
     return found
 
 
+def helpers(text):
+    """{name: body} of the functions at the top level of a test source."""
+    found, name, start = {}, None, 0
+    lines = text.split("\n")
+    for n, line in enumerate(lines):
+        head = re.match(r"[A-Za-z][\w:<>*& ]* \*?&?(\w+)\(", line)
+        if head and not line.rstrip().endswith(";"):
+            name, start = head[1], n
+        elif line.startswith("}") and name:
+            found[name], name = "\n".join(lines[start:n + 1]), None
+    return found
+
+
 def program_sources(cmake, program):
     """Test sources that CMake gives to a program, in all its add_executable and target_sources calls."""
     names = set()
@@ -50,7 +63,7 @@ def program_sources(cmake, program):
 
 
 def planned_cases(src, game):
-    """{(program, case): body}, and the cases that no program of the list builds.
+    """{(program, case): body with the helpers that it calls}, and the cases that no program of the list builds.
 
     `not_built` of the game file names the cases that a macro removes, with the macro. The entry only counts
     when the case would be there without it."""
@@ -61,7 +74,12 @@ def planned_cases(src, game):
         everything.update(re.findall(r"^TEST\((\w+)\)", text, re.M))
     for program, defines in game["programs"].items():
         for name in sorted(program_sources(cmake, program) & set(texts)):
-            plan.update({(program, case): body for case, body in cases(texts[name], defines).items()})
+            found = cases(texts[name], defines)
+            # Only the check of another game's cases reads the helpers.
+            help = helpers(texts[name]) if set(found) & set(game.get("other_game", {})) else {}
+            for case, body in found.items():
+                called = [b for h, b in help.items() if re.search(rf"\b{h}\(", body)]
+                plan[program, case] = "\n".join([body, *called])
             for case, macro in game.get("not_built", {}).items():
                 if macro in defines and case in cases(texts[name], set(defines) - {macro}):
                     removed.add(case)

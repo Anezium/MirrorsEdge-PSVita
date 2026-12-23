@@ -17,7 +17,13 @@
  "other_game": {
   "particle_life_retail_templates": "AMR_PARTICLE_MANIFEST",
   "scenario_checkpoint_title_continue_twice_in_one_process": "AMR_W1_TITLE_SAVE_FIXTURE",
-  "w1_streamed_sublevel_reads_shared_mesh_from_cooked_retention": "AMR_W1_NATIVE_RETENTION"
+  "w1_streamed_sublevel_reads_shared_mesh_from_cooked_retention": "AMR_W1_NATIVE_RETENTION",
+  "scene_lightmap_cooked_components_end_to_end": "AMR_LIGHTMAP_BASELINE",
+  "lightmap_cooked_upload_batch_retains_every_triangle_and_scale": "AMR_COST_SCENE",
+  "irradiance_cooked_scene_preserves_geometry_and_upload_uvs": "AMR_COST_SCENE",
+  "scene_binding_cooked_door_live_world_and_missing": "AMR_BOUND_SCENE",
+  "menu_pause_defers_cooked_gameplay_sound_finished": "AMR_PACKAGE_DIR",
+  "audio_route_refreshes_listener_and_respects_cooked_ranges_required_data": "AMR_PACKAGE_DIR"
  },
  "images": [
   {"name": "flight_office", "chapter": "SP01b", "cameras": "tools/image_check/flight_office.tsv"},

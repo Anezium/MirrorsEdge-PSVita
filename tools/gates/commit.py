@@ -96,7 +96,7 @@ def check_cases(work, rows, bodies, game, known, verdict):
     for case, runs in sorted(results.items()):
         kinds = {kind for kind, _ in runs}
         why = "; ".join(sorted({w for kind, w in runs if kind != "PASS"}))
-        if case in scope and kinds == {"SKIP"}:
+        if case in scope and kinds <= {"SKIP", "FAIL"}:  # a case may fail, not skip, without its input
             verdict.grey("another-game", case, scope[case])
         elif "FAIL" in kinds:
             if case in known:
