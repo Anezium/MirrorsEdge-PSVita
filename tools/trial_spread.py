@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Compare the arms of a console trial, and say when the difference is not proven.
+
+    python tools/trial_spread.py REF=RUN.bin,RUN.bin NEW=RUN.bin,RUN.bin [OTHER=...]
+
+Every arm is the same window played at least twice. Beside each difference from the first arm stands the
+spread: how far apart the identical runs of one arm are, the larger of the two arms. A difference below
+twice the spread is "not proven". Then the single frames of each run: the worst second, the time under
+20 FPS and the longest frame, which a median and a p90 do not show.
+"""
+import argparse
+from pathlib import Path
+import statistics
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import frame_probe  # noqa: E402
+
+FIELDS = "interval tick world anim script collision kismet".split() + frame_probe.OWN
+SMALL = 0.05  # ms; a phase below is noise
+
+
+def load(path):
+    rows = [r for chunk in frame_probe.read(path) for r in frame_probe.played(chunk["rows"])]
+    if not rows:
+        raise ValueError(f"{path}: no frame")
+    return rows
+
+
+def middle(rows, field):
+    return statistics.median(r[field] for r in rows) / 1000
+
+
+def high(rows, field):
+    return frame_probe.percentile([r[field] for r in rows], 90) / 1000
+
+
+def compare(reference, other, field, stat):
+    """(value of the reference, difference, spread, proven) in ms, below zero is faster."""
+    a, b = ([stat(rows, field) for rows in arm] for arm in (reference, other))
+    spread = max(max(x) - min(x) for x in (a, b))
+    change = statistics.fmean(b) - statistics.fmean(a)
+    proven = len(a) > 1 and len(b) > 1 and abs(change) >= 2 * spread and change != 0
+    return statistics.fmean(a), change, spread, proven
+
+
+def singles(rows):
+    """FPS of the worst second, percent of the time under 20 FPS, longest frame in ms."""
+    times = [r["interval"] for r in rows]
+    worst, first, total = None, 0, 0
+    for i, t in enumerate(times):
+        total += t
+        while total - times[first] >= 1e6:
+            total -= times[first]
+            first += 1
+        if total >= 1e6:
+            fps = 1e6 * (i + 1 - first) / total
+            worst = fps if worst is None else min(worst, fps)
+    return worst, 100 * sum(t for t in times if t > 50000) / sum(times), max(times) / 1000
+
+
+def same_route(arms):
+    """Refuse runs that did not play the same ticks."""
+    first = None
+    for name, runs in arms:
+        for rows in runs:
+            at = {r["frame"]: (r["x"], r["y"], r["z"]) for r in rows}
+            first = first or at
+            common = first.keys() & at.keys()
+            away = sum(any(abs(p - q) > 0.01 for p, q in zip(first[f], at[f])) for f in common)
+            if away or len(common) < 0.98 * max(len(first), len(at)):
+                raise ValueError(f"{name}: not the same route, {away} of {len(common)} ticks at another place")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("arms", nargs="+", metavar="NAME=RUN,RUN")
+    parser.add_argument("--any-route", action="store_true", help="do not ask for the same ticks")
+    args = parser.parse_args()
+    arms = []
+    for text in args.arms:
+        name, _, paths = text.partition("=")
+        arms.append((name, [load(p) for p in paths.split(",")]))
+    if not args.any_route:
+        same_route(arms)
+    reference = arms[0][1]
+    for name, runs in arms[1:]:
+        print(f"{name} against {arms[0][0]}, ms, {len(runs)} and {len(reference)} runs")
+        print(f"  {'':14s}{'median':>8s}{'change':>8s}{'spread':>8s} {'':12s}{'p90':>8s}{'change':>8s}{'spread':>8s}")
+        for field in FIELDS:
+            if not all(field in rows[0] for arm in (reference, runs) for rows in arm):
+                continue
+            cells = [compare(reference, runs, field, stat) for stat in (middle, high)]
+            if max(cells[1][0], cells[1][0] + cells[1][1]) < SMALL:
+                continue
+            print(f"  {field:14s}" + " ".join(
+                f"{v:8.2f}{c:+8.2f}{s:8.2f} {'' if ok else 'not proven':12s}" for v, c, s, ok in cells).rstrip())
+    print(f"{'single frames':16s}{'worst second':>14s}{'under 20 FPS':>14s}{'longest':>10s}{'mean FPS':>10s}")
+    for name, runs in arms:
+        for i, rows in enumerate(runs, 1):
+            worst, slow, longest = singles(rows)
+            fps = 1e6 * len(rows) / sum(r["interval"] for r in rows)
+            shown = "-" if worst is None else f"{worst:.1f} FPS"
+            print(f"{name + ' ' + str(i):16s}{shown:>14s}{slow:12.1f} %{longest:7.0f} ms{fps:10.2f}")
+
+
+if __name__ == "__main__":
+    main()

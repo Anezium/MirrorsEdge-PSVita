@@ -1,0 +1,40 @@
+"""A difference counts only against the spread of identical runs."""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import trial_spread
+
+
+def run(tick, intervals=None, x=0.):
+    intervals = intervals or [40000] * 100
+    return [dict(tick=tick, interval=t, frame=i, x=x, y=0., z=0.) for i, t in enumerate(intervals, 1)]
+
+
+class SpreadTest(unittest.TestCase):
+    def test_a_gain_under_twice_the_spread_is_not_proven(self):
+        plain = [run(37000), run(37500)]
+        value, change, spread, proven = trial_spread.compare(plain, [run(36300), run(36400)], "tick", trial_spread.middle)
+        self.assertAlmostEqual(value, 37.25)
+        self.assertAlmostEqual(change, -.9)
+        self.assertAlmostEqual(spread, .5)
+        self.assertFalse(proven)
+        self.assertTrue(trial_spread.compare(plain, [run(36000), run(36100)], "tick", trial_spread.high)[3])
+        # One run has no spread to compare with.
+        self.assertFalse(trial_spread.compare(plain, [run(30000)], "tick", trial_spread.middle)[3])
+
+    def test_single_frames(self):
+        worst, slow, longest = trial_spread.singles(run(1, [40000] * 50 + [100000] * 12 + [40000] * 50))
+        self.assertAlmostEqual(worst, 10)
+        self.assertAlmostEqual(slow, 100 * 1.2 / 5.2)
+        self.assertEqual(longest, 100)
+        self.assertIsNone(trial_spread.singles(run(1, [40000] * 5))[0])
+
+    def test_another_route_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "not the same route, 100 of 100"):
+            trial_spread.same_route([("a", [run(1)]), ("b", [run(1, x=3.)])])
+
+
+if __name__ == "__main__":
+    unittest.main()
