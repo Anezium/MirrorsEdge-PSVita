@@ -153,3 +153,28 @@ TEST(pose_plan_discards_the_root_and_swings_the_first_bone) {
     CHECK_EQ(out[0].pos.z, ref.pos.z + shift.z);
     CHECK(!std::memcmp(&out[1], &plain[1], sizeof out[1] * (kBones - 1)));
 }
+
+TEST(pose_plan_turns_one_bone_in_the_order_of_the_controls) {
+    Rig rig;
+    PoseWork work;
+    std::vector<BoneXform> plain(kBones), out(kBones), alone(kBones);
+    evaluate_pose(rig.plan, BoneSet::first(kBones), work, plain.data());
+    const Quat first = quat_from_rot({0, 4000, 0}), second = quat_from_rot({0, 0, 9000});
+    rig.plan.turns = {{2, first, 1.f}, {2, second, 1.f}};
+    evaluate_pose(rig.plan, BoneSet::first(kBones), work, out.data());
+    const auto want = quat_mul(quat_mul(plain[2].rot, first), second);
+    CHECK(!std::memcmp(&out[2].rot, &want, sizeof want));
+    CHECK(!std::memcmp(&out[2].pos, &plain[2].pos, sizeof out[2].pos));
+    for (size_t b = 0; b < kBones; ++b) CHECK(b == 2 || !std::memcmp(&out[b], &plain[b], sizeof out[b]));
+    // Asked alone it is the same bone, and a question about another bone leaves it.
+    BoneSet one;
+    one.set(2);
+    evaluate_pose(rig.plan, one, work, alone.data());
+    CHECK(!std::memcmp(&alone[2], &out[2], sizeof out[2]));
+    BoneSet other;
+    other.set(1);
+    evaluate_pose(rig.plan, other, work, alone.data());
+    CHECK(!std::memcmp(&alone[2], &out[2], sizeof out[2]));
+    rig.plan.clear();
+    CHECK(rig.plan.turns.empty());
+}
