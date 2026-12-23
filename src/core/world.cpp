@@ -40,6 +40,8 @@
 #include "player.h"
 
 namespace amr {
+const bool host_trace = std::getenv("DW_HOST_TRACE") != nullptr;
+
 namespace {
 
 // Native-only Engine.Level has no linked properties in this runtime, but the
@@ -325,7 +327,7 @@ bool World::event(Object* o, const char* name, void (*fill)(Function*, uint8_t*,
 
 bool World::dispatch_event(Object* o, Function* fn, const char* name,
                            void (*fill)(Function*, uint8_t*, const void*), const void* arg) {
-    if (std::getenv("DW_HOST_TRACE") && (!std::strcmp(name,"PreBeginPlay") ||
+    if (host_trace && (!std::strcmp(name,"PreBeginPlay") ||
         !std::strcmp(name,"PostBeginPlay") || !std::strcmp(name,"SetInitialState")))
         std::fprintf(stderr,"DW_HOST\t%s\t%s\t%s\n",name,o->path().c_str(),o->cls->path().c_str());
     ParmBuf parms(fn->props_size);
@@ -820,13 +822,13 @@ void World::pre_begin(Object* a) {
     // Level actors attach their components before BeginPlay; a particle
     // component with bAutoActivate starts there.
     if (particle_life_) particle_life_->begin_actor(a);
-    if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_NATIVE\tPre\t%s\n",a->path().c_str());
+    if (host_trace) std::fprintf(stderr,"DW_NATIVE\tPre\t%s\n",a->path().c_str());
     if (lifecycle_probe(a, 55)) event(a, "PreBeginPlay");
 }
 
 void World::native_begin(Object* a) {
     if (!is_live(a)) return;
-    if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_NATIVE\tBegin\t%s\n",a->path().c_str());
+    if (host_trace) std::fprintf(stderr,"DW_NATIVE\tBegin\t%s\n",a->path().c_str());
     sphinx_begin(a);
     if (lifecycle_probe(a, 57)) event(a, "PostBeginPlay");
     if (is_live(a)) event(a, "SetInitialState");
@@ -841,7 +843,7 @@ void World::route_level(Object* level) {
         return level_routes_.size();
     };
     const size_t route = index(); if (route == level_routes_.size()) return;
-    if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_ROUTE\tEnter\t%s\n",level ? level->path().c_str() : "synthetic");
+    if (host_trace) std::fprintf(stderr,"DW_ROUTE\tEnter\t%s\n",level ? level->path().c_str() : "synthetic");
     // Reacquire vectors after each callback: nested adoption/spawn can grow both.
     for (size_t i = 0; i < level_routes_[route].actors.size(); ++i) {
         Object* a = level_routes_[route].actors[i];
@@ -857,7 +859,7 @@ void World::route_level(Object* level) {
         } else native_begin(a);
     }
     if (sphinx_) sphinx_->activate_level(level);
-    if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_ROUTE\tExit\t%s\n",level ? level->path().c_str() : "synthetic");
+    if (host_trace) std::fprintf(stderr,"DW_ROUTE\tExit\t%s\n",level ? level->path().c_str() : "synthetic");
 }
 
 void World::prepare_begin_play() {
@@ -895,9 +897,9 @@ void World::begin_play() {
     prepare_begin_play();
     for (size_t i = 0; i < level_routes_.size(); ++i) {
         Object* level = level_routes_[i].level;
+        ObjectSet known(actors_.begin(), actors_.end());
         for (Object* a : level_routes_[i].actors)
-            if (is_live(a) && std::find(actors_.begin(), actors_.end(), a) == actors_.end())
-                actors_.push_back(a);
+            if (is_live(a) && known.insert(a)) actors_.push_back(a);
         actor_classes_.clear();
         actor_class_slots_.clear();
         ++actor_list_revision_;
@@ -914,16 +916,24 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         if (level_routes_[i].level == level) { route = i; break; }
     if (route == level_routes_.size()) level_routes_.push_back({level, {}});
     size_t added = 0;
+    // The actors already here. An event below may spawn or destroy some: every
+    // change of the list counts one revision, and the set is then built again.
+    ObjectSet known(actors_.begin(), actors_.end());
+    uint64_t known_revision = actor_list_revision_;
     for (Object* a : ordered) {
         if (!a) { if (original_begin_route) level_routes_[route].actors.push_back(nullptr); continue; }
         if (!a->props || !a->cls) continue;
         set_object(a, "WorldInfo", world_info_);
-        if (std::find(actors_.begin(), actors_.end(), a) != actors_.end()) continue;
+        if (known_revision != actor_list_revision_) {
+            known = ObjectSet(actors_.begin(), actors_.end());
+            known_revision = actor_list_revision_;
+        }
+        if (!known.insert(a)) continue;
         prepare_breakable_mesh_bounds(a);
         actors_.push_back(a);
         level_routes_[route].actors.push_back(a);
         actor_class_slots_.clear();
-        ++actor_list_revision_;
+        known_revision = ++actor_list_revision_;
         actor_classes_.clear();
         ++added;
         if (begun_play_ && !original_begin_route) {

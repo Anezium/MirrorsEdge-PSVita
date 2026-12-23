@@ -876,6 +876,8 @@ int main() {
         frame_probe.reserve(amr::vita::FrameProbe::kFrames);
         log("frame probe: " + frame_probe_path);
     }
+    amr::perf::phase_timers = frame_probe.on();
+    log(std::string("phase timers: ") + (amr::perf::phase_timers ? "on" : "off"));
     amr::MeProfile profile = amr::default_me_profile();
     std::string profile_error;
     bool route_boot = false;

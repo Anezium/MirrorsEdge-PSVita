@@ -143,6 +143,8 @@ struct RootTick {
     unsigned active = 0;
 };
 inline thread_local RootTick* root_tick = nullptr;
+// Set before play. Off, only the streaming phase is timed: its budget reads it.
+inline bool phase_timers = true;
 
 struct RootTickScope {
     explicit RootTickScope(RootTick* sample) : previous(root_tick) { root_tick = sample; }
@@ -160,6 +162,7 @@ class RootZone {
 
 public:
     RootZone() {
+        if (Phase != RootStreaming && !phase_timers) return;
         auto* sample = root_tick;
         if (!sample || (sample->active & mask)) return;
         sample_ = sample;

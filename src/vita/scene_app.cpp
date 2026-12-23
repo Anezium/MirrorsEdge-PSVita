@@ -1202,9 +1202,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  join_us / scale, rs.scene_draws, rs.scene_triangles);
         auto ms = [&](perf::RootPhase phase) { return phases.ns[phase] / (scale * 1000.); };
         log_line(log, "%s live cost %d mean ms tick %.3f world %.3f anim %.3f script %.3f "
-                      "collision %.3f kismet %.3f sync %.3f",
+                      "collision %.3f kismet %.3f sync %.3f%s",
                  live_tag, frames, tick_us / scale, ms(perf::RootWorld), ms(perf::RootAnimTree),
-                 ms(perf::RootScript), ms(perf::RootCollision), ms(perf::RootKismet), sync_us / scale);
+                 ms(perf::RootScript), ms(perf::RootCollision), ms(perf::RootKismet), sync_us / scale,
+                 perf::phase_timers ? "" : " (phase timers off)");
         const auto audio = options.me_audio->stats();
         const auto* mix = audio_instance();
         log_line(log, "%s audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "

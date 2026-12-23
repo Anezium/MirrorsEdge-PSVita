@@ -1128,7 +1128,7 @@ void Kismet::fire_level_loaded(Object* seq, Object* wi, Object* game, bool begin
         if (ev->is_a(seq_event_class_)) {
             const std::string cls = ev->cls ? ev->cls->path() : "";
             if (cls != "Engine.SeqEvent_LevelLoaded") continue;
-            if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_HOST\tLevelLoaded\t%s\n",ev->path().c_str());
+            if (host_trace) std::fprintf(stderr,"DW_HOST\tLevelLoaded\t%s\n",ev->path().c_str());
             std::vector<int> indices{0};
             if (beginning) indices.push_back(1);
             activate_event(ev, wi, game, &indices);

@@ -37,6 +37,9 @@ namespace sphinx { class WorldService; }
 // generation changes.
 bool class_is_a(const Class* cls, const Class* base);
 
+// DW_HOST_TRACE, read once: begin-play rows for tools/dw_compare_routes.py.
+extern const bool host_trace;
+
 class World {
 public:
     World(Linker& lk, Vm& vm);
