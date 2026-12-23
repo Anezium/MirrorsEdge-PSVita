@@ -133,6 +133,41 @@ class Night(unittest.TestCase):
         self.assertEqual(scenes.judge_hits(pc, hits((18, {heli}), (17, {a}))), [])
         self.assertEqual([r[:2] for r in scenes.judge_hits(pc, hits((25, {heli}), (17, {a})))], [("scene-damage", "HeliPawn")])
 
+    def test_draws_of_a_fight(self):
+        bot = {("BotPawn", "BotPawn_0")}
+        fight = lambda first, end, by=bot: [scenes.Hit(first, 60, 40, by), scenes.Hit(end, 60, -20, by)]  # noqa: E731
+        ours = [fight(13 + i / 4, 16 + i / 4) for i in range(8)]
+        judge = lambda pc, mine=ours: [c for c, *_ in scenes.judge_draws(pc, mine)]  # noqa: E731
+        self.assertEqual(judge([fight(13.5, 17)]), [])
+        self.assertEqual(judge([fight(11, 17)]), ["scene-first-hit"])       # the PC outside our spread
+        self.assertEqual(judge([fight(13.5, 17), []]), [])                   # two are too few to judge ours by
+        self.assertEqual(judge([[], [], fight(13.5, 17)]), ["scene-first-hit", "scene-death"])
+        pc = [fight(13 + i / 50, 17 + i / 50) for i in range(8)]
+        self.assertEqual(judge(pc), ["scene-first-hit", "scene-death"])     # ours wider than a PC that repeats itself
+        self.assertEqual(judge(ours), [])
+        heli = {("HeliPawn", "HeliPawn_0")}
+        self.assertEqual(judge([fight(13.5, 17, heli)]), ["scene-shooter"])
+        self.assertEqual(judge([fight(13.5, 17, heli), fight(13.5, 17)]), [])
+
+    def test_a_scene_with_seeds(self):
+        scene = dict(GAME["night"]["scenes"][0], seeds=3)
+        game = {"night": dict(GAME["night"], scenes=[scene])}
+        self.assertEqual([p[0] for p in scenes.plays(game)][:3], ["fight", "fight.seed2", "fight.seed3"])
+        self.hits((12, -5))
+        for name, at in (("fight", 11), ("fight.seed2", 10.5), ("fight.seed3", 14)):
+            (self.run_dir / f"{name}.census.tsv").write_text(table(turn=20, rounds=9) + f"H\t0\t0.000\t100\t-\t-\nH\t0\t{at:.3f}\t-5\tBot\tBot_0\n")
+            self.stamp(name, "still")
+        check = lambda: scenes.check(game, self.run_dir, self.pc, "c1", "k1", self.src)  # noqa: E731
+        self.manifest(self.pc / "Map.Start.census.tsv")
+        self.assertEqual((check().reds, check().greys), ({}, {}))
+        (self.run_dir / "fight.seed3.stamp.json").unlink()
+        self.assertEqual(check().greys["fixture-only"], {"fight": "fight.seed3: no stamp"})
+
+    def test_old_collision_is_grey(self):
+        (self.run_dir / "fight.log").write_text("alc3.sources /stage/E0 invalid or stale expected=1 found=2 slow reads\n")
+        v = self.check()
+        self.assertEqual((v.reds, list(v.greys["fixture-only"]), v.greens.get("scene")), ({}, ["fight"], None))
+
     def test_what_happens_after_a_death_does_not_count(self):
         calm, wild = table(turn=20, rounds=9), table(turn=9000)
         late = "".join(line + "\n" for line in wild.splitlines() if int(line.split("\t")[1]) > 73)

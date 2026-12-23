@@ -45,9 +45,9 @@
   "pc_starts": [],
   "physx_view": {"start": "Escape_p.Elev_R1-St1", "shot": "8448 48250 3410 -1.5708 -0.05 60"},
   "scenes": [
-   {"name": "chase", "chapter": "SP01b", "route": "tools/routes/still-chase.route", "pc": "Escape_p.Chase", "seconds": 10,
+   {"name": "chase", "chapter": "SP01b", "route": "tools/routes/still-chase.route", "pc": "Escape_p.Chase", "seconds": 10, "seeds": 8,
     "classes": ["TdVehicle_Helicopter", "TdBotPawn_SupportHelicopterGunner"], "questions": ["turns", "spins", "still", "moves"]},
-   {"name": "office", "chapter": "SP01b", "route": "tools/routes/still-office.route", "pc": "Escape_p.Office_AfterCS", "seconds": 10,
+   {"name": "office", "chapter": "SP01b", "route": "tools/routes/still-office.route", "pc": "Escape_p.Office_AfterCS", "seconds": 10, "seeds": 8,
     "classes": ["TdBotPawn_Assault"], "questions": ["turns", "spins", "still", "moves"]},
    {"name": "lift", "chapter": "SP01b", "route": "tools/routes/still-lift.route", "pc": "Escape_p.Elev_R1-St1", "seconds": 10,
     "classes": ["TdPlayerPawn", "InterpActor", "SkeletalMeshActor"], "questions": ["turns", "spins", "still", "moves"]}

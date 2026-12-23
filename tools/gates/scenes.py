@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -24,8 +25,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "difference_finder"
 import compare  # noqa: E402
 
 HIT_TIME = compare.WAIT  # seconds between a hit on the PC and ours; the PC repeats itself to the frame
+FRAMES = 0.1  # seconds: three frames of 30 Hz, which no player can tell apart
 BURST = 1.5  # seconds: a round arrives this long after the last row with the clip of firing
 AFTER_SKIP = 90  # frames: the film that a skip ends completes within this time
+OLD_COLLISION = "invalid or stale"  # what the player prints when its level collision was cooked by another program
 MANIFEST = ".manifest.json"
 
 
@@ -42,12 +45,17 @@ def git(src, *words):
 
 
 def plays(game):
-    """[(name, route, checkpoint, chapter)] of everything that a night plays."""
+    """[(name, route, checkpoint, chapter, seed)] of everything that a night plays."""
     night = game["night"]
-    out = [(s["name"], s["route"], "", s["chapter"]) for s in night["scenes"]]
+    out = [(name, s["route"], "", s["chapter"], seed) for s in night["scenes"] for seed, name in draws(s)]
     for f in night["films"]:
-        out += [(f["name"] + "-" + way, f[way], f["from"], f["chapter"]) for way in ("skip", "watch")]
+        out += [(f["name"] + "-" + way, f[way], f["from"], f["chapter"], 1) for way in ("skip", "watch")]
     return out
+
+
+def draws(s):
+    """[(seed, name of the play)] of a scene. A fight depends on chance: `seeds` says how many times it is played."""
+    return [(seed, s["name"] + (f".seed{seed}" if seed > 1 else "")) for seed in range(1, s.get("seeds", 1) + 1)]
 
 
 def run(game, src, build, data, stage, cook, out, jobs=2):
@@ -64,11 +72,11 @@ def run(game, src, build, data, stage, cook, out, jobs=2):
     out.mkdir(parents=True, exist_ok=True)
 
     def one(play):
-        name, route, start, chapter = play
+        name, route, start, chapter, seed = play
         files = {k: out / (name + s) for k, s in (("table", ".tsv"), ("census", ".census.tsv"), ("events", ".events"), ("log", ".log"))}
         for path in (*files.values(), out / (name + ".stamp.json")):
             path.unlink(missing_ok=True)
-        env = dict(os.environ, ME_ROUTE_SEED="1", ME_CENSUS=str(files["census"]), ME_ROUTE_EVENTS=str(files["events"]),
+        env = dict(os.environ, ME_ROUTE_SEED=str(seed), ME_CENSUS=str(files["census"]), ME_ROUTE_EVENTS=str(files["events"]),
                    ME_SP01_DATA=str(data), ME_FLIGHT_STAGE=str(stage))
         began = datetime.datetime.now().isoformat(timespec="seconds")
         with open(files["log"], "wb") as log:
@@ -94,6 +102,9 @@ def stale(folder, name, route, commit, cook, src):
     for key, want in (("commit", commit), ("cook", cook), ("route", text_hash(Path(src) / route))):
         if stamp.get(key) != want:
             return f"{key} {str(stamp.get(key))[:12]}, not {want[:12]}"
+    log = folder / (name + ".log")
+    if log.is_file() and OLD_COLLISION in log.read_text(encoding="utf-8", errors="replace"):
+        return "the player found its cooked collision invalid or stale"
     return ""
 
 
@@ -182,6 +193,41 @@ def death(hits):
     return next((h for h in hits or () if h.health <= 0), None)
 
 
+def damage(theirs, ours):
+    """[(code, class, detail)] for the hits that only this class can have made on the PC."""
+    out = []
+    for cls in sorted({who[0] for h in ours for who in h.by}):
+        there, here = ({h.loss for h in hits if {c for c, _ in h.by} == {cls}} for hits in (theirs, ours))
+        if there and there != here:
+            out.append(("scene-damage", cls, f"health lost by a hit: PC {sorted(there)}, ours {sorted(here)}"))
+    return out
+
+
+def spread(theirs, ours):
+    """Why two lists of times (inf: never) are not of one kind, or an empty string: the median of one lies outside the
+    other. A single recording of the PC is its own median, and too few to judge ours by."""
+    outside = lambda some, all_: not min(all_) - FRAMES <= statistics.median_low(some) <= max(all_) + FRAMES  # noqa: E731
+    if outside(theirs, ours) or len(theirs) >= 3 and outside(ours, theirs):
+        say = lambda all_: " ".join("never" if math.isinf(x) else f"{x:.1f}" for x in sorted(all_))  # noqa: E731
+        return f"seconds: PC {say(theirs)}, ours {say(ours)}"
+    return ""
+
+
+def judge_draws(theirs, ours):
+    """judge_hits for a fight that was played with several seeds: two lists of tables of hits."""
+    out = []
+    for code, pick in (("scene-first-hit", lambda hits: hits[0] if hits else None), ("scene-death", death)):
+        times = [[h.time if h else math.inf for h in map(pick, side)] for side in (theirs, ours)]
+        why = spread(*times)
+        if why:
+            out.append((code, "player", why))
+    out += damage(sum(theirs, []), sum(ours, []))
+    there, here = ({cls for h in map(death, side) if h for cls, _ in h.by} for side in (theirs, ours))
+    if there and here and not there & here:
+        out.append(("scene-shooter", "player", f"PC {' or '.join(sorted(there))}, ours {' or '.join(sorted(here))}"))
+    return out
+
+
 def judge_hits(theirs, ours):
     """[(code, item, detail)]: the first hit, the damage of one, the death, and who made it."""
     out = []
@@ -190,10 +236,7 @@ def judge_hits(theirs, ours):
     apart = lambda x, y: bool(x) != bool(y) or bool(x) and abs(x.time - y.time) > HIT_TIME  # noqa: E731
     if apart(a, b):
         out.append(("scene-first-hit", "player", f"PC {when(a, 'never')}, ours {when(b, 'never')}"))
-    for cls in sorted({who[0] for h in ours for who in h.by}):  # of the hits that only this class can have made on the PC
-        there, here = ({h.loss for h in hits if {c for c, _ in h.by} == {cls}} for hits in (theirs, ours))
-        if there and there != here:
-            out.append(("scene-damage", cls, f"health lost by a hit: PC {sorted(there)}, ours {sorted(here)}"))
+    out += damage(theirs, ours)
     a, b = death(theirs), death(ours)
     if apart(a, b):
         out.append(("scene-death", "player", f"PC {when(a, 'lives')}, ours {when(b, 'lives')}"))
@@ -204,22 +247,28 @@ def judge_hits(theirs, ours):
     return out
 
 
-def scene(s, pc_files, ours):
-    """[(code, item, detail)] and the reason why the scene was not seen, if any."""
+def scene(s, pc_files, ours, more=()):
+    """[(code, item, detail)] and the reason why the scene was not seen, if any. `more`: our tables with other seeds."""
     with tempfile.TemporaryDirectory() as folder:
-        return judge_scene(s, pc_files, align(ours, pc_files[0], Path(folder) / "ours.census.tsv"))
+        return judge_scene(s, pc_files, *(align(p, pc_files[0], Path(folder) / f"{i}.census.tsv") for i, p in enumerate((ours, *more))))
 
 
-def judge_scene(s, pc_files, ours):
+def judge_scene(s, pc_files, ours, *more):
     end = min(compare.length(p) for p in (*pc_files, ours))
     theirs, hits = pc_hits(pc_files[0]), our_hits(ours)
-    for table, taken in ((pc_files[0], theirs), (ours, hits)):  # after a death the fight is another one
+    for table, taken in ((pc_files[0], theirs), *((p, pc_hits(p)) for p in pc_files[1:]), (ours, hits)):  # after a death the fight is another one
         if death(taken):
             end = min(end, death(taken).time - begin(table))
     mine, _, _ = compare.read(ours, end)
     shots, blind = rounds(ours, end), ""
     pc = compare.read(pc_files[0], end)[0]
-    out = judge_hits(theirs, hits) if theirs is not None and hits is not None else []
+    both = theirs is not None and hits is not None
+    if both and more:
+        # A second run of the PC with the same seed repeats the first one: one table for each seed.
+        apart = [pc_hits(p) for p in pc_files if p == pc_files[0] or ".seed" in p.name]
+        out = judge_draws([h for h in apart if h is not None], [hits, *(our_hits(p) or [] for p in more)])
+    else:
+        out = judge_hits(theirs, hits) if both else []
     if theirs and hits is None:
         blind = "our table does not count the hits on the player"
     for cls in s["classes"]:
@@ -249,10 +298,13 @@ def check_scenes(game, folder, pc, commit, cook, src):
     v = Verdict()
     for s in game["night"]["scenes"]:
         name, ours = s["name"], folder / (s["name"] + ".census.tsv")
-        runs = [p for p in (pc / f"{s['pc']}.census.tsv", *sorted(pc.glob(f"{s['pc']}.run*.census.tsv"))) if p.is_file()]
+        others = [n for seed, n in draws(s) if seed > 1]
+        more = [p for p in (folder / (n + ".census.tsv") for n in others) if p.is_file()]
+        runs = [p for p in (pc / f"{s['pc']}.census.tsv", *(q for w in ("run", "seed") for q in sorted(pc.glob(f"{s['pc']}.{w}*.census.tsv")))) if p.is_file()]
         why = "no table of the PC" if not runs else "no table" if not ours.is_file() else stale(folder, name, s["route"], commit, cook, src)
+        why = why or next((f"{n}: {w}" for n in others for w in [stale(folder, n, s["route"], commit, cook, src)] if w), "")
         if runs and ours.is_file():
-            found, unseen = scene(s, runs, ours)
+            found, unseen = scene(s, runs, ours, more)
             why = why or unseen
             for code, item, detail in found:  # an old table still shows red what it holds
                 v.red(code, f"{name}/{item}", detail + (f" (old table: {why})" if why else ""))
