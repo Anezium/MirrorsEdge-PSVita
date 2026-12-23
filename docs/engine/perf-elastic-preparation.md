@@ -24,7 +24,7 @@ what the game thread still did after the streaming in the frames before.
 |---|---|
 | Of a hint | the room of this tick, nothing under 1 ms |
 | Of a hint, 1,200 ticks after its trigger appeared | the room, or 1 ms for all of them together |
-| Asked for by the game | the room, at least 1 ms, and 1 ms more for every 60 ticks of waiting |
+| Asked for by the game | the room, at least the time that the old rule gives, and 1 ms for every 60 ticks of waiting |
 | The world stands still for them | 18 ms |
 
 The clock is read before each object. The navigation of a level is one long step. It waits for a tick whose room is
@@ -74,6 +74,27 @@ Two causes:
 
 So the old rule is the default again. `stream_elastic.flag` on the Vita and `ME_STREAM_ELASTIC` for the host model turn this
 one on. It comes back when both causes are repaired and each level is ready in time from every checkpoint.
+
+### Repaired, on the host model
+The clock is [one clock](platform-one-clock.md) now, and a requested level gets the time of the old rule at once. The model
+runs on the figures of two launches of the Vita from the Office to the plaza (trial 9b). With the old rule it has the Office
+levels ready at tick 443; the Vita had 459 to 462. No tick is held in any run.
+
+| Start, last level shown | Speed 1, old -> new | 1.3 times slower | 1.5 times slower |
+|---|---|---|---|
+| `Office_AfterCS` | 1,951 -> 1,951 | 1,951 -> 1,972 | 2,003 -> 2,183 |
+| `Chase` | 1,905 -> 1,905 | 1,916 -> 1,916 | 1,916 -> 1,916 |
+| `Chase_SolarPanels` | 2,010 -> 2,011 | 2,145 -> 2,172 | 2,387 -> 2,384 |
+| `Avenue` | 2,603 -> 2,603 | 2,636 -> 2,636 | 2,658 -> 2,695 |
+| Ticks made late by the streaming alone, all four | 910 -> 128 | 2,909 -> 1,817 | 4,657 -> 2,909 |
+
+Seeds 2 and 3 give the same counts at speed 1. The weak place is the Office on a slow console.
+
+Tried and left out: a floor by the date of the first possible request (never better, up to 180 ticks later), the larger of the
+old time and the room (as many late ticks as the old rule), half the old time as a floor (late from `Avenue`).
+
+It becomes the default when the Vita shows every level no later than the old rule and fewer late frames, each beyond the
+spread of identical launches.
 
 ## Gain
 | Part | Host | Vita |
