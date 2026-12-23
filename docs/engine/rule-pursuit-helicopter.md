@@ -54,6 +54,38 @@ run below 150 units/s more than 1,200 units from every volume node over 2,400 ti
 
 On 64585450, releasing the script level left one aircraft, two pawns, two controllers and one team
 in `me_sp01_kismet_ai_flight_level_takes_its_helicopter_and_bots`.
+On the detached trial of the lane on 0cb26aa7, that test passed. The two rooftop escape cases
+also passed on separate fresh cooks of the target and the trial.
+
+Run `me_auto_player` with `ME_ROUTE_AIRCRAFT=1` and `ME_ROUTE_SEED` from 1 to 4, once from Start
+and once from Avenue, with the target's Flight route. In 24,018 aircraft samples none were both
+below 150 units/s and over 1,200 units from the nearest volume node. Seven runs reached Plaza.
+In Start 2 the player caught a ledge at Avenue while no aircraft was present. A separate replay
+with the preceding climb tolerance widened from 100 to 125 reached Plaza with no aircraft hang.
+The route change was confined to the replay.
+
+Compare the midpoint of the two gunner seats with the PC recordings, sampling the PC paths every
+four frames and the host every eight. The path column is the median distance to the nearest sampled
+PC point, in game units. Round counts are per run. Different run lengths affect those counts.
+
+| Segment | Host rounds | PC rounds | Host path error |
+|---|---:|---:|---:|
+| Chase | 186–222 | 115–215 | 46 |
+| SoftLanding | 65–72 | 115 | 75 |
+| SolarPanels | 60–80 | 58–74 | 34–35 |
+| Avenue resume | 28–41 | 0–77 | 63–71 |
+| Plaza position replay | 31–32 | 26–32 | 99–112 |
+
+The Avenue flight is recorded under Elev_R1-St1 on PC. The route ends before the Plaza aircraft
+appears. For the last row only, drive the player's position and velocity at 30 Hz from two recorded
+PC trajectories after a Plaza resume. The aircraft flies under its own controller. This measures a
+response to the recorded player and does not qualify navigation by the player.
+
+Chase median speed was 473 units/s against 422 and 589 on PC. Median player distance was 3,315
+against 2,639 and 3,625. Height above the player was 1,316 against 601 and 1,523. On SolarPanels
+the aircraft spent longer hovering, with median speed 50 against 148–338. The eight original host
+runs counted 1,633 gunner rounds and the eight PC recordings 926. No health loss coincided with
+a firing tick in either set. This test cannot attribute delayed damage to a particular weapon.
 
 ## Limits and reuse
 When several links qualify the PC takes the first in octree order. This implementation tries the
