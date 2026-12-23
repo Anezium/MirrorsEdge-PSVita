@@ -12,6 +12,7 @@
 #include "me_hud.h"
 #include "me_nav_octree.h"
 #include "me_parkour.h"
+#include "me_fade.h"
 #include "me_material_params.h"
 #include "me_runner_vision.h"
 #include "player.h"
@@ -73,6 +74,7 @@ struct MeHudLiveTelemetry {
     bool reaction_active = false;
     bool enemy_targeted = false;
     int32_t weapon_ammo = -1;
+    MeScreenFade fade;
     std::string active_objective_id;
     std::string active_checkpoint;
 };

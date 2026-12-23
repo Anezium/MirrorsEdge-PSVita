@@ -746,6 +746,7 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     MeHudLiveTelemetry out;
     LocalPlayer* lp = world.local_player();
     if (!lp) return out;
+    out.fade = me_screen_fade(world);
     Object* controller = lp->controller();
     Object* pawn = world.get_object(controller, "Pawn");
     if (!world.is_live(pawn)) return out;
