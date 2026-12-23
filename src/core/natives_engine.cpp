@@ -2156,6 +2156,10 @@ void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     World& w = W(vm, f);
     auto script = script_line_trace(self, ActorTraceTargets::World, bullet ? TraceBullet : 0);
     auto query = script.geometry_query();
+    // Mirror's Edge asks with 0x2286 (00EEFE70), without the bits of the
+    // triangles: a mesh answers with its simple shape or not at all. With both
+    // shapes, the base of a stair was found two units above the floor.
+    if (w.linker().profile() == GameProfile::MirrorsEdge) query.simple_line = query.simple_box = !bullet;
     const auto filter = blocking_volume_trace_filter(self);
     query.filter = filter ? &filter : nullptr;
     CollisionHit hit;

@@ -96,6 +96,7 @@ actions 0, 1 and 3 collided with the player and were not drawn. One wrong class 
 for each of the three.
 
 ## Limits and reuse
-The early burst remains open. GOG also lost 12 HP at frames 330 and 336. Neither early hit occurred in these
+The early burst was closed later by [the setup of a policeman](rule-factory-bot-setup.md). The seed table
+above dates from before it. GOG also lost 12 HP at frames 330 and 336. Neither early hit occurred in these
 host runs. Do not infer ballistic parity from the later death. The rule only applies to this
 game's AI templates. Console performance, later Plaza fights and the Mall encounter remain untested.

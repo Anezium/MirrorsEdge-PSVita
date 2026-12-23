@@ -520,6 +520,8 @@ public:
     const std::vector<std::string>& trace_lines() const { return trace_lines_; }
     void clear_trace() { trace_lines_.clear(); }
     const AudioRuntimeStats& stats() const { return stats_; }
+    // The waves that were not in memory when a sound asked for them, in order.
+    const std::vector<std::string>& cold_waves() const { return cold_reads_; }
     // Trace followed by the console parser's mixer counters.
     void log_summary(const std::function<void(const char*)>& log) const;
     const AudioMixer& mixer() const { return mixer_; }
@@ -655,6 +657,7 @@ private:
     bool start_warm_plan(std::vector<AudioAsset> plan, bool priority);
     bool warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority);
     std::set<std::string> loaded_assets_;
+    std::vector<std::string> cold_reads_;
     std::vector<std::string> trace_lines_;
     AudioRuntimeStats stats_;
     AudioRandom rng_{0x51ED2701u};

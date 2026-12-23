@@ -1191,6 +1191,7 @@ struct AnimTreeRuntime::Impl {
         TickOffset<PropKind::Float> child2_weight;
         TickOffset<PropKind::Name> anim_seq_name;
         Property* root_bone_option = nullptr;
+        Property* leg_space = nullptr;
     };
     std::vector<NodeProps> node_props;
     struct ObjectPropCacheEntry {
@@ -1668,6 +1669,11 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->node_props[ni].child2_weight = prop(n, "Child2Weight");
         im->node_props[ni].anim_seq_name = prop(n, "AnimSeqName");
         im->node_props[ni].root_bone_option = prop(n, "RootBoneOption");
+        // 00D053D0 reads it for the clips of the full-body slot only.
+        if (im->td_bot && get_name(n, "NodeName") == names().make("Custom_FullBody"))
+            for (Object* clip : ch)
+                if (const int ci = node_index(im, clip); ci >= 0)
+                    im->node_props[size_t(ci)].leg_space = prop(clip, "AdjustForLegRotationSpaceHack");
         im->base_weights[ni] = w;
         if (im->kinds[ni] == Kind::PerBone) {
             im->per_bone[ni] = float_array(n, "Child2PerBoneWeight");
@@ -3371,6 +3377,11 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
         const bool was_rel = im->node_relevant[i] != 0;
         bool lost = false;
         if (!was_rel && w > kPcEps) {
+            // +14c (00CEC560) runs before bRelevant is set. A clip that comes
+            // back plays from its start, and a stride cycle from the phase
+            // given by the move (OverrideSynchPosOffset). The native selectors
+            // below read node_just_became_relevant instead.
+            if (fields.td_sequence) im->world->event(node, "OnBecomeRelevant");
             im->node_relevant[i] = 1;
             im->node_just_became_relevant[i] = 1;
             write_bool(node, fields.relevant, true);
@@ -3590,6 +3601,9 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         const Quat mesh_to_comp = im->mesh_to_comp;
         const Quat comp_to_mesh = im->comp_to_mesh;
         PoseSampler sampler{st, entry->seq.pc_keys};
+        const float (*leg_space)[4][4] = nullptr;
+        if (const auto* p = im->node_props[size_t(ni)].leg_space; p && get_bool(node, "bUseLegRotationHack2"))
+            leg_space = reinterpret_cast<const float (*)[4][4]>(node->props + p->offset);
         BoneXform x;
         for (size_t b = 0; b < mesh.bones.size(); ++b) {
             x = im->reference(b);
@@ -3612,6 +3626,12 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
                 if (options[1]) current.y = first.y;
                 if (options[2]) current.z = first.z;
                 x.pos = quat_rotate(comp_to_mesh, current);
+            }
+            if (b == 1 && leg_space) { // 00D053D0: the hips, only their place
+                const auto& m = *leg_space;
+                x.pos = {x.pos.x * m[0][0] + x.pos.y * m[1][0] + x.pos.z * m[2][0] + m[3][0],
+                         x.pos.x * m[0][1] + x.pos.y * m[1][1] + x.pos.z * m[2][1] + m[3][1],
+                         x.pos.x * m[0][2] + x.pos.y * m[1][2] + x.pos.z * m[2][2] + m[3][2]};
             }
             acc->add_bone(b, x.pos, x.rot, weight);
         }
@@ -4079,17 +4099,27 @@ const SkelMesh* AnimTreeRuntime::mesh() const {
 namespace {
 constexpr uint8_t kRmmTranslate = 0, kRmmVelocity = 1, kRmmIgnore = 2, kRmmAccel = 3;
 
-// The first-person EvadeRoll slot may be masked out of the body's
-// blended root. Its authored delta must still reach the walking solver.
-void recover_back_roll(AnimTreeRuntime::Impl* im) {
+// The PC steps a pawn in his own tick, before his mesh, so with the delta the
+// mesh took one tick before (00EFC460). The stumble keeps that order: its first
+// tick falls with the speed the player had.
+bool stumbles(uint8_t state) { return state == 35 || state == 55; }
+bool player_stumbles(AnimTreeRuntime::Impl* im) {
+    return im->td_player && im->owner && stumbles(get_byte(im->owner, "MovementState"));
+}
+
+// The first-person slot of a back roll or of a stumble may be masked out of
+// the body's blended root. Its authored delta must still reach the solver.
+void recover_slot_root(AnimTreeRuntime::Impl* im) {
     auto* pawn = im->owner;
-    if (get_byte(pawn, "MovementState") != 26 || get_object(pawn, "Mesh") != im->component ||
+    const auto state = get_byte(pawn, "MovementState");
+    if ((state != 26 && !stumbles(state)) || get_object(pawn, "Mesh") != im->component ||
         cached_bool(im, im->component, "bForceDiscardRootMotion")) return;
-    auto* move = apt::property(pawn, "Moves").element(26).object();
-    if (!im->world->get_bool(move, "bIsDoingBackRoll")) return;
+    auto* move = apt::property(pawn, "Moves").element(state).object();
+    if (state == 26 && !im->world->get_bool(move, "bIsDoingBackRoll")) return;
     auto* node = get_object(move, "CurrentCustomAnimNode");
-    const auto clip = names().make("EvadeRoll");
-    if (!node || get_name(node, "AnimSeqName") != clip) return;
+    if (!node) return;
+    const auto clip = get_name(node, "AnimSeqName");
+    if (state == 26 && clip != names().make("EvadeRoll")) return;
     const int ni = node_index(im, node);
     if (ni < 0 || !im->has_sequence[size_t(ni)] ||
         im->node_sequence_name[size_t(ni)] != clip) return;
@@ -4129,7 +4159,7 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     Vec3 accumulated{0, 0, 0};
     if (translation) std::memcpy(&accumulated, mesh->props + atom->offset + translation->offset, sizeof accumulated);
     Vec3 velocity{0, 0, 0};
-    if (mode == kRmmAccel && im->td_player && !im->has_root_motion) recover_back_roll(im);
+    if (mode == kRmmAccel && im->td_player && !im->has_root_motion) recover_slot_root(im);
     // Disabled-collision TdAIPlayAnimation takes movement from the rig.
     // The accumulator holds mesh-space samples. Apply RotOrigin once,
     // before component and pawn rotation, including the rig's +Z forward.
@@ -4146,11 +4176,22 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
                         v.x * x[2] + v.y * y[2] + v.z * z[2]};
         };
         auto scaled = [](Vec3 v, Vec3 s, float k) { return Vec3{v.x * s.x * k, v.y * s.y * k, v.z * s.z * k}; };
-        const auto motion = playback ? quat_rotate(im->mesh_to_comp, im->root_motion) : im->root_motion;
+        const auto motion = im->td_bot ? quat_rotate(im->mesh_to_comp, im->root_motion) : im->root_motion;
         Vec3 delta = scaled(motion, cached_vec(im, mesh, "Scale3D"), cached_float(im, mesh, "Scale", 1.0f));
-        delta = rotate(world->get_rot(mesh, "Rotation"), delta);
-        if (owner) {
+        // A policeman who starts to run turns while the clip carries him: his
+        // path follows the legs' matrix, not the yaw of his body.
+        const Property* legs = im->td_bot && world->get_bool(mesh, "bUseLegRotationHack1")
+                                   ? world->prop_of(mesh, "LocalToLegRotatedWorld") : nullptr;
+        if (!legs) delta = rotate(world->get_rot(mesh, "Rotation"), delta);
+        if (owner)
             delta = scaled(delta, cached_vec(im, owner, "DrawScale3D"), cached_float(im, owner, "DrawScale", 1.0f));
+        if (legs) {
+            float m[4][4];
+            std::memcpy(m, mesh->props + legs->offset, sizeof m);
+            delta = Vec3{delta.x * m[0][0] + delta.y * m[1][0] + delta.z * m[2][0],
+                         delta.x * m[0][1] + delta.y * m[1][1] + delta.z * m[2][1],
+                         delta.x * m[0][2] + delta.y * m[1][2] + delta.z * m[2][2]};
+        } else if (owner) {
             delta = rotate(world->get_rot(owner, "Rotation"), delta);
         }
         const Vec3 accel_scale = cached_vec(im, mesh, "RootMotionAccelScale");
@@ -4172,17 +4213,28 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     }
     if (translation) std::memcpy(mesh->props + atom->offset + translation->offset, &accumulated, sizeof accumulated);
     world->set_vec(mesh, "RootMotionVelocity", velocity);
-    if (!playback && mode == kRmmAccel && im->owner && world->is_live(im->owner) && world->pawn_class() &&
-        im->owner->is_a(world->pawn_class())) {
+    if (!playback && !im->td_bot && mode == kRmmAccel && !player_stumbles(im) && im->owner &&
+        world->is_live(im->owner) && world->pawn_class() && im->owner->is_a(world->pawn_class())) {
         tick_pawn(*world, im->owner, dt);
         tick_alice_special_move(*world, im->owner, dt);
     }
+    // 00D24D64: a policeman nobody has seen for a second keeps the mode of his
+    // last clip. The next one that carries him then holds him for one tick.
+    if (im->td_bot && !cached_bool(im, mesh, "bUpdateSkelWhenNotRendered") &&
+        world->get_float(im->owner, "LastRenderTime") <= world->get_float(world->world_info(), "TimeSeconds") - 1.f)
+        return;
     if (world->is_live(mesh) && mode != cached_byte(im, mesh, "PreviousRMM", kRmmIgnore))
         world->set_byte(mesh, "PreviousRMM", mode);
 }
 }  // namespace
 
+// Mirror's Edge steps a policeman in his own tick, with the delta his mesh
+// took one tick before (00D23E73 only stores the mode, 00EFC460 consumes).
+// So does the player who stumbles.
 bool animtree_drives_pawn_physics(World& world, Object* pawn) {
+    if (animtree_ticks_with_actor(world, pawn)) return false;
+    if (world.linker().profile() == GameProfile::MirrorsEdge && pawn && pawn->props &&
+        stumbles(get_byte(pawn, "MovementState")) && class_is(pawn, "TdPlayerPawn")) return false;
     Object* mesh = pawn && pawn->props ? get_object(pawn, "Mesh") : nullptr;
     return mesh && get_byte(mesh, "RootMotionMode") == kRmmAccel && get_object(pawn, "Controller") &&
            get_object(mesh, "AnimTreeTemplate") && world.is_live(pawn);
@@ -6126,7 +6178,11 @@ const AnimAssetDecodeSample& animtree_largest_deferred_mesh(const Linker& lk) {
     return c ? c->largest_deferred_mesh : none;
 }
 
-void animtree_world_tick(World& world, float dt) {
+bool animtree_ticks_with_actor(World& world, const Object* pawn) {
+    return world.linker().profile() == GameProfile::MirrorsEdge && pawn && apt::is_a(pawn, "TdBotPawn");
+}
+
+void animtree_world_tick(World& world, float dt, Object* only) {
     const auto* prepared = find_cache(world.linker());
     if (!prepared || !prepared->preloaded) return;
     Class* pawn_class = world.pawn_class();
@@ -6135,15 +6191,16 @@ void animtree_world_tick(World& world, float dt) {
     std::vector<Object*> seen;
     seen.swap(cache(world.linker()).seen_components);
     size_t cursor = 0;
-    while (Object* a = world.next_actor_of_class(pawn_class, &cursor)) {
+    while (Object* a = only ? cursor++ ? nullptr : only : world.next_actor_of_class(pawn_class, &cursor)) {
         if (!world.is_live(a) || !a->props || !a->cls) continue;
+        if (!only && animtree_ticks_with_actor(world, a)) continue;
         if (pawn_class && !a->is_a(pawn_class)) continue;
         // Only possessed pawns animate; the level also holds archetype
         // previews with the same component path but no controller.
         if (!world.get_object(a, "Controller")) continue;
         // UE3 ticks an actor's components only when the actor itself ticked,
         // so a SetTickIsDisabled pawn's mesh does not animate either.
-        if (world.get_bool(a, "bTickIsDisabled")) continue;
+        if (world.get_bool(a, "bTickIsDisabled") || world.bot_in_setup(a)) continue;
         auto tick_component = [&](Object* comp) {
             if (!comp || !world.get_object(comp, "AnimTreeTemplate")) return;
             if (std::find(seen.begin(), seen.end(), comp) != seen.end()) return;

@@ -2458,14 +2458,18 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
         retire_warm_plans(warm);
         if (!hit) {
             ++stats_.bank_fallback_reads;
+            cold_reads_.push_back(key);
             if (!mixer_.bank_->read(asset, bytes)) {
                 ++stats_.errors;
                 return false;
             }
         }
-    } else if ((!reads || !reads->take(asset.file, asset.bytes, bytes)) && !read_file(asset.file, &bytes)) {
-        ++stats_.errors;
-        return false;
+    } else if (!reads || !reads->take(asset.file, asset.bytes, bytes)) {
+        cold_reads_.push_back(asset.key());
+        if (!read_file(asset.file, &bytes)) {
+            ++stats_.errors;
+            return false;
+        }
     }
 #ifndef __vita__
     // Trace actual requests, including leaves stopped before their first mix.

@@ -170,6 +170,10 @@ public:
     Object* root_sequence() const { return roots_.empty() ? nullptr : roots_.front(); }
     Object* game_sequence(const Object* world_info) const;
     std::vector<Object*> find_seq_objects_by_class(Object* seq, Class* cls, bool recursive) const;
+    // Continue. The original opens a new map at the checkpoint and resets
+    // nothing. While `out` is set, script finds no streamed level that has not
+    // ticked since it arrived, so ResetLevel leaves it as authored.
+    void leave_new_levels_out(bool out);
     Matinee* matinee() const { return matinee_.get(); }
     // One trace line (Matinee and the Kismet hooks share the --kismet-trace
     // buffer; the frame prefix is added by trace()).
@@ -316,6 +320,13 @@ private:
     std::vector<Object*> crowds_; // first activation order
     void actor_factory_activated(Object* op, int input_index);
     bool actor_factory_update(Object* op, float dt, bool* produced_output);
+    bool actor_factory_publish(Object* op, Object* factory, Object* spawned, int32_t index, bool recycled,
+                               bool* produced_output);
+    void td_defer_setup(Object* op, Object* pawn, Object* tmpl);
+    bool td_defer_step(Object* op, Object* factory);
+    void td_defer_forget(Object* op);
+    bool td_setup_phase(Object* op, Object* actor, Object* tmpl, bool give_inventory);
+    void td_set_ammo_drop(Object* op, Object* pawn);
     Object* td_factory_team(Object* op);
     Object* take_recycle_bot(Object* op, Class*& template_class);
     Object* factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
@@ -443,6 +454,9 @@ private:
     // its trigger. Retain the event path only for the life of this world.
     std::unordered_set<std::string> spent_movie_touches_;
     void list_streamed_root(Object* root);
+    bool new_root(Object* root) const;
+    std::unordered_map<Object*, int> root_arrival_;  // the tick a streamed root was listed at
+    bool new_levels_out_ = false;
     std::unordered_map<Object*, std::vector<Object*>> ui_events_;
     std::map<std::string, int> log_once_;
     std::map<std::string, std::map<std::string, int>> stops_;

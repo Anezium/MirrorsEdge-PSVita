@@ -148,6 +148,7 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     };
     delete_me_ = pick("bDeleteMe", PropKind::Bool);
     tick_disabled_ = pick("bTickIsDisabled", PropKind::Bool);
+    stasis_prop_ = pick("bStasis", PropKind::Bool);
     life_span_ = pick("LifeSpan", PropKind::Float);
     timers_prop_ = prop("Timers");
     static_prop_ = pick("bStatic", PropKind::Bool);
@@ -648,6 +649,13 @@ bool World::ticks_actor(const Object* a) const {
     return true;
 }
 
+// AActor::Tick 00b56be0 and AController::Tick 00b518d5 do nothing for a pawn
+// in stasis, and TdBotPawn 01232650 says so while bInitializing is set.
+bool World::bot_in_setup(Object* pawn) {
+    return pawn && pawn->props && stasis_prop_ && bool_get(stasis_prop_, pawn->props + stasis_prop_->offset) &&
+           get_bool(pawn, "bInitializing");
+}
+
 Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name) {
     if (!cls) return nullptr;
     if (name.none() && model) name = model->name;
@@ -1100,12 +1108,14 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     if (begun_play_ && original_begin_route) {
         pre_begin(a);
         if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
+        actor_spawn_zone(*this, a);
         native_begin(a);
         if (!is_live(a)) return refuse("destroyed in BeginPlay");
     } else if (begun_play_) {
         if (particle_life_) particle_life_->begin_actor(a);
         event(a, "PreBeginPlay");
         if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
+        actor_spawn_zone(*this, a);
         sphinx_begin(a);
         event(a, "PostBeginPlay");
         if (!is_live(a)) return refuse("destroyed in PostBeginPlay");
@@ -1253,6 +1263,7 @@ enum TickRole : uint16_t {
     TickMelee = 1u << 3, TickNpcProjectile = 1u << 4, TickAliceProjectile = 1u << 5,
     TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
+    TickTdAIManager = 1u << 12,
 };
 }
 
@@ -1274,6 +1285,7 @@ uint16_t World::tick_class_roles(const Class* cls) {
         if (base == helicopter_class_) roles |= TickHelicopter;
         if (base == pilot_class_) roles |= TickPilot;
         if (base == dynamic_anchor_class_) roles |= TickAnchor;
+        if (base == td_ai_manager_class_) roles |= TickTdAIManager;
     }
     entry = {cls, roles};
     if (iterating_me_actors_ && gap_classes_.insert(cls).second) me_note_tick_gaps(*this, cls);
@@ -1371,6 +1383,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         helicopter_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdVehicle_Helicopter") : nullptr;
         pilot_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliController") : nullptr;
         dynamic_anchor_class_ = iterating_me_actors_ ? lk_.find_class("Engine.DynamicAnchor") : nullptr;
+        td_ai_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIManager") : nullptr;
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
@@ -1398,6 +1411,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         const uint16_t roles = tick_class_roles(a->cls);
         const bool kynapse = roles & TickKynapse;
         if (kynapse && get_bool(a, "bPauseTick")) continue;
+        if (iterating_me_actors_ && (roles & (TickPawn | TickTdAI)) &&
+            bot_in_setup(roles & TickPawn ? a : get_object(a, "Pawn"))) continue;
         // TdPlayerController dispatches PlayerTick during its actor tick
         // (PC 0x00b5724c). The following pawn consumes this frame's input
         // in pre-physics, including takeoff and wall transitions.
@@ -1414,6 +1429,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 perf::RootZone<perf::RootFight> root;
                 weapon_melee_tick(*this, a, dt);
             }
+            if (roles & TickTdAIManager) me_tick_ai_manager(*this, a, dt);
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty) {
@@ -1509,6 +1525,13 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         }
         if ((roles & TickHelicopter) && is_live(a)) me_tick_helicopter(*this, a, dt);
         if ((roles & TickAnchor) && is_live(a)) me_tick_dynamic_anchor(*this, a);
+        // The PC ticks the components of an actor before the next actor: a
+        // clip his controller starts later in this frame moves from the next.
+        if (iterating_me_actors_ && (roles & TickPawn) && is_live(a) && animtree_ticks_with_actor(*this, a)) {
+            perf::RootZone<perf::RootAnimTree> root;
+            perf::Zone z(perf::kAnimTree);
+            animtree_world_tick(*this, dt, a);
+        }
         if ((roles & TickPepperProjectile) && is_live(a))
             tick_pepper_projectile(*this, a, dt);
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with
