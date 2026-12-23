@@ -13,6 +13,7 @@
   "amr_w1_health_tests": []
  },
  "needs": true,
+ "work_counts": true,
  "not_built": {"texture_ps3_unavailable_without_host_zlib": "AMR_TEXTURE_PS3_ZLIB"},
  "other_game_prefix": "AMR_",
  "other_game": {
