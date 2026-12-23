@@ -746,9 +746,9 @@ bool find_destination_spot(World& world, Object* actor, Vec3 extent, Vec3& desti
     if (!collision) return true;
     const bool complex = world.get_bool(actor, "bCollideComplex");
     const bool retail = world.linker().profile() == GameProfile::MirrorsEdge;
-    // The full box, clearance slices and floor sweeps must agree about
-    // which volumes block the actor being placed.
-    const auto filter = retail ? blocking_volume_trace_filter(actor) : CollisionActorFilter{};
+    // FindSpot (0x00c14ea0) inherits bCollideComplex, but the octree
+    // calls ShouldTrace with a null source (0x0102ba5f), even for a pawn.
+    const auto filter = retail ? blocking_volume_trace_filter(nullptr) : CollisionActorFilter{};
     LineTraceQuery query;
     query.complex = complex;
     query.filter = filter ? &filter : nullptr;
