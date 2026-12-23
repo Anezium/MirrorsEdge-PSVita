@@ -1,50 +1,69 @@
 ---
-title: Pose only the bones between the root and the one asked for
+title: Keep each pose as a plan and evaluate only the bones asked for
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [622bc9dc, 6c3cdae9, a5736ed8]
-files: [src/core/animtree.cpp, src/core/animtree.h, src/vita/me_main.cpp]
+commits: [622bc9dc, 6c3cdae9, a5736ed8, 25297eae]
+files: [src/core/pose_plan.cpp, src/core/pose_plan.h, src/core/animtree.cpp, src/core/animtree.h, src/core/actor_collision.cpp, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
 
-`turn_bot_aim` asks each tick where the weapon of a policeman is. The pose of a policeman waits until somebody reads it, so this one question built all of its 87 bones. It was most of the +2.6 % of the Plaza in round 2 (host).
+In the fights of Flight the bones of the characters take 57 to 65 % of the animation time. Each tick built them whole: both bodies of the player, every weapon, every policeman whose clip carries him. Then a question about one bone, such as where a weapon is, built another policeman.
 
 ## Cause
 
-A place in the space of the component needs only the bones between the root and the weapon, about ten.
+Nearly all of these bones had no reader. The body `Mesh3p` of the player is never drawn and answers two questions about one bone. Root motion needs the clips but no bone. A place in the space of the component needs only the bones between the root and the one asked for, about ten.
 
 ## Change
 
-With `pose_chain.flag` (`ME_POSE_CHAIN` on the host), a question about one bone of a waiting pose evaluates that chain alone, through the same nodes and with the same operations. The pose goes on waiting.
+With `pose_chain.flag` (`ME_POSE_CHAIN` on the host), a tick no longer evaluates bones. It walks the tree once and writes a plan: the clips with their times and weights, the masks, the aims, the swing. Root motion comes out of the same walk. A reader then gets its bone from the plan:
 
-Nodes can move on between that question and a later reader of the whole pose, such as a footstep. The first question of a tick therefore keeps the inputs of the nodes it visited, and the whole pose is built from these. A level that leaves builds the waiting poses first, because the kept inputs may name its clips.
+- a bone, a socket, a socket of an effect: the bone and its ancestors
+- a trace against the bodies of a character: these bodies and their ancestors, in one go
+- a drawn character: what is still missing
+
+A bone is evaluated once per plan. The evaluation goes backwards through the plan first, to learn which bones each clip has to give. Where a mask takes a bone from one side only, the other side does not sample it. The drawn body of the player costs 99 k instructions that way, 119 k before.
+
+The plan holds copies and decoded clips, nothing live. The nodes can move on after it. A level that leaves evaluates the waiting plans first, because they may name its clips.
+
+A policeman without root motion has no plan until the first question of the tick, as before, so a script that changes a node in between still counts.
 
 ## Why it is safe
 
-Each bone of the blend depends on its own tracks and weights only. Cases that are not a plain tree use the whole pose as before: a swing, a Matinee pose, a trace observer.
+The plan uses the operations of the tree in the same order, through the same functions (`ClipPose::bone`, `mask_bone`, `AimPose::apply`). Each bone depends on its own tracks and weights only. A Matinee pose of the player, a trace observer and a skeleton above 256 bones keep the old path.
 
 ## Proof
 
-`ME_CHECK_POSE_CHAIN=1` compares every bone with the whole pose of the same moment, byte by byte, and every later pose of the tick with the first one. Flight, Start to Plaza:
+`ME_CHECK_POSE_CHAIN=1` builds the pose at once from the live tree when the plan is written, then compares each bone the plan gives with it, byte by byte, and the root motion too.
 
-| Seed | Questions | Bones | Different | Later poses | Different |
+| Route | Seed | Plans | Bones | Different bones | Different root motions |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 21,166 | 211,625 | 0 | 990 | 0 |
-| 2 | 21,781 | 217,775 | 0 | 1,124 | 0 |
-| 3 | 20,662 | 206,585 | 0 | 1,029 | 0 |
+| Flight, Start to Plaza | 1 | 100,700 | 1,591,608 | 0 | 0 |
+| Flight, Start to Plaza | 2 | 100,321 | 1,580,497 | 0 | 0 |
+| Flight, Start to Plaza | 3 | 100,121 | 1,577,484 | 0 | 0 |
+| Office with two deaths and restarts | 1 | 47,867 | 709,385 | 0 | 0 |
 
-The later poses found two faults in the first versions: the inputs were not kept, then they were forgotten when a level left. With the switch the actor hashes of seeds 1 to 3 equal those of 974c8d35. The policemen tests pass with and without it.
+On these four runs the hash of all actors and the hash of all drawn poses equal those of the old path on every tick. On the three Flight seeds that old path is the program before this change. The 79,317 hashes of skinned meshes of `ME_ROUTE_DRAWS=1` on Flight seed 1 are the same too. The address and undefined-behaviour sanitizers report nothing on Flight seed 1 and on the route with deaths, with the drawn poses. On Flight seed 1 no question of the gameplay builds a whole pose any more. `test_pose_plan.cpp` holds the public cases.
+
+Of the 578 selected cases of Mirror's Edge, on data cooked for this revision, 548 pass with the check on and no byte differs. 23 are skipped for lack of data and 2 names are not in the host program. Five fail, with the same messages as on the program before this change: `me_audio_sp00_first_course_has_no_cold_wave_variants`, `me_controls_30fps_sp00_intro_and_gap`, `me_fall_death_sp00_first_gap`, `me_ledgewalk_sp00_pad` and `me_walking_sp00_plank_edge_and_railings`.
 
 ## Gain
 
-| Scene | Host | Vita |
-| --- | --- | --- |
-| Office fight | not measured | not measured |
+Flight seed 1, Office ticks with policemen, instructions of the game thread per tick.
 
-A policeman that is drawn needs his whole pose in the same frame anyway. Expect the gain from those that are not drawn.
+| Part | Host | Vita |
+| --- | --- | --- |
+| Animation tick, median | 1,043 k to 331 k | not measured |
+| Animation tick, p95 | 2,359 k to 1,320 k | not measured |
+| Snapshot, median | 151 k to 249 k | not measured |
+| Snapshot, p95 | 676 k to 761 k | not measured |
+| Tick and snapshot together, median of the difference | 885 k fewer | not measured |
+
+By the fit of `fps-tick.md`, 885 k instructions are about 4 ms on the Vita. That is computed, not measured.
+
+The snapshot pays more than before: the drawn poses are now evaluated there and no longer in the tick.
 
 ## Limits and reuse
 
-Only the policemen of Mirror's Edge defer their pose. Another game gains nothing until its pawns do.
+What is left of the full pose is that of the drawn characters. In the rest of the animation the nodes themselves dominate. `pose_plan.*` knows nothing about the tree. Another game needs its own walk that writes the plan.
