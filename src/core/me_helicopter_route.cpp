@@ -5,6 +5,7 @@
 #include "me_navigation.h"
 
 #include "actor_collision.h"
+#include "departures.h"
 #include "linker.h"
 #include "me_trace.h"
 #include "particle_source.h"
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <queue>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -35,6 +37,10 @@ Vec3 unit(Vec3 v) {
 
 int number(Object* o, const char* field) { return apt::property(o, field).as<int32_t>(PropKind::Int); }
 template<class T> void put(apt::Value field, T value) {
+    static_assert(std::is_same_v<T, int32_t> || std::is_same_v<T, float>);
+    constexpr auto kind = std::is_same_v<T, float> ? PropKind::Float : PropKind::Int;
+    if (!field.data || field.property->pk != kind || field.property->elem_size != int(sizeof value))
+        throw VmError{"invalid dynamic anchor field"};
     std::memcpy(const_cast<uint8_t*>(field.data), &value, sizeof value);
 }
 Object* start_of(Object* spec) { return apt::property(spec, "Start").object(); }
@@ -57,7 +63,8 @@ Object* spec_between(Object* from, Object* to) {
 
 ScriptArray& objects_of(World& w, Object* o, const char* field) {
     auto* p = w.prop_of(o, field);
-    if (!p || p->pk != PropKind::Array) throw VmError{std::string("invalid ") + field};
+    if (!p || p->pk != PropKind::Array || !prop_inner(p) || prop_inner(p)->pk != PropKind::Object)
+        throw VmError{std::string("invalid ") + field};
     return *reinterpret_cast<ScriptArray*>(o->props + p->offset);
 }
 void add_object(World& w, Object* o, const char* field, Object* value) {
@@ -83,8 +90,10 @@ Object* spawn_anchor(World& w, Object* bot, Object* spec, Vec3 at, Cylinder size
         for (const char* field : {"bAddToNavigationOctree", "bCanCutCorners", "bCheckForObstructions"})
             w.set_bool(way, field, false);
         w.set_object(way, "Start", node);
-        put(apt::property(way, "End").field("Nav"), to);
-        note_reference(way, to);
+        const auto nav = apt::property(way, "End").field("Nav");
+        if (!nav.data || nav.property->pk != PropKind::Object)
+            throw VmError{"invalid dynamic anchor endpoint"};
+        store_reference(way, int32_t(nav.data - way->props), to);
         put(apt::property(way, "Distance"), int32_t(length(minus(w.get_vec(to, "Location"), at))));
         put(apt::property(way, "CollisionRadius"), int32_t(size.radius));
         put(apt::property(way, "CollisionHeight"), int32_t(size.height));
