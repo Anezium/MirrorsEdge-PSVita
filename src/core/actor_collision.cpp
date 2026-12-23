@@ -75,7 +75,7 @@ enum FieldId {
     BlockingDesiredNPC, SkipDesiredVolumeBlock, PawnController, IsPlayer, BlockNPCOnly,
     Health, IgnoreAIBlocking, MovementState, BrushComponent, BrushAggGeom,
     Rotation, DrawScale, DrawScale3D, PrePivot, PainCausing, Stationary,
-    IgnoreForAITraces, TransparentToAI, FieldCount
+    IgnoreForAITraces, TransparentToAI, BoneName, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
@@ -128,7 +128,7 @@ ClassEntry& class_entry(Class* cls) {
             "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn", "Controller", "bIsPlayer", "bBlockNPCOnly",
             "Health", "bIgnoreAIPawnBlockingVolumes", "MovementState", "BrushComponent", "BrushAggGeom",
             "Rotation", "DrawScale", "DrawScale3D", "PrePivot", "bPainCausing", "bStationary",
-            "bIgnoreForAITraces", "bIsTransparentToPlayerAndAI"
+            "bIgnoreForAITraces", "bIsTransparentToPlayerAndAI", "BoneName"
         };
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
@@ -349,6 +349,18 @@ VolumeSet& tracked_volumes(World& w, Object* pawn) {
 struct BodySet {
     float reach = -1.f;  // of the largest body, negative without a bound
     AnimTreeRuntime::Bodies bodies;
+    std::vector<std::pair<Object*, Name>> names;  // of every body when the set was made
+
+    // Is each body still tied to the bone it had?
+    bool current() const {
+        for (const auto& [setup, name] : names) {
+            Name now;
+            const auto* p = own_prop(setup, BoneName);
+            if (p && p->pk == PropKind::Name && setup->props) std::memcpy(&now, setup->props + p->offset, sizeof now);
+            if (now != name) return false;
+        }
+        return true;
+    }
 };
 std::map<std::pair<Object*, Object*>, BodySet> g_body_sets;  // by asset and mesh
 
@@ -3587,7 +3599,10 @@ float body_reach(Object* setup) {
 const BodySet& body_set(World& w, AnimTreeRuntime& tree, Object* asset, Object* mesh, apt::Value bodies) {
     auto [it, fresh] = g_body_sets.try_emplace({asset, mesh});
     auto& set = it->second;
-    if (!fresh) return set;
+    if (!fresh && set.current()) return set;
+    set = {};
+    for (int i = 0; i < bodies.array().num; ++i)
+        if (auto* setup = bodies.element(i).object()) set.names.push_back({setup, w.get_name(setup, "BoneName")});
     const auto* skeleton = tree.mesh();
     if (!skeleton) return set;
     float furthest = 0.f;

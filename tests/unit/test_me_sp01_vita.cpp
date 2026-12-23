@@ -2823,6 +2823,23 @@ void check_patrol_trace(World& w, Object* player, Object* target, int item, cons
     ray.flags = retail_script_trace_flags(true, true, 0, false);
     CollisionHit hit;
     auto cast = [&] { return actor_trace(w, player, start, center, {}, false, &hit, &ray); };
+    // A body tied to another bone is hit where the loop over every body hits it.
+    const Name moved_to = w.get_name(bodies.element(item == 3 ? 1 : 3).object(), "BoneName");
+    CHECK(tree->find_bone_index(moved_to, &index));
+    w.set_name(setup, "BoneName", moved_to);
+    const auto there = mat4_point(tree->bone_matrix(index), origin);
+    for (const Vec3 way : {Vec3{45, 0, 0}, {-45, 0, 0}, {0, 45, 0}, {0, -45, 0}, {0, 0, 45}, {0, 0, -45}}) {
+        CollisionHit whole, some;
+        const Vec3 from{there.x + way.x, there.y + way.y, there.z + way.z};
+        const bool bodies_slow = skel_bodies_slow, ball_slow = skel_ball_slow;
+        skel_bodies_slow = skel_ball_slow = true;
+        const bool hit_whole = actor_trace(w, player, from, there, {}, false, &whole, &ray);
+        skel_bodies_slow = bodies_slow;
+        skel_ball_slow = ball_slow;
+        CHECK_EQ(actor_trace(w, player, from, there, {}, false, &some, &ray), hit_whole);
+        CHECK(some.actor == whole.actor && some.item == whole.item && some.time == whole.time);
+    }
+    w.set_name(setup, "BoneName", bone);
     CHECK(cast() && hit.actor == target && hit.component == mesh && hit.bone_name == bone);
     CHECK_EQ(hit.item, item);
     CHECK(hit.time > 0 && hit.time < 1 && hit.normal.x > 0);
