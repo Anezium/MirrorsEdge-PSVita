@@ -58,6 +58,19 @@ program. The PC column is eight recordings.
 - Cost per tick: not measurable. While both runs are in the same state the mean differs by -0.06 to +0.06 million instructions
   (0.3 ms at most, either way); the median tick of the Office goes from 1.97 to 1.94, of Flight from 1.46 to 1.48.
 
+- New reference of the state hashes of Flight, because Faith leaves `Edge_SB01_Mus` Trigger_0 at tick 602, two bodies apart
+  only as circles. That is the first difference on the three seeds, read as her `Touching` list, which is one entry shorter.
+  With `ME_BOX_TOUCH=1` the three old hashes come back. Same 42 actions, no death, the checkpoints at the same ticks up to
+  `Chase`, the Plaza 87 to 196 ticks earlier.
+
+| Seed | before | circles | + upper body blend, from tick 1,760 | + breath, from tick 540 |
+|---|---|---|---|---|
+| 1 | 328a6048da0b9a33 | 0aafaa16a9469e57 | e7d06e5ce1d7f198 | b23dc824bf569834 |
+| 2 | 64f1ce95362c5eaa | 940205114d875dd7 | 48d977e026760227 | b314ca8b6f0c89bc |
+| 3 | 2a94a5cf9c3ac4dc | 32890c001100c566 | 3f44b41c8a629ea3 | 7047f374fd826dbc |
+
+The breath changes no place, speed, move or count of the route. The blend moves the route of seeds 1 and 3 after `Chase`.
+
 ## Limits and reuse
 - Volumes still begin after the triggers of the same tick, and at the end of the moves of the tick. On the PC all are in one
   list.
