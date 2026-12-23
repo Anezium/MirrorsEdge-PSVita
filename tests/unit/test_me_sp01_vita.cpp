@@ -3693,6 +3693,7 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         // The templates of a level are read before the tick in which its actors start.
         auto* particles = w.particle_life();
         const auto late = particles ? particles->late_templates() : 0;
+        size_t strangers = 0;
         size_t departures = 0, left_in_world = 0;
         w.add_unload_listener([&](const ObjectSet& removed) {
             ++departures;
@@ -3702,6 +3703,10 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         std::vector<int> swaps;
         auto settle = [&](int ticks) {
             for (int i = 0; i < ticks; ++i) {
+                std::vector<Object*> walk;
+                const auto* controller = w.linker().find_class("Engine.Controller");
+                for (Object* a : w.actors()) if (a->is_a(controller)) walk.push_back(a);
+                strangers += walk != w.controllers();
                 if (session.pending_zone_swap()) {
                     swaps.push_back(session.target_zone_index());
                     std::printf("    %s swap E%d to E%d\n", at.c_str(), session.active_zone_index(), swaps.back());
@@ -3826,6 +3831,12 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             CHECK(story.streaming->level_visible("Escape_Off-R1_Slc") == bool(missed & 4));
         }
         if (particles) CHECK_EQ(particles->late_templates(), late);
+        // The fields of a path between two levels are searched once for a class, not for each path.
+        std::printf("    %llu paths between levels, %llu searches\n", (unsigned long long)me_crossings.paths,
+                    (unsigned long long)me_crossings.searches);
+        CHECK(me_crossings.paths > 0 && me_crossings.searches * 10 < me_crossings.paths);
+        // The list of the controllers follows the list of the actors.
+        CHECK_EQ(strangers, size_t(0));
         // The navigation points of an arriving level are measured once each.
         if (auto* state = w.vm().me_state) {
             const auto& tree = state->navigation;
