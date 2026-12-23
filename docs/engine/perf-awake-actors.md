@@ -3,8 +3,8 @@ title: Tick only the actors that have work, wake the others from the store
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [5051a901]
-files: [src/core/world.cpp, src/core/world.h, src/core/vm.cpp, src/core/objects.h]
+commits: [5051a901, 95c7da72, 338e4d50]
+files: [src/core/world.cpp, src/core/world.h, src/core/vm.cpp, src/core/vm_decoded.cpp, src/core/linker.cpp, src/core/objects.h, tests/unit/watched_fields.h]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -27,7 +27,11 @@ Every store that can give it work wakes it:
 | a timer | `World::set_timer`, the only place that adds a row |
 | state code | `Vm::state_of`, which every caller needs to give an actor code to run |
 
-All of them call `World::wake`. An actor that joins or leaves the list changes the list at its place. It no longer builds the list again.
+All of them call `World::wake`.
+
+The linker marks the fields the tick relies on, `LifeSpan`, `bStatic` and `bTickIsDisabled` (`Property::watched`). A script store reports through `Vm::wrote`, a store of the engine through `World::stored`. Both end in `World::field_stored`. The decoder gives a marked field none of its short stores, so those stores carry no test.
+
+An actor that joins or leaves the list changes the list at its place. It no longer builds the list again.
 
 A read of the state (`IsInState`, `GetStateName`) no longer creates a state frame.
 
@@ -56,6 +60,10 @@ The place, rotation and speed of every actor are the same on every tick with the
 
 The unit case `world_sleeping_actor_wakes_with_every_store` compares the two walks. One actor gives work to an earlier and to a later one, and one actor destroys a sleeping and a waking one that still have to come. It fails without the wake in the script assignment, in `set_timer`, in `set_float` or in `state_of`.
 
+The case `watched_fields_hear_every_store` writes the marked fields in every form, with the original and the decoded scripts: a constant, a computed value, through a context, `*=`, `+=` and `-=`, a flag, an `out` parameter of a native and of a script, `set_float` of a literal and of another name, `set_bool`, and the flags of a route search. `watched_fields_of_the_game_hear_every_store` does the same with the packages of the game, whose operands have four bytes. `matinee_property_track_reports_a_watched_field` covers a track. Thirteen mutations, one for each place that reports or that keeps a marked field out of a short store, make them fail at the form they break.
+
+A marked field is a scalar that a class declares, and the case checks that. So no store reaches it as a part of a struct, as an element of an array or in the copy of a struct.
+
 ## Gain
 
 Host: MEASURED, Flight seed 1. The cache model covers frames 7,900 to 9,100 (Office fight), average per tick.
@@ -71,4 +79,6 @@ Vita: not measured. COMPUTED: 4,081 lines at 290 ns are 1.2 ms of waits per tick
 
 ## Limits and reuse
 
-Only with the filtered tick list, so only in Mirror's Edge. Native code that writes `LifeSpan` through a raw pointer or adds a row to `Timers` itself must call `World::wake`. The check finds a place that forgets it.
+Only with the filtered tick list, so only in Mirror's Edge. Native code that adds a row to `Timers` itself must call `World::wake`.
+
+**A new form of store has to call `Vm::wrote` or `World::stored`, and has to be added to `tests/unit/watched_fields.h`.** This happened once already: the decoded scripts and the literal slots were written in other branches, stored `LifeSpan` on their own, and would have left actors asleep for good.
