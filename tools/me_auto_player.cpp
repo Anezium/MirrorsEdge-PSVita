@@ -12,6 +12,7 @@
 #include "me_route_aircraft.h"
 #include "me_route_limit.h"
 #include "me_route_cost.h"
+#include "me_route_work.h"
 #include "me_console_stream.h"
 #include "vita/scene_file.h"
 #include <fstream>
@@ -202,6 +203,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     RouteLimit limit(table_path);
     RouteTicks ticks(table_path);
     RouteCost cost(table_path);
+    RouteWork work(table_path);
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
@@ -224,7 +226,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
     // It allocates and it computes: not in a run that measures either.
     std::optional<HullWatch> hulls;
-    if (!limit.enabled() && !cost.enabled() && !std::getenv("ME_ROUTE_HEAP"))
+    if (!limit.enabled() && !cost.enabled() && !work.enabled() && !std::getenv("ME_ROUTE_HEAP"))
         hulls.emplace(game.story().scene.collision);
 #ifdef AMR_TEST_SWITCHES
     if (const char* fault = std::getenv("ME_TEST_SWITCH"); fault && !test_switch::set(fault))
@@ -306,7 +308,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         }
         if (player.done() || timed) break;
         cost.begin(frame);
+        work.begin(w);
         const bool ticked = game.tick_pad(pad);
+        if (ticked) work.end(w,frame,game.story().active_checkpoint(),display.enabled ? long(display.draws().size()) : -1);
         events.after(w,frame);
         if (ticked) device.tick(game,frame);
         if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
