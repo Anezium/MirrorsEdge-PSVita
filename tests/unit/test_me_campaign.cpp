@@ -458,7 +458,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Binding, Ahead, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Binding, LongBinding, Ahead, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -512,7 +512,8 @@ void batch_case(BatchCase mode) try {
     auto* descriptor = map_export(world, 1091);
     CHECK(stream.descriptor_level(descriptor) == stream.state().find(resident));
     CHECK(stream.level_visible(resident));
-    if (mode == BatchCase::Binding) {
+    if (mode == BatchCase::Binding || mode == BatchCase::LongBinding) {
+        const bool late = mode == BatchCase::LongBinding;
         stream.set_stock_kismet_actions(true);
         stream.set_slice_units(8192);
         stream.set_slice_time(100000);
@@ -521,7 +522,7 @@ void batch_case(BatchCase mode) try {
         stream.set_arrival_hooks({
             [&](const Levels&) { CHECK(false); },
             [&](const Levels&) {
-                CHECK_EQ(frame, first_bind + 11);
+                CHECK_EQ(frame, first_bind + (late ? 12 : 11));
                 ++finishes;
             },
             ignore,
@@ -531,13 +532,17 @@ void batch_case(BatchCase mode) try {
                 CHECK_EQ(frame, first_bind + steps);
                 CHECK(!stream.level_loaded(first) && !stream.level_visible(first));
                 CHECK(world.actors() == actors && !finishes);
-                return ++steps == 4;
+                ++steps;
+                // Exhaust the last batch exactly when startup becomes eligible.
+                if (late && steps == 11) stream.set_slice_units(1);
+                if (late && steps == 12) stream.set_slice_units(8192);
+                return steps == (late ? 12 : 4);
             }
         });
         CHECK(stream.request(first, true));
         while (!stream.level_visible(first) && frame < 200) stream.tick(++frame);
         CHECK(stream.level_visible(first) && stream.level_loaded(first));
-        CHECK_EQ(steps, 4);
+        CHECK_EQ(steps, late ? 12 : 4);
         CHECK_EQ(finishes, 1);
         return;
     }
@@ -1602,6 +1607,7 @@ TEST(me_campaign_exchange_cancel_linked) { exchange(Exchange::CancelLinked, 60);
 TEST(me_campaign_exchange_bad_image) { exchange(Exchange::BadImage, 60); }
 TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingCollision, 30); }
 TEST(me_campaign_slice_keeps_binding_private) { batch_case(BatchCase::Binding); }
+TEST(me_campaign_slice_keeps_startup_eligible_after_long_bind) { batch_case(BatchCase::LongBinding); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
 TEST(me_campaign_held_flush_uses_prepared_level_immediately) {
     batch_case(BatchCase::HeldCold);

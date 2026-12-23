@@ -1259,7 +1259,9 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
         const bool resume = slice_->binding;
         if (resume || visits_.eligible()) {
             publish_slice(slice_units_, deadline);
-            if (!resume || (visits_.eligible() && (!slice_ || !slice_->binding))) visits_.consume();
+            // The final private batch may use the whole budget after the
+            // interval has elapsed. Keep startup eligible for the next tick.
+            if (!resume || !slice_ || slice_->phase > Slice::Startup) visits_.consume();
         }
         return;
     }
