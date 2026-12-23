@@ -16,6 +16,7 @@
 #include <string>
 #include <unordered_map>
 #include "core/particle_visual.h"
+#include <utility>
 #include <vector>
 
 #include <psp2/gxm.h>
