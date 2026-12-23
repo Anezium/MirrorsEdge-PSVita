@@ -6884,7 +6884,7 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                 auto* ai = w.get_object(bot, "Controller");
                 if (!tree || !ai) continue;
                 Object* fire = nullptr;
-                bool stands = false, aims = false;
+                bool stands = false, aims = false, chest = false;
                 for (auto* node : tree->nodes()) {
                     const float weight = tree->node_weight(node);
                     if (weight <= 0.f) continue;
@@ -6902,6 +6902,14 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                     continue;
                 float expected = pc[at].rifle;
                 if (fire) {
+                    // A shot that began in a walk plays on his arms alone (Custom_Weapon). Those of the PC are of men who
+                    // stand: their whole upper body plays it. This leaves out 4 rows of 162 over the six seeds.
+                    for (auto* node : tree->nodes()) {
+                        if (!apt::is_a(node, "AnimNodeSlot") || w.get_name(node, "NodeName") != names().make("Custom_UpperBody")) continue;
+                        const auto children = apt::property(node, "Children");
+                        for (int i = 0; i < children.array().num; ++i) chest |= children.element(i).field("Anim").object() == fire;
+                    }
+                    if (!chest) continue;
                     // Not while the clip blends in or out: the PC lists it on every third tick only.
                     const float when = w.get_float(fire, "CurrentTime") * 30.f - 2.f;
                     if (tree->node_weight(fire) < .999f || when < 0.f || when > float(std::size(recoil) - 1)) continue;
