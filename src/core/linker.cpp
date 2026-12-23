@@ -151,8 +151,8 @@ Property* Struct::find_prop(Name n) const {
     return nullptr;
 }
 
-namespace {
 uint64_t g_linker_generation = 0;
+namespace {
 Collector g_collector = Collector::Indexed;
 
 Collector default_collector() {
@@ -165,7 +165,6 @@ Collector default_collector() {
     return g_collector;
 }
 }  // namespace
-uint64_t linker_generation() { return g_linker_generation; }
 void set_default_collector(Collector mode) { g_collector = mode; }
 
 Linker* Linker::tracker_ = nullptr;
