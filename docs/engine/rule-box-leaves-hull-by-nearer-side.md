@@ -3,7 +3,7 @@ title: Let a box out of a hull by the nearer side
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [763b3345]
 files: [src/core/collision.cpp, tests/unit/hull_reference.h, tests/unit/test_collision.cpp]
 games: [Mirror's Edge]
 ---

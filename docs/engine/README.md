@@ -104,7 +104,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 81)
+## Behaviour of the original engine (`rule`, 82)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -130,6 +130,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [How Matinee reads curves, fires events and gives back actors](rule-matinee-curves-and-events.md) | engine | host-proven | Event keys at time zero fired twice or never, and camera moves drifted from the original. |
 | [How the two games store directional light maps](rule-light-map-encoding.md) | engine | host-proven | Walls in shade received three to six times too much light, while bright walls looked right. |
 | [Keep the mask of a cutout straight, so that thin wires stay at a distance](rule-cutout-mask-straight-line.md) | engine | host-proven | Grilles, wire meshes, leaves and catwalks lost their thin parts with distance: they broke into dots, then disappeared. |
+| [Let a box out of a hull by the nearer side](rule-box-leaves-hull-by-nearer-side.md) | engine | host-proven | In the tunnels before the Plaza a steel shutter comes down behind the player. |
 | [Normalise a blended normal before the shader can take it for none](rule-short-skin-normal.md) | engine | host-proven | A few vertices of a skinned character were lit from above, whatever the light of the room. |
 | [Particle systems must finish at the right tick because script waits for them](rule-particle-finish-and-pool.md) | engine | host-proven | Effects look like decoration, but gameplay stops if `OnSystemFinished` never comes or comes too early. |
 | [Paths join the streamed parts of a level](rule-paths-between-level-parts.md) | engine | host-proven | No policeman could walk from one streamed part of a level to another. |

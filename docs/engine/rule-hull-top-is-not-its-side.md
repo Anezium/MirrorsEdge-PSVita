@@ -3,7 +3,7 @@ title: The nearly flat top of a hull does not answer for its side
 kind: rule
 scope: engine
 status: host-proven
-commits: [8005ab93]
+commits: [8005ab93, 763b3345]
 files: [src/core/collision.cpp, tests/unit/hull_reference.h, tests/unit/test_collision.cpp, tests/unit/test_me_celeste.cpp]
 games: [Mirror's Edge]
 ---
