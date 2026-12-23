@@ -172,9 +172,9 @@ def key(track):
     return track.cls, re.sub(r"_\d+$", "", track.name), tuple(round(v / 200) for v in track.place)
 
 
-def compare(pc_files, our_file, walk=False):
-    """Rows of one start; what differs between two PC runs is dropped."""
-    end = math.inf if walk else min(length(p) for p in (*pc_files, our_file))  # a run is short when the player dies in it
+def compare(pc_files, our_file, walk=False, until=math.inf):
+    """Rows of one start, of the first `until` seconds; what differs between two PC runs is dropped."""
+    end = math.inf if walk else min(until, *(length(p) for p in (*pc_files, our_file)))  # a run is short when the player dies in it
     ours, _, _ = read(our_file, end)
     runs = [read(p, end) for p in pc_files]
     pc, _, start = runs[0]

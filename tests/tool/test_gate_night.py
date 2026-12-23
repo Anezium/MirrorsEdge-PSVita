@@ -100,6 +100,46 @@ class Night(unittest.TestCase):
         self.scene(table(turn=20, rounds=0, bots=1))
         self.assertEqual(self.reds(), {"scene-never-fires": ["fight/Bot"], "scene-fewer": ["fight/Bot"]})
 
+    def hits(self, *pc, ours=()):
+        """Both halves with the hits on the player: (time, health after it), and who fired for ours."""
+        rows, health, left = ["frame,dt,health"], 100, dict((round(t * 6), h) for t, h in pc)
+        for i in range(120):
+            health = left.get(i, health)
+            rows.append(f"{i},{1 / 6},{health}")
+        (self.pc / "Map.Start.csv").write_text("\n".join(rows))
+        self.scene(table(turn=20, rounds=9) + "H\t0\t0.000\t100\t-\t-\n" + "".join(f"H\t0\t{t:.3f}\t{h}\tBot\t{by}\n" for t, h, by in ours))
+        return self.reds()
+
+    def test_same_death_is_green(self):
+        # The table of the PC names no pawn, so any shooter is right there.
+        self.assertEqual(self.hits((11, 40), (12, -5), ours=((11.5, 40, "Bot_0"), (13, -5, "Bot_1"))), {})
+        self.assertEqual(self.hits(), {})
+
+    def test_death_at_another_time_by_other_damage(self):
+        self.assertEqual(self.hits((11, 40), (12, -5), ours=((11, 40, "Bot_0"), (15, -20, "Bot_0"))),
+                         {"scene-death": ["fight/player"], "scene-damage": ["fight/player"]})
+        self.assertEqual(self.hits((11, 40), (12, -20)), {"scene-first-hit": ["fight/player"], "scene-death": ["fight/player"]})
+        self.assertEqual(self.hits(ours=((3, 60, "Bot_0"),)), {"scene-first-hit": ["fight/player"]})
+
+    def test_shooter(self):
+        a, b = ("BotPawn", "BotPawn_0"), ("BotPawn", "BotPawn_1")
+        judge = lambda theirs, ours: [c for c, *_ in scenes.judge_hits([scenes.Hit(9, 100, 0, theirs)], [scenes.Hit(9, 100, 0, {ours})])]  # noqa: E731
+        self.assertEqual((judge({a}, a), judge({a}, b), judge({a, b}, ("BotPawn", "BotPawn_7")), judge({a, b}, ("Heli", "Heli_0"))),
+                         ([], ["scene-shooter"], [], ["scene-shooter"]))
+
+    def test_what_happens_after_a_death_does_not_count(self):
+        calm, wild = table(turn=20, rounds=9), table(turn=9000)
+        late = "".join(line + "\n" for line in wild.splitlines() if int(line.split("\t")[1]) > 73)
+        early = "".join(line + "\n" for line in calm.splitlines() if int(line.split("\t")[1]) <= 73)
+        self.hits((12, -5))
+        self.scene(early + late + "H\t0\t0.000\t100\t-\t-\nH\t0\t12.000\t-5\tBot\tBot_0\n")
+        self.assertEqual(self.reds(), {})
+
+    def test_table_without_hits_is_not_green(self):
+        self.hits((12, -5))
+        self.scene(table(turn=20, rounds=9))
+        self.assertEqual(self.check().greys["fixture-only"], {"fight": "our table does not count the hits on the player"})
+
     def test_table_without_rounds_is_not_green(self):
         self.scene(table(turn=20))
         v = self.check()

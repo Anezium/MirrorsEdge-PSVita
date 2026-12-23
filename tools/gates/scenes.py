@@ -6,6 +6,7 @@ output without a matching stamp is an old one: its scene is grey ("fixture-only"
 """
 import collections
 import concurrent.futures
+import csv
 import datetime
 import hashlib
 import json
@@ -22,6 +23,8 @@ from gates.verdict import Verdict
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "difference_finder"))
 import compare  # noqa: E402
 
+HIT_TIME = compare.WAIT  # seconds between a hit on the PC and ours; the PC repeats itself to the frame
+BURST = 1.5  # seconds: a round arrives this long after the last row with the clip of firing
 AFTER_SKIP = 90  # frames: the film that a skip ends completes within this time
 MANIFEST = ".manifest.json"
 
@@ -132,6 +135,74 @@ def align(ours, pc, out):
     return out
 
 
+Hit = collections.namedtuple("Hit", "time loss health by")  # by: {(class, name)} of who may have fired
+
+
+def pc_hits(census):
+    """The hits that the player takes on the PC, or None without the table of the player. The PC does not say who
+    fired: `by` holds the pawns that played a clip of firing just before."""
+    path = census.with_name(census.name.removesuffix(".census.tsv") + ".csv")
+    if not path.is_file():
+        return None
+    first, now, firing = None, 0., []
+    with open(census, encoding="utf-8", errors="replace") as file:
+        for line in file:
+            f = line.rstrip("\n").split("\t")
+            if f[0] == "T":
+                now = float(f[3])
+                first = first or (int(f[2]), now)
+            elif f[0] == "A" and len(f) == 20 and "Pawn" in f[3] and "fire" in f[17].lower():
+                firing.append((now, (f[3], f[4])))
+    out, health = [], None
+    with open(path, encoding="utf-8", newline="") as file:
+        for row in csv.DictReader(file):
+            left = int(float(row["health"]))
+            if health is not None and left < health:
+                at = first[1] + (int(row["frame"]) - first[0]) * float(row["dt"])
+                out.append(Hit(at, health - left, left, {who for t, who in firing if at - BURST <= t <= at}))
+            health = left
+    return out
+
+
+def our_hits(census):
+    """The hits of the table of tools/me_census.h, or None when it does not write them."""
+    out, health = None, None
+    with open(census, encoding="utf-8", errors="replace") as file:
+        for line in file:
+            f = line.rstrip("\n").split("\t")
+            if f[0] == "H":
+                out, left = out or [], int(f[3])
+                if health is not None and left < health:
+                    out.append(Hit(float(f[2]), health - left, left, {(f[4], f[5])}))
+                health = left
+    return out
+
+
+def death(hits):
+    return next((h for h in hits or () if h.health <= 0), None)
+
+
+def judge_hits(theirs, ours):
+    """[(code, item, detail)]: the first hit, the damage of one, the death, and who made it."""
+    out = []
+    a, b = (h[0] if h else None for h in (theirs, ours))
+    when = lambda h, no: f"at {h.time:.1f} s" if h else no  # noqa: E731
+    apart = lambda x, y: bool(x) != bool(y) or bool(x) and abs(x.time - y.time) > HIT_TIME  # noqa: E731
+    if apart(a, b):
+        out.append(("scene-first-hit", "player", f"PC {when(a, 'never')}, ours {when(b, 'never')}"))
+    if a and b and {h.loss for h in theirs} != {h.loss for h in ours}:
+        out.append(("scene-damage", "player", "health lost by a hit: PC {}, ours {}".format(*(sorted({h.loss for h in hits}) for hits in (theirs, ours)))))
+    a, b = death(theirs), death(ours)
+    if apart(a, b):
+        out.append(("scene-death", "player", f"PC {when(a, 'lives')}, ours {when(b, 'lives')}"))
+    if a and b and a.by:
+        who = next(iter(b.by))
+        same = who in a.by if len(a.by) == 1 else who[0] in {cls for cls, _ in a.by}
+        if not same:
+            out.append(("scene-shooter", "player", f"PC {' or '.join(sorted(n for _, n in a.by))}, ours {who[1]}"))
+    return out
+
+
 def scene(s, pc_files, ours):
     """[(code, item, detail)] and the reason why the scene was not seen, if any."""
     with tempfile.TemporaryDirectory() as folder:
@@ -140,20 +211,26 @@ def scene(s, pc_files, ours):
 
 def judge_scene(s, pc_files, ours):
     end = min(compare.length(p) for p in (*pc_files, ours))
+    theirs, hits = pc_hits(pc_files[0]), our_hits(ours)
+    for table, taken in ((pc_files[0], theirs), (ours, hits)):  # after a death the fight is another one
+        if death(taken):
+            end = min(end, death(taken).time - begin(table))
     mine, _, _ = compare.read(ours, end)
     shots, blind = rounds(ours, end), ""
     pc = compare.read(pc_files[0], end)[0]
-    out = []
+    out = judge_hits(theirs, hits) if theirs is not None and hits is not None else []
+    if theirs and hits is None:
+        blind = "our table does not count the hits on the player"
     for cls in s["classes"]:
         there = [t for t in pc.values() if t.cls == cls]
         here = [t for t in mine.values() if t.cls == cls]
         if not there:
-            return [], f"the PC table has no {cls}"
+            return out, f"the PC table has no {cls}"
         if not here:
-            return [], f"{cls} never came"
+            return out, f"{cls} never came"
         seen = end - min(t.first for t in here)
         if seen < s["seconds"]:
-            return [], f"{cls} watched for {seen:.1f} s, {s['seconds']} needed"
+            return out, f"{cls} watched for {seen:.1f} s, {s['seconds']} needed"
         if len(here) < len(there):
             out.append(("scene-fewer", cls, f"PC {len(there)}, ours {len(here)}"))
         if fires(pc, cls):
@@ -161,7 +238,7 @@ def judge_scene(s, pc_files, ours):
                 blind = blind or f"our table does not count the rounds of {cls}"
             elif not shots[cls]:
                 out.append(("scene-never-fires", cls, f"PC fires in {fires(pc, cls)} rows, ours fired 0 rounds"))
-    for r in compare.compare(pc_files, ours):
+    for r in compare.compare(pc_files, ours, until=end):
         if r["cls"] in s["classes"] and r["question"] in s["questions"]:
             out.append(("scene-" + r["question"], r["name"], f"PC {r['pc']}, ours {r['ours']}"))
     return out, blind
