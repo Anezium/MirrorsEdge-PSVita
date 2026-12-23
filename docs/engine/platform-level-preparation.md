@@ -39,7 +39,7 @@ leaves 750 ticks before.
 slice time to the levels that the game asked for, in plan order, then to those of the hints. One level is read at a time
 and none starts while 32 MiB wait. What the reader brought is taken before anything else, or a long build
 leaves the card idle: that alone makes levels ready 58 to 190 ticks earlier. A second reader fetches the meshes of a prepared level, so that the body of the next one does not
-hold it back. The slice time is what the frame has left, 1 to 18 ms. The reader runs on any core, below the game.
+hold it back. The slice time is [the room that the frame has left](perf-elastic-preparation.md). The reader runs on any core, below the game.
 
 The order of the visits, and the ticks between them, are those of the [PC](rule-stream-visits.md).
 
