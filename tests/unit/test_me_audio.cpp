@@ -642,6 +642,8 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     mark("AnimSequence_128.AnimNotify_Footstep_60", "A_Character_Female_01.Body.Roll");
     mark("AnimSequence_128.AnimNotify_Footstep_65", "_02_Female_FootStepWalk");
     mark("AnimSequence_163.AnimNotify_Sound_2", "A_Character_Effects.Movement.Vault");
+    // The breath of the clips has already used the pair, any number of times.
+    w.set_bool(pawn, "bAlternateSound", false);
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_48", "Breath_Medium_Short_Out");
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_48", "Breath_Medium_Short_In");
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_49", "A_Character_Female_01.Cloth.Run");
@@ -1403,6 +1405,32 @@ TEST(me_audio_prefetch_reads_a_payload_once_for_all_its_names) {
     CHECK_EQ(warm->release([](const AudioAsset& a) { return a.package == "Art"; }), 0u);
     CHECK_EQ(warm->release([](const AudioAsset&) { return false; }), size_t(size));
     CHECK_EQ(warm->reserved(), 0u);
+}
+
+TEST(me_audio_breath_takes_only_the_room_of_a_full_zone) {
+    constexpr uint32_t mb = 1024 * 1024;
+    const auto wave = [](const char* name, uint32_t bytes) {
+        return AudioAsset{"P", name, "ima", {}, "sfx", 24000, 1, bytes * 2, bytes};
+    };
+    const std::vector<AudioAsset> breath{wave("soft", 600), wave("soft", 600), wave("long", 700), wave("medium", 300)};
+    const auto names = [](const std::vector<AudioAsset>& plan) {
+        std::string s;
+        for (const auto& a : plan) s += a.object + " ";
+        return s;
+    };
+    // Room for two of the three, whatever the music weighs.
+    for (const uint32_t music : {4 * mb, 9 * mb, 14 * mb}) {
+        std::vector<AudioAsset> plan{wave("step", 1000), wave("music", music)};
+        const size_t resident = AudioPrefetch::kMaxBankWarm - 1000 - music - 1000;
+        AudioPrefetch::fill_room(plan, breath, resident);
+        CHECK(names(plan) == "step music soft medium ");
+        CHECK(AudioPrefetch::plan_bank(plan, {}, resident));
+        CHECK_EQ(plan.size(), 4u);  // the music stays
+    }
+    // Two musics that do not fit together: no breath, and the plan as before.
+    std::vector<AudioAsset> plan{wave("step", 1000), wave("music", 9 * mb), wave("chase", 10 * mb)};
+    AudioPrefetch::fill_room(plan, breath, 0);
+    CHECK(names(plan) == "step music chase ");
 }
 
 TEST(me_audio_priority_reserves_music_before_small_ambient_variants) {

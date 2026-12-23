@@ -721,7 +721,8 @@ private:
     mutable std::map<std::string, AudioAsset> assets_;
     const AudioAsset* asset_by_key(const std::string& key) const;
     bool start_warm_plan(std::vector<AudioAsset> plan, bool priority);
-    bool warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority);
+    bool warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority,
+                   const std::vector<std::string>& spare = {});
     std::set<std::string> loaded_assets_;
     std::vector<std::string> cold_reads_;
     std::vector<std::string> trace_lines_;
