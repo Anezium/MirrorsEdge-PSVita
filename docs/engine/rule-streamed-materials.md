@@ -1,10 +1,10 @@
 ---
-title: One function replaces the materials, for a whole zone and for streamed levels
+title: One call fills every table of a scene, for a whole zone and for streamed levels
 kind: rule
 scope: engine
 status: host-proven
 commits: [bf0bd670, 6a7cc723]
-files: [tools/scene_chunk_cook.h, src/vita/scene_materials.h, src/vita/render.cpp, src/vita/render.h, src/vita/scene_app.cpp, src/vita/level_resident.cpp, src/vita/me_scene_material.h]
+files: [tools/scene_chunk_cook.h, src/vita/scene_materials.h, src/vita/render.cpp, src/vita/render.h, src/vita/scene_app.cpp, src/vita/level_resident.cpp, src/vita/level_resident.h, src/vita/me_scene_material.h, tests/unit/test_scene_tables.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -35,16 +35,24 @@ the level pack had none: the buttons of the lifts could not turn red or light up
 
 ## Change
 - `Extract::append` takes the looks along with their material, under its new slot. This needs a new level pack.
-- `SceneMaterials` owns the materials and their looks. `reset()` is the only way to replace them.
-- `Renderer::use_materials` calls it, checks the vertex light program and makes the shaders. Both paths call it.
+- `SceneTables` owns all that a draw reads: materials, looks, the places of the images and of the light images,
+  movers. `publish()` fills every one of them. There is no other way to replace one, and both paths call it.
+- `SceneTables::picture()` finds the material and the images of a draw. The three draw loops use it.
+- `Renderer::make_material_shaders` checks the vertex light program and makes the shaders, on both paths.
 - `begin_levels` makes the haze and beam shaders while the game loads, so a level never reads them in play.
 - The states of the materials are rebuilt with each publication, beside the Runner Vision ones.
-- `assemble` moves the slot in the name of a look, and `MeMaterialStates` drops a look whose slot holds another path.
+- `join_level`, called by `assemble`, moves the slot in the name of a look, and `MeMaterialStates` drops a look whose slot holds another path.
 
 ## Why it is safe
 A whole zone runs the same steps in the same order. Only names change in `assemble`, not the cooked data.
 
 ## Proof
+`scene_tables_show_the_same_for_a_zone_and_for_its_levels` has no game data and no graphics library. It puts one
+scene on screen whole, and as levels in several orders. Each draw must show the same material, look, image, light
+image and mover, before and after the game swaps the looks in. With the looks left out of the publication, as in
+462a0b34, it is red. `scene_tables_of_the_flight_levels_show_what_the_zones_show` does the same with the pack and the
+nine zones of Flight.
+
 Unit tests `me_scene_materials_replaced_by_a_level_are_all_shown`,
 `me_material_states_refuse_a_look_of_another_material`, `scene_chunk_keeps_the_looks_of_a_material`, and `level_resident_flight_three_runs_and_continue`
 on the real pack: each look names its own material at every publication, and the lift buttons are there.
@@ -58,4 +66,4 @@ Not a gain: the picture. The render time of the grey picture cannot be compared 
 
 ## Limits and reuse
 A material cooked without an image is not counted: that is the work of `me_image_check`. The count does not see
-an image with wrong contents. Compare the film with a good one for that.
+an image with wrong contents. `tools/film_check.py` compares the film with a good one for that.
