@@ -56,8 +56,10 @@
 namespace amr {
 #ifdef __vita__
 bool pose_slow = false;
+bool mover_tree_slow = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
+bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
 #endif
 
 struct MeshData {
@@ -1036,15 +1038,25 @@ struct CollisionGeometry::InstancedMover {
     static_assert(sizeof(Pose) == 24 * sizeof(uint32_t), "compare pose bits without padding");
 
     InstancedMover(uint32_t slot, Object* actor, Object* component)
-        : index(slot), actor(actor), component(component),
+        : actor(actor), component(component), index(slot),
           full_transform(component->package && component->package->summary().is_me()) {}
 
-    uint32_t index;
+    // Every query reads these of a mover that stands still, so they come first
+    // and together. The box is the first member of `placed`.
     Object* actor;
     Object* component;
-    const Property* shared_collision = nullptr;
     mutable Class* owner_class = nullptr;
     mutable Class* component_class = nullptr;
+    BoundFlag shared_collision;
+    mutable MoverPoseBlocks blocks;
+    mutable uint64_t sweep_batch = 0;
+    mutable alc3::Instance placed{};
+    // The number of this placement, new for each one, and the sweeps that
+    // reached its box since. The high bit keeps it apart from the static ones.
+    mutable uint32_t pose_id = 0;
+    mutable uint32_t visits = 0;
+
+    uint32_t index;
     mutable int32_t location = -1, rotation = -1, draw_scale = -1;
     mutable int32_t draw_scale3d = -1, component_scale = -1;
     mutable int32_t pivot = -1, translation = -1, component_rotation = -1, uniform_scale = -1;
@@ -1052,9 +1064,13 @@ struct CollisionGeometry::InstancedMover {
     bool full_transform;
     mutable bool valid = false;
     mutable Pose pose;
-    mutable MoverPoseBlocks blocks;
-    mutable uint64_t sweep_batch = 0;
-    mutable alc3::Instance placed{};
+
+    // Same bits as when `placed` was made, read from the live objects.
+    bool unmoved() const {
+        const Object* owner = component->outer;
+        return !pose_slow && blocks.ready && owner && owner->cls == owner_class &&
+               component->cls == component_class && blocks.matches(owner->props, component->props);
+    }
 };
 
 // Stationary pawns repeat identical probes on a small set of placements.
@@ -1066,7 +1082,7 @@ struct CollisionGeometry::SweepCache {
     std::unique_ptr<alc3::SweepMemo::Entry[]> original;
 
     // Keep a small working set of projected leaves per resident geometry.
-    // These are static placement indices and copied bounds, never live poses.
+    // `instance` is a static placement or the number of a mover's placement.
     struct Leaves {
         uint32_t instance = UINT32_MAX;
         Vec3 center;
@@ -2224,12 +2240,12 @@ bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline
                 // Only hoist a gate common to every source of this placement.
                 // Keep the property binding, never the current bool value.
                 auto& mover = instanced_movers_.back();
-                mover.shared_collision = group.actor_collision;
+                mover.shared_collision.bind(group.actor_collision);
                 for (const uint32_t other : instance.groups) {
                     if (other == alc3::kNoGroup) continue;
                     const auto& g = level_groups_[other];
                     if (g.actor != group.actor || g.actor_collision != group.actor_collision)
-                        mover.shared_collision = nullptr;
+                        mover.shared_collision = {};
                 }
             }
             break;
@@ -2282,7 +2298,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
                           mover.absolute_translation.binding, mover.absolute_rotation.binding, mover.absolute_scale.binding);
     const auto* actor_data = owner ? owner->props : nullptr;
     const auto* local_data = mover.component->props;
-    const bool fast = !pose_slow && mover.blocks.matches(actor_data, local_data);
+    const bool fast = mover.unmoved();
 #ifndef __vita__
     static const bool check = std::getenv("ME_CHECK_POSE") != nullptr;
     if (fast && !check) return mover.placed;
@@ -2374,6 +2390,8 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
 
     // Neither comparison may reuse a placement while it is being rebuilt.
     mover.valid = false;
+    mover.pose_id = 0x80000000u | ++mover_pose_;
+    mover.visits = 0;
     auto& instance = mover.placed;
     instance = instanced_->instances[mover.index];
     InstanceTransform transform;
@@ -2512,7 +2530,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         }
         return false;
     };
-    auto instance = [&](const alc3::Instance& in, bool bounds_checked = false, size_t slot = 0) {
+    // `pose` is the number of a mover's placement that is worth remembering.
+    auto instance = [&](const alc3::Instance& in, bool bounds_checked = false, size_t slot = 0, uint32_t pose = 0) {
         if (!bounds_checked && !intersects(in.box)) return false;
         solid.in = nullptr;  // movers share one storage
         uint32_t eligible = 0;
@@ -2634,12 +2653,13 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             return false;
         }
         alc3::SweepMemo::Entry* memo = nullptr;
-        // Only the short-sweep window supplies projections. Its placements
-        // are static and trace_level passes the requested motion as dir.
-        // Multi-hit collectors and moving instances always visit the mesh.
-        if (projections && !bounds_checked && !collect && !point) {
+        // Only the short-sweep window supplies projections, and trace_level
+        // passes the requested motion as dir. A mover takes part under the
+        // number of its placement, which no later placement gets.
+        // Multi-hit collectors always visit the mesh.
+        if (projections && (!bounds_checked || pose) && !collect && !point) {
             if (!sweep_cache_) sweep_cache_ = std::make_unique<SweepCache>();
-            const uint32_t index = uint32_t(&in - view.instances);
+            const uint32_t index = pose ? pose : uint32_t(&in - view.instances);
             const uint32_t mode = (uint32_t(pc_brush) << 6) | (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
                 (uint32_t(reverse_pc_faces) << 2) | (uint32_t(pc_body) << 1) |
                 uint32_t(query && query->retail_kdop);
@@ -2770,7 +2790,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 const auto& mover = instanced_movers_[i];
                 const bool listed = next < window.indices.size() && window.indices[next] == i;
                 if (listed) ++next;
-                if (!prop_bool(mover.actor, mover.shared_collision, true)) continue;
+                if (!mover.shared_collision.read(mover.actor, true)) continue;
                 ++audit.poses;
                 const auto saved = mover.pose;
                 const auto& live = live_instance(mover);
@@ -2783,14 +2803,34 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
         }
 #endif
+        // Most movers are nowhere near. A box that stays a whole unit clear of
+        // the swept volume fails every rounded slab test of intersects(). Beyond
+        // these coordinates a float no longer guarantees that unit.
+        const auto in_range = [](const Vec3& v) {
+            constexpr float limit = 1048576.f;
+            return std::fabs(v.x) <= limit && std::fabs(v.y) <= limit && std::fabs(v.z) <= limit;
+        };
+        const bool bounded = !pose_slow && in_range(start) && in_range(dir) && in_range(extent);
+        const Vec3 tip = add(start, dir), room = add(extent, {1, 1, 1});
+        const Vec3 lo = sub({std::min(start.x, tip.x), std::min(start.y, tip.y), std::min(start.z, tip.z)}, room);
+        const Vec3 hi = add({std::max(start.x, tip.x), std::max(start.y, tip.y), std::max(start.z, tip.z)}, room);
+        const auto far_away = [&](const alc3::Box& b) {
+            return bounded && ((b.hi.x < lo.x) | (b.lo.x > hi.x) | (b.hi.y < lo.y) | (b.lo.y > hi.y) |
+                               (b.hi.z < lo.z) | (b.lo.z > hi.z));
+        };
+#ifndef __vita__
+        static const bool check_pose = std::getenv("ME_CHECK_POSE") != nullptr;
+#else
+        constexpr bool check_pose = false;
+#endif
         const size_t count = reuse ? window.indices.size() : instanced_movers_.size();
         for (size_t n = 0; n < count; ++n) {
             const size_t i = reuse ? window.indices[n] : n;
             const auto& mover = instanced_movers_[i];
             if (only && only != mover.component) continue;
-            if (!only && !prop_bool(mover.actor, mover.shared_collision, true)) continue;
+            if (!only && !mover.shared_collision.read(mover.actor, true)) continue;
             if (!batch || batch != mover.sweep_batch) {
-                live_instance(mover);
+                if (check_pose || !mover.unmoved()) live_instance(mover);
                 mover.sweep_batch = batch;
             }
             const auto& live = mover.placed;
@@ -2801,9 +2841,17 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                     b.hi.z < window.lo.z || b.lo.z > window.hi.z) continue;
                 window.indices.push_back(uint32_t(i));
             }
+            if (far_away(live.box)) {
+                if (check_pose && intersects(live.box)) throw std::logic_error("skipped a mover in the way");
+                continue;
+            }
             if (!intersects(live.box)) continue;
             const auto placed = live;
-            if (instance(placed, true)) return hit;
+            // Filling a leaf set costs a few sweeps. A mover on its way has a
+            // new placement each tick and would never earn that back.
+            constexpr uint32_t settled = 8;
+            const uint32_t pose = !mover_tree_slow && mover.visits++ >= settled ? mover.pose_id : 0;
+            if (instance(placed, true, 0, pose)) return hit;
         }
         if (build) window.batch = batch;
     }

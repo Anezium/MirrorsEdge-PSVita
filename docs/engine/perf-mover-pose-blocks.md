@@ -3,7 +3,7 @@ title: Compare a stationary mover by contiguous property blocks
 kind: perf
 scope: engine
 status: host-proven
-commits: [83a3bb98, c1f1b0ee]
+commits: [83a3bb98, c1f1b0ee, 25eb836e]
 files: [src/core/pose_blocks.h, src/core/collision.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -25,11 +25,18 @@ the key immediately before returning the existing placement. Compare the
 current buffers on each subsequent probe.
 Use pose_slow.flag or ME_POSE_SLOW to select the previous field checks.
 
+25eb836e does the same comparison without a call. It gathers the word differences of a block instead of
+calling memcmp, reads the collision flag through its bound offset, and puts the fields of a standing mover
+at the front of its record. A mover whose box stays a whole unit clear of the swept volume is dropped
+before the slab test.
+
 ## Why it is safe
 Class changes invalidate the layout. Gaps, missing properties, partial
 transforms or split flag words use ordinary field comparisons. No pointer to
 a property buffer survives the call. A changed bit goes through the original
 field reads, including negative zero and changes to a masked flag.
+The box test runs after the pose check, on the live box. Its unit of room is larger than any rounding of
+the slab test up to 1,048,576 units. Beyond that it is off.
 
 ## Proof
 The new alc3_pose_blocks test changes every byte of the three blocks and each
@@ -40,7 +47,14 @@ rows matched 6c9bc096 on both Mac host replays. After moving key capture
 to the returns, both routes matched 76234c6f and ME_CHECK_POSE found no
 differences in 28902658 comparisons.
 
+25eb836e: Flight Start to Plaza, seeds 1 to 3, same place, turn, speed and physics of every actor on all
+56,093 ticks. ME_CHECK_POSE sends every mover through the field reads and repeats the slab test of each
+dropped box: 45,822,989 probes, 0 differences.
+
 ## Gain
+25eb836e, host, millions of instructions per tick, mean of seeds 1 to 3. Collision in the Office fight: median
+1.521 to 1.392, p95 2.884 to 2.681. Avenue: 1.300 to 1.195 and 2.374 to 2.259. Plaza: no change. No memory.
+
 Host, three paired Mac runs with the same game-thread instruction counter and
 pose capture as [the window comparison](perf-trace-window-leaves.md). Whole tick
 means in millions, each frame represented by its median across three passes,

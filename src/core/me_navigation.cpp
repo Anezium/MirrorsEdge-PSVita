@@ -390,15 +390,7 @@ struct Around {
 };
 
 bool clear_ray(Object* pawn, Vec3 from, Vec3 to) {
-    auto* geometry = collision_world();
-    if (!geometry) return false;
-    ActorLineTrace policy{pawn, ActorTraceTargets::World};
-    policy.flags = 0x2286;
-    auto query = policy.geometry_query();
-    const auto filter = blocking_volume_trace_filter(pawn, policy.flags);
-    query.filter = &filter;
-    SweepHit hit;
-    return !geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+    return collision_world() && !me_trace::world_blocks(pawn, from, to, 0x2286, RayPurpose::Route);
 }
 
 bool clear_to_node(Object* pawn, Vec3 from, Vec3 to, float from_height, float to_height) {
@@ -602,11 +594,10 @@ bool me_bot_point_reachable(World& w, Object* controller, Vec3 destination) {
     const float scale = d2 > 1.e-8f ? 20.f / std::sqrt(d2) : 0.f;
     const Vec3 beyond{destination.x + scale*(destination.x-at.x),
                       destination.y + scale*(destination.y-at.y), destination.z};
-    SweepHit hit;
-    if (!me_trace::world_ray(pawn, beyond, {beyond.x, beyond.y, beyond.z - 150.f}, 0x2286, hit))
+    if (!me_trace::world_blocks(pawn, beyond, {beyond.x, beyond.y, beyond.z - 150.f}, 0x2286, RayPurpose::Ground))
         return false;
     const Vec3 eye{at.x, at.y, at.z + w.get_float(pawn, "BaseEyeHeight")};
-    if (me_trace::world_ray(pawn, eye, destination, 0x102286, hit)) return false;
+    if (me_trace::world_blocks(pawn, eye, destination, 0x102286, RayPurpose::Reach)) return false;
     actor_test_spot(w, pawn, destination);
     return can_walk_to(w, controller, pawn, destination);
 }

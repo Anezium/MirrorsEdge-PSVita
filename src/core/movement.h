@@ -37,7 +37,8 @@ extern bool me_mover_slow;
 // One collision world query result. `location` is the centre of the swept box
 // at the contact, as CollisionHit defines it.
 using SweepHit = CollisionHit;
-enum class RayPurpose : unsigned { Sight, Visibility, Obstruction };
+// Who asks: each purpose of an observer keeps its own last blocker.
+enum class RayPurpose : unsigned { Sight, Visibility, Obstruction, LineOfSight, Ground, Reach, Route };
 extern bool anyray_slow;
 
 // The seam the pawn physics and the Actor trace natives share.

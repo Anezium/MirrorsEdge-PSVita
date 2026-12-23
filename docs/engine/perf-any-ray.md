@@ -3,8 +3,8 @@ title: Stop visibility rays on the first accepted world obstacle
 kind: perf
 scope: engine
 status: host-proven
-commits: [83a3bb98]
-files: [src/core/collision.cpp, src/core/collision.h, src/core/level_collision.cpp, src/core/level_collision.h, src/core/me_ai.cpp, src/core/me_trace.h, src/core/movement.h, src/core/natives_engine.cpp, src/vita/me_main.cpp, tests/unit/test_level_collision.cpp]
+commits: [83a3bb98, 01e2a514]
+files: [src/core/collision.cpp, src/core/collision.h, src/core/level_collision.cpp, src/core/level_collision.h, src/core/me_ai.cpp, src/core/me_navigation.cpp, src/core/me_trace.h, src/core/movement.h, src/core/natives_engine.cpp, src/vita/me_main.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -23,6 +23,10 @@ instance for this observer and query purpose first. Each world has 64
 direct-mapped slots. Clear them when changing the level set. Skip the
 sweep memo for these rays. Keep actor tests after a clear FastTrace.
 
+01e2a514 adds the callers that still asked for the nearest hit and used only yes or no: both rays of
+TdAIController.PointReachable, the clear rays of the path search, and LineOfSightTo when the target is a
+pawn. Each has its own purpose, so one does not evict the hint of another.
+
 ## Why it is safe
 A hint stores indices, never a hit. It must pass the new bounds, triangle,
 collision policy and live filter tests. A miss runs the whole query,
@@ -40,7 +44,14 @@ Office deaths gave 5951 casts, 3604 hint hits. Start to Plaza gave 15283
 casts, 11901 hint hits. Zero differences. All gameplay rows and player
 observations matched 6c9bc096 on both routes.
 
+01e2a514: ME_CHECK_ANYRAY compared 68,920 rays from Start to Plaza on seeds 1 to 3, 0 differences. Every
+actor is the same on all 56,093 ticks.
+
 ## Gain
+01e2a514, host, collision in millions of instructions per tick, mean of seeds 1 to 3: Plaza median 0.615 to 0.554
+and p95 1.534 to 1.456, Office fight median 1.392 to 1.345, Avenue mean 1.284 to 1.262. No memory: the
+64 hints existed.
+
 Host, three pairs with the [window comparison](perf-trace-window-leaves.md)
 protocol. Mean whole-tick instructions in millions fell from 4.835 to 4.651
 in the fight (3.80%) and 5.578 to 5.314 in the climb (4.73%). The slowest
@@ -48,6 +59,7 @@ in the fight (3.80%) and 5.578 to 5.314 in the climb (4.73%). The slowest
 more, at most 0.495 M on frame 7893. Vita time is unmeasured.
 
 ## Limits and reuse
+LineOfSightTo keeps the nearest hit for a target that is no pawn: the level can hold that actor.
 Use this shortcut only where the identity and distance of the obstacle are
 irrelevant and the filters are predicates. Slot collisions can lose reuse.
 Set ME_ANYRAY_SLOW on host or create anyray_slow.flag at the Vita data root
