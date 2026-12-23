@@ -1746,17 +1746,16 @@ MeHud& Session::enable_hud(MeHudLanguage language) {
     return *hud_;
 }
 
-// What the pause menu of the PC asks before it offers the last checkpoint
-// (TdUIScene_SPPause.PostInitialize, 0129E780). Level scripts forbid it for a
-// while, in the second lift of Flight for example.
+// Not the PC rule, on purpose. The PC offers no restart while the level script
+// forbids it or a level loads (TdUIScene_SPPause.PostInitialize, 0129E780). With
+// the loading times of the console that is a quarter of Flight. Only a lift needs
+// it: it holds the player until the next level is there, and after a restart
+// before that, the level script can hold the player for good.
 static bool can_restart(World& w) {
-    bool allowed = false;
-    auto* name = "CanLoadFromLastCheckpoint";
-    if (!w.event_parms(w.local_player()->controller(), name, nullptr, [&](Function* fn, const uint8_t* args) {
-            allowed = bool_get(fn->return_prop, args + fn->return_prop->offset);
-        }))
-        throw std::runtime_error(std::string("missing ") + name);
-    return allowed && !me_loading_level(w);
+    auto* controller = w.local_player()->controller();
+    auto* pawn = w.get_object(controller, "Pawn");
+    return !pawn || w.get_bool(pawn, "bAllowMoveChange") ||
+           !w.get_bool(controller, "bDisableLoadFromLastCheckpoint");
 }
 
 MeHudAction Session::press_hud(MeHudKey key) {

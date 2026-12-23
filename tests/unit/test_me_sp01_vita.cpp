@@ -4290,29 +4290,71 @@ static bool menu_offers_restart(sp01::Session& story) {
     return rows == 2;  // to resume, to restart
 }
 
-// The level script forbids the restart from the cabin on, before the button is
-// pressed. The next checkpoint, on the roof, gives it back.
-TEST(me_flight_menu_offers_no_restart_in_the_second_lift) {
+// The lift holds the player from its button until the next level is there. A restart
+// before that can leave the player held for good, so the menu does not offer it.
+TEST(me_flight_menu_offers_no_restart_while_the_lift_holds_the_player) {
     at_flight_lift([](FlightLift& lift) {
         auto& story = lift.session.story();
         CHECK(menu_offers_restart(story));
         lift.corridor();
         CHECK(menu_offers_restart(story));
         lift.enter();
-        CHECK(!menu_offers_restart(story));
+        CHECK(lift.w.get_bool(lift.pc, "bDisableLoadFromLastCheckpoint"));  // the script alone does not refuse it
+        CHECK(menu_offers_restart(story));
         lift.ticks(3, MeCross);
-        int refused = 0, ride = 0;
-        for (; ride < 1500 && story.active_checkpoint() != "Avenue"; ++ride) {
-            lift.ticks(1, 0, ride > 200);
+        story.streaming->set_slice_units(512);  // the level needs longer than the ride, as on the PC
+        const auto held = [&] { return !lift.w.get_bool(lift.pawn(), "bAllowMoveChange"); };
+        int before = 0, refused = 0, ride = 0;
+        for (; before < 300 && !held(); ++before) lift.ticks(1);
+        for (; ride < 9000 && held(); ++ride) {
             refused += !menu_offers_restart(story);
+            lift.ticks(1);
         }
-        std::printf("    refused in %d of %d ticks from the button to %s\n", refused, ride, story.active_checkpoint().c_str());
-        CHECK(ride > 150);
-        CHECK_EQ(refused, ride);
+        std::printf("    held %d ticks after the button, refused in %d of %d ticks, now %s\n", before, refused, ride,
+                    story.active_checkpoint().c_str());
+        CHECK(ride > 300);
+        CHECK(refused >= ride - 1);  // the script allows it again one tick before the lift lets go
+        CHECK(menu_offers_restart(story));
     });
 }
 
-// The menu of the PC also refuses the restart while a level loads. That ends at every checkpoint.
+// A death at the start of the ride, and a level that needs longer than the ride: the level
+// script holds the player for good, on the PC too. The restart is then the way out.
+TEST(me_flight_menu_frees_a_player_whom_the_lift_holds_for_good) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        const auto held = [&] { return !lift.w.get_bool(lift.pawn(), "bAllowMoveChange"); };
+        lift.corridor();
+        lift.enter();
+        lift.ticks(3, MeCross);
+        for (int i = 0; i < 300 && story.active_checkpoint() != "Elev_R1-St1"; ++i) lift.ticks(1);
+        lift.ticks(20);
+        story.streaming->set_slice_units(512);
+        lift.die();
+        int wait = 0, offered = 0, loading = 0;
+        for (; wait < 9000 && story.active_checkpoint() != "Avenue"; ++wait) {
+            const bool busy = !story.streaming->arrivals_idle() && !held();
+            loading += busy;
+            offered += busy && menu_offers_restart(story);
+            lift.ticks(1);
+        }
+        std::printf("    Avenue after %d ticks, %d of them free while it loads, restart offered in %d\n", wait, loading, offered);
+        CHECK(loading > 200);
+        CHECK_EQ(offered, loading);
+        lift.ticks(300);
+        CHECK(held());
+        CHECK(menu_offers_restart(story));
+        CHECK(story.press_hud(MeHudKey::Start) == MeHudAction::Pause);
+        story.press_hud(MeHudKey::Down);
+        CHECK(story.press_hud(MeHudKey::Cross) == MeHudAction::LastCheckpoint);
+        int until = 0;
+        for (; until < 900 && held(); ++until) lift.ticks(1);
+        std::printf("    free %d ticks after the restart\n", until);
+        CHECK(until < 900);
+        CHECK(story.active_checkpoint() == "Avenue");
+    });
+}
+
 TEST(me_flight_menu_offers_the_restart_at_every_checkpoint) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
@@ -4324,10 +4366,8 @@ TEST(me_flight_menu_offers_the_restart_at_every_checkpoint) {
         }
         Sp01VitaSession session;
         flight_at(session, data, stage, std::string(point.name));
-        int wait = 0;
-        while (wait < 900 && !menu_offers_restart(session.story())) idle_tick(session, wait++);
-        std::printf("    %s: offered after %d ticks\n", std::string(point.name).c_str(), wait);
-        CHECK(wait < 900);
+        std::printf("    %s\n", std::string(point.name).c_str());
+        CHECK(menu_offers_restart(session.story()));
     }
 }
 
