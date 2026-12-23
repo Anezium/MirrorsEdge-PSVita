@@ -3,7 +3,7 @@ title: Separate display cadence and ten nested costs in MEFP version 3
 kind: format
 scope: engine-in-game-file
 status: host-proven
-commits: [cf4ebe43]
+commits: [cf4ebe43, cd691b7c]
 files: [src/core/frame_timers.h, src/core/me_path.cpp, src/core/me_navigation.cpp, src/core/actor_collision.cpp, src/core/kismet.cpp, src/core/skelmesh.cpp, src/vita/frame_probe.h, src/vita/frame_probe.cpp, src/vita/scene_app.cpp, src/vita/me_sp01_vita.cpp, tests/unit/test_frame_probe.cpp, tools/frame_probe.py, tests/test_frame_probe.py, tools/me_pad_bench.cpp]
 games: [Mirror's Edge]
 ---
@@ -17,7 +17,7 @@ Game loop intervals measure work submission. Only consecutive presentation sampl
 
 ## Change
 
-Keep late intervals and report the matching log's display FPS, intervals over two vblanks and excess vblanks. Append ten inclusive microsecond counters to the v2 record. Tick covers path search, walk probe, both destination scans together, factory, mesh load and music lookup. Snapshot covers camera lookup, bound sync, full sync and wait for the binding lane. Flag 4 marks a bound miss.
+Keep late intervals and report the matching log's display FPS, intervals over two vblanks and excess vblanks. Append ten inclusive microsecond counters to the v2 record. Tick covers path search, walk probe, both destination scans together, factory, mesh load and music lookup. Snapshot covers camera lookup, bound sync, full sync and wait for the binding lane. Flag 4 marks a bound miss. The high byte of the flags holds the number of NPC bodies drawn, which the vertex count stops giving once levels of detail exist. It is zero in older files, and the reader then divides the vertices.
 
 ## Why it is safe
 

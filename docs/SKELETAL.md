@@ -173,7 +173,10 @@ are little-endian.
 Header 112 B: `"VSK1"`, u16 version 1, u16 header size 112, u32 flags (1 =
 16-bit indices), then u32 bone/vertex/index/section/material/texture counts,
 f32 bounds min[3] and max[3], eight u32 offsets (bones, vertices, indices,
-sections, materials, textures, strings, string bytes), padded to 112.
+sections, materials, textures, strings, string bytes), then the level of detail:
+u16 level, u16 levels, f32 bounds radius, f32 display factor, f32 hysteresis,
+padded to 112. These four are zero in a mesh with a single level. A lighter
+level is a file of its own beside the detailed one: `body.vsk`, `body.l1.vsk`.
 
 - Bone, 84 B: name string offset u32, parent i16 (0xFFFF root), flags u16,
   local ref position 3 × f32, local ref rotation 4 × f32, inverse bind as three

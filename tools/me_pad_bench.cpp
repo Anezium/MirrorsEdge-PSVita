@@ -79,6 +79,8 @@ int main(int argc, char** argv) {
     const auto before = timers ? animtree_asset_memory(world.linker()).mesh : AnimAssetClassMemory{};
     perf::FrameTimers boot{};
     const auto begin_load = us();
+    if (std::getenv("ME_SPLIT_SKIN")) session.characters().skin_layout(SkinLayout::Split);
+    if (std::getenv("ME_FULL_MESHES")) session.characters().full_meshes(true);
     {
         perf::TickTimers scope(timers ? &boot : nullptr);
         if (!session.load_characters(error)) return fail("characters");
@@ -222,6 +224,8 @@ int main(int argc, char** argv) {
                            copy ? nullptr : slots[1].outputs.data())) return fail("skin");
         const double end = us();
         if (argc == 7) {
+            for (const auto* row : {&slot.arms, &slot.legs})
+                draws.write(reinterpret_cast<const char*>(row->data()), std::streamsize(row->size() * sizeof(AliceDrawVertex)));
             for (size_t i = 0; i < slot.rows.size(); ++i) {
                 auto& row = busy[i];
                 if (row.stream && std::memcmp(row.stream, row.bytes.data(), row.bytes.size())) {

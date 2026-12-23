@@ -289,6 +289,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     int fixed_frames = 0;
     unsigned stationary = 0;
     std::string previous_prompt, previous_subtitle, prev_sp01_checkpoint;
+    uint64_t logged_underruns = audio_out_stats().underruns;
+    unsigned long long next_gap_log = 0;
     std::vector<uint8_t> sp00_visible;
     bool first_person_visible = true;
     bool showing_zone_load = false;
@@ -413,6 +415,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         set_skin_impl(SkinImpl::Neon);
         if (options.me_sp01) {
             auto& sp01_cast = options.me_sp01->characters();
+            // The meshes go to the GPU once, and this renderer draws every zone.
+            sp01_cast.keep_weapons(streamed);
             if (sp01_cast.upper.vertices.empty() && !options.me_sp01->load_characters(why)) {
                 log_line(log, "SP01 characters load failed: %s", why.c_str());
                 return 1;
@@ -828,7 +832,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                         if (mesh >= 0) {
                             const auto* prop = sp01_cast.prop_component(i);
                             if (sp01_npc_meshes[i] != mesh || sp01_props[i] != prop) {
-                                renderer.set_npc_dynamic_mesh(i, mesh);
+                                const bool same = sp01_npc_meshes[i] >= 0 && sp01_props[i] == prop &&
+                                    sp01_cast.base_mesh(sp01_npc_meshes[i]) == sp01_cast.base_mesh(mesh);
+                                renderer.set_npc_dynamic_mesh(i, mesh, same);
                                 sp01_npc_meshes[i] = mesh;
                                 sp01_props[i] = prop;
                             }
@@ -875,9 +881,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             hud->set_hit_flash(telemetry.hit_flash);
             hud->set_reaction_ratio(telemetry.reaction_active ? telemetry.reaction_ratio : 0.f);
             hud->set_enemy_targeted(telemetry.enemy_targeted);
+            bool log_audio = false;
             if (options.me_sp01 && !telemetry.active_checkpoint.empty() &&
                 telemetry.active_checkpoint != prev_sp01_checkpoint) {
                 prev_sp01_checkpoint = telemetry.active_checkpoint;
+                log_audio = true;
                 if (!paused && menu == MeHudMenu::None && options.me_prefetch_geometry &&
                     (prev_sp01_checkpoint == "After_Balance_Walk" || prev_sp01_checkpoint == "News_Chopper"))
                     options.me_prefetch_geometry();
@@ -889,6 +897,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     std::string save_err;
                     if (save_me_profile(hud->save_dir(), *prof, save_err)) hud->notify_saved(1200);
                 }
+            }
+            // Each checkpoint, and where a sound gap happens, at most every five seconds.
+            const auto sound = audio_out_stats();
+            if (log_audio || (sound.underruns != logged_underruns && joined >= next_gap_log)) {
+                next_gap_log = joined + 5000000ULL;
+                logged_underruns = sound.underruns;
+                snapshot_log("%s audio reserve frame=%d underruns=%llu shortage=%llu reprime=%llu dropped=%llu "
+                             "queued=%llu lowest=%d", live_tag, frames + 1, (unsigned long long)sound.underruns,
+                             (unsigned long long)sound.shortage_grains, (unsigned long long)sound.reprime_grains,
+                             (unsigned long long)sound.frames_dropped, (unsigned long long)sound.frames_queued,
+                             options.me_audio->take_lowest_queue());
             }
             hud_stream.stage(*hud);
             tick_us += simulated - tick;
@@ -983,12 +1002,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             render_owner.submit([cost, last_cost, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, &sp01_skin_rows, &copy_rows,
-                                 copy = options.skin_copy, camera, frames] {
+                                 copy = options.skin_copy, serial_list = options.serial_list, camera, frames] {
                 const unsigned slot = unsigned(frames) & 1u;
                 if (frames && !renderer.prepare_skin_slot(slot))
                     throw std::runtime_error("ME skin ring allocation failed");
                 const auto skin_start = now_us();
                 bool skinned = false;
+                // The list shares nothing with the skin, and skin_multi joins
+                // both lanes: draw_frame finds it ready as before.
+                const std::function<void()> list = [&renderer, &camera] { renderer.prepare_lod(camera); };
+                const bool beside = sp01 && !serial_list;
                 if (sp01) {
                     AliceDrawVertex* npc_out[Sp01VitaCharacters::kMaxDraws] = {};
                     const size_t npc_slots = std::min(renderer.npc_instance_count(),
@@ -1005,7 +1028,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     skinned = sp01->characters().skin_multi(
                         renderer.character_vertices(), renderer.character_part_vertices(0),
                         npc_out, npc_slots, copy ? &copy_rows[slot] : &sp01_skin_rows,
-                        copy ? nullptr : alternate);
+                        copy ? nullptr : alternate, beside ? &list : nullptr);
                     if (!copy) {
                         for (size_t i = 0; i < npc_slots; ++i)
                             if (auto* out = sp01_skin_rows.rows[i].output) renderer.select_npc_buffer(i, out);
@@ -1017,7 +1040,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (!skinned) throw std::runtime_error("ME live skin failed");
                 const auto skinned_at = now_us();
                 skin_us += skinned_at - skin_start;
-                renderer.prepare_lod(camera);
+                if (!beside) renderer.prepare_lod(camera);
                 const auto prepared_at = cost ? now_us() : 0;
                 renderer.wait_previous_frame();
                 previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
@@ -1033,6 +1056,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                                    sp01->characters().parts[0].vertices.size() +
                                    sp01->characters().last_npc_skin_vertices())
                         : uint32_t(cast.skinned_vertices());
+                    if (sp01)
+                        cost->flags |= uint16_t(std::min<size_t>(255, sp01->characters().last_npc_bodies())
+                                                << FrameProbe::kBodyShift);
+                    // With the list beside it, skin holds both and prepare is near zero.
                     cost->skin = uint32_t(skinned_at - skin_start);
                     cost->prepare = uint32_t(prepared_at - skinned_at);
                     cost->wait = uint32_t(draw_start - prepared_at);
@@ -1179,14 +1206,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const auto audio = options.me_audio->stats();
         const auto* mix = audio_instance();
         log_line(log, "%s audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "
-                      "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d extra=%llu",
+                      "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d extra=%llu "
+                      "lowest=%d low_mixes=%llu low_error=%d",
                  live_tag, audio.active_voices, (unsigned long long)audio.output.nonzero_grains,
                  (unsigned long long)audio.output.underruns, audio.output.output_errors,
                  (unsigned long long)audio.output.frames_queued,
                  (unsigned long long)audio.output.shortage_grains,
                  (unsigned long long)audio.output.reprime_grains,
                  mix ? mix->mixer().stats().voice_steals : 0, mix ? mix->stats().errors : 0,
-                 (unsigned long long)audio.extra_frames);
+                 (unsigned long long)audio.extra_frames, options.me_audio->take_lowest_queue(),
+                 (unsigned long long)audio.low_mixes, audio.mix_low_error);
     }
     for (size_t i = 0; options.me_replay && i < size_t(frames); ++i) {
         const auto* record = probe.at(probe_first + i);

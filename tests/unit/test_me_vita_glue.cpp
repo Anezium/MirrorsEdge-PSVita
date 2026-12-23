@@ -233,6 +233,42 @@ TEST(me_vita_glue_audio_deferred_boot_still_advances_the_mixer) {
     CHECK(!bridge.start_live_output());
 }
 
+TEST(me_vita_glue_audio_mix_below_the_skin_keeps_the_same_frames) {
+    amrtest::TempDir bank("me-low-XXXXXX");
+    std::ofstream(bank.path + "/audio-manifest.txt")
+        << "wave\tTest\tA\tima\t48000\t1\t512\t260\tunused.ima\tsfx\t0\t0\t1\t1\n";
+    for (bool low : {false, true}) {
+        Linker linker;
+        Vm vm(linker);
+        World world(linker, vm);
+        MeAudioBridge bridge;
+        bridge.mix_below_skin(low);
+        CHECK(bridge.init(bank.path));
+        register_audio_runtime(vm, world);
+        CHECK(bridge.bind(MeAudioBridge::Output::Deferred));
+        CHECK(bridge.start_live_output());
+        // Nothing is lowered before the port has played its first grain.
+        for (int i = 0; i < 8; ++i) CHECK(bridge.pump(1.f / 30));
+        audio_instance()->flush_output();
+        CHECK_EQ(bridge.stats().output.frames_submitted, 12800u);
+        CHECK_EQ(bridge.stats().low_mixes, 0u);
+        std::vector<int16_t> pcm(2 * 4096);
+        CHECK_EQ(ring.pop(pcm.data(), 4096), 4096u);
+        for (int i = 0; i < 8; ++i) CHECK(bridge.pump(1.f / 30));
+        audio_instance()->flush_output();
+        const auto stats = bridge.stats();
+        // The queue is shared at the usual priority again after each block.
+        CHECK(!stats.mix_low);
+        CHECK_EQ(stats.low_mixes, low ? 8u : 0u);
+        CHECK_EQ(stats.mix_low_error, 0);
+        CHECK_EQ(audio_instance()->mixer().stats().frames, 25600u);
+        CHECK_EQ(stats.output.frames_submitted, 25600u + stats.extra_frames);
+        CHECK_EQ(bridge.take_lowest_queue(), 8704);
+        CHECK_EQ(bridge.take_lowest_queue(), -1);
+        bridge.shutdown();
+    }
+}
+
 TEST(me_vita_glue_audio_live_reserve_preserves_stereo_and_block_endpoints) {
     ring.reset();
     MeLiveAudioSink live;

@@ -116,9 +116,9 @@ void mesh_smooth_normals(const float* positions, size_t vertex_count, const uint
     }
 }
 
-void alice_mesh_bind_normals(AliceMesh* mesh, BindNormals source) {
+void alice_mesh_bind_normals(AliceMesh* mesh, BindNormals source, SkinLayout layout) {
     if (!mesh) return;
-    alice_prepare_skin_stream(mesh);
+    if (layout == SkinLayout::Split) alice_prepare_skin_stream(mesh);
     const size_t count = mesh->vertices.size();
     mesh->bind_normals.clear();
     if (count < 3 || mesh->indices.empty()) return;
@@ -191,8 +191,12 @@ void alice_normal_palette(const std::vector<Mat4>& palette, std::vector<float>* 
     }
 }
 
+std::string alice_level_file(const std::string& file, int level) {
+    return file.substr(0, file.rfind('.')) + ".l" + std::to_string(level) + ".vsk";
+}
+
 bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error,
-                     BindNormals normals) {
+                     BindNormals normals, SkinLayout layout) {
     *out = AliceMesh{};
     std::vector<uint8_t> d;
     if (!read_all(path, &d, error)) return false;
@@ -231,6 +235,12 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
     const uint32_t off_textures = rd32(d.data() + 80);
     const uint32_t off_strings = rd32(d.data() + 84);
     const uint32_t string_bytes = rd32(d.data() + 88);
+    if (header >= 112) {  // the spare words of older files are zero
+        out->level = rd16(d.data() + 92);
+        out->levels = rd16(d.data() + 94);
+        out->bounds_radius = rdf(d.data() + 96);
+        out->rule = {rdf(d.data() + 100), rdf(d.data() + 104)};
+    }
     const size_t strings_end = size_t(off_strings) + string_bytes;
     // String table offsets are relative to the pool start.
     auto pool_string = [&](uint32_t offset) {
@@ -347,7 +357,11 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
     }
     for (uint32_t i = 0; i < bone_count; ++i)
         out->bones[i].inv_bind = mat4_rigid_inverse(mat4_from_xform(out->bind_world[i]));
-    alice_mesh_bind_normals(out, normals);
+    alice_mesh_bind_normals(out, normals, layout);
+    if (layout == SkinLayout::Lines && !alice_prepare_skin_lines(out)) {
+        if (error) *error = "VSK1 mesh has no bind normals for its skin lines: " + path;
+        return false;
+    }
     out->file_bytes = size;
     out->ok = true;
     return true;
@@ -571,6 +585,42 @@ void alice_prepare_skin_stream(AliceMesh* mesh) {
             p.factor[k]=p.total ? float(v.weight[k])*kWeights.scale[p.total]/255.0f : 0;
         }
     }
+}
+
+bool alice_prepare_skin_lines(AliceMesh* mesh) {
+    const size_t count = mesh->vertices.size();
+    if (mesh->bind_normals.size() != count * 4) return false;
+    const auto decode = [](uint8_t b) { return float(b) * (1.0f / 127.5f) - 1.0f; };
+    mesh->lines.resize(count);
+    mesh->unit_normals = true;
+    // Backwards: a vertex knows how many of its followers share its only bone.
+    for (size_t i = count; i-- > 0;) {
+        const auto& v = mesh->vertices[i];
+        const auto* bind = mesh->bind_normals.data() + 4 * i;
+        auto& line = mesh->lines[i];
+        line = SkinLine{};
+        line.x = v.pos.x, line.y = v.pos.y, line.z = v.pos.z;
+        line.u = v.u, line.v = v.v;
+        std::memcpy(line.normal, bind, sizeof line.normal);
+        const float x = decode(bind[0]), y = decode(bind[1]), z = decode(bind[2]);
+        mesh->unit_normals = mesh->unit_normals && x*x + y*y + z*z >= kUnitNormal;
+        int total = 0;
+        for (int k = 0; k < 4; ++k) {
+            if (!v.weight[k]) continue;
+            if (v.bone[k] >= mesh->bones.size()) return false;
+            line.bone[line.influences] = v.bone[k];
+            line.weight[line.influences++] = v.weight[k];
+            total += v.weight[k];
+        }
+        if (total != 0 && total != 255) return false;
+        if (line.influences == 1) {
+            const bool same = i + 1 < count && mesh->lines[i + 1].influences == 1 &&
+                              mesh->lines[i + 1].bone[0] == line.bone[0];
+            line.run = 1 + (same ? mesh->lines[i + 1].run : 0);
+        }
+    }
+    std::vector<uint8_t>().swap(mesh->bind_normals);
+    return true;
 }
 
 void alice_skin_neon_range(const AliceMesh& mesh, const std::vector<Mat4>& palette,

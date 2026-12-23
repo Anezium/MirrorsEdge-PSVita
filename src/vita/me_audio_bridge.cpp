@@ -5,11 +5,44 @@
 
 #include "core/audio_ring.h"
 
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#endif
+
 namespace amr::vita {
 namespace {
 // audio_out retains the last successful open in its diagnostics even after
 // close. Track exclusive ownership separately so restarting a world works.
 const MeAudioBridge* port_owner = nullptr;
+#ifdef __vita__
+// The mixer's own priority, from audio_runtime.cpp.
+constexpr int kMixPriority = 0x58;
+// Under the game, render and skin threads (0x10000100), over the loaders (0x10000110).
+constexpr int kLowMixPriority = 0x10000108;
+#endif
+}
+
+// Both run on the mixer thread, around the mix alone. It takes and releases the
+// queue shared with the game at its usual priority, so the game never waits for
+// a lock whose owner cannot get a core.
+void MeAudioBridge::lower_mix() {
+#ifdef __vita__
+    const int rc = sceKernelChangeThreadPriority(sceKernelGetThreadId(), kLowMixPriority);
+    if (rc < 0) {
+        int none = 0;
+        mix_low_error_.compare_exchange_strong(none, rc, std::memory_order_relaxed);
+        return;
+    }
+#endif
+    mix_low_.store(true, std::memory_order_relaxed);
+    low_mixes_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void MeAudioBridge::restore_mix() {
+    if (!mix_low_.exchange(false, std::memory_order_relaxed)) return;
+#ifdef __vita__
+    sceKernelChangeThreadPriority(sceKernelGetThreadId(), kMixPriority);
+#endif
 }
 
 void MeLiveAudioSink::operator()(const int16_t* stereo, size_t frames) {
@@ -75,6 +108,10 @@ bool MeAudioBridge::init(const std::string& bank_dir, void (*log)(const char*), 
     }
     port_owner = this;
     extra_frames_.store(0, std::memory_order_relaxed);
+    low_mixes_.store(0, std::memory_order_relaxed);
+    mix_low_.store(false, std::memory_order_relaxed);
+    mix_low_error_.store(0, std::memory_order_relaxed);
+    lowest_queue_.store(kFullQueue, std::memory_order_relaxed);
     audio_set_options(options);
     return true;
 }
@@ -95,11 +132,21 @@ bool MeAudioBridge::bind(Output output) {
 }
 
 void MeAudioBridge::install_live_sink(AudioRuntime& audio) {
-    audio.set_output_sink(MeLiveAudioSink{&extra_frames_}, [this](uint32_t frames) {
+    const bool low = mix_below_skin_;
+    audio.set_output_sink([this, low, sink = MeLiveAudioSink{&extra_frames_}](const int16_t* pcm, size_t frames) mutable {
+        if (low) restore_mix();
+        sink(pcm, frames);
+    }, [this, low](uint32_t frames) {
+        // The mixer asks this just before it mixes, and does not mix when it
+        // was woken without a tick (frames is 0) and gets 0 back.
         const auto out = audio_out_stats();
         if (!out.frames_played) return 0u;
-        const auto extra = audio_reserve_frames(out.frames_queued, frames);
+        const auto queued = uint32_t(out.frames_queued);
+        auto lowest = lowest_queue_.load(std::memory_order_relaxed);
+        while (queued < lowest && !lowest_queue_.compare_exchange_weak(lowest, queued, std::memory_order_relaxed)) {}
+        const auto extra = audio_reserve_frames(queued, frames);
         if (extra) extra_frames_.fetch_add(extra, std::memory_order_relaxed);
+        if (low && (frames || extra)) lower_mix();
         return extra;
     });
     live_output_ = true;
@@ -131,6 +178,9 @@ MeAudioStats MeAudioBridge::stats() const {
     result.output = port_owner == this ? audio_out_stats() : final_;
     result.samples_mixed = 2 * result.output.frames_submitted;
     result.extra_frames = extra_frames_.load(std::memory_order_relaxed);
+    result.low_mixes = low_mixes_.load(std::memory_order_relaxed);
+    result.mix_low = mix_low_.load(std::memory_order_relaxed);
+    result.mix_low_error = mix_low_error_.load(std::memory_order_relaxed);
     if (bound()) {
         const auto& mix = runtime_->mixer().stats();
         result.active_voices = std::max(0, mix.voices_started - mix.voices_finished - mix.voices_stopped);

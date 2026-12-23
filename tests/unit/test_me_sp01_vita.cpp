@@ -16,6 +16,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <unordered_set>
 #include <vector>
 
@@ -2161,7 +2163,7 @@ static void probe_sp01_ai_brushes(MeWorld& scene, Object* player, Object* bot) {
     w.set_bool(bot, "bIgnoreAIPawnBlockingVolumes", ignore);
 }
 
-TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
+static void factory_npcs(SkinLayout layout) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
     if (!data && !stage) return;
@@ -2210,11 +2212,19 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     pad.dt = 1.f / 60;
     for (int i = 0; i < 240; ++i) CHECK(session.tick_pad(pad));
 
+    const bool lines = layout == SkinLayout::Lines;
+    session.characters().skin_layout(layout);
     CHECK(session.load_characters(why));
     if (!why.empty()) return;
     CHECK(session.capture_characters(why));
     if (!why.empty()) return;
     auto& cast = session.characters();
+    for (const auto& mesh : cast.npcs) {
+        CHECK_EQ(mesh.lines.size(), lines ? mesh.vertices.size() : 0u);
+        CHECK_EQ(mesh.skin_stream.size(), lines ? 0u : mesh.vertices.size());
+        CHECK_EQ(mesh.bind_normals.size(), lines ? 0u : 4 * mesh.vertices.size());
+        CHECK(!lines || mesh.unit_normals);
+    }
     auto* bot_class = session.story().scene.world.linker().find_class("TdGame.TdBotPawn");
     auto* helicopter_class = session.story().scene.world.linker().find_class("TdGame.TdVehicle_Helicopter");
     size_t spawned_bots = 0, spawned_helicopters = 0;
@@ -2388,16 +2398,21 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         auto previous = npc_storage;
         for (auto& buffer : npc_storage) std::fill(buffer.begin(), buffer.end(), AliceDrawVertex{});
         CHECK(cast.skin_multi(arms.data(), legs.data(), npc_out.data(), npc_out.size()));
-        size_t changed = 0, vertices = 0;
+        size_t changed = 0, vertices = 0, repeated = 0;
         for (size_t i = 0; i < serial.size(); ++i) {
-            if (serial[i] == cast.npc_skin_serial(i)) continue;
+            if (serial[i] == cast.npc_skin_serial(i)) {
+                if (cast.live_npc(i).visible) repeated += npc_storage[i].size();
+                continue;
+            }
             ++changed;
             ++updates[i];
             vertices += npc_storage[i].size();
         }
         peak = std::max(peak, vertices);
         CHECK(changed <= 3);
-        CHECK_EQ(vertices, cast.last_npc_skin_vertices());
+        // This loop keeps no stream, so every row is written every frame:
+        // copied from the CPU cache, or skinned again when there is none.
+        CHECK_EQ(vertices + (lines ? repeated : 0), cast.last_npc_skin_vertices());
         CHECK(vertices <= 3 * max_vertices);
         for (auto i : squad) {
             const auto& row = cast.live_npc(i);
@@ -2427,7 +2442,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         auto& ptrs = visit & 1 ? other : npc_out;
         CHECK(cast.skin_multi(arms.data(), legs.data(), ptrs.data(), ptrs.size(), &bank));
         CHECK_EQ(cast.last_npc_upload_vertices(), visit < 2 ? uploaded : 0u);
-        CHECK_EQ(cast.last_npc_skin_vertices(), 0u);
+        CHECK_EQ(cast.last_npc_skin_vertices(), lines ? cast.last_npc_upload_vertices() : 0u);
     }
     // Changing the destination or advancing the pose must invalidate
     // stale contents. Compare the copied bytes to a clean CPU output.
@@ -2472,7 +2487,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     auto capacities = cast.draw_capacities();
     const bool have_colt = std::filesystem::exists(chars + "weapon-TdGame-42524.vsk");
     const bool have_rifle = std::filesystem::exists(chars + "weapon-TdGame-42526.vsk");
-    CHECK_EQ(cast.npcs.size(), cast.npc_mesh_count() + size_t(have_colt) + size_t(have_rifle));
+    CHECK_EQ(cast.weapon_mesh_count(), size_t(have_colt) + size_t(have_rifle));
     const bool have_props = std::filesystem::exists(chars + "cast.list");
     CHECK_EQ(capacities.size(), have_props ? Cast::kMaxDraws
                                            : have_colt || have_rifle ? Cast::kFirstProp : Cast::kMaxLiveNpcs);
@@ -2520,7 +2535,8 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
         CHECK_EQ(cast.last_npc_upload_vertices(), 0u);
         // Change just the weapon destinations, keeping the previous GPU
-        // bank untouched. Filling a second slot must not skin a second time.
+        // bank untouched. The second slot must hold the same bytes, from the
+        // CPU copy with the split layout.
         auto copies = attachments;
         for (size_t j = Cast::kPlayerWeapon + 1; j < Cast::kFirstProp; ++j) {
             std::fill(copies[j].begin(), copies[j].end(), AliceDrawVertex{});
@@ -2528,7 +2544,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         }
         auto next_bank = bank;
         CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &next_bank));
-        CHECK_EQ(cast.last_npc_skin_vertices(), 0u);
+        CHECK_EQ(cast.last_npc_skin_vertices(), lines ? cast.last_npc_upload_vertices() : 0u);
         CHECK(cast.last_npc_upload_vertices() > 0);
         for (size_t j = Cast::kPlayerWeapon + 1; j < Cast::kFirstProp; ++j) {
             const int mesh = cast.draw_mesh(j);
@@ -2888,6 +2904,9 @@ void patrol_weapon_run(const char* data, const char* stage, int hz, int item, co
 }
 
 }  // namespace
+
+TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) { factory_npcs(SkinLayout::Lines); }
+TEST(me_sp01_vita_factory_npcs_skin_from_the_split_layout) { factory_npcs(SkinLayout::Split); }
 
 TEST(me_sp01_patrol_disarm_fire_and_drop) {
     const char* data = std::getenv("ME_SP01_DATA");
@@ -4677,11 +4696,15 @@ struct ShotgunOfficers {
     World* w = nullptr;
     std::string why;
 
-    ShotgunOfficers(const char* data, const char* stage, const char* point, const char* package, int action) {
+    ShotgunOfficers(const char* data, const char* stage, const char* point, const char* package, int action,
+                    bool one_renderer = false) {
         flight_at(session, data, stage, point);
         w = &session.story().scene.world;
+        session.characters().keep_weapons(one_renderer);
         if (!session.load_characters(why)) throw std::runtime_error(why);
-        if (!action) return;  // the level starts its own factory
+        if (action) start(package, action);  // else the level starts its own factory
+    }
+    void start(const char* package, int action) {
         Object* factory = nullptr;
         for (auto* o : w->linker().objects())
             if (o && o->export_index + 1 == action && o->package && o->package->name() == package) factory = o;
@@ -4725,8 +4748,28 @@ struct ShotgunOfficers {
         const int mesh = cast.draw_mesh(slot);
         return mesh < 0 ? nullptr : &cast.npcs[size_t(mesh)];
     }
-    static size_t weapons(Sp01VitaSession& game) {
-        return game.characters().npcs.size() - game.characters().npc_mesh_count();
+    static size_t weapons(Sp01VitaSession& game) { return game.characters().weapon_mesh_count(); }
+    // Each lighter mesh must still follow its detailed one, however many weapons
+    // came and went before them. Returns how many levels the weapons have.
+    static size_t lighter_weapons(const Sp01VitaCharacters& cast) {
+        const size_t detailed = cast.npc_mesh_count() + cast.weapon_mesh_count();
+        size_t row = detailed, weapons = 0;
+        for (size_t i = 0; i < detailed; ++i) {
+            const auto& full = cast.npcs[i];
+            for (int level = 1; level < full.levels; ++level, ++row) {
+                CHECK(row < cast.npcs.size());
+                if (row >= cast.npcs.size()) return 0;
+                const auto& mesh = cast.npcs[row];
+                CHECK_EQ(mesh.level, level);
+                CHECK_EQ(mesh.levels, full.levels);
+                CHECK_EQ(cast.base_mesh(int(row)), int(i));
+                CHECK(!mesh.vertices.empty() && mesh.vertices.size() < full.vertices.size());
+                CHECK_EQ(mesh.bones.size(), full.bones.size());
+                weapons += i >= cast.npc_mesh_count();
+            }
+        }
+        CHECK_EQ(row, cast.npcs.size());
+        return weapons;
     }
 };
 
@@ -4864,12 +4907,53 @@ TEST(me_flight_shotgun_is_in_memory_only_in_its_zone) {
             if (!session.resume_checkpoint(visit.point, why)) throw std::runtime_error(why);
             take_zone_swap(session, visit.point);
         }
-        std::printf("    E%d weapons=%zu\n", session.active_zone_index(), ShotgunOfficers::weapons(session));
+        const size_t lighter = ShotgunOfficers::lighter_weapons(cast);
+        std::printf("    E%d weapons=%zu lighter=%zu\n", session.active_zone_index(), ShotgunOfficers::weapons(session), lighter);
         CHECK_EQ(session.active_zone_index(), visit.zone);
         CHECK_EQ(ShotgunOfficers::weapons(session), visit.weapons);
         CHECK_EQ(shotgun(), visit.zone == 7);
         // The rows are sized on the largest weapon, which is another one.
         CHECK(cast.draw_capacities() == rows);
+    }
+}
+
+// A renderer that streams the levels sends the meshes to the GPU once. The
+// shotgun must be among them before its zone, and no row may move after that.
+TEST(me_flight_weapons_keep_their_rows_for_one_renderer) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Chase_SolarPanels", "", 0, true);
+    auto& session = game.session;
+    auto& cast = session.characters();
+    auto rows = [&] {
+        std::vector<std::tuple<const void*, size_t, size_t>> out;
+        for (const auto& mesh : cast.npcs) out.push_back({mesh.indices.data(), mesh.vertices.size(), mesh.indices.size()});
+        return out;
+    };
+    const auto sent = rows();
+    const auto capacities = cast.draw_capacities();
+    CHECK_EQ(cast.weapon_mesh_count(), 3u);
+    ShotgunOfficers::lighter_weapons(cast);
+    const struct { const char* point; int zone; } visits[] = {{"Elev_R1-St1", 7}, {"Plaza", 8}, {"Avenue", 7}, {"After_Office", 4}};
+    for (const auto& visit : visits) {
+        if (!session.resume_checkpoint(visit.point, game.why)) throw std::runtime_error(game.why);
+        take_zone_swap(session, visit.point);
+        CHECK_EQ(session.active_zone_index(), visit.zone);
+        CHECK(rows() == sent);
+        CHECK(cast.draw_capacities() == capacities);
+        if (std::string_view(visit.point) != "Elev_R1-St1") continue;
+        // The mesh was read before its level. The level brings the skeleton.
+        game.start("Escape_St1_Spt", 14254);
+        const AliceMesh* gun = nullptr;
+        for (int i = 0; i < 60 && !gun; ++i) {
+            game.tick();
+            if (auto* bot = game.bot()) game.near_player(bot);
+            for (size_t slot = Sp01VitaCharacters::kPlayerWeapon + 1; slot < Sp01VitaCharacters::kFirstProp; ++slot)
+                if (!gun) gun = game.row(slot);
+        }
+        CHECK(gun && gun->vertices.size() == 3593);
+        CHECK(cast.undrawn().empty());
+        CHECK(rows() == sent);
     }
 }
 
