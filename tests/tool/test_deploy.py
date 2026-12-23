@@ -232,6 +232,23 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertNotIn(path + "flight.route", self.ftp.files)
         self.assertEqual(self.ftp.writes[-1], path + "build.receipt")
 
+    def test_trial_lost_connection_during_app_transfer_can_restore(self):
+        quick, work, plan = self.trial_fixture()
+        original = dict(self.ftp.files)
+        quick.arm(self.console(), work, plan, "base")
+        # Stop exactly at the first app upload following collection.
+        state = quick.read(work / "active.json")
+        state["completed"] = "base"
+        quick.write(work / "active.json", state)
+        self.ftp.fail_after = len(self.ftp.writes)
+        with self.assertRaises(OSError):
+            quick.arm(self.console(), work, plan, "trial")
+        self.assertEqual(self.ftp.files["ux0:/app/X/eboot.bin"], b"half")
+        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        self.ftp.fail_after = None
+        quick.restore(self.console(), work, plan)
+        self.assertEqual(self.ftp.files, original)
+
     def test_trial_refuses_wrong_console_or_changed_program(self):
         quick, work, plan = self.trial_fixture()
         path = "ux0:/data/me/build.receipt"
