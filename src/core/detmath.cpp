@@ -287,6 +287,7 @@ double pow_d(double x, double y) {
 
 }  // namespace
 
+#ifndef AMR_INLINE_SQRT
 float sqrt(float x) {
     // IEEE-754 requires sqrt to be correctly rounded, and both targets use
     // their hardware square root (Apple arm64 vsqrt, Vita VFP vsqrt.f32); the
@@ -298,6 +299,7 @@ double sqrt(double x) {
     // IEEE-754 square root, preserving binary64 geometry distances.
     return std::sqrt(x);
 }
+#endif
 float sin(float x) {
     double s, c;
     sin_cos_d(double(x), &s, &c);

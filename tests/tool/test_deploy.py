@@ -153,7 +153,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         rec = self.release()
         cfg = self.root / "recipe.json"
         cfg.write_text(json.dumps(self.config), encoding="utf-8")
-        args = unittest.mock.Mock(config=cfg, commit="HEAD", data=None, minutes=1, checkpoint="Office",
+        args = unittest.mock.Mock(config=cfg, commit="HEAD", data=None, minutes=1, checkpoint="Office", option=[],
                                   test=["route_"])
         work = self.root / "candidate"
         work.mkdir()
@@ -285,8 +285,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.ftp.files[path + "boot.log"] = b""
         quick.restore(self.console(), work, plan)
         self.assertFalse([f for f in self.ftp.files if f.endswith(".flag")])
-        self.assertEqual(original, {k: self.ftp.files[k] for k in original} | {path + "boot.log": original[path + "boot.log"]}
-                         if path + "boot.log" in original else {k: self.ftp.files[k] for k in original})
+        self.assertEqual({**original, path + "boot.log": b""}, {k: self.ftp.files[k] for k in {*original, path + "boot.log"}})
         runs = {p.name for p in (work / "runs" / plan["id"]).iterdir()}
         self.assertEqual(runs, {"base", "trial", "trial+cores", "trial+cores+pose_chain", "trial+cores.2"})
 

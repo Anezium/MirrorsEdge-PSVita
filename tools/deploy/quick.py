@@ -35,7 +35,7 @@ def run(work, name, args, env):
                       Path(log.name).read_text(encoding="utf-8", errors="replace")[-1200:])
 
 
-def build(work, rev, data, out, tests):
+def build(work, rev, data, out, tests, options=()):
     sdk = Path(os.environ.get("VITASDK", Path.home() / "vitasdk")).resolve()
     env = dict(os.environ, VITASDK=str(sdk), PATH=f"{sdk}/bin:{os.environ['PATH']}",
                ME_SP01_DATA=str(data), ME_SP01_STAGE=str(data / "sp01_z0"),
@@ -46,7 +46,7 @@ def build(work, rev, data, out, tests):
     jobs = str(int(env.get("JOBS", "2")))
     require(int(jobs) > 0, "JOBS must be positive")
     common = ["cmake", "-S", "src", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-              "-DME_TRIAL_REVISION=" + rev.decode()]
+              "-DME_TRIAL_REVISION=" + rev.decode(), *("-D" + option for option in options)]
     run(work, "host-config", common + ["-B", "host"], env)
     run(work, "vita-config", common + ["-B", "vita", "-DME_VITA=ON", "-DME_AUTO_PLAYER=ON",
         "-DAMR_VITA_HEAP_MIB=272", f"-DCMAKE_TOOLCHAIN_FILE={sdk}/share/vita.toolchain.cmake"], env)
@@ -89,10 +89,10 @@ def prepare(work, args):
     checks = re.findall(rb"^check\s+(\S+)", route, re.M)
     require(args.checkpoint.encode() in checks[:-1], "unknown or final Flight checkpoint")
     route = f"window {args.checkpoint} {seconds}\n".encode() + route
-    counts, current, app = build(work, rev, data, out.resolve(), args.test)
+    counts, current, app = build(work, rev, data, out.resolve(), args.test, args.option)
     plan = dict(config=str(cfg), config_sha256=release.digest(cfg), base=receipt, installed=rev.decode(),
                 created=time.time_ns(),
-                current=current, commit=commit, proof=counts, tests=args.test,
+                current=current, commit=commit, proof=counts, tests=args.test, options=args.option,
                 checkpoint=args.checkpoint, frames=seconds * 30)
     with timed("app plan"):
         qa.package(work, plan, base, app, route)
@@ -121,6 +121,8 @@ def main():
     p.add_argument("--checkpoint", required=True)
     p.add_argument("--minutes", type=float, required=True)
     p.add_argument("--test", action="append", required=True)
+    p.add_argument("--option", action="append", default=[], metavar="NAME=VALUE",
+                   help="a CMake option for the host and the Vita build, such as AMR_LTO=ON")
     for name in ("arm", "collect", "restore"):
         p = commands.add_parser(name)
         p.add_argument("work", type=Path)

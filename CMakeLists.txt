@@ -15,6 +15,11 @@ endif()
 # Measurement only: the pre-determinism baseline (platform libm and the
 # compiler's default FMA contraction). Never use it for host/Vita comparisons.
 option(AMR_DET_BASELINE "Build the non-deterministic baseline for timing" OFF)
+# Compiler trials. Each must give the same game, bit for bit: no fast-math, and
+# -ffp-contract=off holds at the link too.
+option(AMR_NO_MATH_ERRNO "Math functions need not set errno: a square root is one instruction" OFF)
+option(AMR_INLINE_SQRT "Inline detmath::sqrt" OFF)
+option(AMR_LTO "Optimise across the source files at the link" OFF)
 
 if(AMR_VITA)
   if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
@@ -30,6 +35,29 @@ project(amr_vita C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(AMR_NO_MATH_ERRNO)
+  add_compile_options(-fno-math-errno)
+endif()
+if(AMR_LTO)
+  if(AMR_DET_BASELINE)
+    message(FATAL_ERROR "AMR_LTO needs the deterministic build")
+  endif()
+  include(CheckIPOSupported)
+  check_ipo_supported(LANGUAGES CXX)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+  # Code is generated at the link: repeat what the sources are compiled with.
+  add_link_options(-ffp-contract=off)
+  if(AMR_NO_MATH_ERRNO)
+    add_link_options(-fno-math-errno)
+  endif()
+  if(AMR_VITA)
+    add_link_options(-mcpu=cortex-a9)
+  endif()
+  # One link takes several gigabytes and all the cores.
+  set_property(GLOBAL APPEND PROPERTY JOB_POOLS lto_link=1)
+  set(CMAKE_JOB_POOL_LINK lto_link)
+endif()
 
 set(AMR_CORE_SOURCES
   src/core/package.cpp
@@ -188,6 +216,9 @@ if(NOT MSVC)
     # amr_core, and the linker may keep any of those copies.
     target_compile_options(amr_core PUBLIC -ffp-contract=off)
   endif()
+  if(AMR_INLINE_SQRT)
+    target_compile_definitions(amr_core PUBLIC AMR_INLINE_SQRT)
+  endif()
   # The collision parsers must drop the same degenerate triangles on the host
   # and the Vita: no fused multiply-add contraction in the geometry math.
   set_source_files_properties(src/core/collision.cpp src/core/collision_instanced.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
@@ -204,7 +235,8 @@ if(AMR_VITA)
   target_compile_options(amr_skin PRIVATE -mcpu=cortex-a9)
   # Scheduling before register allocation spills the palette of the
   # four-vertex loop: 124 instructions instead of 113. The later pass stays.
-  set_source_files_properties(src/vita/skin_kernel.cpp PROPERTIES COMPILE_OPTIONS "-fno-schedule-insns")
+  # Kept out of the link-time pass, which would compile it again.
+  set_source_files_properties(src/vita/skin_kernel.cpp PROPERTIES COMPILE_OPTIONS "-fno-schedule-insns;-fno-lto")
 else()
   target_sources(amr_skin PRIVATE src/vita/alice_file.cpp)
   find_package(Threads REQUIRED)
