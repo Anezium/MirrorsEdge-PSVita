@@ -112,6 +112,7 @@ private:
     Class* tutorial_messages_ = nullptr;
     CheckpointObserver checkpoint_observer_;
     ActionObserver action_observer_;
+    bool reloads_scripts();
     bool finish_checkpoint_reload(bool wait = true);
     // The levels of the active checkpoint that are wanted and not there yet.
     Levels missing_checkpoint_levels();

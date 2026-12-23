@@ -192,7 +192,7 @@ target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp sr
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
   src/core/me_path.cpp src/core/me_ai.cpp src/core/me_ragdoll.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
-  src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/me_parkour.cpp
+  src/core/me_fade.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/me_parkour.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
 target_sources(amr_core PRIVATE src/core/me_ladder.cpp)
 target_sources(amr_core PRIVATE src/core/me_swing.cpp src/core/me_zipline.cpp)
@@ -360,7 +360,7 @@ if(AMR_VITA)
   endif()
   if(ME_VITA)
     foreach(shader tex_air_v tex_air_f tex_glass_f tex_eye_shadow_f tex_haze_v tex_haze_f
-            tex_beam_v tex_beam_f tex_beam_noise_f tex_add_f)
+            tex_beam_v tex_beam_f tex_beam_noise_f tex_add_f grade_w1_lut_fade_f)
       list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()
   endif()
@@ -983,6 +983,7 @@ else()
     src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01_vita.cpp src/vita/me_sp01_vita.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fall_death_1to1.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fade.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_training.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_weapon_visual.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_stuck_playtest2.cpp)

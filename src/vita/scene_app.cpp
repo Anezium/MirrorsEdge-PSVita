@@ -903,6 +903,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             hud->set_health_ratio(telemetry.health_ratio);
             hud->set_hit_flash(telemetry.hit_flash);
             hud->set_reaction_ratio(telemetry.reaction_active ? telemetry.reaction_ratio : 0.f);
+            hud->set_screen_fade(telemetry.fade);
+            renderer.set_screen_fade(telemetry.fade);
             hud->set_enemy_targeted(telemetry.enemy_targeted);
             bool log_audio = false;
             if (options.me_sp01 && !telemetry.active_checkpoint.empty() &&

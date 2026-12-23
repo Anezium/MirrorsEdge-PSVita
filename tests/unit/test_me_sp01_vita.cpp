@@ -2097,7 +2097,8 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     // A planned wave still on its way counts as read late on a busy machine.
     CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
     if (!session.finish_pt2_probe(why)) throw std::runtime_error(why);
-    // Only the waves of one step may be read late, all in the tick of the step.
+    // Only the waves of a step may be read late, all in the tick of the step. Her idle animation makes
+    // three before the restart is there.
     // The music, the ambience and every other sound were warm.
     int late_ticks = 0;
     auto play_tick = [&] {
@@ -2129,8 +2130,14 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     CHECK(session.press_hud(MeHudKey::Start) == MeHudAction::Pause);
     session.press_hud(MeHudKey::Down);
     CHECK(session.press_hud(MeHudKey::Cross) == MeHudAction::LastCheckpoint);
-    auto* pawn = w.get_object(pc, "Pawn");
+    // Half a second to white, the respawn time of 0.1 s, then the new pawn.
+    auto* pawn = before;
+    for (int i = 0; i < 48 && (!pawn || pawn == before); ++i) {
+        play_tick();
+        pawn = w.get_object(pc, "Pawn");
+    }
     CHECK(w.is_live(pawn) && pawn != before);
+    const int late_before = late_ticks;
     const auto at = w.get_vec(sp01::checkpoint(w, "News_Chopper"), "Location");
     const auto pos = w.get_vec(pawn, "Location");
     CHECK(std::abs(pos.x - at.x) < 1.f && std::abs(pos.y - at.y) < 1.f);
@@ -2141,8 +2148,9 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     CHECK(audio->stats().requests > 0);
     CHECK_EQ(audio->stats().errors, 0);
     const auto& late = audio->cold_waves();
-    CHECK(late_ticks <= 1);
-    CHECK(late.size() <= 2);
+    CHECK_EQ(late_ticks, late_before);
+    CHECK(late_ticks <= 3);
+    CHECK(late.size() <= 2 * size_t(late_ticks));
     for (const auto& key : late) {
         if (key.rfind("TdGame|A_Material_Footstep.", 0) != 0) throw std::runtime_error("read late: " + key);
     }
@@ -6885,6 +6893,9 @@ struct ConsolePad {
         frames(3, held | me_key::cross);
         CHECK(!menu_open());
         CHECK_EQ(restarts, before + 1);
+        // Half a second to white and the respawn time of 0.1 s come first, as on the PC.
+        auto* old = lift.pawn();
+        for (int i = 0; i < 24 && (!lift.pawn() || lift.pawn() == old); ++i) frames(1, held);
     }
 };
 

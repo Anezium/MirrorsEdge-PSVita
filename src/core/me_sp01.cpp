@@ -1767,13 +1767,18 @@ MeHudAction Session::press_hud(MeHudKey key) {
     if (!hud_ || !player_) throw std::logic_error("no active story HUD");
     // The PC reads no key while it blocks on its levels.
     if (hold_.active && hud_->state().menu == MeHudMenu::None) return MeHudAction::None;
+    if (!white_fades_off && reloads_scripts()) return MeHudAction::None;
     if (me_cutscene_menu(scene.world, key, hud_->state().menu)) return MeHudAction::None;
     if (key == MeHudKey::Start && hud_->state().menu == MeHudMenu::None)
         hud_->set_checkpoint_available(!active_checkpoint().empty() && can_restart(scene.world));
     const auto action = hud_->press(key);
     if (action == MeHudAction::LastCheckpoint) {
         hud_->press(MeHudKey::Circle);
-        if (!reload_last_checkpoint()) throw std::runtime_error("story checkpoint restart failed");
+        // TdSPGame fades to white for half a second, then kills the controller: a restart is a death.
+        auto& w = scene.world;
+        if (!(white_fades_off ? reload_last_checkpoint()
+                              : w.event(w.get_object(w.world_info(), "Game"), "RestartFromLastCheckpoint")))
+            throw std::runtime_error("story checkpoint restart failed");
     }
     return action;
 }
@@ -1955,7 +1960,8 @@ bool Session::finish_checkpoint_reload(bool wait) {
     if (hud_) {
         hud_->clear_prompt();
         hud_->stop_subtitles();
-        if (hud_->state().dying) hud_->checkpoint_blackout();
+        if (!white_fades_off) hud_->clear_death();
+        else if (hud_->state().dying) hud_->checkpoint_blackout();
     }
     // 0x011c6360 first finishes every pending level. The player only needs the
     // levels of the checkpoint: the world waits for those, still flagged.
@@ -2056,8 +2062,13 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
         error = "Story checkpoint reload failed";
         return false;
     }
+    me_restart_start_fade(w);
     error.clear();
     return true;
+}
+
+bool Session::reloads_scripts() {
+    return scene.world.get_bool(scene.world.world_info(), "bReloadScriptLevels");
 }
 
 bool Session::reload_last_checkpoint() {
@@ -2082,8 +2093,9 @@ bool Session::advance_to_playable_start(std::string& error) {
         script_levels_fresh_ = true;
         const bool reset = reload_last_checkpoint();
         script_levels_fresh_ = false;
-        if (reset) return true;
-        break;
+        if (!reset) break;
+        me_restart_start_fade(w);
+        return true;
     }
     error = w.event_errors().empty() ? "failed to reach " + chapter_->playable_checkpoint
                                      : w.event_errors().begin()->first;
@@ -2155,6 +2167,9 @@ bool Session::tick(const PadSample& pad) {
     const auto first_change = changes.size();
     ArrivalTick tick;
     const bool respawns = !respawn_levels_.empty();
+    // UTdGameEngine::Tick 0x011c8150 reloads before the world tick. The frame of the
+    // death is out by then, all white, and stays there for as long as this takes.
+    if (!white_fades_off && !respawns && reloads_scripts() && !finish_checkpoint_reload()) return false;
     if (hold_for_levels(pad.dt)) {
         if (changes.size() > first_change) streaming->record_arrival(changes.back().frame, tick.finish());
         return true;
@@ -2167,8 +2182,7 @@ bool Session::tick(const PadSample& pad) {
         pt2_input_.reset();
     }
     const bool active = input_.tick(scene, pad);
-    if (scene.world.get_bool(scene.world.world_info(), "bReloadScriptLevels") && !finish_checkpoint_reload())
-        return false;
+    if (white_fades_off && reloads_scripts() && !finish_checkpoint_reload()) return false;
     if (changes.size() > first_change && chapter_->id != "SP01a")
         streaming->record_arrival(changes.back().frame, tick.finish());
     return active;

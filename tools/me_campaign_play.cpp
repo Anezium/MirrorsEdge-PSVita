@@ -5,6 +5,7 @@
 //   <kind> <tab> <text> <tab> <times>
 // With <census.tsv> it also writes every actor within 200 m, 6 times per second (me_census.h).
 // Exit code 1 when the checkpoint did not start or did not last.
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -12,6 +13,7 @@
 #include <map>
 
 #include "core/kismet.h"
+#include "core/me_fade.h"
 #include "core/me_sp01.h"
 #include "me_census.h"
 
@@ -32,7 +34,7 @@ int main(int argc, char** argv) {
     std::string phase = "load";
     MeRuntime rt;
     std::unique_ptr<sp01::Session> session;
-    int code = 0, tick = 0;
+    int code = 0, tick = 0, covered = 0, longest = 0;
     try {
         std::ifstream table(argv[3]);
         if (!table) throw std::runtime_error(std::string("cannot read ") + argv[3]);
@@ -76,7 +78,12 @@ int main(int argc, char** argv) {
                 const auto* player = w.local_player();
                 census->observe(w, player && player->controller() ? w.get_object(player->controller(), "Pawn") : nullptr, view.rotation);
             }
-            if (session->tick(pad)) continue;
+            if (session->tick(pad)) {
+                // The colour of a fade, or the white of a reload, over the whole picture.
+                covered = me_screen_fade(session->scene.world).amount >= .99f ? covered + 1 : 0;
+                longest = std::max(longest, covered);
+                continue;
+            }
             PlayerCameraPOV view;
             session->player_view(view, why);
             throw std::runtime_error("the game stopped: " + why);
@@ -87,6 +94,8 @@ int main(int argc, char** argv) {
     }
     if (!session) return code;
     const auto& w = session->scene.world;
+    // No script of the story holds a colour for more than a few seconds.
+    if (longest > 150) row("covered", covered == longest ? "no picture until the end" : "no picture for a time", longest);
     for (const auto& [text, times] : w.event_errors()) row("script", text, times);
     for (const auto& [function, what] : w.native_gaps()) row("gap", function + ": " + what);
     if (rt.vm) for (const auto& name : rt.vm->missing_natives()) row("native", name);

@@ -876,10 +876,8 @@ void set_material_scalar(Object* instance, Name key, float value) {
     std::memcpy(scalars.at(i) + amount->offset, &value, sizeof value);
 }
 
-void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
-    const float dt = vm.get_float(f);
-    const float real = vm.get_float(f);
-    vm.finish(f);
+// 0x01267330.
+void step_hud_fade(Vm& vm, Object* hud, float dt, float real) {
     auto& w = *vm.world;
     auto* effect = w.get_object(hud, "FadeEffect");
     if (!effect || !w.get_bool(effect, "bShowInGame")) return;
@@ -915,9 +913,16 @@ void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
         if (in) return;
     }
     auto* instance = w.get_object(hud, "FadeEffectMaterialInstance");
-    if (!instance || instance->package) vm.fail(&f, "missing private HUD fade material");
-    // PC 0x01267330 evaluates a cubic with zero tangents.
+    if (!instance || instance->package) throw VmError{"missing private HUD fade material"};
+    // A cubic with zero tangents.
     set_material_scalar(instance, names().make("FadeInAmount"), t*t*(3.f - 2.f*t));
+}
+
+void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
+    const float dt = vm.get_float(f);
+    const float real = vm.get_float(f);
+    vm.finish(f);
+    step_hud_fade(vm, hud, dt, real);
 }
 
 // 0x012b4f10: two hand sweeps, offset to either side of the body. The
@@ -1679,5 +1684,12 @@ void register_me_player_natives(Vm& vm) {
     for (const auto& e : entries)
         if (!vm.register_native(e.name, e.fn))
             throw std::runtime_error(std::string("missing player declaration: ") + e.name);
+}
+
+void me_tick_hud(Vm& vm, Object* hud, float dt) {
+    auto& w = *vm.world;
+    if (w.get_bool(w.get_object(w.world_info(), "Game"), "TdPaused")) return;
+    // PostRender gives the real time to the PC, one frame late.
+    step_hud_fade(vm, hud, dt, w.get_float(w.world_info(), "SavedDeltaSeconds"));
 }
 }  // namespace amr

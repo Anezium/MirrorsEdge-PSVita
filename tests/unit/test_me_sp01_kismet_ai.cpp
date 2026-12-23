@@ -101,6 +101,10 @@ TEST(me_sp01_playable_start_and_pause_reload) {
     session.press_hud(MeHudKey::Down);
     CHECK(session.press_hud(MeHudKey::Cross) == MeHudAction::LastCheckpoint);
     CHECK(hud.state().menu == MeHudMenu::None);
+    pad = {};
+    pad.dt = 1.f / 60;
+    // Half a second to white, the respawn time of 0.1 s, then the new pawn.
+    for (int i = 0; i < 48 && (!pawn() || pawn() == rooftop); ++i) CHECK(session.tick(pad));
     CHECK(!input_key_is_down(game.player_input, key));
     CHECK(w.is_live(pawn()) && pawn() != rooftop);
     CHECK(std::abs(w.get_vec(pawn(), "Location").x - pos.x) < 1.f);

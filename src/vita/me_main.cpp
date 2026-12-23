@@ -898,6 +898,8 @@ int main() {
         SceIoStat mode_stat{};
         amr::me_names_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
+        amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
         amr::vm_original_code = sceIoGetstat(AMR_VITA_DATA_ROOT "/vm_original.flag", &mode_stat) == 0;
         std::fprintf(file, "ME vm_original=%d\n", amr::vm_original_code);
         amr::literals_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/literals_slow.flag", &mode_stat) == 0;
