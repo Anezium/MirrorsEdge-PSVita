@@ -223,7 +223,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 
-## Vita constraints (`platform`, 12)
+## Vita constraints (`platform`, 13)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -234,6 +234,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Give a large array a kernel block when the heap has no hole for it](platform-fragmented-heap.md) | engine | vita-measured | After a long session the change from zone E2 to E3 of Flight ended the game with `std::bad_alloc`, with 88,265,408 bytes free in the heap. |
 | [Keep display resources across sublevel changes](platform-level-residency.md) | engine | host-proven | Crossing a checkpoint can tear down the renderer and all persistent uploads. |
 | [Make the PC build and the Vita compute the same bits](platform-deterministic-floats.md) | engine | host-proven | A bug seen on the console cannot be studied on the PC if both play a slightly different game. |
+| [One file per game sets what the picture and the sound may cost](platform-quality-settings.md) | engine | proposed | A UE3 game lighter than Mirror's Edge could draw more, or run faster, on the same engine. |
 | [Prepare the next levels in the free time of a frame and keep them across departures](platform-level-preparation.md) | engine | host-proven | On the console the story of Flight [waited for its levels](rule-block-while-loading.md) three times in the middle of the map: 1.3 to 2.3 s at the vent and after the second lift, 14 s on the stairs to the plaza. |
 | [Respect the texture layouts that GXM really accepts](platform-gxm-texture-layout.md) | engine | host-proven | Textures that are right in the cooked file appear black, with red and blue swapped, or opaque on the console. |
 | [Set the clocks and thread priorities that the Vita accepts](platform-clocks-and-priorities.md) | engine | host-proven | The console starts below its maximum clocks, and it refuses some values without stopping the program. |
