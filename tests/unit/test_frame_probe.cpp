@@ -21,6 +21,20 @@ TEST(frame_probe_arrival_budget_leaves_room_and_always_progresses) {
     CHECK_EQ(b.target_us, 18000u);
 }
 
+TEST(frame_probe_room_ends_before_the_tail_of_the_frame) {
+    FrameRoom room;
+    CHECK_EQ(room.end(1000, 2), 1000u + 33334u - 1500u - 4000u);
+    room.sample(6000);  // a longer tail counts at once
+    CHECK_EQ(room.end(0, 2), 33334u - 1500u - 6000u);
+    room.sample(2000);  // a shorter one an eighth at a time
+    CHECK_EQ(room.tail_us, 5500u);
+    for (int i = 0; i < 100; ++i) room.sample(2000);
+    CHECK_EQ(room.tail_us, 2000u);
+    room.sample(400000);  // one bad frame does not stop the next levels for seconds
+    CHECK_EQ(room.tail_us, FrameRoom::kMostTailUs);
+    CHECK_EQ(room.end(0, 1), 16667u - 1500u - 10000u);
+}
+
 TEST(frame_probe_demand_measures_early_late_and_cancelled_loads) {
     LevelDemand d;
     CHECK(!d.observe(10, true, false, false));

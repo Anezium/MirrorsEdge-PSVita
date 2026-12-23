@@ -982,6 +982,7 @@ struct Streaming::Slice {
     const Class* level = nullptr;
     std::shared_ptr<PrivateCollision> collision;
     uint64_t ticks = 0, elapsed = 0, longest = 0;
+    int born = 0;  // the tick from which it could be prepared
     Linker shadow;
     Linker::ExportKinds kinds;
     Object* root = nullptr;
@@ -1091,6 +1092,7 @@ std::unique_ptr<Streaming::Slice> Streaming::unbind(Slice& job) {
     fresh->pending_clear = job.pending_clear;
     fresh->revision = lk_.binding_revision();
     fresh->paced = job.paced;
+    fresh->born = job.born;
     fresh->name_records = fresh->prepared_records = job.name_records;
     return fresh;
 }
@@ -1115,6 +1117,34 @@ void Streaming::restart_slice(const char* reason) {
     }
 }
 
+constexpr unsigned kFullSlice = 18000, kLeastSlice = 1000;  // microseconds
+constexpr int kPatience = 1200;                             // ticks, 40 seconds
+
+// How long the public work of this tick may last. A level that the game asked
+// for never stops, and it presses harder the longer the game waits. While the
+// world stands still for it, nothing else needs the time.
+void Streaming::open_slice(bool held, bool wanted) {
+    const auto now = clock();
+    waited_ = wanted ? waited_ + 1 : 0;
+    late_deadline_ = 0;
+    if (room_end_) {
+        const auto room = unsigned(room_end_ > now ? std::min<uint64_t>(room_end_ - now, kFullSlice) : 0);
+        const auto least = std::min(kFullSlice, kLeastSlice * (1 + waited_ / 60));
+        slice_us_ = held ? kFullSlice : std::max(room, least);
+        ahead_deadline_ = held ? now + kFullSlice : room >= kLeastSlice ? now + room : 0;
+    }
+    slice_deadline_ = slice_us_ ? now + slice_us_ : 0;
+}
+
+// A level that the game did not ask for yet waits for a tick with room. After
+// a long wait it takes a short slice in every tick. 1 is a time that has passed.
+uint64_t Streaming::patience_deadline(const Slice& job) {
+    if (ahead_deadline_) return ahead_deadline_;
+    if (slice_ || frame_ - job.born <= kPatience) return 1;
+    if (!late_deadline_) late_deadline_ = clock() + kLeastSlice;  // one slice for all of them
+    return late_deadline_;
+}
+
 // Between two visits, and while no level arrives, the time that the frame has
 // left goes to the levels that come next: those that the game already asked for,
 // then those of a hint. One reader serves them in that order.
@@ -1137,6 +1167,7 @@ void Streaming::prepare_ahead() {
     for (auto& hint : hints_) {
         const bool here = levels[hint.trigger].visible;
         if (!here) hint.attempted = false;
+        if (!here || hint.since < 0) hint.since = here ? frame_ : -1;
         const bool begun = std::any_of(ahead_.begin(), ahead_.end(),
                                        [&](const auto& job) { return job->index == hint.target; });
         if (here && (begun || !hint.attempted)) expect(hint.target, false, hint.paced);
@@ -1159,13 +1190,13 @@ void Streaming::prepare_ahead() {
         auto share = timed || wanted ? units : std::min(units, 128u);
         // Asking the reader takes no time.
         const bool asked = place(ahead_[at])->wanted;
-        const auto deadline = asked ? wanted_deadline_ : slice_deadline_;
+        const auto deadline = asked ? wanted_deadline_ : room_end_ && !wanted ? patience_deadline(job) : slice_deadline_;
         if (timed && expired(deadline)) share = job.phase == Slice::Read && !job.started ? 1 : 0;
         if (!share) return true;
         const auto before = share;
         const auto start = wall_us();
         try {
-            advance_private(job, share, deadline);
+            advance_private(job, share, deadline, room_end_ && !wanted && frame_ - job.born <= kPatience);
         } catch (const std::exception& e) {
             if (job.phase == Slice::Read) {
                 // Read again from the card when its turn comes.
@@ -1195,7 +1226,8 @@ void Streaming::prepare_ahead() {
     // else, or a long build leaves the card idle.
     if (timed)
         for (size_t at = 0; at < ahead_.size(); ++at)
-            if (ahead_[at]->phase == Slice::Read && ahead_[at]->started && !work(at, true)) return;
+            if (ahead_[at]->phase == Slice::Read && ahead_[at]->started &&
+                !work(at, !room_end_ || place(ahead_[at])->wanted)) return;
     size_t held = slice_ ? slice_->resident : 0;
     bool reading = slice_ && slice_->phase == Slice::Read;
     for (const auto& job : ahead_) {
@@ -1210,12 +1242,16 @@ void Streaming::prepare_ahead() {
             auto job = std::make_unique<Slice>();
             job->index = next.index;
             job->paced = next.paced;
+            job->born = frame_;
             job->revision = lk_.binding_revision();
             job->prediction = true;
             job->level = lk_.find_class("Engine.Level");
             package_diagnostics_.push_back(format("stream ahead f%d %s begin", frame_,
                 levels[next.index].package.c_str()));
-            for (auto& hint : hints_) if (hint.target == next.index) hint.attempted = true;
+            for (auto& hint : hints_) if (hint.target == next.index) {
+                hint.attempted = true;
+                if (hint.since >= 0) job->born = hint.since;
+            }
             ahead_.insert(ahead_.begin() + std::ptrdiff_t(at), std::move(job));
             reading = true;
         }
@@ -1496,7 +1532,7 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     visits_.consume();
 }
 
-void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) {
+void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, bool patient) {
     const auto& name = state_.levels()[job.index].package;
     const auto start = wall_us();
     const auto step = job.phase;
@@ -1605,7 +1641,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
             const auto phase = job.phase;
             if (deadline && !until_check) {
                 if (units != allowance && expired(deadline)) break;
-                until_check = phase == Slice::Instantiate ? 8 : 32;
+                until_check = phase != Slice::Instantiate ? 32 : room_end_ ? 1 : 8;
             }
             if (deadline) --until_check;
             if (phase == Slice::Meshes) {
@@ -1643,8 +1679,12 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
                     job.inst->predicting = job.prediction;
                 } else if (phase == Slice::Gather) {
                     if (!job.pre.level || job.stats.tags_failed) throw std::runtime_error("invalid level " + name);
+                    // One long step. Its time for the level before says whether this tick has room.
+                    const auto begin = clock();
+                    if (patient && begin + uint64_t(navigation_us_ * double(count)) > deadline) break;
                     job.pre.objects = exports;
                     job.pre.navigation = compile_navigation(pkg);
+                    if (count) navigation_us_ = double(clock() - begin) / double(count);
                 }
                 job.next();
                 continue;
@@ -2421,6 +2461,10 @@ void Streaming::tick(int frame) {
     if (aborted_) throw std::runtime_error("story streaming aborted; restart required");
     if (updating_) return;
     ScopedFlag update(updating_);
+    struct Finish {
+        uint64_t& at;
+        ~Finish() { at = activation_clock(); }
+    } finish{finished_at_};
     try {
         update_streaming(frame);
     } catch (...) {
@@ -2649,7 +2693,10 @@ void Streaming::update_streaming(int frame) {
         }), actions.end());
     const bool slicing = sliced() && frame > 0 && !draining_ && !checkpoint_boot_;
     if (slicing) {
-        slice_deadline_ = wanted_deadline_ = slice_us_ ? clock() + slice_us_ : 0;
+        open_slice(held, slice_ || std::any_of(actions.begin(), actions.end(), [](const auto& a) {
+            return a.kind == StreamingState::ActionKind::kLoad;
+        }));
+        wanted_deadline_ = slice_deadline_;
         player_held_ = held_slice_us_ > slice_us_ && slice_us_ && film_holds_player();
         if (player_held_) wanted_deadline_ += held_slice_us_ - slice_us_;
         update_slice(actions, held);

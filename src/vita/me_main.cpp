@@ -74,7 +74,7 @@ struct Experiments {
     bool edge_evade;
     bool scene_blocks;
     bool gc_full, gc_check;
-    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, audio_low, full_meshes, cores;
+    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, stream_fixed, audio_low, full_meshes, cores;
     bool arm_333;
     int pmu;
 } experiments{};
@@ -546,6 +546,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
     options.serial_list = experiments.serial_list;
+    options.stream_fixed = experiments.stream_fixed;
     options.loading_frame = &loading;
     options.me_replay = replay;
 #ifdef ME_AUTO_PLAYER
@@ -752,6 +753,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
     options.serial_list = experiments.serial_list;
+    options.stream_fixed = experiments.stream_fixed;
     options.loading_frame = &loading;
     options.me_replay = replay;
     options.frame_probe = &frame_probe;
@@ -975,6 +977,8 @@ int main() {
         std::fprintf(file, "ME unload_slow=%d\n", amr::unload_slow);
         amr::parse_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/parse_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME parse_slow=%d\n", amr::parse_slow);
+        experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_fixed_budget.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME stream_fixed_budget=%d\n", experiments.stream_fixed);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;
         amr::teleport_full = experiments.teleport_full;
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;

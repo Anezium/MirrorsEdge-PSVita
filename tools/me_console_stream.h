@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -25,6 +26,10 @@ class ConsoleStream {
     std::map<int, Left> free_;
     std::string checkpoint_;
     int since_ = 0;
+    static constexpr int kGroup = 25;            // STEP of the figures
+    static constexpr float kUncounted = 3000.f;  // microseconds
+    // The rule before the room of the running tick was known.
+    const bool fixed_ = std::getenv("ME_STREAM_FIXED") != nullptr;
 
 public:
     explicit ConsoleStream(const char* path) {
@@ -57,18 +62,32 @@ public:
             checkpoint_ = story.active_checkpoint();
             since_ = frame;
         }
-        unsigned free = 18000;
+        Left left{18000, 0.f};
+        int place = frame;
         const auto mark = marks_.find(checkpoint_);
         if (!story.awaits_levels() && mark != marks_.end()) {
             int tick = mark->second + frame - since_;
             for (const auto& other : marks_)  // stay before the next checkpoint
                 if (other.second > mark->second) tick = std::min(tick, other.second - 1);
             const auto after = free_.upper_bound(tick);
-            free = (after == free_.begin() ? after : std::prev(after))->second.us;
+            left = (after == free_.begin() ? after : std::prev(after))->second;
+            place = tick;
+        }
+        if (!fixed_) {
+            // The table holds means, floors included. Give the share of the slow
+            // ticks no room at all, and the others what is left of the mean after
+            // the snapshot, which the table does not count.
+            const int slow = int(std::ceil(left.late * float(kGroup)));
+            float room = float(left.us);
+            if (slow < kGroup) room = (room - 1000.f * left.late) / (1.f - left.late) - kUncounted;
+            const bool full = left.us >= 18000;
+            const bool none = !full && place % kGroup < slow;
+            stream.set_tick_end(uint64_t(model_->now_us + (full ? 18000 : none ? 0.f : std::max(0.f, room))));
+            return;
         }
         // The frame's own rule, fed with the time that the console had left.
         vita::ArrivalBudget budget;
-        budget.sample(30333 - std::min(30333u, free), 0);
+        budget.sample(30333 - std::min(30333u, left.us), 0);
         stream.set_slice_time(budget.target_us);
     }
 };

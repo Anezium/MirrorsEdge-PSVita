@@ -458,7 +458,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Room, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode, int binding_steps = 0) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -544,6 +544,49 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         CHECK(stream.level_visible(first) && stream.level_loaded(first));
         CHECK_EQ(steps, binding_steps);
         CHECK_EQ(finishes, 1);
+        return;
+    }
+    if (mode == BatchCase::Room) {
+        // Time in the model moves with the work alone, so its clock says what a tick did.
+        auto model = std::make_shared<StreamModel>();
+        for (const char* step : {"read_names", "shells", "outers", "paths", "imports", "classes", "fields",
+                                 "layout", "gather"}) model->record_us[step] = 2;
+        model->record_us["instantiate"] = 57;
+        model->reader[first] = {};
+        stream.simulate(model);
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(8192);
+        stream.set_display_gate(gate);
+        stream.set_package_files({{first, (fs::path(plain) / (first + ".upk")).string()}});
+        CHECK(stream.prepare_after(resident, first));
+        int frame = 0;
+        // The rule before this one gave 1 ms to a tick that had none.
+        const bool fixed = std::getenv("ME_STREAM_FIXED") != nullptr;
+        auto tick = [&](unsigned room, bool held = false) {
+            const auto before = model->now_us;
+            if (fixed) stream.set_slice_time(std::max(room, 1000u));
+            else stream.set_tick_end(uint64_t(before) + room);
+            stream.tick(held ? frame : ++frame);
+            return model->now_us - before;
+        };
+        double spent = 0;
+        for (int i = 0; i < 200; ++i) spent += tick(0);
+        CHECK(stream.preparing());
+        CHECK_EQ(spent, 0.);
+        CHECK_EQ(tick(900), 0.);
+        const auto roomy = tick(3000);
+        CHECK(roomy > 2900 && roomy < 3100);
+        while (frame <= 1200) CHECK_EQ(tick(0), 0.);
+        const auto late = tick(0);
+        CHECK(late > 900 && late < 1100);
+        // A level that the game asked for goes on in every tick. A world that waits gives all it has.
+        CHECK(stream.request(first, true));
+        const auto asked = tick(0);
+        CHECK(asked > 900 && asked < 1100);
+        const auto held = tick(0, true);
+        CHECK(held > 10000 && held < 18200);
+        CHECK(stream.release_request(first));
+        tick(0);
         return;
     }
     if (mode == BatchCase::Ahead || mode == BatchCase::Held || mode == BatchCase::HeldCold) {
@@ -1668,6 +1711,7 @@ TEST(me_campaign_exchange_bad_image) { exchange(Exchange::BadImage, 60); }
 TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingCollision, 30); }
 TEST(me_campaign_slice_keeps_binding_private) { batch_case(BatchCase::Slice, 4); }
 TEST(me_campaign_slice_keeps_startup_eligible_after_long_bind) { batch_case(BatchCase::Slice, 12); }
+TEST(me_campaign_preparation_waits_for_a_tick_with_room) { batch_case(BatchCase::Room); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
 TEST(me_campaign_prepared_code_gets_its_final_slots) {
     batch_case(BatchCase::CodeCold);
