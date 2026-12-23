@@ -14,7 +14,7 @@ script Trace cost 222,000 instructions. On one Flight run 780 bodies near a foot
 ## Cause
 The [reach of a body](perf-skeletal-line-reach.md) is measured from the actor. For a pose that waits it adds the longest root movement of
 every active clip, so it was 950 to 4,900 units, and 390 for a sampled pose. A guard's bodies stay within
-about 150 units of his hips. 545 of the 780 had their whole pose built to learn that. The test then
+131 units of his hips. 545 of the 780 had their whole pose built to learn that. The test then
 looked up the bone of each body by comparing names.
 
 ## Change
@@ -37,7 +37,8 @@ rejected and 1,358 tested on seeds 1 to 3, 0 differences. ME_CHECK_POSE_CHAIN: 6
 quarter of the size, for the hips ball or for the ball of one body, stops the run at the first wrong skip.
 
 ## Gain
-Host, seed 1, millions of instructions per Office tick. Collision p95 2.326 to 2.195, mean 1.256 to 1.197. Tick p95 6.724 to 6.531.
+Host, mean of seeds 1 to 3, millions of instructions per Office tick. Collision median 1.142 to 1.117, p95 2.352 to 2.192, mean
+1.257 to 1.204. Tick p95 6.782 to 6.590, mean 5.773 to 5.727. The new ball reaches 131 units for a sampled pose and 133 to 309, median 189, for one that waits.
 The actor part of a script Trace falls from 222,000 to 149,000 instructions. Memory: 12 bytes per body and one byte per bone for each
 asset, and 20 bytes per animated mesh.
 
