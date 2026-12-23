@@ -39,7 +39,8 @@ wait 0.3
 use 0.3
 wait 2
 check Office 30
-wait 7
+until door 60
+wait 1.067
 run 6010 5700 12381 65 5
 run 5698 5690 12381 80 6
 check Office_AfterCS 150
@@ -65,7 +66,7 @@ run 6690 1250 12813 100 5
 run 4350 1240 12813 95 8
 run 4340 1925 12813 75 4
 run 4130 1949 12813 75 4
-climb 4097 2100 12996 100 4
+climb 4097 2100 13060 100 4
 event hang 2
 wait 1
 climb 4097 2300 13184 250 5
