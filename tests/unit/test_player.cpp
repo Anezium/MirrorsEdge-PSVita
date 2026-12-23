@@ -49,7 +49,7 @@ TEST(bound_reads_follow_class_and_level_unload) {
     w.set_float(runner, "GroundSpeed", 63.f);
     CHECK_EQ(first->speed(w, runner), 63.f);
     CHECK(bound::bind<Reads>(w, runner, false) == first);
-    std::unordered_set<Object*> removed(exports.begin(), exports.end());
+    ObjectSet removed(exports.begin(), exports.end());
     w.remove_level(removed);
     CHECK(lk.unload_package("Room", removed));
     auto next = bound::bind<Reads>(w, runner, false);
