@@ -3321,6 +3321,7 @@ struct LedgeStage {
     Vec3 place() { return w.get_vec(pawn, "Location"); }
     int state() { return int(w.get_byte(pawn, "MovementState")); }
     void tick(int count, uint32_t buttons = 0, uint8_t lx = 128, uint8_t ly = 128) {
+        w.set_bool(pc, "bGodMode", true);  // the policemen of the checkpoint shoot well
         for (int i = 0; i < count; ++i) {
             PadSample pad{};
             pad.dt = 1.f / 30;
@@ -6702,7 +6703,11 @@ void interrupt_preparation(bool death, bool ready) {
         const std::string trigger = "Escape_R1-St1_Spt", target = code ? "Escape_St1_Spt" : "Escape_St1_Art";
         const std::vector<std::string> leaving{"Escape_R1_Spt", "Escape_R1_LW"};
         const auto wait = [&](auto done) {
-            for (int i = 0; i < 4000 && !done(); ++i) lift.ticks(1);
+            for (int i = 0; i < 4000 && !done(); ++i) {
+                // A policeman who kills the player starts the preparation again.
+                lift.w.set_bool(lift.pc, "bGodMode", true);
+                lift.ticks(1);
+            }
             CHECK(done());
         };
         const auto absent = [&] {
