@@ -182,16 +182,30 @@ def load(config, override=""):
     return out, files, text, receipt, app
 
 
+# Which zone folder gives a package that several of them hold: Sp01VitaSession::prepare_chapter_content decides on
+# the console, and this is its text. A test compares the two, so the loader cannot change its order alone.
+LOADER_ORDER = ("std::vector<size_t> order; for (size_t i = 0; i < chapter_->zones.size(); ++i) order.push_back(i); "
+                "if (chapter_->id == \"SP01b\") std::rotate(order.begin() + 1, order.begin() + 2, order.end());")
+
+
+def loader_order(name):
+    """Sort key: the zones of a chapter as the loader asks them, by number, with E1 last in SP01b."""
+    zone = re.match(r"([^/]+)/E([0-9]+)/", name)
+    if not zone:
+        return name, 0, 0, name
+    return zone[1], zone[1] == "sp01b" and zone[2] == "1", int(zone[2]), name
+
+
 def shipped(files, config):
     """Data files only. The executable and VPK contents go to the app folder separately."""
     seen, names = {}, []
-    for name in sorted(files):
+    for name in sorted(files, key=loader_order):
         if name == EBOOT or name.lower().endswith(".vpk"):
             continue
         if name.endswith(tuple(config.get("host_only", []))):
             continue
         if any(fnmatch.fnmatch(name, p) for p in config.get("once", [])):
-            first = seen.setdefault(name.rpartition("/")[2], name)
+            first = seen.setdefault((name.partition("/")[0], name.rpartition("/")[2]), name)
             if files[first] != files[name]:
                 raise Refused(f"{first} and {name} should be the same file")
             if first != name:

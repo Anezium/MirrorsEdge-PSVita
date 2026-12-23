@@ -703,6 +703,23 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with self.assertRaises(release.Refused):
             install.shipped(files, self.config)
 
+    def test_a_shared_package_is_sent_where_the_loader_reads_it(self):
+        self.config["once"] = ["sp0*/E*.upk"]
+        shipped = lambda *names: set(install.shipped(dict.fromkeys(names, "1"), self.config))
+        # E9 comes before E10 for the loader, and after it as text.
+        self.assertEqual(shipped("sp02/E10/plain/a.upk", "sp02/E9/plain/a.upk"), {"sp02/E9/plain/a.upk"})
+        # Flight reads its other route, E1, last.
+        self.assertEqual(shipped("sp01b/E1/plain/a.upk", "sp01b/E2/plain/a.upk", "sp01b/E8/plain/a.upk"), {"sp01b/E2/plain/a.upk"})
+        self.assertEqual(shipped("sp01b/E0/plain/a.upk", "sp01b/E1/plain/a.upk"), {"sp01b/E0/plain/a.upk"})
+        # A chapter never reads the folders of another one.
+        self.assertEqual(shipped("sp01b/E2/plain/a.upk", "sp02/E1/plain/a.upk"), {"sp01b/E2/plain/a.upk", "sp02/E1/plain/a.upk"})
+
+    def test_the_loader_still_has_the_order_that_the_installer_knows(self):
+        text = (Path(__file__).resolve().parents[2] / "src/vita/me_sp01_vita.cpp").read_text(encoding="utf-8")
+        body = text[text.index("void Sp01VitaSession::prepare_chapter_content()"):]
+        body = body[body.index("std::vector<size_t> order;"):body.index("std::vector<std::string> staged")]
+        self.assertEqual(" ".join(body.split()), install.LOADER_ORDER)
+
     def test_uncommitted_edits_are_not_built(self):
         (self.root / "repo/source.txt").write_text("edited")
         self.release()

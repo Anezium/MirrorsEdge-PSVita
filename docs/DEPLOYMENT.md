@@ -55,7 +55,7 @@ The configuration is a JSON file outside the repository, since it names private 
 | `host`, `port`, `data`, `app` | console address and folders |
 | `protect` | folders under `data` that must not change, such as `save` |
 | `accepted` | folder of the accepted releases and their logs |
-| `host_only`, `once` | endings that stay on the host; patterns sent once when zones share a file |
+| `host_only`, `once` | endings that stay on the host; patterns sent once when zones of a chapter share a file, from the zone whose copy the loader reads |
 | `chapters` | the chapter folders that this release holds, such as `["sp01b", "sp02"]`; only these are cleaned |
 | `remove_chapters` | chapter folders to take off the console: their recognized files go, and `plan` prints each one |
 | `guard` | command that must succeed before anything is written to the console |
