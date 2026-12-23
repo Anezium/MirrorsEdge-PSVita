@@ -36,11 +36,12 @@
 #include "ue_math.h"
 #include "world.h"
 #include "detmath.h"
+#include "host_checks.h"
 
 namespace amr {
 bool base_list_slow = std::getenv("ME_BASE_LIST_SLOW") != nullptr;
 namespace {
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // ME_CHECK_BASE_LIST=1: each reader also builds the index from all the actors and compares, order included.
 struct BaseCheck {
     const bool on = std::getenv("ME_CHECK_BASE_LIST") != nullptr;
@@ -437,7 +438,7 @@ void Matinee::move_base_children() {
         auto& list = base_children_[base];
         list.insert(std::partition_point(list.begin(), list.end(), [&](const Object* o) { return place(o) < at; }), actor);
     }
-#ifndef __vita__
+#if ME_HOST_CHECKS
     base_check.moves += base_moves_.size();
 #endif
     base_moves_.clear();
@@ -455,7 +456,7 @@ void Matinee::ensure_base_cache() {
     if (base_cache_valid_ && base_cache_rev_ == rev) {
         if (constant) {
             if (!base_moves_.empty()) move_base_children();
-#ifndef __vita__
+#if ME_HOST_CHECKS
             if (base_check.on) {
                 auto followed = std::move(base_children_);
                 rebuild_base_children();
@@ -469,7 +470,7 @@ void Matinee::ensure_base_cache() {
         if (frame > 0 && base_cache_frame_ == frame && base_cache_vm_ops_ == vm_ops) return;
     }
     rebuild_base_children();
-#ifndef __vita__
+#if ME_HOST_CHECKS
     ++base_check.rebuilds;
 #endif
     base_moves_.clear();

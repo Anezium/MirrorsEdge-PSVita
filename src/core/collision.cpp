@@ -53,6 +53,7 @@
 #include "test_switch.h"
 #include "ue_math.h"
 #include "detmath.h"
+#include "host_checks.h"
 
 namespace amr {
 #ifdef __vita__
@@ -1116,9 +1117,7 @@ struct CollisionGeometry::MoverRow {
                  ((word & rest->mask) ^ rest->saved_flags));
     }
 };
-#if defined(__vita__)
 static_assert(sizeof(alc3::Box) == 24);
-#endif
 
 // Stationary pawns repeat identical probes on a small set of placements.
 // Cache only the immutable mesh traversal, after all live group filters.
@@ -2386,7 +2385,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
     const auto* actor_data = owner ? owner->props : nullptr;
     const auto* local_data = mover.component->props;
     const bool fast = mover.unmoved();
-#ifndef __vita__
+#if ME_HOST_CHECKS
     static const bool check = std::getenv("ME_CHECK_POSE") != nullptr;
     if (fast && !check) return mover.placed;
 #else
@@ -2426,7 +2425,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
              (same(c, mover.translation, old.translation) &&
               same(c, mover.component_rotation, old.component_rotation) &&
               same(c, mover.uniform_scale, old.uniform_scale) && absolute_flags() == old.absolute));
-#ifndef __vita__
+#if ME_HOST_CHECKS
         if (check && !pose_slow && mover.blocks.ready) {
             struct Audit {
                 unsigned long long probes = 0, hits = 0, differences = 0;
@@ -2883,7 +2882,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             ~Guard() { busy = old; }
         } guard{window.busy, window.busy};
         window.busy = true;
-#ifndef __vita__
+#if ME_HOST_CHECKS
         static const bool check = std::getenv("ME_CHECK_MOVERS") != nullptr;
         if (check && same_batch) {
             struct Audit {
@@ -2928,7 +2927,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             return bounded && ((b.hi.x < lo.x) | (b.lo.x > hi.x) | (b.hi.y < lo.y) | (b.lo.y > hi.y) |
                                (b.hi.z < lo.z) | (b.lo.z > hi.z));
         };
-#ifndef __vita__
+#if ME_HOST_CHECKS
         static const bool check_pose = std::getenv("ME_CHECK_POSE") != nullptr;
 #else
         constexpr bool check_pose = false;
