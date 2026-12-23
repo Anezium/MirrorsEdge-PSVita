@@ -200,7 +200,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 
-## File formats (`format`, 10)
+## File formats (`format`, 11)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -212,6 +212,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [What every cooked file must say about its origin](format-cooked-file-identity.md) | engine | host-proven | A cooked file from yesterday's code or from another copy of the game loads without error and gives a wrong game. |
 | [Where the light maps of BSP surfaces are stored](format-bsp-light-maps.md) | engine | host-proven | Floors and walls made of BSP were white, because their surface record contains no light map. |
 | [Chapters read from a generated table](format-chapter-table.md) | engine-in-game-file | host-proven | Each chapter was written by hand in C++: about 100 lines of level, zone, checkpoint and unload names read from the packages. |
+| [Name every part of the game tick in MEFP version 4](format-frame-probe-v4.md) | engine-in-game-file | host-proven | In the Office fight the console spent up to 5 ms of a tick in "world without a phase". |
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 
