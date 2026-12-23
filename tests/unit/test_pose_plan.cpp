@@ -1,6 +1,7 @@
 // The plan of a pose gives the same bytes for a few bones as for all of them.
 #include <cstring>
 
+#include "core/animtree.h"
 #include "core/pose_plan.h"
 #include "test.h"
 
