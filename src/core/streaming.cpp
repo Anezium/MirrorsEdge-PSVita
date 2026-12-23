@@ -1107,6 +1107,11 @@ void Streaming::restart_slice(const char* reason) {
         unsigned units = UINT32_MAX;
         advance_private(*slice_, units, 0);
         slice_->prepared_records += UINT32_MAX - units;
+        // No tick runs in this loop, so another preparation would never end its mesh read.
+        if (slice_->phase == Slice::Meshes && !slice_->started)
+            for (size_t at = ahead_.size(); at-- > 0;)
+                if (ahead_[at]->started && ahead_[at]->phase == Slice::Meshes)
+                    discard_preparation(at, "the reader is needed");
     }
 }
 
