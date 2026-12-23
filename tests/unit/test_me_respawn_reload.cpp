@@ -1,0 +1,435 @@
+// The reload of the script levels after a death, with and without its shortcuts
+// (Linker::HoldNatives, TemplateCopy). Both must leave the same game: every
+// object with every value, every animation kept for later, and every tick after.
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "core/linker.h"
+#include "core/me_sp01.h"
+#include "core/movement.h"
+#include "core/names.h"
+#include "core/natives_engine.h"
+#include "core/package.h"
+#include "core/props.h"
+#include "core/scene_binding.h"
+#include "core/vm.h"
+#include "core/world.h"
+#include "test.h"
+#include "vita/me_sp01_vita.h"
+#include "vita/scene_file.h"
+
+using namespace amr;
+using namespace amr::vita;
+
+namespace {
+
+struct Hash {
+    uint64_t h = 1469598103934665603ull;
+    void mix(uint64_t v) {
+        h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 29;
+    }
+    void bytes(const void* p, size_t n) {
+        const auto* b = static_cast<const uint8_t*>(p);
+        for (size_t i = 0; i < n; ++i) mix(b[i]);
+        mix(n);
+    }
+    void name(Name n) {
+        const std::string& text = names().text(n.index);
+        bytes(text.data(), text.size());
+        mix(uint32_t(n.number));
+    }
+};
+
+// One row per object, in the order in which the walk meets them. A reference is
+// the number of its target in that order, so two worlds give the same rows only
+// when their objects are linked in the same way.
+struct Walk {
+    World& w;
+    std::unordered_map<const Object*, size_t> number;
+    std::vector<Object*> queue;
+    uint64_t values = 0;
+
+    size_t ref(Object* o) {
+        if (!o) return 0;
+        const auto [it, added] = number.try_emplace(o, queue.size() + 1);
+        if (added) queue.push_back(o);
+        return it->second;
+    }
+    void value(Hash& h, const Property* p, const uint8_t* v) {
+        ++values;
+        switch (p->pk) {
+        case PropKind::Byte: h.mix(*v); break;
+        case PropKind::Int:
+        case PropKind::Float: {
+            uint32_t x;
+            std::memcpy(&x, v, 4);
+            h.mix(x);
+            break;
+        }
+        case PropKind::Bool: {
+            uint32_t x;
+            std::memcpy(&x, v, 4);
+            h.mix((x & (p->bool_mask ? p->bool_mask : 1u)) != 0);
+            break;
+        }
+        case PropKind::Name: {
+            Name n;
+            std::memcpy(&n, v, sizeof n);
+            h.name(n);
+            break;
+        }
+        case PropKind::Object:
+        case PropKind::Class:
+        case PropKind::Component:
+        case PropKind::Interface: {
+            Object* o;
+            std::memcpy(&o, v, sizeof o);
+            h.mix(ref(o));
+            break;
+        }
+        case PropKind::Delegate: {
+            ScriptDelegate d;
+            std::memcpy(&d, v, sizeof d);
+            h.mix(ref(d.object));
+            h.name(d.function);
+            break;
+        }
+        case PropKind::Str: {
+            ScriptArray a;
+            std::memcpy(&a, v, sizeof a);
+            h.bytes(a.data, size_t(std::max(a.num, 0)));
+            break;
+        }
+        case PropKind::Array: {
+            ScriptArray a;
+            std::memcpy(&a, v, sizeof a);
+            h.mix(uint32_t(a.num));
+            const auto* inner = prop_inner(p);
+            const int stride = inner ? prop_element_stride(inner) : 0;
+            if (stride <= 0) break;
+            for (int i = 0; i < a.num; ++i) value(h, inner, static_cast<const uint8_t*>(a.data) + i * stride);
+            break;
+        }
+        case PropKind::Struct:
+            if (auto* s = prop_struct_type(p)) all(h, s, v);
+            break;
+        default: break;
+        }
+    }
+    void all(Hash& h, const Struct* s, const uint8_t* base) {
+        for (const auto* p : s->all_props) {
+            if (!p || p->offset < 0) continue;
+            if (p->header != HeaderProperty::Unlinked && p->header != HeaderProperty::None) continue;
+            const int stride = prop_element_stride(p);
+            for (int i = 0; i < p->array_dim; ++i) value(h, p, base + p->offset + i * stride);
+        }
+    }
+    uint64_t object(Object* o) {
+        Hash h;
+        h.mix(uint64_t(o->kind));
+        h.name(o->name);
+        h.mix(ref(o->outer));
+        h.mix(ref(o->cls));
+        h.mix(ref(o->archetype));
+        if (o->package) h.bytes(o->package->name().data(), o->package->name().size());
+        h.mix(uint32_t(o->export_index));
+        h.mix(o->id);
+        h.mix(o->flags);
+        h.mix(o->props ? uint32_t(o->props_size) : 0);
+        if (o->props && o->cls && !o->is_field()) all(h, o->cls, o->props);
+        if (const auto* s = w.script_state(o)) {
+            h.mix(ref(s->state));
+            h.mix(ref(s->node));
+            h.mix(uint32_t(s->code_offset));
+            h.mix(uint32_t(s->latent_id));
+            h.mix(s->enabled_lifecycle_probes);
+            h.mix(s->disabled_lifecycle_probes);
+            for (auto* held : s->latent_objects) h.mix(ref(held));
+        }
+        return h.h;
+    }
+};
+
+struct Row {
+    std::string what;
+    uint64_t hash;
+    bool operator==(const Row& o) const { return hash == o.hash && what == o.what; }
+};
+using Rows = std::vector<Row>;
+
+// The whole world: the objects of the linker, those of the script and what they
+// reach, then the native bytes that each package keeps for later.
+Rows whole_world(World& w) {
+    Walk walk{w, {}, {}};
+    for (auto* o : w.linker().objects()) walk.ref(o);
+    w.vm().visit_created([&](const Object& o) { walk.ref(const_cast<Object*>(&o)); });
+    for (auto* a : w.actors()) walk.ref(a);
+    Rows rows;
+    for (size_t i = 0; i < walk.queue.size(); ++i) rows.push_back({walk.queue[i]->path(), walk.object(walk.queue[i])});
+    const size_t objects = rows.size();
+    size_t kept = 0;
+    for (const auto& p : w.linker().packages()) {
+        for (size_t i = 0; i < p->exports().size(); ++i)
+            if (const auto bytes = p->retained_native_export_bytes(i)) {
+                rows.push_back({"kept " + p->name() + " " + std::to_string(i), bytes});
+                ++kept;
+            }
+        rows.push_back({"kept in all " + p->name(), p->memory().retained_native});
+    }
+    std::printf("    %zu objects, %llu values, %zu kept assets\n", objects, (unsigned long long)walk.values, kept);
+    return rows;
+}
+
+// The actors and all that they reach, without paths: cheap enough for each tick.
+Row actors_now(World& w, int tick) {
+    Walk walk{w, {}, {}};
+    for (auto* a : w.actors()) walk.ref(a);
+    Hash h;
+    for (size_t i = 0; i < walk.queue.size(); ++i) h.mix(walk.object(walk.queue[i]));
+    return {"tick " + std::to_string(tick), h.h};
+}
+
+size_t differences(const Rows& a, const Rows& b, const std::string& when) {
+    size_t count = a.size() > b.size() ? a.size() - b.size() : b.size() - a.size();
+    for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+        if (a[i] == b[i]) continue;
+        if (++count <= 12)
+            std::printf("    %s: %s %016llx, was %s %016llx\n", when.c_str(), b[i].what.c_str(),
+                        (unsigned long long)b[i].hash, a[i].what.c_str(), (unsigned long long)a[i].hash);
+    }
+    return count;
+}
+
+// One Flight session from a checkpoint, and what it was at each respawn.
+struct Play {
+    Sp01VitaSession session;
+    std::vector<Rows> worlds;  // two for each respawn: at once, then 30 ticks later
+    Rows ticks;
+    std::vector<uint64_t> card;  // bytes read in the tick of each respawn
+    int now = 0;
+
+    Play(const char* point, bool as_before) {
+        natives_reread = restore_slow = as_before;
+        core_natives_seed(20081111);
+        Sp01VitaOptions opt;
+        opt.chapter = "SP01b";
+        opt.language = "FRA";
+        opt.root = std::getenv("ME_SP01_DATA");
+        opt.stage = std::getenv("ME_FLIGHT_STAGE");
+        std::string why;
+        if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+            !session.resume_checkpoint(point, why)) throw std::runtime_error(std::string(point) + ": " + why);
+        swap_zone();
+    }
+    ~Play() { natives_reread = restore_slow = false; }
+
+    World& w() { return session.story().scene.world; }
+    Object* pc() { return w().local_player()->controller(); }
+    Object* pawn() { return w().get_object(pc(), "Pawn"); }
+    void swap_zone() {
+        if (!session.pending_zone_swap()) return;
+        const int zone = session.target_zone_index();
+        std::vector<SceneBinding> bindings;
+        std::string why;
+        if (!load_scene_bindings(session.zone_scene_path(zone), &bindings, &why) ||
+            !session.commit_zone_swap(zone, SceneBindingPlan(bindings), why)) throw std::runtime_error(why);
+    }
+    void tick() {
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        if (!session.tick_pad(pad)) throw std::runtime_error("the game stopped at tick " + std::to_string(now));
+        swap_zone();
+        ++now;
+    }
+    void run(int count) { while (count-- > 0) tick(); }
+    // From the blow to the next life. Returns the ticks in between.
+    int respawn(Object* victim, const std::function<void(int)>& each = {}) {
+        for (int i = 1; i <= 600; ++i) {
+            const auto before = package_disk_bytes();
+            tick();
+            if (each) each(i);
+            if (!pawn() || pawn() == victim) continue;
+            card.push_back(package_disk_bytes() - before);
+            worlds.push_back(whole_world(w()));
+            for (int t = 0; t < 30; ++t) {
+                tick();
+                ticks.push_back(actors_now(w(), now));
+            }
+            worlds.push_back(whole_world(w()));
+            return i;
+        }
+        throw std::runtime_error("no respawn");
+    }
+    int die(const std::function<void(int)>& each = {}) {
+        auto* victim = pawn();
+        CHECK(w().event(victim, "Suicide"));
+        return respawn(victim, each);
+    }
+    // Every byte kept for later is the one of the file of its level.
+    void check_kept_bytes() {
+        size_t count = 0, bytes = 0;
+        for (const auto& p : w().linker().packages()) {
+            std::unique_ptr<Package> file;
+            for (size_t i = 0; i < p->exports().size(); ++i) {
+                if (!p->retained_native_export_bytes(i)) continue;
+                std::string why;
+                if (!file && !(file = Package::load_file(p->source_path(), Package::Mode::kStream, &why)))
+                    throw std::runtime_error(p->source_path() + ": " + why);
+                std::vector<uint8_t> kept;
+                size_t prefix = 0;
+                if (!p->read_native_export(i, kept, &why, &prefix)) throw std::runtime_error(why);
+                std::vector<uint8_t> stored(kept.size());
+                const auto& entry = file->exports().at(i);
+                CHECK_EQ(prefix + kept.size(), size_t(entry.serial_size));
+                CHECK(file->read_range(uint64_t(entry.serial_offset) + prefix, stored.data(), stored.size()));
+                CHECK(kept == stored);
+                ++count;
+                bytes += kept.size();
+            }
+        }
+        std::printf("    %zu kept assets, %zu bytes, are those of the files\n", count, bytes);
+        CHECK(count > 0);
+    }
+};
+
+int health(World& w, Object* pawn) {
+    int32_t value = 0;
+    if (auto* p = w.prop_of(pawn, "Health")) std::memcpy(&value, pawn->props + p->offset, sizeof value);
+    return value;
+}
+
+bool have_flight() {
+    if (std::getenv("ME_SP01_DATA") && std::getenv("ME_FLIGHT_STAGE")) return true;
+    amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    return false;
+}
+
+// The same play with the reload as before and as now.
+void same_life(const char* point, const std::function<void(Play&)>& play, bool saves_reads = true) {
+    if (!have_flight()) return;
+    std::vector<Rows> worlds;
+    Rows ticks;
+    std::vector<uint64_t> card;
+    {
+        Play before(point, true);
+        play(before);
+        worlds = std::move(before.worlds);
+        ticks = std::move(before.ticks);
+        card = std::move(before.card);
+    }
+    Play after(point, false);
+    play(after);
+    CHECK(!worlds.empty());
+    CHECK_EQ(after.worlds.size(), worlds.size());
+    for (size_t i = 0; i < std::min(worlds.size(), after.worlds.size()); ++i)
+        CHECK_EQ(differences(worlds[i], after.worlds[i], "world " + std::to_string(i)), size_t(0));
+    CHECK_EQ(differences(ticks, after.ticks, "actors"), size_t(0));
+    for (size_t i = 0; i < std::min(card.size(), after.card.size()); ++i) {
+        std::printf("    respawn %zu reads %llu bytes, %llu before\n", i, (unsigned long long)after.card[i],
+                    (unsigned long long)card[i]);
+        if (saves_reads) CHECK(after.card[i] < card[i]);
+    }
+    after.check_kept_bytes();
+}
+
+void two_deaths(Play& play) {
+    play.run(60);
+    std::printf("    %d ticks to the respawn\n", play.die());
+    std::printf("    %d ticks to the respawn\n", play.die());
+}
+
+}  // namespace
+
+// Two runs with the same settings give the same rows. Without this the cases
+// below could fail for another reason, or a random row could hide a fault.
+TEST(me_respawn_reload_compare_is_stable) {
+    if (!have_flight()) return;
+    std::vector<Rows> worlds[2];
+    Rows ticks[2];
+    for (int i = 0; i < 2; ++i) {
+        Play play("Office_AfterCS", true);
+        play.run(60);
+        play.die();
+        worlds[i] = std::move(play.worlds);
+        ticks[i] = std::move(play.ticks);
+    }
+    for (size_t i = 0; i < 2; ++i) CHECK_EQ(differences(worlds[0][i], worlds[1][i], "world"), size_t(0));
+    CHECK_EQ(differences(ticks[0], ticks[1], "actors"), size_t(0));
+    // The rows do see a change: the player moves between the two worlds.
+    CHECK(!(worlds[0][0] == worlds[0][1]));
+}
+
+TEST(me_respawn_reload_office) { same_life("Office_AfterCS", two_deaths); }
+TEST(me_respawn_reload_chase) { same_life("Chase_SoftLanding", two_deaths); }
+TEST(me_respawn_reload_avenue) { same_life("Avenue", two_deaths); }
+
+// Falls take another way to the respawn, and leave less time before it.
+void fall(Play& play, int wait, bool deep, const std::function<Vec3(Vec3)>& from) {
+    play.run(wait);
+    auto& w = play.w();
+    auto* pawn = play.pawn();
+    pawn_set_slide_base(w, pawn, nullptr, {0, 0, 1});
+    w.set_bool(pawn, "bJustTeleported", true);
+    w.set_vec(pawn, "Location", from(w.get_vec(pawn, "Location")));
+    w.set_vec(pawn, "Velocity", {});
+    w.set_vec(pawn, "Acceleration", {});
+    int uncontrolled = -1, dead = -1;
+    const int all = play.respawn(pawn, [&](int i) {
+        if (play.pawn() != pawn) return;
+        if (uncontrolled < 0 && w.get_byte(pawn, "MovementState") == 72) uncontrolled = i;
+        if (dead < 0 && health(w, pawn) <= 0) dead = i;
+    });
+    std::printf("    fall: uncontrolled at tick %d, dead at %d, respawn at %d: %.2f s of dying\n", uncontrolled, dead,
+                all, (all - dead) / 30.);
+    CHECK(dead > 0);
+    CHECK_EQ(uncontrolled > 0, deep);  // a deep fall is lost before it ends
+}
+
+// Off the parapet of the big jump, down to the street. The script levels of
+// this zone hold no animation, so the respawn reads as much as before.
+TEST(me_respawn_reload_after_a_fall_to_the_street) {
+    same_life("after_intro_flight", [](Play& play) {
+        fall(play, 240, true, [](Vec3) { return Vec3{9500, 2204, 10900}; });
+    }, false);
+}
+
+TEST(me_respawn_reload_after_a_fall_on_a_roof) {
+    same_life("Chase_SoftLanding", [](Play& play) {
+        fall(play, 60, false, [](Vec3 at) { return Vec3{at.x, at.y, at.z + 2500}; });
+    });
+}
+
+// She dies while the next levels arrive in slices, and they still do when the
+// script levels are taken away.
+TEST(me_respawn_reload_during_an_arrival) {
+    same_life("Chase_SolarPanels", [](Play& play) {
+        play.run(60);
+        auto& stream = *play.session.story().streaming;
+        stream.set_slice_units(1);
+        CHECK(stream.request("Escape_St1_Art", true));
+        CHECK(stream.request("Escape_St1_Bac", true));
+        play.run(3);
+        CHECK(!stream.arrivals_idle());
+        auto* victim = play.pawn();
+        bool busy = false, last = false;
+        const int all = play.die([&](int) {
+            if (play.pawn() && play.pawn() != victim) return;
+            last = !stream.arrivals_idle();
+            busy = busy || last;
+        });
+        std::printf("    %d ticks to the respawn, an arrival under way at the death %d, at the reload %d\n", all, busy,
+                    last);
+        CHECK(last);
+    });
+}

@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 132)
+## Optimisations (`perf`, 134)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -60,6 +60,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Draw frame N on another thread while the game computes frame N+1](perf-frame-pipeline.md) | engine | vita-measured | Game tick, skinning, draw submission and the wait for the GPU ran one after the other on one core. |
 | [Enter the paths of an arriving level in the ticks after it](perf-paths-after-arrival.md) | engine | host-proven | The tick that takes over a prepared level cannot be cut, and it grows with the level: 14,094 objects for `Escape_R1_Spt`. |
 | [Evaluate the AnimTree from flat tables and bound fields](perf-animtree-flat-tables.md) | engine | host-proven | The player's AnimTree has 86 sequence nodes, of which about 2.5 are active, and three components tick per frame (`docs/ME_SIM_PERF.md`). |
+| [Fill the objects of a returning level by the copy plan of their class](perf-relink-copy-plan.md) | engine | host-proven | A respawn [loads the script levels again](rule-script-level-reload.md). |
 | [Find names and fields of a literal by its address](perf-literal-names.md) | engine | vita-measured | Natives read fields by name, about 3,800 times per tick in the Office fight of Flight. |
 | [Find the references to destroyed actors in the holder list](perf-dead-actors-from-holders.md) | engine | host-proven | The [collection of destroyed actors](rule-collect-destroyed-actors.md) read every object, right after the [holder list](perf-departure-holders.md) had made the collection of a level independent of what stays. |
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
@@ -69,6 +70,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Give casts of up to 224 units wider windows of their own](perf-wide-trace-windows.md) | engine | host-proven | Hands, ledge probes and tests of a point are longer than a walking step. |
 | [Give hot property names two ways per set](perf-property-cache-ways.md) | engine | host-proven | Competing spellings evicted names before the next property lookup. |
 | [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md) | engine | vita-measured | The GPU shaded walls that are hidden behind other walls. |
+| [Hold the encoded animations of a level across its reload](perf-respawn-held-animations.md) | engine | host-proven | A respawn [loads the script levels again](rule-script-level-reload.md) behind a white screen. |
 | [Index actors by their Base for Matinee moves](perf-matinee-base-lookup.md) | engine | host-proven | When Matinee moves an actor, everything standing on it must follow. |
 | [Index the actor list by class for foreach iterators](perf-actor-class-index.md) | engine | host-proven | `foreach AllActors` and `DynamicActors` read every actor of the level to return none or two. |
 | [Inline the lookup of a class's collision bindings](perf-class-binding-inline.md) | engine | host-proven | The function that finds the bindings of a class took 2% of the Office tick. |
