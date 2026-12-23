@@ -87,7 +87,10 @@ class FlightDepartures(unittest.TestCase):
                 self.assertEqual(rows[-1]["checkpoint"], "Plaza")
                 return rows, result.stderr
 
-            baseline, _ = run(hints.splitlines()[0] + "\n")
+            # Without Escape_R1 ready the story waits for it, so the shortest list still names it.
+            lines = hints.splitlines()
+            first = lines.index("Escape_Off-R1_Slc_Lgts Escape_R1")
+            baseline, _ = run("\n".join(lines[:first + 1]) + "\n")
             rows, log = run(hints)
             self.assertEqual(rows, baseline)
             milestones = re.findall(r"^stream ahead f(\d+) Escape_R1 (\S+)", log, re.M)
