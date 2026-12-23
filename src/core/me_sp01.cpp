@@ -24,6 +24,7 @@
 #include "me_navigation.h"
 #include "me_bot_motion.h"
 #include "me_ai.h"
+#include "me_voice.h"
 #include "natives_engine.h"
 #include "particle_source.h"
 #include "props.h"
@@ -381,41 +382,6 @@ void td_ai_set_last_seen_location(Vm& vm, Frame& f, Object* self, uint8_t*) {
     w.set_bool(self, "CheckedLastSeenLocation", false);
 }
 
-// TdAIManager.GetNumberOfFriendsWithinRadius2D is a pure retail native whose
-// body is not published. Its only cooked caller (TriggerVO) passes a bot's
-// controller, the bot's location and a radius, then compares the count
-// against per-voice-over minimum-friend thresholds, so it measures how many
-// AI allies stand near the speaker. Mirror's Edge fields a single hostile
-// faction per encounter, so friends of a bot are the other live bot pawns;
-// the 2D in the name excludes the vertical axis from the radius test.
-void td_ai_friends_within_radius2d(Vm& vm, Frame& f, Object*, uint8_t* result) {
-    Object* controller = vm.get_object(f);
-    Vec3 center{};
-    vm.get_struct(f, &center, sizeof center);
-    const float radius = vm.get_float(f);
-    vm.finish(f);
-    int32_t count = 0;
-    auto& w = *vm.world;
-    auto* bot_class = vm.linker().find_class("TdGame.TdBotPawn");
-    Object* own_pawn = controller ? w.get_object(controller, "Pawn") : nullptr;
-    if (bot_class && radius > 0.f) {
-        size_t next = 0;
-        for (;;) {
-            Object* pawn = w.next_actor_of_class(bot_class, &next);
-            if (!pawn) break;
-            if (pawn == own_pawn || !w.is_live(pawn)) continue;
-            int32_t health = 0;
-            if (Property* hp = w.prop_of(pawn, "Health"))
-                std::memcpy(&health, pawn->props + hp->offset, sizeof health);
-            if (health <= 0) continue;
-            const Vec3 loc = w.get_vec(pawn, "Location");
-            const float dx = loc.x - center.x, dy = loc.y - center.y;
-            if (dx * dx + dy * dy <= radius * radius) ++count;
-        }
-    }
-    if (result) std::memcpy(result, &count, sizeof count);
-}
-
 // T#2238, 011E7E40 tests mask 0x60000. Merely having a MoveTarget
 // does not imply that the controller is walking toward a node.
 void td_ai_is_walking_to_node(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -724,7 +690,7 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAIController.IsWalkingToNode", td_ai_is_walking_to_node},
         {"TdGame.TdWeapon.LOINotify", td_weapon_loi_notify},
         {"TdGame.TdPawn.CanDropWeapon", td_pawn_can_drop_weapon},
-        {"TdGame.TdAIManager.GetNumberOfFriendsWithinRadius2D", td_ai_friends_within_radius2d},
+        {"TdGame.TdAIManager.GetNumberOfFriendsWithinRadius2D", me_voice_friends},
         {"TdGame.TdAIManager.SetLastSeenLocation", td_ai_set_last_seen_location},
         {"TdGame.AITeam.AddMember", td_ai_team_member<true>},
         {"TdGame.AITeam.RemoveMember", td_ai_team_member<false>},
