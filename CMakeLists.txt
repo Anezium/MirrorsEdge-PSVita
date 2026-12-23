@@ -120,6 +120,7 @@ set(AMR_CORE_SOURCES
   src/core/skelmesh.cpp
   src/core/anim.cpp
   src/core/animtree.cpp
+  src/core/me_body.cpp
   src/core/pose_plan.cpp
   src/core/drawn_poses.cpp
   src/core/natives_anim.cpp
@@ -217,6 +218,18 @@ if(NOT AMR_VITA)
   endif()
 endif()
 target_include_directories(amr_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+# Faults that tests put back (src/core/test_switch.h). On the console only a trial program may have them.
+if(AMR_VITA)
+  option(AMR_TEST_SWITCHES "Compile the faults that tests put back" OFF)
+else()
+  option(AMR_TEST_SWITCHES "Compile the faults that tests put back" ON)
+endif()
+if(AMR_TEST_SWITCHES)
+  target_compile_definitions(amr_core PUBLIC AMR_TEST_SWITCHES)
+endif()
+if(NOT AMR_VITA)
+  target_compile_definitions(amr_core PUBLIC AMR_WORK_COUNTS)  # src/core/work_counts.h
+endif()
 if(NOT MSVC)
   target_compile_options(amr_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
   if(AMR_DET_BASELINE)
@@ -320,6 +333,10 @@ if(AMR_VITA)
     -Wl,-u,pthread_cond_broadcast
   )
   target_link_libraries(${vita_app} pthread)
+  if(NOT ME_TRIAL)
+    add_custom_command(TARGET ${vita_app} POST_BUILD COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+      -DPROGRAM=$<TARGET_FILE:${vita_app}> -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/refuse_test_switches.cmake VERBATIM)
+  endif()
   # vita-elf-create appends its SCE data (module info, exports, relocations)
   # to the end of segment 0 and fails if it runs into segment 1. The default
   # script leaves only the gap to the next 64 KiB boundary, which can shrink
@@ -544,11 +561,12 @@ else()
     tests/unit/test_level_stream_gate.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
-    tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_pose_plan.cpp
+    tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_pose_plan.cpp tests/unit/test_me_pose_pc.cpp
     tests/unit/test_actor_collision.cpp
     tests/unit/test_gxm_swizzle.cpp
     tests/unit/test_audio.cpp
     tests/unit/test_me_audio.cpp
+    tests/unit/test_me_body.cpp
     tests/unit/test_me_captions.cpp
     tests/unit/test_audio_runtime.cpp
     tests/unit/test_audio_prefetch.cpp
@@ -844,7 +862,7 @@ else()
   add_test(NAME me_captions COMMAND test_me_captions)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_transfer.cpp)
   add_test(NAME test_me_transfer COMMAND amr_unit_tests me_transfer_)
-  add_executable(me_auto_player tools/me_auto_player.cpp tools/me_route_limit.cpp tools/me_route_cost.cpp tools/me_cache_model.cpp src/vita/me_audio_bridge.cpp
+  add_executable(me_auto_player tools/me_auto_player.cpp tools/me_route_limit.cpp tools/me_route_cost.cpp tools/me_cache_model.cpp tools/me_route_work.cpp src/vita/me_audio_bridge.cpp
     src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
     src/vita/camera.cpp src/vita/npc_cull.cpp)
@@ -987,7 +1005,7 @@ else()
   add_executable(me_path_view tools/me_path_view.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/camera.cpp)
   target_link_libraries(me_path_view PRIVATE amr_core)
   target_sources(amr_unit_tests PRIVATE src/vita/texture_pack.cpp tests/unit/test_me_texture_pack.cpp)
-  target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_tables.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
+  target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_tables.cpp tests/unit/test_device_record.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_helicopter.cpp tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_wire_mesh.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
     tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp

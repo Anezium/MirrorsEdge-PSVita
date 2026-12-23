@@ -103,9 +103,18 @@ def notes(sources):
     return found
 
 
+HOST_CHECKS = "src/core/host_checks.h"  # defines ME_HOST_CHECKS, 0 on the console
+
+
 def vita_conditionals(sources):
     counts = {p: len(re.findall(r"^[ \t]*#[ \t]*(?:ifdef|ifndef|if|elif)\b[^\n]*__vita__", t, re.M)) for p, t in sources.items()}
-    return {p: n for p, n in counts.items() if n}
+    return {p: n for p, n in counts.items() if n and p != HOST_CHECKS}
+
+
+def without_checks_header(sources):
+    """Files that ask for ME_HOST_CHECKS without the header that defines it: the name would count as 0 and the check would be gone."""
+    return [p for p, t in sources.items() if re.search(r"^[ \t]*#[ \t]*(?:if|elif)\b[^\n]*\bME_HOST_CHECKS\b", t, re.M)
+            and p != HOST_CHECKS and not re.search(r'^#include "(?:core/)?host_checks\.h"', t, re.M)]
 
 
 def derive(row, words):
@@ -261,7 +270,9 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
         row = rows.get("vita/" + path, (None,))[0]
         accepted = int(row["note"]) if row and row["note"].isdigit() else 0
         if count > max(before.get(path, 0), accepted):
-            v.red("vita-conditionals", path, f"{before.get(path, 0)} before, {count} now")
+            v.red("vita-conditionals", path, f"{before.get(path, 0)} before, {count} now. A check of the host goes under ME_HOST_CHECKS")
+    for path in without_checks_header(sources):
+        v.red("host-checks-header", path, "does not include host_checks.h")
 
     order = []
     for identity, (row, name, rate) in rows.items():

@@ -642,6 +642,8 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     mark("AnimSequence_128.AnimNotify_Footstep_60", "A_Character_Female_01.Body.Roll");
     mark("AnimSequence_128.AnimNotify_Footstep_65", "_02_Female_FootStepWalk");
     mark("AnimSequence_163.AnimNotify_Sound_2", "A_Character_Effects.Movement.Vault");
+    // The breath of the clips has already used the pair, any number of times.
+    w.set_bool(pawn, "bAlternateSound", false);
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_48", "Breath_Medium_Short_Out");
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_48", "Breath_Medium_Short_In");
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_49", "A_Character_Female_01.Cloth.Run");
@@ -1024,6 +1026,47 @@ TEST(me_audio_pc_stereo_buffer_gain_and_clamp) {
     }
 }
 
+TEST(me_audio_tells_only_the_voices_that_can_be_heard) {
+    std::vector<int16_t> pcm(48000, 8000);
+    std::vector<uint8_t> bytes;
+    CHECK(ima_encode(pcm.data(), pcm.size(), 1, &bytes));
+    AudioAsset wave{"Test", "Line", "ima", {}, "dialogue", 48000, 1, 48000, uint32_t(bytes.size())};
+    AudioHeardRing ring;
+    AudioMixer mixer;
+    mixer.set_heard(&ring);
+    mixer.add_asset(wave, bytes);
+    mixer.set_listener({}, 0, 0);
+    AudioPlan plan;
+    plan.pc_audio = true;
+    auto& leaf = plan.leaves.emplace_back();
+    leaf.asset_key = wave.key();
+    leaf.radius_min = 100;
+    leaf.radius_max = 700;
+    leaf.distance_model = 2;
+    const auto play = [&](Vec3 source, float volume) {
+        leaf.volume = volume;
+        const auto id = mixer.play(plan, "Line", "SFX", &source);
+        for (int i = 0; i < 3; ++i) mixer.tick(1.f / 30);
+        return id;
+    };
+    AudioHeard row{};
+    play({90, 0, 0}, 0.f);
+    CHECK(!ring.pop(row));  // the cue plays, at gain zero
+    const auto distant = play({9000, 0, 0}, 1.f);
+    CHECK(!ring.pop(row));  // too far
+    const auto id = play({90, 0, 0}, 1.f);
+    CHECK(ring.pop(row));
+    CHECK_EQ(row.instance, id);
+    CHECK(row.energy > 1000.f && row.energy < 8000.f);
+    CHECK(!ring.pop(row));  // once for each voice
+    // The far voice is heard from the moment that the player comes near.
+    mixer.set_listener({8910, 0, 0}, 0, 0);
+    for (int i = 0; i < 3; ++i) mixer.tick(1.f / 30);
+    CHECK(ring.pop(row));
+    CHECK_EQ(row.instance, distant);
+    CHECK(!ring.pop(row));
+}
+
 TEST(me_audio_contact_ring_wrap_and_backpressure) {
     AudioContactRing ring;
     AudioContact row{};
@@ -1362,6 +1405,46 @@ TEST(me_audio_prefetch_reads_a_payload_once_for_all_its_names) {
     CHECK_EQ(warm->release([](const AudioAsset& a) { return a.package == "Art"; }), 0u);
     CHECK_EQ(warm->release([](const AudioAsset&) { return false; }), size_t(size));
     CHECK_EQ(warm->reserved(), 0u);
+}
+
+TEST(me_audio_breath_takes_only_the_room_of_a_full_zone) {
+    constexpr uint32_t mb = 1024 * 1024;
+    const auto wave = [](const char* name, uint32_t bytes) {
+        return AudioAsset{"P", name, "ima", {}, "sfx", 24000, 1, bytes * 2, bytes};
+    };
+    const std::vector<AudioAsset> breath{wave("soft", 600), wave("soft", 600), wave("long", 700), wave("medium", 300)};
+    const auto names = [](const std::vector<AudioAsset>& plan) {
+        std::string s;
+        for (const auto& a : plan) s += a.object + " ";
+        return s;
+    };
+    // Room for two of the three, whatever the music weighs.
+    for (const uint32_t music : {4 * mb, 9 * mb, 14 * mb}) {
+        std::vector<AudioAsset> plan{wave("step", 1000), wave("music", music)};
+        const size_t resident = AudioPrefetch::kMaxBankWarm - 1000 - music - 1000;
+        AudioPrefetch::fill_room(plan, breath, resident);
+        CHECK(names(plan) == "step music soft medium ");
+        CHECK(AudioPrefetch::plan_bank(plan, {}, resident));
+        CHECK_EQ(plan.size(), 4u);  // the music stays
+    }
+    // Two musics that do not fit together: no breath, and the plan as before.
+    std::vector<AudioAsset> plan{wave("step", 1000), wave("music", 9 * mb), wave("chase", 10 * mb)};
+    AudioPrefetch::fill_room(plan, breath, 0);
+    CHECK(names(plan) == "step music chase ");
+    // A full zone: with the payload rule another name of a held wave costs nothing, a new wave still does.
+    const auto at = [&](const char* name, uint32_t offset) {
+        auto a = wave(name, 1000);
+        a.offset = offset;
+        return a;
+    };
+    for (const bool share : {false, true}) {
+        plan = {at("step", 5000)};
+        const size_t resident = AudioPrefetch::kMaxBankWarm - 1000;
+        AudioPrefetch::fill_room(plan, {at("new", 9000), at("twin", 5000)}, resident, share);
+        CHECK(names(plan) == (share ? "step twin " : "step "));
+        CHECK(AudioPrefetch::plan_bank(plan, {}, resident, share));
+        CHECK_EQ(plan.size(), share ? 2u : 1u);
+    }
 }
 
 TEST(me_audio_priority_reserves_music_before_small_ambient_variants) {

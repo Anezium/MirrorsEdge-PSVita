@@ -31,6 +31,7 @@
 #include "vita/me_scene_material.h"
 #include "vita/level_resident.h"
 #endif
+#include "automation/device_record.h"
 #include "vita/camera.h"
 #include "vita/gpu_timing.h"
 #include "vita/present_timing.h"
@@ -205,6 +206,8 @@ public:
     void mark_publication(int from, int to);
     bool open_levels(const std::string& path, size_t video_limit, bool phy_lights);
     bool bind_levels(const SceneData& scene, const std::vector<unsigned>& ids);
+    // Render thread, before draw_frame: what this frame leaves in the record when it is on the screen.
+    void set_device_frame(const DeviceRecord::Shown& shown) { device_frame_ = shown; }
     // What the frames since the last call lacked. Call it with no frame in flight.
     SceneMaterialAudit take_material_audit() { return std::exchange(material_audit_, {}); }
     levels::Resident* resident() { return levels_.get(); }
@@ -713,6 +716,9 @@ private:
     std::vector<SceneDraw> scene_draws_;
     SceneTables tables_;
     SceneMaterialAudit material_audit_;
+    DeviceRecord::Shown device_frame_;
+    // Effects drawn in this frame. The code that draws effects as meshes of the scene counts them here, from 0 on.
+    int effect_batches_ = 0, effect_meshes_ = -1;
     // The shaders that only some materials ask for.
     bool make_material_shaders(const SceneData& scene, LogFn log);
     std::vector<float> draw_centroid_;   // 3 floats per draw, for blending order

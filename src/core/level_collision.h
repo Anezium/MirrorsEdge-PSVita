@@ -135,6 +135,10 @@ public:
     const CollisionStats& stats() const override { return stats_; }
     bool contains(const Vec3&, float) const override;
     bool triangle_vertices(size_t index, Vec3 out[3]) const;
+    void each_hull(const Vec3& lo, const Vec3& hi, const LineTraceQuery* query,
+                   const std::function<void(const CollisionGeometry::WorldHull&)>& visit) const {
+        for (const auto& e : levels_) e.geometry->each_hull(lo, hi, query, visit);
+    }
     const CollisionGeometry* level(const std::string&) const;
     size_t size() const { return levels_.size(); }
     size_t fallbacks() const { return fallbacks_; }

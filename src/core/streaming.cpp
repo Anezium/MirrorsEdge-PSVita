@@ -1,4 +1,5 @@
 #include "arrival_timing.h"
+#include "engine_clock.h"
 #include "activation_timing.h"
 #include "activation_bundle.h"
 // Level streaming (streaming.h).
@@ -65,8 +66,7 @@ auto find_package_name(const std::vector<std::string>& list, std::string_view na
 }
 
 uint64_t wall_us() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+    return engine_clock_us();
 }
 
 std::string format(const char* fmt, ...) {

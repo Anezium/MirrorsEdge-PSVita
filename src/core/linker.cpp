@@ -12,6 +12,7 @@
 
 #include "activation_timing.h"
 #include "cache_hash.h"
+#include "host_checks.h"
 #include "instance.h"
 #include "perf.h"
 #include "props.h"
@@ -323,7 +324,7 @@ void PathIndex::absorb(PathIndex& source) {
     settle();
     ++revision_;
     arriving_ = std::make_unique<PathIndex>();
-#ifndef __vita__
+#if ME_HOST_CHECKS
     owner_ = std::this_thread::get_id();
 #endif
     auto& a = *arriving_;
@@ -364,7 +365,7 @@ bool PathIndex::settle(size_t paths) {
     return true;
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 void PathIndex::wrong_thread(const char* path) {
     throw std::logic_error(std::string("path asked by another thread while a level enters: ") + path);
 }
@@ -798,7 +799,7 @@ Class* Linker::find_class(const char* path) const {
     Class* cls = nullptr;
     // The path of a class that left stays in the index until its memory goes.
     if (named_classes_.find(path, revision, &cls) && !(cls && (cls->lifetime & kLeft))) {
-#ifndef __vita__
+#if ME_HOST_CHECKS
         static const bool check = std::getenv("ME_CHECK_NAMES") != nullptr;
         if (check && cls != find_class(std::string(path)))
             throw std::logic_error(std::string("stale class: ") + path);
@@ -1091,11 +1092,11 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
         if (r.ok() && s->script_size_disk > 0) {
             ++stats_.scripts;
             std::string err;
-#ifndef __vita__
+#if ME_HOST_CHECKS
             const uint64_t start = boot_timing.enabled ? activation_clock() : 0;
 #endif
             const bool ok = transcode_script(*p, *this, r, s->script_size_disk, s->script, &err);
-#ifndef __vita__
+#if ME_HOST_CHECKS
             if (boot_timing.enabled) boot_timing.transcode_us += activation_clock() - start;
 #endif
             if (!ok) {
@@ -2715,7 +2716,7 @@ void Linker::report_missed(const Object* owner, const char* what) {
 }
 
 void Linker::require_exact() const {
-#ifndef __vita__
+#if ME_HOST_CHECKS
     if (missed_) throw std::logic_error("ME_GC=check: " + std::to_string(missed_) + " unreported references");
 #endif
 }

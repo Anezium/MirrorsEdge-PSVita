@@ -19,11 +19,7 @@
 
 namespace amr {
 
-#ifdef __vita__
-bool sound_inline = false;
-#else
 bool sound_inline = std::getenv("ME_SOUND_INLINE") != nullptr;
-#endif
 
 namespace {
 constexpr uint32_t kBlockBytes = 260;

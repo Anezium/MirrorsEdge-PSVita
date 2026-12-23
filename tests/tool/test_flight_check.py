@@ -19,7 +19,7 @@ class FlightCheck(unittest.TestCase):
         self.assertEqual([], check(reference, points, reference, 2048))
         for field, value in dict(checkpoint="C", scripts=1, natives=1, actions=1, streaming=1,
                                  actors=99, enemies=0, doors=0, lifts=0, stalled_ms=5000,
-                                 memory_bytes=2049, deaths=1, x=300, missing_draws=1).items():
+                                 memory_bytes=2049, deaths=1, x=300, missing_draws=1, hull_sinks=1, hull_held=1).items():
             with self.subTest(field=field):
                 rows = [r.copy() for r in reference]
                 rows[1][field] = value
