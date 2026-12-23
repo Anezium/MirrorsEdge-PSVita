@@ -906,6 +906,10 @@ int main() {
         std::fprintf(file, "ME skel_ray_slow=%d\n", amr::skel_ray_slow);
         amr::skel_bots_only = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_bots_only.flag", &mode_stat) == 0;
         std::fprintf(file, "ME skel_bots_only=%d\n", amr::skel_bots_only);
+        amr::skel_bodies_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_bodies_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME skel_bodies_slow=%d\n", amr::skel_bodies_slow);
+        amr::skel_ball_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_ball_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME skel_ball_slow=%d\n", amr::skel_ball_slow);
         amr::me_mover_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;

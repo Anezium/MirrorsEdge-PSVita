@@ -295,6 +295,8 @@ struct SeqBinding {
     std::vector<int> bone_tracks;                  // flattened tracks_of_bone
     float stretch = -1.f;  // summed positive excursions beyond local bind lengths
     float root_reach = 0.f;
+    float limb_stretch = 0.f;  // the same sum over the limbs of `limb_bodies` alone
+    uint32_t limb_bodies = 0;
     float root_travel = 0.0f;  // net horizontal root motion over one loop (uu)
 };
 
@@ -1091,6 +1093,10 @@ struct AnimTreeRuntime::Impl {
     std::vector<BoneXform> first_pose;  // ME_CHECK_POSE_CHAIN: the pose at the first question of this tick
 #endif
     float bind_reach = -1.f, sampled_reach = -1.f;
+    // AnimTreeRuntime::body_ball of the present pose, in the component's space.
+    uint32_t ball_bodies = 0;
+    Vec3 ball_centre{};
+    float ball_reach = 0.f;
     bool convex_masks = true;
     Object* training_root = nullptr;
     int playback_yaw = 0;
@@ -1624,6 +1630,7 @@ void bind_ignored_transforms(AnimTreeRuntime::Impl* im) {
 bool bind_skeleton(AnimTreeRuntime::Impl* im, Object* mesh) {
     im->mesh_object = mesh;
     im->bind_reach = im->sampled_reach = -1.f;
+    im->ball_bodies = 0;
     im->mesh_entry = nullptr;
     im->alternate_reference = nullptr;
     if (!im->mesh_object) return false;
@@ -3448,7 +3455,11 @@ float aim_stretch(const AnimTreeRuntime::Impl* im, int ni) {
     return 0.f;
 }
 
-struct PoseReach { float distance; bool discard_root; };
+struct PoseReach {
+    float distance;
+    bool discard_root;
+    const AnimTreeRuntime::Bodies* limbs = nullptr;  // count the bones of the limbs only
+};
 void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float weight, PoseAcc* acc, int depth,
                PoseReach* reach);
 
@@ -3857,6 +3868,26 @@ float clip_stretch(SeqBinding& binding, const SkelMesh& mesh, bool discard_root)
     return binding.stretch + (discard_root ? 0.f : binding.root_reach);
 }
 
+float limb_stretch(SeqBinding& binding, const SkelMesh& mesh, const AnimTreeRuntime::Bodies& bodies) {
+    if (binding.limb_bodies != bodies.id) {
+        float sum = 0.f;
+        for (size_t i = 0; i < std::min(bodies.limb.size(), binding.tracks_of_bone.size()); ++i) {
+            if (!bodies.limb[i]) continue;
+            const float ref = bone_length(mesh.bones[i].ref.pos);
+            float longest = ref;
+            for (int track : binding.tracks_of_bone[i])
+                for (Vec3 key : binding.seq.tracks[size_t(track)].pos) {
+                    const float distance = bone_length(key);
+                    longest = std::isfinite(distance) ? std::max(longest, distance) : INFINITY;
+                }
+            sum += longest - ref;
+        }
+        binding.limb_stretch = sum;
+        binding.limb_bodies = bodies.id;
+    }
+    return binding.limb_stretch;
+}
+
 // A reach query follows the same active edges and resolves the same
 // sequence bindings. It needs neither interpolated rotations nor poses.
 void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float weight,
@@ -3878,7 +3909,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         const AnimSequenceState& st = im->seq_states[size_t(ni)];
         const SkelMesh& mesh = im->mesh_entry->mesh;
         if (reach) {
-            reach->distance += clip_stretch(*entry, mesh, reach->discard_root);
+            reach->distance += reach->limbs ? limb_stretch(*entry, mesh, *reach->limbs)
+                                            : clip_stretch(*entry, mesh, reach->discard_root);
             return;
         }
         // UAnimNodeSequence root bone handling: RBA_Default (0) keeps the
@@ -4245,6 +4277,7 @@ struct AsAsked {
 
 void build_pose_now(AnimTreeRuntime::Impl* im) {
     im->sampled_reach = -1.f;
+    im->ball_bodies = 0;
     im->pose_pending = false;
     im->particle_bones_current = false;
     const auto* me = im->world->vm().me_state;
@@ -4817,6 +4850,7 @@ void AnimTreeRuntime::tick(float dt) {
         impl_->has_root_motion = false;
         impl_->pose_pending = true;
         impl_->asked_count = 0;
+        impl_->ball_bodies = 0;
 #ifndef __vita__
         impl_->first_pose.clear();
 #endif
@@ -5632,18 +5666,59 @@ bool AnimTreeRuntime::BoneMatrices::get(int32_t index, Mat4& result) const {
     return true;
 }
 
-float AnimTreeRuntime::trace_reach(Object* actor, Object* mesh) {
-    auto* im = impl_;
+namespace {
+
+// Can the bodies of this mesh be bounded without its whole pose?
+bool pose_bounded(const AnimTreeRuntime::Impl* im, Object* actor, Object* mesh) {
     if (!im->init_ok || im->owner != actor || im->mesh_object != mesh || im->ragdoll ||
         // A sampled pose holds its controls and locks already. Only the bound
         // of a pose that still waits depends on the rig.
         ((im->pose_pending || skel_bots_only) && (!im->td_bot || im->swing || !im->convex_masks)) ||
         get_object(im->component, "ParentAnimComponent") ||
-        im->world->skeletal_attachment(im->component).parent) return -1.f;
+        im->world->skeletal_attachment(im->component).parent) return false;
     const auto& skeleton = im->mesh_entry->mesh;
     const auto& bones = skeleton.bones;
-    if (bones.empty() || bones.size() > 256) return -1.f;
-    if (!im->pose_pending && im->local_pose.size() != bones.size()) return -1.f;
+    if (bones.empty() || bones.size() > 256) return false;
+    if (!im->pose_pending && im->local_pose.size() != bones.size()) return false;
+    return true;
+}
+
+// The place of an unattached component. Read each transform once, preserving
+// the per-axis float order.
+Mat4 component_matrix(World& w, Object* component, Object* owner, Quat basis, Vec3 origin) {
+    Mat4 result;
+    const auto axes = w.get_vec(component, "Scale3D");
+    const auto scale = w.get_float(component, "Scale");
+    const auto rotation = quat_from_rot(w.get_rot(component, "Rotation"));
+    const auto draw = w.get_vec(owner, "DrawScale3D");
+    const auto factor = w.get_float(owner, "DrawScale");
+    const auto body = quat_from_rot(w.get_rot(owner, "Rotation"));
+    const Vec3 columns[] = {{1,0,0}, {0,1,0}, {0,0,1}, origin};
+    for (int i = 0; i < 4; ++i) {
+        auto v = quat_rotate(basis, columns[i]);
+        v = quat_rotate(rotation, {v.x*axes.x*scale, v.y*axes.y*scale, v.z*axes.z*scale});
+        if (i == 3) {
+            const auto t = w.get_vec(component, "Translation");
+            const auto p = w.get_vec(owner, "PrePivot");
+            v = {v.x+t.x-p.x, v.y+t.y-p.y, v.z+t.z-p.z};
+        }
+        v = quat_rotate(body, {v.x*draw.x*factor, v.y*draw.y*factor, v.z*draw.z*factor});
+        if (i == 3) {
+            const auto at = w.get_vec(owner, "Location");
+            v = {v.x+at.x, v.y+at.y, v.z+at.z};
+        }
+        std::memcpy(result.m + i*4, &v, sizeof v);
+    }
+    return result;
+}
+
+}  // namespace
+
+float AnimTreeRuntime::trace_reach(Object* actor, Object* mesh) {
+    auto* im = impl_;
+    if (!pose_bounded(im, actor, mesh)) return -1.f;
+    const auto& skeleton = im->mesh_entry->mesh;
+    const auto& bones = skeleton.bones;
     AsAsked inputs(im);
     auto& radius = im->pose_pending ? im->bind_reach : im->sampled_reach;
     if (radius < 0.f) {
@@ -5668,6 +5743,67 @@ float AnimTreeRuntime::trace_reach(Object* actor, Object* mesh) {
     PoseReach reach{radius, cached_bool(im, im->component, "bForceDiscardRootMotion")};
     if (im->tree_root) eval_pose(im, im->pose_scratch, im->root_index, 1.f, nullptr, 0, &reach);
     return reach.distance;
+}
+
+void AnimTreeRuntime::Bodies::bind(const SkelMesh& mesh) {
+    static uint32_t last = 0;
+    id = ++last;
+    hub = -1;
+    const auto& bones = mesh.bones;
+    limb.assign(bones.size(), 0);
+    if (list.empty() || bones.size() > 256) return;
+    std::vector<uint16_t> below(bones.size());
+    for (const auto& body : list)
+        for (int b = body.bone;; b = bones[size_t(b)].parent) {
+            ++below[size_t(b)];
+            if (bones[size_t(b)].parent < 0 || bones[size_t(b)].parent >= b) break;
+        }
+    for (size_t b = 0; b < bones.size(); ++b) {
+        if (below[b] == list.size()) hub = int(b);
+        else limb[b] = below[b] != 0;
+    }
+    // Root motion and the leg correction move these two in ways that only the
+    // pose knows. They must be above the limbs.
+    for (int b : {0, 1, mesh.root_motion_bone})
+        if (b >= 0 && size_t(b) < limb.size() && limb[size_t(b)]) hub = -1;
+}
+
+bool AnimTreeRuntime::body_ball(Object* actor, Object* mesh, const Bodies& bodies, float scale, bool known,
+                                Vec3* centre, float* radius) {
+    auto* im = impl_;
+    if (bodies.hub < 0 || (known && im->ball_bodies != bodies.id) || !pose_bounded(im, actor, mesh)) return false;
+    const auto& skeleton = im->mesh_entry->mesh;
+    const auto& bones = skeleton.bones;
+    if (im->ball_bodies != bodies.id) {
+        if (bodies.limb.size() != bones.size()) return false;
+        const bool waits = im->pose_pending;
+        BoneXform hub;
+        // This keeps the inputs of a waiting pose, so the ball stays true for it.
+        if (waits ? !pending_component_bone(im, size_t(bodies.hub), &hub)
+                  : !compose_component_bone(im, size_t(bodies.hub), &hub)) return false;
+        AsAsked inputs(im);
+        PoseReach stretch{0.f, true, &bodies};
+        if (waits) eval_pose(im, im->pose_scratch, im->root_index, 1.f, nullptr, 0, &stretch);
+        float chain[256]{};
+        for (size_t i = 0; i < bones.size(); ++i) {
+            if (!bodies.limb[i]) continue;
+            float length = bone_length(waits ? im->reference(i).pos : im->local_pose[i].pos);
+            if (waits && im->alternate_reference) length = std::max(length, bone_length(bones[i].ref.pos));
+            chain[i] = length + chain[bones[i].parent];
+        }
+        float reach = 0.f;
+        for (const auto& body : bodies.list) reach = std::max(reach, chain[body.bone] + body.reach);
+        reach += stretch.distance;
+        if (!std::isfinite(reach)) return false;
+        im->ball_centre = hub.pos;
+        im->ball_reach = reach;
+        im->ball_bodies = bodies.id;
+    }
+    const auto place = component_matrix(*im->world, im->component, im->owner,
+        quat_from_rot({skeleton.rot_origin[0], skeleton.rot_origin[1], skeleton.rot_origin[2]}), skeleton.mesh_origin);
+    *centre = mat4_point(place, im->ball_centre);
+    *radius = scale * im->ball_reach;
+    return true;
 }
 
 bool AnimTreeRuntime::bone_matrices(BoneMatrices& out, bool sparse) {
@@ -5707,32 +5843,8 @@ bool AnimTreeRuntime::bone_matrices(BoneMatrices& out, bool sparse) {
     const Quat basis = quat_from_rot(rot_origin);
     Mat4 local_to_world;
     if (owner && sparse) {
-        // An unattached component has no socket callback between columns.
-        // Read each transform once, preserving the per-axis float order.
-        auto& w = *impl_->world;
-        auto* component = impl_->component;
-        const auto axes = w.get_vec(component, "Scale3D");
-        const auto scale = w.get_float(component, "Scale");
-        const auto rotation = quat_from_rot(w.get_rot(component, "Rotation"));
-        const auto draw = w.get_vec(owner, "DrawScale3D");
-        const auto factor = w.get_float(owner, "DrawScale");
-        const auto body = quat_from_rot(w.get_rot(owner, "Rotation"));
-        const Vec3 columns[] = {{1,0,0}, {0,1,0}, {0,0,1}, origin};
-        for (int i = 0; i < 4; ++i) {
-            auto v = quat_rotate(basis, columns[i]);
-            v = quat_rotate(rotation, {v.x*axes.x*scale, v.y*axes.y*scale, v.z*axes.z*scale});
-            if (i == 3) {
-                const auto t = w.get_vec(component, "Translation");
-                const auto p = w.get_vec(owner, "PrePivot");
-                v = {v.x+t.x-p.x, v.y+t.y-p.y, v.z+t.z-p.z};
-            }
-            v = quat_rotate(body, {v.x*draw.x*factor, v.y*draw.y*factor, v.z*draw.z*factor});
-            if (i == 3) {
-                const auto at = w.get_vec(owner, "Location");
-                v = {v.x+at.x, v.y+at.y, v.z+at.z};
-            }
-            std::memcpy(local_to_world.m + i*4, &v, sizeof v);
-        }
+        // No socket callback between columns.
+        local_to_world = component_matrix(*impl_->world, impl_->component, owner, basis, origin);
     } else if (owner) {
         Vec3 columns[] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, origin};
         for (int i = 0; i < 4; ++i) {

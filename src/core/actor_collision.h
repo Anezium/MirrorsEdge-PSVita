@@ -33,6 +33,10 @@ extern bool me_skel_slow;
 extern bool skel_ray_slow;
 // A/B control: only bots have a bound for their sampled pose.
 extern bool skel_bots_only;
+// A/B control: test every body of a posed mesh instead of those near the ray.
+extern bool skel_bodies_slow;
+// A/B control: build the whole pose before asking how far its bodies go.
+extern bool skel_ball_slow;
 
 inline bool teleport_full = false;  // Boot experiment for destination scans.
 

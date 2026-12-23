@@ -45,10 +45,14 @@ namespace amr {
 bool me_skel_slow = false;
 bool skel_ray_slow = false;
 bool skel_bots_only = false;
+bool skel_bodies_slow = false;
+bool skel_ball_slow = false;
 #else
 bool me_skel_slow = std::getenv("ME_SKEL_SLOW") != nullptr;
 bool skel_ray_slow = std::getenv("ME_SKEL_RAY_SLOW") != nullptr;
 bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
+bool skel_bodies_slow = std::getenv("ME_SKEL_BODIES_SLOW") != nullptr;
+bool skel_ball_slow = std::getenv("ME_SKEL_BALL_SLOW") != nullptr;
 #endif
 
 const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {
@@ -350,7 +354,11 @@ VolumeSet& tracked_volumes(World& w, Object* pawn) {
 }
 
 // Cooked physics setup geometry is shared by all instances of a mesh.
-std::map<Object*, float> g_body_reach;
+struct BodySet {
+    float reach = -1.f;  // of the largest body, negative without a bound
+    AnimTreeRuntime::Bodies bodies;
+};
+std::map<std::pair<Object*, Object*>, BodySet> g_body_sets;  // by asset and mesh
 
 struct CachedVolumeShape {
     uint32_t world = 0;
@@ -2144,7 +2152,7 @@ bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
 }
 
 void actor_collision_release_world(const World& world) {
-    g_body_reach.clear();
+    g_body_sets.clear();
     const uint32_t id = world.generation();
     bool dropped = false;
     for (auto it = g_touching.begin(); it != g_touching.end(); ) {
@@ -2199,7 +2207,7 @@ void actor_collision_reset() {
     g_touching.clear();
     g_volumes.clear();
     g_volume_shapes.clear();
-    g_body_reach.clear();
+    g_body_sets.clear();
     ++g_volume_shape_generation;
     g_volume_class = nullptr;
     g_physics_volume_class = nullptr;
@@ -3549,10 +3557,9 @@ bool aggregate_line_check(apt::Value geom, const Mat4& bone, float scale,
     return best.hit && best.time < limit;
 }
 
-float body_reach(apt::Value bodies) {
+float body_reach(Object* setup) {
     float radius = 0.f;
-    for (int i = 0; i < bodies.array().num; ++i) {
-        auto* setup = bodies.element(i).object();
+    {
         if (!setup || !setup->package) return -1.f;
         const auto geom = apt::property(setup, "AggGeom");
         if (geom.field("ConvexElems").array().num) return -1.f;
@@ -3585,6 +3592,26 @@ float body_reach(apt::Value bodies) {
     return radius;
 }
 
+const BodySet& body_set(World& w, AnimTreeRuntime& tree, Object* asset, Object* mesh, apt::Value bodies) {
+    auto [it, fresh] = g_body_sets.try_emplace({asset, mesh});
+    auto& set = it->second;
+    if (!fresh) return set;
+    const auto* skeleton = tree.mesh();
+    if (!skeleton) return set;
+    float furthest = 0.f;
+    for (int i = 0; i < bodies.array().num; ++i) {
+        auto* setup = bodies.element(i).object();
+        const float reach = body_reach(setup);
+        if (reach < 0.f) return set;
+        furthest = std::max(furthest, reach);
+        int bone;
+        if (tree.find_bone_index(w.get_name(setup, "BoneName"), &bone)) set.bodies.list.push_back({i, bone, reach});
+    }
+    set.bodies.bind(*skeleton);
+    set.reach = furthest;
+    return set;
+}
+
 // USkeletalMeshComponent::LineCheck -> UPhysicsAsset::LineCheck. The pawn's
 // movement cylinder does not bound the animated limbs. A hit later than
 // `latest` may stay out, because it changes nothing for the caller.
@@ -3603,38 +3630,46 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
     if (std::fabs(scale.x-scale.y) >= kTiny || std::fabs(scale.y-scale.z) >= kTiny) return;
     auto* tree = animtree_runtime(w, component);
     if (!tree) return;
+    const Vec3 delta = vsub(end, start);
+    const float length = detmath::sqrt(dot3(delta, delta));
+    const bool measured = length > 1.f && length < 1.e6f;
+    // Does the segment stay clear of a ball, or reach it later than `latest`?
+    // Allow for rotation, scale removal and float roundoff.
+    auto clear = [&](Vec3 centre, float radius) {
+        const float room = 1.f + 1.01f * radius;
+        const Vec3 along = vmul(delta, 1.f / length), to = vsub(centre, start);
+        const float ahead = dot3(to, along);
+        const Vec3 aside = vsub(to, vmul(along, std::clamp(ahead, 0.f, length)));
+        return dot3(aside, aside) > room * room || ahead - room > latest * length;
+    };
     bool reject = false;
+    const BodySet* set = nullptr;
     if (!me_skel_slow && asset->package && a.x == a.y && a.y == a.z &&
         b.x == b.y && b.y == b.z && scale.x > 0.f) {
-        const float reach = tree->trace_reach(actor, mesh);
-        if (reach >= 0.f) {
-            auto [it, fresh] = g_body_reach.try_emplace(asset);
-            if (fresh) it->second = body_reach(bodies);
-            if (it->second >= 0.f) {
-                const auto shift = vsub(w.get_vec(component, "Translation"), w.get_vec(actor, "PrePivot"));
-                const auto at = w.get_vec(actor, "Location");
-                const float draw = std::fabs(a.x * w.get_float(actor, "DrawScale"));
-                // Allow for rotation, scale removal and float roundoff.
-                const float r = 1.f + 1.01f * (draw * detmath::sqrt(dot3(shift, shift)) +
-                                               scale.x * (reach + it->second));
-                auto outside = [r](float x, float y, float c) {
-                    return (x < c-r && y < c-r) || (x > c+r && y > c+r);
-                };
-                reject = outside(start.x,end.x,at.x) || outside(start.y,end.y,at.y) ||
-                         outside(start.z,end.z,at.z);
-                if (!reject && !skel_ray_slow) {
-                    // No point of a body is further than r from the actor. The
-                    // box above keeps nearly everything along a diagonal shot.
-                    const Vec3 delta = vsub(end, start), to = vsub(at, start);
-                    const float length = detmath::sqrt(dot3(delta, delta)), room = 1.01f * r;
-                    if (length > 1.f && length < 1.e6f) {
-                        const Vec3 along = vmul(delta, 1.f / length);
-                        const float centre = dot3(to, along);
-                        const Vec3 aside = vsub(to, vmul(along, std::clamp(centre, 0.f, length)));
-                        reject = dot3(aside, aside) > room * room || centre - room > latest * length;
-                    }
-                }
-            }
+        set = &body_set(w, *tree, asset, mesh, bodies);
+        if (set->reach < 0.f) set = nullptr;
+    }
+    if (set) {
+        const bool balls = measured && !skel_ball_slow;
+        Vec3 centre;
+        float radius;
+        if (balls && tree->body_ball(actor, mesh, set->bodies, scale.x, true, &centre, &radius)) {
+            reject = clear(centre, radius);
+        } else if (const float reach = tree->trace_reach(actor, mesh); reach >= 0.f) {
+            const auto shift = vsub(w.get_vec(component, "Translation"), w.get_vec(actor, "PrePivot"));
+            const auto at = w.get_vec(actor, "Location");
+            const float draw = std::fabs(a.x * w.get_float(actor, "DrawScale"));
+            // Allow for rotation, scale removal and float roundoff.
+            const float r = 1.f + 1.01f * (draw * detmath::sqrt(dot3(shift, shift)) + scale.x * (reach + set->reach));
+            auto outside = [r](float x, float y, float c) {
+                return (x < c-r && y < c-r) || (x > c+r && y > c+r);
+            };
+            // No point of a body is further than r from the actor. The box
+            // keeps nearly everything along a diagonal shot.
+            reject = outside(start.x,end.x,at.x) || outside(start.y,end.y,at.y) || outside(start.z,end.z,at.z) ||
+                     (measured && !skel_ray_slow && clear(at, r));
+            if (!reject && balls && tree->body_ball(actor, mesh, set->bodies, scale.x, false, &centre, &radius))
+                reject = clear(centre, radius);
         }
     }
 #ifndef __vita__
@@ -3643,46 +3678,70 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
 #else
     if (reject) return;
 #endif
-    auto test = [&](CollisionHit& result) {
-        AnimTreeRuntime::BoneMatrices pose;
-        if (!tree->bone_matrices(pose, true)) return;
+    AnimTreeRuntime::BoneMatrices pose;
+    if (!tree->bone_matrices(pose, true)) return;
+    // True when the ray starts inside the body and no other can be earlier.
+    auto body = [&](CollisionHit& result, int i, Object* setup, Mat4& bone) {
+        if (!remove_body_scale(bone) ||
+            !aggregate_line_check(apt::property(setup, "AggGeom"), bone, scale.x, start, end, result)) return false;
+        result.component = component;
+        result.bone_name = w.get_name(setup, "BoneName");
+        result.item = i;
+        result.producer_phys_material = w.get_object(setup, "PhysMaterial");
+        result.source = CollisionSource::Synthetic;
+        return result.time == 0.f;
+    };
+    auto every = [&](CollisionHit& result) {
         for (int i = 0; i < bodies.array().num; ++i) {
             auto* setup = bodies.element(i).object();
             if (!apt::property(setup, "bBlockZeroExtent").flag()) continue;
-            const Name name = w.get_name(setup, "BoneName");
             int index;
             Mat4 bone;
-            if (!tree->find_bone_index(name, &index) || !pose.get(index, bone) || !remove_body_scale(bone))
-                continue;
-            if (!aggregate_line_check(apt::property(setup, "AggGeom"), bone, scale.x, start, end, result)) continue;
-            result.component = component;
-            result.bone_name = name;
-            result.item = i;
-            result.producer_phys_material = w.get_object(setup, "PhysMaterial");
-            result.source = CollisionSource::Synthetic;
-            if (result.time == 0.f) break;
+            if (!tree->find_bone_index(w.get_name(setup, "BoneName"), &index) || !pose.get(index, bone)) continue;
+            if (body(result, i, setup, bone)) break;
         }
     };
+    auto near = [&](CollisionHit& result) {
+        for (const auto& one : set->bodies.list) {
+            Mat4 bone;
+            if (!pose.get(one.bone, bone) || clear(column(bone, 3), scale.x * one.reach)) continue;
+            auto* setup = bodies.element(one.item).object();
+            if (!apt::property(setup, "bBlockZeroExtent").flag()) continue;
+            if (body(result, one.item, setup, bone)) break;
+        }
+    };
+    const bool quick = set && measured && !skel_bodies_slow;
 #ifndef __vita__
-    if (reject) {
+    if (check) {
         struct Audit {
-            unsigned long long rejected = 0, differences = 0;
+            unsigned long long rejected = 0, tested = 0, differences = 0;
             ~Audit() {
-                std::fprintf(stderr, "ME_CHECK_SKEL rejected=%llu differences=%llu\n", rejected, differences);
+                std::fprintf(stderr, "ME_CHECK_SKEL rejected=%llu tested=%llu differences=%llu\n",
+                             rejected, tested, differences);
             }
         };
         static Audit audit;
-        ++audit.rejected;
-        CollisionHit shadow{};
-        test(shadow);
-        if (shadow.hit && shadow.time <= latest) {
+        CollisionHit whole = reject ? CollisionHit{} : best, some = whole;
+        every(whole);
+        if (reject) ++audit.rejected;
+        else {
+            ++audit.tested;
+            quick ? near(some) : every(some);
+        }
+        // A hit later than `latest` may be missing. Every other must be the same.
+        const bool matters = whole.hit && whole.time <= latest;
+        if (matters ? !some.hit || some.time != whole.time || some.item != whole.item ||
+                          some.component != whole.component || some.bone_name != whole.bone_name ||
+                          std::memcmp(&some.normal, &whole.normal, sizeof some.normal) ||
+                          std::memcmp(&some.location, &whole.location, sizeof some.location)
+                    : some.hit && some.time <= latest) {
             ++audit.differences;
             throw std::logic_error("skeletal trace skipped a hit: " + actor->path());
         }
-        return;
+        if (reject) return;
     }
 #endif
-    test(best);
+    quick ? near(best) : every(best);
 }
 
 // UCylinderComponent::LineCheck (GOG 0x00d33630). The bounding box only
@@ -4020,7 +4079,7 @@ void actor_collision_remove(World& world, const ObjectSet& removed) {
 }
 
 void actor_collision_forget_objects(const ObjectSet& removed) {
-    g_body_reach.clear();
+    g_body_sets.clear();
     // The final unload set: objects Destroyed created are in it too. Walk the
     // small per-pawn sets, not the removal set (tens of thousands of objects).
     for (auto it = g_touching.begin(); it != g_touching.end(); ) {
