@@ -3594,6 +3594,22 @@ TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
         auto pick = [&](int n) { return int(rng() % uint32_t(n)); };
         w.set_vec(pawn, "Velocity", {});
         size_t found = 0, reach = 0, near = 0, changed = 0;
+        // Another bot on some nodes, links of an earlier route and a pawn
+        // that runs: the parts of a link's cost that its neighbours share.
+        auto* peer = bot->cls->cdo;
+        auto* player = w.get_object(bot, "Enemy");
+        auto objects = [&](Object* o, const char* field, std::initializer_list<Object*> values) {
+            auto* p = w.prop_of(o, field);
+            if (!p || p->pk != PropKind::Array) throw std::runtime_error("missing bot array");
+            auto& list = *reinterpret_cast<ScriptArray*>(o->props + p->offset);
+            array_resize(list, int(values.size()), sizeof(Object*));
+            std::copy(values.begin(), values.end(), static_cast<Object**>(list.data));
+        };
+        w.set_float(peer, "EnemyDistance2d", 500.f);
+        w.set_float(bot, "PopulatedPathsCost", .5f);
+        for (auto* n : nodes)
+            if (pick(3) == 0) objects(n, "Users", {bot, peer});
+        size_t crowded = 0;
         auto snap = [&] {
             std::vector<uint8_t> b;
             auto add = [&](Object* o) { b.insert(b.end(), o->props, o->props + o->props_size); };
@@ -3638,6 +3654,18 @@ TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
                 w.set_bool(x, "bBlocked", pick(8) == 0);
             }
             w.set_bool(bot, "bUseSaferPaths", pick(2));
+            const bool avoid = pick(2);
+            crowded += avoid;
+            w.set_bool(bot, "bAvoidPopulatedPaths", avoid);
+            w.set_object(bot, "Enemy", avoid ? pawn : player);
+            w.set_float(bot, "EnemyDistance", pick(2) ? 950.f : 400.f);
+            w.set_vec(pawn, "Velocity", pick(2) ? Vec3{float(pick(800) - 400), float(pick(800) - 400), 0.f} : Vec3{});
+            const auto links = apt::property(nodes[size_t(pick(int(nodes.size())))], "PathList");
+            if (links.array().num) objects(bot, "OldPath", {links.element(pick(links.array().num)).object()});
+            // A door stands in the way of some searches and not of the next.
+            Object* gate = pick(2) ? movers[size_t(pick(int(movers.size())))] : nullptr;
+            const auto gate_home = gate ? w.get_vec(gate, "Location") : Vec3{};
+            if (gate) w.set_vec(gate, "Location", {from.x + float(pick(400) - 200), from.y + float(pick(400) - 200), from.z});
             // Preserve the live allocation when resetting the route array.
             std::vector<std::vector<uint8_t>> save;
             for (auto* n : nodes)
@@ -3680,6 +3708,8 @@ TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
                             break;
                         }
             }
+            if (gate) w.set_vec(gate, "Location", gate_home);
+            w.set_vec(pawn, "Velocity", {});
             found += a != nullptr;
             // Walk probe, doors moved between the calls and put back.
             const auto g = w.get_vec(goal, "Location");
@@ -3707,7 +3737,7 @@ TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
             }
         }
         CHECK(found && changed);
-        std::printf("    paths %zu/1500 reach %zu/4500 moved %zu flipped by a mover %zu\n", found, reach,
+        std::printf("    paths %zu/1500 crowded %zu reach %zu/4500 moved %zu flipped by a mover %zu\n", found, crowded, reach,
                     near, changed);
     });
 }

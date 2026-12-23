@@ -389,18 +389,23 @@ struct Around {
     }
 };
 
-bool clear_ray(Object* pawn, Vec3 from, Vec3 to) {
-    return collision_world() && !me_trace::world_blocks(pawn, from, to, 0x2286, RayPurpose::Route);
+bool clear_ray(Object* pawn, Vec3 from, Vec3 to, const RouteRays* rays) {
+    return collision_world() && !me_trace::world_blocks(pawn, from, to, 0x2286, RayPurpose::Route,
+                                                        rays ? rays->batch : 0);
 }
 
-bool clear_to_node(Object* pawn, Vec3 from, Vec3 to, float from_height, float to_height) {
-    if (clear_ray(pawn, from, to)) return true;
+bool clear_to_node(Object* pawn, Vec3 from, Vec3 to, float from_height, float to_height, const RouteRays* rays) {
+    if (clear_ray(pawn, from, to, rays)) return true;
     from.z += from_height;
     to.z += to_height;
-    return clear_ray(pawn, from, to);
+    return clear_ray(pawn, from, to, rays);
 }
 
 }  // namespace
+
+RouteRays::RouteRays(Vec3 at) : from(at) {
+    if (!search_slow && !me_path_slow && collision_world()) batch = collision_world()->next_probe_batch();
+}
 
 // TdPathLimits::Contains (0122EC40). The brush and cylinder form a union.
 // The vertical bounds include both endpoints. The circle excludes its rim.
@@ -417,13 +422,19 @@ bool me_inside_path_limits(World& w, Object* limits, Vec3 pos) {
 }
 
 // 011E91F0. Two rays, one along each side of the pawn.
-bool me_bot_clear_way(World& w, Object* pawn, Vec3 to) {
+bool me_bot_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays) {
     const Vec3 at = w.get_vec(pawn, "Location"), way = minus(to, at);
+    const bool keep = rays && rays->batch && std::memcmp(&at, &rays->from, sizeof at) == 0;
+    if (keep)
+        for (size_t i = 0; i < rays->count; ++i)
+            if (std::memcmp(&rays->ways[i].to, &to, sizeof to) == 0) return rays->ways[i].clear;
     const float length = std::sqrt(dot(way, way)), radius = actor_shape(w, pawn).half_extent.x;
     const float s = length > 1.e-4f ? radius / length : 0.f;
     const Vec3 side{way.y * s, -way.x * s, way.z * s};
-    return clear_ray(pawn, minus(at, side), minus(to, side)) &&
-           clear_ray(pawn, along(at, side, 1.f), along(to, side, 1.f));
+    const bool clear = clear_ray(pawn, minus(at, side), minus(to, side), rays) &&
+                       clear_ray(pawn, along(at, side, 1.f), along(to, side, 1.f), rays);
+    if (keep && rays->count < rays->ways.size()) rays->ways[rays->count++] = {to, clear};
+    return clear;
 }
 
 // Part of 011ECF30: the nearest node of a route at the end of a link he
@@ -443,7 +454,7 @@ Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& rout
 // else the nearer end of a link he stands on, else the nearest node in sight. A
 // sight line alone is insufficient to jump the actor across a gap, so
 // acquisition changes only the anchor and never the pawn transform.
-Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away) {
+Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away, RouteRays* rays) {
     Around tree(w, pawn, loc);
     const auto v = w.get_vec(pawn, "Velocity");
     if (away) *away = 0.f;
@@ -460,7 +471,7 @@ Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away
             edge.radius.number(w, spec) < int(tree.half.x) || edge.height.number(w, spec) < int(tree.half.z) ||
             (edge.flags.number(w, spec) & ~flags) || edge.landing.number(w, spec) > fall) return false;
         auto offer = [&](Object* node, const AnchorFields& fields, float d2) {
-            if (!(closest > d2) || (start && !fields.paths(node).array().num) || !clear_ray(pawn, loc, foot)) return;
+            if (!(closest > d2) || (start && !fields.paths(node).array().num) || !clear_ray(pawn, loc, foot, rays)) return;
             best = node;
             closest = d2;
         };
@@ -504,7 +515,7 @@ Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away
     // 00FB0540 tries the centre ray, then a ray between the two tops.
     for (size_t i = 0; i < count; ++i) {
         const auto& n = nearest[i].point;
-        if (!clear_to_node(pawn, loc, n.at, tree.half.z, actor_shape(w, n.node).half_extent.z)) continue;
+        if (!clear_to_node(pawn, loc, n.at, tree.half.z, actor_shape(w, n.node).half_extent.z, rays)) continue;
         if (away) *away = std::sqrt(n.distance_sq);
         return n.node;
     }

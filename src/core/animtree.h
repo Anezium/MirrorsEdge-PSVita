@@ -41,6 +41,8 @@ class World;
 extern bool pose_chain_slow;
 struct BoneSet;
 struct PosePlan;
+// The build of a tree resolves names for each node instead of each class. nodes_slow.flag
+extern bool nodes_slow;
 
 // --- pure state helpers (unit tested) --------------------------------------
 

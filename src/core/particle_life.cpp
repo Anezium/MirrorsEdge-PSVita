@@ -972,9 +972,11 @@ Object* ParticleLife::checkout(Object* pool, Object* system) {
             if (!model || !model->cls) return nullptr;
             // ParticleSystemComponent_N with the class name's existing index:
             // no new name enters the table.
-            result = vm_.new_object(model->cls, pool, Name{model->cls->name.index, int32_t(++pool_created_)});
-            for (Property* p : model->cls->all_props)
-                prop_copy(p, result->props + p->offset, model->props + p->offset);
+            result = vm_.new_object(model->cls, pool, Name{model->cls->name.index, int32_t(++pool_created_)},
+                                     copy_slow ? nullptr : model);
+            if (copy_slow)
+                for (Property* p : model->cls->all_props)
+                    prop_copy(p, result->props + p->offset, model->props + p->offset);
             result->archetype = model;
             vm_.note_lifetime(result);
             event(record(result), "pool_construct");

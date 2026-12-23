@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 
 #include "movement.h"
 #include "player.h"
@@ -192,24 +193,107 @@ void World::clear_property_cache() {
 
 Property* World::prop(const char* name) {
     refresh_property_cache();
-    FieldSlot& slot = fields_[address_slot(name, actor_class_, kFieldBits)];
+    FieldSlot& slot = field_slot(actor_class_, name);
     if (slot.name == name && slot.cls == actor_class_) return slot.prop;
     auto it = props_.find(name);
     if (it == props_.end() || it->second.text != name) {
         Property* p = actor_class_ ? actor_class_->find_prop(names().make(name)) : nullptr;
         it = props_.insert_or_assign(name, PropMemo{name, p}).first;
     }
-    if (is_literal(name)) slot = {name, actor_class_, it->second.prop};
+    if (is_literal(name)) {
+        slot = FieldSlot{};
+        slot.name = name;
+        slot.cls = actor_class_;
+        slot.prop = it->second.prop;
+    }
     return it->second.prop;
+}
+
+#ifndef __vita__
+// ME_CHECK_NAMES=1: no typed access takes the short way, and each one compares its slot with the
+// Property.
+static const bool check_slots = std::getenv("ME_CHECK_NAMES") != nullptr;
+#else
+static constexpr bool check_slots = false;
+#endif
+constexpr unsigned kSlotChecked = 32;  // added to the kind of a slot by the check
+static unsigned slot_kind(const Property* p) {  // a component is read as an object
+    return unsigned(p->pk == PropKind::Component ? PropKind::Object : p->pk);
+}
+
+// An object with a buffer has a class whose layout is final. Without one the offset may still
+// change, and the slot leaves the Property to answer.
+void World::fill_slot(FieldSlot& slot, const Object* o, const char* name, Property* p) {
+    slot = FieldSlot{};
+    slot.name = name;
+    slot.cls = o->cls;
+    slot.prop = p;
+    if (!p || !o->props || uint32_t(p->offset) >= 1u << 21) return;
+    unsigned bit = 0;
+    if (p->pk == PropKind::Bool) {
+        while (bit < 32 && p->bool_mask != 1u << bit) ++bit;
+        if (bit == 32) return;
+    }
+    slot.offset = uint32_t(p->offset);
+    slot.bit = bit;
+    slot.kind = slot_kind(p) | (check_slots ? kSlotChecked : 0);
+}
+
+// The slot of a literal already seen on this class with this kind, for an object with a buffer.
+inline const World::FieldSlot* World::known_field(const Object* o, const char* name, PropKind kind) {
+    if (!o || !o->cls || !o->props || property_cache_stale()) return nullptr;
+    const FieldSlot& slot = field_slot(o->cls, name);
+    if (slot.name != name || slot.cls != o->cls || slot.kind != unsigned(kind)) return nullptr;
+    if (perf::on) perf::bump(perf::kPropOf);
+    return &slot;
+}
+
+// The short way stays free of calls: everything else is behind one call at the end.
+template<class T>
+inline T World::read_field(Object* o, const char* name, PropKind kind) {
+    if (const FieldSlot* slot = known_field(o, name, kind)) {
+        T value;
+        std::memcpy(&value, o->props + slot->offset, sizeof value);
+        return value;
+    }
+    return read_slow<T>(o, name, kind);
+}
+template<class T>
+[[gnu::noinline]] T World::read_slow(Object* o, const char* name, PropKind kind) {
+    T value{};
+    if (const uint8_t* a = field(o, name, kind)) std::memcpy(&value, a, sizeof value);
+    return value;
+}
+template<class T>
+inline void World::write_field(Object* o, const char* name, PropKind kind, const T& value) {
+    if (const FieldSlot* slot = known_field(o, name, kind))
+        std::memcpy(o->props + slot->offset, &value, sizeof value);
+    else if (uint8_t* a = field(o, name, kind))
+        std::memcpy(a, &value, sizeof value);
 }
 
 uint8_t* World::field(Object* o, const char* name, PropKind kind) {
     Property* p = prop_of(o, name);
     if (!o || !o->props || !p) return nullptr;
+    if (check_slots) check_slot(o, name, p);
     // UComponentProperty stores an object reference too. In particular,
     // a CollisionComponent swap must reach set_object's invalidation.
     if (p->pk != kind && !(kind == PropKind::Object && p->pk == PropKind::Component)) return nullptr;
     return o->props + p->offset;
+}
+
+void World::check_slot(const Object* o, const char* name, const Property* found) {
+    const FieldSlot& slot = field_slot(o->cls, name);
+    if (slot.name != name || slot.cls != o->cls || !slot.kind) return;
+    const Property* p = o->cls->find_prop(names().make(name));
+    static struct Audit {
+        unsigned long long hits = 0;
+        ~Audit() { std::fprintf(stderr, "ME_CHECK_NAMES field slots=%llu differences=0\n", hits); }
+    } audit;
+    ++audit.hits;
+    if (p != found || p != slot.prop || (slot_kind(p) | kSlotChecked) != slot.kind ||
+        uint32_t(p->offset) != slot.offset || (p->pk == PropKind::Bool && p->bool_mask != 1u << slot.bit))
+        throw std::logic_error(std::string("stale field slot: ") + name);
 }
 
 // Engine.Actor's layout is shared by every actor, but properties declared by a
@@ -220,10 +304,10 @@ Property* World::prop_of(Object* o, const char* name) {
     if (perf::on) perf::bump(perf::kPropOf);
     if (!o || !o->cls) return nullptr;
     refresh_property_cache();
-    FieldSlot& slot = fields_[address_slot(name, o->cls, kFieldBits)];
-    if (slot.name == name && slot.cls == o->cls) return slot.prop;
+    FieldSlot& slot = field_slot(o->cls, name);
+    if (slot.name == name && slot.cls == o->cls && (slot.kind || !slot.prop)) return slot.prop;
     Property* p = lookup_prop_of(o->cls, name);
-    if (is_literal(name)) slot = {name, o->cls, p};
+    if (is_literal(name)) fill_slot(slot, o, name, p);
     return p;
 }
 
@@ -248,9 +332,16 @@ Property* World::lookup_prop_of(const Class* cls, const char* name) {
 }
 
 bool World::get_bool(Object* o, const char* n) {
-    Property* p = prop_of(o, n);
-    if (!o || !o->props || !p || p->pk != PropKind::Bool) return false;
-    return bool_get(p, o->props + p->offset);
+    if (const FieldSlot* slot = known_field(o, n, PropKind::Bool)) {
+        uint32_t word;
+        std::memcpy(&word, o->props + slot->offset, 4);
+        return (word >> slot->bit) & 1;
+    }
+    return slow_bool(o, n);
+}
+[[gnu::noinline]] bool World::slow_bool(Object* o, const char* n) {
+    const uint8_t* a = field(o, n, PropKind::Bool);
+    return a && bool_get(prop_of(o, n), a);
 }
 void World::set_bool(Object* o, const char* n, bool v) {
     Property* p = prop_of(o, n);
@@ -266,24 +357,19 @@ void World::set_bool(Object* o, const char* n, bool v) {
         actor_collision_note_write();
 }
 uint8_t World::get_byte(Object* o, const char* n) {
-    uint8_t* a = field(o, n, PropKind::Byte);
-    return a ? *a : 0;
+    return read_field<uint8_t>(o, n, PropKind::Byte);
 }
 void World::set_byte(Object* o, const char* n, uint8_t v) {
-    if (uint8_t* a = field(o, n, PropKind::Byte)) *a = v;
+    write_field(o, n, PropKind::Byte, v);
 }
 float World::get_float(Object* o, const char* n) {
-    float v = 0;
-    if (uint8_t* a = field(o, n, PropKind::Float)) std::memcpy(&v, a, 4);
-    return v;
+    return read_field<float>(o, n, PropKind::Float);
 }
 void World::set_float(Object* o, const char* n, float v) {
-    if (uint8_t* a = field(o, n, PropKind::Float)) std::memcpy(a, &v, 4);
+    write_field(o, n, PropKind::Float, v);
 }
 Object* World::get_object(Object* o, const char* n) {
-    Object* v = nullptr;
-    if (uint8_t* a = field(o, n, PropKind::Object)) std::memcpy(&v, a, sizeof v);
-    return v;
+    return read_field<Object*>(o, n, PropKind::Object);
 }
 void World::set_object(Object* o, const char* n, Object* v) {
     auto* p = prop_of(o, n);
@@ -306,28 +392,22 @@ void World::set_object(Object* o, const char* n, Object* v) {
     }
 }
 Name World::get_name(Object* o, const char* n) {
-    Name v;
-    if (uint8_t* a = field(o, n, PropKind::Name)) std::memcpy(&v, a, sizeof v);
-    return v;
+    return read_field<Name>(o, n, PropKind::Name);
 }
 void World::set_name(Object* o, const char* n, Name v) {
-    if (uint8_t* a = field(o, n, PropKind::Name)) std::memcpy(a, &v, sizeof v);
+    write_field(o, n, PropKind::Name, v);
 }
 Vec3 World::get_vec(Object* o, const char* n) {
-    Vec3 v{};
-    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(&v, a, sizeof v);
-    return v;
+    return read_field<Vec3>(o, n, PropKind::Struct);
 }
 void World::set_vec(Object* o, const char* n, const Vec3& v) {
-    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(a, &v, sizeof v);
+    write_field(o, n, PropKind::Struct, v);
 }
 Rot3 World::get_rot(Object* o, const char* n) {
-    Rot3 v{};
-    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(&v, a, sizeof v);
-    return v;
+    return read_field<Rot3>(o, n, PropKind::Struct);
 }
 void World::set_rot(Object* o, const char* n, const Rot3& v) {
-    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(a, &v, sizeof v);
+    write_field(o, n, PropKind::Struct, v);
 }
 
 bool World::event(Object* o, const char* name, void (*fill)(Function*, uint8_t*, const void*),
@@ -674,10 +754,13 @@ bool World::bot_in_setup(Object* pawn) {
 Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name) {
     if (!cls) return nullptr;
     if (name.none() && model) name = model->name;
-    Object* object = vm_.new_object(cls, owner, name);
+    // The defaults of the class would not survive the values of the model.
+    const bool filled = !copy_slow && model && model->cls == cls;
+    Object* object = vm_.new_object(cls, owner, name, filled ? model : nullptr);
     if (model && model->props) {
-        for (Property* p : cls->all_props)
-            prop_copy(p, object->props + p->offset, model->props + p->offset);
+        if (!filled)
+            for (Property* p : cls->all_props)
+                prop_copy(p, object->props + p->offset, model->props + p->offset);
         object->archetype = model;
         vm_.note_lifetime(object);
     }
@@ -1074,11 +1157,11 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     // level. An emitter of a script level leaves with that level.
     Object* level = world_info_ ? world_info_->outer : nullptr;
     if (owner && owner->outer) level = owner->outer;
-    Object* a = vm_.new_object(cls, level, Name{});
+    Object* a = vm_.new_object(cls, level, Name{}, copy_slow ? nullptr : tmpl);
     if (a->name.none())
         a->name = names().make(names().str(cls->name) + "_" + std::to_string(spawn_count_++));
     if (tmpl && tmpl->props) {
-        struct_copy(cls, a->props, tmpl->props);
+        if (copy_slow) struct_copy(cls, a->props, tmpl->props);
         a->archetype = tmpl;
         vm_.note_lifetime(a);
     }
