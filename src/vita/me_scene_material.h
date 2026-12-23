@@ -207,7 +207,8 @@ public:
             MeMaterialLook look;
             std::string path;
             size_t base = 0;
-            if (!look.parse(scene.materials[i].name, &path, &base) || base >= i) continue;
+            if (!look.parse(scene.materials[i].name, &path, &base) || base >= i ||
+                scene.materials[base].name != path) continue;
             if (slot_of_[base] < 0) {
                 slot_of_[base] = int(slots_.size());
                 slots_.push_back({base, base});

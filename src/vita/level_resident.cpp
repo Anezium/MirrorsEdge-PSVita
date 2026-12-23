@@ -1,4 +1,5 @@
 #include "vita/level_resident.h"
+#include "vita/me_scene_material.h"
 #include "core/cache_hash.h"
 
 #include <algorithm>
@@ -599,6 +600,12 @@ void Resident::assemble(SceneData& scene, std::vector<unsigned>& textures) {
         scene.bindings.insert(scene.bindings.end(), src.bindings.begin(), src.bindings.end());
         for (auto m : src.materials) {
             m.texture_index = remap(m.texture_index);
+            // A look names the slot of its material, which moves with the level.
+            MeMaterialLook look;
+            std::string path;
+            size_t slot = 0;
+            if (chunk->material && look.parse(m.name, &path, &slot))
+                m.name = look.name(path, slot + size_t(chunk->material));
             scene.materials.push_back(std::move(m));
         }
         for (auto lm : src.lightmaps) {

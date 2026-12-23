@@ -35,6 +35,7 @@
 #include "vita/presentation_options.h"
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
+#include "vita/scene_materials.h"
 #include "vita/scene_lod_stream.h"
 #include "vita/scene_qualification.h"
 
@@ -146,11 +147,11 @@ public:
     void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
     void set_runner_vision(bool enabled) { runner_vision_ = enabled; }
     void set_runner_strength(size_t material, float strength) {
-        if (material < scene_materials_.size()) scene_materials_[material].runner_strength = strength;
+        if (material < materials_.size()) materials_[material].runner_strength = strength;
     }
     // Draws with `material` show the material `look` instead.
     void set_material_look(size_t material, size_t look) {
-        if (material < material_look_.size() && look < material_look_.size()) material_look_[material] = int(look);
+        materials_.show(material, look);
     }
     void set_me_post(const MePost& post) {
         me_post_enabled_ = true;
@@ -198,6 +199,8 @@ public:
     void mark_publication(int from, int to);
     bool open_levels(const std::string& path, size_t video_limit, bool phy_lights);
     bool bind_levels(const SceneData& scene, const std::vector<unsigned>& ids);
+    // What the frames since the last call lacked. Call it with no frame in flight.
+    SceneMaterialAudit take_material_audit() { return std::exchange(material_audit_, {}); }
     levels::Resident* resident() { return levels_.get(); }
 #endif
     bool upload_scene(SceneData scene, const std::string& texture_dir, LogFn log);
@@ -697,8 +700,10 @@ private:
     std::vector<SceneBinding> scene_bindings_;
     std::vector<SceneBindingState> scene_binding_states_;
     std::vector<SceneDraw> scene_draws_;
-    std::vector<SceneMaterial> scene_materials_;
-    std::vector<int> material_look_;  // material -> the one shown
+    SceneMaterials materials_;
+    SceneMaterialAudit material_audit_;
+    // The only way to change materials_: it also makes the shaders that they ask for.
+    bool use_materials(const SceneData& scene, LogFn log);
     std::vector<SceneLightmap> scene_lightmaps_;
     std::vector<int> lightmap_texture_;  // lightmap -> texture slot, -1 none
     std::vector<float> draw_centroid_;   // 3 floats per draw, for blending order

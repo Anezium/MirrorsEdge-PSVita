@@ -1592,7 +1592,7 @@ void Renderer::bind_airliner_trail(size_t material) {
     }
     // Missing or incompatible masks cannot be drawn as an opaque white quad.
     free_block(&airliner_alpha_);
-    scene_materials_[material].flags |= kMaterialConstantOpacity;
+    materials_[material].flags |= kMaterialConstantOpacity;
     if (log_) log_("render: airliner opacity unavailable, skipping trail");
 }
 #endif
@@ -1783,6 +1783,23 @@ bool Renderer::build_ui(LogFn log) {
     return true;
 }
 
+bool Renderer::use_materials(const SceneData& scene, LogFn log) {
+    materials_.reset(scene.materials);
+    if (!vertex_program_vc_ && materials_.any([](const SceneMaterial& m) { return m.flags & kMaterialVertexLight; })) {
+        error_ = "missing vertex lighting program";
+        return false;
+    }
+#ifdef ME_VITA
+    if (materials_.any([](const SceneMaterial& m) { return m.has_depth_gain(); }) &&
+        !create_haze_shader(log)) return false;
+    if (materials_.any([](const SceneMaterial& m) { return m.has_added_light(); }) &&
+        !create_light_shaders(log)) return false;
+#else
+    (void)log;
+#endif
+    return true;
+}
+
 void Renderer::synchronize_scene(World& world, const StreamingState* streaming) {
     scene_binding_states_ = sync_scene_bindings(scene_bindings_, world, streaming);
 }
@@ -1822,6 +1839,8 @@ bool Renderer::begin_levels(const SceneLodOptions& options, const std::string& t
     log_ = log;
     lod_options_ = options;
     if (!create_pipelines(log) || !build_ui(log)) return false;
+    // Any level can bring these materials. Made here, their shaders never stop a frame of the game.
+    if (!create_haze_shader(log) || !create_light_shaders(log)) return false;
     std::string ignored;
     if (!probes_.load(texture_dir + "/irradiance.probes", &ignored)) probes_ = LightProbeGrid{};
     return true;
@@ -1846,10 +1865,7 @@ bool Renderer::open_levels(const std::string& path, size_t video_limit, bool phy
 bool Renderer::bind_levels(const SceneData& scene, const std::vector<unsigned>& ids) {
     scene_bindings_ = scene.bindings;
     scene_binding_states_.assign(scene.bindings.size(), SceneBindingState{});
-    scene_materials_ = scene.materials;
-    if (std::any_of(scene_materials_.begin(), scene_materials_.end(),
-                    [](const SceneMaterial& m) { return m.has_depth_gain(); }) &&
-        !create_haze_shader(log_)) return false;
+    if (!use_materials(scene, log_)) return false;
     free_block(&airliner_alpha_);
     airliner_slot_ = -1;
     textures_.clear();
@@ -1895,26 +1911,9 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     scene_draws_ = scene.draws;
     scene_bounds_.clear();
     if(qualification_) for(const auto& d:scene.draws) scene_bounds_.push_back(scene_draw_bounds(scene,d));
-    scene_materials_ = scene.materials;
-    material_look_.resize(scene_materials_.size());
-    for (size_t i = 0; i < material_look_.size(); ++i) material_look_[i] = int(i);
     const auto pipeline_start = sceKernelGetProcessTimeWide();
-    if (!create_pipelines(log)) return false;
-#ifdef ME_VITA
-    if (std::any_of(scene_materials_.begin(), scene_materials_.end(),
-                    [](const SceneMaterial& m) { return m.has_depth_gain(); }) &&
-        !create_haze_shader(log)) return false;
-    if (std::any_of(scene_materials_.begin(), scene_materials_.end(),
-                    [](const SceneMaterial& m) { return m.has_added_light(); }) &&
-        !create_light_shaders(log)) return false;
-#endif
+    if (!create_pipelines(log) || !use_materials(scene, log)) return false;
     const auto buffers_start = sceKernelGetProcessTimeWide();
-    for (const auto& material : scene_materials_) {
-        if ((material.flags & kMaterialVertexLight) && !vertex_program_vc_) {
-            error_ = "missing vertex lighting program";
-            return false;
-        }
-    }
     stats_.vertex_bytes = scene.vertices.size() * sizeof(SceneVertex);
     stats_.index_bytes = scene.indices.size() * (lod_options_.enabled && !lod_options_.index16?sizeof(uint32_t):sizeof(uint16_t));
     // PC keeps the linked script graph resident during upload. The texture
@@ -3863,10 +3862,6 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         return SCE_GXM_CULL_NONE;
 #endif
     };
-    auto shown_material = [&](const SceneDraw& d) {
-        return d.material_index >= 0 && size_t(d.material_index) < material_look_.size()
-                   ? material_look_[size_t(d.material_index)] : -1;
-    };
     auto material_tint = [&](const SceneMaterial* m, int slot, float tint[4]) {
         const float strength = m ? m->vision_amount(runner_vision_) : 0;
         const float exposure = m && (m->flags & kMaterialVertexLight) ? vertex_exposure_ : exposure_;
@@ -3881,6 +3876,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // Classify visible scene draws once into opaque, masked and blended buckets
     // and sort opaque/masked by GXM pipeline/texture state to avoid redundant
     // program, uniform and sampler binds on large scenes (SP01: 4310 draws).
+    ++material_audit_.frames;
     opaque_order_.clear();
     masked_order_.clear();
     blended_order_.clear();
@@ -3888,8 +3884,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         const SceneDraw& draw = scene_draws[i];
         if (!visible(draw)) continue;
         const SceneMaterial* material = nullptr;
-        const int look = shown_material(draw);
-        if (look >= 0) material = &scene_materials_[size_t(look)];
+        const int look = materials_.shown(draw.material_index);
+        if (look >= 0) material = &materials_[size_t(look)];
+        const int slot = material && size_t(look) < material_texture_.size() ? material_texture_[size_t(look)] : -1;
+        if (material_audit_.draw(material, slot, draw.material_index) && log_)
+            log_(("scene_materials LACK " + material_audit_.first).c_str());
         const uint32_t flags = material ? material->flags : 0;
         if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) {
             // Straight alpha with depth writes off has no effect at zero.
@@ -3909,9 +3908,6 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         const bool masked = (flags & kMaterialMasked) != 0;
         const bool vertex_light = (flags & kMaterialVertexLight) != 0;
         const bool two_sided = (flags & kMaterialTwoSided) != 0;
-        int slot = -1;
-        if (material && size_t(look) < material_texture_.size())
-            slot = material_texture_[size_t(look)];
         int lm_slot = -1;
         if (!vertex_light && draw.lightmap_index >= 0 &&
             size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
@@ -3971,8 +3967,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             for (const SceneDrawOrder& entry : bucket) {
                 const SceneDraw& draw = scene_draws[entry.index];
                 const SceneMaterial* material = nullptr;
-                const int look = shown_material(draw);
-                if (look >= 0) material = &scene_materials_[size_t(look)];
+                const int look = materials_.shown(draw.material_index);
+                if (look >= 0) material = &materials_[size_t(look)];
                 const uint32_t flags = material ? material->flags : 0;
                 const bool two_sided = (flags & kMaterialTwoSided) != 0;
                 const SceGxmCullMode cull = two_sided ? SCE_GXM_CULL_NONE : front_cull;
@@ -4089,8 +4085,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         for (const auto& entry : blended_order_) {
             const SceneDraw& draw = scene_draws[entry.second];
             const SceneMaterial* material = nullptr;
-            const int look = shown_material(draw);
-            if (look >= 0) material = &scene_materials_[size_t(look)];
+            const int look = materials_.shown(draw.material_index);
+            if (look >= 0) material = &materials_[size_t(look)];
             const uint32_t flags = material ? material->flags : 0;
             const bool two_sided = (flags & kMaterialTwoSided) != 0;
             const SceGxmCullMode cull = two_sided ? SCE_GXM_CULL_NONE : front_cull;
