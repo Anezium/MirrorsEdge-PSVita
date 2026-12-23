@@ -2832,6 +2832,8 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
             const Group& g = group_data()[t.group];
             if (!group_enabled(g, ray)) continue;
             if (!g.admits(ray, complex) || (filter && !(*filter)(g.actor))) continue;
+            if (!complex && !(g.blocks & Group::MeshPolicy) && CollisionSource(g.source) == CollisionSource::StaticMesh &&
+                g.component && g.component->package && g.component->package->summary().is_me()) continue;
             const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
             if (!triangle_box_overlap(a, b, c, center, extent)) continue;
             if (out) {
@@ -2928,8 +2930,11 @@ bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
         LineTraceQuery query;
         query.complex = complex;
         query.filter = filter;
+        // UStaticMeshComponent::PointCheck (00DBB775..00DBB79C) tests one shape: the
+        // triangles for a complex check, BodySetup for the others.
+        query.simple_line = query.simple_box = true;
         const auto hit = query_instanced(location, {}, extent, nullptr, -2.0f, false, true, !out,
-                                         SweepContact::Any, nullptr, (complex || filter) ? &query : nullptr);
+                                         SweepContact::Any, nullptr, &query);
         if (hit.hit) {
             if (out) *out = hit;
             return true;
