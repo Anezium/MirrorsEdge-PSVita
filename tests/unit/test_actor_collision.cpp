@@ -594,6 +594,28 @@ TEST(actor_touch_of_two_cylinders_is_round_in_mirrors_edge) {
         CHECK(!at(287.f, 0.f, 78.f));
         CHECK(at(0.f, 0.f, 195.f));
         CHECK(!at(0.f, 0.f, 197.f));
+        // One move enters two triggers: the first on its way is touched first, whatever the list says.
+        Object* second = f.by_name("BrushTrigger_0");
+        CHECK(second);
+        if (!second) return;
+        f.component(second, 100.f, 40.f);
+        put_bool(second, "bCollideActors", true);
+        put_bool(second, "bBlockActors", false);
+        for (const bool reverse : {false, true}) {
+            put_vec(trigger, "Location", Vec3{reverse ? 400.f : 0.f, 0.f, 78.f});
+            put_vec(second, "Location", Vec3{200.f, 0.f, 78.f});
+            CHECK(!at(-600.f, 0.f, 78.f));
+            const Vec3 from{-600.f, 0.f, 78.f}, step{800.f, 0.f, 0.f};
+            set_pawn_use_desired_speed(pawn, false);  // creates the record of the pawn
+            const_cast<PawnMovementInfo&>(pawn_movement_info(pawn)).moves = {{from, step, 1.f, 30.f, 78.f}};
+            put_vec(pawn, "Location", Vec3{200.f, 0.f, 78.f});
+            tick_actor_collision(*f.world, pawn);
+            Property* list = pawn->cls->find_prop(names().make("Touching"));
+            const auto* touching = reinterpret_cast<const ScriptArray*>(pawn->props + list->offset);
+            CHECK_EQ(touching->num, 2);
+            if (edge) CHECK(static_cast<Object**>(touching->data)[0] == (reverse ? second : trigger));
+            clear_pawn_moves(pawn);
+        }
     }
 }
 

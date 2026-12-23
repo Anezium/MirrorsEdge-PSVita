@@ -2508,10 +2508,52 @@ struct IndexCursor {
     CollisionPass pass;
 };
 
+// Where along the moves of the tick `body` first touches `other`: the number of the move and the share of it.
+float touch_time(const ActorShape& body, const std::vector<PawnMove>& moves, const ActorShape& other) {
+    for (size_t i = 0; i < moves.size(); ++i) {
+        const auto& move = moves[i];
+        const Vec3 at = vsub(move.from, other.location), step = vmul(move.delta, move.time);
+        const float radius = move.radius + other.half_extent.x, height = move.half_height + other.half_extent.z;
+        float enter = 0.f, leave = 1.f;
+        const auto slab = [&](float from, float delta, float reach) {
+            if (delta == 0.f) {
+                if (!(std::fabs(from) < reach)) leave = -1.f;
+                return;
+            }
+            const float a = (-reach - from) / delta, b = (reach - from) / delta;
+            enter = std::max(enter, std::min(a, b));
+            leave = std::min(leave, std::max(a, b));
+        };
+        slab(at.z, step.z, height);
+        const float a = step.x * step.x + step.y * step.y, b = at.x * step.x + at.y * step.y;
+        const float c = at.x * at.x + at.y * at.y - radius * radius;
+        if (other.kind != ActorShape::Kind::Cylinder) {
+            slab(at.x, step.x, radius);
+            slab(at.y, step.y, move.radius + other.half_extent.y);
+        } else if (a == 0.f) {
+            if (!(c < 0.f)) continue;
+        } else {
+            const float root = b * b - a * c;
+            if (!(root > 0.f)) continue;
+            enter = std::max(enter, (-b - detmath::sqrt(root)) / a);
+            leave = std::min(leave, (-b + detmath::sqrt(root)) / a);
+        }
+        if (enter <= leave) return float(i) + enter;
+    }
+    return float(moves.size());
+}
+
 // 1. Touch pairs: every non-volume collision actor that can take part.
 template<class Cursor>
 void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>& touching,
                  std::vector<Object*>& seen, Cursor cursor) {
+    // PC MoveActor 00C12050 sorts the contacts of a move by time and touches them in that order. Then 00B96660
+    // ends the pairs that no longer overlap.
+    const bool by_time = w.linker().profile() == GameProfile::MirrorsEdge && !box_touch;
+    Scratch<std::pair<float, Object*>> fresh_buffer;
+    Scratch<Object*> gone_buffer;
+    auto& fresh = fresh_buffer.get();
+    auto& gone = gone_buffer.get();
     size_t slot = 0;
     while (cursor.next(slot)) {
         Object* other = cursor.actor(slot);
@@ -2525,6 +2567,13 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
         if (!os.valid()) continue;
         seen.push_back(other);
         const bool overlap = bodies_touch(w, ps, os);
+        if (by_time) {
+            if (overlap != (touching.count(other) != 0)) {
+                if (overlap) fresh.push_back({touch_time(ps, pawn_movement_info(pawn).moves, os), other});
+                else gone.push_back(other);
+            }
+            continue;
+        }
         if (overlap && !touching.count(other)) {
             touch_begin(w, pawn, other, ps, os);
         } else if (!overlap && touching.count(other)) {
@@ -2534,6 +2583,17 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
         }
         cursor.after_callbacks();
     }
+    if (fresh.empty() && gone.empty()) return;
+    std::stable_sort(fresh.begin(), fresh.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    // A callback can remove either actor or end the pair.
+    const auto still = [&](Object* other, bool paired) {
+        return w.is_live(pawn) && w.is_live(other) && (touching.count(other) != 0) == paired;
+    };
+    for (const auto& [time, other] : fresh)
+        if (still(other, false) && bool_prop(other, CollideActors))
+            touch_begin(w, pawn, other, ps, actor_shape(w, other));
+    for (auto* other : gone)
+        if (still(other, true)) touch_end(w, pawn, other, ps, actor_shape(w, other));
 }
 
 bool resolves_pawn_zone(World& w, Object* pawn) {
