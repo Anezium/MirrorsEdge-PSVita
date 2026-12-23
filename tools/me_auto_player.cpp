@@ -10,6 +10,7 @@
 #include "me_route_cost.h"
 #include "me_console_stream.h"
 #include "vita/frame_pipeline.h"
+#include "vita/frame_probe.h"
 #include "vita/scene_file.h"
 #include <fstream>
 #include <cstdio>
@@ -232,6 +233,29 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     cost.prepare(w);
+    // The capture as the console does it, with the time of each part replaced by its cost.
+    const bool snapshot = cost.enabled() && std::getenv("ME_ROUTE_COST_SNAPSHOT");
+    SceneBindingPlan plan({});
+    static std::function<void()> next_part;
+    const auto capture_snapshot = [&](int frame) {
+        bool captured = false;
+        cost.capture([&](const std::function<void(int)>& enter) {
+            const auto* stream = &game.story().streaming->state();
+            enter(0);
+            const bool bound = plan.sync_bound(w,stream) != nullptr;
+            enter(-1);
+            FrameRecord record{};
+            int part = 2;
+            next_part = [&] { enter(part < 6 ? part++ : -1); };
+            capture_clock = [] { next_part(); return uint64_t(0); };
+            captured = game.capture_characters(why,&record);
+            capture_clock = perf::bench_now;
+            if (bound) return;
+            enter(1);
+            plan.sync(w,stream);
+        }, frame, game.story().active_checkpoint());
+        return captured;
+    };
     SkipButton skip;
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
@@ -250,7 +274,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             census->observe(w,player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr,view.rotation);
         }
         streams.join();
-        if (display.enabled) display.frame(game);
+        if (display.enabled) {
+            if (display.frame(game) && snapshot) plan = SceneBindingPlan(display.scene.bindings);
+        }
         else if (game.pending_zone_swap()) {
             int zone = game.target_zone_index();
             if (limit.enabled()) limit.sample(frame,game.active_zone_index(),game.story().active_checkpoint(),zone);
@@ -259,7 +285,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 !game.commit_zone_swap(zone,SceneBindingPlan(rows),why)) throw std::runtime_error(why);
         }
         if (frame && capture) {
-            if (!game.capture_characters(why)) throw std::runtime_error(why);
+            if (!(snapshot ? capture_snapshot(frame-1) : game.capture_characters(why))) throw std::runtime_error(why);
             draws.sample(game,frame);
             streams.skin(game.characters(),frame);
         }

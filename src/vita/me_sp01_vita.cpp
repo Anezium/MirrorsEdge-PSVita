@@ -911,9 +911,9 @@ const Object* Sp01VitaCharacters::prop_component(size_t slot) const {
 
 bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     drawn_.settle();  // the last picture may never have been skinned
-    auto mark = cost ? perf::bench_now() : 0;
+    auto mark = cost ? capture_clock() : 0;
     auto lap = [&]() {
-        const auto now = perf::bench_now();
+        const auto now = capture_clock();
         const auto elapsed = now - mark;
         mark = now;
         return uint32_t(elapsed / 1000);

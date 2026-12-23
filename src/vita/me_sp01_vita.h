@@ -1,4 +1,5 @@
 #pragma once
+#include "core/perf.h"
 
 #include <array>
 #include <atomic>
@@ -26,6 +27,8 @@ namespace amr::vita {
 inline constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
 
 struct FrameRecord;
+// The clock between the parts of Sp01VitaCharacters::capture. tools/me_auto_player counts instead.
+inline uint64_t (*capture_clock)() = perf::bench_now;
 class FramePipeline;
 
 // Immutable inputs for one render dispatch. With `bones`, the lanes skin the

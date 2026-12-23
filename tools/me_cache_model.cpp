@@ -13,6 +13,8 @@ namespace cache_model {
 bool built() { return false; }
 void begin() {}
 void end() {}
+void part(int) {}
+Count part_total(int) { return {}; }
 void save(const std::string&, int) {}
 }
 #else
@@ -40,10 +42,11 @@ struct Level {
     }
 };
 // The open phase that started last, as in RootTick::own. The last slot is outside them all.
-constexpr int kSlots = amr::perf::RootCount + 1;
+constexpr int kFirstPart = amr::perf::RootCount + 1, kSlots = kFirstPart + 6;
 const char* const kNames[kSlots] = {"world", "script", "audio", "anim", "collision", "kismet", "particle", "ui",
                                     "fight", "streaming", "pawn", "move", "special", "sight", "focus", "aim",
-                                    "state", "player", "manager", "pose", "outside"};
+                                    "state", "player", "manager", "pose", "outside",
+                                    "bound", "full", "p.body", "guards", "props", "weapons"};
 struct Site {
     uint64_t pc = 0;
     // [phase][accesses, L1 misses, L2 misses, lines that the phase had not touched in this tick]
@@ -55,6 +58,7 @@ struct Model {
     std::vector<uint32_t> seen[kSlots];  // the tick that touched a line last, by hash
     uint32_t tick = 0;
     uint64_t distinct[kSlots]{};
+    uint64_t l1_miss[kSlots]{}, l2_miss[kSlots]{};
     int open[32], depth = 0;
 };
 Model* model = nullptr;
@@ -62,7 +66,7 @@ thread_local bool active = false;
 
 void touch(uintptr_t address, unsigned size, uint64_t pc) {
     Model& m = *model;
-    const int slot = m.depth ? m.open[m.depth - 1] : kSlots - 1;
+    const int slot = m.depth ? m.open[m.depth - 1] : kFirstPart - 1;
     Site* site = &m.sites[(pc * 0x9e3779b97f4a7c15ull) >> 46];
     while (site->pc != pc) {
         if (!site->pc) { site->pc = pc; break; }
@@ -76,7 +80,8 @@ void touch(uintptr_t address, unsigned size, uint64_t pc) {
         if (mark != m.tick) { mark = m.tick; ++m.distinct[slot]; ++count[3]; }
         if (m.l1.hit(line)) continue;
         ++count[1];
-        if (!m.l2.hit(line)) ++count[2];
+        ++m.l1_miss[slot];
+        if (!m.l2.hit(line)) { ++count[2]; ++m.l2_miss[slot]; }
     }
 }
 }
@@ -111,6 +116,17 @@ void begin() {
 void end() {
     active = false;
     amr::perf::root_border = nullptr;
+}
+void part(int index) {
+    if (!model) return;
+    model->open[0] = kFirstPart + index;
+    model->depth = 1;
+    active = true;
+}
+Count part_total(int index) {
+    if (!model) return {};
+    const size_t slot = size_t(kFirstPart + index);
+    return {model->distinct[slot], model->l1_miss[slot], model->l2_miss[slot]};
 }
 void save(const std::string& path, int ticks) {
     if (!model) return;
