@@ -323,6 +323,9 @@ void PathIndex::absorb(PathIndex& source) {
     settle();
     ++revision_;
     arriving_ = std::make_unique<PathIndex>();
+#ifndef __vita__
+    owner_ = std::this_thread::get_id();
+#endif
     auto& a = *arriving_;
     a.entries_.swap(source.entries_);
     a.chunks_.swap(source.chunks_);
@@ -361,7 +364,14 @@ bool PathIndex::settle(size_t paths) {
     return true;
 }
 
+#ifndef __vita__
+void PathIndex::wrong_thread(const char* path) {
+    throw std::logic_error(std::string("path asked by another thread while a level enters: ") + path);
+}
+#endif
+
 void PathIndex::settle_path(const std::string& path, uint32_t hash) {
+    check_thread(path.c_str());
     if (!arriving_ || arriving_->slots_.empty()) return;
     const uint32_t v = arriving_->slots_[arriving_->find_slot(path, hash)];
     if (taken(v) && arriving_->entries_[v - 1].count) settle_entry(v - 1);
@@ -782,6 +792,7 @@ Class* Linker::find_class(const std::string& path) const {
 }
 
 Class* Linker::find_class(const char* path) const {
+    by_path_.check_thread(path);  // also when the answer below is remembered
     if (!is_literal(path)) return find_class(std::string(path));
     const uint32_t revision = by_path_.revision();
     Class* cls = nullptr;
@@ -1256,7 +1267,8 @@ void Linker::link_inner_props() {
 
 // The fields World::field_stored() answers for. All are scalars of a class.
 static bool watched_field(const Struct& owner, const std::string& name) {
-    if (name == "LifeSpan" || name == "bStatic" || name == "bTickIsDisabled") return true;
+    if (name == "LifeSpan" || name == "bStatic" || name == "bTickIsDisabled" ||
+        name == "bSkipTickWhenZeroWeight") return true;
     return (name == "bCollideActors" || name == "bWorldGeometry" || name == "CollisionComponent") &&
            owner.path() == "Engine.Actor";
 }

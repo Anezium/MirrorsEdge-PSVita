@@ -19,6 +19,7 @@ using namespace vm_detail;
 
 bool vm_original_code = std::getenv("ME_VM_ORIGINAL") != nullptr;
 bool calls_slow = std::getenv("ME_CALLS_SLOW") != nullptr;
+bool context_slow = std::getenv("ME_CONTEXT_SLOW") != nullptr;
 
 namespace {
 
@@ -72,6 +73,7 @@ inline uint8_t* Vm::instance_address(Frame& f, Object* ctx, const uint8_t* opera
 
 template <int W>
 Object* Vm::object_value(Frame& f, Object* ctx) {
+next:
     const uint8_t* at = f.code + f.ip;
     constexpr Op local = kPointerIs4 ? Op::Local4 : Op::Local8;
     constexpr Op instance = kPointerIs4 ? Op::Instance4 : Op::Instance8;
@@ -92,12 +94,27 @@ Object* Vm::object_value(Frame& f, Object* ctx) {
         return nullptr;
     }
     Object* object = nullptr;
-    run<W>(f, ctx, reinterpret_cast<uint8_t*>(&object));
+    auto* const result = reinterpret_cast<uint8_t*>(&object);
+    if (*at == Op::ContextOf) {
+        ++steps_;
+        const int32_t receiver_ip = ++f.ip;
+        prop = nullptr;
+        ctx = object_value<W>(f, ctx);
+        if (ctx) {
+            f.ip += W == 4 ? 4 : 2 + W + 1;
+            goto next;
+        }
+        none_context(f, result, receiver_ip);
+        return object;
+    }
+    if (*at == Op::CallName) call_named<W>(f, ctx, at, result);
+    else run<W>(f, ctx, result);
     return object;
 }
 
 template <int W>
 uint8_t Vm::byte_value(Frame& f, Object* ctx) {
+next:
     const uint8_t* at = f.code + f.ip;
     if (*at == EX_ByteConst) {
         ++steps_;
@@ -114,6 +131,19 @@ uint8_t Vm::byte_value(Frame& f, Object* ctx) {
         ++steps_;
         f.ip += 1 + W;
         return *local_address<W>(f, at + 1);
+    }
+    if (*at == Op::ContextOf) {
+        ++steps_;
+        const int32_t receiver_ip = ++f.ip;
+        prop = nullptr;
+        ctx = object_value<W>(f, ctx);
+        if (ctx) {
+            f.ip += W == 4 ? 4 : 2 + W + 1;
+            goto next;
+        }
+        uint8_t none = 0;
+        none_context(f, &none, receiver_ip);
+        return none;
     }
     uint8_t v = 0;
     run<W>(f, ctx, &v);
@@ -145,6 +175,7 @@ inline bool Vm::logical(Frame& f, bool conjunction) {
 // run() into a zeroed word.
 template <int W>
 uint32_t Vm::value(Frame& f, Object* ctx) {
+next:
     const uint8_t* const at = f.code + f.ip;
     uint32_t a, b;
     // Arguments are evaluated on the object that runs the code, not on `ctx`.
@@ -315,6 +346,31 @@ uint32_t Vm::value(Frame& f, Object* ctx) {
             return bits_of(float(int32_t(value<W>(f, ctx))));
         }
         break;
+    case Op::ContextOf: {
+        ++steps_;
+        const int32_t receiver_ip = ++f.ip;
+        prop = nullptr;
+        Object* receiver = object_value<W>(f, ctx);
+        if (!receiver) {
+            uint32_t v = 0;
+            none_context(f, reinterpret_cast<uint8_t*>(&v), receiver_ip);
+            return v;
+        }
+        f.ip += W == 4 ? 4 : 2 + W + 1;
+        ctx = receiver;
+        goto next;
+    }
+    case Op::CallName: {
+        uint32_t v = 0;
+        call_named<W>(f, ctx, at, reinterpret_cast<uint8_t*>(&v));
+        return v;
+    }
+    case Op::CallNative:
+    case Op::CallAddress: {
+        uint32_t v = 0;
+        call_address<W>(f, ctx, at, reinterpret_cast<uint8_t*>(&v));
+        return v;
+    }
     default: break;
     }
     uint32_t v = 0;
@@ -469,10 +525,9 @@ next:
         f.ip += 1 + W;
         if (result) put_object(result, Operand<W>::template load<Object>(at + 1));
         return;
-    case Op::CallAddress:
-        ++steps_;
-        f.ip += 1 + W;
-        return call_any<W>(f, ctx, Operand<W>::template load<Function>(at + 1), result);
+    case Op::CallNative:
+    case Op::CallAddress: return call_address<W>(f, ctx, at, result);
+    case Op::CallName: return call_named<W>(f, ctx, at, result);
     case Op::CastAddress: {
         ++steps_;
         f.ip += 1 + W;
@@ -513,6 +568,7 @@ next:
         if (result) store(result, v);
         return;
     }
+    case Op::ContextOf:
     case EX_Context: {
         ++steps_;
         const int32_t receiver_ip = ++f.ip;
@@ -764,6 +820,47 @@ void Vm::run_body(Frame& f, uint8_t* result) {
 }
 
 // --- calls between decoded scripts ----------------------------------------------
+
+// Same as call_native() while nobody measures.
+inline void Vm::call_native_address(Frame& f, Object* ctx, Function* fn, uint8_t* result) {
+    if (!(fn->func_flags & FUNC_Native) || fn->native_owner != this || !fn->native_fn || perf::on ||
+        perf::exclusive_on)
+        return call_function(f, ctx, fn, result);
+    ++stats_.calls;
+    ++natives_;
+    fn->native_fn(*this, f, ctx, result);
+}
+
+// A function given by its address in the code.
+template <int W>
+void Vm::call_address(Frame& f, Object* ctx, const uint8_t* at, uint8_t* result) {
+    ++steps_;
+    f.ip += 1 + W;
+    auto* fn = Operand<W>::template load<Function>(at + 1);
+    if (*at == Op::CallNative) return call_native_address(f, ctx, fn, result);
+    call_any<W>(f, ctx, fn, result);
+}
+
+// A function given by its name. The site remembers the last one with the class and the state it
+// was found for. Both are read again on every call: the arguments of the last call may have
+// moved this object to another state.
+template <int W>
+void Vm::call_named(Frame& f, Object* ctx, const uint8_t* at, uint8_t* result) {
+    ++steps_;
+    f.ip += 9;
+    if (!ctx || !ctx->cls) missing_virtual(f, ctx, Name{load<uint32_t>(at + 1), 0});
+    const State* state = dispatch_state(ctx);
+    auto& e = virtual_cache_[load<uint32_t>(at + 5)];
+    if (e.site != at || e.target.cls != ctx->cls || e.target.state != state) {
+        const Name name{load<uint32_t>(at + 1), 0};
+        e = {at, {ctx->cls, state, name_key(name), resolve_function(ctx->cls, state, name)}};
+        if (!e.target.fn) missing_virtual(f, ctx, name);
+    }
+    Function* fn = e.target.fn;
+    if (!fn) missing_virtual(f, ctx, Name{load<uint32_t>(at + 1), 0});
+    if (fn->func_flags & FUNC_Native) return call_native_address(f, ctx, fn, result);
+    call_any<W>(f, ctx, fn, result);
+}
 
 template <int W>
 void Vm::call_any(Frame& caller, Object* self, Function* fn, uint8_t* result) {
@@ -1132,7 +1229,8 @@ bool Vm::decode_as(Struct* node) {
         }
         case EX_FinalFunction: {
             Object* fn = object_at(at + 1, ObjKind::Function);
-            put(at, fn && Operand<W>::store(code + at + 1, fn) ? Op::CallAddress : Op::Original);
+            const bool native = fn && (static_cast<Function*>(fn)->func_flags & FUNC_Native) && !context_slow;
+            put(at, !fn || !Operand<W>::store(code + at + 1, fn) ? Op::Original : native ? Op::CallNative : Op::CallAddress);
             break;
         }
         case EX_DynamicCast: {
@@ -1146,10 +1244,23 @@ bool Vm::decode_as(Struct* node) {
             put(at, stays && Operand<W>::store(code + at + 1, o) ? Op::ObjectAddress : Op::Original);
             break;
         }
+        case EX_Context:
+            if (!context_slow) put(at, Op::ContextOf);
+            break;
+        case EX_VirtualFunction: {
+            const Name name = mem_name(raw.data() + at + 1);
+            if (context_slow || name.number) break;
+            const uint32_t site = next_site_++ % kVirtualSites;
+            std::memcpy(code + at + 5, &site, sizeof site);
+            // The address may be the one of a site that is gone.
+            if (virtual_cache_[site].site == code + at) virtual_cache_[site] = {};
+            put(at, Op::CallName);
+            break;
+        }
         // These keep their number.
         case EX_Return: case EX_Jump: case EX_JumpIfNot: case EX_Case: case EX_Nothing:
         case EX_DynArrayElement: case EX_EndParmValue: case EX_EndFunctionParms: case EX_Self:
-        case EX_Skip: case EX_Context: case EX_VirtualFunction: case EX_GlobalFunction:
+        case EX_Skip: case EX_GlobalFunction:
         case EX_IntConst: case EX_FloatConst: case EX_NameConst: case EX_ByteConst: case EX_IntZero:
         case EX_IntOne: case EX_True: case EX_False: case EX_NoObject: case EX_IntConstByte:
         case EX_IteratorPop: case EX_IteratorNext: case EX_DynArrayLength: case EX_PrimitiveCast:

@@ -86,11 +86,12 @@ struct StoreForms {
 
     template <class F>
     void heard(const char* form, const amr::Property* p, size_t stored, F&& store) {
-        // LifeSpan and bTickIsDisabled wake their actor, bStatic has the list read again.
-        // The three others are counted for the touch check.
+        // LifeSpan and bTickIsDisabled wake their actor. bStatic has the list read again, the
+        // flag of an animation node has the trees visit all their nodes. The three others are
+        // counted for the touch check.
         const std::string name = amr::names().str(p->name);
         const bool collides = name == "bCollideActors" || name == "bWorldGeometry" || name == "CollisionComponent";
-        const bool wakes = stored && !collides && name != "bStatic";
+        const bool wakes = stored && !collides && name != "bStatic" && name != "bSkipTickWhenZeroWeight";
         const uint64_t collision = amr::actor_collision_stores();
         const uint32_t before = actor->lifetime;
         actor->lifetime |= amr::kAsleep;

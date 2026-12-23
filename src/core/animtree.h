@@ -39,6 +39,8 @@ class World;
 
 // Mirror's Edge: build each pose whole, not as a plan that gives the bones asked for.
 extern bool pose_chain_slow;
+// The tick of a tree visits each node, also those that have no weight and do nothing. idle_nodes_slow.flag
+extern bool idle_nodes_slow;
 struct BoneSet;
 struct PosePlan;
 // The build of a tree resolves names for each node instead of each class. nodes_slow.flag
@@ -253,6 +255,8 @@ void animtree_teardown();
 void animtree_attach_world(World& world);
 void animtree_detach_world(World& world);
 void animtree_remove_level(World& world, const ObjectSet& removed);
+// Test hook: the waiting poses that departures had to build.
+extern uint64_t animtree_departure_poses;
 // Drops the runtimes `world` owns. animtree_release calls it.
 void animtree_release_world(World& world);
 

@@ -171,6 +171,8 @@ public:
     // A store of the engine into field `p` of `owner`. Those of scripts come from Vm::wrote.
     void stored(Object* owner, const Property* p) { if (p->watched) field_stored(owner, p); }
     void field_stored(Object* owner, const Property* p);
+    // Counts the stores into bSkipTickWhenZeroWeight of any animation node.
+    uint32_t skip_zero_stores() const { return skip_zero_stores_; }
     size_t watched_stores() const { return watched_stores_; }
     bool tick_idle(const Object* actor);
 
@@ -218,6 +220,8 @@ public:
 
     const std::vector<Object*>& actors() const { return actors_; }
     uint64_t actor_list_revision() const { return actor_list_revision_; }
+    // The controllers among actors(), in the same order.
+    const std::vector<Object*>& controllers();
     void configure_touch_broadphase(TouchBroadphaseMode mode);
     uint64_t touch_broadphase_checks() const;
     const std::vector<Object*>& motion_candidates(bool pawn_sweep = false);
@@ -322,6 +326,10 @@ private:
     void pre_begin(Object* actor);
     void sphinx_begin(Object* actor);
     std::unordered_map<Object*, Object*> spawned_controllers_;
+    std::vector<Object*> controllers_;
+    const Class* controller_class_ = nullptr;
+    uint64_t controllers_revision_ = UINT64_MAX;  // of the actor list they were read from
+    void note_controller(Object* actor, bool joins);
     const ConfigDb* game_config_ = nullptr;
     ChapterTravel chapter_travel_;
     int chapter_arrival_ = -1;
@@ -454,6 +462,7 @@ private:
     size_t next_awake(size_t slot) const;
     uint64_t tick_revision_ = 0;
     bool tick_dirty_ = true, filter_static_ = false;
+    uint32_t skip_zero_stores_ = 0;
     struct TickClassBinding { const Class* cls = nullptr; uint16_t roles = 0; };
     std::array<TickClassBinding, 128> tick_class_bindings_{};
     uint16_t tick_class_roles(const Class* cls);

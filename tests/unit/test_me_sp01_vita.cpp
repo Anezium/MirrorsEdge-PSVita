@@ -452,6 +452,21 @@ TEST(me_sp01_vita_chapter_paths) {
         if (level != flight.persistent && !office.is_loaded(level)) office.add_level(level, level, true);
     CHECK_EQ(committed_render_zone(flight, office, 0), 0);  // all of the first zone is still there
 
+    // The sounds of a zone are read from the first level that the story asks for.
+    auto lift = committed(3);
+    CHECK_EQ(arriving_zone(flight, lift, 3), -1);
+    lift.add_level("Escape_Intro", "Escape_Intro", true);  // left over, not asked for
+    CHECK_EQ(arriving_zone(flight, lift, 3), -1);
+    lift.add_level("Escape_R1", "Escape_R1");
+    CHECK_EQ(arriving_zone(flight, lift, 3), -1);
+    lift.request("Escape_R1", true);
+    CHECK_EQ(arriving_zone(flight, lift, 3), 4);
+    CHECK_EQ(arriving_zone(flight, lift, 4), -1);
+    auto roof = committed(6);
+    roof.add_level("Escape_St1", "Escape_St1");
+    roof.request("Escape_St1", true);
+    CHECK_EQ(arriving_zone(flight, roof, 6), 7);
+
     // The story loads the music of the avenue on the last roof and keeps it in the plaza. A player who
     // does not touch trigger 2284 also takes a level of the first roof along.
     for (const auto& [zone, extra] : {std::pair<int, const char*>{6, "Edge_SL01_Mus"}, {8, "Edge_SL01_Mus"},
@@ -1652,7 +1667,8 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_EQ(session.audio().stats().output.frames_submitted, 800u);
         CHECK(audio->stats().requests > 0);
         CHECK_EQ(audio->stats().errors, 0);
-        const auto resident = audio->mixer().encoded_bytes();
+        const auto planned = [&] { return audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes; };
+        const auto resident = planned();
         auto& w = story.scene.world;
         auto* pc = w.local_player()->controller();
         auto pawn = [&] { return w.get_object(pc, "Pawn"); };
@@ -1695,7 +1711,7 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_NEAR(location().y, start.y, 1.f);
         CHECK(story.active_checkpoint() == name);
         CHECK(!session.pending_zone_swap());
-        CHECK_EQ(audio->mixer().encoded_bytes(), resident);
+        CHECK_EQ(planned(), resident);
         CHECK_EQ(audio->stats().errors, 0);
     }
 }
@@ -2156,7 +2172,7 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
         if (key.rfind("TdGame|A_Material_Footstep.", 0) != 0) throw std::runtime_error("read late: " + key);
     }
     // Nothing else came in: a wave of a step is under 8 KB.
-    const auto grown = audio->mixer().encoded_bytes() - resident;
+    const auto grown = audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes - resident;
     CHECK(late.empty() ? grown == 0 : grown > 0 && grown < late.size() * 8 * 1024);
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
@@ -3693,6 +3709,8 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         // The templates of a level are read before the tick in which its actors start.
         auto* particles = w.particle_life();
         const auto late = particles ? particles->late_templates() : 0;
+        const auto poses = animtree_departure_poses;
+        size_t strangers = 0;
         size_t departures = 0, left_in_world = 0;
         w.add_unload_listener([&](const ObjectSet& removed) {
             ++departures;
@@ -3702,6 +3720,10 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         std::vector<int> swaps;
         auto settle = [&](int ticks) {
             for (int i = 0; i < ticks; ++i) {
+                std::vector<Object*> walk;
+                const auto* controller = w.linker().find_class("Engine.Controller");
+                for (Object* a : w.actors()) if (a->is_a(controller)) walk.push_back(a);
+                strangers += walk != w.controllers();
                 if (session.pending_zone_swap()) {
                     swaps.push_back(session.target_zone_index());
                     std::printf("    %s swap E%d to E%d\n", at.c_str(), session.active_zone_index(), swaps.back());
@@ -3826,6 +3848,15 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             CHECK(story.streaming->level_visible("Escape_Off-R1_Slc") == bool(missed & 4));
         }
         if (particles) CHECK_EQ(particles->late_templates(), late);
+        // The fields of a path between two levels are searched once for a class, not for each path.
+        std::printf("    %llu paths between levels, %llu searches\n", (unsigned long long)me_crossings.paths,
+                    (unsigned long long)me_crossings.searches);
+        CHECK(me_crossings.paths > 0 && me_crossings.searches * 10 < me_crossings.paths);
+        // The list of the controllers follows the list of the actors.
+        CHECK_EQ(strangers, size_t(0));
+        // A waiting pose stays one, unless it names something of the level that leaves.
+        std::printf("    %llu poses built by departures\n", (unsigned long long)(animtree_departure_poses - poses));
+        CHECK_EQ(animtree_departure_poses, poses);
         // The navigation points of an arriving level are measured once each.
         if (auto* state = w.vm().me_state) {
             const auto& tree = state->navigation;
@@ -5099,7 +5130,8 @@ TEST(me_flight_sounds_of_a_zone_leave_and_come_back) {
     const int reads = mix->stats().bank_fallback_reads;
     go("Office");
     play();
-    CHECK(mix->stats().bank_fallback_reads > reads);
+    // Freed, so read again: in this tick, or by the thread that read the zone ahead.
+    CHECK(!sound_inline || mix->stats().bank_fallback_reads > reads);
     CHECK_EQ(play(), 0);
     CHECK(mix->mixer().encoded_bytes() <= office + office / 10);
     CHECK(avenue <= AudioPrefetch::kMaxBankWarm);
@@ -7305,6 +7337,40 @@ TEST(me_flight_arriving_level_enters_its_paths_later) {
         std::printf("    %zu levels, at most %zu paths left for later ticks\n", asked.size(), most);
         CHECK(most > 1000);
         CHECK_EQ(lk.unsettled_paths(), size_t(0));
+    });
+}
+
+// The same on a console whose frames have 5 ms left and that needs 10 us for a
+// path: no level finds paths of the one before it. The next one comes 44 ticks later.
+TEST(me_flight_paths_are_in_before_the_next_level) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& stream = *lift.session.story().streaming;
+        stream.set_slice_units(8192);  // as the game
+        auto model = std::make_shared<StreamModel>();
+        model->record_us["settle"] = 10;
+        for (const auto& l : stream.state().levels()) model->reader[l.package] = {1, 1};
+        std::vector<std::string> asked;
+        for (const auto& l : stream.state().levels())
+            if (!l.loaded && l.package.rfind("Escape_St1", 0) == 0) asked.push_back(l.package);
+        CHECK(asked.size() > 3);
+        for (const auto& name : asked) CHECK(stream.request(name, true));
+        const auto there = [&](const auto& name) { return stream.level_loaded(name); };
+        size_t most = 0;
+        double longest = 0;
+        for (int i = 0; i < 6000 && !std::all_of(asked.begin(), asked.end(), there); ++i) {
+            stream.simulate(model);
+            const double before = model->now_us;
+            stream.set_tick_end(uint64_t(before + 5000));
+            lift.ticks(1);
+            most = std::max(most, lift.w.linker().unsettled_paths());
+            longest = std::max(longest, model->now_us - before);
+        }
+        CHECK(std::all_of(asked.begin(), asked.end(), there));
+        std::printf("    %zu levels, %zu paths after the largest, at most %zu late, longest tick %.1f ms\n",
+                    asked.size(), most, stream.most_late_paths(), longest / 1000);
+        CHECK(most > 10000);
+        CHECK_EQ(stream.most_late_paths(), size_t(0));
+        CHECK(longest < 6000);
     });
 }
 

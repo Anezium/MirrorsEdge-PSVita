@@ -17,7 +17,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <fcntl.h>
 #include <sys/mman.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 
 using namespace amr;
 using namespace amr::vita;
@@ -235,6 +239,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     SkipButton skip;
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
+    // The sounds that were not in memory when the game asked, and the bytes held.
+    auto* sounds = std::getenv("ME_ROUTE_SOUNDS") ? audio_instance(*game.runtime().vm) : nullptr;
+    size_t cold = 0, most = 0;
     int line = -1, move = -1, health = 0;
     bool timed = false;
     // ME_CENSUS=file: every actor near the player, for tools/difference_finder/compare.py.
@@ -297,12 +304,20 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         const bool ticked = game.tick_pad(pad);
         events.after(w,frame);
         if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
+        if (sounds) {
+            most = std::max(most, sounds->mixer().encoded_bytes());
+            for (const auto& waves = sounds->cold_waves(); cold < waves.size(); ++cold)
+                std::fprintf(stderr,"sound_cold frame=%d zone=%d held=%zu bytes=%zu wave=%s\n",frame,
+                    game.active_zone_index(),sounds->mixer().stats().encoded_bytes,sounds->mixer().encoded_bytes(),waves[cold].c_str());
+        }
         if (!ticked) {
             PlayerCameraPOV pov;
             game.player_view(pov,why);
             throw std::runtime_error("tick stopped: " + why);
         }
     }
+    if (sounds) std::fprintf(stderr,"sounds cold=%zu game_thread=%d held=%zu most=%zu errors=%d\n",cold,
+        sounds->stats().game_thread_reads,sounds->mixer().stats().encoded_bytes,most,sounds->stats().errors);
     if (std::getenv("AMR_TRACE_ARRIVALS"))
         for (const auto& line : game.story().streaming->activation_report())
             if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload "))
@@ -316,6 +331,21 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
     draws.finish();
     return !player.failure.empty() ? 2 : report.failed(player,timed) ? 1 : 0;
+}
+
+// What a finished session left open in this process.
+static void report_left_open() {
+    if (!std::getenv("ME_ROUTE_EXIT_STEPS")) return;
+    int files = 0;
+    for (int fd = 0; fd < 1024; ++fd) files += fcntl(fd, F_GETFD) != -1;
+#ifdef __APPLE__
+    thread_act_array_t list = nullptr;
+    mach_msg_type_number_t threads = 0;
+    task_threads(mach_task_self(), &list, &threads);
+    std::fprintf(stderr, "left open files=%d threads=%u\n", files, threads);
+#else
+    std::fprintf(stderr, "left open files=%d\n", files);
+#endif
 }
 
 int main(int argc, char** argv) try {
@@ -332,8 +362,11 @@ int main(int argc, char** argv) try {
     const auto steps = route::read(file, &window);
     if (window.frames) {
         if (argc != 5) throw std::runtime_error("window already specifies a checkpoint");
-        return run(chapter,argv[1],argv[2],steps,argv[4],window.start,
-                   window.start != steps.front().name,window.frames);
+        report_left_open();
+        const int result = run(chapter,argv[1],argv[2],steps,argv[4],window.start,
+                               window.start != steps.front().name,window.frames);
+        report_left_open();
+        return result;
     }
     if (argc != 8)
         return run(chapter,argv[1],argv[2],steps,argv[4],argc == 6 ? argv[5] : steps.front().name,argc == 6);

@@ -7,6 +7,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -520,6 +521,35 @@ TEST(streaming_path_index_absorbs_a_level_and_enters_it_later) {
         CHECK(equal);
     }
     CHECK(left > 1000);
+}
+
+// A lookup writes to the index while a level enters. Another thread must not ask then.
+TEST(streaming_path_index_fails_for_another_thread_while_a_level_enters) {
+    PathIndex live;
+    Object old, fresh, last;
+    live.add("map.old", &old);
+    const auto elsewhere = [&](const char* path) {
+        std::string error;
+        std::thread([&] {
+            try {
+                live.lookup(path, nullptr);
+            } catch (const std::logic_error& e) {
+                error = e.what();
+            }
+        }).join();
+        return error;
+    };
+    CHECK(elsewhere("map.old").empty());
+    PathIndex staged;
+    staged.add("map.fresh", &fresh);
+    staged.add("map.last", &last);
+    live.absorb(staged);
+    for (const char* path : {"map.fresh", "map.old", "map.none"})
+        CHECK(elsewhere(path).find(path) != std::string::npos);
+    CHECK_EQ(live.unsettled(), size_t(2));  // and it entered nothing
+    CHECK(live.contains("map.fresh") && live.contains("map.old"));
+    CHECK(live.settle());
+    CHECK(elsewhere("map.fresh").empty());
 }
 
 TEST(streaming_path_index_collects_duplicates_and_allows_same_path_reload) {

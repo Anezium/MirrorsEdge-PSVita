@@ -1830,7 +1830,8 @@ bool AudioBank::find(std::string_view key, AudioAsset* out) const {
     return true;
 }
 
-bool AudioBank::cue(std::string_view label, std::vector<std::string>& keys) const {
+template <class Keys>
+bool AudioBank::cue_keys(std::string_view label, Keys& keys) const {
     auto it = std::lower_bound(cues_.begin(), cues_.end(), label,
                                [](const Row& row, auto k) { return row.key < k; });
     if (it == cues_.end() || it->key != label) return false;
@@ -1840,27 +1841,54 @@ bool AudioBank::cue(std::string_view label, std::vector<std::string>& keys) cons
     return true;
 }
 
+bool AudioBank::cue(std::string_view label, std::vector<std::string>& keys) const { return cue_keys(label, keys); }
+bool AudioBank::cue(std::string_view label, std::vector<std::string_view>& keys) const { return cue_keys(label, keys); }
+
 bool AudioBank::read(const AudioAsset& a, std::vector<uint8_t>& data,
                      const std::function<bool()>& cancelled) const {
     data.clear();
     if (!stream_ || !a.bytes || a.bytes > max_wave || a.offset > stream_->payload_bytes ||
         a.bytes > stream_->payload_bytes - a.offset) return false;
+    if (a.head) {
+        if (cancelled && cancelled()) return false;
+        std::vector<uint8_t> first(a.head);
+        if (!read_chunk(a, 0, first.data())) return false;
+        data.swap(first);
+        return true;
+    }
     // Keep partial or corrupt samples private. Dropping the temporary
     // also releases the allocation when the prefetch owner cancels a wave.
     std::vector<uint8_t> buffer;
     uint32_t crc = 0;
-    for (uint32_t pos = 0; pos < a.bytes;) {
-        if (cancelled && cancelled()) return false;
-        const auto n = std::min(65536u, a.bytes - pos);
-        if (!pos) buffer.reserve(a.bytes);
-        buffer.resize(pos + n);
-        if (!stream_->read(buffer.data() + pos, n, stream_->payload_offset + a.offset + pos))
-            return false;
-        crc = body_blob_crc32(buffer.data() + pos, n, crc);
-        pos += n;
-    }
-    if (crc != a.crc) return false;
+    while (buffer.size() < a.bytes)
+        if ((cancelled && cancelled()) || !read_more(a, buffer, crc)) return false;
     data.swap(buffer);
+    return true;
+}
+
+bool AudioBank::read_more(const AudioAsset& a, std::vector<uint8_t>& data, uint32_t& crc) const {
+    const auto pos = uint32_t(data.size());
+    if (!stream_ || a.bytes > max_wave || pos >= a.bytes || a.offset > stream_->payload_bytes ||
+        a.bytes > stream_->payload_bytes - a.offset) return false;
+    const auto n = std::min(65536u, a.bytes - pos);
+    if (!pos) data.reserve(a.bytes);
+    data.resize(pos + n);
+    if (!stream_->read(data.data() + pos, n, stream_->payload_offset + a.offset + pos)) return false;
+    crc = body_blob_crc32(data.data() + pos, n, crc);
+    return pos + n < a.bytes || crc == a.crc;
+}
+
+bool AudioBank::read_chunk(const AudioAsset& a, uint32_t chunk, uint8_t* data) const {
+    constexpr uint32_t block = 260;
+    const uint32_t samples = uint32_t(kImaSamplesPerBlock);
+    const uint32_t blocks = a.frames / samples + (a.frames % samples != 0);
+    if (!stream_ || a.channels < 1 || chunk >= blocks / kChunkBlocks + (blocks % kChunkBlocks != 0) ||
+        uint64_t(blocks) * block * a.channels != a.bytes || a.offset > stream_->payload_bytes ||
+        a.bytes > stream_->payload_bytes - a.offset) return false;
+    const uint32_t first = chunk * kChunkBlocks, count = std::min(kChunkBlocks, blocks - first);
+    for (uint32_t c = 0; c < uint32_t(a.channels); ++c)
+        if (!stream_->read(data + c * kChunkBlocks * block, count * block,
+                           stream_->payload_offset + a.offset + (c * blocks + first) * block)) return false;
     return true;
 }
 

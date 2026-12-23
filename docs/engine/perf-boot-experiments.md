@@ -34,6 +34,7 @@ Read the flags once at the data root next to `quality30.flag`. The boot log alwa
 | `pose_chain_slow.flag` | Builds each pose whole, not [as a plan that gives the bones asked for](perf-pose-bone-chain.md). Printed on its own line. |
 | `base_list_slow.flag` | [The list of attached actors](perf-attached-actor-list.md) is built from all the actors after each change, as before. Printed on its own line. |
 | `awake_slow.flag` | Asks [every actor for work](perf-awake-actors.md) on each tick, as before. Printed on its own line. |
+| `idle_nodes_slow.flag` | Visits [every animation node](perf-idle-anim-nodes.md) of a tree on each tick, as before. Printed on its own line. |
 | `arm_333.flag`, `memory_probe.flag`, `pmu1.flag` to `pmu3.flag` | [Measure what the tick waits for](platform-memory-and-counters.md). Each on its own line. |
 | `drawn_poses_slow.flag` | [The poses of the drawn characters](perf-drawn-pose-in-render-job.md) on the game thread, as before. Does nothing with `pose_chain_slow.flag`. Printed on its own line. |
 | `frames.off` | No frame record, and [no phase timers](perf-tick-bookkeeping.md). |

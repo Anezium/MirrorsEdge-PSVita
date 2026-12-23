@@ -1321,6 +1321,49 @@ TEST(me_audio_vap_chunk_cancellation_and_prefetch_accounting) {
     CHECK_EQ(warm->reserved(), 0u);
 }
 
+TEST(me_audio_prefetch_reads_a_payload_once_for_all_its_names) {
+    // The lamp hum of SP01 is an export of two levels with the same bytes.
+    amrtest::TempDir dir("me-share-XXXXXX");
+    const auto path = dir.path + "/audio.vap";
+    constexpr uint32_t size = 260 * 100;
+    AudioAsset lamp{"Slc", "Hum", "ima", {}, "ambience", 24000, 1, 512 * 100, size};
+    auto twin = lamp;
+    twin.package = "Art";
+    const std::vector<uint8_t> data(size, 7);
+    CHECK(audio_write_bank(path, {lamp, twin}, {}, data));
+    std::string error;
+    auto bank = AudioBank::open(path, error);
+    if (!bank) throw std::runtime_error(error);
+    CHECK(bank->find("Slc|Hum", &lamp) && bank->find("Art|Hum", &twin));
+    CHECK_EQ(lamp.payload(), twin.payload());
+
+    // Room for one copy: the plan of the feed takes both names.
+    for (bool share : {false, true}) {
+        std::vector<AudioAsset> plan{lamp, twin};
+        AudioPrefetch::plan_bank(plan, {}, AudioPrefetch::kMaxBankWarm - size, share);
+        CHECK_EQ(plan.size(), share ? 2u : 1u);
+    }
+    std::vector<uint8_t> copy;
+    const auto start = [&](bool share) {
+        auto warm = AudioPrefetch::start_bank(bank, {lamp, twin}, share);
+        if (!warm) throw std::runtime_error("no preload");
+        CHECK(amrtest::wait_for_reads([&] { return warm->finished(); }));
+        return warm;
+    };
+    CHECK_EQ(start(false)->reserved(), 2 * size);
+    auto warm = start(true);
+    CHECK_EQ(warm->reserved(), size);
+    CHECK(warm->contains(lamp.key()) && warm->contains(twin.key()));
+    CHECK(warm->take(twin.key(), size, copy) && copy == data);
+    CHECK_EQ(warm->reserved(), 0u);
+    CHECK(!warm->contains(lamp.key()));
+    // It stays as long as one of the levels does.
+    warm = start(true);
+    CHECK_EQ(warm->release([](const AudioAsset& a) { return a.package == "Art"; }), 0u);
+    CHECK_EQ(warm->release([](const AudioAsset&) { return false; }), size_t(size));
+    CHECK_EQ(warm->reserved(), 0u);
+}
+
 TEST(me_audio_priority_reserves_music_before_small_ambient_variants) {
     constexpr size_t mb = 1024 * 1024;
     AudioAsset film{"Music", "CS03", "ima", {}, "music", 44100, 2, 13490 * 512, 13490 * 520};
@@ -1412,7 +1455,9 @@ TEST(me_audio_flight_start_elevator_office_share_one_packed_bank) {
         CHECK(audio.preload_priority_cues({film, kate, bed}, {button, motor, foot, intro, tv}));
         wait();
         const auto reserved = audio.mixer().encoded_bytes();
-        CHECK(start > 2 * 1024 * 1024 && reserved > start + 6 * 1024 * 1024);
+        // Megabytes with whole waves, first chunks with the read thread.
+        const size_t least = sound_inline ? 2 * 1024 * 1024 : 64 * 1024;
+        CHECK(start > least && reserved > start + least);
         CHECK_EQ(audio.mixer().stats().encoded_bytes, 0u);
         CHECK_EQ(audio.stats().requests, 0);
         // The loose TV spot is imported by the static VO package, not a
@@ -1454,7 +1499,7 @@ TEST(me_audio_flight_start_elevator_office_share_one_packed_bank) {
             audio.stop_director_cue(id);
             CHECK(audio.preload_cue(cue));  // Every branch, independent of RNG
             CHECK_EQ(audio.stats().bank_fallback_reads, 0);
-            CHECK_EQ(audio.mixer().encoded_bytes(), reserved);
+            CHECK_EQ(audio.mixer().encoded_bytes() - audio.mixer().stats().rest_bytes, reserved);
         }
         CHECK_EQ(audio.stats().bank_opens, 1);
         CHECK_EQ(audio.mixer().stats().voice_steals, 0);
@@ -1468,6 +1513,11 @@ TEST(me_audio_flight_start_elevator_office_share_one_packed_bank) {
 }
 
 TEST(me_audio_vap_warm_budget_applies_to_inline_worker_and_checkpoint_reloads) {
+    // Whole waves. A streamed wave counts with its first chunk only.
+    struct Inline {
+        const bool before = std::exchange(sound_inline, true);
+        ~Inline() { sound_inline = before; }
+    } whole;
     amrtest::TempDir dir("me-budget-XXXXXX");
     const auto path = dir.path + "/audio.vap";
     // The logical waves share a zero-filled payload. The mixer caches by

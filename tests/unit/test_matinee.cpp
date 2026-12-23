@@ -867,7 +867,7 @@ TEST(watched_fields_of_the_game_hear_every_store) {
     CHECK(actor);
     if (!actor) return;
     const auto at = [&](const char* name) { return actor->cls->find_prop(names().make(name)); };
-    CHECK_EQ(amrtest::watched_fields_are_scalars(f.lk), 5u);
+    CHECK_EQ(amrtest::watched_fields_are_scalars(f.lk), 6u);
     CHECK(f.lk.natives_by_index().count(184));
     amrtest::StoreForms forms{*f.vm, world, actor, f.lk.find_function(actor->cls, names().make("PostBeginPlay"))};
     CHECK_EQ(forms.width, 4);
