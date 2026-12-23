@@ -1018,7 +1018,7 @@ int main() {
         std::fprintf(file, "ME begin_slow=%d\n", amr::begin_slow);
         amr::sp01::retain_whole = sceIoGetstat(AMR_VITA_DATA_ROOT "/retain_whole.flag", &mode_stat) == 0;
         std::fprintf(file, "ME retain_whole=%d\n", amr::sp01::retain_whole);
-        experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_fixed_budget.flag", &mode_stat) == 0;
+        experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_elastic.flag", &mode_stat) != 0;
         std::fprintf(file, "ME stream_fixed_budget=%d\n", experiments.stream_fixed);
         amr::sound_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_inline.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sound_inline=%d\n", amr::sound_inline);
