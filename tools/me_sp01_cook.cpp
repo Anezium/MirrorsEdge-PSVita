@@ -300,47 +300,9 @@ void pack_cutout(TextureData& color, const TextureData& mask, int channel, float
     color.format = TextureFormat::DXT3;
 }
 
-struct MoverLights {
+struct MoverLights : Casters {
     std::vector<PlacedLight> lights;
     std::ostringstream placed_lights;
-    struct Caster { Vec3 lo, hi; size_t first, end; };
-    std::vector<Caster> casters;
-    std::vector<Vec3> points;
-
-    template<class Point>
-    void add(size_t count, Point at) {
-        Caster c{{INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY},
-                 points.size(), points.size() + count};
-        for (size_t i = 0; i < count; ++i) {
-            const auto p = at(i);
-            c.lo = {std::min(c.lo.x, p.x), std::min(c.lo.y, p.y), std::min(c.lo.z, p.z)};
-            c.hi = {std::max(c.hi.x, p.x), std::max(c.hi.y, p.y), std::max(c.hi.z, p.z)};
-            points.push_back(p);
-        }
-        casters.push_back(c);
-    }
-
-    bool blocked(const Vec3& a, const Vec3& b) const {
-        const float from[] = {a.x, a.y, a.z}, to[] = {b.x, b.y, b.z};
-        for (const auto& c : casters) {
-            float enter = 0, leave = 1;
-            const float lo[] = {c.lo.x, c.lo.y, c.lo.z}, hi[] = {c.hi.x, c.hi.y, c.hi.z};
-            for (int k = 0; k < 3; ++k) {
-                const float d = to[k]-from[k];
-                if (std::abs(d) < 1e-6f) {
-                    if (from[k] < lo[k] || from[k] > hi[k]) leave = -1;
-                    continue;
-                }
-                const float s = (lo[k]-from[k])/d, t = (hi[k]-from[k])/d;
-                enter = std::max(enter, std::min(s, t));
-                leave = std::min(leave, std::max(s, t));
-            }
-            if (enter > leave) continue;
-            for (size_t i = c.first; i < c.end; i += 3)
-                if (crosses(a, b, points[i], points[i+1], points[i+2])) return true;
-        }
-        return false;
-    }
 };
 
 struct ChapterLights {
@@ -1136,7 +1098,7 @@ struct Cook {
         gathering->add(count, [&](size_t i) {
             const auto& p = vertices.at(indices.at(first + i)).pos;
             return pose ? pose->point(p) : p;
-        });
+        }, it->second.two_sided, pose && pose->mirrored);
     }
 
     // The last draw is made of these objects. It is always drawn when one of them is.
@@ -1663,11 +1625,13 @@ struct Cook {
     }
 
     // Measure the free room around each vertex of a beam. Doors and lifts do not count: they move.
-    // A beam that moves with its lift meets only the walls of that lift.
+    // A beam that moves with its lift meets only the walls of that lift. Any other beam meets the walls of
+    // all the levels that can be there with its own, in one order: zones share the bytes of a level.
     void fill_beam_rooms() {
-        std::map<int, std::vector<size_t>> groups;
-        for (const auto i : beam_draws) groups[scene.draws[i].binding_index].push_back(i);
-        for (const auto& [binding, draws] : groups) {
+        std::map<std::pair<int, std::string>, std::vector<size_t>> groups;
+        for (const auto i : beam_draws) groups[{scene.draws[i].binding_index, draw_levels.at(i)}].push_back(i);
+        for (const auto& [group, draws] : groups) {
+            const auto& [binding, level] = group;
             beam::V3 lo{INFINITY,INFINITY,INFINITY}, hi{-INFINITY,-INFINITY,-INFINITY};
             const auto at = [&](size_t v) { const auto& p = scene.vertices[v]; return beam::V3{p.x, p.y, p.z}; };
             for (const auto i : draws)
@@ -1676,7 +1640,12 @@ struct Cook {
                     for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], p[k]); hi[k] = std::max(hi[k], p[k]); }
                 }
             beam::Rooms rooms(lo, hi);
-            for (size_t i = 0; i < scene.draws.size(); ++i) {
+            if (chapter && binding < 0) {
+                for (const auto& name : chapter->neighbours.at(level))
+                    chapter->maps.at(name).triangles([&](const Vec3& a, const Vec3& b, const Vec3& c, bool two_sided) {
+                        rooms.add({a.x, a.y, a.z}, {b.x, b.y, b.z}, {c.x, c.y, c.z}, two_sided);
+                    });
+            } else for (size_t i = 0; i < scene.draws.size(); ++i) {
                 const auto& d = scene.draws[i];
                 const auto flags = scene.materials.at(d.material_index).flags;
                 if (d.binding_index != binding || (binding < 0 && moving_draws.count(i)) ||
@@ -1717,7 +1686,7 @@ struct Cook {
                     std::copy_n(packed.begin() + 8, 4, bytes + 8);
                 }
             }
-            std::cout << "beam rooms: binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls() << '\n';
+            std::cout << "beam rooms: level=" << level << " binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls() << '\n';
         }
     }
 
