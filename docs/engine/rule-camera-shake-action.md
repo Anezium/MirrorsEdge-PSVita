@@ -3,7 +3,7 @@ title: The camera shake, from its action to the eye bone, and the streaming zone
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [acdbb444, PENDING]
+commits: [acdbb444, 500288bb]
 files: [src/core/kismet.cpp, src/core/animtree.cpp, src/core/pose_plan.cpp, src/core/natives_core.cpp, src/core/me_player.cpp, src/core/me_world.h, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
@@ -39,7 +39,7 @@ yaw and rolls the view, and `CameraNoiseControlPitch` turns the bone in roll and
 The bone turns in its own space (00D134C0). The PC reads its sine table there, so an angle loses its two low bits.
 A strength between 0 and 1 mixes the two rotations as for the swing control (00D1ECE6).
 
-A pose is a plan that a reader evaluates bone by bone ([pose plans](perf-pose-bone-chain.md)). `eye_turns` puts the
+A pose is a plan that a reader evaluates bone by bone ([pose plans](perf-pose-bone-chain.md)). `bone_turns` puts the
 turns in the plan, `BoneTurn::apply` turns the bone after the swing. The whole pose (`pose_chain_slow.flag`) uses the same
 two functions, and the test runs both ways.
 
@@ -64,6 +64,6 @@ the cut. The test then checks the eye bone, and that `GetCameraAnimation` return
 - The noise draws from its own stream. On the PC it shares `rand` with the AI and draws every tick, shake or not.
 - The PC code depends on the frame rate. A target lasts two ticks when `Frequency` is shorter than a tick, so its shake at
   30 ticks per second is about 1.4 times as wide as at 62. We tick at 30 and get what the PC gives at 30.
-- Other controls of the same class, on the arms and on the third person neck, are not drawn, nor is `CameraRoll`, the
-  spring at the head of the same chain. See KNOWN_DIVERGENCES.
+- Other controls of the same class, on the arms and on the third person neck, are not drawn. The spring at the head of
+  this chain has [its own sheet](rule-camera-lean-in-a-turn.md).
 - In a first person film the pose of the film replaces the whole pose, and the noise with it.

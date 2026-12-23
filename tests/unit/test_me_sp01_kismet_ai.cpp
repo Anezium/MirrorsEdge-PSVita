@@ -2092,6 +2092,10 @@ TEST(me_camera_shake_turns_the_eye_as_the_pc) {
             for (auto* control : {yaw, roll})
                 for (const char* name : {"ControlStrength", "StrengthTarget"}) w.set_float(control, name, value);
         };
+        // The spring at the head of the same chain rests.
+        auto* spring = tree->find_skel_control(names().make("CameraRoll"));
+        CHECK(spring && w.get_object(spring, "NextControl") == yaw);
+        put(spring, "LazyRotation", int16_t(w.get_rot(w.get_object(pawn, "Controller"), "Rotation").yaw));
         const int weapon_state = w.get_byte(pawn, "WeaponAnimState");
         CHECK(weapon_state != 2);
         for (const auto& c : cases) {
@@ -2143,6 +2147,166 @@ TEST(me_camera_shake_turns_the_eye_as_the_pc) {
             CHECK_EQ(read_int_prop(w, yaw, "TargetAngle"), 0);
         }
         w.set_byte(pawn, "WeaponAnimState", uint8_t(weapon_state));
+    });
+}
+
+// The numbers come from the machine code of the PC (01223210) run on made-up objects: half a turn per second at 30 ticks,
+// across the wrap of the angle, then still.
+TEST(me_camera_leans_in_a_turn_as_the_pc) {
+    struct Case { Vec3 velocity; float dilation; std::array<int, 16> lean; };
+    const Case cases[] = {
+        {{300, -240, 0}, 1.f, {0, -131, -240, -331, -407, -470, -523, -567, -472, -393, -328, -273, -228, -190, -158, -132}},
+        {{0, 0, 0}, 1.f, {0, -34, -62, -86, -106, -122, -136, -147, -123, -102, -85, -71, -59, -49, -41, -34}},
+        // The spring keeps the time of the wall clock in slow motion.
+        {{300, -240, 0}, .3f, {0, -131, -240, -331, -407, -470, -523, -567, -472, -393, -328, -273, -228, -190, -158, -132}},
+    };
+    const int lazy[] = {-5536, -5354, -5021, -4561, -3996, -3343, -2617, -1830, -1174, -627, -172, 208, 524, 788, 1008, 1191};
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        auto* controller = w.get_object(pawn, "Controller");
+        auto* spring = tree ? tree->find_skel_control(names().make("CameraRoll")) : nullptr;
+        CHECK(spring && controller);
+        auto put = [&](int32_t v) { std::memcpy(spring->props + w.prop_of(spring, "LazyRotation")->offset, &v, 4); };
+        auto eye = [&] {
+            Quat q{};
+            CHECK(tree->bone_transform(names().make("EyeJoint"), 2, nullptr, &q));
+            return q;
+        };
+        // What the camera gives to the picture and to the aim of a shot.
+        auto view = [&] {
+            Rot3 r{};
+            CHECK(w.event_parms(pawn, "CalcCamera", {}, [&](Function* fn, const uint8_t* args) {
+                std::memcpy(&r, args + fn->find_prop(names().make("out_Rotation"))->offset, sizeof r);
+            }));
+            return r;
+        };
+        const auto rotation = w.get_rot(controller, "Rotation");
+        const auto velocity = w.get_vec(pawn, "Velocity");
+        const float saved = w.get_float(w.world_info(), "SavedDeltaSeconds");
+        for (const auto& c : cases) {
+            put(60000 - 65536);
+            w.set_vec(pawn, "Velocity", c.velocity);
+            w.set_float(w.world_info(), "SavedDeltaSeconds", 1.f / 30.f);
+            for (int k = 0; k < 16; ++k) {
+                w.set_rot(controller, "Rotation", {rotation.pitch, 60000 + 1092 * std::min(k, 7), 0});
+                tree->tick(c.dilation / 30.f);
+                CHECK_EQ(read_int_prop(w, spring, "LazyRotation"), lazy[k]);
+                CHECK_EQ(w.get_rot(spring, "BoneRotation").yaw, c.lean[size_t(k)]);
+                CHECK_EQ(w.get_float(spring, "ControlStrength"), 1.f);
+            }
+            const auto leaning = eye();
+            const auto seen = view();
+            put(int16_t(60000 + 1092 * 7));
+            tree->tick(0);
+            const auto want = quat_mul(eye(), quat_from_rot({0, c.lean[15] & ~3, 0}));
+            CHECK_NEAR(std::abs(want.x * leaning.x + want.y * leaning.y + want.z * leaning.z + want.w * leaning.w), 1.f, 1e-6f);
+            // The view rolls by the angle and keeps its direction, so a shot goes where it went.
+            const auto level = view();
+            CHECK(std::abs(c.lean[15]) > 30);
+            CHECK_NEAR(float(int16_t(seen.roll - level.roll)), float(-(c.lean[15] & ~3)), 1.f);
+            CHECK_NEAR(float(int16_t(seen.pitch - level.pitch)), 0.f, 1.f);
+            CHECK_NEAR(float(int16_t(seen.yaw - level.yaw)), 0.f, 1.f);
+        }
+        // Switched off, it comes back by itself from where she looks.
+        w.set_float(spring, "ControlStrength", 0);
+        w.set_float(spring, "StrengthTarget", 0);
+        put(0);
+        tree->tick(1.f / 30.f);
+        CHECK_EQ(read_int_prop(w, spring, "LazyRotation"), int16_t(60000 + 1092 * 7));
+        CHECK_NEAR(w.get_float(spring, "ControlStrength"), 1.f / 3.f, 1e-5f);
+        w.set_rot(controller, "Rotation", rotation);
+        w.set_vec(pawn, "Velocity", velocity);
+        w.set_float(w.world_info(), "SavedDeltaSeconds", saved);
+    });
+}
+
+TEST(me_lazy_spring_follows_its_own_parameters_as_the_pc) {
+    // GOG 01223210 with the parameters of the springs of the arms: every axis as source and as target, a speed that does
+    // not count, one sign only, a heavy weapon, and the aim mode 3 of a move. Each row: LazyRotation, angle, strength.
+    struct Row { int lazy, angle; float strength; };
+    struct Case {
+        const char* name;
+        uint8_t axis, source;
+        bool positive, scaled, heavy;
+        float part, time;
+        int least, most, lazy;
+        std::array<uint8_t, 8> mode;
+        std::array<Row, 8> rows;
+    };
+    constexpr float third = 1.f / 3.f;
+    const Case cases[] = {
+        {"pitch to roll", 2, 1, false, false, false, .08f, .25f, -1000, 1000, 0, {1, 1, 1, 1, 1, 1, 1, 1},
+         {{{-200, -104, 1}, {-280, -41, 1}, {-256, 12, 1}, {-142, 59, 1}, {50, 100, 1}, {310, 135, 1}, {628, 165, 1}, {997, 192, 1}}}},
+        {"yaw to pitch, one sign", 1, 0, true, false, false, -.1f, .2f, -200, 1000, -5536, {1, 1, 1, 1, 1, 1, 1, 1},
+         {{{-5536, 0, 1}, {-5354, -91, 1}, {-5021, -166, 1}, {-4561, -200, 1}, {-3996, -200, 1}, {-3343, -200, 1}, {-2617, -200, 1}, {-1830, -200, 1}}}},
+        {"roll to yaw, heavy", 0, 2, false, false, true, .9f, .05f, -1000, 1000, 0, {1, 1, 1, 1, 1, 1, 1, 1},
+         {{{0, 0, 1}, {-266, -60, 1}, {-622, -80, 1}, {-1007, -86, 1}, {-1402, -89, 1}, {-1800, -90, 1}, {-2200, -90, 1}, {-2600, -90, 1}}}},
+        {"off in aim mode 3", 2, 1, false, false, false, .8f, .25f, -1000, 1000, 0, {1, 3, 3, 3, 3, 3, 1, 1},
+         {{{-200, -1000, 1}, {-280, -416, 2 * third}, {-256, 124, third}, {-142, 593, 0}, {-142, 593, 0}, {-142, 593, 0}, {2700, 593, third}, {2793, 485, 2 * third}}}},
+        {"scaled in aim mode 3", 2, 1, false, true, false, .8f, .25f, -1000, 1000, 0, {3, 3, 3, 3, 3, 3, 3, 3},
+         {{{-200, -260, 1}, {-280, -104, 1}, {-256, 31, 1}, {-142, 148, 1}, {50, 249, 1}, {310, 337, 1}, {628, 414, 1}, {997, 480, 1}}}},
+    };
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        auto* controller = w.get_object(pawn, "Controller");
+        auto* spring = tree ? tree->find_skel_control(names().make("CameraRoll")) : nullptr;
+        const auto* moves = w.prop_of(pawn, "Moves");
+        CHECK(spring && controller && moves);
+        ScriptArray list{};
+        std::memcpy(&list, pawn->props + moves->offset, sizeof list);
+        Object* move = nullptr;
+        std::memcpy(&move, static_cast<const uint8_t*>(list.data) + w.get_byte(pawn, "MovementState") * sizeof move, sizeof move);
+        CHECK(move);
+        const auto put = [&](const char* name, int32_t v) { std::memcpy(spring->props + w.prop_of(spring, name)->offset, &v, 4); };
+        const auto rotation = w.get_rot(controller, "Rotation");
+        const auto velocity = w.get_vec(pawn, "Velocity");
+        const float saved = w.get_float(w.world_info(), "SavedDeltaSeconds");
+        const auto mode = w.get_byte(move, "AimMode");
+        auto* held = w.get_object(pawn, "MyWeapon");
+        std::string why;
+        auto* gun = w.linker().find_class("TdSharedContent.TdWeapon_AssaultRifle_FNSCARL");
+        auto* weapon = gun ? w.spawn(gun, pawn, {}, w.get_vec(pawn, "Location"), {}, nullptr, &why) : nullptr;
+        if (!weapon) throw std::runtime_error("no weapon: " + why);
+        w.set_byte(weapon, "WeaponType", 1);
+        w.set_vec(pawn, "Velocity", {30, 40, 0});
+        w.set_float(w.world_info(), "SavedDeltaSeconds", 1.f / 30.f);
+        for (const auto& c : cases) {
+            w.set_byte(spring, "AffectedAxis", c.axis);
+            w.set_byte(spring, "SourceAxis", c.source);
+            w.set_bool(spring, "bOnlyPositiveInput", c.positive);
+            w.set_bool(spring, "bScaleByVelocity", c.scaled);
+            w.set_float(spring, "SpringMultiplier", c.part);
+            w.set_float(spring, "InterpolateTime", c.time);
+            w.set_float(spring, "ControlStrength", 1);
+            w.set_float(spring, "StrengthTarget", 1);
+            w.set_float(spring, "BlendTimeToGo", 0);
+            put("MinAngle", c.least);
+            put("MaxAngle", c.most);
+            put("LazyRotation", c.lazy);
+            w.set_rot(spring, "BoneRotation", {});
+            w.set_object(pawn, "MyWeapon", c.heavy ? weapon : held);
+            for (int k = 0; k < 8; ++k) {
+                w.set_byte(move, "AimMode", c.mode[size_t(k)]);
+                w.set_rot(controller, "Rotation", {700 * k - 1500, 60000 + 1092 * k, -400 * k});
+                tree->tick(1.f / 30.f);
+                const auto& want = c.rows[size_t(k)];
+                const auto turned = w.get_rot(spring, "BoneRotation");
+                const int angles[] = {turned.yaw, turned.pitch, turned.roll};
+                const bool same = read_int_prop(w, spring, "LazyRotation") == want.lazy && angles[c.axis] == want.angle &&
+                                  std::abs(w.get_float(spring, "ControlStrength") - want.strength) < 1e-5f;
+                if (!same)
+                    std::printf("    %s, tick %d: %d %d %g\n", c.name, k, read_int_prop(w, spring, "LazyRotation"),
+                                angles[c.axis], w.get_float(spring, "ControlStrength"));
+                CHECK(same);
+                for (int other = 0; other < 3; ++other) CHECK(other == c.axis || angles[other] == 0);
+            }
+        }
+        w.set_object(pawn, "MyWeapon", held);
+        w.destroy(weapon);
+        w.set_byte(move, "AimMode", mode);
+        w.set_rot(controller, "Rotation", rotation);
+        w.set_vec(pawn, "Velocity", velocity);
+        w.set_float(w.world_info(), "SavedDeltaSeconds", saved);
     });
 }
 
