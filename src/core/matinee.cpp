@@ -71,6 +71,21 @@ struct MoveAxes {
     Vec3 axis(int32_t i) const { return {v[i][0], v[i][1], v[i][2]}; }
 };
 
+// The same turn of an actor when the frame that carries it goes from one to the other.
+Rot3 turned(Rot3 r, const MoveAxes& from, const MoveAxes& to) {
+    const MoveAxes axes(r);
+    const Vec3 x = to.transform(from.inverse_transform(axes.axis(0)));
+    const Vec3 y = to.transform(from.inverse_transform(axes.axis(1)));
+    const Vec3 z = to.transform(from.inverse_transform(axes.axis(2)));
+    constexpr float units = 65536.f / (2.f * 3.1415926535897932f);
+    Rot3 out{ue_round(detmath::atan2(x.z, detmath::sqrt(x.x * x.x + x.y * x.y)) * units),
+             ue_round(detmath::atan2(x.y, x.x) * units), 0};
+    const Vec3 side = MoveAxes(out).axis(1);
+    auto along = [&](Vec3 v) { return v.x * side.x + v.y * side.y + v.z * side.z; };
+    out.roll = ue_round(detmath::atan2(along(z), along(y)) * units);
+    return out;
+}
+
 // Property of a struct/class by name.
 Property* prop_of(Struct* s, const char* name) {
     return s ? s->find_prop(names().make(name)) : nullptr;
@@ -453,11 +468,9 @@ Vec3 Matinee::adjust_rail_move(Object* actor, Vec3 base, Rot3 rotation, float dt
     return {base.x + delta.x, base.y + delta.y, base.z + delta.z};
 }
 
-// The hard-relative branch of UWorld::MoveActor (UnLevAct.cpp). Matinee
-// commits the track pose directly, so carry non-skeletal hard-relative bases
-// here too. This does not simulate MoveActor's encroachment transaction or
-// the separate soft-base pawn movement callbacks.
-void Matinee::move_hard_attached(Object* base, Vec3 location, Rot3 rotation) {
+// Matinee commits the track pose directly. Move its children from the old
+// transform once, even when both Base and Attached describe the same link.
+void Matinee::move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotation) {
     actor_refresh_collision_components(base);
     ensure_base_cache();
 
@@ -511,20 +524,46 @@ void Matinee::move_hard_attached(Object* base, Vec3 location, Rot3 rotation) {
     };
 
     std::unordered_set<Object*> visited{base};
-    std::vector<Object*> pending{base};
+    struct MovedBase { Object* actor; Vec3 location; Rot3 rotation; };
+    std::vector<MovedBase> pending{{base, old_location, old_rotation}};
     while (!pending.empty()) {
-        Object* parent = pending.back();
+        const auto previous = pending.back();
+        Object* parent = previous.actor;
         pending.pop_back();
-        const Vec3 origin = parent == base ? location : actor_loc(parent);
-        const Rot3 parent_rot = parent == base ? rotation : actor_rot(parent);
+        const Vec3 origin = actor_loc(parent);
+        const Rot3 parent_rot = actor_rot(parent);
         const MoveAxes axes(parent_rot);
         auto move = [&](Object* child) {
             if (!world_.is_live(child) || !child->cls || visited.count(child) ||
                 read_obj(child, p_base_skel_, "BaseSkelComponent")) return;
-            if (read_byte(child, p_physics_, "Physics") != kPhysInterpolating &&
-                (!read_bool(child, p_hard_attach_, "bHardAttach") ||
-                 read_bool(child, p_block_actors_, "bBlockActors"))) return;
+            const auto physics = read_byte(child, p_physics_, "Physics");
+            const bool hard = read_bool(child, p_hard_attach_, "bHardAttach");
+            if (physics == PHYS_Walking && !hard && lk_.profile() == GameProfile::MirrorsEdge &&
+                child->is_a(world_.pawn_class()) && read_obj(child, p_base_, "Base") == parent) {
+                visited.insert(child);
+                const Vec3 pos = actor_loc(child);
+                Vec3 delta{origin.x - previous.location.x, origin.y - previous.location.y,
+                           origin.z - previous.location.z};
+                // PC MoveActor 00C127D1..00C12A54. RelativeLocation is a
+                // world offset. Only the change of basis rotates it.
+                if (!read_bool(child, p_ignore_base_rot_, "bIgnoreBaseRotation") &&
+                    !same_rotation(parent_rot, previous.rotation)) {
+                    const auto rel = read_vec(child, p_rel_location_, "RelativeLocation");
+                    const auto offset = axes.transform(MoveAxes(previous.rotation).inverse_transform(rel));
+                    delta.x += offset.x - rel.x;
+                    delta.y += offset.y - rel.y;
+                    delta.z += offset.z - rel.z;
+                }
+                const auto rot = actor_rot(child);
+                if (me_move_pawn(world_, child, delta, true)) {
+                    actor_refresh_collision_components(child);
+                    pending.push_back({child, pos, rot});
+                }
+                return;
+            }
+            if (physics != kPhysInterpolating && (!hard || read_bool(child, p_block_actors_, "bBlockActors"))) return;
             visited.insert(child);
+            const MovedBase before{child, actor_loc(child), actor_rot(child)};
             const Vec3 local = axes.transform(read_vec(child, p_rel_location_, "RelativeLocation"));
             set_actor_loc(child, {origin.x + local.x, origin.y + local.y, origin.z + local.z});
             if (!read_bool(child, p_ignore_base_rot_, "bIgnoreBaseRotation")) {
@@ -543,7 +582,7 @@ void Matinee::move_hard_attached(Object* base, Vec3 location, Rot3 rotation) {
             // MovingBrush samples the live pose on its next sweep. Invalidate
             // the actor volume cache as well so overlap queries see that pose.
             actor_refresh_collision_components(child);
-            pending.push_back(child);
+            pending.push_back(before);
         };
         if (const ScriptArray* att = attached_array(parent)) {
             for (int32_t i = 0; att->data && i < att->num; ++i) {
@@ -568,6 +607,46 @@ void Matinee::move_hard_attached(Object* base, Vec3 location, Rot3 rotation) {
     }
 }
 
+// What a track moves from: a mover that is not a bone of a skeleton.
+Object* Matinee::rigid_base(Object* actor) {
+    if (lk_.profile() != GameProfile::MirrorsEdge) return nullptr;
+    ensure_actor_fields();
+    if (!actor || !actor->props || !actor->cls || !actor_class_ || !p_base_ || !p_base_skel_ ||
+        !actor->is_a(actor_class_)) return nullptr;
+    Object *base = nullptr, *bone = nullptr;
+    std::memcpy(&base, actor->props + p_base_->offset, sizeof base);
+    std::memcpy(&bone, actor->props + p_base_skel_->offset, sizeof bone);
+    return base && !bone && world_.is_live(base) ? base : nullptr;
+}
+
+// The end of the PC update of a Matinee mover (0x00f04761). Its place on the
+// base is stored again, or the next move of the base puts it back.
+void Matinee::save_relative_pose(Object* actor) {
+    auto* base = rigid_base(actor);
+    if (!base) return;
+    const MoveAxes axes(actor_rot(base));
+    const Vec3 at = actor_loc(actor), from = actor_loc(base);
+    const Vec3 location = axes.inverse_transform({at.x - from.x, at.y - from.y, at.z - from.z});
+    const Rot3 rotation = turned(actor_rot(actor), axes, MoveAxes(Rot3{}));
+    if (p_rel_location_) std::memcpy(actor->props + p_rel_location_->offset, &location, sizeof location);
+    if (p_rel_rotation_) std::memcpy(actor->props + p_rel_rotation_->offset, &rotation, sizeof rotation);
+}
+
+// A relative track starts from a place on the base, not in the world. The PC
+// stores it in the frame of the base (0x00e51ad0) and takes the base of this
+// tick to read it (0x00e3ca00).
+void Matinee::follow_base(const TrackInst& ti, Vec3& location, Rot3& rotation) {
+    if (!ti.saved_base || rigid_base(ti.actor) != ti.saved_base) return;
+    const Vec3 now = actor_loc(ti.saved_base), then = ti.saved_base_loc;
+    const Rot3 turn = actor_rot(ti.saved_base);
+    if (now.x == then.x && now.y == then.y && now.z == then.z && same_rotation(turn, ti.saved_base_rot)) return;
+    const MoveAxes from(ti.saved_base_rot), to(turn);
+    const Vec3 local = to.transform(from.inverse_transform(
+        {location.x - then.x, location.y - then.y, location.z - then.z}));
+    location = {now.x + local.x, now.y + local.y, now.z + local.z};
+    if (!same_rotation(turn, ti.saved_base_rot)) rotation = turned(rotation, from, to);
+}
+
 void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot) {
     // Keep the legacy kinematic playback used by compatibility replays.
     // The retail movement profile uses live based collision.
@@ -582,7 +661,7 @@ void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot) {
     if (rot) set_actor_rot(target, *rot);
     if ((loc && (loc->x != old.x || loc->y != old.y || loc->z != old.z)) ||
         (rot && !same_rotation(*rot, old_rot)))
-        move_hard_attached(target, loc ? *loc : old, rot ? *rot : old_rot);
+        move_based_actors(target, old, old_rot);
 }
 
 // ---------------------------------------------------------------------------
@@ -1050,6 +1129,11 @@ void Matinee::save_actor(GroupInst* gi, TrackInst* ti) {
         ti->saved = true;
         ti->saved_loc = world_.get_vec(actor, "Location");
         ti->saved_rot = world_.get_rot(actor, "Rotation");
+        ti->saved_base = ti->kind == TrackMove ? rigid_base(actor) : nullptr;
+        if (ti->saved_base) {
+            ti->saved_base_loc = actor_loc(ti->saved_base);
+            ti->saved_base_rot = actor_rot(ti->saved_base);
+        }
         Property* pp = actor->cls ? actor->cls->find_prop(names().make("Physics")) : nullptr;
         ti->saved_physics = pp && actor->props ? actor->props[pp->offset] : 0;
         Property* hp = actor->cls ? actor->cls->find_prop(names().make("bHidden")) : nullptr;
@@ -1197,6 +1281,7 @@ void Matinee::activate(Object* op, int input) {
     if (!play.initialized) init_play(op, &play);
     const int in = input < 0 ? 0 : input;
     const char* what = "play";
+    play.halted = false;
     // A replay after completion re-saves the pose the tracks start from. The
     // actor stands where the action left it, so the key at that position is
     // the reference of a relative movement, whichever way it now plays.
@@ -1407,7 +1492,12 @@ bool Matinee::update(Object* op, float dt) {
     }
     Play& p = it->second;
     if (!p.data) return true;
-    if (!p.playing) return true;
+    if (!p.playing) {
+        // DeActivated (0x00e44f80): an action that ends at its start gives Aborted.
+        if (p.halted && p.position < 1e-4f) fire_output(&p, 1);
+        p.halted = false;
+        return true;
+    }
     if (p.paused) return false;
     if (p.length <= 0.f) {
         if (p.looping) {
@@ -1490,6 +1580,15 @@ void Matinee::stop_input(Object* op) {
     auto it = plays_.find(op);
     if (it == plays_.end()) return;
     stop_play(&it->second, true);
+}
+
+// The Stop that a script sets on the input link (0x00e5232a). The action ends
+// with its next update, and its actors stay where the rewind put them.
+void Matinee::halt(Object* op) {
+    auto it = plays_.find(op);
+    if (it == plays_.end() || !it->second.playing) return;
+    stop_play(&it->second, false);
+    it->second.halted = true;
 }
 
 void Matinee::stop_play(Play* play, bool restore) {
@@ -1725,8 +1824,9 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         Vec3 euler = has_rot ? eval_curve_vec(rot_curve, time, ang_t) : Vec3{};
         Rot3 rot = euler_rotation(euler);
         if (frame == 1) {  // IMF_RelativeToInitial
-            const Vec3 base = ti->saved ? ti->saved_loc : world_.get_vec(target, "Location");
-            const Rot3 base_rot = ti->saved ? ti->saved_rot : world_.get_rot(target, "Rotation");
+            Vec3 base = ti->saved ? ti->saved_loc : world_.get_vec(target, "Location");
+            Rot3 base_rot = ti->saved ? ti->saved_rot : world_.get_rot(target, "Rotation");
+            if (ti->saved) follow_base(*ti, base, base_rot);
             const Vec3 reference_pos = ti->move_reference_pos;
             const Rot3 reference_rot = ti->move_reference_rot;
             const bool unrotated_reference = same_rotation(reference_rot, {});
@@ -1780,6 +1880,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
                                    simulation_dt);
         set_move_pose(target, drives_location ? &loc : nullptr,
                       has_rot || (rot_mode == 1 && has_pos) ? &rot : nullptr);
+        save_relative_pose(target);
         if ((has_pos || has_rot) && target == actor) {
             // An inactive relative seek (including SeqAct_Interp.Reset) is
             // not the start of playback. Another action may move this actor

@@ -4242,6 +4242,96 @@ TEST(me_flight_lift_button_works_after_a_death_and_leads_to_the_plaza) {
     });
 }
 
+// The second lift starts again from its checkpoint, some ticks after it was given.
+static void lift_starts_again(int after, bool death) {
+    at_flight_lift([&](FlightLift& lift) {
+        auto& story = lift.session.story();
+        lift.corridor();
+        lift.enter();
+        lift.ticks(3, MeCross);
+        for (int i = 0; i < 300 && story.active_checkpoint() != "Elev_R1-St1"; ++i) lift.ticks(1);
+        lift.ticks(after);
+        CHECK(story.active_checkpoint() == "Elev_R1-St1");
+        auto* victim = lift.pawn();
+        std::printf("    ends at %.1f\n", double(lift.w.get_vec(victim, "Location").z));
+        if (death) CHECK(lift.w.event(victim, "Suicide"));
+        else CHECK(story.reload_last_checkpoint());
+        float lowest = 1e9f, highest = 0;
+        for (int i = 0; i < 700; ++i) {
+            lift.ticks(1);
+            if (!lift.pawn() || lift.pawn() == victim) continue;
+            const float z = lift.w.get_vec(lift.pawn(), "Location").z;
+            if (i % 50 == 0) std::printf("    %d: %.1f move %d %s\n", i, double(z), lift.move(), story.active_checkpoint().c_str());
+            lowest = std::min(lowest, z);
+            highest = std::max(highest, z);
+        }
+        CHECK(lowest > 3300.f);
+        CHECK(highest > 4200.f);
+        // The doors of the cabin opened on the way up. They stay open, and he walks out.
+        std::printf("    cabin door at %.1f\n", double(lift.door()));
+        CHECK_NEAR(lift.door(), 8372.f, .5f);
+        lift.put(lift.w.get_vec(lift.pawn(), "Location"), -16384);
+        lift.ticks(60, 0, true);
+        CHECK(lift.w.get_vec(lift.pawn(), "Location").y < 48300.f);
+    });
+}
+
+// A policeman follows the player into the lift and ends the game there, just
+// after the lift has given its checkpoint.
+TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) { lift_starts_again(26, true); }
+// The menu, with the lift on its way up and the next checkpoint not reached.
+TEST(me_flight_lift_carries_the_player_after_a_restart_on_its_way_up) { lift_starts_again(80, false); }
+
+// The first lift takes the player up again from the Office checkpoint. Kate's cutscene starts in front of
+// it. When it goes on after a restart, one of its events puts the player on a rig, in a wall of the lift.
+static void first_lift_starts_again(bool cutscene, bool death, bool walk) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    FlightLift lift{session};
+    const auto playing = [&] {
+        for (auto* seq : lift.w.kismet()->sequences())
+            for (auto* op : lift.w.kismet()->sequence_objects(seq))
+                if (op && op->path().rfind("Escape_Off_CS.", 0) == 0 && op->cls->path() == "Engine.SeqAct_Interp" &&
+                    lift.w.get_bool(op, "bActive")) return true;
+        return false;
+    };
+    lift.ticks(240);
+    if (cutscene) {  // walk through its trigger, in front of the lift
+        lift.put({6010, 5700, 12381}, 32768);
+        lift.ticks(330, 0, true);
+    } else {
+        lift.put({5698, 5690, 12381}, 32768);
+        lift.ticks(60);
+    }
+    CHECK(session.story().active_checkpoint() == "Office");
+    CHECK_EQ(playing(), cutscene);
+    auto* victim = lift.pawn();
+    if (death) CHECK(lift.w.event(victim, "Suicide"));
+    else CHECK(session.story().reload_last_checkpoint());
+    float lowest = 1e9f, highest = 0;
+    for (int i = 0; i < 400; ++i) {
+        lift.ticks(1, 0, walk);
+        if (!lift.pawn() || lift.pawn() == victim) continue;
+        const Vec3 at = lift.w.get_vec(lift.pawn(), "Location");
+        if (i % 50 == 0) std::printf("    %d: %.1f %.1f %.1f move %d\n", i, double(at.x), double(at.y), double(at.z), lift.move());
+        lowest = std::min(lowest, at.z);
+        highest = std::max(highest, at.z);
+    }
+    CHECK(lowest > 10690.f);
+    CHECK(highest > 12370.f);
+    lift.ticks(60, 0, true);
+    CHECK(lift.w.get_vec(lift.pawn(), "Location").x < 5900.f);
+}
+
+TEST(me_flight_first_lift_starts_again_after_a_restart) { first_lift_starts_again(false, false, false); }
+TEST(me_flight_first_lift_starts_again_after_a_restart_walking) { first_lift_starts_again(false, false, true); }
+TEST(me_flight_first_lift_starts_again_after_a_death) { first_lift_starts_again(false, true, false); }
+TEST(me_flight_first_lift_starts_again_after_a_death_walking) { first_lift_starts_again(false, true, true); }
+TEST(me_flight_first_lift_starts_again_after_a_restart_in_a_cutscene) { first_lift_starts_again(true, false, false); }
+TEST(me_flight_first_lift_starts_again_after_a_death_in_a_cutscene_walking) { first_lift_starts_again(true, true, true); }
+
 namespace {
 
 Object* office_actor(World& w) {
@@ -4336,6 +4426,168 @@ TEST(me_flight_spawned_actors_leave_with_their_level) {
     for (const auto& name : made) CHECK(!script_made(session, name));
     CHECK(w.is_live(global) && !w.get_object(global, "Instigator"));
     CHECK(w.is_live(info));
+    check_no_script_gap(w);
+}
+
+// The factories of a level make their policemen in the persistent level, as on
+// the PC. When the level leaves, its actions end them (RemoveFromWorld
+// 0x00b85110, CleanUp 0x01254e30). Before, they fell for ever through the floor
+// that had left with the street.
+TEST(me_flight_policemen_leave_with_the_team_of_their_level) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Avenue");
+    auto& w = session.story().scene.world;
+    auto& streaming = *session.story().streaming;
+    auto& kismet = *w.kismet();
+    std::vector<Object*> factories;
+    for (auto* seq : kismet.sequences())
+        for (auto* op : kismet.sequence_objects(seq))
+            if (op && op->package && op->package->name() == "Escape_St1_Spt" && apt::is_a(op, "SeqAct_TdActorFactory"))
+                factories.push_back(op);
+    CHECK(factories.size() > 1);
+    const auto policemen = [&] {
+        std::vector<Object*> out;
+        for (auto* a : w.actors()) if (a->is_a(w.linker().find_class("TdGame.TdBotPawn"))) out.push_back(a);
+        return out;
+    };
+    const auto team_of = [&](Object* pawn) { return w.get_object(w.get_object(pawn, "Controller"), "Team"); };
+    const auto made_here = [&](Object* pawn) {
+        for (auto* op : factories) if (w.get_object(op, "Team") && w.get_object(op, "Team") == team_of(pawn)) return true;
+        return false;
+    };
+    std::vector<Object*> men;
+    for (size_t next = 0; next < factories.size() && men.size() < 3; ++next) {
+        kismet.activate_input(factories[next], 0);
+        for (int tick = 0; tick < 40 + 4*11; ++tick) idle_tick(session, tick);  // 11 ticks set up each man
+        men.clear();
+        for (auto* pawn : policemen()) if (made_here(pawn)) men.push_back(pawn);
+    }
+    std::printf("    %zu factories, %zu policemen\n", factories.size(), men.size());
+    CHECK(men.size() >= 3);
+    // What hangs on them: controller, weapon, team.
+    std::vector<Name> leave;
+    const auto expect = [&](Object* actor) { if (actor) leave.push_back(actor->name); };
+    Object* free_man = men.back();
+    men.pop_back();
+    for (auto* pawn : men) {
+        CHECK(pawn->outer == w.world_info()->outer);
+        expect(pawn), expect(w.get_object(pawn, "Controller")), expect(w.get_object(pawn, "Weapon"));
+        expect(team_of(pawn));
+    }
+    CHECK(leave.size() == men.size() * 4);
+    // One is far away, one is in no team any more, as the dead are.
+    w.set_vec(men.front(), "Location", {3000.f, 72000.f, 400.f});
+    auto* controller = w.get_object(free_man, "Controller");
+    w.call_with_object(team_of(free_man), names().make("RemoveMember"), controller, "RemoveMember");
+    const Name stays = free_man->name;
+    const auto alive = [&](Name name) {
+        return std::any_of(w.actors().begin(), w.actors().end(), [&](Object* a) { return a->name == name; });
+    };
+    for (const auto& name : leave) CHECK(alive(name));
+    // The way to the Plaza (as after the lift): the street leaves.
+    kismet.notify_touch(w.linker().resolve(w.world_info()->package, 2216),
+                        w.get_object(w.local_player()->controller(), "Pawn"), true);
+    int left = -1;
+    for (int tick = 0; tick < 600 && left < 0; ++tick) {
+        idle_tick(session, tick);
+        if (streaming.level_visible("Escape_St1_Spt")) for (const auto& name : leave) CHECK(alive(name));
+        else left = tick;
+    }
+    std::printf("    the street leaves at tick %d\n", left);
+    CHECK(left >= 0);
+    for (const auto& name : leave) {
+        if (alive(name)) std::printf("    still here: %s\n", names().str(name).c_str());
+        CHECK(!alive(name));
+    }
+    CHECK(alive(stays));
+    for (int tick = 0; tick < 60; ++tick) idle_tick(session, tick);
+    CHECK(!streaming.level_loaded("Escape_St1_Spt") && !streaming.stats().failed);
+    check_no_script_gap(w);
+}
+
+// A man joins the team of his factory at the end of his setup. When the level
+// leaves before, he goes with it too, and does not stay hidden in the game.
+TEST(me_flight_level_takes_the_policeman_it_sets_up) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "After_Office");
+    auto& w = session.story().scene.world;
+    auto& kismet = *w.kismet();
+    const std::string level = "Escape_Off-R1_Spt.TheWorld.PersistentLevel";
+    auto* factory = w.linker().find(level + ".Main_Sequence.SeqAct_TdActorFactory_0");
+    CHECK(factory);
+    kismet.activate_input(factory, 0);
+    for (int tick = 0; tick < 5; ++tick) idle_tick(session, tick);
+    auto* pawn = w.get_object(factory, "DeferPawn");
+    CHECK(w.is_live(pawn));
+    if (!w.is_live(pawn)) return;
+    auto* controller = w.get_object(pawn, "Controller");
+    CHECK(w.is_live(controller));
+    kismet.clean_up_level(w.linker().find(level));
+    CHECK(!w.is_live(pawn) && !w.is_live(controller));
+    for (int tick = 0; tick < 60; ++tick) idle_tick(session, tick);
+    for (auto* actor : w.actors())
+        CHECK(!w.is_live(actor) || !actor->is_a(w.linker().find_class("TdGame.TdBotPawn")) ||
+              w.get_object(w.get_object(actor, "Controller"), "Team") != w.get_object(factory, "Team"));
+    CHECK(!w.get_object(factory, "DeferPawn") && !w.get_bool(factory, "bIsSpawning"));
+}
+
+// The two waves of After_Office have two ways to start: a delay and a trigger.
+// Both ways are taken in play. A factory whose men live does not make them again
+// (0x00e11d1c, 0x0125b92c); it can once they have all died.
+TEST(me_flight_a_wave_comes_once_while_its_policemen_live) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "After_Office");
+    auto& w = session.story().scene.world;
+    auto& kismet = *w.kismet();
+    auto* factory = w.linker().find("Escape_Off-R1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_0");
+    CHECK(factory);
+    const auto men = [&] {
+        std::vector<Object*> out;
+        for (auto* a : w.actors())
+            if (a->is_a(w.linker().find_class("TdGame.TdBotPawn")) && w.is_live(a) && apt::property(a, "Health").as<int32_t>(PropKind::Int) > 0) out.push_back(a);
+        return out;
+    };
+    const auto spawn = [&] {
+        kismet.activate_input(factory, 0);
+        for (int tick = 0; tick < 30 + 4*11; ++tick) idle_tick(session, tick);  // 11 ticks set up each man
+        return men().size();
+    };
+    const size_t before = men().size(), wave = 4;
+    CHECK_EQ(spawn(), before + wave);
+    CHECK_EQ(spawn(), before + wave);
+    auto* team = w.get_object(factory, "Team");
+    CHECK(team);
+    size_t killed = 0;
+    for (auto* pawn : men())
+        if (auto* controller = w.get_object(pawn, "Controller"); controller && w.get_object(controller, "Team") == team) {
+            CHECK(w.event(pawn, "Suicide"));
+            if (++killed == wave - 1) {
+                idle_tick(session, 0);
+                CHECK_EQ(spawn(), before + 1);
+            }
+        }
+    CHECK_EQ(killed, wave);
+    idle_tick(session, 0);
+    CHECK(!w.get_bool(factory, "bIsSpawning"));
+    CHECK_EQ(spawn(), before + wave);
+    // Disable ends the action, and with it the count.
+    kismet.activate_input(factory, 2);
+    idle_tick(session, 0);
+    CHECK(!w.get_bool(factory, "bIsSpawning"));
+    kismet.activate_input(factory, 1);
+    CHECK_EQ(spawn(), before + 2 * wave);
     check_no_script_gap(w);
 }
 

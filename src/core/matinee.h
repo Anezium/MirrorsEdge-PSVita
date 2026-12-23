@@ -54,6 +54,7 @@ public:
     bool skippable_cutscenes(bool skip, bool* seeked = nullptr);
     void set_position(Object* op, float position, bool jump);
     void stop_input(Object* op);
+    void halt(Object* op);
     void add_player_to_director_tracks(Object* op, Object* pc);
 
     // A missing InterpData drops the action; the caller logs and completes it.
@@ -174,6 +175,9 @@ private:
         bool saved = false;
         Vec3 saved_loc{};
         Rot3 saved_rot{};
+        Object* saved_base = nullptr;  // compared with the base of the actor, never read alone
+        Vec3 saved_base_loc{};
+        Rot3 saved_base_rot{};
         Vec3 move_reference_pos{};
         Rot3 move_reference_rot{};
         uint8_t saved_physics = 0;
@@ -217,6 +221,7 @@ private:
         bool looping = false;
         bool initialized = false;
         bool finished = false;
+        bool halted = false;  // stopped by script, ends with the next update
         // Include the initial event position once when playback first advances.
         bool include_initial_position = false;
         std::vector<GroupInst> groups;
@@ -271,7 +276,10 @@ private:
     void set_actor_loc(Object* actor, const Vec3& v);
     void set_actor_rot(Object* actor, const Rot3& r);
     Vec3 adjust_rail_move(Object* actor, Vec3 base, Rot3 rotation, float dt);
-    void move_hard_attached(Object* base, Vec3 location, Rot3 rotation);
+    void move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotation);
+    Object* rigid_base(Object* actor);
+    void save_relative_pose(Object* actor);
+    void follow_base(const TrackInst& ti, Vec3& location, Rot3& rotation);
     void set_move_pose(Object* target, const Vec3* loc, const Rot3* rot);
 
     void note(const std::string& key, const std::string& text);

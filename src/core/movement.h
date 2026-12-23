@@ -192,7 +192,7 @@ float retail_step_pullback(float distance, bool accurate);
 
 // Engine.Actor.Move on a pawn: the same MoveActor as the walking code, with
 // its contact pull-back and base offset. False if the pawn did not move.
-bool me_move_pawn(World& w, Object* pawn, Vec3 delta);
+bool me_move_pawn(World& w, Object* pawn, Vec3 delta, bool ignore_bases = false);
 constexpr float retail_step_height(float max_step) { return max_step + 2.f; }
 
 // Shared by the PC landing check and the delayed SlideOffLedge script.

@@ -104,7 +104,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 69)
+## Behaviour of the original engine (`rule`, 71)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -136,6 +136,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Which actors tick, and in which order one actor does its work](rule-actor-tick-filters-and-order.md) | engine | host-proven | Input arrived one frame late, and disabled actors kept running their timers, because the steps of a tick were in the wrong order. |
 | [Which levels are loaded at the start and how volumes select them](rule-streaming-start-set.md) | engine | host-proven | Starting at the map's `PlayerStart` loads the wrong rooms, and some levels never load. |
 | [A clip starts again when its node becomes relevant](rule-clip-restart-on-relevance.md) | engine-in-game-file | host-proven | A clip that came back into the tree went on from where it had been left. |
+| [A factory of policemen stays active until its men have died](rule-factory-active-until-its-men-die.md) | engine-in-game-file | host-proven | In After_Office both squads came twice at the same places: 14 policemen, 7 on the PC. |
 | [A jump between ledges searches with both hands, from a ledge as from a ladder](rule-ledge-transfer-search.md) | engine-in-game-file | host-proven | In the vent of Flight, a jump to the left from one ledge to the next (3505.8, 2065.3, 13091.7) brought Faith 46.7 units too low: z 12997.0, 13043.7 on the PC. |
 | [A prop held by the player uses the rotation rule of a child bone](rule-prop-child-bone-convention.md) | engine-in-game-file | host-proven | In a cinematic, the sheet of paper that the player takes was turned the wrong way in the hand. |
 | [A respawn loads the script levels again](rule-script-level-reload.md) | engine-in-game-file | host-proven | Flight, the lift after the rooftops. |
@@ -175,6 +176,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Release jump once the player clears the Avenue rail](rule-flight-rail-approach.md) | game | host-proven | After a checkpoint reload at frame 8469 in Flight, the automated player timed out on the way to the Avenue door. |
 | [Start a released body at the last completed animation pose](rule-body-release-pose.md) | game | host-proven | The first physical pose of an unseen bot could depend on an unrelated bone query. |
 | [Street officers receive their action impulses and crowd spawners update live agents](rule-street-actions.md) | game | host-proven | The continuous Flight route reached Plaza with six missing action reports after Avenue. |
+| [The actions of a leaving level end the policemen they made](rule-actions-clean-up-their-level.md) | game | host-proven | Policemen stayed alive when the level that had made them left. |
 | [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |
 | [The hips of a policeman stay over his legs](rule-policeman-hips.md) | game | host-proven | When a policeman starts or stops, his body already looks at the player while his legs still turn. |
 

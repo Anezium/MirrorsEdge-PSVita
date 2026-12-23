@@ -161,6 +161,9 @@ public:
     void populate_variables(Object* op);
     void publish_variables(Object* op);
     void abort_for(Object* actor);
+    // Before a level stops being visible: its actions end what they made. Runs script.
+    void clean_up_level(Object* level);
+    void level_shown(Object* level);
     void remove_level(const ObjectSet& removed);
     // What a running action, Matinee or subtitle uses, beyond its properties.
     void visit_objects(const std::function<void(Object*)>& visit) const;
@@ -309,7 +312,6 @@ private:
     void crowd_start(Object* op);
     bool crowd_update(Object* op, int input, float dt);
     void kill_agents(Object* op);
-    void remove_spawned(const ObjectSet& removed);
     void activate_dummy(Object* op);
     void release_dummy(Object* op);
     void own_streamed_actor(Object* op, Object* actor);
@@ -318,6 +320,7 @@ private:
     std::vector<Subtitle> subtitles_;
     float subtitle_time_ = 0.f;
     std::vector<Object*> crowds_; // first activation order
+    std::vector<Object*> left_levels_;  // cleaned up, not unloaded yet
     void actor_factory_activated(Object* op, int input_index);
     bool actor_factory_update(Object* op, float dt, bool* produced_output);
     bool actor_factory_publish(Object* op, Object* factory, Object* spawned, int32_t index, bool recycled,
@@ -327,6 +330,7 @@ private:
     void td_defer_forget(Object* op);
     bool td_setup_phase(Object* op, Object* actor, Object* tmpl, bool give_inventory);
     void td_set_ammo_drop(Object* op, Object* pawn);
+    void actor_factory_ended(Object* op);
     Object* td_factory_team(Object* op);
     Object* take_recycle_bot(Object* op, Class*& template_class);
     Object* factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
