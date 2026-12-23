@@ -395,8 +395,21 @@ private:
         unsigned victim = 0;
     };
     std::vector<PropSet> prop_of_cache_ = std::vector<PropSet>(512);
+    // In front of both: a literal on a class it was looked up on before.
+    struct FieldSlot {
+        const char* name = nullptr;
+        const Class* cls = nullptr;
+        Property* prop = nullptr;
+    };
+    static constexpr unsigned kFieldBits = 11;
+    std::vector<FieldSlot> fields_ = std::vector<FieldSlot>(size_t(1) << kFieldBits);
+    Property* lookup_prop_of(const Class* cls, const char* name);
     uint64_t prop_generation_ = 0, prop_revision_ = 0;
-    void refresh_property_cache();
+    void refresh_property_cache() {
+        if (prop_generation_ != linker_generation() || prop_revision_ != lk_.binding_revision())
+            clear_property_cache();
+    }
+    void clear_property_cache();
     bool dispatch_event(Object* o, Function* fn, const char* name,
                         void (*fill)(Function*, uint8_t*, const void*), const void* arg);
     std::vector<Object*> tick_list_;  // full snapshot for the current iteration

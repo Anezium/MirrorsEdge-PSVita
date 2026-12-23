@@ -1614,6 +1614,27 @@ TEST(world_static_tick_list_observes_script_stores) {
     CHECK(seen == std::vector<Object*>({first, later}));
 }
 
+TEST(literal_is_told_from_a_buffer) {
+    static char writable[] = "Location";
+    char local[] = "Location";
+    const std::string heap(64, 'L');
+    CHECK(is_literal("Location"));
+    CHECK(!is_literal(writable));
+    CHECK(!is_literal(local));
+    CHECK(!is_literal(heap.c_str()));
+    CHECK(!is_literal(nullptr));
+    // The same buffer with another text is another name.
+    NameTable table(false);
+    const uint32_t first = table.intern(writable);
+    writable[0] = 'V';
+    CHECK(table.intern(writable) != first);
+    CHECK_EQ(table.literal(writable), UINT32_MAX);
+    const char* spelling = "Location";
+    CHECK_EQ(table.literal(spelling), UINT32_MAX);
+    CHECK_EQ(table.intern(spelling), first);
+    CHECK_EQ(table.literal(spelling), first);
+}
+
 TEST(world_property_cache_rechecks_both_colliding_spellings) {
     Fixture f;
     CHECK(f.ok);

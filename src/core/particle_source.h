@@ -14,6 +14,10 @@ namespace amr::apt {
 // created later (the state hash reads raw name indices). Memoized per
 // literal. A missed name can appear when another package is linked.
 inline bool existing_name(const char* text, Name* out) {
+    if (const uint32_t known = names().literal(text); known != UINT32_MAX) {
+        *out = Name{known, 0};
+        return true;
+    }
     struct Memo { std::string text; uint32_t index; size_t table_size; };
     static std::unordered_map<const char*, Memo> memo;
     auto it = memo.find(text);
@@ -21,6 +25,7 @@ inline bool existing_name(const char* text, Name* out) {
         (it->second.index == UINT32_MAX && it->second.table_size != names().size()))
         it = memo.insert_or_assign(text, Memo{text, names().find(text), names().size()}).first;
     if (it->second.index == UINT32_MAX) return false;
+    names().keep_literal(text, it->second.index);
     *out = Name{it->second.index, 0};
     return true;
 }
