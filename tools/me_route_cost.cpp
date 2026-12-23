@@ -1,4 +1,5 @@
 #include "me_route_cost.h"
+#include "me_cache_model.h"
 #include "core/actor_collision.h"
 #include "core/world.h"
 #include <algorithm>
@@ -82,7 +83,9 @@ void save(const std::string& path, const std::map<Stack, std::pair<uint64_t, uin
 struct RouteCost::Impl {
     std::string table;
     std::unique_ptr<FILE, decltype(&std::fclose)> out{nullptr, std::fclose};
-    Range stacks{std::getenv("ME_ROUTE_COST_STACKS")}, samples{std::getenv("ME_ROUTE_COST_SAMPLES")};
+    Range stacks{std::getenv("ME_ROUTE_COST_STACKS")}, samples{std::getenv("ME_ROUTE_COST_SAMPLES")},
+        cache{std::getenv("ME_ROUTE_COST_CACHE")};
+    int cached = 0;
     std::map<Stack, std::pair<uint64_t, uint64_t>> queries, sampled;
     perf::RootTick phases;
     std::unique_ptr<perf::RootTickScope> scope;
@@ -136,6 +139,7 @@ struct RouteCost::Impl {
         if (sampler.joinable()) sampler.join();
         perf::root_ended = nullptr;
         perf::root_clock = nullptr;
+        cache_model::save(table + ".cache", cached);
         if (!queries.empty()) save(table + ".stacks", queries);
         if (!sampled.empty()) save(table + ".samples", sampled);
     }
@@ -153,6 +157,8 @@ RouteCost::RouteCost(const std::string& table) {
     impl->high = reinterpret_cast<uintptr_t>(pthread_get_stackaddr_np(pthread_self()));
     impl->low = impl->high - pthread_get_stacksize_np(pthread_self());
     Impl::self = impl.get();
+    if (impl->cache.to > impl->cache.from && !cache_model::built())
+        throw std::runtime_error("ME_ROUTE_COST_CACHE needs a build with -DME_CACHE_MODEL=ON");
     calibrate();
     perf::root_clock = instructions;
     perf::root_ended = Impl::ended;
@@ -176,12 +182,17 @@ void RouteCost::begin(int frame) {
     impl->phases = {};
     impl->scope = std::make_unique<perf::RootTickScope>(&impl->phases);
     impl->inside = impl->samples.has(frame);
+    if (impl->cache.has(frame)) {
+        ++impl->cached;
+        cache_model::begin();
+    }
     impl->start = instructions();
 }
 
 void RouteCost::end(World& w, int frame, int zone, const std::string& checkpoint) {
     if (!impl) return;
     const uint64_t cost = instructions() - impl->start;
+    cache_model::end();
     impl->inside = false;
     impl->scope.reset();
     uint64_t hash = 1469598103934665603ull;

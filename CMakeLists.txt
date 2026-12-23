@@ -59,6 +59,14 @@ if(AMR_LTO)
   set(CMAKE_JOB_POOL_LINK lto_link)
 endif()
 
+# Host only: every load and store reports to tools/me_cache_model.cpp. Build only me_auto_player with it.
+option(ME_CACHE_MODEL "Count the data cache misses of the console on a route" OFF)
+if(ME_CACHE_MODEL)
+  add_compile_definitions(ME_CACHE_MODEL=1)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fsanitize-coverage=func,inline-8bit-counters,trace-loads,trace-stores>)
+  set_source_files_properties(tools/me_cache_model.cpp PROPERTIES COMPILE_OPTIONS
+    -fno-sanitize-coverage=func,inline-8bit-counters,trace-loads,trace-stores)
+endif()
 set(AMR_CORE_SOURCES
   src/core/package.cpp
   src/core/body_blob.cpp
@@ -829,7 +837,7 @@ else()
   add_test(NAME me_captions COMMAND test_me_captions)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_transfer.cpp)
   add_test(NAME test_me_transfer COMMAND amr_unit_tests me_transfer_)
-  add_executable(me_auto_player tools/me_auto_player.cpp tools/me_route_limit.cpp tools/me_route_cost.cpp src/vita/me_audio_bridge.cpp
+  add_executable(me_auto_player tools/me_auto_player.cpp tools/me_route_limit.cpp tools/me_route_cost.cpp tools/me_cache_model.cpp src/vita/me_audio_bridge.cpp
     src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
     src/vita/camera.cpp src/vita/npc_cull.cpp)
