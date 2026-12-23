@@ -5897,7 +5897,29 @@ bool AnimTreeRuntime::find_bone_index(Name bone_name, int* index) const {
 Mat4 AnimTreeRuntime::bone_matrix(int32_t index) {
     Mat4 result;
     BoneMatrices matrices;
-    if (index >= 0 && bone_matrices(matrices)) matrices.get(index, result);
+    // One bone needs its own ancestors only, like the bodies of a physics query.
+    if (index < 0 || !bone_matrices(matrices, !pose_chain_slow)) return result;
+    matrices.get(index, result);
+#ifndef __vita__
+    // ME_CHECK_BONES=1: the same bone from the whole pose, byte by byte.
+    static struct Audit {
+        bool on = std::getenv("ME_CHECK_BONES") != nullptr;
+        unsigned long long bones = 0;
+        ~Audit() {
+            if (on) std::fprintf(stderr, "ME_CHECK_BONES bones=%llu differences=0\n", bones);
+        }
+    } audit;
+    if (audit.on) {
+        Mat4 whole;
+        BoneMatrices full;
+        if (bone_matrices(full)) full.get(index, whole);
+        if (std::memcmp(whole.m, result.m, sizeof whole.m)) {
+            std::fprintf(stderr, "ME_CHECK_BONES another place for bone %d\n", index);
+            std::abort();
+        }
+        ++audit.bones;
+    }
+#endif
     return result;
 }
 

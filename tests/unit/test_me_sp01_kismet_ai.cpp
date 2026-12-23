@@ -301,42 +301,56 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     CHECK(rt.vm->missing_natives().empty());
 }
 
-// The factory builds the text of its trace only for a reader. With a reader every line is there.
-TEST(me_sp01_factory_trace_has_its_text_only_for_a_reader) {
-    const char* data = std::getenv("ME_SP01_DATA");
-    const char* stage = std::getenv("ME_SP01_STAGE");
-    if (!data && !stage) return;
-    CHECK(data && stage);
-    if (!data || !stage) return;
-    const std::string root(stage);
-    const auto levels = sp01::read_levels(root + "/zone0.levels");
+namespace {
+
+// The start of chapter 1 with the policemen factories of Edge_Pt2_Spt.
+struct FactoryScene {
     MeRuntime rt;
-    sp01::boot(rt, data, root + "/plain", levels, "FRA");
-    sp01::Session session(rt);
-    session.prepare(levels, root);
-    CHECK(session.start().error.empty());
-    auto& w = session.scene.world;
-    auto& k = *w.kismet();
-    const auto node = [&](int id) -> Object* {
-        for (auto* o : w.linker().objects())
+    std::unique_ptr<sp01::Session> session;
+    Object* player = nullptr;
+    PadSample pad;
+
+    static bool given() { return std::getenv("ME_SP01_DATA") && std::getenv("ME_SP01_STAGE"); }
+    FactoryScene() {
+        const std::string root(std::getenv("ME_SP01_STAGE"));
+        const auto levels = sp01::read_levels(root + "/zone0.levels");
+        sp01::boot(rt, std::getenv("ME_SP01_DATA"), root + "/plain", levels, "FRA");
+        session = std::make_unique<sp01::Session>(rt);
+        session->prepare(levels, root);
+        const auto game = session->start();
+        if (!game.error.empty()) throw std::runtime_error(game.error);
+        player = game.pawn;
+        pad.dt = 1.f / 30;
+    }
+    World& world() { return session->scene.world; }
+    Object* node(int id) {
+        for (auto* o : world().linker().objects())
             if (o && o->export_index + 1 == id && o->package && o->package->name() == "Edge_Pt2_Spt") return o;
         throw std::runtime_error("missing factory node");
-    };
-    const auto spawn = [&](int action, int variable) {
-        CHECK(k.activate_input(node(action), 0));
-        PadSample pad;
-        pad.dt = 1.f / 30;
-        for (int i = 0; i < 34 && !w.get_object(node(variable), "ObjValue"); ++i) CHECK(session.tick(pad));
-        auto* pawn = w.get_object(node(variable), "ObjValue");
+    }
+    Object* spawn(int action, int variable) {
+        CHECK(world().kismet()->activate_input(node(action), 0));
+        for (int i = 0; i < 34 && !world().get_object(node(variable), "ObjValue"); ++i) CHECK(session->tick(pad));
+        auto* pawn = world().get_object(node(variable), "ObjValue");
         if (!pawn) throw std::runtime_error("no pawn from the factory");
         return pawn;
-    };
+    }
+};
+
+}  // namespace
+
+// The factory builds the text of its trace only for a reader. With a reader every line is there.
+TEST(me_sp01_factory_trace_has_its_text_only_for_a_reader) {
+    if (!FactoryScene::given()) return;
+    FactoryScene scene;
+    auto& w = scene.world();
+    auto& k = *w.kismet();
     k.set_trace(false);
-    CHECK(w.get_object(spawn(8162, 8449), "Controller"));
+    CHECK(w.get_object(scene.spawn(8162, 8449), "Controller"));
     CHECK(k.trace_lines().empty());
 
     k.set_trace(true);
-    auto* pawn = spawn(8158, 8410);
+    auto* pawn = scene.spawn(8158, 8410);
     k.set_trace(false);
     const size_t lines = k.trace_lines().size();
     auto* controller = w.get_object(pawn, "Controller");
@@ -356,14 +370,99 @@ TEST(me_sp01_factory_trace_has_its_text_only_for_a_reader) {
     CHECK(has(factory, " controller " + controller->path() + " class " + controller->cls->path() +
                            " Possess " + pawn->path()));
     CHECK(has(factory, " SpawnedByKismet " + pawn->path()));
-    CHECK(has(factory, " -> " + node(8410)->path()));
+    CHECK(has(factory, " -> " + scene.node(8410)->path()));
     CHECK(has(" spawned " + pawn->path() + " class ", " Controller " + controller->path()));
     CHECK(has(" out ", "SeqAct_TdActorFactory"));
 
-    PadSample pad;
-    pad.dt = 1.f / 30;
-    for (int i = 0; i < 3; ++i) CHECK(session.tick(pad));
+    for (int i = 0; i < 3; ++i) CHECK(scene.session->tick(scene.pad));
     CHECK_EQ(k.trace_lines().size(), lines);
+}
+
+// A script that asks for one bone composes its ancestors only. Every bone of every mesh must have
+// the bytes that the whole pose gives, whatever the mesh hangs on.
+TEST(me_sp01_one_bone_has_the_bytes_of_the_whole_pose) {
+    if (!FactoryScene::given()) return;
+    FactoryScene scene;
+    auto& w = scene.world();
+    auto* cop = scene.spawn(8162, 8449);
+    size_t bones = 0, chains = 0;
+    const auto same = [&](Object* component) {
+        auto* tree = component ? animtree_runtime(w, component) : nullptr;
+        if (!tree) throw std::runtime_error("a mesh without a tree");
+        AnimTreeRuntime::BoneMatrices full;
+        // The first question may be the one that builds a waiting pose.
+        std::vector<Mat4> alone{tree->bone_matrix(0)};
+        if (!tree->bone_matrices(full)) throw std::runtime_error("a mesh without a pose");
+        const int count = int(full.remap ? size_t(full.remap->num) : full.pose->size());
+        std::vector<Mat4> whole(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) CHECK(full.get(i, whole[size_t(i)]));
+        for (int i = 1; i < count; ++i) alone.push_back(tree->bone_matrix(i));
+        for (int i = 0; i < count; ++i) CHECK(!std::memcmp(alone[size_t(i)].m, whole[size_t(i)].m, sizeof whole[0].m));
+        AnimTreeRuntime::BoneMatrices chain;
+        CHECK(tree->bone_matrices(chain, true));
+        chains += chain.skeleton != nullptr;
+        bones += size_t(count);
+        return whole;
+    };
+    const auto differs = [](const std::vector<Mat4>& a, const std::vector<Mat4>& b) {
+        return a.size() != b.size() || std::memcmp(a.data(), b.data(), a.size() * sizeof a[0]) != 0;
+    };
+    auto* body = w.get_object(cop, "Mesh3p");
+    auto* first_person = w.get_object(scene.player, "Mesh1p");
+    auto* third_person = w.get_object(scene.player, "Mesh3p");
+    const auto plain = same(body);
+    same(first_person);
+    same(third_person);
+    CHECK_EQ(chains, 3u);
+
+    // A scaled mesh on a scaled, moved and turned pawn.
+    w.set_float(body, "Scale", 1.25f);
+    w.set_vec(body, "Scale3D", {.9f, 1.1f, 1.3f});
+    w.set_vec(body, "Translation", {3.f, -5.f, 7.f});
+    w.set_rot(body, "Rotation", {1200, -3400, 560});
+    w.set_float(cop, "DrawScale", .8f);
+    w.set_vec(cop, "DrawScale3D", {1.2f, .7f, 1.05f});
+    w.set_vec(cop, "PrePivot", {1.f, 2.f, -4.f});
+    w.set_rot(cop, "Rotation", {-800, 21000, 330});
+    CHECK(differs(same(body), plain));
+
+    // Controllers that hold a bone in place, at full strength.
+    auto* tree = animtree_runtime(w, body);
+    const auto before = same(body);
+    int held = 0;
+    for (auto* o : w.linker().objects()) {
+        if (!o || !o->cls || !o->props || !o->is_a(w.linker().find_class("Engine.SkelControlBase"))) continue;
+        const Name name = w.get_name(o, "ControlName");
+        if (!name.none() && tree->find_skel_control(name) && tree->set_control_strength(tree->find_skel_control(name), 1.f, 0.f)) ++held;
+    }
+    CHECK(held > 0);
+    CHECK(scene.session->tick(scene.pad));
+    CHECK(differs(same(body), before));
+
+    // A mesh on a socket follows it: the whole pose of the parent is read there.
+    const auto on_player = same(third_person);
+    w.set_skeletal_attachment(third_person, body, names().make("RightWeapon"));
+    const auto attached = same(third_person);
+    CHECK(differs(attached, on_player));
+    w.set_skeletal_attachment(third_person, nullptr);
+
+    // A mesh that borrows the bones of another one through a map.
+    auto* map = w.prop_of(third_person, "ParentBoneMap");
+    CHECK(map != nullptr);
+    if (map) {
+        auto& entries = *reinterpret_cast<ScriptArray*>(third_person->props + map->offset);
+        const auto kept = entries;
+        entries = {};
+        array_resize(entries, 3, sizeof(int32_t));
+        const int32_t rows[] = {7, 0, 12};
+        std::memcpy(entries.data, rows, sizeof rows);
+        w.set_object(third_person, "ParentAnimComponent", body);
+        CHECK_EQ(same(third_person).size(), 3u);
+        w.set_object(third_person, "ParentAnimComponent", nullptr);
+        array_free(entries);
+        entries = kept;
+    }
+    std::printf("    one bone: %u bones, %u meshes by their chain\n", unsigned(bones), unsigned(chains));
 }
 
 TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
