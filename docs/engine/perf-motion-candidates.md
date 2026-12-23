@@ -42,6 +42,20 @@ Mirror's Edge SP00, 600 ticks, pass 1 (with the AnimTree property cache for the 
 | Collision | ~0.13 -> ~0.10 ms per tick | not measured in isolation |
 | Tick | ~0.44 -> ~0.37 ms per tick | not measured in isolation |
 
+### Pawn sweeps
+
+For pawn pairs, run the existing cylinder or box sweep before evaluating
+component flags, ownership and the two blocking policies. A miss cannot block.
+Keep the original extent, slide filter, candidate order and first hit on a tie.
+The trace candidate counter includes pawn pairs that reach the policy check.
+
+The synthetic sweep test moves a blocker into the path and then clears a live
+block bit. On the full Flight route the per-frame actor and collision hashes
+matched the baseline across 17,113 observations. With the Vita broadphase
+setting, the mean host instructions in blocking sweeps fell from 257k to 74k
+in Office, 173k to 48k on Avenue and 634k to 159k in Plaza. These are Apple
+silicon thread counters. Device timings remain to be measured.
+
 ## Limits and reuse
 Active only with the touch index and for the Mirror's Edge profile (`World::motion_candidates` returns the
 full list otherwise); nothing in it is specific to that game. Remove the profile test after a replay

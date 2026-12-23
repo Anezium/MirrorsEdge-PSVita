@@ -3478,15 +3478,17 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
             !retail_move_blocker(self, other, os.component)) return;
         CollisionHit h;
         if (moving_pawn && cls.types[Pawn]) {
-            if (!bool_prop(self, CollideActors) || !blocks_source(self, other, os.component) ||
-                !trace_flag(os.component, ComponentCollides) ||
-                !trace_flag(os.component, BlockNonZeroExtent) ||
-                is_owned_by(other, self) || is_owned_by(self, other)) return;
+            // The sweep is pure. A miss needs no ownership or blocking policy.
             const float width = td ? radius : (retail_extent ? r : radius) * 1.001f;
             const bool blocked = os.kind == ActorShape::Kind::Cylinder
                 ? sweep_cylinder_component(os, start, end, {width, width, half_height}, &h)
                 : shape_sweep(os, start, end, extent, &h);
             if (!blocked) return;
+            if (perf::on) perf::bump(perf::kTraceCandidate);
+            if (!bool_prop(self, CollideActors) || !blocks_source(self, other, os.component) ||
+                !trace_flag(os.component, ComponentCollides) ||
+                !trace_flag(os.component, BlockNonZeroExtent) ||
+                is_owned_by(other, self) || is_owned_by(self, other)) return;
         } else if (!shape_sweep(os, start, end, extent, &h)) {
             return;
         }
