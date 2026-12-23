@@ -1293,6 +1293,32 @@ size_t Package::retained_native_export_bytes(size_t index) const {
     return it == retained_native_exports_.end() ? 0 : it->second.bytes.capacity();
 }
 
+bool Package::peek_native_export(size_t index, size_t size, std::vector<uint8_t>& bytes) const {
+    bytes.clear();
+    const auto retained = retained_native_exports_.find(index);
+    if (retained == retained_native_exports_.end() || retained->second.omitted_prefix ||
+        size > size_t(exports_[index].serial_size)) return false;
+    const auto& stored = retained->second.bytes;
+    if (stored.size() == size_t(exports_[index].serial_size)) {
+        bytes.assign(stored.begin(), stored.begin() + std::ptrdiff_t(size));
+        return true;
+    }
+    // A stream decodes only the blocks that it needs. The decoder of the full reads would keep its window.
+    const std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> decoder(ZSTD_createDCtx(), ZSTD_freeDCtx);
+    if (!decoder) return false;
+    bytes.resize(size);
+    ZSTD_inBuffer in{stored.data(), stored.size(), 0};
+    ZSTD_outBuffer out{bytes.data(), size, 0};
+    while (out.pos < size) {
+        const auto read = in.pos, written = out.pos;
+        const auto left = ZSTD_decompressStream(decoder.get(), &out, &in);
+        if (ZSTD_isError(left) || (in.pos == read && out.pos == written)) break;
+    }
+    if (out.pos == size) return true;
+    bytes.clear();
+    return false;
+}
+
 bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
                                  std::string* error, size_t* omitted_prefix) const {
     bytes.clear();

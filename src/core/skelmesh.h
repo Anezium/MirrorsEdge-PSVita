@@ -152,6 +152,9 @@ bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* er
                         SkelPlatform platform = SkelPlatform::Xenon, uint32_t level = 0);
 // Decode the native skeleton prefix without allocating render geometry.
 bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error);
+// The same from the bytes retained by a released package, which stay for the full mesh.
+// False when they are gone or the skeleton does not fit in their first 16 KB.
+bool peek_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out);
 
 // Bind-pose world transform of every bone, in skeleton order.
 void skel_bind_world(const SkelMesh& mesh, std::vector<BoneXform>* out);

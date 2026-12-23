@@ -387,7 +387,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             std::vector<unsigned> textures;
             resident.assemble(current, textures);
             restore_me_opacity(current, session.story().scene.world.linker());
-            plan = SceneBindingPlan(current.bindings);
+            plan.replace(current.bindings);
             runner_materials = MeRunnerMaterials(current);
             material_states = MeMaterialStates(current);
             if (!renderer.bind_levels(current, textures)) {

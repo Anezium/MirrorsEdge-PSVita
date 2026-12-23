@@ -1196,6 +1196,135 @@ TEST(me_sp01_vita_warms_factory_meshes) {
     CHECK_EQ(animtree_asset_memory(lk).mesh.decoded, loaded);
 }
 
+// Each step compares the plan, on the render thread and on the game thread, with
+// a search of every binding by its path.
+TEST(mover_bindings_follow_actors_and_packages) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE");
+        return;
+    }
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    SceneData scene;
+    if (!session.boot(options, why) || !session.start(why) ||
+        !load_scene_file(std::string(stage) + "/scene/Edge_p.vsc", &scene, &why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto& lk = w.linker();
+    const auto* stream = &session.story().streaming->state();
+    auto rows = scene.bindings;
+    if (rows.size() < 10) throw std::runtime_error("few movers");
+    SceneBindingPlan plan(rows);
+    size_t asked = 0;
+    // `questions`: how many bindings the step may search. `bound`: the render thread knows them all.
+    const auto same = [&](const char* step, size_t questions, bool bound) {
+        const auto expected = sync_scene_bindings(rows, w, stream);
+        const auto equal = [&](const std::vector<SceneBindingState>& states) {
+            size_t wrong = 0;
+            for (size_t i = 0; i < expected.size(); ++i)
+                wrong += states[i].visible != expected[i].visible || states[i].resolved != expected[i].resolved ||
+                         std::memcmp(states[i].delta, expected[i].delta, sizeof expected[i].delta) != 0;
+            return wrong == 0;
+        };
+        const auto* early = plan.sync_bound(w, stream);
+        bool good = bool(early) == bound && (!early || equal(*early));
+        const auto& states = plan.sync(w, stream);
+        good = good && states.size() == expected.size() && equal(states) && plan.questions() == asked + questions;
+        if (!good) std::printf("    %s: bound=%d questions=%zu\n", step, int(early != nullptr), plan.questions() - asked);
+        CHECK(good);
+        asked = plan.questions();
+        return size_t(std::count_if(expected.begin(), expected.end(), [](const auto& b) { return b.resolved; }));
+    };
+    CHECK_EQ(same("first", rows.size(), false), rows.size());
+    same("again", 0, true);
+
+    auto* emitter = lk.find_class("Engine.EmitterSpawnable");
+    const auto spawn = [&] {
+        auto* a = w.spawn(emitter, nullptr, Name{}, {}, {}, nullptr, &why);
+        if (!a) throw std::runtime_error("spawn: " + why);
+        return a;
+    };
+    // An actor below the movers leaves the list, and all of them move down.
+    size_t lowest = SIZE_MAX;
+    for (const auto& b : rows)
+        lowest = std::min(lowest, size_t(std::find(w.actors().begin(), w.actors().end(), lk.find(b.actor)) - w.actors().begin()));
+    Object* early = nullptr;
+    for (size_t i = 0; i < lowest && !early; ++i)
+        if (w.actors()[i] && w.actors()[i] != w.world_info() && w.destroy(w.actors()[i])) early = w.actors()[i];
+    CHECK(early);
+    same("an actor below them left", 0, true);
+    auto* extra = spawn();
+    CHECK(extra);
+    same("an actor joined", 0, true);
+
+    // Packages came: the classes are read again, the paths are not.
+    CHECK(lk.link());
+    same("packages came", 0, false);
+    same("after the packages", 0, true);
+
+    // A new draw list: other order, one new row, one with another baked place.
+    std::reverse(rows.begin(), rows.end());
+    const auto held = rows.back();
+    rows.pop_back();
+    plan.replace(rows);
+    same("a shorter list", 0, true);
+    rows.push_back(held);
+    rows[3].baked_actor[12] += 64.f;
+    plan.replace(rows);
+    same("a longer list", 1, false);
+    CHECK(lk.link());
+    rows[3].baked_actor[12] -= 64.f;
+    plan.replace(rows);
+    same("a new list and new packages", 0, false);
+
+    // A script gives a living mover the component of another one.
+    auto* mover = lk.find(rows[0].actor);
+    auto* own = w.get_object(mover, "StaticMeshComponent");
+    auto* other = w.get_object(lk.find(rows[1].actor), "StaticMeshComponent");
+    CHECK(mover && own && other && own != other);
+    w.set_object(mover, "StaticMeshComponent", other);
+    CHECK_EQ(same("another component", 1, false), rows.size() - 1);
+    w.set_object(mover, "StaticMeshComponent", own);
+    w.destroy(spawn());  // a missing binding is searched when the actor list has changed
+    CHECK_EQ(same("its own component", 1, false), rows.size());
+
+    // The name of a living mover changes, as when another actor takes its memory.
+    const Name name = mover->name;
+    mover->name = names().make("AnotherMover");
+    CHECK_EQ(same("another name", 1, false), rows.size() - 1);
+    mover->name = name;
+    CHECK(lk.link());
+    w.destroy(spawn());
+    CHECK_EQ(same("its own name", 1, false), rows.size());
+
+    // A mover that is marked as deleted and still stands in the list, then packages come.
+    w.set_bool(mover, "bDeleteMe", true);
+    CHECK_EQ(same("a deleted mover", 0, true), rows.size() - 1);
+    CHECK(lk.link());
+    CHECK_EQ(same("a deleted mover and new packages", 1, false), rows.size() - 1);
+    w.set_bool(mover, "bDeleteMe", false);
+    same("back in the world", 0, true);
+
+    // A level leaves in the tick in which another actor joins.
+    auto* level = mover->outer;
+    ObjectSet leaving;
+    size_t gone = 0;
+    for (auto* a : w.actors()) if (a && a->outer == level && a != w.world_info()) leaving.insert(a);
+    for (const auto& b : rows) gone += leaving.count(lk.find(b.actor));
+    CHECK(gone > 0);
+    CHECK(spawn());
+    w.detach_level_objects(leaving);
+    CHECK(spawn());
+    CHECK(lk.link());
+    CHECK_EQ(same("a level left", gone, false), rows.size() - gone);
+    CHECK_EQ(same("and stays away", 0, true), rows.size() - gone);
+}
+
 TEST(me_sp01_vita_adapter_boots_edge_start_on_host) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");

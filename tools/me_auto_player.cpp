@@ -15,6 +15,7 @@
 #include "me_route_work.h"
 #include "me_console_stream.h"
 #include "vita/frame_pipeline.h"
+#include "vita/frame_probe.h"
 #include "vita/scene_file.h"
 #include <fstream>
 #include <optional>
@@ -290,6 +291,36 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     cost.prepare(w);
+    // The capture as the console does it, with the time of each part replaced by its cost.
+    const bool snapshot = cost.enabled() && std::getenv("ME_ROUTE_COST_SNAPSHOT");
+    SceneBindingPlan plan({});
+    size_t full_syncs = 0, forced_paths = 0;
+    static std::function<void()> next_part;
+    const auto capture_snapshot = [&](int frame) {
+        bool captured = false;
+        cost.capture([&](const std::function<void(int)>& enter) {
+            const auto* stream = &game.story().streaming->state();
+            enter(0);
+            const bool bound = plan.sync_bound(w,stream) != nullptr;
+            enter(-1);
+            FrameRecord record{};
+            int part = 2;
+            next_part = [&] { enter(part < 6 ? part++ : -1); };
+            capture_clock = [] { next_part(); return uint64_t(0); };
+            captured = game.capture_characters(why,&record);
+            capture_clock = perf::bench_now;
+            if (!bound) {
+                const auto waiting = w.linker().unsettled_paths();
+                enter(1);
+                plan.sync(w,stream);
+                enter(-1);
+                ++full_syncs;
+                forced_paths += waiting - w.linker().unsettled_paths();
+            }
+            plan.check(w,stream);
+        }, frame, game.story().active_checkpoint());
+        return captured;
+    };
     SkipButton skip;
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
@@ -311,7 +342,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             census->observe(w,player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr,view.rotation);
         }
         streams.join();
-        if (display.enabled) display.frame(game);
+        if (display.enabled) {
+            if (display.frame(game) && snapshot) plan.replace(display.scene.bindings);
+        }
         else if (game.pending_zone_swap()) {
             int zone = game.target_zone_index();
             if (limit.enabled()) limit.sample(frame,game.active_zone_index(),game.story().active_checkpoint(),zone);
@@ -320,7 +353,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 !game.commit_zone_swap(zone,SceneBindingPlan(rows),why)) throw std::runtime_error(why);
         }
         if (frame && capture) {
-            if (!game.capture_characters(why)) throw std::runtime_error(why);
+            if (!(snapshot ? capture_snapshot(frame-1) : game.capture_characters(why))) throw std::runtime_error(why);
             draws.sample(game,frame);
             streams.skin(game.characters(),frame);
         }
@@ -395,6 +428,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             reason.second,cls.first.c_str(),reason.first.c_str());
     if (!player.failure.empty()) std::fprintf(stderr,"%s\n",player.failure.c_str());
     for (const auto& name : report.moved) std::fprintf(stderr,"moved %s\n",name.c_str());
+    if (snapshot) std::fprintf(stderr,"mover bindings: full syncs %llu, searched by path %llu, path entries forced %llu\n",
+        static_cast<unsigned long long>(full_syncs),static_cast<unsigned long long>(plan.questions()),static_cast<unsigned long long>(forced_paths));
     streams.join();
     if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
     draws.finish();
