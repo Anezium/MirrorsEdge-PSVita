@@ -93,7 +93,7 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
         }
         else {
             valid = s.op == "run" || s.op == "enter" || s.op == "jump" || s.op == "slide" ||
-                    s.op == "climb" || s.op == "barge" || s.op == "die" || s.op == "fatal_jump";
+                    s.op == "climb" || s.op == "mount" || s.op == "barge" || s.op == "die" || s.op == "fatal_jump";
             row >> s.x >> s.y >> s.z >> s.radius >> s.seconds;
             valid &= s.radius > 0 && s.radius < 5000 && std::isfinite(s.x+s.y+s.z);
         }
@@ -241,7 +241,9 @@ public:
             } else {
                 const float dx = s.x-v.x, dy = s.y-v.y, dz = s.z-v.z;
                 const float dist = std::sqrt(dx*dx+dy*dy+dz*dz);
-                if (died[cursor] || (s.op != "die" && s.op != "fatal_jump" && dist <= s.radius)) {
+                // A pass through the air does not count as being up there.
+                const bool there = dist <= s.radius && (s.op != "mount" || v.move == 1 || v.move == 15);
+                if (died[cursor] || (s.op != "die" && s.op != "fatal_jump" && there)) {
                     seek(cursor+1);
                     continue;
                 }
@@ -253,7 +255,7 @@ public:
                     else max_stale = std::max(max_stale, ++stale);
                     Pad p = toward(dx,dy,v.yaw);
                     if ((s.op == "jump" || s.op == "fatal_jump") && age < hz/2) p.key = Key::Jump;
-                    if (s.op == "climb" && age % (hz/2+1) != hz/2) p.key = Key::Jump;
+                    if ((s.op == "climb" || s.op == "mount") && age % (hz/2+1) != hz/2) p.key = Key::Jump;
                     if (s.op == "slide") p.key = Key::Slide;
                     if (s.op == "barge" && age % (hz/3+1) == 0) p.key = Key::Attack;
                     ++age;
