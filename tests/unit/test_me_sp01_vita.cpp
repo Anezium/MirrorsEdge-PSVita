@@ -6795,6 +6795,49 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
     }
 }
 
+// The clips that bring two policemen out of the lift of the Office also turn them
+// (00D03200, 00D235C0). The angles are those of eight recordings of the PC.
+TEST(me_flight_policemen_turn_with_the_clip_that_brings_them_out) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    struct Exit { const char* clip; int before, after; int first = 0, last = 0, ticks = 0; };
+    Exit exits[] = {{"exitelevator_second", 39124, 31625}, {"exitelevator_first", 32768, 24591}};
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    FlightLift game{session};
+    auto& w = game.w;
+    for (int tick = 0; tick < 150; ++tick) {
+        game.ticks(1);
+        for (auto* bot : game.policemen()) {
+            auto* mesh = w.get_object(bot, "Mesh");
+            auto* tree = animtree_runtime(w, mesh);
+            if (!tree || w.get_byte(mesh, "RootMotionRotationMode") != 1) continue;
+            for (auto* node : tree->nodes()) {
+                if (tree->node_weight(node) <= .99f || !apt::is_a(node, "AnimNodeSequence")) continue;
+                for (auto& out : exits) {
+                    if (w.get_name(node, "AnimSeqName") != names().make(out.clip)) continue;
+                    const int yaw = uint16_t(w.get_rot(bot, "Rotation").yaw);
+                    if (!out.ticks++) out.first = yaw;
+                    out.last = yaw;
+                    // He keeps the heading: his controller has it too.
+                    auto* ai = w.get_object(bot, "Controller");
+                    CHECK(ai && uint16_t(w.get_rot(ai, "Rotation").yaw) == yaw);
+                }
+            }
+        }
+    }
+    for (const auto& out : exits) {
+        std::printf("    %s: %d ticks, %d to %d, PC %d to %d\n", out.clip, out.ticks, out.first, out.last, out.before,
+                    out.after);
+        CHECK(out.ticks > 60);
+        CHECK_NEAR(float(out.first), float(out.before), 100.f);
+        CHECK_NEAR(float(out.last), float(out.after), 100.f);  // half a degree
+    }
+}
+
 // Only Celeste stands with her fists up (0120E500). An armed policeman who
 // waits plays "Stand" on the PC, his rifle in front of him.
 TEST(me_flight_policemen_do_not_stand_like_boxers) {
@@ -6895,7 +6938,7 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                 auto* ai = w.get_object(bot, "Controller");
                 if (!tree || !ai) continue;
                 Object* fire = nullptr;
-                bool stands = false, aims = false;
+                bool stands = false, aims = false, chest = false;
                 for (auto* node : tree->nodes()) {
                     const float weight = tree->node_weight(node);
                     if (weight <= 0.f) continue;
@@ -6913,6 +6956,14 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                     continue;
                 float expected = pc[at].rifle;
                 if (fire) {
+                    // A shot that began in a walk plays on his arms alone (Custom_Weapon). Those of the PC are of men who
+                    // stand: their whole upper body plays it. This leaves out 4 rows of 162 over the six seeds.
+                    for (auto* node : tree->nodes()) {
+                        if (!apt::is_a(node, "AnimNodeSlot") || w.get_name(node, "NodeName") != names().make("Custom_UpperBody")) continue;
+                        const auto children = apt::property(node, "Children");
+                        for (int i = 0; i < children.array().num; ++i) chest |= children.element(i).field("Anim").object() == fire;
+                    }
+                    if (!chest) continue;
                     // Not while the clip blends in or out: the PC lists it on every third tick only.
                     const float when = w.get_float(fire, "CurrentTime") * 30.f - 2.f;
                     if (tree->node_weight(fire) < .999f || when < 0.f || when > float(std::size(recoil) - 1)) continue;
