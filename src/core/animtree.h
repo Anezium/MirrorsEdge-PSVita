@@ -324,7 +324,7 @@ public:
     // of a body goes from its bone. The hub is the last bone above all of them,
     // and `limb` marks the bones between it and a body.
     struct Bodies {
-        struct Body { int item, bone; float reach; };
+        struct Body { int item, bone; float reach; Name name; };
         std::vector<Body> list;
         std::vector<uint8_t> limb;
         int hub = -1;
