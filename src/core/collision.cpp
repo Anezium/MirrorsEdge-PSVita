@@ -1677,7 +1677,7 @@ bool expanded_triangle_planes(const Vec3& extent, const Vec3& a, const Vec3& b, 
 // plane and the last limiting plane gives the normal.
 bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, const Vec3& a,
                     const Vec3& b, const Vec3& c, const Vec3& normal, float max_time, float* t,
-                    Vec3* hit_normal) {
+                    Vec3* hit_normal, bool box_axes) {
     float t0 = 0.0f, t1 = max_time;
     Vec3 cut = normal;
     float nearest_distance = 1e30f;
@@ -1701,7 +1701,7 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
         }
         return t0 <= t1;
     };
-    if (!expanded_triangle_planes(extent, a, b, c, normal, clip)) return false;
+    if (!expanded_triangle_planes(extent, a, b, c, normal, clip, box_axes)) return false;
     if (t0 > t1 || t1 < 0.0f || t0 > max_time) return false;
     if (t0 == 0.f) {
         // An initial overlap has no entering plane. Its triangle normal can
@@ -1903,7 +1903,7 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
         return blocking_sweep(start, motion, extent, a, b, c, normal,
                               contact == SweepContact::Blocking ? kRideSlack : kContactSkin, t,
                               hit_normal, depth, box_axes);
-    return sweep_triangle(start, dir, extent, a, b, c, normal, max_time, t, hit_normal);
+    return sweep_triangle(start, dir, extent, a, b, c, normal, max_time, t, hit_normal, box_axes);
 }
 
 bool triangle_box_overlap(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& center,
