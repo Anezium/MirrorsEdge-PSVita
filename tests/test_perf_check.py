@@ -1,5 +1,6 @@
 import contextlib
 import io
+import struct
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,24 @@ def log(fps=29.5, p99=38.0, boot=60000, heap=1000, more=""):
 
 MINIMI = ("SP01 cast not drawn: WP_FNMinimi.SK_FNMinimi TdSharedContent.TdWeapon_Machinegun_FNMinimi: "
           "no cooked weapon")
+
+
+def record(folder, places, result="pass", drop=0):
+    """A run folder. places: (zone, checkpoint, frames, tick ms, interval ms, draws) in the order of the route."""
+    folder.mkdir()
+    rows, table, frame = [], ["frame\tzone\tcheckpoint\tresult"], 0
+    for zone, checkpoint, count, tick, interval, draws in places:
+        table.append(f"{frame}\t{zone}\t{checkpoint}\trunning")
+        frame += count
+        rows += [struct.pack("<Q16I3fI2HI", 0, int(interval * 1000), int(tick * 1000), *[0] * 14, 0, 0, 0, 0, draws, 0, 0)] * count
+    table.append(f"{frame - 1}\t{places[-1][0]}\t{places[-1][1]}\t{result}")
+    rows = rows[:len(rows) - drop]
+    (folder / "frames.bin").write_bytes(struct.pack("<4sIIII64s44s", b"MEFP", 1, len(rows[0]), len(rows), 0, b"E", b"") + b"".join(rows))
+    (folder / "flight.tsv").write_text("\n".join(table) + "\n")
+    (folder / "boot.log").write_text(log())
+
+
+ROUTE = [(0, "Start", 400, 9, 33.3, 500), (2, "Office", 400, 27, 33.3, 600), (3, "Fight", 400, 30, 40, 700)]
 
 
 class PerfCheck(unittest.TestCase):
@@ -66,6 +85,61 @@ class PerfCheck(unittest.TestCase):
     def test_missing_route_or_unfinished_log_is_red(self):
         self.assertEqual(self.run_check(), 1)
         self.assertEqual(self.run_check("SP01 live stick mode\n"), 1)
+
+    def test_every_scene_of_a_log_is_judged(self):
+        line = "scene frames 480 in 16.19 s, frame ms min 19.76 median 33.36 p99 38.0 max 111.84, 26.0 fps\n"
+        (self.old / "roof.log").write_text(log(more=line))
+        self.assertEqual(self.run_check(log(more=line)), 0)
+        self.assertEqual(self.run_check(log(more=line.replace("26.0", "23.0"))), 1)
+        self.assertEqual(self.run_check(log()), 1)  # a zone of the reference is missing
+
+    def test_every_place_of_a_route_is_judged(self):
+        (self.old / "roof.log").unlink()
+        record(self.old / "flight", ROUTE)
+        for name, change, code in (("same", {}, 0), ("noise", {3: 30.4}, 0), ("median", {3: 30.6}, 1), ("slow", {4: 55}, 1)):
+            with self.subTest(name):
+                last = list(ROUTE[2])
+                for i, value in change.items():
+                    last[i] = value
+                self.new = Path(self.dir.name, name)
+                self.new.mkdir()
+                record(self.new / "flight", ROUTE[:2] + [tuple(last)])
+                self.assertEqual(self.run_check(), code)
+
+    def test_a_signature_accepts_one_window_and_the_pilot_has_a_limit(self):
+        (self.old / "roof.log").unlink()
+        record(self.old / "flight", ROUTE)
+        record(self.new / "flight", ROUTE[:2] + [(3, "Fight", 400, 30.8, 40, 700)])
+        signed = self.new / "signed.tsv"
+        rows = [f"flight\tFight\t{m}\t{{}}\t{{}}\tthe turn of the policemen" for m in ("tick", "tick_p90")]
+        for rise, who, code in ((.9, "pilot", 0), (.7, "pilot", 1), (2, "pilot", 2), (2, "owner", 0), (.9, "agent", 2)):
+            with self.subTest((rise, who)):
+                signed.write_text("\n".join(rows).format(rise, who, rise, who))
+                self.assertEqual(self.run_check(), code)
+
+    def test_a_run_without_an_end_a_place_or_a_picture_is_red(self):
+        (self.old / "roof.log").unlink()
+        record(self.old / "flight", ROUTE)
+        for name, places, more in (("fail", ROUTE, dict(result="fail")), ("place", ROUTE[:2], {}), ("record", ROUTE, dict(drop=200)),
+                                   ("draws", ROUTE[:2] + [(3, "Fight", 400, 30, 40, 0)], {})):
+            with self.subTest(name):
+                self.new = Path(self.dir.name, name)
+                self.new.mkdir()
+                record(self.new / "flight", places, **more)
+                self.assertEqual(self.run_check(), 1)
+        self.new = Path(self.dir.name, "alone")
+        self.new.mkdir()
+        (self.new / "flight.log").write_text(log())
+        self.assertEqual(self.run_check(), 1)
+
+    def test_a_short_window_is_grey(self):
+        (self.old / "roof.log").unlink()
+        record(self.old / "flight", ROUTE + [(4, "Lift", 50, 10, 33.3, 500)])
+        record(self.new / "flight", ROUTE + [(4, "Lift", 50, 20, 33.3, 500)])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.run_check(), 0)
+        self.assertIn("GREY flight: Lift", out.getvalue())
 
     def test_no_reference_is_an_error(self):
         (self.old / "roof.log").unlink()
