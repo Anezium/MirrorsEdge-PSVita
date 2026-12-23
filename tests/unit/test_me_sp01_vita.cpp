@@ -1,6 +1,7 @@
 #include "core/perf.h"
 #include "vita/scene_batch.h"
 #include "../../tools/me_host_display.h"
+#include "core/particle_life.h"
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -745,7 +746,15 @@ TEST(me_sp01_vita_flight_office) {
         CHECK(session.active_zone_index() == 0);
         why.clear();
         auto e2 = read_plan(2);
-        if (!session.commit_zone_swap(2, e2, why)) throw std::runtime_error(why);
+        // The boot found these files. The change must not open them again:
+        // on the console that open waits behind the level reads.
+        fs::rename(dir + "/E2/scene", dir + "/E2/scene.away");
+        const bool committed = session.commit_zone_swap(2, e2, why);
+        fs::rename(dir + "/E2/scene.away", dir + "/E2/scene");
+        CHECK(committed);
+        if (!committed && !session.commit_zone_swap(2, e2, why)) throw std::runtime_error(why);
+        // The first view after it finds the movers bound.
+        CHECK(e2.sync_bound(session.story().scene.world, &session.story().streaming->state()) != nullptr);
         CHECK_EQ(session.sync_bindings(e2).size(), 221u);
         CHECK(session.bindings_complete() && session.active_zone_index() == 2 && !session.pending_zone_swap());
         CHECK(session.swap_timing().shutdown_ms == 0 && session.swap_timing().init_ms == 0);
@@ -2089,7 +2098,8 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     // A planned wave still on its way counts as read late on a busy machine.
     CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
     if (!session.finish_pt2_probe(why)) throw std::runtime_error(why);
-    // Only the waves of one step may be read late, all in the tick of the step.
+    // Only the waves of a step may be read late, all in the tick of the step. Her idle animation makes
+    // three before the restart is there.
     // The music, the ambience and every other sound were warm.
     int late_ticks = 0;
     auto play_tick = [&] {
@@ -2121,8 +2131,14 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     CHECK(session.press_hud(MeHudKey::Start) == MeHudAction::Pause);
     session.press_hud(MeHudKey::Down);
     CHECK(session.press_hud(MeHudKey::Cross) == MeHudAction::LastCheckpoint);
-    auto* pawn = w.get_object(pc, "Pawn");
+    // Half a second to white, the respawn time of 0.1 s, then the new pawn.
+    auto* pawn = before;
+    for (int i = 0; i < 48 && (!pawn || pawn == before); ++i) {
+        play_tick();
+        pawn = w.get_object(pc, "Pawn");
+    }
     CHECK(w.is_live(pawn) && pawn != before);
+    const int late_before = late_ticks;
     const auto at = w.get_vec(sp01::checkpoint(w, "News_Chopper"), "Location");
     const auto pos = w.get_vec(pawn, "Location");
     CHECK(std::abs(pos.x - at.x) < 1.f && std::abs(pos.y - at.y) < 1.f);
@@ -2133,8 +2149,9 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     CHECK(audio->stats().requests > 0);
     CHECK_EQ(audio->stats().errors, 0);
     const auto& late = audio->cold_waves();
-    CHECK(late_ticks <= 1);
-    CHECK(late.size() <= 2);
+    CHECK_EQ(late_ticks, late_before);
+    CHECK(late_ticks <= 3);
+    CHECK(late.size() <= 2 * size_t(late_ticks));
     for (const auto& key : late) {
         if (key.rfind("TdGame|A_Material_Footstep.", 0) != 0) throw std::runtime_error("read late: " + key);
     }
@@ -3614,6 +3631,27 @@ TEST(me_flight_every_checkpoint_lives_a_minute) {
     }
 }
 
+// Components in a set of objects that are still in the world: attached, or in
+// the list of the actor that owns them. An owner alone is no tie: a part made
+// for an actor has one from the start.
+static size_t components_in_world(World& w, const ObjectSet& objects) {
+    const Class* component = w.linker().find_class("Engine.ActorComponent");
+    size_t n = 0;
+    for (Object* o : objects) {
+        if (!o || !o->props || !o->cls || !o->is_a(component)) continue;
+        bool in_world = w.get_bool(o, "bAttached");
+        const Object* owner = w.get_object(o, "Owner");
+        const Property* p = owner && owner->props && owner->cls ? owner->cls->find_prop(names().make("Components")) : nullptr;
+        if (p && p->pk == PropKind::Array) {
+            const auto& list = *reinterpret_cast<const ScriptArray*>(owner->props + p->offset);
+            auto** items = static_cast<Object**>(list.data);
+            in_world = in_world || (list.num > 0 && std::find(items, items + list.num, o) != items + list.num);
+        }
+        n += in_world;
+    }
+    return n;
+}
+
 // The story streams its zones in while the previous ones are still there, so
 // the levels around an arrival are never the ones it was cooked with. A
 // checkpoint loads a complete zone and does not show that.
@@ -3652,6 +3690,14 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         }
         auto& story = session.story();
         auto& w = story.scene.world;
+        // The templates of a level are read before the tick in which its actors start.
+        auto* particles = w.particle_life();
+        const auto late = particles ? particles->late_templates() : 0;
+        size_t departures = 0, left_in_world = 0;
+        w.add_unload_listener([&](const ObjectSet& removed) {
+            ++departures;
+            left_in_world += components_in_world(w, removed);
+        });
         bool saw_private = false, restored = false;
         std::vector<int> swaps;
         auto settle = [&](int ticks) {
@@ -3779,7 +3825,18 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             CHECK(story.streaming->level_visible("Escape_Off") == bool(missed & 2));
             CHECK(story.streaming->level_visible("Escape_Off-R1_Slc") == bool(missed & 4));
         }
+        if (particles) CHECK_EQ(particles->late_templates(), late);
+        // The navigation points of an arriving level are measured once each.
+        if (auto* state = w.vm().me_state) {
+            const auto& tree = state->navigation;
+            std::printf("    %llu points entered, %llu measured\n", (unsigned long long)tree.entered(),
+                        (unsigned long long)tree.measures());
+            CHECK(tree.entered() > 0 && tree.measures() <= tree.entered());
+        }
         std::printf("    route=%d private=%d restored=%d ticks=%d\n", missed, saw_private, restored, w.frame());
+        std::printf("    %zu departures, %zu components left in the world\n", departures, left_in_world);
+        CHECK(departures);
+        CHECK_EQ(left_in_world, size_t(0));
         amrtest::trace_arrivals(story);
         CHECK(!story.streaming->stats().failed);
         check_no_script_gap(w);
@@ -4174,6 +4231,33 @@ void at_flight_lift(Run run) {
 }
 
 }  // namespace
+
+// A level arrives once its display is there. The host reads the display on a real thread: while the
+// player only looked whether it was done, a busy machine moved arrivals by some ticks, and the story after them.
+TEST(me_flight_host_display_read_takes_one_tick_however_slow) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!std::getenv("ME_LEVEL_PACK") || !data || !stage) {
+        amrtest::skip("set ME_LEVEL_PACK, ME_SP01_DATA and ME_FLIGHT_STAGE for the display reads");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    HostDisplay display;
+    display.open("SP01b", stage);
+    setenv("ME_DISPLAY_DELAY_US", "5000", 1);
+    int slow = 0;
+    for (int i = 0; i < 12; ++i) {
+        const bool pending = display.resident.pending();
+        const auto reads = display.resident.reads();
+        display.frame(session);
+        if (!pending) continue;
+        ++slow;
+        CHECK(!display.resident.pending() || display.resident.reads() > reads);  // ended, perhaps the next one began
+    }
+    unsetenv("ME_DISPLAY_DELAY_US");
+    CHECK(slow > 0);
+}
 
 TEST(me_flight_display_keeps_visible_levels_through_respawn) {
     if (!std::getenv("ME_LEVEL_PACK") || !std::getenv("ME_SP01_DATA") || !std::getenv("ME_FLIGHT_STAGE")) {
@@ -4829,7 +4913,16 @@ TEST(me_flight_a_level_leaves_without_a_script_call) {
     for (Object* a : w.actors())
         if (a && a->package && a->package != w.world_info()->package) levels.insert(a->package);
     for (Object* o : w.linker().objects()) if (o && levels.count(o->package)) exports.insert(o);
+    // Script gives an actor of the level one more part.
+    Object* door = nullptr;
+    for (Object* a : w.actors())
+        if (a && exports.count(a) && a->is_a(w.linker().find_class("Engine.InterpActor"))) { door = a; break; }
+    CHECK(door);
+    Object* part = vm.new_object(w.linker().find_class("Engine.StaticMeshComponent"), door, {});
+    vm.call(door, vm.find_function(door, names().make("AttachComponent")), reinterpret_cast<uint8_t*>(&part));
+    CHECK(w.get_bool(part, "bAttached") && w.get_object(part, "Owner") == door);
     const auto removed = w.level_unload_candidates(exports);
+    CHECK(removed.count(part));
     // The level holds an actor with each kind of link that script hears about.
     size_t actors = 0, based = 0, owned = 0, bodies = 0;
     for (Object* a : w.actors()) {
@@ -4843,9 +4936,12 @@ TEST(me_flight_a_level_leaves_without_a_script_call) {
     std::printf("    %zu actors leave, %zu links to a base, %zu owned, %zu with a Destroyed of their own\n",
                 actors, based, owned, bodies);
     CHECK(actors && based && owned && bodies);
+    CHECK(components_in_world(w, removed));
     const auto calls = vm.stats().calls;
     w.remove_level(removed);
     CHECK_EQ(vm.stats().calls, calls);
+    CHECK_EQ(components_in_world(w, removed), size_t(0));
+    CHECK(!w.get_bool(part, "bAttached") && !w.get_object(part, "Owner"));
     for (Object* a : w.actors()) CHECK(!removed.count(a) && !removed.count(w.get_object(a, "Base")));
 }
 
@@ -6934,6 +7030,9 @@ struct ConsolePad {
         frames(3, held | me_key::cross);
         CHECK(!menu_open());
         CHECK_EQ(restarts, before + 1);
+        // Half a second to white and the respawn time of 0.1 s come first, as on the PC.
+        auto* old = lift.pawn();
+        for (int i = 0; i < 24 && (!lift.pawn() || lift.pawn() == old); ++i) frames(1, held);
     }
 };
 
@@ -7176,6 +7275,38 @@ TEST(me_flight_block_equals_one_flush_before_the_lift) { block_equals_one_flush(
 TEST(me_flight_block_equals_one_flush_above_the_lift) { block_equals_one_flush(kBlockPlaces[2]); }
 TEST(me_flight_block_equals_one_flush_at_plaza) { block_equals_one_flush(kBlockPlaces[3]); }
 
+
+// The tick that takes a prepared level over leaves its paths to the next ones,
+// and they are all in soon after.
+TEST(me_flight_arriving_level_enters_its_paths_later) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& stream = *lift.session.story().streaming;
+        auto& lk = lift.w.linker();
+        stream.set_slice_units(512);
+        std::vector<std::string> asked;
+        for (const auto& l : stream.state().levels())
+            if (!l.loaded && l.package.rfind("Escape_St1", 0) == 0) asked.push_back(l.package);
+        CHECK(asked.size() > 3);
+        for (const auto& name : asked) CHECK(stream.request(name, true));
+        const auto there = [&](const auto& name) { return stream.level_loaded(name); };
+        size_t most = 0;
+        for (int i = 0; i < 6000 && !std::all_of(asked.begin(), asked.end(), there); ++i) {
+            lift.ticks(1);
+            const auto left = lk.unsettled_paths();
+            if (left > most) {
+                most = left;
+                // A level is found by its path at once.
+                for (const auto& name : asked)
+                    if (there(name)) CHECK(lk.find(name + ".TheWorld.PersistentLevel", "Level") != nullptr);
+            }
+        }
+        CHECK(std::all_of(asked.begin(), asked.end(), there));
+        lift.ticks(60);
+        std::printf("    %zu levels, at most %zu paths left for later ticks\n", asked.size(), most);
+        CHECK(most > 1000);
+        CHECK_EQ(lk.unsettled_paths(), size_t(0));
+    });
+}
 
 // A death while the next zone arrives. The reload of the script levels must
 // not finish that arrival in one tick.

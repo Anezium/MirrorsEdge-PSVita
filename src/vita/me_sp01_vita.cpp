@@ -10,11 +10,13 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <chrono>
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <set>
 #include <stdexcept>
@@ -29,6 +31,7 @@
 #include "core/world.h"
 
 namespace amr::vita {
+bool zone_commit_slow = std::getenv("ME_ZONE_COMMIT_SLOW") != nullptr;
 namespace {
 
 bool file_present(const std::string& path) {
@@ -298,6 +301,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         }
         if (!changed && (npc_rescan_frames_ <= 0 || --npc_rescan_frames_ > 0)) return;
     }
+    drawn_.settle();  // the rows move
     revision_ = w.actor_list_revision();
     stage_visibility_.clear();
     props_.clear();
@@ -569,6 +573,7 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
 }
 
 bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& error, const campaign::Levels* zone) {
+    drawn_.settle();
     parts.resize(1);
     npcs.clear();
     npc_rigs_.clear();
@@ -709,13 +714,18 @@ bool Sp01VitaCharacters::load_levels(size_t row, const std::string& detailed, st
 }
 
 // The bounds of USkeletalMeshComponent (PC 0x00d1fb60).
-void Sp01VitaCharacters::measure(World& w, Level& level, Object* component, int mesh,
-                                 const std::vector<BoneXform>& pose, const Mat4& placement) const {
+bool Sp01VitaCharacters::bind_level(World& w, Level& level, Object* component, int mesh) const {
     if (level.component != component) level = {}, level.component = component;
-    if (levels_[size_t(mesh)].first < 0) return;
+    if (levels_[size_t(mesh)].first < 0) return false;
     auto* asset = w.get_object(component_mesh(w, component), "BoundsPreviewAsset");
     if (!asset) asset = w.get_object(component, "PhysicsAsset");
     if (level.physics.asset() != asset) level.physics.read(asset, npcs[size_t(mesh)]);
+    return true;
+}
+
+void Sp01VitaCharacters::measure(World& w, Level& level, Object* component, int mesh,
+                                 const std::vector<BoneXform>& pose, const Mat4& placement) const {
+    if (!bind_level(w, level, component, mesh)) return;
     if (!level.physics.bounds(pose, placement, &level.bounds))
         level.bounds = me_mesh_bounds(npcs[size_t(mesh)], pose, placement);
 }
@@ -900,6 +910,7 @@ const Object* Sp01VitaCharacters::prop_component(size_t slot) const {
 }
 
 bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
+    drawn_.settle();  // the last picture may never have been skinned
     auto mark = cost ? perf::bench_now() : 0;
     auto lap = [&]() {
         const auto now = perf::bench_now();
@@ -914,12 +925,15 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     // Publish a complete pose and transform together, keeping the previous
     // pair available for the skin workers while the draw is hidden.
     first_person_visible_ = false;
-    if (mesh && tree->live_render_bones(&next_pose_) && next_pose_.size() == upper.bones.size()) {
+    const auto* plan = mesh && !drawn_poses_slow ? tree->drawn_plan(true) : nullptr;
+    if (mesh && (plan ? plan->mesh->bones.size() == upper.bones.size()
+                      : tree->live_render_bones(&next_pose_) && next_pose_.size() == upper.bones.size())) {
         const auto* r = mesh->rot_origin;
         Mat4 placement;
         if (animtree_mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement)) {
             placement_ = placement;
-            pose_.swap(next_pose_);
+            if (plan) drawn_.add(*plan, pose_);
+            else pose_.swap(next_pose_);
             first_person_visible_ = true;
         }
     }
@@ -1079,7 +1093,16 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
             note_undrawn(row.actor, asset, "another skeleton");
             continue;
         }
-        if (staged[i]) {
+        const PosePlan* later = nullptr;
+        if (!staged[i] && live_mesh && !drawn_poses_slow && rig.glass_bone < 0) {
+            later = live_tree->drawn_plan(false);
+            if (later && later->mesh->bones.size() != cooked.bones.size()) later = nullptr;
+        }
+        if (later) {
+            drawn_.add(*later, runtime.pose);
+            runtime.component_pose = true;
+            row.live_pose = true;
+        } else if (staged[i]) {
             runtime.pose = staged[i]->local_pose();
             runtime.component_pose = false;
             row.live_pose = true;
@@ -1133,7 +1156,9 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         runtime.gun_serial = runtime.pose_serial;
         runtime.relevel = false;
         if (levels_[size_t(row.mesh)].first >= 0) {
-            level_pose_ = runtime.pose;
+            if (later && bind_level(w, runtime.body, row.component, row.mesh))
+                live_tree->some_component_bones(runtime.body.physics.bones(), &level_pose_);
+            else level_pose_ = runtime.pose;
             for (size_t bone = 0; !runtime.component_pose && bone < level_pose_.size(); ++bone)
                 if (cooked.bones[bone].parent >= 0)
                     level_pose_[bone] = xform_mul(level_pose_[size_t(cooked.bones[bone].parent)], level_pose_[bone]);
@@ -1235,6 +1260,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
                                     const std::function<void()>* beside) {
     last_npc_skin_vertices_ = last_npc_bodies_ = 0;
     last_npc_upload_vertices_ = 0;
+    drawn_.finish();
     if (!arms || !legs || pose_.empty() || !workers_) return false;
     const bool lines = skin_layout_ == SkinLayout::Lines;
     const auto player_bone = [&](size_t i) {
@@ -1461,6 +1487,8 @@ void Sp01VitaSession::prepare_chapter_content() {
         if (error) *error = "unstaged chapter package " + requested;
         return std::unique_ptr<Package>{};
     });
+    zone_files_.resize(chapter_->zones.size());
+    for (size_t i = 0; i < zone_files_.size(); ++i) zone_files_[i] = zone_files_present(int(i));
 }
 
 Sp01VitaSession::~Sp01VitaSession() {
@@ -2050,6 +2078,15 @@ bool Sp01VitaSession::commit_zone_swap(Sp01RenderZone zone, const SceneBindingPl
 }
 
 bool Sp01VitaSession::commit_zone_swap(int zone, const SceneBindingPlan& plan, std::string& error) {
+    SceneBindingPlan copy(plan);
+    return commit_zone_swap(zone, copy, error);
+}
+
+bool Sp01VitaSession::zone_files_present(int zone) const {
+    return file_present(zone_scene_path(zone)) && !zone_texture_dir(zone).empty();
+}
+
+bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::string& error) {
     if (!started_ || !story_ || !story_->streaming) {
         error = "SP01 zone swap requires a started story";
         return false;
@@ -2062,7 +2099,11 @@ bool Sp01VitaSession::commit_zone_swap(int zone, const SceneBindingPlan& plan, s
     }
     swap_timing_ = {};
     const auto validate = std::chrono::steady_clock::now();
-    if (!file_present(zone_scene_path(zone)) || zone_texture_dir(zone).empty()) {
+    const bool known = !zone_commit_slow && size_t(zone) < zone_files_.size() && zone_files_[zone];
+    const bool present = known || zone_files_present(zone);
+    swap_timing_.files_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - validate).count();
+    if (!present) {
         error = "missing or invalid scene: " + zone_scene_path(zone);
         return false;
     }
@@ -2074,8 +2115,9 @@ bool Sp01VitaSession::commit_zone_swap(int zone, const SceneBindingPlan& plan, s
         return false;
     }
 
-    SceneBindingPlan validation(plan);
-    const auto& states = validation.sync(story_->scene.world, &story_->streaming->state());
+    std::optional<SceneBindingPlan> copy;
+    if (zone_commit_slow) copy.emplace(plan);
+    const auto& states = (copy ? *copy : plan).sync(story_->scene.world, &story_->streaming->state());
     const size_t resolved = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.resolved; }));
     const bool incomplete = edge() ? states.size() != 80 || !resolved
                                    : states.empty() || resolved != states.size();

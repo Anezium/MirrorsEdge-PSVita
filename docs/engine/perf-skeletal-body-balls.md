@@ -3,7 +3,7 @@ title: Bound a guard's bodies from his hips before posing him
 kind: perf
 scope: engine
 status: host-proven
-commits: [a696d6e8, 6c3c8e09, fbb66554]
+commits: [a696d6e8, a0b32d93, fd054897, fbb66554]
 files: [src/core/actor_collision.h, src/core/actor_collision.cpp, src/core/animtree.h, src/core/animtree.cpp, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
@@ -28,8 +28,9 @@ ME_SKEL_BALL_SLOW and ME_SKEL_BODIES_SLOW on the host, or skel_ball_slow.flag an
 The argument for the limbs is the one of the old reach, on fewer bones. The hips have their exact place. If root motion or the leg
 correction moves a bone below the hips there is no ball. The question about the hips keeps the inputs of the waiting pose, so a
 later reader gets the pose of that moment, as when the whole pose was built. The nodes visited do not depend on the bones asked for. The
-order of the bodies and the exact test are unchanged. Loading and unloading clear the kept bodies. Each query compares
-the bone name of every body with the one the list was made from, and makes the list again after a change.
+order of the bodies and the exact test are unchanged. Loading and unloading clear the kept bodies.
+With the [pose plan](perf-pose-bone-chain.md) the ball reads the clips and the aim of the plan, and the hips come from it, camera controls included. A body
+whose BoneName changes makes the list again: me_sp01_patrol_disarm_fire_and_drop clears one and moves one to another bone, and compares with the full loop.
 
 ## Proof
 Every actor is the same on all 56,093 ticks from Start to Plaza, seeds 1 to 3, and with both switches on seed 1.
@@ -42,7 +43,7 @@ another bone and compares six rays with the full loop.
 ## Gain
 Host, mean of seeds 1 to 3, millions of instructions per Office tick. Collision median 1.142 to 1.117, p95 2.352 to 2.192, mean
 1.257 to 1.204. Tick p95 6.782 to 6.590, mean 5.773 to 5.727. The new ball reaches 131 units for a sampled pose and 133 to 309, median 189, for one that waits.
-The actor part of a script Trace falls from 222,000 to 149,000 instructions. Memory: 12 bytes per body and one byte per bone for each
+The actor part of a script Trace falls from 222,000 to 149,000 instructions. Memory: 20 bytes per body and one byte per bone for each
 asset, and 20 bytes per animated mesh.
 
 Vita: not measured yet.

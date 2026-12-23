@@ -4,6 +4,7 @@
 
 #include <vector>
 
+#include "core/pose_plan.h"
 #include "vita/npc_cull.h"
 
 namespace amr { namespace vita {
@@ -32,6 +33,13 @@ public:
     void read(Object* asset, const AliceMesh& mesh);
     // `pose` holds mesh-space transforms. False without a body.
     bool bounds(const std::vector<BoneXform>& pose, const Mat4& placement, NpcSphere* out) const;
+    // The bones that bounds() and me_mesh_bounds() read.
+    BoneSet bones() const {
+        BoneSet all;
+        all.set(0);
+        for (const auto& shape : shapes_) all.set(size_t(shape.bone));
+        return all;
+    }
 
 private:
     struct Shape {

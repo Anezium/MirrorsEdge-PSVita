@@ -23,6 +23,8 @@
 
 namespace amr {
 
+bool parse_slow = std::getenv("ME_PARSE_SLOW") != nullptr;
+
 namespace {
 
 constexpr int kMaxDepth = 40;
@@ -111,11 +113,53 @@ void fill_struct_members(Struct* s, uint8_t* buf) {
 // Lighting channels too: a retail sky light writes `Dynamic = false` alone and
 // keeps CompositeDynamic from its class, which is what lights a moving mesh.
 bool keeps_inherited_fields(const Property* property, const Struct* type) {
-    if (type->name.index == names().find("LightingChannelContainer")) return true;
-    return type->name.index == names().find("RawDistributionFloat") &&
-           property->outer && property->outer->name.index == names().find("ParticleModuleSpawn") &&
-           (property->name.index == names().find("Rate") ||
-            property->name.index == names().find("RateScale"));
+    static const Name channels = names().make("LightingChannelContainer"), distribution = names().make("RawDistributionFloat"),
+                      spawn = names().make("ParticleModuleSpawn"), rate = names().make("Rate"), scale = names().make("RateScale");
+    if (type->name.index == channels.index) return true;
+    return type->name.index == distribution.index && property->outer && property->outer->name.index == spawn.index &&
+           (property->name.index == rate.index || property->name.index == scale.index);
+}
+
+bool is_binary(const ScriptStruct* s) { return s && (s->struct_flags & (kStructImmutable | kStructImmutableWhenCooked)) != 0; }
+
+// PhysX primitive matrices serialize W first in each Plane row.
+bool is_physx_matrix(const Property* pr, const Struct* type) {
+    static const Name tm = names().make("TM"), matrix = names().make("Matrix"), box = names().make("KBoxElem"),
+                      sphere = names().make("KSphereElem"), sphyl = names().make("KSphylElem");
+    if (!(pr->name == tm) || !(type->name == matrix)) return false;
+    const Name owner = pr->outer ? pr->outer->name : Name{};
+    return owner == box || owner == sphere || owner == sphyl;
+}
+
+// The count of 4-byte numbers that are the whole value, in the order of the
+// file. 0 for a value with any other member.
+size_t plain_words(const Property* pr) {
+    if (pr->pk == PropKind::Int || pr->pk == PropKind::Float) return 1;
+    if (pr->pk != PropKind::Struct) return 0;
+    const auto* type = as_script_struct(prop_struct_type(pr));
+    if (!is_binary(type) || !type->trivial_copy || is_physx_matrix(pr, type)) return 0;
+    size_t words = 0;
+    for (const Property* p : type->all_props) {
+        const auto one = plain_words(p);
+        if (!one) return 0;
+        words += one * size_t(p->array_dim);
+    }
+    return words;
+}
+
+// Collision hulls hold thousands of vectors. Take a run of numbers at once
+// when all of it is there, else leave the error to the reader of one value.
+bool read_words(Ctx& c, Reader& r, uint8_t* dst, size_t count) {
+    if (count > (r.loaded() - std::min(r.loaded(), r.pos())) / 4 || !r.ok()) return false;
+    r.bytes(dst, count * 4);
+    if (!c.pkg.summary().big_endian()) return true;
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t v;
+        std::memcpy(&v, dst + i * 4, 4);
+        v = __builtin_bswap32(v);
+        std::memcpy(dst + i * 4, &v, 4);
+    }
+    return true;
 }
 
 // Only an import can name an object of another package.
@@ -219,6 +263,9 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
             prop_destroy_elem(inner, static_cast<uint8_t*>(a->data) + size_t(i) * size_t(es));
         array_free(*a);
         array_resize(*a, n, es);
+        if (const auto words = parse_slow ? 0 : plain_words(inner); words && size_t(es) == words * 4 && inner->array_dim <= 1 &&
+            size_t(n) <= SIZE_MAX / 4 / words && read_words(c, r, static_cast<uint8_t*>(a->data), size_t(n) * words))
+            return true;
         for (int32_t i = 0; i < a->num; ++i) {
             uint8_t* e = static_cast<uint8_t*>(a->data) + size_t(i) * size_t(es);
             if (inner->pk == PropKind::Struct) {
@@ -232,17 +279,12 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
         Struct* ss = prop_struct_type(pr);
         if (!ss) return false;
         ScriptStruct* script = as_script_struct(ss);
-        const bool binary =
-            script && (script->struct_flags & (kStructImmutable | kStructImmutableWhenCooked)) != 0;
+        const bool binary = is_binary(script);
         if (binary || !keeps_inherited_fields(pr, ss)) struct_reset(ss, dst);
         if (binary) {
-            // PhysX primitive matrices serialize W first in each Plane row.
             // Decode these named rows here before the generic immutable
             // reader projects the Plane layout into host fields.
-            const Name owner = pr->outer ? pr->outer->name : Name{};
-            if (pr->name == names().make("TM") && ss->name == names().make("Matrix") &&
-                (owner == names().make("KBoxElem") || owner == names().make("KSphereElem") ||
-                 owner == names().make("KSphylElem"))) {
+            if (is_physx_matrix(pr, ss)) {
                 for (const char* axis : {"XPlane", "YPlane", "ZPlane", "WPlane"}) {
                     const Property* row = ss->find_prop(names().make(axis));
                     const Struct* type = row ? prop_struct_type(row) : nullptr;

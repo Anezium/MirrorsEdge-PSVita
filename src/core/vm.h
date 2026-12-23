@@ -61,6 +61,8 @@ struct Frame {
     bool parm_buffer = false;
     uint8_t operand_width = 0;  // 4 for PC, 8 for console, 0 for externally supplied frames
     size_t next_parm = 0;
+    const uint8_t* raw = nullptr;  // Struct::script when `code` is its decoded copy
+    const uint8_t* script() const { return raw ? raw : code; }
 };
 
 // One entry of the PushState/PopState stack (UE3 FStateFrame::FPushedState,
@@ -109,12 +111,32 @@ struct VmFastPathStats {
     std::vector<std::string> details;
 };
 
+// Which form of the bytecode runs (vm_decoded.h). The original one is the reference.
+enum class VmCode : uint8_t { Original, Decoded };
+
+struct VmDecodedStats {
+    size_t scripts = 0;
+    size_t bytes = 0;       // held now, headers included
+    size_t refused = 0;     // left in their original form
+    size_t tokens = 0;      // of the decoded scripts
+    size_t original = 0;    // those without a decoded form
+    size_t retired = 0;     // replaced, and kept until no script runs
+};
+
 struct VmStats {
     uint64_t steps = 0;
     uint64_t calls = 0;
     uint64_t native_calls = 0;
     int max_depth = 0;
 };
+
+// Run every script in its original form. Host: ME_VM_ORIGINAL=1.
+extern bool vm_original_code;
+// Calls between decoded scripts as before vm_decoded.h listed the parameters: ME_CALLS_SLOW=1 on
+// the host, calls_slow.flag on the console.
+extern bool calls_slow;
+
+struct VmTrace;
 
 class Vm {
 public:
@@ -151,7 +173,9 @@ public:
 
     // Object creation for EX_New and tests: allocates property storage and
     // copies the class defaults.
-    Object* new_object(Class* cls, Object* outer, Name name);
+    // The values are those of `model`, an object of the same class, or else
+    // the defaults of the class. The archetype stays the default object.
+    Object* new_object(Class* cls, Object* outer, Name name, const Object* model = nullptr);
     // For ordering live snapshots only. Slot recycling and VM compaction
     // can change these ranks, so never store one in a persistent index.
     uint64_t object_order(const Object* object) const;
@@ -214,7 +238,16 @@ public:
 
     // Each Kismet instance consumes this generation independently.
     uint64_t output_links_epoch() const { return output_links_epoch_; }
-    const VmStats& stats() const { return stats_; }
+    const VmStats& stats() const { fold_steps(); return stats_; }
+
+    // Takes effect for the calls that start afterwards.
+    void configure_code(VmCode mode) { code_mode_ = mode; }
+    VmCode code_mode() const { return code_mode_; }
+    const VmDecodedStats& decoded_stats() const { return decoded_stats_; }
+    // Operands name objects by address. Whoever frees or renumbers an object
+    // that a script outside a streamed level can name calls this. Those of
+    // streamed levels keep their number.
+    void forget_decoded();
     const std::set<std::string>& missing_natives() const { return missing_; }
     std::vector<std::string>& log() { return log_; }
 
@@ -272,6 +305,11 @@ public:
 
     double now = 0.0;  // game time in seconds, advanced by the host loop
     World* world = nullptr;  // set by World's constructor; engine natives need it
+    // Each store of a script into a field of an object goes through here, and so does each
+    // address of a field that a callee may write to. Any new form of store has to call it, see
+    // the unit case watched_fields_hear_every_store.
+    void wrote(Object* owner, const Property* p) { if (p && p->watched) field_written(owner, p); }
+    [[gnu::noinline, gnu::cold]] void field_written(Object* owner, const Property* p);
     MeNativeState* me_state = nullptr;  // owned by the active PC session only
 
 private:
@@ -279,7 +317,14 @@ private:
     friend class Linker;
     // Keep counters and native dispatch next to the VM's current lvalue,
     // before the large lookup caches (short addressing offsets on Thumb-2).
-    VmStats stats_;
+    // The decoded path counts in one word; stats() adds it to the total.
+    mutable uint32_t steps_ = 0, natives_ = 0;
+    mutable VmStats stats_;
+    void fold_steps() const {
+        stats_.steps += steps_;
+        stats_.native_calls += natives_;
+        steps_ = natives_ = 0;
+    }
     Linker& lk_;
     const Name output_links_name_;
     uint64_t output_links_epoch_ = 0;
@@ -294,6 +339,7 @@ private:
     Function* virtual_function(Frame& f, Object* self, Name name, bool global_only);
     int32_t iterator_exit(Frame& f);
     [[gnu::noinline]] void step_native(Frame& f, Object* ctx, uint8_t* result);
+    [[gnu::noinline]] void step_token(Frame& f, Object* ctx, uint8_t token, uint8_t* result);
     [[gnu::noinline]] void step_cold(Frame& f, Object* ctx, uint8_t token, uint8_t* result);
     [[gnu::noinline]] uint8_t* unlinked_instance_operand(Frame& f, Object* ctx, const Property* p);
     [[gnu::noinline]] void none_context(Frame& f, uint8_t* result, int32_t receiver_ip);
@@ -307,6 +353,50 @@ private:
     void call_native(Frame& caller, Object* self, Function* fn, uint8_t* result);
     void process_internal(Frame& f, uint8_t* result);
     void interpret_body(Frame& f, uint8_t* result);
+    void assign_length(Frame& f, Object* ctx);
+    void array_element(Frame& f, int32_t index, uint8_t* result);
+    // Points the frame at the code of `node`: decoded once it has run often enough.
+    void bind_code(Frame& f, Struct* node) {
+        f.node = node;
+        f.code = node->script.data();
+        f.code_size = int32_t(node->script.size());
+        if (code_mode_ == VmCode::Decoded) bind_decoded(f, node);
+    }
+    void bind_decoded(Frame& f, Struct* node);
+    bool decode(Struct* node);
+    template <int W> bool decode_as(Struct* node);
+    // Expression of a decoded frame; W is the width of an object operand.
+    template <int W> void run(Frame& f, Object* ctx, uint8_t* result);
+    void run_any(Frame& f, Object* ctx, uint8_t* result);
+    template <int W> uint32_t value(Frame& f, Object* ctx);
+    template <int W> uint8_t byte_value(Frame& f, Object* ctx);
+    template <int W> Object* object_value(Frame& f, Object* ctx);
+    template <int W> bool logical(Frame& f, bool conjunction);
+    template <int W> uint8_t* local_address(Frame& f, const uint8_t* operand);
+    template <int W, int Bytes> uint8_t* instance_address(Frame& f, Object* ctx, const uint8_t* operand);
+    template <int W> void run_body(Frame& f, uint8_t* result);
+    template <int W> void call_any(Frame& caller, Object* self, Function* fn, uint8_t* result);
+    template <int W> void call_decoded(Frame& caller, Object* self, Function* fn, DecodedScript& script,
+                                       uint8_t* result);
+    [[gnu::noinline]] void surplus_argument(Frame& caller, Object* self, Function* fn, int argument);
+    [[gnu::noinline]] void default_locals(const Function* fn, uint8_t* locals);
+    void end_arguments(Frame& f) {
+        if (f.code[f.ip] == EX_EndFunctionParms) ++f.ip;
+        else finish(f);
+    }
+    [[noreturn, gnu::cold, gnu::noinline]] void no_storage(Frame& f);
+#ifndef ME_VITA
+    // Writes a digest of each script call to ME_VM_TRACE (vm_trace.cpp).
+    void open_trace();
+    void close_trace();
+    void trace_call(const Function* fn, const Object* self, const uint8_t* locals, const uint8_t* result);
+    VmTrace* trace_ = nullptr;
+#endif
+    VmCode code_mode_ = VmCode::Original;
+    uint32_t decoded_serial_ = 0;
+    VmDecodedStats decoded_stats_;
+    std::vector<DecodedScript*> retired_;  // replaced copies that a frame may still run
+    void free_retired();
     struct FastBody {
         Function* fn = nullptr;
         int32_t required_bytes = 0;
@@ -395,6 +485,7 @@ uint32_t core_natives_random_draw();
 uint32_t core_natives_crt_rand();  // shared retail MSVC rand stream
 uint32_t core_natives_crt_state();
 uint32_t core_natives_projectile_rand();
+uint32_t core_natives_noise_rand();
 void core_natives_seed(uint32_t seed);  // deterministic Rand/FRand for tests
 
 // Helpers for natives.

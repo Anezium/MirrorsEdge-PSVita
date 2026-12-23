@@ -25,6 +25,7 @@
 #include "me_bot_motion.h"
 #include "me_ai.h"
 #include "natives_engine.h"
+#include "particle_life.h"
 #include "particle_source.h"
 #include "props.h"
 #include "ue_math.h"
@@ -1081,9 +1082,17 @@ Object* weapon_mesh(Linker& lk, const Class* bot, bool local) {
     return mesh && mesh->package && mesh->export_index >= 0 ? mesh : nullptr;
 }
 
+bool retain_whole = std::getenv("ME_RETAIN_WHOLE") != nullptr;
+
 void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates* cache) {
     StoryTemplates scratch;
-    auto& templates = cache ? *cache : scratch;
+    StoryRetention work;
+    retain_story_animations(lk, packages, cache ? *cache : scratch, work, [] { return false; });
+}
+
+bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates& templates, StoryRetention& work,
+                             const std::function<bool()>& over) {
+    const auto expired = [&] { return !retain_whole && over(); };
     const auto* anim_set = lk.find_class("Engine.AnimSet");
     const auto* skel_mesh = lk.find_class("Engine.SkeletalMesh");
     const auto* bot = lk.find_class("TdGame.TdBotPawn");
@@ -1096,10 +1105,13 @@ void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates*
     const auto* group = lk.find_class("Engine.InterpGroup");
     const auto* play = lk.find_class("TdGame.SeqAct_TdAIPlayAnimation");
     const auto* add = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets");
-    std::set<Object*> sets, meshes, components;
-    std::vector<Object*> roots, assets;
-    std::set<std::string_view> template_paths;
-    if (ai) {
+    auto& template_paths = work.template_paths;
+    auto& sets = work.sets;
+    auto& meshes = work.meshes;
+    auto& components = work.components;
+    auto& roots = work.roots;
+    auto& assets = work.assets;
+    if (ai && !work.listed) {
         auto record_path = [&](const std::string& path) {
             if (path.empty()) return;
             auto [entry, fresh] = templates.paths.try_emplace(path);
@@ -1168,7 +1180,7 @@ void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates*
     };
     // A later zone's TdUsed can be the first event to reference a valve.
     // Its component inherits clips from TdGame, released at startup.
-    if (const auto* valve = lk.find_class("TdGame.TdValveSkeletalMeshActor"); valve && valve->cdo)
+    if (const auto* valve = lk.find_class("TdGame.TdValveSkeletalMeshActor"); !work.listed && valve && valve->cdo)
         component(apt::property(valve->cdo, "SkeletalMeshComponent").object());
     auto scan = [&](Object* o) {
         if (!o || !o->props || !o->cls || o->kind != ObjKind::Object) return;
@@ -1207,17 +1219,30 @@ void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates*
         for (const auto* field : {"AnimationSetCharacter1p", "AnimationSetFemale3p", "AnimationSetMale3p"})
             keep_set(apt::property(o, field).object());
     };
-    for (size_t i = 0; i < lk.packages().size(); ++i) {
-        if (!packages.empty() && !contains(packages, lk.packages()[i]->name())) continue;
-        for (auto* object : lk.package_exports(i)) scan(object);
+    if (!std::exchange(work.listed, true) && expired()) return false;
+    for (; work.package < lk.packages().size(); ++work.package, work.cursor = 0) {
+        if (!packages.empty() && !contains(packages, lk.packages()[work.package]->name())) continue;
+        const auto& exports = lk.package_exports(work.package);
+        while (work.cursor < exports.size()) {
+            scan(exports[work.cursor++]);
+            if (work.cursor % 64 == 0 && expired()) return false;
+        }
     }
     const auto by = packages.empty() ? std::string("story startup") : packages.front();
     // The animation cache owns decoded entries through respawn. Unload drops
     // them with their exports, so a detached package must run this pass again.
-    animtree_retain_native_assets(lk, assets, by, true);
+    while (work.kept < assets.size()) {
+        const auto first = assets.begin() + ptrdiff_t(work.kept);
+        // One call has one encoder. The startup has many clips to compress and no deadline.
+        const auto count = std::min<size_t>(packages.empty() ? SIZE_MAX : 4, assets.size() - work.kept);
+        animtree_retain_native_assets(lk, {first, first + ptrdiff_t(count)}, by, true);
+        work.kept += count;
+        if (expired()) return false;
+    }
     if (!roots.empty()) animtree_retain_level_assets(lk, roots, {}, by, true);
     const auto failures = take_native_export_errors();
     if (!failures.empty()) throw std::runtime_error(failures.front());
+    return true;
 }
 
 bool is_pt2_checkpoint(const std::string& name) {
@@ -1371,9 +1396,13 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
 #ifdef __vita__
         std::ifstream setting(root + "/stream-units.txt");
         if (!(setting >> units)) units = 0;
+        std::ifstream held(root + "/stream-held-us.txt");
+        if (unsigned us; held >> us) streaming->set_held_slice_time(us);
 #else
         if (const char* setting = std::getenv("AMR_STREAM_UNITS"))
             units = unsigned(std::strtoul(setting, nullptr, 10));
+        if (const char* setting = std::getenv("AMR_STREAM_HELD_US"))
+            streaming->set_held_slice_time(unsigned(std::strtoul(setting, nullptr, 10)));
 #endif
         streaming->set_slice_units(units);
         // Same first candidate as read_collision, independent of the order
@@ -1528,17 +1557,23 @@ void Session::levels_left() {
     if (pt2_input_) used.push_back(pt2_input_->checkpoint_pawn());
     const auto dead = w.collect_dead_actors(used);
     const auto actors = activation_clock();
-    // After a death the same levels return at once, with the same sounds.
-    size_t sounds = 0;
-    if (!reloading_scripts_) {
-        for (const auto& level : streaming->state().levels())
-            if (streaming->state().wants_loaded(level.name)) left_.erase(level.package);
-        sounds = audio_release_waves(w, left_);
-    }
+    // Only memory: in play it goes in a later tick, when the mixer has nothing
+    // to do. Here the game would wait for it.
+    const bool later = !unload_slow && streaming->sliced() && w.frame() > 0 && !streaming->flush_pending();
+    sounds_wait_ = later ? 30 : 0;
+    const size_t sounds = later ? 0 : release_sounds();
     streaming->record_publication("released f" + std::to_string(w.frame()) +
         " dead_actors=" + std::to_string(dead.actors) + " objects=" + std::to_string(dead.objects) +
         " held=" + std::to_string(dead.kept) + " cleared=" + std::to_string(dead.cleared) + " holders=" + std::to_string(w.linker().holders()) + " actors_us=" + std::to_string(actors - start) +
         " sound_bytes=" + std::to_string(sounds) + " sounds_us=" + std::to_string(activation_clock() - actors));
+}
+
+size_t Session::release_sounds() {
+    // After a death the same levels return at once, with the same sounds.
+    if (reloading_scripts_) return 0;
+    for (const auto& level : streaming->state().levels())
+        if (streaming->state().wants_loaded(level.name)) left_.erase(level.package);
+    return audio_release_waves(scene.world, left_);
 }
 
 // The post-transfer ticket prevents any clear or second transfer while
@@ -1548,7 +1583,8 @@ struct Session::ArrivalWork {
     std::vector<Object*> inherited, volumes;
     std::vector<PreparedCollision> images;
     std::unique_ptr<CollisionLoad> load;
-    size_t package = 0, cursor = 0;
+    StoryRetention retention;
+    size_t package = 0, cursor = 0, prepared = 0;
     bool instanced = false, retained = false;
 };
 
@@ -1599,10 +1635,23 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
         if (expired()) return false;
     }
     if (!work.retained) {
-        retain_story_animations(lk, levels, &templates_);
+        // Without a deadline it stops at every point and goes on in this tick.
+        const auto over = [&] { return !deadline || expired(); };
+        while (!retain_story_animations(lk, levels, templates_, work.retention, over))
+            if (expired()) return false;
         work.retained = true;
         if (expired()) return false;
     }
+    // Their actors start all in one tick. Read the particle templates before it.
+    if (auto* particles = w.particle_life())
+        for (auto& i = work.prepared; i < lk.packages().size(); ++i, work.cursor = 0) {
+            if (!contains(levels, lk.packages()[i]->name())) continue;
+            const auto& exports = lk.package_exports(i);
+            while (work.cursor < exports.size()) {
+                particles->prepare(exports[work.cursor++]);
+                if (work.cursor % 16 == 0 && expired()) return false;
+            }
+        }
     ArrivalZone collision(ArrivalPhase::Collision);
     while (images.size() < levels.size()) {
         const auto& name = levels[images.size()];
@@ -1763,13 +1812,18 @@ MeHudAction Session::press_hud(MeHudKey key) {
     if (!hud_ || !player_) throw std::logic_error("no active story HUD");
     // The PC reads no key while it blocks on its levels.
     if (hold_.active && hud_->state().menu == MeHudMenu::None) return MeHudAction::None;
+    if (!white_fades_off && reloads_scripts()) return MeHudAction::None;
     if (me_cutscene_menu(scene.world, key, hud_->state().menu)) return MeHudAction::None;
     if (key == MeHudKey::Start && hud_->state().menu == MeHudMenu::None)
         hud_->set_checkpoint_available(!active_checkpoint().empty() && can_restart(scene.world));
     const auto action = hud_->press(key);
     if (action == MeHudAction::LastCheckpoint) {
         hud_->press(MeHudKey::Circle);
-        if (!reload_last_checkpoint()) throw std::runtime_error("story checkpoint restart failed");
+        // TdSPGame fades to white for half a second, then kills the controller: a restart is a death.
+        auto& w = scene.world;
+        if (!(white_fades_off ? reload_last_checkpoint()
+                              : w.event(w.get_object(w.world_info(), "Game"), "RestartFromLastCheckpoint")))
+            throw std::runtime_error("story checkpoint restart failed");
     }
     return action;
 }
@@ -1951,7 +2005,8 @@ bool Session::finish_checkpoint_reload(bool wait) {
     if (hud_) {
         hud_->clear_prompt();
         hud_->stop_subtitles();
-        if (hud_->state().dying) hud_->checkpoint_blackout();
+        if (!white_fades_off) hud_->clear_death();
+        else if (hud_->state().dying) hud_->checkpoint_blackout();
     }
     // 0x011c6360 first finishes every pending level. The player only needs the
     // levels of the checkpoint: the world waits for those, still flagged.
@@ -2052,8 +2107,13 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
         error = "Story checkpoint reload failed";
         return false;
     }
+    me_restart_start_fade(w);
     error.clear();
     return true;
+}
+
+bool Session::reloads_scripts() {
+    return scene.world.get_bool(scene.world.world_info(), "bReloadScriptLevels");
 }
 
 bool Session::reload_last_checkpoint() {
@@ -2078,8 +2138,9 @@ bool Session::advance_to_playable_start(std::string& error) {
         script_levels_fresh_ = true;
         const bool reset = reload_last_checkpoint();
         script_levels_fresh_ = false;
-        if (reset) return true;
-        break;
+        if (!reset) break;
+        me_restart_start_fade(w);
+        return true;
     }
     error = w.event_errors().empty() ? "failed to reach " + chapter_->playable_checkpoint
                                      : w.event_errors().begin()->first;
@@ -2147,10 +2208,17 @@ bool Session::hold_for_levels(float dt) {
 
 bool Session::tick(const PadSample& pad) {
     if (streaming && streaming->aborted()) return false;
+    if (sounds_wait_ && (!--sounds_wait_ || audio_output_rests(scene.world))) {
+        sounds_wait_ = 0;
+        release_sounds();
+    }
     if (!player_ || scene.world.local_player() != player_.get()) throw std::logic_error("no active player");
     const auto first_change = changes.size();
     ArrivalTick tick;
     const bool respawns = !respawn_levels_.empty();
+    // UTdGameEngine::Tick 0x011c8150 reloads before the world tick. The frame of the
+    // death is out by then, all white, and stays there for as long as this takes.
+    if (!white_fades_off && !respawns && reloads_scripts() && !finish_checkpoint_reload()) return false;
     if (hold_for_levels(pad.dt)) {
         if (changes.size() > first_change) streaming->record_arrival(changes.back().frame, tick.finish());
         return true;
@@ -2163,8 +2231,7 @@ bool Session::tick(const PadSample& pad) {
         pt2_input_.reset();
     }
     const bool active = input_.tick(scene, pad);
-    if (scene.world.get_bool(scene.world.world_info(), "bReloadScriptLevels") && !finish_checkpoint_reload())
-        return false;
+    if (white_fades_off && reloads_scripts() && !finish_checkpoint_reload()) return false;
     if (changes.size() > first_change && chapter_->id != "SP01a")
         streaming->record_arrival(changes.back().frame, tick.finish());
     return active;

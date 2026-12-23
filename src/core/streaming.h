@@ -270,7 +270,15 @@ public:
     // Zero retains the synchronous story transaction, including checkpoint setup.
     void set_slice_units(unsigned units) { slice_units_ = units; }
     unsigned slice_units() const { return slice_units_; }
-    void set_slice_time(unsigned microseconds) { slice_us_ = microseconds; }
+    // A fixed time for each tick.
+    void set_slice_time(unsigned microseconds) { slice_us_ = microseconds; room_end_ = 0; }
+    // The share of a tick for a wanted level while a film holds the player. Zero: no difference.
+    void set_held_slice_time(unsigned microseconds) { held_slice_us_ = microseconds; }
+    // Or the moment, on this object's clock, at which the frame of the coming
+    // tick is full. Work for later levels then uses only what is left before it.
+    void set_tick_end(uint64_t when) { room_end_ = when ? when : 1; }
+    unsigned slice_time() const { return slice_us_; }
+    uint64_t finished_at() const { return finished_at_; }  // the last tick, on activation_clock()
     void simulate(std::shared_ptr<StreamModel> console) { model_ = std::move(console); }
     bool sliced() const { return slice_units_ && arrivals_.prepare && stock_kismet_actions_; }
     // Bind the display's chapter gate before the first live demand. A host
@@ -390,7 +398,11 @@ private:
         std::unique_ptr<Package> package;
     };
     ArrivalHooks arrivals_;
-    unsigned slice_units_ = 0, slice_us_ = 0;
+    unsigned slice_units_ = 0, slice_us_ = 0, held_slice_us_ = 60000;
+    uint64_t room_end_ = 0, ahead_deadline_ = 0, late_deadline_ = 0, finished_at_ = 0;
+    unsigned waited_ = 0;          // ticks since the game began to ask for levels
+    double navigation_us_ = 0;     // per export, as measured on the last level
+    void open_slice(bool held, bool wanted);
     std::shared_ptr<StreamModel> model_;
     uint64_t clock() const;
     bool expired(uint64_t deadline) const { return deadline && clock() >= deadline; }
@@ -399,10 +411,13 @@ private:
     struct Slice;
     std::unique_ptr<Slice> slice_;
     std::deque<std::unique_ptr<Slice>> ahead_;  // private work, the soonest level first
-    struct Hint { size_t trigger, target; bool paced, attempted = false; };
+    struct Hint { size_t trigger, target; bool paced, attempted = false; int since = -1; };  // since: the trigger is there
     std::vector<Hint> hints_;
     std::set<size_t> cold_;  // cannot be prepared ahead: read when their turn comes
-    uint64_t slice_deadline_ = 0;
+    uint64_t slice_deadline_ = 0, wanted_deadline_ = 0;
+    bool player_held_ = false;  // this tick, by a film that locks movement and view
+    bool long_tick_ = false;    // a wanted level took more than the normal share for it
+    bool film_holds_player() const;
     std::unique_ptr<AsyncPackageLoader> mesh_worker_;
     void discard_preparation(size_t at, const char* reason);
     void discard_preparations(const char* reason);
@@ -412,8 +427,9 @@ private:
     void admit(Slice& job);
     void restart_slice(const char* reason);
     std::unique_ptr<Slice> unbind(Slice& job);
+    uint64_t patience_deadline(const Slice& job);
     void prepare_ahead();
-    void advance_private(Slice& job, unsigned& units, uint64_t deadline);
+    void advance_private(Slice& job, unsigned& units, uint64_t deadline, bool patient = false);
     LevelStreamGate host_gate_;
     LevelStreamGate* gate_ = &host_gate_;
     std::map<std::string, std::string, AsciiCaseInsensitiveLess> files_;
@@ -422,6 +438,7 @@ private:
     void cancel_slice();
     void update_slice(std::vector<StreamingState::Action>& actions, bool held);
     void transfer_slice();
+    void settle_paths();
     void track_transfer(bool layouts_changed);
     void publish_slice(unsigned remaining, uint64_t deadline = 0);
     void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);

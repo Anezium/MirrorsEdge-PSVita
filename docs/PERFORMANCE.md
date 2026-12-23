@@ -323,5 +323,7 @@ fills the slow ticks. The number of ticks kept goes to the error output.
 
 `cmake -DME_CACHE_MODEL=ON` builds a player that sends every load and store through a model of the console's data cache:
 32 KB L1, 2 MB L2 (`ME_CACHE_L2_KB` for a smaller share), 32-byte lines. `ME_ROUTE_COST_CACHE=FROM:TO` counts between two
-frames and `route_cost.py cache` prints the misses per source line, collision apart from the rest. The model runs the
+frames and `route_cost.py cache` prints, for each phase of the tick, the misses and the distinct lines it touches,
+then the functions and source lines of one phase. The distinct lines agree with the console best: 2,825 for Kismet in Office,
+0.83 ms of measured wait at 290 ns a line. The model runs the
 host's code, with 64-bit pointers, no prefetch and one core. Use it to compare two layouts, not to predict a time.

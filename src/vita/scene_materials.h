@@ -1,17 +1,18 @@
 #pragma once
 // The materials of the scene on screen, and what each of them shows now.
 
-#include <algorithm>
 #include <cstdint>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "core/scene_binding.h"
 #include "vita/scene_file.h"
 
 namespace amr::vita {
 
-// Both ways to put a scene on screen (a whole zone, or streamed levels) replace the materials with
-// reset(). The table of looks has no other owner, so it cannot stay behind the materials.
+// The table of looks has no other owner than the materials, so it cannot stay behind them.
 class SceneMaterials {
 public:
     void reset(const std::vector<SceneMaterial>& materials) {
@@ -22,7 +23,6 @@ public:
     size_t size() const { return all_.size(); }
     SceneMaterial& operator[](size_t i) { return all_[i]; }
     const SceneMaterial& operator[](size_t i) const { return all_[i]; }
-    template<class Test> bool any(Test test) const { return std::any_of(all_.begin(), all_.end(), test); }
 
     // Draws with `material` show the material `look` instead.
     void show(size_t material, size_t look) {
@@ -36,6 +36,68 @@ public:
 private:
     std::vector<SceneMaterial> all_;
     std::vector<int> look_;
+};
+
+// All that a draw of the scene reads: its material, the look it shows now, its images, its mover.
+// Both ways to put a scene on screen (a whole zone, or streamed levels) fill every table in one call of
+// publish(). There is no other way to replace one of them.
+class SceneTables {
+public:
+    // slot_of_name[i] is the place in memory of the image names[i], -1 when it is missing.
+    void publish(const SceneData& scene, const std::vector<std::string>& names, const std::vector<int>& slot_of_name) {
+        // A streamed zone has about 1,900 users of 450 images: find each image once.
+        std::map<std::string, int> found;
+        for (size_t n = 0; n < names.size(); ++n) found.emplace(names[n], slot_of_name[n]);
+        const auto slot = [&](int texture) {
+            if (texture < 0 || size_t(texture) >= scene.textures.size()) return -1;
+            const auto it = found.find(scene.textures[size_t(texture)]);
+            return it == found.end() ? -1 : it->second;
+        };
+        materials_.reset(scene.materials);
+        base_.clear();
+        for (const auto& m : scene.materials) base_.push_back(slot(m.texture_index));
+        light_.clear();
+        for (const auto& l : scene.lightmaps) light_.push_back(slot(l.texture_index));
+        bindings_ = scene.bindings;
+        movers_.assign(bindings_.size(), SceneBindingState{});
+    }
+
+    struct Picture {
+        const SceneMaterial* material = nullptr;
+        int base = -1, light = -1;  // places in memory, -1 none
+    };
+    Picture picture(const SceneDraw& draw) const {
+        Picture out;
+        const int look = materials_.shown(draw.material_index);
+        if (look >= 0) {
+            out.material = &materials_[size_t(look)];
+            out.base = base_[size_t(look)];
+        }
+        const bool vertex_light = out.material && (out.material->flags & kMaterialVertexLight);
+        if (!vertex_light && draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < light_.size())
+            out.light = light_[size_t(draw.lightmap_index)];
+        return out;
+    }
+
+    const SceneMaterials& materials() const { return materials_; }
+    void show(size_t material, size_t look) { materials_.show(material, look); }
+    void set_runner_strength(size_t material, float strength) {
+        if (material < materials_.size()) materials_[material].runner_strength = strength;
+    }
+    void add_flags(size_t material, uint32_t flags) { materials_[material].flags |= flags; }
+    int base(size_t material) const { return base_[material]; }
+    // Another view of the image, for this material alone.
+    void set_base(size_t material, int slot) { base_[material] = slot; }
+
+    const std::vector<SceneBinding>& bindings() const { return bindings_; }
+    const std::vector<SceneBindingState>& movers() const { return movers_; }
+    void set_movers(std::vector<SceneBindingState> states) { movers_ = std::move(states); }
+
+private:
+    SceneMaterials materials_;
+    std::vector<int> base_, light_;  // material and lightmap -> place in memory
+    std::vector<SceneBinding> bindings_;
+    std::vector<SceneBindingState> movers_;
 };
 
 // Counts the visible draws that cannot look as cooked. Both counts are zero in a right picture.

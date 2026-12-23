@@ -22,11 +22,8 @@
 #include <stdexcept>
 
 namespace amr {
-#ifdef __vita__
-bool travel_slow = false;
-#else
 bool travel_slow = std::getenv("ME_TRAVEL_SLOW") != nullptr;
-#endif
+bool search_slow = std::getenv("ME_SEARCH_SLOW") != nullptr;
 namespace {
 
 using path::reach_spec;
@@ -127,10 +124,36 @@ struct NodeFields : path::Nearby {
     Field cost{type, "Cost"};
     Field special{type, "SpecialMoveCost"};
     const Property* links = apt::find_property(type, "PathList");
+    bool direct = !search_slow && next.holds(PropKind::Object) && previous.holds(PropKind::Object) &&
+                  next_ordered.holds(PropKind::Object) && prev_ordered.holds(PropKind::Object) &&
+                  position.holds(PropKind::Struct) && blocked.holds(PropKind::Bool) &&
+                  visited.holds(PropKind::Bool) && endpoint.holds(PropKind::Bool) &&
+                  transient_end.holds(PropKind::Bool) && weight.holds(PropKind::Int) &&
+                  extra.holds(PropKind::Int) && transient.holds(PropKind::Int) && fear.holds(PropKind::Int) &&
+                  cost.holds(PropKind::Int) && (!move || special.holds(PropKind::Int));
 
     apt::Value paths(Object* node) const {
         if (!type) return apt::property(node, "PathList");
         return {links, links && node->props ? node->props + links->offset : nullptr};
+    }
+};
+
+// What all links out of one node have in common: the place he comes from and
+// the bots that already use the node. Nothing changes it while the search
+// looks at those links.
+struct Leaving {
+    Object *prev, *from;
+    const NodeFields &prior_node, &source;
+    bool keep;  // the reference search asks again for each link
+    bool placed = false;
+    int others = -1;
+    Vec3 at{}, prior{};
+
+    void place(World& w) {
+        if (placed && keep) return;
+        placed = true;
+        at = source.position.location(w, from);
+        if (prev) prior = direction(prior_node.position.location(w, prev), at);
     }
 };
 
@@ -158,21 +181,22 @@ struct Travel {
 
     // Keep the edge loop and its most frequent tests together. The
     // populated-path penalty still reads the live list of users.
+    template<bool direct = false>
 #if defined(__GNUC__)
     __attribute__((always_inline))
 #endif
-    inline int cost(Object* spec, const SpecFields& edge, Object* prev, const NodeFields& prior_node,
-                    Object* from, const NodeFields& source, Object* to, const NodeFields& target) const {
+    inline int cost(Object* spec, const SpecFields& edge, Leaving& leaving,
+                    Object* to, const NodeFields& target) const {
         if (!spec || !to || !w.is_live(to) ||
             (edge.type ? edge.proscribed : apt::is_a(spec, "ProscribedReachSpec")) ||
-            edge.radius.number(w, spec) < int(size.x) || edge.height.number(w, spec) < int(size.z) ||
-            edge.landing.number(w, spec) > fall_speed ||
-            target.blocked.flag(w, to) ||
+            edge.radius.number<direct>(w, spec) < int(size.x) || edge.height.number<direct>(w, spec) < int(size.z) ||
+            edge.landing.number<direct>(w, spec) > fall_speed ||
+            target.blocked.flag<direct>(w, to) ||
             (to != goal && (target.type ? target.cover : apt::is_a(to, "CoverSlotMarker"))))
             return kBlocked;
-        const int flags = edge.flags.number(w, spec);
+        const int flags = edge.flags.number<direct>(w, spec);
         if (flags & ~capabilities) return kBlocked;
-        const auto end = target.position.location(w, to);
+        const auto end = target.position.location<direct>(w, to);
         if (limits && !me_inside_path_limits(w, limits, end)) return kBlocked;
         if (inputs) {
             if (inputs->contains(spec)) return 1;
@@ -180,17 +204,18 @@ struct Travel {
             for (int i = 0, n = old_path.array().num; i < n; ++i)
                 if (old_path.element(i).object() == spec) return 1;
         }
-        int64_t total = int64_t(edge.distance.number(w, spec)) + target.cost.number(w, to);
-        if (target.type ? target.move : apt::is_a(to, "TdMoveNode")) total += target.special.number(w, to);
-        const auto at = source.position.location(w, from);
-        const auto dir = direction(at, end);
-        if (prev) {
-            const auto prior = direction(prior_node.position.location(w, prev), at);
+        int64_t total = int64_t(edge.distance.number<direct>(w, spec)) + target.cost.number<direct>(w, to);
+        if (target.type ? target.move : apt::is_a(to, "TdMoveNode")) total += target.special.number<direct>(w, to);
+        leaving.place(w);
+        auto* from = leaving.from;
+        const auto dir = direction(leaving.at, end);
+        if (leaving.prev) {
+            const auto prior = leaving.prior;
             const float dot = std::clamp(dir.x*prior.x + dir.y*prior.y, 0.f, 1.f);
-            total += int(edge.turn.number(w, spec) * (1.f - dot*dot));
+            total += int(edge.turn.number<direct>(w, spec) * (1.f - dot*dot));
         }
-        if (end.z - origin.z > 200.f) total += edge.height_diff.number(w, spec);
-        if (flags & 8) total += edge.jump.number(w, spec);
+        if (end.z - origin.z > 200.f) total += edge.height_diff.number<direct>(w, spec);
+        if (flags & 8) total += edge.jump.number<direct>(w, spec);
         if (!safer && from == anchor && (inputs ? inputs->distance : w.get_float(bot, "EnemyDistance")) > 800.f) {
             const auto v = w.get_vec(pawn, "Velocity");
             const float walk = w.get_float(pawn, "AnimationWalkSpeed") + 5.f;
@@ -202,14 +227,18 @@ struct Travel {
             }
         }
         if (inputs ? inputs->avoid : !safer && w.get_bool(bot, "bAvoidPopulatedPaths") && w.get_object(bot, "Enemy")) {
-            const auto peers = apt::property(from, "Users");
-            const float threshold = inputs ? inputs->threshold : w.get_float(bot, "EnemyDistance") +
-                (w.get_float(bot, "EnemyDistance2d") < 800.f ? 50.f : 400.f);
-            int others = 0;
-            for (int i = 0, n = peers.array().num; i < n; ++i) {
-                auto* peer = peers.element(i).object();
-                if (peer && peer != bot && w.get_float(peer, "EnemyDistance2d") <= threshold)
-                    ++others;
+            int others = leaving.others;
+            if (others < 0 || !leaving.keep) {
+                const auto peers = apt::property(from, "Users");
+                const float threshold = inputs ? inputs->threshold : w.get_float(bot, "EnemyDistance") +
+                    (w.get_float(bot, "EnemyDistance2d") < 800.f ? 50.f : 400.f);
+                others = 0;
+                for (int i = 0, n = peers.array().num; i < n; ++i) {
+                    auto* peer = peers.element(i).object();
+                    if (peer && peer != bot && w.get_float(peer, "EnemyDistance2d") <= threshold)
+                        ++others;
+                }
+                leaving.others = others;
             }
             if (others) {
                 float penalty = inputs ? inputs->populated : w.get_float(bot, "PopulatedPathsCost");
@@ -278,7 +307,8 @@ bool reachable(World& w, Object* bot, Object* pawn, Object* target) {
         if (!spec || w.get_bool(target, "bSpecialMove")) return false;
         const Travel travel(w, bot, pawn, start, target, dest);
         const NodeFields named(nullptr);
-        return travel.cost(spec, SpecFields(nullptr), nullptr, named, start, named, target, named) < kBlocked;
+        Leaving leaving{nullptr, start, named, named, false};
+        return travel.cost(spec, SpecFields(nullptr), leaving, target, named) < kBlocked;
     }
     return me_bot_point_reachable(w, bot, dest);
 }
@@ -335,7 +365,8 @@ bool valid_anchor(World& w, Object* pawn) {
 
 // 011ECF30. The route starts at the anchor unless he can go straight to the
 // node after it: moving that way, or standing on a link that leads there.
-Object* first_node(World& w, Object* bot, Object* pawn, Object* start, const std::vector<Object*>& route, float away) {
+Object* first_node(World& w, Object* bot, Object* pawn, Object* start, const std::vector<Object*>& route, float away,
+                   RouteRays& rays) {
     if (route.empty()) return start;
     auto* next = route.front();
     const bool needs_speed = w.get_bool(next, "bNeedsVelocityToTrigger");
@@ -349,17 +380,17 @@ Object* first_node(World& w, Object* bot, Object* pawn, Object* start, const std
             const float ahead = cosine(at, {at.x + v.x, at.y + v.y, at.z + v.z}, to);
             if (ahead <= .7f && ahead >= -.5f) return start;
         }
-        return me_bot_clear_way(w, pawn, to) ? next : start;
+        return me_bot_clear_way(w, pawn, to, &rays) ? next : start;
     }
     if (!(away > 0.f)) return next;
     if (auto* on = me_node_on_link(w, pawn, route)) return on;
-    return !needs_speed && me_bot_clear_way(w, pawn, to) ? next : start;
+    return !needs_speed && me_bot_clear_way(w, pawn, to, &rays) ? next : start;
 }
 
 void advance_route(World& w, Object* bot, Object* pawn);
 
 // End of ATdAIController::SetRouteCache (011EF6A0) and 011ED220.
-void trim_route(World& w, Object* bot, Object* pawn) {
+void trim_route(World& w, Object* bot, Object* pawn, RouteRays& rays) {
     auto& route = object_array(w, bot, "RouteCache");
     auto node = [&](int i) { return static_cast<Object**>(route.data)[i]; };
     const auto at = w.get_vec(pawn, "Location");
@@ -372,7 +403,7 @@ void trim_route(World& w, Object* bot, Object* pawn) {
         const auto facing = w.get_rot(pawn, "Rotation");
         rot_to_vector(facing.pitch, facing.yaw, front);
         const Vec3 v = direction(jump, here);
-        if (u.x*v.x + u.y*v.y > .95f && front[0]*u.x + front[1]*u.y < -.95f && me_bot_clear_way(w, pawn, jump))
+        if (u.x*v.x + u.y*v.y > .95f && front[0]*u.x + front[1]*u.y < -.95f && me_bot_clear_way(w, pawn, jump, &rays))
             advance_route(w, bot, pawn);
     }
     // On his way to a node that the new route also passes: keep to it.
@@ -384,8 +415,8 @@ void trim_route(World& w, Object* bot, Object* pawn) {
         (apt::is_a(target, "NavigationPoint") && w.get_bool(target, "bIsSpecialMove"))) return;
     int i = 0;
     while (i < route.num && node(i) != target) ++i;
-    if (i == route.num || !me_bot_clear_way(w, pawn, w.get_vec(target, "Location")) ||
-        !me_bot_clear_way(w, pawn, w.get_vec(anchor, "Location"))) return;
+    if (i == route.num || !me_bot_clear_way(w, pawn, w.get_vec(target, "Location"), &rays) ||
+        !me_bot_clear_way(w, pawn, w.get_vec(anchor, "Location"), &rays)) return;
     auto** nodes = static_cast<Object**>(route.data);
     std::memmove(nodes, nodes + i, (route.num - i) * sizeof(Object*));
     array_resize(route, route.num - i, sizeof(Object*));
@@ -414,11 +445,13 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
     w.set_float(bot, "RouteDist", 0.f);
     w.set_float(pawn, "NextPathRadius", 0.f);
     const auto at = w.get_vec(pawn, "Location");
+    // No script and no motion until the route is ready.
+    RouteRays rays(at);
     float start_away = 0.f, end_away = 0.f;
     auto* start = w.get_object(pawn, "Anchor");
     const bool kept = valid_anchor(w, pawn);
     if (!kept) {
-        start = me_nearby_node(w, pawn, at, true, &start_away);
+        start = me_nearby_node(w, pawn, at, true, &start_away, &rays);
         me_set_bot_anchor(w, pawn, start);
     }
     if (!start) return nullptr;
@@ -426,7 +459,7 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
               : apt::is_a(actor, "Pawn") && valid_anchor(w, actor) ? w.get_object(actor, "Anchor") : nullptr;
     const bool given = end && w.is_live(end);
     if (given) end_away = distance(w.get_vec(end, "Location"), finish);
-    else end = me_nearby_node(w, pawn, finish, false, &end_away);
+    else end = me_nearby_node(w, pawn, finish, false, &end_away, &rays);
     if (!end) return nullptr;
     // Both ends at one node: he stays, or goes to the node first.
     if (end == start && !(kept && given)) {
@@ -452,23 +485,28 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
         path::Rows<NodeFields> nodes(slow);
         path::Rows<SpecFields> specs(slow);
         bool have_start = false, have_end = false;
+        const auto reset = [&](auto kind, Object* p, const NodeFields& row) {
+            constexpr bool direct = decltype(kind)::value;
+            row.previous.set_link<direct>(w, p, nullptr);
+            row.next_ordered.set_link<direct>(w, p, nullptr);
+            row.prev_ordered.set_link<direct>(w, p, nullptr);
+            row.visited.set_flag<direct>(w, p, false);
+            row.endpoint.set_flag<direct>(w, p, p == end || row.transient_end.flag<direct>(w, p));
+            row.transient_end.set_flag<direct>(w, p, false);
+            row.weight.store<direct>(w, p, kBlocked);
+            const auto cost = int64_t(row.extra.number<direct>(w, p)) + row.transient.number<direct>(w, p) +
+                              row.fear.number<direct>(w, p);
+            row.cost.store<direct>(w, p, int(std::clamp<int64_t>(cost, -kBlocked, kBlocked)));
+            row.transient.store<direct>(w, p, 0);
+            return row.next.link<direct>(w, p);
+        };
         for (auto* p = w.get_object(w.world_info(), "NavigationPointList"); p;) {
             const auto& row = nodes(p);
             remember(p);
             have_start |= p == start;
             have_end |= p == end;
-            row.previous.set_link(w, p, nullptr);
-            row.next_ordered.set_link(w, p, nullptr);
-            row.prev_ordered.set_link(w, p, nullptr);
-            row.visited.set_flag(w, p, false);
-            row.endpoint.set_flag(w, p, p == end || row.transient_end.flag(w, p));
-            row.transient_end.set_flag(w, p, false);
-            row.weight.store(w, p, kBlocked);
-            const auto cost = int64_t(row.extra.number(w, p)) + row.transient.number(w, p) +
-                              row.fear.number(w, p);
-            row.cost.store(w, p, int(std::clamp<int64_t>(cost, -kBlocked, kBlocked)));
-            row.transient.store(w, p, 0);
-            p = row.next.link(w, p);
+            p = row.direct && p->props ? reset(std::true_type{}, p, row)
+                                       : reset(std::false_type{}, p, row);
         }
         if (!have_start || !have_end) return nullptr;
         std::priority_queue<Pending> open;
@@ -500,6 +538,7 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
             }
             auto* prev = source.previous.link(w, from);
             const auto& prior = prev ? nodes(prev) : source;
+            Leaving leaving{prev, from, prior, source, !slow && !search_slow};
             const auto links = source.paths(from);
             for (int i = 0, n = links.array().num; i < n; ++i) {
                 auto* spec = links.element(i).object();
@@ -508,7 +547,10 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
                 if (!to) continue;
                 const auto& target = nodes(to);
                 if (target.visited.flag(w, to)) continue;
-                const int weight = next.weight + travel.cost(spec, edge, prev, prior, from, source, to, target);
+                const int weight = next.weight +
+                    (edge.direct && target.direct && spec->props && to->props
+                         ? travel.cost<true>(spec, edge, leaving, to, target)
+                         : travel.cost(spec, edge, leaving, to, target));
                 if (weight > max_length || weight >= target.weight.number(w, to)) continue;
                 remember(to);
                 target.weight.store(w, to, weight);
@@ -561,7 +603,7 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
     std::vector<Object*> route;
     for (auto* node = w.get_object(start, "nextOrdered"); node && int(route.size()) < count;
          node = w.get_object(node, "nextOrdered")) route.push_back(node);
-    auto* first = first_node(w, bot, pawn, start, route, start_away);
+    auto* first = first_node(w, bot, pawn, start, route, start_away, rays);
     if (first == start) route.insert(route.begin(), start);
     else route.erase(route.begin(), std::find(route.begin(), route.end(), first));
     array_resize(cache, int(route.size()), sizeof(Object*));
@@ -569,7 +611,7 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
     for (auto* node : route) note_reference(bot, node);
     w.set_object(bot, "RouteGoal", best);
     w.set_float(bot, "RouteDist", float(integer(w, best, "visitedWeight")) + end_away);
-    trim_route(w, bot, pawn);
+    trim_route(w, bot, pawn, rays);
     auto** points = static_cast<Object**>(cache.data);
     if (cache.num > 1)
         w.set_float(pawn, "NextPathRadius", float(integer(w, reach_spec(points[0], points[1]), "CollisionRadius")));

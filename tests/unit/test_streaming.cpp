@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -455,6 +456,70 @@ TEST(streaming_path_index_transfers_only_unambiguous_keys) {
     live.remove({&incoming});
     candidates = live.lookup("map.actor_2", &count);
     CHECK(count == 1 && candidates[0] == &earlier);
+}
+
+// The index of a level comes in as a whole and is entered later. No answer may
+// show the difference, whatever is asked, added or removed in between.
+TEST(streaming_path_index_absorbs_a_level_and_enters_it_later) {
+    std::mt19937 random(7);
+    size_t left = 0;
+    for (int round = 0; round < 40; ++round) {
+        constexpr size_t kPaths = 900;
+        // The same steps on an index that enters each path at once.
+        std::vector<Object> objects(3000), plain(3000);
+        PathIndex late, now;
+        const auto path = [](size_t i) { return "map.room.actor_" + std::to_string(i); };
+        size_t next = 0;
+        const auto both = [&](size_t p) {
+            late.add(path(p), &objects[next]);
+            now.add(path(p), &plain[next]);
+            ++next;
+        };
+        const auto same = [&](size_t p) {
+            size_t a = 0, b = 0;
+            const auto* x = late.lookup(path(p), &a);
+            const auto* y = now.lookup(path(p), &b);
+            bool equal = !x == !y && a == b;
+            for (size_t i = 0; equal && i < a; ++i) equal = x[i] - objects.data() == y[i] - plain.data();
+            return equal;
+        };
+        for (size_t i = 0; i < 500; ++i) both(random() % kPaths);
+        for (int level = 0; level < 2; ++level) {
+            PathIndex staged;
+            for (size_t p = 0; p < kPaths; ++p) {
+                if (random() % 2) continue;
+                staged.add(path(p), &objects[next]);
+                now.add(path(p), &plain[next]);
+                ++next;
+            }
+            const size_t size = staged.size();
+            CHECK(staged.single(&objects[next - 1]));
+            late.absorb(staged);
+            CHECK_EQ(late.unsettled(), size);
+            CHECK_EQ(staged.size(), size_t(0));
+            bool equal = true;
+            for (int step = 0; step < 60; ++step) {
+                const size_t p = random() % kPaths;
+                if (step % 5 == 0) both(p);
+                else if (step % 5 == 1) late.settle(3);
+                else equal &= same(p);
+            }
+            CHECK(equal);
+            left += late.unsettled();
+        }
+        if (round % 2) CHECK(late.settle());
+        ObjectSet gone, plain_gone;
+        for (size_t i = 0; i < next; i += 3) gone.insert(&objects[i]), plain_gone.insert(&plain[i]);
+        CHECK_EQ(late.remove(gone), now.remove(plain_gone));
+        CHECK_EQ(late.unsettled(), size_t(0));
+        CHECK_EQ(late.size(), now.size());
+        bool equal = true;
+        for (size_t p = 0; p < kPaths; ++p) equal &= same(p);
+        CHECK(equal);
+        for (size_t i = 0; i < next; ++i) equal &= objects[i].lifetime == 0 || i % 3;
+        CHECK(equal);
+    }
+    CHECK(left > 1000);
 }
 
 TEST(streaming_path_index_collects_duplicates_and_allows_same_path_reload) {
@@ -1019,6 +1084,62 @@ TEST(streaming_departure_clears_in_one_step_and_purges_later) {
     t.load_room();
     CHECK_EQ(t.lk.objects().size(), slots + second.size() + 1);  // and the package object
     CHECK(t.lk.object(first) == t.room.back());
+}
+
+// The path of what left goes with its memory. Until then no lookup gives it, and
+// a level that returns takes its place.
+TEST(streaming_departure_leaves_its_paths_to_the_reclaim) {
+    DepartureFixture t(Collector::Indexed);
+    t.lk.defer_reclaim(true);
+    const auto paths = [&] { return t.lk.memory_report().path_entries; };
+    const auto before = paths();
+    const auto leave = [&] {
+        t.lk.clear_departed({"Room"}, t.vm.unload_objects(t.exports()));
+        t.lk.purge_departed();
+    };
+    leave();
+    for (int i = 0; i < 8; ++i) CHECK(!t.lk.find("Room.Item" + std::to_string(i)));
+    CHECK_EQ(paths(), before);  // nothing was taken out in this step
+    t.load_room();
+    const auto found = [&] {
+        for (int i = 0; i < 8; ++i)
+            if (t.lk.find("Room.Item" + std::to_string(i)) != t.room[size_t(i)]) return false;
+        return true;
+    };
+    CHECK(found());
+    CHECK_EQ(paths(), before);
+    leave();
+    t.load_room();
+    while (!t.lk.reclaim(0)) CHECK(found());
+    CHECK(found());
+    CHECK_EQ(paths(), before);
+    leave();
+    while (!t.lk.reclaim(0)) {}
+    CHECK(paths() + 8 <= before);
+    CHECK(!t.lk.find("Room.Item0") && t.lk.find("Keep.Item0") == t.keep[0]);
+}
+
+TEST(object_set_answers_like_a_tree) {
+    std::vector<uint64_t> memory(40000);
+    const auto at = [&](size_t i) { return reinterpret_cast<Object*>(&memory[i]); };
+    uint32_t seed = 7;
+    const auto pick = [&](uint32_t n) { return (seed = seed * 1664525u + 1013904223u) >> 8, (seed >> 8) % n; };
+    for (const size_t size : {0u, 1u, 7u, 8u, 9u, 700u, 13737u}) {
+        ObjectSet set;
+        std::set<const Object*> tree;
+        if (size == 700) set.reserve(100);
+        for (size_t i = 0; i < size; ++i) {
+            auto* o = at(pick(uint32_t(memory.size())));
+            CHECK_EQ(set.insert(o), tree.insert(o).second);
+        }
+        CHECK_EQ(set.size(), tree.size());
+        size_t wrong = 0;
+        for (size_t i = 0; i < memory.size(); ++i) wrong += set.count(at(i)) != tree.count(at(i));
+        CHECK_EQ(wrong, 0u);
+        CHECK_EQ(set.count(nullptr), 0u);
+        set.clear();
+        CHECK(!set.count(at(3)) && set.insert(at(3)) && set.count(at(3)) && !set.count(at(4)));
+    }
 }
 
 TEST(streaming_vm_collects_outer_closure_and_fixes_survivors) {

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -67,17 +68,18 @@ class Deploy(unittest.TestCase):
         repo.mkdir()
         self.git("init", "-q")
         (repo / "source.txt").write_text("one")
+        (repo / "game.json").write_text('{"programs": {}, "images": [], "gates": ["gate"]}')
         self.commit()
         # Forward slashes: the recipe runs in bash on every system.
         self.config = dict(
-            repo=str(repo), work=(self.root / "work").as_posix(), out=(self.root / "out").as_posix(),
+            repo=str(repo), game="game.json", work=(self.root / "work").as_posix(), out=(self.root / "out").as_posix(),
             build=[dict(name="build", run='cp "$SRC/source.txt" "$WORK/tool"')],
             cook=dict(tools=[(self.root / "work/tool").as_posix()],
                       run='rm -rf "$OUT"; mkdir -p "$OUT/sp/deep"; cp "$WORK/tool" "$OUT/sp/deep/a.amb"; '
                           'echo cooked >> "$WORK/cooks"'),
             pack='cp "$SRC/source.txt" "$OUT/eboot.bin"; echo x > "$OUT/list.csv"',
             gates=[dict(name="gate", run='! grep -q bad "$OUT/eboot.bin"')],
-            data="ux0:/data/me", app="ux0:/app/X", protect=["save"], host_only=[".csv"])
+            data="ux0:/data/me", app="ux0:/app/X", protect=["save"], host_only=[".csv"], chapters=[])
         self.ftp = FakeFtp()
         self.ftp.folders.add("ux0:/data/me/save")
         self.ftp.files["ux0:/data/me/save/profile.sav"] = b"mine"
@@ -121,6 +123,30 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.config["cook"]["tools"].append((self.root / "work/me_stream_pack").as_posix())
         self.config["pack"] += ('; mkdir -p "$OUT/sp01b/E0/scene"; echo a > "$OUT/sp01b/E0/scene/Escape_p.vsc"; '
                                 'echo a > "$OUT/sp01b/levels.vlp"')
+        self.config["chapters"] = ["sp01b"]
+
+    def test_a_planned_gate_that_is_not_in_the_recipe_refuses_the_receipt(self):
+        (self.root / "repo/game.json").write_text('{"programs": {}, "images": [], "gates": ["gate", "other"]}')
+        self.commit()
+        with self.assertRaisesRegex(release.Refused, "gate-absent: 1"):
+            self.release()
+        self.assertFalse((self.root / "work/receipt.json").exists())
+
+    def test_a_game_with_a_table_of_needs_is_not_released_without_it(self):
+        (self.root / "repo/game.json").write_text('{"programs": {}, "images": [], "gates": ["gate"], "needs": true}')
+        self.commit()
+        with self.assertRaisesRegex(release.Refused, "needs-absent"):
+            self.release()
+
+    def test_a_release_needs_its_game_and_declared_paths_before_it_builds(self):
+        self.config["gates"][0]["run"] += "; cat /home/someone/old/list"
+        with self.assertRaisesRegex(release.Refused, "path-outside /home/someone/old/list"):
+            self.release()
+        self.config["external"] = [dict(name="OLD", path="/home/someone/old")]
+        del self.config["game"]
+        with self.assertRaisesRegex(release.Refused, "no game file"):
+            self.release()
+        self.assertFalse((self.root / "work/tool").exists())
 
     def test_flight_pack_is_checked_before_receipt_and_again_before_install(self):
         self.flight()
@@ -222,6 +248,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(self.ftp.files, before)
 
     def test_trial_refuses_a_base_with_an_unlisted_zone(self):
+        self.chapter("sp01b")
         quick, work, plan = self.trial_fixture()
         self.console().put("sp01b/E1/zone.levels", b"stale")
         before = dict(self.ftp.files)
@@ -370,6 +397,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def test_rollback_removes_unlisted_zone_files_even_with_a_matching_receipt(self):
         self.config["pack"] += ('; mkdir -p "$OUT/sp01b/E0"; echo live > "$OUT/sp01b/E0/zone.levels"; '
                                 'echo index > "$OUT/sp01b/E0/alc3.sources"')
+        self.config["chapters"] = ["sp01b"]
         self.release()
         self.install()
         root = "ux0:/data/me/"
@@ -409,9 +437,55 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(self.ftp.files, before)
         self.assertNotIn("would remove", self.plan())
 
+    def chapter(self, *names):
+        """Recipe and configuration of a release that holds these chapters."""
+        for name in names:
+            self.config["pack"] += f'; mkdir -p "$OUT/{name}/E0"; echo live > "$OUT/{name}/E0/zone.levels"'
+        self.config["chapters"] = list(names)
+
+    def test_a_release_leaves_the_chapters_that_it_does_not_hold(self):
+        self.chapter("sp02")
+        self.release()
+        other = ["sp01b/levels.vlp", "sp01b/E1/zone.levels", "sp01b/E0/stream-units.txt", "sp03/levels.vlp"]
+        for name in (*other, "sp02/E1/zone.levels"):
+            self.console().put(name, b"other release")
+        plan = self.plan()
+        self.assertIn("would remove sp02/E1/zone.levels", plan)
+        self.assertNotIn("would remove sp01b", plan)
+        self.assertIn("left alone: sp01b, sp03", plan)
+        self.install()
+        self.assertNotIn("ux0:/data/me/sp02/E1/zone.levels", self.ftp.files)
+        for name in other:
+            self.assertEqual(self.ftp.files["ux0:/data/me/" + name], b"other release")
+
+    def test_a_chapter_goes_only_when_asked_and_the_plan_prints_each_file(self):
+        self.chapter("sp02")
+        self.release()
+        self.console().put("sp01b/levels.vlp", b"other release")
+        self.config["remove_chapters"] = ["sp01b"]
+        self.assertIn("would remove sp01b/levels.vlp", self.plan())
+        self.install()
+        self.assertNotIn("ux0:/data/me/sp01b/levels.vlp", self.ftp.files)
+        self.config["remove_chapters"] = ["sp02"]
+        with self.assertRaisesRegex(release.Refused, "sp02 is in the release and in remove_chapters"):
+            self.install()
+
+    def test_the_configuration_names_the_chapters_that_the_release_holds(self):
+        self.chapter("sp02")
+        self.release()
+        self.install()
+        before = dict(self.ftp.files)
+        for named, message in ((None, "names no chapters"), (["sp01b", "sp02"], "sp01b is named and the release holds none of it"),
+                               ([], "sp02 is in the release and the configuration does not name it"), (["sp02", "save"], "unknown chapter save")):
+            self.config["chapters"] = named
+            with self.assertRaisesRegex(release.Refused, message):
+                self.install()
+        self.assertEqual(self.ftp.files, before)
+
     def test_cleanup_only_matches_known_zone_paths(self):
         self.release()
         self.install()
+        self.config["remove_chapters"] = ["sp00", "sp01_z0", "sp01_z2", "sp01b", "sp02"]
         stale = ["sp00/collision/alc3.sources", "sp01_z0/zone2.levels", "sp01_z2/scene/Edge_Pt2.vsc",
                  "sp02/E10/alc3.receipt", "sp02/E10/plain/me-boot.id", "sp02/E10/plain/Core.amb",
                  "sp01b/E0/scene/scene.meta", "sp01b/E0/scene/textures.vtp", "sp01b/E0/scene/textures.vtp.gen",
@@ -428,6 +502,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(self.ftp.files, before)
 
     def test_cleanup_must_succeed_before_receipt_and_can_resume(self):
+        self.config["remove_chapters"] = ["sp01b"]
         self.release()
         self.install()
         self.console().put("sp01b/E1/zone.levels", b"old")
@@ -446,6 +521,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertNotIn("ux0:/data/me/sp01b/E1/zone.levels", self.ftp.files)
 
     def test_cleanup_refuses_protected_or_unreadable_zones_before_writing(self):
+        self.config["remove_chapters"] = ["sp01b"]
         self.release()
         self.install()
         self.console().put("sp01b/E1/zone.levels", b"old")
@@ -628,6 +704,23 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with self.assertRaises(release.Refused):
             install.shipped(files, self.config)
 
+    def test_a_shared_package_is_sent_where_the_loader_reads_it(self):
+        self.config["once"] = ["sp0*/E*.upk"]
+        shipped = lambda *names: set(install.shipped(dict.fromkeys(names, "1"), self.config))
+        # E9 comes before E10 for the loader, and after it as text.
+        self.assertEqual(shipped("sp02/E10/plain/a.upk", "sp02/E9/plain/a.upk"), {"sp02/E9/plain/a.upk"})
+        # Flight reads its other route, E1, last.
+        self.assertEqual(shipped("sp01b/E1/plain/a.upk", "sp01b/E2/plain/a.upk", "sp01b/E8/plain/a.upk"), {"sp01b/E2/plain/a.upk"})
+        self.assertEqual(shipped("sp01b/E0/plain/a.upk", "sp01b/E1/plain/a.upk"), {"sp01b/E0/plain/a.upk"})
+        # A chapter never reads the folders of another one.
+        self.assertEqual(shipped("sp01b/E2/plain/a.upk", "sp02/E1/plain/a.upk"), {"sp01b/E2/plain/a.upk", "sp02/E1/plain/a.upk"})
+
+    def test_the_loader_still_has_the_order_that_the_installer_knows(self):
+        text = (Path(__file__).resolve().parents[2] / "src/vita/me_sp01_vita.cpp").read_text(encoding="utf-8")
+        body = text[text.index("void Sp01VitaSession::prepare_chapter_content()"):]
+        body = body[body.index("std::vector<size_t> order;"):body.index("std::vector<std::string> staged")]
+        self.assertEqual(" ".join(body.split()), install.LOADER_ORDER)
+
     def test_uncommitted_edits_are_not_built(self):
         (self.root / "repo/source.txt").write_text("edited")
         self.release()
@@ -718,10 +811,36 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def play(self, folder, build, **fps):
         logs = self.root / folder
         logs.mkdir(exist_ok=True)
+        self.config["log_only"] = ["roof", "plaza"]
+        self.card(logs)
         for route, speed in fps.items():
             (logs / (route.replace("_", "~") + ".log")).write_text(
                 f"build receipt: {build}\nscene frames 900 in 30 s, frame ms p99 40.0 max 50, {speed} fps\n")
         return logs
+
+    def card(self, runs):
+        receipt = json.loads((self.root / "work/receipt.json").read_text())
+        (runs / "card.json").write_text(json.dumps(dict(receipt=receipt["id"], manifest_sha256=receipt["manifest_sha256"])))
+
+    ROUTE = b"check Start 5\nrun 1 2 3 60 4\n"
+
+    def fly(self, folder, build, tick=20., colour=60., route=ROUTE, material=0, events="", card=True, name="flight"):
+        """One run of a route on the console, as it is collected."""
+        run = self.root / folder / name
+        run.mkdir(parents=True, exist_ok=True)
+        if card:
+            self.card(run.parent)
+        frames = [struct.pack("<Q16I3fI2HI", 0, 33333, int(tick * 1000), *[0] * 14, 0, 0, 0, 0, 500, 0, 0)] * 400
+        (run / "frames.bin").write_bytes(struct.pack("<4sIIII64s44s", b"MEFP", 1, len(frames[0]), 400, 0, b"E", b"") + b"".join(frames))
+        (run / "flight.tsv").write_text("frame\tzone\tcheckpoint\tresult\n0\t0\tStart\trunning\n399\t0\tStart\tpass\n")
+        (run / "film.json").write_text(json.dumps(dict(
+            record=hashlib.sha256((run / "frames.bin").read_bytes()).hexdigest(),
+            places={f"{i},0,0": [colour, 8., 120.] for i in range(50)})))
+        (run / "boot.log").write_text(
+            f"build receipt: {build}\nroute file: sha256={hashlib.sha256(route).hexdigest()} bytes={len(route)}\n"
+            f"scene_materials zone=E0 frames=400 draws=9000 no_material={material} no_texture=0 first=-\n{events}"
+            "scene frames 400 in 13 s, frame ms p99 40.0 max 50, 30.0 fps\n")
+        return run.parent
 
     def accept(self, logs, first=None):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -762,6 +881,89 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             f.write(next(iter(accept.perf_check.KNOWN)) + "\n")
         done = self.accept(logs, "first")
         self.assertEqual(done["routes"]["roof"]["known"], list(accept.perf_check.KNOWN))
+
+    def routed(self):
+        """A release that ships the route file, and is accepted as the first one."""
+        self.config["accepted"] = (self.root / "accepted").as_posix()
+        self.config["pack"] = 'cp "$SRC/source.txt" "$OUT/eboot.bin"; cp "$SRC/flight.route" "$OUT/flight.route"'
+        (self.root / "repo/flight.route").write_bytes(self.ROUTE)
+        self.commit()
+        one = self.release()["id"]
+        self.accept(self.fly("one", one), "first")
+        self.commit("two")
+        return one, self.release()["id"]
+
+    def test_a_flight_is_judged_on_its_place_its_scenery_and_its_film(self):
+        one, two = self.routed()
+        for name, change, why in (
+                ("slow", dict(tick=20.6), "Start: tick 20.00 -> 20.60"),
+                ("grey", dict(colour=30.), "colour 0.50 of the reference"),
+                ("lack", dict(material=9), "9 draws without material"),
+                ("other", dict(route=b"check Start 5\n"), "a route file that is not in the release"),
+                ("nocard", dict(card=False), "no card.json")):
+            with self.subTest(name), self.assertRaisesRegex(release.Refused, why):
+                self.accept(self.fly(name, two, **change))
+        done = self.accept(self.fly("good", two, tick=20.4))
+        self.assertEqual((done["reference"], done["route_files"]), (one, {"flight": "flight.route"}))
+        kept = self.root / "accepted" / two / "logs/flight"
+        self.assertEqual(sorted(p.name for p in kept.iterdir()), ["boot.log", "film.json", "flight.tsv", "frames.bin"])
+
+    def test_a_flight_without_one_of_its_files_is_refused(self):
+        _, two = self.routed()
+        for name, why in (("film.json", "no film"), ("frames.bin", "no frame"), ("flight.tsv", "did not finish")):
+            with self.subTest(name), self.assertRaisesRegex(release.Refused, why):
+                runs = self.fly("no-" + name, two)
+                (runs / "flight" / name).unlink()
+                self.accept(runs)
+        runs = self.fly("alone", two)
+        (runs / "roof.log").write_bytes((runs / "flight/boot.log").read_bytes())
+        with self.assertRaisesRegex(release.Refused, "roof: a run is a folder"):
+            self.accept(runs)
+
+    def test_the_card_of_another_release_is_refused(self):
+        self.routed()
+        runs = self.fly("runs", json.loads((self.root / "work/receipt.json").read_text())["id"], card=False)
+        def read():
+            console = self.console()
+            with contextlib.redirect_stdout(io.StringIO()), unittest.mock.patch.object(install, "Console", lambda config: console):
+                accept.read_card(self.config, runs)
+        with self.assertRaises(release.Refused):
+            read()  # nothing is installed
+        self.assertFalse((runs / "card.json").exists())
+        self.install()
+        read()
+        self.accept(runs)
+        self.commit("three")
+        three = self.release()["id"]
+        runs = self.fly("later", three, card=False)
+        (runs / "card.json").write_bytes((self.root / "runs/card.json").read_bytes())
+        with self.assertRaisesRegex(release.Refused, "the card holds"):
+            self.accept(runs)
+
+    def test_the_films_to_skip_and_to_watch_are_played(self):
+        _, two = self.routed()
+        def line(frame, event, film="-"):
+            return f"device f={frame} ev={event} id={film} quad=- grid=- nomat=0\n"
+        skip = line(10, "skip_input") + line(12, "matinee_seek", "Office.Interp_1") + line(13, "matinee_completed", "Office.Interp_1")
+        watch = line(300, "matinee_completed", "Office.Interp_1")
+        expected = ("# commit x\nid\tside\tkind\tchapter\ttrigger\tbranch\twindow\texpected\n"
+                    "office/skip\tconsole\tseek\tSP01b\tOffice.Interp_1\tskip\t-\tPASS\n"
+                    "office/watch\tconsole\tseek\tSP01b\tOffice.Interp_1\twatch\t-\tPASS\n"
+                    "office/host\thost\tseek\tSP01b\tOther\tskip\t-\tPASS\n")
+        for name, one, other, why in (
+                ("none", "", "", "office/skip: no console run did it; office/watch: no console run did it"),
+                ("watched", watch, watch, "office/skip: no console run did it$"),
+                ("skipped", skip, skip, "office/watch: no console run did it$"),
+                ("early", skip, line(12, "matinee_seek", "Office.Interp_1") + watch, "nobody pressed the skip button")):
+            runs = self.fly(name, two, events=one)
+            self.fly(name, two, events=other, name="flight~2")
+            (runs / "expected.tsv").write_text(expected)
+            with self.subTest(name), self.assertRaisesRegex(release.Refused, why):
+                self.accept(runs)
+        runs = self.fly("both", two, events=skip)
+        self.fly("both", two, events=watch, name="flight~2")
+        (runs / "expected.tsv").write_text(expected)
+        self.assertEqual(self.accept(runs)["grey"], [])
 
 
 if __name__ == "__main__":

@@ -1,1 +1,3 @@
 tools/deploy/quick.sh text eol=lf
+tools/deploy/pack_flight.sh text eol=lf
+tools/deploy/recipes/* text eol=lf

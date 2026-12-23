@@ -23,6 +23,15 @@
 #include "ue_math.h"
 
 namespace amr {
+void me_set_control_strength(World& w, Object* control, float strength, float blend) {
+    // USkelControlBase::SetSkelControlStrength (PC 0x00d10650). A repeated request may only shorten a blend.
+    strength = std::max(0.f, std::min(1.f, strength));
+    blend = std::max(0.f, blend);
+    if (strength == w.get_float(control, "StrengthTarget") && blend >= w.get_float(control, "BlendTimeToGo")) return;
+    w.set_float(control, "StrengthTarget", strength);
+    w.set_float(control, "BlendTimeToGo", blend);
+    if (!blend) w.set_float(control, "ControlStrength", strength);
+}
 namespace {
 Property* field(Struct* type, const char* name, PropKind kind) {
     auto* p = type ? type->find_prop(names().make(name)) : nullptr;
@@ -160,11 +169,7 @@ void set_root_offset(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
             w.set_vec(control, "BoneTranslation", offset);
             w.set_byte(control, "BoneTranslationSpace", space);
         }
-        if (target != w.get_float(control, "StrengthTarget") || blend < w.get_float(control, "BlendTimeToGo")) {
-            w.set_float(control, "StrengthTarget", target);
-            w.set_float(control, "BlendTimeToGo", blend);
-            if (!blend) w.set_float(control, "ControlStrength", target);
-        }
+        me_set_control_strength(w, control, target, blend);
     }
 }
 
@@ -871,10 +876,8 @@ void set_material_scalar(Object* instance, Name key, float value) {
     std::memcpy(scalars.at(i) + amount->offset, &value, sizeof value);
 }
 
-void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
-    const float dt = vm.get_float(f);
-    const float real = vm.get_float(f);
-    vm.finish(f);
+// 0x01267330.
+void step_hud_fade(Vm& vm, Object* hud, float dt, float real) {
     auto& w = *vm.world;
     auto* effect = w.get_object(hud, "FadeEffect");
     if (!effect || !w.get_bool(effect, "bShowInGame")) return;
@@ -910,9 +913,16 @@ void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
         if (in) return;
     }
     auto* instance = w.get_object(hud, "FadeEffectMaterialInstance");
-    if (!instance || instance->package) vm.fail(&f, "missing private HUD fade material");
-    // PC 0x01267330 evaluates a cubic with zero tangents.
+    if (!instance || instance->package) throw VmError{"missing private HUD fade material"};
+    // A cubic with zero tangents.
     set_material_scalar(instance, names().make("FadeInAmount"), t*t*(3.f - 2.f*t));
+}
+
+void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
+    const float dt = vm.get_float(f);
+    const float real = vm.get_float(f);
+    vm.finish(f);
+    step_hud_fade(vm, hud, dt, real);
 }
 
 // 0x012b4f10: two hand sweeps, offset to either side of the body. The
@@ -1678,5 +1688,12 @@ void register_me_player_natives(Vm& vm) {
     for (const auto& e : entries)
         if (!vm.register_native(e.name, e.fn))
             throw std::runtime_error(std::string("missing player declaration: ") + e.name);
+}
+
+void me_tick_hud(Vm& vm, Object* hud, float dt) {
+    auto& w = *vm.world;
+    if (w.get_bool(w.get_object(w.world_info(), "Game"), "TdPaused")) return;
+    // PostRender gives the real time to the PC, one frame late.
+    step_hud_fade(vm, hud, dt, w.get_float(w.world_info(), "SavedDeltaSeconds"));
 }
 }  // namespace amr

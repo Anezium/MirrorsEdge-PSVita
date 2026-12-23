@@ -1,8 +1,10 @@
 #pragma once
 
+#include <chrono>
 #include <cstdlib>
 #include <stdexcept>
 #include <sys/mman.h>
+#include <thread>
 
 #include "core/player.h"
 #include "vita/level_resident.h"
@@ -69,6 +71,9 @@ public:
         const int zone = session.target_zone_index();
         const size_t before = resident.generation();
         std::string why;
+        // A level arrives once its display is there. A read that began in one tick ends before the
+        // next one, or the tick of the arrival would follow the load of this machine.
+        while (resident.pending() && !resident.completed()) std::this_thread::sleep_for(std::chrono::microseconds(20));
         if (request_.sample(spec, session, resident) || resident.completed()) {
             if (!resident.update(request_.visible, request_.ahead, [] {}, why, request_.requests)) throw std::runtime_error(why);
             if (before != resident.generation()) resident.assemble(scene, textures_);

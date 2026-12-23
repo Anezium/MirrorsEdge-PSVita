@@ -156,6 +156,105 @@ TEST(props_struct_copy) {
     struct_destroy(&s, src);
 }
 
+// The plan of a struct must write the bytes that the copy of each property
+// writes: nested structs, packed bools, static arrays and arrays of structs,
+// and nothing between them.
+TEST(props_copy_plan_matches_each_property) {
+    const int32_t ptr = int32_t(sizeof(ScriptArray));
+    ScriptStruct bone;  // Byte, hole, Float, two bools of one word, hole, Str
+    bone.kind = ObjKind::ScriptStruct;
+    Property tag = make_prop("Tag", PropKind::Byte, 1, 0), scale = make_prop("Scale", PropKind::Float, 4, 4);
+    Property on = make_prop("On", PropKind::Bool, 4, 8, 1u), up = make_prop("Up", PropKind::Bool, 4, 8, 2u);
+    Property text = make_prop("Text", PropKind::Str, ptr, 16);
+    bone.all_props = {&tag, &scale, &on, &up, &text};
+    bone.props_size = 16 + ptr + 8;  // a tail that belongs to nobody
+
+    ScriptStruct pose;  // one run, so an array of it is one block
+    pose.kind = ObjKind::ScriptStruct;
+    Property x = make_prop("X", PropKind::Float, 4, 0), n = make_prop("N", PropKind::Name, 8, 4);
+    pose.all_props = {&x, &n};
+    pose.props_size = 12;
+
+    ScriptStruct whole;
+    whole.kind = ObjKind::ScriptStruct;
+    whole.name = names().make("Whole");
+    Property pair = make_prop("Pair", PropKind::Struct, bone.props_size, 0);
+    pair.ref = &bone;
+    pair.array_dim = 2;
+    const int32_t bones_at = 2 * bone.props_size, poses_at = bones_at + ptr, bytes_at = poses_at + ptr;
+    Property bones = make_prop("Bones", PropKind::Array, ptr, bones_at), poses = make_prop("Poses", PropKind::Array, ptr, poses_at);
+    Property bone_item = make_prop("Bones", PropKind::Struct, bone.props_size, 0), pose_item = make_prop("Poses", PropKind::Struct, 12, 0);
+    bone_item.ref = &bone;
+    pose_item.ref = &pose;
+    bones.ref = &bone_item;
+    poses.ref = &pose_item;
+    Property raw = make_prop("Raw", PropKind::Byte, 1, bytes_at + 1);
+    raw.array_dim = 5;
+    whole.all_props = {&pair, &bones, &poses, &raw};
+    whole.props_size = bytes_at + 8;
+
+    const size_t size = size_t(whole.props_size);
+    auto text_of = [&](uint8_t* b) -> ScriptArray& { return *reinterpret_cast<ScriptArray*>(b + 16); };
+    auto fill_bone = [&](uint8_t* b, int seed) {
+        b[0] = uint8_t(seed);
+        write_float(b + 4, float(seed) * .5f);
+        write_int(b + 8, seed & 3);
+        str_set(text_of(b), "bone " + std::to_string(seed));
+    };
+    alignas(16) uint8_t src[256] = {}, planned[256] = {}, each[256] = {};
+    CHECK(size <= sizeof src);
+    fill_bone(src, 5);
+    fill_bone(src + bone.props_size, 6);
+    auto& list = *reinterpret_cast<ScriptArray*>(src + bones_at);
+    array_resize(list, 3, bone.props_size);
+    for (int i = 0; i < 3; ++i) fill_bone(static_cast<uint8_t*>(list.data) + i * bone.props_size, 10 + i);
+    auto& row = *reinterpret_cast<ScriptArray*>(src + poses_at);
+    array_resize(row, 4, 12);
+    for (int i = 0; i < 12; ++i) write_int(static_cast<uint8_t*>(row.data) + i * 4, 100 + i);
+    for (int i = 0; i < 5; ++i) src[bytes_at + 1 + i] = uint8_t(40 + i);
+
+    const bool slow = copy_slow;
+    auto run = [&](uint8_t* dst, bool by_property) {
+        // Marks in the holes, a longer old text and a longer old list.
+        dst[1] = 0xa1;
+        dst[16 + ptr] = 0xa2;
+        dst[bytes_at] = 0xa3;
+        dst[bytes_at + 7] = 0xa4;
+        str_set(text_of(dst), "a text that was there before");
+        auto& old = *reinterpret_cast<ScriptArray*>(dst + bones_at);
+        array_resize(old, 5, bone.props_size);
+        for (int i = 0; i < 5; ++i) fill_bone(static_cast<uint8_t*>(old.data) + i * bone.props_size, 70 + i);
+        copy_slow = by_property;
+        struct_copy(&whole, dst, src);
+        struct_copy(&whole, dst, src);  // and into what the first copy made
+    };
+    run(each, true);
+    run(planned, false);
+    copy_slow = slow;
+    CHECK(struct_identical(&whole, each, src) && struct_identical(&whole, planned, src));
+    CHECK(planned[1] == 0xa1 && planned[16 + ptr] == 0xa2 && planned[bytes_at] == 0xa3 && planned[bytes_at + 7] == 0xa4);
+    const auto& made = *reinterpret_cast<ScriptArray*>(planned + bones_at);
+    CHECK(made.num == 3 && made.data != list.data);
+    CHECK(str_get(text_of(static_cast<uint8_t*>(made.data) + 2 * bone.props_size)) == "bone 12");
+    CHECK(text_of(static_cast<uint8_t*>(made.data)).data != text_of(static_cast<uint8_t*>(list.data)).data);
+    // Equal bytes outside the strings and lists, whose addresses differ.
+    for (size_t i = 0; i < size; ++i) {
+        const size_t in_bone = i < size_t(bones_at) ? i % size_t(bone.props_size) : 0;
+        if ((in_bone >= 16 && in_bone < size_t(16 + ptr)) || (i >= size_t(bones_at) && i < size_t(bytes_at))) continue;
+        CHECK_EQ(int(planned[i]), int(each[i]));
+    }
+    // A fixture that gains a property gets a new plan.
+    whole.all_props.pop_back();
+    copy_slow = false;
+    struct_copy(&whole, planned, src);
+    whole.all_props.push_back(&raw);
+    planned[bytes_at + 1] = 0;
+    struct_copy(&whole, planned, src);
+    copy_slow = slow;
+    CHECK_EQ(int(planned[bytes_at + 1]), 40);
+    for (auto* b : {src, planned, each}) struct_destroy(&whole, b);
+}
+
 TEST(props_bool_packing) {
     Property a = make_prop("bA", PropKind::Bool, 4, 0, 0x1u);
     Property b = make_prop("bB", PropKind::Bool, 4, 0, 0x2u);
@@ -475,6 +574,80 @@ TEST(instance_parses_tagged_block) {
               "ok");
     }
     struct_destroy(o->cls, o->props);
+}
+
+// Hulls are arrays of immutable structs of floats. They are read in one go,
+// a struct with another member or a short array goes through the slow reader.
+TEST(instance_reads_arrays_of_plain_numbers_like_single_values) {
+    const bool chosen = parse_slow;
+    for (const bool slow : {false, true}) for (const bool cut : {false, true}) {
+        parse_slow = slow;
+        TaggedPackage t;
+        PkgBuilder& b = t.b;
+        const int32_t point = b.add_export(t.struct_cls, 0, 0, "Point");
+        const int32_t px = b.add_export(t.floatp, 0, point, "X"), pn = b.add_export(t.intp, 0, point, "N");
+        const int32_t pair = b.add_export(t.struct_cls, 0, 0, "Pair");
+        const int32_t pa = b.add_export(t.structp, 0, pair, "A"), pc = b.add_export(t.structp, 0, pair, "B");
+        const int32_t mixed = b.add_export(t.struct_cls, 0, 0, "Mixed");
+        const int32_t mb = b.add_export(t.bytep, 0, mixed, "Kind"), mi = b.add_export(t.intp, 0, mixed, "Value");
+        const int32_t thing = b.add_export(0, 0, 0, "Thing");
+        const int32_t pairs = b.add_export(t.arrp, 0, thing, "Pairs"), pairs_of = b.add_export(t.structp, 0, pairs, "Pairs");
+        const int32_t mixes = b.add_export(t.arrp, 0, thing, "Mixes"), mixes_of = b.add_export(t.structp, 0, mixes, "Mixes");
+        const int32_t last = b.add_export(t.intp, 0, thing, "Last");
+        const int32_t inst = b.add_export(thing, 0, 0, "Thing0");
+        t.prop_field(px, pn, 0x1);
+        t.prop_field(pn, 0, 0x1);
+        t.struct_body(point, 0, px, 0x20u);
+        t.prop_field(pa, pc, 0x1, point);
+        t.prop_field(pc, 0, 0x1, point);
+        t.struct_body(pair, 0, pa, 0x20u);
+        t.prop_field(mb, mi, 0x1);
+        b.body(mb).i32(0);  // no enum
+        t.prop_field(mi, 0, 0x1);
+        t.struct_body(mixed, 0, mb, 0x20u);
+        t.prop_field(pairs, mixes, 0x1, pairs_of);
+        t.prop_field(pairs_of, 0, 0x0, pair);
+        t.prop_field(mixes, last, 0x1, mixes_of);
+        t.prop_field(mixes_of, 0, 0x0, mixed);
+        t.prop_field(last, 0, 0x1);
+        t.class_body(thing, 0, pairs, 0);
+        Bytes tags;
+        t.tag_with(tags, "Pairs", "ArrayProperty", 0, [&] {
+            tags.i32(3);
+            for (int i = 0; i < (cut ? 5 : 6); ++i) tags.f32(float(i) + .5f).i32(100 + i);
+        });
+        t.tag_with(tags, "Mixes", "ArrayProperty", 0, [&] { tags.i32(2).u8(7).i32(70).u8(8).i32(80); });
+        t.tag_with(tags, "Last", "IntProperty", 0, [&] { tags.i32(9); });
+        t.object_body(inst, tags);
+        Linker lk;
+        lk.add_package(Package::load("T", b.build(), nullptr));
+        lk.link();
+        CHECK_EQ(lk.stats().fields_failed, 0);
+        InstanceStats st;
+        instantiate_all(lk, &st);
+        Object* o = lk.find("T.Thing0");
+        CHECK(o && o->props);
+        if (!o || !o->props) break;
+        CHECK_EQ(st.size_mismatch, cut ? 1 : 0);
+        CHECK_EQ(int_at(o, "Last"), 9);
+        const auto* read = array_at(o, "Pairs");
+        CHECK(read && read->num == 3);
+        for (int i = 0; read && i < (cut ? 5 : 6); ++i) {
+            const auto* at = static_cast<const uint8_t*>(read->data) + i * 8;
+            CHECK_EQ(read_float(at), float(i) + .5f);
+            CHECK_EQ(read_int(at + 4), 100 + i);
+        }
+        const auto* two = array_at(o, "Mixes");
+        CHECK(two && two->num == 2);
+        Struct* type = two ? prop_struct_type(prop_inner(o->cls->find_prop(names().make("Mixes")))) : nullptr;
+        for (int i = 0; type && i < 2; ++i) {
+            const auto* at = static_cast<const uint8_t*>(two->data) + i * type->props_size;
+            CHECK_EQ(int(at[type->find_prop(names().make("Kind"))->offset]), 7 + i);
+            CHECK_EQ(read_int(at + type->find_prop(names().make("Value"))->offset), 70 + 10 * i);
+        }
+        struct_destroy(o->cls, o->props);
+    }
+    parse_slow = chosen;
 }
 
 TEST(instance_skips_size_mismatch) {

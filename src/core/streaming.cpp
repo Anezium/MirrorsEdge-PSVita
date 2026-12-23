@@ -982,6 +982,7 @@ struct Streaming::Slice {
     const Class* level = nullptr;
     std::shared_ptr<PrivateCollision> collision;
     uint64_t ticks = 0, elapsed = 0, longest = 0;
+    int born = 0;  // the tick from which it could be prepared
     Linker shadow;
     Linker::ExportKinds kinds;
     Object* root = nullptr;
@@ -1091,6 +1092,7 @@ std::unique_ptr<Streaming::Slice> Streaming::unbind(Slice& job) {
     fresh->pending_clear = job.pending_clear;
     fresh->revision = lk_.binding_revision();
     fresh->paced = job.paced;
+    fresh->born = job.born;
     fresh->name_records = fresh->prepared_records = job.name_records;
     return fresh;
 }
@@ -1115,6 +1117,34 @@ void Streaming::restart_slice(const char* reason) {
     }
 }
 
+constexpr unsigned kFullSlice = 18000, kLeastSlice = 1000;  // microseconds
+constexpr int kPatience = 1200;                             // ticks, 40 seconds
+
+// How long the public work of this tick may last. A level that the game asked
+// for never stops, and it presses harder the longer the game waits. While the
+// world stands still for it, nothing else needs the time.
+void Streaming::open_slice(bool held, bool wanted) {
+    const auto now = clock();
+    waited_ = wanted ? waited_ + 1 : 0;
+    late_deadline_ = 0;
+    if (room_end_) {
+        const auto room = unsigned(room_end_ > now ? std::min<uint64_t>(room_end_ - now, kFullSlice) : 0);
+        const auto least = std::min(kFullSlice, kLeastSlice * (1 + waited_ / 60));
+        slice_us_ = held ? kFullSlice : std::max(room, least);
+        ahead_deadline_ = held ? now + kFullSlice : room >= kLeastSlice ? now + room : 0;
+    }
+    slice_deadline_ = slice_us_ ? now + slice_us_ : 0;
+}
+
+// A level that the game did not ask for yet waits for a tick with room. After
+// a long wait it takes a short slice in every tick. 1 is a time that has passed.
+uint64_t Streaming::patience_deadline(const Slice& job) {
+    if (ahead_deadline_) return ahead_deadline_;
+    if (slice_ || frame_ - job.born <= kPatience) return 1;
+    if (!late_deadline_) late_deadline_ = clock() + kLeastSlice;  // one slice for all of them
+    return late_deadline_;
+}
+
 // Between two visits, and while no level arrives, the time that the frame has
 // left goes to the levels that come next: those that the game already asked for,
 // then those of a hint. One reader serves them in that order.
@@ -1137,6 +1167,7 @@ void Streaming::prepare_ahead() {
     for (auto& hint : hints_) {
         const bool here = levels[hint.trigger].visible;
         if (!here) hint.attempted = false;
+        if (!here || hint.since < 0) hint.since = here ? frame_ : -1;
         const bool begun = std::any_of(ahead_.begin(), ahead_.end(),
                                        [&](const auto& job) { return job->index == hint.target; });
         if (here && (begun || !hint.attempted)) expect(hint.target, false, hint.paced);
@@ -1158,12 +1189,14 @@ void Streaming::prepare_ahead() {
         if (job.finished()) return true;
         auto share = timed || wanted ? units : std::min(units, 128u);
         // Asking the reader takes no time.
-        if (timed && expired(slice_deadline_)) share = job.phase == Slice::Read && !job.started ? 1 : 0;
+        const bool asked = place(ahead_[at])->wanted;
+        const auto deadline = asked ? wanted_deadline_ : room_end_ && !wanted ? patience_deadline(job) : slice_deadline_;
+        if (timed && expired(deadline)) share = job.phase == Slice::Read && !job.started ? 1 : 0;
         if (!share) return true;
         const auto before = share;
         const auto start = wall_us();
         try {
-            advance_private(job, share, slice_deadline_);
+            advance_private(job, share, deadline, room_end_ && !wanted && frame_ - job.born <= kPatience);
         } catch (const std::exception& e) {
             if (job.phase == Slice::Read) {
                 // Read again from the card when its turn comes.
@@ -1176,6 +1209,7 @@ void Streaming::prepare_ahead() {
             }
             return false;
         }
+        long_tick_ |= asked && player_held_ && expired(slice_deadline_);
         const auto used = before - share, dt = unsigned(wall_us() - start);
         units -= std::min(units, used);
         if (job.paced) job.prepared_records += used;
@@ -1192,7 +1226,8 @@ void Streaming::prepare_ahead() {
     // else, or a long build leaves the card idle.
     if (timed)
         for (size_t at = 0; at < ahead_.size(); ++at)
-            if (ahead_[at]->phase == Slice::Read && ahead_[at]->started && !work(at, true)) return;
+            if (ahead_[at]->phase == Slice::Read && ahead_[at]->started &&
+                !work(at, !room_end_ || place(ahead_[at])->wanted)) return;
     size_t held = slice_ ? slice_->resident : 0;
     bool reading = slice_ && slice_->phase == Slice::Read;
     for (const auto& job : ahead_) {
@@ -1207,12 +1242,16 @@ void Streaming::prepare_ahead() {
             auto job = std::make_unique<Slice>();
             job->index = next.index;
             job->paced = next.paced;
+            job->born = frame_;
             job->revision = lk_.binding_revision();
             job->prediction = true;
             job->level = lk_.find_class("Engine.Level");
             package_diagnostics_.push_back(format("stream ahead f%d %s begin", frame_,
                 levels[next.index].package.c_str()));
-            for (auto& hint : hints_) if (hint.target == next.index) hint.attempted = true;
+            for (auto& hint : hints_) if (hint.target == next.index) {
+                hint.attempted = true;
+                if (hint.since >= 0) job->born = hint.since;
+            }
             ahead_.insert(ahead_.begin() + std::ptrdiff_t(at), std::move(job));
             reading = true;
         }
@@ -1258,6 +1297,23 @@ void Streaming::cancel_slice() {
     state_.unloaded(job.index);
     write_flags(job.index);
     slice_.reset();
+}
+
+// Game thread time per tick for freeing departed objects, and for entering paths.
+constexpr uint64_t kReclaimUs = 1000;
+
+// The next level or departure needs all of them. Without a clock the count is fixed.
+void Streaming::settle_paths() {
+    constexpr size_t kStep = 64;
+    if (!lk_.by_path_.unsettled()) return;
+    uint64_t end = 0;
+    if (slice_us_ && !model_) {
+        const auto now = clock();
+        // The preparation of the next levels keeps half of the room.
+        end = now + std::max(kReclaimUs, room_end_ > now ? (room_end_ - now) / 2 : 0);
+    }
+    for (size_t n = 0; !lk_.by_path_.settle(kStep) && ++n < 8 * (end ? 8 : 1);)
+        if (end && clock() >= end) break;
 }
 
 // The private graph is part of the live one. Mark what can leave with it and
@@ -1329,7 +1385,33 @@ void Streaming::transfer_slice() {
             }
             return false;
         };
-        for (Object* object : src.objects_) {
+        // Most objects keep the path of the private index: the live one takes them
+        // over as a whole and enters them in the ticks that follow. The few others
+        // enter now, all of them when one has a path of the private index.
+        std::vector<Object*> spelled;
+        bool whole = paths_at_once;
+        size_t kept = 0;
+        if (!whole) for (Object* object : src.objects_) {
+            if (!object) continue;
+            if (object == job.root || !src.by_path_.single(object) || !unchanged(object)) spelled.push_back(object);
+            else ++kept;
+        }
+        if (!whole) {
+            std::vector<std::string> keys(spelled.size());
+            src.by_path_.remove(spelled.data(), spelled.size());
+            for (size_t i = 0; i < spelled.size(); ++i) {
+                Linker::lowered_path(spelled[i], &keys[i]);
+                whole |= src.by_path_.contains(keys[i]);
+            }
+            whole |= src.by_path_.size() != kept;  // a path of an object that does not come along
+            if (!whole) {
+                lk_.by_path_.settle();
+                for (size_t i = 0; i < spelled.size(); ++i) lk_.by_path_.add(keys[i], spelled[i]);
+                for (Object* object : src.objects_) if (object) lk_.allocate_object_id(object);
+                lk_.by_path_.absorb(src.by_path_);
+            }
+        }
+        if (whole) for (Object* object : src.objects_) {
             if (!object) continue;
             lk_.allocate_object_id(object);
             if (object != job.root && unchanged(object) &&
@@ -1370,15 +1452,24 @@ void Streaming::charge(const char* step, unsigned records) {
     if (cost != model_->record_us.end()) model_->now_us += cost->second * records;
 }
 
+bool Streaming::film_holds_player() const {
+    auto* player = world_.local_player();
+    Object* controller = player ? player->controller() : nullptr;
+    return controller && world_.get_bool(controller, "bCinematicMode") &&
+           world_.get_byte(controller, "bIgnoreMoveInput") && world_.get_byte(controller, "bIgnoreLookInput");
+}
+
 void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool held) {
-    const auto deadline = slice_deadline_;
+    const auto deadline = wanted_deadline_;
     using Kind = StreamingState::ActionKind;
     if (slice_ && slice_->phase > Slice::Ready) {
         actions.clear();
         visits_.begin_tick();
         // A paused bind belongs to the visit that started it. Its private
         // work can fill the gap without resetting the public visit clock.
-        const bool resume = slice_->binding;
+        // On the PC one visit does the whole arrival. While a film holds the
+        // player, the rest of that visit goes on in the next tick as well.
+        const bool resume = slice_->binding || player_held_;
         if (resume || visits_.eligible()) {
             publish_slice(slice_units_, deadline);
             // The final private batch may use the whole budget after the
@@ -1484,7 +1575,7 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     visits_.consume();
 }
 
-void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) {
+void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, bool patient) {
     const auto& name = state_.levels()[job.index].package;
     const auto start = wall_us();
     const auto step = job.phase;
@@ -1505,8 +1596,9 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
             if (model_ && model_->tick < model_->bodies_ready) return;
 #ifndef __vita__
             // The host's ticks do not wait for its own disk, except for a level
-            // that the game wants now. Then no other read may be in the way.
-            if (!ahead && !job.started && package_worker_->busy(true))
+            // that the game wants now. Then no other read may be in the way. With
+            // the console's loading times it waits for the reader, as there.
+            if (!model_ && !ahead && !job.started && package_worker_->busy(true))
                 for (size_t at = ahead_.size(); at-- > 0;)
                     if (ahead_[at]->started && ahead_[at]->phase == Slice::Read)
                         discard_preparation(at, "the reader is needed");
@@ -1592,7 +1684,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
             const auto phase = job.phase;
             if (deadline && !until_check) {
                 if (units != allowance && expired(deadline)) break;
-                until_check = phase == Slice::Instantiate ? 8 : 32;
+                until_check = phase != Slice::Instantiate ? 32 : room_end_ ? 1 : 8;
             }
             if (deadline) --until_check;
             if (phase == Slice::Meshes) {
@@ -1630,8 +1722,12 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline) 
                     job.inst->predicting = job.prediction;
                 } else if (phase == Slice::Gather) {
                     if (!job.pre.level || job.stats.tags_failed) throw std::runtime_error("invalid level " + name);
+                    // One long step. Its time for the level before says whether this tick has room.
+                    const auto begin = clock();
+                    if (patient && begin + uint64_t(navigation_us_ * double(count)) > deadline) break;
                     job.pre.objects = exports;
                     job.pre.navigation = compile_navigation(pkg);
+                    if (count) navigation_us_ = double(clock() - begin) / double(count);
                 }
                 job.next();
                 continue;
@@ -1808,7 +1904,7 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             } else arrivals_.prepare(levels);
             log_slice("collision", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
-            if (deadline && !visits_.eligible()) remaining = 0;
+            if (deadline && !visits_.eligible() && !player_held_) remaining = 0;
             job.next();
         }
         if (job.phase == Slice::Startup && remaining) {
@@ -2393,13 +2489,11 @@ void Streaming::set_start_view(const Vec3& loc) {
     has_start_view_ = true;
 }
 
-// Game thread time per tick for freeing departed objects.
-constexpr uint64_t kReclaimUs = 1000;
-
 void Streaming::tick(int frame) {
     if (!initialized_) return;
     // Memory of what left in earlier ticks. Nothing refers to it any more.
     lk_.reclaim(kReclaimUs);
+    settle_paths();
     if (lk_.collector() == Collector::Check && frame % 60 == 0) {
         lk_.audit_holders(vm_);
         lk_.require_exact();
@@ -2408,6 +2502,10 @@ void Streaming::tick(int frame) {
     if (aborted_) throw std::runtime_error("story streaming aborted; restart required");
     if (updating_) return;
     ScopedFlag update(updating_);
+    struct Finish {
+        uint64_t& at;
+        ~Finish() { at = activation_clock(); }
+    } finish{finished_at_};
     try {
         update_streaming(frame);
     } catch (...) {
@@ -2636,8 +2734,14 @@ void Streaming::update_streaming(int frame) {
         }), actions.end());
     const bool slicing = sliced() && frame > 0 && !draining_ && !checkpoint_boot_;
     if (slicing) {
-        slice_deadline_ = slice_us_ ? clock() + slice_us_ : 0;
+        open_slice(held, slice_ || std::any_of(actions.begin(), actions.end(), [](const auto& a) {
+            return a.kind == StreamingState::ActionKind::kLoad;
+        }));
+        wanted_deadline_ = slice_deadline_;
+        player_held_ = held_slice_us_ > slice_us_ && slice_us_ && film_holds_player();
+        if (player_held_) wanted_deadline_ += held_slice_us_ - slice_us_;
         update_slice(actions, held);
+        long_tick_ = player_held_ && expired(slice_deadline_);
     } else if (sliced()) visits_ = {};
     if (checkpoint_boot_) {
         auto rank = [&](const StreamingState::Action& a) {
@@ -2651,6 +2755,12 @@ void Streaming::update_streaming(int frame) {
     // A sliced clear is one action without a script boundary. Keep its walk
     // through field_split only. Even with the same binding revision, a tick
     // after hide may have changed a reference on a class default.
+    // Where the time of a departure goes besides its clear.
+    uint64_t check_us = 0, clean_us = 0, act_us = 0, left_us = 0, lap = wall_us();
+    const auto took = [&](uint64_t& us) {
+        const auto now = wall_us();
+        us += now - std::exchange(lap, now);
+    };
     std::optional<Linker::SharedPreflight> clear;
     if (slicing && actions.size() == 1 && actions.front().kind == StreamingState::ActionKind::kUnload)
         clear.emplace(lk_);
@@ -2672,6 +2782,7 @@ void Streaming::update_streaming(int frame) {
             }
         }
     }
+    took(check_us);
     // Only defer collection for the configured hide/unload pairs. Never
     // carry dead references across a load, a show or a tick. A synchronous
     // Continue can request exactly the same unload-only batch at frame 0.
@@ -2701,6 +2812,7 @@ void Streaming::update_streaming(int frame) {
             const auto it = objects_.find(state_.levels()[a.index].name);
             if (it != objects_.end()) k->clean_up_level(it->second.level);
         }
+    took(clean_us);
     Collection batch;
     for (size_t pos = 0; pos < actions.size(); ++pos) {
         const auto& a = actions[pos];
@@ -2741,11 +2853,16 @@ void Streaming::update_streaming(int frame) {
     if (slicing && !actions.empty() && actions.front().kind != StreamingState::ActionKind::kUnload)
         visits_.consume();
     if (!batch.packages.empty()) collect(batch);
+    took(act_us);
     settle_departures(slicing);
+    took(left_us);
     if (slicing) prepare_ahead();
+    if (slicing && long_tick_) package_diagnostics_.push_back(format(
+        "stream held f%d us=%llu", frame_, (unsigned long long)(clock() + slice_us_ - slice_deadline_)));
     if (!actions.empty()) package_diagnostics_.push_back(format(
-        "stream actions f%d count=%u grouped=%d total_us=%llu", frame_, unsigned(actions.size()),
-        int(grouped), (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
+        "stream actions f%d count=%u grouped=%d check_us=%llu clean_us=%llu act_us=%llu left_us=%llu total_us=%llu",
+        frame_, unsigned(actions.size()), int(grouped), (unsigned long long)check_us, (unsigned long long)clean_us,
+        (unsigned long long)act_us, (unsigned long long)left_us, (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - activation_begin).count()));
     if (deferred_ && !arrivals_.prepare) {
         const size_t done = queue_.tick();

@@ -15,8 +15,9 @@ does not. The levels of a zone leave in one tick, so all these calls were in one
 `World::remove_level` treated the end of a level as the destruction of each actor.
 
 ## Change
-`World::remove_level` calls no script and starts no Kismet event `SeqEvent_Destroyed`. It still clears `Base` and
-`Attached`, ends the timers and detaches the components. References to the actors become None, as before.
+`World::remove_level` calls no script and starts no Kismet event `SeqEvent_Destroyed`. It ends the timers
+and detaches the components. A survivor also loses its `Base` and `Attached` ties to what left, see
+[the removal in one pass](perf-level-removal-set.md). References to the actors become None, as before.
 
 ## Why it is safe
 It is the rule of the original, and what the skipped bodies did is not needed:

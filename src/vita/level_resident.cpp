@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #ifdef __vita__
@@ -279,6 +280,11 @@ bool Resident::load(Chunk& chunk) {
 }
 
 void Resident::work() {
+#ifndef __vita__
+    // A slow card for the tests of the host.
+    if (const char* us = std::getenv("ME_DISPLAY_DELAY_US"))
+        std::this_thread::sleep_for(std::chrono::microseconds(std::strtoul(us, nullptr, 10)));
+#endif
     try {
         if (!load(*job_)) read_error_ = "incomplete level read";
     } catch (const std::exception& e) { read_error_ = e.what(); }
@@ -577,16 +583,35 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
     return true;
 }
 
+LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image) {
+    LevelTables at;
+    at.material = int(scene.materials.size());
+    at.binding = int(scene.bindings.size());
+    at.light = int(scene.lightmaps.size());
+    scene.bindings.insert(scene.bindings.end(), level.bindings.begin(), level.bindings.end());
+    for (auto m : level.materials) {
+        m.texture_index = image(m.texture_index);
+        // A look names the slot of its material, which moves with the level.
+        MeMaterialLook look;
+        std::string path;
+        size_t slot = 0;
+        if (at.material && look.parse(m.name, &path, &slot))
+            m.name = look.name(path, slot + size_t(at.material));
+        scene.materials.push_back(std::move(m));
+    }
+    for (auto lm : level.lightmaps) {
+        lm.texture_index = image(lm.texture_index);
+        scene.lightmaps.push_back(std::move(lm));
+    }
+    return at;
+}
+
 void Resident::assemble(SceneData& scene, std::vector<unsigned>& textures) {
     scene = {};
     textures.clear();
     std::map<unsigned, int> slots;
     for (auto* chunk : visible_) {
-        auto& src = chunk->scene;
         auto& l = dir_.levels[chunk->level];
-        chunk->material = int(scene.materials.size());
-        chunk->binding = int(scene.bindings.size());
-        chunk->light = int(scene.lightmaps.size());
         auto remap = [&](int local) {
             if (local < 0) return -1;
             unsigned global = dir_.refs[l.first + local];
@@ -597,21 +622,7 @@ void Resident::assemble(SceneData& scene, std::vector<unsigned>& textures) {
             }
             return entry.first->second;
         };
-        scene.bindings.insert(scene.bindings.end(), src.bindings.begin(), src.bindings.end());
-        for (auto m : src.materials) {
-            m.texture_index = remap(m.texture_index);
-            // A look names the slot of its material, which moves with the level.
-            MeMaterialLook look;
-            std::string path;
-            size_t slot = 0;
-            if (chunk->material && look.parse(m.name, &path, &slot))
-                m.name = look.name(path, slot + size_t(chunk->material));
-            scene.materials.push_back(std::move(m));
-        }
-        for (auto lm : src.lightmaps) {
-            lm.texture_index = remap(lm.texture_index);
-            scene.lightmaps.push_back(std::move(lm));
-        }
+        static_cast<LevelTables&>(*chunk) = join_level(scene, chunk->scene, remap);
     }
 }
 
@@ -629,9 +640,7 @@ void Resident::upload(std::vector<SceneDraw>& draws, std::vector<float>& centers
         for (auto d : stream.draws()) {
             d.first_vertex += c->vertices.start / sizeof(SceneVertex);
             d.first_index += c->indices.start / sizeof(uint16_t);
-            if (d.material_index >= 0) d.material_index += c->material;
-            if (d.binding_index >= 0) d.binding_index += c->binding;
-            if (d.lightmap_index >= 0) d.lightmap_index += c->light;
+            c->move(d);
             draws.push_back(d);
         }
         centers.insert(centers.end(), stream.centers().begin(), stream.centers().end());

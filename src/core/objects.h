@@ -3,6 +3,7 @@
 // and property storage. Natives are reimplemented against this model.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -64,6 +65,7 @@ constexpr uint32_t kMayLeave = 0x08000000;   // can go with a streamed level, se
 constexpr uint32_t kHolder = 0x10000000;     // on the linker's list of holders
 constexpr uint32_t kLeft = 0x20000000;       // gone; only its memory is still there
 constexpr uint32_t kMayDie = 0x40000000;     // an actor made by script, or a part of one
+constexpr uint32_t kAsleep = 0x80000000;     // the actor loop passes it by, see World::wake
 
 struct Object {
     ObjKind kind = ObjKind::Object;
@@ -110,12 +112,41 @@ struct PropSlot {
     Property* prop = nullptr;
 };
 
+struct DecodedScript;
+
+// The decoded copy of a script (vm_decoded.h). Copying a Struct leaves it out.
+struct DecodedSlot {
+    DecodedSlot() = default;
+    DecodedSlot(const DecodedSlot&) {}
+    DecodedSlot& operator=(const DecodedSlot&) = delete;
+    ~DecodedSlot() { reset(); }
+    void reset();
+    // The next run makes another copy. A frame that runs this one goes on.
+    void outdate();
+    DecodedScript* script = nullptr;
+    uint8_t runs = 0;  // before the copy is worth making
+};
+
+struct CopyPlan;
+
+// How to copy a value of a struct or class (props.cpp), made on its first
+// copy. Copying a Struct leaves it out.
+struct CopySlot {
+    CopySlot() = default;
+    CopySlot(const CopySlot&) {}
+    CopySlot& operator=(const CopySlot&) = delete;
+    ~CopySlot();
+    std::atomic<const CopyPlan*> plan{nullptr};
+};
+
 struct Struct : Field {
     Struct* super = nullptr;           // SuperField (stored in UField before v756)
     Field* children = nullptr;
     int32_t script_size_mem = 0;       // ScriptBytecodeSize (in-memory layout)
     int32_t script_size_disk = 0;      // ScriptStorageSize (on-disk layout)
     std::vector<uint8_t> script;       // bytecode in the runtime's memory layout
+    DecodedSlot decoded;
+    mutable CopySlot copy;
     // Layout, computed by Linker::link_struct.
     int32_t props_size = 0;
     int32_t min_align = 1;
@@ -197,6 +228,7 @@ struct Property : Field {
     uint32_t bool_mask = 0;
     HeaderProperty header = HeaderProperty::Unlinked;
     mutable uint8_t refers = 0;  // cache of holds_references(): 0 unknown, 1 no, 2 yes
+    bool watched = false;  // the tick keeps an answer that hangs on this field: see World::stored
     int32_t size() const { return elem_size * array_dim; }
 };
 

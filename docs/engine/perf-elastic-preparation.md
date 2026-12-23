@@ -1,0 +1,64 @@
+---
+title: Prepare the next levels only in the room that a frame has left
+kind: perf
+scope: engine
+status: host-proven
+commits: [2e448f31]
+files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, tools/me_console_stream.h, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+In the trial of the whole Flight route the streaming took 4.9 ms of the mean late frame. The
+[preparation of levels](platform-level-preparation.md) that nobody had asked for yet was 2.7 ms of it.
+
+## Cause
+The slice time came from the tick before and was never under 1 ms. A tick that was already late still prepared.
+Between two clock checks up to eight objects were built.
+
+## Change
+The streaming is the last work of the world tick, so it can see how much of the frame is gone. The game gives it the
+moment at which the frame is full: the start of the tick, plus the refreshes that a frame may last, minus 1.5 ms, minus
+what the game thread still did after the streaming in the frames before.
+
+| Levels | Time per tick |
+|---|---|
+| Of a hint | the room of this tick, nothing under 1 ms |
+| Of a hint, 1,200 ticks after its trigger appeared | the room, or 1 ms for all of them together |
+| Asked for by the game | the room, at least 1 ms, and 1 ms more for every 60 ticks of waiting |
+| The world stands still for them | 18 ms |
+
+The clock is read before each object. The navigation of a level is one long step. It waits for a tick whose room is
+larger than the time that the level before needed for as many objects.
+
+## Why it is safe
+Only the time at which private work happens changes. The visits, the publications and their order come from the game.
+
+## Proof
+- `me_campaign_preparation_waits_for_a_tick_with_room` fails with `ME_STREAM_FIXED=1`: the old rule spends time in ticks
+  without room.
+- `frame_probe_room_ends_before_the_tail_of_the_frame`.
+- Fixed arrivals: the same state on seeds 1 to 3 with the new and the old rule.
+- With the delays of the console, seeds 1 to 3, and seed 1 with a card and a processor 1.3 and 1.5 times slower: the
+  world never waits and no preparation is thrown away.
+
+How long before the request the levels are ready, in ticks, seed 1:
+
+| Levels | Old rule | New | 1.3 | 1.5 |
+|---|---|---|---|---|
+| The seven of `Escape_R1`, least | 5,038 | 5,038 | 4,728 | 4,522 |
+| Those of the plaza, least | 1,949 | 666 | 120 | not ready, see below |
+
+At 1.5 the last three of the plaza are not prepared when the game asks for them. They arrive in the normal way, and the
+story still does not wait.
+
+## Gain
+| Part | Host | Vita |
+| --- | --- | --- |
+| Late frames of the trial, 880 | does not apply | not measured, about 230 fewer computed |
+
+190 of the 230 are in the preparation of `Escape_R1`, which would end about 400 ticks before its request.
+
+## Limits and reuse
+`stream_fixed_budget.flag` on the Vita and `ME_STREAM_FIXED` for the host model bring back the old rule. The binding of
+the stories, the transfer of the names, the startup of the actors and the clear are single steps of up to 91 ms. They
+start when their turn comes, room or not.

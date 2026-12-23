@@ -24,6 +24,8 @@ uint32_t g_rng = 0x12345678u;
 uint32_t g_crt_rng = 0x12345678u;
 // The accepted W1 projectile sequence starts independently of Kismet.
 thread_local uint32_t g_projectile_rng = 1;
+// The PC draws the noise of her camera from the shared stream every tick. Its own stream leaves the draws of the game alone.
+thread_local uint32_t g_noise_rng = 1;
 float frand() {
     return float(core_natives_random_draw() >> 8) / 16777216.f;  // [0, 1)
 }
@@ -536,17 +538,18 @@ NATIVE(IsInState) {
     Name n = vm.get_name(f);
     bool test_stack = vm.get_bool(f);
     vm.finish(f);
-    StateFrame& sf = vm.state_of(self);
-    if (test_stack)
-        for (const PushedState& e : sf.stack)
+    const StateFrame* sf = vm.current_state_frame(self);
+    if (sf && test_stack)
+        for (const PushedState& e : sf->stack)
             if (e.state && e.state->name == n) { R_BOOL(true); return; }
     bool in = false;
-    for (Struct* s = sf.state; s && !in; s = s->super) in = s->name == n;
+    for (Struct* s = sf ? sf->state : nullptr; s && !in; s = s->super) in = s->name == n;
     R_BOOL(in);
 }
 NATIVE(GetStateName) {
     vm.finish(f);
-    State* s = vm.state_of(self).state;
+    const StateFrame* sf = vm.current_state_frame(self);
+    const State* s = sf ? sf->state : nullptr;
     if (r) put_name(r, s ? s->name : Name{});
 }
 NATIVE(Enable) {
@@ -1104,7 +1107,12 @@ uint32_t core_natives_projectile_rand() {
     return (g_projectile_rng >> 16) & 32767u;
 }
 
-void core_natives_seed(uint32_t seed) { g_rng = g_crt_rng = g_projectile_rng = seed; }
+uint32_t core_natives_noise_rand() {
+    g_noise_rng = g_noise_rng * 214013u + 2531011u;
+    return (g_noise_rng >> 16) & 32767u;
+}
+
+void core_natives_seed(uint32_t seed) { g_rng = g_crt_rng = g_projectile_rng = g_noise_rng = seed; }
 
 void Vm::register_core_natives(const std::string& owner) {
     if (lk_.profile() == GameProfile::MirrorsEdge) {

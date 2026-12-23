@@ -163,6 +163,11 @@ void MeHud::checkpoint_blackout() {
     blackout_hold_ = .25f;
 }
 
+void MeHud::clear_death() {
+    state_.dying = state_.disarm_window = false;
+    state_.death_fade = blackout_hold_ = 0.f;
+}
+
 void MeHud::update_death(bool dying, float seconds, float speed) {
     // DisplayDeath initializes DeathAmount to 0.25. Keep the last value
     // across the unpossessed interval and reveal the new pawn gradually.
@@ -177,6 +182,18 @@ void MeHud::update_death(bool dying, float seconds, float speed) {
     state_.dying = dying;
     const float step = std::max(0.f, seconds) * (dying ? speed : 3.f);
     state_.death_fade = std::clamp(state_.death_fade + (dying ? step : -step), 0.f, 1.f);
+}
+
+float damage_amount(const MeHudState& state) {
+    const float low_health = std::max(0.0f, 0.85f - state.health_ratio) / 0.85f;
+    return std::min(1.0f, state.hit_flash + low_health * 0.45f);
+}
+
+void MeHud::set_screen_fade(const MeScreenFade& fade) {
+    state_.covered = fade.movie;
+    // Only when it changes what is drawn here: another state builds the HUD again.
+    const bool effects = state_.death_fade > 0.f || state_.reaction_ratio > .01f || damage_amount(state_) > .01f;
+    state_.fade = effects ? fade.amount : 0.f;
 }
 
 void MeHud::set_reaction_ratio(float value) {
@@ -847,9 +864,9 @@ Glyph glyph(char32_t c) {
     }
     return g;
 }
-float damage_amount(const MeHudState& state) {
-    const float low_health = std::max(0.0f, 0.85f - state.health_ratio) / 0.85f;
-    return std::min(1.0f, state.hit_flash + low_health * 0.45f);
+// The PC draws the death, the damage and the reaction time under the fade of the game.
+uint32_t under_fade(const MeHudState& state, uint32_t alpha) {
+    return state.fade > 0.f ? uint32_t(float(alpha) * (1.f - state.fade)) : alpha;
 }
 
 // Draw after captions and checkpoint notifications so a fully opaque
@@ -865,7 +882,7 @@ void draw_player_effects(const MeHudState& state, Fill fill) {
     const float t = state.death_fade;
     const auto alpha = uint32_t(std::lround(255.f * t * t * (3.f - 2.f * t)));
     const auto red = uint32_t(std::lround(128.f * (1.f - t)));
-    fill(0, 0, 960, 544, (red << 24) | alpha);
+    fill(0, 0, 960, 544, (red << 24) | under_fade(state, alpha));
 }
 }  // namespace
 
@@ -966,6 +983,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         toast();
         return;
     }
+    if (state_.covered) return toast();
     auto panel = [&](const std::string& text, int top, bool bottom) {
         if (text.empty()) return;
         const auto buffer = letters(text);
@@ -1002,7 +1020,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
     if (damage > .01f) {
         for (int i = 0; i < 4; ++i) {
             const int d = 8 * i;
-            const uint32_t color = 0xe31b2300 | uint32_t((4 - i) * 32 * damage);
+            const uint32_t color = 0xe31b2300 | under_fade(state_, uint32_t((4 - i) * 32 * damage));
             rect(d, d, 960 - 2*d, 8, color);
             rect(d, 536 - d, 960 - 2*d, 8, color);
             rect(d, d + 8, 8, 528 - 2*d, color);
@@ -1407,6 +1425,10 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         return true;
     }
 
+    if (state_.covered) {
+        save_toast();
+        return true;
+    }
     auto centered_panel = [&](const std::string& text, float top, bool bottom) {
         if (text.empty()) return;
         constexpr float max_width = 720.0f;
@@ -1428,12 +1450,12 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
 
     const float damage = damage_amount(state_);
     if (damage > 0.01f) {
-        const uint32_t alpha = uint32_t(std::min(230.0f, 30.0f + damage * 190.0f));
+        const uint32_t alpha = under_fade(state_, uint32_t(std::min(230.0f, 30.0f + damage * 190.0f)));
         ui_emit_sprite(pack, out, MeUiSpriteId::PlayerHitBlood, 0, 0, 960, 544,
                        ui_rgba(227, 27, 35, alpha));
     }
     if (state_.reaction_ratio > 0.01f) {
-        const uint32_t edge_alpha = uint32_t(18 + state_.reaction_ratio * 58);
+        const uint32_t edge_alpha = under_fade(state_, uint32_t(18 + state_.reaction_ratio * 58));
         ui_emit_fill(pack, out, 0, 0, 960, 5, ui_rgba(72, 183, 255, edge_alpha));
         ui_emit_fill(pack, out, 0, 539, 960, 5, ui_rgba(72, 183, 255, edge_alpha));
         ui_emit_fill(pack, out, 0, 0, 5, 544, ui_rgba(72, 183, 255, edge_alpha));

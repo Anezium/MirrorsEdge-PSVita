@@ -1,0 +1,61 @@
+#pragma once
+// The poses of the characters of one picture. The snapshot leaves their plans
+// here, and the render job evaluates them just before the skin. The game thread
+// never waits for that job to start: where it needs the poses done, it evaluates
+// what is left itself.
+
+#include <atomic>
+#include <cstdint>
+#include <cstdlib>
+#include <memory>
+#include <vector>
+
+#include "pose_plan.h"
+
+namespace amr {
+
+// The game thread evaluates the drawn poses in the snapshot, as before.
+// drawn_poses_slow.flag on the console, ME_DRAWN_POSES_SLOW on the host.
+extern bool drawn_poses_slow;
+
+class DrawnPoses : PlanReader {
+public:
+    DrawnPoses() = default;
+    ~DrawnPoses() override { settle(); }
+    // Between two render jobs. `out` gets its size now and its bones at finish().
+    void add(const PosePlan& plan, std::vector<BoneXform>& out);
+    // Return when every pose is there. finish() is for the thread that skins,
+    // settle() for the game thread.
+    void finish() { run(render_work_); }
+    void settle() override { run(game_work_); }
+#ifndef __vita__
+    // ME_CHECK_DRAWN_POSES=1: the pose the game thread would have made, compared bone by bone.
+    struct Check {
+        ~Check();
+        const bool on = std::getenv("ME_CHECK_DRAWN_POSES") != nullptr;
+        std::atomic<uint64_t> poses{0}, bones{0}, wrong{0}, settled{0};
+    };
+    static Check check;
+#endif
+
+private:
+    struct Work {
+        PoseWork pose;
+        std::vector<BoneXform> local;
+    };
+    struct Job {
+        PosePlan plan;  // its memory stays for the next picture
+        std::vector<BoneXform>* out = nullptr;
+        std::atomic<bool> taken{false};
+#ifndef __vita__
+        std::vector<BoneXform> expected;
+#endif
+    };
+    void run(Work& work);
+    std::vector<std::unique_ptr<Job>> jobs_;
+    size_t count_ = 0;
+    std::atomic<size_t> done_{0};
+    Work render_work_, game_work_;
+};
+
+}  // namespace amr

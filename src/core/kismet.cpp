@@ -24,7 +24,9 @@
 #include "audio_runtime.h"
 #include "config.h"
 #include "matinee.h"
+#include "me_fade.h"
 #include "me_training.h"
+#include "me_world.h"
 #include "movement.h"
 #include "natives_engine.h"
 #include "particle_source.h"
@@ -102,10 +104,16 @@ bool uses_retail_cinematic_handler(const Object* op) {
            cls == "Engine.SeqAct_AttachToActor";
 }
 
+void set_int_field(World& w, Object* o, const char* name, int32_t v) {
+    Property* p = w.prop_of(o, name);
+    if (p && o->props && p->pk == PropKind::Int) std::memcpy(o->props + p->offset, &v, 4);
+}
+
 bool me_receiver(const std::string& cls) {
     return cls == "TdGame.SeqAct_TdInElevator" ||
            cls == "TdGame.SeqAct_DisableLoadFromLastCheckpoint" ||
            cls == "TdGame.SeqAct_TdBlockWhileLoading" ||
+           cls == "TdGame.SeqAct_StreamingZone" ||  // names levels for the checkpoints, no Activated of its own
            cls == "Engine.SeqAct_MakeNoise" || cls == "Engine.SeqAct_SetStaticMesh" ||
            cls == "Engine.SeqAct_AIAbortMoveToActor" || cls == "TdGame.SeqAct_SetHeliTarget" ||
            cls == "TdGame.SeqAct_AIFireAt" || cls == "TdGame.SeqAct_AIForceWalking" ||
@@ -574,21 +582,38 @@ std::string op_label(Object* op) {
 
 }  // namespace
 
-void MusicBankIndex::prepare(const std::vector<Object*>& objects, uint64_t revision, uint64_t generation) {
+void MusicBankIndex::prepare(const std::vector<Object*>& objects, uint64_t revision, const FreedSlots& freed) {
     if (revision_ == revision && slots_ == objects.size()) return;
-    // Unload and detached relink advance the generation. Ordinary additions
-    // can only append or fill a hole. VM-created objects have no linker slot.
-    if (generation_ != generation || objects.size() < slots_) {
+    // A slot changes its object only through a departure, which lists it.
+    // Additions append or fill a hole. VM-created objects have no slot.
+    if (freed_ < freed.first || freed_ > freed.end() || objects.size() < slots_ ||
+        (unload_slow && freed_ != freed.end())) {
         slots_ = 0;
         banks_.clear();
         holes_.clear();
+    } else if (freed_ != freed.end()) {
+        std::vector<uint32_t> gone(freed.slots.begin() + ptrdiff_t(freed_ - freed.first), freed.slots.end());
+        if (!std::is_sorted(gone.begin(), gone.end())) std::sort(gone.begin(), gone.end());
+        // Those after the end were never seen: the walk below comes to them.
+        gone.erase(std::lower_bound(gone.begin(), gone.end(), slots_), gone.end());
+        std::vector<uint32_t> rest;
+        std::set_difference(banks_.begin(), banks_.end(), gone.begin(), gone.end(), std::back_inserter(rest));
+        banks_.swap(rest);
+        rest.clear();
+        rest.reserve(holes_.size() + gone.size());
+        std::merge(holes_.begin(), holes_.end(), gone.begin(), gone.end(), std::back_inserter(rest));
+        // Freed twice, or freed before the hole was seen filled.
+        rest.erase(std::unique(rest.begin(), rest.end()), rest.end());
+        holes_.swap(rest);
     }
+    freed_ = freed.end();
     const Name key{names().find("MusicTrackBank")};
     Class* last = nullptr;
     bool bank = false;
     auto inspect = [&](uint32_t slot) {
         auto* o = objects[slot];
         if (!o) return false;
+        ++inspected_;
         if (key.index != UINT32_MAX && o->cls) {
             if (o->cls != last) {
                 last = o->cls;
@@ -605,12 +630,11 @@ void MusicBankIndex::prepare(const std::vector<Object*>& objects, uint64_t revis
         if (!inspect(uint32_t(i))) holes_.push_back(uint32_t(i));
     slots_ = objects.size();
     revision_ = revision;
-    generation_ = generation;
 }
 
 Object* MusicBankIndex::find(const std::vector<Object*>& objects, uint64_t revision,
-                              uint64_t generation, Name wanted) {
-    prepare(objects, revision, generation);
+                              const FreedSlots& freed, Name wanted) {
+    prepare(objects, revision, freed);
     const Name key{names().find("VarName")};
     if (key.index == UINT32_MAX) return nullptr;
     for (uint32_t slot : banks_) {
@@ -626,7 +650,7 @@ Object* MusicBankIndex::find(const std::vector<Object*>& objects, uint64_t revis
 }
 
 void Kismet::prepare_music_banks() {
-    music_banks_.prepare(lk_.objects(), lk_.binding_revision(), linker_generation());
+    music_banks_.prepare(lk_.objects(), lk_.binding_revision(), lk_.freed_slots());
 }
 
 Kismet::Kismet(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) {
@@ -1234,15 +1258,15 @@ void Kismet::process_impulses(SequenceObjects& entries) {
             }
             const float output_delay = float_at(n_.ol_delay, e);
             if (targets.empty()) {
-                trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
-                      std::to_string(i) + "] \"" + desc + "\" (no linked op)");
+                if (trace_on_) trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
+                                      std::to_string(i) + "] \"" + desc + "\" (no linked op)");
                 stop(op, "output \"" + desc + "\" has no linked op");
                 continue;
             }
             for (size_t k = 0; k < targets.size(); ++k) {
-                trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
-                      std::to_string(i) + "] \"" + desc + "\" -> " + op_label(targets[k]) +
-                      " [" + std::to_string(input_idx[k]) + "]");
+                if (trace_on_) trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
+                                      std::to_string(i) + "] \"" + desc + "\" -> " + op_label(targets[k]) +
+                                      " [" + std::to_string(input_idx[k]) + "]");
                 const int index = std::max(0, input_idx[k]);
                 uint8_t* input = input_link(targets[k], index);
                 // USequence::ExecuteActiveOps: the output and destination
@@ -1273,7 +1297,7 @@ bool Kismet::activate_sequence(Object* seq, Object* entry) {
     bool old = kbool(seq, KbActive);
     kset_bool(seq, KbActive, true);
     ++activations_;
-    trace("f" + std::to_string(frame_) + " activate sequence " + op_label(seq));
+    if (trace_on_) trace("f" + std::to_string(frame_) + " activate sequence " + op_label(seq));
     if (!old) call_event(seq, "Activated");
     // USequence::Activated only fires the SequenceActivated event of the
     // impulse's input; the op's update and DeActivated (which would auto-fire
@@ -1399,7 +1423,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
             }
         ++activations_;
         ++op_class_counts_[op->cls ? op->cls->path() : "?"];
-        trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+        if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
         if (!matinee_) return false;
         if (!matinee_->has_data(op)) {
             stop(op, "SeqAct_Interp has no InterpData; the outputs fire at once");
@@ -1513,7 +1537,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
         }
     ++activations_;
     ++op_class_counts_[op->cls ? op->cls->path() : "?"];
-    trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+    if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
     if (action_observer_) action_observer_(op, input_index);
     // USequenceOp: the activated input carries bHasImpulse while the op runs
     // its Activated step (scripts such as SeqAct_Checkpoint.Activated branch
@@ -1576,8 +1600,9 @@ bool Kismet::activate_input(Object* op, int input_index) {
         a.input = input_index;
         a.activated_frame = frame_;
         a.grenade_targeted = kind == KindGrenade && apt::property(op, "Targets").array().num > 0;
-        // TdHUD normally calls the fade delegate after the authored interval.
-        if (kismet_class(op->cls).update_kind == KindTdFade) a.delay = kfloat(op, KFadeTime);
+        // Without a HUD that fades, nothing calls the delegate of the node.
+        if (kismet_class(op->cls).update_kind == KindTdFade && !me_fade_node_follows_hud(world_, op))
+            a.delay = kfloat(op, KFadeTime);
         if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0)
             start_me_action_anim(world_, op, target_objs(op));
         if (seq) active_list(seq).push_back(a);
@@ -1965,7 +1990,7 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
         const Name wanted_bank = world_.get_name(op, "TrackBankName");
         if (!bank && !wanted_bank.none()) {
             perf::FrameTimer timer(&perf::FrameTimers::music);
-            bank = music_banks_.find(lk_.objects(), lk_.binding_revision(), linker_generation(), wanted_bank);
+            bank = music_banks_.find(lk_.objects(), lk_.binding_revision(), lk_.freed_slots(), wanted_bank);
             if (bank) bank_prop = world_.prop_of(bank, "MusicTrackBank");
 #ifndef __vita__
             if (std::getenv("ME_CHECK_MUSIC")) {
@@ -2208,7 +2233,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             }, {}, true);
         return;
     }
-    if (cls == "TdGame.SeqAct_TdCameraFOV") {
+    const bool shake = cls == "TdGame.SeqAct_TdCameraShake";
+    if (shake || cls == "TdGame.SeqAct_TdCameraFOV") {
         auto targets = linked_object_values(op, "Target");
         Object* pawn = targets.empty() ? nullptr : targets.front();
         // 0125a16c casts to TdPlayerController before reading myPawn (+624).
@@ -2216,6 +2242,25 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             pawn = world_.get_object(pawn, "myPawn");
         if (!has_class(pawn, lk_.find_class("TdGame.TdPlayerPawn")) || !world_.is_live(pawn)) pawn = nullptr;
         world_.set_object(op, "PlayerPawn", pawn);
+        if (shake) {
+            // PC 01259ee0. The controls draw random angles between these limits. Duration has no reader.
+            auto* roll = pawn ? world_.get_object(pawn, "CameraNoiseControlRoll1p") : nullptr;
+            auto* pitch = pawn ? world_.get_object(pawn, "CameraNoiseControlPitch1p") : nullptr;
+            if (!roll || !pitch) return;
+            const bool start = input_index == 0;
+            for (auto* control : {roll, pitch}) {
+                if (start) {
+                    const int angle = int(world_.get_float(op, "Amplitude"));
+                    set_int_field(world_, control, "MinAngle", -angle);
+                    set_int_field(world_, control, "MaxAngle", angle);
+                    world_.set_float(control, "Frequency",
+                                     world_.get_float(op, "Frequency") * (control == pitch ? 1.1f : 1.f));
+                }
+                me_set_control_strength(world_, control, start ? 1.f : 0.f,
+                                        world_.get_float(op, start ? "BlendIn" : "BlendOut"));
+            }
+            return;
+        }
         if (pawn && input_index == 0) {
             const float fov = world_.get_float(op, "NewFOV");
             world_.event_parms(pawn, "SetFOV", [&](Function* fn, uint8_t* p) {
@@ -3231,8 +3276,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                     if (object_at(n_.ol_linked_op, e) != op) continue;
                     if (fire_output(seq, i)) {
                         fired = true;
-                        trace("f" + std::to_string(frame_) + " finish sequence " + op_label(seq) +
-                              " output [" + std::to_string(i) + "] \"" + str_at(n_.ol_desc, e) + "\"");
+                        if (trace_on_) trace("f" + std::to_string(frame_) + " finish sequence " + op_label(seq) +
+                                              " output [" + std::to_string(i) + "] \"" + str_at(n_.ol_desc, e) + "\"");
                     }
                 }
             }
@@ -3575,7 +3620,11 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         break;
     }
     case KindTdFade:
-        world_.event(op, "FadeCompleted");
+        // 0x01258da0 waits for bFadeCompleted, which the HUD sets through FadeCompleted at the end of the
+        // fade, or as soon as another fade takes its place.
+        if (me_fade_node_follows_hud(world_, op)) {
+            if (!world_.get_bool(op, "bFadeCompleted")) break;
+        } else world_.event(op, "FadeCompleted");
         *produced_output = activate_named_output_link(op, "Completed");
         *finished = true;
         break;
@@ -3872,7 +3921,7 @@ void Kismet::tick_sequences(float dt) {
                         kfloat(a.op, KActivationTime), float(world_.time()), actors ? actors->num : 0);
                 }
                 if (!keep || !kbool(a.op, KbActive)) {
-                    trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
+                    if (trace_on_) trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
                     deactivate(a.op);
                     list.erase(list.begin() + long(i));
                     continue;
@@ -3884,7 +3933,7 @@ void Kismet::tick_sequences(float dt) {
             run_native_update(a.op, a.input, dt, &finished, &produced, a.grenade_targeted);
             if (!finished && update_kind(a.op) == KindCrowd) a.input = 3; // no pending impulse
             if (finished) {
-                trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
+                if (trace_on_) trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
                 auto* completed = a.op;
                 deactivate(completed);
                 list.erase(list.begin() + long(i));
@@ -3957,10 +4006,6 @@ int32_t int_field(World& w, Object* o, const char* name) {
     return v;
 }
 
-void set_int_field(World& w, Object* o, const char* name, int32_t v) {
-    Property* p = w.prop_of(o, name);
-    if (p && o->props && p->pk == PropKind::Int) std::memcpy(o->props + p->offset, &v, 4);
-}
 int32_t array_count(World& w, Object* o, const char* name) {
     Property* p = w.prop_of(o, name);
     if (!p || !o->props || p->pk != PropKind::Array) return 0;
@@ -4088,8 +4133,8 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         const Rot3 rot = world_.get_rot(point, "Rotation");
         spawned = factory_create_actor(factory, loc, rot, op, recycled);
         if (!spawned) {
-            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " failed to spawn at " +
-                  names().str(point->name));
+            if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " failed to spawn at " +
+                                  names().str(point->name));
             stop(op, "the factory created no actor at the spawn point");
             continue;
         }
@@ -4110,7 +4155,7 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
 // The new actor joins the script: its count, its variable, the output links.
 bool Kismet::actor_factory_publish(Object* op, Object* factory, Object* spawned, int32_t index, bool recycled,
                                    bool* produced_output) {
-    trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " SpawnedByKismet " + spawned->path());
+    if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " SpawnedByKismet " + spawned->path());
     world_.event(spawned, "SpawnedByKismet");
     const int32_t spawn_number = int_field(world_, op, "SpawnedCount") + 1;
     set_int_field(world_, op, "SpawnedCount", spawn_number);
@@ -4121,8 +4166,8 @@ bool Kismet::actor_factory_publish(Object* op, Object* factory, Object* spawned,
             if (!kprop(v, KObjValue)) target = resolve_named(v);
             if (target) kset_object(target, KObjValue, spawned);
             wrote = true;
-            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " " + desc + " -> " +
-                  (target ? target->path() : std::string("unresolved ") + v->path()));
+            if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " " + desc + " -> " +
+                                  (target ? target->path() : std::string("unresolved ") + v->path()));
         }
         return wrote;
     };
@@ -4417,7 +4462,8 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             const auto points = object_array(world_, op, "SpawnPoints");
             if (!points.empty() && points.front())
                 world_.set_object(actor, "SteamingLevel", points.front()->outer);
-            for (const std::string& line : spawned_report(frame_)) trace(line);
+            if (trace_on_)
+                for (const std::string& line : spawned_report(frame_)) trace(line);
             return actor;
         };
         Object* tmpl = nullptr;
@@ -4465,7 +4511,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             world_.set_rot(pawn, "Rotation", rot);
             td_spawn_flag(world_, pawn, "SetPawnRunnerVision", world_.get_bool(op, "bUseRunnerVision"));
             world_.event(ctrl, "UpdateDifficultyLevel");
-            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " recycle " + pawn->path());
+            if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " recycle " + pawn->path());
         } else {
             Class* actor_cls = nullptr;
             if (td_ai) {
@@ -4494,10 +4540,10 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                                                                   actor_cls->path() + " was refused (" + why + ")");
                 return nullptr;
             }
-            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
-                  " class " + pawn->cls->path() +
-                  format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
-                                double(loc.z), int(rot.yaw)));
+            if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
+                                  " class " + pawn->cls->path() +
+                                  format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
+                                                double(loc.z), int(rot.yaw)));
             spawned_.push_back({pawn, nullptr});
 
             if (ctrl_cls) ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, at, rot, nullptr, &why);
@@ -4505,8 +4551,8 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 stop(op, ctrl_cls ? "Td controller spawn refused: " + why
                                   : "Td actor factory has no ControllerClass");
             } else {
-                trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
-                      ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
+                if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
+                                      ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
                 spawned_.back().controller = ctrl;
                 if (!possess(ctrl, pawn)) stop(op, "Td factory controller Possess failed");
                 world_.associate_spawned_controller(pawn, ctrl);
@@ -4578,10 +4624,10 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                                                       " was refused (" + why + ")");
         return nullptr;
     }
-    trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
-          " class " + pawn->cls->path() + " archetype " + arch->path() +
-          format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
-                        double(loc.z), int(rot.yaw)));
+    if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
+                          " class " + pawn->cls->path() + " archetype " + arch->path() +
+                          format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
+                                        double(loc.z), int(rot.yaw)));
     spawned_.push_back({pawn, nullptr});
     Object* ctrl_obj = object_ref(world_, factory, "ControllerClass");
     Class* ctrl_cls = ctrl_obj && ctrl_obj->kind == ObjKind::Class ? static_cast<Class*>(ctrl_obj)
@@ -4592,8 +4638,8 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
         stop(op, ctrl_cls ? "controller spawn refused: " + why
                           : "AliceActorFactoryArchetypeAI has no ControllerClass");
     } else {
-        trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
-              ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
+        if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
+                              ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
         spawned_.back().controller = ctrl;
         if (!possess(ctrl, pawn))
             stop(op, "factory controller Possess failed");
@@ -4621,7 +4667,8 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
     const auto points = object_array(world_, op, "SpawnPoints");
     if (!points.empty() && points.front())
         world_.set_object(pawn, "SteamingLevel", points.front()->outer);
-    for (const std::string& line : spawned_report(frame_)) trace(line);
+    if (trace_on_)
+        for (const std::string& line : spawned_report(frame_)) trace(line);
     return pawn;
 }
 // ---------------------------------------------------------------------------
@@ -6858,7 +6905,8 @@ void Kismet::remove_level(const ObjectSet& removed) {
     if (Object* game = game_sequence(world_.world_info()); game && !removed.count(game))
         for (Object* root : roots_)
             if (removed.count(root)) object_array_remove(game, "SequenceObjects", root);
-    for (auto* o : removed) root_arrival_.erase(o);
+    if (unload_slow) for (auto* o : removed) root_arrival_.erase(o);
+    else erase_keys(root_arrival_, removed);
     prune(sequences_); prune(roots_); prune(events_);
     for (auto it = objects_of_.begin(); it != objects_of_.end(); ) {
         if (removed.count(it->first)) it = objects_of_.erase(it);

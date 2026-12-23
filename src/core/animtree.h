@@ -37,8 +37,12 @@ struct ScriptArray;
 class Linker;
 class World;
 
-// Build the whole pose for a bone that is asked for alone, not only its ancestors.
+// Mirror's Edge: build each pose whole, not as a plan that gives the bones asked for.
 extern bool pose_chain_slow;
+struct BoneSet;
+struct PosePlan;
+// The build of a tree resolves names for each node instead of each class. nodes_slow.flag
+extern bool nodes_slow;
 // A/B control: bound a waiting pose along every path of its graph.
 extern bool reach_walk_slow;
 
@@ -302,6 +306,8 @@ public:
     bool set_control_active(Object* control, bool active);
     bool set_control_strength(Object* control, float strength, float blend_time);
 
+    struct Impl;
+
     // Pose queries.
     bool component_bones(std::vector<BoneXform>* out);
     bool find_bone_index(Name bone_name, int* index) const;
@@ -313,10 +319,12 @@ public:
         // Physics asks for a small subset. Shared ancestors are valid only
         // inside this batch, while the evaluated local pose is borrowed.
         const SkelMesh* skeleton = nullptr;
-        const std::vector<BoneXform>* local = nullptr;
+        Impl* source = nullptr;
         mutable std::bitset<256> ready;
         const ScriptArray* remap = nullptr;
         Mat4 local_to_world;
+        // Evaluates the bones of one batch together, before it reads them.
+        void prepare(const std::vector<int>& bones) const;
         bool get(int32_t index, Mat4& result) const;
     };
     bool bone_matrices(BoneMatrices& out, bool sparse = false);
@@ -343,9 +351,14 @@ public:
     // in_place suppresses baked Bip01 forward travel for physics locomotion,
     // preserving sway/bob and leaving script bone queries unchanged.
     bool render_bones(std::vector<BoneXform>* out, bool in_place = false);
-    // Observer-only variants. Never initialize a tree, build a pose, or
+    // Observer-only variants. Never initialize a tree, take a new pose, or
     // change the script-facing transform. Socket is in the drawn mesh's space.
     bool live_render_bones(std::vector<BoneXform>* out, bool in_place = false) const;
+    // The plan of the pose that render_bones would give, null when only the tree
+    // can build it or when it is already built. `live`: as live_render_bones.
+    const PosePlan* drawn_plan(bool live);
+    // These bones and their ancestors, in the space of the component. The others keep their value.
+    bool some_component_bones(const BoneSet& bones, std::vector<BoneXform>* out);
     bool render_socket_transform(Name socket, BoneXform* transform, Vec3* scale,
                                  bool in_place = false) const;
     bool bone_transform(Name bone_name, int space, Vec3* location, Quat* rotation) const;
@@ -353,7 +366,6 @@ public:
                           Quat* orientation = nullptr, float* uniform_scale = nullptr) const;
     bool skinned_vertices(std::vector<SkelVertex>* out, Vec3* bounds_min, Vec3* bounds_max);
 
-    struct Impl;
     Impl* impl() { return impl_; }
     const Impl* impl() const { return impl_; }
 

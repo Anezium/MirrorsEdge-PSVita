@@ -8,6 +8,7 @@
 // Shaders: shaders/tex_v.cg and shaders/tex_f.cg, compiled offline to GXP (see
 // shaders/README.md) and loaded from app0:shaders or ux0:data/amr/shaders.
 #pragma once
+#include "core/me_fade.h"
 #include "vita/post_lut.h"
 #include "vita/contact_shadow.h"
 
@@ -148,11 +149,11 @@ public:
     void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
     void set_runner_vision(bool enabled) { runner_vision_ = enabled; }
     void set_runner_strength(size_t material, float strength) {
-        if (material < materials_.size()) materials_[material].runner_strength = strength;
+        tables_.set_runner_strength(material, strength);
     }
     // Draws with `material` show the material `look` instead.
     void set_material_look(size_t material, size_t look) {
-        materials_.show(material, look);
+        tables_.show(material, look);
     }
     void set_me_post(const MePost& post) {
         me_post_enabled_ = true;
@@ -164,6 +165,10 @@ public:
     void select_me_post(const Camera& camera) {
         if (me_post_enabled_) post_lut_.camera.select_camera(camera.x, camera.y, camera.z);
     }
+#ifdef ME_VITA
+    // The same. Zero costs nothing: the colour pass then keeps its own program.
+    void set_screen_fade(const MeScreenFade& fade) { screen_fade_ = fade; }
+#endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
         if (impl=="math" || impl=="lut") post_impl_=impl;
@@ -182,9 +187,9 @@ public:
     float render_scale() const { return render_scale_; }
     void synchronize_scene(World& world, const StreamingState* streaming);
     std::vector<SceneBindingState> capture_scene(World& world, const StreamingState* streaming) const {
-        return sync_scene_bindings(scene_bindings_, world, streaming);
+        return sync_scene_bindings(tables_.bindings(), world, streaming);
     }
-    void apply_scene_snapshot(const std::vector<SceneBindingState>& states) { scene_binding_states_ = states; }
+    void apply_scene_snapshot(const std::vector<SceneBindingState>& states) { tables_.set_movers(states); }
     // Owner thread only. A slot is writable only after its last submission
     // finished. Skin may overlap the other slot's GPU work; Finish is still
     // required before draw_frame rewrites the single UI/scene streams.
@@ -566,6 +571,14 @@ private:
         unsigned sampler = 0;
     } eye_shadow_;
     bool create_eye_shadow_shader(LogFn log);
+    struct FadeShader {
+        Program fragment;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter *color = nullptr, *gain = nullptr;
+        unsigned scene = 0, table = 0;
+    } fade_;
+    MeScreenFade screen_fade_;
+    bool create_fade_shader(LogFn log);
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
@@ -697,16 +710,11 @@ private:
     bool bind_scene_textures(const SceneData& scene, const std::vector<std::string>& names,
                              const std::vector<int>& slot_of_name);
     std::vector<Texture> textures_;
-    std::vector<int> material_texture_;  // material -> texture slot, -1 none
-    std::vector<SceneBinding> scene_bindings_;
-    std::vector<SceneBindingState> scene_binding_states_;
     std::vector<SceneDraw> scene_draws_;
-    SceneMaterials materials_;
+    SceneTables tables_;
     SceneMaterialAudit material_audit_;
-    // The only way to change materials_: it also makes the shaders that they ask for.
-    bool use_materials(const SceneData& scene, LogFn log);
-    std::vector<SceneLightmap> scene_lightmaps_;
-    std::vector<int> lightmap_texture_;  // lightmap -> texture slot, -1 none
+    // The shaders that only some materials ask for.
+    bool make_material_shaders(const SceneData& scene, LogFn log);
     std::vector<float> draw_centroid_;   // 3 floats per draw, for blending order
     SceGxmTexture white_texture_{};
     SceGxmTexture contact_texture_{};

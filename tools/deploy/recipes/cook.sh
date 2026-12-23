@@ -1,0 +1,43 @@
+# everything that depends on src/core or the scene atlas; audio and characters come from earlier cooks
+source $RECIPE/env.sh; L=$S/lzo; W=$PREV
+# The game data comes from a copy on the Linux disk. The Windows share needs a free block of 64 KB for each
+# read, and a read fails (then "bad VTX1 mip entry") when the memory of WSL is in small pieces.
+C=$COOK_DATA; mkdir -p $C/game/TdGame
+rsync -a --exclude Movies $D/game/ $C/game/; rsync -a $D/sp00-vtex $D/plain $C/
+# the cook walks these folders too: through the Windows share the walk fails ("cannot increment recursive directory iterator")
+for l in game legacy/game legacy/sp00/game; do ln -sfn $C/game/TdGame/CookedPC $l/TdGame/CookedPC; done
+rm -rf out lzo tutorial zone? graph/sp01b legacy/sp01_z0/{zone0,zone2,scene,alc3.sources} legacy/sp01_z2 legacy/alc00.sources; find legacy -name "*.amb" -delete
+python3 "$RECIPE/relink.py" > relink.log 2>&1
+test ! -e $O; mkdir -p $O/{plain,sp01_z0/plain,sp00,sp01_z2,sp01b}
+cp -a $W/audio $O/; cp -a $W/sp01_z0/audio $O/sp01_z0/; cp -a $W/sp01_z2/audio $O/sp01_z2/; cp -a $W/sp01b/{audio,characters} $O/sp01b/
+cp -a $W/sp00/characters $O/sp00/; mkdir -p $O/sp01_z0/scene; cp -a $W/sp01_z0/scene/characters $O/sp01_z0/scene/
+for z in sp00 sp01_z0; do p=$T/$z/plain
+ $H/amr_body_cook --packages "$p" --out "$p" --pack-id "$(cat "$p/me-boot.id")" >body-$z.log 2>&1
+ out=$O/plain; [[ $z == sp01_z0 ]] && out=$O/sp01_z0/plain
+ cp "$p"/*.amb "$p/me-boot.id" "$out/"; cp -al "$p"/*.upk "$out/"; done
+# Edge bodies (AMB1) carry the core revision: one per package, made by this cook, or the release stops
+for p in $O/plain $O/sp01_z0/plain; do u=$(ls $p/*.upk | wc -l); a=$(find $p -name "*.amb" -newer relink.log | wc -l); [ $a = $u ] || { echo "AMB1: $a blobs for $u packages in $p"; exit 1; }; done
+echo bodies-ok
+room() { while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-4}" ]; do sleep 1; done; }
+pids=()
+# the bank of Flight, for a commit whose cook writes the plans of each zone (me/opt-2 and later)
+if [ -n "${COOK_AUDIO:-}" ]; then for l in FRA INT; do room; rm -rf $O/sp01b/audio/$l audio-$l
+ ( $H/me_cook_audio "$C" "$S/audio-$l" --plain "$S/audio-plain" --loc "$S/audio-plain" --chapter sp01b --sets all --format vap --lang $l >audio-$l.log 2>&1
+   mv audio-$l/$l $O/sp01b/audio/$l; echo audio-$l-ok ) & pids+=($!); done; fi
+room; ( $L/me_sp01_cook "$T" "$G" --chapter sp01b --set E0 --shared-textures --only boot,collision,scene >zone0.log 2>&1; echo zone0-ok ) & pids+=($!)
+rc=0; for p in "${pids[@]}"; do wait "$p" || rc=1; done; [ "$rc" = 0 ] || exit 1; pids=()
+# each zone cooks in its own input directory, because the cooks write their light planes there
+for n in 1 2 3 4 5 6 7 8; do mkdir zone$n; ln -s $G/plain zone$n/plain; cp -al $G/texture-views zone$n/; done
+for n in 1 2 3 4 5 6 7 8; do room; ( $L/me_sp01_cook "$T" "$S/zone$n" --chapter sp01b --set E$n --shared-textures --only boot,collision,scene >zone$n.log 2>&1; echo zone$n-ok ) & pids+=($!); done
+rc=0; for p in "${pids[@]}"; do wait "$p" || rc=1; done; [ "$rc" = 0 ] || exit 1; pids=()
+room; ( ME_ALC_SEED_OUT=$T/sp01_z0/alc3.sources $L/me_sp01_cook "$T" "$T" --zone all --max-diffuse 128 --only collision,scene >edge.log 2>&1
+  cp -al $T/sp01_z0/{zone0,zone2,alc3.sources,zone*.levels} $O/sp01_z0/; cp -al $T/sp01_z0/scene/. $O/sp01_z0/scene/; cp -al $T/sp01_z2/{scene,zone2.levels} $O/sp01_z2/
+  $H/me_pack_textures $O/sp01_z0/scene/Edge_p.vsc $O/sp01_z2/scene/Edge_Pt2.vsc >edgepack.log 2>&1; echo edge-ok ) & pids+=($!)
+room; ( $L/me_cook_scene "$C" "$C/sp00-vtex" "$S/tutorial" >tutorial.log 2>&1
+  $H/amr_scene_lod_build $S/tutorial/SP00.vsc $S/tutorial/source-map.csv $S/tutorial/SP00.vsc.vsl >tutorial-lod.log 2>&1
+  $H/me_pack_textures $S/tutorial/SP00.vsc >tutorial-pack.log 2>&1
+  ME_ALC_SEED_OUT=$T/alc00.sources $H/me_cook_collision "$T/sp00" "$O/sp00/collision" >sp00.log 2>&1
+  cp $T/alc00.sources $O/sp00/collision/alc3.sources; cp -al $S/tutorial/. $O/sp00/; echo tutorial-ok ) & pids+=($!)
+rc=0; for p in "${pids[@]}"; do wait $p || rc=1; done
+[ $rc = 0 ] || { grep -am2 -E "^(me|amr)_[a-z0-9_]+: " *.log; exit 1; }
+for d in sp01b/characters sp01_z0/scene/characters; do rm -rf $O/$d; cp -a $CAST/$d $O/$d; done

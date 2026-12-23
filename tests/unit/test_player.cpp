@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "player_fixture.h"
+#include "watched_fields.h"
 #include "core/streaming.h"
 #include "core/bound_reads.h"
 
@@ -1612,6 +1613,157 @@ TEST(world_static_tick_list_observes_script_stores) {
     script_static(f.vm, first, false);
     world.tick(0.01f);
     CHECK(seen == std::vector<Object*>({first, later}));
+}
+
+TEST(watched_fields_hear_every_store) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& world = *f.world;
+    world.filter_static_ticks(true);
+    auto* actor = f.level_pawn_obj();
+    const auto at = [&](const char* name) {
+        auto* p = actor->cls->find_prop(names().make(name));
+        if (!p) throw std::runtime_error(std::string("no field ") + name);
+        return p;
+    };
+    auto *life = at("LifeSpan"), *frozen = at("bStatic");
+    CHECK(life->watched && frozen->watched);
+    CHECK_EQ(watched_fields_are_scalars(f.lk), 2u);
+    StoreForms forms{f.vm, world, actor, f.lk.find_function(actor->cls, names().make("GiveFloat"))};
+    forms.floats(life);
+    forms.bools(frozen);
+    forms.unwatched(at("GroundSpeed"), at("bCollideWorld"));
+    const auto literal = [&] { world.set_float(actor, "LifeSpan", 1.f); };
+    forms.heard("first set_float of a literal", life, 1, literal);
+    forms.heard("next set_float of a literal", life, 1, literal);
+    forms.heard("restored clock", life, 0, [&] { world.restore_checkpoint_clock(3, 1.); });
+
+    // An out parameter: the caller names the field, the callee stores.
+    for (auto* field : {life, frozen}) {
+        auto* give = f.lk.find_function(actor->cls, names().make(field == life ? "GiveFloat" : "GiveFlag"));
+        const auto call = [&] {
+            forms.t(EX_FinalFunction).object(give).instance(field).t(EX_EndFunctionParms);
+        };
+        static float given;
+        given = 0.f;
+        f.vm.register_native(field == life ? "Engine.Actor.GiveFloat" : "Engine.Actor.GiveFlag",
+                             [](Vm& vm, Frame& frame, Object*, uint8_t*) {
+            float discarded = 0.f;
+            auto* out = vm.get_ref(frame, reinterpret_cast<uint8_t*>(&discarded));
+            vm.finish(frame);
+            CHECK(out != reinterpret_cast<uint8_t*>(&discarded));
+            const float v = ++given;
+            std::memcpy(out, &v, sizeof v);
+        });
+        call();
+        forms.run("out parameter of a native", field);
+        CHECK_EQ(given, 40.f);
+        give->func_flags = FUNC_Defined | FUNC_HasOutParms;
+        give->native_fn = nullptr;
+        const auto* p = give->own_props.front();
+        if (field == life) forms.t(EX_Let).t(EX_LocalOutVariable).object(p).number(7.f);
+        else forms.t(EX_LetBool).t(EX_BoolVariable).t(EX_LocalOutVariable).object(p).t(EX_False);
+        give->script = forms.function()->script;
+        call();
+        forms.run("out parameter of a script", field);
+        if (field == life) CHECK_EQ(world.get_float(actor, "LifeSpan"), 7.f);
+    }
+}
+
+TEST(literal_is_told_from_a_buffer) {
+    static char writable[] = "Location";
+    char local[] = "Location";
+    const std::string heap(64, 'L');
+    const bool slow = literals_slow;
+    literals_slow = false;
+    CHECK(is_literal("Location"));
+    CHECK(!is_literal(writable));
+    CHECK(!is_literal(local));
+    CHECK(!is_literal(heap.c_str()));
+    CHECK(!is_literal(nullptr));
+    // The same buffer with another text is another name.
+    NameTable table(false);
+    const uint32_t first = table.intern(writable);
+    writable[0] = 'V';
+    CHECK(table.intern(writable) != first);
+    CHECK_EQ(table.literal(writable), UINT32_MAX);
+    const char* spelling = "Location";
+    CHECK_EQ(table.literal(spelling), UINT32_MAX);
+    CHECK_EQ(table.intern(spelling), first);
+    CHECK_EQ(table.literal(spelling), first);
+    // Switched off, the same names come from the compared path.
+    literals_slow = true;
+    table.forget_literals();
+    CHECK(!is_literal(spelling));
+    CHECK_EQ(table.intern(spelling), first);
+    CHECK_EQ(table.literal(spelling), UINT32_MAX);
+    literals_slow = slow;
+}
+
+TEST(world_typed_reads_agree_first_and_again) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    auto* a = f.level_pawn_obj();
+    CHECK(a);
+    if (!a) return;
+    const bool slow = literals_slow;
+    const auto at = [&](const char* name) {
+        const auto* p = a->cls->find_prop(names().make(name));
+        CHECK(p);
+        return p;
+    };
+    const Property *eye = at("EyeHeight"), *turning = at("bDesiredRotationSet"),
+                   *neighbour = at("bLockDesiredRotation"), *pitch = at("RemoteViewPitch"),
+                   *place = at("Location"), *owner = at("Owner"), *component = at("CollisionComponent");
+    if (!eye || !turning || !neighbour || !pitch || !place || !owner || !component) return;
+    CHECK(component->pk == PropKind::Component);
+    // The first pass has no slots. The second one fills them and the others use them.
+    for (int pass = 0; pass < 4; ++pass) {
+        literals_slow = pass == 0;
+        const float height = 2.5f + float(pass);
+        w.set_float(a, "EyeHeight", height);
+        float stored;
+        std::memcpy(&stored, a->props + eye->offset, 4);
+        CHECK_EQ(stored, height);
+        CHECK_EQ(w.get_float(a, "EyeHeight"), height);
+        for (const bool value : {true, false}) {
+            const bool beside = bool_get(neighbour, a->props + neighbour->offset);
+            bool_set(turning, a->props + turning->offset, value);
+            CHECK_EQ(w.get_bool(a, "bDesiredRotationSet"), value);
+            CHECK_EQ(w.get_bool(a, "bLockDesiredRotation"), beside);
+        }
+        a->props[pitch->offset] = uint8_t(pass + 1);
+        CHECK_EQ(int(w.get_byte(a, "RemoteViewPitch")), pass + 1);
+        const Vec3 spot{float(pass), 20.f, -3.f};
+        w.set_vec(a, "Location", spot);
+        CHECK(!std::memcmp(a->props + place->offset, &spot, sizeof spot));
+        const Vec3 read = w.get_vec(a, "Location");
+        CHECK(!std::memcmp(&read, &spot, sizeof spot));
+        Object* const before = w.get_object(a, "CollisionComponent");
+        w.set_object(a, "Owner", a);
+        CHECK(w.get_object(a, "Owner") == a);
+        w.set_object(a, "Owner", nullptr);
+        CHECK(!w.get_object(a, "Owner"));
+        Object* held = nullptr;
+        std::memcpy(&held, a->props + component->offset, sizeof held);
+        CHECK(before == held);
+        // Another kind reads as nothing and stores nothing, with a slot or without.
+        CHECK_EQ(w.get_float(a, "bDesiredRotationSet"), 0.f);
+        CHECK(!w.get_bool(a, "EyeHeight"));
+        w.set_float(a, "RemoteViewPitch", 9.f);
+        CHECK_EQ(int(w.get_byte(a, "RemoteViewPitch")), pass + 1);
+        CHECK_EQ(w.get_float(a, "NoSuchField"), 0.f);
+        CHECK_EQ(w.get_float(nullptr, "EyeHeight"), 0.f);
+        // An object without a buffer has no fields, even when its class has slots.
+        Object bare;
+        bare.cls = a->cls;
+        CHECK_EQ(w.get_float(&bare, "EyeHeight"), 0.f);
+        CHECK(!w.get_bool(&bare, "bDesiredRotationSet"));
+    }
+    literals_slow = slow;
 }
 
 TEST(world_property_cache_rechecks_both_colliding_spellings) {

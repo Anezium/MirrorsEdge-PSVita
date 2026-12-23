@@ -41,21 +41,12 @@
 #include "detmath.h"
 
 namespace amr {
-#ifdef __vita__
-bool me_skel_slow = false;
-bool skel_ray_slow = false;
-bool skel_bots_only = false;
-bool skel_bodies_slow = false;
-bool skel_ball_slow = false;
-bool actor_scan_slow = false;
-#else
 bool me_skel_slow = std::getenv("ME_SKEL_SLOW") != nullptr;
 bool skel_ray_slow = std::getenv("ME_SKEL_RAY_SLOW") != nullptr;
 bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
 bool skel_bodies_slow = std::getenv("ME_SKEL_BODIES_SLOW") != nullptr;
 bool skel_ball_slow = std::getenv("ME_SKEL_BALL_SLOW") != nullptr;
 bool actor_scan_slow = std::getenv("ME_ACTOR_SCAN_SLOW") != nullptr;
-#endif
 
 const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {
     if (!model || !model->package || model->export_index < 0) return nullptr;
@@ -3822,17 +3813,29 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
         result.source = CollisionSource::Synthetic;
         return result.time == 0.f;
     };
+    std::vector<int> bones, items;
     auto every = [&](CollisionHit& result) {
+        bones.clear();
+        items.clear();
         for (int i = 0; i < bodies.array().num; ++i) {
             auto* setup = bodies.element(i).object();
-            if (!apt::property(setup, "bBlockZeroExtent").flag()) continue;
             int index;
+            if (!apt::property(setup, "bBlockZeroExtent").flag() ||
+                !tree->find_bone_index(w.get_name(setup, "BoneName"), &index)) continue;
+            bones.push_back(index);
+            items.push_back(i);
+        }
+        pose.prepare(bones);
+        for (size_t n = 0; n < items.size(); ++n) {
             Mat4 bone;
-            if (!tree->find_bone_index(w.get_name(setup, "BoneName"), &index) || !pose.get(index, bone)) continue;
-            if (body(result, i, setup, bone)) break;
+            if (!pose.get(bones[n], bone)) continue;
+            if (body(result, items[n], bodies.element(items[n]).object(), bone)) break;
         }
     };
     auto near = [&](CollisionHit& result) {
+        bones.clear();
+        for (const auto& one : set->bodies.list) bones.push_back(one.bone);
+        pose.prepare(bones);
         for (const auto& one : set->bodies.list) {
             Mat4 bone;
             if (!pose.get(one.bone, bone) || clear(column(bone, 3), scale.x * one.reach)) continue;

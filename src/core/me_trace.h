@@ -37,7 +37,9 @@ inline bool world_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepH
 }
 
 // The same ray for a caller that only asks whether the world is in the way.
-inline bool world_blocks(Object* source, Vec3 from, Vec3 to, uint32_t flags, RayPurpose purpose) {
+// Rays between which nothing moves can share a batch.
+inline bool world_blocks(Object* source, Vec3 from, Vec3 to, uint32_t flags, RayPurpose purpose,
+                         uint64_t batch = 0) {
     auto* geometry = collision_world();
     if (!geometry) return false;
     ActorLineTrace policy{source, ActorTraceTargets::World};
@@ -46,6 +48,8 @@ inline bool world_blocks(Object* source, Vec3 from, Vec3 to, uint32_t flags, Ray
     auto query = policy.geometry_query();
     const auto filter = blocking_volume_trace_filter(source, flags);
     query.filter = &filter;
+    query.sweep_batch = batch;
+    query.nearby_movers = batch != 0;
     return geometry->ray_blocked(from, to, &query, source, purpose);
 }
 

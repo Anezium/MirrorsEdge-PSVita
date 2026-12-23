@@ -101,6 +101,10 @@ TEST(me_sp01_playable_start_and_pause_reload) {
     session.press_hud(MeHudKey::Down);
     CHECK(session.press_hud(MeHudKey::Cross) == MeHudAction::LastCheckpoint);
     CHECK(hud.state().menu == MeHudMenu::None);
+    pad = {};
+    pad.dt = 1.f / 60;
+    // Half a second to white, the respawn time of 0.1 s, then the new pawn.
+    for (int i = 0; i < 48 && (!pawn() || pawn() == rooftop); ++i) CHECK(session.tick(pad));
     CHECK(!input_key_is_down(game.player_input, key));
     CHECK(w.is_live(pawn()) && pawn() != rooftop);
     CHECK(std::abs(w.get_vec(pawn(), "Location").x - pos.x) < 1.f);
@@ -295,6 +299,170 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     for (const auto& miss : rt.vm->missing_natives()) std::printf("    missing-native %s\n", miss.c_str());
     CHECK(w.event_errors().empty());
     CHECK(rt.vm->missing_natives().empty());
+}
+
+namespace {
+
+// The start of chapter 1 with the policemen factories of Edge_Pt2_Spt.
+struct FactoryScene {
+    MeRuntime rt;
+    std::unique_ptr<sp01::Session> session;
+    Object* player = nullptr;
+    PadSample pad;
+
+    static bool given() { return std::getenv("ME_SP01_DATA") && std::getenv("ME_SP01_STAGE"); }
+    FactoryScene() {
+        const std::string root(std::getenv("ME_SP01_STAGE"));
+        const auto levels = sp01::read_levels(root + "/zone0.levels");
+        sp01::boot(rt, std::getenv("ME_SP01_DATA"), root + "/plain", levels, "FRA");
+        session = std::make_unique<sp01::Session>(rt);
+        session->prepare(levels, root);
+        const auto game = session->start();
+        if (!game.error.empty()) throw std::runtime_error(game.error);
+        player = game.pawn;
+        pad.dt = 1.f / 30;
+    }
+    World& world() { return session->scene.world; }
+    Object* node(int id) {
+        for (auto* o : world().linker().objects())
+            if (o && o->export_index + 1 == id && o->package && o->package->name() == "Edge_Pt2_Spt") return o;
+        throw std::runtime_error("missing factory node");
+    }
+    Object* spawn(int action, int variable) {
+        CHECK(world().kismet()->activate_input(node(action), 0));
+        for (int i = 0; i < 34 && !world().get_object(node(variable), "ObjValue"); ++i) CHECK(session->tick(pad));
+        auto* pawn = world().get_object(node(variable), "ObjValue");
+        if (!pawn) throw std::runtime_error("no pawn from the factory");
+        return pawn;
+    }
+};
+
+}  // namespace
+
+// The factory builds the text of its trace only for a reader. With a reader every line is there.
+TEST(me_sp01_factory_trace_has_its_text_only_for_a_reader) {
+    if (!FactoryScene::given()) return;
+    FactoryScene scene;
+    auto& w = scene.world();
+    auto& k = *w.kismet();
+    k.set_trace(false);
+    CHECK(w.get_object(scene.spawn(8162, 8449), "Controller"));
+    CHECK(k.trace_lines().empty());
+
+    k.set_trace(true);
+    auto* pawn = scene.spawn(8158, 8410);
+    k.set_trace(false);
+    const size_t lines = k.trace_lines().size();
+    auto* controller = w.get_object(pawn, "Controller");
+    CHECK(controller);
+    if (!controller) return;
+    const std::string factory = " factory TdGame.SeqAct_TdActorFactory ";
+    const auto has = [&](const std::string& start, const std::string& end) {
+        return std::any_of(k.trace_lines().begin(), k.trace_lines().end(), [&](const auto& line) {
+            const auto& text = line.second;
+            const auto at = text.find(start);
+            return text.rfind("f" + std::to_string(line.first) + " ", 0) == 0 && at != std::string::npos &&
+                   text.find(end, at + start.size()) != std::string::npos;
+        });
+    };
+    CHECK(has(" activate ", "SeqAct_TdActorFactory"));
+    CHECK(has(factory, " spawn " + pawn->path() + " class " + pawn->cls->path() + " at ("));
+    CHECK(has(factory, " controller " + controller->path() + " class " + controller->cls->path() +
+                           " Possess " + pawn->path()));
+    CHECK(has(factory, " SpawnedByKismet " + pawn->path()));
+    CHECK(has(factory, " -> " + scene.node(8410)->path()));
+    CHECK(has(" spawned " + pawn->path() + " class ", " Controller " + controller->path()));
+    CHECK(has(" out ", "SeqAct_TdActorFactory"));
+
+    for (int i = 0; i < 3; ++i) CHECK(scene.session->tick(scene.pad));
+    CHECK_EQ(k.trace_lines().size(), lines);
+}
+
+// A script that asks for one bone composes its ancestors only. Every bone of every mesh must have
+// the bytes that the whole pose gives, whatever the mesh hangs on.
+TEST(me_sp01_one_bone_has_the_bytes_of_the_whole_pose) {
+    if (!FactoryScene::given()) return;
+    FactoryScene scene;
+    auto& w = scene.world();
+    auto* cop = scene.spawn(8162, 8449);
+    size_t bones = 0, chains = 0;
+    const auto same = [&](Object* component) {
+        auto* tree = component ? animtree_runtime(w, component) : nullptr;
+        if (!tree) throw std::runtime_error("a mesh without a tree");
+        AnimTreeRuntime::BoneMatrices full;
+        // The first question may be the one that builds a waiting pose.
+        std::vector<Mat4> alone{tree->bone_matrix(0)};
+        if (!tree->bone_matrices(full)) throw std::runtime_error("a mesh without a pose");
+        const int count = int(full.remap ? size_t(full.remap->num) : full.pose->size());
+        std::vector<Mat4> whole(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) CHECK(full.get(i, whole[size_t(i)]));
+        for (int i = 1; i < count; ++i) alone.push_back(tree->bone_matrix(i));
+        for (int i = 0; i < count; ++i) CHECK(!std::memcmp(alone[size_t(i)].m, whole[size_t(i)].m, sizeof whole[0].m));
+        AnimTreeRuntime::BoneMatrices chain;
+        CHECK(tree->bone_matrices(chain, true));
+        chains += chain.skeleton != nullptr;
+        bones += size_t(count);
+        return whole;
+    };
+    const auto differs = [](const std::vector<Mat4>& a, const std::vector<Mat4>& b) {
+        return a.size() != b.size() || std::memcmp(a.data(), b.data(), a.size() * sizeof a[0]) != 0;
+    };
+    auto* body = w.get_object(cop, "Mesh3p");
+    auto* first_person = w.get_object(scene.player, "Mesh1p");
+    auto* third_person = w.get_object(scene.player, "Mesh3p");
+    const auto plain = same(body);
+    same(first_person);
+    same(third_person);
+    CHECK_EQ(chains, 3u);
+
+    // A scaled mesh on a scaled, moved and turned pawn.
+    w.set_float(body, "Scale", 1.25f);
+    w.set_vec(body, "Scale3D", {.9f, 1.1f, 1.3f});
+    w.set_vec(body, "Translation", {3.f, -5.f, 7.f});
+    w.set_rot(body, "Rotation", {1200, -3400, 560});
+    w.set_float(cop, "DrawScale", .8f);
+    w.set_vec(cop, "DrawScale3D", {1.2f, .7f, 1.05f});
+    w.set_vec(cop, "PrePivot", {1.f, 2.f, -4.f});
+    w.set_rot(cop, "Rotation", {-800, 21000, 330});
+    CHECK(differs(same(body), plain));
+
+    // Controllers that hold a bone in place, at full strength.
+    auto* tree = animtree_runtime(w, body);
+    const auto before = same(body);
+    int held = 0;
+    for (auto* o : w.linker().objects()) {
+        if (!o || !o->cls || !o->props || !o->is_a(w.linker().find_class("Engine.SkelControlBase"))) continue;
+        const Name name = w.get_name(o, "ControlName");
+        if (!name.none() && tree->find_skel_control(name) && tree->set_control_strength(tree->find_skel_control(name), 1.f, 0.f)) ++held;
+    }
+    CHECK(held > 0);
+    CHECK(scene.session->tick(scene.pad));
+    CHECK(differs(same(body), before));
+
+    // A mesh on a socket follows it: the whole pose of the parent is read there.
+    const auto on_player = same(third_person);
+    w.set_skeletal_attachment(third_person, body, names().make("RightWeapon"));
+    const auto attached = same(third_person);
+    CHECK(differs(attached, on_player));
+    w.set_skeletal_attachment(third_person, nullptr);
+
+    // A mesh that borrows the bones of another one through a map.
+    auto* map = w.prop_of(third_person, "ParentBoneMap");
+    CHECK(map != nullptr);
+    if (map) {
+        auto& entries = *reinterpret_cast<ScriptArray*>(third_person->props + map->offset);
+        const auto kept = entries;
+        entries = {};
+        array_resize(entries, 3, sizeof(int32_t));
+        const int32_t rows[] = {7, 0, 12};
+        std::memcpy(entries.data, rows, sizeof rows);
+        w.set_object(third_person, "ParentAnimComponent", body);
+        CHECK_EQ(same(third_person).size(), 3u);
+        w.set_object(third_person, "ParentAnimComponent", nullptr);
+        array_free(entries);
+        entries = kept;
+    }
+    std::printf("    one bone: %u bones, %u meshes by their chain\n", unsigned(bones), unsigned(chains));
 }
 
 TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
@@ -1972,6 +2140,344 @@ void flight_world(int zone, const std::function<void(sp01::Session&, const GameS
 }
 }  // namespace
 
+namespace {
+void campaign_wire(Object* op, const char* pin, Object* variable) {
+    auto links = apt::property(op, "VariableLinks");
+    for (int i = 0; i < links.array().num; ++i) {
+        auto row = links.element(i);
+        auto desc = row.field("LinkDesc");
+        if (!desc.data || str_get(*reinterpret_cast<const ScriptArray*>(desc.data)) != pin) continue;
+        auto* slot = const_cast<uint8_t*>(row.field("LinkedVariables").data);
+        if (!slot) break;
+        auto& vars = *reinterpret_cast<ScriptArray*>(slot);
+        array_resize(vars, 1, sizeof(Object*));
+        static_cast<Object**>(vars.data)[0] = variable;
+        return;
+    }
+    throw std::runtime_error(std::string("missing connector ") + pin);
+}
+}  // namespace
+
+// 01259ee0: input 0 opens the two noise controls of her camera, any other input closes them. Duration has no reader.
+TEST(me_campaign_camera_shake_drives_the_noise_controls) {
+    patrol_case([](World& w, sp01::Session&, Object* pawn) {
+        auto* seq = w.get_object(pt2(w, 8169), "ParentSequence");
+        auto make = [&](const char* type) { return w.new_subobject(w.linker().find_class(type), seq); };
+        auto& k = *w.kismet();
+        auto* roll = w.get_object(pawn, "CameraNoiseControlRoll1p");
+        auto* pitch = w.get_object(pawn, "CameraNoiseControlPitch1p");
+        CHECK(roll && pitch);
+        for (Object* target : {pawn, w.get_object(pawn, "Controller")}) {
+            auto* shake = make("TdGame.SeqAct_TdCameraShake");
+            auto* variable = make("Engine.SeqVar_Object");
+            w.set_object(variable, "ObjValue", target);
+            campaign_wire(shake, "Target", variable);
+            w.set_float(shake, "Amplitude", 250.75f);
+            w.set_float(shake, "Frequency", .5f);
+            w.set_float(shake, "BlendIn", .25f);
+            w.set_float(shake, "BlendOut", .5f);
+            for (auto* control : {roll, pitch}) {
+                w.set_float(control, "ControlStrength", 0);
+                w.set_float(control, "StrengthTarget", 0);
+                w.set_float(control, "BlendTimeToGo", 0);
+            }
+            CHECK(k.activate_input(shake, 0));
+            CHECK(w.get_object(shake, "PlayerPawn") == pawn);
+            for (auto* control : {roll, pitch}) {
+                CHECK_EQ(read_int_prop(w, control, "MinAngle"), -250);
+                CHECK_EQ(read_int_prop(w, control, "MaxAngle"), 250);
+                CHECK_EQ(w.get_float(control, "Frequency"), control == roll ? .5f : .5f * 1.1f);
+                CHECK_EQ(w.get_float(control, "StrengthTarget"), 1.f);
+                CHECK_EQ(w.get_float(control, "BlendTimeToGo"), .25f);
+                CHECK_EQ(w.get_float(control, "ControlStrength"), 0.f);
+            }
+            CHECK(impulse(shake, 0));
+            CHECK(k.activate_input(shake, 1));
+            for (auto* control : {roll, pitch}) {
+                CHECK_EQ(w.get_float(control, "StrengthTarget"), 0.f);
+                CHECK_EQ(w.get_float(control, "BlendTimeToGo"), .5f);
+                CHECK_EQ(read_int_prop(w, control, "MaxAngle"), 250);
+            }
+        }
+        // The streaming zone keeps the Activated of its parent: only Out.
+        auto* zone = make("TdGame.SeqAct_StreamingZone");
+        CHECK(k.activate_input(zone, 0));
+        CHECK(impulse(zone, 0));
+        for (const auto& [where, reasons] : k.stops()) for (const auto& [reason, count] : reasons)
+            CHECK(reason.find("StreamingZone") == std::string::npos && reason.find("CameraShake") == std::string::npos);
+    });
+}
+
+namespace {
+// What turns a bone has to give the same view bone by bone and through the whole pose.
+void both_poses(const std::function<void(World&, sp01::Session&, Object*)>& run) {
+    const bool before = pose_chain_slow;
+    for (bool slow : {false, true}) {
+        pose_chain_slow = slow;
+        patrol_case(run);
+    }
+    pose_chain_slow = before;
+}
+}  // namespace
+
+// Every number below comes from the machine code of the PC (01223560 for the two controls of AT_C1P in one chain,
+// 00d134c0 for the bone), run on made-up objects with the C rand seeded with 1.
+TEST(me_camera_shake_turns_the_eye_as_the_pc) {
+    struct Row { int yaw, yaw_target, roll, roll_target; float strength; };
+    struct Case { float amplitude, frequency, blend, dt; std::array<Row, 12> rows; };
+    const Case cases[] = {
+        {1500, .003f, .1f, 1.f / 30.f, {{{-72, -1459, -51, -1039, 0.333333343f}, {-141, -1459, -100, -1039, 0.666666687f},
+            {-76, 1168, -46, 992, 1}, {-14, 1168, 5, 992, 1}, {-30, -337, -34, -781, 1}, {-45, -337, -71, -781, 1},
+            {6, 975, -25, 849, 1}, {54, 975, 18, 849, 1}, {-21, -1454, -35, -1044, 1}, {-92, -1454, -85, -1044, 1},
+            {-28, 1204, -63, 364, 1}, {33, 1204, -42, 364, 1}}}},
+        {7500, .1f, .1f, 1.f / 62.f, {{{-180, -7459, -97, -4034, 0.161290318f}, {-356, -7459, -192, -4034, 0.322580636f},
+            {-527, -7459, -284, -4034, 0.483870953f}, {-694, -7459, -374, -4034, 0.645161271f},
+            {-857, -7459, -462, -4034, 0.806451559f}, {-1016, -7459, -548, -4034, 0.967741907f}, {-1171, -7459, -632, -4034, 1},
+            {-1323, -7459, -714, -4034, 1}, {-1263, 1166, -600, 3999, 1}, {-1205, 1166, -489, 3999, 1},
+            {-1148, 1166, -381, 3999, 1}, {-1093, 1166, -276, 3999, 1}}}},
+    };
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        auto* yaw = w.get_object(pawn, "CameraNoiseControlRoll1p");
+        auto* roll = w.get_object(pawn, "CameraNoiseControlPitch1p");
+        CHECK(tree && yaw && roll && w.get_object(yaw, "NextControl") == roll);
+        auto put = [&](Object* o, const char* name, int32_t v) { std::memcpy(o->props + w.prop_of(o, name)->offset, &v, 4); };
+        auto eye = [&] {
+            Quat q{};
+            CHECK(tree->bone_transform(names().make("EyeJoint"), 2, nullptr, &q));
+            return q;
+        };
+        auto view = [&] {
+            Rot3 r{};
+            CHECK(w.event_parms(pawn, "GetCameraAnimation", {}, [&](Function* fn, const uint8_t* args) {
+                for (auto* p : fn->own_props)
+                    if (p->pk == PropKind::Struct && prop_struct_type(p)->name == names().make("Rotator"))
+                        std::memcpy(&r, args + p->offset, sizeof r);
+            }));
+            return r;
+        };
+        auto strength = [&](float value) {
+            for (auto* control : {yaw, roll})
+                for (const char* name : {"ControlStrength", "StrengthTarget"}) w.set_float(control, name, value);
+        };
+        // The spring at the head of the same chain rests.
+        auto* spring = tree->find_skel_control(names().make("CameraRoll"));
+        CHECK(spring && w.get_object(spring, "NextControl") == yaw);
+        put(spring, "LazyRotation", int16_t(w.get_rot(w.get_object(pawn, "Controller"), "Rotation").yaw));
+        const int weapon_state = w.get_byte(pawn, "WeaponAnimState");
+        CHECK(weapon_state != 2);
+        for (const auto& c : cases) {
+            for (auto* control : {yaw, roll}) {
+                put(control, "MinAngle", -int(c.amplitude));
+                put(control, "MaxAngle", int(c.amplitude));
+                w.set_float(control, "Frequency", control == roll ? c.frequency * 1.1f : c.frequency);
+                w.set_float(control, "TimeToUpdate", 0);
+                put(control, "CurrentAngle", 0);
+                put(control, "LastSign", 1);
+            }
+            strength(0);
+            for (auto* control : {yaw, roll}) CHECK(tree->set_control_strength(control, 1.f, c.blend));
+            const auto stream = core_natives_crt_state();
+            core_natives_seed(1);
+            for (const auto& row : c.rows) {
+                tree->tick(c.dt);
+                CHECK_EQ(read_int_prop(w, yaw, "CurrentAngle"), row.yaw);
+                CHECK_EQ(read_int_prop(w, yaw, "TargetAngle"), row.yaw_target);
+                CHECK_EQ(read_int_prop(w, roll, "CurrentAngle"), row.roll);
+                CHECK_EQ(read_int_prop(w, roll, "TargetAngle"), row.roll_target);
+                CHECK_NEAR(w.get_float(yaw, "ControlStrength"), row.strength, 1e-6f);
+                CHECK_NEAR(w.get_float(roll, "ControlStrength"), row.strength, 1e-6f);
+                CHECK_EQ(w.get_rot(yaw, "BoneRotation").yaw, row.yaw);
+                CHECK_EQ(w.get_rot(roll, "BoneRotation").roll, row.roll);
+            }
+            const auto& last = c.rows.back();
+            const auto turned = eye();
+            const auto shaken = view();
+            strength(0);
+            tree->tick(0);  // The same clips, without the noise.
+            const auto still = eye();
+            const auto calm = view();
+            const auto want = quat_mul(quat_mul(still, quat_from_rot({0, last.yaw & ~3, 0})),
+                                       quat_from_rot({0, 0, last.roll & ~3}));
+            CHECK_NEAR(std::abs(want.x * turned.x + want.y * turned.y + want.z * turned.z + want.w * turned.w), 1.f, 1e-6f);
+            // What her camera reads moves by the two angles, in units of 65536 to a turn.
+            const auto part = [](int a, int b) { return double(int16_t(a - b)); };
+            const double moved = std::hypot(part(shaken.pitch, calm.pitch), part(shaken.yaw, calm.yaw), part(shaken.roll, calm.roll));
+            const double asked = std::hypot(double(last.yaw & ~3), double(last.roll & ~3));
+            CHECK(asked > 40. && std::abs(moved - asked) < 4. + .03 * asked);
+            core_natives_seed(stream);
+        }
+        // Weapon state 2 brings the view back to rest.
+        w.set_byte(pawn, "WeaponAnimState", 2);
+        for (int i = 0; i < 2; ++i) {
+            w.set_float(yaw, "TimeToUpdate", 0);
+            tree->tick(1.f / 30.f);
+            CHECK_EQ(read_int_prop(w, yaw, "TargetAngle"), 0);
+        }
+        w.set_byte(pawn, "WeaponAnimState", uint8_t(weapon_state));
+    });
+}
+
+// The numbers come from the machine code of the PC (01223210) run on made-up objects: half a turn per second at 30 ticks,
+// across the wrap of the angle, then still.
+TEST(me_camera_leans_in_a_turn_as_the_pc) {
+    struct Case { Vec3 velocity; float dilation; std::array<int, 16> lean; };
+    const Case cases[] = {
+        {{300, -240, 0}, 1.f, {0, -131, -240, -331, -407, -470, -523, -567, -472, -393, -328, -273, -228, -190, -158, -132}},
+        {{0, 0, 0}, 1.f, {0, -34, -62, -86, -106, -122, -136, -147, -123, -102, -85, -71, -59, -49, -41, -34}},
+        // The spring keeps the time of the wall clock in slow motion.
+        {{300, -240, 0}, .3f, {0, -131, -240, -331, -407, -470, -523, -567, -472, -393, -328, -273, -228, -190, -158, -132}},
+    };
+    const int lazy[] = {-5536, -5354, -5021, -4561, -3996, -3343, -2617, -1830, -1174, -627, -172, 208, 524, 788, 1008, 1191};
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        auto* controller = w.get_object(pawn, "Controller");
+        auto* spring = tree ? tree->find_skel_control(names().make("CameraRoll")) : nullptr;
+        CHECK(spring && controller);
+        auto put = [&](int32_t v) { std::memcpy(spring->props + w.prop_of(spring, "LazyRotation")->offset, &v, 4); };
+        auto eye = [&] {
+            Quat q{};
+            CHECK(tree->bone_transform(names().make("EyeJoint"), 2, nullptr, &q));
+            return q;
+        };
+        // What the camera gives to the picture and to the aim of a shot.
+        auto view = [&] {
+            Rot3 r{};
+            CHECK(w.event_parms(pawn, "CalcCamera", {}, [&](Function* fn, const uint8_t* args) {
+                std::memcpy(&r, args + fn->find_prop(names().make("out_Rotation"))->offset, sizeof r);
+            }));
+            return r;
+        };
+        const auto rotation = w.get_rot(controller, "Rotation");
+        const auto velocity = w.get_vec(pawn, "Velocity");
+        const float saved = w.get_float(w.world_info(), "SavedDeltaSeconds");
+        for (const auto& c : cases) {
+            put(60000 - 65536);
+            w.set_vec(pawn, "Velocity", c.velocity);
+            w.set_float(w.world_info(), "SavedDeltaSeconds", 1.f / 30.f);
+            for (int k = 0; k < 16; ++k) {
+                w.set_rot(controller, "Rotation", {rotation.pitch, 60000 + 1092 * std::min(k, 7), 0});
+                tree->tick(c.dilation / 30.f);
+                CHECK_EQ(read_int_prop(w, spring, "LazyRotation"), lazy[k]);
+                CHECK_EQ(w.get_rot(spring, "BoneRotation").yaw, c.lean[size_t(k)]);
+                CHECK_EQ(w.get_float(spring, "ControlStrength"), 1.f);
+            }
+            const auto leaning = eye();
+            const auto seen = view();
+            put(int16_t(60000 + 1092 * 7));
+            tree->tick(0);
+            const auto want = quat_mul(eye(), quat_from_rot({0, c.lean[15] & ~3, 0}));
+            CHECK_NEAR(std::abs(want.x * leaning.x + want.y * leaning.y + want.z * leaning.z + want.w * leaning.w), 1.f, 1e-6f);
+            // The view rolls by the angle and keeps its direction, so a shot goes where it went.
+            const auto level = view();
+            CHECK(std::abs(c.lean[15]) > 30);
+            CHECK_NEAR(float(int16_t(seen.roll - level.roll)), float(-(c.lean[15] & ~3)), 1.f);
+            CHECK_NEAR(float(int16_t(seen.pitch - level.pitch)), 0.f, 1.f);
+            CHECK_NEAR(float(int16_t(seen.yaw - level.yaw)), 0.f, 1.f);
+        }
+        // Switched off, it comes back by itself from where she looks.
+        w.set_float(spring, "ControlStrength", 0);
+        w.set_float(spring, "StrengthTarget", 0);
+        put(0);
+        tree->tick(1.f / 30.f);
+        CHECK_EQ(read_int_prop(w, spring, "LazyRotation"), int16_t(60000 + 1092 * 7));
+        CHECK_NEAR(w.get_float(spring, "ControlStrength"), 1.f / 3.f, 1e-5f);
+        w.set_rot(controller, "Rotation", rotation);
+        w.set_vec(pawn, "Velocity", velocity);
+        w.set_float(w.world_info(), "SavedDeltaSeconds", saved);
+    });
+}
+
+TEST(me_lazy_spring_follows_its_own_parameters_as_the_pc) {
+    // GOG 01223210 with the parameters of the springs of the arms: every axis as source and as target, a speed that does
+    // not count, one sign only, a heavy weapon, and the aim mode 3 of a move. Each row: LazyRotation, angle, strength.
+    struct Row { int lazy, angle; float strength; };
+    struct Case {
+        const char* name;
+        uint8_t axis, source;
+        bool positive, scaled, heavy;
+        float part, time;
+        int least, most, lazy;
+        std::array<uint8_t, 8> mode;
+        std::array<Row, 8> rows;
+    };
+    constexpr float third = 1.f / 3.f;
+    const Case cases[] = {
+        {"pitch to roll", 2, 1, false, false, false, .08f, .25f, -1000, 1000, 0, {1, 1, 1, 1, 1, 1, 1, 1},
+         {{{-200, -104, 1}, {-280, -41, 1}, {-256, 12, 1}, {-142, 59, 1}, {50, 100, 1}, {310, 135, 1}, {628, 165, 1}, {997, 192, 1}}}},
+        {"yaw to pitch, one sign", 1, 0, true, false, false, -.1f, .2f, -200, 1000, -5536, {1, 1, 1, 1, 1, 1, 1, 1},
+         {{{-5536, 0, 1}, {-5354, -91, 1}, {-5021, -166, 1}, {-4561, -200, 1}, {-3996, -200, 1}, {-3343, -200, 1}, {-2617, -200, 1}, {-1830, -200, 1}}}},
+        {"roll to yaw, heavy", 0, 2, false, false, true, .9f, .05f, -1000, 1000, 0, {1, 1, 1, 1, 1, 1, 1, 1},
+         {{{0, 0, 1}, {-266, -60, 1}, {-622, -80, 1}, {-1007, -86, 1}, {-1402, -89, 1}, {-1800, -90, 1}, {-2200, -90, 1}, {-2600, -90, 1}}}},
+        {"off in aim mode 3", 2, 1, false, false, false, .8f, .25f, -1000, 1000, 0, {1, 3, 3, 3, 3, 3, 1, 1},
+         {{{-200, -1000, 1}, {-280, -416, 2 * third}, {-256, 124, third}, {-142, 593, 0}, {-142, 593, 0}, {-142, 593, 0}, {2700, 593, third}, {2793, 485, 2 * third}}}},
+        {"scaled in aim mode 3", 2, 1, false, true, false, .8f, .25f, -1000, 1000, 0, {3, 3, 3, 3, 3, 3, 3, 3},
+         {{{-200, -260, 1}, {-280, -104, 1}, {-256, 31, 1}, {-142, 148, 1}, {50, 249, 1}, {310, 337, 1}, {628, 414, 1}, {997, 480, 1}}}},
+    };
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        auto* controller = w.get_object(pawn, "Controller");
+        auto* spring = tree ? tree->find_skel_control(names().make("CameraRoll")) : nullptr;
+        const auto* moves = w.prop_of(pawn, "Moves");
+        CHECK(spring && controller && moves);
+        ScriptArray list{};
+        std::memcpy(&list, pawn->props + moves->offset, sizeof list);
+        Object* move = nullptr;
+        std::memcpy(&move, static_cast<const uint8_t*>(list.data) + w.get_byte(pawn, "MovementState") * sizeof move, sizeof move);
+        CHECK(move);
+        const auto put = [&](const char* name, int32_t v) { std::memcpy(spring->props + w.prop_of(spring, name)->offset, &v, 4); };
+        const auto rotation = w.get_rot(controller, "Rotation");
+        const auto velocity = w.get_vec(pawn, "Velocity");
+        const float saved = w.get_float(w.world_info(), "SavedDeltaSeconds");
+        const auto mode = w.get_byte(move, "AimMode");
+        auto* held = w.get_object(pawn, "MyWeapon");
+        std::string why;
+        auto* gun = w.linker().find_class("TdSharedContent.TdWeapon_AssaultRifle_FNSCARL");
+        auto* weapon = gun ? w.spawn(gun, pawn, {}, w.get_vec(pawn, "Location"), {}, nullptr, &why) : nullptr;
+        if (!weapon) throw std::runtime_error("no weapon: " + why);
+        w.set_byte(weapon, "WeaponType", 1);
+        w.set_vec(pawn, "Velocity", {30, 40, 0});
+        w.set_float(w.world_info(), "SavedDeltaSeconds", 1.f / 30.f);
+        for (const auto& c : cases) {
+            w.set_byte(spring, "AffectedAxis", c.axis);
+            w.set_byte(spring, "SourceAxis", c.source);
+            w.set_bool(spring, "bOnlyPositiveInput", c.positive);
+            w.set_bool(spring, "bScaleByVelocity", c.scaled);
+            w.set_float(spring, "SpringMultiplier", c.part);
+            w.set_float(spring, "InterpolateTime", c.time);
+            w.set_float(spring, "ControlStrength", 1);
+            w.set_float(spring, "StrengthTarget", 1);
+            w.set_float(spring, "BlendTimeToGo", 0);
+            put("MinAngle", c.least);
+            put("MaxAngle", c.most);
+            put("LazyRotation", c.lazy);
+            w.set_rot(spring, "BoneRotation", {});
+            w.set_object(pawn, "MyWeapon", c.heavy ? weapon : held);
+            for (int k = 0; k < 8; ++k) {
+                w.set_byte(move, "AimMode", c.mode[size_t(k)]);
+                w.set_rot(controller, "Rotation", {700 * k - 1500, 60000 + 1092 * k, -400 * k});
+                tree->tick(1.f / 30.f);
+                const auto& want = c.rows[size_t(k)];
+                const auto turned = w.get_rot(spring, "BoneRotation");
+                const int angles[] = {turned.yaw, turned.pitch, turned.roll};
+                const bool same = read_int_prop(w, spring, "LazyRotation") == want.lazy && angles[c.axis] == want.angle &&
+                                  std::abs(w.get_float(spring, "ControlStrength") - want.strength) < 1e-5f;
+                if (!same)
+                    std::printf("    %s, tick %d: %d %d %g\n", c.name, k, read_int_prop(w, spring, "LazyRotation"),
+                                angles[c.axis], w.get_float(spring, "ControlStrength"));
+                CHECK(same);
+                for (int other = 0; other < 3; ++other) CHECK(other == c.axis || angles[other] == 0);
+            }
+        }
+        w.set_object(pawn, "MyWeapon", held);
+        w.destroy(weapon);
+        w.set_byte(move, "AimMode", mode);
+        w.set_rot(controller, "Rotation", rotation);
+        w.set_vec(pawn, "Velocity", velocity);
+        w.set_float(w.world_info(), "SavedDeltaSeconds", saved);
+    });
+}
+
 TEST(me_sp01_kismet_ai_edge_stationary_touch) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -3252,6 +3758,22 @@ TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
         auto pick = [&](int n) { return int(rng() % uint32_t(n)); };
         w.set_vec(pawn, "Velocity", {});
         size_t found = 0, reach = 0, near = 0, changed = 0;
+        // Another bot on some nodes, links of an earlier route and a pawn
+        // that runs: the parts of a link's cost that its neighbours share.
+        auto* peer = bot->cls->cdo;
+        auto* player = w.get_object(bot, "Enemy");
+        auto objects = [&](Object* o, const char* field, std::initializer_list<Object*> values) {
+            auto* p = w.prop_of(o, field);
+            if (!p || p->pk != PropKind::Array) throw std::runtime_error("missing bot array");
+            auto& list = *reinterpret_cast<ScriptArray*>(o->props + p->offset);
+            array_resize(list, int(values.size()), sizeof(Object*));
+            std::copy(values.begin(), values.end(), static_cast<Object**>(list.data));
+        };
+        w.set_float(peer, "EnemyDistance2d", 500.f);
+        w.set_float(bot, "PopulatedPathsCost", .5f);
+        for (auto* n : nodes)
+            if (pick(3) == 0) objects(n, "Users", {bot, peer});
+        size_t crowded = 0;
         auto snap = [&] {
             std::vector<uint8_t> b;
             auto add = [&](Object* o) { b.insert(b.end(), o->props, o->props + o->props_size); };
@@ -3296,6 +3818,18 @@ TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
                 w.set_bool(x, "bBlocked", pick(8) == 0);
             }
             w.set_bool(bot, "bUseSaferPaths", pick(2));
+            const bool avoid = pick(2);
+            crowded += avoid;
+            w.set_bool(bot, "bAvoidPopulatedPaths", avoid);
+            w.set_object(bot, "Enemy", avoid ? pawn : player);
+            w.set_float(bot, "EnemyDistance", pick(2) ? 950.f : 400.f);
+            w.set_vec(pawn, "Velocity", pick(2) ? Vec3{float(pick(800) - 400), float(pick(800) - 400), 0.f} : Vec3{});
+            const auto links = apt::property(nodes[size_t(pick(int(nodes.size())))], "PathList");
+            if (links.array().num) objects(bot, "OldPath", {links.element(pick(links.array().num)).object()});
+            // A door stands in the way of some searches and not of the next.
+            Object* gate = pick(2) ? movers[size_t(pick(int(movers.size())))] : nullptr;
+            const auto gate_home = gate ? w.get_vec(gate, "Location") : Vec3{};
+            if (gate) w.set_vec(gate, "Location", {from.x + float(pick(400) - 200), from.y + float(pick(400) - 200), from.z});
             // Preserve the live allocation when resetting the route array.
             std::vector<std::vector<uint8_t>> save;
             for (auto* n : nodes)
@@ -3338,6 +3872,8 @@ TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
                             break;
                         }
             }
+            if (gate) w.set_vec(gate, "Location", gate_home);
+            w.set_vec(pawn, "Velocity", {});
             found += a != nullptr;
             // Walk probe, doors moved between the calls and put back.
             const auto g = w.get_vec(goal, "Location");
@@ -3365,7 +3901,7 @@ TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
             }
         }
         CHECK(found && changed);
-        std::printf("    paths %zu/1500 reach %zu/4500 moved %zu flipped by a mover %zu\n", found, reach,
+        std::printf("    paths %zu/1500 crowded %zu reach %zu/4500 moved %zu flipped by a mover %zu\n", found, crowded, reach,
                     near, changed);
     });
 }

@@ -79,6 +79,8 @@ set(AMR_CORE_SOURCES
   src/core/game.cpp
   src/core/vm.cpp
   src/core/vm_fastpath.cpp
+  src/core/vm_decoded.cpp
+  src/core/vm_trace.cpp
   src/core/natives_core.cpp
   src/core/projectile.cpp
   src/core/natives_engine.cpp
@@ -118,6 +120,8 @@ set(AMR_CORE_SOURCES
   src/core/skelmesh.cpp
   src/core/anim.cpp
   src/core/animtree.cpp
+  src/core/pose_plan.cpp
+  src/core/drawn_poses.cpp
   src/core/natives_anim.cpp
   src/core/audio_data.cpp
   src/core/audio_runtime.cpp
@@ -197,7 +201,7 @@ target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp sr
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
   src/core/me_path.cpp src/core/me_ai.cpp src/core/me_ragdoll.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
-  src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/me_parkour.cpp
+  src/core/me_fade.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/me_parkour.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
 target_sources(amr_core PRIVATE src/core/me_ladder.cpp)
 target_sources(amr_core PRIVATE src/core/me_swing.cpp src/core/me_zipline.cpp)
@@ -365,7 +369,7 @@ if(AMR_VITA)
   endif()
   if(ME_VITA)
     foreach(shader tex_air_v tex_air_f tex_glass_f tex_eye_shadow_f tex_haze_v tex_haze_f
-            tex_beam_v tex_beam_f tex_beam_noise_f tex_add_f)
+            tex_beam_v tex_beam_f tex_beam_noise_f tex_add_f grade_w1_lut_fade_f)
       list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()
   endif()
@@ -539,7 +543,8 @@ else()
     tests/unit/test_level_stream_gate.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
-    tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp
+    tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_pose_plan.cpp
+    tests/unit/test_actor_collision.cpp
     tests/unit/test_gxm_swizzle.cpp
     tests/unit/test_audio.cpp
     tests/unit/test_me_audio.cpp
@@ -980,13 +985,14 @@ else()
   add_executable(me_path_view tools/me_path_view.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/camera.cpp)
   target_link_libraries(me_path_view PRIVATE amr_core)
   target_sources(amr_unit_tests PRIVATE src/vita/texture_pack.cpp tests/unit/test_me_texture_pack.cpp)
-  target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
+  target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_tables.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_helicopter.cpp tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_wire_mesh.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
     tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp
     src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01_vita.cpp src/vita/me_sp01_vita.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fall_death_1to1.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fade.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_training.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_weapon_visual.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_stuck_playtest2.cpp)

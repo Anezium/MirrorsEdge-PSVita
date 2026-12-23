@@ -410,7 +410,8 @@ void n_SetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (vm.me_state && f.node && f.node->name == names().make("ResetPlayer") &&
         f.node->outer == vm.linker().find_class("TdGame.TdSPTutorialGame") &&
         vm.world->get_byte(self, "MovementState") == me_uncontrolled_fall) {
-        if (auto* hud = vm.me_state->hud) hud->checkpoint_blackout();
+        // The script has just started its own blink, black at once.
+        if (auto* hud = vm.me_state->hud) white_fades_off ? hud->checkpoint_blackout() : hud->clear_death();
         me_fall_pose(*vm.world, self, false);
         me_fall_impact(vm, self);
     }
@@ -3051,52 +3052,48 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, changed);
 }
 
-// UMaterialInstance::SetScalarParameterValue (SUB_825735C0): the instance's
-// parameter set is native-only in this build and no material is evaluated, so
-// the name and value are consumed and nothing is stored.
+// The value stays in the array of the instance for its kind of parameter.
+bool store_parameter(Vm& vm, Object* self, const char* array, Name parameter, const void* value, int size) {
+    if (!vm.me_state || !vm.world || !self || !self->props) return false;
+    Property* arr = vm.world->prop_of(self, array);
+    Property* inner = arr && arr->pk == PropKind::Array ? prop_inner(arr) : nullptr;
+    Struct* st = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+    Property* p_name = st ? st->find_prop(names().make("ParameterName")) : nullptr;
+    Property* p_val = st ? st->find_prop(names().make("ParameterValue")) : nullptr;
+    if (!p_name || p_name->pk != PropKind::Name || !p_val || p_val->elem_size != size) return false;
+    const int stride = prop_element_stride(inner);
+    ScriptArray list{};
+    std::memcpy(&list, self->props + arr->offset, sizeof list);
+    for (int i = 0; list.data && i < list.num; ++i) {
+        uint8_t* row = static_cast<uint8_t*>(list.data) + size_t(i) * stride;
+        Name existing;
+        std::memcpy(&existing, row + p_name->offset, sizeof existing);
+        if (existing == parameter) {
+            std::memcpy(row + p_val->offset, value, size_t(size));
+            return true;
+        }
+    }
+    const int idx = list.num;
+    array_resize(list, idx + 1, stride);
+    if (list.data && list.num == idx + 1) {
+        std::memcpy(self->props + arr->offset, &list, sizeof list);
+        uint8_t* row = static_cast<uint8_t*>(list.data) + size_t(idx) * stride;
+        std::memset(row, 0, size_t(stride));
+        std::memcpy(row + p_name->offset, &parameter, sizeof parameter);
+        std::memcpy(row + p_val->offset, value, size_t(size));
+    }
+    return true;
+}
+
+// UMaterialInstance::SetScalarParameterValue (SUB_825735C0).
 void n_SetScalarParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native) {
     Name parameter = vm.get_name(f);
     float value = vm.get_float(f);
     vm.finish(f);
     (void)r;
-    if (vm.me_state && vm.world && self && self->props) {
-        if (self->package) vm.me_state->material_params.set(self->path(), names().str(parameter), value);
-        if (Property* arr = vm.world->prop_of(self, "ScalarParameterValues");
-            arr && arr->pk == PropKind::Array) {
-            Property* inner = prop_inner(arr);
-            Struct* st = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
-            Property* p_name = st ? st->find_prop(names().make("ParameterName")) : nullptr;
-            Property* p_val = st ? st->find_prop(names().make("ParameterValue")) : nullptr;
-            if (st && p_name && p_name->pk == PropKind::Name && p_val && p_val->pk == PropKind::Float) {
-                const int stride = prop_element_stride(inner);
-                ScriptArray list{};
-                std::memcpy(&list, self->props + arr->offset, sizeof list);
-                bool updated = false;
-                for (int i = 0; list.data && i < list.num; ++i) {
-                    uint8_t* row = static_cast<uint8_t*>(list.data) + size_t(i) * stride;
-                    Name existing;
-                    std::memcpy(&existing, row + p_name->offset, sizeof existing);
-                    if (existing == parameter) {
-                        std::memcpy(row + p_val->offset, &value, sizeof value);
-                        updated = true;
-                        break;
-                    }
-                }
-                if (!updated) {
-                    const int idx = list.num;
-                    array_resize(list, idx + 1, stride);
-                    if (list.data && list.num == idx + 1) {
-                        std::memcpy(self->props + arr->offset, &list, sizeof list);
-                        uint8_t* row = static_cast<uint8_t*>(list.data) + size_t(idx) * stride;
-                        std::memset(row, 0, size_t(stride));
-                        std::memcpy(row + p_name->offset, &parameter, sizeof parameter);
-                        std::memcpy(row + p_val->offset, &value, sizeof value);
-                    }
-                }
-                return;
-            }
-        }
-    }
+    if (vm.me_state && self && self->package)
+        vm.me_state->material_params.set(self->path(), names().str(parameter), value);
+    if (store_parameter(vm, self, "ScalarParameterValues", parameter, &value, sizeof value)) return;
     log_once(vm, native,
              "the scene's materials are resolved once at load (material.cpp); runtime parameter "
              "overrides are not kept, so the scalar parameter is dropped");
@@ -3145,15 +3142,14 @@ void n_GetVectorParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r) {
 
 // UMaterialInstance::SetVectorParameterValue / SetTextureParameterValue
 // (SUB_825734D0 and siblings): the value lands in the instance's native
-// parameter set, which this build does not keep and nothing evaluates.
-void n_SetVectorParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r, const char* native) {
+// parameter set. The colour of the HUD fade is read back by me_screen_fade.
+void n_SetVectorParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native) {
     Name parameter = vm.get_name(f);
     uint8_t colour[16] = {0};
     vm.get_struct(f, colour, sizeof colour);
     vm.finish(f);
     (void)r;
-    (void)parameter;
-    (void)colour;
+    if (store_parameter(vm, self, "VectorParameterValues", parameter, colour, sizeof colour)) return;
     log_once(vm, native,
              "the scene's materials are resolved once at load (material.cpp); runtime parameter "
              "overrides are not kept, so the vector parameter is dropped");
@@ -6718,11 +6714,15 @@ void n_GetDestinationPosition(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_vec(r, based_position_world(w, self, "DestinationPosition"));
 }
 
+// The number of the latent action that runs, zero when none does. Zero on a
+// running one marks the MoveToward above, whose poll must not outlive an unload
+// (Vm::invalidate_unload_caches): scripts know it as 503.
 void n_InLatentExecution(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t action = vm.get_int(f);
     vm.finish(f);
     const auto* sf = vm.current_state_frame(self);
-    if (r) put_bool(r, sf && sf->latent && sf->latent_id == action);
+    const int32_t running = !sf || !sf->latent ? 0 : sf->latent_id ? sf->latent_id : 503;
+    if (r) put_bool(r, running == action);
 }
 
 // APawn::ReachedDestination: touching the goal, or inside the threshold the

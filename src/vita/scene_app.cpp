@@ -316,6 +316,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         return rc < 0 ? 0 : mem.size_cdram;
     };
     ArrivalBudget budget;
+    FrameRoom frame_room;
+    uint64_t stream_end = 0, joined_for = 0;
     struct StreamWork { unsigned frame, world, tick, stream, target, units; };
     std::vector<StreamWork> stream_work;
     struct Need { bool load = false, volume = false; uint64_t since = 0; LevelDemand demand; };
@@ -377,6 +379,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             log_line(log, "stream read failed: %s", why.c_str());
             return false;
         }
+        const auto updated = now_us();
         if (resident.generation() != before) {
             SceneData current;
             std::vector<unsigned> textures;
@@ -390,15 +393,20 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 return false;
             }
         }
+        const auto bound = now_us();
         if (from != zone && !session.commit_zone_swap(zone, plan, why)) {
             log_line(log, "stream validate failed: %s", why.c_str());
             return false;
         }
+        const auto committed = now_us();
         if (resident.generation() != before || from != zone) {
             log_materials(from);
             renderer.mark_publication(from, zone);
             log_line(log, "stream_publish frame=%u from=E%d to=E%d visible=%u wait_ms=%.3f",
                      frame, from, zone, unsigned(resident.visible().size()), (now_us()-start)/1000.);
+            log_line(log, "stream_publish_parts frame=%u update_ms=%.3f bind_ms=%.3f commit_ms=%.3f files_ms=%.3f",
+                     frame, (updated-start)/1000., (bound-updated)/1000., (committed-bound)/1000.,
+                     from != zone ? session.swap_timing().files_ms : 0.);
             stream_memory("published");
             const auto& pools = resident.pools();
             log_line(log, "stream_usage frame=%u heap=%u vertex=%u index=%u texture=%u light=%u lod=%u",
@@ -707,6 +715,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             } else {
                 if (options.me_sp01) {
                     if (perf::root_border) pmu().begin_tick(uint32_t(frames));
+                    if (auto& stream = options.me_sp01->story().streaming; streamed && !options.stream_fixed && stream->sliced())
+                        stream->set_tick_end(frame_room.end(tick, present_interval));
                     perf::RootTickScope scope(&phases);
                     if (!options.me_sp01->tick_pad(sample)) return 1;
                     if (perf::root_border) pmu().end_tick();
@@ -748,7 +758,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // any render-owned snapshot or read renderer stats until it joins.
             render_owner.wait();
             const auto joined = now_us();
-            join_us += joined - simulated;
+            joined_for = joined - simulated;
+            join_us += joined_for;
             // Time only the event logs that actually fire. Periodic
             // diagnostics are emitted after both lanes have drained.
             auto snapshot_log = [&](const char* format, auto... args) {
@@ -765,8 +776,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 const bool busy = !story.streaming->arrivals_idle();
                 if (work >= 1000 || busy)
                     stream_work.push_back({unsigned(frames+1), unsigned(story.scene.world.frame()),
-                                           unsigned(simulated-tick), work, budget.target_us, story.streaming->slice_units()});
-                if (!paused && story.streaming->sliced()) {
+                                           unsigned(simulated-tick), work, story.streaming->slice_time(), story.streaming->slice_units()});
+                stream_end = paused ? 0 : story.streaming->finished_at();
+                if (!paused && options.stream_fixed && story.streaming->sliced()) {
                     budget.sample(unsigned(simulated-tick), work);
                     story.streaming->set_slice_time(budget.target_us);
                 }
@@ -897,6 +909,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             hud->set_health_ratio(telemetry.health_ratio);
             hud->set_hit_flash(telemetry.hit_flash);
             hud->set_reaction_ratio(telemetry.reaction_active ? telemetry.reaction_ratio : 0.f);
+            hud->set_screen_fade(telemetry.fade);
+            renderer.set_screen_fade(telemetry.fade);
             hud->set_enemy_targeted(telemetry.enemy_targeted);
             bool log_audio = false;
             if (options.me_sp01 && !telemetry.active_checkpoint.empty() &&
@@ -1016,7 +1030,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         double drawn_ms = wall_ms;
 #ifdef ME_VITA
         if (hud) {
-            if (cost) cost->snapshot = uint32_t(now_us() - tick) - cost->tick - cost->join;
+            const auto staged = now_us();
+            if (cost) cost->snapshot = uint32_t(staged - tick) - cost->tick - cost->join;
+            // The wait for the renderer is not work of this thread.
+            if (stream_end) frame_room.sample(unsigned(staged - stream_end - joined_for));
+            stream_end = 0;
             render_owner.submit([cost, last_cost, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, &sp01_skin_rows, &copy_rows,

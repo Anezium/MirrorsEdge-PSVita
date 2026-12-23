@@ -16,6 +16,24 @@ struct ArrivalBudget {
     }
 };
 
+// The streaming tick ends the world tick, so it can see how much of the frame
+// is used. What still follows it on the game thread, the end of the tick and
+// the snapshot for the renderer, is taken from the frames before: the longest,
+// forgotten by an eighth per frame.
+struct FrameRoom {
+    static constexpr unsigned kRefreshUs = 16667, kSpareUs = 1500, kMostTailUs = 10000;
+    unsigned tail_us = 4000;
+
+    void sample(unsigned us) {
+        us = std::min(us, kMostTailUs);
+        tail_us = us >= tail_us ? us : tail_us - (tail_us - us + 7) / 8;
+    }
+    // `refreshes` of the display that one frame may last.
+    uint64_t end(uint64_t start, unsigned refreshes) const {
+        return start + std::max(1u, refreshes) * kRefreshUs - kSpareUs - tail_us;
+    }
+};
+
 // A volume or checkpoint is an observable demand, not proof of a stalled pawn.
 // Match only the first demand to the first visibility of this residency.
 struct LevelDemand {

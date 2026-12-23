@@ -2,11 +2,13 @@
 // on the lower-case spelling and keeps the first spelling seen for display.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "literal.h"
 #include "perf.h"
 
 namespace amr {
@@ -32,16 +34,31 @@ public:
         return id;
     }
     // Same, for the string literals that dominate the per-tick lookups (the
-    // engine's property and event names). The memo is keyed by the pointer and
-    // re-checks the text, so it is correct for any buffer a caller passes;
-    // a hit costs a pointer hash and one strcmp instead of lower-casing and
-    // hashing the string. Single-threaded runtime, like the table itself.
+    // engine's property and event names). A hit costs one comparison of the
+    // address. The memo behind it re-checks the text, so it is correct for
+    // any buffer a caller passes. Single-threaded runtime, like the table itself.
     uint32_t intern(const char* s) {
+        const uint32_t known = literal(s);
+        if (known != UINT32_MAX) return known;
         auto it = literal_memo_.find(s);
-        if (it != literal_memo_.end() && it->second.text == s) return it->second.index;
+        if (it != literal_memo_.end() && it->second.text == s) {
+            keep_literal(s, it->second.index);
+            return it->second.index;
+        }
         const uint32_t id = intern(std::string(s));
         literal_memo_[s] = Memo{id, s};
+        keep_literal(s, id);
         return id;
+    }
+    // The index of a literal seen before, else UINT32_MAX.
+    uint32_t literal(const char* s) const {
+        const Literal& slot = literals_[address_slot(s, nullptr, kLiteralBits)];
+        return slot.text == s ? slot.index : UINT32_MAX;
+    }
+    // For the off switch, once names have been made already.
+    void forget_literals() { literals_.fill(Literal{}); }
+    void keep_literal(const char* s, uint32_t index) {
+        if (is_literal(s)) literals_[address_slot(s, nullptr, kLiteralBits)] = {s, index};
     }
     Name make(const std::string& s, int32_t number = 0) {
         if (profile_ && perf::on) perf::bump(perf::kNameMake);
@@ -126,6 +143,12 @@ private:
         uint32_t index = 0;
         std::string text;
     };
+    struct Literal {
+        const char* text = nullptr;
+        uint32_t index = UINT32_MAX;
+    };
+    static constexpr unsigned kLiteralBits = 11;
+    std::array<Literal, size_t(1) << kLiteralBits> literals_{};
     bool profile_;
     std::vector<std::string> text_;
     std::unordered_map<std::string, uint32_t> map_;

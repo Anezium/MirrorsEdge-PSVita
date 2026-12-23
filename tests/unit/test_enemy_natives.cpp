@@ -906,11 +906,17 @@ TEST(enemy_controller_natives) {
         CHECK(base == nullptr);
     }
 
-    // ActorReachable: false (no navigation graph), logged once.
+    // ActorReachable: false without a goal, as on the PC. With one, this shared
+    // native has no navigation to ask and takes a live pair as reachable, logged
+    // once. Mirror's Edge registers its own (me_path.cpp).
+    Caller a0(r.lk);
+    a0.no_object().end_parms();
+    CHECK(call_native(vm, reachable, ctrl, a0, res));
+    CHECK(!result_bool(reachable, res));
     Caller a1(r.lk);
     arg.put(a1).end_parms();
     CHECK(call_native(vm, reachable, ctrl, a1, res, nullptr, arg.context()));
-    CHECK(!result_bool(reachable, res));
+    CHECK(result_bool(reachable, res));
     CHECK(log_has(vm, "Engine.Controller.ActorReachable"));
 
     // BeyondFogDistance: false (no fog).
@@ -926,21 +932,21 @@ TEST(enemy_controller_natives) {
     CHECK(*reinterpret_cast<Object**>(res) == nullptr);
     CHECK(log_has(vm, "Engine.Controller.FindPathToward"));
 
-    // InLatentExecution: only action 0 matches while a latent runs.
-    Caller i1(r.lk);
-    i1.int_const(0).end_parms();
-    CHECK(call_native(vm, latent, ctrl, i1, res));
-    CHECK(!result_bool(latent, res));
-    vm.state_of(ctrl).latent = [](float) { return true; };
-    Caller i2(r.lk);
-    i2.int_const(0).end_parms();
-    CHECK(call_native(vm, latent, ctrl, i2, res));
-    CHECK(result_bool(latent, res));
-    Caller i3(r.lk);
-    i3.int_const(7).end_parms();
-    CHECK(call_native(vm, latent, ctrl, i3, res));
-    CHECK(!result_bool(latent, res));
-    vm.state_of(ctrl).latent = nullptr;
+    // InLatentExecution compares the number of the running latent action, zero
+    // when none runs. The MoveToward above still runs: the PC numbers it 503.
+    const auto in_latent = [&](int32_t action) {
+        Caller c(r.lk);
+        c.int_const(action).end_parms();
+        CHECK(call_native(vm, latent, ctrl, c, res));
+        return result_bool(latent, res);
+    };
+    CHECK(vm.state_of(ctrl).latent != nullptr);
+    CHECK(in_latent(503));
+    CHECK(!in_latent(501));
+    CHECK(!in_latent(0));
+    vm.state_of(ctrl).clear_latent();
+    CHECK(in_latent(0));
+    CHECK(!in_latent(503));
 }
 
 // --- Pawn.ReachedDestination / SetPushesRigidBodies ----------------------------

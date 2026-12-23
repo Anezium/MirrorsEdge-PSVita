@@ -1615,7 +1615,8 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
             CHECK(-velocity().x > 440.f);
             CHECK(std::fabs(lateral(velocity())) < 1.f);
         }
-        if (!current()) unpossessed = true;
+        // The new pawn already moves in the frame of the reload: let go of the stick before.
+        if (!current()) unpossessed = true, pad.ly = 128;
         else if (current() != first) break;
     }
     CHECK(unpossessed && current() && current() != first && w.is_live(current()));
@@ -1630,6 +1631,7 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
         if ((side != 1 || tuck) && !session.reload_last_checkpoint())
             throw std::runtime_error("SP01 checkpoint reload failed");
         settle();
+        pad.ly = 0;
         // Drain exactly one output period per gameplay tick. Check mixer
         // voice starts, not just cue requests (a missing wave can be silent).
         audio->clear_trace();

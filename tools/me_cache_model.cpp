@@ -39,39 +39,44 @@ struct Level {
         return found;
     }
 };
+// The open phase that started last, as in RootTick::own. The last slot is outside them all.
+constexpr int kSlots = amr::perf::RootCount + 1;
+const char* const kNames[kSlots] = {"world", "script", "audio", "anim", "collision", "kismet", "particle", "ui",
+                                    "fight", "streaming", "pawn", "move", "special", "sight", "focus", "aim",
+                                    "state", "player", "manager", "pose", "outside"};
 struct Site {
     uint64_t pc = 0;
-    // [collision][accesses, L1 misses, L2 misses]
-    std::array<std::array<uint32_t, 3>, 2> count{};
+    // [phase][accesses, L1 misses, L2 misses, lines that the phase had not touched in this tick]
+    std::array<std::array<uint32_t, 4>, kSlots> count{};
 };
 struct Model {
     Level l1, l2;
     std::vector<Site> sites = std::vector<Site>(1u << 18);
-    std::vector<uint32_t> seen = std::vector<uint32_t>(1u << 20);  // distinct lines of one tick, by hash
+    std::vector<uint32_t> seen[kSlots];  // the tick that touched a line last, by hash
     uint32_t tick = 0;
-    uint64_t distinct[2]{};
+    uint64_t distinct[kSlots]{};
+    int open[32], depth = 0;
 };
 Model* model = nullptr;
 thread_local bool active = false;
 
 void touch(uintptr_t address, unsigned size, uint64_t pc) {
     Model& m = *model;
-    const bool collision = amr::perf::root_tick && (amr::perf::root_tick->active & (1u << amr::perf::RootCollision));
+    const int slot = m.depth ? m.open[m.depth - 1] : kSlots - 1;
     Site* site = &m.sites[(pc * 0x9e3779b97f4a7c15ull) >> 46];
     while (site->pc != pc) {
         if (!site->pc) { site->pc = pc; break; }
         if (++site == m.sites.data() + m.sites.size()) site = m.sites.data();
     }
-    auto& count = site->count[collision];
+    auto& count = site->count[size_t(slot)];
+    auto& seen = m.seen[slot];
     for (uint64_t line = address >> 5; line <= (address + size - 1) >> 5; ++line) {
         ++count[0];
+        auto& mark = seen[(line * 0x9e3779b97f4a7c15ull) >> 44];
+        if (mark != m.tick) { mark = m.tick; ++m.distinct[slot]; ++count[3]; }
         if (m.l1.hit(line)) continue;
         ++count[1];
         if (!m.l2.hit(line)) ++count[2];
-        // A line that is still in L1 was counted when it came in.
-        auto& mark = m.seen[(line * 0x9e3779b97f4a7c15ull) >> 44];
-        const uint32_t now = m.tick * 2 + collision;
-        if (mark != now) { mark = now; ++m.distinct[collision]; }
     }
 }
 }
@@ -90,24 +95,33 @@ bool built() { return true; }
 void begin() {
     if (!model) {
         model = new Model;
+        for (auto& seen : model->seen) seen.resize(1u << 20);
         const char* kb = std::getenv("ME_CACHE_L2_KB");
         model->l1.shape(32 * 1024, 4);
         model->l2.shape((kb ? unsigned(std::atoi(kb)) : 2048u) * 1024, 8);
     }
     ++model->tick;
+    model->depth = 0;
+    amr::perf::root_border = [](int phase, bool enter) {
+        if (enter) model->open[model->depth++] = phase;
+        else --model->depth;
+    };
     active = true;
 }
-void end() { active = false; }
+void end() {
+    active = false;
+    amr::perf::root_border = nullptr;
+}
 void save(const std::string& path, int ticks) {
     if (!model) return;
     std::unique_ptr<FILE, decltype(&std::fclose)> out(std::fopen(path.c_str(), "w"), std::fclose);
     if (!out) throw std::runtime_error("cannot open " + path);
-    std::fprintf(out.get(), "slide\t%lx\t%d\t%llu\t%llu\n", static_cast<unsigned long>(_dyld_get_image_vmaddr_slide(0)), ticks,
-                 static_cast<unsigned long long>(model->distinct[0]), static_cast<unsigned long long>(model->distinct[1]));
+    std::fprintf(out.get(), "slide\t%lx\t%d\n", static_cast<unsigned long>(_dyld_get_image_vmaddr_slide(0)), ticks);
     for (const auto& s : model->sites)
-        if (s.pc)
-            std::fprintf(out.get(), "%llx\t%u\t%u\t%u\t%u\t%u\t%u\n", static_cast<unsigned long long>(s.pc), s.count[0][0],
-                         s.count[0][1], s.count[0][2], s.count[1][0], s.count[1][1], s.count[1][2]);
+        for (int i = 0; s.pc && i < kSlots; ++i)
+            if (const auto& c = s.count[size_t(i)]; c[0])
+                std::fprintf(out.get(), "%llx\t%s\t%u\t%u\t%u\t%u\n", static_cast<unsigned long long>(s.pc), kNames[i],
+                             c[0], c[1], c[2], c[3]);
 }
 }
 #endif

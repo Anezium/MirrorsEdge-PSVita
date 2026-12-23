@@ -99,7 +99,7 @@ TEST(me_campaign_aitemplate_cross_package_arrival_and_shadowing) {
     // Startup TdGame holds AITemplate CDOs pointing by string path at meshes
     // and non-AS_AI AnimSets that arrive later in streamed sublevels, including
     // overlapping sublevels carrying duplicate forced exports at the same path.
-    amrtest::Pkg engine, tdgame, arr1, arr2;
+    amrtest::Pkg engine, tdgame, arr1, arr2, arr3;
     const auto object = engine.imp("Core", "Class", "Object");
     const auto refs = engine.add_prop(0, "Ref", engine.objp);
     const auto ints = engine.add_prop(0, "Offset", engine.intp);
@@ -205,14 +205,17 @@ TEST(me_campaign_aitemplate_cross_package_arrival_and_shadowing) {
     };
     int32_t m1, h1, s1, f1, g1, p1;
     int32_t m2, h2, s2, f2, g2, p2;
+    int32_t m3, h3, s3, f3, g3, p3;
     build_arrival(arr1, 11.f, true, m1, h1, s1, f1, g1, p1);
     build_arrival(arr2, 22.f, false, m2, h2, s2, f2, g2, p2);
+    build_arrival(arr3, 33.f, true, m3, h3, s3, f3, g3, p3);
 
     Linker lk;
     lk.add_package(Package::load("Engine", engine.b.build(), nullptr));
     lk.add_package(Package::load("TdGame", tdgame.b.build(), nullptr));
     lk.add_package(Package::load("Arrival1", arr1.b.build(), nullptr));
     lk.add_package(Package::load("Arrival2", arr2.b.build(), nullptr));
+    lk.add_package(Package::load("Arrival3", arr3.b.build(), nullptr));
     lk.link();
     InstanceStats stats;
     instantiate_all(lk, &stats);
@@ -245,15 +248,35 @@ TEST(me_campaign_aitemplate_cross_package_arrival_and_shadowing) {
     // Arrival2's forced copies are shadowed by Arrival1 in lk.find(), yet must
     // still be retained when Arrival2 is scanned so detaching Arrival1 is safe.
     CHECK_EQ(pkg2.retained_native_export_bytes(m2 - 1), 0u);
-    sp01::retain_story_animations(lk, {"Arrival2"}, &templates);
+    // Each step ends at the first look at the clock, and nothing is missing at the end.
+    sp01::StoryRetention work;
+    unsigned steps = 1;
+    while (!sp01::retain_story_animations(lk, {"Arrival2"}, templates, work, [] { return true; })) ++steps;
+    CHECK(steps >= 3);
     CHECK(pkg2.retained_native_export_bytes(m2 - 1) > 0);
     CHECK(pkg2.retained_native_export_bytes(h2 - 1) > 0);
     CHECK(pkg2.retained_native_export_bytes(s2 - 1) > 0);
     CHECK(pkg2.retained_native_export_bytes(f2 - 1) > 0);
 
+    // An animation can be asked for before its turn: it is there at once.
+    auto& pkg3 = *lk.packages()[4];
+    const auto kept = [&](int32_t index) { return pkg3.retained_native_export_bytes(size_t(index - 1)) > 0; };
+    std::string why;
+    sp01::StoryRetention early;
+    const auto step = [&] { return sp01::retain_story_animations(lk, {"Arrival3"}, templates, early, [] { return true; }); };
+    CHECK(!step());
+    CHECK(!kept(m3) && !kept(s3) && !kept(f3) && !kept(g3) && !kept(p3));
+    const auto* asked = animtree_cached_sequence(lk, lk.resolve(&pkg3, p3), why);
+    if (!asked) throw std::runtime_error(why);
+    CHECK_EQ(asked->tracks.at(0).pos.at(0).x, 36.f);
+    while (!step()) {}
+    CHECK(kept(m3) && kept(h3) && kept(s3) && kept(f3) && kept(g3));
+    pkg3.release_bytes();
+    CHECK(animtree_cached_sequence(lk, lk.resolve(&pkg3, p3), why) == asked);
+    CHECK(animtree_cached_sequence(lk, lk.resolve(&pkg3, f3), why));
+
     pkg1.release_bytes();
     pkg2.release_bytes();
-    std::string why;
     const auto* d1 = animtree_cached_sequence(lk, lk.resolve(&pkg1, s1), why);
     if (!d1) throw std::runtime_error(why);
     CHECK_EQ(d1->tracks.at(0).pos.at(0).x, 11.f);
@@ -458,7 +481,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Room, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode, int binding_steps = 0) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -544,6 +567,49 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         CHECK(stream.level_visible(first) && stream.level_loaded(first));
         CHECK_EQ(steps, binding_steps);
         CHECK_EQ(finishes, 1);
+        return;
+    }
+    if (mode == BatchCase::Room) {
+        // Time in the model moves with the work alone, so its clock says what a tick did.
+        auto model = std::make_shared<StreamModel>();
+        for (const char* step : {"read_names", "shells", "outers", "paths", "imports", "classes", "fields",
+                                 "layout", "gather"}) model->record_us[step] = 2;
+        model->record_us["instantiate"] = 57;
+        model->reader[first] = {};
+        stream.simulate(model);
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(8192);
+        stream.set_display_gate(gate);
+        stream.set_package_files({{first, (fs::path(plain) / (first + ".upk")).string()}});
+        CHECK(stream.prepare_after(resident, first));
+        int frame = 0;
+        // The rule before this one gave 1 ms to a tick that had none.
+        const bool fixed = std::getenv("ME_STREAM_FIXED") != nullptr;
+        auto tick = [&](unsigned room, bool held = false) {
+            const auto before = model->now_us;
+            if (fixed) stream.set_slice_time(std::max(room, 1000u));
+            else stream.set_tick_end(uint64_t(before) + room);
+            stream.tick(held ? frame : ++frame);
+            return model->now_us - before;
+        };
+        double spent = 0;
+        for (int i = 0; i < 200; ++i) spent += tick(0);
+        CHECK(stream.preparing());
+        CHECK_EQ(spent, 0.);
+        CHECK_EQ(tick(900), 0.);
+        const auto roomy = tick(3000);
+        CHECK(roomy > 2900 && roomy < 3100);
+        while (frame <= 1200) CHECK_EQ(tick(0), 0.);
+        const auto late = tick(0);
+        CHECK(late > 900 && late < 1100);
+        // A level that the game asked for goes on in every tick. A world that waits gives all it has.
+        CHECK(stream.request(first, true));
+        const auto asked = tick(0);
+        CHECK(asked > 900 && asked < 1100);
+        const auto held = tick(0, true);
+        CHECK(held > 10000 && held < 18200);
+        CHECK(stream.release_request(first));
+        tick(0);
         return;
     }
     if (mode == BatchCase::Ahead || mode == BatchCase::Held || mode == BatchCase::HeldCold) {
@@ -1668,6 +1734,7 @@ TEST(me_campaign_exchange_bad_image) { exchange(Exchange::BadImage, 60); }
 TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingCollision, 30); }
 TEST(me_campaign_slice_keeps_binding_private) { batch_case(BatchCase::Slice, 4); }
 TEST(me_campaign_slice_keeps_startup_eligible_after_long_bind) { batch_case(BatchCase::Slice, 12); }
+TEST(me_campaign_preparation_waits_for_a_tick_with_room) { batch_case(BatchCase::Room); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
 TEST(me_campaign_prepared_code_gets_its_final_slots) {
     batch_case(BatchCase::CodeCold);

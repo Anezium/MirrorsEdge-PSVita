@@ -12,6 +12,7 @@
 #include "me_hud.h"
 #include "me_nav_octree.h"
 #include "me_parkour.h"
+#include "me_fade.h"
 #include "me_material_params.h"
 #include "me_runner_vision.h"
 #include "player.h"
@@ -33,6 +34,7 @@ bool me_loading_level(World& world);
 // The native Tick of TdUIScene_LoadIndicator (GOG 0x0129f3c0). It alone gives
 // the controls back after TdHUD.NotifyDiskAccess(true, 10).
 void me_tick_load_indicator(World& world);
+void me_set_control_strength(World& w, Object* control, float strength, float blend);
 void me_walk_off_ledge(World& w, Object* pawn);
 float me_move_speed_scale(World& w, Object* pawn, Object* move);
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 velocity, Vec3 acceleration,
@@ -73,6 +75,7 @@ struct MeHudLiveTelemetry {
     bool reaction_active = false;
     bool enemy_targeted = false;
     int32_t weapon_ammo = -1;
+    MeScreenFade fade;
     std::string active_objective_id;
     std::string active_checkpoint;
 };

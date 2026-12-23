@@ -165,6 +165,7 @@ Collector default_collector() {
     return g_collector;
 }
 }  // namespace
+bool unload_slow = std::getenv("ME_UNLOAD_SLOW") != nullptr;
 void set_default_collector(Collector mode) { g_collector = mode; }
 
 Linker* Linker::tracker_ = nullptr;
@@ -226,6 +227,8 @@ uint32_t path_hash(std::string_view s) {
 }
 
 }  // namespace
+
+bool paths_at_once = std::getenv("ME_PATHS_AT_ONCE") != nullptr;
 
 PathIndex::~PathIndex() {
     for (Entry& e : entries_) if (e.count > 1) delete[] e.more;
@@ -305,17 +308,80 @@ bool PathIndex::adopt_path(const PathIndex& source, Object* object, std::string&
     if (entry.count != 1 || entry.first != object) return false;
     scratch.assign(source.text(entry));
     object->lifetime &= ~kPathEntry;
+    ++revision_;
     add_hashed(scratch, entry.hash, object);
     return true;
 }
 
+bool PathIndex::single(const Object* object) const {
+    const auto ref = object->lifetime & kPathEntry;
+    return ref && !(object->lifetime & kManyPaths) && ref <= entries_.size() &&
+           entries_[ref - 1].count == 1 && entries_[ref - 1].first == object;
+}
+
+void PathIndex::absorb(PathIndex& source) {
+    settle();
+    ++revision_;
+    arriving_ = std::make_unique<PathIndex>();
+    auto& a = *arriving_;
+    a.entries_.swap(source.entries_);
+    a.chunks_.swap(source.chunks_);
+    a.empty_chunks_.swap(source.empty_chunks_);
+    a.slots_.swap(source.slots_);
+    std::swap(a.free_entry_, source.free_entry_);
+    std::swap(a.free_entries_, source.free_entries_);
+    std::swap(a.gone_, source.gone_);
+    std::swap(a.tail_, source.tail_);
+    arrived_ = 0;
+    for (const Entry& e : a.entries_) {
+        if (!e.count) continue;
+        if (e.count > 1) throw std::logic_error("absorbed path of two objects");
+        e.first->lifetime &= ~(kPathEntry | kManyPaths);
+    }
+}
+
+void PathIndex::settle_entry(size_t entry) {
+    Entry& e = arriving_->entries_[entry];
+    Object* object = e.first;
+    e.count = 0;
+    e.next_free = 0;
+    ++arriving_->free_entries_;
+    scratch_.assign(arriving_->text(e));
+    add_hashed(scratch_, e.hash, object);
+}
+
+bool PathIndex::settle(size_t paths) {
+    if (!arriving_) return true;
+    for (auto& i = arrived_; i < arriving_->entries_.size(); ++i) {
+        if (!arriving_->entries_[i].count) continue;
+        if (!paths--) return false;
+        settle_entry(i);
+    }
+    arriving_.reset();
+    return true;
+}
+
+void PathIndex::settle_path(const std::string& path, uint32_t hash) {
+    if (!arriving_ || arriving_->slots_.empty()) return;
+    const uint32_t v = arriving_->slots_[arriving_->find_slot(path, hash)];
+    if (taken(v) && arriving_->entries_[v - 1].count) settle_entry(v - 1);
+}
+
 void PathIndex::add(const std::string& path, Object* object) {
-    add_hashed(path, path_hash(path), object);
+    const uint32_t hash = path_hash(path);
+    settle_path(path, hash);
+    ++revision_;
+    add_hashed(path, hash, object);
 }
 
 void PathIndex::add_hashed(const std::string& path, uint32_t hash, Object* object) {
     if (slots_.empty()) rehash(1);
     size_t slot = find_slot(path, hash);
+    if (taken(slots_[slot])) {
+        forget_left(slots_[slot] - 1);
+        // The entry can be gone now.
+        slot = find_slot(path, hash);
+    }
     if (taken(slots_[slot])) {
         Entry& e = entries_[slots_[slot] - 1];
         Object** more = new Object*[e.count + 1];
@@ -353,17 +419,36 @@ void PathIndex::restore(const std::string& path, Object* object, Object* before)
     add(path, object);
     auto& e = entries_[slots_[find_slot(path, path_hash(path))] - 1];
     if (!before || e.count < 2) return;
+    ++revision_;
     auto* last = e.more + e.count - 1;
     std::rotate(std::find(e.more, last, before), last, last + 1);
 }
 
 Object* const* PathIndex::lookup(const std::string& path, size_t* count) const {
+    const uint32_t hash = path_hash(path);
+    if (arriving_) const_cast<PathIndex*>(this)->settle_path(path, hash);
     if (slots_.empty()) return nullptr;
-    const uint32_t index = slots_[find_slot(path, path_hash(path))];
+    const uint32_t index = slots_[find_slot(path, hash)];
     if (!taken(index)) return nullptr;
     const Entry* e = &entries_[index - 1];
+    if (e->count == 1) {
+        if (e->first->lifetime & kLeft) return nullptr;
+    } else if (std::any_of(e->more, e->more + e->count, [](const Object* o) { return (o->lifetime & kLeft) != 0; })) {
+        // Only what is already unreachable goes.
+        const_cast<PathIndex*>(this)->forget_left(index - 1);
+        if (!e->count) return nullptr;
+    }
     if (count) *count = e->count;
     return e->count == 1 ? &e->first : e->more;
+}
+
+void PathIndex::forget_left(size_t entry) {
+    const Entry& e = entries_[entry];
+    Object* const* list = e.count == 1 ? &e.first : e.more;
+    std::vector<Object*> left;
+    std::copy_if(list, list + e.count, std::back_inserter(left),
+                 [](const Object* o) { return (o->lifetime & kLeft) != 0; });
+    if (!left.empty()) remove(left.data(), left.size());
 }
 
 // Forget a key whose candidates are gone. Its slot may only become empty when
@@ -401,6 +486,7 @@ void PathIndex::drop(size_t entry) {
 }
 
 void PathIndex::remove(Object* const* objects, size_t count) {
+    ++revision_;
     ObjectSet many;
     for (size_t i = 0; i < count; ++i) {
         Object* o = objects[i];
@@ -440,6 +526,12 @@ PathIndex::Memory PathIndex::memory() const {
     m.slots = slots_.capacity() * sizeof(uint32_t);
     for (const Entry& e : entries_)
         if (e.count > 1) m.duplicates += uint64_t(e.count) * sizeof(Object*);
+    if (arriving_) {
+        const Memory a = arriving_->memory();
+        m.text += a.text;
+        m.entries += a.entries;
+        m.slots += a.slots;
+    }
     return m;
 }
 
@@ -687,6 +779,24 @@ Object* Linker::find(const std::string& path, const char* class_name) const {
 Class* Linker::find_class(const std::string& path) const {
     Object* o = find(path, "Class");
     return o && o->kind == ObjKind::Class ? static_cast<Class*>(o) : nullptr;
+}
+
+Class* Linker::find_class(const char* path) const {
+    if (!is_literal(path)) return find_class(std::string(path));
+    const uint32_t revision = by_path_.revision();
+    Class* cls = nullptr;
+    // The path of a class that left stays in the index until its memory goes.
+    if (named_classes_.find(path, revision, &cls) && !(cls && (cls->lifetime & kLeft))) {
+#ifndef __vita__
+        static const bool check = std::getenv("ME_CHECK_NAMES") != nullptr;
+        if (check && cls != find_class(std::string(path)))
+            throw std::logic_error(std::string("stale class: ") + path);
+#endif
+        return cls;
+    }
+    cls = find_class(std::string(path));
+    named_classes_.keep(path, revision, cls);
+    return cls;
 }
 
 Object* Linker::find_import(const Package& source, const ImportEntry& im,
@@ -1144,6 +1254,11 @@ void Linker::link_inner_props() {
     }
 }
 
+// The fields World::field_stored() answers for. All are scalars of a class.
+static bool watched_field(const std::string& name) {
+    return name == "LifeSpan" || name == "bStatic" || name == "bTickIsDisabled";
+}
+
 bool Linker::link_struct(Struct* s, int depth) {
     if (s->linked) return true;
     if (depth > 64) { error(s->path() + ": layout recursion"); return false; }
@@ -1175,6 +1290,7 @@ bool Linker::link_struct(Struct* s, int depth) {
             align = std::max(align, ea);
         }
         pr->header = HeaderProperty::None;
+        pr->watched = s->kind == ObjKind::Class && watched_field(names().str(pr->name));
         const bool pc_object = pr->pk == PropKind::Object && pr->package && pr->package->summary().is_me();
         if ((pr->pk == PropKind::Class || pr->pk == PropKind::Name || pc_object) &&
             pr->outer && pr->outer->path() == "Core.Object") {
@@ -1504,6 +1620,8 @@ MemoryReport Linker::memory_report() const {
 
 size_t PathIndex::remove(const ObjectSet& removed) {
     if (removed.empty()) return 0;
+    settle();
+    ++revision_;
     size_t found = 0;
     const ObjectSet& dead = removed;
     for (size_t i = 0; i < entries_.size(); ++i) {
@@ -1707,7 +1825,8 @@ std::shared_ptr<const Linker::MetadataWalk> Linker::walk_near(const std::vector<
     walk->state.resize(objects_.size());
     walk->packages.resize(packages_.size());
     const Playing plays(*this);
-    ReferenceCleaner layouts;
+    ReferenceCleaner own;
+    ReferenceCleaner& layouts = unload_slow ? own : holder_layouts_;
     std::vector<Object*> work;
     const Object* from = nullptr;
     const auto home = [](const Object* o) {
@@ -1884,6 +2003,7 @@ bool Linker::field_split(size_t index, FieldDetach& split, std::unordered_set<Pa
     ArrivalZone zone(ArrivalPhase::Detach);
     const auto& package = *packages_[index];
     const auto& exports = links_[index].exports;
+    if (!unload_slow) split.removable.reserve(exports.size());
     for (auto* o : exports)
         if (o) (walk->requires(o) ? split.pinned : split.removable).insert(o);
 
@@ -2120,6 +2240,7 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         link.detached = true;
         ArrivalZone gc(ArrivalPhase::GC);
         const std::vector<Object*> pinned(split.pinned.begin(), split.pinned.end());
+        by_path_.settle();
         by_path_.remove(pinned.data(), pinned.size());
         clear_departed({name}, removed, pkg);
         if (purge) purge_departed();
@@ -2484,8 +2605,10 @@ bool Linker::clear_scripts(Struct* s) {
         each_object_constant(s, [&](size_t at) {
             const Object* target = object(mem_u32(s->script.data() + at));
             if (!target) return;
-            if (target->lifetime & kLeft) std::memset(s->script.data() + at, 0, script_ptr_size(s));
-            else holds |= can_outlive(s, target);
+            if (target->lifetime & kLeft) {
+                std::memset(s->script.data() + at, 0, script_ptr_size(s));
+                s->decoded.outdate();
+            } else holds |= can_outlive(s, target);
         });
     if (s->kind == ObjKind::ScriptStruct)
         if (auto& defaults = static_cast<ScriptStruct*>(s)->defaults; !defaults.empty())
@@ -2556,6 +2679,7 @@ size_t Linker::sweep_references(const ObjectSet& removed,
                 const auto id = mem_u32(code.data() + at);
                 if (id >= dead_ids.size() || !dead_ids[id]) return;
                 std::memset(s->script.data() + at, 0, script_ptr_size(s));
+                s->decoded.outdate();
                 count(o, "script constant", 1);
             });
             break;
@@ -2610,6 +2734,7 @@ size_t Linker::audit_holders(const Vm& vm) {
 void Linker::clear_departed(const std::vector<std::string>& names, const ObjectSet& removed,
                             Package* retain) {
     last_outer_ = last_child_ = nullptr;
+    by_path_.settle();  // what leaves must be in the index
     std::vector<size_t> at(names.size(), SIZE_MAX);
     for (size_t n = 0; n < names.size(); ++n)
         for (size_t i = 0; i < packages_.size() && at[n] == SIZE_MAX; ++i)
@@ -2639,7 +2764,15 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
         if (retain)
             for (Object* o : links_[retain->link_slot_].exports)
                 if (o && !(o->lifetime & kLeft)) clear_left(o);
-        for (const auto& group : dead) by_path_.remove(group.data(), group.size());
+        // Nobody finds an object that left. Its path goes with its memory,
+        // unless a search over the whole index would then follow for each.
+        const bool later = defer_reclaim_ && !unload_slow && collector_ != Collector::Check;
+        std::vector<Object*> now;
+        for (const auto& group : dead) {
+            if (!later) by_path_.remove(group.data(), group.size());
+            else for (Object* o : group) if (o->lifetime & kManyPaths) now.push_back(o);
+        }
+        by_path_.remove(now.data(), now.size());
     } else {
         for (auto& group : dead) group.clear();
         by_path_.remove(removed);
@@ -2677,6 +2810,7 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
         sort_slots(ids);
         for (auto id : ids) objects_[id] = nullptr;
         departed_ids_.insert(departed_ids_.end(), ids.begin(), ids.end());
+        note_freed(ids);
         departed_.insert(departed_.end(), dead[n].begin(), dead[n].end());
     }
 
@@ -2727,6 +2861,16 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
     }
 }
 
+void Linker::note_freed(const std::vector<uint32_t>& slots) {
+    auto& log = freed_slots_;
+    // A reader that waits for that long looks at every slot instead.
+    if (log.slots.size() + slots.size() > objects_.size()) {
+        log.first = log.end();
+        log.slots.clear();
+    }
+    log.slots.insert(log.slots.end(), slots.begin(), slots.end());
+}
+
 void Linker::purge_departed() {
     free_object_ids_.insert(free_object_ids_.end(), departed_ids_.begin(), departed_ids_.end());
     departed_ids_.clear();
@@ -2745,6 +2889,7 @@ bool Linker::reclaim(uint64_t budget_us) {
     for (size_t n = 1; !departed_.empty(); ++n) {
         Object* o = departed_.back();
         departed_.pop_back();
+        if (o->lifetime & kPathEntry) by_path_.remove(&o, 1);
         if (o->props) {
             // Resolve owning fields once per class. The buffer is freed at
             // once, so scalar fields need neither a visit nor zero filling.

@@ -35,6 +35,8 @@ struct ParticleLifeConfig {
     bool visual = false;
 };
 
+extern bool begin_slow;  // trial switch: read the templates and the class fields while the actors start
+
 class ParticleLife {
 public:
     ParticleLife(World& world, Vm& vm, ParticleLifeConfig config = {});
@@ -71,6 +73,9 @@ public:
                     float start, float from, float to);
     void detached(Object* component);
     void begin_actor(Object* actor);
+    // Decode the template of a placed component before its actor starts. Nothing
+    // else happens: no record, no random number, no script.
+    void prepare(Object* component);
     void actor_destroyed(Object* actor);
     void remove(const ObjectSet& removed);
     // The component tick phase (TG_DuringAsyncWork): every attached component
@@ -93,6 +98,7 @@ public:
     std::shared_ptr<const particles::Program> program(Object* system);
 
     // Test hooks.
+    uint64_t late_templates() const { return late_templates_; }  // decoded while an actor started
     void set_program(const Object* system, particles::Program program);
     size_t live_particles(const Object* component) const;
     uint32_t generation(const Object* component) const;
@@ -145,6 +151,7 @@ private:
     void ensure_tick_order();
     enum class TickRole { Component, Owner, Mesh };
     void refresh_bindings() const;
+    const std::vector<int32_t>& component_fields(const Class* cls);
     const TickProperties& tick_properties(const Object* object, TickRole role);
     void event(const Record* r, const char* what, const std::string& detail = {});
 
@@ -161,7 +168,7 @@ private:
     float visual_world_dilation_ = 1;
     uint64_t activations_ = 0;
     uint32_t pool_created_ = 0;
-    uint64_t events_ = 0;
+    uint64_t events_ = 0, late_templates_ = 0;
     std::FILE* trace_ = nullptr;
     struct TickCache;
     std::unique_ptr<TickCache> tick_cache_;

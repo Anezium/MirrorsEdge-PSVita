@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 
 #include "movement.h"
 #include "player.h"
@@ -180,13 +181,11 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
 // ---------------------------------------------------------------------------
 // Property helpers
 // ---------------------------------------------------------------------------
-void World::refresh_property_cache() {
-    const auto generation = linker_generation();
-    const auto revision = lk_.binding_revision();
-    if (prop_generation_ == generation && prop_revision_ == revision) return;
-    prop_generation_ = generation;
-    prop_revision_ = revision;
+void World::clear_property_cache() {
+    prop_generation_ = linker_generation();
+    prop_revision_ = lk_.binding_revision();
     props_.clear();
+    std::fill(fields_.begin(), fields_.end(), FieldSlot{});
     for (auto& set : prop_of_cache_)
         for (auto& entry : set.ways)
             for (auto& binding : entry.classes) binding = {};
@@ -194,20 +193,111 @@ void World::refresh_property_cache() {
 
 Property* World::prop(const char* name) {
     refresh_property_cache();
+    FieldSlot& slot = field_slot(actor_class_, name);
+    if (slot.name == name && slot.cls == actor_class_) return slot.prop;
     auto it = props_.find(name);
-    if (it != props_.end() && it->second.text == name) return it->second.prop;
-    Property* p = actor_class_ ? actor_class_->find_prop(names().make(name)) : nullptr;
-    props_[name] = PropMemo{name, p};
-    return p;
+    if (it == props_.end() || it->second.text != name) {
+        Property* p = actor_class_ ? actor_class_->find_prop(names().make(name)) : nullptr;
+        it = props_.insert_or_assign(name, PropMemo{name, p}).first;
+    }
+    if (is_literal(name)) {
+        slot = FieldSlot{};
+        slot.name = name;
+        slot.cls = actor_class_;
+        slot.prop = it->second.prop;
+    }
+    return it->second.prop;
+}
+
+#ifndef __vita__
+// ME_CHECK_NAMES=1: no typed access takes the short way, and each one compares its slot with the
+// Property.
+static const bool check_slots = std::getenv("ME_CHECK_NAMES") != nullptr;
+#else
+static constexpr bool check_slots = false;
+#endif
+constexpr unsigned kSlotChecked = 32;  // added to the kind of a slot by the check
+static unsigned slot_kind(const Property* p) {  // a component is read as an object
+    return unsigned(p->pk == PropKind::Component ? PropKind::Object : p->pk);
+}
+
+// An object with a buffer has a class whose layout is final. Without one the offset may still
+// change, and the slot leaves the Property to answer.
+void World::fill_slot(FieldSlot& slot, const Object* o, const char* name, Property* p) {
+    slot = FieldSlot{};
+    slot.name = name;
+    slot.cls = o->cls;
+    slot.prop = p;
+    if (!p || !o->props || uint32_t(p->offset) >= 1u << 20) return;
+    unsigned bit = 0;
+    if (p->pk == PropKind::Bool) {
+        while (bit < 32 && p->bool_mask != 1u << bit) ++bit;
+        if (bit == 32) return;
+    }
+    slot.offset = uint32_t(p->offset);
+    slot.bit = bit;
+    slot.watched = p->watched;
+    slot.kind = slot_kind(p) | (check_slots ? kSlotChecked : 0);
+}
+
+// The slot of a literal already seen on this class with this kind, for an object with a buffer.
+inline const World::FieldSlot* World::known_field(const Object* o, const char* name, PropKind kind) {
+    if (!o || !o->cls || !o->props || property_cache_stale()) return nullptr;
+    const FieldSlot& slot = field_slot(o->cls, name);
+    if (slot.name != name || slot.cls != o->cls || slot.kind != unsigned(kind)) return nullptr;
+    if (perf::on) perf::bump(perf::kPropOf);
+    return &slot;
+}
+
+// The short way stays free of calls: everything else is behind one call at the end.
+template<class T>
+inline T World::read_field(Object* o, const char* name, PropKind kind) {
+    if (const FieldSlot* slot = known_field(o, name, kind)) {
+        T value;
+        std::memcpy(&value, o->props + slot->offset, sizeof value);
+        return value;
+    }
+    return read_slow<T>(o, name, kind);
+}
+template<class T>
+[[gnu::noinline]] T World::read_slow(Object* o, const char* name, PropKind kind) {
+    T value{};
+    if (const uint8_t* a = field(o, name, kind)) std::memcpy(&value, a, sizeof value);
+    return value;
+}
+template<class T>
+inline void World::write_field(Object* o, const char* name, PropKind kind, const T& value) {
+    if (const FieldSlot* slot = known_field(o, name, kind)) {
+        std::memcpy(o->props + slot->offset, &value, sizeof value);
+        if (slot->watched) field_stored(o, slot->prop);
+    } else if (uint8_t* a = field(o, name, kind)) {
+        std::memcpy(a, &value, sizeof value);
+        stored(o, prop_of(o, name));
+    }
 }
 
 uint8_t* World::field(Object* o, const char* name, PropKind kind) {
     Property* p = prop_of(o, name);
     if (!o || !o->props || !p) return nullptr;
+    if (check_slots) check_slot(o, name, p);
     // UComponentProperty stores an object reference too. In particular,
     // a CollisionComponent swap must reach set_object's invalidation.
     if (p->pk != kind && !(kind == PropKind::Object && p->pk == PropKind::Component)) return nullptr;
     return o->props + p->offset;
+}
+
+void World::check_slot(const Object* o, const char* name, const Property* found) {
+    const FieldSlot& slot = field_slot(o->cls, name);
+    if (slot.name != name || slot.cls != o->cls || !slot.kind) return;
+    const Property* p = o->cls->find_prop(names().make(name));
+    static struct Audit {
+        unsigned long long hits = 0;
+        ~Audit() { std::fprintf(stderr, "ME_CHECK_NAMES field slots=%llu differences=0\n", hits); }
+    } audit;
+    ++audit.hits;
+    if (p != found || p != slot.prop || (slot_kind(p) | kSlotChecked) != slot.kind ||
+        uint32_t(p->offset) != slot.offset || (p->pk == PropKind::Bool && p->bool_mask != 1u << slot.bit))
+        throw std::logic_error(std::string("stale field slot: ") + name);
 }
 
 // Engine.Actor's layout is shared by every actor, but properties declared by a
@@ -218,6 +308,14 @@ Property* World::prop_of(Object* o, const char* name) {
     if (perf::on) perf::bump(perf::kPropOf);
     if (!o || !o->cls) return nullptr;
     refresh_property_cache();
+    FieldSlot& slot = field_slot(o->cls, name);
+    if (slot.name == name && slot.cls == o->cls && (slot.kind || !slot.prop)) return slot.prop;
+    Property* p = lookup_prop_of(o->cls, name);
+    if (is_literal(name)) fill_slot(slot, o, name, p);
+    return p;
+}
+
+Property* World::lookup_prop_of(const Class* cls, const char* name) {
     const uint32_t key = uint32_t(reinterpret_cast<uintptr_t>(name));
     auto& set = prop_of_cache_[(key * 2654435761u) >> 23];
     const unsigned way = set.ways[0].name == name ? 0 : set.ways[1].name == name ? 1 : set.victim;
@@ -231,23 +329,30 @@ Property* World::prop_of(Object* o, const char* name) {
         e.next = 0;
     }
     for (const auto& binding : e.classes)
-        if (binding.cls == o->cls) return binding.prop;
-    Property* p = o->cls->find_prop(e.interned);
-    e.classes[e.next++ & 3] = {o->cls, p};
+        if (binding.cls == cls) return binding.prop;
+    Property* p = cls->find_prop(e.interned);
+    e.classes[e.next++ & 3] = {cls, p};
     return p;
 }
 
 bool World::get_bool(Object* o, const char* n) {
-    Property* p = prop_of(o, n);
-    if (!o || !o->props || !p || p->pk != PropKind::Bool) return false;
-    return bool_get(p, o->props + p->offset);
+    if (const FieldSlot* slot = known_field(o, n, PropKind::Bool)) {
+        uint32_t word;
+        std::memcpy(&word, o->props + slot->offset, 4);
+        return (word >> slot->bit) & 1;
+    }
+    return slow_bool(o, n);
+}
+[[gnu::noinline]] bool World::slow_bool(Object* o, const char* n) {
+    const uint8_t* a = field(o, n, PropKind::Bool);
+    return a && bool_get(prop_of(o, n), a);
 }
 void World::set_bool(Object* o, const char* n, bool v) {
     Property* p = prop_of(o, n);
     if (!o || !o->props || !p || p->pk != PropKind::Bool) return;
     if (bool_get(p, o->props + p->offset) == v) return;
     bool_set(p, o->props + p->offset, v);
-    note_bool_store(p);
+    stored(o, p);
     // The touch and motion snapshots share these eligibility flags.
     static const uint32_t collide = names().make("CollideActors").index;
     static const uint32_t bcollide = names().make("bCollideActors").index;
@@ -256,24 +361,19 @@ void World::set_bool(Object* o, const char* n, bool v) {
         actor_collision_note_write();
 }
 uint8_t World::get_byte(Object* o, const char* n) {
-    uint8_t* a = field(o, n, PropKind::Byte);
-    return a ? *a : 0;
+    return read_field<uint8_t>(o, n, PropKind::Byte);
 }
 void World::set_byte(Object* o, const char* n, uint8_t v) {
-    if (uint8_t* a = field(o, n, PropKind::Byte)) *a = v;
+    write_field(o, n, PropKind::Byte, v);
 }
 float World::get_float(Object* o, const char* n) {
-    float v = 0;
-    if (uint8_t* a = field(o, n, PropKind::Float)) std::memcpy(&v, a, 4);
-    return v;
+    return read_field<float>(o, n, PropKind::Float);
 }
 void World::set_float(Object* o, const char* n, float v) {
-    if (uint8_t* a = field(o, n, PropKind::Float)) std::memcpy(a, &v, 4);
+    write_field(o, n, PropKind::Float, v);
 }
 Object* World::get_object(Object* o, const char* n) {
-    Object* v = nullptr;
-    if (uint8_t* a = field(o, n, PropKind::Object)) std::memcpy(&v, a, sizeof v);
-    return v;
+    return read_field<Object*>(o, n, PropKind::Object);
 }
 void World::set_object(Object* o, const char* n, Object* v) {
     auto* p = prop_of(o, n);
@@ -281,8 +381,11 @@ void World::set_object(Object* o, const char* n, Object* v) {
         uint8_t* a = o->props + p->offset;
         if (vm_.me_state && (n[0] | 32) == 'b' && (n[1] | 32) == 'a') {
             static const Name base = names().make("Base");
-            if (p->name == base && kismet_ && kismet_->matinee() && std::memcmp(a, &v, sizeof v) != 0)
-                kismet_->matinee()->invalidate_base_cache();
+            if (p->name == base && kismet_ && kismet_->matinee() && std::memcmp(a, &v, sizeof v) != 0) {
+                Object* from = nullptr;
+                std::memcpy(&from, a, sizeof from);
+                kismet_->matinee()->base_changes(o, from);
+            }
         }
         std::memcpy(a, &v, sizeof v);
         note_reference(o, v);
@@ -293,28 +396,22 @@ void World::set_object(Object* o, const char* n, Object* v) {
     }
 }
 Name World::get_name(Object* o, const char* n) {
-    Name v;
-    if (uint8_t* a = field(o, n, PropKind::Name)) std::memcpy(&v, a, sizeof v);
-    return v;
+    return read_field<Name>(o, n, PropKind::Name);
 }
 void World::set_name(Object* o, const char* n, Name v) {
-    if (uint8_t* a = field(o, n, PropKind::Name)) std::memcpy(a, &v, sizeof v);
+    write_field(o, n, PropKind::Name, v);
 }
 Vec3 World::get_vec(Object* o, const char* n) {
-    Vec3 v{};
-    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(&v, a, sizeof v);
-    return v;
+    return read_field<Vec3>(o, n, PropKind::Struct);
 }
 void World::set_vec(Object* o, const char* n, const Vec3& v) {
-    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(a, &v, sizeof v);
+    write_field(o, n, PropKind::Struct, v);
 }
 Rot3 World::get_rot(Object* o, const char* n) {
-    Rot3 v{};
-    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(&v, a, sizeof v);
-    return v;
+    return read_field<Rot3>(o, n, PropKind::Struct);
 }
 void World::set_rot(Object* o, const char* n, const Rot3& v) {
-    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(a, &v, sizeof v);
+    write_field(o, n, PropKind::Struct, v);
 }
 
 bool World::event(Object* o, const char* name, void (*fill)(Function*, uint8_t*, const void*),
@@ -661,10 +758,13 @@ bool World::bot_in_setup(Object* pawn) {
 Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name) {
     if (!cls) return nullptr;
     if (name.none() && model) name = model->name;
-    Object* object = vm_.new_object(cls, owner, name);
+    // The defaults of the class would not survive the values of the model.
+    const bool filled = !copy_slow && model && model->cls == cls;
+    Object* object = vm_.new_object(cls, owner, name, filled ? model : nullptr);
     if (model && model->props) {
-        for (Property* p : cls->all_props)
-            prop_copy(p, object->props + p->offset, model->props + p->offset);
+        if (!filled)
+            for (Property* p : cls->all_props)
+                prop_copy(p, object->props + p->offset, model->props + p->offset);
         object->archetype = model;
         vm_.note_lifetime(object);
     }
@@ -934,6 +1034,8 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         level_routes_[route].actors.push_back(a);
         actor_class_slots_.clear();
         known_revision = ++actor_list_revision_;
+        if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_listed(a, actor_list_revision_);
+        note_tick_list(a, true);
         actor_classes_.clear();
         ++added;
         if (begun_play_ && !original_begin_route) {
@@ -1060,11 +1162,11 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     // level. An emitter of a script level leaves with that level.
     Object* level = world_info_ ? world_info_->outer : nullptr;
     if (owner && owner->outer) level = owner->outer;
-    Object* a = vm_.new_object(cls, level, Name{});
+    Object* a = vm_.new_object(cls, level, Name{}, copy_slow ? nullptr : tmpl);
     if (a->name.none())
         a->name = names().make(names().str(cls->name) + "_" + std::to_string(spawn_count_++));
     if (tmpl && tmpl->props) {
-        struct_copy(cls, a->props, tmpl->props);
+        if (copy_slow) struct_copy(cls, a->props, tmpl->props);
         a->archetype = tmpl;
         vm_.note_lifetime(a);
     }
@@ -1098,6 +1200,8 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     for (auto& row : actor_class_slots_)
         if (class_is_a(a->cls, row.first)) row.second.push_back(actors_.size() - 1);
     ++actor_list_revision_;
+    if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_listed(a, actor_list_revision_);
+    note_tick_list(a, true);
     // Grow with actors_ so a burst of spawns reallocates the class list no
     // more often than the actor list it shadows.
     if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
@@ -1242,6 +1346,8 @@ bool World::destroy(Object* a) {
         actor_classes_.erase(actor_classes_.begin() + std::ptrdiff_t(at));
     actor_class_slots_.clear();
     ++actor_list_revision_;
+    if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_unlisted(a, actor_list_revision_);
+    note_tick_list(a, false);
     actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
     return true;
 }
@@ -1264,6 +1370,7 @@ void World::set_world_time(float dt) {
 void World::restore_checkpoint_clock(int frame, double seconds) {
     frame_ = frame;
     time_ = seconds;
+    tick_dirty_ = true;  // the fields came back without a report
     set_world_time(0.f);
 }
 
@@ -1273,7 +1380,7 @@ enum TickRole : uint16_t {
     TickMelee = 1u << 3, TickNpcProjectile = 1u << 4, TickAliceProjectile = 1u << 5,
     TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
-    TickTdAIManager = 1u << 12,
+    TickTdAIManager = 1u << 12, TickTdHud = 1u << 13,
 };
 }
 
@@ -1296,10 +1403,141 @@ uint16_t World::tick_class_roles(const Class* cls) {
         if (base == pilot_class_) roles |= TickPilot;
         if (base == dynamic_anchor_class_) roles |= TickAnchor;
         if (base == td_ai_manager_class_) roles |= TickTdAIManager;
+        if (base == td_hud_class_) roles |= TickTdHud;
     }
     entry = {cls, roles};
     if (iterating_me_actors_ && gap_classes_.insert(cls).second) me_note_tick_gaps(*this, cls);
     return roles;
+}
+
+bool awake_slow = std::getenv("ME_AWAKE_SLOW") != nullptr;
+#ifndef __vita__
+namespace {
+// ME_CHECK_AWAKE=1: each tick tests every sleeping actor in full, at its place in the order.
+struct AwakeCheck {
+    const bool on = std::getenv("ME_CHECK_AWAKE") != nullptr;
+    unsigned long long asleep = 0, visited = 0, wrong = 0, rebuilds = 0, moves = 0, woken = 0;
+    void slots(World& world, const std::vector<Object*>& list, size_t from, size_t to);
+    ~AwakeCheck() {
+        if (on) std::printf("ME_CHECK_AWAKE asleep=%llu visited=%llu woken=%llu rebuilds=%llu moves=%llu wrong=%llu\n",
+                            asleep, visited, woken, rebuilds, moves, wrong);
+    }
+} awake_check;
+}
+void AwakeCheck::slots(World& world, const std::vector<Object*>& list, size_t from, size_t to) {
+    visited += to < list.size();
+    for (; from < to; ++from) {
+        auto* a = list[from];
+        if (!a || !(a->lifetime & kAsleep)) continue;
+        ++asleep;
+        if (world.tick_idle(a)) continue;
+        if (!wrong++) std::fprintf(stderr, "ME_CHECK_AWAKE sleeps but has work: %s frame %d\n", a->path().c_str(), world.frame());
+    }
+}
+#endif
+
+// Whether process_state has code to run or an action to poll.
+static bool runs_state(const Vm& vm, const Object* a) {
+    const auto* frame = vm.current_state_frame(a);
+    return frame && frame->node && frame->code_offset >= 0;
+}
+
+// Whether World::tick would pass over this actor.
+bool World::tick_idle(const Object* a) {
+    if (!ticks_actor(a)) return true;
+    if (tick_class_roles(a->cls) || runs_state(vm_, a)) return false;
+    const auto target = vm_.tick_target(const_cast<Object*>(a));
+    if (target.fn && !target.empty) return false;
+    if (timers_prop_ && reinterpret_cast<const ScriptArray*>(a->props + timers_prop_->offset)->num) return false;
+    float life = 0.f;
+    if (life_span_) std::memcpy(&life, a->props + life_span_->offset, sizeof life);
+    return life == 0.f;
+}
+
+void World::sleep_tick(size_t slot) {
+    if (!filter_static_ || awake_slow) return;
+    tick_awake_[slot / 64] &= ~(uint64_t(1) << (slot % 64));
+    tick_list_[slot]->lifetime |= kAsleep;
+}
+
+void World::field_stored(Object* owner, const Property* p) {
+    ++watched_stores_;
+    if (p == static_prop_) tick_dirty_ = true;
+    else if (p == life_span_ || p == tick_disabled_) wake(owner);
+}
+
+void World::rouse(Object* actor) {
+    actor->lifetime &= ~kAsleep;
+    for (size_t i = tick_list_.size(); i-- > 0;)
+        if (tick_list_[i] == actor) {
+            tick_awake_[i / 64] |= uint64_t(1) << (i % 64);
+            break;
+        }
+#ifndef __vita__
+    ++awake_check.woken;
+#endif
+}
+
+size_t World::next_awake(size_t slot) const {
+    for (size_t word = slot / 64; word < tick_awake_.size(); ++word) {
+        const uint64_t bits = word == slot / 64 ? tick_awake_[word] & (~uint64_t(0) << (slot % 64)) : tick_awake_[word];
+        if (bits) return word * 64 + size_t(__builtin_ctzll(bits));
+    }
+    return tick_list_.size();
+}
+
+// The walk of this tick keeps its snapshot. The next one starts from it.
+void World::note_tick_list(Object* actor, bool joins) {
+    if (awake_slow || !filter_static_ || tick_revision_ + 1 != actor_list_revision_) return;
+    if (tick_moves_.size() == 512) return;  // a level arrives: read the list again
+    tick_revision_ = actor_list_revision_;
+    tick_moves_.emplace_back(actor, joins);
+}
+
+void World::refresh_tick_list() {
+    const auto active = [&](const Object* a) {
+        return a && a->props && (!static_prop_ || !bool_get(static_prop_, a->props + static_prop_->offset));
+    };
+    const bool whole = !filter_static_ || tick_dirty_ || tick_revision_ != actor_list_revision_ ||
+                       tick_holes_ > 512 || fight_binding_revision_ != lk_.binding_revision();
+    if (!whole) {
+        for (const auto& [actor, joins] : tick_moves_) {
+            if (joins) {
+                const size_t at = tick_list_.size();
+                tick_list_.push_back(actor);
+                if (tick_awake_.size() * 64 <= at) tick_awake_.push_back(0);
+                actor->lifetime &= ~kAsleep;
+                if (active(actor)) tick_awake_[at / 64] |= uint64_t(1) << (at % 64);
+                continue;
+            }
+            for (size_t i = tick_list_.size(); i-- > 0;)
+                if (tick_list_[i] == actor) {
+                    tick_list_[i] = nullptr;
+                    tick_awake_[i / 64] &= ~(uint64_t(1) << (i % 64));
+                    ++tick_holes_;
+                    break;
+                }
+        }
+#ifndef __vita__
+        awake_check.moves += tick_moves_.size();
+#endif
+        tick_moves_.clear();
+        return;
+    }
+    tick_list_ = actors_;
+    tick_revision_ = actor_list_revision_;
+    tick_dirty_ = false;
+    tick_moves_.clear();
+    tick_holes_ = 0;
+#ifndef __vita__
+    ++awake_check.rebuilds;
+#endif
+    if (!filter_static_) return;
+    tick_awake_.assign((tick_list_.size() + 63) / 64, 0);
+    for (size_t i = 0; i < tick_list_.size(); ++i) {
+        if (tick_list_[i]) tick_list_[i]->lifetime &= ~kAsleep;
+        if (active(tick_list_[i])) tick_awake_[i / 64] |= uint64_t(1) << (i % 64);
+    }
 }
 
 bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
@@ -1370,19 +1608,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         ~Iteration() { active = false; }
     } iteration_scope{iterating_me_actors_};
     iterating_me_actors_ = lk_.profile() == GameProfile::MirrorsEdge;
-    if (!filter_static_ || tick_dirty_ || tick_revision_ != actor_list_revision_) {
-        tick_list_ = actors_;
-        tick_revision_ = actor_list_revision_;
-        tick_dirty_ = false;
-        if (filter_static_) {
-            tick_indices_.clear();
-            for (size_t i = 0; i < tick_list_.size(); ++i) {
-                auto* a = tick_list_[i];
-                if (a && a->props && (!static_prop_ || !bool_get(static_prop_, a->props + static_prop_->offset)))
-                    tick_indices_.push_back(i);
-            }
-        }
-    }
+    refresh_tick_list();
     if (fight_binding_revision_ != lk_.binding_revision()) {
         clock_bomb_class_ = lk_.find_class("AliceGame.AliceClonePawn");
         npc_projectile_class_ = lk_.find_class("AliceGame.NpcProjectile");
@@ -1395,16 +1621,20 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         pilot_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliController") : nullptr;
         dynamic_anchor_class_ = iterating_me_actors_ ? lk_.find_class("Engine.DynamicAnchor") : nullptr;
         td_ai_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIManager") : nullptr;
+        td_hud_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdHUD") : nullptr;
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
-    size_t next = 0;
     for (size_t i = 0; i < tick_list_.size(); ++i) {
         // A callback can unfreeze a later actor. On such a store resume
         // the full snapshot immediately after the last dispatched slot.
         if (filter_static_ && !tick_dirty_) {
-            if (next == tick_indices_.size()) break;
-            i = tick_indices_[next++];
+            const size_t from = i;
+            i = next_awake(from);
+#ifndef __vita__
+            if (awake_check.on) awake_check.slots(*this, tick_list_, from, i);
+#endif
+            if (i == tick_list_.size()) break;
         }
         Object* a = tick_list_[i];
         if (!is_live(a)) continue;
@@ -1416,7 +1646,10 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // whole AActor::Tick is skipped: script Tick, pawn physics, state code,
         // timers, and LifeSpan all wait until the flag is cleared.
         if (tick_disabled_ && a->props &&
-            bool_get(tick_disabled_, a->props + tick_disabled_->offset)) continue;
+            bool_get(tick_disabled_, a->props + tick_disabled_->offset)) {
+            sleep_tick(i);
+            continue;
+        }
         // This cache binds class roles only. Flags and liveness are still
         // checked at their original callback boundaries on the actor snapshot.
         const uint16_t roles = tick_class_roles(a->cls);
@@ -1452,14 +1685,17 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 script_profile::Origin profile_origin(script_profile::Phase::Tick, this, a);
 #endif
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
-            } else if (!roles && !a->state &&
+            } else if (!roles && (awake_slow ? !a->state : !runs_state(vm_, a)) &&
                        (!timers_prop_ || !reinterpret_cast<const ScriptArray*>(a->props + timers_prop_->offset)->num)) {
                 // No callback has run since the live check. Empty events on
                 // ordinary actors leave only LifeSpan to consider. Re-read
                 // these fields every tick, including after earlier callbacks.
                 float life = 0.f;
                 if (life_span_) std::memcpy(&life, a->props + life_span_->offset, sizeof life);
-                if (life == 0.f) continue;
+                if (life == 0.f) {
+                    if (!local_player_ || a != local_player_->controller()) sleep_tick(i);
+                    continue;
+                }
             }
         }
         if ((roles & TickNpcProjectile) && is_live(a))
@@ -1549,6 +1785,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         }
         if ((roles & TickHelicopter) && is_live(a)) me_tick_helicopter(*this, a, dt);
         if ((roles & TickAnchor) && is_live(a)) me_tick_dynamic_anchor(*this, a);
+        if ((roles & TickTdHud) && is_live(a)) me_tick_hud(vm_, a, dt);
         // The PC ticks the components of an actor before the next actor: a
         // clip his controller starts later in this frame moves from the next.
         if (iterating_me_actors_ && (roles & TickPawn) && is_live(a) && animtree_ticks_with_actor(*this, a)) {
@@ -1715,6 +1952,7 @@ void World::set_timer(Object* actor, float rate, bool loop, Name func, Object* o
         }
     }
     array_resize(*arr, arr->num + 1, es);
+    wake(actor);
     uint8_t* e = static_cast<uint8_t*>(arr->data) + (arr->num - 1) * es;
     std::memset(e, 0, size_t(es));
     float one = 1.f;
@@ -2042,9 +2280,20 @@ void World::remove_level(const ObjectSet& removed) {
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
+        // Its components leave the world with it, as for a destroyed actor:
+        // one can be read until the collection. One that stays is a holder,
+        // below.
+        const Property* p = prop_of(a, "Components");
+        const Property* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+        if (!a->props || !inner || prop_element_stride(inner) != int32_t(sizeof(Object*))) continue;
+        const auto& list = *reinterpret_cast<const ScriptArray*>(a->props + p->offset);
+        for (int32_t i = 0; i < list.num; ++i) {
+            Object* component = static_cast<Object**>(list.data)[i];
+            if (component && removed.count(component)) detach_component(nullptr, component);
+        }
     }
-    // What leaves together keeps its ties, nothing reads them again. A
-    // survivor with a tie to it is a holder.
+    // Every other tie among what leaves together stays, nothing reads it
+    // again. A survivor with a tie to it is a holder.
     if (lk_.uses_index()) {
         std::vector<Object*> holders;
         lk_.for_each_holder([&](Object* o) { if (!removed.count(o)) holders.push_back(o); });
@@ -2171,6 +2420,8 @@ void World::prune_level_objects(const ObjectSet& removed) {
     actor_classes_.clear();
     tick_class_bindings_.fill({});
     tick_list_.clear();
+    tick_awake_.clear();
+    tick_moves_.clear();
 }
 
 }  // namespace amr

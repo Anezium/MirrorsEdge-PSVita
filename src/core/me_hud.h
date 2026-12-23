@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "me_fade.h"
 #include "config.h"
 #include "me_save.h"
 
@@ -41,6 +42,8 @@ struct MeHudState {
     bool enemy_targeted = false;
     float save_spin_deg = 0.0f;
     bool loading = false;  // TdUIScene_LoadIndicator with LoadingLevelMessage
+    float fade = 0.0f;     // of the game, over the effects of the picture that this HUD draws
+    bool covered = false;  // by the white picture of a reload
     std::string chapter_id;
 };
 
@@ -96,6 +99,10 @@ public:
     void set_hit_flash(float value);
     void update_death(bool dying, float seconds, float speed);
     void checkpoint_blackout();
+    // UnDisplayDeath of a respawn: the fade of the game opens the picture.
+    void clear_death();
+    // After the health, the hit and the reaction time of the frame.
+    void set_screen_fade(const MeScreenFade& fade);
     void set_disarm_window(bool open) { state_.disarm_window = open; }
     void set_reaction_ratio(float value);
     void set_enemy_targeted(bool value) { state_.enemy_targeted = value; }

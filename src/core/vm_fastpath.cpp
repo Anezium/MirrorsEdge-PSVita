@@ -461,7 +461,7 @@ void Vm::check_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
         auto* initial_length = length_target_;
         auto* initial_inner = length_inner_;
         const bool initial_optional = skipped_optional_;
-        const auto initial_stats = stats_;
+        const auto initial_stats = stats();
         interpret_body(f, result);
         ++fast_path_stats_.runs;
         ++fast_path_stats_.by_body[body.fn->fast_body];
@@ -471,7 +471,7 @@ void Vm::check_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
         auto* script_length = length_target_;
         auto* script_inner = length_inner_;
         const bool script_optional = skipped_optional_;
-        const auto script_stats = stats_;
+        const auto script_stats = stats();
         const auto script_log_size = log_.size();
 
         prop = initial_prop;
@@ -482,9 +482,11 @@ void Vm::check_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
         skipped_optional_ = initial_optional;
         fast_path_replay_ = true;
         try {
+            fold_steps();
             stats_ = initial_stats;
             execute_fast_body(body, copy, alternate_result);
             if (body.fn->fast_body >= WalkingOrStanding) {
+                fold_steps();
                 if (stats_.steps != script_stats.steps || stats_.native_calls != script_stats.native_calls ||
                     stats_.calls != script_stats.calls) record("instruction counts");
                 if (copy.ip != f.ip || prop != script_prop || prop_addr != script_addr ||
@@ -506,6 +508,7 @@ void Vm::check_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
             record(error.message);
         }
         fast_path_replay_ = false;
+        fold_steps();
         stats_ = script_stats;
         log_.resize(script_log_size);
         prop = script_prop;

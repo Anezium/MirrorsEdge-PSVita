@@ -762,6 +762,12 @@ TEST(live_pad_w1_combat_tape_through_live_keys_required_data) {
         amrtest::skip("AMR_W1_FIGHT_PACKAGES and AMR_W1_COALESCED are not configured");
         return;
     }
+    // The tape was recorded on the cooked collision of each level. On the global
+    // one the lock-on finds nothing and no breakable is hit.
+    if (!std::getenv("AMR_W1_COOKED_COLLISION_CACHE")) {
+        amrtest::skip("AMR_W1_COOKED_COLLISION_CACHE is not configured");
+        return;
+    }
     int autopilot_rc = 0, live_rc = 0;
     const std::string autopilot = run_tape(false, &autopilot_rc);
     const std::string live = run_tape(true, &live_rc);

@@ -14,8 +14,10 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 
+#include "core/cache_hash.h"
 #include "core/actor_collision.h"
 #include "core/pose_blocks.h"
+#include "core/matinee.h"
 #include "core/me_navigation.h"
 #include "core/movement.h"
 #include "core/me_parkour.h"
@@ -28,6 +30,7 @@
 #include "core/me_save.h"
 #include "collision_revision.h"
 #include "core/me_sp01.h"
+#include "core/particle_life.h"
 #include "core/me_world.h"
 #include "core/scene_binding.h"
 #include "core/thread_layout.h"
@@ -72,7 +75,7 @@ struct Experiments {
     bool edge_evade;
     bool scene_blocks;
     bool gc_full, gc_check;
-    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, audio_low, full_meshes, cores;
+    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, stream_fixed, audio_low, full_meshes, cores;
     bool arm_333;
     int pmu;
 } experiments{};
@@ -544,6 +547,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
     options.serial_list = experiments.serial_list;
+    options.stream_fixed = experiments.stream_fixed;
     options.loading_frame = &loading;
     options.me_replay = replay;
 #ifdef ME_AUTO_PLAYER
@@ -750,6 +754,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
     options.serial_list = experiments.serial_list;
+    options.stream_fixed = experiments.stream_fixed;
     options.loading_frame = &loading;
     options.me_replay = replay;
     options.frame_probe = &frame_probe;
@@ -890,6 +895,14 @@ int main() {
 #ifdef ME_AUTO_PLAYER
     SceIoStat route_stat{};
     route_boot = sceIoGetstat(AMR_VITA_DATA_ROOT "/flight.route", &route_stat) == 0;
+    if (route_boot) {
+        // Says which route this log belongs to. tools/deploy/accept.py takes no log without it.
+        amr::Sha256Digest hash{};
+        uint64_t bytes = 0;
+        log(amr::sha256_file(AMR_VITA_DATA_ROOT "/flight.route", &bytes, &hash)
+                ? "route file: sha256=" + amr::sha256_hex(hash) + " bytes=" + std::to_string(bytes)
+                : std::string("route file: unreadable"));
+    }
 #endif
     const bool loaded_profile = !route_boot && amr::load_me_profile(profile_dir, profile, profile_error);
     log(loaded_profile ? std::string("ME profile loaded from ") + profile_dir + "/profile.sav"
@@ -898,6 +911,15 @@ int main() {
         SceIoStat mode_stat{};
         amr::me_names_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
+        amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
+        amr::vm_original_code = sceIoGetstat(AMR_VITA_DATA_ROOT "/vm_original.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME vm_original=%d\n", amr::vm_original_code);
+        amr::calls_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/calls_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME calls_slow=%d\n", amr::calls_slow);
+        amr::literals_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/literals_slow.flag", &mode_stat) == 0;
+        if (amr::literals_slow) amr::names().forget_literals();
+        std::fprintf(file, "ME literals_slow=%d\n", amr::literals_slow);
         experiments.path_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/path_slow.flag", &mode_stat) == 0;
         amr::me_path_slow = experiments.path_slow;
         amr::me_skel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_slow.flag", &mode_stat) == 0;
@@ -916,6 +938,10 @@ int main() {
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME travel_slow=%d\n", amr::travel_slow);
+        amr::copy_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/copy_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME copy_slow=%d\n", amr::copy_slow);
+        amr::search_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/search_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME search_slow=%d\n", amr::search_slow);
         amr::anyray_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/anyray_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME anyray_slow=%d\n", amr::anyray_slow);
         amr::pose_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_slow.flag", &mode_stat) == 0;
@@ -924,6 +950,8 @@ int main() {
         std::fprintf(file, "ME mover_tree_slow=%d\n", amr::mover_tree_slow);
         amr::pose_chain_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
+        amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME nodes_slow=%d\n", amr::nodes_slow);
         amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME reach_walk_slow=%d\n", amr::reach_walk_slow);
         amr::ledge_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/ledge_order_slow.flag", &mode_stat) == 0;
@@ -946,8 +974,28 @@ int main() {
         std::fprintf(file, "ME probe_batch_slow=%d\n", amr::probe_batch_slow);
         amr::wide_window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/wide_window_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME wide_window_slow=%d\n", amr::wide_window_slow);
+        amr::awake_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/awake_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME awake_slow=%d\n", amr::awake_slow);
+        amr::base_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/base_list_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME base_list_slow=%d\n", amr::base_list_slow);
+        amr::drawn_poses_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/drawn_poses_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME drawn_poses_slow=%d\n", amr::drawn_poses_slow);
         amr::window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/window_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME window_slow=%d\n", amr::window_slow);
+        amr::vita::zone_commit_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/zone_commit_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME zone_commit_slow=%d\n", amr::vita::zone_commit_slow);
+        amr::unload_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/unload_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME unload_slow=%d\n", amr::unload_slow);
+        amr::parse_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/parse_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME parse_slow=%d\n", amr::parse_slow);
+        amr::paths_at_once = sceIoGetstat(AMR_VITA_DATA_ROOT "/paths_at_once.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME paths_at_once=%d\n", amr::paths_at_once);
+        amr::begin_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/begin_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME begin_slow=%d\n", amr::begin_slow);
+        amr::sp01::retain_whole = sceIoGetstat(AMR_VITA_DATA_ROOT "/retain_whole.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME retain_whole=%d\n", amr::sp01::retain_whole);
+        experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_fixed_budget.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME stream_fixed_budget=%d\n", experiments.stream_fixed);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;
         amr::teleport_full = experiments.teleport_full;
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;
