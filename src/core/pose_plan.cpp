@@ -112,20 +112,23 @@ BoneXform mask_bone(const PoseAcc& a, const PoseAcc& b, size_t bone, const BoneX
     return x;
 }
 
+void BoneTurn::apply(BoneXform& bone) const {
+    // GOG D134C0, D1B74C: space 4 inverts the current SpaceBase.
+    // The non-additive branch multiplies BoneRotation by its
+    // inverse (UE row vectors), preserving the bone origin.
+    const auto target = quat_mul(bone.rot, turn);
+    // D1ECE6..D1EE9D blends along the short arc and normalizes.
+    bone.rot = strength >= 1.f ? target : anim_rotation(bone.rot, target, strength, true);
+}
+
 void SwingPose::apply(BoneXform& bone, const Quat& comp_to_mesh) const {
-    auto& rotation = bone.rot;
     auto add_translation = [&](Vec3 offset, float alpha) {
         bone.pos.x += offset.x * alpha;
         bone.pos.y += offset.y * alpha;
         bone.pos.z += offset.z * alpha;
     };
     if (strength > 0.f) {
-        // GOG D134C0, D1B74C: space 4 inverts the current SpaceBase.
-        // The non-additive branch multiplies BoneRotation by its
-        // inverse (UE row vectors), preserving the bone origin.
-        const auto target = quat_mul(rotation, quat_from_rot(turn));
-        // D1ECE6..D1EE9D blends along the short arc and normalizes.
-        rotation = strength >= 1.f ? target : anim_rotation(rotation, target, strength, true);
+        BoneTurn{0, quat_from_rot(turn), strength}.apply(bone);
         // D1361A..D1375C adds a direction (w=0). D1B6D0..D1B7B8
         // cancels the owner transform and strips scale. Undo the
         // component rotation, then the import basis, in that order.
@@ -140,7 +143,7 @@ void SwingPose::apply(BoneXform& bone, const Quat& comp_to_mesh) const {
     }
     // TdMove_Swing.StartMove @38 sets the grip in bone space. The next
     // control uses the resulting root rotation and its own blend weight.
-    if (grip > 0.f) add_translation(quat_rotate(rotation, grip_shift), std::min(grip, 1.f));
+    if (grip > 0.f) add_translation(quat_rotate(bone.rot, grip_shift), std::min(grip, 1.f));
 }
 
 void PosePlan::clear() {
@@ -148,6 +151,7 @@ void PosePlan::clear() {
     clips.clear();
     aims.clear();
     legs.clear();
+    turns.clear();
     poses = 0;
     discard_root = swings = false;
 }
@@ -249,6 +253,8 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
         out[b] = plan.discard_root && b == root ? reference[b].ref : result.bone(b, reference[b].ref);
         if (!b && plan.swings) plan.swing.apply(out[b], plan.comp_to_mesh);
     });
+    for (const auto& turn : plan.turns)
+        if (bones.has(turn.bone)) turn.apply(out[turn.bone]);
 }
 
 }  // namespace amr

@@ -2040,6 +2040,112 @@ TEST(me_campaign_camera_shake_drives_the_noise_controls) {
     });
 }
 
+namespace {
+// What turns a bone has to give the same view bone by bone and through the whole pose.
+void both_poses(const std::function<void(World&, sp01::Session&, Object*)>& run) {
+    const bool before = pose_chain_slow;
+    for (bool slow : {false, true}) {
+        pose_chain_slow = slow;
+        patrol_case(run);
+    }
+    pose_chain_slow = before;
+}
+}  // namespace
+
+// Every number below comes from the machine code of the PC (01223560 for the two controls of AT_C1P in one chain,
+// 00d134c0 for the bone), run on made-up objects with the C rand seeded with 1.
+TEST(me_camera_shake_turns_the_eye_as_the_pc) {
+    struct Row { int yaw, yaw_target, roll, roll_target; float strength; };
+    struct Case { float amplitude, frequency, blend, dt; std::array<Row, 12> rows; };
+    const Case cases[] = {
+        {1500, .003f, .1f, 1.f / 30.f, {{{-72, -1459, -51, -1039, 0.333333343f}, {-141, -1459, -100, -1039, 0.666666687f},
+            {-76, 1168, -46, 992, 1}, {-14, 1168, 5, 992, 1}, {-30, -337, -34, -781, 1}, {-45, -337, -71, -781, 1},
+            {6, 975, -25, 849, 1}, {54, 975, 18, 849, 1}, {-21, -1454, -35, -1044, 1}, {-92, -1454, -85, -1044, 1},
+            {-28, 1204, -63, 364, 1}, {33, 1204, -42, 364, 1}}}},
+        {7500, .1f, .1f, 1.f / 62.f, {{{-180, -7459, -97, -4034, 0.161290318f}, {-356, -7459, -192, -4034, 0.322580636f},
+            {-527, -7459, -284, -4034, 0.483870953f}, {-694, -7459, -374, -4034, 0.645161271f},
+            {-857, -7459, -462, -4034, 0.806451559f}, {-1016, -7459, -548, -4034, 0.967741907f}, {-1171, -7459, -632, -4034, 1},
+            {-1323, -7459, -714, -4034, 1}, {-1263, 1166, -600, 3999, 1}, {-1205, 1166, -489, 3999, 1},
+            {-1148, 1166, -381, 3999, 1}, {-1093, 1166, -276, 3999, 1}}}},
+    };
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        auto* yaw = w.get_object(pawn, "CameraNoiseControlRoll1p");
+        auto* roll = w.get_object(pawn, "CameraNoiseControlPitch1p");
+        CHECK(tree && yaw && roll && w.get_object(yaw, "NextControl") == roll);
+        auto put = [&](Object* o, const char* name, int32_t v) { std::memcpy(o->props + w.prop_of(o, name)->offset, &v, 4); };
+        auto eye = [&] {
+            Quat q{};
+            CHECK(tree->bone_transform(names().make("EyeJoint"), 2, nullptr, &q));
+            return q;
+        };
+        auto view = [&] {
+            Rot3 r{};
+            CHECK(w.event_parms(pawn, "GetCameraAnimation", {}, [&](Function* fn, const uint8_t* args) {
+                for (auto* p : fn->own_props)
+                    if (p->pk == PropKind::Struct && prop_struct_type(p)->name == names().make("Rotator"))
+                        std::memcpy(&r, args + p->offset, sizeof r);
+            }));
+            return r;
+        };
+        auto strength = [&](float value) {
+            for (auto* control : {yaw, roll})
+                for (const char* name : {"ControlStrength", "StrengthTarget"}) w.set_float(control, name, value);
+        };
+        const int weapon_state = w.get_byte(pawn, "WeaponAnimState");
+        CHECK(weapon_state != 2);
+        for (const auto& c : cases) {
+            for (auto* control : {yaw, roll}) {
+                put(control, "MinAngle", -int(c.amplitude));
+                put(control, "MaxAngle", int(c.amplitude));
+                w.set_float(control, "Frequency", control == roll ? c.frequency * 1.1f : c.frequency);
+                w.set_float(control, "TimeToUpdate", 0);
+                put(control, "CurrentAngle", 0);
+                put(control, "LastSign", 1);
+            }
+            strength(0);
+            for (auto* control : {yaw, roll}) CHECK(tree->set_control_strength(control, 1.f, c.blend));
+            const auto stream = core_natives_crt_state();
+            core_natives_seed(1);
+            for (const auto& row : c.rows) {
+                tree->tick(c.dt);
+                CHECK_EQ(read_int_prop(w, yaw, "CurrentAngle"), row.yaw);
+                CHECK_EQ(read_int_prop(w, yaw, "TargetAngle"), row.yaw_target);
+                CHECK_EQ(read_int_prop(w, roll, "CurrentAngle"), row.roll);
+                CHECK_EQ(read_int_prop(w, roll, "TargetAngle"), row.roll_target);
+                CHECK_NEAR(w.get_float(yaw, "ControlStrength"), row.strength, 1e-6f);
+                CHECK_NEAR(w.get_float(roll, "ControlStrength"), row.strength, 1e-6f);
+                CHECK_EQ(w.get_rot(yaw, "BoneRotation").yaw, row.yaw);
+                CHECK_EQ(w.get_rot(roll, "BoneRotation").roll, row.roll);
+            }
+            const auto& last = c.rows.back();
+            const auto turned = eye();
+            const auto shaken = view();
+            strength(0);
+            tree->tick(0);  // The same clips, without the noise.
+            const auto still = eye();
+            const auto calm = view();
+            const auto want = quat_mul(quat_mul(still, quat_from_rot({0, last.yaw & ~3, 0})),
+                                       quat_from_rot({0, 0, last.roll & ~3}));
+            CHECK_NEAR(std::abs(want.x * turned.x + want.y * turned.y + want.z * turned.z + want.w * turned.w), 1.f, 1e-6f);
+            // What her camera reads moves by the two angles, in units of 65536 to a turn.
+            const auto part = [](int a, int b) { return double(int16_t(a - b)); };
+            const double moved = std::hypot(part(shaken.pitch, calm.pitch), part(shaken.yaw, calm.yaw), part(shaken.roll, calm.roll));
+            const double asked = std::hypot(double(last.yaw & ~3), double(last.roll & ~3));
+            CHECK(asked > 40. && std::abs(moved - asked) < 4. + .03 * asked);
+            core_natives_seed(stream);
+        }
+        // Weapon state 2 brings the view back to rest.
+        w.set_byte(pawn, "WeaponAnimState", 2);
+        for (int i = 0; i < 2; ++i) {
+            w.set_float(yaw, "TimeToUpdate", 0);
+            tree->tick(1.f / 30.f);
+            CHECK_EQ(read_int_prop(w, yaw, "TargetAngle"), 0);
+        }
+        w.set_byte(pawn, "WeaponAnimState", uint8_t(weapon_state));
+    });
+}
+
 TEST(me_sp01_kismet_ai_edge_stationary_touch) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");

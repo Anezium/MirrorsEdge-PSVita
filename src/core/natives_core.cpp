@@ -24,6 +24,8 @@ uint32_t g_rng = 0x12345678u;
 uint32_t g_crt_rng = 0x12345678u;
 // The accepted W1 projectile sequence starts independently of Kismet.
 thread_local uint32_t g_projectile_rng = 1;
+// The PC draws the noise of her camera from the shared stream every tick. Its own stream leaves the draws of the game alone.
+thread_local uint32_t g_noise_rng = 1;
 float frand() {
     return float(core_natives_random_draw() >> 8) / 16777216.f;  // [0, 1)
 }
@@ -1104,7 +1106,12 @@ uint32_t core_natives_projectile_rand() {
     return (g_projectile_rng >> 16) & 32767u;
 }
 
-void core_natives_seed(uint32_t seed) { g_rng = g_crt_rng = g_projectile_rng = seed; }
+uint32_t core_natives_noise_rand() {
+    g_noise_rng = g_noise_rng * 214013u + 2531011u;
+    return (g_noise_rng >> 16) & 32767u;
+}
+
+void core_natives_seed(uint32_t seed) { g_rng = g_crt_rng = g_projectile_rng = g_noise_rng = seed; }
 
 void Vm::register_core_natives(const std::string& owner) {
     if (lk_.profile() == GameProfile::MirrorsEdge) {

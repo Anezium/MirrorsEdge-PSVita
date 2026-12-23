@@ -1298,6 +1298,17 @@ struct AnimTreeRuntime::Impl {
     TickOffset<PropKind::Float> swing_strength, swing_target, swing_left;
     TickOffset<PropKind::Struct> swing_rotation, swing_translation, component_rotation;
     TickOffset<PropKind::Byte> root_translation_space;
+    // The UTdSkelControlRandom chain of EyeJoint, in the order of the tree. It shakes the view.
+    struct NoiseFields {
+        TickOffset<PropKind::Float> strength, strength_target, blend_left, frequency, interpolation, max_velocity,
+            min_velocity, timer;
+        TickOffset<PropKind::Int> min_angle, max_angle, angle, angle_target, last_sign;
+        TickOffset<PropKind::Byte> axis;
+        TickOffset<PropKind::Struct> rotation;
+        TickBool alternate, by_velocity;
+    } noise_fields;
+    std::vector<Object*> eye_noise;
+    size_t eye_bone = 0;
     std::vector<float> scale_rate_base;    // sequence -> BaseSpeed
     std::vector<float> scale_rate_value;   // sequence -> ScaleByValue
     std::vector<uint8_t> has_scale_rate;
@@ -1503,6 +1514,84 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
     return true;
 }
 
+void bind_eye_noise(AnimTreeRuntime::Impl* im) {
+    im->eye_noise.clear();
+    const auto& bones = im->mesh_entry->bone_by_name;
+    const auto eye = bones.find("EyeJoint");
+    auto* type = im->world->linker().find_class("TdGame.TdSkelControlRandom");
+    if (!im->td_player || im->component != get_object(im->owner, "Mesh1p") || eye == bones.end() || !type) return;
+    im->eye_bone = size_t(eye->second);
+    const auto* lists = get_array(im->tree_root, "SkelControlLists");
+    auto* inner = lists ? prop_inner(prop(im->tree_root, "SkelControlLists")) : nullptr;
+    auto* list = inner ? prop_struct_type(inner) : nullptr;
+    auto* bone = list ? list->find_prop(names().make("BoneName")) : nullptr;
+    auto* head = list ? list->find_prop(names().make("ControlHead")) : nullptr;
+    if (!bone || !head || !lists->data) return;
+    for (int32_t i = 0; i < lists->num; ++i) {
+        const auto* entry = static_cast<const uint8_t*>(lists->data) + size_t(i) * size_t(prop_element_stride(inner));
+        Name name;
+        Object* control;
+        std::memcpy(&name, entry + bone->offset, sizeof name);
+        std::memcpy(&control, entry + head->offset, sizeof control);
+        if (name != names().make("EyeJoint")) continue;
+        for (; control && im->eye_noise.size() < 8; control = get_object(control, "NextControl"))
+            if (control->is_a(type) && get_bool(control, "bApplyRotation") && get_byte(control, "BoneRotationSpace") == 4)
+                im->eye_noise.push_back(control);
+    }
+    if (im->eye_noise.empty()) return;
+    auto* n = im->eye_noise.front();
+    im->noise_fields = {prop(n, "ControlStrength"), prop(n, "StrengthTarget"), prop(n, "BlendTimeToGo"),
+                        prop(n, "Frequency"), prop(n, "TargetInterpolationTime"), prop(n, "MaxVelocity"),
+                        prop(n, "MinVelocity"), prop(n, "TimeToUpdate"), prop(n, "MinAngle"), prop(n, "MaxAngle"),
+                        prop(n, "CurrentAngle"), prop(n, "TargetAngle"), prop(n, "LastSign"), prop(n, "AffectedAxis"),
+                        prop(n, "BoneRotation"), prop(n, "bAlwaysSwitchSign"), prop(n, "bScaleByVelocity")};
+}
+
+// UTdSkelControlRandom::TickSkelControl (GOG 01223560), before the strength of its parent.
+void tick_noise(AnimTreeRuntime::Impl* im, Object* control, float dt) {
+    const auto& f = im->noise_fields;
+    float timer = read_float(control, f.timer);
+    int target = read_int(control, f.angle_target);
+    if (timer <= 0.f) {
+        const int low = read_int(control, f.min_angle), span = read_int(control, f.max_angle) - low + 1;
+        target = low + (span ? int(core_natives_noise_rand()) % span : 0);
+        if (read_bool(control, f.alternate)) {
+            const int last = read_int(control, f.last_sign);
+            if ((target > 0) - (target < 0) == last) target = -target;
+            write_int(control, f.last_sign, -last);
+        }
+        if (im->owner) {
+            if (read_bool(control, f.by_velocity)) {
+                const auto v = get_vec(im->owner, "Velocity");
+                const float speed = std::max(read_float(control, f.min_velocity), std::sqrt(v.x * v.x + v.y * v.y));
+                target = int(float(target) * std::max(0.f, std::min(1.f, speed / read_float(control, f.max_velocity))));
+            }
+            // A heavy weapon and WeaponAnimState 2 keep the view still.
+            auto* weapon = read_object(im->owner, im->owner_weapon);
+            if (read_byte(weapon, im->weapon_type.resolve(weapon, "WeaponType")) == 1 ||
+                read_byte(im->owner, im->weapon_state) == 2)
+                target = 0;
+        }
+        write_int(control, f.angle_target, target);
+        timer = read_float(control, f.frequency);
+        f.rotation.write(control, Rot3{});
+    } else {
+        timer -= dt;
+    }
+    write_float(control, f.timer, timer);
+    const int angle = read_int(control, f.angle);
+    const float step = std::min(1.f, read_float(control, f.interpolation) * dt * 30.f);
+    const int next = int16_t(angle + int(float(int16_t(target - angle)) * step));
+    write_int(control, f.angle, next);
+    auto rotation = f.rotation.read(control, Rot3{});
+    switch (f.axis.read(control, uint8_t{})) {
+    case 1: rotation.pitch = next; break;
+    case 2: rotation.roll = next; break;
+    default: rotation.yaw = next; break;
+    }
+    f.rotation.write(control, rotation);
+}
+
 void bind_ignored_transforms(AnimTreeRuntime::Impl* im) {
     im->ignored.clear();
     // The bones of a profile belong to the old skeleton.
@@ -1591,6 +1680,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                     class_is(im->owner, "TdPlayerPawn") &&
                     (im->component == get_object(im->owner, "Mesh1p") ||
                      im->component == get_object(im->owner, "Mesh3p"));
+    bind_eye_noise(im);
     im->td_training = im->world->linker().profile() == GameProfile::MirrorsEdge &&
                       class_is(im->owner, "TdBotPawn_Tutorial") &&
                       im->component == get_object(im->owner, "Mesh3p");
@@ -3995,6 +4085,18 @@ SwingPose swing_of(AnimTreeRuntime::Impl* im) {
     return out;
 }
 
+// GOG D134C0 turns the bone in its own space, with or without bAddRotation. The sine table of the PC has 16384
+// steps, so the two low bits of an angle are lost.
+void eye_turns(AnimTreeRuntime::Impl* im, std::vector<BoneTurn>& out) {
+    out.clear();
+    for (auto* control : im->eye_noise) {
+        const float strength = read_float(control, im->noise_fields.strength);
+        if (strength <= 1.e-5f) continue;
+        const auto r = im->noise_fields.rotation.read(control, Rot3{});
+        out.push_back({im->eye_bone, quat_from_rot({r.pitch & ~3, r.yaw & ~3, r.roll & ~3}), strength});
+    }
+}
+
 // Both attached weapon components request this. Their shared clip
 // contains the full path of the hand, already applied by its socket.
 // Keep the relative motion of the slide, trigger and other child bones.
@@ -4027,6 +4129,8 @@ void build_pose_now(AnimTreeRuntime::Impl* im) {
     const size_t root = size_t(mesh.root_motion_bone);
     if (discard && root < im->local_pose.size()) im->local_pose[root] = im->reference(root);
     if (im->swing && !im->local_pose.empty()) swing_of(im).apply(im->local_pose.front(), im->comp_to_mesh);
+    eye_turns(im, im->plan.turns);
+    for (const auto& turn : im->plan.turns) turn.apply(im->local_pose[turn.bone]);
     im->has_root_motion = !discard && acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
@@ -4329,6 +4433,7 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     plan.discard_root = discards_root(im);
     plan.swings = im->swing != nullptr;
     if (plan.swings) plan.swing = swing_of(im);
+    eye_turns(im, plan.turns);
     im->playback_yaw = 0;
     auto& memory = im->anim_cache->planning;
     memory.sums.clear();
@@ -4631,19 +4736,23 @@ void AnimTreeRuntime::tick(float dt) {
     update_owner_state(impl_);
     if (impl_->is_me()) {
         me_tick_anim_nodes(impl_, dt);
-        auto tick_control = [&](Object* control) {
+        auto tick_control = [&](Object* control, auto strength, auto aim, auto blend) {
             // USkelControlBase::TickSkelControl (D13435..D1349B).
-            const float left = read_float(control, impl_->swing_left);
-            const float target = read_float(control, impl_->swing_target);
-            const float current = read_float(control, impl_->swing_strength);
+            const float left = read_float(control, blend);
+            const float target = read_float(control, aim);
+            const float current = read_float(control, strength);
             if (left > 0.f || current != target) {
-                write_float(control, impl_->swing_strength,
-                            left <= dt ? target : current + (target - current) / left * dt);
-                write_float(control, impl_->swing_left, std::max(0.f, left - dt));
+                write_float(control, strength, left <= dt ? target : current + (target - current) / left * dt);
+                write_float(control, blend, std::max(0.f, left - dt));
             }
         };
-        if (impl_->swing) tick_control(impl_->swing);
-        if (impl_->swing_root) tick_control(impl_->swing_root);
+        for (auto* control : {impl_->swing, impl_->swing_root})
+            if (control) tick_control(control, impl_->swing_strength, impl_->swing_target, impl_->swing_left);
+        const auto& noise = impl_->noise_fields;
+        for (auto* control : impl_->eye_noise) {
+            tick_noise(impl_, control, dt);
+            tick_control(control, noise.strength, noise.strength_target, noise.blend_left);
+        }
     } else {
         std::fill(impl_->tick_weights.begin(), impl_->tick_weights.end(), -1.0f);
         update_selectors(impl_);
@@ -5405,14 +5514,10 @@ bool AnimTreeRuntime::set_control_active(Object* control, bool active) {
 bool AnimTreeRuntime::set_control_strength(Object* control, float strength, float blend_time) {
     if (!init_runtime(impl_)) return false;
     strength = std::max(0.0f, std::min(1.0f, strength));
-    if (control && (control == impl_->swing || control == impl_->swing_root)) {
-        // D10650: repeated requests may shorten a blend, never restart it.
-        blend_time = std::max(0.f, blend_time);
-        if (read_float(control, impl_->swing_target) == strength &&
-            read_float(control, impl_->swing_left) <= blend_time) return true;
-        write_float(control, impl_->swing_target, strength);
-        write_float(control, impl_->swing_left, blend_time);
-        if (blend_time == 0.f) write_float(control, impl_->swing_strength, strength);
+    const auto& noise = impl_->eye_noise;
+    if (control && (control == impl_->swing || control == impl_->swing_root ||
+                    std::find(noise.begin(), noise.end(), control) != noise.end())) {
+        me_set_control_strength(*impl_->world, control, strength, blend_time);
         return true;
     }
     const int ni = node_index(impl_, control);

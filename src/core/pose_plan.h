@@ -209,6 +209,14 @@ struct SwingPose {
     void apply(BoneXform& bone, const Quat& comp_to_mesh) const;
 };
 
+// A control that turns one bone in its own space, after the clips and the swing.
+struct BoneTurn {
+    size_t bone;
+    Quat turn;
+    float strength;
+    void apply(BoneXform& bone) const;
+};
+
 struct PosePlan {
     enum class Do : uint8_t { Clip, Mask, Aim, Hide, Bind };
     struct Step {
@@ -231,6 +239,7 @@ struct PosePlan {
     bool discard_root = false;
     bool swings = false;
     SwingPose swing;
+    std::vector<BoneTurn> turns;
     Quat comp_to_mesh;
 
     void clear();
