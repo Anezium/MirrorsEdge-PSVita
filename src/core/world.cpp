@@ -1252,7 +1252,7 @@ enum TickRole : uint16_t {
     TickPawn = 1u << 0, TickKynapse = 1u << 1, TickClockBomb = 1u << 2,
     TickMelee = 1u << 3, TickNpcProjectile = 1u << 4, TickAliceProjectile = 1u << 5,
     TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
-    TickHelicopter = 1u << 9, TickPilot = 1u << 10,
+    TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
 };
 }
 
@@ -1273,6 +1273,7 @@ uint16_t World::tick_class_roles(const Class* cls) {
         if (base == td_ai_controller_class_) roles |= TickTdAI;
         if (base == helicopter_class_) roles |= TickHelicopter;
         if (base == pilot_class_) roles |= TickPilot;
+        if (base == dynamic_anchor_class_) roles |= TickAnchor;
     }
     entry = {cls, roles};
     if (iterating_me_actors_ && gap_classes_.insert(cls).second) me_note_tick_gaps(*this, cls);
@@ -1369,6 +1370,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         td_ai_controller_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIController") : nullptr;
         helicopter_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdVehicle_Helicopter") : nullptr;
         pilot_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliController") : nullptr;
+        dynamic_anchor_class_ = iterating_me_actors_ ? lk_.find_class("Engine.DynamicAnchor") : nullptr;
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
@@ -1506,6 +1508,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 me_tick_pawn_special(*this, a, dt / steps);
         }
         if ((roles & TickHelicopter) && is_live(a)) me_tick_helicopter(*this, a, dt);
+        if ((roles & TickAnchor) && is_live(a)) me_tick_dynamic_anchor(*this, a);
         if ((roles & TickPepperProjectile) && is_live(a))
             tick_pepper_projectile(*this, a, dt);
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with

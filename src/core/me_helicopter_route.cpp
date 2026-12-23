@@ -34,6 +34,9 @@ Vec3 unit(Vec3 v) {
 }
 
 int number(Object* o, const char* field) { return apt::property(o, field).as<int32_t>(PropKind::Int); }
+template<class T> void put(apt::Value field, T value) {
+    std::memcpy(const_cast<uint8_t*>(field.data), &value, sizeof value);
+}
 Object* start_of(Object* spec) { return apt::property(spec, "Start").object(); }
 Object* end_of(Object* spec) { return apt::property(spec, "End").field("Nav").object(); }
 bool is_node(Object* o) { return o && apt::is_a(o, "NavigationPoint"); }
@@ -52,17 +55,49 @@ Object* spec_between(Object* from, Object* to) {
     return nullptr;
 }
 
-ScriptArray& route_of(World& w, Object* bot) {
-    auto* p = w.prop_of(bot, "RouteCache");
-    if (!p || p->pk != PropKind::Array) throw VmError{"invalid RouteCache"};
-    return *reinterpret_cast<ScriptArray*>(bot->props + p->offset);
+ScriptArray& objects_of(World& w, Object* o, const char* field) {
+    auto* p = w.prop_of(o, field);
+    if (!p || p->pk != PropKind::Array) throw VmError{std::string("invalid ") + field};
+    return *reinterpret_cast<ScriptArray*>(o->props + p->offset);
 }
-void add_route(World& w, Object* bot, Object* node) {
-    auto& route = route_of(w, bot);
-    const int at = route.num;
-    array_resize(route, at + 1, sizeof(Object*));
-    static_cast<Object**>(route.data)[at] = node;
-    note_reference(bot, node);
+void add_object(World& w, Object* o, const char* field, Object* value) {
+    auto& list = objects_of(w, o, field);
+    const int at = list.num;
+    array_resize(list, at + 1, sizeof(Object*));
+    static_cast<Object**>(list.data)[at] = value;
+    note_reference(o, value);
+}
+ScriptArray& route_of(World& w, Object* bot) { return objects_of(w, bot, "RouteCache"); }
+void add_route(World& w, Object* bot, Object* node) { add_object(w, bot, "RouteCache", node); }
+
+// ADynamicAnchor (00FB1EA0): a point on a path for one user, with a way to both ends.
+Object* spawn_anchor(World& w, Object* bot, Object* spec, Vec3 at, Cylinder size) {
+    auto* node = w.spawn(w.linker().find_class("Engine.DynamicAnchor"), nullptr, {}, at, {}, nullptr, nullptr);
+    if (!node) return nullptr;
+    auto *start = start_of(spec), *end = end_of(spec);
+    w.set_object(node, "CurrentUser", bot);
+    put(apt::property(node, "NetworkID"), number(start, "NetworkID"));
+    for (auto* to : {start, end}) {
+        auto* way = w.new_subobject(spec->cls, node);
+        for (const char* field : {"reachFlags", "MaxLandingVelocity"}) put(apt::property(way, field), number(spec, field));
+        for (const char* field : {"bAddToNavigationOctree", "bCanCutCorners", "bCheckForObstructions"})
+            w.set_bool(way, field, false);
+        w.set_object(way, "Start", node);
+        put(apt::property(way, "End").field("Nav"), to);
+        note_reference(way, to);
+        put(apt::property(way, "Distance"), int32_t(length(minus(w.get_vec(to, "Location"), at))));
+        put(apt::property(way, "CollisionRadius"), int32_t(size.radius));
+        put(apt::property(way, "CollisionHeight"), int32_t(size.height));
+        add_object(w, node, "PathList", way);
+    }
+    const auto limit = apt::property(node, "MaxPathSize");
+    put(limit.field("Radius"), size.radius);
+    put(limit.field("Height"), size.height);
+    const auto a = cylinder(w, start), b = cylinder(w, end);
+    auto* shape = w.get_object(node, "CylinderComponent");
+    w.set_float(shape, "CollisionRadius", std::max(a.radius, b.radius));
+    w.set_float(shape, "CollisionHeight", std::max(a.height, b.height));
+    return node;
 }
 
 // The nodes and the specs that the aircraft can use.
@@ -203,6 +238,49 @@ struct Air {
                planar_sq(minus(here, on)) <= reach * reach;
     }
 
+    // The last search of 00FB2340 (00FB2EE8), for an aircraft between two far nodes: a new anchor on
+    // a path beside it, or a far end in sight. The PC takes the first path of its octree, we take the nearest.
+    Object* anchor_on_path() const {
+        struct Beside { float distance; Object* spec; Vec3 on; };
+        std::vector<Beside> paths;
+        for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;
+             node = w.get_object(node, "nextNavigationPoint")) {
+            if (!w.get_bool(node, "bFlyingPreferred") || !w.is_live(node)) continue;
+            const auto links = apt::property(node, "PathList");
+            for (int i = 0, n = links.array().num; i < n; ++i) {
+                auto* spec = links.element(i).object();
+                auto* end = spec ? end_of(spec) : nullptr;
+                if (!w.is_live(end) || w.get_bool(end, "bSpecialMove") || !holds(spec)) continue;
+                const Vec3 a = at(node), b = at(end), dir = unit(minus(b, a));
+                if (!(dot(minus(a, here), dir) < 0.f) || !(dot(minus(b, here), dir) > 0.f)) continue;
+                // The octree keeps the box of the tube (00FA1520), and the search has a radius of 1,200.
+                const float side = float(number(spec, "CollisionRadius")), tall = 2.f * number(spec, "CollisionHeight");
+                const float low_a = a.z - cylinder(w, node).height, low_b = b.z - cylinder(w, end).height;
+                const float x = std::fabs(dir.y) * side, y = std::fabs(dir.x) * side;
+                const auto outside = [](float v, float low, float high) { return std::max({low - v, v - high, 0.f}); };
+                const Vec3 out{outside(here.x, std::min(a.x, b.x) - x, std::max(a.x, b.x) + x),
+                               outside(here.y, std::min(a.y, b.y) - y, std::max(a.y, b.y) + y),
+                               outside(here.z, std::min(low_a, low_b), std::max(low_a, low_b) + tall)};
+                if (dot(out, out) > 1200.f * 1200.f) continue;
+                const float along = dot(minus(here, a), dir);
+                const Vec3 on{a.x + dir.x * along, a.y + dir.y * along, a.z + dir.z * along};
+                paths.push_back({length(minus(here, on)), spec, on});
+            }
+        }
+        std::stable_sort(paths.begin(), paths.end(),
+                         [](const Beside& a, const Beside& b) { return a.distance < b.distance; });
+        for (const auto& path : paths) {
+            if (near_and_clear(path.on, false)) {
+                if (auto* node = spawn_anchor(w, bot, path.spec, path.on, size)) return node;
+                continue;
+            }
+            for (auto* node : {start_of(path.spec), end_of(path.spec)})
+                if (length(minus(at(node), here)) > 1200.f && clear(at(node), here) &&
+                    apt::property(node, "PathList").array().num) return node;
+        }
+        return nullptr;
+    }
+
     // 00FB2340. The node or the path around the aircraft, else the nearest node in sight.
     Object* find_anchor(float& distance) const {
         distance = 0.f;
@@ -233,7 +311,11 @@ struct Air {
                 break;
             }
         }
-        if (!best && (best = me_nearby_node(w, pawn, here, true))) closest = length(minus(here, at(best)));
+        if (!best) {
+            best = me_nearby_node(w, pawn, here, true);
+            if (!best) best = anchor_on_path();
+            if (best) closest = length(minus(here, at(best)));
+        }
         if (best) distance = closest;
         return best;
     }
@@ -423,6 +505,23 @@ bool me_helicopter_can_reach(World& w, Object* pawn, Object* goal) {
 
 Object* me_helicopter_find_path(World& w, Object* pawn, Object* goal) {
     return Air(w, w.get_object(pawn, "Controller"), pawn).find_path(goal);
+}
+
+// ADynamicAnchor::TickSpecial (00FB1DA0). The anchor goes when nobody stands on it or flies from it.
+void me_tick_dynamic_anchor(World& w, Object* node) {
+    const auto uses = [&](Object* bot) {
+        auto* pawn = w.is_live(bot) ? w.get_object(bot, "Pawn") : nullptr;
+        if (!pawn) return false;
+        if (w.get_object(pawn, "Anchor") == node || w.get_object(bot, "MoveTarget") == node) return true;
+        auto* path = w.get_object(bot, "CurrentPath");
+        return path && start_of(path) == node;
+    };
+    if (uses(w.get_object(node, "CurrentUser"))) return;
+    auto* controllers = w.linker().find_class("Engine.Controller");
+    size_t next = 0;
+    while (auto* bot = w.next_actor_of_class(controllers, &next))
+        if (uses(bot)) return w.set_object(node, "CurrentUser", bot);
+    w.destroy(node);
 }
 
 // AController::execMoveToward (00FA7B00) for the aircraft.

@@ -4054,6 +4054,66 @@ TEST(me_flight_lift_squad_is_armed_and_drawn) {
     });
 }
 
+// The pilot gives up its move when another attack node is better, and the aircraft can be far from
+// every node at that moment. It must forget the old route and fly on to the new node. A route that
+// stays sends it nowhere: it then hangs between the roofs until the level leaves.
+TEST(me_flight_helicopter_changes_its_mind_far_from_every_node) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase");
+    auto& w = session.story().scene.world;
+    auto* player = w.local_player()->controller();
+    w.set_bool(player, "bGodMode", true);
+    auto* vehicle = w.linker().find_class("TdGame.TdVehicle_Helicopter");
+    auto* volume = w.linker().find_class("Engine.VolumePathNode");
+    const auto length = [](Vec3 v) { return std::hypot(v.x, v.y, v.z); };
+    const auto from = [](Vec3 a, Vec3 b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; };
+    const Vec3 home = w.get_vec(w.get_object(player, "Pawn"), "Location");
+    int side = 0, changes = 0, kept = 0, hung = 0, longest = 0, since = 0;
+    for (int tick = 0; tick < 2400; ++tick) {
+        size_t at = 0;
+        Object* heli = w.next_actor_of_class(vehicle, &at);
+        auto* pilot = heli ? w.get_object(heli, "Controller") : nullptr;
+        // The player is held at the start of the chase or below the attack node farthest from it.
+        Vec3 spot = home;
+        if (pilot && side) {
+            const auto nodes = apt::property(pilot, "AttackNodes");
+            for (int i = 0; i < nodes.array().num; ++i) {
+                Vec3 place = w.get_vec(nodes.element(i).object(), "Location");
+                place.z -= 1500.f;
+                if (length(from(place, home)) > length(from(spot, home))) spot = place;
+            }
+        }
+        w.set_vec(w.get_object(player, "Pawn"), "Location", spot);
+        w.set_vec(w.get_object(player, "Pawn"), "Velocity", {});
+        idle_tick(session, tick);
+        if (!pilot || !w.is_live(pilot)) continue;
+        const Vec3 here = w.get_vec(heli, "Location");
+        float nearest = 1.e9f;
+        size_t next = 0;
+        while (Object* node = w.next_actor_of_class(volume, &next))
+            nearest = std::min(nearest, length(from(here, w.get_vec(node, "Location"))));
+        const float speed = length(w.get_vec(heli, "Velocity"));
+        hung = nearest > 1200.f && speed < 150.f ? hung + 1 : 0;
+        longest = std::max(longest, hung);
+        const auto route = [&] { return apt::property(pilot, "RouteCache").array().num; };
+        if (++since < 90 || nearest <= 1200.f || speed < 800.f || !route()) continue;
+        side = !side;
+        w.event(pilot, "OnAIAbortMoveToActor");
+        kept += route() != 0;
+        ++changes;
+        since = 0;
+    }
+    std::printf("    %d moves given up far from every node, %d kept their route, %d ticks at rest there\n", changes,
+                kept, longest);
+    CHECK(changes > 3);
+    CHECK_EQ(kept, 0);
+    CHECK(longest < 90);
+}
+
 // The skin of a far actor is some frames old. The aircraft and its gunners are drawn where they are now.
 TEST(me_flight_helicopter_is_drawn_where_it_flies) {
     const char* data = std::getenv("ME_SP01_DATA");

@@ -32,7 +32,6 @@ constexpr Gap kTicks[] = {
     {"KActor", "TickSpecial", 0x00EA0C10, "the position of a moving object of interest"},
     {"EmitterPool", "TickSpecial", 0x00B542B0, "emitters that follow an actor"},
     {"DecalManager", "TickSpecial", 0x00FC3940, "the lifetime of decals"},
-    {"DynamicAnchor", "TickSpecial", 0x00FB1DA0, "the end of an unused anchor"},
     {"PortalTeleporter", "TickSpecial", 0x00F9A9D0, "sight through the portal"},
     {"CrowdAgent", "performPhysics", 0x00FC0240, "the walk of a crowd member"},
     {"RB_Thruster", "Tick", 0x00EA0DF0, "the thrust on a rigid body"},
