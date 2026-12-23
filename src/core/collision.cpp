@@ -2819,7 +2819,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
 }
 
 bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, const Vec3& extent,
-                                   CollisionHit* out, bool complex) const {
+                                   CollisionHit* out, bool complex, const CollisionActorFilter* filter) const {
     const BvhNode& node = node_data()[node_index];
     if (node.bmin.x - extent.x > center.x || node.bmax.x + extent.x < center.x ||
         node.bmin.y - extent.y > center.y || node.bmax.y + extent.y < center.y ||
@@ -2831,7 +2831,7 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
             const Triangle& t = triangle_data()[order_data()[node.start + i]];
             const Group& g = group_data()[t.group];
             if (!group_enabled(g, ray)) continue;
-            if (!g.admits(ray, complex)) continue;
+            if (!g.admits(ray, complex) || (filter && !(*filter)(g.actor))) continue;
             const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
             if (!triangle_box_overlap(a, b, c, center, extent)) continue;
             if (out) {
@@ -2848,8 +2848,8 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
         }
         return false;
     }
-    return point_node(node_index + 1, center, extent, out, complex) ||
-           point_node(node.start, center, extent, out, complex);
+    return point_node(node_index + 1, center, extent, out, complex, filter) ||
+           point_node(node.start, center, extent, out, complex, filter);
 }
 
 CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
@@ -2919,7 +2919,7 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
 }
 
 bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
-                                    CollisionHit* out, bool complex) const {
+                                    CollisionHit* out, bool complex, const CollisionActorFilter* filter) const {
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kCollision);
     CollisionHit local;
@@ -2927,22 +2927,24 @@ bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
     if (instanced_) {
         LineTraceQuery query;
         query.complex = complex;
+        query.filter = filter;
         const auto hit = query_instanced(location, {}, extent, nullptr, -2.0f, false, true, !out,
-                                         SweepContact::Any, nullptr, complex ? &query : nullptr);
+                                         SweepContact::Any, nullptr, (complex || filter) ? &query : nullptr);
         if (hit.hit) {
             if (out) *out = hit;
             return true;
         }
-    } else if (stats_.bvh_nodes && point_node(0, location, extent, out ? out : &local, complex)) {
+    } else if (stats_.bvh_nodes && point_node(0, location, extent, out ? out : &local, complex, filter)) {
         return true;
     }
     for (const auto& brush : moving_brushes_) {
-        if (!brush->admits(nullptr, extent) || !brush->geometry().point_check(location, extent, out)) continue;
+        if ((filter && !(*filter)(brush->actor)) || !brush->admits(nullptr, extent) ||
+            !brush->geometry().point_check(location, extent, out)) continue;
         if (out) out->triangle = -1;
         return true;
     }
     for (const auto& replacement : replacement_meshes_) {
-        if (!replacement.second->point_check(location, extent, out, complex)) continue;
+        if (!replacement.second->point_check(location, extent, out, complex, filter)) continue;
         if (out) out->triangle = -1;
         return true;
     }

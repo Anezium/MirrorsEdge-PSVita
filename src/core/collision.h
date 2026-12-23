@@ -280,7 +280,8 @@ public:
     // `extent` overlaps a triangle that blocks that query. When `out` is
     // non-null it receives the overlapping triangle (time is 0).
     bool point_check(const Vec3& location, const Vec3& extent,
-                     CollisionHit* out = nullptr, bool complex = false) const;
+                     CollisionHit* out = nullptr, bool complex = false,
+                     const CollisionActorFilter* filter = nullptr) const;
 
     // Synthetic geometry for tests and tools. finalize() must be called after
     // the last add_* and before a query; build() calls it itself.
@@ -449,7 +450,8 @@ private:
                     const Object* only_component, float min_normal_z,
                     bool cull_backfaces, SweepContact contact,
                     const Vec3* requested_delta, const LineTraceQuery* query) const;
-    bool point_node(uint32_t node, const Vec3& center, const Vec3& extent, CollisionHit* out, bool complex) const;
+    bool point_node(uint32_t node, const Vec3& center, const Vec3& extent, CollisionHit* out, bool complex,
+                    const CollisionActorFilter* filter) const;
 
     const Vec3* vertex_data() const { return level_block_ ? level_vertices_ : vertices_.data(); }
     const Triangle* triangle_data() const { return level_block_ ? level_triangles_ : triangles_.data(); }

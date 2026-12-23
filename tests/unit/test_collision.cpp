@@ -536,3 +536,18 @@ TEST(collision_nearby_leaves_match_full_walk_with_live_base_and_streaming) {
     actor->props = nullptr;
     actor->cls = nullptr;
 }
+
+TEST(collision_point_filter_keeps_searching_for_a_blocking_surface) {
+    Object volume, floor;
+    CollisionGeometry g;
+    g.add_box({0, 0, 0}, {1, 4, 4}, &volume);
+    g.add_box({0, 0, -1}, {4, 4, 1}, &floor);
+    g.finalize();
+    const CollisionActorFilter filter = [&](const Object* actor) { return actor != &volume; };
+    const Vec3 extent{.2f, .2f, .2f};
+    CHECK(g.point_check({1, 0, 2}, extent));
+    CHECK(!g.point_check({1, 0, 2}, extent, nullptr, false, &filter));
+    CollisionHit hit;
+    CHECK(g.point_check({1, 0, 0}, extent, &hit, false, &filter));
+    CHECK(hit.actor == &floor);
+}

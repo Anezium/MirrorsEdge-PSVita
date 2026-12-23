@@ -46,6 +46,7 @@ public:
     std::deque<ScriptedResult> results;
     std::vector<std::pair<Vec3, Vec3>> point_calls;
     bool point_hit_result = false;
+    Object* point_actor = nullptr;
     CollisionStats empty_stats{};
 
     void push_miss() { results.push_back({false, {}}); }
@@ -72,8 +73,9 @@ public:
         return r.hit;
     }
     const CollisionStats& stats() const override { return empty_stats; }
-    bool point_check(const Vec3& location, const Vec3& extent, SweepHit*, bool) const override {
+    bool point_check(const Vec3& location, const Vec3& extent, SweepHit*, bool, const CollisionActorFilter* filter) const override {
         const_cast<ScriptedCollisionWorld*>(this)->point_calls.push_back({location, extent});
+        if (point_actor) return !filter || (*filter)(point_actor);
         return point_hit_result;
     }
 };
@@ -135,6 +137,27 @@ bool boot_sp00(MeRuntime& runtime, std::unique_ptr<MeWorld>& session_out, GameSt
 }
 
 }  // namespace
+
+// FindSpot passes the actor's complexity flag, but no actor, to the
+// octree. A scout blocks on an AI gate during movement only.
+TEST(me_find_spot_uses_a_sourceless_volume_check) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+    auto& w = session->world;
+    auto* gate = w.linker().find_class("TdGame.TdAIPawnBlockingVolume");
+    auto* scout = w.linker().find_class("TdGame.TdScout");
+    CHECK(gate && gate->cdo && scout && scout->cdo);
+    if (!gate || !gate->cdo || !scout || !scout->cdo) return;
+    CHECK(blocking_volume_trace_filter(scout->cdo)(gate->cdo));
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    mock.point_actor = gate->cdo;
+    Vec3 spot{};
+    CHECK(actor_find_spot(w, scout->cdo, {}, spot));
+    CHECK_EQ(mock.point_calls.size(), size_t(1));
+}
 
 // Phase 1 Batch 1A: GetLastMovementTraceInfoStatic (0x011f2d80),
 // TestCanUnCrouch (0x011fa8d0), UTdMove_Crouch::PrePerformPhysics (0x011fe160),

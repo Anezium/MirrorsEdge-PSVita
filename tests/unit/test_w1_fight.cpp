@@ -7843,10 +7843,10 @@ public:
     float blocked_at_and_above = 30000.f;
 
     bool point_check(const Vec3& location, const Vec3& extent, SweepHit* hit,
-                     bool complex) const override {
+                     bool complex, const CollisionActorFilter* filter) const override {
         ++fits;
         return location.z >= blocked_at_and_above ||
-               GeometryCollisionWorld::point_check(location, extent, hit, complex);
+               GeometryCollisionWorld::point_check(location, extent, hit, complex, filter);
     }
 
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent,
@@ -10968,7 +10968,7 @@ struct Tv59Collision : GeometryCollisionWorld {
         hit->location = {start.x + d.x * hit->time, start.y + d.y * hit->time, start.z + d.z * hit->time};
         return true;
     }
-    bool point_check(const Vec3&, const Vec3&, SweepHit*, bool) const override {
+    bool point_check(const Vec3&, const Vec3&, SweepHit*, bool, const CollisionActorFilter*) const override {
         ++const_cast<Tv59Collision*>(this)->fits;
         return false;
     }
