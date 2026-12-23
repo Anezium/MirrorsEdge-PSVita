@@ -57,9 +57,11 @@ namespace amr {
 #ifdef __vita__
 bool pose_slow = false;
 bool mover_tree_slow = false;
+bool mover_rows_slow = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
 bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
+bool mover_rows_slow = std::getenv("ME_MOVER_ROWS_SLOW") != nullptr;
 #endif
 
 struct MeshData {
@@ -1049,7 +1051,6 @@ struct CollisionGeometry::InstancedMover {
     mutable Class* component_class = nullptr;
     BoundFlag shared_collision;
     mutable MoverPoseBlocks blocks;
-    mutable uint64_t sweep_batch = 0;
     mutable alc3::Instance placed{};
     // The number of this placement, new for each one, and the sweeps that
     // reached its box since. The high bit keeps it apart from the static ones.
@@ -1072,6 +1073,52 @@ struct CollisionGeometry::InstancedMover {
                component->cls == component_class && blocks.matches(owner->props, component->props);
     }
 };
+
+// The pose words that nearly all movers have in common: scales, pivot and the
+// component's own transform, with their layout. One copy serves them all, so
+// it stays in the cache during a scan.
+struct CollisionGeometry::MoverRest {
+    Class* owner_class;
+    Class* component_class;
+    int32_t origin, scale, local;
+    uint32_t flags, mask, saved_flags;
+    std::array<uint8_t, 28 + 40> bytes;
+
+    bool operator==(const MoverRest& o) const {
+        return owner_class == o.owner_class && component_class == o.component_class && origin == o.origin &&
+               scale == o.scale && local == o.local && flags == o.flags && mask == o.mask &&
+               saved_flags == o.saved_flags && bytes == o.bytes;
+    }
+};
+
+// 64 bytes on the Vita, two cache lines. A mover with its collision off needs
+// only the first four words. `rest` is null until the key and the box describe
+// InstancedMover::placed, and again as soon as that placement changes.
+struct CollisionGeometry::MoverRow {
+    Object* actor;
+    Object* component;
+    const MoverRest* rest;
+    BoundFlag shared_collision;
+    std::array<uint8_t, 24> origin;  // Location and Rotation
+    alc3::Box box;
+
+    // The test of InstancedMover::unmoved, on the same live bytes.
+    bool unmoved() const {
+        if (!rest) return false;
+        const Object* owner = component->outer;
+        if (!owner || owner->cls != rest->owner_class || component->cls != rest->component_class) return false;
+        const uint8_t *a = owner->props, *c = component->props;
+        if (!a || !c || MoverPoseBlocks::differ<24>(origin.data(), a + rest->origin)) return false;
+        uint32_t word;
+        std::memcpy(&word, c + rest->flags, sizeof word);
+        return !(MoverPoseBlocks::differ<28>(rest->bytes.data(), a + rest->scale) |
+                 MoverPoseBlocks::differ<40>(rest->bytes.data() + 28, c + rest->local) |
+                 ((word & rest->mask) ^ rest->saved_flags));
+    }
+};
+#if defined(__vita__)
+static_assert(sizeof(alc3::Box) == 24);
+#endif
 
 // Stationary pawns repeat identical probes on a small set of placements.
 // Cache only the immutable mesh traversal, after all live group filters.
@@ -1110,6 +1157,9 @@ void CollisionGeometry::clear() {
     moving_brushes_.clear();
     replacement_meshes_.clear();
     instanced_movers_.clear();
+    mover_rows_.clear();
+    mover_rests_.clear();
+    mover_batches_.clear();
     instanced_mover_mask_.clear();
     instanced_.reset();
     level_relocations_ = 0;
@@ -2220,6 +2270,9 @@ bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline
         mover_window_.batch = 0;
         sweep_cache_.reset();
         instanced_movers_.clear();
+    mover_rows_.clear();
+    mover_rests_.clear();
+    mover_batches_.clear();
         instanced_mover_mask_.clear();
     }
     if (!instanced_) return true;
@@ -2247,6 +2300,8 @@ bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline
                     if (g.actor != group.actor || g.actor_collision != group.actor_collision)
                         mover.shared_collision = {};
                 }
+                mover_rows_.push_back({mover.actor, mover.component, nullptr, mover.shared_collision, {}, {}});
+                mover_batches_.push_back(0);
             }
             break;
         }
@@ -2260,8 +2315,33 @@ const CollisionGeometry::InstancedMover* CollisionGeometry::instanced_mover(uint
     return it != instanced_movers_.end() && it->index == index ? &*it : nullptr;
 }
 
+// Copy what the next scans compare into the mover's row. A level holds a few
+// kinds of `rest` only. One that changes its scale all the time could make any
+// number of them: past the limit a mover is checked through its own record.
+void CollisionGeometry::capture_mover(const InstancedMover& mover) const {
+    if (mover_rows_slow || !mover.blocks.ready) return;
+    const auto& from = mover.blocks;
+    MoverRest rest{mover.owner_class, mover.component_class, from.origin, from.scale, from.local,
+                   from.flags, from.mask, from.saved_flags, {}};
+    std::memcpy(rest.bytes.data(), from.bytes.data() + 24, rest.bytes.size());
+    const MoverRest* shared = nullptr;
+    for (const auto& known : mover_rests_)
+        if (*known == rest) { shared = known.get(); break; }
+    if (!shared) {
+        constexpr size_t limit = 32;
+        if (mover_rests_.size() == limit) return;
+        mover_rests_.push_back(std::make_unique<MoverRest>(rest));
+        shared = mover_rests_.back().get();
+    }
+    auto& row = mover_rows_[size_t(&mover - instanced_movers_.data())];
+    std::memcpy(row.origin.data(), from.bytes.data(), row.origin.size());
+    row.box = mover.placed.box;
+    row.rest = shared;
+}
+
 const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mover) const {
-    mover.sweep_batch = 0;
+    const size_t slot = size_t(&mover - instanced_movers_.data());
+    mover_batches_[slot] = 0;
     Object* owner = mover.component->outer;
     const auto offset = [](Object* object, const char* name, PropKind kind, int size) -> int32_t {
         const auto* field = find_prop(object, name);
@@ -2358,7 +2438,10 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
         }
 #endif
         if (same_fields) {
-            if (!pose_slow && !mover.blocks.ready) mover.blocks.capture(a,c);
+            if (!pose_slow && !mover.blocks.ready) {
+                mover.blocks.capture(a,c);
+                capture_mover(mover);
+            }
             return mover.placed;
         }
     }
@@ -2383,8 +2466,12 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
         }
     }
     mover.blocks.ready = false;
+    mover_rows_[slot].rest = nullptr;
     if (mover.valid && std::memcmp(&mover.pose, &pose, sizeof pose) == 0) {
-        if (!pose_slow) mover.blocks.capture(actor_data, local_data);
+        if (!pose_slow) {
+            mover.blocks.capture(actor_data, local_data);
+            capture_mover(mover);
+        }
         return mover.placed;
     }
 
@@ -2415,7 +2502,10 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
     instance.box = instance.project(instanced_->nodes[instanced_->meshes[instance.mesh()].node].box);
     std::memcpy(&mover.pose, &pose, sizeof pose);
     mover.valid = true;
-    if (!pose_slow) mover.blocks.capture(actor_data, local_data);
+    if (!pose_slow) {
+        mover.blocks.capture(actor_data, local_data);
+        capture_mover(mover);
+    }
     return instance;
 }
 
@@ -2794,7 +2884,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 ++audit.poses;
                 const auto saved = mover.pose;
                 const auto& live = live_instance(mover);
-                mover.sweep_batch = batch;
+                mover_batches_[i] = batch;
                 if (std::memcmp(&saved, &mover.pose, sizeof saved) ||
                     (reuse && !listed && intersects(live.box))) {
                     ++audit.misses;
@@ -2823,30 +2913,44 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
 #else
         constexpr bool check_pose = false;
 #endif
+        const bool rows = !mover_rows_slow;
         const size_t count = reuse ? window.indices.size() : instanced_movers_.size();
         for (size_t n = 0; n < count; ++n) {
             const size_t i = reuse ? window.indices[n] : n;
             const auto& mover = instanced_movers_[i];
-            if (only && only != mover.component) continue;
-            if (!only && !mover.shared_collision.read(mover.actor, true)) continue;
-            if (!batch || batch != mover.sweep_batch) {
-                if (check_pose || !mover.unmoved()) live_instance(mover);
-                mover.sweep_batch = batch;
+            const auto& row = mover_rows_[i];
+            const Object* component = rows ? row.component : mover.component;
+            if (only && only != component) continue;
+            if (!only && !(rows ? row.shared_collision.read(row.actor, true)
+                                : mover.shared_collision.read(mover.actor, true))) continue;
+            if (!batch || batch != mover_batches_[i]) {
+                if (check_pose) {
+                    // The row must never call a mover unmoved that the field
+                    // reads place anew, and it must hold the live box.
+                    const bool same = row.unmoved();
+                    const uint32_t before = mover.pose_id;
+                    live_instance(mover);
+                    if (same && (before != mover.pose_id ||
+                                 std::memcmp(&row.box, &mover.placed.box, sizeof row.box)))
+                        throw std::logic_error("mover row changed pose equality");
+                } else if (!(rows ? row.unmoved() : mover.unmoved())) {
+                    live_instance(mover);
+                }
+                mover_batches_[i] = batch;
             }
-            const auto& live = mover.placed;
+            const auto& box = rows && row.rest ? row.box : mover.placed.box;
             if (build) {
-                const auto& b = live.box;
-                if (b.hi.x < window.lo.x || b.lo.x > window.hi.x ||
-                    b.hi.y < window.lo.y || b.lo.y > window.hi.y ||
-                    b.hi.z < window.lo.z || b.lo.z > window.hi.z) continue;
+                if (box.hi.x < window.lo.x || box.lo.x > window.hi.x ||
+                    box.hi.y < window.lo.y || box.lo.y > window.hi.y ||
+                    box.hi.z < window.lo.z || box.lo.z > window.hi.z) continue;
                 window.indices.push_back(uint32_t(i));
             }
-            if (far_away(live.box)) {
-                if (check_pose && intersects(live.box)) throw std::logic_error("skipped a mover in the way");
+            if (far_away(box)) {
+                if (check_pose && intersects(box)) throw std::logic_error("skipped a mover in the way");
                 continue;
             }
-            if (!intersects(live.box)) continue;
-            const auto placed = live;
+            if (!intersects(box)) continue;
+            const auto placed = mover.placed;
             // Filling a leaf set costs a few sweeps. A mover on its way has a
             // new placement each tick and would never earn that back.
             constexpr uint32_t settled = 8;
@@ -4174,10 +4278,22 @@ void CollisionGeometry::remove_objects(const ObjectSet& removed) {
     moving_brushes_.erase(std::remove_if(moving_brushes_.begin(), moving_brushes_.end(),
         [&](const auto& brush) { return removed.count(brush->actor) || removed.count(brush->component); }),
         moving_brushes_.end());
-    instanced_movers_.erase(std::remove_if(instanced_movers_.begin(), instanced_movers_.end(),
-        [&](const auto& mover) { return removed.count(mover.actor) || removed.count(mover.component) ||
-                                       removed.count(mover.component->outer); }),
-        instanced_movers_.end());
+    // Rows and batches go with their mover.
+    size_t kept = 0;
+    for (size_t i = 0; i < instanced_movers_.size(); ++i) {
+        const auto& mover = instanced_movers_[i];
+        if (removed.count(mover.actor) || removed.count(mover.component) ||
+            removed.count(mover.component->outer)) continue;
+        if (kept != i) {
+            instanced_movers_[kept] = std::move(instanced_movers_[i]);
+            mover_rows_[kept] = mover_rows_[i];
+            mover_batches_[kept] = mover_batches_[i];
+        }
+        ++kept;
+    }
+    instanced_movers_.erase(instanced_movers_.begin() + ptrdiff_t(kept), instanced_movers_.end());
+    mover_rows_.erase(mover_rows_.begin() + ptrdiff_t(kept), mover_rows_.end());
+    mover_batches_.resize(kept);
     if (level_block_) {
         for (size_t i = 0; i < stats_.groups; ++i) {
             Group& group = level_groups_[i];

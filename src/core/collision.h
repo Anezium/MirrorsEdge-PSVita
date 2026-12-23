@@ -28,6 +28,7 @@ namespace amr {
 class Package;
 extern bool window_slow;
 extern bool mover_tree_slow;
+extern bool mover_rows_slow;
 
 class Linker;
 namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; }
@@ -327,6 +328,13 @@ private:
     std::vector<std::pair<Object*, std::unique_ptr<CollisionGeometry>>> replacement_meshes_;
     struct InstancedMover;
     std::vector<InstancedMover> instanced_movers_;
+    // What a scan reads of each mover, in the same order and without gaps.
+    struct MoverRow;
+    struct MoverRest;
+    mutable std::vector<MoverRow> mover_rows_;
+    mutable std::vector<std::unique_ptr<MoverRest>> mover_rests_;
+    mutable std::vector<uint64_t> mover_batches_;  // the sweep batch that last checked each pose
+    void capture_mover(const InstancedMover& mover) const;
     std::vector<uint8_t> instanced_mover_mask_;
     struct MoverWindow {
         uint64_t batch = 0;
