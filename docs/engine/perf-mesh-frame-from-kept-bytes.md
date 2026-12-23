@@ -32,6 +32,7 @@ The parser and the bytes are the same, it only stops earlier. The kept bytes sta
 - `me_skel_pc_sp00` (needs `D`, the data root): 22 retail meshes of closed packages give the same frame, bones, parents and bind pose as the decoded mesh, bit for bit. The question decodes nothing, the kept bytes stay, and the whole mesh can still be read after it. It fails with `ME_MESH_FRAME_SLOW=1`. It then asks for the bones as Matinee does, before and after the package closes, and reads the whole mesh. This fails without dea8a0ab.
 - `package_retained_native_export_survives_release_and_is_consumed`: the first byte, 100 bytes and all of an export, too many bytes, an export that was not kept.
 - Flight seeds 1 to 3 and the deaths route: same ticks, same skinned vertices, same flight and drawn place of every helicopter with the flag on and off.
+- Whole unit suite of 342af09e on the Mac: 1,424 pass, 18 fail. The base alone, bca96b84, fails 18 too. A program compared the two lists: the same 18 names.
 
 ## Gain
 
