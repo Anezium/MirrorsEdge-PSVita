@@ -165,6 +165,10 @@ line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
 Set `ME_ROUTE_SEED=N` to seed the random numbers before the first tick. A route has to pass on several seeds:
 the guards act otherwise on each.
 
+Set `ME_ROUTE_LATE_SOUNDS=N` to let the sounds be late, as on the console: the mix does not wait for their data, and no
+read begins during every other N ticks (0: the card always answers). The run prints how many were late, and has to give
+the same `ME_ROUTE_COST` table as without it. A run with `late=0` proves nothing.
+
 Set `ME_ROUTE_TICKS=1` to write `TABLE.ticks.csv` beside the run table: place, velocity, view, field of view,
 movement state and pad of every tick. The columns shared with the PC recorder have its names, so
 `tools/pc_oracle/diff.py` compares the two.
