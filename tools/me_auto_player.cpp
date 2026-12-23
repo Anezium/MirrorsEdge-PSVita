@@ -6,15 +6,22 @@
 #include "me_route_aircraft.h"
 #include "me_route_limit.h"
 #include "me_console_stream.h"
+#include "vita/frame_pipeline.h"
 #include "vita/scene_file.h"
 #include <fstream>
 #include <cstdio>
+#include <chrono>
 #include <cstdlib>
+#include <cstring>
+#include <thread>
 #include <sys/mman.h>
 
 using namespace amr;
 using namespace amr::vita;
 
+// ME_SKIN_HASH=1 writes a hash of all skinned vertices of each frame beside the
+// table. ME_SKIN_THREAD=1 skins as the console does, on a second thread during
+// the next tick, and starts late on some frames: the file must stay the same.
 // Skin for the memory table without a trace in the heap it measures: on the
 // console these streams are GPU memory, not newlib's.
 class MappedStreams {
@@ -24,7 +31,32 @@ class MappedStreams {
     std::array<AliceDrawVertex*,2*Sp01VitaCharacters::kMaxDraws> rows{};
     size_t count = 0;
     Sp01VitaCharacters::NpcSkinSlot kept;
+    std::unique_ptr<FILE,decltype(&std::fclose)> hashes{nullptr,std::fclose};
+    std::unique_ptr<FramePipeline> render;
+    void hash(const Sp01VitaCharacters& cast, int frame) {
+        uint64_t sum = 1469598103934665603ull, word;
+        const auto mix = [&](const AliceDrawVertex* row, size_t vertices) {
+            const auto* p = reinterpret_cast<const char*>(row);
+            for (const auto* end = p + vertices*sizeof *row; p != end; p += sizeof word) {
+                std::memcpy(&word,p,sizeof word);
+                sum = (sum ^ word)*1099511628211ull;
+                sum ^= sum >> 29;
+            }
+        };
+        mix(arms,cast.upper.vertices.size());
+        mix(legs,cast.parts[0].vertices.size());
+        for (size_t i = 0; i < count; ++i)
+            if (const int mesh = cast.draw_mesh(i); mesh >= 0 && kept.rows[i].output)
+                mix(kept.rows[i].output,cast.npcs[size_t(mesh)].vertices.size());
+        std::fprintf(hashes.get(),"%d\t%016llx\n",frame,(unsigned long long)sum);
+    }
 public:
+    explicit MappedStreams(const std::string& table) {
+        if (std::getenv("ME_SKIN_HASH")) hashes.reset(std::fopen((table+".skinhash.tsv").c_str(),"w"));
+        if (std::getenv("ME_SKIN_THREAD")) render = std::make_unique<FramePipeline>(true);
+    }
+    bool wanted() const { return hashes || render; }
+    void join() { if (render) render->wait(); }
     void open(const Sp01VitaCharacters& cast) {
         const auto sizes = cast.draw_capacities();
         size_t total = cast.upper.vertices.size() + cast.parts.at(0).vertices.size();
@@ -40,10 +72,17 @@ public:
         for (size_t bank = 0; bank < 2; ++bank)
             for (size_t i = 0; i < count; ++i) rows[bank*count+i] = take(sizes[i]);
     }
-    ~MappedStreams() { if (base) munmap(base,bytes); }
-    void skin(Sp01VitaCharacters& cast) {
-        if (base && !cast.skin_multi(arms,legs,rows.data(),count,&kept,rows.data()+count))
-            throw std::runtime_error("cannot skin the cast");
+    ~MappedStreams() { render.reset(); if (base) munmap(base,bytes); }
+    void skin(Sp01VitaCharacters& cast, int frame) {
+        if (!base) return;
+        const auto work = [this,&cast,frame] {
+            if (render) std::this_thread::sleep_for(std::chrono::milliseconds(frame%4*(frame%4)));
+            if (!cast.skin_multi(arms,legs,rows.data(),count,&kept,rows.data()+count))
+                throw std::runtime_error("cannot skin the cast");
+            if (hashes) hash(cast,frame);
+        };
+        if (render) render->submit(work);
+        else work();
     }
 };
 
@@ -181,19 +220,20 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
     HostDisplay display;
     display.open(chapter, stage);
-    const bool capture = draws.enabled() || limit.enabled() || aircraft.enabled();
+    MappedStreams streams(table_path);
+    const bool capture = streams.wanted() || draws.enabled() || limit.enabled() || aircraft.enabled();
     if (std::getenv("ME_SPLIT_SKIN")) game.characters().skin_layout(SkinLayout::Split);
     if (std::getenv("ME_FULL_MESHES")) game.characters().full_meshes(true);
     if (std::getenv("ME_LEVEL_PACK")) game.characters().keep_weapons(true);  // as the console does when it streams
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     SkipButton skip;
-    MappedStreams streams;
-    if (limit.enabled()) streams.open(game.characters());
+    if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
     int line = -1, move = -1, health = 0;
     bool timed = false;
     for (int frame = 0; ; ++frame) {
+        streams.join();
         if (display.enabled) display.frame(game);
         else if (game.pending_zone_swap()) {
             int zone = game.target_zone_index();
@@ -205,7 +245,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (frame && capture) {
             if (!game.capture_characters(why)) throw std::runtime_error(why);
             draws.sample(game,frame);
-            streams.skin(game.characters());
+            streams.skin(game.characters(),frame);
         }
         console.frame(game.story(), frame);
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
@@ -249,6 +289,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             reason.second,cls.first.c_str(),reason.first.c_str());
     if (!player.failure.empty()) std::fprintf(stderr,"%s\n",player.failure.c_str());
     for (const auto& name : report.moved) std::fprintf(stderr,"moved %s\n",name.c_str());
+    streams.join();
     if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
     draws.finish();
     return !player.failure.empty() ? 2 : report.failed(player,timed) ? 1 : 0;

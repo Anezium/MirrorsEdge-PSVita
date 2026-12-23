@@ -247,4 +247,23 @@ struct PoseWork {
 // Writes the local transforms of `bones` to `out`, indexed by bone.
 void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, BoneXform* out);
 
+// From local transforms, in the order of the bones, to the space of the component.
+void compose_pose(const SkelMesh& mesh, const std::vector<BoneXform>& local, std::vector<BoneXform>& out);
+
+// A plan points at clips, skeletons, masks and aim profiles that belong to the
+// game thread. Whoever keeps a copy of a plan is a reader. The game thread
+// settles the readers before it frees any of them: afterwards no copy is used.
+// Made, settled and destroyed on the game thread.
+class PlanReader {
+public:
+    PlanReader();
+    PlanReader(const PlanReader&) = delete;
+    PlanReader& operator=(const PlanReader&) = delete;
+    static void settle_all();
+
+protected:
+    virtual ~PlanReader();
+    virtual void settle() = 0;
+};
+
 }  // namespace amr

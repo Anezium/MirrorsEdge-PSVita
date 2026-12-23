@@ -39,6 +39,8 @@ class World;
 
 // Mirror's Edge: keep each pose as its inputs, evaluate the bones asked for.
 extern bool pose_chain;
+struct BoneSet;
+struct PosePlan;
 
 // --- pure state helpers (unit tested) --------------------------------------
 
@@ -332,6 +334,11 @@ public:
     // Observer-only variants. Never initialize a tree, take a new pose, or
     // change the script-facing transform. Socket is in the drawn mesh's space.
     bool live_render_bones(std::vector<BoneXform>* out, bool in_place = false) const;
+    // The plan of the pose that render_bones would give, null when only the tree
+    // can build it or when it is already built. `live`: as live_render_bones.
+    const PosePlan* drawn_plan(bool live);
+    // These bones and their ancestors, in the space of the component. The others keep their value.
+    bool some_component_bones(const BoneSet& bones, std::vector<BoneXform>* out);
     bool render_socket_transform(Name socket, BoneXform* transform, Vec3* scale,
                                  bool in_place = false) const;
     bool bone_transform(Name bone_name, int space, Vec3* location, Quat* rotation) const;

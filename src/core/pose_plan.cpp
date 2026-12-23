@@ -7,6 +7,22 @@
 
 namespace amr {
 
+namespace {
+// Never destroyed: a static owner can go after it.
+std::vector<PlanReader*>& readers() {
+    static auto& list = *new std::vector<PlanReader*>;
+    return list;
+}
+}  // namespace
+PlanReader::PlanReader() { readers().push_back(this); }
+PlanReader::~PlanReader() {
+    auto& list = readers();
+    list.erase(std::remove(list.begin(), list.end(), this), list.end());
+}
+void PlanReader::settle_all() {
+    for (auto* reader : readers()) reader->settle();
+}
+
 BoneXform ClipPose::root_at(float t) const {
     const size_t root_bone = size_t(mesh->root_motion_bone);
     BoneXform r = root_bone < mesh->bones.size() ? reference->bones[root_bone].ref : BoneXform{};
@@ -249,6 +265,14 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
         out[b] = plan.discard_root && b == root ? reference[b].ref : result.bone(b, reference[b].ref);
         if (!b && plan.swings) plan.swing.apply(out[b], plan.comp_to_mesh);
     });
+}
+
+void compose_pose(const SkelMesh& mesh, const std::vector<BoneXform>& local, std::vector<BoneXform>& out) {
+    out.assign(local.size(), BoneXform{});
+    for (size_t i = 0; i < local.size(); ++i) {
+        const int parent = mesh.bones[i].parent;
+        out[i] = parent >= 0 && size_t(parent) < i ? xform_mul(out[size_t(parent)], local[i]) : local[i];
+    }
 }
 
 }  // namespace amr
