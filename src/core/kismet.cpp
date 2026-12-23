@@ -25,6 +25,7 @@
 #include "config.h"
 #include "matinee.h"
 #include "me_training.h"
+#include "me_world.h"
 #include "movement.h"
 #include "natives_engine.h"
 #include "particle_source.h"
@@ -102,10 +103,16 @@ bool uses_retail_cinematic_handler(const Object* op) {
            cls == "Engine.SeqAct_AttachToActor";
 }
 
+void set_int_field(World& w, Object* o, const char* name, int32_t v) {
+    Property* p = w.prop_of(o, name);
+    if (p && o->props && p->pk == PropKind::Int) std::memcpy(o->props + p->offset, &v, 4);
+}
+
 bool me_receiver(const std::string& cls) {
     return cls == "TdGame.SeqAct_TdInElevator" ||
            cls == "TdGame.SeqAct_DisableLoadFromLastCheckpoint" ||
            cls == "TdGame.SeqAct_TdBlockWhileLoading" ||
+           cls == "TdGame.SeqAct_StreamingZone" ||  // names levels for the checkpoints, no Activated of its own
            cls == "Engine.SeqAct_MakeNoise" || cls == "Engine.SeqAct_SetStaticMesh" ||
            cls == "Engine.SeqAct_AIAbortMoveToActor" || cls == "TdGame.SeqAct_SetHeliTarget" ||
            cls == "TdGame.SeqAct_AIFireAt" || cls == "TdGame.SeqAct_AIForceWalking" ||
@@ -2208,7 +2215,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             }, {}, true);
         return;
     }
-    if (cls == "TdGame.SeqAct_TdCameraFOV") {
+    const bool shake = cls == "TdGame.SeqAct_TdCameraShake";
+    if (shake || cls == "TdGame.SeqAct_TdCameraFOV") {
         auto targets = linked_object_values(op, "Target");
         Object* pawn = targets.empty() ? nullptr : targets.front();
         // 0125a16c casts to TdPlayerController before reading myPawn (+624).
@@ -2216,6 +2224,25 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             pawn = world_.get_object(pawn, "myPawn");
         if (!has_class(pawn, lk_.find_class("TdGame.TdPlayerPawn")) || !world_.is_live(pawn)) pawn = nullptr;
         world_.set_object(op, "PlayerPawn", pawn);
+        if (shake) {
+            // PC 01259ee0. The controls draw random angles between these limits. Duration has no reader.
+            auto* roll = pawn ? world_.get_object(pawn, "CameraNoiseControlRoll1p") : nullptr;
+            auto* pitch = pawn ? world_.get_object(pawn, "CameraNoiseControlPitch1p") : nullptr;
+            if (!roll || !pitch) return;
+            const bool start = input_index == 0;
+            for (auto* control : {roll, pitch}) {
+                if (start) {
+                    const int angle = int(world_.get_float(op, "Amplitude"));
+                    set_int_field(world_, control, "MinAngle", -angle);
+                    set_int_field(world_, control, "MaxAngle", angle);
+                    world_.set_float(control, "Frequency",
+                                     world_.get_float(op, "Frequency") * (control == pitch ? 1.1f : 1.f));
+                }
+                me_set_control_strength(world_, control, start ? 1.f : 0.f,
+                                        world_.get_float(op, start ? "BlendIn" : "BlendOut"));
+            }
+            return;
+        }
         if (pawn && input_index == 0) {
             const float fov = world_.get_float(op, "NewFOV");
             world_.event_parms(pawn, "SetFOV", [&](Function* fn, uint8_t* p) {
@@ -3957,10 +3984,6 @@ int32_t int_field(World& w, Object* o, const char* name) {
     return v;
 }
 
-void set_int_field(World& w, Object* o, const char* name, int32_t v) {
-    Property* p = w.prop_of(o, name);
-    if (p && o->props && p->pk == PropKind::Int) std::memcpy(o->props + p->offset, &v, 4);
-}
 int32_t array_count(World& w, Object* o, const char* name) {
     Property* p = w.prop_of(o, name);
     if (!p || !o->props || p->pk != PropKind::Array) return 0;

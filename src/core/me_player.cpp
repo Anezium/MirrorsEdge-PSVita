@@ -23,6 +23,15 @@
 #include "ue_math.h"
 
 namespace amr {
+void me_set_control_strength(World& w, Object* control, float strength, float blend) {
+    // USkelControlBase::SetSkelControlStrength (PC 0x00d10650). A repeated request may only shorten a blend.
+    strength = std::max(0.f, std::min(1.f, strength));
+    blend = std::max(0.f, blend);
+    if (strength == w.get_float(control, "StrengthTarget") && blend >= w.get_float(control, "BlendTimeToGo")) return;
+    w.set_float(control, "StrengthTarget", strength);
+    w.set_float(control, "BlendTimeToGo", blend);
+    if (!blend) w.set_float(control, "ControlStrength", strength);
+}
 namespace {
 Property* field(Struct* type, const char* name, PropKind kind) {
     auto* p = type ? type->find_prop(names().make(name)) : nullptr;
@@ -160,11 +169,7 @@ void set_root_offset(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
             w.set_vec(control, "BoneTranslation", offset);
             w.set_byte(control, "BoneTranslationSpace", space);
         }
-        if (target != w.get_float(control, "StrengthTarget") || blend < w.get_float(control, "BlendTimeToGo")) {
-            w.set_float(control, "StrengthTarget", target);
-            w.set_float(control, "BlendTimeToGo", blend);
-            if (!blend) w.set_float(control, "ControlStrength", target);
-        }
+        me_set_control_strength(w, control, target, blend);
     }
 }
 

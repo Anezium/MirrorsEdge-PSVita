@@ -1972,6 +1972,74 @@ void flight_world(int zone, const std::function<void(sp01::Session&, const GameS
 }
 }  // namespace
 
+namespace {
+void campaign_wire(Object* op, const char* pin, Object* variable) {
+    auto links = apt::property(op, "VariableLinks");
+    for (int i = 0; i < links.array().num; ++i) {
+        auto row = links.element(i);
+        auto desc = row.field("LinkDesc");
+        if (!desc.data || str_get(*reinterpret_cast<const ScriptArray*>(desc.data)) != pin) continue;
+        auto* slot = const_cast<uint8_t*>(row.field("LinkedVariables").data);
+        if (!slot) break;
+        auto& vars = *reinterpret_cast<ScriptArray*>(slot);
+        array_resize(vars, 1, sizeof(Object*));
+        static_cast<Object**>(vars.data)[0] = variable;
+        return;
+    }
+    throw std::runtime_error(std::string("missing connector ") + pin);
+}
+}  // namespace
+
+// 01259ee0: input 0 opens the two noise controls of her camera, any other input closes them. Duration has no reader.
+TEST(me_campaign_camera_shake_drives_the_noise_controls) {
+    patrol_case([](World& w, sp01::Session&, Object* pawn) {
+        auto* seq = w.get_object(pt2(w, 8169), "ParentSequence");
+        auto make = [&](const char* type) { return w.new_subobject(w.linker().find_class(type), seq); };
+        auto& k = *w.kismet();
+        auto* roll = w.get_object(pawn, "CameraNoiseControlRoll1p");
+        auto* pitch = w.get_object(pawn, "CameraNoiseControlPitch1p");
+        CHECK(roll && pitch);
+        for (Object* target : {pawn, w.get_object(pawn, "Controller")}) {
+            auto* shake = make("TdGame.SeqAct_TdCameraShake");
+            auto* variable = make("Engine.SeqVar_Object");
+            w.set_object(variable, "ObjValue", target);
+            campaign_wire(shake, "Target", variable);
+            w.set_float(shake, "Amplitude", 250.75f);
+            w.set_float(shake, "Frequency", .5f);
+            w.set_float(shake, "BlendIn", .25f);
+            w.set_float(shake, "BlendOut", .5f);
+            for (auto* control : {roll, pitch}) {
+                w.set_float(control, "ControlStrength", 0);
+                w.set_float(control, "StrengthTarget", 0);
+                w.set_float(control, "BlendTimeToGo", 0);
+            }
+            CHECK(k.activate_input(shake, 0));
+            CHECK(w.get_object(shake, "PlayerPawn") == pawn);
+            for (auto* control : {roll, pitch}) {
+                CHECK_EQ(read_int_prop(w, control, "MinAngle"), -250);
+                CHECK_EQ(read_int_prop(w, control, "MaxAngle"), 250);
+                CHECK_EQ(w.get_float(control, "Frequency"), control == roll ? .5f : .5f * 1.1f);
+                CHECK_EQ(w.get_float(control, "StrengthTarget"), 1.f);
+                CHECK_EQ(w.get_float(control, "BlendTimeToGo"), .25f);
+                CHECK_EQ(w.get_float(control, "ControlStrength"), 0.f);
+            }
+            CHECK(impulse(shake, 0));
+            CHECK(k.activate_input(shake, 1));
+            for (auto* control : {roll, pitch}) {
+                CHECK_EQ(w.get_float(control, "StrengthTarget"), 0.f);
+                CHECK_EQ(w.get_float(control, "BlendTimeToGo"), .5f);
+                CHECK_EQ(read_int_prop(w, control, "MaxAngle"), 250);
+            }
+        }
+        // The streaming zone keeps the Activated of its parent: only Out.
+        auto* zone = make("TdGame.SeqAct_StreamingZone");
+        CHECK(k.activate_input(zone, 0));
+        CHECK(impulse(zone, 0));
+        for (const auto& [where, reasons] : k.stops()) for (const auto& [reason, count] : reasons)
+            CHECK(reason.find("StreamingZone") == std::string::npos && reason.find("CameraShake") == std::string::npos);
+    });
+}
+
 TEST(me_sp01_kismet_ai_edge_stationary_touch) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
