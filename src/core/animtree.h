@@ -37,6 +37,9 @@ struct ScriptArray;
 class Linker;
 class World;
 
+// Evaluate only the ancestors of a bone that is asked for alone.
+extern bool pose_chain;
+
 // --- pure state helpers (unit tested) --------------------------------------
 
 Quat quat_from_rot(const Rot3& r);

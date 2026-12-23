@@ -42,6 +42,11 @@
 #include "script.h"
 
 namespace amr {
+#ifdef __vita__
+bool pose_chain = false;
+#else
+bool pose_chain = std::getenv("ME_POSE_CHAIN") != nullptr;
+#endif
 namespace {
 
 constexpr float kEpsilon = 1e-4f;
@@ -830,6 +835,27 @@ struct PoseAcc {
     }
 };
 
+#ifndef __vita__
+// ME_CHECK_POSE_CHAIN: each bone evaluated alone against the whole pose of the
+// same moment, and that pose against the ones built later in the same tick.
+struct PoseChainCheck {
+    size_t calls = 0, bones = 0, wrong = 0, reads = 0, moved = 0;
+    void bone(const BoneXform& whole, const BoneXform& alone) {
+        ++bones;
+        wrong += std::memcmp(&whole, &alone, sizeof whole) != 0;
+    }
+    void later(const std::vector<BoneXform>& first, const std::vector<BoneXform>& now) {
+        ++reads;
+        moved += first.size() != now.size() ||
+                 std::memcmp(first.data(), now.data(), now.size() * sizeof(BoneXform)) != 0;
+    }
+    ~PoseChainCheck() {
+        if (calls) std::fprintf(stderr, "ME_CHECK_POSE_CHAIN calls=%zu bones=%zu wrong=%zu later=%zu moved=%zu\n",
+                                calls, bones, wrong, reads, moved);
+    }
+} pose_chain_check;
+#endif
+
 // Keep only enough accumulators for the poses actually visited. Pointees
 // must stay stable when a recursive mask needs another input.
 struct PoseScratch {
@@ -838,6 +864,12 @@ struct PoseScratch {
     static constexpr int evaluating = -2;
     std::vector<int> masks;
     size_t used = 0;
+    // Ascending bones to evaluate, closed under parents. Empty: all of them.
+    std::vector<int> only;
+    std::vector<int> visited;  // the nodes behind `only`, in order, without repeats
+    size_t count(size_t bones) const { return only.empty() ? bones : only.size(); }
+    size_t bone(size_t n) const { return only.empty() ? n : size_t(only[n]); }
+    bool wants(int b) const { return only.empty() || std::binary_search(only.begin(), only.end(), b); }
 
     PoseAcc& acquire(size_t bones) {
         if (used == poses.size()) poses.push_back(std::make_unique<PoseAcc>());
@@ -1054,6 +1086,9 @@ struct AnimTreeRuntime::Impl {
     std::unique_ptr<MeRagdoll> ragdoll;
     bool td_pawn_slots() const { return td_player || td_training || td_bot; }
     bool pose_pending = false;
+#ifndef __vita__
+    std::vector<BoneXform> first_pose;  // ME_CHECK_POSE_CHAIN: the pose at the first question of this tick
+#endif
     float bind_reach = -1.f, sampled_reach = -1.f;
     bool convex_masks = true;
     Object* training_root = nullptr;
@@ -1224,6 +1259,24 @@ struct AnimTreeRuntime::Impl {
         std::vector<Bone> bones;
     };
     std::vector<AimNode> aims;
+    // What a node gives to the pose, kept from the first question about one bone.
+    // Whoever reads that pose later gets the pose of that moment, as if it had
+    // been built whole at once. Capacity stays from one tick to the next.
+    struct AskedNode {
+        int node = -1;
+        AnimSequenceState state;
+        AnimBlendState blend;
+        Name name, sequence_name;
+        Object* sequence = nullptr;
+        const ClipProps* clip = nullptr;
+        float child2 = 0.f;
+        std::array<uint8_t, 3> root_option{};
+        std::array<uint8_t, 64> leg_space{};
+        bool leg = false;
+        AimNode aim;
+    };
+    std::vector<AskedNode> asked;
+    size_t asked_count = 0;
     struct {
         int pose[3][3] = {};  // left to right, down to up
         int turn = 0, move = 0;
@@ -1397,6 +1450,7 @@ void resize_node_tables(AnimTreeRuntime::Impl* im) {
     im->sequence_order.clear();
     im->node_sequences.assign(count, nullptr);
     im->sequence_entries.assign(count, nullptr);
+    im->asked_count = 0;
     im->node_sequence_name.assign(count, {});
     im->tick_weights.assign(count, -1.0f);
     im->tick_order.clear();
@@ -1611,6 +1665,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             if (mesh != im->mesh_object) {
                 im->ragdoll.reset();
                 std::fill(im->sequence_entries.begin(), im->sequence_entries.end(), nullptr);
+                im->asked_count = 0;
                 im->local_pose.clear();
                 im->particle_bones_current = im->skinned_valid = im->has_root_motion = false;
                 im->pose_pending = im->init_ok = bind_skeleton(im, mesh);
@@ -3426,6 +3481,7 @@ void eval_aim(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, int child
     comp.resize(found->bones.size());
     for (size_t i = 0; i < found->bones.size(); ++i) {
         const auto& entry = found->bones[i];
+        if (!scratch.wants(int(entry.bone))) continue;
         const auto local = pose.bone(entry.bone, im->reference(entry.bone));
         const auto* parent = entry.parent >= 0 ? &comp[size_t(entry.parent)] : nullptr;
         comp[i] = parent ? xform_mul(*parent, local) : local;
@@ -3453,7 +3509,8 @@ void eval_aim(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, int child
         pose.rot[entry.bone] = to.rot;
         pose.weight[entry.bone] = 1.f;
     }
-    for (size_t b = 0; b < pose.weight.size(); ++b) {
+    for (size_t n = 0, count = scratch.count(pose.weight.size()); n < count; ++n) {
+        const size_t b = scratch.bone(n);
         const auto bone = pose.bone(b, im->reference(b));
         acc->add_bone(b, bone.pos, bone.rot, weight);
     }
@@ -3801,6 +3858,9 @@ float clip_stretch(SeqBinding& binding, const SkelMesh& mesh, bool discard_root)
 void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float weight,
                PoseAcc* acc, int depth, PoseReach* reach = nullptr) {
     if (ni < 0 || weight <= kEpsilon || depth > 64) return;
+    if (!scratch.only.empty() &&
+        std::find(scratch.visited.begin(), scratch.visited.end(), ni) == scratch.visited.end())
+        scratch.visited.push_back(ni);
     Object* node = im->nodes[size_t(ni)];
     Kind k = im->kinds[size_t(ni)];
     const auto& ch = im->child_indices[size_t(ni)];
@@ -3850,7 +3910,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         if (const auto* p = im->node_props[size_t(ni)].leg_space; p && get_bool(node, "bUseLegRotationHack2"))
             leg_space = reinterpret_cast<const float (*)[4][4]>(node->props + p->offset);
         BoneXform x;
-        for (size_t b = 0; b < mesh.bones.size(); ++b) {
+        for (size_t n = 0, count = scratch.count(mesh.bones.size()); n < count; ++n) {
+            const size_t b = scratch.bone(n);
             x = im->reference(b);
             if (b + 1 >= entry->bone_track_offsets.size()) {
                 acc->add_bone(b, x.pos, x.rot, weight);
@@ -3880,7 +3941,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
             }
             acc->add_bone(b, x.pos, x.rot, weight);
         }
-        if (extract && st.prev_time != st.time) {
+        if (extract && st.prev_time != st.time && scratch.only.empty()) {
             const auto current_root = root_at(st.time), previous_root = root_at(st.prev_time);
             const Vec3 end = current_root.pos, start = previous_root.pos;
             Vec3 delta{end.x - start.x, end.y - start.y, end.z - start.z};
@@ -3976,7 +4037,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         const float child2 = std::max(0.0f, std::min(1.0f,
             read_float(node, im->node_props[size_t(ni)].child2_weight, 0.0f)));
         const auto& per_bone = im->per_bone[size_t(ni)];
-        for (size_t bone = 0; bone < mesh.bones.size(); ++bone) {
+        for (size_t n = 0, count = scratch.count(mesh.bones.size()); n < count; ++n) {
+            const size_t bone = scratch.bone(n);
             float per = child2;
             if (bone < per_bone.size())
                 per = child2 * per_bone[bone];
@@ -4100,7 +4162,84 @@ bool matinee_player_pose(AnimTreeRuntime::Impl* im, const MeMatineeActor& rig) {
     return true;
 }
 
-void build_pose(AnimTreeRuntime::Impl* im) {
+// Exchanges the live inputs of the pose with the ones kept in `asked`. Twice is
+// no change.
+void exchange_asked(AnimTreeRuntime::Impl* im) {
+    const auto bytes = [](Object* node, const Property* p, void* kept, size_t size) {
+        if (!p || !node->props) return;
+        auto* live = node->props + p->offset;
+        std::swap_ranges(live, live + size, static_cast<uint8_t*>(kept));
+    };
+    for (size_t n = 0; n < im->asked_count; ++n) {
+        auto& kept = im->asked[n];
+        const auto ni = size_t(kept.node);
+        Object* node = im->nodes[ni];
+        auto& props = im->node_props[ni];
+        std::swap(im->seq_states[ni], kept.state);
+        std::swap(im->blends[ni], kept.blend);
+        const float child2 = read_float(node, props.child2_weight);
+        write_float(node, props.child2_weight, kept.child2);
+        kept.child2 = child2;
+        const Name name = read_name(node, props.anim_seq_name);
+        props.anim_seq_name.write(node, kept.name);
+        kept.name = name;
+        if (im->node_sequences[ni] != kept.sequence || im->node_sequence_name[ni] != kept.sequence_name) {
+            std::swap(im->node_sequences[ni], kept.sequence);
+            std::swap(im->node_sequence_name[ni], kept.sequence_name);
+            std::swap(props.clip, kept.clip);
+            im->sequence_entries[ni] = nullptr;  // found again when it is needed
+        }
+        bytes(node, props.root_bone_option, kept.root_option.data(), kept.root_option.size());
+        if (props.leg_space) {
+            bytes(node, props.leg_space, kept.leg_space.data(), kept.leg_space.size());
+            const bool leg = get_bool(node, "bUseLegRotationHack2");
+            set_bool(node, "bUseLegRotationHack2", kept.leg);
+            kept.leg = leg;
+        }
+        if (im->kinds[ni] == Kind::AimOffset)
+            for (auto& aim : im->aims) if (aim.node == kept.node) { std::swap(aim, kept.aim); break; }
+    }
+}
+
+void keep_asked(AnimTreeRuntime::Impl* im, const std::vector<int>& nodes) {
+    if (im->asked.size() < nodes.size()) im->asked.resize(nodes.size());
+    im->asked_count = nodes.size();
+    for (size_t n = 0; n < nodes.size(); ++n) {
+        auto& kept = im->asked[n];
+        const auto ni = size_t(nodes[n]);
+        Object* node = im->nodes[ni];
+        const auto& props = im->node_props[ni];
+        kept.node = nodes[n];
+        kept.state = im->seq_states[ni];
+        kept.blend = im->blends[ni];
+        kept.child2 = read_float(node, props.child2_weight);
+        kept.name = read_name(node, props.anim_seq_name);
+        kept.sequence = im->node_sequences[ni];
+        kept.sequence_name = im->node_sequence_name[ni];
+        kept.clip = props.clip;
+        if (node->props) {
+            if (const auto* p = props.root_bone_option)
+                std::memcpy(kept.root_option.data(), node->props + p->offset, kept.root_option.size());
+            if (const auto* p = props.leg_space) {
+                std::memcpy(kept.leg_space.data(), node->props + p->offset, kept.leg_space.size());
+                kept.leg = get_bool(node, "bUseLegRotationHack2");
+            }
+        }
+        if (im->kinds[ni] == Kind::AimOffset)
+            for (const auto& aim : im->aims) if (aim.node == kept.node) { kept.aim = aim; break; }
+    }
+}
+
+// The inputs of the pose as they were at the first question of this tick.
+struct AsAsked {
+    AnimTreeRuntime::Impl* im;
+    explicit AsAsked(AnimTreeRuntime::Impl* im) : im(im) { exchange_asked(im); }
+    ~AsAsked() { exchange_asked(im); }
+    AsAsked(const AsAsked&) = delete;
+    AsAsked& operator=(const AsAsked&) = delete;
+};
+
+void build_pose_now(AnimTreeRuntime::Impl* im) {
     im->sampled_reach = -1.f;
     im->pose_pending = false;
     im->particle_bones_current = false;
@@ -4201,6 +4340,9 @@ void build_pose(AnimTreeRuntime::Impl* im) {
     std::sort(im->leaves.begin(), im->leaves.end(),
               [](const AnimLeaf& a, const AnimLeaf& b) { return a.weight > b.weight; });
     im->skinned_valid = false;
+#ifndef __vita__
+    if (!im->first_pose.empty()) pose_chain_check.later(im->first_pose, im->local_pose);
+#endif
 }
 
 void update_owner_state(AnimTreeRuntime::Impl* im) {
@@ -4293,6 +4435,94 @@ bool compose_component_bones(const AnimTreeRuntime::Impl* im, std::vector<BoneXf
         else
             (*out)[i] = local;
     }
+    return true;
+}
+
+void build_pose(AnimTreeRuntime::Impl* im) {
+    {
+        AsAsked inputs(im);
+        build_pose_now(im);
+    }
+    im->asked_count = 0;
+}
+
+#ifndef __vita__
+// The whole pose at this moment, without leaving any trace of the evaluation.
+std::vector<BoneXform> whole_pose(AnimTreeRuntime::Impl* im) {
+    const float reach = im->sampled_reach;
+    const bool pending = im->pose_pending, particles = im->particle_bones_current, moves = im->has_root_motion,
+               skinned = im->skinned_valid;
+    const int yaw = im->playback_yaw;
+    const auto motion = im->root_motion;
+    auto leaves = im->leaves;
+    auto local = im->local_pose;
+    build_pose_now(im);
+    im->sampled_reach = reach;
+    im->pose_pending = pending;
+    im->particle_bones_current = particles;
+    im->has_root_motion = moves;
+    im->skinned_valid = skinned;
+    im->playback_yaw = yaw;
+    im->root_motion = motion;
+    im->leaves = std::move(leaves);
+    std::swap(local, im->local_pose);
+    return local;
+}
+#endif
+
+// One bone in the space of the component while its pose still waits: only its
+// ancestors are evaluated, with the operations of the whole pose. The pose goes
+// on waiting for a reader that needs all of it.
+bool pending_component_bone(AnimTreeRuntime::Impl* im, size_t index, BoneXform* out) {
+    const auto& mesh = im->mesh_entry->mesh;
+    if (!pose_chain || !im->pose_pending || !im->td_bot || !im->tree_root || im->swing ||
+        im->local_pose.size() == mesh.bones.size() || frame_observer()) return false;
+    const auto* me = im->world->vm().me_state;
+    if (me && me->matinee_cast && me->matinee_cast->player_track(im->component)) return false;
+    PoseScratch scratch;
+    std::swap(scratch, im->pose_scratch);
+    scratch.used = 0;
+    scratch.masks.assign(im->nodes.size(), PoseScratch::unused);
+    for (size_t b = index;;) {
+        scratch.only.push_back(int(b));
+        const int parent = mesh.bones[b].parent;
+        if (parent < 0 || size_t(parent) >= b) break;
+        b = size_t(parent);
+    }
+    std::reverse(scratch.only.begin(), scratch.only.end());
+    auto& acc = scratch.acquire(mesh.bones.size());
+    AsAsked inputs(im);
+    eval_pose(im, scratch, im->root_index, 1.f, &acc, 0);
+    const bool discard = im->world->linker().profile() == GameProfile::MirrorsEdge &&
+                         cached_bool(im, im->component, "bForceDiscardRootMotion");
+#ifndef __vita__
+    static const bool check = std::getenv("ME_CHECK_POSE_CHAIN") != nullptr;
+    std::vector<BoneXform> whole;
+    if (check) {
+        PoseScratch other;
+        std::swap(other, im->pose_scratch);
+        whole = whole_pose(im);
+        ++pose_chain_check.calls;
+        if (im->first_pose.empty()) im->first_pose = whole;
+        else pose_chain_check.later(im->first_pose, whole);
+    }
+#endif
+    BoneXform bone;
+    for (size_t n = 0; n < scratch.only.size(); ++n) {
+        const auto b = size_t(scratch.only[n]);
+        const auto local = discard && b == size_t(mesh.root_motion_bone) ? im->reference(b)
+                                                                         : acc.bone(b, im->reference(b));
+#ifndef __vita__
+        if (check) pose_chain_check.bone(whole[b], local);
+#endif
+        bone = n ? xform_mul(bone, local) : local;
+    }
+    *out = bone;
+    if (!im->asked_count) keep_asked(im, scratch.visited);
+    scratch.only.clear();
+    scratch.visited.clear();
+    for (size_t i = 0; i < scratch.used; ++i) scratch.poses[i]->leaves.clear();
+    std::swap(scratch, im->pose_scratch);
     return true;
 }
 
@@ -4581,7 +4811,15 @@ void AnimTreeRuntime::tick(float dt) {
         impl_->particle_bones_current = false;
         impl_->has_root_motion = false;
         impl_->pose_pending = true;
+        impl_->asked_count = 0;
+#ifndef __vita__
+        impl_->first_pose.clear();
+#endif
     } else {
+        impl_->asked_count = 0;
+#ifndef __vita__
+        impl_->first_pose.clear();
+#endif
         build_pose(impl_);
     }
     process_root_motion(impl_, dt);
@@ -5399,6 +5637,7 @@ float AnimTreeRuntime::trace_reach(Object* actor, Object* mesh) {
     const auto& bones = skeleton.bones;
     if (bones.empty() || bones.size() > 256) return -1.f;
     if (!im->pose_pending && im->local_pose.size() != bones.size()) return -1.f;
+    AsAsked inputs(im);
     auto& radius = im->pose_pending ? im->bind_reach : im->sampled_reach;
     if (radius < 0.f) {
         float chain[256];
@@ -5527,11 +5766,15 @@ bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,
         if (!impl_->mesh_entry || !impl_->mesh_entry->ok || impl_->tree_root) return false;
         if (!impl_->owner) impl_->owner = find_owner(*impl_->world, impl_->component);
     }
-    if (impl_->local_pose.size() != impl_->mesh_entry->mesh.bones.size()) build_pose(impl_);
     int index = -1;
-    if (!find_bone(impl_->mesh_entry->mesh, bone_name, &index)) return false;
+    const bool found = find_bone(impl_->mesh_entry->mesh, bone_name, &index);
     BoneXform x;
-    if (space >= 2) {
+    const bool alone = found && space < 2 && pending_component_bone(impl_, size_t(index), &x);
+    if (!alone && impl_->local_pose.size() != impl_->mesh_entry->mesh.bones.size()) build_pose(impl_);
+    if (!found) return false;
+    if (alone) {
+        // The rest of the pose is not needed.
+    } else if (space >= 2) {
         if (impl_->local_pose.size() != impl_->mesh_entry->mesh.bones.size()) return false;
         x = impl_->local_pose[size_t(index)];
     } else if (!compose_component_bone(impl_, size_t(index), &x)) {
@@ -6500,6 +6743,7 @@ void animtree_remove_level(World& world, const ObjectSet& removed) {
             it = world.animtree_runtimes_.erase(it);
             continue;
         }
+        runtime.asked_count = 0;
         for (size_t ni = 0; ni < runtime.node_sequences.size(); ++ni)
             if (removed.count(runtime.node_sequences[ni]))
                 cache_node_sequence(&runtime, ni, runtime.node_sequence_name[ni], nullptr);
