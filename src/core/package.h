@@ -367,6 +367,8 @@ public:
     bool retain_native_tail(size_t index, std::vector<uint8_t> cooked, size_t tail,
                             NativeExportEncoder* encoder = nullptr);
     size_t retained_native_export_bytes(size_t index) const;
+    // The first `size` bytes of a retained export, which stays retained.
+    bool peek_native_export(size_t index, size_t size, std::vector<uint8_t>& bytes) const;
     // Reads one export into caller-owned memory. Released packages only serve
     // retained data and report misses through the scenario's script-error gate.
     bool read_native_export(size_t index, std::vector<uint8_t>& bytes,

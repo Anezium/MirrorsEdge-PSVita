@@ -41,6 +41,9 @@ class World;
 extern bool pose_chain_slow;
 // The tick of a tree visits each node, also those that have no weight and do nothing. idle_nodes_slow.flag
 extern bool idle_nodes_slow;
+// The first question about a socket or the import frame of a mesh decodes the whole mesh once its package
+// is closed. mesh_frame_slow.flag on the console, ME_MESH_FRAME_SLOW on the host.
+extern bool mesh_frame_slow;
 struct BoneSet;
 struct PosePlan;
 // The build of a tree resolves names for each node instead of each class. nodes_slow.flag

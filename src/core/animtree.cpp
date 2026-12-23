@@ -48,6 +48,7 @@ bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
 bool nodes_slow = std::getenv("ME_NODES_SLOW") != nullptr;
 bool reach_walk_slow = std::getenv("ME_REACH_WALK_SLOW") != nullptr;
 bool idle_nodes_slow = std::getenv("ME_IDLE_NODES_SLOW") != nullptr;
+bool mesh_frame_slow = std::getenv("ME_MESH_FRAME_SLOW") != nullptr;
 enum class SelectorKind : uint8_t;
 namespace {
 
@@ -6465,10 +6466,11 @@ const SocketSkeleton* particle_socket_skeleton(Linker& lk, Object* mesh) {
     const SkelMesh* source = nullptr;
     if (full != anim.meshes.end() && full->second.ok) source = &full->second.mesh;
     else if (anim.lk && mesh->package && mesh->package->released()) {
-        // Only the retained cooked bytes remain, and a read consumes them:
-        // decode the mesh once into the shared cache instead.
+        // Only the retained cooked bytes remain, and a full read consumes them. The skeleton stands at
+        // their start; else decode the mesh once into the shared cache.
         MeshEntry* entry = nullptr;
-        if (ensure_mesh(anim,mesh,&entry)) source = &entry->mesh;
+        if (!mesh_frame_slow && peek_skeletal_bind_pose(*anim.lk,mesh,&skeleton)) source = &skeleton;
+        else if (ensure_mesh(anim,mesh,&entry)) source = &entry->mesh;
     }
     else if (anim.lk && load_skeletal_bind_pose(*anim.lk,mesh,&skeleton,nullptr)) source = &skeleton;
     if (!source) return &result;
