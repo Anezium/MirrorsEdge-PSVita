@@ -86,7 +86,10 @@ struct RouteCost::Impl {
     Range stacks{std::getenv("ME_ROUTE_COST_STACKS")}, samples{std::getenv("ME_ROUTE_COST_SAMPLES")},
         cache{std::getenv("ME_ROUTE_COST_CACHE")};
     int cached = 0;
-    std::map<Stack, std::pair<uint64_t, uint64_t>> queries, sampled;
+    std::map<Stack, std::pair<uint64_t, uint64_t>> queries, sampled, pending;
+    // Only the ticks whose collision costs this many instructions keep their stacks.
+    uint64_t over = std::getenv("ME_ROUTE_COST_OVER") ? std::strtoull(std::getenv("ME_ROUTE_COST_OVER"), nullptr, 10) : 0;
+    int slow = 0;
     perf::RootTick phases;
     std::unique_ptr<perf::RootTickScope> scope;
     uint64_t start = 0;
@@ -102,7 +105,7 @@ struct RouteCost::Impl {
         uintptr_t pcs[kDepth];
         size_t count = 0;
         walk(reinterpret_cast<uintptr_t>(__builtin_frame_address(0)), self->low, self->high, pcs, count);
-        auto& row = self->queries[Stack(pcs, pcs + count)];
+        auto& row = self->pending[Stack(pcs, pcs + count)];
         ++row.first;
         row.second += cost;
     }
@@ -140,7 +143,10 @@ struct RouteCost::Impl {
         perf::root_ended = nullptr;
         perf::root_clock = nullptr;
         cache_model::save(table + ".cache", cached);
-        if (!queries.empty()) save(table + ".stacks", queries);
+        if (!queries.empty()) {
+            save(table + ".stacks", queries);
+            std::fprintf(stderr, "stacks of %d ticks\n", slow);
+        }
         if (!sampled.empty()) save(table + ".samples", sampled);
     }
 };
@@ -213,6 +219,15 @@ void RouteCost::end(World& w, int frame, int zone, const std::string& checkpoint
         mix(uint32_t(w.get_byte(actor, "Physics")));
     }
     const auto& p = impl->phases;
+    if (!impl->pending.empty() && p.ns[perf::RootCollision] >= impl->over) {
+        ++impl->slow;
+        for (const auto& [stack, sum] : impl->pending) {
+            auto& row = impl->queries[stack];
+            row.first += sum.first;
+            row.second += sum.second;
+        }
+    }
+    impl->pending.clear();
     const auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
     std::fprintf(impl->out.get(), "%d\t%d\t%s\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%u\t%llu\t%zu\t%016llx\n",
                  frame, zone, checkpoint.c_str(), u(cost), u(p.ns[perf::RootWorld]), u(p.ns[perf::RootScript]),
