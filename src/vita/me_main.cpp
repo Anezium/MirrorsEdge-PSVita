@@ -973,6 +973,8 @@ int main() {
         std::fprintf(file, "ME zone_commit_slow=%d\n", amr::vita::zone_commit_slow);
         amr::unload_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/unload_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME unload_slow=%d\n", amr::unload_slow);
+        amr::parse_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/parse_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME parse_slow=%d\n", amr::parse_slow);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;
         amr::teleport_full = experiments.teleport_full;
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;

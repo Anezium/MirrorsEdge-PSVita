@@ -60,6 +60,8 @@ struct InstanceStats {
     void count_mismatch(const std::string& key);
 };
 
+extern bool parse_slow;  // trial switch: read arrays of plain numbers one value at a time
+
 // Parses one tagged property list into `value`, whose layout is `cls`. Reads
 // until the terminating None tag and leaves the reader just after it. Values are
 // matched by name against cls->find_prop() and assigned (owned memory already in

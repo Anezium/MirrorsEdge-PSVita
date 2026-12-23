@@ -576,6 +576,80 @@ TEST(instance_parses_tagged_block) {
     struct_destroy(o->cls, o->props);
 }
 
+// Hulls are arrays of immutable structs of floats. They are read in one go,
+// a struct with another member or a short array goes through the slow reader.
+TEST(instance_reads_arrays_of_plain_numbers_like_single_values) {
+    const bool chosen = parse_slow;
+    for (const bool slow : {false, true}) for (const bool cut : {false, true}) {
+        parse_slow = slow;
+        TaggedPackage t;
+        PkgBuilder& b = t.b;
+        const int32_t point = b.add_export(t.struct_cls, 0, 0, "Point");
+        const int32_t px = b.add_export(t.floatp, 0, point, "X"), pn = b.add_export(t.intp, 0, point, "N");
+        const int32_t pair = b.add_export(t.struct_cls, 0, 0, "Pair");
+        const int32_t pa = b.add_export(t.structp, 0, pair, "A"), pc = b.add_export(t.structp, 0, pair, "B");
+        const int32_t mixed = b.add_export(t.struct_cls, 0, 0, "Mixed");
+        const int32_t mb = b.add_export(t.bytep, 0, mixed, "Kind"), mi = b.add_export(t.intp, 0, mixed, "Value");
+        const int32_t thing = b.add_export(0, 0, 0, "Thing");
+        const int32_t pairs = b.add_export(t.arrp, 0, thing, "Pairs"), pairs_of = b.add_export(t.structp, 0, pairs, "Pairs");
+        const int32_t mixes = b.add_export(t.arrp, 0, thing, "Mixes"), mixes_of = b.add_export(t.structp, 0, mixes, "Mixes");
+        const int32_t last = b.add_export(t.intp, 0, thing, "Last");
+        const int32_t inst = b.add_export(thing, 0, 0, "Thing0");
+        t.prop_field(px, pn, 0x1);
+        t.prop_field(pn, 0, 0x1);
+        t.struct_body(point, 0, px, 0x20u);
+        t.prop_field(pa, pc, 0x1, point);
+        t.prop_field(pc, 0, 0x1, point);
+        t.struct_body(pair, 0, pa, 0x20u);
+        t.prop_field(mb, mi, 0x1);
+        b.body(mb).i32(0);  // no enum
+        t.prop_field(mi, 0, 0x1);
+        t.struct_body(mixed, 0, mb, 0x20u);
+        t.prop_field(pairs, mixes, 0x1, pairs_of);
+        t.prop_field(pairs_of, 0, 0x0, pair);
+        t.prop_field(mixes, last, 0x1, mixes_of);
+        t.prop_field(mixes_of, 0, 0x0, mixed);
+        t.prop_field(last, 0, 0x1);
+        t.class_body(thing, 0, pairs, 0);
+        Bytes tags;
+        t.tag_with(tags, "Pairs", "ArrayProperty", 0, [&] {
+            tags.i32(3);
+            for (int i = 0; i < (cut ? 5 : 6); ++i) tags.f32(float(i) + .5f).i32(100 + i);
+        });
+        t.tag_with(tags, "Mixes", "ArrayProperty", 0, [&] { tags.i32(2).u8(7).i32(70).u8(8).i32(80); });
+        t.tag_with(tags, "Last", "IntProperty", 0, [&] { tags.i32(9); });
+        t.object_body(inst, tags);
+        Linker lk;
+        lk.add_package(Package::load("T", b.build(), nullptr));
+        lk.link();
+        CHECK_EQ(lk.stats().fields_failed, 0);
+        InstanceStats st;
+        instantiate_all(lk, &st);
+        Object* o = lk.find("T.Thing0");
+        CHECK(o && o->props);
+        if (!o || !o->props) break;
+        CHECK_EQ(st.size_mismatch, cut ? 1 : 0);
+        CHECK_EQ(int_at(o, "Last"), 9);
+        const auto* read = array_at(o, "Pairs");
+        CHECK(read && read->num == 3);
+        for (int i = 0; read && i < (cut ? 5 : 6); ++i) {
+            const auto* at = static_cast<const uint8_t*>(read->data) + i * 8;
+            CHECK_EQ(read_float(at), float(i) + .5f);
+            CHECK_EQ(read_int(at + 4), 100 + i);
+        }
+        const auto* two = array_at(o, "Mixes");
+        CHECK(two && two->num == 2);
+        Struct* type = two ? prop_struct_type(prop_inner(o->cls->find_prop(names().make("Mixes")))) : nullptr;
+        for (int i = 0; type && i < 2; ++i) {
+            const auto* at = static_cast<const uint8_t*>(two->data) + i * type->props_size;
+            CHECK_EQ(int(at[type->find_prop(names().make("Kind"))->offset]), 7 + i);
+            CHECK_EQ(read_int(at + type->find_prop(names().make("Value"))->offset), 70 + 10 * i);
+        }
+        struct_destroy(o->cls, o->props);
+    }
+    parse_slow = chosen;
+}
+
 TEST(instance_skips_size_mismatch) {
     TaggedPackage t;
     PkgBuilder& b = t.b;
