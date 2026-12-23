@@ -278,6 +278,12 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.ftp.files[path + "frames/123.bin"] = probe + fp.RECORD.pack(*frame) * 1797
         quick.collect(self.console(), work, plan, side)
 
+    def test_trial_is_not_read_while_the_program_closes(self):
+        quick, _, plan = self.trial_fixture()
+        plan["frames"] = 2250
+        self.assertEqual(quick.closing(plan, 1000, 1010), 235)
+        self.assertEqual(quick.closing(plan, 1000, 1300), 0)
+
     def test_trial_collects_both_probes_and_restores_just_the_changed_app(self):
         quick, work, plan = self.trial_fixture()
         path, app = "ux0:/data/me/", "ux0:/app/X/"

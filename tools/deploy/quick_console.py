@@ -197,6 +197,12 @@ def metrics(folder, plan):
                 freezes=sum(t > 200000 for t in intervals), deaths=int(last["deaths"]))
 
 
+def closing(plan, armed, now):
+    """Seconds until the program has surely closed. Reads in the seconds when it closes once left the console
+    frozen, with its FTP silent, so nothing is read before: 85 s to load, the window, then a margin."""
+    return max(0.0, armed + 170 + plan["frames"] / 30 - now)
+
+
 def collect(console, work, plan, side):
     saved = state(console, work, plan)
     require(saved["side"] == side and "completed" not in saved, "wrong or already collected run")
