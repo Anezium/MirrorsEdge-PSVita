@@ -16,9 +16,14 @@ extern "C" const char etext, __exidx_start;
 
 namespace amr {
 
+// Off switch for a comparison: no text counts as a literal, so every hit compares the text as
+// before. ME_LITERALS_SLOW=1 on the host, literals_slow.flag on the console.
+extern bool literals_slow;
+
 // In the read-only data of the program, between its code and the next section. False for a
 // literal is allowed: it costs a comparison.
 inline bool is_literal(const char* text) {
+    if (literals_slow) return false;
     const auto at = [](const char& mark) { return reinterpret_cast<uintptr_t>(&mark); };
     const auto address = reinterpret_cast<uintptr_t>(text);
 #if defined(__APPLE__)

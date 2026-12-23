@@ -55,6 +55,8 @@ public:
         const Literal& slot = literals_[address_slot(s, nullptr, kLiteralBits)];
         return slot.text == s ? slot.index : UINT32_MAX;
     }
+    // For the off switch, once names have been made already.
+    void forget_literals() { literals_.fill(Literal{}); }
     void keep_literal(const char* s, uint32_t index) {
         if (is_literal(s)) literals_[address_slot(s, nullptr, kLiteralBits)] = {s, index};
     }
