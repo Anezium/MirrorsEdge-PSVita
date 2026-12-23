@@ -171,6 +171,8 @@ public:
     // A store of the engine into field `p` of `owner`. Those of scripts come from Vm::wrote.
     void stored(Object* owner, const Property* p) { if (p->watched) field_stored(owner, p); }
     void field_stored(Object* owner, const Property* p);
+    // Counts the stores into bSkipTickWhenZeroWeight of any animation node.
+    uint32_t skip_zero_stores() const { return skip_zero_stores_; }
     size_t watched_stores() const { return watched_stores_; }
     bool tick_idle(const Object* actor);
 
@@ -454,6 +456,7 @@ private:
     size_t next_awake(size_t slot) const;
     uint64_t tick_revision_ = 0;
     bool tick_dirty_ = true, filter_static_ = false;
+    uint32_t skip_zero_stores_ = 0;
     struct TickClassBinding { const Class* cls = nullptr; uint16_t roles = 0; };
     std::array<TickClassBinding, 128> tick_class_bindings_{};
     uint16_t tick_class_roles(const Class* cls);
