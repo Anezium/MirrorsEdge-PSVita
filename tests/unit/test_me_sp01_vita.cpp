@@ -5085,6 +5085,69 @@ TEST(me_flight_destroyed_actors_go_with_the_next_level) {
     check_no_script_gap(w);
 }
 
+// PC: the component of an animation notify is a part of the actor, and the
+// collection stops its voice. The one of Actor.PlaySound is nobody's: the
+// sound goes on. Neither holds the actor.
+TEST(me_flight_sounds_of_a_collected_actor_end_as_on_the_pc) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    auto& vm = *session.runtime().vm;
+    auto* audio = audio_instance(vm);
+    if (!audio || !audio->ready()) throw std::runtime_error("Flight mixer");
+    auto* cue = audio->find_cue("Escape_Off_Spt.A_SP01B.Arriving_Elevators.Ding");
+    if (!cue) throw std::runtime_error("missing cue");
+    uint32_t last = 0;
+    audio->set_voice_observer([&](const AudioMixer::Event& e) {
+        if (e.kind == AudioMixer::Event::Kind::Start && e.cue.find("Ding") != std::string::npos) last = e.instance;
+    });
+    const auto started = [&] {
+        idle_tick(session, 0);  // a voice starts in the mixer
+        CHECK(last != 0);
+        return std::exchange(last, 0u);
+    };
+    const auto notify = [&](Object* actor) {
+        auto* sound = vm.new_object(w.linker().find_class("Engine.AnimNotify_Sound"), nullptr, Name{});
+        w.set_object(sound, "SoundCue", cue);
+        w.set_bool(sound, "bFollowActor", true);
+        CHECK(audio_anim_notify(w, actor, nullptr, sound, nullptr, 0));
+        return started();
+    };
+    const auto play = [&](Object* actor) {
+        CHECK(w.event_parms(actor, "PlaySound", [&](Function* fn, uint8_t* parms) {
+            for (auto* prop : fn->all_props)
+                if (prop->pk == PropKind::Object) { std::memcpy(parms + prop->offset, &cue, sizeof cue); return; }
+        }));
+        return started();
+    };
+    const auto own = [&](Object* actor) {
+        CHECK(audio->create_component(actor, cue, true, false, nullptr));
+        return started();
+    };
+    auto team = [&] { return spawn_actor(w, "Engine.TeamInfo"); };
+    Object *speaker = team(), *player = team(), *holder = team(), *live = team();
+    const auto voice = notify(speaker), loose = play(player), part = own(holder);
+    const auto other_voice = notify(live), other_loose = play(live), other_part = own(live);
+    CHECK(w.destroy(speaker) && w.destroy(player) && w.destroy(holder));
+    const auto& mix = audio->mixer();
+    CHECK(mix.playing(voice) && mix.playing(loose) && mix.playing(part));  // the end of the actor stops nothing
+
+    const auto dead = w.collect_dead_actors();
+    std::printf("    %zu actors collected, %zu held\n", dead.actors, dead.kept);
+    CHECK_EQ(dead.kept, size_t(0));
+    CHECK(dead.actors >= 3);
+    CHECK(!mix.playing(voice) && !mix.playing(part));
+    CHECK(mix.playing(loose));
+    CHECK(mix.playing(other_voice) && mix.playing(other_loose) && mix.playing(other_part));
+    for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+    audio->set_voice_observer({});
+    check_no_script_gap(w);
+}
+
 // The sounds of a zone leave with it. When the player goes back, the first
 // play reads each one again, as on the first visit.
 TEST(me_flight_sounds_of_a_zone_leave_and_come_back) {

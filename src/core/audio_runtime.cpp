@@ -1705,6 +1705,15 @@ bool AudioMixer::endless(uint32_t instance) const {
         [](const Voice& v) { return !v.finished && !v.loops_left; });
 }
 
+float AudioMixer::seconds_left(uint32_t instance) const {
+    double left = 0;
+    if (auto it = instances_.find(instance); it != instances_.end())
+        for (const Voice& v : it->second.voices)
+            if (!v.finished && v.step > 0)
+                left = std::max(left, std::max(0.0, v.delay) + (double(v.frames) - v.cursor) / v.step / rate_);
+    return float(left);
+}
+
 float AudioMixer::instance_volume(uint32_t instance) const {
     auto it = instances_.find(instance);
     return it == instances_.end() ? 0.0f : it->second.volume;
@@ -3208,7 +3217,7 @@ Object* AudioRuntime::find_cue(const std::string& name) const {
 }
 
 Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* location,
-                                       bool use_location, bool* started) {
+                                       bool use_location, bool* started, SoundTie tie) {
     ++stats_.native_calls;
     if (started) *started = false;
     if (!ready_ || !cue) return nullptr;
@@ -3225,6 +3234,7 @@ Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* l
                                   false, "PlaySound");
     if (id && actor && !use_location && lk_.profile() == GameProfile::MirrorsEdge)
         bindings_.at(id).follow_owner = true;
+    if (id) bindings_.at(id).tie = tie;
     if (id && started) *started = true;
     return nullptr;  // AActor::PlaySound returns nothing in this cook
 }
@@ -3313,14 +3323,17 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
         else if (!animtree_component_to_world(world, component, owner, &location))
             location = world.get_vec(owner, "Location");
     }
-    audio->actor_play_sound(owner, cue, &location, !follow, nullptr);
+    // 0xd0834f makes the component a part of the owner. What 0x12b5e30 does was not read.
+    audio->actor_play_sound(owner, cue, &location, !follow, nullptr, character ? SoundTie::Unknown : SoundTie::Part);
     return true;
 }
 
 uint32_t AudioRuntime::play_director_cue(Object* cue, float volume, float pitch, Object* source, Object* track) {
     const Vec3 loc = source ? world_.get_vec(source, "Location") : Vec3{};
-    return start_cue(cue, source, nullptr, nullptr, source ? &loc : nullptr, volume, pitch, source != nullptr, false,
-                     "Matinee", track, false, 10000.f);
+    const auto id = start_cue(cue, source, nullptr, nullptr, source ? &loc : nullptr, volume, pitch, source != nullptr,
+                              false, "Matinee", track, false, 10000.f);
+    if (id) bindings_.at(id).tie = SoundTie::Part;  // 0xe4ef9d
+    return id;
 }
 
 void AudioRuntime::set_group_volume(const std::string& group, float gain) {
@@ -3796,8 +3809,8 @@ void audio_visit_objects(const World& world, const std::function<void(Object*)>&
     if (g_audio && g_audio->owns_world(world)) g_audio->visit_objects(visit);
 }
 
-void audio_stop_loops(const World& world, const std::function<bool(Object*)>& component) {
-    if (g_audio && g_audio->owns_world(world)) g_audio->stop_loops(component);
+void audio_collect_dead(const World& world, const std::function<bool(Object*)>& dead) {
+    if (g_audio && g_audio->owns_world(world)) g_audio->collect_dead(dead);
 }
 
 void audio_shutdown_output() {
@@ -3943,12 +3956,39 @@ void AudioRuntime::visit_objects(const std::function<void(Object*)>& visit) cons
         if (state.instance || state.ambient_pending || !state.cycles.empty()) visit(component);
 }
 
-void AudioRuntime::stop_loops(const std::function<bool(Object*)>& component) {
-    std::vector<Object*> stop;
-    for (const auto& [object, state] : components_)
-        if ((state.ambient_pending || !state.cycles.empty() || mixer_.endless(state.instance)) && component(object))
-            stop.push_back(object);
-    for (auto* object : stop) component_stop(object);
+bool dead_sounds_stay = std::getenv("ME_DEAD_SOUNDS_STAY") != nullptr;
+
+// A component counts as destroyed when its Outer does (0x010f4350). Its end
+// stops the voice at once, without a fade: 0x00b70790, 0x00b6f130, 0x00b6b490,
+// then alSourceStop at 0x010da5d0.
+// Actor.PlaySound is another matter. HearSound (0x00ef4480) takes a pooled
+// component, which GetPooledAudioComponent (0x00ef6a79) makes without an actor
+// and the player controller holds. The end of the actor only takes it off that
+// component (0x00b707d4), and the sound goes on.
+void AudioRuntime::collect_dead(const std::function<bool(Object*)>& dead) {
+    std::vector<Object*> components;
+    for (const auto& [object, state] : components_) {
+        const bool sleeps = state.ambient_pending || !state.cycles.empty();
+        const bool goes = state.instance && !dead_sounds_stay && !state.pooled;
+        if ((sleeps || goes || mixer_.endless(state.instance)) && dead(object)) components.push_back(object);
+    }
+    std::vector<uint32_t> sounds;
+    if (!dead_sounds_stay) for (auto& [id, b] : bindings_) {
+        if (b.component || !b.owner || b.tie == SoundTie::Unknown || !dead(b.owner)) continue;
+        if (b.tie == SoundTie::Part) sounds.push_back(id);
+        else b.owner = nullptr;
+    }
+    const auto cut = [&](uint32_t id) {
+        auto it = bindings_.find(id);
+        if (it == bindings_.end()) return;
+        char line[512];
+        std::snprintf(line, sizeof line, "audio f%d cut with its actor cue=%s left=%.2f", frame_,
+                      it->second.cue_label.c_str(), double(mixer_.seconds_left(id)));
+        trace_line(line);
+        if (destroy_check) std::fprintf(stderr, "%s\n", line);
+    };
+    for (auto* object : components) { cut(components_.at(object).instance); component_stop(object); }
+    for (uint32_t id : sounds) { cut(id); mixer_.stop(id); }
 }
 
 void AudioRuntime::remove_level(const ObjectSet& removed) {

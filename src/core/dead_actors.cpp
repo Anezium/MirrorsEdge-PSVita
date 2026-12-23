@@ -7,6 +7,7 @@
 #include "player.h"
 #include "props.h"
 
+#include <cstdio>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
@@ -49,12 +50,8 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
     });
     if (dead.empty()) return out;
 
-    // A sound goes on after the end of its actor (0x00b707a0). The collection
-    // stops it: a component of a destroyed actor counts as destroyed through
-    // its Outer (0x010f4350, then 0x00b70790). A sound that ends by itself is
-    // left to finish here and its actor goes at a later collection. A loop,
-    // such as the wind of a dead player, would play and hold it for good.
-    audio_stop_loops(*this, [&](Object* o) { return dead.count(o) != 0; });
+    // A sound goes on after the end of its actor (0x00b707a0) until here.
+    audio_collect_dead(*this, [&](Object* o) { return dead.count(o) != 0; });
 
     std::unordered_set<Object*> kept;
     std::vector<Object*> work;
@@ -124,6 +121,8 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
     out.kept = kept.size();
     out.actors = parts.size() - kept.size();
     out.objects = gone.size();
+    if (destroy_check)
+        std::fprintf(stderr, "collected f%d dead_actors=%zu objects=%zu held=%zu\n", frame_, out.actors, out.objects, out.kept);
     if (!gone.empty()) vm_.free_objects(gone);
     return out;
 }

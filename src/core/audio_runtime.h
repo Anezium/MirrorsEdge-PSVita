@@ -243,6 +243,7 @@ public:
     bool playing(uint32_t instance) const;
     // Plays until somebody stops it.
     bool endless(uint32_t instance) const;
+    float seconds_left(uint32_t instance) const;  // of its longest voice, one pass of a loop
     void stop(uint32_t instance);
     void fade(uint32_t instance, float duration, float target_volume);
     void fade_in(uint32_t instance, float duration, float target_volume);
@@ -455,6 +456,16 @@ struct AudioRuntimeStats {
     int errors = 0;
 };
 
+// A/B control: the sound of a collected actor plays to its end and holds the actor. dead_sounds_stay.flag
+extern bool dead_sounds_stay;
+
+// Whose the component is that the PC makes for a sound with an actor.
+enum class SoundTie : uint8_t {
+    Unknown,  // not read in the PC game: the sound goes on and holds the actor
+    Part,     // the actor's: it goes with the actor
+    Loose,    // nobody's: the sound goes on without the actor
+};
+
 class AudioRuntime {
 public:
     AudioRuntime(Linker& lk, World& world, Vm& vm);
@@ -467,7 +478,7 @@ public:
 
     // Native surface.
     Object* actor_play_sound(Object* actor, Object* cue, const Vec3* location, bool use_location,
-                             bool* started);
+                             bool* started, SoundTie tie = SoundTie::Unknown);
     void play_ui_sound(Object* cue);
     // Listener-relative unless a Matinee actor supplies the source.
     uint32_t play_director_cue(Object* cue, float volume, float pitch, Object* source = nullptr,
@@ -504,8 +515,8 @@ public:
 
     void tick(float dt, bool paused = false);
     void remove_level(const ObjectSet& removed);
-    // Stops the sounds of these components that never end by themselves.
-    void stop_loops(const std::function<bool(Object*)>& component);
+    // The actors that these objects belong to are destroyed and collected.
+    void collect_dead(const std::function<bool(Object*)>& dead);
     // What a sound that plays uses. It goes on after its actor is destroyed.
     void visit_objects(const std::function<void(Object*)>& visit) const;
     void set_listener(const Vec3& position, float yaw, float pitch);
@@ -588,6 +599,7 @@ private:
         std::string sound_class;
         bool spatial = false;
         bool follow_owner = false;
+        SoundTie tie = SoundTie::Unknown;
         struct SpeedPath {
             int leaf;
             std::vector<AudioVelocity> nodes;
@@ -695,7 +707,7 @@ void audio_remove_level(const World& world, const ObjectSet& removed);
 size_t audio_release_waves(const World& world, const std::unordered_set<std::string>& left);
 bool audio_output_rests(const World& world);  // a release would not wait for the mix
 void audio_visit_objects(const World& world, const std::function<void(Object*)>& visit);
-void audio_stop_loops(const World& world, const std::function<bool(Object*)>& component);
+void audio_collect_dead(const World& world, const std::function<bool(Object*)>& dead);
 void audio_forget_native_objects(const ObjectSet& removed);
 void audio_poll_kismet();                           // natives_audio.cpp
 AudioRuntime* audio_instance();
