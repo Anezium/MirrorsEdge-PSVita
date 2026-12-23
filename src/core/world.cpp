@@ -2402,11 +2402,13 @@ void World::forget_unloaded_objects(const ObjectSet& removed) {
         }
         clear_camera_preset_references(*this, removed);
         if (kismet_) kismet_->remove_level(removed);
-        actor_collision_forget_objects(removed);
+        actor_collision_forget_objects(*this, removed);
         erase_keys(cooked_actor_refs_, removed);
         erase_keys(volume_model_bounds_, removed);
         forget_streamed_levels(removed);
         prune_level_objects(removed);
+    } else {
+        actor_collision_leave(*this, removed);
     }
     kynapse_remove_objects(removed);
     gfx_forget_objects(removed);

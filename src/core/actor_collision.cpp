@@ -48,6 +48,7 @@ bool skel_bodies_slow = std::getenv("ME_SKEL_BODIES_SLOW") != nullptr;
 bool skel_ball_slow = std::getenv("ME_SKEL_BALL_SLOW") != nullptr;
 bool actor_scan_slow = std::getenv("ME_ACTOR_SCAN_SLOW") != nullptr;
 uint64_t touch_index_builds = 0;
+bool check_level_index = std::getenv("ME_CHECK_LEVEL_INDEX") != nullptr;
 bool touch_gates_slow = std::getenv("ME_TOUCH_GATES_SLOW") != nullptr;
 
 const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {
@@ -115,9 +116,9 @@ CollisionClass make_collision_class(Class* cls);
 [[gnu::cold, gnu::noinline]] const CollisionClass& bind_collision_class(Class* cls) {
     // A destroyed linker frees its classes; a new one can reuse those
     // addresses with another layout, so its bindings must not survive.
-    if (g_collision_generation != object_generation()) {
+    if (g_collision_generation != class_generation()) {
         clear_collision_classes();
-        g_collision_generation = object_generation();
+        g_collision_generation = class_generation();
     }
     auto it = g_collision_classes.find(cls);
     if (it == g_collision_classes.end()) {
@@ -179,7 +180,7 @@ CollisionClass make_collision_class(Class* cls) {
 // Thousands of calls per tick: the hit stays small enough to inline.
 inline const CollisionClass& collision_class(Class* cls) {
     const ClassEntry& entry = class_entry(cls);
-    if (entry.cls == cls && entry.access && g_collision_generation == object_generation()) return *entry.access;
+    if (entry.cls == cls && entry.access && g_collision_generation == class_generation()) return *entry.access;
     return bind_collision_class(cls);
 }
 
@@ -1361,10 +1362,6 @@ struct TouchGateAudit {
 #endif
 
 #ifndef __vita__
-bool check_level_index() {
-    static const bool on = std::getenv("ME_CHECK_LEVEL_INDEX") != nullptr;
-    return on;
-}
 struct LevelIndexAudit {
     unsigned long long checks = 0, classes = 0, actors = 0, waiting = 0, queries = 0, more = 0;
     ~LevelIndexAudit() {
@@ -1389,7 +1386,35 @@ void check_collision_classes() {
 
 class TouchBroadphase {
 public:
-    explicit TouchBroadphase(TouchBroadphaseMode mode) : mode(mode) {}
+    explicit TouchBroadphase(TouchBroadphaseMode mode) : mode(mode) { ++alive_; }
+    ~TouchBroadphase() { --alive_; }
+    TouchBroadphase(const TouchBroadphase&) = delete;
+    TouchBroadphase& operator=(const TouchBroadphase&) = delete;
+
+    // The shapes dropped since `before` belong to entries that leave() has released.
+    static void shapes_left(World& w, uint64_t before) {
+        auto* index = w.touch_broadphase_.get();
+        if (index && index->revision_ == kLeft && index->volume_generation_ == before)
+            index->volume_generation_ = g_volume_shape_generation;
+    }
+
+    // These objects are about to be freed, and what comes next can get their
+    // addresses. Release the actors among them, and each actor that stays but
+    // was measured by one of them: his watch reads the memory of that component.
+    // The next query puts him back. Nothing asks between this call and the end
+    // of the departure. `again` repeats a call for the same objects.
+    static void leave(World& w, const ObjectSet& removed, bool again) {
+        auto* index = w.touch_broadphase_.get();
+        if (departure_index_slow || !index || alive_ > 1) {
+            if (!again || !departure_index_slow) ++g_touch_epoch;
+            return;
+        }
+        index->motion_revision_ = ~uint64_t(0);
+        if (!index->current()) return;  // the next query builds it from nothing
+        if (!again || index->revision_ != kLeft) index->release_all(removed);
+        index->linker_generation_ = object_generation();
+        index->left_generation_ = object_generation() + 1;
+    }
 
     // Each store into a field that decides who can be touched is counted.
     static bool counts_stores(World& w) {
@@ -1656,6 +1681,36 @@ private:
         std::vector<Unsupported> unsupported;
         std::vector<uint32_t> candidates;
 
+        // `stays` has None for the actors that were released. If another one
+        // names an object that goes, all of it is made again.
+        template<class Gone>
+        void leave(const std::vector<Object*>& stays, Gone gone) {
+            for (const auto& box : brushes)
+                if (stays[box.slot] && (gone(box.component) || gone(box.model))) ready = false;
+            for (const auto& gate : unsupported)
+                if (stays[gate.slot] && gone(gate.component)) ready = false;
+        }
+
+        // The actors that stay keep their order. Their slots are now `moved`.
+        void renumber(size_t first, const std::vector<uint32_t>& moved) {
+            const auto compact = [&](auto& list, auto slot_of) {
+                auto out = std::lower_bound(list.begin(), list.end(), first,
+                    [&](auto& gate, size_t slot) { return slot_of(gate) < slot; });
+                for (auto it = out; it != list.end(); ++it) {
+                    const uint32_t slot = moved[slot_of(*it)];
+                    if (slot == kNil) continue;
+                    if (out != it) *out = *it;
+                    slot_of(*out++) = slot;
+                }
+                list.erase(out, list.end());
+            };
+            const auto slot_of = [](auto& gate) -> uint32_t& { return gate.slot; };
+            compact(brushes, slot_of);
+            compact(disabled, slot_of);
+            compact(unsupported, slot_of);
+            compact(candidates, [](uint32_t& slot) -> uint32_t& { return slot; });
+        }
+
         void truncate(size_t first) {
             while (!brushes.empty() && brushes.back().slot >= first) brushes.pop_back();
             while (!disabled.empty() && disabled.back().slot >= first) disabled.pop_back();
@@ -1787,6 +1842,7 @@ private:
         uint32_t id = 0;
         uint8_t words = 0;
         bool shape = false;
+        const Object* component = nullptr;  // whose own words it reads
         Word flags[2]{};
         std::unique_ptr<Word[]> more;
 
@@ -1855,6 +1911,28 @@ private:
         }
     };
 
+    bool current() const {
+        return epoch_ == g_touch_epoch &&
+               (linker_generation_ == object_generation() || left_generation_ == object_generation());
+    }
+
+    void release_all(const ObjectSet& removed) {
+        const auto gone = [&](const Object* o) { return o && removed.count(o) != 0; };
+        for (size_t slot = 0; slot < list_.size(); ++slot) {
+            const uint32_t id = slot_entry_[slot];
+            if (id == kNil) continue;
+            const Entry& e = entries_[id];
+            const Object* measured = e.kind == Kind::Touch ? watches_[touch_at(id)].component
+                                   : e.kind == Kind::Volume && e.volume ? e.volume->shape.component : nullptr;
+            if (!gone(e.actor) && !gone(measured)) continue;
+            release(id);
+            slot_entry_[slot] = kNil;
+            list_[slot] = nullptr;
+        }
+        if (destinations_.ready) destinations_.leave(list_, gone);
+        revision_ = kLeft;
+    }
+
     // Recompute one touch actor from live data and record what it read.
     // Eligibility gates come first, so an actor that cannot collide is
     // compared on one word. The words of the bounds come before any read
@@ -1866,6 +1944,7 @@ private:
         Object* actor = e.actor;
         watch.words = 0;
         watch.shape = false;
+        watch.component = nullptr;
         Recorder r{watch};
         Bin bin = Bin::None;
         CellRect cells;
@@ -1879,6 +1958,7 @@ private:
                 Object* comp = primary;
                 if (!comp) comp = r.object(actor, CollisionCylinder);
                 if (!comp) comp = r.object(actor, CylinderComponent);
+                watch.component = comp;
                 Object* brush = r.object(actor, Brush);
                 r.vector(actor, Location);
                 // Watch the component dimensions even when invalid: making
@@ -2138,7 +2218,7 @@ private:
     // entry. Object::id is recycled by the linker too, so it is no better key.
     void sync(World& w) {
 #ifndef __vita__
-        if (check_level_index() && !full_build_) {
+        if (check_level_index && !full_build_) {
             const bool same = revision_ == w.actor_list_revision() && epoch_ == g_touch_epoch;
             update(w);
             if (!same || checked_generation_ != linker_generation()) check_index(w);
@@ -2206,7 +2286,9 @@ private:
 #endif
 
     void update(World& w) {
-        const bool reset = epoch_ != g_touch_epoch || linker_generation_ != object_generation();
+        const bool reset = !current();
+        linker_generation_ = object_generation();
+        left_generation_ = UINT64_MAX;
         const bool volumes = volume_generation_ != g_volume_shape_generation;
         if (!reset && !volumes && revision_ == w.actor_list_revision()) return;
         poll_frame_ = -1;
@@ -2232,7 +2314,6 @@ private:
             slot_entry_.clear();
             duplicate_ = false;
             epoch_ = g_touch_epoch;
-            linker_generation_ = object_generation();
         }
         if (revision_ != w.actor_list_revision() || reset) {
             const std::vector<Object*>& now = w.actors();
@@ -2246,23 +2327,49 @@ private:
                 touch_pos_.reserve(capacity);
             }
             next_slot_entry_.assign(now.size(), kNil);
-            size_t j = 0, prefix = 0;
-            for (size_t i = 0; i < list_.size(); ++i) {
+            size_t begin = 0;
+            if (!departure_index_slow) {
+                // Most changes are at the end of the list.
+                const size_t both = std::min(list_.size(), now.size());
+                while (begin < both && list_[begin] == now[begin] && slot_entry_[begin] != kNil) ++begin;
+                std::copy_n(slot_entry_.begin(), begin, next_slot_entry_.begin());
+            }
+            size_t j = begin, prefix = begin;
+            // Where each kept actor goes. New ones belong behind them all.
+            bool in_order = !departure_index_slow && !reset && destinations_.ready;
+            size_t first_new = SIZE_MAX;
+            if (in_order) moved_.assign(list_.size(), kNil);  // read from `prefix` on
+            const auto add_next = [&] {
+                next_slot_entry_[j] = add(w, now[j], uint32_t(j));
+                first_new = std::min(first_new, j++);
+            };
+            for (size_t i = begin; i < list_.size(); ++i) {
                 const uint32_t id = slot_entry_[i];
+                if (id == kNil) continue;  // released when it left
+                // An actor that nobody knows came in before this one.
+                if (!departure_index_slow)
+                    while (j < now.size() && list_[i] != now[j] && map_.find(now[j]) == kNil) add_next();
                 if (j < now.size() && list_[i] == now[j]) {
                     if (i == j) ++prefix;
+                    in_order = in_order && first_new == SIZE_MAX;
+                    if (in_order) moved_[i] = uint32_t(j);
                     entries_[id].slot = uint32_t(j);
                     next_slot_entry_[j++] = id;
                 } else {
                     release(id);
                 }
             }
-            for (; j < now.size(); ++j) next_slot_entry_[j] = add(w, now[j], uint32_t(j));
+            while (j < now.size()) add_next();
             // Preserve only the unchanged prefix. Reset clears list_ before
             // this loop, even if a new package reuses every address.
             if (!destinations_.ready) prefix = 0;
             destinations_.ready = index_destinations(w);
-            destinations_.truncate(prefix);
+            if (in_order && destinations_.ready) {
+                destinations_.renumber(prefix, moved_);
+                prefix = std::min(first_new, now.size());
+            } else {
+                destinations_.truncate(prefix);
+            }
             if (destinations_.ready)
                 for (size_t i = prefix; i < now.size(); ++i)
                     destinations_.append(w, now[i], uint32_t(i));
@@ -2282,7 +2389,10 @@ private:
         }
     }
 
+    static constexpr uint64_t kLeft = UINT64_MAX;  // no list of actors has this revision
+    inline static int alive_ = 0;                  // indexes, of all worlds
     uint64_t revision_ = UINT64_MAX;
+    uint64_t left_generation_ = UINT64_MAX;        // the generation after the departure of what leave() named
     uint64_t epoch_ = UINT64_MAX;
     uint64_t linker_generation_ = UINT64_MAX;
     uint64_t volume_generation_ = UINT64_MAX;
@@ -2300,7 +2410,7 @@ private:
     TouchGrid touch_grid_, volume_grid_;
     EntryMap map_;
     std::vector<Object*> list_;
-    std::vector<uint32_t> slot_entry_, next_slot_entry_;
+    std::vector<uint32_t> slot_entry_, next_slot_entry_, moved_;
 };
 
 void DeleteTouchBroadphase::operator()(TouchBroadphase* index) const { delete index; }
@@ -4387,6 +4497,8 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
 }
 
 
+namespace { void forget_pairs(const ObjectSet& removed); }
+
 void actor_collision_remove(World& world, const ObjectSet& removed) {
     // Snapshot only the affected pairs. Callbacks can edit both tables.
     // Collect volumes after UnTouch, as before.
@@ -4433,10 +4545,30 @@ void actor_collision_remove(World& world, const ObjectSet& removed) {
         }
         volume_end(world, pawn, vol);
     }
-    actor_collision_forget_objects(removed);
+    actor_collision_forget_objects(world, removed);
 }
 
 void actor_collision_forget_objects(const ObjectSet& removed) {
+    forget_pairs(removed);
+    // The removed objects are about to be freed and their addresses can be
+    // reused before the next query; drop every broad-phase entry.
+    ++g_touch_epoch;
+}
+
+void actor_collision_forget_objects(World& world, const ObjectSet& removed) {
+    // First the entries: they read the shapes of the volumes.
+    const uint64_t shapes = g_volume_shape_generation;
+    TouchBroadphase::leave(world, removed, false);
+    forget_pairs(removed);
+    TouchBroadphase::shapes_left(world, shapes);
+}
+
+void actor_collision_leave(World& world, const ObjectSet& removed) {
+    TouchBroadphase::leave(world, removed, true);
+}
+
+namespace {
+void forget_pairs(const ObjectSet& removed) {
     g_body_sets.clear();
     // The final unload set: objects Destroyed created are in it too. Walk the
     // small per-pawn sets, not the removal set (tens of thousands of objects).
@@ -4474,9 +4606,7 @@ void actor_collision_forget_objects(const ObjectSet& removed) {
             ++g_volume_shape_generation;
         } else ++it;
     }
-    // The removed objects are about to be freed and their addresses can be
-    // reused before the next query; drop every broad-phase entry.
-    ++g_touch_epoch;
 }
+}  // namespace
 
 }  // namespace amr

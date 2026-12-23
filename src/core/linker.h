@@ -260,6 +260,11 @@ extern uint64_t g_object_generation;
 inline uint64_t object_generation() { return g_object_generation; }
 extern bool arrival_index_slow;  // count those two as well, as before
 
+// Bumped when a class is freed. Most levels own none.
+extern uint64_t g_class_generation;
+inline uint64_t class_generation() { return g_class_generation; }
+extern bool departure_index_slow;  // each departure counts as one, as before
+
 // State a subsystem keeps per linker. It is destroyed with the linker, before
 // the packages and objects its keys point at.
 struct LinkerExtension {
