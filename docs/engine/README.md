@@ -258,13 +258,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 
-## Vita constraints (`platform`, 14)
+## Vita constraints (`platform`, 15)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [Ask the console whether the tick computes or waits on memory](platform-memory-and-counters.md) | engine | vita-measured | [Compiler options](perf-compiler-options.md) took 8 % of the code away and no time. |
 | [Attach native threads to pthread before they run C++ code](platform-threads-and-tls.md) | engine | host-proven | A worker started with `sceKernelCreateThread` shares its `thread_local` variables with the main thread, leaks memory, or crashes when it ends. |
 | [Count the work of a tick, and compare it with the parent commit](platform-work-counts.md) | engine | host-proven | A correct change to the aim of the policemen (866171a4) made each question about their aim build a whole pose. |
+| [Every moment in the engine comes from one clock](platform-one-clock.md) | engine | host-proven | On the Vita the [preparation of the next levels in the room of a frame](perf-elastic-preparation.md) never saw any room. |
 | [Feed the audio output from a fixed queue, on the clock of the device](platform-audio-output.md) | engine | host-proven | Sound cracked when a frame was late, and a full queue could damage samples being played. |
 | [Finish an arriving level at once while a film holds the player](platform-held-player-streaming.md) | engine | host-proven | After the skipped film of the Office the console showed the policemen's level 2.2 s after the checkpoint. |
 | [Give a large array a kernel block when the heap has no hole for it](platform-fragmented-heap.md) | engine | vita-measured | After a long session the change from zone E2 to E3 of Flight ended the game with `std::bad_alloc`, with 88,265,408 bytes free in the heap. |
