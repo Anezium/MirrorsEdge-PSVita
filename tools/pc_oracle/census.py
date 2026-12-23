@@ -35,7 +35,7 @@ def played(data):
 
 
 def low_priority():
-    """The game takes this priority too. Its time step is fixed, so a slow run gives the same table."""
+    """The game itself gets the priority of launch.py --priority. Its time step is fixed, so a slow run gives the same table."""
     kernel32 = ctypes.WinDLL("kernel32")
     kernel32.GetCurrentProcess.restype = ctypes.c_void_p
     kernel32.SetPriorityClass(ctypes.c_void_p(kernel32.GetCurrentProcess()), 0x40)
@@ -49,7 +49,8 @@ def play(a, name, tape, level, point, seconds=300):
         if owner_waits() or played(a.data):
             sys.exit("a person plays; stopped")
         r = subprocess.run([sys.executable, str(HERE / "launch.py"), "--data", str(a.data), "--bin", str(a.bin), "--tape", str(tape),
-                            "--map", url, "--mode", a.mode, "--physx", getattr(a, "physx", "on"), "--timeout", str(seconds), "--out", str(a.out / f"{name}.csv")],
+                            "--map", url, "--mode", a.mode, "--physx", getattr(a, "physx", "on"), "--timeout", str(seconds), "--out", str(a.out / f"{name}.csv")]
+                           + (["--priority", a.priority] if getattr(a, "priority", None) else []),
                            capture_output=True, text=True, errors="replace")
         said = r.stdout + r.stderr
         if "another run is active" not in said and "already running" not in said:
