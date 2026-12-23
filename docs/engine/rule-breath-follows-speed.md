@@ -3,8 +3,8 @@ title: The breath of the player follows the speed
 kind: rule
 scope: game
 status: host-proven
-commits: [4475a546, 8f2fe5fb]
-files: [src/core/me_body.cpp, src/core/animtree.cpp, src/core/audio_runtime.cpp, src/vita/me_sp01_vita.cpp, tools/me_cook_audio.cpp, tests/unit/test_me_body.cpp, tests/unit/test_me_audio.cpp]
+commits: [4475a546, 8f2fe5fb, e3f9cbfe]
+files: [src/core/me_body.cpp, src/core/animtree.cpp, src/core/audio_runtime.cpp, src/core/audio_prefetch.cpp, src/vita/me_sp01_vita.cpp, tools/me_cook_audio.cpp, tests/unit/test_me_body.cpp, tests/unit/test_me_audio.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -22,7 +22,10 @@ written the two nodes, so the switch stayed on its first child, `Yes`, and the c
   (0x00ceea50, 0x01213ce0): the first child whose limit is not below the speed. Just above a limit, by less than
   `BlendDownPerc` of the step to the next one, the child below stays.
 - The breaths, soft and medium, short and long, are read before play with the other sounds of the player: 56 waves, 718 KB,
-  of which 105 KB were already there. The cook puts them beside her clothes and steps, in the limit of 16 MB of a zone.
+  of which 105 KB were already there. The read-ahead of a zone is capped at 16 MB, and every zone of Flight has 42 to 65 MB
+  of candidates, so the breath always takes the place of something. It comes last at a start (`AudioPrefetch::fill_room`: a
+  full plan gets none) and after her steps and the main music in the order of the cook. As part of the plan itself it had
+  pushed out the music of the level, the largest wave, which was then read during play.
 
 ## Why it is safe
 - The clips move no bone. In the tree of the first person the switch gives the root bone only.
@@ -35,6 +38,8 @@ written the two nodes, so the switch stayed on its first child, `Yes`, and the c
   running. RED without the change, no breath at all.
 - `me_audio_sp01_rooftop_uses_resident_waves_after_intro`: RED with the breath alone, which read a wave during play; green
   with the waves read before.
+- `me_audio_breath_takes_only_the_room_of_a_full_zone`: music of 4, 9 and 14 MB stays, two musics over the cap leave no breath.
+- `me_sp01_vita_pt2_probe_and_pause_reload`: RED with the breath in the plan (`ambience_011` read late after Continue).
 - A PC recording of the same trees plays the same clips: `notifierdummyidle` at rest, `notifierdummywalk` and
   `notifierdummyrun` in a run.
 
