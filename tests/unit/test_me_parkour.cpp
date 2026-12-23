@@ -15,6 +15,7 @@
 #include "core/me_sp01.h"
 #include "core/me_zipline.h"
 #include "core/particle_source.h"
+#include "core/me_trace.h"
 #include "core/movement.h"
 #include "core/ue_math.h"
 #include "test.h"
@@ -1830,6 +1831,60 @@ TEST(me_parkour_after_balance_ramp_to_wallrun) {
         previous = pos;
     }
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+// ATdPawn::stepUp (PC 0x012b7860) lowers a trace after the raised move, here on the inclined rim of a parapet. The
+// PC recorded time .1176 and the rim (normal z .665). The move that follows from the same place gives the same.
+TEST(me_parkour_step_trace_stops_where_the_move_does) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    if (!data || !stage) throw std::runtime_error("incomplete SP01 fixture");
+    const std::string root(stage);
+    auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "FRA");
+    sp01::Session session(runtime);
+    session.prepare(levels, root);
+    const auto game = session.start();
+    if (!game.error.empty()) throw std::runtime_error(game.error);
+    auto& w = session.scene.world;
+    auto* pawn = w.get_object(game.player_controller, "Pawn");
+    const Vec3 body{30, 30, 90}, down{0, 0, -37};
+    const auto trace = [&](Vec3 from) {
+        SweepHit hit{};
+        if (!me_trace::movement_hit(w, pawn, from, {from.x, from.y, from.z + down.z}, body, 0x20df, hit, true, true,
+                                    SweepContact::Blocking)) hit.time = 1;
+        return hit;
+    };
+    const auto move = [&](Vec3 from) {
+        LineTraceQuery query{};
+        query.td_move_extent = query.retail_move_extent = true;
+        const Vec3 to{from.x, from.y, from.z + down.z};
+        SweepHit hit{};
+        if (collision_world()->sweep_cylinder(from, to, body.x, body.z, &hit, &down, &query))
+            me_trace::component_contact(hit, from, to, body);
+        else hit.time = 1;
+        return hit;
+    };
+    const Vec3 rim{18056.375f, -3409.863f, 8186.103f};
+    const auto hit = trace(rim);
+    CHECK_NEAR(hit.time, .1176f, .0003f);  // .01 unit; the PC value is rounded to four digits
+    CHECK_NEAR(hit.normal.z, .665f, .001f);
+    int blocked = 0, apart = 0;
+    for (int i = 0; i < 6000; ++i) {
+        const Vec3 from{rim.x + float(i % 20) * 9.7f - 97, rim.y + float(i / 20 % 60) * 1.31f - 40,
+                        rim.z + float(i / 1200) * 4.3f - 8};
+        const auto a = trace(from), b = move(from);
+        blocked += b.time < 1;
+        if (std::fabs(a.time - b.time) > .0002f || (b.time < 1 && std::fabs(a.normal.z - b.normal.z) > .001f))
+            if (++apart <= 6)
+                std::printf("%.3f %.3f %.3f: trace %.4f nz %.3f, move %.4f nz %.3f\n", from.x, from.y, from.z, a.time,
+                            a.normal.z, b.time, b.normal.z);
+    }
+    std::printf("step traces: %d blocked, %d apart\n", blocked, apart);
+    CHECK(blocked > 1000);
+    CHECK_EQ(apart, 0);
 }
 
 TEST(me_parkour_after_balance_off_center_brush_seam) {
