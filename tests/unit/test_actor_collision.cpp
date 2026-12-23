@@ -24,6 +24,7 @@
 #include "core/movement.h"
 #include "core/natives_engine.h"
 #include "core/particle_source.h"
+#include "core/perf.h"
 #include "core/props.h"
 #include "core/vm.h"
 #include "core/world.h"
@@ -856,6 +857,39 @@ TEST(actor_extent_trace_can_leave_a_trigger_cylinder_upward) {
     CHECK(actor_trace(*f.world, source, {}, {10.f, 0.f, 0.f}, extent, false, &hit, &query));
     CHECK(hit.actor == trigger);
     CHECK_EQ(hit.time, 0.f);
+}
+
+TEST(actor_blocking_sweep_checks_pawn_flags_only_on_contact) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* pawn = f.by_name("ThePawn");
+    auto* blocker = f.by_name("Blocker");
+    for (auto* p : {pawn, blocker}) {
+        f.component(p, 34.f, 78.f);
+        put_bool(p, "bCollideActors", true);
+        put_bool(p, "bBlockActors", true);
+    }
+    CollisionHit hit;
+    const auto sweep = [&] {
+        return actor_blocking_sweep(*f.world, pawn, {0,0,78}, {400,0,78}, 34, 78, &hit);
+    };
+    auto& count = perf::rows[perf::kTraceCandidate].calls;
+    const bool saved = perf::on;
+    const auto before = count;
+    perf::on = true;
+    put_vec(blocker, "Location", {200,100,78});
+    CHECK(!sweep());
+    CHECK_EQ(count, before);
+    put_vec(blocker, "Location", {200,0,78});
+    CHECK(sweep());
+    CHECK(hit.actor == blocker);
+    CHECK_EQ(count, before + 1);
+    put_bool(pawn, "bBlockActors", false);
+    CHECK(!sweep());
+    CHECK_EQ(count, before + 2);
+    perf::on = saved;
+    count = before;
 }
 
 TEST(actor_blocking_sweep_stops_the_pawn_move) {
