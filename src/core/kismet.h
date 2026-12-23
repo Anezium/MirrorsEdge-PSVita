@@ -319,6 +319,7 @@ private:
     std::vector<Object*> left_levels_;  // cleaned up, not unloaded yet
     void actor_factory_activated(Object* op, int input_index);
     bool actor_factory_update(Object* op, float dt, bool* produced_output);
+    void actor_factory_ended(Object* op);
     Object* td_factory_team(Object* op);
     Object* take_recycle_bot(Object* op, Class*& template_class);
     Object* factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,

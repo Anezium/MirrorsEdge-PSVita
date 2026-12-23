@@ -1430,6 +1430,16 @@ bool Kismet::activate_input(Object* op, int input_index) {
                     bool_put(n_.il_impulse, input, false);
                     return true;
                 }
+                if (me && kind == KindActorFactory) {
+                    // An action in progress is not activated again (0x00e11d1c).
+                    // Its update reads Enable, Disable and Toggle (0x0125b66f),
+                    // so a second Spawn has no effect. The inputs of one frame
+                    // are one activation: Enable and Spawn together both count.
+                    const bool same = a.activated_frame == frame_ && !world_.get_bool(op, "bIsSpawning");
+                    if ((input_index >= 1 && input_index <= 3) || (input_index == 0 && same))
+                        actor_factory_activated(op, input_index);
+                    return true;
+                }
                 if (me && kind == KindDelay) {
                     // v536 UpdateOp 0xe088a0. Pause retains RemainingTime.
                     // A Start before a pending Stop is consumed wins.
@@ -3599,6 +3609,7 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     }
     case KindActorFactory:
         *finished = actor_factory_update(op, dt, produced_output);
+        if (*finished) actor_factory_ended(op);
         break;
     case KindAIMoveToActor:
         *finished = ai_move_to_actor_update(op, dt, produced_output);
@@ -3951,10 +3962,27 @@ void Kismet::actor_factory_activated(Object* op, int input_index) {
     }
 }
 
+// 0x00e06ba0, and 0x01254e10 for the counters.
+void Kismet::actor_factory_ended(Object* op) {
+    if (lk_.profile() != GameProfile::MirrorsEdge) return;
+    world_.set_bool(op, "bIsSpawning", false);
+    if (!has_class(op, lk_.find_class("TdGame.SeqAct_TdActorFactory"))) return;
+    set_int_field(world_, op, "SpawnedCount", 0);
+    set_int_field(world_, op, "DeathCount", 0);
+}
+
 bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     if (!left_levels_.empty() && std::find(left_levels_.begin(), left_levels_.end(),
                                            graph_owner(sequence_of(op))) != left_levels_.end()) return true;
     if (!kbool(op, KbEnabled) || !world_.get_bool(op, "bIsSpawning")) return true;
+    // 0x0125b92c: the action that makes policemen lasts until as many have died
+    // as it makes. Until then the same wave does not come again.
+    const bool policemen = lk_.profile() == GameProfile::MirrorsEdge &&
+        has_class(op, lk_.find_class("TdGame.SeqAct_TdActorFactory"));
+    const auto reached = [&](const char* count) {
+        return int_field(world_, op, count) >= int_field(world_, op, "SpawnCount");
+    };
+    if (policemen && reached("SpawnedCount")) return reached("DeathCount");
     Object* factory = object_ref(world_, op, "Factory");
     std::vector<Object*> points = object_array(world_, op, "SpawnPoints");
     if (!factory || points.empty()) {
@@ -4064,7 +4092,7 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     }
     if (spawned && factory->cls && factory->cls->path() == "TdGame.TdActorFactoryAI")
         td_spawn_published(op, spawned, recycled);
-    return done;
+    return done && (!policemen || reached("DeathCount"));
 }
 
 // Both the reuse check and fresh creation resolve the exact placeholder

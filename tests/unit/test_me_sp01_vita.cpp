@@ -4311,6 +4311,58 @@ TEST(me_flight_policemen_leave_with_the_team_of_their_level) {
     check_no_script_gap(w);
 }
 
+// The two waves of After_Office have two ways to start: a delay and a trigger.
+// Both ways are taken in play. A factory whose men live does not make them again
+// (0x00e11d1c, 0x0125b92c); it can once they have all died.
+TEST(me_flight_a_wave_comes_once_while_its_policemen_live) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "After_Office");
+    auto& w = session.story().scene.world;
+    auto& kismet = *w.kismet();
+    auto* factory = w.linker().find("Escape_Off-R1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_0");
+    CHECK(factory);
+    const auto men = [&] {
+        std::vector<Object*> out;
+        for (auto* a : w.actors())
+            if (a->is_a(w.linker().find_class("TdGame.TdBotPawn")) && w.is_live(a) && apt::property(a, "Health").as<int32_t>(PropKind::Int) > 0) out.push_back(a);
+        return out;
+    };
+    const auto spawn = [&] {
+        kismet.activate_input(factory, 0);
+        for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+        return men().size();
+    };
+    const size_t before = men().size(), wave = 4;
+    CHECK_EQ(spawn(), before + wave);
+    CHECK_EQ(spawn(), before + wave);
+    auto* team = w.get_object(factory, "Team");
+    CHECK(team);
+    size_t killed = 0;
+    for (auto* pawn : men())
+        if (auto* controller = w.get_object(pawn, "Controller"); controller && w.get_object(controller, "Team") == team) {
+            CHECK(w.event(pawn, "Suicide"));
+            if (++killed == wave - 1) {
+                idle_tick(session, 0);
+                CHECK_EQ(spawn(), before + 1);
+            }
+        }
+    CHECK_EQ(killed, wave);
+    idle_tick(session, 0);
+    CHECK(!w.get_bool(factory, "bIsSpawning"));
+    CHECK_EQ(spawn(), before + wave);
+    // Disable ends the action, and with it the count.
+    kismet.activate_input(factory, 2);
+    idle_tick(session, 0);
+    CHECK(!w.get_bool(factory, "bIsSpawning"));
+    kismet.activate_input(factory, 1);
+    CHECK_EQ(spawn(), before + 2 * wave);
+    check_no_script_gap(w);
+}
+
 // Actors of a level that use the same animation tree each work on a copy. The
 // tree itself stays in its package for the next level, so it points to no one.
 TEST(me_flight_placed_actors_copy_their_animation_tree) {
