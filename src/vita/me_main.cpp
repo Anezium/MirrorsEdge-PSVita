@@ -1064,6 +1064,8 @@ int main() {
         std::fprintf(file, "ME ledge_order_slow=%d\n", amr::ledge_order_slow);
         amr::natives_reread = sceIoGetstat(AMR_VITA_DATA_ROOT "/natives_reread.flag", &mode_stat) == 0;
         std::fprintf(file, "ME natives_reread=%d\n", amr::natives_reread);
+        amr::restore_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/restore_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME restore_slow=%d\n", amr::restore_slow);
         experiments.arm_333 = sceIoGetstat(AMR_VITA_DATA_ROOT "/arm_333.flag", &mode_stat) == 0;
         std::fprintf(file, "ME arm_333=%d\n", experiments.arm_333);
         const bool memory = sceIoGetstat(AMR_VITA_DATA_ROOT "/memory_probe.flag", &mode_stat) == 0;

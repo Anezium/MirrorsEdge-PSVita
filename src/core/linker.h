@@ -293,6 +293,9 @@ bool source_dates_trusted();
 // A respawn reads the native assets of its script levels again, as before
 // HoldNatives. Host: ME_NATIVES_REREAD.
 extern bool natives_reread;
+// A level with classes that returns gives each object the values of its
+// template property by property, as before the plans. Host: ME_RESTORE_SLOW.
+extern bool restore_slow;
 
 class Linker {
 public:

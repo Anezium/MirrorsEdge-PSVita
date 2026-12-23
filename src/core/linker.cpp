@@ -2173,6 +2173,7 @@ bool restore_instance(Linker& lk, Package& image, Object* o, std::vector<Object*
     // Match startup's PC component layout, including an empty tag list
     // immediately following the template reference.
     const bool component = o->is_a(lk.find_class("Core.Component"));
+    bool used = false;
     const size_t prefix = o->outer && (o->outer->flags & RF_ClassDefaultObject) ? 12 : 4;
     for (int attempt = component ? -1 : 0; attempt <= 4; ++attempt) {
         const size_t skip = attempt < 0 ? prefix : size_t(attempt) * 4;
@@ -2185,9 +2186,14 @@ bool restore_instance(Linker& lk, Package& image, Object* o, std::vector<Object*
             const auto first = image.read_name(peek);
             if (!peek.ok() || first.none() || !o->cls->find_prop(first)) continue;
         }
-        struct_destroy(o->cls, o->props);
-        std::memset(o->props, 0, size_t(size));
-        if (base && base->props) {
+        // calloc has cleared the storage for the first list that is tried.
+        if (std::exchange(used, true) || restore_slow) {
+            struct_destroy(o->cls, o->props);
+            std::memset(o->props, 0, size_t(size));
+        }
+        if (base && base->props && base->cls == o->cls && !restore_slow) {
+            struct_copy(o->cls, o->props, base->props);  // by the plan of the class
+        } else if (base && base->props) {
             for (auto* p : base->cls->all_props)
                 if (p->offset >= 0 && p->offset + p->size() <= size)
                     prop_copy(p, o->props + p->offset, base->props + p->offset);
@@ -2238,8 +2244,10 @@ bool source_dates_trusted() { return g_source_dates; }
 
 #ifdef __vita__
 bool natives_reread = false;
+bool restore_slow = false;
 #else
 bool natives_reread = std::getenv("ME_NATIVES_REREAD") != nullptr;
+bool restore_slow = std::getenv("ME_RESTORE_SLOW") != nullptr;
 #endif
 
 Linker::HoldNatives::~HoldNatives() {
