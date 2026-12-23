@@ -25,7 +25,6 @@ class ConsoleStream {
     std::map<int, Left> free_;
     std::string checkpoint_;
     int since_ = 0;
-    float late_ = 0;
 
 public:
     explicit ConsoleStream(const char* path) {
@@ -59,25 +58,18 @@ public:
             since_ = frame;
         }
         unsigned free = 18000;
-        float late = 0;
         const auto mark = marks_.find(checkpoint_);
         if (!story.awaits_levels() && mark != marks_.end()) {
             int tick = mark->second + frame - since_;
             for (const auto& other : marks_)  // stay before the next checkpoint
                 if (other.second > mark->second) tick = std::min(tick, other.second - 1);
             const auto after = free_.upper_bound(tick);
-            const auto& left = (after == free_.begin() ? after : std::prev(after))->second;
-            free = left.us;
-            late = left.late;
+            free = (after == free_.begin() ? after : std::prev(after))->second.us;
         }
         // The frame's own rule, fed with the time that the console had left.
         vita::ArrivalBudget budget;
         budget.sample(30333 - std::min(30333u, free), 0);
         stream.set_slice_time(budget.target_us);
-        // src/vita/scene_app.cpp: nothing is prepared after a tick above 40 ms.
-        late_ += late;
-        stream.set_preparation_units(late_ >= 1 ? 0 : 128);
-        if (late_ >= 1) late_ -= 1;
     }
 };
 

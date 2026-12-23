@@ -82,9 +82,10 @@ struct AsyncPackageLoader::Impl {
         : directory(std::move(dir)), pack_id(std::move(id)),
           window(package_read_window_bytes()), block(package_read_block_bytes()), blobs(package_body_blob_enabled()) {
 #ifdef __vita__
-        // Default160 +16 =176, within the supported user range 64..191.
+        // Default160 +16 =176, within the supported user range 64..191. On any core:
+        // level_display and the draw threads leave little of core 2 during play.
         thread = sceKernelCreateThread("amr_package", entry, 0x10000110, 256*1024,
-                                       0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+                                       0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
         if (thread < 0) throw std::runtime_error("package loader create rc " + std::to_string(int(thread)));
         auto self = this;
         if (sceKernelStartThread(thread, sizeof self, &self) < 0) {
@@ -262,6 +263,14 @@ void AsyncPackageLoader::release_cancelled() {
         impl_->meshes.reset();
         impl_->context.reset();
     }
+}
+bool AsyncPackageLoader::busy(bool wait) {
+    if (wait && impl_->pending && impl_->cancelled) {
+        impl_->done.wait();
+        impl_->done.post();
+    }
+    release_cancelled();
+    return impl_->pending;
 }
 bool AsyncPackageLoader::poll_bodies(const std::string& level, unsigned& units, Result& result, bool speculative) {
     if (!impl_->pending || impl_->cancelled || impl_->level != level || impl_->body_path.empty()) return false;

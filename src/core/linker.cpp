@@ -2235,6 +2235,36 @@ void Linker::note_scripts(size_t package) {
     }
 }
 
+// Give each object of this private graph the number that it gets when `live`
+// takes it. Scripts store numbers: write a changed plan into them as well. A
+// planned number is free in `live`, so no operand for a live object has it.
+void Linker::plan_object_ids(const Linker& live) {
+    const size_t free = live.free_object_ids_.size();
+    std::vector<uint32_t> moved;
+    if (stats_.scripts) moved.resize(live.objects_.size() + objects_.size());
+    bool changed = false;
+    for (size_t i = 0; i + 1 < objects_.size(); ++i) {
+        auto& id = objects_[i + 1]->id;
+        const auto next = i < free ? live.free_object_ids_[free - 1 - i] : uint32_t(live.objects_.size() + i - free);
+        if (id == next) continue;
+        if (id < moved.size()) moved[id] = next;
+        changed = true;
+        id = next;
+    }
+    if (!changed || !stats_.scripts) return;
+    for (Object* o : objects_) {
+        if (!o || !has_script(o)) continue;
+        auto& code = static_cast<Struct*>(o)->script;
+        if (code.empty()) continue;
+        ScriptVisitor visitor;
+        visitor.on_object_ref = [&](int32_t at, uint32_t id) {
+            if (id < moved.size() && moved[id]) std::memcpy(code.data() + at, &moved[id], sizeof id);
+        };
+        std::string why;
+        if (!walk_script(*static_cast<Struct*>(o), visitor, &why)) throw std::runtime_error(o->path() + ": " + why);
+    }
+}
+
 bool Linker::holds_departing(Object* o) {
     bool holds = false;
     ReferenceCleaner::Visitor look = [&](Object* target) { holds |= can_outlive(o, target); };

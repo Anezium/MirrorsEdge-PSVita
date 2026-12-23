@@ -1419,7 +1419,10 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 op->cls->name == names().make("SeqAct_DisableLoadFromLastCheckpoint") ||
                 op->cls->name == names().make("SeqAct_TdCheckpoint"))
                 actions.emplace_back(op->export_index + 1, pin);
-            if (op->cls->name == names().make("SeqAct_TdBlockWhileLoading")) blocking_action_ = op->path();
+            if (op->cls->name == names().make("SeqAct_TdBlockWhileLoading")) {
+                blocking_action_ = op->path();
+                streaming->record_publication("stream needed f" + std::to_string(scene.world.frame()) + " " + blocking_action_);
+            }
             if (op->cls->name == names().make("SeqAct_TdCheckpoint")) {
                 auto targets = scene.world.kismet()->linked_object_values(op, "Checkpoint");
                 if (targets.size() != 1 || !targets.front()) throw std::runtime_error("invalid checkpoint link");

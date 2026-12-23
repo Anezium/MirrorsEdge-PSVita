@@ -103,11 +103,9 @@ class FlightDepartures(unittest.TestCase):
             self.assertLess(start, ready)
             self.assertLessEqual(demand, int(transfer[0]))
 
-            # The next package contains script. Its private object shells
-            # survive clears but no script slot is chosen before demand.
+            # The next package contains script. Its slots are chosen again at demand.
             chase = re.findall(r"^stream ahead f(\d+) Escape_R1-R2_Slc (\S+)", log, re.M)
             self.assertEqual([x[1] for x in chase], ["begin", "ready", "admitted"])
-            self.assertRegex(log, r"Escape_R1-R2_Slc ready .*shells_only=1")
             self.assertEqual(len(re.findall(r"^stream worker f\d+ Escape_R1-R2_Slc ", log, re.M)), 1)
             self.assertIn("Escape_R1-R2_Slc publication", log)
             self.assertLess(int(chase[1][0]), int(chase[2][0]))
@@ -115,12 +113,47 @@ class FlightDepartures(unittest.TestCase):
             plaza = re.findall(r"^stream ahead f(\d+) Escape_Plaza (\S+)", log, re.M)
             self.assertEqual([x[1] for x in plaza], ["begin", "ready", "admitted"])
             self.assertLess(int(plaza[1][0]), int(plaza[2][0]))
-            self.assertRegex(log, r"Escape_Plaza ready .*shells_only=0")
             self.assertIn("Escape_Plaza publication", log)
             owners = re.findall(r"^stream owner f\d+ (\S+) (?:arrival|departure) reads=(\d+) bytes=(\d+) ",
                                 log, re.M)
             self.assertIn("Escape_Plaza_Spt", [name for name, _, _ in owners])
             self.assertEqual([(n, r, b) for n, r, b in owners if r != "0" or b != "0"], [])
+
+    def test_console_delays_hold_no_level(self):
+        """The levels arrive before the story waits for them at the console's speed, and 30 % below it."""
+        source = Path(__file__).resolve().parents[2] / "tools/routes/flight.route"
+        sys.path.insert(0, str(source.parents[1]))
+        from flight_stream_route import patient, trial
+        figures = source.with_suffix(".console-stream.txt").read_text(encoding="utf-8")
+
+        def slower(line):
+            kind, name, *values = line.split()
+            scale = {"record": lambda x: str(float(x) * 1.3), "reader": lambda x: str(round(int(x) * 1.3))}.get(kind)
+            return " ".join([kind, name, *map(scale, values)]) if scale else line
+
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "flight.route").write_text(patient(trial(source.read_text(encoding="utf-8"))), encoding="utf-8")
+            (root / "console.txt").write_text(figures, encoding="utf-8")
+            (root / "slower.txt").write_text("\n".join(map(slower, figures.splitlines())), encoding="utf-8")
+            runs = {}
+            for name in ("console", "slower"):
+                env = dict(os.environ, AMR_STREAM_UNITS="8192", AMR_TRACE_ARRIVALS="1",
+                           ME_STREAM_CONSOLE=str(root / (name + ".txt")), ME_STREAM_WATCH=str(source.with_suffix(".watch")))
+                with (root / (name + ".log")).open("w", encoding="utf-8") as log:
+                    runs[name] = subprocess.Popen([env["ME_PLAYER_EXE"], env["ME_SP01_DATA"], env["ME_FLIGHT_STAGE"],
+                                                   root / "flight.route", root / (name + ".tsv")],
+                                                  env=env, stdout=log, stderr=log)
+            for name, run in runs.items():
+                run.wait(timeout=300)
+                log = (root / (name + ".log")).read_text(encoding="utf-8", errors="replace")
+                with self.subTest(name):
+                    # The guards at the last lift can shoot a player who waits there: exit 1.
+                    self.assertIn(run.returncode, (0, 1), log[-500:])
+                    with (root / (name + ".tsv")).open(encoding="utf-8") as file:
+                        self.assertEqual(list(csv.DictReader(file, delimiter="\t"))[-1]["checkpoint"], "Plaza")
+                    self.assertEqual(re.findall(r"level wait begins .* frame=(\d+) missing=(.*)", log), [])
+                    self.assertEqual(re.findall(r"^stream ahead f(\d+) (\S+) discard=(.*)", log, re.M), [])
 
 
 if __name__ == "__main__":

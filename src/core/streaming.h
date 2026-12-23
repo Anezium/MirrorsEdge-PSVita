@@ -201,7 +201,7 @@ struct StreamModel {
     std::map<std::string, double> record_us;             // by step, as the log names it
     std::map<std::string, Reader, AsciiCaseInsensitiveLess> reader;
     double now_us = 1;
-    unsigned tick = 0, reader_ready = 0;
+    unsigned tick = 0, bodies_ready = 0, meshes_ready = 0;
 };
 
 class Streaming {
@@ -282,11 +282,11 @@ public:
     void add_collision_files(const std::string& level, AsyncPackageLoader::CollisionFiles paths) {
         collision_files_.emplace(level, std::move(paths));
     }
-    // A hint does not create a request, a ticket or a loaded level.
+    // A hint does not create a request, a ticket or a loaded level. The hints of
+    // one trigger are prepared in the order given.
     bool prepare_after(const std::string& visible, const std::string& target, bool paced = false);
-    void set_preparation_units(unsigned units) { preparation_units_ = units; }
-    bool preparing() const { return bool(ahead_); }
-    bool prepared() const;
+    bool preparing() const { return !ahead_.empty(); }
+    bool prepared() const;  // all that was begun
     std::shared_ptr<PrivateCollision> take_collision(const std::string& name);
     bool visit_stream_action(bool unload, bool ready);
     // Runs once for the levels that left together, after their collection and
@@ -394,16 +394,24 @@ private:
     uint64_t clock() const;
     bool expired(uint64_t deadline) const { return deadline && clock() >= deadline; }
     void charge(const char* step, unsigned records);
-    bool reader_waits() const { return model_ && model_->tick < model_->reader_ready; }
     StreamVisits visits_;
     struct Slice;
-    std::unique_ptr<Slice> slice_, ahead_;
+    std::unique_ptr<Slice> slice_;
+    std::deque<std::unique_ptr<Slice>> ahead_;  // private work, the soonest level first
     struct Hint { size_t trigger, target; bool paced, attempted = false; };
     std::vector<Hint> hints_;
-    unsigned preparation_units_ = 128;
-    void discard_preparation(const char* reason);
+    std::set<size_t> cold_;  // cannot be prepared ahead: read when their turn comes
+    uint64_t slice_deadline_ = 0;
+    std::unique_ptr<AsyncPackageLoader> mesh_worker_;
+    void discard_preparation(size_t at, const char* reason);
+    void discard_preparations(const char* reason);
+    void release_reader(const Slice& job);
+    bool rooted(const Slice& job) const;
     bool can_admit(const Slice& job) const;
-    void prepare_next();
+    void admit(Slice& job);
+    void restart_slice(const char* reason);
+    std::unique_ptr<Slice> unbind(Slice& job);
+    void prepare_ahead();
     void advance_private(Slice& job, unsigned& units, uint64_t deadline);
     LevelStreamGate host_gate_;
     LevelStreamGate* gate_ = &host_gate_;

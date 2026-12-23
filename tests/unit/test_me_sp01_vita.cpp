@@ -5500,7 +5500,6 @@ TEST(me_flight_restart_does_not_bring_back_a_departing_script_level) {
 // The next zone is read ahead, before script asks for it. A death or a restart
 // drops that private work and starts it again. The levels that script released
 // at the same moment still leave.
-// A level with code is only half prepared: its objects wait without script.
 void interrupt_preparation(bool death, bool ready) {
     for (const bool code : {false, true}) at_flight_lift([&](FlightLift& lift) {
         auto& story = lift.session.story();
@@ -5545,10 +5544,16 @@ void interrupt_preparation(bool death, bool ready) {
         CHECK(lift.pawn() && lift.pawn() != victim && lift.w.is_live(lift.pawn()));
         for (const auto& name : leaving) CHECK(!stream.level_loaded(name) && !stream.state().wants_loaded(name));
         absent();
-        // A level that leaves cancels an unfinished preparation. The arrival
-        // then reads from the start when script asks for it.
-        if (stream.preparing()) wait([&] { return stream.prepared(); });
-        else CHECK(death && !ready);
+        // The restart drops a preparation and starts it again. The levels that
+        // leave do not touch it, finished or not.
+        wait([&] { return stream.prepared(); });
+        size_t begun = 0, dropped = 0;
+        for (const auto& line : stream.activation_report()) {
+            begun += line.find("stream ahead ") == 0 && line.find(" begin") != std::string::npos;
+            dropped += line.find("stream ahead ") == 0 && line.find(" discard=") != std::string::npos;
+        }
+        CHECK_EQ(begun, 2u);
+        CHECK_EQ(dropped, 1u);
         absent();
         CHECK(stream.request(target, true));
         wait([&] { return stream.level_visible(target); });

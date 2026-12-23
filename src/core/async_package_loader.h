@@ -33,6 +33,8 @@ public:
     bool poll_meshes(Package& package, bool speculative);
     void release_cancelled();
     void cancel(const std::string& level);
+    // True while a request holds the reader. A host can wait for a cancelled one.
+    bool busy(bool wait = false);
 private:
     bool start(const std::string& level, const std::string& path, const CollisionFiles& collision = {});
     struct Impl;

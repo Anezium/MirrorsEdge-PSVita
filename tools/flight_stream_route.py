@@ -1,5 +1,6 @@
 """Emit a controller route for the joined Flight trial, leaving the control unchanged."""
 from pathlib import Path
+import re
 
 
 def trial(route):
@@ -14,6 +15,12 @@ def trial(route):
             raise ValueError(before)
         route = route.replace(before, after)
     return route
+
+
+def patient(route):
+    """Double the time limit of every step. With the console's delays the doors open later."""
+    return re.sub(r"^((?:run|climb|jump|slide|enter|check|until) .*?)(\d+)( resumed)?$",
+                  lambda step: step[1] + str(2 * int(step[2])) + (step[3] or ""), route, flags=re.M)
 
 
 if __name__ == "__main__":
