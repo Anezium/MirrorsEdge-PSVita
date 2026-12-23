@@ -1128,7 +1128,7 @@ void Streaming::open_slice(bool held, bool wanted) {
     waited_ = wanted ? waited_ + 1 : 0;
     late_deadline_ = 0;
     if (room_end_) {
-        const auto room = unsigned(room_end_ > now ? std::min<uint64_t>(room_end_ - now, kFullSlice) : 0);
+        const auto room = room_us_ = unsigned(room_end_ > now ? std::min<uint64_t>(room_end_ - now, kFullSlice) : 0);
         const auto least = std::min(kFullSlice, kLeastSlice * (1 + waited_ / 60));
         slice_us_ = held ? kFullSlice : std::max(room, least);
         ahead_deadline_ = held ? now + kFullSlice : room >= kLeastSlice ? now + room : 0;

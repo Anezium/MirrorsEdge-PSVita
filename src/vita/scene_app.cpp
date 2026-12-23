@@ -321,6 +321,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     uint64_t stream_end = 0, joined_for = 0;
     struct StreamWork { unsigned frame, world, tick, stream, target, units; };
     std::vector<StreamWork> stream_work;
+    std::vector<unsigned> first_rooms;
     struct Need { bool load = false, volume = false; uint64_t since = 0; LevelDemand demand; };
     struct DemandSample { size_t level; unsigned frame; LevelDemand timing; };
     std::vector<DemandSample> demands;
@@ -785,6 +786,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     stream_work.push_back({unsigned(frames+1), unsigned(story.scene.world.frame()),
                                            unsigned(simulated-tick), work, story.streaming->slice_time(), story.streaming->slice_units()});
                 stream_end = paused ? 0 : story.streaming->finished_at();
+                // tools/trial_spread.py reads them: a room that never changes is a fault.
+                if (!paused && !options.stream_fixed && story.streaming->sliced() && first_rooms.size() < 100)
+                    first_rooms.push_back(story.streaming->room());
                 if (!paused && options.stream_fixed && story.streaming->sliced()) {
                     budget.sample(unsigned(simulated-tick), work);
                     story.streaming->set_slice_time(budget.target_us);
@@ -1204,6 +1208,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             log_line(log, "stream_demand frame=%u level=%s request_us=%llu ready_us=%llu need_us=%llu margin_ms=%.3f",
                      d.frame, levels[d.level].package.c_str(), (unsigned long long)t.request,
                      (unsigned long long)t.visible, (unsigned long long)t.needed, t.margin()/1000.);
+        }
+        for (size_t i = 0; i < first_rooms.size(); i += 10) {
+            std::string row;
+            for (size_t k = i; k < std::min(i + 10, first_rooms.size()); ++k) row += " " + std::to_string(first_rooms[k]);
+            log_line(log, "stream_room from=%u us=%s", unsigned(i + 1), row.c_str() + 1);
         }
         for (const auto& w : stream_work)
             log_line(log, "stream_tick frame=%u world=%u tick_us=%u streaming_us=%u target_us=%u units=%u",

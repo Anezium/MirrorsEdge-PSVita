@@ -1,5 +1,6 @@
 """A difference counts only against the spread of identical runs."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -47,6 +48,16 @@ class SpreadTest(unittest.TestCase):
             self.assertAlmostEqual(longest[name], 100 / 3)
         self.assertAlmostEqual(own["own_script"], 13.5)
         self.assertEqual(trial_spread.late([frame(33000, 9000)] * 3)[0], 0)
+
+    def test_a_room_that_never_changes_is_a_fault(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "boot.log"
+            log.write_text("stream_room from=1 us=0 0 0\nstream_room from=4 us=0 0\n", encoding="utf-8")
+            self.assertIn("5 frames", trial_spread.room_fault(folder))
+            log.write_text("stream_room from=1 us=0 8000 0\n", encoding="utf-8")
+            self.assertIsNone(trial_spread.room_fault(Path(folder) / "frames.bin"))
+            log.write_text("stream_tick frame=1\n", encoding="utf-8")  # the old rule has no room
+            self.assertIsNone(trial_spread.room_fault(folder))
 
     def test_another_route_is_refused(self):
         with self.assertRaisesRegex(ValueError, "not the same route, 100 of 100"):

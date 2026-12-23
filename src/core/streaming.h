@@ -280,6 +280,8 @@ public:
     // tick is full. Work for later levels then uses only what is left before it.
     void set_tick_end(uint64_t when) { room_end_ = when ? when : 1; }
     unsigned slice_time() const { return slice_us_; }
+    // What the last tick had before that moment, at most the longest slice.
+    unsigned room() const { return room_us_; }
     uint64_t finished_at() const { return finished_at_; }  // the last tick, on activation_clock()
     void simulate(std::shared_ptr<StreamModel> console) { model_ = std::move(console); }
     bool sliced() const { return slice_units_ && arrivals_.prepare && stock_kismet_actions_; }
@@ -400,7 +402,7 @@ private:
         std::unique_ptr<Package> package;
     };
     ArrivalHooks arrivals_;
-    unsigned slice_units_ = 0, slice_us_ = 0, held_slice_us_ = 60000;
+    unsigned slice_units_ = 0, slice_us_ = 0, held_slice_us_ = 60000, room_us_ = 0;
     uint64_t room_end_ = 0, ahead_deadline_ = 0, late_deadline_ = 0, finished_at_ = 0;
     size_t most_late_paths_ = 0;
     unsigned waited_ = 0;          // ticks since the game began to ask for levels
