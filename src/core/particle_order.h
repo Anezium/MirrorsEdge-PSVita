@@ -37,11 +37,12 @@ public:
         moved_.push_back(actor);
     }
     // Brings the groups up to date. owner_of(serial) is the owner of a record now, null for none.
+    // With `rebuild` a change is not followed: the whole order is built, as it was before.
     template <class OwnerOf>
     void refresh(const std::vector<Object*>& actors, uint64_t revision, uint32_t records, OwnerOf&& owner_of,
                  bool rebuild = false) {
-        if (!whole_ && changed_.empty() && moved_.empty() && heard_ == revision && !rebuild) return;
-        if (whole_ || rebuild || heard_ != revision) build(actors, records, owner_of);
+        if (!whole_ && changed_.empty() && moved_.empty() && heard_ == revision) return;
+        if (whole_ || rebuild || heard_ != revision) build(actors, records, owner_of, rebuild);
         else follow(actors, records, owner_of);
         changed_.clear();
         moved_.clear();
@@ -53,12 +54,15 @@ private:
     static constexpr size_t kMost = 256;
 
     template <class OwnerOf>
-    void build(const std::vector<Object*>& actors, uint32_t records, OwnerOf& owner_of) {
+    void build(const std::vector<Object*>& actors, uint32_t records, OwnerOf& owner_of, bool former) {
         ++builds_;
-        by_owner_.clear();
-        filed_.assign(records, nullptr);
-        for (uint32_t i = 0; i < records; ++i)
-            if ((filed_[i] = owner_of(i))) by_owner_[filed_[i]].push_back(i);
+        // The former program kept the owners when only the actor list had changed.
+        if (!former || whole_ || !changed_.empty()) {
+            by_owner_.clear();
+            filed_.assign(records, nullptr);
+            for (uint32_t i = 0; i < records; ++i)
+                if ((filed_[i] = owner_of(i))) by_owner_[filed_[i]].push_back(i);
+        }
         groups_.clear();
         if (by_owner_.empty()) return;
         for (Object* actor : actors) {
