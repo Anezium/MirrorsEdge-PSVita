@@ -1,3 +1,5 @@
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -10,6 +12,10 @@ import perf_check
 def log(fps=29.5, p99=38.0, boot=60000, heap=1000, more=""):
     return (f"characters_ms=1.0 total_boot_ms={boot}\nmemory rc=0 heap_used={heap} heap_free=1\n"
             f"scene frames 480 in 16.19 s, frame ms min 19.76 median 33.36 p99 {p99} max 111.84, {fps} fps; pad errors 0\n{more}")
+
+
+MINIMI = ("SP01 cast not drawn: WP_FNMinimi.SK_FNMinimi TdSharedContent.TdWeapon_Machinegun_FNMinimi: "
+          "no cooked weapon")
 
 
 class PerfCheck(unittest.TestCase):
@@ -37,6 +43,25 @@ class PerfCheck(unittest.TestCase):
 
     def test_skipped_actor_is_red(self):
         self.assertEqual(self.run_check(log(more="SP01 cast not drawn: Office #404 Paper\n")), 1)
+
+    def test_known_gap_is_printed_and_is_not_red(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.run_check(log(more=MINIMI + "\n")), 0)
+        self.assertIn("KNOWN roof: " + MINIMI, out.getvalue())
+        self.assertIn("1.87 MB", out.getvalue())
+
+    def test_only_the_exact_known_line_is_accepted(self):
+        for line in (MINIMI.replace("no cooked weapon", "another weapon skeleton"),
+                     MINIMI.replace("FNMinimi", "FNSCARL"),
+                     "SP01 cast not drawn: WP_Remington870.SK_Remington870 "
+                     "TdSharedContent.TdWeapon_Shotgun_Remington870: no cooked weapon",
+                     "SP01 cast not drawn: CH_TKY_Cop_Support.SK_TKY_Cop_Support_LowPoly "
+                     "TdGame.TdBotPawn_Gunner: no cooked mesh",
+                     MINIMI + " and more"):
+            with self.subTest(line):
+                self.assertEqual(self.run_check(log(more=line + "\n")), 1)
+                self.assertEqual(self.run_check(log(more=MINIMI + "\n" + line + "\n")), 1)
 
     def test_missing_route_or_unfinished_log_is_red(self):
         self.assertEqual(self.run_check(), 1)

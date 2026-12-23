@@ -4287,7 +4287,13 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 return nullptr;
             }
             std::string why;
-            pawn = world_.spawn(actor_cls, nullptr, Name{}, loc, rot, nullptr, &why);
+            // UWorld::SpawnActor 00c15774 fits the new actor in the world. A
+            // path node is at the height of the scout, not of a policeman.
+            Vec3 at = loc;
+            if (!td_ai || actor_test_spot(world_, actor_cls->cdo, at))
+                pawn = world_.spawn(actor_cls, nullptr, Name{}, at, rot, nullptr, &why);
+            else
+                why = "no room at the spawn point";
             if (!pawn) {
                 stop(op, "Td actor spawn refused: " + why);
                 log_once("factory-spawn:" + actor_cls->path(), "Kismet actor factory: spawning " +
@@ -4300,7 +4306,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                                 double(loc.z), int(rot.yaw)));
             spawned_.push_back({pawn, nullptr});
 
-            if (ctrl_cls) ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, loc, rot, nullptr, &why);
+            if (ctrl_cls) ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, at, rot, nullptr, &why);
             if (!ctrl) {
                 stop(op, ctrl_cls ? "Td controller spawn refused: " + why
                                   : "Td actor factory has no ControllerClass");

@@ -447,6 +447,14 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with self.assertRaisesRegex(release.Refused, "not drawn"):
             self.accept(logs, "first")
 
+    def test_a_known_gap_is_accepted(self):
+        self.config["accepted"] = (self.root / "accepted").as_posix()
+        logs = self.play("one", self.release()["id"], roof=30)
+        with open(logs / "roof.log", "a") as f:
+            f.write(next(iter(accept.perf_check.KNOWN)) + "\n")
+        done = self.accept(logs, "first")
+        self.assertEqual(done["routes"]["roof"]["known"], list(accept.perf_check.KNOWN))
+
 
 if __name__ == "__main__":
     unittest.main()
