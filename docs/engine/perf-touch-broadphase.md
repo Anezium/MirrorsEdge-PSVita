@@ -43,6 +43,22 @@ callbacks, and invalid boxes.
 |---|---|---|
 | Any | not measured in isolation | not measured in isolation |
 
+### Pawn destination volumes
+
+A captured model has valid local bounds. While a volume still references
+that model through its brush or brush component, the live shape must be
+valid. The pawn's body and head point probes can therefore go directly to
+their existing point cache. Re-read the links on every query. A missing
+model takes the original live validity check. A body contact test still
+builds the current shape, including any raw changes to the transform.
+
+A synthetic case exercises a second point query, two raw moves with contact
+enabled and removal of the brush. The full Flight route matched the actor
+rows and the per-tick sweeps and body and head selections. On the host the
+mean instructions per tick in destination zone selection fell from 94k to
+44k in Office, 175k to 75k on Avenue and 543k to 205k in Plaza. The capture
+uses Apple silicon thread counters with the Vita broadphase setting.
+
 ## Limits and reuse
 On for Mirror's Edge (`src/core/me_world.cpp`, `src/core/me_sp01.cpp`), off by default for Alice
 (`touch_broadphase 0`). e363ce51 keeps the full scan as fast as before, for small levels. The same idea applied

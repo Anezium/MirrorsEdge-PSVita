@@ -703,6 +703,53 @@ TEST(actor_collision_destination_callbacks_keep_snapshot_order) {
     teleport_full = false;
 }
 
+TEST(actor_collision_destination_uses_captured_brush_only_for_point_probes) {
+    Fixture f(false, true);
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    auto* volume = f.by_name("PhysicsVolume_0");
+    auto* pawn = f.by_name("ThePawn");
+    f.component(pawn, 34.f, 78.f);
+    put_bool(volume, "bCollideActors", true);
+    w.set_object(volume, "Brush", f.lk.find("Chapter1_L1_P.TestBrush"));
+    w.set_float(volume, "DrawScale", 1.f);
+    w.set_vec(volume, "DrawScale3D", {1,1,1});
+    w.capture_volume_model_bounds({volume});
+    auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+    const auto saved = summary;
+    summary.version = 536;
+    summary.licensee = 43;
+    put_vec(pawn, "Location", {128,0,0});
+    actor_refresh_destination_zone(w, pawn);
+    CHECK(w.get_object(pawn, "PhysicsVolume") == volume);
+    auto& count = perf::rows[perf::kActorShape].calls;
+    const auto before = count;
+    const bool profiling = perf::on;
+    perf::on = true;
+    actor_refresh_destination_zone(w, pawn);
+    perf::on = profiling;
+    CHECK_EQ(count, before);
+    count = before;
+
+    // A raw move leaves the point cache alone. Contact needs the new box.
+    put_vec(volume, "Location", {500,0,0});
+    put_vec(pawn, "Location", {800,0,0});
+    actor_refresh_destination_zone(w, pawn);
+    CHECK(w.get_object(pawn, "PhysicsVolume") != volume);
+    put_bool(volume, "bPhysicsOnContact", true);
+    actor_refresh_destination_zone(w, pawn);
+    CHECK(w.get_object(pawn, "PhysicsVolume") == volume);
+    put_vec(volume, "Location", {900,0,0});
+    actor_refresh_destination_zone(w, pawn);
+    CHECK(w.get_object(pawn, "PhysicsVolume") != volume);
+    w.set_object(volume, "Brush", nullptr);
+    put_vec(pawn, "Location", {128,0,0});
+    actor_refresh_destination_zone(w, pawn);
+    CHECK(w.get_object(pawn, "PhysicsVolume") != volume);
+    summary = saved;
+}
+
 TEST(actor_collision_destination_contact_resamples_live_cylinder) {
     Fixture f;
     CHECK(f.ok);

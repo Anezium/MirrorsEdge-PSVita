@@ -1320,6 +1320,15 @@ public:
         return true;
     }
 
+    // Only successfully decoded models enter this table. A live link to one
+    // guarantees actor_shape has a valid fallback, even if a component wins.
+    static bool has_captured_brush(const World& w, Object* volume) {
+        if (w.volume_model_bounds_.count(object_prop(volume, Brush))) return true;
+        auto* component = collision_component(volume);
+        return class_contains(component, BrushComp) &&
+               w.volume_model_bounds_.count(object_prop(component, Brush));
+    }
+
     // The legacy pass caches a volume shape on its first visit; bin the
     // volume by that shape from then on.
     void learn_volume(World& w, size_t slot) {
@@ -2939,8 +2948,11 @@ void actor_refresh_destination_zone(World& world, Object* actor) {
             continue;
         }
         if (precise && !bool_prop(volume, CollideActors)) continue;
-        const auto bounds = actor_shape(world, volume);
-        if (!bounds.valid()) continue;
+        ActorShape bounds;
+        if (!precise || !TouchBroadphase::has_captured_brush(world, volume)) {
+            bounds = actor_shape(world, volume);
+            if (!bounds.valid()) continue;
+        }
         // No callback between the body and head probes. Keep the legacy
         // cached shape separate from the live contact bounds above.
         const auto point_bounds = precise ? cached_volume_shape(world, volume) : bounds;
@@ -2948,7 +2960,12 @@ void actor_refresh_destination_zone(World& world, Object* actor) {
             if (precise) return contains_point(volume, point_bounds, point);
             return segment_box(point, point, bounds.location, bounds.half_extent, nullptr, nullptr);
         };
-        if ((inside(location) || (world.get_bool(volume, "bPhysicsOnContact") && overlaps(volume, bounds))) &&
+        const auto contact = [&] {
+            if (!world.get_bool(volume, "bPhysicsOnContact")) return false;
+            if (!bounds.valid()) bounds = actor_shape(world, volume);
+            return overlaps(volume, bounds);
+        };
+        if ((inside(location) || contact()) &&
             (!body_volume || volume_priority(world, volume) > volume_priority(world, body_volume)))
             body_volume = volume;
         if (pawn && inside(head) &&
