@@ -773,6 +773,126 @@ TEST(vm_unrecognized_bodies_preserve_virtual_calls_and_fast_path_stats) {
     CHECK_EQ(w.vm.fast_path_stats().mismatches, 0u);
 }
 
+// The same calls in both forms of the code. The first calls of a script run it
+// in its original form, so the loop goes well past the point of decoding.
+TEST(vm_decoded_code_matches_the_original) {
+    struct Row {
+        std::string result;
+        uint64_t steps, calls, natives;
+        size_t log;
+        bool operator==(const Row& o) const {
+            return result == o.result && steps == o.steps && calls == o.calls && natives == o.natives && log == o.log;
+        }
+    };
+    const auto play = [](VmCode mode, VmDecodedStats* stats) {
+        TestWorld w(build_world());
+        w.vm.configure_code(mode);
+        std::vector<Row> rows;
+        for (int round = 0; round < 40; ++round) {
+            for (const char* name : {"AddOne", "SumTo", "CallGreet", "CallGreet2", "ShortCircuit", "CallBump",
+                                     "FillItems", "SumItems", "Enter", "NullContext"}) {
+                Function* f = w.fn(name);
+                CHECK(f != nullptr);
+                if (!f) continue;
+                const auto start = w.vm.stats();
+                const size_t log = w.vm.log().size();
+                auto parms = w.call(name, [&](Function* fn, uint8_t* b) {
+                    for (const auto* p : fn->own_props)
+                        if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm)) put_int(b + p->offset, round);
+                });
+                std::string result;
+                if (f->return_prop && f->return_prop->pk == PropKind::Str) {
+                    auto& text = *reinterpret_cast<ScriptArray*>(parms.data() + f->return_prop->offset);
+                    result = str_get(text);
+                    array_free(text);
+                } else {
+                    result = std::to_string(ret_int(w, name, parms));
+                }
+                const auto& end = w.vm.stats();
+                rows.push_back({result, end.steps - start.steps, end.calls - start.calls,
+                                end.native_calls - start.native_calls, w.vm.log().size() - log});
+            }
+        }
+        if (stats) *stats = w.vm.decoded_stats();
+        return rows;
+    };
+    VmDecodedStats stats;
+    const auto original = play(VmCode::Original, &stats);
+    CHECK_EQ(stats.scripts, 0u);
+    const auto decoded = play(VmCode::Decoded, &stats);
+    CHECK_EQ(original.size(), decoded.size());
+    for (size_t i = 0; i < std::min(original.size(), decoded.size()); ++i) CHECK(original[i] == decoded[i]);
+    CHECK(stats.scripts >= 10);
+    CHECK_EQ(stats.refused, 0u);
+    CHECK(stats.bytes > 0);
+}
+
+// Operands of a decoded script are addresses, and operators are those of Core.
+TEST(vm_decoded_code_follows_a_new_operator_and_a_cleared_script) {
+    TestWorld w(build_world());
+    w.vm.configure_code(VmCode::Decoded);
+    const auto add = [&](int32_t a) {
+        return ret_int(w, "AddOne", w.call("AddOne", [&](Function* f, uint8_t* b) {
+            put_int(b + f->own_props[0]->offset, a);
+        }));
+    };
+    for (int i = 0; i < 40; ++i) CHECK_EQ(add(i), i + 1);
+    Function* f = w.fn("AddOne");
+    CHECK(f && f->decoded.script);
+    if (!f) return;
+    w.vm.register_native("TCore.Object.Add_IntInt", [](Vm& vm, Frame& frame, Object*, uint8_t* result) {
+        const int32_t a = vm.get_int(frame), b = vm.get_int(frame);
+        vm.finish(frame);
+        put_int(result, a * 10 + b);
+    });
+    CHECK_EQ(add(4), 41);
+    // A cloned script is decoded for itself.
+    const Function clone(*f);
+    CHECK(clone.decoded.script == nullptr);
+    CHECK(clone.script == f->script);
+    f->script[size_t(1 + 1 + 1 + Linker::kScriptPtrSize)] = EX_IntZero;
+    w.vm.forget_decoded();
+    CHECK_EQ(add(4), 40);
+}
+
+TEST(vm_decoded_code_outlives_a_frame_that_runs_it) {
+    TestWorld w(build_world());
+    w.vm.configure_code(VmCode::Decoded);
+    const auto add = [&](int32_t a) {
+        return ret_int(w, "AddOne", w.call("AddOne", [&](Function* f, uint8_t* b) {
+            put_int(b + f->own_props[0]->offset, a);
+        }));
+    };
+    static bool again;
+    static int retired;
+    static Function* fn;
+    again = false;
+    retired = -1;
+    fn = w.fn("AddOne");
+    // In the middle of the script its copy goes out of date and the script runs again.
+    w.vm.register_native("TCore.Object.Add_IntInt", [](Vm& vm, Frame& frame, Object*, uint8_t* result) {
+        const int32_t a = vm.get_int(frame);
+        if (again) {
+            again = false;
+            fn->decoded.outdate();
+            std::vector<uint8_t> parms(size_t(fn->props_size) + 16);
+            put_int(parms.data() + fn->own_props[0]->offset, 70);
+            vm.call(frame.object, fn, parms.data());
+            retired = int(vm.decoded_stats().retired);
+        }
+        const int32_t b = vm.get_int(frame);
+        vm.finish(frame);
+        put_int(result, a + b);
+    });
+    for (int i = 0; i < 40; ++i) CHECK_EQ(add(i), i + 1);
+    CHECK(fn->decoded.script);
+    again = true;
+    CHECK_EQ(add(5), 6);
+    CHECK_EQ(retired, 1);
+    CHECK_EQ(add(6), 7);
+    CHECK_EQ(int(w.vm.decoded_stats().retired), 0);
+}
+
 TEST(vm_native_literal_arguments_match_expression_dispatch) {
     TestWorld w(build_world());
     const uint8_t code[] = {EX_IntZero, EX_IntOne, EX_IntConst, 123, 0, 0, 0,

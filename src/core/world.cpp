@@ -180,13 +180,11 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
 // ---------------------------------------------------------------------------
 // Property helpers
 // ---------------------------------------------------------------------------
-void World::refresh_property_cache() {
-    const auto generation = linker_generation();
-    const auto revision = lk_.binding_revision();
-    if (prop_generation_ == generation && prop_revision_ == revision) return;
-    prop_generation_ = generation;
-    prop_revision_ = revision;
+void World::clear_property_cache() {
+    prop_generation_ = linker_generation();
+    prop_revision_ = lk_.binding_revision();
     props_.clear();
+    std::fill(fields_.begin(), fields_.end(), FieldSlot{});
     for (auto& set : prop_of_cache_)
         for (auto& entry : set.ways)
             for (auto& binding : entry.classes) binding = {};
@@ -194,11 +192,15 @@ void World::refresh_property_cache() {
 
 Property* World::prop(const char* name) {
     refresh_property_cache();
+    FieldSlot& slot = fields_[address_slot(name, actor_class_, kFieldBits)];
+    if (slot.name == name && slot.cls == actor_class_) return slot.prop;
     auto it = props_.find(name);
-    if (it != props_.end() && it->second.text == name) return it->second.prop;
-    Property* p = actor_class_ ? actor_class_->find_prop(names().make(name)) : nullptr;
-    props_[name] = PropMemo{name, p};
-    return p;
+    if (it == props_.end() || it->second.text != name) {
+        Property* p = actor_class_ ? actor_class_->find_prop(names().make(name)) : nullptr;
+        it = props_.insert_or_assign(name, PropMemo{name, p}).first;
+    }
+    if (is_literal(name)) slot = {name, actor_class_, it->second.prop};
+    return it->second.prop;
 }
 
 uint8_t* World::field(Object* o, const char* name, PropKind kind) {
@@ -218,6 +220,14 @@ Property* World::prop_of(Object* o, const char* name) {
     if (perf::on) perf::bump(perf::kPropOf);
     if (!o || !o->cls) return nullptr;
     refresh_property_cache();
+    FieldSlot& slot = fields_[address_slot(name, o->cls, kFieldBits)];
+    if (slot.name == name && slot.cls == o->cls) return slot.prop;
+    Property* p = lookup_prop_of(o->cls, name);
+    if (is_literal(name)) slot = {name, o->cls, p};
+    return p;
+}
+
+Property* World::lookup_prop_of(const Class* cls, const char* name) {
     const uint32_t key = uint32_t(reinterpret_cast<uintptr_t>(name));
     auto& set = prop_of_cache_[(key * 2654435761u) >> 23];
     const unsigned way = set.ways[0].name == name ? 0 : set.ways[1].name == name ? 1 : set.victim;
@@ -231,9 +241,9 @@ Property* World::prop_of(Object* o, const char* name) {
         e.next = 0;
     }
     for (const auto& binding : e.classes)
-        if (binding.cls == o->cls) return binding.prop;
-    Property* p = o->cls->find_prop(e.interned);
-    e.classes[e.next++ & 3] = {o->cls, p};
+        if (binding.cls == cls) return binding.prop;
+    Property* p = cls->find_prop(e.interned);
+    e.classes[e.next++ & 3] = {cls, p};
     return p;
 }
 
@@ -2045,9 +2055,20 @@ void World::remove_level(const ObjectSet& removed) {
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
+        // Its components leave the world with it, as for a destroyed actor:
+        // one can be read until the collection. One that stays is a holder,
+        // below.
+        const Property* p = prop_of(a, "Components");
+        const Property* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+        if (!a->props || !inner || prop_element_stride(inner) != int32_t(sizeof(Object*))) continue;
+        const auto& list = *reinterpret_cast<const ScriptArray*>(a->props + p->offset);
+        for (int32_t i = 0; i < list.num; ++i) {
+            Object* component = static_cast<Object**>(list.data)[i];
+            if (component && removed.count(component)) detach_component(nullptr, component);
+        }
     }
-    // What leaves together keeps its ties, nothing reads them again. A
-    // survivor with a tie to it is a holder.
+    // Every other tie among what leaves together stays, nothing reads it
+    // again. A survivor with a tie to it is a holder.
     if (lk_.uses_index()) {
         std::vector<Object*> holders;
         lk_.for_each_holder([&](Object* o) { if (!removed.count(o)) holders.push_back(o); });

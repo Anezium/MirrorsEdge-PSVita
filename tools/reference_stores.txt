@@ -144,13 +144,14 @@ vm.cpp | 1 | call | if (result) prop_copy_elem(inner, result, prop_addr);
 vm.cpp | 1 | call | if (result) prop_copy_elem(prop, result, prop_addr);
 vm.cpp | 1 | call | if (result) { ScriptDelegate d; std::memcpy(result, &d, sizeof d); }
 vm.cpp | 1 | call | if (result) { ScriptInterface si; si.object = o; std::memcpy(result, &si, sizeof si); }
-vm.cpp | 4 | caller | prop_copy(p, dst, src);
 vm.cpp | 1 | call | prop_copy(p, result, prop_addr);
 vm.cpp | 1 | lent | prop_copy_elem(inner, elem(at), item.data());
 vm.cpp | 2 | call | std::memcpy(result, &d, sizeof d);
 vm.cpp | 1 | call | std::memcpy(result, &si, sizeof si);
 vm.cpp | 1 | struct | struct_copy(ss, locals + lp->offset + i * lp->elem_size, ss->defaults.data());
 vm.cpp | 2 | struct | struct_copy(ss, static_cast<uint8_t*>(arr->data) + i * inner->elem_size,
+vm_decoded.cpp | 1 | call | if (prop_addr) prop_copy(member, result, prop_addr);
+vm_inline.h | 4 | caller | prop_copy(p, dst, src);
 vm.h | 1 | call | inline void put_object(uint8_t* r, Object* o) { std::memcpy(r, &o, sizeof o); }
 vm_fastpath.cpp | 1 | local | if (!return_buffer.empty()) prop_copy(rp, alternate_result, result);
 vm_fastpath.cpp | 1 | call | prop_copy(p[i], info + p[i]->offset, step_info + p[i + 5]->offset);

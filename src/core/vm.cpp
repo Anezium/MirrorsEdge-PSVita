@@ -1,6 +1,5 @@
 #include "vm.h"
-#include "actor_collision.h"
-#include "core_operators.h"
+#include "vm_inline.h"
 #include "script_profile.h"
 
 #include "perf.h"
@@ -16,29 +15,9 @@
 
 namespace amr {
 
+using namespace vm_detail;
+
 namespace {
-
-bool pc_script(const Struct* node) {
-    return node && node->package && node->package->summary().is_me();
-}
-
-// v536 emits DynamicCast, with a single object result, even for an
-// interface receiver (e.g. TdPhysicsMove.ChangeMovementState). An
-// implemented interface isn't part of the controller's class hierarchy.
-bool dynamic_cast_matches(Object* object, const Class* target) {
-    if (object->is_a(target)) return true;
-    constexpr uint32_t class_interface = 0x4000;
-    if (!(target->class_flags & class_interface)) return false;
-    for (auto* type = object->cls; type; type = type->super_class()) {
-        for (const auto& entry : type->interfaces) {
-            if (!entry.first || entry.first->kind != ObjKind::Class) continue;
-            auto* iface = static_cast<Class*>(entry.first);
-            for (; iface; iface = iface->super_class())
-                if (iface == target) return true;
-        }
-    }
-    return false;
-}
 
 #ifdef AMR_FIGHT_DIAGNOSTICS
 void trace_lock_dispatch(World* world, Object* receiver, Function* fn) {
@@ -80,105 +59,6 @@ void trace_breakable_dispatch(World* world, Object* receiver, Function* fn) {
 
 #endif
 
-constexpr int kMaxDepth = 250;  // UE3 limit on script recursion is of the same order
-constexpr size_t kStackBytes = 1u << 20;
-constexpr int32_t P = int32_t(sizeof(void*));
-
-// RAII temporary for a property value (zeroed, destroyed on scope exit).
-// Values up to 64 bytes (the common int/float/name/vector/rotator cases) stay
-// on the stack; only larger structs and strings touch the allocator.
-struct Temp {
-    Property* p;
-    uint8_t small[64];
-    std::vector<uint8_t> buf;
-    uint8_t* ptr = small;
-    Temp(Property* prop, int32_t bytes) : p(prop) {
-        const size_t need = size_t(std::max(bytes, 16));
-        if (need <= sizeof small) {
-            std::memset(small, 0, need);
-        } else {
-            buf.assign(need, 0);
-            ptr = buf.data();
-        }
-    }
-    ~Temp() {
-        if (p) prop_destroy(p, ptr);
-    }
-    uint8_t* data() { return ptr; }
-};
-
-// A parameter block sized once; small blocks stay inline, as in World::event.
-struct SmallBuf {
-    uint8_t small[256];
-    std::vector<uint8_t> heap;
-    uint8_t* data = small;
-    explicit SmallBuf(int32_t bytes) {
-        const size_t need = size_t(std::max(bytes, 16));
-        if (need <= sizeof small) {
-            std::memset(small, 0, need);
-        } else {
-            heap.assign(need, 0);
-            data = heap.data();
-        }
-    }
-};
-
-// Out-parameter list for one call: the first 16 entries live in the frame,
-// only a function with more out parameters allocates.
-struct OutList {
-    OutParm small[16];
-    std::vector<OutParm> heap;
-    OutParm* data = small;
-    size_t n = 0;
-    explicit OutList(size_t capacity) {
-        if (capacity > 16) {
-            heap.resize(capacity);
-            data = heap.data();
-        }
-    }
-    void push(Property* p, uint8_t* addr) { data[n++] = OutParm{p, addr, nullptr}; }
-    OutParm* head() {
-        for (size_t i = 0; i + 1 < n; ++i) data[i].next = &data[i + 1];
-        return n ? data : nullptr;
-    }
-};
-
-struct StrTemp {
-    ScriptArray a;
-    ~StrTemp() { array_free(a); }
-    uint8_t* data() { return reinterpret_cast<uint8_t*>(&a); }
-};
-
-// Interpreter-local inline forms for the hottest trivial Core operators.
-// Values 0x80+ cannot collide with the shared CoreOp enumerators. They are
-// installed only while register_core_natives binds the canonical Core.Object
-// implementations; a later register_native replacement keeps the ordinary
-// function-pointer path.
-constexpr int InlineMultiplyFloat = 0x80;
-constexpr int InlineAddFloat = 0x81;
-constexpr int InlineSubtractFloat = 0x82;
-constexpr int InlineEqualFloat = 0x83;
-constexpr int InlineNotEqualFloat = 0x84;
-constexpr int InlineEqualInt = 0x85;
-constexpr int InlineNotEqualInt = 0x86;
-constexpr int InlineGreaterInt = 0x87;
-constexpr int InlineLessInt = 0x88;
-constexpr int InlineLessEqualInt = 0x89;
-constexpr int InlineGreaterEqualInt = 0x8a;
-constexpr int InlineMultiplyEqualFloat = 0x8b;
-constexpr int InlineAddEqualFloat = 0x8c;
-constexpr int InlineSubtractEqualFloat = 0x8d;
-constexpr int InlineAddVector = 0x8e;
-constexpr int InlineSubtractVector = 0x8f;
-constexpr int InlineMultiplyVectorFloat = 0x90;
-constexpr int InlineMultiplyFloatVector = 0x91;
-constexpr int InlineMultiplyVector = 0x92;
-constexpr int InlineEqualBool = 0x93;
-constexpr int InlineNotEqualBool = 0x94;
-constexpr int InlineSubtractPreFloat = 0x95;
-constexpr int InlineAbs = 0x96;
-constexpr int InlineSquare = 0x97;
-
 CoreOp inline_core_op(const std::string& path, CoreOp op) {
     if (op != CoreOp::None) return op;
     constexpr char prefix[] = "Core.Object.";
@@ -211,12 +91,6 @@ CoreOp inline_core_op(const std::string& path, CoreOp op) {
     return CoreOp::None;
 }
 
-inline Vec3 inline_vec(Vm& vm, Frame& f) {
-    Vec3 v{};
-    vm.get_struct(f, &v, sizeof v);
-    return v;
-}
-
 std::string fmt_float(float f, int digits = 4) {
     char b[64];
     std::snprintf(b, sizeof b, "%.*f", digits, double(f));
@@ -231,9 +105,18 @@ Vm::Vm(Linker& lk)
     stack_.resize(kStackBytes);
     // Defer recognition until the startup native registrations have settled.
     me_fast_paths_pending_ = lk.profile() == GameProfile::MirrorsEdge;
+    forget_decoded();  // the linker may have scripts decoded for another Vm
+    if (me_fast_paths_pending_ && !vm_original_code) code_mode_ = VmCode::Decoded;
+#ifndef ME_VITA
+    open_trace();
+#endif
 }
 
 Vm::~Vm() {
+#ifndef ME_VITA
+    close_trace();
+#endif
+    free_retired();
     while (!states_.empty()) forget_state(states_.begin()->first);
     for (const auto& entry : by_func_) {
         auto* fn = entry.first;
@@ -305,6 +188,7 @@ bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op, bool core_
     f->native_owner = this;
     f->native_fn = fn;
     if (f->inative && f->inative < by_index_.size()) {
+        forget_decoded();  // an operator may no longer be the one of Core
         by_index_[f->inative] = fn;
         inline_core_by_index_[f->inative] = core_registration ? inline_core_op(path, op) : op;
         native_fn_by_index_[f->inative] = f;
@@ -521,11 +405,6 @@ void Vm::get_struct(Frame& f, void* out, size_t size) {
     skipped_optional_ = false;
     step(f, f.object, static_cast<uint8_t*>(out));
 }
-// The callee may store through this address without naming the owner.
-static inline void lend(Object* owner, const Property* p) {
-    if (owner && !(owner->lifetime & kHolder) && holds_references(p)) remember_references(owner);
-}
-
 uint8_t* Vm::get_ref(Frame& f, uint8_t* temp, Property** prop_out) {
     if (f.parm_buffer) {
         Property* p = next_buffer_parm(*this, f);
@@ -720,6 +599,7 @@ void Vm::note_lifetime(Object* o) {
 }
 
 void Vm::track_departures() {
+    forget_decoded();  // what may leave is known from here on
     actor_class_ = lk_.find_class("Engine.Actor");
     controller_class_ = lk_.find_class("Engine.Controller");
     player_controller_class_ = lk_.find_class("Engine.PlayerController");
@@ -1009,11 +889,9 @@ void Vm::process_state(Object* self, float dt) {
         if (sf.latent || !sf.node || sf.code_offset < 0) return;
         Frame f;
         if (perf::on) perf::bump(perf::kVmFrames);
-        f.node = sf.node;
+        bind_code(f, sf.node);
         f.operand_width = uint8_t(script_ptr_size(sf.node));
         f.object = self;
-        f.code = sf.node->script.data();
-        f.code_size = int32_t(sf.node->script.size());
         f.ip = sf.code_offset;
         f.locals = state_scratch_;  // no state locals in this game (no EX_StateVariable)
         if (f.ip >= f.code_size) { sf.code_offset = -1; return; }
@@ -1042,6 +920,8 @@ void Vm::process_state(Object* self, float dt) {
 void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
     perf::RootZone<perf::RootScript> root;
     if (!fn) fail(nullptr, "call: null function");
+    fold_steps();
+    if (!retired_.empty() && depth_ == 0 && !state_frame_) free_retired();
 #ifdef AMR_FIGHT_DIAGNOSTICS
     if (!pc_script(fn)) {
         trace_lock_dispatch(world, self, fn);
@@ -1088,11 +968,9 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
     auto call_scope = perf::make_call_scope(fn, [fn] { return fn->path(); });
     Frame f;
     if (perf::on) perf::bump(perf::kVmFrames);
-    f.node = fn;
+    bind_code(f, fn);
     f.operand_width = uint8_t(script_ptr_size(fn));
     f.object = self;
-    f.code = fn->script.data();
-    f.code_size = int32_t(fn->script.size());
     f.locals = parms;
     // Out parameters of an event write into the caller's buffer itself.
     OutList outs(fn->has_out_parms ? fn->own_props.size() : 0);
@@ -1118,6 +996,9 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
         --depth_;
         throw;
     }
+#ifndef ME_VITA
+    if (trace_) trace_call(fn, self, parms, ret);
+#endif
     --depth_;
 }
 
@@ -1171,11 +1052,9 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
     uint8_t* locals = alloc_locals(fn->props_size);
     Frame nf;
     if (perf::on) perf::bump(perf::kVmFrames);
-    nf.node = fn;
+    bind_code(nf, fn);
     nf.operand_width = uint8_t(script_ptr_size(fn));
     nf.object = self;
-    nf.code = fn->script.data();
-    nf.code_size = int32_t(fn->script.size());
     nf.locals = locals;
     nf.prev = &caller;
     OutList outs(fn->has_out_parms ? fn->own_props.size() : 0);
@@ -1277,6 +1156,9 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
         free_locals(locals, fn->props_size);
         throw;
     }
+#ifndef ME_VITA
+    if (trace_) trace_call(fn, self, locals, result);
+#endif
     if (fn->has_owning_locals) {
         for (Property* lp : fn->own_props) {
             if ((lp->prop_flags & CPF_OutParm) && !(lp->prop_flags & CPF_OptionalParm)) continue;
@@ -1312,6 +1194,12 @@ void Vm::process_internal(Frame& f, uint8_t* result) {
 }
 
 void Vm::interpret_body(Frame& f, uint8_t* result) {
+    if (f.raw) {
+#ifndef ME_VITA
+        if (f.operand_width != 4) return run_body<8>(f, result);
+#endif
+        return run_body<4>(f, result);
+    }
     while (f.ip < f.code_size) {
         uint8_t t = f.code[f.ip];
         if (t == EX_Return) {
@@ -1385,90 +1273,10 @@ void Vm::zero_result(Property* p, uint8_t kind, uint8_t* result) {
     std::memset(result, 0, size_t(n));
 }
 
-namespace {
-// Copies a variable's value into an expression result. Scalars (the common
-// int, float, name and object reads) are a memcpy; only bool bitfields,
-// strings, arrays, structs and delegates need the full copy.
-inline void copy_var(const Property* p, uint8_t* dst, const uint8_t* src) {
-    if (p->array_dim <= 1) {
-        switch (p->pk) {
-        case PropKind::Int:
-        case PropKind::Float:
-            if (p->elem_size == 4) { std::memcpy(dst, src, 4); return; }
-            break;
-        case PropKind::Name:
-            if (p->elem_size == 8) { std::memcpy(dst, src, 8); return; }
-            break;
-        case PropKind::Object:
-        case PropKind::Class:
-        case PropKind::Component:
-            if (p->elem_size == sizeof(void*)) { std::memcpy(dst, src, sizeof(void*)); return; }
-            break;
-        case PropKind::Byte:
-            if (p->elem_size == 1) { *dst = *src; return; }
-            break;
-        case PropKind::Bool:
-            if (p->elem_size == 4) {
-                const uint32_t mask = p->bool_mask ? p->bool_mask : 1u;
-                uint32_t sv = 0, dv = 0;
-                std::memcpy(&sv, src, 4);
-                std::memcpy(&dv, dst, 4);
-                dv = (dv & ~mask) | (sv & mask);
-                std::memcpy(dst, &dv, 4);
-                return;
-            }
-            prop_copy(p, dst, src);
-            return;
-        case PropKind::Struct:
-            if (dst == src) return;
-            if (Struct* type = prop_struct_type(p);
-                type && type->kind == ObjKind::ScriptStruct &&
-                static_cast<ScriptStruct*>(type)->trivial_copy) {
-                const uintptr_t a = reinterpret_cast<uintptr_t>(dst);
-                const uintptr_t b = reinterpret_cast<uintptr_t>(src);
-                const size_t size = size_t(type->props_size);
-                if ((a < b ? b - a : a - b) >= size) {
-                    std::memcpy(dst, src, size);
-                    return;
-                }
-            }
-            prop_copy(p, dst, src);
-            return;
-        case PropKind::Map:
-            break;
-        default:
-            prop_copy(p, dst, src);
-            return;
-        }
-        std::memcpy(dst, src, size_t(p->elem_size));
-        return;
-    }
-    prop_copy(p, dst, src);
-}
-inline uint8_t* checked_prop_addr(Object* obj, const Property* p) {
-    const int32_t limit = obj->props_size ? obj->props_size : (obj->cls ? obj->cls->props_size : 0);
-    const int32_t bytes = p->size();
-    return (p->offset >= 0 && bytes >= 0 && p->offset <= limit - bytes) ? obj->props + p->offset : nullptr;
-}
-
-// The motion candidate snapshot keys on the writes that can flip its
-// exclusions; the store opcodes report them here. Interned names compare by
-// index, so non-collision stores require no string comparison.
-inline void note_collision_write(const Property* p) {
-    static const uint32_t collide = names().make("CollideActors").index;
-    static const uint32_t bcollide = names().make("bCollideActors").index;
-    static const uint32_t component = names().make("CollisionComponent").index;
-    const uint32_t index = p->name.index;
-    static const uint32_t geometry = names().make("bWorldGeometry").index;
-    if (index == collide || index == bcollide || index == geometry || index == component)
-        actor_collision_note_write();
-}
-}  // namespace
-
 // Keep vector temporaries and floating-point saves off every variable read.
 // Reuse the consumed token so this tail call fits the four ARM argument registers.
 void Vm::step_native(Frame& f, Object* ctx, uint8_t* result) {
-    const uint8_t t = f.code[f.ip - 1];
+    const uint8_t t = f.script()[f.ip - 1];
     int idx = t;
     if (t < EX_FirstNative) {
         if (f.ip >= f.code_size) fail(&f, "code overrun");
@@ -1653,12 +1461,15 @@ void Vm::step_native(Frame& f, Object* ctx, uint8_t* result) {
 }
 
 void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
+    if (f.raw) return run_any(f, ctx, result);
     if (f.ip >= f.code_size) fail(&f, "ran past the end of the code");
     ++stats_.steps;
     const uint8_t t = f.code[f.ip++];
-
     if (t >= EX_ExtendedNative) return step_native(f, ctx, result);
+    step_token(f, ctx, t, result);
+}
 
+void Vm::step_token(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     switch (t) {
     case EX_LocalVariable: {
         Property* p = prop_at(f);
@@ -1717,23 +1528,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         length_target_ = nullptr;
         step(f, ctx, nullptr);
         if (length_target_) {
-            ScriptArray* arr = length_target_;
-            Property* inner = length_inner_;
-            length_target_ = nullptr;
-            int32_t n = 0;
-            step(f, ctx, reinterpret_cast<uint8_t*>(&n));
-            if (n < 0) n = 0;
-            for (int32_t i = n; i < arr->num; ++i)
-                prop_destroy_elem(inner, static_cast<uint8_t*>(arr->data) + i * inner->elem_size);
-            int32_t old = arr->num;
-            array_resize(*arr, n, inner->elem_size);
-            if (inner->pk == PropKind::Struct && inner->ref)
-                for (int32_t i = old; i < n; ++i) {
-                    auto* ss = static_cast<ScriptStruct*>(inner->ref);
-                    if (!ss->defaults.empty())
-                        struct_copy(ss, static_cast<uint8_t*>(arr->data) + i * inner->elem_size,
-                                    ss->defaults.data());
-                }
+            assign_length(f, ctx);
             return;
         }
         uint8_t* var = prop_addr;
@@ -1980,36 +1775,92 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     }
 }
 
+// Assignment to the Length of a dynamic array.
+void Vm::assign_length(Frame& f, Object* ctx) {
+    ScriptArray* arr = length_target_;
+    Property* inner = length_inner_;
+    length_target_ = nullptr;
+    int32_t n = 0;
+    step(f, ctx, reinterpret_cast<uint8_t*>(&n));
+    if (n < 0) n = 0;
+    for (int32_t i = n; i < arr->num; ++i)
+        prop_destroy_elem(inner, static_cast<uint8_t*>(arr->data) + i * inner->elem_size);
+    int32_t old = arr->num;
+    array_resize(*arr, n, inner->elem_size);
+    if (inner->pk == PropKind::Struct && inner->ref)
+        for (int32_t i = old; i < n; ++i) {
+            auto* ss = static_cast<ScriptStruct*>(inner->ref);
+            if (!ss->defaults.empty())
+                struct_copy(ss, static_cast<uint8_t*>(arr->data) + i * inner->elem_size,
+                            ss->defaults.data());
+        }
+}
+
+// An element of the array that the last variable expression named.
+void Vm::array_element(Frame& f, int32_t idx, uint8_t* result) {
+    if (!prop || !prop_addr) {
+        // A missing array lvalue still describes one element, not the array.
+        prop = prop && prop->pk == PropKind::Array ? prop_inner(prop) : nullptr;
+        return;  // None context already warned; UE3 writes nothing.
+    }
+    if (prop->pk != PropKind::Array || !prop->ref)
+        fail(&f, "dynamic array element on a non-array");
+    auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
+    auto* inner = static_cast<Property*>(prop->ref);
+    if (idx < 0 || idx >= arr->num) {
+        if (result || idx < 0) {
+            warn(f, "accessed array '" + names().str(prop->name) + "' out of bounds");
+            prop_addr = nullptr;
+            prop = inner;
+            if (result) zero_result(inner, 0, result);
+            return;
+        }
+        int32_t old = arr->num;
+        array_resize(*arr, idx + 1, inner->elem_size);
+        if (inner->pk == PropKind::Struct && inner->ref) {
+            auto* ss = static_cast<ScriptStruct*>(inner->ref);
+            if (!ss->defaults.empty())
+                for (int32_t i = old; i <= idx; ++i)
+                    struct_copy(ss, static_cast<uint8_t*>(arr->data) + i * inner->elem_size,
+                                ss->defaults.data());
+        }
+    }
+    prop = inner;
+    prop_addr = static_cast<uint8_t*>(arr->data) + idx * inner->elem_size;
+    if (result) prop_copy_elem(inner, result, prop_addr);
+}
+
 // PRE_ITERATOR / POST_ITERATOR: `advance` fills the loop variables and
 // returns false when the iteration is over.
 void Vm::none_context(Frame& f, uint8_t* result, int32_t receiver_ip) {
     warn(f, std::string("Accessed None") + (prop ? " '" + names().str(prop->name) + "'" : ""));
+    const uint8_t* code = f.script();
     read_u16(f);  // stored skip: not reliable in this game's bytecode, see below
     const bool pc = pc_script(f.node);
     Object* field = pc ? nullptr : obj_at(f);
-    const uint8_t kind = pc ? 0 : f.code[f.ip++];
+    const uint8_t kind = pc ? 0 : code[f.ip++];
     const uint16_t result_size = pc ? read_u16(f) : 0;
     if (pc && f.ip + 5 <= f.code_size) {
         // v536 stores a PC byte count, not a reflected field. Prefer the
         // actual host type for object pointers and owning return values.
-        const auto tok = f.code[f.ip];
+        const auto tok = code[f.ip];
         if (tok == EX_InstanceVariable || tok == EX_DefaultVariable || tok == EX_FinalFunction)
-            field = lk_.object(mem_u32(f.code + f.ip + 1));
+            field = lk_.object(mem_u32(code + f.ip + 1));
         // A virtual call carries a name. With a direct object variable the
         // declared receiver class still supplies its signature when None.
         // Nested expressions may leave prop pointing at an unrelated value.
         if (tok == EX_VirtualFunction && f.ip + 9 <= f.code_size && prop &&
             prop->pk == PropKind::Object && prop->ref && prop->ref->kind == ObjKind::Class) {
-            const auto receiver = f.code[receiver_ip];
+            const auto receiver = code[receiver_ip];
             if (receiver == EX_LocalVariable || receiver == EX_InstanceVariable ||
                 receiver == EX_DefaultVariable || receiver == EX_LocalOutVariable)
-                field = lk_.find_function(static_cast<Class*>(prop->ref), mem_name(f.code + f.ip + 1));
+                field = lk_.find_function(static_cast<Class*>(prop->ref), mem_name(code + f.ip + 1));
         }
     }
     // The compiler's skip disagrees with the sub-expression size in 421 of
     // 22,174 contexts of the game (docs/KNOWN_DIVERGENCES.md), so skip the
     // exact expression by parsing it.
-    int32_t end = script_expr_end(f.code, f.code_size, f.ip, f.node);
+    int32_t end = script_expr_end(f.script(), f.code_size, f.ip, f.node);
     if (end < 0) fail(&f, "cannot skip the expression of a None context");
     f.ip = end;
     prop_addr = nullptr;
@@ -2160,36 +2011,7 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         prop = nullptr;
         prop_addr = nullptr;
         step(f, ctx, nullptr);
-        if (!prop || !prop_addr) {
-            // A missing array lvalue still describes one element, not the array.
-            prop = prop && prop->pk == PropKind::Array ? prop_inner(prop) : nullptr;
-            return;  // None context already warned; UE3 writes nothing.
-        }
-        if (prop->pk != PropKind::Array || !prop->ref)
-            fail(&f, "dynamic array element on a non-array");
-        auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
-        auto* inner = static_cast<Property*>(prop->ref);
-        if (idx < 0 || idx >= arr->num) {
-            if (result || idx < 0) {
-                warn(f, "accessed array '" + names().str(prop->name) + "' out of bounds");
-                prop_addr = nullptr;
-                prop = inner;
-                if (result) zero_result(inner, 0, result);
-                return;
-            }
-            int32_t old = arr->num;
-            array_resize(*arr, idx + 1, inner->elem_size);
-            if (inner->pk == PropKind::Struct && inner->ref) {
-                auto* ss = static_cast<ScriptStruct*>(inner->ref);
-                if (!ss->defaults.empty())
-                    for (int32_t i = old; i <= idx; ++i)
-                        struct_copy(ss, static_cast<uint8_t*>(arr->data) + i * inner->elem_size,
-                                    ss->defaults.data());
-            }
-        }
-        prop = inner;
-        prop_addr = static_cast<uint8_t*>(arr->data) + idx * inner->elem_size;
-        if (result) prop_copy_elem(inner, result, prop_addr);
+        array_element(f, idx, result);
         return;
     }
     case EX_InterfaceCast: {
@@ -2255,7 +2077,7 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         return;
     }
     case EX_Iterator: {
-        const int32_t end_operand = script_expr_end(f.code, f.code_size, f.ip, f.node);
+        const int32_t end_operand = script_expr_end(f.script(), f.code_size, f.ip, f.node);
         if (end_operand < 0) fail(&f, "invalid iterator expression");
         step(f, ctx, result);
         // The native consumes the loop end and runs the body. A None context
@@ -2271,7 +2093,7 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         Property* ap = prop;
         auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
         if (!ap || ap->pk != PropKind::Array || !arr) {
-            const int32_t header_end = script_expr_end(f.code, f.code_size, at, f.node);
+            const int32_t header_end = script_expr_end(f.script(), f.code_size, at, f.node);
             if (header_end < 0) fail(&f, "invalid array iterator expression");
             f.ip = header_end - 2;  // the iterator header ends with its loop offset
             f.ip = iterator_exit(f);
@@ -2490,7 +2312,7 @@ void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         if (has_skip) f.ip += skip;
         else if (pc) {
             for (int i = 0; i < (t == EX_DynArrayAdd ? 1 : 2); ++i) {
-                const int end = script_expr_end(f.code, f.code_size, f.ip, f.node);
+                const int end = script_expr_end(f.script(), f.code_size, f.ip, f.node);
                 if (end < 0) fail(&f, "cannot skip PC array operand");
                 f.ip = end;
             }
@@ -2824,7 +2646,10 @@ ObjectSet Vm::unload_objects(ObjectSet exports) {
         indexed = indexed && (o->lifetime & kMayLeave);
         slots += o->id != 0;
     }
-    if (!indexed) removed = unload_unmarked(std::move(removed));
+    if (!indexed) {
+        forget_decoded();
+        removed = unload_unmarked(std::move(removed));
+    }
     else {
         size_t created = 0;
         for (Object* o : removed) {

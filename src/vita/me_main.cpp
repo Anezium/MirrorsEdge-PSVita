@@ -35,6 +35,7 @@
 #include "vita/me_audio_bridge.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_pad_replay.h"
+#include "vita/probes.h"
 #ifdef ME_AUTO_PLAYER
 #include "automation/vita_route.h"
 #endif
@@ -72,6 +73,8 @@ struct Experiments {
     bool scene_blocks;
     bool gc_full, gc_check;
     bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, audio_low, full_meshes, cores;
+    bool arm_333;
+    int pmu;
 } experiments{};
 
 // Request the maximum application clocks. ScePower rejects a 222 MHz GPU
@@ -92,9 +95,12 @@ struct SceneClocks {
     };
     FILE* file;
     explicit SceneClocks(FILE* f) : file(f) {
+        // A tick that waits on memory hardly slows down with the processor.
+        if (experiments.arm_333) clocks[0].target = 333;
         for (auto& c : clocks) c.original = c.get();
         for (auto& c : clocks) {
-            const int rc = c.original > 0 && c.original < c.target ? c.set(c.target) : 0;
+            const bool lower = experiments.arm_333 && c.original > c.target;
+            const int rc = c.original > 0 && (c.original < c.target || lower) ? c.set(c.target) : 0;
             std::fprintf(file, "clock %s before %d target %d rc %d actual %d MHz\n",
                          c.name, c.original, c.target, rc, c.get());
         }
@@ -894,6 +900,8 @@ int main() {
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
         amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
+        amr::vm_original_code = sceIoGetstat(AMR_VITA_DATA_ROOT "/vm_original.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME vm_original=%d\n", amr::vm_original_code);
         experiments.path_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/path_slow.flag", &mode_stat) == 0;
         amr::me_path_slow = experiments.path_slow;
         amr::me_skel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_slow.flag", &mode_stat) == 0;
@@ -908,8 +916,20 @@ int main() {
         std::fprintf(file, "ME pose_slow=%d\n", amr::pose_slow);
         amr::mover_tree_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_tree_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_tree_slow=%d\n", amr::mover_tree_slow);
-        amr::pose_chain = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME pose_chain=%d\n", amr::pose_chain);
+        amr::pose_chain_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
+        experiments.arm_333 = sceIoGetstat(AMR_VITA_DATA_ROOT "/arm_333.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME arm_333=%d\n", experiments.arm_333);
+        const bool memory = sceIoGetstat(AMR_VITA_DATA_ROOT "/memory_probe.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME memory_probe=%d\n", memory);
+        if (memory) amr::vita::probe_memory(file);
+        for (int set = 1; set <= amr::vita::kPmuSets; ++set) {
+            const std::string name = "pmu" + std::to_string(set);
+            const bool asked = sceIoGetstat((AMR_VITA_DATA_ROOT "/" + name + ".flag").c_str(), &mode_stat) == 0;
+            std::fprintf(file, "ME %s=%d\n", name.c_str(), asked);
+            if (asked) experiments.pmu = set;
+        }
+        if (experiments.pmu) amr::vita::start_pmu(experiments.pmu, file);
         amr::window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/window_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME window_slow=%d\n", amr::window_slow);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;

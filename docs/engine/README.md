@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 80)
+## Optimisations (`perf`, 82)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -40,15 +40,17 @@ Inside a kind, what any UE3 game can use comes first.
 | [Clear references to a leaving zone from a list of holders](perf-departure-holders.md) | engine | host-proven | On the console the unload before the arrival in E3 stops the game thread for 802 ms, 717 ms of them in the collection (686 ms in the linker). |
 | [Clip static collision leaves to each short trace window](perf-trace-window-leaves.md) | engine | host-proven | A short movement probe can repeatedly walk a large building mesh even when only one wall is near the pawn. |
 | [Compare a stationary mover by contiguous property blocks](perf-mover-pose-blocks.md) | engine | host-proven | Most walking probes see the same door placement as the last sweep. |
-| [Compiler options that keep every bit of the game](perf-compiler-options.md) | engine | host-proven | The slow frames wait for a tick spread over thousands of small functions, with no single one to repair. |
+| [Compiler options that keep every bit of the game](perf-compiler-options.md) | engine | vita-measured | The slow frames wait for a tick spread over thousands of small functions, with no single one to repair. |
 | [Compose physics bones on demand for projectile traces](perf-projectile-pose.md) | engine | host-proven | On move30, 64 of 920 frames spent over 8 ms more in script on both wave 7 runs. |
 | [Cook the collision of each level offline, as instanced meshes](perf-instanced-level-collision.md) | engine | host-proven | Building the collision world at boot took 305.6 ms for one level and 3,155.7 ms for another on the host (3459acfa). |
 | [Cook the package bytes the parsers read into one blob](perf-package-body-blob.md) | engine | host-proven | Starting a level read the packages with thousands of small card reads: 3,543 reads and 33.61 MB for the nine startup packages of Alice, of which 12.26 MB were really used to create objects (6c35186a, 9c57c685). |
+| [Decode a script once into a copy at the same offsets](perf-vm-decoded-code.md) | engine | host-proven | In the Office fight of Flight the interpreter ran about 7,100 expressions per tick, at 109 host instructions each. |
 | [Do no mixing work for silent voices and decode music ahead](perf-audio-mixer.md) | engine | host-proven | The software mixer was 6.161 ms of a 16.04 ms tick on the Vita (Alice L1, console run att12, cb498839). |
 | [Do the colour grade with a small one-dimensional table](perf-post-lut.md) | engine | vita-measured | The last pass applies the PC colour grade to every pixel of the screen, with 43 shader instructions. |
 | [Draw distant characters with the lighter meshes of the PC game](perf-pc-mesh-levels.md) | engine | host-proven | Every guard cost its 7,776 vertices and its rifle 6,425, at any distance. |
 | [Draw frame N on another thread while the game computes frame N+1](perf-frame-pipeline.md) | engine | vita-measured | Game tick, skinning, draw submission and the wait for the GPU ran one after the other on one core. |
 | [Evaluate the AnimTree from flat tables and bound fields](perf-animtree-flat-tables.md) | engine | host-proven | The player's AnimTree has 86 sequence nodes, of which about 2.5 are active, and three components tick per frame (`docs/ME_SIM_PERF.md`). |
+| [Find names and fields of a literal by its address](perf-literal-names.md) | engine | host-proven | Natives read fields by name, about 3,800 times per tick in the Office fight of Flight. |
 | [Find the references to destroyed actors in the holder list](perf-dead-actors-from-holders.md) | engine | host-proven | The [collection of destroyed actors](rule-collect-destroyed-actors.md) read every object, right after the [holder list](perf-departure-holders.md) had made the collection of a level independent of what stays. |
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
 | [Flip each skinned row only when its pose changes](perf-row-skin-streams.md) | engine | vita-measured | Guard weapon caching saved skin work but left the two frame banks receiving the same vertices. |
@@ -99,9 +101,9 @@ Inside a kind, what any UE3 game can use comes first.
 | [Check nearby movers once per walking substep](perf-walking-mover-window.md) | engine-in-game-file | host-proven | Office has 221 moving meshes. |
 | [Do not skin characters that are out of view or did not move](perf-skin-only-what-changed.md) | engine-in-game-file | host-proven | Cinematics place many skeletal actors, and most of them are behind the camera or stand still. |
 | [Filter teleport contacts in snapshot order](perf-destination-candidates.md) | engine-in-game-file | vita-measured | Teleporting bots pay for two passes over the level, including thousands of actors without usable collision bounds. |
+| [Keep each pose as a plan and evaluate only the bones asked for](perf-pose-bone-chain.md) | engine-in-game-file | host-proven | In the fights of Flight the bones of the characters take 57 to 65 % of the animation time. |
 | [Let a falling ragdoll land on simple collision](perf-ragdoll-floor.md) | engine-in-game-file | host-proven | Nine dead bots kept falling below the street during Flight's Office vent. |
 | [Look up music banks in linker slot order](perf-music-bank-index.md) | engine-in-game-file | host-proven | Crossfades intermittently stall the game thread while resolving a named music bank. |
-| [Pose only the bones between the root and the one asked for](perf-pose-bone-chain.md) | engine-in-game-file | host-proven | `turn_bot_aim` asks each tick where the weapon of a policeman is. |
 | [Read the previous route and bot settings once per path search](perf-path-search-inputs.md) | engine-in-game-file | host-proven | An Office guard can evaluate hundreds of links in one search. |
 | [Reject unchanged offscreen prop poses with a conservative sphere](perf-prop-pose-bounds.md) | engine-in-game-file | host-proven | Rooftop evaluated 14,584 prop poses in 970 frames, including static objects outside the camera. |
 | [Reuse guard weapon vertices across output slots](perf-guard-weapons.md) | engine-in-game-file | host-proven | E3 skinned 48,735 NPC and attachment vertices per frame on average. |
@@ -217,10 +219,11 @@ Inside a kind, what any UE3 game can use comes first.
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 
-## Vita constraints (`platform`, 10)
+## Vita constraints (`platform`, 11)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
+| [Ask the console whether the tick computes or waits on memory](platform-memory-and-counters.md) | engine | host-proven | [Compiler options](perf-compiler-options.md) took 8 % of the code away and no time. |
 | [Attach native threads to pthread before they run C++ code](platform-threads-and-tls.md) | engine | host-proven | A worker started with `sceKernelCreateThread` shares its `thread_local` variables with the main thread, leaks memory, or crashes when it ends. |
 | [Feed the audio output from a fixed queue, on the clock of the device](platform-audio-output.md) | engine | host-proven | Sound cracked when a frame was late, and a full queue could damage samples being played. |
 | [Give a large array a kernel block when the heap has no hole for it](platform-fragmented-heap.md) | engine | vita-measured | After a long session the change from zone E2 to E3 of Flight ended the game with `std::bad_alloc`, with 88,265,408 bytes free in the heap. |

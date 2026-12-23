@@ -24,6 +24,7 @@
 #include "core/perf.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
+#include "vita/probes.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_characters.h"
 #include "vita/me_hud_gxm.h"
@@ -705,8 +706,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (!options.me_audio->pump(sample.dt)) return 1;
             } else {
                 if (options.me_sp01) {
+                    if (perf::root_border) pmu().begin_tick(uint32_t(frames));
                     perf::RootTickScope scope(&phases);
                     if (!options.me_sp01->tick_pad(sample)) return 1;
+                    if (perf::root_border) pmu().end_tick();
                     if (options.me_sp01_zone_swap && (streamed ? options.me_sp01->chapter_transition_pending()
                                                               : options.me_sp01->pending_zone_swap())) {
                         *options.me_sp01_zone_swap = true;
@@ -1222,6 +1225,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  live_tag, frames, tick_us / scale, ms(perf::RootWorld), ms(perf::RootAnimTree),
                  ms(perf::RootScript), ms(perf::RootCollision), ms(perf::RootKismet), sync_us / scale,
                  perf::phase_timers ? "" : " (phase timers off)");
+        pmu().report([&](const char* format, auto... values) { log_line(log, format, values...); });
         const auto audio = options.me_audio->stats();
         const auto* mix = audio_instance();
         log_line(log, "%s audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "

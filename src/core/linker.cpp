@@ -151,8 +151,8 @@ Property* Struct::find_prop(Name n) const {
     return nullptr;
 }
 
+uint64_t linker_generation_count = 0;
 namespace {
-uint64_t g_linker_generation = 0;
 Collector g_collector = Collector::Indexed;
 
 Collector default_collector() {
@@ -165,7 +165,6 @@ Collector default_collector() {
     return g_collector;
 }
 }  // namespace
-uint64_t linker_generation() { return g_linker_generation; }
 void set_default_collector(Collector mode) { g_collector = mode; }
 
 Linker* Linker::tracker_ = nullptr;
@@ -204,7 +203,7 @@ Linker::~Linker() {
     for (Object* o : objects_) clear(o);
     for (Object* o : objects_) delete o;
     perf::native_slot.clear();
-    ++g_linker_generation;
+    ++linker_generation_count;
 }
 
 Class* Linker::own_class_shim(std::unique_ptr<Class> shim) {
@@ -2294,7 +2293,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     }
     last_outer_ = last_child_ = nullptr;
     ++binding_revision_;
-    ++g_linker_generation;
+    ++linker_generation_count;
     if (exports) *exports = link.exports;
     return true;
 }
@@ -2485,8 +2484,10 @@ bool Linker::clear_scripts(Struct* s) {
         each_object_constant(s, [&](size_t at) {
             const Object* target = object(mem_u32(s->script.data() + at));
             if (!target) return;
-            if (target->lifetime & kLeft) std::memset(s->script.data() + at, 0, script_ptr_size(s));
-            else holds |= can_outlive(s, target);
+            if (target->lifetime & kLeft) {
+                std::memset(s->script.data() + at, 0, script_ptr_size(s));
+                s->decoded.outdate();
+            } else holds |= can_outlive(s, target);
         });
     if (s->kind == ObjKind::ScriptStruct)
         if (auto& defaults = static_cast<ScriptStruct*>(s)->defaults; !defaults.empty())
@@ -2557,6 +2558,7 @@ size_t Linker::sweep_references(const ObjectSet& removed,
                 const auto id = mem_u32(code.data() + at);
                 if (id >= dead_ids.size() || !dead_ids[id]) return;
                 std::memset(s->script.data() + at, 0, script_ptr_size(s));
+                s->decoded.outdate();
                 count(o, "script constant", 1);
             });
             break;
@@ -2711,7 +2713,7 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
         packages_.erase(packages_.begin() + i);
     }
     for (size_t i = 0; i < packages_.size(); ++i) packages_[i]->link_slot_ = i;
-    g_linker_generation += names.size();
+    linker_generation_count += names.size();
     binding_revision_ += names.size();
 
     if (indexed && collector_ == Collector::Check) {

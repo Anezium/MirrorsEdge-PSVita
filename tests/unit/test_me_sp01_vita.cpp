@@ -3524,6 +3524,27 @@ TEST(me_flight_every_checkpoint_lives_a_minute) {
     }
 }
 
+// Components in a set of objects that are still in the world: attached, or in
+// the list of the actor that owns them. An owner alone is no tie: a part made
+// for an actor has one from the start.
+static size_t components_in_world(World& w, const ObjectSet& objects) {
+    const Class* component = w.linker().find_class("Engine.ActorComponent");
+    size_t n = 0;
+    for (Object* o : objects) {
+        if (!o || !o->props || !o->cls || !o->is_a(component)) continue;
+        bool in_world = w.get_bool(o, "bAttached");
+        const Object* owner = w.get_object(o, "Owner");
+        const Property* p = owner && owner->props && owner->cls ? owner->cls->find_prop(names().make("Components")) : nullptr;
+        if (p && p->pk == PropKind::Array) {
+            const auto& list = *reinterpret_cast<const ScriptArray*>(owner->props + p->offset);
+            auto** items = static_cast<Object**>(list.data);
+            in_world = in_world || (list.num > 0 && std::find(items, items + list.num, o) != items + list.num);
+        }
+        n += in_world;
+    }
+    return n;
+}
+
 // The story streams its zones in while the previous ones are still there, so
 // the levels around an arrival are never the ones it was cooked with. A
 // checkpoint loads a complete zone and does not show that.
@@ -3562,6 +3583,11 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         }
         auto& story = session.story();
         auto& w = story.scene.world;
+        size_t departures = 0, left_in_world = 0;
+        w.add_unload_listener([&](const ObjectSet& removed) {
+            ++departures;
+            left_in_world += components_in_world(w, removed);
+        });
         bool saw_private = false, restored = false;
         std::vector<int> swaps;
         auto settle = [&](int ticks) {
@@ -3690,6 +3716,9 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             CHECK(story.streaming->level_visible("Escape_Off-R1_Slc") == bool(missed & 4));
         }
         std::printf("    route=%d private=%d restored=%d ticks=%d\n", missed, saw_private, restored, w.frame());
+        std::printf("    %zu departures, %zu components left in the world\n", departures, left_in_world);
+        CHECK(departures);
+        CHECK_EQ(left_in_world, size_t(0));
         amrtest::trace_arrivals(story);
         CHECK(!story.streaming->stats().failed);
         check_no_script_gap(w);
@@ -4739,7 +4768,16 @@ TEST(me_flight_a_level_leaves_without_a_script_call) {
     for (Object* a : w.actors())
         if (a && a->package && a->package != w.world_info()->package) levels.insert(a->package);
     for (Object* o : w.linker().objects()) if (o && levels.count(o->package)) exports.insert(o);
+    // Script gives an actor of the level one more part.
+    Object* door = nullptr;
+    for (Object* a : w.actors())
+        if (a && exports.count(a) && a->is_a(w.linker().find_class("Engine.InterpActor"))) { door = a; break; }
+    CHECK(door);
+    Object* part = vm.new_object(w.linker().find_class("Engine.StaticMeshComponent"), door, {});
+    vm.call(door, vm.find_function(door, names().make("AttachComponent")), reinterpret_cast<uint8_t*>(&part));
+    CHECK(w.get_bool(part, "bAttached") && w.get_object(part, "Owner") == door);
     const auto removed = w.level_unload_candidates(exports);
+    CHECK(removed.count(part));
     // The level holds an actor with each kind of link that script hears about.
     size_t actors = 0, based = 0, owned = 0, bodies = 0;
     for (Object* a : w.actors()) {
@@ -4753,9 +4791,12 @@ TEST(me_flight_a_level_leaves_without_a_script_call) {
     std::printf("    %zu actors leave, %zu links to a base, %zu owned, %zu with a Destroyed of their own\n",
                 actors, based, owned, bodies);
     CHECK(actors && based && owned && bodies);
+    CHECK(components_in_world(w, removed));
     const auto calls = vm.stats().calls;
     w.remove_level(removed);
     CHECK_EQ(vm.stats().calls, calls);
+    CHECK_EQ(components_in_world(w, removed), size_t(0));
+    CHECK(!w.get_bool(part, "bAttached") && !w.get_object(part, "Owner"));
     for (Object* a : w.actors()) CHECK(!removed.count(a) && !removed.count(w.get_object(a, "Base")));
 }
 

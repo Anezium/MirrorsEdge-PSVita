@@ -31,7 +31,8 @@ Read the flags once at the data root next to `quality30.flag`. The boot log alwa
 | `full_meshes.flag` | Draw every guard with its detailed mesh, whatever [the distance](perf-pc-mesh-levels.md). |
 | `audio_low.flag` | Turns something new **on**: [mix the sound below the threads that draw](perf-audio-mix-below-skin.md). |
 | `cores.flag` | Turns something new **on**: [the game alone on its core](perf-thread-layout.md). |
-| `pose_chain.flag` | Turns something new **on**: [only the bones a question needs](perf-pose-bone-chain.md). Printed on its own line. |
+| `pose_chain_slow.flag` | Builds each pose whole, not [as a plan that gives the bones asked for](perf-pose-bone-chain.md). Printed on its own line. |
+| `arm_333.flag`, `memory_probe.flag`, `pmu1.flag` to `pmu3.flag` | [Measure what the tick waits for](platform-memory-and-counters.md). Each on its own line. |
 | `frames.off` | No frame record, and [no phase timers](perf-tick-bookkeeping.md). |
 
 The two-way property cache has no switch. Compare the builds before and after aaf30ed8 to isolate it.

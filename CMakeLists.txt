@@ -71,6 +71,8 @@ set(AMR_CORE_SOURCES
   src/core/game.cpp
   src/core/vm.cpp
   src/core/vm_fastpath.cpp
+  src/core/vm_decoded.cpp
+  src/core/vm_trace.cpp
   src/core/natives_core.cpp
   src/core/projectile.cpp
   src/core/natives_engine.cpp
@@ -110,6 +112,7 @@ set(AMR_CORE_SOURCES
   src/core/skelmesh.cpp
   src/core/anim.cpp
   src/core/animtree.cpp
+  src/core/pose_plan.cpp
   src/core/natives_anim.cpp
   src/core/audio_data.cpp
   src/core/audio_runtime.cpp
@@ -267,7 +270,7 @@ if(AMR_VITA)
     target_sources(me_vita PRIVATE src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp src/vita/audio_out.cpp)
     target_sources(me_vita PRIVATE src/vita/alice_file.cpp src/vita/me_characters.cpp)
     target_sources(me_vita PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/me_sp01_vita.cpp src/vita/texture_pack.cpp
-      src/vita/scene_texture_stream.cpp)
+      src/vita/scene_texture_stream.cpp src/vita/probes.cpp)
     target_compile_definitions(amr_core PUBLIC ME_VITA=1)
     target_compile_options(amr_core PRIVATE -ffunction-sections -fdata-sections)
     target_compile_options(me_vita PRIVATE -ffunction-sections -fdata-sections)
@@ -531,7 +534,8 @@ else()
     tests/unit/test_level_stream_gate.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
-    tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp
+    tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_pose_plan.cpp
+    tests/unit/test_actor_collision.cpp
     tests/unit/test_gxm_swizzle.cpp
     tests/unit/test_audio.cpp
     tests/unit/test_me_audio.cpp
@@ -579,7 +583,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_qualification.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_material.cpp)
   add_test(NAME scene_material_classification COMMAND amr_unit_tests scene_material_opacity_only_rgb)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp tests/unit/test_phase_pmu.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_skin_ring_layout.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp tests/unit/test_route.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_reference_stores.cpp)

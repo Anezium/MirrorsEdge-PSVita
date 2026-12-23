@@ -2,7 +2,7 @@
 title: Compiler options that keep every bit of the game
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [800f19b5]
 files: [CMakeLists.txt, src/core/detmath.h, src/core/detmath.cpp, tools/deploy/quick.py]
 games: [Mirror's Edge, Alice]
@@ -47,9 +47,13 @@ The hashes come from the PC compiler. For the Vita one, only the console can sho
 
 | Scene | Host | Vita |
 | --- | --- | --- |
-| Office fight | not measured | not measured |
+| Office fight | not measured | none: mean tick 37.5 and 37.6 ms with, 36.8 and 37.6 without |
 
 The code of `me_vita` goes from 5,611,548 to 5,175,172 bytes, its call instructions from 109,800 to 98,356.
+
+Four runs with the options and four without, over fdc0ed10f53d085d, 23 December 2026. Frame by frame the difference is +0.09 and -0.07 ms. The same holds with the bone chain on. The options stay off. A profile-guided build was dropped with them.
+
+8 % less code for no time suggests that the tick waits on memory. The [probes of the console](platform-memory-and-counters.md) are there to tell.
 
 ## Limits and reuse
 
