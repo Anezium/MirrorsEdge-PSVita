@@ -21,6 +21,7 @@
 #include "core/live_camera.h"
 #include "core/matinee.h"
 #include "core/me_matinee.h"
+#include "core/me_world.h"
 #include "core/particle_source.h"
 #ifndef __vita__
 #include "temp_dir.h"
@@ -662,6 +663,70 @@ TEST(matinee_me_carries_walking_pawns_with_a_rotating_and_descending_base) {
     const auto h = w.get_vec(hard, "Location");
     CHECK(near(h.x, a.x) && near(h.y, a.y) && near(h.z, a.z));
     CHECK(near(w.get_vec(hard, "RelativeLocation").y, 0.f));  // 00C12C08 does not refresh it
+}
+
+// World reports what joins, leaves or changes its Base, and the index of attached
+// actors moves that one actor. A mover must carry the same actors as with a full pass.
+TEST(matinee_me_mover_carries_what_joined_and_leaves_what_left) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    for (const bool slow : {true, false}) {
+        base_list_slow = slow;
+        Fixture f;
+        std::string err;
+        for (auto name : {"Core", "Engine"}) {
+            auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+            if (!package) throw std::runtime_error(err);
+            f.lk.add_package(std::move(package));
+        }
+        if (!f.load({})) { CHECK(false); return; }
+        RetailMovement retail;
+        register_kismet_natives(*f.vm, *f.world);  // the instance that World reports to
+        auto b = f.builder();
+        auto& w = *f.world;
+        auto* lift = b.make("Engine.InterpActor", nullptr, "Lift");
+        auto* off = b.make("Engine.InterpActor", nullptr, "Off");
+        auto* on = b.make("Engine.InterpActor", nullptr, "On");
+        CHECK(lift && off && on);
+        MeNativeState session;
+        f.vm->me_state = &session;
+        struct Leave { Vm& vm; ~Leave() { vm.me_state = nullptr; } } leave{*f.vm};
+        if (!lift || !off || !on) return;
+        w.adopt_streamed_level(nullptr, {lift, off, on});
+        const auto attach = [&](Object* a, Object* base) {
+            w.set_bool(a, "bHardAttach", true);
+            w.set_bool(a, "bBlockActors", false);
+            w.set_object(a, "Base", base);
+        };
+        attach(off, lift);
+        attach(on, nullptr);
+        auto ride = make_rig(f, "Actor");
+        bind_actor(f, ride, lift);
+        Builder::vector_curve(ride.track, "PosTrack", {{0.f, {0, 0, 0}}, {1.f, {0, 0, 100}}});
+        CHECK(f.world->kismet()->adopt_sequence(ride.seq, &err));
+        CHECK(f.world->kismet()->activate_input(ride.interp, 0));
+        f.world->kismet()->tick(.25f);
+        CHECK(near(w.get_vec(off, "Location").z, 25.f) && near(w.get_vec(on, "Location").z, 0.f));
+        w.set_object(off, "Base", nullptr);
+        w.set_object(on, "Base", lift);
+        auto* gone = w.spawn(on->cls, nullptr, Name{}, {}, {}, nullptr, &err);
+        auto* late = w.spawn(on->cls, nullptr, Name{}, {}, {}, nullptr, &err);
+        CHECK(gone && late);
+        if (!gone || !late) return;
+        attach(gone, lift);
+        attach(late, lift);
+        w.destroy(gone);
+        f.world->kismet()->tick(.25f);
+        CHECK(near(w.get_vec(off, "Location").z, 25.f));
+        CHECK(near(w.get_vec(on, "Location").z, 50.f) && near(w.get_vec(late, "Location").z, 50.f));
+        w.set_object(on, "Base", off);  // away and back within one tick
+        w.set_object(on, "Base", lift);
+        w.set_object(late, "Base", off);
+        f.world->kismet()->tick(.25f);
+        CHECK(near(w.get_vec(on, "Location").z, 75.f) && near(w.get_vec(late, "Location").z, 50.f));
+        CHECK(near(w.get_vec(off, "Location").z, 25.f));
+    }
+    base_list_slow = false;
 }
 
 // The door of a cabin opens while the cabin goes up and turns. Its track starts from

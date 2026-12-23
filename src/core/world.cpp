@@ -281,8 +281,11 @@ void World::set_object(Object* o, const char* n, Object* v) {
         uint8_t* a = o->props + p->offset;
         if (vm_.me_state && (n[0] | 32) == 'b' && (n[1] | 32) == 'a') {
             static const Name base = names().make("Base");
-            if (p->name == base && kismet_ && kismet_->matinee() && std::memcmp(a, &v, sizeof v) != 0)
-                kismet_->matinee()->invalidate_base_cache();
+            if (p->name == base && kismet_ && kismet_->matinee() && std::memcmp(a, &v, sizeof v) != 0) {
+                Object* from = nullptr;
+                std::memcpy(&from, a, sizeof from);
+                kismet_->matinee()->base_changes(o, from);
+            }
         }
         std::memcpy(a, &v, sizeof v);
         note_reference(o, v);
@@ -934,6 +937,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         level_routes_[route].actors.push_back(a);
         actor_class_slots_.clear();
         known_revision = ++actor_list_revision_;
+        if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_listed(a, actor_list_revision_);
         actor_classes_.clear();
         ++added;
         if (begun_play_ && !original_begin_route) {
@@ -1098,6 +1102,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     for (auto& row : actor_class_slots_)
         if (class_is_a(a->cls, row.first)) row.second.push_back(actors_.size() - 1);
     ++actor_list_revision_;
+    if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_listed(a, actor_list_revision_);
     // Grow with actors_ so a burst of spawns reallocates the class list no
     // more often than the actor list it shadows.
     if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
@@ -1242,6 +1247,7 @@ bool World::destroy(Object* a) {
         actor_classes_.erase(actor_classes_.begin() + std::ptrdiff_t(at));
     actor_class_slots_.clear();
     ++actor_list_revision_;
+    if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_unlisted(a, actor_list_revision_);
     actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
     return true;
 }
