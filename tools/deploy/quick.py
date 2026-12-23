@@ -131,6 +131,8 @@ def main():
         if name == "arm":
             p.add_argument("--flag", action="append", default=[],
                            help="a switch of the trial program, cores for cores.flag; repeat for more")
+            p.add_argument("--no-base", action="store_true",
+                           help="open the session with the trial, when the base has been played already")
     args = parser.parse_args()
     work = args.work.expanduser().resolve()
     lock = work / ".me-quick"
@@ -159,7 +161,7 @@ def main():
             elif args.action == "collect":
                 qa.collect(console, work, plan, args.side)
             else:
-                qa.arm(console, work, plan, args.side, args.flag)
+                qa.arm(console, work, plan, args.side, args.flag, args.no_base)
 
 
 if __name__ == "__main__":

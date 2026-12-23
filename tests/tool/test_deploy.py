@@ -289,6 +289,17 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         runs = {p.name for p in (work / "runs" / plan["id"]).iterdir()}
         self.assertEqual(runs, {"base", "trial", "trial+cores", "trial+cores+pose_chain", "trial+cores.2"})
 
+    def test_trial_can_start_without_a_run_of_the_base(self):
+        quick, work, plan = self.trial_fixture()
+        original = dict(self.ftp.files)
+        quick.arm(self.console(), work, plan, "trial", ["cores"], alone=True)
+        self.assertIn(release.TRIAL_MARKER, self.ftp.files["ux0:/app/X/eboot.bin"])
+        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        with self.assertRaisesRegex(release.Refused, "restore the active trial"):
+            quick.arm(self.console(), work, plan, "trial", alone=True)
+        quick.restore(self.console(), work, plan)
+        self.assertEqual(original, self.ftp.files)
+
     def test_trial_leaves_a_switch_that_was_already_there(self):
         quick, work, plan = self.trial_fixture()
         self.console().put("cores.flag", b"")
