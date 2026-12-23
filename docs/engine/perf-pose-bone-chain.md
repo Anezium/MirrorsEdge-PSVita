@@ -2,7 +2,7 @@
 title: Pose only the bones between the root and the one asked for
 kind: perf
 scope: engine-in-game-file
-status: host-proven
+status: vita-measured
 commits: [622bc9dc, 6c3cdae9, a5736ed8]
 files: [src/core/animtree.cpp, src/core/animtree.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
@@ -41,9 +41,11 @@ The later poses found two faults in the first versions: the inputs were not kept
 
 | Scene | Host | Vita |
 | --- | --- | --- |
-| Office fight | not measured | not measured |
+| Office fight | not measured | none: tick 36.2 and 36.9 ms with, 36.7 and 37.6 without |
 
-A policeman that is drawn needs his whole pose in the same frame anyway. Expect the gain from those that are not drawn.
+Four runs of the same 2,700 ticks over fdc0ed10f53d085d, 23 December 2026. Tick for tick, the two runs with the switch differ from the first plain run by -0.56 and +0.13 ms, the second plain run by +0.24 ms. The animation phase takes 0.1 to 0.2 ms more. The switch stays off.
+
+A policeman that is drawn needs his whole pose in the same frame anyway.
 
 ## Limits and reuse
 
