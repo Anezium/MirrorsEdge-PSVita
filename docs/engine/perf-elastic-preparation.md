@@ -57,10 +57,13 @@ tick 1,687.
 
 | Arm | Launches | All seven prepared at | Shown at | After the request |
 |---|---|---|---|---|
-| This rule | 1 | not before the request | 2,400 | 24.6 s |
-| This rule, `awake_slow` | 2 | not before the request | 2,402 and 2,402 | 24.8 s |
-| This rule, `parse_slow` | 2 | not before the request | 2,402 and 2,406 | 24.7 and 24.9 s |
-| Old rule | 2 | 462 and 459 | 1,984 and 1,984 | 10.8 s |
+| This rule | 3 | not before the request | 2,400, 2,401, 2,400 | 24.6 s |
+| This rule, `awake_slow` | 3 | not before the request | 2,402 in each | 24.8 s |
+| This rule, `parse_slow` | 3 | not before the request | 2,402, 2,406, 2,402 | 24.7 to 24.9 s |
+| Old rule | 3 | about 460 | 1,984 in each | 10.8 s |
+
+In the ticks 0 to 470, where the old rule prepares these levels, 32 to 34 % of its frames are late, against 14 to 15 %
+with this rule. That is not a gain: this rule did not do the work there, it moved it behind the request.
 
 Two causes:
 - The end of the frame came from the process time and was compared with `steady_clock`, which is the date in our SDK. The
@@ -75,7 +78,7 @@ one on. It comes back when both causes are repaired and each level is ready in t
 ## Gain
 | Part | Host | Vita |
 | --- | --- | --- |
-| Late frames of the trial, 880 | does not apply | not measured, about 230 fewer computed |
+| Late frames of the trial, 880 | does not apply | not measured, about 230 fewer computed. Trial 9b says nothing about it, see above |
 
 190 of the 230 are in the preparation of `Escape_R1`, which would end about 400 ticks before its request.
 

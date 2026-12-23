@@ -35,6 +35,9 @@ fails it does nothing, so the old reader also gives the old error.
 | --- | --- | --- |
 | Longest object | 447 -> 124 to 155 us | not measured, 16 -> 5 ms computed |
 | All objects of the route | 454.8 -> 414.7 ms | not measured |
+| Trial 9b, 2,700 ticks from `Office_AfterCS`, three launches with and three without: p90 of the tick | does not apply | 0.00 ms, spread 0.18: not proven |
+
+The gain is in the longest step of a level that arrives. The window of 9b has too few of them to show it.
 
 ## Limits and reuse
 `parse_slow.flag` on the Vita and `ME_PARSE_SLOW` on the host bring back the old reader.
