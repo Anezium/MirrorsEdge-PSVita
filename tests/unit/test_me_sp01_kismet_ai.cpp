@@ -659,6 +659,148 @@ TEST(me_sp01_bot_patrol_orders_and_visibility) {
     });
 }
 
+namespace {
+
+// The first patrol cop of the roof with another one beside him, both live and
+// free of their orders, as the rules below find them in a fight.
+void two_policemen(const std::function<void(World&, Object*, Object*, Object*)>& run) {
+    patrol_case([&run](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
+        patrol_ticks(s, 12 + 2 * kSetup);
+        auto* a = w.get_object(pt2(w, 8449), "ObjValue");
+        auto* b = w.get_object(pt2(w, 8463), "ObjValue");
+        if (!a || !b || !w.get_object(a, "Controller") || !w.get_object(b, "Controller"))
+            throw std::runtime_error("missing patrol cop");
+        run(w, player, a, b);
+    });
+}
+
+}  // namespace
+
+// PC 01252040. A burst starts wide of the player and no bullet of it can hurt
+// him until the offset has come down to the threshold of the template. It comes
+// down only while the policeman sees him, at the rate of his distance.
+TEST(me_sp01_bot_aim_closes_in_on_a_player_he_sees) {
+    two_policemen([](World& w, Object* player, Object* pawn, Object*) {
+        auto* bot = w.get_object(pawn, "Controller");
+        auto* aim = w.get_object(bot, "RealAimBot");
+        w.set_object(bot, "AimBot", aim);
+        w.set_object(bot, "Enemy", player);
+        w.set_object(bot, "myEnemy", player);
+        w.set_float(bot, "Suppression", 0.f);
+        w.set_byte(pawn, "FiringRange", 0);
+        w.set_vec(player, "Velocity", {});
+        w.set_byte(player, "AIAimOldMovementState", w.get_byte(player, "MovementState"));
+        const auto wide = apt::property(w.get_object(bot, "myTemplate"), "HorizontalOffset_Max")
+                              .field("Near").as<float>(PropKind::Float);
+        w.set_float(aim, "BaseOffset", wide);
+        auto misses = [&] {
+            int32_t out = 0;
+            CHECK(w.event_parms(aim, "ShouldMiss", {}, [&](Function* fn, const uint8_t* args) {
+                out = bool_get(fn->return_prop, args + fn->return_prop->offset);
+            }));
+            return out != 0;
+        };
+        CHECK(misses());
+        w.set_bool(bot, "EnemyVisible", false);
+        for (int i = 0; i < 30; ++i) me_tick_bot_aim(w, bot, 1.f / 30.f);
+        CHECK_EQ(w.get_float(aim, "BaseOffset"), wide);
+        w.set_bool(bot, "EnemyVisible", true);
+        int ticks = 0;
+        while (misses() && ticks < 300) {
+            me_tick_bot_aim(w, bot, 1.f / 30.f);
+            ++ticks;
+        }
+        const float rate = w.get_float(aim, "ImprovementRate");
+        std::printf("    from %.1f at %.1f per second: hits after %d ticks at %.2f\n", double(wide), double(rate),
+                    ticks, double(w.get_float(aim, "BaseOffset")));
+        CHECK(rate > 0.f && ticks > 0 && ticks < 300);
+        CHECK_NEAR(w.get_float(aim, "BaseOffset"), wide - rate * float(ticks) / 30.f, .01f);
+    });
+}
+
+// PC 011EA200. Losing the line of fire makes the next burst start wide again,
+// and the direction of a suppression burst is flat: a player far below or above
+// is still in front of him.
+TEST(me_sp01_bot_fire_check_restarts_the_aim_and_suppresses_flat) {
+    two_policemen([](World& w, Object*, Object* pawn, Object*) {
+        auto* bot = w.get_object(pawn, "Controller");
+        auto* kind = w.get_object(bot, "myTemplate");
+        const float now = w.get_float(w.world_info(), "TimeSeconds");
+        w.set_bool(bot, "bForceFire", false);
+        w.set_bool(bot, "FireWeapon", false);
+        w.set_float(bot, "KeepFiringTime", 0.f);
+        w.set_float(bot, "EnemyNotVisibleTimeStamp", now - 1.f);
+        w.set_float(bot, "CheckedBlockingPawnTimeStamp", now);
+        w.set_object(bot, "BlockingPawn", nullptr);
+        for (bool sees : {true, false}) {
+            w.set_bool(bot, "EnemyVisible", sees);
+            w.set_bool(bot, "bFirstShot", false);
+            me_check_bot_fire(w, bot);
+            CHECK_EQ(w.get_bool(bot, "bHasLineOfFire"), sees);
+            CHECK_EQ(w.get_bool(bot, "bFirstShot"), !sees);
+        }
+        w.set_bool(kind, "CanUseSuppressionFire", true);
+        w.set_float(kind, "SuppressionTime", 5.f);
+        w.set_bool(bot, "FireWeapon", true);
+        w.set_byte(bot, "WantedFocus", 2);
+        w.set_float(bot, "EnemyDot", -1.f);
+        w.set_rot(pawn, "Rotation", {});
+        const auto at = w.get_vec(pawn, "Location");
+        w.set_vec(bot, "LastActuallySeenLocation", {at.x + 100.f, at.y, at.z - 1000.f});
+        me_check_bot_fire(w, bot);
+        CHECK(w.get_bool(bot, "bIsWithinAttackAngle"));
+        w.set_vec(bot, "LastActuallySeenLocation", {at.x - 100.f, at.y, at.z});
+        me_check_bot_fire(w, bot);
+        CHECK(!w.get_bool(bot, "bIsWithinAttackAngle"));
+    });
+}
+
+// PC 011EA650: the policeman in front of him on the straight way, within twice
+// his own radius of it, never the player and never one who runs ahead of him.
+// PC 012333A0: he looks from 50 above his centre, 5 below it crouched.
+TEST(me_sp01_bot_finds_the_policeman_in_his_way) {
+    two_policemen([](World& w, Object* player, Object* pawn, Object* other) {
+        auto* bot = w.get_object(pawn, "Controller");
+        const auto at = w.get_vec(pawn, "Location");
+        const Vec3 goal{at.x + 1000.f, at.y, at.z};
+        auto blocked = [&](float seconds) {
+            Object* out = nullptr;
+            CHECK(w.event_parms(bot, "IsAIBlockingPath", [&](Function* fn, uint8_t* args) {
+                std::memcpy(args + fn->own_props.at(0)->offset, &goal, sizeof goal);
+                std::memcpy(args + fn->own_props.at(1)->offset, &seconds, sizeof seconds);
+                const float usual = -1.f;  // what a script that leaves it out gets
+                std::memcpy(args + fn->own_props.at(2)->offset, &usual, sizeof usual);
+            }, [&](Function* fn, const uint8_t* args) {
+                std::memcpy(&out, args + fn->return_prop->offset, sizeof out);
+            }, true));
+            return out;
+        };
+        const float reach = 2.f * w.get_float(w.get_object(pawn, "CylinderComponent"), "CollisionRadius");
+        const float speed = w.get_float(pawn, "AnimationRunSpeed");
+        w.set_bool(pawn, "bIsWalking", false);
+        w.set_vec(pawn, "Velocity", {});  // the gait counts, not what he does now
+        w.set_vec(other, "Velocity", {});
+        w.set_vec(player, "Location", {at.x + 200.f, at.y, at.z});
+        w.set_vec(other, "Location", {at.x + 400.f, at.y + reach - 1.f, at.z});
+        std::printf("    within %.0f of the way, at %.0f a second\n", double(reach), double(speed));
+        CHECK(blocked(0.f) == other);
+        CHECK(blocked(400.f / speed + .1f) == other);
+        CHECK(blocked(400.f / speed - .1f) == nullptr);
+        w.set_vec(other, "Velocity", {speed / 2.f, 0.f, 0.f});
+        CHECK(blocked(400.f / speed + .1f) == nullptr);
+        w.set_vec(other, "Velocity", {});
+        w.set_vec(other, "Location", {at.x + 400.f, at.y + reach + 1.f, at.z});
+        CHECK(blocked(0.f) == nullptr);
+        w.set_vec(other, "Location", {at.x - 50.f, at.y, at.z});
+        CHECK(blocked(0.f) == nullptr);
+
+        auto eyes = [&](bool crouched) { return bot_query<Vec3>(w, pawn, "GetViewpointLocation", int32_t(crouched)); };
+        CHECK_NEAR(eyes(false).z, at.z + 50.f, .01f);
+        CHECK_NEAR(eyes(true).z, at.z - 5.f, .01f);
+    });
+}
+
 // Isolate the render/physics handoff from the paired attack and the AI.
 // The preceding controller-driven case covers combat selection. Both
 // takes must stay down after Custom_Canned has blended completely out.

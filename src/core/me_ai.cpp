@@ -468,9 +468,8 @@ void me_check_bot_fire(World& w, Object* bot) {
             const auto rot = w.get_rot(pawn, "Rotation");
             float forward[3];
             rot_to_vector(rot.pitch, rot.yaw, forward);
-            const float d2 = distance_sq(from, to);
-            dot = d2 > 1.e-8f ? ((to.x-from.x)*forward[0] + (to.y-from.y)*forward[1] +
-                                 (to.z-from.z)*forward[2]) / std::sqrt(d2) : 0.f;
+            const float x = to.x - from.x, y = to.y - from.y, d2 = x*x + y*y;  // 011EA2B8: flat
+            dot = d2 >= 1.e-8f ? (x*forward[0] + y*forward[1]) / std::sqrt(d2) : 0.f;
         }
         const bool angle = w.get_bool(bot, "IsInCover") || dot > w.get_float(tmpl, "CosHalfAttackAngle");
         auto* weapon = w.get_object(pawn, "Weapon");
