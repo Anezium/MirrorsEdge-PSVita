@@ -766,6 +766,9 @@ bool Renderer::create_pipelines(LogFn log) {
             SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, nullptr,
             prog_tex_v_.gxm, &fragment_post_);
         if (rc < 0) { error_ = "post fragment patch failed"; return false; }
+#ifdef ME_VITA
+        if (independent && table && !create_fade_shader(log)) return false;
+#endif
     }
     const SceGxmProgramParameter* lit_pos =
         sceGxmProgramFindParameterByName(prog_tex_lit_v_.gxm, "aPosition");
@@ -2296,6 +2299,22 @@ bool Renderer::create_eye_shadow_shader(LogFn log) {
     return rc >= 0;
 }
 
+bool Renderer::create_fade_shader(LogFn log) {
+    if (!load_program("grade_w1_lut_fade_f", "app0:shaders", false, &fade_.fragment, log)) return false;
+    auto find = [&](const char* name) { return sceGxmProgramFindParameterByName(fade_.fragment.gxm, name); };
+    const auto *scene = find("tex"), *table = find("postLut");
+    fade_.color = find("uFade");
+    fade_.gain = find("uFadeGain");
+    if (!scene || !table || !fade_.color || !fade_.gain) { error_ = "missing fade parameter"; return false; }
+    fade_.scene = sceGxmProgramParameterGetResourceIndex(scene);
+    fade_.table = sceGxmProgramParameterGetResourceIndex(table);
+    const int rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, fade_.fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE,
+        nullptr, prog_tex_v_.gxm, &fade_.fs);
+    if (rc < 0) error_ = "fade fragment patch failed";
+    return rc >= 0;
+}
+
 bool Renderer::create_haze_shader(LogFn log) {
     if (haze_.fs) return true;
     if (!load_program("tex_haze_v", "app0:shaders", true, &haze_.vertex, log) ||
@@ -3501,10 +3520,24 @@ void Renderer::draw_upscale_quad() {
         const float inverse_gamma = 1.f / display_gamma_;
         sceGxmSetUniformDataF(uniforms, post_gamma_param_, 0, 1, &inverse_gamma);
     }
-    if (fragment_post_ && post_impl_ == "lut") {
-        sceGxmSetFragmentTexture(context_,post_lut_unit_,&post_lut_texture_);
+    unsigned scene_unit = fragment_post_ ? post_texture_unit_ : texture_unit_, table_unit = post_lut_unit_;
+#ifdef ME_VITA
+    if (fade_.fs && screen_fade_.amount > 0.f) {
+        scene_unit = fade_.scene;
+        table_unit = fade_.table;
+        sceGxmSetFragmentProgram(context_, fade_.fs);
+        void* uniforms = nullptr;
+        sceGxmReserveFragmentDefaultUniformBuffer(context_, &uniforms);
+        const auto& c = screen_fade_.color;
+        const float color[4] = {c[0], c[1], c[2], screen_fade_.power()}, gain = screen_fade_.gain();
+        sceGxmSetUniformDataF(uniforms, fade_.color, 0, 4, color);
+        sceGxmSetUniformDataF(uniforms, fade_.gain, 0, 1, &gain);
     }
-    sceGxmSetFragmentTexture(context_, fragment_post_ ? post_texture_unit_ : texture_unit_, &scene_texture_);
+#endif
+    if (fragment_post_ && post_impl_ == "lut") {
+        sceGxmSetFragmentTexture(context_, table_unit, &post_lut_texture_);
+    }
+    sceGxmSetFragmentTexture(context_, scene_unit, &scene_texture_);
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
     // The first six indices of the UI index buffer address one quad.
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
@@ -4509,6 +4542,8 @@ void Renderer::shutdown() {
 #ifdef ME_VITA
         if (eye_shadow_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, eye_shadow_.fs);
         if (eye_shadow_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, eye_shadow_.fragment.id);
+        if (fade_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fade_.fs);
+        if (fade_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fade_.fragment.id);
         if (haze_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, haze_.fs);
         if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);
         for (auto* program : {&haze_.vertex, &haze_.fragment})
@@ -4565,6 +4600,8 @@ void Renderer::shutdown() {
 #ifdef ME_VITA
     std::free(eye_shadow_.fragment.data);
     eye_shadow_ = {};
+    std::free(fade_.fragment.data);
+    fade_ = {};
     std::free(haze_.vertex.data);
     std::free(haze_.fragment.data);
     haze_ = {};

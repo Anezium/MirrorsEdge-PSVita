@@ -8,6 +8,7 @@
 // Shaders: shaders/tex_v.cg and shaders/tex_f.cg, compiled offline to GXP (see
 // shaders/README.md) and loaded from app0:shaders or ux0:data/amr/shaders.
 #pragma once
+#include "core/me_fade.h"
 #include "vita/post_lut.h"
 #include "vita/contact_shadow.h"
 
@@ -164,6 +165,10 @@ public:
     void select_me_post(const Camera& camera) {
         if (me_post_enabled_) post_lut_.camera.select_camera(camera.x, camera.y, camera.z);
     }
+#ifdef ME_VITA
+    // The same. Zero costs nothing: the colour pass then keeps its own program.
+    void set_screen_fade(const MeScreenFade& fade) { screen_fade_ = fade; }
+#endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
         if (impl=="math" || impl=="lut") post_impl_=impl;
@@ -566,6 +571,14 @@ private:
         unsigned sampler = 0;
     } eye_shadow_;
     bool create_eye_shadow_shader(LogFn log);
+    struct FadeShader {
+        Program fragment;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter *color = nullptr, *gain = nullptr;
+        unsigned scene = 0, table = 0;
+    } fade_;
+    MeScreenFade screen_fade_;
+    bool create_fade_shader(LogFn log);
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
