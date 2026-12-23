@@ -2316,7 +2316,7 @@ static void factory_npcs(SkinLayout layout) {
         spawned_bots += bot_class && actor->is_a(bot_class) ? 1 : 0;
         spawned_helicopters += helicopter_class && actor->is_a(helicopter_class) ? 1 : 0;
     }
-    CHECK_EQ(spawned_bots, 15u);  // recycled officers retain their actor and display slot
+    CHECK_EQ(spawned_bots, 14u);  // recycled officers retain their actor and display slot
     CHECK_EQ(spawned_helicopters, 1u);
 
     // The animation clock advances while an off-camera patrol has no
@@ -5785,6 +5785,15 @@ TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
                 if (o->path() == root + squad.factory) op = o;
             if (!op) throw std::runtime_error(squad.factory);
             CHECK_EQ(number(op, "LastSpawnIdx"), life - 1);
+            // After the death the level starts its first wave again by itself.
+            // A Spawn has no effect until those men have died.
+            if (life && w.get_bool(op, "bActive")) {
+                for (auto* bot : game.policemen())
+                    if (w.get_object(w.get_object(bot, "Controller"), "Team") == w.get_object(op, "Team"))
+                        CHECK(w.event(bot, "Suicide"));
+                game.ticks(2);
+                CHECK(!w.get_bool(op, "bActive"));
+            }
             std::set<Object*> known;
             for (auto* bot : game.policemen()) known.insert(bot);
             Object* bot = nullptr;

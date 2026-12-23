@@ -168,9 +168,10 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     }
     CHECK(possessed == int(k.spawned().size()));
     // 25 outputs, ten of them through a recycle link. A successful
-    // recycle must preserve the existing pair.
-    CHECK_EQ(live_count(w, "TdGame.TdBotPawn"), 15);
-    CHECK_EQ(live_count(w, "TdGame.TdAIController"), 15);
+    // recycle must preserve the existing pair. The first output of #8162
+    // starts #8160 once more: no effect, its man is alive.
+    CHECK_EQ(live_count(w, "TdGame.TdBotPawn"), 14);
+    CHECK_EQ(live_count(w, "TdGame.TdAIController"), 14);
     CHECK(live_count(w, "TdGame.TdVehicle_Helicopter") >= 1);
     CHECK(live_count(w, "TdGame.TdAI_HeliController") >= 1);
     // A live actor is not a working one. Each native tick of the PC game that is missing here is
@@ -371,7 +372,10 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     CHECK(w.get_object(ctrl, "myTemplate") == tmpl);
     CHECK_EQ(count(manager, "AIControllers"), num);
     CHECK_EQ(count(manager, "PathfindingData"), num);
-    CHECK_EQ(read_int_prop(w, node(8160), "DeathCount"), 1);
+    // A man who goes to another factory counts as dead here. He was the only one, so the action has
+    // ended and cleared its counts.
+    CHECK(!w.get_bool(node(8160), "bIsSpawning"));
+    CHECK_EQ(read_int_prop(w, node(8160), "DeathCount"), 0);
     CHECK_EQ(read_int_prop(w, node(8168), "DeathCount"), 0);
     CHECK_EQ(count(team, "Members"), 0);
     CHECK(!w.get_object(team, "Leader"));
@@ -1661,10 +1665,10 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
     }
     std::printf("    combat-setup controllers=%d teams=%d weapons=%d setup-complete=%d\n",
                 total, teams, weapons, fully_setup);
-    CHECK_EQ(total, 16);  // 15 officers plus the helicopter
-    CHECK_EQ(weapons, 15);
-    CHECK_EQ(teams, 15);
-    CHECK_EQ(fully_setup, 15);
+    CHECK_EQ(total, 15);  // 14 officers plus the helicopter
+    CHECK_EQ(weapons, 14);
+    CHECK_EQ(teams, 14);
+    CHECK_EQ(fully_setup, 14);
 
     // Put the bot 800 units in front of the player (inside the default
     // CombatRange_Max=3000, outside the 240000 near threshold squared) and
