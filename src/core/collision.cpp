@@ -1036,15 +1036,21 @@ struct CollisionGeometry::InstancedMover {
     static_assert(sizeof(Pose) == 24 * sizeof(uint32_t), "compare pose bits without padding");
 
     InstancedMover(uint32_t slot, Object* actor, Object* component)
-        : index(slot), actor(actor), component(component),
+        : actor(actor), component(component), index(slot),
           full_transform(component->package && component->package->summary().is_me()) {}
 
-    uint32_t index;
+    // Every query reads these of a mover that stands still, so they come first
+    // and together. The box is the first member of `placed`.
     Object* actor;
     Object* component;
-    const Property* shared_collision = nullptr;
     mutable Class* owner_class = nullptr;
     mutable Class* component_class = nullptr;
+    BoundFlag shared_collision;
+    mutable MoverPoseBlocks blocks;
+    mutable uint64_t sweep_batch = 0;
+    mutable alc3::Instance placed{};
+
+    uint32_t index;
     mutable int32_t location = -1, rotation = -1, draw_scale = -1;
     mutable int32_t draw_scale3d = -1, component_scale = -1;
     mutable int32_t pivot = -1, translation = -1, component_rotation = -1, uniform_scale = -1;
@@ -1052,9 +1058,13 @@ struct CollisionGeometry::InstancedMover {
     bool full_transform;
     mutable bool valid = false;
     mutable Pose pose;
-    mutable MoverPoseBlocks blocks;
-    mutable uint64_t sweep_batch = 0;
-    mutable alc3::Instance placed{};
+
+    // Same bits as when `placed` was made, read from the live objects.
+    bool unmoved() const {
+        const Object* owner = component->outer;
+        return !pose_slow && blocks.ready && owner && owner->cls == owner_class &&
+               component->cls == component_class && blocks.matches(owner->props, component->props);
+    }
 };
 
 // Stationary pawns repeat identical probes on a small set of placements.
@@ -2224,12 +2234,12 @@ bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline
                 // Only hoist a gate common to every source of this placement.
                 // Keep the property binding, never the current bool value.
                 auto& mover = instanced_movers_.back();
-                mover.shared_collision = group.actor_collision;
+                mover.shared_collision.bind(group.actor_collision);
                 for (const uint32_t other : instance.groups) {
                     if (other == alc3::kNoGroup) continue;
                     const auto& g = level_groups_[other];
                     if (g.actor != group.actor || g.actor_collision != group.actor_collision)
-                        mover.shared_collision = nullptr;
+                        mover.shared_collision = {};
                 }
             }
             break;
@@ -2282,7 +2292,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
                           mover.absolute_translation.binding, mover.absolute_rotation.binding, mover.absolute_scale.binding);
     const auto* actor_data = owner ? owner->props : nullptr;
     const auto* local_data = mover.component->props;
-    const bool fast = !pose_slow && mover.blocks.matches(actor_data, local_data);
+    const bool fast = mover.unmoved();
 #ifndef __vita__
     static const bool check = std::getenv("ME_CHECK_POSE") != nullptr;
     if (fast && !check) return mover.placed;
@@ -2770,7 +2780,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 const auto& mover = instanced_movers_[i];
                 const bool listed = next < window.indices.size() && window.indices[next] == i;
                 if (listed) ++next;
-                if (!prop_bool(mover.actor, mover.shared_collision, true)) continue;
+                if (!mover.shared_collision.read(mover.actor, true)) continue;
                 ++audit.poses;
                 const auto saved = mover.pose;
                 const auto& live = live_instance(mover);
@@ -2783,14 +2793,34 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
         }
 #endif
+        // Most movers are nowhere near. A box that stays a whole unit clear of
+        // the swept volume fails every rounded slab test of intersects(). Beyond
+        // these coordinates a float no longer guarantees that unit.
+        const auto in_range = [](const Vec3& v) {
+            constexpr float limit = 1048576.f;
+            return std::fabs(v.x) <= limit && std::fabs(v.y) <= limit && std::fabs(v.z) <= limit;
+        };
+        const bool bounded = !pose_slow && in_range(start) && in_range(dir) && in_range(extent);
+        const Vec3 tip = add(start, dir), room = add(extent, {1, 1, 1});
+        const Vec3 lo = sub({std::min(start.x, tip.x), std::min(start.y, tip.y), std::min(start.z, tip.z)}, room);
+        const Vec3 hi = add({std::max(start.x, tip.x), std::max(start.y, tip.y), std::max(start.z, tip.z)}, room);
+        const auto far_away = [&](const alc3::Box& b) {
+            return bounded && ((b.hi.x < lo.x) | (b.lo.x > hi.x) | (b.hi.y < lo.y) | (b.lo.y > hi.y) |
+                               (b.hi.z < lo.z) | (b.lo.z > hi.z));
+        };
+#ifndef __vita__
+        static const bool check_pose = std::getenv("ME_CHECK_POSE") != nullptr;
+#else
+        constexpr bool check_pose = false;
+#endif
         const size_t count = reuse ? window.indices.size() : instanced_movers_.size();
         for (size_t n = 0; n < count; ++n) {
             const size_t i = reuse ? window.indices[n] : n;
             const auto& mover = instanced_movers_[i];
             if (only && only != mover.component) continue;
-            if (!only && !prop_bool(mover.actor, mover.shared_collision, true)) continue;
+            if (!only && !mover.shared_collision.read(mover.actor, true)) continue;
             if (!batch || batch != mover.sweep_batch) {
-                live_instance(mover);
+                if (check_pose || !mover.unmoved()) live_instance(mover);
                 mover.sweep_batch = batch;
             }
             const auto& live = mover.placed;
@@ -2800,6 +2830,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                     b.hi.y < window.lo.y || b.lo.y > window.hi.y ||
                     b.hi.z < window.lo.z || b.lo.z > window.hi.z) continue;
                 window.indices.push_back(uint32_t(i));
+            }
+            if (far_away(live.box)) {
+                if (check_pose && intersects(live.box)) throw std::logic_error("skipped a mover in the way");
+                continue;
             }
             if (!intersects(live.box)) continue;
             const auto placed = live;

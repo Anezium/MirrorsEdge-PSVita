@@ -57,12 +57,23 @@ struct MoverPoseBlocks {
         std::memcpy(bytes.data()+52, component + local, 40);
         saved_flags = bits(component);
     }
+    // Every query asks this of every mover. Vita GCC calls memcmp, so gather
+    // the differences of whole words instead: no call and one branch per block.
+    template <int Size>
+    static uint32_t differ(const uint8_t* a, const uint8_t* b) {
+        uint32_t bits = 0;
+        for (int i = 0; i < Size; i += 4) {
+            uint32_t x, y;
+            std::memcpy(&x, a + i, 4);
+            std::memcpy(&y, b + i, 4);
+            bits |= x ^ y;
+        }
+        return bits;
+    }
     bool matches(const uint8_t* actor, const uint8_t* component) const {
-        return ready && actor && component &&
-            std::memcmp(bytes.data(), actor + origin, 24) == 0 &&
-            std::memcmp(bytes.data()+24, actor + scale, 28) == 0 &&
-            std::memcmp(bytes.data()+52, component + local, 40) == 0 &&
-            bits(component) == saved_flags;
+        return ready && actor && component && !differ<24>(bytes.data(), actor + origin) &&
+               !differ<28>(bytes.data() + 24, actor + scale) &&
+               !(differ<40>(bytes.data() + 52, component + local) | (bits(component) ^ saved_flags));
     }
 };
 }  // namespace amr
