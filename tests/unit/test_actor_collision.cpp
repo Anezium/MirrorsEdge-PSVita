@@ -2209,6 +2209,23 @@ TEST(touch_broadphase_keeps_the_actors_that_stay) {
         actor_collision_leave(w, removed);
         spawn(700.f);
         walk();
+        // One level leaves and another one arrives with no query between them,
+        // then the actors of the first come back at the same addresses.
+        removed = {};
+        for (int i : {3, 6, 7}) removed.insert(triggers[size_t(i)]);
+        actor_collision_remove(w, removed);
+        w.remove_level(removed);
+        actor_collision_leave(w, removed);
+        spawn(620.f);
+        spawn(640.f);
+        walk();
+        w.adopt_streamed_level(nullptr, {triggers[3], triggers[6], triggers[7]});
+        walk();
+        actor_collision_remove(w, removed);
+        w.remove_level(removed);
+        actor_collision_leave(w, removed);
+        w.adopt_streamed_level(nullptr, {triggers[7], triggers[3], triggers[6]});
+        walk();
         CHECK_EQ(touch_index_builds, before);
         check_level_index = false;
     };
