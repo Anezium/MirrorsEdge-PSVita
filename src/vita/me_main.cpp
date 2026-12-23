@@ -928,6 +928,8 @@ int main() {
         if (experiments.pmu) amr::vita::start_pmu(experiments.pmu, file);
         amr::mover_rows_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_rows_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_rows_slow=%d\n", amr::mover_rows_slow);
+        amr::probe_batch_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/probe_batch_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME probe_batch_slow=%d\n", amr::probe_batch_slow);
         amr::window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/window_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME window_slow=%d\n", amr::window_slow);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;

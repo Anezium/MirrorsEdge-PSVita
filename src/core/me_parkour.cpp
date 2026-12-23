@@ -425,11 +425,13 @@ Extended support_radius(Vec3 n, float radius, bool feet) {
 // Local UTdMove::MovementTrace helper (PC 0x011f3f40): saves and enables
 // PawnOwner.bCollideWorld, leaves non-Actor/non-Time fields untouched on miss.
 bool pc_local_trace(World& w, Object* pawn, SweepHit& hit, Vec3 end, Vec3 start,
-                    Vec3 extent, uint32_t flags) {
+                    Vec3 extent, uint32_t flags, uint64_t batch = 0) {
     const bool prev_collide_world = w.get_bool(pawn, "bCollideWorld");
     w.set_bool(pawn, "bCollideWorld", true);
     SweepHit tmp{};
-    const bool found = collision_world() && movement_hit(w, pawn, start, end, extent, flags | 0x400, tmp, true, true);
+    const bool found = collision_world() && 
+        movement_hit(w, pawn, start, end, extent, flags | 0x400, tmp, true, true,
+                     SweepContact::Any, batch, nullptr, batch != 0);
     w.set_bool(pawn, "bCollideWorld", prev_collide_world);
     if (found) {
         hit = tmp;
@@ -1199,8 +1201,11 @@ void detect_hand_plant(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 // UTdMove::FindLedgeEx (0x011f47a0, ex=true -> 0/1/2).
 // Reuses one local SweepHit so miss semantics (Time=1, Actor=null, retaining
 // Location and Component) match PC 0x011f4f98.
-int32_t query_ledge(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, bool ex, Lip& lip) {
+// No script runs between its casts. A caller with several probes passes its batch.
+int32_t query_ledge(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, bool ex, Lip& lip,
+                    uint64_t batch = 0) {
     if (!pawn || !collision_world()) return 0;
+    if (!batch) batch = collision_world()->next_probe_batch();
     const float depth = w.get_float(pawn, "LedgeFindDepth");
     const Vec3 d{end.x - start.x, end.y - start.y, end.z - start.z};
     const Vec3 dir = pc_flat_normal(pc_safe_normal(d, /*zyx_order=*/true));
@@ -1210,11 +1215,11 @@ int32_t query_ledge(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, b
         if (pc_local_trace(w, pawn, hit,
                            {start.x, start.y, start.z + h},
                            {start.x, start.y, start.z - h},
-                           {extent.x, extent.y, 1.f}, 0x24c6) &&
+                           {extent.x, extent.y, 1.f}, 0x24c6, batch) &&
             hit.time > 0.f)
             return 0;
     }
-    if (!pc_local_trace(w, pawn, hit, end, start, extent, 0x24ce) || !(hit.time > 0.f)) return 0;
+    if (!pc_local_trace(w, pawn, hit, end, start, extent, 0x24ce, batch) || !(hit.time > 0.f)) return 0;
     const Vec3 wall = hit.normal;
     const Vec3 n = pc_flat_normal(wall);
     float reach = float(support_radius(n, extent.x, true));
@@ -1227,11 +1232,11 @@ int32_t query_ledge(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, b
                  hit.location.z + dir.z * reach};
     Vec3 a{lip_pos.x - n.x * depth, lip_pos.y - n.y * depth, lip_pos.z - n.z * depth + extent.z};
     Vec3 b{a.x, a.y, a.z - extent.z * 2.f};
-    bool point_hit = pc_local_trace(w, pawn, hit, b, a, {}, 0x24ce);
+    bool point_hit = pc_local_trace(w, pawn, hit, b, a, {}, 0x24ce, batch);
     if (!ex && (!point_hit || !(hit.time > 0.f))) return 0;
     if (ex && point_hit && !(hit.time > 0.f)) {
         a.z -= (a.z - b.z) * 0.5f;
-        if (!pc_local_trace(w, pawn, hit, b, a, {}, 0x24ce)) return 0;
+        if (!pc_local_trace(w, pawn, hit, b, a, {}, 0x24ce, batch)) return 0;
         point_hit = (hit.time > 0.f);
     }
     lip_pos.z = hit.location.z;
@@ -1354,9 +1359,10 @@ int plant(World& w, Object* move, Lip& out, Vec3 origin, Rot3 rotation, float re
     const Vec3 extent{width, width, w.get_float(move, "HandPlantExtentCheckHeight")};
     const auto lateral = times(side, w.get_float(defaults, "CollisionRadius")-width);
     const float height = w.get_float(move, "HandPlantCheckHeight")-w.get_float(defaults, "CollisionHeight");
+    const uint64_t batch = collision_world() ? collision_world()->next_probe_batch() : 0;
     auto probe = [&](Vec3 start, Lip& hit) {
         start.z += height;
-        return query_ledge(w, pawn, start, plus(start, times(forward, reach)), extent, true, hit);
+        return query_ledge(w, pawn, start, plus(start, times(forward, reach)), extent, true, hit, batch);
     };
     for (int pass = 0; pass < 1 + 2*int(retry); ++pass) {
         const auto shift = times(side, 30.f);
@@ -2499,10 +2505,14 @@ Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : p
 
 // 012BE0F0 / 012B8A30. Test the center and both shoulders before
 // projecting the requested displacement onto the edge.
-Vec3 me_check_ledge(World& w, Object* pawn, Vec3 delta) {
+Vec3 me_check_ledge(World& w, Object* pawn, Vec3 delta, uint64_t* batch) {
     const auto state = w.get_byte(pawn,"MovementState");
+    const auto before_script = [&] { if (batch) *batch = 0; };
     auto clear = [&] {
-        if (state == 47) set_move(w,pawn,1);
+        if (state == 47) {
+            before_script();
+            set_move(w,pawn,1);
+        }
         return delta;
     };
     if (!w.get_bool(pawn,"bAvoidLedges") || !w.get_bool(active_move(w,pawn),"bAvoidLedges") ||
@@ -2519,7 +2529,8 @@ Vec3 me_check_ledge(World& w, Object* pawn, Vec3 delta) {
     const float walkable = w.get_float(pawn,"WalkableFloorZ");
     auto ray = [&](Vec3 start,Vec3 end,uint32_t flags) {
         SweepHit h{};
-        if (!movement_hit(w,pawn,start,end,{},flags,h,true,true)) h.time = 1;
+        const uint64_t group = batch ? *batch : 0;
+        if (!movement_hit(w,pawn,start,end,{},flags,h,true,true,SweepContact::Any,group,nullptr,group!=0)) h.time = 1;
         return h;
     };
     int misses = 0;
@@ -2596,6 +2607,7 @@ Vec3 me_check_ledge(World& w, Object* pawn, Vec3 delta) {
         const auto separation = minus(actual,w.get_vec(move,"LastActualVertigoEdgePosition"));
         if (move && dot3(separation,separation)>=4) {
             bool eligible = false;
+            before_script();
             // 012BE5AE calls 012337C0 on the pawn. FName 020554D0
             // is CanDoMove (011A4977..011A4990), TdPawn export #5877.
             w.event_parms(pawn,"CanDoMove",[](Function* fn,uint8_t* args) {

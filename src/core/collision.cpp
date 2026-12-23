@@ -58,10 +58,12 @@ namespace amr {
 bool pose_slow = false;
 bool mover_tree_slow = false;
 bool mover_rows_slow = false;
+bool probe_batch_slow = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
 bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
 bool mover_rows_slow = std::getenv("ME_MOVER_ROWS_SLOW") != nullptr;
+bool probe_batch_slow = std::getenv("ME_PROBE_BATCH_SLOW") != nullptr;
 #endif
 
 struct MeshData {
@@ -1056,6 +1058,7 @@ struct CollisionGeometry::InstancedMover {
     // reached its box since. The high bit keeps it apart from the static ones.
     mutable uint32_t pose_id = 0;
     mutable uint32_t visits = 0;
+    mutable const MoverRest* rest = nullptr;  // of the last row, the best guess for the next
 
     uint32_t index;
     mutable int32_t location = -1, rotation = -1, draw_scale = -1;
@@ -1083,12 +1086,6 @@ struct CollisionGeometry::MoverRest {
     int32_t origin, scale, local;
     uint32_t flags, mask, saved_flags;
     std::array<uint8_t, 28 + 40> bytes;
-
-    bool operator==(const MoverRest& o) const {
-        return owner_class == o.owner_class && component_class == o.component_class && origin == o.origin &&
-               scale == o.scale && local == o.local && flags == o.flags && mask == o.mask &&
-               saved_flags == o.saved_flags && bytes == o.bytes;
-    }
 };
 
 // 64 bytes on the Vita, two cache lines. A mover with its collision off needs
@@ -2321,18 +2318,25 @@ const CollisionGeometry::InstancedMover* CollisionGeometry::instanced_mover(uint
 void CollisionGeometry::capture_mover(const InstancedMover& mover) const {
     if (mover_rows_slow || !mover.blocks.ready) return;
     const auto& from = mover.blocks;
-    MoverRest rest{mover.owner_class, mover.component_class, from.origin, from.scale, from.local,
-                   from.flags, from.mask, from.saved_flags, {}};
-    std::memcpy(rest.bytes.data(), from.bytes.data() + 24, rest.bytes.size());
-    const MoverRest* shared = nullptr;
-    for (const auto& known : mover_rests_)
-        if (*known == rest) { shared = known.get(); break; }
+    const auto fits = [&](const MoverRest& rest) {
+        return rest.owner_class == mover.owner_class && rest.component_class == mover.component_class &&
+               rest.origin == from.origin && rest.scale == from.scale && rest.local == from.local &&
+               rest.flags == from.flags && rest.mask == from.mask && rest.saved_flags == from.saved_flags &&
+               !std::memcmp(rest.bytes.data(), from.bytes.data() + 24, rest.bytes.size());
+    };
+    const MoverRest* shared = mover.rest && fits(*mover.rest) ? mover.rest : nullptr;
+    for (size_t i = 0; !shared && i < mover_rests_.size(); ++i)
+        if (fits(*mover_rests_[i])) shared = mover_rests_[i].get();
     if (!shared) {
         constexpr size_t limit = 32;
         if (mover_rests_.size() == limit) return;
-        mover_rests_.push_back(std::make_unique<MoverRest>(rest));
+        auto rest = std::make_unique<MoverRest>(MoverRest{mover.owner_class, mover.component_class, from.origin,
+            from.scale, from.local, from.flags, from.mask, from.saved_flags, {}});
+        std::memcpy(rest->bytes.data(), from.bytes.data() + 24, rest->bytes.size());
+        mover_rests_.push_back(std::move(rest));
         shared = mover_rests_.back().get();
     }
+    mover.rest = shared;
     auto& row = mover_rows_[size_t(&mover - instanced_movers_.data())];
     std::memcpy(row.origin.data(), from.bytes.data(), row.origin.size());
     row.box = mover.placed.box;
@@ -2837,7 +2841,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // to build this list. The next cast may travel in another direction.
         auto& window = mover_window_;
         const bool cache = batch && query->nearby_movers && !only && !any && !window.busy;
-        const bool build = cache && window.batch != batch;
+        // A cast that leaves the window looks at every mover anyway, so it
+        // draws the window anew around itself.
+        const bool same_batch = cache && window.batch == batch;
+        bool build = cache && !same_batch;
         bool reuse = false;
         if (cache) {
             const auto end = add(start, dir);
@@ -2846,13 +2853,15 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             // the boundary. An escaping cast simply uses the complete list.
             const auto padded = add(extent, {1, 1, 1});
             const alc3::Box sweep{sub(bounds.lo, padded), add(bounds.hi, padded)};
+            if (same_batch) {
+                reuse = alc3::encloses({window.lo, window.hi}, sweep);
+                build = !reuse && !probe_batch_slow;
+            }
             if (build) {
                 window.batch = 0;
                 window.indices.clear();
                 window.lo = sub(sweep.lo, {128, 128, 192});
                 window.hi = add(sweep.hi, {128, 128, 192});
-            } else {
-                reuse = alc3::encloses({window.lo, window.hi}, sweep);
             }
         }
         // A nested query from a filter may read movers but cannot overwrite
@@ -2865,7 +2874,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         window.busy = true;
 #ifndef __vita__
         static const bool check = std::getenv("ME_CHECK_MOVERS") != nullptr;
-        if (check && cache && !build) {
+        if (check && same_batch) {
             struct Audit {
                 unsigned long long poses = 0, casts = 0, misses = 0;
                 ~Audit() {
@@ -2913,32 +2922,32 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
 #else
         constexpr bool check_pose = false;
 #endif
-        const bool rows = !mover_rows_slow;
+        const MoverRow* const rows = mover_rows_slow ? nullptr : mover_rows_.data();
         const size_t count = reuse ? window.indices.size() : instanced_movers_.size();
         for (size_t n = 0; n < count; ++n) {
             const size_t i = reuse ? window.indices[n] : n;
             const auto& mover = instanced_movers_[i];
-            const auto& row = mover_rows_[i];
-            const Object* component = rows ? row.component : mover.component;
-            if (only && only != component) continue;
-            if (!only && !(rows ? row.shared_collision.read(row.actor, true)
-                                : mover.shared_collision.read(mover.actor, true))) continue;
+            const MoverRow* row = rows ? rows + i : nullptr;
+            if (only ? only != (row ? row->component : mover.component)
+                     : !(row ? row->shared_collision.read(row->actor, true)
+                             : mover.shared_collision.read(mover.actor, true))) continue;
             if (!batch || batch != mover_batches_[i]) {
                 if (check_pose) {
                     // The row must never call a mover unmoved that the field
                     // reads place anew, and it must hold the live box.
-                    const bool same = row.unmoved();
+                    const auto& packed = mover_rows_[i];
+                    const bool same = packed.unmoved();
                     const uint32_t before = mover.pose_id;
                     live_instance(mover);
                     if (same && (before != mover.pose_id ||
-                                 std::memcmp(&row.box, &mover.placed.box, sizeof row.box)))
+                                 std::memcmp(&packed.box, &mover.placed.box, sizeof packed.box)))
                         throw std::logic_error("mover row changed pose equality");
-                } else if (!(rows ? row.unmoved() : mover.unmoved())) {
+                } else if (!(row ? row->unmoved() : mover.unmoved())) {
                     live_instance(mover);
                 }
-                mover_batches_[i] = batch;
+                if (batch) mover_batches_[i] = batch;
             }
-            const auto& box = rows && row.rest ? row.box : mover.placed.box;
+            const auto& box = row && row->rest ? row->box : mover.placed.box;
             if (build) {
                 if (box.hi.x < window.lo.x || box.lo.x > window.hi.x ||
                     box.hi.y < window.lo.y || box.lo.y > window.hi.y ||

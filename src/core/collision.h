@@ -29,6 +29,9 @@ class Package;
 extern bool window_slow;
 extern bool mover_tree_slow;
 extern bool mover_rows_slow;
+// A/B control for one mover list per native probe that casts a few rays with
+// no script between them: ledges, hands against a wall, a walk to a point.
+extern bool probe_batch_slow;
 
 class Linker;
 namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; }
