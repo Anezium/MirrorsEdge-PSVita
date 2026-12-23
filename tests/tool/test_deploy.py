@@ -221,6 +221,15 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         quick.restore(self.console(), work, plan)
         self.assertEqual(self.ftp.files, before)
 
+    def test_trial_refuses_a_base_with_an_unlisted_zone(self):
+        quick, work, plan = self.trial_fixture()
+        self.console().put("sp01b/E1/zone.levels", b"stale")
+        before = dict(self.ftp.files)
+        with self.assertRaisesRegex(release.Refused, "sp01b/E1/zone.levels"):
+            quick.arm(self.console(), work, plan, "base")
+        self.assertEqual(self.ftp.files, before)
+        self.assertFalse((work / "active.json").exists())
+
     def test_trial_collects_both_probes_and_restores_just_the_changed_app(self):
         quick, work, plan = self.trial_fixture()
         fp = quick.frame_probe
@@ -311,13 +320,104 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.install(override="try without tool")
         self.assertEqual(self.ftp.writes, [])
 
-    def test_zone_install_does_not_leave_an_unlisted_pack_active(self):
+    def test_rollback_removes_unlisted_zone_files_even_with_a_matching_receipt(self):
+        self.config["pack"] += ('; mkdir -p "$OUT/sp01b/E0"; echo live > "$OUT/sp01b/E0/zone.levels"; '
+                                'echo index > "$OUT/sp01b/E0/alc3.sources"')
         self.release()
-        self.ftp.folders.add("ux0:/data/me/sp01b")
-        self.ftp.files["ux0:/data/me/sp01b/levels.vlp"] = b"old"
-        with self.assertRaisesRegex(release.Refused, "would remain"):
+        self.install()
+        root = "ux0:/data/me/"
+        self.ftp.folders.add(root + "sp01b/E1")
+        for name in ("sp01b/E1/zone.levels", "sp01b/E1/alc3.sources"):
+            self.ftp.files[root + name] = b"old trial"
+        with self.assertRaisesRegex(release.Refused, "sp01b/E1/zone.levels"):
+            install.verify(self.console(), self.config)
+        stale = ["sp01b/E1/zone.levels", "sp01b/E1/alc3.sources", "sp01b/levels.vlp",
+                 "sp01b/E0/stream-ahead.txt", "sp01b/E0/stream-ahead.first.txt", "sp01b/E0/stream-units.txt",
+                 "sp01b/E1/scene/Escape_p.vsc", "sp01b/E1/scene/Escape_p.vsc.vsl"]
+        keep = ["sp01b/E1/alc3.strict", "sp01b/E1/player.sav", "sp01b/E1/stream.flag", "sp01b/E1/notes.txt",
+                "sp01b/E1/plain/data.upk", "sp01b/E1/scene/player.txt", "sp01b/levels_user.flag",
+                "sp01b/Extra/zone.levels", "save/zone.levels", "player/E1/alc3.sources", "stream-ahead.txt",
+                "sp01b/qa.pad", "sp01b/E1/save/zone.levels", "sp01b/E1old/zone.levels", "sp99/E1/zone.levels"]
+        for name in stale + keep:
+            self.console().put(name, b"old trial")
+        before = dict(self.ftp.files)
+        self.ftp.writes.clear()
+        with self.assertRaises(release.Refused) as refused:
+            install.verify(self.console(), self.config, full=True)
+        with self.assertRaisesRegex(release.Refused, "sp01b/E1/alc3.sources"):
+            install.adopt(self.console(), self.config)
+        plan = self.plan()
+        for name in stale:
+            self.assertIn(name, str(refused.exception))
+            self.assertIn("would remove " + name, plan)
+        self.assertEqual(self.ftp.files, before)
+        self.assertFalse(self.ftp.writes)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            install.install(self.console(), self.config)
+            install.verify(self.console(), self.config)
+        for name in stale:
+            self.assertIn("removed " + name, output.getvalue())
+            del before[root + name]
+        self.assertEqual(self.ftp.files, before)
+        self.assertNotIn("would remove", self.plan())
+
+    def test_cleanup_only_matches_known_zone_paths(self):
+        self.release()
+        self.install()
+        stale = ["sp00/collision/alc3.sources", "sp01_z0/zone2.levels", "sp01_z2/scene/Edge_Pt2.vsc",
+                 "sp02/E10/alc3.receipt", "sp02/E10/plain/me-boot.id", "sp02/E10/plain/Core.amb",
+                 "sp01b/E0/scene/scene.meta", "sp01b/E0/scene/textures.vtp", "sp01b/E0/scene/textures.vtp.gen",
+                 "sp01b/textures/textures.gen", "sp01b/characters/cast.list", "sp01b/characters/weapon-Pkg-1.vsk",
+                 "sp01b/characters/cop-swat.vsk", "sp01b/audio/INT/audio.vap", "sp01b/audio/FRA/audio-manifest.txt"]
+        for name in ("sp01b/characters/player.vsk", "sp01b/characters/weapon-Pkg-1.l1.vsk",
+                     "sp01b/characters/weapon-Pkg-0.vsk", "sp01b/audio/player/audio.vap",
+                     "sp01b/E1/plain/notes.txt", "sp01b/E1/scene/other.txt", "sp01b/textures/a.vtex"):
+            self.console().put(name, b"keep")
+        before = dict(self.ftp.files)
+        for name in stale:
+            self.console().put(name, b"old")
+        self.install()
+        self.assertEqual(self.ftp.files, before)
+
+    def test_cleanup_must_succeed_before_receipt_and_can_resume(self):
+        self.release()
+        self.install()
+        self.console().put("sp01b/E1/zone.levels", b"old")
+        delete = self.ftp.delete
+
+        def ignore_zone(path):
+            if not path.endswith("/zone.levels"):
+                delete(path)
+            self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+
+        with unittest.mock.patch.object(self.ftp, "delete", ignore_zone):
+            with self.assertRaisesRegex(release.Refused, "still present after removal: sp01b/E1/zone.levels"):
+                self.install()
+        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        self.install()
+        self.assertNotIn("ux0:/data/me/sp01b/E1/zone.levels", self.ftp.files)
+
+    def test_cleanup_refuses_protected_or_unreadable_zones_before_writing(self):
+        self.release()
+        self.install()
+        self.console().put("sp01b/E1/zone.levels", b"old")
+        before = dict(self.ftp.files)
+        self.config["protect"].append("sp01b/E1")
+        with self.assertRaisesRegex(release.Refused, "protected folder: sp01b/E1/zone.levels"):
             self.install()
-        self.assertEqual(self.ftp.writes, [])
+        self.config["protect"].pop()
+        listing = self.ftp.retrlines
+
+        def denied(command, add):
+            if command.endswith("/sp01b/E1"):
+                raise ftplib.error_perm("550")
+            listing(command, add)
+
+        with unittest.mock.patch.object(self.ftp, "retrlines", denied):
+            with self.assertRaisesRegex(release.Refused, "cannot list .*sp01b/E1"):
+                self.install()
+        self.assertEqual(self.ftp.files, before)
 
     def test_install_sends_the_difference_and_leaves_the_saves(self):
         self.release()
@@ -360,16 +460,10 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         for name in shaders:
             del self.ftp.files[root + name]
         self.ftp.writes.clear()
-        config = self.root / "config.json"
-        config.write_text(json.dumps(self.config), encoding="utf-8")
-        output = io.StringIO()
-        with (unittest.mock.patch.object(install, "Console", return_value=self.console()),
-              unittest.mock.patch.object(sys, "argv", ["install.py", str(config), "plan"]),
-              contextlib.redirect_stdout(output)):
-            install.main()
-        self.assertIn("4 files", output.getvalue())
+        plan = self.plan()
+        self.assertIn("4 files", plan)
         for name in shaders:
-            self.assertIn("app0:/" + name + ": missing", output.getvalue())
+            self.assertIn("app0:/" + name + ": missing", plan)
         with self.assertRaisesRegex(release.Refused, "shaders/tex_beam_v.gxp: missing"):
             install.verify(self.console(), self.config)
         with self.assertRaisesRegex(release.Refused, "shaders/tex_beam_v.gxp: missing"):
@@ -384,6 +478,16 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.ftp.writes.clear()
         self.install()
         self.assertEqual([path for path in self.ftp.writes if path.startswith(root)], [changed])
+
+    def plan(self):
+        config = self.root / "config.json"
+        config.write_text(json.dumps(self.config), encoding="utf-8")
+        output = io.StringIO()
+        with (unittest.mock.patch.object(install, "Console", return_value=self.console()),
+              unittest.mock.patch.object(sys, "argv", ["install.py", str(config), "plan"]),
+              contextlib.redirect_stdout(output)):
+            self.assertIsNone(install.main())
+        return output.getvalue()
 
     def test_bad_shader_readback_leaves_no_receipt_and_resumes(self):
         self.stage_vpk({"eboot.bin": b"one", "shaders/a.gxp": b"good"})

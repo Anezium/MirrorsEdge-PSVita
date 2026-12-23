@@ -128,8 +128,26 @@ For a release containing sp01b/levels.vlp, release.py and install.py both run
 
 This hashes each installed VSC even on a cached cook and under --override. A
 failure prevents a new receipt or any upload. Keep the pack and its VSC and VSL
-files together in the install. A zone-only install refuses to leave a previous
-pack active. It never removes such a file automatically.
+files together in the install.
+
+### Returning to a build with fewer zones
+
+Run `plan` to see each proposed removal. The installer lists the actual chapter
+directories because a leftover `sp01b/E1/zone.levels` activates E1 even when
+neither manifest mentions it. A stale `alc3.sources` there can disable fast
+collision reads for every zone. The boot log names the offending directory.
+
+`install` removes only recognized files absent from the incoming set of shipped
+files. It prints each removal and checks the affected directories again before
+writing the receipt. The checks cover zone manifests, collision indexes and
+receipts, `levels.vlp`, `stream-*.txt`, package stamps and body caches, scenes
+and their sidecars, texture packs and generation files, optional cast and
+weapon files, and chapter audio banks and manifests. The scan is limited to
+the tutorial, prologue and numbered story chapters. It leaves directories,
+unrecognized files, saves, player files, `*.flag` and `alc3.strict` alone.
+
+`verify`, `adopt` and the base check for a short trial refuse unlisted zone
+files by name. Run `install` again to complete an interrupted cleanup.
 
 Run the deployment tests with python tests/tool/test_deploy.py.
 
