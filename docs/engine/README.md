@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 87)
+## Optimisations (`perf`, 88)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -63,6 +63,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Keep the non-static tick order between actor changes](perf-static-tick-list.md) | engine | vita-measured | Thousands of static actors enter the snapshot each frame and fail the tick eligibility check. |
 | [Leave early in the actor tick loop](perf-actor-tick-loop.md) | engine | host-proven | The world tick called script `Tick`, state code and timers on every actor. |
 | [List at cook time the native assets that must outlive their package](perf-native-retention.md) | engine | host-proven | Package bytes are freed after loading to save memory, but some assets are decoded later, when gameplay first uses them: animations of enemies to spawn, breakable meshes, terrain. |
+| [Look at the place of an actor's cylinder before its filters](perf-actor-scan-place.md) | engine | host-proven | A trace against the actors looks at 8 to 170 candidates. |
 | [Measure retained animation reads and compression separately](perf-animation-retention-timing.md) | engine | host-proven | The startup retention phase includes selecting assets, reading animation bodies, retaining meshes, copying tails and compressing them. |
 | [Measure the whole arrival tick with exclusive streaming timers](perf-streaming-arrival-timing.md) | engine | host-proven | The frame that makes a level visible can take seconds, and a separate stall can occur several frames earlier. |
 | [Merge packed boolean writes and trivial struct copies during instantiation](perf-stream-default-operations.md) | engine | host-proven | Building instances spends a large fraction of a synchronous tick copying class defaults. |
