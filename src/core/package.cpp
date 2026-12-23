@@ -1183,6 +1183,7 @@ Package::Memory Package::memory() const {
     m.scratch = scratch_.capacity();
     if (blob_) m.blob = blob_->resident();
     for (const auto& entry : retained_native_exports_) m.retained_native += entry.second.bytes.capacity();
+    for (const auto& entry : held_natives_) m.retained_native += entry.second.bytes.capacity();
     return m;
 }
 

@@ -2236,6 +2236,19 @@ bool Linker::preflight_field_detach(const std::string& name, FieldDetach& split,
 void trust_source_dates(bool on) { g_source_dates = on; }
 bool source_dates_trusted() { return g_source_dates; }
 
+#ifdef __vita__
+bool natives_reread = false;
+#else
+bool natives_reread = std::getenv("ME_NATIVES_REREAD") != nullptr;
+#endif
+
+Linker::HoldNatives::~HoldNatives() {
+    for (const auto& pkg : lk_.packages_) decltype(pkg->held_natives_)().swap(pkg->held_natives_);
+    lk_.hold_natives_ = false;
+    lk_.natives_held_ = 0;
+    lk_.native_bytes_held_ = 0;
+}
+
 bool Linker::collect_detached_package(World& world, const std::string& name, std::string* error, bool purge,
                                       DepartureTimes* times) {
     if (&world.linker() != this || world.vm().world != &world || !world.vm().at_unload_safe_point())
@@ -2270,8 +2283,13 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         if (purge) purge_departed();
         auto& native = pkg->retained_native_exports_;
         for (auto it = native.begin(); it != native.end(); ) {
-            if (!link.exports[it->first]) it = native.erase(it);
-            else ++it;
+            const auto entry = it++;
+            if (link.exports[entry->first]) continue;
+            if (hold_natives_) {
+                ++natives_held_;
+                native_bytes_held_ += entry->second.bytes.size();
+                pkg->held_natives_.insert(native.extract(entry));
+            } else native.erase(entry);
         }
         pkg->release_bytes();
         if (times) {
@@ -2401,6 +2419,12 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     pkg->bytes_ = std::move(incoming->bytes_);
     pkg->retained_native_exports_.merge(incoming->retained_native_exports_);
     pkg->staged_assets_ = std::move(incoming->staged_assets_);
+    if (!pkg->held_natives_.empty()) {
+        // same_source has just shown that the file is the one they came from.
+        if (!pkg->staged_assets_) pkg->staged_assets_ = std::make_unique<Package::StagedAssets>();
+        pkg->staged_assets_->candidates.merge(pkg->held_natives_);
+        pkg->held_natives_.clear();
+    }
     pkg->source_path_ = incoming->source_path_;
     pkg->source_version_ = incoming->source_version_;
     pkg->io_error_.clear();

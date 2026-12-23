@@ -1976,6 +1976,7 @@ bool Session::reload_script_levels(std::string& error) {
     if (levels.empty()) return true;
     // An exchange of zones can be under way. It goes on in slices.
     const Streaming::Only only(*streaming, levels);
+    const Linker::HoldNatives natives(scene.world.linker());
     reloading_scripts_ = true;
     const bool dropped = drop_levels(levels, error, true);
     reloading_scripts_ = false;
@@ -1987,7 +1988,9 @@ bool Session::reload_script_levels(std::string& error) {
     const auto loaded = load.finish();
     const auto line = "script levels reloaded count=" + std::to_string(levels.size());
     boot_log(runtime_.data_root, line + " drop " + describe(unloaded));
-    boot_log(runtime_.data_root, line + " load " + describe(loaded));
+    boot_log(runtime_.data_root, line + " load " + describe(loaded) + " reads=" + std::to_string(loaded.card_reads) +
+             " bytes=" + std::to_string(loaded.card_bytes) + " natives_held=" + std::to_string(natives.count()) +
+             " natives_held_bytes=" + std::to_string(natives.bytes()));
     return true;
 }
 
