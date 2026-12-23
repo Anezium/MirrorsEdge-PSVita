@@ -50,12 +50,12 @@ void radio(World& w, Object* manager, float now) {
     if (!(now > scalar(first, "PostponedUntil"))) return;
     auto* bot = first.field("BotSource").object();
     auto* source = first.field("Source").object();
-    if (source && (!bot || !w.get_object(bot, "Controller"))) {
-        if (auto* audio = audio_instance(w.vm())) {
-            const auto location = w.get_vec(source, "Location");
-            audio->actor_play_sound(source, first.field("Cue").object(), &location, true, nullptr);
-        }
-    }
+    // 01249200 jumps over the sound when the pawn has a controller: a living
+    // policeman is heard with the click of his radio only. The helicopter is no
+    // TdBotPawn, so its radio lines are always heard.
+    if (source && (!bot || !w.get_object(bot, "Controller")))
+        if (auto* audio = audio_instance(w.vm()))
+            audio->actor_play_sound(source, first.field("Cue").object(), nullptr, false, nullptr);
     remove_item(manager, pending, 0);
 }
 
@@ -100,8 +100,7 @@ void me_voice_friends(Vm& vm, Frame& f, Object* ai, uint8_t* result) {
 }
 
 // ATdAIVoiceOverManager::TickSpecial, GOG 41238, 012491C0.
-void me_tick_voice(World& w, Object* manager, float dt) {
-    const float now = float(w.time());
+void me_tick_voice(World& w, Object* manager, float dt, float now) {
     radio(w, manager, now);
     const auto defs = apt::property(manager, "VoiceOvers");
     if (!defs.array().num) return;
@@ -138,7 +137,7 @@ void me_tick_voice(World& w, Object* manager, float dt) {
     }
 
     auto* bot = w.get_object(manager, "LastSpeakerBot");
-    if (last > 0 && bot) {
+    if (last > 0 && bot && w.is_live(bot)) {
         const auto anim = defs.element(previous).field("AnimName").as<Name>(PropKind::Name);
         w.event_parms(bot, "StopVOAnimation", [&](Function* fn, uint8_t* args) {
             put_name(args + fn->find_prop(names().make("VOAnimSeqName"))->offset, anim);
