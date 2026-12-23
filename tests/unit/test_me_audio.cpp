@@ -802,6 +802,34 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
         following |= line.find(" distance=0 attenuation=1 ") != line.npos;
     }
     CHECK(fixed && following);
+
+    // PlaySound of the scripts: the place of the actor, or zero, stands for him and the sound
+    // goes with him. Any other place is where the sound stays. His next 1,200 units tell them apart.
+    auto* cue = w.get_object(vault, "SoundCue");
+    const auto says = [&](Vec3 from) {
+        audio->stop_group(Name{}, 0.f);
+        audio->tick(1.f / 30);
+        audio->flush_output();
+        audio->clear_trace();
+        CHECK(w.event_parms(pawn, "PlaySound", [&](Function* fn, uint8_t* args) {
+            std::memcpy(args + fn->find_prop(names().make("InSoundCue"))->offset, &cue, sizeof cue);
+            std::memcpy(args + fn->find_prop(names().make("SoundLocation"))->offset, &from, sizeof from);
+        }));
+        position.x += 1200.f;
+        w.set_vec(pawn, "Location", position);
+        audio->set_listener(position, 0, 0);
+        audio->tick(1.f / 30);
+        audio->flush_output();
+        std::string where = "silent";
+        for (const auto& line : audio->trace_lines()) {
+            if (line.find("level voice ") != 0 || line.find("Foley_Vault_") == line.npos) continue;
+            where = line.find(" distance=0 attenuation=1 ") != line.npos ? "with him" : "behind";
+        }
+        return where;
+    };
+    CHECK(says(position) == "with him");
+    CHECK(says({0, 0, 0}) == "with him");
+    CHECK(says({position.x + 1, position.y, position.z}) == "behind");
     CHECK_EQ(audio->stats().errors, 0);
 }
 

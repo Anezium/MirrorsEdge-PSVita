@@ -79,7 +79,14 @@ void n_PlaySound(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     AudioRuntime* a = audio_instance(vm);
     if (!a || !self) return;
-    a->actor_play_sound(self, cue, use_location ? &location : nullptr, use_location, nullptr);
+    bool fixed = use_location;
+    if (fixed && vm.linker().profile() == GameProfile::MirrorsEdge) {
+        // PC 0x00EF453A and PlayerController.ClientHearSound: the place of the
+        // actor, or zero, stands for the actor, and the sound goes with him.
+        const auto same = [&](Vec3 v) { return location.x == v.x && location.y == v.y && location.z == v.z; };
+        fixed = !same(vm.world->get_vec(self, "Location")) && !same({0, 0, 0});
+    }
+    a->actor_play_sound(self, cue, fixed ? &location : nullptr, fixed, nullptr);
 }
 
 void n_CreateAudioComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
