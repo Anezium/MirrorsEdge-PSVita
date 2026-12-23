@@ -3,7 +3,7 @@ title: The fades of the HUD are drawn in the final colour pass, and a respawn op
 kind: rule
 scope: game
 status: host-proven
-commits: [fd48e54c, 6faff3e7, c9f30ac7, 79be5cae]
+commits: [fd48e54c, 6faff3e7, c9f30ac7, 79be5cae, 9af4da7a]
 files: [src/core/me_fade.cpp, src/core/me_fade.h, src/core/me_sp01.cpp, src/core/kismet.cpp, src/vita/render.cpp, shaders/grade_w1_lut_fade_f.cg, tests/unit/test_me_fade.cpp, tests/test_fade_shader.py]
 games: [Mirror's Edge]
 ---
@@ -29,15 +29,19 @@ Four links were missing, and each one hid the next.
   program only while the opacity is above 0. HUD, subtitles and menus come later and stay clear, as on the PC.
 - The reload of a respawn starts one tick later than its request, behind a full white picture that also covers the HUD.
   The PC plays a white movie there. The `LOADING` frame stays on top.
-- Restart in the menu calls the function of the game, `RestartFromLastCheckpoint`: 0.5 s to white, then a death.
+- Restart in the menu calls the function of the game, `RestartFromLastCheckpoint`: 0.5 s to white, then a death. The game
+  goes on during that time.
+- The reload comes before the world tick (0x011c8150), so the new pawn already moves in its first frame if the stick is held.
 - A saved checkpoint opens from black in 1.0 s: the PC enters it through `LoadMap`, and a new HUD sets no colour.
 - `SeqAct_TdFadeEffect` ends when the HUD calls its delegate (0x01258DA0), not after its own time.
 
 `white_fades_off.flag` (`ME_WHITE_FADES_OFF` on the host) gives the old picture and the old order of a respawn.
 
 ## Why it is safe
-- With the switch on, every value of every actor is the same as before the change, in 3 routes of Flight.
-- With the fades on, every actor but the HUD is the same in those routes.
+- With the switch on, every value of every actor is the same as before the change, in 3 routes of Flight, 17,000 ticks
+  each. With the fades on, every actor but the HUD is the same. Both were compared with levels that arrive at once: on the
+  host the tick in which the music of the chase arrives depends on the load of the machine, in the old program too.
+- The effect is stored natively in the chain, so the store is reported to the collector (`tools/reference_stores.py`).
 - No screen stays covered: 159 checkpoints of chapters 2 to 9 were started and watched for 15 s (`covered` rows of
   `me_campaign_play`): none. Five of them stop for older reasons, with or without the fades.
 
