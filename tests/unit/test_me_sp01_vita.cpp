@@ -3772,14 +3772,15 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         for (const auto& c : seen[n]) std::printf(" %d m%d (%.2f %.2f)", c.tick, c.move, double(c.at.x), double(c.at.y));
         std::printf("\n");
     }
-    struct Seen { size_t bot, change; int tick, move; float x, y, near; int late; };
+    struct Seen { size_t bot, change; int tick, move; float x, y, near; int late; float side = 0; };
     static const Seen pc[] = {
         {0, 1, 12, 43, 4884.82f, 63343.12f, .1f, 0}, {0, 2, 43, 1, 5018.56f, 63348.56f, .1f, 0},
         {1, 1, 40, 43, 4475.00f, 63451.00f, .1f, 0}, {1, 2, 71, 1, 4575.59f, 63539.30f, .1f, 0},
         {2, 1, 68, 43, 4872.00f, 63588.00f, .1f, 0}, {2, 2, 99, 1, 5005.71f, 63581.98f, .1f, 0},
-        // The stop begins when the clip can end on the goal. A policeman who
-        // is not drawn stands one tick on the PC: 17 units more here.
-        {0, 3, 95, 41, 5884.97f, 63359.55f, 1.f, 0}, {0, 4, 126, 1, 6009.82f, 63361.69f, 20.f, 0},
+        // The stop begins when the clip can end on the goal. Nobody draws him
+        // here nor in the recording: he stands one tick, then the clip carries
+        // him towards the player, who is 150 units further left on the PC.
+        {0, 3, 95, 41, 5884.97f, 63359.55f, 1.f, 0}, {0, 4, 126, 1, 6009.82f, 63361.69f, 1.f, 0, 6.f},
         // The second one stops late: on the PC he runs 50 units further from
         // the third, here he meets him on the stairs and slows down.
         {1, 4, 186, 1, 6004.10f, 63559.41f, 20.f, 14}};
@@ -3791,7 +3792,7 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         CHECK_EQ(got.move, c.move);
         CHECK(std::abs(got.tick - c.tick) <= c.late);
         CHECK_NEAR(got.at.x, c.x, c.near);
-        CHECK_NEAR(got.at.y, c.y, c.near);
+        CHECK_NEAR(got.at.y, c.y, c.near + c.side);
     }
     // The third one must stop at the top of the stairs. The clip would end
     // over the drop, so he freezes where he is (TdMove_BotStop.WillFallDown).

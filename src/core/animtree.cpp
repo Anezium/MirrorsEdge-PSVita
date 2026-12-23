@@ -4121,6 +4121,11 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
         tick_pawn(*world, im->owner, dt);
         tick_alice_special_move(*world, im->owner, dt);
     }
+    // 00D24D64: a policeman nobody has seen for a second keeps the mode of his
+    // last clip. The next one that carries him then holds him for one tick.
+    if (im->td_bot && !cached_bool(im, mesh, "bUpdateSkelWhenNotRendered") &&
+        world->get_float(im->owner, "LastRenderTime") <= world->get_float(world->world_info(), "TimeSeconds") - 1.f)
+        return;
     if (world->is_live(mesh) && mode != cached_byte(im, mesh, "PreviousRMM", kRmmIgnore))
         world->set_byte(mesh, "PreviousRMM", mode);
 }
