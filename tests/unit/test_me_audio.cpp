@@ -844,6 +844,8 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
         }
         const auto resident = audio->mixer().encoded_bytes();
         const auto requests = audio->stats().requests;
+        const auto known = audio->cold_waves().size();
+        int late_ticks = 0;
         // Include the music at the third tick and approach the first gap
         // from opposite sides, varying the steering during the jump.
         const int side = lang == "FRA" ? -1 : 1;
@@ -855,9 +857,20 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
             if (i >= 24 && i < 61) pad.lx = 128 + side * 64;
             if (i >= 24 && i < 27) pad.buttons = MeL1;
             if (i >= 62 && i < 70) pad.buttons = MeL2;
+            const auto cold = audio->cold_waves().size();
             CHECK(story.tick(pad));
+            late_ticks += audio->cold_waves().size() != cold;
         }
         CHECK(audio->stats().requests > requests);
+        // Only the waves of one step, drawn at random, may be read late. Every
+        // other sound was resident, and stays so below.
+        const std::vector<std::string> late(audio->cold_waves().begin() + known, audio->cold_waves().end());
+        CHECK(late_ticks <= 1);
+        CHECK(late.size() <= 2);
+        for (const auto& key : late)
+            if (key.rfind("TdGame|A_Material_Footstep.", 0) != 0) throw std::runtime_error("read late: " + key);
+        const auto played = audio->mixer().encoded_bytes();
+        CHECK(late.empty() ? played == resident : played > resident && played - resident < late.size() * 8 * 1024);
         CHECK(audible_music(*audio, "Edge_SB01_Mus_|A_M_SP01A.RAW.ambience_01"));
         bool ramp = false;
         for (const auto& line : audio->trace_lines()) {
@@ -870,7 +883,6 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
         CHECK(ramp);
         CHECK(audio->checkpoint_music().find("ambience_01") != std::string::npos);
         CHECK_EQ(audio->mixer().stats().voice_steals, 0);
-        CHECK_EQ(audio->mixer().encoded_bytes(), resident);
         // Some sounds are delayed past the listener's exit from their
         // radius. Also exercise both exports sharing an object path.
         for (const char* label : {"Edge_Pt1_Aud.A_Ambience_Vehicles.TruckReverse.TruckReverse_01",
@@ -878,7 +890,7 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
                                   "Edge_Pt1_Aud.A_Prop_AC.A_Prop_ACLargeRattle",
                                   "Edge_Pt1.A_Prop_AC.A_Prop_ACLargeRattle"}) {
             CHECK(audio->preload_cue(audio->find_cue(label)));
-            CHECK_EQ(audio->mixer().encoded_bytes(), resident);
+            CHECK_EQ(audio->mixer().encoded_bytes(), played);
         }
         CHECK_EQ(audio->stats().errors, 0);
     }

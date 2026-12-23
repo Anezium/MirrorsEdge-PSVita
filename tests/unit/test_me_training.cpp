@@ -196,7 +196,7 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
         std::memcpy(args + p->offset, &index, sizeof index);
     }));
     CHECK(w.event(game.game, "ReStartCurrentMovementChallenge"));
-    step(20);
+    step(31);  // the setup of the partner takes eleven ticks
     auto* ai = controller();
     partner = w.get_object(ai, "Pawn");
     if (!w.is_live(ai) || !w.is_live(partner))

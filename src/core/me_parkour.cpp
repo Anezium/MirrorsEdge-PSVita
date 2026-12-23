@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "me_navigation.h"
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
@@ -834,21 +835,27 @@ void update_leg_matrix(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     vm.finish(f);
     auto& w = *vm.world;
     auto* mesh = component(w, pawn, "Mesh");
-    auto* local = w.prop_of(mesh, "LocalToWorld");
     auto* legs = w.prop_of(mesh, "LocalToLegRotatedWorld");
     float matrix[4][4];
-    if (!mesh || !local || !legs || local->size() != sizeof matrix || legs->size() != sizeof matrix)
-        vm.fail(&f, "missing PC leg matrix");
-    // 0x012ba830 pre-multiplies LocalToWorld. The PC mesh's vertical
-    // axis is Y, so the actor-relative yaw is the first rotator component.
-    std::memcpy(matrix, mesh->props + local->offset, sizeof matrix);
-    const auto angle = signed_yaw(yaw - w.get_rot(pawn, "Rotation").yaw);
-    const float c = UeMath::get().cos_u(angle), s = UeMath::get().sin_u(angle);
-    for (int i = 0; i < 4; ++i) {
-        const float x = matrix[0][i], z = matrix[2][i];
-        matrix[0][i] = c*x + s*z;
-        matrix[2][i] = c*z - s*x;
+    if (!mesh || !legs || legs->size() != sizeof matrix) vm.fail(&f, "missing PC leg matrix");
+    // 0x012ba830 turns LocalToWorld by the yaw the legs have beyond the
+    // actor's. Nothing here keeps LocalToWorld up to date, so the same place
+    // is composed from the component and the yaw itself.
+    const auto r = w.get_rot(mesh, "Rotation");
+    float axes[3][3];
+    collision_rot_axes(r.pitch, r.yaw, r.roll, axes[0], axes[1], axes[2]);
+    const float c = UeMath::get().cos_u(yaw), s = UeMath::get().sin_u(yaw);
+    for (int i = 0; i < 3; ++i) {
+        matrix[i][0] = c*axes[i][0] - s*axes[i][1];
+        matrix[i][1] = s*axes[i][0] + c*axes[i][1];
+        matrix[i][2] = axes[i][2];
+        matrix[i][3] = 0.f;
     }
+    const auto at = w.get_vec(pawn, "Location"), offset = w.get_vec(mesh, "Translation");
+    matrix[3][0] = at.x + c*offset.x - s*offset.y;
+    matrix[3][1] = at.y + s*offset.x + c*offset.y;
+    matrix[3][2] = at.z + offset.z;
+    matrix[3][3] = 1.f;
     std::memcpy(mesh->props + legs->offset, matrix, sizeof matrix);
 }
 
@@ -2312,6 +2319,7 @@ void me_tick_bot_move(World& w, Object* pawn, float dt) {
             w.get_bool(move, "bUsePreciseLocation")) advance_precise_flight(w, pawn, move, dt);
         if (!w.is_live(pawn) || move != active_move(w, pawn)) return;
         if (w.get_byte(pawn, "MovementState") == 45) sp01::tick_bot_turn(w, pawn, move, dt);
+        else me_tick_bot_gait(w, pawn, move, dt);
     }
 }
 

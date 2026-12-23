@@ -30,6 +30,7 @@
 #include "core/level_collision.h"
 #include "core/me_sp01.h"
 #include "core/me_matinee.h"
+#include "core/me_navigation.h"
 #include "core/particle_source.h"
 #include "core/me_parkour.h"
 #include "core/me_save.h"
@@ -49,6 +50,7 @@
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/scene_app.h"
+#include "read_progress.h"
 
 using namespace amr;
 using namespace amr::vita;
@@ -84,13 +86,15 @@ void check_navigation_list(World& w, bool pt2) {
     CHECK(tail && tail->package->name() == "Edge_p" && tail->export_index + 1 == 1799);
 }
 
-void activate_sp01_factories(sp01::Session& session) {
+// A factory that recycles the officer of another one needs him ready.
+void activate_sp01_factories(sp01::Session& session, bool recycle) {
     auto& w = session.scene.world;
     auto& k = *w.kismet();
     auto* base = w.linker().find_class("Engine.SeqAct_ActorFactory");
     for (auto* seq : k.sequences())
         for (auto* node : k.sequence_objects(seq))
-            if (base && node && node->cls && node->is_a(base))
+            if (base && node && node->cls && node->is_a(base) &&
+                k.variables_matching(node, nullptr, "RecycleBot 1").empty() != recycle)
                 k.activate_input(node, 0);
 }
 
@@ -683,6 +687,16 @@ TEST(me_sp01_vita_flight_office) {
         mix->flush_output();
         CHECK_EQ(session.story().scene.world.frame(), 1u);
         CHECK_EQ(session.audio().stats().output.frames_submitted, 800u);
+        // The ambience of the first frame draws its waves at random. The
+        // warm set is full before the pigeons: one of them may be read late,
+        // in this frame. Nothing else may, and nothing may after it.
+        const auto late = mix->cold_waves();
+        CHECK(late.size() <= 1);
+        for (const auto& key : late) {
+            if (key.rfind("Escape_Intro_Spt|A_Ambience_Animals.Pigeons_RAW.", 0) != 0)
+                throw std::runtime_error("read late: " + key);
+        }
+        CHECK_EQ(mix->stats().bank_fallback_reads, int(late.size()));
         mix->set_output_sink([&](const int16_t* pcm, size_t frames) { ring.push(pcm, frames); });
         auto play = [&](const char* label) {
             auto* cue = mix->find_cue(label);
@@ -723,7 +737,7 @@ TEST(me_sp01_vita_flight_office) {
         if (!session.player_view(view, why)) throw std::runtime_error(why);
         mix->flush_output();
         CHECK_EQ(mix->stats().bank_opens, 1);
-        CHECK_EQ(mix->stats().bank_fallback_reads, 0);
+        CHECK(mix->cold_waves() == late);
         CHECK_EQ(mix->mixer().stats().voice_steals, 0);
         CHECK_EQ(mix->stats().errors, 0);
         CHECK_EQ(ring.stats().underrun_grains, 0u);
@@ -2046,10 +2060,21 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     CHECK(audio && audio->ready());
     if (!audio || !audio->ready()) return;
     const auto resident = audio->mixer().encoded_bytes();
+    CHECK(audio->cold_waves().empty());
     CHECK(resident > 0);
     CHECK_EQ(audio->stats().requests, 0);
+    // A planned wave still on its way counts as read late on a busy machine.
+    CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
     if (!session.finish_pt2_probe(why)) throw std::runtime_error(why);
-    for (int i = 0; i < 120; ++i) CHECK(session.tick_pad(pad));
+    // Only the waves of one step may be read late, all in the tick of the step.
+    // The music, the ambience and every other sound were warm.
+    int late_ticks = 0;
+    auto play_tick = [&] {
+        const auto known = audio->cold_waves().size();
+        CHECK(session.tick_pad(pad));
+        late_ticks += audio->cold_waves().size() != known;
+    };
+    for (int i = 0; i < 120; ++i) play_tick();
     if (!session.load_characters(why) || !session.capture_characters(why)) throw std::runtime_error(why);
     const auto characters = std::filesystem::path(stage) / "scene" / "characters";
     // The other cinematic actors and the flags have their own files, in cast.list.
@@ -2076,12 +2101,20 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     const auto pos = w.get_vec(pawn, "Location");
     CHECK(std::abs(pos.x - at.x) < 1.f && std::abs(pos.y - at.y) < 1.f);
     CHECK(session.hud()->state().menu == MeHudMenu::None);
-    for (int i = 0; i < 60; ++i) CHECK(session.tick_pad(pad));
+    for (int i = 0; i < 60; ++i) play_tick();
     CHECK(w.get_object(pc, "Pawn") == pawn);
     audio->flush_output();
     CHECK(audio->stats().requests > 0);
     CHECK_EQ(audio->stats().errors, 0);
-    CHECK_EQ(audio->mixer().encoded_bytes(), resident);
+    const auto& late = audio->cold_waves();
+    CHECK(late_ticks <= 1);
+    CHECK(late.size() <= 2);
+    for (const auto& key : late) {
+        if (key.rfind("TdGame|A_Material_Footstep.", 0) != 0) throw std::runtime_error("read late: " + key);
+    }
+    // Nothing else came in: a wave of a step is under 8 KB.
+    const auto grown = audio->mixer().encoded_bytes() - resident;
+    CHECK(late.empty() ? grown == 0 : grown > 0 && grown < late.size() * 8 * 1024);
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
     CHECK(w.event_errors().empty());
@@ -2205,10 +2238,12 @@ static void factory_npcs(SkinLayout layout) {
     stream.flush_checkpoint();
     stream.tick(0);
     CHECK(stream.level_visible("Edge_Pt2"));
-    activate_sp01_factories(session.story());
     PadSample pad;
     pad.dt = 1.f / 60;
-    for (int i = 0; i < 240; ++i) CHECK(session.tick_pad(pad));
+    for (bool recycle : {false, true}) {
+        activate_sp01_factories(session.story(), recycle);
+        for (int i = 0; i < 240; ++i) CHECK(session.tick_pad(pad));
+    }
 
     const bool lines = layout == SkinLayout::Lines;
     session.characters().skin_layout(layout);
@@ -2231,7 +2266,7 @@ static void factory_npcs(SkinLayout layout) {
         spawned_bots += bot_class && actor->is_a(bot_class) ? 1 : 0;
         spawned_helicopters += helicopter_class && actor->is_a(helicopter_class) ? 1 : 0;
     }
-    CHECK_EQ(spawned_bots, 18u);  // recycled officers retain their actor and display slot
+    CHECK_EQ(spawned_bots, 15u);  // recycled officers retain their actor and display slot
     CHECK_EQ(spawned_helicopters, 1u);
 
     // The animation clock advances while an off-camera patrol has no
@@ -5263,6 +5298,504 @@ void check_flight_factory_bodies(bool own) {
 TEST(me_flight_factory_bots_have_a_cooked_body) { check_flight_factory_bodies(false); }
 
 TEST(me_flight_gunner_and_shotgun_bots_have_a_cooked_body) { check_flight_factory_bodies(true); }
+
+// The first wave of the Plaza: where and when each policeman appears. GOG
+// 41238 at a fixed 1/30 s, recorded frame by frame from 01bPlaza_Tunnels.
+// A bot is created hidden and stands still for eleven ticks of setup. Only
+// then does it join the game and start the delay of the next one. A new map
+// starts at the first spawn point, a respawn at the second: the script reset
+// of the factory writes 0 in LastSpawnIdx, and the authored value is -1.
+TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    const std::string root = "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.";
+    struct Squad {
+        const char* factory;
+        Vec3 points[3];
+    };
+    const Squad squads[] = {
+        {"SeqAct_TdActorFactory_4", {{4884.82f, 63343.12f, 925}, {4475, 63451, 925}, {4872, 63588, 925}}},
+        {"SeqAct_TdActorFactory_5", {{13518.49f, 64142.86f, 525}, {13634.35f, 64550.48f, 525},
+                                     {13763.57f, 64150.88f, 525}}},
+    };
+    auto number = [](Object* o, const char* key) { return apt::property(o, key).as<int32_t>(PropKind::Int); };
+    for (int life = 0; life < 2; ++life) {
+        game.ticks(5);
+        for (const auto& squad : squads) {
+            Object* op = nullptr;
+            for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+                     w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+                if (o->path() == root + squad.factory) op = o;
+            if (!op) throw std::runtime_error(squad.factory);
+            CHECK_EQ(number(op, "LastSpawnIdx"), life - 1);
+            std::set<Object*> known;
+            for (auto* bot : game.policemen()) known.insert(bot);
+            Object* bot = nullptr;
+            int created = 0, first = 0, wave = 0;
+            CHECK(w.kismet()->activate_input(op, 0));
+            for (int tick = 0; tick < 100 && wave < 3; ++tick) {
+                game.ticks(1);
+                for (auto* a : game.policemen()) {
+                    if (!known.insert(a).second) continue;
+                    CHECK(!bot);
+                    bot = a;
+                    created = tick;
+                    if (!wave) first = tick;
+                }
+                if (!bot) continue;
+                const auto at = w.get_vec(bot, "Location");
+                const auto& want = squad.points[(wave + life) % 3];
+                const bool ready = number(op, "SpawnedCount") > wave;
+                if (tick == created) {
+                    std::printf("    life %d %s bot %d tick %d at %.2f %.2f %.2f\n", life, squad.factory, wave,
+                                tick - first, double(at.x), double(at.y), double(at.z));
+                    CHECK_EQ(tick - first, 28 * wave);
+                }
+                if (!ready || tick == created) {
+                    CHECK_NEAR(at.x, want.x, .02f);
+                    CHECK_NEAR(at.y, want.y, .02f);
+                    CHECK_NEAR(at.z, want.z, .02f);
+                }
+                CHECK_EQ(w.get_bool(bot, "bHidden"), !ready);
+                if (!ready) continue;
+                CHECK_EQ(tick - created, 11);
+                CHECK_EQ(number(op, "LastSpawnIdx"), (wave + life) % 3);
+                CHECK_EQ(number(bot, "SetupTemplateCount"), 5);
+                bot = nullptr;
+                ++wave;
+            }
+            CHECK_EQ(wave, 3);
+        }
+        if (!life) game.die();
+    }
+    check_no_script_gap(w);
+}
+
+// A policeman of the Plaza keeps the distance of his weapon, as in the PC
+// recording: 3000 units, 400 more while he advances.
+TEST(me_flight_plaza_policemen_keep_the_distance_of_their_weapon) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    Object* op = nullptr;
+    for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+             w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+        if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
+    if (!op) throw std::runtime_error("first squad");
+    CHECK(w.kismet()->activate_input(op, 0));
+    std::set<float> seen;
+    for (int tick = 0; tick < 150; ++tick) {
+        game.ticks(1);
+        for (auto* bot : game.policemen()) {
+            auto* ai = w.get_object(bot, "Controller");
+            if (!ai || !w.get_object(bot, "MyWeapon") || !w.get_object(ai, "Enemy")) continue;
+            const float kept = w.get_float(ai, "fPreferredCombatDistance");
+            if (kept > 0) seen.insert(kept);
+        }
+    }
+    for (float kept : seen) std::printf("    keeps %.0f\n", double(kept));
+    CHECK(seen.count(3000.f) && seen.count(3400.f));
+    check_no_script_gap(w);
+}
+
+// The two halves of the Plaza are two streamed parts. A path from one to the
+// other is cooked with an empty end and the identifier of its node.
+TEST(me_flight_plaza_paths_join_the_streamed_parts) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    using Id = std::array<uint32_t, 4>;
+    auto id_of = [](const apt::Value& v) {
+        Id id{};
+        const char* part[] = {"A", "B", "C", "D"};
+        for (int i = 0; i < 4; ++i) id[i] = uint32_t(v.field(part[i]).as<int32_t>(PropKind::Int));
+        return id;
+    };
+    struct Count { int joined = 0, open = 0, wrong = 0; };
+    auto count = [&] {
+        std::map<Id, Object*> nodes;
+        std::vector<Object*> list;
+        for (auto* n = w.get_object(w.world_info(), "NavigationPointList"); n; n = w.get_object(n, "nextNavigationPoint")) {
+            list.push_back(n);
+            const auto id = id_of(apt::property(n, "NavGuid"));
+            if (id != Id{}) nodes[id] = n;
+        }
+        Count c;
+        for (auto* n : list) {
+            auto paths = apt::property(n, "PathList");
+            for (int i = 0; i < paths.array().num; ++i) {
+                auto end = apt::property(paths.element(i).object(), "End");
+                const auto id = id_of(end.field("Guid"));
+                if (id == Id{}) continue;
+                auto* to = end.field("Nav").object();
+                const auto known = nodes.find(id);
+                if (to) ++c.joined;
+                else if (known != nodes.end()) ++c.open;
+                if (to && (known == nodes.end() || known->second != to)) ++c.wrong;
+            }
+        }
+        return c;
+    };
+    auto node = [&](const char* path) {
+        for (auto* a : w.actors()) if (a && w.is_live(a) && a->path() == path) return a;
+        throw std::runtime_error(path);
+    };
+    auto leads_to = [&](Object* from, Object* to) {
+        auto paths = apt::property(from, "PathList");
+        for (int i = 0; i < paths.array().num; ++i)
+            if (apt::property(paths.element(i).object(), "End").field("Nav").object() == to) return true;
+        return false;
+    };
+    auto* west = node("Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.PathNode_245");
+    auto* east = node("Escape_Plaza_Spt.TheWorld.PersistentLevel.PathNode_243");
+    const auto start = count();
+    std::printf("    %d paths join two parts, %d open\n", start.joined, start.open);
+    CHECK(start.joined > 0);
+    CHECK_EQ(start.open, 0);
+    CHECK_EQ(start.wrong, 0);
+    CHECK(leads_to(west, east) && leads_to(east, west));
+
+    // A policeman on his way when the other half goes: his route ends, and
+    // the paths open again until it is back.
+    Object* op = nullptr;
+    for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+             w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+        if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
+    if (!op) throw std::runtime_error("first squad");
+    CHECK(w.kismet()->activate_input(op, 0));
+    game.ticks(30);
+    const auto squad = game.policemen();
+    CHECK(!squad.empty());
+    if (squad.empty()) return;
+    auto* bot = squad.front();
+    auto* ai = w.get_object(bot, "Controller");
+    auto& route = *reinterpret_cast<ScriptArray*>(ai->props + w.prop_of(ai, "RouteCache")->offset);
+    array_resize(route, 2, sizeof(Object*));
+    static_cast<Object**>(route.data)[0] = west;
+    static_cast<Object**>(route.data)[1] = east;
+    w.set_object(ai, "MoveTarget", east);
+    ObjectSet gone;
+    std::vector<Object*> actors;
+    for (auto* a : w.actors()) if (a && a->outer == east->outer) { gone.insert(a); actors.push_back(a); }
+    me_unlink_navigation(w, gone);
+    CHECK_EQ(apt::property(ai, "RouteCache").array().num, 0);
+    CHECK(!w.get_object(ai, "MoveTarget"));
+    CHECK(!leads_to(west, east));
+    CHECK_EQ(count().wrong, 0);
+    me_link_navigation(w, east->outer, actors);
+    CHECK(leads_to(west, east) && leads_to(east, west));
+    CHECK_EQ(count().joined, start.joined);
+    CHECK_EQ(count().open, 0);
+}
+
+// The end of the solar roofs, played by hand on the PC: the player passes the
+// lift hall by its side room, over two fences, while its three policemen run
+// back to the door he came in by. He repeats that way here, to the half second.
+TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    struct Step { int x, y, z, yaw; };
+    // From 1.5 s before the policemen appear, one step each half second.
+    static const Step way[] = {
+        {8549, 43303, 3325, 21178}, {8474, 43550, 3325, 18445}, {8440, 43700, 3325, 15345}, {8396, 43922, 3325, 13928},
+        {8395, 44191, 3325, 15062}, {8426, 44478, 3325, 15790}, {8431, 44778, 3325, 16911}, {8368, 45077, 3325, 22419},
+        {8128, 45259, 3325, 27978}, {7862, 45417, 3325, 23340}, {7777, 45582, 3416, 19112}, {7749, 45690, 3477, 20843},
+        {7678, 45877, 3325, 23049}, {7561, 46079, 3325, 19782}, {7506, 46345, 3325, 17868}, {7475, 46634, 3325, 16347},
+        {7507, 46931, 3325, 14300}, {7581, 47232, 3325, 13338}, {7681, 47537, 3335, 13000}, {7768, 47799, 3442, 13052},
+        {7817, 47945, 3447, 5264}, {7943, 48061, 3325, 122}, {8155, 48113, 3325, -13030}, {8303, 48245, 3325, -13684},
+        {8414, 48315, 3325, -13684}, {8455, 48460, 3325, 12565}, {8523, 48518, 3325, -296}, {8518, 48512, 3325, 0}};
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    auto walk = [&](float seconds) {
+        const float at = std::clamp((seconds + 1.5f) * 2.f, 0.f, float(std::size(way) - 1));
+        const auto &a = way[size_t(at)], &b = way[std::min(size_t(at) + 1, std::size(way) - 1)];
+        const float k = at - std::floor(at);
+        const int turn = int16_t(uint16_t(b.yaw - a.yaw));
+        auto* p = game.pawn();
+        const Vec3 to{a.x + k*(b.x - a.x), a.y + k*(b.y - a.y), a.z + k*(b.z - a.z)};
+        game.put(to, a.yaw + int(k*turn));
+        w.set_vec(p, "Velocity", {2.f*(b.x - a.x), 2.f*(b.y - a.y), 0.f});
+    };
+    std::vector<Object*> squad;
+    int tick = 0;
+    for (; tick < 90 && squad.empty(); ++tick) {
+        walk(std::min(-1.5f + tick/30.f, 0.f));
+        game.ticks(1);
+        for (auto* bot : game.policemen())
+            if (const auto at = w.get_vec(bot, "Location"); at.y > 48300.f && at.y < 48700.f) squad.push_back(bot);
+    }
+    std::printf("    %zu policemen after %d ticks\n", squad.size(), tick);
+    CHECK_EQ(squad.size(), 3u);
+    if (squad.size() != 3) return;
+    // Their places on the PC 7 and 8 s after they appear: 500 units/s, all three.
+    static const float seen[2][3] = {{46439.f, 46601.f, 47322.f}, {45939.f, 46101.f, 46822.f}};
+    float last[3] = {1e9f, 1e9f, 1e9f}, back = 0.f;
+    for (int i = 1; i <= 15*30; ++i) {
+        walk(i/30.f);
+        game.ticks(1);
+        const int second = i%30 ? 0 : i/30;
+        if (second) std::printf("    %2d s", second);
+        for (int n = 0; n < 3; ++n) {
+            const auto at = w.get_vec(squad[n], "Location"), v = w.get_vec(squad[n], "Velocity");
+            const float speed = std::hypot(v.x, v.y);
+            if (i >= 7*30 && i <= 9*30) {
+                back = std::max(back, at.y - last[n]);
+                last[n] = std::min(last[n], at.y);
+            }
+            if (!second) continue;
+            // They turn, then a clip starts them: 0 to 41 units/s on the PC.
+            if (second == 1) CHECK(speed < 60.f);
+            std::printf(" | %6.0f %6.0f v%3.0f m%d", double(at.x), double(at.y), double(speed),
+                        int(w.get_byte(squad[n], "MovementState")));
+            if (second == 7 || second == 8) {
+                CHECK_NEAR(at.y, seen[second - 7][n], 400.f);
+                CHECK_NEAR(speed, 500.f, 1.f);
+            }
+            // On the PC they wait at 45,265 to 45,680, near the door.
+            if (second == 15) CHECK(at.y < 46000.f);
+        }
+        if (second) std::printf("\n");
+    }
+    CHECK(back < 1.f);  // nobody turns back on his way
+    check_no_script_gap(w);
+}
+
+// The player runs straight at the lift. A burst starts wide of him and closes in
+// on him: on the PC (five recordings, 30 Hz) the first bullet hurts 123 to 148
+// ticks after the policemen appear, the second one 3 to 6 ticks later, 17 points
+// each, and he is dead after 228 to 273. A blow takes 25.
+TEST(me_flight_lift_policemen_shoot_the_player_down) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    game.put({8442, 43690, 3350}, 16384);  // past the door he barges
+    game.ticks(30);
+    auto health = [&] { return apt::property(game.pawn(), "Health").as<int32_t>(PropKind::Int); };
+    bool seen = false;
+    for (int i = 0; i < 120 && !seen; ++i) {
+        game.ticks(1, 0, true);
+        for (auto* bot : game.policemen())
+            if (const auto at = w.get_vec(bot, "Location"); at.y > 48300.f && at.y < 48700.f) seen = true;
+    }
+    const auto start = w.get_vec(game.pawn(), "Location");
+    std::printf("    seen %d, player at %.0f %.0f %.0f\n", int(seen), double(start.x), double(start.y), double(start.z));
+    CHECK(seen);
+    std::vector<int> bullets;
+    int before = health(), dead = 0;
+    for (int i = 1; i <= 300 && !dead; ++i) {
+        game.ticks(1, 0, true);
+        const int now = health(), lost = before - now;
+        if (lost > 0) {
+            std::printf("    +%d: %d points, player at %.0f\n", i, lost, double(w.get_vec(game.pawn(), "Location").y));
+            if (lost % 25) bullets.push_back(i);
+        }
+        if (now <= 0) dead = i;
+        before = now;
+    }
+    CHECK(bullets.size() >= 3);
+    if (bullets.size() < 3) return;
+    CHECK(bullets[0] >= 98 && bullets[0] <= 173);  // the PC, 25 ticks wider on each side
+    CHECK(bullets[1] - bullets[0] <= 6);
+    CHECK(dead >= 160 && dead <= 298);
+    check_no_script_gap(w);
+}
+
+// PC 00C10830: a spawned pawn knows its volume before anything else happens to
+// it. Possess reads there whether the policeman has to keep moving.
+TEST(me_flight_lift_spawned_policeman_knows_his_volume_at_once) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    game.put({8442, 43690, 3350}, 16384);
+    game.ticks(30);
+    Object* bot = nullptr;
+    for (int i = 0; i < 120 && !bot; ++i) {
+        game.ticks(1, 0, true);
+        for (auto* one : game.policemen())
+            if (const auto at = w.get_vec(one, "Location"); at.y > 48300.f && at.y < 48700.f) bot = one;
+    }
+    CHECK(bot != nullptr);
+    if (!bot) return;
+    game.ticks(2);
+    auto* volume = w.get_object(bot, "PhysicsVolume");
+    CHECK(volume != nullptr);
+    std::string why;
+    auto* fresh = w.spawn(bot->cls, nullptr, Name{}, w.get_vec(bot, "Location"), Rot3{}, nullptr, &why);
+    if (!fresh) throw std::runtime_error("no pawn: " + why);
+    CHECK(w.get_object(fresh, "PhysicsVolume") == volume);
+    std::printf("    %s\n", volume ? volume->path().c_str() : "-");
+}
+
+// A policeman does not leave at full speed: a clip carries him for its first
+// second (move 43) and brings him to a stop (move 41). Ticks and places of the
+// first two policemen of the Plaza on the PC, seed 1, 30 Hz.
+TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    Object* op = nullptr;
+    for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+             w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+        if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
+    if (!op) throw std::runtime_error("first squad");
+    CHECK(w.kismet()->activate_input(op, 0));
+    struct Change { int tick, move; Vec3 at; };
+    std::vector<Object*> squad;
+    std::vector<std::vector<Change>> seen;
+    for (int tick = 0; tick < 220; ++tick) {
+        game.ticks(1);
+        for (auto* bot : game.policemen())
+            if (std::find(squad.begin(), squad.end(), bot) == squad.end()) { squad.push_back(bot); seen.emplace_back(); }
+        for (size_t n = 0; n < squad.size(); ++n) {
+            const int move = w.get_byte(squad[n], "MovementState");
+            if (seen[n].empty() || seen[n].back().move != move)
+                seen[n].push_back({tick, move, w.get_vec(squad[n], "Location")});
+        }
+    }
+    for (size_t n = 0; n < seen.size(); ++n) {
+        std::printf("    %zu:", n);
+        for (const auto& c : seen[n]) std::printf(" %d m%d (%.2f %.2f)", c.tick, c.move, double(c.at.x), double(c.at.y));
+        std::printf("\n");
+    }
+    struct Seen { size_t bot, change; int tick, move; float x, y, near; int late; float side = 0; };
+    static const Seen pc[] = {
+        {0, 1, 12, 43, 4884.82f, 63343.12f, .1f, 0}, {0, 2, 43, 1, 5018.56f, 63348.56f, .1f, 0},
+        {1, 1, 40, 43, 4475.00f, 63451.00f, .1f, 0}, {1, 2, 71, 1, 4575.59f, 63539.30f, .1f, 0},
+        {2, 1, 68, 43, 4872.00f, 63588.00f, .1f, 0}, {2, 2, 99, 1, 5005.71f, 63581.98f, .1f, 0},
+        // The stop begins when the clip can end on the goal. Nobody draws him
+        // here nor in the recording: he stands one tick, then the clip carries
+        // him towards the player, who is 150 units further left on the PC.
+        {0, 3, 95, 41, 5884.97f, 63359.55f, 1.f, 0}, {0, 4, 126, 1, 6009.82f, 63361.69f, 1.f, 0, 6.f},
+        // The second one stops late: on the PC he runs 50 units further from
+        // the third, here he meets him on the stairs and slows down.
+        {1, 4, 186, 1, 6004.10f, 63559.41f, 20.f, 14}};
+    for (const auto& c : pc) {
+        const bool there = c.bot < seen.size() && c.change < seen[c.bot].size();
+        CHECK(there);
+        if (!there) continue;
+        const auto& got = seen[c.bot][c.change];
+        CHECK_EQ(got.move, c.move);
+        CHECK(std::abs(got.tick - c.tick) <= c.late);
+        CHECK_NEAR(got.at.x, c.x, c.near);
+        CHECK_NEAR(got.at.y, c.y, c.near + c.side);
+    }
+    // The third one must stop at the top of the stairs. The clip would end
+    // over the drop, so he freezes where he is (TdMove_BotStop.WillFallDown).
+    if (squad.size() > 2) {
+        CHECK_EQ(seen[2].size(), 3u);
+        const auto at = w.get_vec(squad[2], "Location");
+        CHECK_NEAR(at.x, 5735.07f, .1f);
+        CHECK_NEAR(at.y, 63527.63f, .1f);
+        CHECK_EQ(int(w.get_byte(squad[2], "MovementState")), 1);
+    }
+    check_no_script_gap(w);
+}
+
+// A clip that comes back plays from its start, and a stride cycle from the
+// phase the move gives (TdAnimNodeSequence.OnBecomeRelevant). Read on the
+// first squad of the Plaza, who start, run, stop and turn.
+TEST(me_flight_policemen_clips_restart_when_they_come_back) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    Object* op = nullptr;
+    for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+             w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+        if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
+    if (!op) throw std::runtime_error("first squad");
+    CHECK(w.kismet()->activate_input(op, 0));
+    std::map<Object*, bool> before;
+    int plain = 0, stride = 0, late = 0, out_of_phase = 0;
+    for (int tick = 0; tick < 220; ++tick) {
+        game.ticks(1);
+        for (auto* bot : game.policemen()) {
+            auto* tree = animtree_runtime(w, w.get_object(bot, "Mesh"));
+            if (!tree) continue;
+            for (auto* node : animtree_nodes(*tree)) {
+                if (!node || !node->props || !apt::is_a(node, "TdAnimNodeSequence")) continue;
+                const bool now = w.get_bool(node, "bRelevant");
+                const auto old = before.find(node);
+                const bool back = now && old != before.end() && !old->second;
+                before[node] = now;
+                auto* clip = w.get_object(node, "AnimSeq");
+                if (!back || !clip || !w.get_bool(node, "bResetOnBecomeRelevant")) continue;
+                const float length = w.get_float(clip, "SequenceLength"), rate = w.get_float(node, "Rate");
+                const float at = w.get_float(node, "CurrentTime");
+                if (!w.get_bool(node, "bSynchronize") || w.get_name(node, "SynchGroupName") == Name{}) {
+                    if (rate <= 0.f) continue;
+                    ++plain;
+                    // At most the tick in which it came back has been played.
+                    late += at > w.get_float(node, "NormalizedStartPosition") * length + 2.f / 30.f * std::max(rate, 1.f) + .001f;
+                } else if (const float phase = w.get_float(bot, "OverrideSynchPosOffset"); phase != -1.f) {
+                    ++stride;
+                    const float gap = std::remainder(at - phase * length, length);
+                    out_of_phase += std::fabs(gap) > 2.f / 30.f * std::max(rate, 1.f) + .001f;
+                }
+            }
+        }
+    }
+    std::printf("    %d clips and %d strides came back: %d not from the start, %d out of phase\n", plain, stride, late, out_of_phase);
+    CHECK(plain > 10);
+    CHECK(stride > 2);
+    CHECK_EQ(late, 0);
+    CHECK_EQ(out_of_phase, 0);
+    check_no_script_gap(w);
+}
 
 // What a level collides with does not depend on the zone it is cooked for.
 TEST(me_flight_collision_is_the_same_in_every_zone) {

@@ -2988,6 +2988,11 @@ void actor_refresh_destination_zone(World& world, Object* actor) {
     }
 }
 
+// AActor::PreBeginPlay (00C10830) calls SetZone (00C13C20) after its event.
+void actor_spawn_zone(World& world, Object* actor) {
+    if (class_contains(actor, Pawn) && resolves_pawn_zone(world, actor)) actor_refresh_destination_zone(world, actor);
+}
+
 std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, float radius,
                                         const Vec3* loc, bool ignore_hidden) {
     std::vector<Object*> out;

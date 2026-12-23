@@ -852,8 +852,25 @@ bool object_array_remove(Object* owner, const char* name, Object* value);
 void Kismet::list_streamed_root(Object* root) {
     if (lk_.profile() != GameProfile::MirrorsEdge) return;
     Object* game = game_sequence(world_.world_info());
-    if (game && root != game && root->outer && root->outer->cls == game->outer->cls)
-        object_array_add_unique(game, "SequenceObjects", root);
+    if (!game || root == game || !root->outer || root->outer->cls != game->outer->cls) return;
+    root_arrival_.try_emplace(root, frame_);
+    object_array_add_unique(game, "SequenceObjects", root);
+}
+
+bool Kismet::new_root(Object* root) const {
+    const auto it = root_arrival_.find(root);
+    return it != root_arrival_.end() && it->second == frame_;
+}
+
+void Kismet::leave_new_levels_out(bool out) {
+    if (out == new_levels_out_) return;
+    new_levels_out_ = out;
+    Object* game = game_sequence(world_.world_info());
+    for (Object* root : roots_) {
+        if (!new_root(root)) continue;
+        if (out) object_array_remove(game, "SequenceObjects", root);
+        else list_streamed_root(root);
+    }
 }
 
 void Kismet::forget_spent_touches(const std::vector<std::string>& packages) {
@@ -871,7 +888,7 @@ std::vector<Object*> Kismet::find_seq_objects_by_class(Object* seq, Class* cls,
     if (seq == game_sequence(world_.world_info())) {
         for (Object* root : roots_) {
             if (!root->outer || root->outer == seq->outer ||
-                root->outer->cls != seq->outer->cls) continue;
+                root->outer->cls != seq->outer->cls || (new_levels_out_ && new_root(root))) continue;
             if (const Streaming* streaming = streaming_instance(); root->package && streaming) {
                 const auto& package = root->package->name();
                 if (streaming->has_level(package) && !streaming->level_visible(package)) continue;
@@ -3934,6 +3951,10 @@ void Kismet::actor_factory_activated(Object* op, int input_index) {
         world_.set_bool(op, "bIsSpawning", true);
         world_.set_float(op, "RemainingDelay", 0.f);
         set_int_field(world_, op, "SpawnedCount", 0);
+        // A level that a respawn could not load again keeps its factory. The
+        // bot it was setting up is gone with KillBots.
+        if (int_field(world_, op, "DeferState") && !world_.is_live(object_ref(world_, op, "DeferPawn")))
+            td_defer_forget(op);
         return;
     }
     if (input_index == 1) kset_bool(op, KbEnabled, true);
@@ -3969,6 +3990,15 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         }
         return true;
     }
+    // 0125b6ee: the setup of the last bot comes before the delay of the next,
+    // which stands still meanwhile.
+    if (int_field(world_, op, "DeferState")) {
+        if (!td_defer_step(op, factory)) return false;
+        auto* pawn = object_ref(world_, op, "DeferPawn");
+        const int32_t index = int_field(world_, op, "DeferIndex");
+        td_defer_forget(op);
+        return actor_factory_publish(op, factory, pawn, index, false, produced_output);
+    }
     float remaining = world_.get_float(op, "RemainingDelay");
     if (remaining > 0.f) {
         world_.set_float(op, "RemainingDelay", remaining - dt);
@@ -3997,7 +4027,6 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     }
     Object* spawned = nullptr;
     bool recycled = false;
-    bool fired_fallback = false;
     int32_t idx = int_field(world_, op, "LastSpawnIdx");
     for (size_t count = 0; count < points.size() && !spawned; ++count) {
         if (++idx >= int32_t(points.size())) idx = 0;
@@ -4014,41 +4043,54 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
             continue;
         }
         world_.set_bool(spawned, "bKillDuringLevelTransition", true);
-        trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " SpawnedByKismet " +
-              spawned->path());
-        world_.event(spawned, "SpawnedByKismet");
-        const int32_t spawn_number = int_field(world_, op, "SpawnedCount") + 1;
-        set_int_field(world_, op, "SpawnedCount", spawn_number);
-        auto write_spawned = [&](const std::string& desc) {
-            bool wrote = false;
-            for (Object* v : named_variables(op, desc.c_str())) {
-                Object* target = v;
-                if (!kprop(v, KObjValue)) target = resolve_named(v);
-                if (target) kset_object(target, KObjValue, spawned);
-                wrote = true;
-                trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " " + desc + " -> " +
-                      (target ? target->path() : std::string("unresolved ") + v->path()));
-            }
-            return wrote;
-        };
-        const std::string numbered = "Spawned " + std::to_string(spawn_number);
-        if (!write_spawned(numbered)) write_spawned("Spawned");
-        bool fired = activate_named_output_link(op, numbered);
-        if (!fired) fired = activate_named_output_link(op, "Spawned");
-        if (!fired) {
-            fired = fire_output(op, 0);
-            fired_fallback = fired;
+        if (int_field(world_, op, "DeferState")) {
+            set_int_field(world_, op, "DeferIndex", idx);
+            world_.set_float(op, "RemainingDelay", world_.get_float(op, "SpawnDelay"));
+            return false;
         }
-        if (fired && produced_output) *produced_output = true;
-        set_int_field(world_, op, "LastSpawnIdx", idx);
+        world_.set_float(op, "RemainingDelay", world_.get_float(op, "SpawnDelay"));
+        return actor_factory_publish(op, factory, spawned, idx, recycled, produced_output);
     }
     world_.set_float(op, "RemainingDelay", world_.get_float(op, "SpawnDelay"));
+    return int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
+}
+
+// The new actor joins the script: its count, its variable, the output links.
+bool Kismet::actor_factory_publish(Object* op, Object* factory, Object* spawned, int32_t index, bool recycled,
+                                   bool* produced_output) {
+    trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " SpawnedByKismet " + spawned->path());
+    world_.event(spawned, "SpawnedByKismet");
+    const int32_t spawn_number = int_field(world_, op, "SpawnedCount") + 1;
+    set_int_field(world_, op, "SpawnedCount", spawn_number);
+    auto write_spawned = [&](const std::string& desc) {
+        bool wrote = false;
+        for (Object* v : named_variables(op, desc.c_str())) {
+            Object* target = v;
+            if (!kprop(v, KObjValue)) target = resolve_named(v);
+            if (target) kset_object(target, KObjValue, spawned);
+            wrote = true;
+            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " " + desc + " -> " +
+                  (target ? target->path() : std::string("unresolved ") + v->path()));
+        }
+        return wrote;
+    };
+    const std::string numbered = "Spawned " + std::to_string(spawn_number);
+    if (!write_spawned(numbered)) write_spawned("Spawned");
+    bool fired = activate_named_output_link(op, numbered);
+    if (!fired) fired = activate_named_output_link(op, "Spawned");
+    bool fired_fallback = false;
+    if (!fired) {
+        fired = fire_output(op, 0);
+        fired_fallback = fired;
+    }
+    if (fired && produced_output) *produced_output = true;
+    set_int_field(world_, op, "LastSpawnIdx", index);
     const bool done = int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
     if (done && !fired_fallback && activate_named_output_link(op, "Finished") && produced_output)
         *produced_output = true;
     // 01258fb0 publishes the base factory pins before AddGunner. The crew
     // order is the connector order, which can differ from bot spawn order.
-    if (spawned && op->cls->path() == "TdGame.SeqAct_TdHelicopterFactory") {
+    if (op->cls->path() == "TdGame.SeqAct_TdHelicopterFactory") {
         for (auto* crew : linked_object_values(op, "Crew"))
             if (has_class(crew, world_.pawn_class()) && world_.is_live(crew))
                 world_.call_with_object(spawned, names().make("AddGunner"), crew, "Helicopter.AddGunner");
@@ -4060,7 +4102,7 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
             note_reference(op, spawned);
         }
     }
-    if (spawned && factory->cls && factory->cls->path() == "TdGame.TdActorFactoryAI")
+    if (factory->cls && factory->cls->path() == "TdGame.TdActorFactoryAI")
         td_spawn_published(op, spawned, recycled);
     return done;
 }
@@ -4175,6 +4217,99 @@ void Kismet::td_spawn_published(Object* op, Object* pawn, bool recycled) {
     }
 }
 
+// 012544a0, 012546d0. SetupTemplate runs one phase of its switch per call and
+// returns a positive number once the last one is done.
+bool Kismet::td_setup_phase(Object* op, Object* actor, Object* tmpl, bool give_inventory) {
+    int32_t left = 0;
+    const bool called = world_.event_parms(actor, "SetupTemplate", [&](Function* fn, uint8_t* parms) {
+        for (Property* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+            const std::string key = names().str(p->name);
+            if (key == "TheTemplate" && p->pk == PropKind::Object)
+                std::memcpy(parms + p->offset, &tmpl, sizeof tmpl);
+            else if (key == "bGiveDefaultInventory" && p->pk == PropKind::Bool)
+                bool_set(p, parms + p->offset, give_inventory);
+        }
+    }, [&](Function* fn, const uint8_t* parms) {
+        if (fn->return_prop && fn->return_prop->pk == PropKind::Int)
+            std::memcpy(&left, parms + fn->return_prop->offset, sizeof left);
+    });
+    if (!called) stop(op, "SetupTemplate failed on " + actor->cls->path());
+    return !called || left > 0;
+}
+
+void Kismet::td_set_ammo_drop(Object* op, Object* pawn) {
+    world_.event_parms(pawn, "SetMainWeaponAmmoDrop", [&](Function* fn, uint8_t* parms) {
+        for (auto* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
+                p->pk != PropKind::Int) continue;
+            const auto key = "MainWeaponAmmo" + names().str(p->name);
+            const int32_t value = int_field(world_, op, key.c_str());
+            std::memcpy(parms + p->offset, &value, sizeof value);
+        }
+    });
+}
+
+// 012587ce. The new bot is out of the game until its setup is over: hidden,
+// in stasis, without world collision. World::tick leaves it alone.
+void Kismet::td_defer_setup(Object* op, Object* pawn, Object* tmpl) {
+    world_.set_bool(pawn, "bCollideWorld", false);
+    world_.set_bool(pawn, "bHidden", true);
+    world_.set_bool(pawn, "bStasis", true);
+    world_.set_bool(pawn, "bInitializing", true);
+    set_int_field(world_, op, "DeferState", 1);
+    world_.set_object(op, "DeferPawn", pawn);
+    world_.set_object(op, "DeferTemplate", tmpl);
+}
+
+void Kismet::td_defer_forget(Object* op) {
+    set_int_field(world_, op, "DeferState", 0);
+    set_int_field(world_, op, "DeferIndex", 0);
+    world_.set_object(op, "DeferPawn", nullptr);
+    world_.set_object(op, "DeferTemplate", nullptr);
+}
+
+// 012588f0, one step per tick. True once the bot is ready.
+bool Kismet::td_defer_step(Object* op, Object* factory) {
+    auto* pawn = object_ref(world_, op, "DeferPawn");
+    if (!world_.is_live(pawn)) return false;
+    auto* ctrl = world_.get_object(pawn, "myController");
+    auto* tmpl = object_ref(world_, op, "DeferTemplate");
+    const int32_t state = int_field(world_, op, "DeferState");
+    set_int_field(world_, op, "DeferState", state + 1);
+    switch (state) {
+    case 1:
+        if (!td_setup_phase(op, pawn, tmpl, world_.get_bool(factory, "bGiveDefaultInventory")))
+            set_int_field(world_, op, "DeferState", state);
+        return false;
+    case 2:  // 01232830
+        world_.set_float(pawn, "SpeedMaxBaseVelocity", world_.get_float(pawn, "AnimationWalkSpeed"));
+        world_.set_float(pawn, "GroundSpeed", world_.get_float(pawn, "AnimationRunSpeed"));
+        world_.set_float(pawn, "SpeedMinBaseVelocity", 1.f);
+        world_.event(pawn, "UpdateAnimationBaseSpeed");
+        return false;
+    case 3:
+        if (!td_setup_phase(op, ctrl, tmpl, false)) set_int_field(world_, op, "DeferState", state);
+        return false;
+    case 4:
+        td_set_ammo_drop(op, pawn);
+        return false;
+    case 5:
+        // The training controller uses its own explicit player/focus setup.
+        if (!ctrl->is_a(lk_.find_class("TdGame.TdAI_Tutorial")))
+            if (auto* team = td_factory_team(op))
+                world_.call_with_object(team, names().make("AddMember"), ctrl, "AddMember");
+        if (!world_.event(ctrl, "Initialize")) stop(op, "TdAIController.Initialize failed");
+        world_.set_bool(pawn, "SpawnedFromKismet", true);
+        world_.set_bool(pawn, "bCollideWorld", true);
+        world_.set_bool(pawn, "bHidden", false);
+        world_.set_bool(pawn, "bInitializing", false);
+        world_.set_bool(pawn, "bStasis", false);
+        return true;
+    }
+    return false;
+}
+
 Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
                                      bool& recycled) {
     perf::FrameTimer timer(&perf::FrameTimers::factory);
@@ -4225,6 +4360,13 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             if (Streaming* streaming = streaming_instance(); streaming && dot != std::string::npos)
                 streaming->load_asset_package(path.substr(0, dot));
             return lk_.find_class(path);
+        };
+        auto placed = [&](Object* actor) {
+            const auto points = object_array(world_, op, "SpawnPoints");
+            if (!points.empty() && points.front())
+                world_.set_object(actor, "SteamingLevel", points.front()->outer);
+            for (const std::string& line : spawned_report(frame_)) trace(line);
+            return actor;
         };
         Object* tmpl = nullptr;
         Object* pawn = nullptr;
@@ -4327,47 +4469,16 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                          "controller template setup is skipped");
             } else if (!recycled) {
                 td_spawn_flag(world_, pawn, "SetChaseAI", world_.get_bool(op, "bChaseAI"));
+                if (ctrl && op->is_a(lk_.find_class("TdGame.SeqAct_TdActorFactory"))) {
+                    td_defer_setup(op, pawn, tmpl);
+                    return placed(pawn);
+                }
+                // Another action has no deferred setup of its own. Run the
+                // phases back to back.
                 const bool give_inventory = world_.get_bool(factory, "bGiveDefaultInventory");
-                // SetupTemplate advances exactly one switch phase per call
-                // (mesh, content callback, weapons, combat senses, animation
-                // nodes). Retail re-invokes it from streaming completion
-                // callbacks as content arrives; this runtime loads
-                // synchronously, so the phases are run back to back until the
-                // count stops advancing.
-                auto setup_phases = [&](Object* obj, const char* fail_msg, bool with_inventory) {
-                    const auto fill = [&](Function* fn, uint8_t* parms) {
-                        for (Property* p : fn->own_props) {
-                            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
-                            const std::string pn = names().str(p->name);
-                            if (pn == "TheTemplate" && p->pk == PropKind::Object)
-                                std::memcpy(parms + p->offset, &tmpl, sizeof tmpl);
-                            else if (with_inventory && pn == "bGiveDefaultInventory" &&
-                                     p->pk == PropKind::Bool)
-                                bool_set(p, parms + p->offset, give_inventory);
-                        }
-                    };
-                    if (!world_.event_parms(obj, "SetupTemplate", fill)) {
-                        stop(op, fail_msg);
-                        return;
-                    }
-                    for (int iter = 0; iter < 8; ++iter) {
-                        const int32_t before = int_field(world_, obj, "SetupTemplateCount");
-                        if (!world_.event_parms(obj, "SetupTemplate", fill) ||
-                            int_field(world_, obj, "SetupTemplateCount") <= before)
-                            break;
-                    }
-                };
-                setup_phases(pawn, "TdBotPawn.SetupTemplate failed", true);
-                if (ctrl) setup_phases(ctrl, "TdAIController.SetupTemplate failed", false);
-                world_.event_parms(pawn, "SetMainWeaponAmmoDrop", [&](Function* fn, uint8_t* parms) {
-                    for (auto* p : fn->own_props) {
-                        if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
-                            p->pk != PropKind::Int) continue;
-                        const auto key = "MainWeaponAmmo" + names().str(p->name);
-                        const int32_t value = int_field(world_, op, key.c_str());
-                        std::memcpy(parms + p->offset, &value, sizeof value);
-                    }
-                });
+                for (auto* actor : {pawn, ctrl})
+                    for (int i = 0; actor && i < 8 && !td_setup_phase(op, actor, tmpl, give_inventory); ++i) {}
+                td_set_ammo_drop(op, pawn);
             }
 
             if (ctrl) {
@@ -4395,11 +4506,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 world_.call_with_object(pawn, names().make("Initialize"), ctrl, "Helicopter.Initialize");
         }
 
-        const auto points = object_array(world_, op, "SpawnPoints");
-        if (!points.empty() && points.front())
-            world_.set_object(pawn, "SteamingLevel", points.front()->outer);
-        for (const std::string& line : spawned_report(frame_)) trace(line);
-        return pawn;
+        return placed(pawn);
     }
 
     // AliceActorFactoryArchetypeAI.CreateActor (retail 0x82ACA180): spawn the
@@ -6644,6 +6751,7 @@ void Kismet::remove_level(const ObjectSet& removed) {
     if (Object* game = game_sequence(world_.world_info()); game && !removed.count(game))
         for (Object* root : roots_)
             if (removed.count(root)) object_array_remove(game, "SequenceObjects", root);
+    for (auto* o : removed) root_arrival_.erase(o);
     prune(sequences_); prune(roots_); prune(events_);
     for (auto it = objects_of_.begin(); it != objects_of_.end(); ) {
         if (removed.count(it->first)) it = objects_of_.erase(it);

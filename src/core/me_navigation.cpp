@@ -3,11 +3,13 @@
 #include "me_path_fields.h"
 
 #include "actor_collision.h"
+#include "departures.h"
 #include "linker.h"
 #include "movement.h"
 #include "me_trace.h"
 #include "natives_engine.h"
 #include "particle_source.h"
+#include "me_world.h"
 #include "world.h"
 
 #include <algorithm>
@@ -15,9 +17,12 @@
 #include <cmath>
 #include <cstring>
 #include <cstdint>
+#include <unordered_map>
 
 namespace amr {
 namespace {
+void enter_octree(World& w, NavOctree& tree);
+
 // A package can omit an intra-level next reference where a streamed chain
 // was stripped (Edge_p). The v536 ULevel footer preserves the first and last
 // nodes even then. Its last array contains the cross-level actor references.
@@ -43,6 +48,102 @@ Object* level_list_start(Object* level, const std::vector<Object*>& starts,
         }
     }
     return nullptr;
+}
+
+// A path between two streamed parts of a level is cooked with an empty end
+// and the identifier of the node it leads to. PC 00B844B0 fills these ends
+// when a part arrives; 00EB5DC0 collects them, only on the marked nodes.
+using Guid = std::array<uint32_t, 4>;
+struct GuidHash {
+    size_t operator()(const Guid& id) const { return id[0] ^ id[1] * 31u ^ id[2] * 131u ^ id[3] * 1031u; }
+};
+
+struct CrossingFields {
+    explicit CrossingFields(Object* o)
+        : type(o ? o->cls : nullptr), crosses(type, "bHasCrossLevelPaths"), next(type, "nextNavigationPoint"),
+          links(apt::find_property(type, "PathList")), id(apt::find_property(type, "NavGuid")) {}
+
+    Class* type;
+    path::Field crosses, next;
+    const Property *links, *id;
+};
+
+template<class Visit>
+void each_node(World& w, Visit visit) {
+    path::Rows<CrossingFields> rows(false);
+    for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;) {
+        const auto& row = rows(node);
+        visit(node, row);
+        node = row.next.link(w, node);
+    }
+}
+
+// Visit the end of every path of the marked nodes that has an identifier.
+template<class Visit>
+void each_crossing(World& w, Visit visit) {
+    each_node(w, [&](Object* node, const CrossingFields& row) {
+        if (!row.links || !node->props || !row.crosses.flag(w, node)) return;
+        const apt::Value list{row.links, node->props + row.links->offset};
+        for (int i = 0, n = list.array().num; i < n; ++i) {
+            auto* spec = list.element(i).object();
+            if (!spec || !spec->props) continue;
+            const auto* end = apt::find_property(spec->cls, "End");
+            const auto* type = end ? prop_struct_type(end) : nullptr;
+            const auto* nav = apt::find_property(type, "Nav");
+            const auto* key = apt::find_property(type, "Guid");
+            if (!nav || !key) continue;
+            Guid id;
+            std::memcpy(id.data(), spec->props + end->offset + key->offset, sizeof id);
+            if (id != Guid{}) visit(spec, spec->props + end->offset + nav->offset, id);
+        }
+    });
+}
+
+void link_crossings(World& w) {
+    std::unordered_map<Guid, std::vector<std::pair<Object*, uint8_t*>>, GuidHash> open;
+    each_crossing(w, [&](Object* spec, uint8_t* nav, const Guid& id) {
+        Object* target;
+        std::memcpy(&target, nav, sizeof target);
+        if (!target) open[id].push_back({spec, nav});
+    });
+    if (open.empty()) return;
+    each_node(w, [&](Object* node, const CrossingFields& row) {
+        if (!row.id || !node->props) return;
+        Guid id;
+        std::memcpy(id.data(), node->props + row.id->offset, sizeof id);
+        const auto found = open.find(id);
+        if (found == open.end()) return;
+        for (auto& [spec, nav] : found->second) {
+            std::memcpy(nav, &node, sizeof node);
+            note_reference(spec, node);
+        }
+        open.erase(found);
+    });
+}
+
+// 00FA4E70. A controller drops its anchor and its whole route when one of
+// their nodes leaves, and its script goes on as if the move had ended.
+void forget_nodes(World& w, Object* bot, const ObjectSet& removed) {
+    auto gone = [&](Object* o) { return o && removed.count(o); };
+    auto* pawn = w.get_object(bot, "Pawn");
+    if (pawn && w.is_live(pawn)) {
+        if (gone(w.get_object(pawn, "Anchor"))) me_set_bot_anchor(w, pawn, nullptr);
+        if (gone(w.get_object(pawn, "LastAnchor"))) w.set_object(pawn, "LastAnchor", nullptr);
+    }
+    bool stop = false;
+    if (const auto* p = apt::find_property(bot->cls, "RouteCache"); p && bot->props) {
+        auto& route = *reinterpret_cast<ScriptArray*>(bot->props + p->offset);
+        for (int i = 0; i < route.num && !stop; ++i) stop = gone(static_cast<Object**>(route.data)[i]);
+        if (stop) array_resize(route, 0, sizeof(Object*));
+    }
+    if (gone(w.get_object(bot, "MoveTarget"))) {
+        w.set_object(bot, "MoveTarget", nullptr);
+        stop = true;
+    }
+    for (const char* field : {"CurrentPath", "NextRoutePath"})
+        if (auto* spec = w.get_object(bot, field); gone(spec) || (spec && gone(w.get_object(spec, "Start"))))
+            w.set_object(bot, field, nullptr);
+    if (stop) const_cast<Vm&>(w.vm()).state_of(bot).clear_latent();
 }
 }  // namespace
 
@@ -83,11 +184,24 @@ void me_link_navigation(World& w, Object* level, const std::vector<Object*>& act
     if (tail) {
         w.set_object(tail, "nextNavigationPoint", old);
         w.set_object(w.world_info(), "NavigationPointList", starts.front());
+        link_crossings(w);
+        if (auto* state = w.vm().me_state) enter_octree(w, state->navigation);
     }
 }
 
 void me_unlink_navigation(World& w, const ObjectSet& removed) {
     if (!w.world_info() || removed.empty()) return;
+    if (auto* state = w.vm().me_state) state->navigation.remove(removed);
+    const auto* controller = w.linker().find_class("Engine.Controller");
+    for (auto* a : w.actors())
+        if (a && !removed.count(a) && controller && a->is_a(controller) && w.is_live(a)) forget_nodes(w, a, removed);
+    each_crossing(w, [&](Object*, uint8_t* nav, const Guid&) {
+        Object* target;
+        std::memcpy(&target, nav, sizeof target);
+        if (!target || !removed.count(target)) return;
+        target = nullptr;
+        std::memcpy(nav, &target, sizeof target);
+    });
     // 00B82D20. Unlink before VM reference cleanup would cut the chain
     // shared by the remaining levels. A batch can span several levels.
     auto* owner = w.world_info();
@@ -126,7 +240,156 @@ void me_set_bot_anchor(World& w, Object* pawn, Object* node) {
 }
 
 namespace {
-bool clear_to_node(Object* pawn, Vec3 from, Vec3 to, float from_height, float to_height) {
+float dot(Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
+Vec3 minus(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 along(Vec3 from, Vec3 dir, float t) { return {from.x + dir.x*t, from.y + dir.y*t, from.z + dir.z*t}; }
+
+// ANavigationPoint::IsUsableAnchorFor and its overrides: never a checkpoint,
+// a cover link, a teleporter or a crowd node, a move node only if skippable.
+bool never_anchor(Object* o) {
+    for (const char* cls : {"TdCheckpoint", "TdPlaceableCheckpoint", "CoverLink", "Teleporter", "TdCrowdPathNode"})
+        if (apt::is_a(o, cls)) return true;
+    return false;
+}
+
+struct AnchorFields : path::Nearby {
+    explicit AnchorFields(Object* o) : Nearby(o), never(o && never_anchor(o)), move(o && apt::is_a(o, "TdMoveNode")) {}
+    bool never, move;
+    path::Field skippable{type, "bIsSkippable"};
+    path::Field flying{type, "bFlyingPreferred"};
+    path::Field source_only{type, "bSourceOnly"};
+    path::Field make_source{type, "bMakeSourceOnly"};
+    path::Field special{type, "bSpecialMove"};
+    const Property* links = apt::find_property(type, "PathList");
+
+    apt::Value paths(Object* node) const {
+        if (!type) return apt::property(node, "PathList");
+        return {links, links && node->props ? node->props + links->offset : nullptr};
+    }
+};
+
+struct Near {
+    Object* node;
+    const AnchorFields* row;
+    Vec3 at;
+    float distance_sq;
+};
+
+// The line of a path and the slab around it.
+struct PathLine {
+    Vec3 dir;
+    float length, height;
+    NavOctree::Box box;
+
+    // 00FA1520. A path enters only if its two ends do not touch.
+    static bool make(World& w, Object* from, Object* to, Object* spec, const path::SpecFields& edge, PathLine& out) {
+        const Vec3 p = w.get_vec(from, "Location"), q = w.get_vec(to, "Location"), way = minus(q, p);
+        const Vec3 a = actor_shape(w, from).half_extent, b = actor_shape(w, to).half_extent;
+        out.length = std::sqrt(dot(way, way));
+        if (!(out.length > a.x + b.x)) return false;
+        const float radius = float(edge.radius.number(w, spec));
+        out.dir = {way.x / out.length, way.y / out.length, way.z / out.length};
+        out.height = 2.f * edge.height.number(w, spec);
+        const float x = std::fabs(out.dir.y * radius), y = std::fabs(out.dir.x * radius);
+        out.box = {{std::min(p.x, q.x) - x, std::min(p.y, q.y) - y, std::min(p.z - a.z, q.z - b.z)},
+                   {std::max(p.x, q.x) + x, std::max(p.y, q.y) + y, std::max(p.z - a.z, q.z - b.z) + out.height}};
+        return true;
+    }
+};
+
+// 00EB04D0. Each point of a level in the order of its list, then its paths.
+// A path and its way back share one place: the first of them holds it.
+void enter_octree(World& w, NavOctree& tree) {
+    std::vector<Object*> fresh;
+    for (auto* n = w.get_object(w.world_info(), "NavigationPointList"); n && !tree.holds(n);
+         n = w.get_object(n, "nextNavigationPoint")) fresh.push_back(n);
+    path::Rows<AnchorFields> rows{false};
+    path::Rows<path::SpecFields> specs{false};
+    // The list begins with the level that came last.
+    for (size_t end = fresh.size(); end;) {
+        size_t begin = end - 1;
+        while (begin && fresh[begin - 1]->outer == fresh[end - 1]->outer) --begin;
+        for (size_t i = begin; i < end; ++i) {
+            auto* node = fresh[i];
+            if (tree.holds(node)) continue;
+            const Vec3 at = w.get_vec(node, "Location"), half = actor_shape(w, node).half_extent;
+            tree.insert({{minus(at, half), along(at, half, 1.f)}, node, nullptr});
+            tree.note(node);
+            const auto list = rows(node).paths(node);
+            for (int k = 0, count = list.array().num; k < count; ++k) {
+                auto* spec = list.element(k).object();
+                if (!spec || !specs(spec).octree.flag(w, spec)) continue;
+                auto* to = specs(spec).target(spec);
+                if (!to || to == node || to->outer != node->outer) continue;
+                if (tree.holds(to))
+                    if (auto* back = path::reach_spec(to, node); back && specs(back).octree.flag(w, back)) continue;
+                PathLine line;
+                if (PathLine::make(w, node, to, spec, specs(spec), line)) tree.insert({line.box, node, spec});
+            }
+        }
+        end = begin;
+    }
+}
+
+// What the octree holds around a pawn, in its order.
+struct Around {
+    World& w;
+    Object* pawn;
+    Vec3 at, half;
+    path::Rows<AnchorFields> rows{me_path_slow};
+    path::Rows<path::SpecFields> specs{me_path_slow};
+    std::vector<NavOctree::Entry> found;
+
+    Around(World& world, Object* who, Vec3 loc)
+        : w(world), pawn(who), at(loc), half(actor_shape(world, who).half_extent) {
+        auto* state = w.vm().me_state;
+        NavOctree own;  // a world without a session
+        auto& tree = state ? state->navigation : own;
+        enter_octree(w, tree);
+        tree.visit({minus(at, half), along(at, half, 1.f)}, [&](const NavOctree::Entry& e) {
+            if (w.is_live(e.node)) found.push_back(e);
+        });
+    }
+
+    // 00EAEC30, and 01239F60 for a move node.
+    bool usable(Object* node, const AnchorFields& row) const {
+        if (row.type ? row.never : never_anchor(node)) return false;
+        if (row.type ? row.move : apt::is_a(node, "TdMoveNode")) return row.skippable.flag(w, node);
+        return !row.blocked.flag(w, node) && (!row.flying.flag(w, node) || w.get_bool(pawn, "bCanFly"));
+    }
+    bool from_here(Object* node, const AnchorFields& row, bool start) const {
+        return start ? !row.destination_only.flag(w, node)
+                     : !row.source_only.flag(w, node) && !row.make_source.flag(w, node);
+    }
+
+    // 00FA0820, the exact test of a path: the pawn against the slab along
+    // the line, whose floor goes from the feet of one end to the other's.
+    template<class Visit>
+    void links(Visit visit) {
+        for (const auto& e : found) {
+            if (!e.path) continue;
+            const auto& edge = specs(e.path);
+            auto* to = edge.target(e.path);
+            if (!to) continue;
+            const auto& row = rows(e.node);
+            const Vec3 from = row.position.location(w, e.node), end = rows(to).position.location(w, to);
+            PathLine line;
+            if (!PathLine::make(w, e.node, to, e.path, edge, line)) continue;
+            const float a = actor_shape(w, e.node).half_extent.z, b = actor_shape(w, to).half_extent.z;
+            const float t = dot(minus(at, from), line.dir);
+            const Vec3 foot = along(from, line.dir, t);
+            const float cooked = float(edge.distance.number(w, e.path));
+            const float part = cooked != 0.f ? t * t / (cooked * cooked) : 0.f;
+            const float floor_z = foot.z - (a + part * (b - a));
+            const float x = at.x - foot.x, y = at.y - foot.y, room = edge.radius.number(w, e.path) + half.x;
+            if (floor_z > at.z + half.z || at.z - half.z > floor_z + line.height || x*x + y*y > room * room) continue;
+            const Vec3 d = minus(from, at);
+            if (visit(Near{e.node, &row, from, dot(d, d)}, e.path, edge, to, end, foot)) return;
+        }
+    }
+};
+
+bool clear_ray(Object* pawn, Vec3 from, Vec3 to) {
     auto* geometry = collision_world();
     if (!geometry) return false;
     ActorLineTrace policy{pawn, ActorTraceTargets::World};
@@ -135,13 +398,14 @@ bool clear_to_node(Object* pawn, Vec3 from, Vec3 to, float from_height, float to
     const auto filter = blocking_volume_trace_filter(pawn, policy.flags);
     query.filter = &filter;
     SweepHit hit;
-    auto clear = [&] {
-        return !geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
-    };
-    if (clear()) return true;
+    return !geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+}
+
+bool clear_to_node(Object* pawn, Vec3 from, Vec3 to, float from_height, float to_height) {
+    if (clear_ray(pawn, from, to)) return true;
     from.z += from_height;
     to.z += to_height;
-    return clear();
+    return clear_ray(pawn, from, to);
 }
 
 }  // namespace
@@ -160,47 +424,97 @@ bool me_inside_path_limits(World& w, Object* limits, Vec3 pos) {
     return dx*dx + dy*dy < radius*radius;
 }
 
-// 011E7F00 requests a start anchor at the pawn's own position. Use the
-// linked nodes for the local-overlap and nearby point portions of 00FB2340.
-// A sight line alone is insufficient to jump the actor across a gap, so
+// 011E91F0. Two rays, one along each side of the pawn.
+bool me_bot_clear_way(World& w, Object* pawn, Vec3 to) {
+    const Vec3 at = w.get_vec(pawn, "Location"), way = minus(to, at);
+    const float length = std::sqrt(dot(way, way)), radius = actor_shape(w, pawn).half_extent.x;
+    const float s = length > 1.e-4f ? radius / length : 0.f;
+    const Vec3 side{way.y * s, -way.x * s, way.z * s};
+    return clear_ray(pawn, minus(at, side), minus(to, side)) &&
+           clear_ray(pawn, along(at, side, 1.f), along(to, side, 1.f));
+}
+
+// Part of 011ECF30: the nearest node of a route at the end of a link he
+// stands on.
+Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& route) {
+    Object* found = nullptr;
+    Around tree(w, pawn, w.get_vec(pawn, "Location"));
+    tree.links([&](const Near&, Object*, const path::SpecFields&, Object* to, Vec3, Vec3) {
+        for (auto* node : route)
+            if (node == to && !w.get_bool(node, "bNeedsVelocityToTrigger")) found = node;
+        return found != nullptr;
+    });
+    return found;
+}
+
+// 00FB2340. The node of a place: the first node he stands on, when he is slow,
+// else the nearer end of a link he stands on, else the nearest node in sight. A
+// sight line alone is insufficient to jump the actor across a gap, so
 // acquisition changes only the anchor and never the pawn transform.
-Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start) {
-    const auto shape = actor_shape(w, pawn);
+Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away) {
+    Around tree(w, pawn, loc);
     const auto v = w.get_vec(pawn, "Velocity");
-    const bool slow = !start || v.x*v.x + v.y*v.y <= 310.f * 310.f;
-    struct Candidate { Object* point; int distance_sq; };
+    if (away) *away = 0.f;
+    if (v.x*v.x + v.y*v.y <= 310.f * 310.f)
+        for (const auto& e : tree.found)
+            if (const auto& row = tree.rows(e.node);
+                !e.path && tree.usable(e.node, row) && tree.from_here(e.node, row, start)) return e.node;
+    Object* best = nullptr;
+    float closest = INFINITY;
+    const int flags = path::capabilities(w, pawn), fall = path::fall_speed(w, pawn);
+    tree.links([&](const Near& from, Object* spec, const path::SpecFields& edge, Object* to, Vec3 end, Vec3 foot) {
+        const auto& row = tree.rows(to);
+        if (row.special.flag(w, to) || row.destination_only.flag(w, to) ||
+            edge.radius.number(w, spec) < int(tree.half.x) || edge.height.number(w, spec) < int(tree.half.z) ||
+            (edge.flags.number(w, spec) & ~flags) || edge.landing.number(w, spec) > fall) return false;
+        auto offer = [&](Object* node, const AnchorFields& fields, float d2) {
+            if (!(closest > d2) || (start && !fields.paths(node).array().num) || !clear_ray(pawn, loc, foot)) return;
+            best = node;
+            closest = d2;
+        };
+        const Vec3 d = minus(end, loc);
+        const float to_end = dot(d, d);
+        if (std::fabs(from.at.z - loc.z) < 60.f && to_end > from.distance_sq && tree.usable(from.node, *from.row)) {
+            auto* back = path::reach_spec(to, from.node);
+            if (back && tree.specs(back).octree.flag(w, back)) {
+                offer(from.node, *from.row, from.distance_sq);
+                return false;
+            }
+        }
+        if (std::fabs(d.z) < 60.f && closest > to_end && tree.usable(to, row)) offer(to, row, to_end);
+        return false;
+    });
+    if (best) {
+        if (away) *away = std::sqrt(closest);
+        return best;
+    }
+    struct Candidate { Near point; int distance_sq; };
     std::array<Candidate, 32> nearest;
     size_t count = 0;
-    path::Rows<path::Nearby> rows(me_path_slow);
-    const path::Nearby* row;
-    for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;
-         node = row->next.link(w, node)) {
-        row = &rows(node);
-        const Vec3 n = row->position.location(w, node);
-        const float dx = n.x-loc.x, dy = n.y-loc.y, dz = n.z-loc.z;
-        const float d2 = dx*dx + dy*dy + dz*dz;
-        if (!(d2 <= 1200.f * 1200.f) || !w.is_live(node) || row->blocked.flag(w, node) ||
-            (start && row->destination_only.flag(w, node))) continue;
-        // Stationary spawns on a PathNode share its XY but differ in
-        // centre height by the difference in the two capsule heights.
-        if (slow && dx*dx + dy*dy <= shape.half_extent.x * shape.half_extent.x &&
-            std::fabs(dz) <= shape.half_extent.z) return node;
-        const auto dist = int(d2);
-        size_t i = count;
-        while (i && dist < nearest[i - 1].distance_sq) {
-            if (i < nearest.size()) nearest[i] = nearest[i - 1];
-            --i;
+    for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;) {
+        const auto& row = tree.rows(node);
+        const Vec3 to = row.position.location(w, node), d = minus(to, loc);
+        const float d2 = dot(d, d);
+        if (d2 <= 1200.f * 1200.f && w.is_live(node) && tree.usable(node, row) && tree.from_here(node, row, start)) {
+            const auto dist = int(d2);
+            size_t i = count;
+            while (i && dist < nearest[i - 1].distance_sq) {
+                if (i < nearest.size()) nearest[i] = nearest[i - 1];
+                --i;
+            }
+            if (i < nearest.size()) {
+                nearest[i] = {{node, &row, to, d2}, dist};
+                if (count < nearest.size()) ++count;
+            }
         }
-        if (i < nearest.size()) {
-            nearest[i] = {node, dist};
-            if (count < nearest.size()) ++count;
-        }
+        node = row.next.link(w, node);
     }
     // 00FB0540 tries the centre ray, then a ray between the two tops.
     for (size_t i = 0; i < count; ++i) {
-        auto* node = nearest[i].point;
-        if (clear_to_node(pawn, loc, w.get_vec(node, "Location"), shape.half_extent.z,
-                          actor_shape(w, node).half_extent.z)) return node;
+        const auto& n = nearest[i].point;
+        if (!clear_to_node(pawn, loc, n.at, tree.half.z, actor_shape(w, n.node).half_extent.z)) continue;
+        if (away) *away = std::sqrt(n.distance_sq);
+        return n.node;
     }
     return nullptr;
 }

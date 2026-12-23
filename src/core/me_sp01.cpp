@@ -531,117 +531,94 @@ void bot_turn_standing_leg_turn_angle(Vm& vm, Frame& f, Object* self, uint8_t* r
     if (result) std::memcpy(result, &angle, sizeof angle);
 }
 
-// TdAIController::IsAIBlockingPath. Script movement code asks which pawn, if
-// any, obstructs the straight path to pos so the bot can stop or pick another
-// lane. The PC implementation is in the layout-shifted region as well; this
-// follows the parameter contract: project every other live pawn onto the
-// segment, reject those farther than minDistFromLine (falling back to the sum
-// of collision radii when the optional argument is zero) and, when
-// minTimeToCollision is positive, those the controller's pawn could not reach
-// within that time at its current speed.
-float pawn_collision_radius(World& w, Object* pawn) {
-    Object* cylinder = w.get_object(pawn, "CollisionCylinder");
-    if (!cylinder) cylinder = w.get_object(pawn, "Cylinder");
-    const float radius = cylinder ? w.get_float(cylinder, "CollisionRadius") : 0.f;
-    return radius > 0.f ? radius : 33.f;
-}
-
+// ATdAIController::IsAIBlockingPath (011EA650): the first policeman of the
+// manager who stands on the straight way to pos, never the player. Script
+// makes a policeman walk behind him. The time to reach him counts at the full
+// speed of the gait, not at the present speed, less his own speed that way.
 void td_ai_is_blocking_path(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     Vec3 pos{};
     vm.get_struct(f, &pos, sizeof pos);
     const float min_time = vm.get_float(f);
-    const float min_dist = vm.get_float(f);
+    float min_dist = vm.get_float(f);
+    if (!vm.last_parm_given()) min_dist = -1.f;
     vm.finish(f);
     auto& w = *vm.world;
-    Object* mine = w.get_object(self, "Pawn");
     Object* hit = nullptr;
-    if (mine && w.is_live(mine)) {
+    auto* mine = w.get_object(self, "Pawn");
+    auto* bot = w.get_object(self, "myPawn");
+    auto* manager = w.get_object(self, "AIManager");
+    if (mine && bot && manager) {
+        if (min_dist < 0.f) min_dist = 2.f * w.get_float(w.get_object(mine, "CylinderComponent"), "CollisionRadius");
         const Vec3 start = w.get_vec(mine, "Location");
-        const Vec3 seg{pos.x - start.x, pos.y - start.y, pos.z - start.z};
-        const float len2 = seg.x * seg.x + seg.y * seg.y + seg.z * seg.z;
-        const Vec3 vel = w.get_vec(mine, "Velocity");
-        const float speed = detmath::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
-        const float my_radius = pawn_collision_radius(w, mine);
-        auto* pawn_class = vm.linker().find_class("Engine.Pawn");
-        size_t next = 0;
-        Object* best = nullptr;
-        float best_along = 0.f;
-        while (pawn_class) {
-            Object* pawn = w.next_actor_of_class(pawn_class, &next);
-            if (!pawn) break;
-            if (pawn == mine || !w.is_live(pawn)) continue;
-            const Vec3 loc = w.get_vec(pawn, "Location");
-            const Vec3 rel{loc.x - start.x, loc.y - start.y, loc.z - start.z};
-            float t = 0.f;
-            if (len2 > 0.f)
-                t = std::clamp((rel.x * seg.x + rel.y * seg.y + rel.z * seg.z) / len2, 0.f, 1.f);
-            const float cx = rel.x - seg.x * t;
-            const float cy = rel.y - seg.y * t;
-            const float cz = rel.z - seg.z * t;
-            const float perp = detmath::sqrt(cx * cx + cy * cy + cz * cz);
-            float threshold = min_dist;
-            if (!(threshold > 0.f)) threshold = my_radius + pawn_collision_radius(w, pawn);
-            if (!(perp < threshold)) continue;
-            const float along = t * detmath::sqrt(len2);
-            if (min_time > 0.f) {
-                if (!(speed > 0.01f) || along / speed > min_time) continue;
+        const Vec3 way{pos.x - start.x, pos.y - start.y, pos.z - start.z};
+        const float length = detmath::sqrt(way.x * way.x + way.y * way.y + way.z * way.z);
+        const float speed = w.get_float(bot, w.get_bool(bot, "bIsWalking") ? "AnimationWalkSpeed" : "AnimationRunSpeed");
+        const auto peers = apt::property(manager, "AIControllers");
+        const int count = length != 0.f ? peers.array().num : 0;
+        const Vec3 dir = count ? Vec3{way.x / length, way.y / length, way.z / length} : Vec3{};
+        for (int i = 0; i < count && !hit; ++i) {
+            auto* peer = peers.element(i).object();
+            auto* other = peer ? w.get_object(peer, "myPawn") : nullptr;
+            if (!other || other == mine || read_int(w, other, "Health") <= 0) continue;
+            const Vec3 at = w.get_vec(other, "Location");
+            const Vec3 rel{at.x - start.x, at.y - start.y, at.z - start.z};
+            const float along = rel.x * dir.x + rel.y * dir.y + rel.z * dir.z;
+            if (!(along > 0.f) || rel.x * rel.x + rel.y * rel.y + rel.z * rel.z < 1.e-8f) continue;
+            if (min_time != 0.f) {
+                const Vec3 v = w.get_vec(other, "Velocity");
+                if (along / (speed - (v.x * dir.x + v.y * dir.y + v.z * dir.z)) > min_time) continue;
+            } else if (along > length + min_dist) {
+                continue;
             }
-            if (!best || along < best_along) {
-                best = pawn;
-                best_along = along;
-            }
+            const float x = rel.x - dir.x * along, y = rel.y - dir.y * along, z = rel.z - dir.z * along;
+            if (min_dist > detmath::sqrt(x * x + y * y + z * z)) hit = other;
         }
-        hit = best;
     }
     if (result) std::memcpy(result, &hit, sizeof hit);
 }
 
-// TdBotPawn::IsCrouching: the turn/cover state machines ask whether the bot
-// is in the crouched pose to pick animations. The PC body is in the
-// layout-shifted region; the authored answer is the pawn crouch state bit.
 void td_bot_is_crouching(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
-    auto& w = *vm.world;
-    const uint32_t crouching = w.get_bool(self, "bIsCrouched") ? 1u : 0u;
+    const uint32_t crouching = me_bot_crouches(*vm.world, self);
     if (result) std::memcpy(result, &crouching, sizeof crouching);
 }
 
-// TdBotPawn::GetViewpointLocation. Tick caches the standing and crouching
-// viewpoints every frame for aiming and cover queries. TdPawn's scripted
-// override returns a mesh bone location; the bot native is in the
-// layout-shifted region of the PC binary, so this follows the authored
-// contract with the cooked heights: BaseEyeHeight above the feet, scaled by
-// the crouch/collision height ratio when crouched or forced.
+// ATdBotPawn::GetViewpointLocation (012333A0): 50 above his centre, 5 below
+// it when he crouches, his eye bone in cover. Script keeps both every tick;
+// what he sees and the direction to his enemy start there.
 void td_bot_get_viewpoint_location(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     const bool force_crouch = vm.get_bool(f);
     vm.finish(f);
     auto& w = *vm.world;
     Vec3 out = w.get_vec(self, "Location");
-    float height = w.get_float(self, "BaseEyeHeight");
-    if (!(height > 0.f)) height = 76.f;
-    if (force_crouch || w.get_bool(self, "bIsCrouched")) {
-        const float crouch = w.get_float(self, "CrouchHeight");
-        Object* cylinder = w.get_object(self, "CollisionCylinder");
-        const float full = cylinder ? 2.f * w.get_float(cylinder, "CollisionHeight") : 0.f;
-        if (crouch > 0.f && full > 0.f)
-            height *= crouch / full;
-        else
-            height *= 0.5f;
+    if (auto* bot = w.get_object(self, "myController")) {
+        if (!w.get_bool(bot, "IsInCover")) {
+            out.z += force_crouch || me_bot_crouches(w, self) ? -5.f : 50.f;
+        } else {
+            w.event_parms(w.get_object(self, "Mesh3p"), "GetBoneLocation", [&](Function* fn, uint8_t* args) {
+                const Name eye = names().make("EyeJoint");
+                std::memcpy(args + fn->find_prop(names().make("BoneName"))->offset, &eye, sizeof eye);
+            }, [&](Function* fn, const uint8_t* args) { std::memcpy(&out, args + fn->return_prop->offset, sizeof out); });
+        }
     }
-    out.z += height;
     if (result) std::memcpy(result, &out, sizeof out);
 }
 
-// TdBotPawn::TdSetRotation. The force-walk timer redirects the bot through
-// this wrapper instead of the actor rotation setter. The PC body (again in
-// the layout-shifted region) returns whether the rotation was applied; the
-// runtime applies it to the Rotation property, which is what the movement
-// and animation code then reads.
+// ATdBotPawn::TdSetRotation (01232EE0): the end of a turn on the spot, the
+// change from a walk to a run and a vault set his heading with it. The body
+// (00EEF970, a move without a delta) is not enough: the direction he walks
+// along follows it and his turn starts again from rest. A policeman who kept
+// the old direction ran back along it and turned round again.
 void td_bot_td_set_rotation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     vm.finish(f);
     auto& w = *vm.world;
+    const auto& math = UeMath::get();
+    const float flat = math.cos_u(rotation.pitch);
+    w.set_vec(self, "DirectionOfMovement", {flat * math.cos_u(rotation.yaw), flat * math.sin_u(rotation.yaw),
+                                            math.sin_u(rotation.pitch)});
+    write_int(w, self, "CurrentRotationSpeed", 0);
     w.set_rot(self, "Rotation", rotation);
     const uint32_t applied = 1;
     if (result) std::memcpy(result, &applied, sizeof applied);
@@ -2011,7 +1988,9 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
     if (chapter_->intro_event.empty()) clear_checkpoint_impulses(w);
     select_checkpoint(target);
     script_levels_fresh_ = true;
+    w.kismet()->leave_new_levels_out(true);
     const bool reset = reload_last_checkpoint();
+    w.kismet()->leave_new_levels_out(false);
     script_levels_fresh_ = false;
     if (!reset || active_checkpoint() != cp->name) {
         error = "Story checkpoint reload failed";
@@ -2146,3 +2125,10 @@ bool Session::player_view(PlayerCameraPOV& view, std::string& error) const {
     return false;
 }
 }  // namespace amr::sp01
+
+// 01232F80: the state script keeps in the animation controller, or either
+// direction of the crouch transition.
+bool amr::me_bot_crouches(World& w, Object* pawn) {
+    auto* animation = w.get_object(pawn, "myAnimationController");
+    return (animation && w.get_byte(animation, "AnimationState") == 1) || sp01::busy_crouching(w, pawn);
+}

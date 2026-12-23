@@ -3,8 +3,8 @@ title: Static meshes use their simple collision unless the package says no
 kind: rule
 scope: engine
 status: host-proven
-commits: [c7d582a7, 35cd84cd]
-files: [src/core/collision.cpp, src/core/level_collision.cpp]
+commits: [c7d582a7, 35cd84cd, ae5212a1]
+files: [src/core/collision.cpp, src/core/level_collision.cpp, src/core/natives_engine.cpp]
 games: [Alice, Mirror's Edge]
 ---
 ## Problem
@@ -18,6 +18,8 @@ They are written in the package only when they differ from the default, and **th
 - `UseSimpleLineCollision` for rays, `UseSimpleBoxCollision` for sweeps with a size. No tag means true.
 - True and no `BodySetup`: the query hits nothing. It does not fall back to the triangles.
 - False: the triangles are used.
+- `Actor.FastTrace` of the scripts follows the rule in Mirror's Edge. It asks with 0x2286 (0x00eefe70): no bit forces
+  the triangles, unless the trace is one of a bullet (0x20000). Before, both shapes answered.
 
 For Mirror's Edge the choice is stored in the cooked file. Alice keeps the older behaviour, both shapes together
 (see [the rejected source](rejected-cooked-flags-collision.md)).
@@ -29,6 +31,14 @@ The choice depends on the type of query, so both shapes stay in the file.
 Alice, recompiled Xbox code: sub_82740C68 (defaults), sub_82745730 (line), sub_82746078 (point). Mirror's Edge, PC
 executable: 0x00be3dda (defaults), 0x00dbaf6d (choice by size), 0x00dbafae (no hit without `BodySetup`).
 
+`FastTrace`: at the foot of the stairs `S_H286_Stairs_L4u` of the Plaza the simple shape gives the floor at z 432.00, the
+triangles 434.00, and the policeman's test ends at 432.61. With both he found ground there; the PC finds a drop and
+freezes him. `me_flight_plaza_policemen_start_and_stop_as_on_the_pc` checks the place where he stays,
+(5735.07, 63527.63). Closest approach of this policeman to the player, five seeds: PC 6283, before 119 to 700, after
+6280.
+
 ## Limits and reuse
+`Actor.Trace` and the sight tests of the policemen still ask for both shapes: not compared with the PC yet.
+
 Same rule found in two games three years apart, so expect it everywhere. Queries that force complex collision are not
 complete. Detail: [COOKED_COLLISION_FLAGS.md](../COOKED_COLLISION_FLAGS.md).

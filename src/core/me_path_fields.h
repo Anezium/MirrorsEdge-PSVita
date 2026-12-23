@@ -114,4 +114,54 @@ public:
     }
 };
 
+inline Object* endpoint(Object* spec) {
+    return apt::property(spec, "End").field("Nav").object();
+}
+inline Object* reach_spec(Object* from, Object* to) {
+    if (!from || !to) return nullptr;
+    auto links = apt::property(from, "PathList");
+    const int count = links.array().num;
+    for (int i = 0; i < count; ++i) {
+        auto* spec = links.element(i).object();
+        if (endpoint(spec) == to) return spec;
+    }
+    return nullptr;
+}
+
+struct SpecFields {
+    explicit SpecFields(Object* o)
+        : type(o ? o->cls : nullptr), proscribed(o && apt::is_a(o, "ProscribedReachSpec")) {}
+
+    Class* type;
+    bool proscribed;
+    Field radius{type, "CollisionRadius"};
+    Field height{type, "CollisionHeight"};
+    Field landing{type, "MaxLandingVelocity"};
+    Field flags{type, "reachFlags"};
+    Field distance{type, "Distance"};
+    Field turn{type, "CostFor90DegTurn"};
+    Field height_diff{type, "CostForHeightDiff"};
+    Field jump{type, "CostForJumpSpecs"};
+    Field octree{type, "bAddToNavigationOctree"};
+    Field direction_switch{type, "CostForDirectionSwitch"};
+    const Property* end = apt::find_property(type, "End");
+    const Property* nav = end ? apt::find_property(prop_struct_type(end), "Nav") : nullptr;
+
+    Object* target(Object* spec) const {
+        if (!type) return endpoint(spec);
+        if (!nav || !spec->props) return nullptr;
+        return apt::Value{nav, spec->props + end->offset + nav->offset}.object();
+    }
+};
+
+// 01232680 folds the TdBotPawn takedown bit into R_JUMP and R_SPECIAL
+// together. bCanJump alone does not grant those specs.
+inline int capabilities(World& w, Object* pawn) {
+    return (w.get_bool(pawn, "bCanWalk") ? 1 : 0) | (w.get_bool(pawn, "bCanFly") ? 2 : 0) |
+           (w.get_bool(pawn, "bCanSwim") ? 4 : 0) | (w.get_bool(pawn, "bCanDoTakedownMoves") ? 40 : 0);
+}
+inline int fall_speed(World& w, Object* pawn) {
+    return int(w.get_float(pawn, "MaxFallSpeed") * w.get_float(pawn, "AIMaxFallSpeedFactor"));
+}
+
 }  // namespace amr::path

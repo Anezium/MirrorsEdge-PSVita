@@ -10,6 +10,7 @@
 #include "game.h"
 #include "level_collision.h"
 #include "me_hud.h"
+#include "me_nav_octree.h"
 #include "me_parkour.h"
 #include "me_material_params.h"
 #include "me_runner_vision.h"
@@ -55,6 +56,7 @@ struct MeNativeState {
     MeMatineeCast* matinee_cast = nullptr;
     MeRunnerVision runner_vision;
     MeMaterialParams material_params;
+    NavOctree navigation;
     Object* scene_client = nullptr;
     Object* tutorial_message = nullptr;
     Object* load_indicator = nullptr;

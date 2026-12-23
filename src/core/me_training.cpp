@@ -1,4 +1,5 @@
 #include "me_training.h"
+#include "me_ai.h"
 
 #include <algorithm>
 #include <cstring>
@@ -191,8 +192,7 @@ void update_me_training_opponent(World& world) {
     }
     // TdAIController.Tick returns before PreSuperTick when Team is None.
     // IsFacingPlayer still uses EnemyDot to distinguish a hit from behind.
-    // Use the ordinary combat-distance native, including its facing test.
-    world.event(ai, "UpdateCombatDistances");
+    me_track_player_without_team(world, ai);
 }
 
 bool advance_me_training_root(World& w, Object* pawn, Object* node,

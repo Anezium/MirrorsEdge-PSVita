@@ -3,7 +3,7 @@ title: A respawn loads the script levels again
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [c1de1ffa, c89696b9, 85041817, dd26337d]
+commits: [c1de1ffa, c89696b9, 85041817, dd26337d, e0f10dbf]
 files: [src/core/me_sp01.cpp, src/core/kismet.cpp, src/core/streaming.cpp, src/core/streaming.h]
 games: [Mirror's Edge]
 ---
@@ -29,6 +29,8 @@ A level that the linker cannot give back, because others use its classes, stays 
 script reset. In Edge (SP01a) this concerns `Edge_Pt2_Spt`. The boot log names it: `script levels kept`.
 
 The reload is left out when the chapter starts and on Continue: these levels have just arrived.
+Continue also leaves them out of the script reset, because the PC opens a new map there and resets
+nothing (`Kismet::leave_new_levels_out`, see [the setup of a policeman](rule-factory-bot-setup.md)).
 
 ### During an exchange of zones
 With slices, a zone takes many frames to come and to go, so a respawn can fall in the middle.

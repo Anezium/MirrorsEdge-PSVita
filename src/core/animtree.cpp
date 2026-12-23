@@ -3369,6 +3369,11 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
         const bool was_rel = im->node_relevant[i] != 0;
         bool lost = false;
         if (!was_rel && w > kPcEps) {
+            // +14c (00CEC560) runs before bRelevant is set. A clip that comes
+            // back plays from its start, and a stride cycle from the phase
+            // given by the move (OverrideSynchPosOffset). The native selectors
+            // below read node_just_became_relevant instead.
+            if (fields.td_sequence) im->world->event(node, "OnBecomeRelevant");
             im->node_relevant[i] = 1;
             im->node_just_became_relevant[i] = 1;
             write_bool(node, fields.relevant, true);
@@ -4144,11 +4149,22 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
                         v.x * x[2] + v.y * y[2] + v.z * z[2]};
         };
         auto scaled = [](Vec3 v, Vec3 s, float k) { return Vec3{v.x * s.x * k, v.y * s.y * k, v.z * s.z * k}; };
-        const auto motion = playback ? quat_rotate(im->mesh_to_comp, im->root_motion) : im->root_motion;
+        const auto motion = im->td_bot ? quat_rotate(im->mesh_to_comp, im->root_motion) : im->root_motion;
         Vec3 delta = scaled(motion, cached_vec(im, mesh, "Scale3D"), cached_float(im, mesh, "Scale", 1.0f));
-        delta = rotate(world->get_rot(mesh, "Rotation"), delta);
-        if (owner) {
+        // A policeman who starts to run turns while the clip carries him: his
+        // path follows the legs' matrix, not the yaw of his body.
+        const Property* legs = im->td_bot && world->get_bool(mesh, "bUseLegRotationHack1")
+                                   ? world->prop_of(mesh, "LocalToLegRotatedWorld") : nullptr;
+        if (!legs) delta = rotate(world->get_rot(mesh, "Rotation"), delta);
+        if (owner)
             delta = scaled(delta, cached_vec(im, owner, "DrawScale3D"), cached_float(im, owner, "DrawScale", 1.0f));
+        if (legs) {
+            float m[4][4];
+            std::memcpy(m, mesh->props + legs->offset, sizeof m);
+            delta = Vec3{delta.x * m[0][0] + delta.y * m[1][0] + delta.z * m[2][0],
+                         delta.x * m[0][1] + delta.y * m[1][1] + delta.z * m[2][1],
+                         delta.x * m[0][2] + delta.y * m[1][2] + delta.z * m[2][2]};
+        } else if (owner) {
             delta = rotate(world->get_rot(owner, "Rotation"), delta);
         }
         const Vec3 accel_scale = cached_vec(im, mesh, "RootMotionAccelScale");
@@ -4170,17 +4186,25 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     }
     if (translation) std::memcpy(mesh->props + atom->offset + translation->offset, &accumulated, sizeof accumulated);
     world->set_vec(mesh, "RootMotionVelocity", velocity);
-    if (!playback && mode == kRmmAccel && im->owner && world->is_live(im->owner) && world->pawn_class() &&
+    if (!playback && !im->td_bot && mode == kRmmAccel && im->owner && world->is_live(im->owner) && world->pawn_class() &&
         im->owner->is_a(world->pawn_class())) {
         tick_pawn(*world, im->owner, dt);
         tick_alice_special_move(*world, im->owner, dt);
     }
+    // 00D24D64: a policeman nobody has seen for a second keeps the mode of his
+    // last clip. The next one that carries him then holds him for one tick.
+    if (im->td_bot && !cached_bool(im, mesh, "bUpdateSkelWhenNotRendered") &&
+        world->get_float(im->owner, "LastRenderTime") <= world->get_float(world->world_info(), "TimeSeconds") - 1.f)
+        return;
     if (world->is_live(mesh) && mode != cached_byte(im, mesh, "PreviousRMM", kRmmIgnore))
         world->set_byte(mesh, "PreviousRMM", mode);
 }
 }  // namespace
 
+// Mirror's Edge steps a policeman in his own tick, with the delta his mesh
+// took one tick before (00D23E73 only stores the mode, 00EFC460 consumes).
 bool animtree_drives_pawn_physics(World& world, Object* pawn) {
+    if (animtree_ticks_with_actor(world, pawn)) return false;
     Object* mesh = pawn && pawn->props ? get_object(pawn, "Mesh") : nullptr;
     return mesh && get_byte(mesh, "RootMotionMode") == kRmmAccel && get_object(pawn, "Controller") &&
            get_object(mesh, "AnimTreeTemplate") && world.is_live(pawn);
@@ -6113,7 +6137,11 @@ const AnimAssetDecodeSample& animtree_largest_deferred_mesh(const Linker& lk) {
     return c ? c->largest_deferred_mesh : none;
 }
 
-void animtree_world_tick(World& world, float dt) {
+bool animtree_ticks_with_actor(World& world, const Object* pawn) {
+    return world.linker().profile() == GameProfile::MirrorsEdge && pawn && apt::is_a(pawn, "TdBotPawn");
+}
+
+void animtree_world_tick(World& world, float dt, Object* only) {
     const auto* prepared = find_cache(world.linker());
     if (!prepared || !prepared->preloaded) return;
     Class* pawn_class = world.pawn_class();
@@ -6122,15 +6150,16 @@ void animtree_world_tick(World& world, float dt) {
     std::vector<Object*> seen;
     seen.swap(cache(world.linker()).seen_components);
     size_t cursor = 0;
-    while (Object* a = world.next_actor_of_class(pawn_class, &cursor)) {
+    while (Object* a = only ? cursor++ ? nullptr : only : world.next_actor_of_class(pawn_class, &cursor)) {
         if (!world.is_live(a) || !a->props || !a->cls) continue;
+        if (!only && animtree_ticks_with_actor(world, a)) continue;
         if (pawn_class && !a->is_a(pawn_class)) continue;
         // Only possessed pawns animate; the level also holds archetype
         // previews with the same component path but no controller.
         if (!world.get_object(a, "Controller")) continue;
         // UE3 ticks an actor's components only when the actor itself ticked,
         // so a SetTickIsDisabled pawn's mesh does not animate either.
-        if (world.get_bool(a, "bTickIsDisabled")) continue;
+        if (world.get_bool(a, "bTickIsDisabled") || world.bot_in_setup(a)) continue;
         auto tick_component = [&](Object* comp) {
             if (!comp || !world.get_object(comp, "AnimTreeTemplate")) return;
             if (std::find(seen.begin(), seen.end(), comp) != seen.end()) return;
