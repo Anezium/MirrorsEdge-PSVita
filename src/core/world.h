@@ -170,7 +170,7 @@ public:
     void wake(Object* actor) { if (actor && (actor->lifetime & kAsleep)) rouse(actor); }
     // A store of the engine into field `p` of `owner`. Those of scripts come from Vm::wrote.
     void stored(Object* owner, const Property* p) { if (p->watched) field_stored(owner, p); }
-    void field_stored(Object* owner, const Property* p);
+    void field_stored(Object* owner, const Property* p, bool lent = false);
     // Counts the stores into bSkipTickWhenZeroWeight of any animation node.
     uint32_t skip_zero_stores() const { return skip_zero_stores_; }
     size_t watched_stores() const { return watched_stores_; }

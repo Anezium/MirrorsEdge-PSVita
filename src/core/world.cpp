@@ -1470,12 +1470,12 @@ void World::sleep_tick(size_t slot) {
     tick_list_[slot]->lifetime |= kAsleep;
 }
 
-void World::field_stored(Object* owner, const Property* p) {
+void World::field_stored(Object* owner, const Property* p, bool lent) {
     ++watched_stores_;
     if (p == static_prop_) tick_dirty_ = true;
     else if (p == life_span_ || p == tick_disabled_) wake(owner);
     else if (std::find(collision_props_.begin(), collision_props_.end(), p) != collision_props_.end())
-        actor_collision_note_store();
+        actor_collision_note_store(lent);
     else ++skip_zero_stores_;
 }
 

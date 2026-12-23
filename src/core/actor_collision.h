@@ -115,8 +115,9 @@ void actor_collision_release_world(const World& world);
 // (CollideActors, bWorldGeometry, CollisionComponent). Rebuild on the next query.
 void actor_collision_note_write();
 // The same for the touch check and for the actors of a trace: World::field_stored
-// calls it for each store into a marked field, whoever stores.
-void actor_collision_note_store();
+// calls it for each store into a marked field, whoever stores. A script that
+// lends the field to a function reports it before the function stores.
+void actor_collision_note_store(bool lent = false);
 uint64_t actor_collision_stores();
 void actor_collision_remove(World& world, const ObjectSet& removed);
 void actor_collision_forget_objects(const ObjectSet& removed);

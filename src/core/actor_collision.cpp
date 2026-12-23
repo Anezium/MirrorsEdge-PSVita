@@ -384,6 +384,7 @@ uint64_t g_touch_epoch = 0;
 // Kismet ChangeCollision). Spatial data is watched separately.
 uint64_t g_motion_write_epoch = 0;
 uint64_t g_collision_stores = 0;  // stores into the fields that keep an actor out of every touch
+bool g_collision_lent = false;    // one of them went to a function that may still run
 Class* g_volume_class = nullptr;
 Class* g_physics_volume_class = nullptr;
 Class* g_trigger_volume_class = nullptr;
@@ -804,7 +805,10 @@ bool script_shape_enabled(Object* actor, Object* component, const Vec3& extent,
 }  // namespace
 
 void actor_collision_note_write() { ++g_motion_write_epoch; }
-void actor_collision_note_store() { ++g_collision_stores; }
+void actor_collision_note_store(bool lent) {
+    ++g_collision_stores;
+    g_collision_lent |= lent;
+}
 uint64_t actor_collision_stores() { return g_collision_stores; }
 
 uint32_t retail_script_trace_flags(bool actors, bool hit_info, int32_t extra, bool ignores_destruction) {
@@ -1357,10 +1361,11 @@ public:
     static bool counts_stores(World& w) {
         return !touch_gates_slow && w.linker().profile() == GameProfile::MirrorsEdge;
     }
-    // A script may lend such a field to a function, which reports it before it
-    // stores. What is read while a script runs is read again after it.
+    // The count that an answer read now belongs to. While a function may hold
+    // a lent field the answer is not kept: it stores without another report.
     static uint64_t settled_stores(World& w) {
-        return w.vm().at_unload_safe_point() ? g_collision_stores : UINT64_MAX;
+        if (g_collision_lent && w.vm().at_unload_safe_point()) g_collision_lent = false;
+        return g_collision_lent ? UINT64_MAX : g_collision_stores;
     }
 
     // Blocking script traces reject BlockingVolumes (handled by the level)
