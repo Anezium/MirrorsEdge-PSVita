@@ -1,6 +1,7 @@
 """Emit a controller route for the joined Flight trial, leaving the control unchanged."""
 from pathlib import Path
 import re
+import sys
 
 
 def trial(route):
@@ -23,5 +24,14 @@ def patient(route):
                   lambda step: step[1] + str(2 * int(step[2])) + (step[3] or ""), route, flags=re.M)
 
 
+def skipping(route):
+    """Skip the film of the Office, as a player does: the loader gets no time from it."""
+    before = "run 5698 5690 12381 80 6\n"
+    if route.count(before) != 1:
+        raise ValueError(before)
+    return route.replace(before, before + "event film 30\nskip\n")
+
+
 if __name__ == "__main__":
-    print(trial((Path(__file__).parent / "routes/flight.route").read_text(encoding="utf-8")), end="")
+    made = trial((Path(__file__).parent / "routes/flight.route").read_text(encoding="utf-8"))
+    print(skipping(made) if "--skip-film" in sys.argv[1:] else made, end="")

@@ -120,10 +120,11 @@ class FlightDepartures(unittest.TestCase):
             self.assertEqual([(n, r, b) for n, r, b in owners if r != "0" or b != "0"], [])
 
     def test_console_delays_hold_no_level(self):
-        """The levels arrive before the story waits for them at the console's speed, and 30 % below it."""
+        """The levels arrive before the story waits for them at the console's speed, and 30 % below it.
+        A player who skips the film of the Office gives them less time."""
         source = Path(__file__).resolve().parents[2] / "tools/routes/flight.route"
         sys.path.insert(0, str(source.parents[1]))
-        from flight_stream_route import patient, trial
+        from flight_stream_route import patient, skipping, trial
         figures = source.with_suffix(".console-stream.txt").read_text(encoding="utf-8")
 
         def slower(line):
@@ -133,16 +134,19 @@ class FlightDepartures(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
-            (root / "flight.route").write_text(patient(trial(source.read_text(encoding="utf-8"))), encoding="utf-8")
+            made = trial(source.read_text(encoding="utf-8"))
+            (root / "watch.route").write_text(patient(made), encoding="utf-8")
+            (root / "skip.route").write_text(patient(skipping(made)), encoding="utf-8")
             (root / "console.txt").write_text(figures, encoding="utf-8")
             (root / "slower.txt").write_text("\n".join(map(slower, figures.splitlines())), encoding="utf-8")
             runs = {}
-            for name in ("console", "slower"):
+            for name in ("watch-console", "watch-slower", "skip-console", "skip-slower"):
+                route, speed = name.split("-")
                 env = dict(os.environ, AMR_STREAM_UNITS="8192", AMR_TRACE_ARRIVALS="1",
-                           ME_STREAM_CONSOLE=str(root / (name + ".txt")), ME_STREAM_WATCH=str(source.with_suffix(".watch")))
+                           ME_STREAM_CONSOLE=str(root / (speed + ".txt")), ME_STREAM_WATCH=str(source.with_suffix(".watch")))
                 with (root / (name + ".log")).open("w", encoding="utf-8") as log:
                     runs[name] = subprocess.Popen([env["ME_PLAYER_EXE"], env["ME_SP01_DATA"], env["ME_FLIGHT_STAGE"],
-                                                   root / "flight.route", root / (name + ".tsv")],
+                                                   root / (route + ".route"), root / (name + ".tsv")],
                                                   env=env, stdout=log, stderr=log)
             for name, run in runs.items():
                 run.wait(timeout=300)
@@ -151,7 +155,12 @@ class FlightDepartures(unittest.TestCase):
                     # The guards at the last lift can shoot a player who waits there: exit 1.
                     self.assertIn(run.returncode, (0, 1), log[-500:])
                     with (root / (name + ".tsv")).open(encoding="utf-8") as file:
-                        self.assertEqual(list(csv.DictReader(file, delimiter="\t"))[-1]["checkpoint"], "Plaza")
+                        rows = list(csv.DictReader(file, delimiter="\t"))
+                    self.assertEqual(rows[-1]["checkpoint"], "Plaza")
+                    # The policemen come with this level. The PC shows it 0.4 s after the film.
+                    film = next(int(row["frame"]) for row in rows if row["checkpoint"] == "Office_AfterCS")
+                    arrival = int(re.search(r"^stream owner f(\d+) Escape_Off-R1_Spt arrival", log, re.M)[1])
+                    self.assertLess(arrival - film, 75)
                     self.assertEqual(re.findall(r"level wait begins .* frame=(\d+) missing=(.*)", log), [])
                     self.assertEqual(re.findall(r"^stream ahead f(\d+) (\S+) discard=(.*)", log, re.M), [])
 
