@@ -908,6 +908,27 @@ TEST(vm_decoded_code_matches_the_original) {
     CHECK(stats.bytes > 0);
 }
 
+// The engine runs the code of a function that is not marked as defined
+// (Actor.PostBeginPlay). A call from script skips it.
+TEST(vm_decoded_code_skips_an_undefined_function_as_the_original_does) {
+    for (const VmCode mode : {VmCode::Original, VmCode::Decoded}) {
+        TestWorld w(build_world());
+        w.vm.configure_code(mode);
+        Function* bump = w.fn("Bump");
+        CHECK(bump != nullptr);
+        if (!bump) return;
+        bump->func_flags &= ~uint32_t(FUNC_Defined);
+        for (int i = 0; i < 40; ++i) {
+            auto parms = w.call("Bump", [&](Function* f, uint8_t* b) { put_int(b + f->own_props[0]->offset, i); });
+            int32_t x = 0;
+            std::memcpy(&x, parms.data() + bump->own_props[0]->offset, 4);
+            CHECK_EQ(x, i + 1);
+            CHECK_EQ(ret_int(w, "CallBump", w.call("CallBump", [](Function*, uint8_t*) {})), 5);
+        }
+        CHECK_EQ(bump->decoded.script != nullptr, mode == VmCode::Decoded);
+    }
+}
+
 // Operands of a decoded script are addresses, and operators are those of Core.
 TEST(vm_decoded_code_follows_a_new_operator_and_a_cleared_script) {
     TestWorld w(build_world());

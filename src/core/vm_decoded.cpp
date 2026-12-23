@@ -9,6 +9,7 @@
 #include <new>
 
 #include "perf.h"
+#include "script_profile.h"
 #include "vm_inline.h"
 #include "world.h"
 
@@ -17,6 +18,7 @@ namespace amr {
 using namespace vm_detail;
 
 bool vm_original_code = std::getenv("ME_VM_ORIGINAL") != nullptr;
+bool calls_slow = std::getenv("ME_CALLS_SLOW") != nullptr;
 
 namespace {
 
@@ -470,7 +472,7 @@ next:
     case Op::CallAddress:
         ++steps_;
         f.ip += 1 + W;
-        return call_function(f, ctx, Operand<W>::template load<Function>(at + 1), result);
+        return call_any<W>(f, ctx, Operand<W>::template load<Function>(at + 1), result);
     case Op::CastAddress: {
         ++steps_;
         f.ip += 1 + W;
@@ -528,7 +530,7 @@ next:
         const Name name = mem_name(at + 1);
         Function* fn = virtual_function(f, ctx, name, *at == EX_GlobalFunction);
         if (!fn) missing_virtual(f, ctx, name);
-        return call_function(f, ctx, fn, result);
+        return call_any<W>(f, ctx, fn, result);
     }
     case EX_Let: {
         ++steps_;
@@ -761,6 +763,113 @@ void Vm::run_body(Frame& f, uint8_t* result) {
     }
 }
 
+// --- calls between decoded scripts ----------------------------------------------
+
+template <int W>
+void Vm::call_any(Frame& caller, Object* self, Function* fn, uint8_t* result) {
+    DecodedScript* script = fn->decoded.script;
+    if (script && script->serial == decoded_serial_ && script->width == W && !perf::on &&
+        code_mode_ == VmCode::Decoded)
+        return call_decoded<W>(caller, self, fn, *script, result);
+    call_function(caller, self, fn, result);
+}
+
+// call_function() with the parameters of `fn` already sorted out.
+template <int W>
+void Vm::call_decoded(Frame& caller, Object* self, Function* fn, DecodedScript& script, uint8_t* result) {
+    ++stats_.calls;
+#ifndef __vita__
+    script_profile::Invocation profile_call(fn, self, caller.node);
+#endif
+    // Locals and the list of out parameters come from the script stack.
+    struct Stack {
+        size_t& top;
+        size_t start;
+        ~Stack() { top = start; }
+    } stack{stack_top_, stack_top_};
+    const size_t list = script.outs * sizeof(OutParm);
+    if (stack_top_ + size_t(script.frame) + list > stack_.size()) fail(nullptr, "script stack overflow");
+    uint8_t* const locals = stack_.data() + stack_top_;
+    auto* const outs = reinterpret_cast<OutParm*>(locals + script.frame);
+    stack_top_ += size_t(script.frame) + ((list + 15) & ~size_t(15));
+    std::memset(locals, 0, size_t(script.frame));
+
+    Frame f;
+    f.node = fn;
+    f.object = self;
+    f.raw = fn->script.data();
+    f.code = script.code();
+    f.code_size = script.size;
+    f.locals = locals;
+    f.prev = &caller;
+    f.operand_width = W;
+
+    const DecodedParm* const parms = script.parm();
+    int count = 0, out = 0;
+    for (; caller.code[caller.ip] != EX_EndFunctionParms; ++count) {
+        if (count >= script.parms) {
+            surplus_argument(caller, self, fn, count);
+            continue;
+        }
+        const DecodedParm& parm = parms[count];
+        uint8_t* slot = locals + parm.offset;
+        skipped_optional_ = false;
+        if (parm.flags & DecodedParm::Four) {
+            store(slot, value<W>(caller, caller.object));
+        } else if (parm.flags & DecodedParm::Out) {
+            prop_addr = nullptr;
+            prop_object = nullptr;
+            run<W>(caller, caller.object, slot);
+            // The callee works on the caller's variable. An omitted argument has none.
+            if (prop_addr) {
+                if (parm.flags & DecodedParm::Owns) prop_destroy(parm.property, slot);
+                std::memset(slot, 0, size_t(parm.property->size()));
+                slot = prop_addr;
+                lend(prop_object, parm.property);
+                wrote(prop_object, prop);
+            }
+            outs[out++] = OutParm{parm.property, slot, nullptr};
+        } else {
+            run<W>(caller, caller.object, slot);
+        }
+        if (!(parm.flags & DecodedParm::Optional)) continue;
+        if (skipped_optional_ && (parm.flags & DecodedParm::Defaults)) {
+            auto* type = static_cast<ScriptStruct*>(parm.property->ref);
+            struct_copy(type, slot, type->defaults.data());
+        }
+        // Run or skip the EX_DefaultParmValue of this parameter.
+        run<W>(f, self, slot);
+    }
+    ++caller.ip;
+    for (; count < script.parms && (parms[count].flags & DecodedParm::Optional); ++count) {
+        uint8_t* slot = locals + parms[count].offset;
+        if (parms[count].flags & DecodedParm::Out) outs[out++] = OutParm{parms[count].property, slot, nullptr};
+        skipped_optional_ = true;
+        run<W>(f, self, slot);
+    }
+    for (int i = 1; i < out; ++i) outs[i - 1].next = &outs[i];
+    if (out) f.out_parms = outs;
+    if (script.local_defaults) default_locals(fn, locals);
+
+    struct Depth {
+        int& depth;
+        explicit Depth(int& d) : depth(d) { ++depth; }
+        ~Depth() { --depth; }
+    } depth(depth_);
+    if (depth_ > kMaxDepth) fail(&f, "script recursion limit");
+    stats_.max_depth = std::max(stats_.max_depth, depth_);
+    if (perf::exclusive_on || fn->fast_body || me_fast_paths_pending_) process_internal(f, result);
+    else run_body<W>(f, result);
+#ifndef ME_VITA
+    if (trace_) trace_call(fn, self, locals, result);
+#endif
+    for (int i = 0; i < script.owning; ++i) {
+        Property* p = script.owner()[i];
+        prop_destroy(p, locals + p->offset);
+    }
+    skipped_optional_ = false;
+}
+
 template void Vm::run_body<4>(Frame& f, uint8_t* result);
 #ifndef ME_VITA
 template void Vm::run_body<8>(Frame& f, uint8_t* result);
@@ -908,10 +1017,43 @@ bool Vm::decode_as(Struct* node) {
     }
     if (!plain) return false;
 
-    const size_t bytes = sizeof(DecodedScript) + raw.size();
-    auto* memory = static_cast<DecodedScript*>(std::malloc(bytes));
+    DecodedScript head;
+    head.serial = decoded_serial_;
+    head.size = int32_t(raw.size());
+    std::vector<DecodedParm> parms;
+    std::vector<Property*> owning;
+    if (node->kind == ObjKind::Function) {
+        const auto* fn = static_cast<const Function*>(node);
+        // Script skips a function without a body, even one that an event of the engine runs.
+        if ((fn->func_flags & FUNC_Defined) && !(fn->func_flags & FUNC_Native) && !calls_slow) head.width = W;
+        head.frame = int32_t((size_t(std::max(fn->props_size, 0)) + 15) & ~size_t(15));
+        for (Property* p : fn->own_props) {
+            const bool parm = p->prop_flags & CPF_Parm, returned = p->prop_flags & CPF_ReturnParm;
+            const auto* type = p->pk == PropKind::Struct ? static_cast<const ScriptStruct*>(p->ref) : nullptr;
+            const bool defaults = type && !type->defaults.empty();
+            if (parm && !returned) {
+                const bool out = p->prop_flags & CPF_OutParm, optional = p->prop_flags & CPF_OptionalParm;
+                parms.push_back({p, p->offset, uint8_t((!out && (is_scalar4(p) || is_bool(p)) ? DecodedParm::Four : 0) |
+                                                       (out ? DecodedParm::Out : 0) |
+                                                       (optional ? DecodedParm::Optional : 0) |
+                                                       (defaults ? DecodedParm::Defaults : 0) |
+                                                       (prop_requires_destroy(p) ? DecodedParm::Owns : 0))});
+                head.outs += out;
+            } else if (!parm && defaults && (fn->func_flags & FUNC_HasDefaults)) {
+                head.local_defaults = true;
+            }
+            // What call_function destroys when the call is over.
+            if (fn->has_owning_locals && !returned && prop_requires_destroy(p) &&
+                !((p->prop_flags & CPF_OutParm) && !(p->prop_flags & CPF_OptionalParm))) owning.push_back(p);
+        }
+        head.parms = uint16_t(parms.size());
+        head.owning = uint16_t(owning.size());
+    }
+    auto* memory = static_cast<DecodedScript*>(std::malloc(head.bytes()));
     if (!memory) return false;
-    new (memory) DecodedScript{decoded_serial_, int32_t(raw.size())};
+    new (memory) DecodedScript(head);
+    std::copy(parms.begin(), parms.end(), memory->parm());
+    std::copy(owning.begin(), owning.end(), memory->owner());
     uint8_t* const code = memory->code();
     std::memcpy(code, raw.data(), raw.size());
 

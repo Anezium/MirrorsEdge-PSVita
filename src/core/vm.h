@@ -132,6 +132,9 @@ struct VmStats {
 
 // Run every script in its original form. Host: ME_VM_ORIGINAL=1.
 extern bool vm_original_code;
+// Calls between decoded scripts as before vm_decoded.h listed the parameters: ME_CALLS_SLOW=1 on
+// the host, calls_slow.flag on the console.
+extern bool calls_slow;
 
 struct VmTrace;
 
@@ -372,6 +375,11 @@ private:
     template <int W> uint8_t* local_address(Frame& f, const uint8_t* operand);
     template <int W, int Bytes> uint8_t* instance_address(Frame& f, Object* ctx, const uint8_t* operand);
     template <int W> void run_body(Frame& f, uint8_t* result);
+    template <int W> void call_any(Frame& caller, Object* self, Function* fn, uint8_t* result);
+    template <int W> void call_decoded(Frame& caller, Object* self, Function* fn, DecodedScript& script,
+                                       uint8_t* result);
+    [[gnu::noinline]] void surplus_argument(Frame& caller, Object* self, Function* fn, int argument);
+    [[gnu::noinline]] void default_locals(const Function* fn, uint8_t* locals);
     void end_arguments(Frame& f) {
         if (f.code[f.ip] == EX_EndFunctionParms) ++f.ip;
         else finish(f);
