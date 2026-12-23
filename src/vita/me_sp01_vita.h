@@ -151,10 +151,6 @@ struct Sp01LiveNpc {
 // The motion of a rigid body from one place and rotation to another, for points in world space.
 Mat4 rigid_carry(Vec3 from, const Rot3& from_rot, Vec3 to, const Rot3& to_rot);
 
-// SP01 first-person and NPC rig capture. Faith remains required once load() is
-// requested. Celeste, the factory cops and the helicopter are optional cooked
-// assets; missing rigs are simply not bound, while incomplete pairs are
-// reported instead of silently drawing the wrong skeleton.
 // Build the paths of the meshes and look at the fields of the classes again in each search for the drawn
 // actors, as before. npc_scan_slow.flag on the console, ME_NPC_SCAN_SLOW on the host.
 extern bool npc_scan_slow;
@@ -198,6 +194,10 @@ private:
     static void check(bool same);
 };
 
+// SP01 first-person and NPC rig capture. Faith remains required once load() is
+// requested. Celeste, the factory cops and the helicopter are optional cooked
+// assets; missing rigs are simply not bound, while incomplete pairs are
+// reported instead of silently drawing the wrong skeleton.
 class Sp01VitaCharacters {
 public:
     static constexpr size_t kMaxLiveBots = 8;
