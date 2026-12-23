@@ -715,7 +715,8 @@ TEST(matinee_me_mover_carries_what_joined_and_leaves_what_left) {
         if (!gone || !late) return;
         attach(gone, lift);
         attach(late, lift);
-        w.destroy(gone);
+        w.set_bool(gone, "bNoDelete", false);
+        CHECK(w.destroy(gone));
         f.world->kismet()->tick(.25f);
         CHECK(near(w.get_vec(off, "Location").z, 25.f));
         CHECK(near(w.get_vec(on, "Location").z, 50.f) && near(w.get_vec(late, "Location").z, 50.f));
@@ -727,6 +728,123 @@ TEST(matinee_me_mover_carries_what_joined_and_leaves_what_left) {
         CHECK(near(w.get_vec(off, "Location").z, 25.f));
     }
     base_list_slow = false;
+}
+
+namespace {
+void script_life(Vm& vm, Object* actor, float value) {
+    const auto* prop = actor->cls->find_prop(names().make("LifeSpan"));
+    CHECK(prop && prop->pk == PropKind::Float);
+    if (!prop || prop->pk != PropKind::Float) return;
+    uint8_t code[7 + Linker::kScriptPtrSize] = {EX_Let, EX_InstanceVariable};
+    std::memcpy(code + 2, &prop->id, sizeof prop->id);
+    code[2 + Linker::kScriptPtrSize] = EX_FloatConst;
+    std::memcpy(code + 3 + Linker::kScriptPtrSize, &value, sizeof value);
+    Frame frame;
+    frame.object = actor;
+    frame.code = code;
+    frame.code_size = sizeof code;
+    vm.step(frame, actor, nullptr);
+    CHECK_EQ(frame.ip, frame.code_size);
+    CHECK_EQ(vm.world->get_float(actor, "LifeSpan"), value);
+}
+}
+
+// An idle actor leaves the actor loop. Each store that gives it work must bring
+// it back at its place, in the tick where the full loop would have seen it.
+TEST(world_sleeping_actor_wakes_with_every_store) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    std::vector<float> seen[2];
+    for (const bool slow : {true, false}) {
+        awake_slow = slow;
+        struct Restore { ~Restore() { awake_slow = false; } } restore;
+        auto& log = seen[slow];
+        Fixture f;
+        std::string err;
+        for (auto name : {"Core", "Engine"}) {
+            auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+            if (!package) throw std::runtime_error(err);
+            f.lk.add_package(std::move(package));
+        }
+        if (!f.load({})) { CHECK(false); return; }
+        auto& world = *f.world;
+        world.filter_static_ticks(true);
+        auto* cls = f.lk.find_class("Engine.InterpActor");
+        static Object *early, *late;
+        static std::vector<Object*> doomed;
+        std::vector<Object*> cast;
+        for (int i = 0; i < 5; ++i) cast.push_back(world.spawn(cls, nullptr, {}, {}, {}, nullptr, nullptr));
+        for (auto* a : cast) {
+            CHECK(a);
+            if (!a) return;
+            world.set_bool(a, "bNoDelete", false);
+        }
+        early = cast[0], late = cast[4];
+        const auto tick = [&] {
+            world.tick(.125f);
+            for (auto* a : cast) log.push_back(world.is_live(a) ? world.get_float(a, "LifeSpan") : -1.f);
+        };
+        const auto asleep = [&](Object* a) { return (a->lifetime & kAsleep) != 0; };
+        tick();
+        for (auto* a : cast) CHECK_EQ(asleep(a), !slow);
+        world.set_float(cast[1], "LifeSpan", .25f);
+        script_life(*f.vm, cast[2], .5f);
+        CHECK(!asleep(cast[1]) && !asleep(cast[2]));
+        tick();
+        tick();  // the first one has left
+        CHECK(!world.is_live(cast[1]) && world.is_live(cast[2]));
+        // The script event of a timer gives an actor that is still to come a LifeSpan, and one that has passed.
+        CHECK(f.vm->register_native("Engine.Actor.ForceUpdateComponents", [](Vm& vm, Frame& frame, Object*, uint8_t*) {
+            vm.get_bool(frame);
+            vm.get_bool(frame);
+            vm.finish(frame);
+            if (doomed.empty()) for (auto* a : {early, late}) script_life(vm, a, 4.f);
+            for (auto* a : doomed) CHECK(vm.world->destroy(a));
+            doomed.clear();
+        }));
+        const auto timer = names().make("ForceUpdateComponents");
+        world.set_timer(cast[3], .2f, true, timer, cast[3]);
+        CHECK(!asleep(cast[3]));
+        tick();
+        log.push_back(world.timer_count(cast[3], timer, cast[3]));
+        CHECK(log.back() == .125f);
+        tick();
+        CHECK(world.get_float(early, "LifeSpan") == 4.f && world.get_float(late, "LifeSpan") == 3.875f);
+        world.clear_timer(cast[3], timer, cast[3]);
+        tick();  // removes the row
+        tick();
+        CHECK_EQ(asleep(cast[3]), !slow);
+        f.vm->state_of(cast[3]);  // who asks for the frame may give it code to run
+        CHECK(!asleep(cast[3]));
+        // The same event takes away one sleeping and one waking actor whose turn is still to come.
+        Object* last[3];
+        for (auto*& a : last) {
+            a = world.spawn(cls, nullptr, {}, {}, {}, nullptr, nullptr);
+            CHECK(a);
+            if (!a) return;
+            world.set_bool(a, "bNoDelete", false);
+            cast.push_back(a);
+        }
+        tick();
+        CHECK_EQ(asleep(last[0]), !slow);
+        world.set_float(last[1], "LifeSpan", 4.f);
+        world.set_float(last[2], "LifeSpan", 4.f);
+        doomed = {last[0], last[1]};
+        world.set_timer(cast[3], .1f, false, timer, cast[3]);
+        tick();
+        CHECK(doomed.empty() && !world.is_live(last[0]) && !world.is_live(last[1]));
+        CHECK(world.get_float(last[2], "LifeSpan") == 3.875f);
+        world.set_float(late, "LifeSpan", 1.f);
+        CHECK(world.destroy(early));
+        auto* more = world.spawn(cls, nullptr, {}, {}, {}, nullptr, nullptr);
+        CHECK(more);
+        if (!more) return;
+        cast.push_back(more);
+        world.set_float(more, "LifeSpan", .25f);
+        for (int i = 0; i < 4; ++i) tick();
+    }
+    CHECK(seen[0] == seen[1]);
+    CHECK(!seen[0].empty());
 }
 
 // The door of a cabin opens while the cabin goes up and turns. Its track starts from

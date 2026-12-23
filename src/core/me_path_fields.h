@@ -79,7 +79,7 @@ struct Field {
         auto* addr = o->props + prop->offset;
         if (bool_get(prop, addr) == value) return;
         bool_set(prop, addr, value);
-        w.note_bool_store(prop);
+        w.note_bool_store(prop, o);
     }
     void store(World& w, Object* o, int32_t n) const {
         const auto* p = prop ? prop : w.prop_of(o, name);
