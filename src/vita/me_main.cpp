@@ -924,6 +924,8 @@ int main() {
         std::fprintf(file, "ME mover_tree_slow=%d\n", amr::mover_tree_slow);
         amr::pose_chain_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
+        amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME reach_walk_slow=%d\n", amr::reach_walk_slow);
         experiments.arm_333 = sceIoGetstat(AMR_VITA_DATA_ROOT "/arm_333.flag", &mode_stat) == 0;
         std::fprintf(file, "ME arm_333=%d\n", experiments.arm_333);
         const bool memory = sceIoGetstat(AMR_VITA_DATA_ROOT "/memory_probe.flag", &mode_stat) == 0;

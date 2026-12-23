@@ -39,6 +39,8 @@ class World;
 
 // Build the whole pose for a bone that is asked for alone, not only its ancestors.
 extern bool pose_chain_slow;
+// A/B control: bound a waiting pose along every path of its graph.
+extern bool reach_walk_slow;
 
 // --- pure state helpers (unit tested) --------------------------------------
 
