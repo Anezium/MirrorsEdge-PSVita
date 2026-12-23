@@ -27,6 +27,7 @@
 #include "projectile.h"
 #include "perf.h"
 #include "streaming.h"
+#include "template_copy.h"
 
 #include <algorithm>
 #include <atomic>
@@ -773,115 +774,14 @@ Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name
     return object;
 }
 
-namespace {
-// Animation graph templates contain large arrays of scalars and vectors.
-// Only object/component slots participate in instancing. Keep the exact
-// depth-first property order (including cycles through already cloned nodes).
-// Flatten fixed offsets only. A dynamic array keeps its element descriptor
-// and is traversed from the current instance at the point it occurs.
-struct TemplateSlots {
-    struct Slot {
-        size_t offset;
-        const Property* element;
-        int stride;
-    };
-    using List = std::vector<Slot>;
-    uint32_t owner = 0;
-    uint64_t revision = 0;
-    std::unordered_map<const Struct*, List> layouts;
-    std::unordered_map<const Property*, List> elements;
-
-    void append(List& slots, const Property* p, size_t offset) {
-        if (p->pk != PropKind::Object && p->pk != PropKind::Component &&
-            p->pk != PropKind::Struct && p->pk != PropKind::Array) return;
-        const int stride = p->array_dim > 1 ? prop_element_stride(p) : 0;
-        for (int i = 0; i < p->array_dim; ++i, offset += stride) {
-            if (p->pk == PropKind::Object || p->pk == PropKind::Component) {
-                slots.push_back({offset, nullptr, 0});
-            } else if (p->pk == PropKind::Struct) {
-                auto* type = static_cast<ScriptStruct*>(prop_struct_type(p));
-                if (type && !type->trivial_copy)
-                    for (const auto& field : layout(type))
-                        slots.push_back({offset + field.offset, field.element, field.stride});
-            } else if (p->pk == PropKind::Array) {
-                auto* inner = prop_inner(p);
-                if (!inner || (inner->pk != PropKind::Object && inner->pk != PropKind::Component &&
-                               inner->pk != PropKind::Array && inner->pk != PropKind::Struct)) continue;
-                const int step = prop_element_stride(inner);
-                if (step > 0) slots.push_back({offset, inner, step});
-            }
-        }
-    }
-
-    const List& layout(const Struct* type) {
-        auto [it, fresh] = layouts.try_emplace(type);
-        auto& slots = it->second;  // References survive nested map insertions.
-        if (fresh)
-            for (auto* field : type->all_props) append(slots, field, field->offset);
-        return slots;
-    }
-
-    template<class Remap>
-    void visit(const List& slots, uint8_t* base, Remap& remap) {
-        for (const auto& slot : slots) {
-            auto* value = base + slot.offset;
-            if (slot.element) {
-                const auto& array = *reinterpret_cast<const ScriptArray*>(value);
-                if (array.num <= 0) continue;
-                auto [it, fresh] = elements.try_emplace(slot.element);
-                auto& nested = it->second;
-                if (fresh) append(nested, slot.element, 0);
-                if (!nested.empty())
-                    for (int j = 0; j < array.num; ++j)
-                        visit(nested, static_cast<uint8_t*>(array.data) + size_t(j) * slot.stride, remap);
-            } else {
-                Object* original;
-                std::memcpy(&original, value, sizeof original);
-                if (!original) continue;
-                Object* copy = remap(remap, original);
-                if (copy != original) std::memcpy(value, &copy, sizeof copy);
-            }
-        }
-    }
-};
-}  // namespace
-
-void World::instance_template_children(Object* instance, Object* model, const Class* child_class) {
-    if (!instance || !model) return;
-    std::unordered_map<Object*, Object*> instances;
-    for (Object* base = model; base && instances.emplace(base, instance).second; base = base->archetype) {}
-    // Only immutable descriptors cross calls. Drop all of them before
-    // touching a different world or a changed set of linked packages.
-    static thread_local TemplateSlots slots;
-    if (slots.owner != generation_ || slots.revision != lk_.binding_revision()) {
-        slots.layouts.clear();
-        slots.elements.clear();
-        slots.owner = generation_;
-        slots.revision = lk_.binding_revision();
-    }
-    auto visit = [&](Object* object, auto& remap) {
-        auto report = [&](auto&, Object* ref) -> Object* {
-            Object* copy = remap(remap, ref);
-            note_reference(object, copy);
-            return copy;
-        };
-        if (object->cls && object->props)
-            slots.visit(slots.layout(object->cls), object->props, report);
-    };
-    auto remap = [&](auto& self, Object* ref) -> Object* {
-        if (auto it = instances.find(ref); it != instances.end()) return it->second;
-        if (!ref || !ref->outer || !ref->cls || !ref->props || ref->kind != ObjKind::Object) return ref;
-        if (child_class && !ref->is_a(child_class)) return ref;
-        Object* outer = self(self, ref->outer);
-        if (outer == ref->outer) return ref;
-        Object* child = new_subobject(ref->cls, outer, ref);
-        instances.emplace(ref, child);
-        visit(child, self);
-        set_object(child, "ObjectArchetype", ref);
-        return child;
-    };
-    visit(instance, remap);
-    set_object(instance, "ObjectArchetype", model);
+// The same for a model whose class properties are known by offset.
+Object* World::new_subobject_at(Object* model, Object* owner, int32_t outer_at, int32_t owner_at) {
+    Object* object = vm_.new_object(model->cls, owner, model->name, model);
+    object->archetype = model;
+    vm_.note_lifetime(object);
+    if (outer_at >= 0) store_reference(object, outer_at, owner);
+    if (owner_at >= 0) store_reference(object, owner_at, owner);
+    return object;
 }
 
 ObjectSet World::level_unload_candidates(ObjectSet exports) const {
@@ -2388,6 +2288,7 @@ void World::forget_unloaded_objects(const ObjectSet& removed) {
     // release_level had, so the same size is the same set.
     const bool released = std::exchange(released_, 0) == removed.size();
     if (sphinx_) sphinx_->forget_packages(removed);
+    if (template_copies_) template_copies_->forget();
     if (!released) {
         ui_.remove(removed);
         if (particle_life_) particle_life_->remove(removed);

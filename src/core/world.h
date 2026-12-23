@@ -25,6 +25,7 @@ class CheckpointRuntime;
 struct CheckpointSnapshot;
 class LocalPlayer;
 class ParticleLife;
+class TemplateCopies;
 struct ParticleLifeConfig;
 class AnimTreeRuntime;
 class Linker;
@@ -51,7 +52,9 @@ public:
     uint32_t generation() const { return generation_; }
     sphinx::WorldService* sphinx_service() { return sphinx_.get(); }
     Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr, Name name = {});
+    Object* new_subobject_at(Object* model, Object* owner, int32_t outer_at, int32_t owner_at);
     void instance_template_children(Object* instance, Object* model, const Class* child_class = nullptr);
+    TemplateCopies* template_copies() const { return template_copies_.get(); }
     ObjectSet level_unload_candidates(ObjectSet exports) const;
     void associate_spawned_controller(Object* pawn, Object* controller);
 
@@ -347,6 +350,7 @@ private:
     friend void register_kismet_natives(Vm&, World&, bool);
     std::unique_ptr<Kismet> kismet_;
     std::unique_ptr<ParticleLife> particle_life_;
+    std::unique_ptr<TemplateCopies> template_copies_;
     void forget_unloaded_objects(const ObjectSet& removed);
     void prune_level_objects(const ObjectSet& removed);
     size_t released_ = 0;  // objects of the release_level that the collection has yet to follow

@@ -26,6 +26,8 @@
 #include "core/particle_source.h"
 #include "core/perf.h"
 #include "core/props.h"
+#include "core/template_copy.h"
+#include "tree_text.h"
 #include "core/vm.h"
 #include "core/world.h"
 #include "pkg_builder.h"
@@ -1351,6 +1353,91 @@ TEST(actor_collision_template_remaps_shared_components_and_self_references) {
     CHECK(pair[0] != copy && pair[0] != child && pair[0]->outer == next);
     CHECK(pair[1] != sibling && pair[1] == w.get_object(next, "CollisionComponent"));
     CHECK(pair[0] != pair[1] && pair[0]->name == child->name && pair[1]->name == sibling->name);
+}
+
+// A list of the steps of a template must give the objects that the walk gives,
+// also after a write to the template that the list does not know.
+TEST(template_list_copies_as_the_walk_and_sees_each_change) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    auto* model = f.by_name("ThePawn");
+    auto* child = f.component(model, 12.f, 24.f);
+    auto* later = f.component(model, 7.f, 14.f);
+    // A list is only for objects of a package.
+    child->id = later->id = model->id;
+    auto* outside = f.by_name("WorldInfo_0");
+    CHECK(model->id && outside && outside->id);
+    auto& items = *reinterpret_cast<ScriptArray*>(model->props + w.prop_of(model, "Touching")->offset);
+    const auto hold = [&](std::vector<Object*> refs) {
+        array_resize(items, int(refs.size()), sizeof(Object*));
+        if (!refs.empty()) std::memcpy(items.data, refs.data(), refs.size() * sizeof(Object*));
+    };
+    struct Restore {
+        bool before = template_list_slow;
+        ~Restore() { template_list_slow = before; }
+    } restore;
+    const auto copy = [&](bool slow, Object* first = nullptr) {
+        template_list_slow = slow;
+        auto* made = w.new_subobject(model->cls, nullptr, model);
+        if (first) w.set_object(made, "Base", first);
+        w.instance_template_children(made, model);
+        return test_support::tree_text(made);
+    };
+    const auto used = [&] { return w.template_copies()->used(); };
+    const auto refused = [&] { return w.template_copies()->refused(); };
+
+    hold({child, model, nullptr, outside});
+    const auto plain = copy(true);
+    CHECK(plain.find("CylinderComponent") != std::string::npos);
+    CHECK(copy(false) == plain);  // the first copy walks
+    CHECK_EQ(used(), 0);
+    CHECK(copy(false) == plain && copy(false) == plain);
+    CHECK_EQ(used(), 2);
+    CHECK_EQ(w.template_copies()->lists(), 1);
+
+    // A plain value needs no new list, and arrives.
+    put_float(child, "CollisionRadius", 99.f);
+    CHECK(copy(false) == copy(true));
+    CHECK(copy(false) != plain);
+    CHECK_EQ(used(), 4);
+    CHECK_EQ(refused(), 0);
+
+    // Null, another object, a longer and a shorter array: the copy walks.
+    const std::vector<std::vector<Object*>> writes{{child, model, later, outside}, {child, model, nullptr, later},
+                                                   {child, model, nullptr, outside, nullptr}, {child, model}, {}};
+    size_t walks = 0;
+    for (const auto& refs : writes) {
+        hold(refs);
+        CHECK(copy(false) == copy(true));
+        CHECK_EQ(refused(), ++walks);
+    }
+    hold({child, model, nullptr, outside});
+    CHECK(copy(false) == copy(true));
+    CHECK_EQ(used(), 5);
+
+    // The caller may set the root first. An object of the template is a change.
+    CHECK(copy(false, outside) == copy(true, outside));
+    CHECK_EQ(used(), 6);
+    CHECK(copy(false, later) == copy(true, later));
+    CHECK_EQ(refused(), ++walks);
+
+    // An object made at run time can go, and its address with it: no list.
+    w.template_copies()->forget();
+    later->id = 0;
+    hold({child, later});
+    CHECK(copy(false) == copy(true));
+    CHECK(copy(false) == copy(true));
+    CHECK_EQ(w.template_copies()->lists(), 0);
+    CHECK_EQ(used(), 6);
+
+    // The tree of the gunner has a root without a class.
+    Object bare, instance;
+    bare.id = model->id;
+    template_list_slow = false;
+    for (int i = 0; i < 3; ++i) w.instance_template_children(&instance, &bare);
+    CHECK_EQ(used(), 6);
 }
 
 TEST(actor_collision_append_preserves_class_cursor_and_idle_lifespan) {

@@ -22,6 +22,7 @@
 #include "core/thread_layout.h"
 #include "core/me_world.h"
 #include "core/perf.h"
+#include "core/spawn_cost.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
 #include "vita/probes.h"
@@ -538,6 +539,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const auto checkpoint = options.me_sp01 ? options.me_sp01->story().active_checkpoint() : std::string();
         if (!probe.write(options.frame_probe_path, options.scene_path, checkpoint, end))
             log_line(log, "frame probe: cannot write %s", options.frame_probe_path.c_str());
+        perf::spawn_lines([&](const char* line) { log_line(log, "%s", line); });
     };
     perf::RootTick previous_phases{};
     uint64_t tick_us = 0, sync_us = 0, skin_us = 0, draw_us = 0, join_us = 0;

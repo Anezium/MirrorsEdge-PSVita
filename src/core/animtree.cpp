@@ -38,6 +38,7 @@
 #include "mesh.h"
 #include "package.h"
 #include "props.h"
+#include "spawn_cost.h"
 #include "world.h"
 #include "collision.h"
 #include "movement.h"
@@ -1669,6 +1670,7 @@ const NodeClass& node_fields(AnimCache& c, Object* node) {
 
 bool init_graph(AnimTreeRuntime::Impl* im) {
     if (im->tree_root) return true;
+    perf::SpawnPart cost(perf::SpawnTime::Build);
     im->tree_root = get_object(im->component, "AnimTreeTemplate");
     if (!im->tree_root) {
         im->world->note_once("animtree: component has no AnimTreeTemplate");
@@ -1683,6 +1685,7 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
         !(owner->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) {
         Object* instance = get_object(im->component, "Animations");
         if (!instance || instance->outer != im->component || instance->archetype != im->tree_root) {
+            perf::SpawnPart copying(perf::SpawnTime::Copy);
             instance = im->world->new_subobject(im->tree_root->cls, im->component, im->tree_root);
             im->world->instance_template_children(instance, im->tree_root);
         }
@@ -1926,6 +1929,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         return im->init_ok;
     }
     im->init_done = true;
+    perf::SpawnPart cost(perf::SpawnTime::Build);
     if (!im->component) return false;
     auto* asset = get_object(im->component, "SkeletalMesh");
     if (asset && asset->synthesized) {

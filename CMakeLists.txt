@@ -101,6 +101,7 @@ set(AMR_CORE_SOURCES
   src/core/file_version.cpp
   src/core/actor_collision.cpp
   src/core/world.cpp
+  src/core/template_copy.cpp
   src/core/me_native_gaps.cpp
   src/core/dead_actors.cpp
   src/core/kismet.cpp
@@ -849,6 +850,7 @@ else()
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
     src/vita/camera.cpp src/vita/npc_cull.cpp)
   target_link_libraries(me_auto_player PRIVATE amr_core amr_skin Threads::Threads)
+  target_include_directories(me_auto_player PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
   add_executable(me_pad_bench EXCLUDE_FROM_ALL tools/me_pad_bench.cpp src/vita/me_audio_bridge.cpp
     src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp

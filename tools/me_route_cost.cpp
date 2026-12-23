@@ -1,6 +1,7 @@
 #include "me_route_cost.h"
 #include "me_cache_model.h"
 #include "core/actor_collision.h"
+#include "core/spawn_cost.h"
 #include "core/world.h"
 #include <algorithm>
 #include <atomic>
@@ -201,6 +202,8 @@ void RouteCost::end(World& w, int frame, int zone, const std::string& checkpoint
     cache_model::end();
     impl->inside = false;
     impl->scope.reset();
+    // Here a millisecond stands for a million instructions.
+    perf::spawn_lines([](const char* line) { std::fprintf(stderr, "%s\n", line); });
     uint64_t hash = 1469598103934665603ull;
     const auto mix = [&](const auto& value) {
         uint32_t words[sizeof value / 4];
