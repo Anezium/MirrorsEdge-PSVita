@@ -101,6 +101,7 @@ set(AMR_CORE_SOURCES
   src/core/file_version.cpp
   src/core/actor_collision.cpp
   src/core/world.cpp
+  src/core/template_copy.cpp
   src/core/me_native_gaps.cpp
   src/core/dead_actors.cpp
   src/core/kismet.cpp
@@ -203,7 +204,7 @@ target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp sr
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
   src/core/me_path.cpp src/core/me_ai.cpp src/core/me_ragdoll.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
-  src/core/me_fade.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/me_parkour.cpp
+  src/core/me_fade.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
 target_sources(amr_core PRIVATE src/core/me_ladder.cpp)
 target_sources(amr_core PRIVATE src/core/me_swing.cpp src/core/me_zipline.cpp)
@@ -867,6 +868,7 @@ else()
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
     src/vita/camera.cpp src/vita/npc_cull.cpp)
   target_link_libraries(me_auto_player PRIVATE amr_core amr_skin Threads::Threads)
+  target_include_directories(me_auto_player PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
   add_executable(me_pad_bench EXCLUDE_FROM_ALL tools/me_pad_bench.cpp src/vita/me_audio_bridge.cpp
     src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp

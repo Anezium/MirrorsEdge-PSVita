@@ -205,6 +205,7 @@ public:
     // first, as for an unload.
     void free_objects(const ObjectSet& removed);
     template <class Fn> void for_each_created(Fn&& fn) { for (const auto& o : created_) fn(*o); }
+    size_t created() const { return created_.size(); }
     void visit_latent_objects(const Object* o, const std::function<void(Object*)>& visit) const;
     void visit_latent_owners(const std::function<void(Object*)>& visit) const;
     bool at_unload_safe_point() const { return !depth_ && !state_frame_ && !stack_top_; }

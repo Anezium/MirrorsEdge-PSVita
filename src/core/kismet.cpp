@@ -33,9 +33,11 @@
 #include "perf.h"
 #include "player.h"
 #include "props.h"
+#include "spawn_cost.h"
 #include "streaming.h"
 #include "world.h"
 #include "detmath.h"
+#include "engine_clock.h"
 #include "ue_math.h"
 
 namespace amr {
@@ -948,6 +950,7 @@ std::vector<Object*> Kismet::find_seq_objects_by_class(Object* seq, Class* cls,
 void Kismet::register_event(Object* ev) {
     if (!ev || !ev->is_a(seq_event_class_)) return;
     events_.push_back(ev);
+    if (is_a(ev, death_event_class_) || is_a(ev, destroyed_event_class_)) ending_events_.push_back(ev);
     if (is_a(ev, gfx_event_class_))
         if (Object* movie = world_.get_object(ev, "Movie")) ui_events_[movie].push_back(ev);
     world_.event(ev, "RegisterEvent");
@@ -1225,6 +1228,30 @@ uint8_t* Kismet::input_link(Object* op, int index) const {
     return static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(stride);
 }
 
+class Kismet::OpClock {
+public:
+    OpClock(Kismet& kismet, Object* op, int input)
+        : kismet_(kismet), op_(kismet.slow_op_us < 0 ? nullptr : op), input_(input) {
+        if (!op_) return;
+        outer_ = std::exchange(kismet_.inner_ops_us_, 0);
+        start_ = engine_clock_us();
+    }
+    ~OpClock() {
+        if (!op_) return;
+        const uint64_t all = engine_clock_us() - start_, own = all - std::min(all, kismet_.inner_ops_us_);
+        kismet_.inner_ops_us_ = outer_ + all;
+        if (int64_t(own) >= kismet_.slow_op_us && kismet_.slow_ops_.size() < 32)
+            kismet_.slow_ops_.push_back({op_->path(), input_, uint32_t(own)});
+    }
+    OpClock(const OpClock&) = delete;
+    OpClock& operator=(const OpClock&) = delete;
+private:
+    Kismet& kismet_;
+    Object* op_;
+    int input_;
+    uint64_t outer_ = 0, start_ = 0;
+};
+
 void Kismet::process_impulses(SequenceObjects& entries) {
     // Activating AttachToEvent can append to the sequence and reallocate
     // this vector. Scan the original entries without retaining an iterator.
@@ -1388,6 +1415,7 @@ struct LockedFloor {
 
 bool Kismet::activate_input(Object* op, int input_index) {
     if (!op || !op->props) return false;
+    OpClock clock(*this, op, std::max(input_index, 0));
     if (op->is_a(seq_event_class_)) return false;
     if (input_index < 0) input_index = 0;
     uint8_t* input = input_link(op, input_index);
@@ -3880,6 +3908,7 @@ void Kismet::tick_sequences(float dt) {
                     continue;
                 }
             }
+            OpClock clock(*this, a.op, -1);
             if (!a.started) {
                 a.started = true;
                 if (a.op->cls == delay_class_) {
@@ -4410,6 +4439,7 @@ bool Kismet::td_defer_step(Object* op, Object* factory) {
 Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
                                      bool& recycled) {
     perf::FrameTimer timer(&perf::FrameTimers::factory);
+    perf::SpawnWhole cost(frame_);
     const std::string fcls = factory->cls ? factory->cls->path() : std::string("?");
     const bool td_ai = fcls == "TdGame.TdActorFactoryAI";
     const bool td_heli = fcls == "TdGame.TdActorFactoryHelicopter";
@@ -4569,6 +4599,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 td_spawn_flag(world_, pawn, "SetChaseAI", world_.get_bool(op, "bChaseAI"));
                 if (ctrl && op->is_a(lk_.find_class("TdGame.SeqAct_TdActorFactory"))) {
                     td_defer_setup(op, pawn, tmpl);
+                    cost.made(pawn->name, false);
                     return placed(pawn);
                 }
                 // Another action has no deferred setup of its own. Run the
@@ -4604,6 +4635,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 world_.call_with_object(pawn, names().make("Initialize"), ctrl, "Helicopter.Initialize");
         }
 
+        cost.made(pawn->name, recycled);
         return placed(pawn);
     }
 
@@ -5384,6 +5416,13 @@ void Kismet::notify_touch(Object* originator, Object* instigator, bool begin) {
     for (Object* ev : events) touch_check(ev, originator, instigator, begin, false);
 }
 
+void Kismet::check_ending_events() const {
+    std::vector<Object*> all;
+    for (Object* ev : events_)
+        if (ev && (is_a(ev, death_event_class_) || is_a(ev, destroyed_event_class_))) all.push_back(ev);
+    if (all != ending_events_) throw std::logic_error("ME_CHECK_DESTROY: the list of the ending events is not complete");
+}
+
 // APawn::Died / AController death notification: TriggerEventClass fires the
 // registered SeqEvent_Death events of the pawn and of its controller.
 int Kismet::notify_death(Object* pawn, Object* instigator) {
@@ -5391,7 +5430,9 @@ int Kismet::notify_death(Object* pawn, Object* instigator) {
     if (!pawn || !death_event_class_) return 0;
     Object* controller = kobject(pawn, KController);
     // Copy: firing an event can attach new ones (SeqAct_AttachToEvent).
-    const std::vector<Object*> events = events_;
+    if (destroy_check) check_ending_events();
+    const std::vector<Object*> events = events_slow ? events_ : ending_events_;
+    destroy_reads.events += events.size();
     int fired = 0;
     for (Object* ev : events) {
         if (!ev || !ev->props || !ev->is_a(death_event_class_)) continue;
@@ -5411,7 +5452,9 @@ int Kismet::notify_death(Object* pawn, Object* instigator) {
 int Kismet::notify_destroyed(Object* actor) {
     if (checkpoint_boot_) return 0;
     if (!actor || !destroyed_event_class_) return 0;
-    const std::vector<Object*> events = events_;
+    if (destroy_check) check_ending_events();
+    const std::vector<Object*> events = events_slow ? events_ : ending_events_;
+    destroy_reads.events += events.size();
     int fired = 0;
     for (Object* ev : events) {
         if (!ev || !ev->props || !ev->is_a(destroyed_event_class_)) continue;
@@ -6907,7 +6950,7 @@ void Kismet::remove_level(const ObjectSet& removed) {
             if (removed.count(root)) object_array_remove(game, "SequenceObjects", root);
     if (unload_slow) for (auto* o : removed) root_arrival_.erase(o);
     else erase_keys(root_arrival_, removed);
-    prune(sequences_); prune(roots_); prune(events_);
+    prune(sequences_); prune(roots_); prune(events_); prune(ending_events_);
     for (auto it = objects_of_.begin(); it != objects_of_.end(); ) {
         if (removed.count(it->first)) it = objects_of_.erase(it);
         else {

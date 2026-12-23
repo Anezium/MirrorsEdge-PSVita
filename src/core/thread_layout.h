@@ -8,7 +8,7 @@ namespace amr {
 enum class ThreadRole : int {
     Game, Render, Skin, AudioOut, AudioMix, VorbisDecode, GpuTime, Display,
     GeometryRead, TextureRead, LevelDisplay, PackageRead, SoundRead,
-    LevelRead, SourceHash, Save, UiRead, TlsCheck, Count
+    LevelRead, SourceHash, Save, UiRead, TlsCheck, CardWrite, Count
 };
 
 struct ThreadPlace {

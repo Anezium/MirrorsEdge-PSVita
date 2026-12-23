@@ -50,9 +50,9 @@ BoneXform ClipPose::bone(size_t b, PoseSampler& sampler, const float (*m)[4]) co
     // PreviousTime to CurrentTime as root motion (in component axes,
     // through the mesh RotOrigin). The root-motion bone is RefBox on a
     // mesh with bUseRefBoxBone (SPEC-W1-vorpal-slide-and-pose), else 0.
+    if (b == size_t(mesh->root_motion_bone) && still) x.rot = root_at(0.0f).rot;
     if (b == size_t(mesh->root_motion_bone) && (options[0] || options[1] || options[2])) {
         const auto initial = root_at(0.0f);
-        if (still) x.rot = initial.rot;
         const Vec3 first = quat_rotate(mesh_to_comp, initial.pos);
         Vec3 current = quat_rotate(mesh_to_comp, x.pos);
         if (options[0]) current.x = first.x;

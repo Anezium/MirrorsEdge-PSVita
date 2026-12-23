@@ -27,16 +27,29 @@ void scene_matrix_multiply(const float a[16], const float b[16], float out[16]);
 std::vector<SceneBindingState> sync_scene_bindings(const std::vector<SceneBinding>& bindings,
     World& world, const StreamingState* streaming);
 
-// Compiled against one immutable draw list. Retain slots and names, not
-// pointers into packages that may be detached between rendered frames.
+// Resolve every binding by its path after each new draw list and each change of the
+// packages, as before. mover_bind_slow.flag on the console, ME_MOVER_BIND_SLOW on the host.
+extern bool mover_bind_slow;
+
+// Compiled against one immutable draw list. Retain slots and names. The
+// packages may be detached between rendered frames, so the pointer of an actor
+// is only compared with the actor list, never followed.
 class SceneBindingPlan {
 public:
     explicit SceneBindingPlan(const std::vector<SceneBinding>& bindings);
+    // Another draw list for the same world. A binding that was there stays resolved.
+    void replace(const std::vector<SceneBinding>& bindings);
     const std::vector<SceneBindingState>& sync(World& world, const StreamingState* streaming);
 
     // While character capture owns the property caches, only use bound
     // fields. On a miss the caller must join and run sync on the game thread.
     const std::vector<SceneBindingState>* sync_bound(World& world, const StreamingState* streaming);
+
+#ifndef __vita__
+    // ME_CHECK_MOVER_BIND=1: compare the last states with those of a search by path. Game thread only.
+    void check(World& world, const StreamingState* streaming) const;
+#endif
+    size_t questions() const { return questions_; }  // bindings searched by path so far
 
 private:
     bool sync_impl(World& world, const StreamingState* streaming, bool bound_only);
@@ -54,10 +67,11 @@ private:
         size_t level = size_t(-1);
         uint8_t transform[40] = {};
         bool valid = false;
-        void bind(Object* actor, Object* component);
+        void bind(Object* actor, Object* component, const Target* like);
         void update(const SceneBinding& binding, Object* actor, Object* component,
                     const StreamingState* stream, SceneBindingState& state);
         size_t slot = 0;
+        const Object* actor = nullptr;  // for comparison only
         std::vector<Name> component_path;
         uint64_t miss_revision = ~uint64_t(0);
     };
@@ -66,5 +80,6 @@ private:
     std::vector<SceneBindingState> states_;
     uint64_t revision_ = 0;
     uint32_t generation_ = 0;
+    size_t questions_ = 0;
 };
 }

@@ -33,6 +33,7 @@ struct MeHudState {
     std::vector<std::string> items;
     uint32_t prompt_ms = 0, subtitle_ms = 0;
     uint32_t save_toast_ms = 0;
+    bool save_failed = false;  // what the toast says
     float health_ratio = 1.0f;
     float hit_flash = 0.0f;
     float death_fade = 0.0f;
@@ -131,6 +132,7 @@ public:
     const std::string& save_dir() const { return save_dir_; }
     const std::string& save_error() const { return save_error_; }
     void notify_saved(uint32_t duration_ms);
+    void notify_save_failed(uint32_t duration_ms, std::string error);
 
 private:
     struct Catalog {

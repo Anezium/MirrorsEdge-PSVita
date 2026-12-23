@@ -46,5 +46,7 @@ written the two nodes, so the switch stayed on its first child, `Yes`, and the c
 ## Limits and reuse
 - Not checked yet: a chapter cooked again with the new order of the sounds, the console, and two thirds of the cases of the
   game.
+- Open: a release cooks the audio of Flight only. The banks of the tutorial and of Edge hold all 64 breaths, without an order
+  row. In the tutorial nothing reads a breath before its first play, so that one can start late. Not listened to.
 - The time of each breath is not compared with a recording of the PC.
 - `speed_child` is `UAnimNodeBlendBySpeed` of the engine and works for the trees of another UE3 game.

@@ -964,6 +964,47 @@ bool load_sequence_classes(Linker& lk, InstanceStats& inst) {
     return true;
 }
 
+// A long tick can name the op that took the time.
+TEST(kismet_names_the_slow_ops_of_a_tick) {
+    Linker lk;
+    InstanceStats inst;
+    if (!load_sequence_classes(lk, inst)) return;
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.register_natives();
+    Builder b{lk, vm, world};
+    auto* seq = b.make("Engine.Sequence", nullptr, "Root");
+    auto* event = b.make("Engine.SeqEvent_RemoteEvent", seq, "Event");
+    auto* delay = b.make("Engine.SeqAct_Delay", seq, "Delay");
+    CHECK(seq && event && delay);
+    if (!seq || !event || !delay) return;
+    for (auto* op : {event, delay}) {
+        Builder::add_object(seq, "SequenceObjects", op);
+        Builder::set_object(op, "ParentSequence", seq);
+    }
+    Builder::set_float(delay, "Duration", 1.f);
+    Builder::input(delay, 0, "Start");
+    Builder::output(event, 0, "Out", {{delay, 0}});
+    Kismet k(lk, vm, world);
+    k.register_natives();
+    CHECK(k.adopt_sequence(seq, nullptr));
+    CHECK(k.activate_output_link(event, 0));
+    for (const int input : {0, -1}) {  // started by the event, then updated
+        k.slow_op_us = 0;
+        k.tick(1.f / 30.f);
+        const auto ops = k.take_slow_ops();
+        CHECK_EQ(int(ops.size()), 1);
+        if (ops.size() == 1) CHECK(ops[0].path == delay->path() && ops[0].input == input);
+    }
+    k.slow_op_us = 1000000;
+    k.tick(1.f / 30.f);
+    CHECK(k.take_slow_ops().empty());  // fast enough
+    k.slow_op_us = -1;
+    k.tick(1.f / 30.f);
+    CHECK(k.take_slow_ops().empty());
+}
+
 TEST(kismet_parked_output_survives_inactive_ticks_and_vm_pin_write) {
     Linker lk;
     InstanceStats inst;

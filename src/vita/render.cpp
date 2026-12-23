@@ -1862,7 +1862,9 @@ bool Renderer::open_levels(const std::string& path, size_t video_limit, bool phy
 // The owner has retired the previous display list. Only descriptors and
 // offsets change here. Shared texture pages stay in place across a reveal.
 bool Renderer::bind_levels(const SceneData& scene, const std::vector<unsigned>& ids) {
+    const auto start = sceKernelGetProcessTimeWide();
     if (!make_material_shaders(scene, log_)) return false;
+    const auto shaded = sceKernelGetProcessTimeWide();
     free_block(&airliner_alpha_);
     airliner_slot_ = -1;
     textures_.clear();
@@ -1885,7 +1887,9 @@ bool Renderer::bind_levels(const SceneData& scene, const std::vector<unsigned>& 
         if (t.flags & 2) sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
     }
     stats_.textures = int(textures_.size());
+    const auto described = sceKernelGetProcessTimeWide();
     if (!bind_scene_textures(scene, scene.textures, slots)) return false;
+    bind_times_ = {shaded - start, described - shaded, sceKernelGetProcessTimeWide() - described};
 #ifdef AMR_TEST_SWITCHES
     if (test_switch::streamed_zone_without_looks) tables_.lose_looks();
 #endif

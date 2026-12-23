@@ -1,4 +1,5 @@
 #pragma once
+#include "core/perf.h"
 
 #include <array>
 #include <atomic>
@@ -26,6 +27,8 @@ namespace amr::vita {
 inline constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
 
 struct FrameRecord;
+// The clock between the parts of Sp01VitaCharacters::capture. tools/me_auto_player counts instead.
+inline uint64_t (*capture_clock)() = perf::bench_now;
 class FramePipeline;
 
 // Immutable inputs for one render dispatch. With `bones`, the lanes skin the
@@ -448,6 +451,7 @@ public:
     }
     bool commit_zone_swap(Sp01RenderZone zone, const SceneBindingPlan& plan, std::string& error);
     struct SwapTiming {
+        double sync_ms = 0, weapons_ms = 0, sounds_ms = 0;  // parts of a commit that keeps the audio bank
         double files_ms = 0, validate_ms = 0, shutdown_ms = 0, init_ms = 0, register_ms = 0, bind_ms = 0;
     };
     const SwapTiming& swap_timing() const { return swap_timing_; }

@@ -2,11 +2,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <utility>
 #include <vector>
+
+#include "core/card_writer.h"
+#include "core/engine_clock.h"
 
 #ifndef __vita__
 #include <fcntl.h>
@@ -19,9 +25,13 @@
 #else
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
 #endif
 
 namespace amr {
+#ifndef __vita__
+bool (*me_save_step)(const char* step) = nullptr;
+#endif
 namespace {
 
 constexpr uint8_t magic[4] = {'M', 'E', 'P', '1'};
@@ -263,6 +273,13 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& 
 #endif
 }
 
+#ifndef __vita__
+bool step(const char* name) {
+    errno = 0;
+    return !me_save_step || me_save_step(name);
+}
+#endif
+
 bool write_file_synced(const std::string& path, const std::vector<uint8_t>& bytes, std::string& error) {
 #ifdef __vita__
     const auto fd = sceIoOpen(path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0600);
@@ -287,9 +304,18 @@ bool write_file_synced(const std::string& path, const std::vector<uint8_t>& byte
     if (rc < 0) return fail(error, "close-temp", rc);
     return true;
 #else
+    if (!step("open-temp")) return fail(error, "open-temp", -ENOSPC);
     const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) return fail(error, "open-temp", -errno);
     size_t done = 0;
+    if (me_save_step) {
+        // Half of the file is there when the card stops.
+        if (write(fd, bytes.data(), bytes.size() / 2) > 0) done = bytes.size() / 2;
+        if (!step("write-temp")) {
+            close(fd);
+            return fail(error, "write-temp", -ENOSPC);
+        }
+    }
     while (done < bytes.size()) {
         ssize_t n;
         do { n = write(fd, bytes.data() + done, bytes.size() - done); } while (n < 0 && errno == EINTR);
@@ -301,8 +327,8 @@ bool write_file_synced(const std::string& path, const std::vector<uint8_t>& byte
         }
         done += size_t(n);
     }
-    if (fsync(fd)) {
-        const int rc = -errno;
+    if (!step("sync-file") || fsync(fd)) {
+        const int rc = errno ? -errno : -EIO;
         fail(error, "sync-file", rc);
         close(fd);
         return false;
@@ -330,6 +356,12 @@ bool rename_overwrite(const std::string& from, const std::string& to, std::strin
     if (rc < 0) return fail(error, stage, rc);
     return true;
 #else
+    // The Vita cannot rename over a file: under test the host removes it first too.
+    if (me_save_step) {
+        if (!step("remove-destination")) return fail(error, "remove-destination", -EIO);
+        unlink(to.c_str());
+        if (!step(stage)) return fail(error, stage, -EIO);
+    }
     if (std::rename(from.c_str(), to.c_str())) return fail(error, stage, -errno);
     return true;
 #endif
@@ -425,14 +457,12 @@ bool ensure_me_save_dir(const std::string& dir, std::string& error) {
     return true;
 }
 
-bool save_me_profile(const std::string& dir, const MeProfile& profile, std::string& error) {
-    error.clear();
-    if (!validate_profile(profile, error)) return false;
+namespace {
+bool replace_profile(const std::string& dir, const std::vector<uint8_t>& bytes, std::string& error) {
     if (!ensure_me_save_dir(dir, error)) return false;
     const std::string path = me_profile_path(dir);
     const std::string temp = path + ".tmp";
     const std::string backup = path + ".bak";
-    const auto bytes = encode_profile(profile);
     if (!write_file_synced(temp, bytes, error)) {
         remove_file(temp);
         return false;
@@ -453,8 +483,116 @@ bool save_me_profile(const std::string& dir, const MeProfile& profile, std::stri
     return sync_directory(dir, error);
 }
 
+// The saves that a frame asked for. The game thread fills `waiting`, the card thread `ended`.
+struct LateSaves {
+    struct Request {
+        std::string dir, checkpoint;
+        std::vector<uint8_t> bytes;
+        unsigned replaced = 0;
+    };
+    WorkerSync sync;
+    std::deque<Request> waiting;
+    std::deque<MeProfileReceipt> ended;
+    std::atomic<bool> any{false};
+};
+LateSaves& late_saves() {
+    static auto& saves = *new LateSaves;  // the card thread can outlive any static object
+    return saves;
+}
+
+MeProfileReceipt write_request(const LateSaves::Request& request) {
+    MeProfileReceipt receipt;
+    receipt.checkpoint = request.checkpoint;
+    receipt.replaced = request.replaced;
+    const auto begin = engine_clock_us();
+#ifdef __vita__
+    sceKernelPowerLock(SCE_KERNEL_POWER_TICK_DEFAULT);
+#endif
+    // A console that slept in the middle can refuse the open file: ask once more.
+    for (receipt.tries = 1; ; ++receipt.tries) {
+        receipt.error.clear();
+        receipt.ok = replace_profile(request.dir, request.bytes, receipt.error);
+        if (receipt.ok || receipt.tries == 2) break;
+    }
+#ifdef __vita__
+    sceKernelPowerUnlock(SCE_KERNEL_POWER_TICK_DEFAULT);
+#endif
+    receipt.card_us = unsigned(engine_clock_us() - begin);
+    return receipt;
+}
+
+void report_save(MeProfileReceipt receipt) {
+    auto& saves = late_saves();
+    saves.sync.lock();
+    saves.ended.push_back(std::move(receipt));
+    saves.any = true;
+    saves.sync.unlock();
+}
+
+void write_next_save() {
+    auto& saves = late_saves();
+    saves.sync.lock();
+    auto request = std::move(saves.waiting.front());
+    saves.waiting.pop_front();
+    saves.sync.unlock();
+    report_save(write_request(request));
+}
+}  // namespace
+
+void save_me_profile_later(const std::string& dir, const MeProfile& profile) {
+    MeProfileReceipt refused;
+    refused.checkpoint = profile.last_checkpoint_name;
+    if (!validate_profile(profile, refused.error)) return report_save(std::move(refused));
+    LateSaves::Request request{dir, profile.last_checkpoint_name, encode_profile(profile), 0};
+    if (me_save_inline) return report_save(write_request(request));
+    auto& saves = late_saves();
+    saves.sync.lock();
+    // One save is with the card and at most one waits: a newer one takes its place.
+    const bool waits = !saves.waiting.empty() && saves.waiting.back().dir == dir;
+    if (waits) {
+        request.replaced = saves.waiting.back().replaced + 1;
+        saves.waiting.back() = std::move(request);
+    } else {
+        saves.waiting.push_back(std::move(request));
+    }
+    saves.sync.unlock();
+    if (!waits) CardWriter::shared().post(write_next_save);
+}
+
+bool take_me_profile_receipt(MeProfileReceipt& out) {
+    auto& saves = late_saves();
+    if (!saves.any) return false;
+    saves.sync.lock();
+    const bool found = !saves.ended.empty();
+    if (found) {
+        out = std::move(saves.ended.front());
+        saves.ended.pop_front();
+    }
+    saves.any = !saves.ended.empty();
+    saves.sync.unlock();
+    return found;
+}
+
+std::string describe(const MeProfileReceipt& r) {
+    return std::string(r.ok ? "profile saved" : "profile save failed") + " checkpoint=" + r.checkpoint +
+           " card_ms=" + std::to_string(r.card_us / 1000) + " tries=" + std::to_string(r.tries) +
+           " replaced=" + std::to_string(r.replaced) + " thread=" + std::to_string(int(!me_save_inline)) +
+           (r.error.empty() ? "" : " error=" + r.error);
+}
+
+bool finish_me_profile_saves(unsigned limit_ms) { return CardWriter::shared().wait(limit_ms); }
+
+bool save_me_profile(const std::string& dir, const MeProfile& profile, std::string& error) {
+    error.clear();
+    if (!validate_profile(profile, error)) return false;
+    // An older save must not come after this one.
+    if (!finish_me_profile_saves(kMeSaveLimitMs)) return malformed(error, "the card does not answer");
+    return replace_profile(dir, encode_profile(profile), error);
+}
+
 bool load_me_profile(const std::string& dir, MeProfile& out, std::string& error) {
     error.clear();
+    finish_me_profile_saves(kMeSaveLimitMs);
     const std::string path = me_profile_path(dir);
     MeProfile loaded;
     std::string primary_error;

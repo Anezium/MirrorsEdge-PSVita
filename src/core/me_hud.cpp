@@ -610,6 +610,13 @@ void MeHud::apply_profile_identity() {
 
 void MeHud::notify_saved(uint32_t duration_ms) {
     state_.save_toast_ms = duration_ms;
+    state_.save_failed = false;
+}
+
+void MeHud::notify_save_failed(uint32_t duration_ms, std::string error) {
+    save_error_ = std::move(error);
+    state_.save_toast_ms = duration_ms;
+    state_.save_failed = true;
 }
 
 void MeHud::enter_options() {
@@ -785,6 +792,11 @@ MeHudAction MeHud::press(MeHudKey key) {
 }
 
 namespace {
+const char* save_text(const MeHudState& state) {
+    const bool fr = state.language == MeHudLanguage::FRA;
+    if (state.save_failed) return fr ? "ECHEC DE LA SAUVEGARDE" : "SAVE FAILED";
+    return fr ? "SAUVEGARDE..." : "SAVING...";
+}
 // A five-column face with two spare rows above the cap height and one
 // below. Decode first, so neither wrapping nor centring splits UTF-8 bytes.
 std::u32string letters(const std::string& utf8) {
@@ -910,9 +922,8 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
     };
     auto toast = [&] {
         if (!state_.save_toast_ms && !state_.loading) return;
-        const bool fr = state_.language == MeHudLanguage::FRA;
         const auto text = letters(state_.loading ? catalogs_[int(state_.language)].labels[Loading]
-                                                 : fr ? "SAUVEGARDE..." : "SAVING...");
+                                                 : save_text(state_));
         const int width = int(text.size()) * 12 + 28;
         const int x = 960 - 24 - width;
         rect(x, 16, width, 34, ink);
@@ -1346,8 +1357,8 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
     auto save_toast = [&] {
         if (!state_.save_toast_ms && !state_.loading) return;
         const std::string text = state_.loading ? catalogs_[int(state_.language)].labels[Loading]
-                                                : fr ? "SAUVEGARDE..." : "SAVING...";
-        const float x = state_.loading
+                                                : save_text(state_);
+        const float x = state_.loading || state_.save_failed
             ? std::min(742.f, 922.f - 48.f - ui_text_width(pack, *small_bold, buttons, text, small_scale)) : 742.f;
         ui_emit_fill(pack, out, x, 16, 936.f - x, 42, ink);
         ui_emit_fill(pack, out, x, 16, 4, 42, red);

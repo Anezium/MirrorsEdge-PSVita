@@ -1,6 +1,7 @@
 #include "me_route_cost.h"
 #include "me_cache_model.h"
 #include "core/actor_collision.h"
+#include "core/spawn_cost.h"
 #include "core/world.h"
 #include <algorithm>
 #include <atomic>
@@ -83,9 +84,12 @@ void save(const std::string& path, const std::map<Stack, std::pair<uint64_t, uin
 struct RouteCost::Impl {
     std::string table;
     std::unique_ptr<FILE, decltype(&std::fclose)> out{nullptr, std::fclose};
+    std::unique_ptr<FILE, decltype(&std::fclose)> parts{nullptr, std::fclose};
     Range stacks{std::getenv("ME_ROUTE_COST_STACKS")}, samples{std::getenv("ME_ROUTE_COST_SAMPLES")},
         cache{std::getenv("ME_ROUTE_COST_CACHE")};
     int cached = 0;
+    // ME_ROUTE_COST_PART=N: the samples are those of one part of the capture.
+    const int sample_part = std::getenv("ME_ROUTE_COST_PART") ? std::atoi(std::getenv("ME_ROUTE_COST_PART")) : -1;
     std::map<Stack, std::pair<uint64_t, uint64_t>> queries, sampled, pending;
     // Only the ticks whose collision costs this many instructions keep their stacks.
     uint64_t over = std::getenv("ME_ROUTE_COST_OVER") ? std::strtoull(std::getenv("ME_ROUTE_COST_OVER"), nullptr, 10) : 0;
@@ -187,7 +191,7 @@ void RouteCost::begin(int frame) {
     impl->frame = frame;
     impl->phases = {};
     impl->scope = std::make_unique<perf::RootTickScope>(&impl->phases);
-    impl->inside = impl->samples.has(frame);
+    impl->inside = impl->samples.has(frame) && impl->sample_part < 0;
     if (impl->cache.has(frame)) {
         ++impl->cached;
         cache_model::begin();
@@ -201,6 +205,8 @@ void RouteCost::end(World& w, int frame, int zone, const std::string& checkpoint
     cache_model::end();
     impl->inside = false;
     impl->scope.reset();
+    // Here a millisecond stands for a million instructions.
+    perf::spawn_lines([](const char* line) { std::fprintf(stderr, "%s\n", line); });
     uint64_t hash = 1469598103934665603ull;
     const auto mix = [&](const auto& value) {
         uint32_t words[sizeof value / 4];
@@ -234,8 +240,46 @@ void RouteCost::end(World& w, int frame, int zone, const std::string& checkpoint
                  u(p.ns[perf::RootAnimTree]), u(p.ns[perf::RootCollision]), u(p.ns[perf::RootKismet]),
                  p.calls[perf::RootCollision], u(w.vm().stats().steps), w.actors().size(), u(hash));
 }
+
+void RouteCost::capture(const std::function<void(const std::function<void(int)>&)>& run, int frame, const std::string& checkpoint) {
+    if (!impl) return;
+    if (!impl->parts) {
+        impl->parts.reset(std::fopen((impl->table + ".snapshot.tsv").c_str(), "w"));
+        std::fputs("frame\tcheckpoint", impl->parts.get());
+        for (const char* what : {"", ".lines", ".l1", ".l2"})
+            for (const char* part : cache_model::kParts) std::fprintf(impl->parts.get(), "\t%s%s", part, what);
+        std::fputc('\n', impl->parts.get());
+    }
+    constexpr int kCount = 6;
+    uint64_t cost[kCount]{};
+    cache_model::Count before[kCount];
+    for (int i = 0; i < kCount; ++i) before[i] = cache_model::part_total(i);
+    const bool cached = impl->cache.has(frame);
+    int open = -1;
+    uint64_t start = 0;
+    const auto enter = [&](int part) {
+        cache_model::end();
+        impl->inside = false;
+        const uint64_t now = instructions();
+        if (open >= 0) cost[open] += now - start;
+        open = part;
+        if (cached && part >= 0) cache_model::part(part);
+        start = instructions();
+        impl->inside = part >= 0 && part == impl->sample_part && impl->samples.has(frame);
+    };
+    run(enter);
+    enter(-1);
+    auto* out = impl->parts.get();
+    std::fprintf(out, "%d\t%s", frame, checkpoint.c_str());
+    for (uint64_t c : cost) std::fprintf(out, "\t%llu", static_cast<unsigned long long>(c));
+    for (auto field : {&cache_model::Count::lines, &cache_model::Count::l1, &cache_model::Count::l2})
+        for (int i = 0; i < kCount; ++i)
+            std::fprintf(out, "\t%llu", static_cast<unsigned long long>(cache_model::part_total(i).*field - before[i].*field));
+    std::fputc('\n', out);
+}
 #else
 struct RouteCost::Impl {};
+void RouteCost::capture(const std::function<void(const std::function<void(int)>&)>&, int, const std::string&) {}
 RouteCost::RouteCost(const std::string&) {
     if (std::getenv("ME_ROUTE_COST")) throw std::runtime_error("ME_ROUTE_COST needs an Apple Silicon host");
 }

@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "core/animtree.h"
+#include "core/engine_clock.h"
 #include "core/kismet.h"
 #include "core/me_helicopter.h"
 #include "core/particle_source.h"
@@ -911,9 +912,9 @@ const Object* Sp01VitaCharacters::prop_component(size_t slot) const {
 
 bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     drawn_.settle();  // the last picture may never have been skinned
-    auto mark = cost ? perf::bench_now() : 0;
+    auto mark = cost ? capture_clock() : 0;
     auto lap = [&]() {
-        const auto now = perf::bench_now();
+        const auto now = capture_clock();
         const auto elapsed = now - mark;
         mark = now;
         return uint32_t(elapsed / 1000);
@@ -1695,6 +1696,9 @@ void Sp01VitaSession::poll_stream_events() {
 const std::vector<SceneBindingState>& Sp01VitaSession::sync_bindings(SceneBindingPlan& plan) {
     if (!story_ || !story_->streaming) throw std::logic_error("missing SP01 streaming world");
     const auto& states = plan.sync(story_->scene.world, &story_->streaming->state());
+#ifndef __vita__
+    plan.check(story_->scene.world, &story_->streaming->state());
+#endif
     count_bindings(states);
     return states;
 }
@@ -1729,6 +1733,9 @@ const std::vector<SceneBindingState>* Sp01VitaSession::capture_snapshot(
         perf::FrameTimer timer(cost ? &cost->timers.full : nullptr);
         return &sync_bindings(plan);
     }
+#ifndef __vita__
+    plan.check(world, &stream);
+#endif
     count_bindings(*states);
     return states;
 }
@@ -2167,6 +2174,11 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
         return false;
     }
 
+    uint64_t lap = engine_clock_us();
+    const auto took = [&](double& ms) {
+        const auto now = engine_clock_us();
+        ms = double(now - std::exchange(lap, now)) / 1000.;
+    };
     std::optional<SceneBindingPlan> copy;
     if (zone_commit_slow) copy.emplace(plan);
     const auto& states = (copy ? *copy : plan).sync(story_->scene.world, &story_->streaming->state());
@@ -2178,8 +2190,10 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
         return false;
     }
 
+    took(swap_timing_.sync_ms);
     if (!characters_.upper.vertices.empty() &&
         !characters_.load_weapons(story_->scene.world, character_directory(), zone_levels(zone), error)) return false;
+    took(swap_timing_.weapons_ms);
     swap_timing_.validate_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - validate).count();
     std::string audio_error;
@@ -2202,6 +2216,7 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
         if (!rolled_back) error += "; Zone0 audio rollback failed: " + rollback_error;
         return false;
     }
+    took(swap_timing_.sounds_ms);
     active_zone_ = zone;
     zone_mover_bindings_ = states.size();
     zone_resolved_movers_ = resolved;

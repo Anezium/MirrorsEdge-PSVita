@@ -375,4 +375,48 @@ TEST(me_skel_pc_sp00) {
                        m.object->name != names().make("SK_LowerBody"));
         }
     }
+
+    // A closed package: the frame and the bones come from the start of the bytes that it kept,
+    // without a decode of the mesh, and the whole mesh can still be read after that.
+    struct Kept { Object* object; SkelMesh bind; size_t bytes, vertices; };
+    std::vector<Kept> kept;
+    NativeExportEncoder encoder;
+    for (auto* object : lk.objects()) {
+        if (!object || !object->cls || object->cls->name != names().make("SkeletalMesh") || !object->package ||
+            object->export_index < 0) continue;
+        SkelMesh mesh;
+        if (!load_skeletal_mesh(lk, object, &mesh, &error)) continue;
+        auto* package = const_cast<Package*>(object->package);
+        const auto index = size_t(object->export_index);
+        CHECK(package->retain_native_export(index, &error, &encoder));
+        const size_t vertices = mesh.vertices.size();
+        kept.push_back({object, std::move(mesh), package->retained_native_export_bytes(index), vertices});
+    }
+    CHECK(kept.size() >= std::size(meshes));
+    for (const auto& k : kept) if (!k.object->package->released()) const_cast<Package*>(k.object->package)->release_bytes();
+    for (const auto& k : kept) {
+        const auto index = size_t(k.object->export_index);
+        SkelMesh bind;
+        CHECK(peek_skeletal_bind_pose(lk, k.object, &bind));
+        CHECK_EQ(k.object->package->retained_native_export_bytes(index), k.bytes);
+        CHECK_EQ(bind.bones.size(), k.bind.bones.size());
+        bool same = bind.bones.size() == k.bind.bones.size() && bind.mesh_origin.x == k.bind.mesh_origin.x &&
+                    bind.mesh_origin.y == k.bind.mesh_origin.y && bind.mesh_origin.z == k.bind.mesh_origin.z &&
+                    std::equal(bind.rot_origin, bind.rot_origin + 3, k.bind.rot_origin);
+        for (size_t i = 0; same && i < bind.bones.size(); ++i) {
+            const auto &a = bind.bones[i], &b = k.bind.bones[i];
+            same = a.name == b.name && a.parent == b.parent && !std::memcmp(&a.ref, &b.ref, sizeof a.ref);
+        }
+        CHECK(same);
+        Vec3 origin{};
+        Rot3 rotation{};
+        const auto decoded = animtree_asset_memory(lk).mesh.decoded;
+        CHECK(animtree_mesh_import(lk, k.object, &origin, &rotation));
+        CHECK(origin.y == k.bind.mesh_origin.y && rotation.yaw == k.bind.rot_origin[1]);
+        CHECK_EQ(animtree_asset_memory(lk).mesh.decoded, decoded);
+        SkelMesh whole;
+        CHECK(load_skeletal_mesh(lk, k.object, &whole, &error));
+        CHECK_EQ(whole.vertices.size(), k.vertices);
+    }
+    std::printf("    skeletons read from closed packages: %zu\n", kept.size());
 }

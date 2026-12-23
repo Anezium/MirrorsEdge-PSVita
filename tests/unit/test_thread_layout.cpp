@@ -31,7 +31,7 @@ TEST(thread_layout_gives_core_0_to_the_game_alone) {
     for (auto role : {ThreadRole::VorbisDecode, ThreadRole::GpuTime, ThreadRole::GeometryRead,
                       ThreadRole::TextureRead, ThreadRole::LevelDisplay, ThreadRole::PackageRead,
                       ThreadRole::SoundRead, ThreadRole::LevelRead, ThreadRole::SourceHash, ThreadRole::Save,
-                      ThreadRole::UiRead}) {
+                      ThreadRole::UiRead, ThreadRole::CardWrite}) {
         CHECK(priority(role) > 168);
         CHECK(priority(role) <= 191);
     }
