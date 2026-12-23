@@ -219,6 +219,8 @@ struct BoneTurn {
     void apply(BoneXform& bone) const;
 };
 
+// A plan can wait while a level leaves. animtree_remove_level reads it before that only if it points at
+// something that goes: a new pointer here has to be known to `names_departing` there.
 struct PosePlan {
     enum class Do : uint8_t { Clip, Mask, Aim, Hide, Bind };
     struct Step {
