@@ -5,7 +5,8 @@
 1. `git archive` of the commit; a working copy is never used.
 2. The build steps, the cook, the pack. The first failure stops the run. The cook is skipped when
    its tools, recipe and inputs are the same and its files are untouched.
-3. The gates, on the host: unit tests, retail-data tests, cook check, presence check, image check.
+3. The gates, on the host: every planned test case, cook check, register, presence check, image check. What must
+   run is written before the build, and `tools/gate.py` refuses the receipt when something did not (docs/GATES.md).
 4. When every gate passes, the receipt records the commit, cook tool hashes, results, manifest
    hash and the size and SHA-256 of each app file in `app_files`.
 
@@ -42,12 +43,16 @@ next reference. A pull request into main names the accepted receipt.
 position of the player, same draws and same triangles on every frame. For a change that must only make the
 game faster, any difference is a regression.
 
-The configuration is a JSON file outside the repository, since it names private paths:
+The configuration is a JSON file outside the repository, since it names private paths. The scripts that it runs
+are in `tools/deploy/recipes` of the commit that is built:
 
 | Key | Meaning |
 | --- | --- |
 | `repo`, `work`, `out` | repository, work folder (source, builds, logs, receipt), files to send |
-| `env` | variables for the steps, which also get `SRC`, `WORK`, `OUT` and `COMMIT` |
+| `game` | the game file inside the repository, such as `games/mirrors-edge.json` |
+| `env` | variables for the steps, which also get `SRC`, `WORK`, `OUT`, `COMMIT`, `REPO` and `RECIPE` |
+| `external` | list of `{name, path}`: every path outside the work folder that a step reads, given to it as a variable |
+| `needs` | `data`, the folder of the private data, and `parent`, the commit that this release goes on top of |
 | `build`, `gates` | lists of `{name, run}`; `run` is a bash command |
 | `cook` | `run`, `tools` (files whose hash decides whether to cook) and `inputs` |
 | `makes` | files that the build must make, such as `eboot.bin`; removed before it starts |

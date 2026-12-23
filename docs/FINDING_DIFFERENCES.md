@@ -57,6 +57,12 @@ not reached in these runs, which is not "useless". `pc_when.py` tells at which s
 `census.py` records every actor near a player who stands still at a checkpoint: place, rotation, speed, animation,
 state, target, hidden, drawn. The game has a fixed time step, so two runs of one start give the same table.
 
+The first states come from `pc_states.py`. From then on the table of needs holds them (docs/GATES.md).
+
+A recording counts only with its manifest (`<name>.manifest.json`): program, films played, sound on, PhysX on and
+proved by a view that the switch changes, rate, hash of the table. Without it a scene that equals the recording is
+grey, `pc-refused`. `tools/pc_oracle/record_needed.py` makes every recording that the gates need in one command.
+
 ## Layer 4: what the PC shows
 
 `views.py` takes the views of a recorded session. At each view it lists the components that the renderer drew and the
@@ -68,4 +74,5 @@ with everything give the noise. The draw calls that disappear with an effect are
 1. Which layer should have caught it, and why did it not?
 2. Repair that layer. It must be red on the old build.
 3. Run it on all chapters and list the brothers of the fault.
-4. Add the fault to the tests of `tests/test_difference_finder.py`.
+4. Add the fault to the tests of `tests/test_difference_finder.py`, and the output of the old build to the kept faults
+   (docs/GATES.md).

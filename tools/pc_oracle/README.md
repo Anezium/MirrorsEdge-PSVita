@@ -37,6 +37,15 @@ every guard is in place:
 The retail game throws its command line away. The recorder puts ours back where
 `appInit` reads it; without that, no switch has any effect.
 
+### Recordings for the gates
+
+    python record_needed.py --data <data> --out <folder> [--list]
+
+This records the scenes that `games/<game>.json` names, three times each, with the start films, the sound and
+PhysX, and writes a manifest beside each table. `--list` only prints the runs and their length. The game is heard, and
+it uses the graphics card: ask before you start it. `launch.py --silent` and `--physx off` make recordings that the
+gates refuse.
+
 ## Flight automatic player
 
 See [Flight automatic player](../../docs/FLIGHT_PLAYER.md) for per-checkpoint runs.
