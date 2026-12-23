@@ -4,6 +4,7 @@
 // and transcodes bytecode to the runtime memory layout.
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include "departures.h"
+#include "literal.h"
 #include "objects.h"
 #include "package.h"
 #include "particle_image.h"
@@ -56,6 +58,8 @@ public:
     // until the next call of any kind: a lookup can enter an absorbed path.
     Object* const* lookup(const std::string& path, size_t* count) const;
     size_t size() const { return entries_.size() - free_entries_ + unsettled(); }
+    // Another value once any path has other candidates. Entering an absorbed path gives none.
+    uint32_t revision() const { return revision_; }
     // Gives the backing stores back their spare capacity (after a burst of
     // level packages has been indexed); the slot table keeps its load factor.
     void compact();
@@ -113,6 +117,7 @@ private:
     std::unique_ptr<PathIndex> arriving_;  // absorbed, not entered yet. Its objects have no kPathEntry
     size_t arrived_ = 0;                   // the next entry of it
     std::string scratch_;
+    uint32_t revision_ = 1;
 };
 
 extern bool paths_at_once;  // trial switch: enter all paths of a level in the tick that takes it over
@@ -123,6 +128,44 @@ struct FreedSlots {
     std::vector<uint32_t> slots;
     uint64_t first = 0;  // number of slots[0]. Older ones are forgotten
     uint64_t end() const { return first + slots.size(); }
+};
+
+// The classes that natives name with a literal, by the address of the text. A slot is written by
+// one thread at a time and read again when it changed under the reader.
+class ClassMemo {
+public:
+    bool find(const char* path, uint32_t revision, Class** out) const {
+        const Slot& slot = slots_[address_slot(path, nullptr, kBits)];
+        const uint32_t before = slot.turn.load(std::memory_order_acquire);
+        const char* const name = slot.path.load(std::memory_order_relaxed);
+        Class* const cls = slot.cls.load(std::memory_order_relaxed);
+        const uint32_t made = slot.revision.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if ((before & 1) || slot.turn.load(std::memory_order_relaxed) != before) return false;
+        if (name != path || made != revision) return false;
+        *out = cls;
+        return true;
+    }
+    void keep(const char* path, uint32_t revision, Class* cls) {
+        Slot& slot = slots_[address_slot(path, nullptr, kBits)];
+        uint32_t turn = slot.turn.load(std::memory_order_relaxed);
+        if ((turn & 1) || !slot.turn.compare_exchange_strong(turn, turn + 1, std::memory_order_relaxed)) return;
+        std::atomic_thread_fence(std::memory_order_release);
+        slot.path.store(path, std::memory_order_relaxed);
+        slot.cls.store(cls, std::memory_order_relaxed);
+        slot.revision.store(revision, std::memory_order_relaxed);
+        slot.turn.store(turn + 2, std::memory_order_release);
+    }
+
+private:
+    static constexpr unsigned kBits = 8;
+    struct Slot {
+        std::atomic<uint32_t> turn{0};
+        std::atomic<uint32_t> revision{0};
+        std::atomic<const char*> path{nullptr};
+        std::atomic<Class*> cls{nullptr};
+    };
+    Slot slots_[1 << kBits];
 };
 
 struct LinkStats {
@@ -371,6 +414,7 @@ public:
     // Finds an object by dotted path ("Core.Object.Vector"), case-insensitive.
     Object* find(const std::string& path, const char* class_name = nullptr) const;
     Class* find_class(const std::string& path) const;
+    Class* find_class(const char* path) const;  // remembers a literal
     Function* find_function(const Class* cls, Name name) const;  // walks states/super chain
 
     // Native index table (iNative -> function) built from FUNC_Native functions.
@@ -512,6 +556,7 @@ private:
     std::vector<uint32_t> free_object_ids_;
     FreedSlots freed_slots_;
     PathIndex by_path_;
+    mutable ClassMemo named_classes_;
     std::unordered_map<std::string, Object*> package_objects_;
     std::unordered_map<int, Function*> natives_;
     LinkStats stats_;

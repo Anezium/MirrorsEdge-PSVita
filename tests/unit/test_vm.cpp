@@ -535,6 +535,87 @@ TEST(vm_unload_clears_only_real_object_constants_and_forgets_export_children) {
     }
 }
 
+// A class asked for by a literal is remembered until a path of the linker changes.
+TEST(vm_class_of_a_literal_follows_the_packages) {
+    Linker lk;
+    CHECK(lk.link());
+    PkgBuilder b;
+    const int core = b.import("Core", "Package", 0, "Core");
+    const int cls = b.import("Core", "Class", core, "Object");
+    const int thing = b.add_export(0, 0, 0, "Thing");
+    const int plain = b.add_export(cls, 0, 0, "Plain");
+    {
+        Bytes& c = b.body(thing);
+        c.i32(0).i32(0).i32(0).i32(0).i32(0).i32(0);
+        c.u64(0).u64(0).u16(0xFFFF).u32(0).i32(0);
+        c.u32(0).i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(0);
+        b.put_name(c, "None");
+        c.i32(0);
+    }
+    b.body(plain).i32(0);
+    b.put_name(b.body(plain), "None");
+    const auto bytes = b.build();
+    const auto twice = [&](Class* expected) {
+        for (int i = 0; i < 2; ++i) {
+            CHECK(lk.find_class("Room.Thing") == expected);
+            CHECK(lk.find_class("Room.Plain") == nullptr);  // not a class
+            CHECK(lk.find_class("Core.Class") != nullptr);
+        }
+        CHECK(lk.find_class(std::string("Room.Thing")) == expected);
+        // The same buffer with another text is not a literal.
+        char path[] = "Room.Thing";
+        CHECK(lk.find_class(path) == expected);
+        path[0] = 'B';
+        CHECK(lk.find_class(path) == nullptr);
+    };
+    twice(nullptr);
+    std::string error;
+    std::vector<Object*> exports;
+    CHECK(lk.link_package(Package::load("Room", bytes, &error), &exports, &error));
+    if (exports.size() != 2) throw std::runtime_error("the package did not link: " + error);
+    CHECK(exports[0]->kind == ObjKind::Class);
+    twice(static_cast<Class*>(exports[0]));
+    // Nobody finds a class that left, even while its path is still in the index.
+    exports[0]->lifetime |= kLeft;
+    twice(nullptr);
+    exports[0]->lifetime &= ~kLeft;
+    // Every change of the index gives it another revision.
+    PathIndex paths;
+    Object a, c;
+    uint32_t seen = paths.revision();
+    const auto changed = [&] {
+        const uint32_t before = seen;
+        seen = paths.revision();
+        return seen != before;
+    };
+    paths.add("Room.A", &a);
+    CHECK(changed());
+    paths.add("Room.A", &c);
+    CHECK(changed());
+    size_t count = 0;
+    paths.lookup("Room.A", &count);
+    CHECK(!changed());
+    paths.remove({&c});
+    CHECK(changed());
+    Object* list[] = {&a};
+    paths.remove(list, 1);
+    CHECK(changed());
+    // A level that is taken over gives one too, entering its paths later does not.
+    PathIndex level;
+    level.add("Room.B", &a);
+    paths.absorb(level);
+    CHECK(changed());
+    CHECK(paths.settle());
+    CHECK(!changed());
+    CHECK(paths.contains("Room.B"));
+    // Two linkers do not share an answer.
+    Linker other;
+    CHECK(other.link());
+    CHECK(other.find_class("Core.Class") != lk.find_class("Core.Class"));
+}
+
 namespace {
 constexpr const char* campaign_paths[] = {
     "Core.Object.InverseTransformVector", "Core.Object.InverseTransformNormal",

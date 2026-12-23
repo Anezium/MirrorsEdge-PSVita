@@ -308,6 +308,7 @@ bool PathIndex::adopt_path(const PathIndex& source, Object* object, std::string&
     if (entry.count != 1 || entry.first != object) return false;
     scratch.assign(source.text(entry));
     object->lifetime &= ~kPathEntry;
+    ++revision_;
     add_hashed(scratch, entry.hash, object);
     return true;
 }
@@ -320,6 +321,7 @@ bool PathIndex::single(const Object* object) const {
 
 void PathIndex::absorb(PathIndex& source) {
     settle();
+    ++revision_;
     arriving_ = std::make_unique<PathIndex>();
     auto& a = *arriving_;
     a.entries_.swap(source.entries_);
@@ -368,6 +370,7 @@ void PathIndex::settle_path(const std::string& path, uint32_t hash) {
 void PathIndex::add(const std::string& path, Object* object) {
     const uint32_t hash = path_hash(path);
     settle_path(path, hash);
+    ++revision_;
     add_hashed(path, hash, object);
 }
 
@@ -416,6 +419,7 @@ void PathIndex::restore(const std::string& path, Object* object, Object* before)
     add(path, object);
     auto& e = entries_[slots_[find_slot(path, path_hash(path))] - 1];
     if (!before || e.count < 2) return;
+    ++revision_;
     auto* last = e.more + e.count - 1;
     std::rotate(std::find(e.more, last, before), last, last + 1);
 }
@@ -482,6 +486,7 @@ void PathIndex::drop(size_t entry) {
 }
 
 void PathIndex::remove(Object* const* objects, size_t count) {
+    ++revision_;
     ObjectSet many;
     for (size_t i = 0; i < count; ++i) {
         Object* o = objects[i];
@@ -774,6 +779,24 @@ Object* Linker::find(const std::string& path, const char* class_name) const {
 Class* Linker::find_class(const std::string& path) const {
     Object* o = find(path, "Class");
     return o && o->kind == ObjKind::Class ? static_cast<Class*>(o) : nullptr;
+}
+
+Class* Linker::find_class(const char* path) const {
+    if (!is_literal(path)) return find_class(std::string(path));
+    const uint32_t revision = by_path_.revision();
+    Class* cls = nullptr;
+    // The path of a class that left stays in the index until its memory goes.
+    if (named_classes_.find(path, revision, &cls) && !(cls && (cls->lifetime & kLeft))) {
+#ifndef __vita__
+        static const bool check = std::getenv("ME_CHECK_NAMES") != nullptr;
+        if (check && cls != find_class(std::string(path)))
+            throw std::logic_error(std::string("stale class: ") + path);
+#endif
+        return cls;
+    }
+    cls = find_class(std::string(path));
+    named_classes_.keep(path, revision, cls);
+    return cls;
 }
 
 Object* Linker::find_import(const Package& source, const ImportEntry& im,
@@ -1598,6 +1621,7 @@ MemoryReport Linker::memory_report() const {
 size_t PathIndex::remove(const ObjectSet& removed) {
     if (removed.empty()) return 0;
     settle();
+    ++revision_;
     size_t found = 0;
     const ObjectSet& dead = removed;
     for (size_t i = 0; i < entries_.size(); ++i) {
