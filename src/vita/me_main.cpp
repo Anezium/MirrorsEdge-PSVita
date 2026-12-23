@@ -915,6 +915,8 @@ int main() {
         std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
         amr::vm_original_code = sceIoGetstat(AMR_VITA_DATA_ROOT "/vm_original.flag", &mode_stat) == 0;
         std::fprintf(file, "ME vm_original=%d\n", amr::vm_original_code);
+        amr::calls_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/calls_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME calls_slow=%d\n", amr::calls_slow);
         amr::literals_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/literals_slow.flag", &mode_stat) == 0;
         if (amr::literals_slow) amr::names().forget_literals();
         std::fprintf(file, "ME literals_slow=%d\n", amr::literals_slow);
