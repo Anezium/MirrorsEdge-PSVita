@@ -14,4 +14,9 @@ export ME_PLAZA_PLAIN=$CAMPAIGN_PLAIN ME_MATERIAL_PLAIN=$CAMPAIGN_PLAIN ME_MATER
 export ME_TRANSFER_DATA=$D ME_TRANSFER_EDGE=$T/sp01_z0/plain ME_TRANSFER_ESCAPE=$S/audio-plain ME_SWEEP_RECORDINGS=$D/reports/gates/sweeps/full_1
 # The other game of this engine: its cases guard code that both games run.
 export AMR_PACKAGE_DIR=$OTHER_GAME/packages AMR_PARTICLE_DATA_DIR=$OTHER_GAME/packages AMR_TEXTURE_DIR=$OTHER_GAME/CookedXenon AMR_NAV_PACKAGE_DIR=$OTHER_GAME/packages AMR_W1_FIGHT_PACKAGES=$OTHER_GAME/packages AMR_W1_COALESCED=$OTHER_GAME/CookedXenon/Coalesced_INT.bin
+# The combat tape was recorded on the cooked collision of each level: on the global one it meets nobody.
+rm -rf $WORK/other-alc; mkdir -p $WORK/other-alc
+$H/amr_world $OTHER_GAME/packages --coalesced $OTHER_GAME/CookedXenon/Coalesced_INT.bin --level Chapter1_W1_P --start w1_blade_approach --collision-source cooked_flags \
+  --ticks 240 --cook-level-collision $WORK/other-alc --level-collision 2 --no-collision-cache > other-alc.log 2>&1 || { tail other-alc.log; exit 1; }
+export AMR_W1_COOKED_COLLISION_CACHE=$WORK/other-alc
 nice python3 -B $RECIPE/cases.py $WORK/expected.tsv $WORK $S/lzo $H
