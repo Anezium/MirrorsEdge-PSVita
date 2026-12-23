@@ -97,6 +97,12 @@ simulated seconds. A complete minute at 30 Hz has 1,800 ticks.
    strictly over 200,000 microseconds counts once. Wall time includes the
    operator's delay between arming and collecting. A failed or short run is
    labelled separately.
+   To compare the switches of one program, arm the trial again with
+   `--flag NAME` for each of them, `cores` for `cores.flag`, and collect after
+   each launch. The run is named after its switches, `trial+cores`, and a
+   repeated run gets a number. The boot log must show their values. The next
+   run and the restoration remove them. A switch already on the console is
+   refused.
 3. Always finish with `bash "$Q" restore "$W"`, including after an interrupted
    transfer. Until then the device has no release receipt. Restoration checks
    the base app, restores the previous route and table, checks protected files

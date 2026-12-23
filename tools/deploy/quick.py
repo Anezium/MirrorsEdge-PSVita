@@ -126,6 +126,9 @@ def main():
         p.add_argument("work", type=Path)
         if name != "restore":
             p.add_argument("side", choices=["base", "trial"])
+        if name == "arm":
+            p.add_argument("--flag", action="append", default=[],
+                           help="a switch of the trial program, cores for cores.flag; repeat for more")
     args = parser.parse_args()
     work = args.work.expanduser().resolve()
     lock = work / ".me-quick"
@@ -154,7 +157,7 @@ def main():
             elif args.action == "collect":
                 qa.collect(console, work, plan, args.side)
             else:
-                qa.arm(console, work, plan, args.side)
+                qa.arm(console, work, plan, args.side, args.flag)
 
 
 if __name__ == "__main__":

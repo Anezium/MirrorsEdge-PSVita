@@ -40,6 +40,11 @@ def marker(plan):
     return TRIAL_MARKER + plan["installed"].encode() + b" current=" + plan["current"].encode()
 
 
+def inventory(plan, side):
+    """The program files on the console during a run."""
+    return {**plan["base"]["app_files"], **(plan["changed"] if side == "trial" else {})}
+
+
 def package(work, plan, base, candidate, route):
     """Produce a reversible app-only plan. No FTP connection and no release receipt."""
     require(all(plan["proof"].get(kind, 0) > 0 for kind in ("AMB1", "ALC", "indices")) and plan["tests"],
@@ -68,11 +73,11 @@ def checked(path, expected):
     return data
 
 
-def send(console, work, inventory, side):
-    changes = install.app_changes(console, inventory)
+def send(console, work, files, side):
+    changes = install.app_changes(console, files)
     for name in sorted(changes, key=lambda n: (n == EBOOT, n)):
-        console.put(install.APP + name, checked(work / side / name, inventory[name]["sha256"]))
-    install.check_app(install.app_changes(console, inventory))
+        console.put(install.APP + name, checked(work / side / name, files[name]["sha256"]))
+    install.check_app(install.app_changes(console, files))
 
 
 def state(console, work, plan, restoring=False):
@@ -89,7 +94,17 @@ def state(console, work, plan, restoring=False):
     return saved
 
 
-def arm(console, work, plan, side):
+def drop_flags(console, saved, keep=()):
+    for name in saved.get("flags", []):
+        if name not in keep:
+            console.delete(name + ".flag")
+
+
+def arm(console, work, plan, side, flags=()):
+    """Switches are files this trial puts on the console: only it removes them."""
+    flags = sorted(set(flags))
+    require(side == "trial" or not flags, "the base run has no switches")
+    require(all(re.fullmatch(r"[a-z0-9_]+", name) for name in flags), "expected the name of a switch, without .flag")
     route = checked(work / ROUTE, plan["route_sha256"])
     for name, info in plan["changed"].items():
         checked(work / "trial" / name, info["sha256"])
@@ -113,11 +128,21 @@ def arm(console, work, plan, side):
             saved["backup"][name] = None if original is None else original.hex()
     else:
         saved = state(console, work, plan)
-        require(saved.get("completed") == "base", "collect the base run first")
+        require("completed" in saved, "collect the base run first" if saved["side"] == "base" else
+                "collect the last run first")
         require(console.get(ROUTE) == route, "route changed")
-        install.check_app(install.app_changes(console, plan["base"]["app_files"]))
+        install.check_app(install.app_changes(console, inventory(plan, saved["side"])))
+        ours = saved.get("flags", [])
+        for name in flags:
+            require(name in ours or console.size(name + ".flag") is None, name + ".flag is already on the console")
     require(install.protected(console, console.config) == saved["saves"], "protected files changed")
-    saved.update(side=side, offset=console.size("boot.log") or 0, armed=time.time())
+    run = "+".join([side, *flags])
+    done, count = saved.setdefault("results", {}), 1
+    while (run if count == 1 else f"{run}.{count}") in done:
+        count += 1
+    saved.update(side=side, run=run if count == 1 else f"{run}.{count}", now=flags,
+                 flags=sorted({*saved.get("flags", []), *flags}),
+                 offset=console.size("boot.log") or 0, armed=time.time())
     saved.pop("completed", None)
     write(active, saved)  # Keep a way back even if the transfer is interrupted.
     if side == "base":
@@ -126,13 +151,17 @@ def arm(console, work, plan, side):
         require(console.get(ROUTE) == route, "route read-back failed")
     else:
         send(console, work, plan["changed"], "trial")
+        drop_flags(console, saved, flags)
+        for name in flags:
+            console.put(name + ".flag", b"1\n")
     console.delete(TABLE)
-    print(f"{side} armed, launch MEDG00001 once")
+    print(f"{saved['run']} armed, launch MEDG00001 once")
 
 
 def restore(console, work, plan):
     saved = state(console, work, plan, restoring=True)
     base = plan["base"]["app_files"]
+    drop_flags(console, saved)
     send(console, work, base, "base")
     for name in (ROUTE, TABLE):
         old = saved["backup"][name]
@@ -169,7 +198,8 @@ def metrics(folder, plan):
 def collect(console, work, plan, side):
     saved = state(console, work, plan)
     require(saved["side"] == side and "completed" not in saved, "wrong or already collected run")
-    folder = work / "runs" / plan["id"] / side
+    run = saved["run"]
+    folder = work / "runs" / plan["id"] / run
     folder.mkdir(parents=True, exist_ok=True)
     log = (console.get("boot.log") or b"")[saved["offset"]:]
     (folder / "boot.log").write_bytes(log)
@@ -181,24 +211,22 @@ def collect(console, work, plan, side):
     require((marker(plan) in log) if side == "trial" else (TRIAL_MARKER not in log), "wrong program")
     require(console.get(ROUTE) == checked(work / ROUTE, plan["route_sha256"]), "route changed")
     require(install.protected(console, console.config) == saved["saves"], "protected files changed")
-    inventory = dict(plan["base"]["app_files"])
-    if side == "trial":
-        inventory.update(plan["changed"])
-    install.check_app(install.app_changes(console, inventory))
+    install.check_app(install.app_changes(console, inventory(plan, side)))
+    for name in saved["flags"]:
+        require((f"{name}=1" if name in saved["now"] else f"{name}=0").encode() in re.split(rb"\s", log),
+                "the boot log gives another value for " + name)
     match = re.search(rb"frame probe: ux0:data/me/(frames/[0-9-]+\.bin)\n", log)
     require(match and b"frame probe: cannot write" not in log, "missing or failed frame probe")
     (folder / "frames.bin").write_bytes(console.get(match[1].decode()) or b"")
     result = metrics(folder, plan)
     result["seconds"] = round(time.time() - saved["armed"], 1)
-    saved[side] = result
-    saved["completed"] = side
+    saved["results"][run] = result
+    saved["completed"] = run
     write(work / "active.json", saved)
     write(folder / "numbers.json", result)
-    print("run    result   ticks    FPS  gaps>0.2s  deaths  wall(s)  log")
-    for name in ("base", "trial"):
-        if name in saved:
-            r = saved[name]
-            print(f"{name:6} {r['result']:7} {r['ticks']:6} {r['fps']:6.2f} {r['freezes']:10} "
-                  f"{r['deaths']:7} {r['seconds']:8.1f}  {folder.parent / name / 'boot.log'}")
-    if any(saved[key]["result"] != "window" for key in ("base", "trial") if key in saved):
+    print(f"{'run':24} result   ticks    FPS  gaps>0.2s  deaths  wall(s)  log")
+    for name, r in saved["results"].items():
+        print(f"{name:24} {r['result']:7} {r['ticks']:6} {r['fps']:6.2f} {r['freezes']:10} "
+              f"{r['deaths']:7} {r['seconds']:8.1f}  {folder.parent / name / 'boot.log'}")
+    if any(r["result"] != "window" for r in saved["results"].values()):
         print("Route stopped early or failed. Do not count as a complete timed comparison.")

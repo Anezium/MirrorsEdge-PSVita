@@ -230,29 +230,34 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(self.ftp.files, before)
         self.assertFalse((work / "active.json").exists())
 
+    def play_trial(self, quick, work, plan, side, flags=(), values=b""):
+        """Arm, a launch of 1800 frames that ends well, collect."""
+        fp = quick.frame_probe
+        path = "ux0:/data/me/"
+        self.ftp.folders.add(path + "frames")
+        quick.arm(self.console(), work, plan, side, flags)
+        marker = quick.marker(plan) if side == "trial" else b""
+        self.ftp.files[path + "boot.log"] = self.ftp.files.get(path + "boot.log", b"") + (
+            b"MEDG00001 boot\n" + values + marker + b"\nframe probe: ux0:data/me/frames/123.bin\n"
+            b"Flight window Office frames=1800\nFlight window complete\n")
+        self.ftp.files[path + "flight.tsv"] = (
+            b"checkpoint\tframe\tdeaths\tresult\nOffice\t0\t0\trunning\nChase\t1800\t1\twindow\n")
+        frame = list(fp.RECORD.unpack(bytes(fp.RECORD.size)))
+        probe = fp.HEADER.pack(b"MEFP", 3, fp.RECORD.size, 1800, 0, b"Escape_p.vsc", b"Office")
+        for gap in (200000, 200001, 99999):
+            frame[1] = gap
+            probe += fp.RECORD.pack(*frame)
+        frame[1] = 100000
+        self.ftp.files[path + "frames/123.bin"] = probe + fp.RECORD.pack(*frame) * 1797
+        quick.collect(self.console(), work, plan, side)
+
     def test_trial_collects_both_probes_and_restores_just_the_changed_app(self):
         quick, work, plan = self.trial_fixture()
-        fp = quick.frame_probe
         path, app = "ux0:/data/me/", "ux0:/app/X/"
-        self.ftp.folders.add(path + "frames")
         self.ftp.files[path + "flight.tsv"] = b"previous"
         original = dict(self.ftp.files)
         for side in ("base", "trial"):
-            quick.arm(self.console(), work, plan, side)
-            marker = quick.marker(plan) if side == "trial" else b""
-            self.ftp.files[path + "boot.log"] = self.ftp.files.get(path + "boot.log", b"") + (
-                b"MEDG00001 boot\n" + marker + b"\nframe probe: ux0:data/me/frames/123.bin\n"
-                b"Flight window Office frames=1800\nFlight window complete\n")
-            self.ftp.files[path + "flight.tsv"] = (
-                b"checkpoint\tframe\tdeaths\tresult\nOffice\t0\t0\trunning\nChase\t1800\t1\twindow\n")
-            frame = list(fp.RECORD.unpack(bytes(fp.RECORD.size)))
-            probe = fp.HEADER.pack(b"MEFP", 3, fp.RECORD.size, 1800, 0, b"Escape_p.vsc", b"Office")
-            for gap in (200000, 200001, 99999):
-                frame[1] = gap
-                probe += fp.RECORD.pack(*frame)
-            frame[1] = 100000
-            self.ftp.files[path + "frames/123.bin"] = probe + fp.RECORD.pack(*frame) * 1797
-            quick.collect(self.console(), work, plan, side)
+            self.play_trial(quick, work, plan, side)
             stats = quick.read(work / "runs" / plan["id"] / side / "numbers.json")
             self.assertAlmostEqual(stats["fps"], 1800e6 / 180200000)
             self.assertEqual((stats["freezes"], stats["deaths"]), (1, 1))
@@ -261,6 +266,38 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(original, {k: self.ftp.files[k] for k in original})
         self.assertNotIn(path + "flight.route", self.ftp.files)
         self.assertEqual(self.ftp.writes[-1], path + "build.receipt")
+
+    def test_trial_switches_leave_with_the_run_that_asked_for_them(self):
+        quick, work, plan = self.trial_fixture()
+        path = "ux0:/data/me/"
+        original = dict(self.ftp.files)
+        with self.assertRaisesRegex(release.Refused, "no switches"):
+            quick.arm(self.console(), work, plan, "base", ["cores"])
+        self.play_trial(quick, work, plan, "base")
+        self.play_trial(quick, work, plan, "trial", ["cores"], b"ME experiments: audio_low=0 cores=1\n")
+        self.assertIn(path + "cores.flag", self.ftp.files)
+        both = b"ME pose_chain=1\nME experiments: cores=1\n"
+        self.play_trial(quick, work, plan, "trial", ["pose_chain", "cores"], both)
+        self.play_trial(quick, work, plan, "trial", (), both.replace(b"=1", b"=0"))
+        self.assertFalse([f for f in self.ftp.files if f.endswith(".flag")])
+        with self.assertRaisesRegex(release.Refused, "another value for pose_chain"):
+            self.play_trial(quick, work, plan, "trial", ["cores"], both)
+        self.ftp.files[path + "boot.log"] = b""
+        quick.restore(self.console(), work, plan)
+        self.assertFalse([f for f in self.ftp.files if f.endswith(".flag")])
+        self.assertEqual(original, {k: self.ftp.files[k] for k in original} | {path + "boot.log": original[path + "boot.log"]}
+                         if path + "boot.log" in original else {k: self.ftp.files[k] for k in original})
+        runs = {p.name for p in (work / "runs" / plan["id"]).iterdir()}
+        self.assertEqual(runs, {"base", "trial", "trial+cores", "trial+cores+pose_chain", "trial+cores.2"})
+
+    def test_trial_leaves_a_switch_that_was_already_there(self):
+        quick, work, plan = self.trial_fixture()
+        self.console().put("cores.flag", b"")
+        self.play_trial(quick, work, plan, "base")
+        with self.assertRaisesRegex(release.Refused, "already on the console"):
+            quick.arm(self.console(), work, plan, "trial", ["cores"])
+        quick.restore(self.console(), work, plan)
+        self.assertIn("ux0:/data/me/cores.flag", self.ftp.files)
 
     def test_trial_lost_connection_during_app_transfer_can_restore(self):
         quick, work, plan = self.trial_fixture()
