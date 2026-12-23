@@ -49,4 +49,8 @@ std::FILE* open_card_log(const char* path, const char* mode);
 // Until all that was printed is on the card, for a line that may be the last one.
 bool finish_card_log(std::FILE* log, unsigned limit_ms);
 
+// An exception that nobody catches, on any thread, and an abort on this one write the lines of `log` before the
+// program ends. Null before `log` is closed. A fault of the processor ends the program without a word.
+void keep_last_lines(std::FILE* log);
+
 }  // namespace amr

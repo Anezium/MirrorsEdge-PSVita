@@ -3,6 +3,9 @@
 #endif
 #include "core/card_writer.h"
 
+#include <atomic>
+#include <csignal>
+#include <cstdlib>
 #include <exception>
 #include <string>
 
@@ -174,6 +177,27 @@ std::FILE* open_card_log(const char* path, const char* mode) {
 bool finish_card_log(std::FILE* log, unsigned limit_ms) {
     std::fflush(log);
     return CardWriter::shared().wait(limit_ms);
+}
+
+namespace {
+std::atomic<std::FILE*> last_log{nullptr};
+void write_last_lines() {
+    if (auto* log = last_log.exchange(nullptr)) finish_card_log(log, 2000);
+}
+}  // namespace
+
+void keep_last_lines(std::FILE* log) {
+    last_log = log;
+    static const bool once = [] {
+        std::set_terminate([] {
+            write_last_lines();
+            std::abort();
+        });
+        // The C library of the Vita keeps signals per thread: this is the game thread.
+        std::signal(SIGABRT, [](int) { write_last_lines(); });
+        return true;
+    }();
+    (void)once;
 }
 
 }  // namespace amr

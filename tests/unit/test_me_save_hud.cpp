@@ -603,6 +603,32 @@ TEST(me_save_profile_loads_after_the_program_ends_at_any_step) {
 }
 #endif
 
+#ifndef _WIN32
+TEST(card_log_keeps_the_last_lines_of_a_program_that_dies) {
+    for (const int way : {0, 1, 2}) {
+        amrtest::TempDir root("card-last-XXXXXX");
+        const auto path = root.path + "/boot.log";
+        const pid_t child = fork();
+        if (!child) {
+            std::fclose(stderr);
+            new (&CardWriter::shared()) CardWriter;  // a fork has no thread of its parent
+            std::FILE* log = open_card_log(path.c_str(), "a");
+            keep_last_lines(log);
+            CardWriter::shared().post([] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); });
+            std::fprintf(log, "the last line\n");
+            if (way == 0) std::abort();
+            if (way == 1) [] () noexcept { throw std::runtime_error("nobody catches it"); }();
+            std::thread([] { throw std::runtime_error("on another thread"); }).join();
+            _exit(0);
+        }
+        int state = 0;
+        CHECK(child > 0 && waitpid(child, &state, 0) == child && WIFSIGNALED(state) && WTERMSIG(state) == SIGABRT);
+        const auto text = read_bytes(path);
+        CHECK(std::string(text.begin(), text.end()) == "the last line\n");
+    }
+}
+#endif
+
 TEST(card_log_prints_without_the_card_and_loses_no_line) {
     amrtest::TempDir root("card-log-XXXXXX");
     const auto path = root.path + "/boot.log";
