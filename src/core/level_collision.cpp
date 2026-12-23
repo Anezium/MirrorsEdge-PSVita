@@ -156,6 +156,7 @@ bool LevelCollisionSourceHashes::open_samples(const std::string& path, std::stri
     if (!f) return false;
     // Legacy files start with a hexadecimal fingerprint. Never trust a
     // matching header alone. Check every row against the compiled revision.
+    std::string signing_revision;
     const int first = std::fgetc(f.get());
     if (first == '@') {
         char header[65];
@@ -164,7 +165,8 @@ bool LevelCollisionSourceHashes::open_samples(const std::string& path, std::stri
         const std::string found(header, 64);
         if (!hex_text(found)) return false;
         if (revision) *revision = found;
-        if (found != AMR_COLLISION_REVISION) return false;
+        if (found != AMR_COLLISION_REVISION && found != ME_TRIAL_REVISION) return false;
+        signing_revision = found;
     } else if (first == EOF || std::ungetc(first, f.get()) == EOF) return false;
     decltype(samples_) parsed;
     char record[193];
@@ -178,9 +180,19 @@ bool LevelCollisionSourceHashes::open_samples(const std::string& path, std::stri
         const std::string row(record, 128);
         const auto key = row.substr(0, 64);
         Sha256Digest full;
-        if (!hex_text(key) || !decode_sha(row.substr(64), full) ||
-            sha_text("ME-ALC-SAMPLES-1:" AMR_COLLISION_REVISION + row) != std::string(record + 128, 64))
-            return false;
+        if (!hex_text(key) || !decode_sha(row.substr(64), full)) return false;
+        auto matches = [&](const std::string& rev) {
+            return sha_text("ME-ALC-SAMPLES-1:" + rev + row) == std::string(record + 128, 64);
+        };
+        // Legacy SP00 and Edge indices have no header. Pin the entire file
+        // to the first row's signer. Never accept a splice of two revisions.
+        if (signing_revision.empty()) {
+            signing_revision = AMR_COLLISION_REVISION;
+#if ME_TRIAL
+            if (matches(ME_TRIAL_REVISION)) signing_revision = ME_TRIAL_REVISION;
+#endif
+        }
+        if (!matches(signing_revision)) return false;
         auto [it, added] = parsed.emplace(key, full);
         if (!added && it->second != full) return false;
     }

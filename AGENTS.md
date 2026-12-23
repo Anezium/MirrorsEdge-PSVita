@@ -24,7 +24,8 @@ cookers. `docs/` holds one page per subsystem; start with `ME_SP01.md`, `MATINEE
     build/amr_unit_tests                 # public tests; cases that need game data say SKIP
     build/amr_unit_tests NAME            # one case
 
-- A change in `src/core` changes `AMR_COLLISION_REVISION`: every cooked file must be made again.
+- Core edits change the normal AMB1, ACC and collision source revision. ALC images use their own keys.
+  For private ME trials only, follow [the recook check](docs/engine/format-cooked-file-identity.md).
 - Tests with game data are named in the environment (`ME_SP01_DATA`, `ME_FLIGHT_STAGE`...). A skipped
   parity test is not a green one.
 - Console builds go through `tools/deploy` only (docs/DEPLOYMENT.md). Never copy files by hand:
