@@ -132,7 +132,14 @@ struct Sp01LiveNpc {
     bool fallback_pose = false;
     bool matinee = false;
     int level = 0;  // of `mesh`, as the distance asks
+    // The vertices are in world space and some frames old. With `carried` the renderer moves them
+    // by `carry`, from the place of that skin to the place of now.
+    bool carried = false;
+    Mat4 carry;
 };
+
+// The motion of a rigid body from one place and rotation to another, for points in world space.
+Mat4 rigid_carry(Vec3 from, const Rot3& from_rot, Vec3 to, const Rot3& to_rot);
 
 // SP01 first-person and NPC rig capture. Faith remains required once load() is
 // requested. Celeste, the factory cops and the helicopter are optional cooked
@@ -167,6 +174,8 @@ public:
     int base_mesh(int mesh) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
     const Object* prop_component(size_t slot) const;
+    // Null when the vertices of this row are already in their place.
+    const Mat4* draw_carry(size_t slot) const;
     // Bots and cinematic actors with a mesh that this pack cannot draw, one line each.
     // Anything here is missing from the picture.
     const std::vector<std::string>& undrawn() const { return undrawn_; }
@@ -215,6 +224,7 @@ public:
     Sp01NpcMeshKind npc_mesh_kind(size_t mesh) const;
     const std::string& npc_mesh_name(size_t mesh) const;
     int bot_rig(const std::string& body, const std::string& head) const;
+    int helicopter_rig(const std::string& body) const;
 
     AliceMesh upper;
     std::vector<AliceMesh> parts, npcs;
@@ -256,12 +266,15 @@ private:
         Level body, gun;
         uint64_t gun_serial = 0;
         bool relevel = false;  // the same bones move another level
+        Vec3 skin_at{};
+        Rot3 skin_rot{};
     };
 
     struct WeaponDraw {
         MeWeaponPose* pose = nullptr;
         int mesh = -1;
         uint64_t serial = 0;
+        size_t row = kMaxLiveNpcs;
     };
     struct WeaponCache {
         std::vector<AliceDrawVertex> vertices;

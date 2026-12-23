@@ -294,17 +294,34 @@ TEST(me_aircraft_rotor_mask_and_uv_motion) {
     CHECK(caught);
 
     MeAircraftSurface m;
-    m.update(.5);
+    m.update(.5, 3.);
     CHECK_NEAR(m.tail[2], .75f, 1.e-6f);
-    m.update(2.5);
+    m.update(2.5, 3.);
     CHECK_NEAR(m.tail[2], .75f, 1.e-6f);
-    m.update(std::acos(-1.) / 6.);
+    m.update(std::acos(-1.) / 6., 3.);
     CHECK_NEAR(m.main[0], 0.f, 1.e-6f);
     CHECK_NEAR(m.main[1], 1.f, 1.e-6f);
-    m.update(0.);
+    m.update(0., 3.);
     CHECK_NEAR(m.main[0], 1.f, 1.e-6f);
     CHECK_NEAR(m.main[1], 0.f, 1.e-6f);
     CHECK_NEAR(m.tail[2], 0.f, 1.e-6f);
+}
+
+// The renderer moves the vertices of an old pose with the aircraft.
+TEST(me_aircraft_vertices_follow_the_flight_between_two_poses) {
+    const Vec3 from{14240.f, 61213.f, 2800.f}, to{14330.f, 61010.f, 2790.f};
+    const Rot3 before{-900, 15632, 700}, after{-1500, 17100, -2100};
+    const auto place = [](Vec3 at, const Rot3& rot, Vec3 local) {
+        const Vec3 p = quat_rotate(quat_from_rot(rot), local);
+        return Vec3{at.x + p.x, at.y + p.y, at.z + p.z};
+    };
+    const Mat4 carry = rigid_carry(from, before, to, after);
+    for (const Vec3 local : {Vec3{}, Vec3{700, 0, 0}, Vec3{75, -100, 190}, Vec3{-600, 40, 300}}) {
+        const Vec3 drawn = mat4_point(carry, place(from, before, local)), real = place(to, after, local);
+        CHECK(std::hypot(drawn.x - real.x, drawn.y - real.y, drawn.z - real.z) < .1f);
+    }
+    const Vec3 same = mat4_point(rigid_carry(from, before, from, before), {14000.f, 61000.f, 2900.f});
+    CHECK(std::hypot(same.x - 14000.f, same.y - 61000.f, same.z - 2900.f) < .1f);
 }
 
 TEST(me_aircraft_window_tangents_and_cube_sampling) {
@@ -4601,6 +4618,148 @@ TEST(me_flight_lift_squad_is_armed_and_drawn) {
         }
         CHECK(left >= 2);
     });
+}
+
+// The pilot gives up its move when another attack node is better, and the aircraft can be far from
+// every node at that moment. It must forget the old route and fly on to the new node. A route that
+// stays sends it nowhere: it then hangs between the roofs until the level leaves.
+TEST(me_flight_helicopter_changes_its_mind_far_from_every_node) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase");
+    auto& w = session.story().scene.world;
+    auto* player = w.local_player()->controller();
+    w.set_bool(player, "bGodMode", true);
+    auto* vehicle = w.linker().find_class("TdGame.TdVehicle_Helicopter");
+    auto* volume = w.linker().find_class("Engine.VolumePathNode");
+    const auto length = [](Vec3 v) { return std::hypot(v.x, v.y, v.z); };
+    const auto from = [](Vec3 a, Vec3 b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; };
+    const Vec3 home = w.get_vec(w.get_object(player, "Pawn"), "Location");
+    int side = 0, changes = 0, kept = 0, hung = 0, longest = 0, since = 0;
+    for (int tick = 0; tick < 2400; ++tick) {
+        size_t at = 0;
+        Object* heli = w.next_actor_of_class(vehicle, &at);
+        auto* pilot = heli ? w.get_object(heli, "Controller") : nullptr;
+        // The player is held at the start of the chase or below the attack node farthest from it.
+        Vec3 spot = home;
+        if (pilot && side) {
+            const auto nodes = apt::property(pilot, "AttackNodes");
+            for (int i = 0; i < nodes.array().num; ++i) {
+                Vec3 place = w.get_vec(nodes.element(i).object(), "Location");
+                place.z -= 1500.f;
+                if (length(from(place, home)) > length(from(spot, home))) spot = place;
+            }
+        }
+        w.set_vec(w.get_object(player, "Pawn"), "Location", spot);
+        w.set_vec(w.get_object(player, "Pawn"), "Velocity", {});
+        idle_tick(session, tick);
+        if (!pilot || !w.is_live(pilot)) continue;
+        const Vec3 here = w.get_vec(heli, "Location");
+        float nearest = 1.e9f;
+        size_t next = 0;
+        while (Object* node = w.next_actor_of_class(volume, &next))
+            nearest = std::min(nearest, length(from(here, w.get_vec(node, "Location"))));
+        const float speed = length(w.get_vec(heli, "Velocity"));
+        hung = nearest > 1200.f && speed < 150.f ? hung + 1 : 0;
+        longest = std::max(longest, hung);
+        const auto route = [&] { return apt::property(pilot, "RouteCache").array().num; };
+        if (++since < 90 || nearest <= 1200.f || speed < 800.f || !route()) continue;
+        side = !side;
+        w.event(pilot, "OnAIAbortMoveToActor");
+        kept += route() != 0;
+        ++changes;
+        since = 0;
+    }
+    std::printf("    %d moves given up far from every node, %d kept their route, %d ticks at rest there\n", changes,
+                kept, longest);
+    CHECK(changes > 3);
+    CHECK_EQ(kept, 0);
+    CHECK(longest < 90);
+}
+
+// The skin of a far actor is some frames old. The aircraft and its gunners are drawn where they are now.
+TEST(me_flight_helicopter_is_drawn_where_it_flies) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase");
+    std::string why;
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto* controller = w.local_player()->controller();
+    w.set_bool(controller, "bGodMode", true);
+    auto* type = w.linker().find_class("TdGame.TdVehicle_Helicopter");
+    const auto apart = [](Vec3 a, Vec3 b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); };
+    struct Seen { int ticks = 0, poses = 0; float drawn = 0, stale = 0; Vec3 last{}; } aircraft, gunners;
+    auto& cast = session.characters();
+    std::vector<AliceDrawVertex> arms(cast.upper.vertices.size()), legs(cast.parts[0].vertices.size());
+    std::vector<std::vector<AliceDrawVertex>> storage;
+    std::vector<AliceDrawVertex*> streams;
+    for (const size_t size : cast.draw_capacities()) storage.emplace_back(size);
+    for (auto& stream : storage) streams.push_back(stream.data());
+    for (int tick = 0; tick < 900; ++tick) {
+        size_t at = 0;
+        Object* heli = w.next_actor_of_class(type, &at);
+        PlayerCameraPOV view;
+        if (heli && session.player_view(view, why)) {
+            const Vec3 p = w.get_vec(heli, "Location");
+            const float to[] = {p.x - view.location.x, p.y - view.location.y, p.z - view.location.z};
+            int32_t look[3];
+            vector_to_rot(to, look);
+            w.set_rot(controller, "Rotation", {look[0], look[1], 0});
+        }
+        idle_tick(session, tick);
+        if (!session.capture_characters(why)) throw std::runtime_error(why);
+        if (!cast.skin_multi(arms.data(), legs.data(), streams.data(), streams.size()))
+            throw std::runtime_error("no skin");
+        for (size_t slot = 0; slot < cast.live_npc_count(); ++slot) {
+            const auto& row = cast.live_npc(slot);
+            const bool vehicle = row.kind == Sp01NpcMeshKind::Helicopter;
+            if (!row.visible || row.matinee || (!vehicle && row.kind != Sp01NpcMeshKind::HelicopterGunner)) continue;
+            auto* asset = w.get_object(row.component, "SkeletalMesh");
+            const auto* tree = vehicle ? nullptr : animtree_runtime(w, row.component);
+            const auto* mesh = tree ? tree->mesh() : nullptr;
+            // Origin and RotOrigin of SK_SWAT_Blackhawk_01 in its package: it was modelled on its side.
+            Vec3 origin{};
+            Rot3 import{0, -16384, 16384};
+            if (vehicle) {
+                CHECK(asset->path() == "SWAT_Blackhawk.SK_SWAT_Blackhawk_01");
+                CHECK(cast.npc_mesh_name(size_t(row.mesh)) == "helicopter-swat.vsk");
+            } else {
+                if (!mesh) throw std::runtime_error("no mesh for a drawn gunner");
+                origin = mesh->mesh_origin;
+                import = {mesh->rot_origin[0], mesh->rot_origin[1], mesh->rot_origin[2]};
+            }
+            Mat4 now;
+            if (!animtree_mesh_matrix(w, row.component, origin, import, now))
+                throw std::runtime_error("no place for a drawn aircraft");
+            const auto* carry = cast.draw_carry(slot);
+            auto& seen = vehicle ? aircraft : gunners;
+            for (const Vec3 point : {Vec3{}, Vec3{500, 0, 0}, Vec3{0, 0, 200}}) {
+                const Vec3 real = mat4_point(now, point), old = mat4_point(row.placement, point);
+                seen.stale = std::max(seen.stale, apart(old, real));
+                seen.drawn = std::max(seen.drawn, apart(carry ? mat4_point(*carry, old) : old, real));
+            }
+            ++seen.ticks;
+            if (vehicle) {
+                const Vec3 pose = mat4_point(row.placement, {});
+                seen.poses += apart(pose, seen.last) > 0;
+                seen.last = pose;
+            }
+        }
+    }
+    for (const auto* seen : {&aircraft, &gunners})
+        std::printf("    drawn on %d ticks, %d poses, off %.2f, the last skin off %.1f\n", seen->ticks, seen->poses,
+                    double(seen->drawn), double(seen->stale));
+    CHECK(aircraft.ticks > 300 && gunners.ticks > 100);
+    CHECK(aircraft.drawn < 1.f && gunners.drawn < 1.f);
+    // It is not skinned more often for that.
+    CHECK(aircraft.poses < aircraft.ticks * 2 / 3 && aircraft.stale > 50.f);
 }
 
 // A pawn that the pack cannot draw still has its collision. It must leave a
