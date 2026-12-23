@@ -5753,6 +5753,44 @@ TEST(me_flight_death_after_the_preparation_is_ready) { interrupt_preparation(tru
 TEST(me_flight_restart_before_the_preparation_is_ready) { interrupt_preparation(false, false); }
 TEST(me_flight_restart_after_the_preparation_is_ready) { interrupt_preparation(false, true); }
 
+// PC recording 2026-12-22_202832_Start, tick 15243.
+TEST(me_flight_jump_clears_the_wall_trim) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SoftLanding");
+    for (int i = 0; i < 60; ++i) idle_tick(session, i);
+    LedgeStage player{session};
+    auto& w = player.w;
+    auto* pawn = player.pawn;
+    // Run onto the wall so the script sets its own contact and jump state.
+    player.put({7473.96924f, 34388.918f, 3389.1499f}, 14681);
+    w.set_vec(pawn, "Velocity", {60.11718f, 717.4218f, 0.f});
+    w.set_rot(player.pc, "Rotation", {0, 79711, 0});
+    CHECK(w.event(pawn, "UpdateVelocityVariables"));
+    player.tick(7, MeL1, 128, 1);
+    player.tick(2, 0, 128, 1);
+    CHECK_EQ(player.state(), 5);
+
+    // Supply the recorded contact at tick 15242 and press jump at 15243.
+    w.set_vec(pawn, "Location", {7489.9751f, 34617.8086f, 3518.6814f});
+    w.set_vec(pawn, "Velocity", {0.f, 721.3667f, 247.72667f});
+    w.set_rot(pawn, "Rotation", {0, 15838, 0});
+    w.set_rot(player.pc, "Rotation", {0, 153074, 0});
+    PadSample pad{};
+    pad.dt = .0161294006f;
+    pad.buttons = MeL1;
+    pad.ly = 1;
+    CHECK(session.tick_pad(pad));
+    CHECK_EQ(player.state(), 12);
+    const auto at = player.place(), v = w.get_vec(pawn, "Velocity");
+    std::printf("    wall jump %.3f %.3f %.3f velocity %.3f %.3f %.3f\n", at.x, at.y, at.z, v.x, v.y, v.z);
+    CHECK_NEAR(at.x, 7484.731f, .1f);
+    CHECK_NEAR(at.y, 34624.074f, .1f);
+    CHECK_NEAR(at.z, 3528.907f, .1f);
+    CHECK_NEAR(v.z, 621.063f, .1f);
+}
+
 // PC recording 2026-12-22_202832_Start, tick 8777. The support probe missed
 // the edge. Landed searches again with 110% of the tucked cylinder.
 TEST(me_flight_roof_edge_landing) {
