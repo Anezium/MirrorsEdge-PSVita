@@ -43,9 +43,9 @@ namespace {
 // ME_CHECK_BASE_LIST=1: each reader also builds the index from all the actors and compares, order included.
 struct BaseCheck {
     const bool on = std::getenv("ME_CHECK_BASE_LIST") != nullptr;
-    size_t reads = 0, moves = 0, rebuilds = 0, wrong = 0;
+    unsigned long long reads = 0, moves = 0, rebuilds = 0, wrong = 0;
     ~BaseCheck() {
-        if (on) std::printf("ME_CHECK_BASE_LIST reads=%zu moves=%zu rebuilds=%zu wrong=%zu\n", reads, moves, rebuilds, wrong);
+        if (on) std::printf("ME_CHECK_BASE_LIST reads=%llu moves=%llu rebuilds=%llu wrong=%llu\n", reads, moves, rebuilds, wrong);
     }
 } base_check;
 #endif
