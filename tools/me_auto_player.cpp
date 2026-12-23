@@ -122,6 +122,26 @@ static void trace_hit(const route::Report& r, Sp01VitaSession& game, int& health
     health = now;
 }
 
+// ME_ROUTE_VOICES=1 prints each line the voice manager lets a policeman say, in the
+// words of the PC recorder (ORACLE_VOICES): frame, id, variation, sub, voice, speaker, cue,
+// then the seconds before the next line may come.
+static void trace_voices(World& w, int frame, int& count) {
+    auto* manager = w.get_object(w.get_object(w.world_info(),"Game"),"VoiceOverManager");
+    const auto rows = apt::property(manager,"DebugHistory");
+    if (!manager || rows.array().num == count) return;
+    count = rows.array().num;
+    if (!count) { std::fprintf(stderr,"voice ready %d\n",frame); return; }
+    const auto item = rows.element(0);
+    const auto number = [&](const char* field) { return item.field(field).as<int>(PropKind::Int); };
+    const int id = item.field("VO").as<uint8_t>(PropKind::Byte);
+    const auto* cue = apt::property(manager,"VoiceOvers").element(id).field("SCue").element(number("variation"))
+                          .field("Cues").element(number("subvariant")).object();
+    const auto* speaker = w.get_object(manager,"LastSpeaker");
+    const auto name = [](const Object* o) { return o ? names().str(o->name) : std::string("None"); };
+    std::fprintf(stderr,"voice %d %d %d %d %d %s %s %.2f\n",frame,id,number("variation"),number("subvariant"),number("voice"),
+                 name(speaker).c_str(),name(cue).c_str(),w.get_float(manager,"NextTriggerDelay"));
+}
+
 // ME_ROUTE_TICKS=1 writes one row per tick beside the table. The names shared
 // with the PC recorder let tools/pc_oracle/diff.py compare the two.
 class RouteTicks {
@@ -218,6 +238,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     opt.root = root;
     opt.stage = stage;
     if (resume) opt.audio_checkpoint = start;
+    // The voice manager draws the take of every line once, while its level loads.
+    if (const char* seed = std::getenv("ME_ROUTE_BOOT_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
     Sp01VitaSession game;
     std::string why;
     if (!game.boot(opt,why)) throw std::runtime_error(why);
@@ -250,7 +272,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     MappedStreams streams;
     if (limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
-    int line = -1, move = -1, health = 0;
+    int line = -1, move = -1, health = 0, voices = -1;
+    const bool say = std::getenv("ME_ROUTE_VOICES");
     bool timed = false;
     // ME_CENSUS=file: every actor near the player, for tools/difference_finder/compare.py.
     std::unique_ptr<Census> census;
@@ -317,6 +340,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         const bool ticked = game.tick_pad(pad);
         if (ticked) work.end(w,frame,game.story().active_checkpoint(),display.enabled ? long(display.draws().size()) : -1);
         events.after(w,frame);
+        if (say) trace_voices(w,frame,voices);
         if (ticked) device.tick(game,frame);
         if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
         if (!ticked) {
