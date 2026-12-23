@@ -427,7 +427,7 @@ private:
     struct Hint {
         size_t trigger, target;
         bool paced;
-        bool attempted = false, asked = false;
+        bool attempted = false, asked = false, shown = false;
         int since = -1;  // the trigger is there
     };
     std::vector<Hint> hints_;

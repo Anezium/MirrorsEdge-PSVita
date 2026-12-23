@@ -1140,7 +1140,7 @@ void Streaming::open_slice(bool held, bool wanted) {
     slice_deadline_ = slice_us_ ? now + slice_us_ : 0;
 }
 
-// The date of the first request of each level of a hint, and how far its preparation was.
+// The dates of the first request and of the appearance of each level of a hint, and how far its preparation was.
 void Streaming::note_requests(const std::vector<StreamingState::Action>& actions) {
     for (auto& hint : hints_) {
         const bool asked = std::any_of(actions.begin(), actions.end(), [&](const auto& a) {
@@ -1154,6 +1154,11 @@ void Streaming::note_requests(const std::vector<StreamingState::Action>& actions
                 (unsigned long long)(job == ahead_.end() ? 0 : (*job)->spent)));
         }
         hint.asked = asked;
+        // Seen at the start of a tick, so the level appeared in the one before.
+        const bool shown = state_.levels()[hint.target].visible;
+        if (shown && !hint.shown) package_diagnostics_.push_back(format("stream ahead f%d %s shown", frame_ - 1,
+            state_.levels()[hint.target].package.c_str()));
+        hint.shown = shown;
     }
 }
 
