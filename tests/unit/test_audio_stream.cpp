@@ -1,6 +1,7 @@
 // Waves that are read while they play: the same samples as from memory, and a
 // game clock that never waits for the card.
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <utility>
@@ -16,6 +17,9 @@
 using namespace amr;
 
 namespace {
+// ME_SOUND_INLINE=1 runs every case with the trial switch.
+[[maybe_unused]] const bool inline_reads = sound_inline = std::getenv("ME_SOUND_INLINE") != nullptr;
+
 struct Wave {
     AudioAsset asset;
     std::vector<uint8_t> bytes;

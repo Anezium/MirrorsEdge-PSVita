@@ -330,7 +330,7 @@ struct NodeClass {
     Kind kind{};
     SelectorKind selector{};
     Property *blend_times = nullptr, *blend_time = nullptr, *child2_weight = nullptr,
-             *anim_seq_name = nullptr, *root_bone_option = nullptr;
+             *anim_seq_name = nullptr, *root_bone_option = nullptr, *root_rotation_option = nullptr;
     std::shared_ptr<const void> tick;  // AnimTreeRuntime::Impl::TickProps
 };
 
@@ -379,7 +379,7 @@ struct AnimCache : LinkerExtension {
     PoseWork pose_work;
     struct {
         std::vector<int> masks;
-        struct Sum { Vec3 delta{}; float weight = 0.f; };
+        struct Sum { Vec3 delta{}; float yaw = 0.f, weight = 0.f; };
         std::vector<Sum> sums;
     } planning;
     // Empty between ticks, including on nested world callbacks.
@@ -1300,6 +1300,7 @@ struct AnimTreeRuntime::Impl {
         TickOffset<PropKind::Float> child2_weight;
         TickOffset<PropKind::Name> anim_seq_name;
         Property* root_bone_option = nullptr;
+        Property* root_rotation_option = nullptr;
         Property* leg_space = nullptr;
     };
     std::vector<NodeProps> node_props;
@@ -1683,6 +1684,7 @@ const NodeClass& node_fields(AnimCache& c, Object* node) {
     row.child2_weight = prop(node, "Child2Weight");
     row.anim_seq_name = prop(node, "AnimSeqName");
     row.root_bone_option = prop(node, "RootBoneOption");
+    row.root_rotation_option = prop(node, "RootRotationOption");
     return row;
 }
 
@@ -2046,6 +2048,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             named.child2_weight = prop(n, "Child2Weight");
             named.anim_seq_name = prop(n, "AnimSeqName");
             named.root_bone_option = prop(n, "RootBoneOption");
+            named.root_rotation_option = prop(n, "RootRotationOption");
         }
         const NodeClass& row = nodes_slow || !n->cls ? named : node_fields(*im->anim_cache, n);
         im->node_props[ni].blend_times = row.blend_times;
@@ -2053,6 +2056,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->node_props[ni].child2_weight = row.child2_weight;
         im->node_props[ni].anim_seq_name = row.anim_seq_name;
         im->node_props[ni].root_bone_option = row.root_bone_option;
+        im->node_props[ni].root_rotation_option = row.root_rotation_option;
         // 00D053D0 reads it for the clips of the full-body slot only.
         if (im->td_bot && get_name(n, "NodeName") == names().make("Custom_FullBody"))
             for (Object* clip : ch)
@@ -3827,6 +3831,7 @@ void eval_aim(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, int child
         acc->root_delta.x += pose.root_delta.x * weight;
         acc->root_delta.y += pose.root_delta.y * weight;
         acc->root_delta.z += pose.root_delta.z * weight;
+        acc->root_yaw += pose.root_yaw * weight;
         acc->root_weight += pose.root_weight * weight;
     }
 }
@@ -4185,7 +4190,7 @@ struct ClipInputs {
     float prev_time = 0.f, applied_rate = 1.f;
     bool playback = false, turn = false;
     bool moves() const {
-        return (pose.options[0] == 2 || pose.options[1] == 2 || pose.options[2] == 2) && prev_time != pose.time;
+        return (pose.options[0] == 2 || pose.options[1] == 2 || pose.options[2] == 2 || turn) && prev_time != pose.time;
     }
 };
 
@@ -4210,14 +4215,26 @@ ClipInputs clip_inputs(AnimTreeRuntime::Impl* im, int ni, const SeqBinding& entr
     in.playback = im->td_training && extract && get_byte(im->owner, "MovementState") == 74 &&
                   get_object(im->owner, "Mesh") == im->component;
     in.turn = in.playback && get_bool(im->owner, "bIsUsingRootRotation");
-    pose.still = im->training_root == node || in.turn;
+    // 0x00d03200, 0x00d03f27: the options of the rotation. The scripts set the
+    // three axes alike, so they are read as one.
+    if (const Property* p = im->node_props[size_t(ni)].root_rotation_option; im->td_bot && p && node->props) {
+        const uint8_t* turn = node->props + p->offset;
+        in.turn = turn[0] == 2 || turn[1] == 2 || turn[2] == 2;
+        pose.still = turn[0] && turn[1] && turn[2];  // discarded or given away
+    }
+    pose.still |= im->training_root == node || in.turn;
     if (const auto* p = im->node_props[size_t(ni)].leg_space; p && get_bool(node, "bUseLegRotationHack2"))
         in.legs = reinterpret_cast<const float (*)[4]>(node->props + p->offset);
     return in;
 }
 
-// The movement of a clip since the last tick, in the space of the mesh.
-Vec3 clip_root_motion(AnimTreeRuntime::Impl* im, const ClipInputs& in) {
+// The movement of a clip since the last tick, in the space of the mesh, and
+// its turn about the vertical of the component.
+struct ClipMotion {
+    Vec3 delta;
+    int yaw = 0;
+};
+ClipMotion clip_root_motion(AnimTreeRuntime::Impl* im, const ClipInputs& in) {
     const auto& pose = in.pose;
     const auto current_root = pose.root_at(pose.time), previous_root = pose.root_at(in.prev_time);
     const Vec3 end = current_root.pos, start = previous_root.pos;
@@ -4235,15 +4252,16 @@ Vec3 clip_root_motion(AnimTreeRuntime::Impl* im, const ClipInputs& in) {
     // translation and rotation independently. The AT_Cop canned
     // branch discards the root pose after extracting its movement.
     // Keep the delta in the clip's starting frame while the pawn turns.
+    int turned = 0;
     if (in.turn) {
         auto yaw = [&](Quat q) {
             return rot_from_quat(quat_mul(quat_mul(pose.mesh_to_comp, q), pose.comp_to_mesh)).yaw;
         };
         const int previous = yaw(previous_root.rot);
-        im->playback_yaw = int16_t(yaw(current_root.rot) - previous);
+        turned = int16_t(yaw(current_root.rot) - previous);
         comp = quat_rotate(quat_from_rot({0, yaw(pose.root_at(0.f).rot) - previous, 0}), comp);
     }
-    return in.playback ? comp : quat_rotate(pose.comp_to_mesh, comp);
+    return {in.playback ? comp : quat_rotate(pose.comp_to_mesh, comp), turned};
 }
 
 // While these selectors take one child whole, that child is the pose.
@@ -4310,7 +4328,10 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
             const auto x = in.pose.bone(b, sampler, in.legs);
             acc->add_bone(b, x.pos, x.rot, weight);
         }
-        if (in.moves()) acc->add_root(clip_root_motion(im, in), weight);
+        if (in.moves()) {
+            const auto motion = clip_root_motion(im, in);
+            acc->add_root(motion.delta, float(motion.yaw), weight);
+        }
         // The player DAG can reach the same clip through several masks.
         // Avoid allocating its per-node diagnostic maps in live gameplay.
         if ((!im->td_player && !im->td_bot) || frame_observer()) acc->leaf(node) += weight;
@@ -4394,6 +4415,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
             acc->root_delta.x += part->root_delta.x * k;
             acc->root_delta.y += part->root_delta.y * k;
             acc->root_delta.z += part->root_delta.z * k;
+            acc->root_yaw += part->root_yaw * k;
             acc->root_weight += part->root_weight * k;
         }
         break;
@@ -4615,6 +4637,7 @@ void build_pose_now(AnimTreeRuntime::Impl* im) {
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
         : Vec3{0, 0, 0};
+    if (im->has_root_motion) im->playback_yaw = ue_round(acc.root_yaw / acc.root_weight);
     // Normalise the leaf weights for the trace.
     im->leaves.clear();
     float total = 0.0f;
@@ -4763,6 +4786,7 @@ struct PlanWriter {
         to.delta.x += part.delta.x * k;
         to.delta.y += part.delta.y * k;
         to.delta.z += part.delta.z * k;
+        to.yaw += part.yaw * k;
         to.weight += part.weight * k;
     }
 
@@ -4795,11 +4819,12 @@ struct PlanWriter {
                 std::memcpy(plan.legs.back().data(), in.legs, sizeof plan.legs.back());
             }
             if (root && in.moves()) {
-                const auto delta = clip_root_motion(im, in);
+                const auto [delta, yaw] = clip_root_motion(im, in);
                 auto& sum = memory.sums[size_t(into)];
                 sum.delta.x += delta.x * weight;
                 sum.delta.y += delta.y * weight;
                 sum.delta.z += delta.z * weight;
+                sum.yaw += float(yaw) * weight;
                 sum.weight += weight;
             }
             return;
@@ -4926,6 +4951,7 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     im->has_root_motion = root && !plan.discard_root && sum.weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{sum.delta.x / sum.weight, sum.delta.y / sum.weight, sum.delta.z / sum.weight} : Vec3{0, 0, 0};
+    if (im->has_root_motion) im->playback_yaw = ue_round(sum.yaw / sum.weight);
 #if ME_HOST_CHECKS
     if (pose_chain_check.on) check_plan(im, root);
 #endif
@@ -5169,6 +5195,26 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     if (world->is_live(mesh) && mode != cached_byte(im, mesh, "PreviousRMM", kRmmIgnore))
         world->set_byte(mesh, "PreviousRMM", mode);
 }
+
+// 0x00d23c5d: with RMRM_RotateActor the turn of the clip goes to the owner of
+// the mesh, to what he wants to face and to his controller.
+void turn_with_clip(AnimTreeRuntime::Impl* im, float dt) {
+    const int yaw = std::exchange(im->playback_yaw, 0);
+    auto& w = *im->world;
+    Object* pawn = im->owner;
+    if (!yaw || dt <= 0.f || !im->has_root_motion || !w.is_live(pawn) || get_object(pawn, "Mesh") != im->component ||
+        get_byte(im->component, "RootMotionRotationMode") != 1) return;
+    auto rotation = w.get_rot(pawn, "Rotation");
+    rotation.yaw = int16_t(rotation.yaw + yaw);
+    w.set_rot(pawn, "Rotation", rotation);
+    w.set_rot(pawn, "DesiredRotation", rotation);
+    if (Object* controller = get_object(pawn, "Controller")) {
+        auto facing = w.get_rot(controller, "Rotation");
+        facing.yaw = rotation.yaw;
+        w.set_rot(controller, "Rotation", facing);
+        if (get_bool(controller, "bForceDesiredRotation")) w.set_rot(controller, "DesiredRotation", rotation);
+    }
+}
 }  // namespace
 
 // Mirror's Edge steps a policeman in his own tick, with the delta his mesh
@@ -5268,7 +5314,8 @@ void AnimTreeRuntime::tick(float dt) {
         const bool changes = wanted != cached_byte(impl_, mesh, "OldPendingRMM", kRmmIgnore);
         const uint8_t mode = cached_byte(impl_, mesh, "RootMotionMode");
         impl_->planned = false;
-        if (impl_->td_bot && !frame_observer() && mode == kRmmIgnore && !changes) {
+        const bool turns = impl_->td_bot && cached_byte(impl_, mesh, "RootMotionRotationMode") == 1;
+        if (impl_->td_bot && !frame_observer() && mode == kRmmIgnore && !changes && !turns) {
             // With ignored root motion, defer only per-bone sampling until
             // a script, effect or draw needs it. Pending mode changes and
             // trace observers still need a full evaluation here.
@@ -5277,11 +5324,12 @@ void AnimTreeRuntime::tick(float dt) {
             impl_->has_root_motion = false;
             impl_->pose_pending = true;
             impl_->ball_bodies = 0;
-        } else if (!plan_pose(impl_, impl_->td_training || (changes ? wanted : mode) != kRmmIgnore)) {
+        } else if (!plan_pose(impl_, impl_->td_training || turns || (changes ? wanted : mode) != kRmmIgnore)) {
             build_pose_now(impl_);
         }
     }
     process_root_motion(impl_, dt);
+    if (impl_->td_bot) turn_with_clip(impl_, dt);
     if (impl_->td_training && impl_->world->is_live(impl_->owner)) {
         auto& w = *impl_->world;
         auto* pawn = impl_->owner;

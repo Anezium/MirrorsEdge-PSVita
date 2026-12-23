@@ -11,7 +11,7 @@
 
 namespace amr {
 
-// Trial switch: the game thread reads a wave that is not in memory yet, whole
+// Trial switch, off unless a program turns it on: the game thread reads a wave that is not in memory yet, whole
 // and in the tick that plays it.
 extern bool sound_inline;
 

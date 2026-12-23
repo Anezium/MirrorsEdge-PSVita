@@ -80,6 +80,7 @@ struct PoseAcc {
     // Root motion of the leaves that extract it, weighted; UAnimNodeBlendBase
     // normalises over those children only.
     Vec3 root_delta{0, 0, 0};
+    float root_yaw = 0.0f;
     float root_weight = 0.0f;
 
     void reset(size_t bones) {
@@ -89,13 +90,15 @@ struct PoseAcc {
         weight.assign(bones, 0.0f);
         leaves.clear();
         root_delta = Vec3{0, 0, 0};
+        root_yaw = 0.0f;
         root_weight = 0.0f;
     }
-    void add_root(const Vec3& delta, float w) {
+    void add_root(const Vec3& delta, float yaw, float w) {
         if (w <= 0.0f) return;
         root_delta.x += delta.x * w;
         root_delta.y += delta.y * w;
         root_delta.z += delta.z * w;
+        root_yaw += yaw * w;
         root_weight += w;
     }
     void add_bone(size_t b, const Vec3& p, const Quat& q, float w) {
@@ -169,7 +172,7 @@ struct ClipPose {
     const SkelMesh* reference = nullptr;  // the bind pose, of the head for some policemen
     float time = 0.f, length = 0.f;
     bool looping = false;
-    bool still = false;       // the rotation of the root has already moved the actor
+    bool still = false;       // the root keeps its first rotation: it is discarded, or turns the actor
     uint8_t options[3]{};     // RootBoneOption
     Quat mesh_to_comp, comp_to_mesh;
 
