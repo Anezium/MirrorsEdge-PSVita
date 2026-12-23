@@ -34,7 +34,7 @@ looks, images, lights and movers for 40,595 draws, on a pack with looks and on o
 ## Gain
 | One bind, nine zones of the Flight, best of 40 | Before | After |
 | --- | --- | --- |
-| Host, texts and tables | 260 to 318 us | 78 to 125 us |
+| Host, texts and tables | 273 to 320 us | 78 to 125 us |
 | Vita | 7 to 16 ms with the image descriptors | not measured |
 
 ## Limits and reuse
