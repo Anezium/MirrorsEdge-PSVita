@@ -717,6 +717,8 @@ private:
     SceneTables tables_;
     SceneMaterialAudit material_audit_;
     DeviceRecord::Shown device_frame_;
+    // Effects drawn in this frame. The code that draws effects as meshes of the scene counts them here, from 0 on.
+    int effect_batches_ = 0, effect_meshes_ = -1;
     // The shaders that only some materials ask for.
     bool make_material_shaders(const SceneData& scene, LogFn log);
     std::vector<float> draw_centroid_;   // 3 floats per draw, for blending order

@@ -5,12 +5,14 @@
     python tools/device_check.py EXPECTED --side host LOG...       LOG: the file of ME_DEVICE_RECORD
 
 The lines come from src/automation/device_record.h. EXPECTED is written before the run, with the columns id, side,
-kind, chapter, trigger, branch, window, expected. Three kinds are judged here:
+kind, chapter, trigger, branch, window, expected. Four kinds are judged here:
 
     cover   window 0-1.4, expected ffffff>=0.94: within these seconds after the trigger a frame is this colour on
             nine points of ten, to 0.94, and the last frame of the window is not
     voice   window 0-60, expected TdBot>=50: a voice of a speaker whose name holds TdBot, with this energy
     nomat   no presented frame has a draw without its material or its image
+    effects expected sprites or meshes: between two checkpoints where five frames of the record or more have such an
+            emitter in view, at least one of these frames draws one
 
 A trigger is an event (restart), an event and its object (matinee_seek:Package.Object, checkpoint:Name), or
 start:Name for the first frame of a scene that begins at this checkpoint. A trigger that no run of its chapter met is
@@ -30,7 +32,9 @@ from pathlib import Path
 POINTS = 144
 SHARE = 0.9  # of the points: text of the HUD may cross a few of them
 EDGE = 1.2  # seconds: outside the windows of the events the record holds one frame in thirty
-KINDS = ("cover", "voice", "nomat")
+KINDS = ("cover", "voice", "nomat", "effects")
+EFFECTS = {"sprites": "fx", "meshes": "fxmesh"}
+SEEN = 5  # frames of the record, one in thirty
 FIELD = re.compile(r"(\w+)=(\S+)")
 
 
@@ -64,7 +68,7 @@ def read(path):
                 scene["events"].append((int(f["f"]), f["ev"], f["id"]))
             else:
                 scene["frames"].append(dict(ms=int(f["ms"]), frame=int(f["f"]), quad=f["quad"], grid=f["grid"],
-                                            nomat=int(f["nomat"])))
+                                            nomat=int(f["nomat"]), fx=f.get("fx"), fxmesh=f.get("fxmesh")))
         except KeyError as e:
             raise Bad(f"{log}: no {e} in: {line[:80]}") from e
     if not scenes:
@@ -162,6 +166,36 @@ def judge_nomat(cell, runs):
     return ("", f"{len(frames)} frames") if frames else ("no-frames", "no frame in the record")
 
 
+def judge_effects(cell, runs):
+    """(red lines, other lines): each stretch between two checkpoints alone."""
+    key = EFFECTS.get(cell["expected"])
+    if not key:
+        raise Bad(f"{cell['id']}: expected {cell['expected']}")
+    red, lines, judged = [], [], 0
+    for name, scenes in runs.items():
+        for scene in scenes:
+            if scene["chapter"] != cell["chapter"]:
+                continue
+            marks = [(0, scene["start"])] + [(f, thing) for f, ev, thing in scene["events"] if ev == "checkpoint"]
+            ends = [f for f, _ in marks[1:]] + [float("inf")]
+            for (first, place), end in zip(marks, ends):
+                rows = [r[key].split("/") for r in scene["frames"] if r[key] and first <= r["frame"] < end]
+                rows = [(drawn, int(due)) for drawn, due in rows if int(due)]
+                if len(rows) < SEEN:
+                    continue
+                judged += 1
+                what = f"{cell['id']}: {name}: {place}: {cell['expected']} in view in {len(rows)} frames"
+                if any(drawn == "-" for drawn, _ in rows):
+                    lines.append(f"GREY {what}, and nothing counts what is drawn")
+                elif not sum(int(drawn) for drawn, _ in rows):
+                    red.append(f"effects-absent {what}, none drawn")
+                else:
+                    lines.append(f"ok {what}, {sum(int(drawn) > 0 for drawn, _ in rows)} of them draw some")
+    if not judged:
+        lines.append(f"GREY {cell['id']}: {cell['expected']} are nowhere in view for {SEEN} frames")
+    return red, lines
+
+
 def check(cells, runs, side):
     """(red lines, other lines) for the cells of this side. runs: {name: scenes}."""
     red, lines = [], []
@@ -170,6 +204,10 @@ def check(cells, runs, side):
             continue
         if not any(s["chapter"] == cell["chapter"] for scenes in runs.values() for s in scenes):
             lines.append(f"GREY {cell['id']}: no run of {cell['chapter']}")
+            continue
+        if cell["kind"] == "effects":
+            r, more = judge_effects(cell, runs)
+            red, lines = red + r, lines + more
             continue
         if cell["kind"] == "nomat":
             if side == "host":

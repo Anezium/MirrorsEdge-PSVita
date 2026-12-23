@@ -937,6 +937,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                             options.me_sp01 ? options.me_sp01->story().active_checkpoint() : std::string(),
                             uint32_t(frames + 1), uint32_t(simulated / 1000), quad);
             device_frame = record.shown(quad);
+            if (device_frame.record && options.me_sp01) {
+                PlayerCameraPOV view;
+                std::string none;
+                if (options.me_sp01->player_view(view, none))
+                    record.count_effects(device_frame, live_world, view, 960.f / 544);
+            }
             // Each checkpoint, and where a sound gap happens, at most every five seconds.
             const auto sound = audio_out_stats();
             if (log_audio || (sound.underruns != logged_underruns && joined >= next_gap_log)) {

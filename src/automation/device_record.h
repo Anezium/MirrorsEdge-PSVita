@@ -7,6 +7,7 @@
 //
 //   device part=<scene of this run> chapter=<id> from=<checkpoint>
 //   device f=<frame> ev=<event or -> id=<object or -> quad=<r,g,b,a or -> grid=<144 values rrggbb or -> nomat=<n> ms=<time>
+//          fx=<sprite batches drawn>/<sprite emitters in view> fxmesh=<mesh effects drawn>/<mesh emitters in view>
 //
 //   voice f=<frame> cue=<name> speaker=<actor> energy=<RMS of its first audible block, after every gain>
 //
@@ -19,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "automation/effects_in_view.h"
 #include "core/audio_runtime.h"
 #include "core/engine_events.h"
 #include "core/particle_source.h"
@@ -44,7 +46,7 @@ struct ScreenGrid {
     }
 };
 
-// A colour drawn over the whole picture. a = 0: none.
+// A colour drawn over the whole picture. a = 0: none, 1: nothing but the colour.
 struct ScreenQuad { float rgba[4]{}; };
 
 class DeviceRecord final : public EngineEvents {
@@ -57,6 +59,10 @@ public:
         DeviceRecord* record = nullptr;  // null: this frame leaves nothing
         uint32_t frame = 0, lacks = 0;
         ScreenQuad quad;
+        // One frame in thirty: the effects that the player should see, and what the renderer drew. -1: it cannot tell.
+        bool counted = false;
+        EffectCount due;
+        int sprites = -1, meshes = -1;
     };
 
     ~DeviceRecord() { listen(false); }
@@ -133,6 +139,13 @@ public:
         return out;
     }
 
+    // Game thread, after shown().
+    void count_effects(Shown& shown, World& w, const PlayerCameraPOV& view, float aspect) const {
+        if (!shown.record || frame_ % kApart) return;
+        shown.counted = true;
+        shown.due = effects_in_view(w, view, aspect);
+    }
+
     // Display thread, when the picture is on the screen. The host calls it without pixels.
     void present(const Shown& shown, uint32_t ms, const void* pixels, int pitch, int width, int height) {
         const auto n = written_.load(std::memory_order_relaxed);
@@ -141,9 +154,7 @@ public:
             return;
         }
         auto& row = rows_[n % rows_.size()];
-        row.frame = shown.frame;
-        row.lacks = shown.lacks;
-        row.quad = shown.quad;
+        row.shown = shown;
         row.ms = ms;
         if (pixels) row.grid.sample(pixels, pitch, width, height);
         written_.store(n + 1, std::memory_order_release);
@@ -175,11 +186,11 @@ public:
         const auto last = written_.load(std::memory_order_acquire);
         for (auto n = read_.load(std::memory_order_relaxed); n != last; ++n) {
             const auto& row = rows_[n % rows_.size()];
-            event_lines(row.frame);
-            head(row.frame >> kPartShift);
-            text = "device f=" + std::to_string(row.frame & kFrameMask) + " ev=- id=- quad=";
+            event_lines(row.shown.frame);
+            head(row.shown.frame >> kPartShift);
+            text = "device f=" + std::to_string(row.shown.frame & kFrameMask) + " ev=- id=- quad=";
             char part[64];
-            const auto& q = row.quad.rgba;
+            const auto& q = row.shown.quad.rgba;
             if (q[3] > 0) {
                 std::snprintf(part, sizeof part, "%.3f,%.3f,%.3f,%.4f", double(q[0]), double(q[1]), double(q[2]), double(q[3]));
                 text += part;
@@ -191,8 +202,11 @@ public:
                     text += "0123456789abcdef"[v & 15];
                 }
             else text += '-';
-            std::snprintf(part, sizeof part, " nomat=%u ms=%u", unsigned(row.lacks), unsigned(row.ms));
-            line(text + part);
+            std::snprintf(part, sizeof part, " nomat=%u ms=%u", unsigned(row.shown.lacks), unsigned(row.ms));
+            text += part;
+            if (row.shown.counted)
+                text += effects(" fx=", row.shown.sprites, row.shown.due.sprites) + effects(" fxmesh=", row.shown.meshes, row.shown.due.meshes);
+            line(text);
             read_.store(n + 1, std::memory_order_release);
         }
         event_lines(UINT64_MAX);
@@ -216,11 +230,14 @@ public:
 
 private:
     static constexpr uint32_t kPartShift = 24, kFrameMask = (1u << kPartShift) - 1;
-    struct Row { uint32_t frame, lacks, ms; ScreenQuad quad; ScreenGrid grid; };
+    struct Row { Shown shown; uint32_t ms; ScreenGrid grid; };
     struct Event { uint32_t part, frame, ms; const char* marker; std::string id; };
     struct Part { std::string chapter, checkpoint; };
     struct Voice { uint32_t part, frame; std::string cue, speaker; float energy; };
 
+    static std::string effects(const char* name, int drawn, unsigned due) {
+        return name + (drawn < 0 ? std::string("-") : std::to_string(drawn)) + "/" + std::to_string(due);
+    }
     static std::string word(std::string text) {
         std::replace(text.begin(), text.end(), ' ', '_');
         return text.empty() ? "-" : text;

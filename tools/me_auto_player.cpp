@@ -182,7 +182,12 @@ public:
         const uint32_t ms = uint32_t(int64_t(frame)*1000/30);
         record.tick(&story.scene.world,story.streaming ? &story.streaming->state() : nullptr,story.active_checkpoint(),
                     uint32_t(frame),ms,quad);
-        if (const auto shown = record.shown(quad); shown.record) record.present(shown,ms,nullptr,0,0,0);
+        if (auto shown = record.shown(quad); shown.record) {
+            PlayerCameraPOV view;
+            std::string none;
+            if (game.player_view(view,none)) record.count_effects(shown,story.scene.world,view,960.f/544);
+            record.present(shown,ms,nullptr,0,0,0);
+        }
         if (frame % 300 == 0) flush();
     }
     void flush() {

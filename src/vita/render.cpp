@@ -3912,6 +3912,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // program, uniform and sampler binds on large scenes (SP01: 4310 draws).
     ++material_audit_.frames;
     const auto lacks_before = material_audit_.no_material + material_audit_.no_texture;
+    effect_batches_ = 0;
+    if (effect_meshes_ > 0) effect_meshes_ = 0;
     opaque_order_.clear();
     masked_order_.clear();
     blended_order_.clear();
@@ -4459,6 +4461,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_,
                      timestamp, vsync_interval_, std::exchange(device_frame_, {})};
     data.device.lacks = uint32_t(material_audit_.no_material + material_audit_.no_texture - lacks_before);
+    data.device.sprites = effect_batches_;
+    data.device.meshes = effect_meshes_;
     sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     const uint64_t t_after_end = sceKernelGetProcessTimeWide();
     last_draw_phases_ = {pre_select_us,

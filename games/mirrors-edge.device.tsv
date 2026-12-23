@@ -10,3 +10,5 @@ office-skip/white-asked	host	cover	SP01b	matinee_seek:Escape_Off_CS.SeqAct_Inter
 office/voices	console	voice	SP01b	checkpoint:Office_AfterCS	-	0-60	TdBot>=50
 office/voices-mixed	host	voice	SP01b	checkpoint:Office_AfterCS	-	0-60	TdBot>=50
 flight/materials	console	nomat	SP01b	-	-	-	0
+flight/sprites	console	effects	SP01b	-	-	-	sprites
+flight/effect-meshes	console	effects	SP01b	-	-	-	meshes

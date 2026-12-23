@@ -312,6 +312,7 @@ void Renderer::draw_particles(const particles::VisualFrame& frame, const float w
         sceGxmDraw(context_,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,
                    static_cast<const uint16_t*>(particle_indices_.base)+6*batch.first,6*batch.count);
         ++draw_calls_;
+        ++effect_batches_;
     }
 }
 

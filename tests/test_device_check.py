@@ -12,6 +12,8 @@ HEAD = "id\tside\tkind\tchapter\ttrigger\tbranch\twindow\texpected\n"
 WHITE = "restart/white\tconsole\tcover\tC1\trestart\t-\t0-1.4\tffffff>=0.94\n"
 VOICE = "voices\tconsole\tvoice\tC1\tcheckpoint:Office\t-\t0-10\tBot>=50\n"
 NOMAT = "materials\tconsole\tnomat\tC1\t-\t-\t-\t0\n"
+SPRITES = "smoke\tconsole\teffects\tC1\t-\t-\t-\tsprites\n"
+MESHES = "far\tconsole\teffects\tC1\t-\t-\t-\tmeshes\n"
 
 
 def frame(n, grey=80, points=144, quad="-", nomat=0, pixels=True):
@@ -106,6 +108,28 @@ class DeviceCheck(unittest.TestCase):
         self.assertEqual(self.check(scene(frame(1)) + END, NOMAT)[0], 0)
         self.assertRed("nomat materials: 1 frames, first run frame 2 with 7 draws",
                        scene(frame(1) + frame(2, nomat=7)) + END, NOMAT)
+
+    def test_effects_in_view_that_nobody_draws_are_red_between_two_checkpoints(self):
+        def stretch(first, fx, mesh="-/0", count=6):
+            return "".join(frame(n).rstrip("\n") + f" fx={fx} fxmesh={mesh}\n" for n in range(first, first + 30 * count, 30))
+        office = event(400, "checkpoint", "Office")
+        code, text = self.check(scene(stretch(30, "4/2") + office + stretch(420, "1/1")) + END, SPRITES)
+        self.assertEqual((code, text.splitlines()), (0, [
+            "ok smoke: run: Start: sprites in view in 6 frames, 6 of them draw some",
+            "ok smoke: run: Office: sprites in view in 6 frames, 6 of them draw some"]))
+        # What is drawn at one place says nothing about the other.
+        text = self.assertRed("effects-absent smoke: run: Office: sprites in view in 6 frames, none drawn",
+                              scene(stretch(30, "4/2") + office + stretch(420, "0/1")) + END, SPRITES)
+        self.assertIn("ok smoke: run: Start", text)
+        # A sprite is no mesh, and a mesh that no code counts is unknown.
+        self.assertRed("effects-absent far", scene(stretch(30, "4/2", "0/3")) + END, MESHES)
+        code, text = self.check(scene(stretch(30, "4/2", "-/3")) + END, MESHES)
+        self.assertEqual((code, text), (0, "GREY far: run: Start: meshes in view in 6 frames, and nothing counts what is drawn\n"))
+        # Too short a look, or nothing in view.
+        for name, log in (("short", stretch(30, "0/2", count=4)), ("empty", stretch(30, "0/0")), ("old", frame(30))):
+            with self.subTest(name):
+                code, text = self.check(scene(log) + END, SPRITES)
+                self.assertEqual((code, text), (0, "GREY smoke: sprites are nowhere in view for 5 frames\n"))
 
     def test_each_scene_of_a_run_is_judged(self):
         good = "".join(frame(n, 255 if n == 101 else 80) for n in range(100, 146))
