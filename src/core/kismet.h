@@ -188,6 +188,14 @@ public:
     const std::vector<Object*>& events() const { return events_; }
     const std::vector<Object*>& ending_events() const { return ending_events_; }
     void prepare_music_banks();
+    // Ops of a tick that took this long by themselves, without the ops they started. Negative: not timed.
+    struct SlowOp {
+        std::string path;
+        int input = -1;  // -1 is an update
+        uint32_t own_us = 0;
+    };
+    int64_t slow_op_us = -1;
+    std::vector<SlowOp> take_slow_ops() { return std::exchange(slow_ops_, {}); }
     const std::vector<Object*>& sequence_objects(Object* seq) const;
     size_t latent_count() const;
     int activations() const { return activations_; }
@@ -484,6 +492,9 @@ private:
     std::vector<std::pair<Object*, double>> gfx_closing_;  // movie, close(1) time
     bool close_gfx_modal();
     void tick_gfx();
+    class OpClock;
+    std::vector<SlowOp> slow_ops_;
+    uint64_t inner_ops_us_ = 0;  // spent in the ops that the running one started
     bool trace_on_ = false;
     bool level_started_ = false;
     int frame_ = 0;

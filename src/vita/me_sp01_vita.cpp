@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "core/animtree.h"
+#include "core/engine_clock.h"
 #include "core/kismet.h"
 #include "core/me_helicopter.h"
 #include "core/particle_source.h"
@@ -2167,6 +2168,11 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
         return false;
     }
 
+    uint64_t lap = engine_clock_us();
+    const auto took = [&](double& ms) {
+        const auto now = engine_clock_us();
+        ms = double(now - std::exchange(lap, now)) / 1000.;
+    };
     std::optional<SceneBindingPlan> copy;
     if (zone_commit_slow) copy.emplace(plan);
     const auto& states = (copy ? *copy : plan).sync(story_->scene.world, &story_->streaming->state());
@@ -2178,8 +2184,10 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
         return false;
     }
 
+    took(swap_timing_.sync_ms);
     if (!characters_.upper.vertices.empty() &&
         !characters_.load_weapons(story_->scene.world, character_directory(), zone_levels(zone), error)) return false;
+    took(swap_timing_.weapons_ms);
     swap_timing_.validate_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - validate).count();
     std::string audio_error;
@@ -2202,6 +2210,7 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
         if (!rolled_back) error += "; Zone0 audio rollback failed: " + rollback_error;
         return false;
     }
+    took(swap_timing_.sounds_ms);
     active_zone_ = zone;
     zone_mover_bindings_ = states.size();
     zone_resolved_movers_ = resolved;

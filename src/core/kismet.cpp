@@ -36,6 +36,7 @@
 #include "streaming.h"
 #include "world.h"
 #include "detmath.h"
+#include "engine_clock.h"
 #include "ue_math.h"
 
 namespace amr {
@@ -1226,6 +1227,30 @@ uint8_t* Kismet::input_link(Object* op, int index) const {
     return static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(stride);
 }
 
+class Kismet::OpClock {
+public:
+    OpClock(Kismet& kismet, Object* op, int input)
+        : kismet_(kismet), op_(kismet.slow_op_us < 0 ? nullptr : op), input_(input) {
+        if (!op_) return;
+        outer_ = std::exchange(kismet_.inner_ops_us_, 0);
+        start_ = engine_clock_us();
+    }
+    ~OpClock() {
+        if (!op_) return;
+        const uint64_t all = engine_clock_us() - start_, own = all - std::min(all, kismet_.inner_ops_us_);
+        kismet_.inner_ops_us_ = outer_ + all;
+        if (int64_t(own) >= kismet_.slow_op_us && kismet_.slow_ops_.size() < 32)
+            kismet_.slow_ops_.push_back({op_->path(), input_, uint32_t(own)});
+    }
+    OpClock(const OpClock&) = delete;
+    OpClock& operator=(const OpClock&) = delete;
+private:
+    Kismet& kismet_;
+    Object* op_;
+    int input_;
+    uint64_t outer_ = 0, start_ = 0;
+};
+
 void Kismet::process_impulses(SequenceObjects& entries) {
     // Activating AttachToEvent can append to the sequence and reallocate
     // this vector. Scan the original entries without retaining an iterator.
@@ -1389,6 +1414,7 @@ struct LockedFloor {
 
 bool Kismet::activate_input(Object* op, int input_index) {
     if (!op || !op->props) return false;
+    OpClock clock(*this, op, std::max(input_index, 0));
     if (op->is_a(seq_event_class_)) return false;
     if (input_index < 0) input_index = 0;
     uint8_t* input = input_link(op, input_index);
@@ -3881,6 +3907,7 @@ void Kismet::tick_sequences(float dt) {
                     continue;
                 }
             }
+            OpClock clock(*this, a.op, -1);
             if (!a.started) {
                 a.started = true;
                 if (a.op->cls == delay_class_) {

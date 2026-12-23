@@ -430,12 +430,18 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             log_line(log, "stream_publish_parts frame=%u update_ms=%.3f bind_ms=%.3f commit_ms=%.3f files_ms=%.3f",
                      frame, (updated-start)/1000., (bound-updated)/1000., (committed-bound)/1000.,
                      from != zone ? session.swap_timing().files_ms : 0.);
+            const auto parts = resident.generation() != before ? renderer.bind_times() : Renderer::BindTimes{};
+            const auto turned = from != zone ? session.swap_timing() : std::decay_t<decltype(session.swap_timing())>{};
             log_line(log, "stream_publish_bind frame=%u assemble_ms=%.3f opacity_ms=%.3f plan_ms=%.3f looks_ms=%.3f "
-                     "tables_ms=%.3f run_ms=%.3f preempted=%u moved=%u commit_run_ms=%.3f commit_preempted=%u",
+                     "tables_ms=%.3f shaders_ms=%.3f images_ms=%.3f names_ms=%.3f run_ms=%.3f preempted=%u moved=%u",
                      frame, (assembled-updated)/1000., (lit-assembled)/1000., (planned-lit)/1000.,
-                     (dressed-planned)/1000., (bound-dressed)/1000., (bind_time.run_us-began.run_us)/1000.,
-                     bind_time.preempted-began.preempted, bind_time.moved-began.moved,
-                     (commit_time.run_us-bind_time.run_us)/1000., commit_time.preempted-bind_time.preempted);
+                     (dressed-planned)/1000., (bound-dressed)/1000., parts.shaders_us/1000., parts.images_us/1000.,
+                     parts.tables_us/1000., (bind_time.run_us-began.run_us)/1000.,
+                     bind_time.preempted-began.preempted, bind_time.moved-began.moved);
+            log_line(log, "stream_publish_commit frame=%u sync_ms=%.3f weapons_ms=%.3f sounds_ms=%.3f run_ms=%.3f "
+                     "preempted=%u moved=%u", frame, turned.sync_ms, turned.weapons_ms, turned.sounds_ms,
+                     (commit_time.run_us-bind_time.run_us)/1000., commit_time.preempted-bind_time.preempted,
+                     commit_time.moved-bind_time.moved);
             stream_memory("published");
             const auto& pools = resident.pools();
             log_line(log, "stream_usage frame=%u heap=%u vertex=%u index=%u texture=%u light=%u lod=%u",
@@ -802,6 +808,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 log_line(log, format, args...);
                 if (cost) cost->logging += uint32_t(now_us() - begin);
             };
+            if (auto* kismet = options.me_sp01 ? options.me_sp01->story().scene.world.kismet() : nullptr) {
+                kismet->slow_op_us = cost ? 10000 : -1;  // for the next tick
+                for (const auto& op : kismet->take_slow_ops())
+                    snapshot_log("slow_op frame=%d own_ms=%.3f %s%d op=%s", frames + 1, op.own_us/1000.,
+                                 op.input < 0 ? "update=" : "input=", std::max(op.input, 0), op.path.c_str());
+            }
             // The game stands still here. The frame before this one gets its
             // GPU times later, so it stays for the next write.
             if (cost && paused && !was_paused && frames) save_probe(probe.count() - 2);
