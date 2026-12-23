@@ -45,11 +45,11 @@ The hashes come from the PC compiler. For the Vita one, only the console can sho
 
 ## Gain
 
-| | Without | With |
+| Scene | Host | Vita |
 | --- | --- | --- |
-| Code of `me_vita` | SIZE0 | 5,173,624 bytes |
-| Calls | 109,682 | 98,267 |
-| Office fight, Vita | not measured | not measured |
+| Office fight | not measured | not measured |
+
+The code of `me_vita` goes from SIZE0 to SIZE1 bytes, its calls from 109,682 to 98,267.
 
 ## Limits and reuse
 
