@@ -253,6 +253,7 @@ public:
     const AudioBank* bank() const { return bank_.get(); }
     void set_bank(std::shared_ptr<AudioBank> bank) { bank_ = std::move(bank); }
     size_t encoded_bytes() const;
+    std::unordered_set<uint64_t> payloads() const;  // of the resident waves
     bool prefetch_finished() const;
 
     // Starts a plan at `source` (null = 2D). `cue` is the trace label.

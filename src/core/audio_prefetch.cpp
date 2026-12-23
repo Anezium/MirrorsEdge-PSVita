@@ -2,6 +2,7 @@
 #include "audio_data.h"
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <atomic>
 #include <chrono>
@@ -43,6 +44,11 @@ struct Entry {
     uint32_t size = 0;
     std::vector<uint8_t> data;
     std::atomic<State> state{State::Pending};
+    std::vector<AudioAsset> same;  // the other names of this payload
+
+    bool named(const std::string& name) const {
+        return path == name || std::any_of(same.begin(), same.end(), [&](const auto& a) { return a.key() == name; });
+    }
 };
 
 }  // namespace
@@ -202,9 +208,9 @@ std::shared_ptr<AudioPrefetch> AudioPrefetch::start(const std::string& directory
 }
 
 bool AudioPrefetch::plan_bank(std::vector<AudioAsset>& candidates,
-                              const std::set<std::string>& required, size_t resident) {
-    // The mixer owns one encoded buffer per key, even when two distinct
-    // exports have identical offsets. A shared key inherits the highest tier.
+                              const std::set<std::string>& required, size_t resident, bool share) {
+    // Without `share` the mixer owns one encoded buffer per key, even when two
+    // distinct exports have identical offsets. A shared key inherits the highest tier.
     std::set<std::string> seen;
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const AudioAsset& a) {
         return !a.resident() || !seen.insert(a.key()).second;
@@ -223,7 +229,9 @@ bool AudioPrefetch::plan_bank(std::vector<AudioAsset>& candidates,
         return a.resident() < b.resident();
     });
     size_t remaining = kMaxBankWarm - std::min<size_t>(resident, kMaxBankWarm);
+    std::set<uint64_t> payloads;
     for (auto it = candidates.begin(); it != candidates.end(); ++it) {
+        if (share && !payloads.insert(it->payload()).second) continue;
         if (it->resident() > remaining) {
             const bool fit = it >= extras;
             candidates.erase(fit ? it : candidates.begin(), candidates.end());
@@ -235,17 +243,25 @@ bool AudioPrefetch::plan_bank(std::vector<AudioAsset>& candidates,
 }
 
 std::shared_ptr<AudioPrefetch> AudioPrefetch::start_bank(std::shared_ptr<AudioBank> bank,
-                                                         std::vector<AudioAsset> assets) {
+                                                         std::vector<AudioAsset> assets, bool share) {
     if (!bank || assets.empty()) return {};
     try {
         auto impl = std::make_unique<Impl>();
         impl->bank = std::move(bank);
-        impl->assets = std::move(assets);
-        impl->entries = std::vector<Entry>(impl->assets.size());
+        impl->entries = std::vector<Entry>(assets.size());
         std::set<std::string> keys;
-        for (const auto& a : impl->assets) {
-            if (!a.resident() || a.resident() > kMaxBankWarm - impl->bytes || !keys.insert(a.key()).second)
-                return {};
+        std::map<uint64_t, size_t> payloads;
+        for (const auto& a : assets) {
+            if (!a.resident() || !keys.insert(a.key()).second) return {};
+            if (share) {
+                const auto [found, added] = payloads.try_emplace(a.payload(), impl->count);
+                if (!added) {
+                    impl->entries[found->second].same.push_back(a);
+                    continue;
+                }
+            }
+            if (a.resident() > kMaxBankWarm - impl->bytes) return {};
+            impl->assets.push_back(a);
             auto& e = impl->entries[impl->count++];
             e.path = a.key();
             e.size = a.resident();
@@ -264,7 +280,7 @@ uint32_t AudioPrefetch::reserved() const { return impl_->reserved.load(std::memo
 bool AudioPrefetch::contains(const std::string& path) const {
     for (size_t i = 0; i < impl_->count; ++i) {
         const auto& e = impl_->entries[i];
-        if (e.path != path) continue;
+        if (!e.named(path)) continue;
         const auto state = e.state.load(std::memory_order_acquire);
         return state == State::Pending || state == State::Ready;
     }
@@ -274,7 +290,7 @@ bool AudioPrefetch::contains(const std::string& path) const {
 bool AudioPrefetch::take(const std::string& path, uint32_t bytes, std::vector<uint8_t>& output) {
     for (size_t i = 0; i < impl_->count; ++i) {
         Entry& e = impl_->entries[i];
-        if (e.path != path) continue;
+        if (!e.named(path)) continue;
         if (impl_->close(e) == State::Ready) {
             if (e.size == bytes) {
                 output = std::move(e.data);
@@ -306,7 +322,8 @@ size_t AudioPrefetch::release(const std::function<bool(const AudioAsset&)>& keep
     for (size_t i = 0; i < impl_->count; ++i) {
         Entry& e = impl_->entries[i];
         const auto state = e.state.load(std::memory_order_acquire);
-        if ((state != State::Pending && state != State::Ready) || keep(impl_->assets[i])) continue;
+        if ((state != State::Pending && state != State::Ready) || keep(impl_->assets[i]) ||
+            std::any_of(e.same.begin(), e.same.end(), keep)) continue;
         // The worker frees a wave that it is still reading.
         if (impl_->close(e) == State::Ready) std::vector<uint8_t>().swap(e.data);
         ++impl_->discarded;

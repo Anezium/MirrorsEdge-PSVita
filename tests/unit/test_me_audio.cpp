@@ -1321,6 +1321,49 @@ TEST(me_audio_vap_chunk_cancellation_and_prefetch_accounting) {
     CHECK_EQ(warm->reserved(), 0u);
 }
 
+TEST(me_audio_prefetch_reads_a_payload_once_for_all_its_names) {
+    // The lamp hum of SP01 is an export of two levels with the same bytes.
+    amrtest::TempDir dir("me-share-XXXXXX");
+    const auto path = dir.path + "/audio.vap";
+    constexpr uint32_t size = 260 * 100;
+    AudioAsset lamp{"Slc", "Hum", "ima", {}, "ambience", 24000, 1, 512 * 100, size};
+    auto twin = lamp;
+    twin.package = "Art";
+    const std::vector<uint8_t> data(size, 7);
+    CHECK(audio_write_bank(path, {lamp, twin}, {}, data));
+    std::string error;
+    auto bank = AudioBank::open(path, error);
+    if (!bank) throw std::runtime_error(error);
+    CHECK(bank->find("Slc|Hum", &lamp) && bank->find("Art|Hum", &twin));
+    CHECK_EQ(lamp.payload(), twin.payload());
+
+    // Room for one copy: the plan of the feed takes both names.
+    for (bool share : {false, true}) {
+        std::vector<AudioAsset> plan{lamp, twin};
+        AudioPrefetch::plan_bank(plan, {}, AudioPrefetch::kMaxBankWarm - size, share);
+        CHECK_EQ(plan.size(), share ? 2u : 1u);
+    }
+    std::vector<uint8_t> copy;
+    const auto start = [&](bool share) {
+        auto warm = AudioPrefetch::start_bank(bank, {lamp, twin}, share);
+        if (!warm) throw std::runtime_error("no preload");
+        CHECK(amrtest::wait_for_reads([&] { return warm->finished(); }));
+        return warm;
+    };
+    CHECK_EQ(start(false)->reserved(), 2 * size);
+    auto warm = start(true);
+    CHECK_EQ(warm->reserved(), size);
+    CHECK(warm->contains(lamp.key()) && warm->contains(twin.key()));
+    CHECK(warm->take(twin.key(), size, copy) && copy == data);
+    CHECK_EQ(warm->reserved(), 0u);
+    CHECK(!warm->contains(lamp.key()));
+    // It stays as long as one of the levels does.
+    warm = start(true);
+    CHECK_EQ(warm->release([](const AudioAsset& a) { return a.package == "Art"; }), 0u);
+    CHECK_EQ(warm->release([](const AudioAsset&) { return false; }), size_t(size));
+    CHECK_EQ(warm->reserved(), 0u);
+}
+
 TEST(me_audio_priority_reserves_music_before_small_ambient_variants) {
     constexpr size_t mb = 1024 * 1024;
     AudioAsset film{"Music", "CS03", "ima", {}, "music", 44100, 2, 13490 * 512, 13490 * 520};

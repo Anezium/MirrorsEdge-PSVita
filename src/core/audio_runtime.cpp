@@ -1122,6 +1122,12 @@ size_t AudioMixer::release_assets(const std::function<bool(const AudioAsset&)>& 
     return bytes;
 }
 
+std::unordered_set<uint64_t> AudioMixer::payloads() const {
+    std::unordered_set<uint64_t> found;
+    for (const auto& asset : asset_storage_) found.insert(asset->info.payload());
+    return found;
+}
+
 size_t AudioMixer::encoded_bytes() const {
     size_t total = stats_.encoded_bytes;
     for (const auto& plan : warm_) total += plan->reserved();
@@ -3308,13 +3314,19 @@ bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string
     auto& warm = mixer_.warm_;
     retire_warm_plans(warm);
     std::vector<AudioAsset> plan;
+    // The feed keeps one copy of a payload, whatever its names.
+    const bool share = bool(mixer_.feed_);
+    const auto held = share ? mixer_.payloads() : std::unordered_set<uint64_t>{};
     for (const auto& key : keys) {
         if (loaded_assets_.count(key) || std::any_of(warm.begin(), warm.end(),
                 [&](const auto& w) { return w->contains(key); })) {
             required.erase(key);
-        } else if (auto* a = asset_by_key(key)) plan.push_back(planned(*a));
+        } else if (auto* a = asset_by_key(key)) {
+            if (held.count(a->payload())) required.erase(key);
+            else plan.push_back(planned(*a));
+        }
     }
-    if (!AudioPrefetch::plan_bank(plan, required, mixer_.encoded_bytes())) return false;
+    if (!AudioPrefetch::plan_bank(plan, required, mixer_.encoded_bytes(), share)) return false;
     return start_warm_plan(std::move(plan), priority);
 }
 
@@ -3325,7 +3337,7 @@ bool AudioRuntime::start_warm_plan(std::vector<AudioAsset> plan, bool priority) 
     // one worker reads at a time. Legacy checkpoints retain inline fallback.
     if (options_.threaded && (warm.empty() || priority)) {
         if (!warm.empty() && !mixer_.prefetch_finished()) return false;
-        if (auto worker = AudioPrefetch::start_bank(mixer_.bank_, plan)) {
+        if (auto worker = AudioPrefetch::start_bank(mixer_.bank_, plan, bool(mixer_.feed_))) {
             warm.push_back(std::move(worker));
             return true;
         }
