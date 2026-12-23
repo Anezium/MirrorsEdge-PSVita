@@ -322,6 +322,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     std::vector<DemandSample> demands;
     std::vector<Need> needs;
     std::string last_checkpoint;
+    // Counts of the picture shown since the last line. The gate refuses anything but zero.
+    auto log_materials = [&](int zone) {
+        const auto seen = renderer.take_material_audit();
+        if (!seen.frames) return;
+        log_line(log, "scene_materials zone=E%d frames=%llu draws=%llu no_material=%llu no_texture=%llu first=%s",
+                 zone, (unsigned long long)seen.frames, (unsigned long long)seen.draws,
+                 (unsigned long long)seen.no_material, (unsigned long long)seen.no_texture,
+                 seen.lacks() ? seen.first.c_str() : "-");
+    };
     auto publish_levels = [&](unsigned frame, uint64_t tick) {
         auto& session = *options.me_sp01;
         auto& resident = *renderer.resident();
@@ -374,6 +383,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             restore_me_opacity(current, session.story().scene.world.linker());
             plan = SceneBindingPlan(current.bindings);
             runner_materials = MeRunnerMaterials(current);
+            material_states = MeMaterialStates(current);
             if (!renderer.bind_levels(current, textures)) {
                 log_line(log, "stream bind failed: %s", renderer.error());
                 return false;
@@ -384,6 +394,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             return false;
         }
         if (resident.generation() != before || from != zone) {
+            log_materials(from);
             renderer.mark_publication(from, zone);
             log_line(log, "stream_publish frame=%u from=E%d to=E%d visible=%u wait_ms=%.3f",
                      frame, from, zone, unsigned(resident.visible().size()), (now_us()-start)/1000.);
@@ -1119,6 +1130,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     if (live_me) {
         render_owner.wait();
         renderer.wait_previous_frame();
+        log_materials(options.me_sp01 ? options.me_sp01->active_zone_index() : 0);
         if (options.loading_frame && ((options.me_sp01_zone_swap && *options.me_sp01_zone_swap) ||
             (options.me_exit_action && *options.me_exit_action == MeHudAction::Restart)))
             renderer.show_loading(*options.loading_frame, hud->state().language == MeHudLanguage::FRA);

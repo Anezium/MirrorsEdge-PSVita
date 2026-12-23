@@ -24,6 +24,7 @@
 #include "vita/me_scene_material.h"
 #include "vita/post_lut.h"
 #include "vita/scene_batch.h"
+#include "vita/scene_materials.h"
 #include "vita/scene_prefetch.h"
 #include "vita/texture_pack.h"
 #include "vita/frame_pipeline.h"
@@ -1935,4 +1936,50 @@ TEST(me_qualification_keeps_material_identity_and_reuses_the_vertex_arena) {
     CHECK(batched.draws.size() == 2);
     if (batched.draws.size() == 2)
         CHECK(batched.draws[0].material_index != batched.draws[1].material_index);
+}
+
+// The renderer of streamed levels replaces the materials again and again. A draw must find its own
+// each time, and the audit must see it when it does not.
+TEST(me_scene_materials_replaced_by_a_level_are_all_shown) {
+    using namespace amr::vita;
+    std::vector<SceneMaterial> few(2), many(5);
+    few[0].name = "Wall";
+    few[0].texture_index = 0;
+    SceneMaterials materials;
+    CHECK_EQ(materials.shown(0), -1);
+    for (const auto* set : {&few, &many, &few}) {
+        materials.reset(*set);
+        CHECK_EQ(materials.size(), set->size());
+        for (size_t i = 0; i < set->size(); ++i) CHECK_EQ(materials.shown(int(i)), int(i));
+        CHECK_EQ(materials.shown(int(set->size())), -1);
+        CHECK_EQ(materials.shown(-1), -1);
+        materials.show(0, 1);
+        CHECK_EQ(materials.shown(0), 1);
+        materials.show(0, set->size());
+        CHECK_EQ(materials.shown(0), 1);
+    }
+    SceneMaterialAudit audit;
+    CHECK(!audit.draw(&few[0], 3, 0));
+    CHECK(!audit.draw(&few[1], -1, 1));  // cooked without an image
+    CHECK(!audit.lacks());
+    CHECK(audit.draw(nullptr, -1, 7));
+    CHECK(audit.first == "material 7");
+    CHECK(!audit.draw(&few[0], -1, 0));
+    CHECK_EQ(audit.no_material, 1u);
+    CHECK_EQ(audit.no_texture, 1u);
+    CHECK_EQ(audit.draws, 4u);
+}
+
+// The slot in the name of a look is only right in the scene of its own level.
+TEST(me_material_states_refuse_a_look_of_another_material) {
+    using namespace amr::vita;
+    SceneData scene;
+    auto add = [&](const std::string& name) { scene.materials.emplace_back().name = name; };
+    MeMaterialLook look;
+    look.runner = true;
+    add("Wall");
+    add("Button");
+    add(look.name("Button", 0));
+    MeMaterialStates states(scene);
+    CHECK(!states.runner(0, 1) && !states.runner(1, 1));
 }

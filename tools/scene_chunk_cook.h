@@ -13,6 +13,7 @@
 #include "core/cache_hash.h"
 #include "core/mesh.h"
 #include "core/texture.h"
+#include "vita/me_scene_material.h"
 #include "vita/scene_file.h"
 
 namespace amr::vita::chunk {
@@ -88,8 +89,22 @@ struct Extract {
             id = it->second;
             return inserted;
         };
-        if (map(d.material_index, materials, dst.materials, src.materials))
+        const int source = d.material_index;
+        if (map(d.material_index, materials, dst.materials, src.materials)) {
             map(dst.materials.back().texture_index, textures, dst.textures, src.textures);
+            // No draw names the other looks of a material. They follow it, under its new slot.
+            for (size_t i = size_t(source) + 1; i < src.materials.size(); ++i) {
+                MeMaterialLook look;
+                std::string path;
+                size_t slot = 0;
+                if (!look.parse(src.materials[i].name, &path, &slot) || slot != size_t(source) ||
+                    path != src.materials[slot].name) continue;
+                dst.materials.push_back(src.materials[i]);
+                auto& added = dst.materials.back();
+                added.name = look.name(path, size_t(d.material_index));
+                map(added.texture_index, textures, dst.textures, src.textures);
+            }
+        }
         map(d.lightmap_index, lights, dst.lightmaps, src.lightmaps);
         map(d.binding_index, bindings, dst.bindings, src.bindings);
         auto v = src.vertices.begin() + d.first_vertex;
