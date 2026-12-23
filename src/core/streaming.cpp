@@ -1148,6 +1148,46 @@ void Streaming::prepare_ahead() {
     std::stable_sort(ahead_.begin(), ahead_.end(), [&](const auto& a, const auto& b) { return place(a) < place(b); });
     const bool timed = slice_us_ != 0;  // else a hint has 128 records per tick
     unsigned units = slice_units_;
+    const auto work = [&](size_t at, bool wanted) {
+        auto& job = *ahead_[at];
+        if (job.finished()) return true;
+        auto share = timed || wanted ? units : std::min(units, 128u);
+        // Asking the reader takes no time.
+        if (timed && expired(slice_deadline_)) share = job.phase == Slice::Read && !job.started ? 1 : 0;
+        if (!share) return true;
+        const auto before = share;
+        const auto start = wall_us();
+        try {
+            advance_private(job, share, slice_deadline_);
+        } catch (const std::exception& e) {
+            if (job.phase == Slice::Read) {
+                // Read again from the card when its turn comes.
+                cold_.insert(job.index);
+                discard_preparation(at, e.what());
+            } else {
+                package_diagnostics_.push_back(format("stream ahead f%d %s unbound=%s", frame_,
+                    levels[job.index].package.c_str(), e.what()));
+                ahead_[at] = unbind(job);
+            }
+            return false;
+        }
+        const auto used = before - share, dt = unsigned(wall_us() - start);
+        units -= std::min(units, used);
+        if (job.paced) job.prepared_records += used;
+        job.longest = std::max<uint64_t>(job.longest, dt);
+        job.elapsed += dt;
+        ++job.ticks;
+        if (job.finished()) package_diagnostics_.push_back(format(
+            "stream ahead f%d %s ready collision=%d ticks=%llu total_us=%llu max_us=%llu", frame_,
+            levels[job.index].package.c_str(), int(bool(job.collision)), (unsigned long long)job.ticks,
+            (unsigned long long)job.elapsed, (unsigned long long)job.longest));
+        return true;
+    };
+    // The reader keeps its result until it is taken. Take it before anything
+    // else, or a long build leaves the card idle.
+    if (timed)
+        for (size_t at = 0; at < ahead_.size(); ++at)
+            if (ahead_[at]->phase == Slice::Read && ahead_[at]->started && !work(at, true)) return;
     size_t held = slice_ ? slice_->resident : 0;
     bool reading = slice_ && slice_->phase == Slice::Read;
     for (const auto& job : ahead_) {
@@ -1171,38 +1211,7 @@ void Streaming::prepare_ahead() {
             ahead_.insert(ahead_.begin() + std::ptrdiff_t(at), std::move(job));
             reading = true;
         }
-        auto& job = *ahead_[at++];
-        if (job.finished()) continue;
-        auto share = timed || next.wanted ? units : std::min(units, 128u);
-        // Asking the reader takes no time.
-        if (timed && expired(slice_deadline_)) share = job.phase == Slice::Read && !job.started ? 1 : 0;
-        if (!share) continue;
-        const auto before = share;
-        const auto start = wall_us();
-        try {
-            advance_private(job, share, slice_deadline_);
-        } catch (const std::exception& e) {
-            if (job.phase == Slice::Read) {
-                // Read again from the card when its turn comes.
-                cold_.insert(job.index);
-                discard_preparation(at - 1, e.what());
-            } else {
-                package_diagnostics_.push_back(format("stream ahead f%d %s unbound=%s", frame_,
-                    levels[job.index].package.c_str(), e.what()));
-                ahead_[at - 1] = unbind(job);
-            }
-            return;
-        }
-        const auto used = before - share, dt = unsigned(wall_us() - start);
-        units -= std::min(units, used);
-        if (job.paced) job.prepared_records += used;
-        job.longest = std::max<uint64_t>(job.longest, dt);
-        job.elapsed += dt;
-        ++job.ticks;
-        if (job.finished()) package_diagnostics_.push_back(format(
-            "stream ahead f%d %s ready collision=%d ticks=%llu total_us=%llu max_us=%llu", frame_,
-            levels[job.index].package.c_str(), int(bool(job.collision)), (unsigned long long)job.ticks,
-            (unsigned long long)job.elapsed, (unsigned long long)job.longest));
+        if (!work(at++, next.wanted)) return;
     }
 }
 
