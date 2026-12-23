@@ -1299,6 +1299,23 @@ void Streaming::cancel_slice() {
     slice_.reset();
 }
 
+// Game thread time per tick for freeing departed objects, and for entering paths.
+constexpr uint64_t kReclaimUs = 1000;
+
+// The next level or departure needs all of them. Without a clock the count is fixed.
+void Streaming::settle_paths() {
+    constexpr size_t kStep = 64;
+    if (!lk_.by_path_.unsettled()) return;
+    uint64_t end = 0;
+    if (slice_us_ && !model_) {
+        const auto now = clock();
+        // The preparation of the next levels keeps half of the room.
+        end = now + std::max(kReclaimUs, room_end_ > now ? (room_end_ - now) / 2 : 0);
+    }
+    for (size_t n = 0; !lk_.by_path_.settle(kStep) && ++n < 8 * (end ? 8 : 1);)
+        if (end && clock() >= end) break;
+}
+
 // The private graph is part of the live one. Mark what can leave with it and
 // report the references its construction wrote.
 void Streaming::track_transfer(bool layouts_changed) {
@@ -1368,7 +1385,33 @@ void Streaming::transfer_slice() {
             }
             return false;
         };
-        for (Object* object : src.objects_) {
+        // Most objects keep the path of the private index: the live one takes them
+        // over as a whole and enters them in the ticks that follow. The few others
+        // enter now, all of them when one has a path of the private index.
+        std::vector<Object*> spelled;
+        bool whole = paths_at_once;
+        size_t kept = 0;
+        if (!whole) for (Object* object : src.objects_) {
+            if (!object) continue;
+            if (object == job.root || !src.by_path_.single(object) || !unchanged(object)) spelled.push_back(object);
+            else ++kept;
+        }
+        if (!whole) {
+            std::vector<std::string> keys(spelled.size());
+            src.by_path_.remove(spelled.data(), spelled.size());
+            for (size_t i = 0; i < spelled.size(); ++i) {
+                Linker::lowered_path(spelled[i], &keys[i]);
+                whole |= src.by_path_.contains(keys[i]);
+            }
+            whole |= src.by_path_.size() != kept;  // a path of an object that does not come along
+            if (!whole) {
+                lk_.by_path_.settle();
+                for (size_t i = 0; i < spelled.size(); ++i) lk_.by_path_.add(keys[i], spelled[i]);
+                for (Object* object : src.objects_) if (object) lk_.allocate_object_id(object);
+                lk_.by_path_.absorb(src.by_path_);
+            }
+        }
+        if (whole) for (Object* object : src.objects_) {
             if (!object) continue;
             lk_.allocate_object_id(object);
             if (object != job.root && unchanged(object) &&
@@ -2446,13 +2489,11 @@ void Streaming::set_start_view(const Vec3& loc) {
     has_start_view_ = true;
 }
 
-// Game thread time per tick for freeing departed objects.
-constexpr uint64_t kReclaimUs = 1000;
-
 void Streaming::tick(int frame) {
     if (!initialized_) return;
     // Memory of what left in earlier ticks. Nothing refers to it any more.
     lk_.reclaim(kReclaimUs);
+    settle_paths();
     if (lk_.collector() == Collector::Check && frame % 60 == 0) {
         lk_.audit_holders(vm_);
         lk_.require_exact();

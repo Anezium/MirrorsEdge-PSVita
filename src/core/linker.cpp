@@ -228,6 +228,12 @@ uint32_t path_hash(std::string_view s) {
 
 }  // namespace
 
+#ifdef __vita__
+bool paths_at_once = false;
+#else
+bool paths_at_once = std::getenv("ME_PATHS_AT_ONCE") != nullptr;
+#endif
+
 PathIndex::~PathIndex() {
     for (Entry& e : entries_) if (e.count > 1) delete[] e.more;
 }
@@ -310,8 +316,63 @@ bool PathIndex::adopt_path(const PathIndex& source, Object* object, std::string&
     return true;
 }
 
+bool PathIndex::single(const Object* object) const {
+    const auto ref = object->lifetime & kPathEntry;
+    return ref && !(object->lifetime & kManyPaths) && ref <= entries_.size() &&
+           entries_[ref - 1].count == 1 && entries_[ref - 1].first == object;
+}
+
+void PathIndex::absorb(PathIndex& source) {
+    settle();
+    arriving_ = std::make_unique<PathIndex>();
+    auto& a = *arriving_;
+    a.entries_.swap(source.entries_);
+    a.chunks_.swap(source.chunks_);
+    a.empty_chunks_.swap(source.empty_chunks_);
+    a.slots_.swap(source.slots_);
+    std::swap(a.free_entry_, source.free_entry_);
+    std::swap(a.free_entries_, source.free_entries_);
+    std::swap(a.gone_, source.gone_);
+    std::swap(a.tail_, source.tail_);
+    arrived_ = 0;
+    for (const Entry& e : a.entries_) {
+        if (!e.count) continue;
+        if (e.count > 1) throw std::logic_error("absorbed path of two objects");
+        e.first->lifetime &= ~(kPathEntry | kManyPaths);
+    }
+}
+
+void PathIndex::settle_entry(size_t entry) {
+    Entry& e = arriving_->entries_[entry];
+    Object* object = e.first;
+    e.count = 0;
+    e.next_free = 0;
+    ++arriving_->free_entries_;
+    scratch_.assign(arriving_->text(e));
+    add_hashed(scratch_, e.hash, object);
+}
+
+bool PathIndex::settle(size_t paths) {
+    if (!arriving_) return true;
+    for (auto& i = arrived_; i < arriving_->entries_.size(); ++i) {
+        if (!arriving_->entries_[i].count) continue;
+        if (!paths--) return false;
+        settle_entry(i);
+    }
+    arriving_.reset();
+    return true;
+}
+
+void PathIndex::settle_path(const std::string& path, uint32_t hash) {
+    if (!arriving_ || arriving_->slots_.empty()) return;
+    const uint32_t v = arriving_->slots_[arriving_->find_slot(path, hash)];
+    if (taken(v) && arriving_->entries_[v - 1].count) settle_entry(v - 1);
+}
+
 void PathIndex::add(const std::string& path, Object* object) {
-    add_hashed(path, path_hash(path), object);
+    const uint32_t hash = path_hash(path);
+    settle_path(path, hash);
+    add_hashed(path, hash, object);
 }
 
 void PathIndex::add_hashed(const std::string& path, uint32_t hash, Object* object) {
@@ -364,8 +425,10 @@ void PathIndex::restore(const std::string& path, Object* object, Object* before)
 }
 
 Object* const* PathIndex::lookup(const std::string& path, size_t* count) const {
+    const uint32_t hash = path_hash(path);
+    if (arriving_) const_cast<PathIndex*>(this)->settle_path(path, hash);
     if (slots_.empty()) return nullptr;
-    const uint32_t index = slots_[find_slot(path, path_hash(path))];
+    const uint32_t index = slots_[find_slot(path, hash)];
     if (!taken(index)) return nullptr;
     const Entry* e = &entries_[index - 1];
     if (e->count == 1) {
@@ -462,6 +525,12 @@ PathIndex::Memory PathIndex::memory() const {
     m.slots = slots_.capacity() * sizeof(uint32_t);
     for (const Entry& e : entries_)
         if (e.count > 1) m.duplicates += uint64_t(e.count) * sizeof(Object*);
+    if (arriving_) {
+        const Memory a = arriving_->memory();
+        m.text += a.text;
+        m.entries += a.entries;
+        m.slots += a.slots;
+    }
     return m;
 }
 
@@ -1532,6 +1601,7 @@ MemoryReport Linker::memory_report() const {
 
 size_t PathIndex::remove(const ObjectSet& removed) {
     if (removed.empty()) return 0;
+    settle();
     size_t found = 0;
     const ObjectSet& dead = removed;
     for (size_t i = 0; i < entries_.size(); ++i) {
@@ -2150,6 +2220,7 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         link.detached = true;
         ArrivalZone gc(ArrivalPhase::GC);
         const std::vector<Object*> pinned(split.pinned.begin(), split.pinned.end());
+        by_path_.settle();
         by_path_.remove(pinned.data(), pinned.size());
         clear_departed({name}, removed, pkg);
         if (purge) purge_departed();
@@ -2643,6 +2714,7 @@ size_t Linker::audit_holders(const Vm& vm) {
 void Linker::clear_departed(const std::vector<std::string>& names, const ObjectSet& removed,
                             Package* retain) {
     last_outer_ = last_child_ = nullptr;
+    by_path_.settle();  // what leaves must be in the index
     std::vector<size_t> at(names.size(), SIZE_MAX);
     for (size_t n = 0; n < names.size(); ++n)
         for (size_t i = 0; i < packages_.size() && at[n] == SIZE_MAX; ++i)

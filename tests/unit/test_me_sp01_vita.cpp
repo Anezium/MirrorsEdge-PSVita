@@ -7276,6 +7276,38 @@ TEST(me_flight_block_equals_one_flush_above_the_lift) { block_equals_one_flush(k
 TEST(me_flight_block_equals_one_flush_at_plaza) { block_equals_one_flush(kBlockPlaces[3]); }
 
 
+// The tick that takes a prepared level over leaves its paths to the next ones,
+// and they are all in soon after.
+TEST(me_flight_arriving_level_enters_its_paths_later) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& stream = *lift.session.story().streaming;
+        auto& lk = lift.w.linker();
+        stream.set_slice_units(512);
+        std::vector<std::string> asked;
+        for (const auto& l : stream.state().levels())
+            if (!l.loaded && l.package.rfind("Escape_St1", 0) == 0) asked.push_back(l.package);
+        CHECK(asked.size() > 3);
+        for (const auto& name : asked) CHECK(stream.request(name, true));
+        const auto there = [&](const auto& name) { return stream.level_loaded(name); };
+        size_t most = 0;
+        for (int i = 0; i < 6000 && !std::all_of(asked.begin(), asked.end(), there); ++i) {
+            lift.ticks(1);
+            const auto left = lk.unsettled_paths();
+            if (left > most) {
+                most = left;
+                // A level is found by its path at once.
+                for (const auto& name : asked)
+                    if (there(name)) CHECK(lk.find(name + ".TheWorld.PersistentLevel", "Level") != nullptr);
+            }
+        }
+        CHECK(std::all_of(asked.begin(), asked.end(), there));
+        lift.ticks(60);
+        std::printf("    %zu levels, at most %zu paths left for later ticks\n", asked.size(), most);
+        CHECK(most > 1000);
+        CHECK_EQ(lk.unsettled_paths(), size_t(0));
+    });
+}
+
 // A death while the next zone arrives. The reload of the script levels must
 // not finish that arrival in one tick.
 TEST(me_flight_death_keeps_an_exchange_in_slices) {

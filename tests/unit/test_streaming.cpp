@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -455,6 +456,70 @@ TEST(streaming_path_index_transfers_only_unambiguous_keys) {
     live.remove({&incoming});
     candidates = live.lookup("map.actor_2", &count);
     CHECK(count == 1 && candidates[0] == &earlier);
+}
+
+// The index of a level comes in as a whole and is entered later. No answer may
+// show the difference, whatever is asked, added or removed in between.
+TEST(streaming_path_index_absorbs_a_level_and_enters_it_later) {
+    std::mt19937 random(7);
+    size_t left = 0;
+    for (int round = 0; round < 40; ++round) {
+        constexpr size_t kPaths = 900;
+        // The same steps on an index that enters each path at once.
+        std::vector<Object> objects(3000), plain(3000);
+        PathIndex late, now;
+        const auto path = [](size_t i) { return "map.room.actor_" + std::to_string(i); };
+        size_t next = 0;
+        const auto both = [&](size_t p) {
+            late.add(path(p), &objects[next]);
+            now.add(path(p), &plain[next]);
+            ++next;
+        };
+        const auto same = [&](size_t p) {
+            size_t a = 0, b = 0;
+            const auto* x = late.lookup(path(p), &a);
+            const auto* y = now.lookup(path(p), &b);
+            bool equal = !x == !y && a == b;
+            for (size_t i = 0; equal && i < a; ++i) equal = x[i] - objects.data() == y[i] - plain.data();
+            return equal;
+        };
+        for (size_t i = 0; i < 500; ++i) both(random() % kPaths);
+        for (int level = 0; level < 2; ++level) {
+            PathIndex staged;
+            for (size_t p = 0; p < kPaths; ++p) {
+                if (random() % 2) continue;
+                staged.add(path(p), &objects[next]);
+                now.add(path(p), &plain[next]);
+                ++next;
+            }
+            const size_t size = staged.size();
+            CHECK(staged.single(&objects[next - 1]));
+            late.absorb(staged);
+            CHECK_EQ(late.unsettled(), size);
+            CHECK_EQ(staged.size(), size_t(0));
+            bool equal = true;
+            for (int step = 0; step < 60; ++step) {
+                const size_t p = random() % kPaths;
+                if (step % 5 == 0) both(p);
+                else if (step % 5 == 1) late.settle(3);
+                else equal &= same(p);
+            }
+            CHECK(equal);
+            left += late.unsettled();
+        }
+        if (round % 2) CHECK(late.settle());
+        ObjectSet gone, plain_gone;
+        for (size_t i = 0; i < next; i += 3) gone.insert(&objects[i]), plain_gone.insert(&plain[i]);
+        CHECK_EQ(late.remove(gone), now.remove(plain_gone));
+        CHECK_EQ(late.unsettled(), size_t(0));
+        CHECK_EQ(late.size(), now.size());
+        bool equal = true;
+        for (size_t p = 0; p < kPaths; ++p) equal &= same(p);
+        CHECK(equal);
+        for (size_t i = 0; i < next; ++i) equal &= objects[i].lifetime == 0 || i % 3;
+        CHECK(equal);
+    }
+    CHECK(left > 1000);
 }
 
 TEST(streaming_path_index_collects_duplicates_and_allows_same_path_reload) {

@@ -41,13 +41,21 @@ public:
     void add(const std::string& path, Object* object);
     // Transfer a single unchanged spelling before discarding a private index.
     bool adopt_path(const PathIndex& source, Object* object, std::string& scratch);
+    // Take all of `source`, each path with one object, without entering them now.
+    // Every question about a path enters it first, so no answer changes.
+    void absorb(PathIndex& source);
+    // Enter some more of them. True when none is left.
+    bool settle(size_t paths = SIZE_MAX);
+    size_t unsettled() const { return arriving_ ? arriving_->size() : 0; }
+    // This object is the only one of its path, under that path only.
+    bool single(const Object* object) const;
     // Reinsert a returning provider ahead of later packages on the same path.
     void restore(const std::string& path, Object* object, Object* before);
     bool contains(const std::string& path) const { return lookup(path, nullptr) != nullptr; }
     // The candidates for `path`, nullptr when unknown. The list stays valid
-    // until the next add(), remove() or compact().
+    // until the next call of any kind: a lookup can enter an absorbed path.
     Object* const* lookup(const std::string& path, size_t* count) const;
-    size_t size() const { return entries_.size() - free_entries_; }
+    size_t size() const { return entries_.size() - free_entries_ + unsettled(); }
     // Gives the backing stores back their spare capacity (after a burst of
     // level packages has been indexed); the slot table keeps its load factor.
     void compact();
@@ -85,6 +93,8 @@ private:
     const char* text(const Entry& e) const { return chunks_[e.text / kChunk].data.get() + e.text % kChunk; }
     uint32_t store(const std::string& path);
     void add_hashed(const std::string& path, uint32_t hash, Object* object);
+    void settle_path(const std::string& path, uint32_t hash);
+    void settle_entry(size_t entry);
     void forget_left(size_t entry);
     // The slot of `path`, or the one an insertion would take.
     size_t find_slot(const std::string& path, uint32_t hash) const;
@@ -100,7 +110,12 @@ private:
     size_t free_entries_ = 0;
     size_t gone_ = 0;              // kGone slots
     uint32_t tail_ = UINT32_MAX;   // the chunk being filled
+    std::unique_ptr<PathIndex> arriving_;  // absorbed, not entered yet. Its objects have no kPathEntry
+    size_t arrived_ = 0;                   // the next entry of it
+    std::string scratch_;
 };
+
+extern bool paths_at_once;  // trial switch: enter all paths of a level in the tick that takes it over
 
 // The slots that lost their object, in the order of the departures. A reader
 // keeps the number of the next one that it has to see.
@@ -349,6 +364,7 @@ public:
 
     // Resident bytes of the object graph and the packages it came from.
     MemoryReport memory_report() const;
+    size_t unsettled_paths() const { return by_path_.unsettled(); }
 
     // Resolves a package index of package p to a runtime object (nullptr for 0/unresolved).
     Object* resolve(const Package* p, int32_t index) const;

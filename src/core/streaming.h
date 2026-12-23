@@ -438,6 +438,7 @@ private:
     void cancel_slice();
     void update_slice(std::vector<StreamingState::Action>& actions, bool held);
     void transfer_slice();
+    void settle_paths();
     void track_transfer(bool layouts_changed);
     void publish_slice(unsigned remaining, uint64_t deadline = 0);
     void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
