@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "core/animtree.h"
+#include "core/exit_step.h"
 #include "core/kismet.h"
 #include "core/me_helicopter.h"
 #include "core/particle_source.h"
@@ -1493,6 +1494,7 @@ void Sp01VitaSession::prepare_chapter_content() {
 
 Sp01VitaSession::~Sp01VitaSession() {
     story_.reset();
+    begin_exit_step("audio port and characters");
     audio_.shutdown();
 }
 

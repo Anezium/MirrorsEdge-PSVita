@@ -6,6 +6,7 @@
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
+#include "exit_step.h"
 #include "natives_gfx.h"
 #include "natives_kynapse.h"
 #include "kismet.h"
@@ -679,7 +680,9 @@ World::~World() {
     if (vm_.world == this) vm_.world = nullptr;
     vm_.remove_unload_listener(unload_listener_);
     particle_life_.reset();
+    begin_exit_step("kismet");
     kismet_.reset();
+    begin_exit_step("sphinx");
     sphinx_.reset();
     // A cooked component outlives this world; its parent may be a spawned
     // component of this world. Spawned components go away with the VM.
@@ -690,7 +693,9 @@ World::~World() {
     // Process-wide tables keyed by this world's objects. A later world (amr_run
     // runs the scenario twice, the Linker can land at the same address) must
     // not find them. Records that name this world are dropped precisely.
+    begin_exit_step("sounds and their bank");
     release_world_audio(*this);
+    begin_exit_step("world tables");
     release_world_camera_presets(*this);
     actor_collision_release_world(*this);
     // The decoded-asset cache is keyed by this world's linker objects. It is

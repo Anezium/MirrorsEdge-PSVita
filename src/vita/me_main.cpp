@@ -24,6 +24,7 @@
 #include "core/animtree.h"
 #include "core/body_blob.h"
 #include "core/config.h"
+#include "core/exit_step.h"
 #include "core/me_hud.h"
 #include "core/me_post.h"
 #include "core/me_runtime.h"
@@ -127,6 +128,16 @@ void report(FILE* file, const std::string& line) {
                  unsigned(heap.uordblks), unsigned(heap.fordblks), unsigned(heap.arena));
     std::fflush(file);
 }
+
+#ifdef ME_AUTO_PLAYER
+constexpr const char* route_done_path = AMR_VITA_DATA_ROOT "/flight.done";
+FILE* exit_log = nullptr;
+uint64_t exit_start = 0;
+void log_exit_step(const char* name) {
+    std::fprintf(exit_log, "exit_step at_ms=%.1f %s\n", (sceKernelGetProcessTimeWide() - exit_start) / 1000., name);
+    std::fflush(exit_log);
+}
+#endif
 
 void render_log(const char* line) {
     // Keep per-frame samples buffered, and sample memory at stage boundaries.
@@ -717,6 +728,12 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         const bool passed = rc == 0 && driver->passed();
         if (window.frames) report(file, passed ? "Flight window complete" : "Flight window failed");
         else report(file, passed ? "Flight route passed" : "Flight route failed");
+        exit_log = file;
+        exit_start = sceKernelGetProcessTimeWide();
+        amr::exit_step = log_exit_step;
+        amr::begin_exit_step("result table, a file write");
+        driver.reset();
+        amr::begin_exit_step("zone reads");
         return passed;
     }
 #endif
@@ -1099,6 +1116,7 @@ int main() {
             amr::me_edge_push_stops_grab = false;
             profile.perf_mode = amr::MePerfMode::Quality30;
             log("Flight route active");
+            std::remove(route_done_path);
         }
 #endif
         while (ok && target != Target::Exit) {
@@ -1139,6 +1157,7 @@ int main() {
                 log("SP01 live stick mode");
                 ok = render_story(file, profile, chapter, chapters, &exit_action, loading, resume_story, replay, route_boot);
                 resume_story = false;
+                amr::exit_step = nullptr;
                 log(ok ? "SP01 renderer finished" : "SP01 renderer failed");
             } else if (target == Target::SP00Live) {
                 // Tutorial practice updates its own progress at pause and
@@ -1168,6 +1187,12 @@ int main() {
         log(std::string("exception: ") + error.what());
     }
     std::fclose(file);
+#ifdef ME_AUTO_PLAYER
+    // The last file of the run. Whoever collects the others can wait for it
+    // and never reads one that is still open here.
+    if (route_boot)
+        if (auto* done = std::fopen(route_done_path, "wb")) std::fclose(done);
+#endif
     if (!ok) return 1;
     if (replay || route_boot) return 0;
     // Keep the world resident for sampling until the user exits the title.
