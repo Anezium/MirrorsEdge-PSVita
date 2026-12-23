@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from gates import commit, plan  # noqa: E402
+from gates.verdict import Verdict  # noqa: E402
 
 GAME = {"programs": {"tests": ["ZLIB"], "more": []}, "not_built": {"without_zlib": "ZLIB"},
         "other_game_prefix": "OTHER_", "other_game": {"other": {"needs": "OTHER_DATA", "why": "its level is not here"}},

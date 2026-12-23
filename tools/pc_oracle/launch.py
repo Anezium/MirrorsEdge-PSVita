@@ -12,33 +12,42 @@ resumes the game if one of the guards is missing.
 The game plays its films and its sound, as the player's does. A manifest beside the recording (manifest.py)
 says so; --silent leaves both out, and `gate.py night` refuses such a recording.
 """
-import argparse, hashlib, os, re, shutil, subprocess, sys, time
+import argparse, ctypes, hashlib, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
+import human
 import manifest
 
 EXE_SHA = "58de3df21f40e9953e00be92f7749097832bad02e5b657d8485cdb61f360a3dd"
 MAX_SECONDS = 120
 
 
-def windowed_ini(path, physx=True):
+def windowed_ini(path):
     raw = path.read_bytes()
     enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "latin-1"
     text = raw.decode(enc)
     for key, value in (("Fullscreen", "False"), ("AllowD3D10", "False"), ("ResX", "640"), ("ResY", "360"),
-                       ("UseVsync", "False"), ("PhysXEnhanced", str(physx))):
+                       ("UseVsync", "False")):
         text = re.sub(rf"(?im)^{key}=.*?(\r?)$", rf"{key}={value}\1", text)
     path.write_bytes(text.encode(enc))
     if re.search(r"(?im)^Fullscreen=True", text):
         sys.exit("ini still asks for full screen")
-    if not re.search(rf"(?im)^PhysXEnhanced={physx}\r?$", text):
-        sys.exit("ini has no PhysX switch")
 
 
 def game_processes():
     out = subprocess.run(["tasklist", "/fi", "imagename eq MirrorsEdge.exe", "/fo", "csv", "/nh"],
                          capture_output=True, text=True, errors="replace").stdout
     return [l for l in out.splitlines() if "MirrorsEdge.exe" in l]
+
+
+def owner_waits():
+    """human.py holds this name while a person wants to play. Every automatic run gives way at once."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenMutexW.restype = ctypes.c_void_p
+    h = kernel32.OpenMutexW(0x100000, False, ctypes.c_wchar_p("Local\\pc_oracle_owner"))
+    if h:
+        kernel32.CloseHandle(ctypes.c_void_p(h))
+    return bool(h)
 
 
 def main():
@@ -56,9 +65,9 @@ def main():
     ap.add_argument("--no-fixed-step", action="store_true", help="control run: leave out -BENCHMARK")
     ap.add_argument("--hz", type=int, default=30, help="fixed step rate; the console runs at 30")
     ap.add_argument("--bin", default="bin", help="directory of the recorder build, inside --data")
-    ap.add_argument("--extra", nargs="*", default=[], help="extra switches, without the leading dash")
+    ap.add_argument("--physx", choices=("on", "off"), default="on", help="PhysX effects")
     ap.add_argument("--silent", action="store_true", help="no films and no sound; the gate refuses the recording")
-    ap.add_argument("--physx", choices=("on", "off"), default="on")
+    ap.add_argument("--extra", nargs="*", default=[], help="extra switches, without the leading dash")
     a = ap.parse_args()
     if a.route:
         if not a.checkpoint or not re.fullmatch(r"[a-zA-Z0-9_-]+", a.checkpoint) or a.hz != 60 or a.no_fixed_step:
@@ -74,7 +83,9 @@ def main():
     if docs.exists():
         shutil.rmtree(docs)
     shutil.copytree(data / "docs-template", docs)
-    windowed_ini(docs / "EA Games/Mirror's Edge/TdGame/Config/TdEngine.ini", a.physx == "on")
+    windowed_ini(docs / "EA Games/Mirror's Edge/TdGame/Config/TdEngine.ini")
+    # The game throws an ini away that does not name the dates of its default files.
+    human.keep_settings(docs, data / "game", {"on": "True", "off": "False"}[a.physx])
     a.out.parent.mkdir(parents=True, exist_ok=True)
     log = a.out.with_suffix(".log")
     env = dict(os.environ, ORACLE_DOCS=str(docs), ORACLE_LOG=str(log.resolve()),
@@ -92,10 +103,19 @@ def main():
     args += ["-" + x for x in a.extra]
     env["ORACLE_CMDLINE"] = " ".join(args)  # retail drops argv; see recorder.cpp
     began = time.time()
-    r = subprocess.run([str(data / a.bin / "inject.exe"), str(min(a.timeout, MAX_SECONDS)),
-                        str(data / a.bin / "recorder.dll"), str(exe)],
-                       env=env, capture_output=True, text=True, errors="replace", timeout=MAX_SECONDS + 30)
-    print(f"{a.mode} exit {r.returncode} after {time.time() - began:.1f} s; {r.stdout.strip()} {r.stderr.strip()}")
+    if owner_waits():
+        sys.exit("a person plays; not starting")
+    r = subprocess.Popen([str(data / a.bin / "inject.exe"), str(min(a.timeout, MAX_SECONDS)),
+                          str(data / a.bin / "recorder.dll"), str(exe)],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    while True:
+        try:
+            said = r.communicate(timeout=.3)[0]
+            break
+        except subprocess.TimeoutExpired:
+            if owner_waits() or time.time() - began > MAX_SECONDS + 30:
+                r.kill()  # the game is in its job and ends with it
+    print(f"{a.mode} exit {r.returncode} after {time.time() - began:.1f} s; {said.strip()}")
     print("game processes left:", len(game_processes()))
     print("switches:", " ".join(args))
     written = manifest.write(a.out.resolve(), data, EXE_SHA, args[1:], a.tape or a.route, None if a.no_fixed_step else a.hz,

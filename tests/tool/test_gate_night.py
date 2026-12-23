@@ -214,6 +214,14 @@ class Manifest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no shot changes"):  # two runs differ as much with the switch on
             manifest.prove_view(self.dir, self.record("on2"), self.record("again2", grey=200), self.record("off2", physx=False, grey=200))
 
+    def test_plan_of_the_needed_recordings(self):
+        import record_needed
+        game = json.loads((ROOT / "games/mirrors-edge.json").read_text(encoding="utf-8"))
+        plan = record_needed.plan(game)
+        self.assertEqual([i[4] for i in plan[:3]], ["on", "on", "off"])
+        for scene in game["night"]["scenes"]:
+            self.assertEqual([i[3] for i in plan if i[3].startswith(scene["pc"])], [scene["pc"], scene["pc"] + ".run2", scene["pc"] + ".run3"])
+
     def test_changed_film_changes_the_hash(self):
         cache = self.dir / "c.json"
         movies = self.dir / "game/TdGame/Movies"
