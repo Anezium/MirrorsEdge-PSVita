@@ -1,4 +1,5 @@
 #include "core/native_thread.h"
+#include "engine_clock.h"
 #include "core/thread_layout.h"
 #include "async_package_loader.h"
 #include "package_load_context.h"
@@ -19,8 +20,7 @@
 namespace amr {
 namespace {
 uint64_t now() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+    return engine_clock_us();
 }
 class Signal {
 public:

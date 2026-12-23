@@ -1,4 +1,5 @@
 #include "vita/scene_app.h"
+#include "core/engine_clock.h"
 #ifdef ME_AUTO_PLAYER
 #include "automation/vita_route.h"
 #endif
@@ -51,7 +52,7 @@ constexpr float kPi = 3.14159265358979323846f;
 
 
 unsigned long long now_us() {
-    return static_cast<unsigned long long>(sceKernelGetProcessTimeWide());
+    return amr::engine_clock_us();
 }
 
 float axis(unsigned char value) {

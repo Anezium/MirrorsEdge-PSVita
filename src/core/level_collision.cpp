@@ -1,4 +1,5 @@
 #include "arrival_timing.h"
+#include "engine_clock.h"
 #include "activation_timing.h"
 #include "activation_bundle.h"
 #include "level_collision.h"
@@ -46,8 +47,7 @@ size_t collision_read(void* data, size_t size, size_t count, FILE* file) {
 }
 
 uint64_t wall_us() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+    return engine_clock_us();
 }
 bool hex_text(const std::string& value) {
     return value.size()==64 && value.find_first_not_of("0123456789abcdef")==std::string::npos;
@@ -718,8 +718,7 @@ bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,
 bool CollisionGeometry::prepare_level_cooked(const std::string& path,
         const std::vector<uint8_t>& key,std::string* error,LevelPrepareCost* cost,
         std::unique_ptr<uint8_t[]> image,size_t image_bytes,size_t image_capacity,unsigned format) {
-    auto clock=[](){return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());};
+    const auto clock=engine_clock_us;
     const uint64_t begin=cost ? clock() : 0;
     if(cost)*cost={};
     clear();
