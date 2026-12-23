@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -154,6 +155,45 @@ Mat4 rigid_carry(Vec3 from, const Rot3& from_rot, Vec3 to, const Rot3& to_rot);
 // requested. Celeste, the factory cops and the helicopter are optional cooked
 // assets; missing rigs are simply not bound, while incomplete pairs are
 // reported instead of silently drawing the wrong skeleton.
+// Build the paths of the meshes and look at the fields of the classes again in each search for the drawn
+// actors, as before. npc_scan_slow.flag on the console, ME_NPC_SCAN_SLOW on the host.
+extern bool npc_scan_slow;
+
+// What a search for the drawn actors knows from the one before. Every actor is still read as it is now.
+class NpcScan {
+public:
+    // Call first. Classes leave memory only with a package.
+    void begin(uint64_t binding_revision);
+    // Whether actors of this class can be drawn. `ask` runs once per class.
+    template <class Ask> bool possible(const Class* cls, Ask ask) {
+        if (last_.cls != cls) {  // actors of one class often follow one another
+            last_ = classes_[slot(cls)];
+            if (last_.cls != cls) add(last_ = {cls, ask()});
+        }
+        if (kChecking) check(last_.possible == ask());
+        return last_.possible;
+    }
+    // The path of a mesh in lower case, empty without one. The names are compared each time.
+    const std::string& path(const Object* mesh);
+
+private:
+    struct Row { const Class* cls = nullptr; bool possible = false; };
+    struct Path { std::vector<Name> names; std::string lower; };
+    std::vector<Row> classes_ = std::vector<Row>(512);  // open addressing, a power of two
+    Row last_;
+    size_t used_ = 0;
+    std::unordered_map<const Object*, Path> paths_;
+    uint64_t revision_ = ~uint64_t(0);
+    size_t slot(const Class* cls) const;
+    void add(const Row& row);
+#ifdef __vita__
+    static constexpr bool kChecking = false;
+#else
+    static const bool kChecking;  // ME_CHECK_NPC_SCAN=1
+#endif
+    static void check(bool same);
+};
+
 class Sp01VitaCharacters {
 public:
     static constexpr size_t kMaxLiveBots = 8;
@@ -377,6 +417,7 @@ private:
     SkinPalette bones_;
     std::unique_ptr<SkinWorkers> workers_;
     uint64_t revision_ = ~uint64_t(0);
+    NpcScan scan_;
     int npc_rescan_frames_ = 0;
     void bind_npcs(World& world, bool force = false);
 };

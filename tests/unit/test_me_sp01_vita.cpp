@@ -1196,6 +1196,54 @@ TEST(me_sp01_vita_warms_factory_meshes) {
     CHECK_EQ(animtree_asset_memory(lk).mesh.decoded, loaded);
 }
 
+TEST(npc_scan_keeps_paths_and_classes_only_while_they_hold) {
+    NpcScan scan;
+    scan.begin(1);
+    Object package, group, mesh;
+    package.name = names().make("CH_Scan");
+    group.name = names().make("Group");
+    mesh.name = names().make("SK_Body");
+    mesh.outer = &package;
+    CHECK(scan.path(nullptr).empty());
+    CHECK(scan.path(&mesh) == std::string("ch_scan.sk_body"));
+    CHECK(scan.path(&mesh) == std::string("ch_scan.sk_body"));
+    // Another mesh in the same memory: its name, its number, its owner, a longer and a shorter chain.
+    mesh.name = names().make("SK_Head");
+    CHECK(scan.path(&mesh) == std::string("ch_scan.sk_head"));
+    mesh.name.number = 3;
+    CHECK(scan.path(&mesh) == NameTable::lower(mesh.path()));
+    mesh.name = names().make("SK_Head");
+    group.outer = &package;
+    mesh.outer = &group;
+    CHECK(scan.path(&mesh) == std::string("ch_scan.group.sk_head"));
+    package.name = names().make("CH_Other");
+    CHECK(scan.path(&mesh) == std::string("ch_other.group.sk_head"));
+    group.outer = nullptr;
+    CHECK(scan.path(&mesh) == std::string("group.sk_head"));
+    mesh.outer = nullptr;
+    CHECK(scan.path(&mesh) == std::string("sk_head"));
+    mesh.outer = &package;
+    CHECK(scan.path(&mesh) == std::string("ch_other.sk_head"));
+
+    std::vector<Class> classes(3000);
+    size_t asked = 0;
+    const auto look = [&] {
+        size_t wrong = 0;
+        for (size_t i = 0; i < classes.size(); ++i)
+            wrong += scan.possible(&classes[i], [&] { ++asked; return i % 3 == 0; }) != (i % 3 == 0);
+        return wrong;
+    };
+    CHECK_EQ(look(), 0u);
+    CHECK_EQ(asked, classes.size());
+    scan.begin(1);
+    CHECK_EQ(look(), 0u);
+    CHECK_EQ(asked, classes.size());
+    // A package came or went: another class can stand at the same place.
+    scan.begin(2);
+    CHECK_EQ(look(), 0u);
+    CHECK_EQ(asked, 2 * classes.size());
+}
+
 // Each step compares the plan, on the render thread and on the game thread, with
 // a search of every binding by its path.
 TEST(mover_bindings_follow_actors_and_packages) {

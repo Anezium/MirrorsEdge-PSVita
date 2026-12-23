@@ -71,7 +71,7 @@ Object* component_mesh(World& w, Object* component) {
 
 std::string lower_path(const Object* obj);
 
-Object* npc_mesh_component(World& w, Object* actor, bool helicopter) {
+Object* npc_mesh_component(World& w, NpcScan& scan, Object* actor, bool helicopter) {
     if (!actor) return nullptr;
     if (helicopter) {
         // The visible chassis attachment is distinct from the hidden
@@ -82,7 +82,7 @@ Object* npc_mesh_component(World& w, Object* actor, bool helicopter) {
             Object* component = object_or_component(w, actor, field);
             Object* mesh = component_mesh(w, component);
             if (component && component->outer == actor && mesh &&
-                lower_path(mesh).find("placeholder") == std::string::npos)
+                scan.path(mesh).find("placeholder") == std::string::npos)
                 return component;
         }
         return nullptr;
@@ -99,7 +99,7 @@ std::string lower_path(const Object* obj) {
     return obj ? NameTable::lower(obj->path()) : std::string();
 }
 
-Object* patrol_head_component(World& w, Object* actor, Object* primary) {
+Object* patrol_head_component(World& w, NpcScan& scan, Object* actor, Object* primary) {
     if (!actor || !actor->props) return nullptr;
     Property* p = w.prop_of(actor, "Components");
     if (!p || p->pk != PropKind::Array) return nullptr;
@@ -113,7 +113,7 @@ Object* patrol_head_component(World& w, Object* actor, Object* primary) {
         std::memcpy(&component, static_cast<const uint8_t*>(components->data) + size_t(i) * size_t(stride),
                     sizeof component);
         if (!component || component == primary) continue;
-        const std::string mesh = lower_path(component_mesh(w, component));
+        const std::string& mesh = scan.path(component_mesh(w, component));
         if (mesh.find("sk_tky_cop_patrol_head") != std::string::npos) return component;
     }
     return nullptr;
@@ -168,7 +168,68 @@ bool pt2_arrival(const std::string& name) {
     return std::find(std::begin(names), std::end(names), name) != std::end(names);
 }
 
+#ifndef __vita__
+struct ScanCheck {
+    const bool on = std::getenv("ME_CHECK_NPC_SCAN") != nullptr;
+    unsigned long long answers = 0, wrong = 0;
+    ~ScanCheck() { if (on) std::printf("ME_CHECK_NPC_SCAN answers=%llu wrong=%llu\n", answers, wrong); }
+} scan_check;
+#endif
+
 }  // namespace
+
+bool npc_scan_slow = std::getenv("ME_NPC_SCAN_SLOW") != nullptr;
+
+#ifdef __vita__
+void NpcScan::check(bool) {}
+#else
+const bool NpcScan::kChecking = scan_check.on;
+void NpcScan::check(bool same) {
+    ++scan_check.answers;
+    scan_check.wrong += !same;
+}
+#endif
+
+void NpcScan::begin(uint64_t binding_revision) {
+    if (revision_ == binding_revision) return;
+    revision_ = binding_revision;
+    std::fill(classes_.begin(), classes_.end(), Row{});
+    last_ = {};
+    used_ = 0;
+    paths_.clear();
+}
+
+size_t NpcScan::slot(const Class* cls) const {
+    size_t at = reinterpret_cast<uintptr_t>(cls) / 16 * 0x9e3779b1u;
+    for (at ^= at >> 15;; ++at) {
+        const auto& row = classes_[at &= classes_.size() - 1];
+        if (!row.cls || row.cls == cls) return at;
+    }
+}
+
+void NpcScan::add(const Row& added) {
+    if (2 * ++used_ > classes_.size()) {
+        auto old = std::move(classes_);
+        classes_.assign(old.size() * 2, {});
+        for (const auto& row : old) if (row.cls) classes_[slot(row.cls)] = row;
+    }
+    classes_[slot(added.cls)] = added;
+}
+
+const std::string& NpcScan::path(const Object* mesh) {
+    static const std::string none;
+    if (!mesh) return none;
+    auto& known = paths_[mesh];
+    const Object* o = mesh;
+    size_t i = 0;
+    for (; o && i < known.names.size() && o->name == known.names[i]; ++i) o = o->outer;
+    if (npc_scan_slow || o || i != known.names.size() || known.names.empty()) {
+        known.names.clear();
+        for (o = mesh; o; o = o->outer) known.names.push_back(o->name);
+        known.lower = lower_path(mesh);
+    } else if (kChecking) check(known.lower == lower_path(mesh));
+    return known.lower;
+}
 
 void Sp01SkinBatch::run_lane() {
     // The second half of a patrol mesh has almost twice as many bone
@@ -339,28 +400,32 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     auto* helicopter_class = w.linker().find_class("TdGame.TdVehicle_Helicopter");
     // Most actors have none of the fields read by npc_mesh_component.
     // Check their classes in the contiguous index before reading thousands
-    // of unrelated property blocks on each transient actor spawn. Cache
-    // class capabilities for this scan only, never the live mesh or flags.
+    // of unrelated property blocks on each transient actor spawn. Keep the
+    // class capabilities, never the live mesh or flags.
     struct Eligibility { const Class* cls; bool possible; };
     std::array<Eligibility, 64> cache{};
+    scan_.begin(w.linker().binding_revision());
     const Name third = names().make("Mesh3p"), mesh = names().make("Mesh");
     const Name skeletal = names().make("SkeletalMeshComponent");
     const auto& classes = w.actor_classes();
     for (size_t i = 0; i < classes.size(); ++i) {
         auto* cls = classes[i];
         if (!cls) continue;
-        auto& entry = cache[(reinterpret_cast<uintptr_t>(cls) >> 4) % cache.size()];
-        if (entry.cls != cls) {
-            entry = {cls, cls->find_prop(third) || cls->find_prop(mesh) || cls->find_prop(skeletal) ||
-                          class_is_a(cls, bot_class) || class_is_a(cls, helicopter_class)};
-        }
-        if (!entry.possible) continue;
+        const auto possible = [&] {
+            return cls->find_prop(third) || cls->find_prop(mesh) || cls->find_prop(skeletal) ||
+                   class_is_a(cls, bot_class) || class_is_a(cls, helicopter_class);
+        };
+        if (npc_scan_slow) {
+            auto& entry = cache[(reinterpret_cast<uintptr_t>(cls) >> 4) % cache.size()];
+            if (entry.cls != cls) entry = {cls, possible()};
+            if (!entry.possible) continue;
+        } else if (!scan_.possible(cls, possible)) continue;
         Object* actor = w.actors()[i];
         if (!w.is_live(actor)) continue;
-        Object* any_component = npc_mesh_component(w, actor, false);
+        Object* any_component = npc_mesh_component(w, scan_, actor, false);
         const auto* binding = cast ? cast->find(any_component) : nullptr;
         const auto* any_mesh = component_mesh(w, any_component);
-        const auto path = lower_path(any_mesh);
+        const auto& path = scan_.path(any_mesh);
         const CastActor* listed = nullptr;
         if (any_mesh && skeletal_class && actor->is_a(skeletal_class) && !cast_.empty()) {
             const auto found = cast_.find({actor->package->name(), actor->export_index + 1});
@@ -415,17 +480,17 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         if (heli_actor) ++potential_helicopters;
         if (!bot_actor && !heli_actor) continue;
 
-        Object* component = npc_mesh_component(w, actor, heli_actor);
+        Object* component = npc_mesh_component(w, scan_, actor, heli_actor);
         Object* mesh_object = component_mesh(w, component);
         if (!component || (!mesh_object && !heli_actor)) continue;
-        const std::string mesh_path = mesh_object == any_mesh ? path : lower_path(mesh_object);
+        const std::string& mesh_path = mesh_object == any_mesh ? path : scan_.path(mesh_object);
         Sp01NpcMeshKind kind = Sp01NpcMeshKind::Helicopter;
         int slot = -1;
         if (heli_actor) {
             slot = helicopter_rig(mesh_path);
         } else {
-            auto* head = mesh_path.rfind("ch_tky_cop_patrol.", 0) ? nullptr : patrol_head_component(w, actor, component);
-            slot = bot_rig(mesh_path, lower_path(component_mesh(w, head)));
+            auto* head = mesh_path.rfind("ch_tky_cop_patrol.", 0) ? nullptr : patrol_head_component(w, scan_, actor, component);
+            slot = bot_rig(mesh_path, scan_.path(component_mesh(w, head)));
             if (slot >= 0) kind = npc_rigs_[size_t(slot)].kind;
         }
         if (slot < 0) {
