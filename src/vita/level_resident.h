@@ -65,7 +65,19 @@ private:
     std::map<uint32_t, uint32_t> occupied_[PoolCount];
 };
 
-struct Chunk {
+// Where the tables of a level start in the scene on screen.
+struct LevelTables {
+    int material = 0, binding = 0, light = 0;
+    void move(SceneDraw& d) const {
+        if (d.material_index >= 0) d.material_index += material;
+        if (d.binding_index >= 0) d.binding_index += binding;
+        if (d.lightmap_index >= 0) d.lightmap_index += light;
+    }
+};
+// Adds the tables of `level` to `scene`. image(i) gives the image i of the level as an image of the scene.
+LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image);
+
+struct Chunk : LevelTables {
     SceneData scene;
     SceneLodStream stream;
     uint32_t level = 0;
@@ -73,7 +85,6 @@ struct Chunk {
     LevelStreamGate::Ticket ticket = 0;
     bool complete = false, published = false, visible = false;
     bool game_owned = false;
-    int material = 0, binding = 0, light = 0;
 };
 
 // Only the game owner edits the directory, residency and publication state.

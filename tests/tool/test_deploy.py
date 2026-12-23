@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -810,10 +811,36 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def play(self, folder, build, **fps):
         logs = self.root / folder
         logs.mkdir(exist_ok=True)
+        self.config["log_only"] = ["roof", "plaza"]
+        self.card(logs)
         for route, speed in fps.items():
             (logs / (route.replace("_", "~") + ".log")).write_text(
                 f"build receipt: {build}\nscene frames 900 in 30 s, frame ms p99 40.0 max 50, {speed} fps\n")
         return logs
+
+    def card(self, runs):
+        receipt = json.loads((self.root / "work/receipt.json").read_text())
+        (runs / "card.json").write_text(json.dumps(dict(receipt=receipt["id"], manifest_sha256=receipt["manifest_sha256"])))
+
+    ROUTE = b"check Start 5\nrun 1 2 3 60 4\n"
+
+    def fly(self, folder, build, tick=20., colour=60., route=ROUTE, material=0, events="", card=True, name="flight"):
+        """One run of a route on the console, as it is collected."""
+        run = self.root / folder / name
+        run.mkdir(parents=True, exist_ok=True)
+        if card:
+            self.card(run.parent)
+        frames = [struct.pack("<Q16I3fI2HI", 0, 33333, int(tick * 1000), *[0] * 14, 0, 0, 0, 0, 500, 0, 0)] * 400
+        (run / "frames.bin").write_bytes(struct.pack("<4sIIII64s44s", b"MEFP", 1, len(frames[0]), 400, 0, b"E", b"") + b"".join(frames))
+        (run / "flight.tsv").write_text("frame\tzone\tcheckpoint\tresult\n0\t0\tStart\trunning\n399\t0\tStart\tpass\n")
+        (run / "film.json").write_text(json.dumps(dict(
+            record=hashlib.sha256((run / "frames.bin").read_bytes()).hexdigest(),
+            places={f"{i},0,0": [colour, 8., 120.] for i in range(50)})))
+        (run / "boot.log").write_text(
+            f"build receipt: {build}\nroute file: sha256={hashlib.sha256(route).hexdigest()} bytes={len(route)}\n"
+            f"scene_materials zone=E0 frames=400 draws=9000 no_material={material} no_texture=0 first=-\n{events}"
+            "scene frames 400 in 13 s, frame ms p99 40.0 max 50, 30.0 fps\n")
+        return run.parent
 
     def accept(self, logs, first=None):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -854,6 +881,89 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             f.write(next(iter(accept.perf_check.KNOWN)) + "\n")
         done = self.accept(logs, "first")
         self.assertEqual(done["routes"]["roof"]["known"], list(accept.perf_check.KNOWN))
+
+    def routed(self):
+        """A release that ships the route file, and is accepted as the first one."""
+        self.config["accepted"] = (self.root / "accepted").as_posix()
+        self.config["pack"] = 'cp "$SRC/source.txt" "$OUT/eboot.bin"; cp "$SRC/flight.route" "$OUT/flight.route"'
+        (self.root / "repo/flight.route").write_bytes(self.ROUTE)
+        self.commit()
+        one = self.release()["id"]
+        self.accept(self.fly("one", one), "first")
+        self.commit("two")
+        return one, self.release()["id"]
+
+    def test_a_flight_is_judged_on_its_place_its_scenery_and_its_film(self):
+        one, two = self.routed()
+        for name, change, why in (
+                ("slow", dict(tick=20.6), "Start: tick 20.00 -> 20.60"),
+                ("grey", dict(colour=30.), "colour 0.50 of the reference"),
+                ("lack", dict(material=9), "9 draws without material"),
+                ("other", dict(route=b"check Start 5\n"), "a route file that is not in the release"),
+                ("nocard", dict(card=False), "no card.json")):
+            with self.subTest(name), self.assertRaisesRegex(release.Refused, why):
+                self.accept(self.fly(name, two, **change))
+        done = self.accept(self.fly("good", two, tick=20.4))
+        self.assertEqual((done["reference"], done["route_files"]), (one, {"flight": "flight.route"}))
+        kept = self.root / "accepted" / two / "logs/flight"
+        self.assertEqual(sorted(p.name for p in kept.iterdir()), ["boot.log", "film.json", "flight.tsv", "frames.bin"])
+
+    def test_a_flight_without_one_of_its_files_is_refused(self):
+        _, two = self.routed()
+        for name, why in (("film.json", "no film"), ("frames.bin", "no frame"), ("flight.tsv", "did not finish")):
+            with self.subTest(name), self.assertRaisesRegex(release.Refused, why):
+                runs = self.fly("no-" + name, two)
+                (runs / "flight" / name).unlink()
+                self.accept(runs)
+        runs = self.fly("alone", two)
+        (runs / "roof.log").write_bytes((runs / "flight/boot.log").read_bytes())
+        with self.assertRaisesRegex(release.Refused, "roof: a run is a folder"):
+            self.accept(runs)
+
+    def test_the_card_of_another_release_is_refused(self):
+        self.routed()
+        runs = self.fly("runs", json.loads((self.root / "work/receipt.json").read_text())["id"], card=False)
+        def read():
+            console = self.console()
+            with contextlib.redirect_stdout(io.StringIO()), unittest.mock.patch.object(install, "Console", lambda config: console):
+                accept.read_card(self.config, runs)
+        with self.assertRaises(release.Refused):
+            read()  # nothing is installed
+        self.assertFalse((runs / "card.json").exists())
+        self.install()
+        read()
+        self.accept(runs)
+        self.commit("three")
+        three = self.release()["id"]
+        runs = self.fly("later", three, card=False)
+        (runs / "card.json").write_bytes((self.root / "runs/card.json").read_bytes())
+        with self.assertRaisesRegex(release.Refused, "the card holds"):
+            self.accept(runs)
+
+    def test_the_films_to_skip_and_to_watch_are_played(self):
+        _, two = self.routed()
+        def line(frame, event, film="-"):
+            return f"device f={frame} ev={event} id={film} quad=- grid=- nomat=0\n"
+        skip = line(10, "skip_input") + line(12, "matinee_seek", "Office.Interp_1") + line(13, "matinee_completed", "Office.Interp_1")
+        watch = line(300, "matinee_completed", "Office.Interp_1")
+        expected = ("# commit x\nid\tside\tkind\tchapter\ttrigger\tbranch\twindow\texpected\n"
+                    "office/skip\tconsole\tseek\tSP01b\tOffice.Interp_1\tskip\t-\tPASS\n"
+                    "office/watch\tconsole\tseek\tSP01b\tOffice.Interp_1\twatch\t-\tPASS\n"
+                    "office/host\thost\tseek\tSP01b\tOther\tskip\t-\tPASS\n")
+        for name, one, other, why in (
+                ("none", "", "", "office/skip: no console run did it; office/watch: no console run did it"),
+                ("watched", watch, watch, "office/skip: no console run did it$"),
+                ("skipped", skip, skip, "office/watch: no console run did it$"),
+                ("early", skip, line(12, "matinee_seek", "Office.Interp_1") + watch, "nobody pressed the skip button")):
+            runs = self.fly(name, two, events=one)
+            self.fly(name, two, events=other, name="flight~2")
+            (runs / "expected.tsv").write_text(expected)
+            with self.subTest(name), self.assertRaisesRegex(release.Refused, why):
+                self.accept(runs)
+        runs = self.fly("both", two, events=skip)
+        self.fly("both", two, events=watch, name="flight~2")
+        (runs / "expected.tsv").write_text(expected)
+        self.assertEqual(self.accept(runs)["grey"], [])
 
 
 if __name__ == "__main__":

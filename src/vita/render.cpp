@@ -1576,9 +1576,9 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
 
 #ifdef ME_VITA
 void Renderer::bind_airliner_trail(size_t material) {
-    auto& slot = material_texture_[material];
+    const int slot = tables_.base(material);
     if (airliner_slot_ >= 0) {
-        slot = airliner_slot_;
+        tables_.set_base(material, airliner_slot_);
         return;
     }
     Texture view;
@@ -1594,34 +1594,23 @@ void Renderer::bind_airliner_trail(size_t material) {
                              src.width, src.height, src.mips, unsigned(airliner_trail_.bytes()),
                              false, "airliner trail", log_)) {
             stats_.user_bytes += airliner_alpha_.size;
-            slot = airliner_slot_ = int(textures_.size());
+            tables_.set_base(material, airliner_slot_ = int(textures_.size()));
             textures_.push_back(view);
             return;
         }
     }
     // Missing or incompatible masks cannot be drawn as an opaque white quad.
     free_block(&airliner_alpha_);
-    materials_[material].flags |= kMaterialConstantOpacity;
+    tables_.add_flags(material, kMaterialConstantOpacity);
     if (log_) log_("render: airliner opacity unavailable, skipping trail");
 }
 #endif
 
 bool Renderer::bind_scene_textures(const SceneData& scene, const std::vector<std::string>& names,
                                     const std::vector<int>& slot_of_name) {
-    // Find each texture once. A streamed zone has about 1,900 users of 450 textures.
-    std::map<std::string, int> found;
-    for (size_t n = 0; n < names.size(); ++n) found.emplace(names[n], slot_of_name[n]);
-    std::vector<int> slots(scene.textures.size(), -1);
-    for (size_t i = 0; i < slots.size(); ++i) {
-        const auto it = found.find(scene.textures[i]);
-        if (it != found.end()) slots[i] = it->second;
-    }
-    material_texture_.assign(scene.materials.size(), -1);
+    tables_.publish(scene, names, slot_of_name);
     for (size_t m = 0; m < scene.materials.size(); ++m) {
-        const int ti = scene.materials[m].texture_index;
-        if (ti < 0 || size_t(ti) >= scene.textures.size()) continue;
-        const int slot = slots[size_t(ti)];
-        material_texture_[m] = slot;
+        const int slot = tables_.base(m);
         // A constant Opacity pin replaces sampled alpha. Make a
         // descriptor over the same bytes so other uses of the
         // diffuse (including masked draws) keep their own alpha.
@@ -1640,20 +1629,13 @@ bool Renderer::bind_scene_textures(const SceneData& scene, const std::vector<std
             error_ = "could not bind constant opacity: " + scene.materials[m].name;
             return false;
         }
-        material_texture_[m] = int(textures_.size());
+        tables_.set_base(m, int(textures_.size()));
         textures_.push_back(view);
     }
 #ifdef ME_VITA
     for (size_t m = 0; m < scene.materials.size(); ++m)
         if (MeAirlinerTrail::matches(scene.materials[m])) bind_airliner_trail(m);
 #endif
-    scene_lightmaps_ = scene.lightmaps;
-    lightmap_texture_.assign(scene.lightmaps.size(), -1);
-    for (size_t l = 0; l < scene.lightmaps.size(); ++l) {
-        const int ti = scene.lightmaps[l].texture_index;
-        if (ti < 0 || size_t(ti) >= scene.textures.size()) continue;
-        lightmap_texture_[l] = slots[size_t(ti)];
-    }
     return true;
 }
 
@@ -1792,16 +1774,16 @@ bool Renderer::build_ui(LogFn log) {
     return true;
 }
 
-bool Renderer::use_materials(const SceneData& scene, LogFn log) {
-    materials_.reset(scene.materials);
-    if (!vertex_program_vc_ && materials_.any([](const SceneMaterial& m) { return m.flags & kMaterialVertexLight; })) {
+bool Renderer::make_material_shaders(const SceneData& scene, LogFn log) {
+    const auto any = [&](auto test) { return std::any_of(scene.materials.begin(), scene.materials.end(), test); };
+    if (!vertex_program_vc_ && any([](const SceneMaterial& m) { return m.flags & kMaterialVertexLight; })) {
         error_ = "missing vertex lighting program";
         return false;
     }
 #ifdef ME_VITA
-    if (materials_.any([](const SceneMaterial& m) { return m.has_depth_gain(); }) &&
+    if (any([](const SceneMaterial& m) { return m.has_depth_gain(); }) &&
         !create_haze_shader(log)) return false;
-    if (materials_.any([](const SceneMaterial& m) { return m.has_added_light(); }) &&
+    if (any([](const SceneMaterial& m) { return m.has_added_light(); }) &&
         !create_light_shaders(log)) return false;
 #else
     (void)log;
@@ -1810,7 +1792,7 @@ bool Renderer::use_materials(const SceneData& scene, LogFn log) {
 }
 
 void Renderer::synchronize_scene(World& world, const StreamingState* streaming) {
-    scene_binding_states_ = sync_scene_bindings(scene_bindings_, world, streaming);
+    tables_.set_movers(sync_scene_bindings(tables_.bindings(), world, streaming));
 }
 
 #ifdef ME_VITA
@@ -1872,9 +1854,7 @@ bool Renderer::open_levels(const std::string& path, size_t video_limit, bool phy
 // The owner has retired the previous display list. Only descriptors and
 // offsets change here. Shared texture pages stay in place across a reveal.
 bool Renderer::bind_levels(const SceneData& scene, const std::vector<unsigned>& ids) {
-    scene_bindings_ = scene.bindings;
-    scene_binding_states_.assign(scene.bindings.size(), SceneBindingState{});
-    if (!use_materials(scene, log_)) return false;
+    if (!make_material_shaders(scene, log_)) return false;
     free_block(&airliner_alpha_);
     airliner_slot_ = -1;
     textures_.clear();
@@ -1915,13 +1895,11 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
         std::fclose(marker);
     }
     audit_frame_ = 0;
-    scene_bindings_ = scene.bindings;
-    scene_binding_states_.assign(scene.bindings.size(), SceneBindingState{});
     scene_draws_ = scene.draws;
     scene_bounds_.clear();
     if(qualification_) for(const auto& d:scene.draws) scene_bounds_.push_back(scene_draw_bounds(scene,d));
     const auto pipeline_start = sceKernelGetProcessTimeWide();
-    if (!create_pipelines(log) || !use_materials(scene, log)) return false;
+    if (!create_pipelines(log) || !make_material_shaders(scene, log)) return false;
     const auto buffers_start = sceKernelGetProcessTimeWide();
     stats_.vertex_bytes = scene.vertices.size() * sizeof(SceneVertex);
     stats_.index_bytes = scene.indices.size() * (lod_options_.enabled && !lod_options_.index16?sizeof(uint32_t):sizeof(uint16_t));
@@ -3873,18 +3851,19 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         size_t n=(ranked.size()*size_t(draw_percent_)+99)/100;
         for(size_t i=n;i<ranked.size();++i)keep[ranked[i].second]=0;
     }
+    const auto& movers = tables_.movers();
     auto visible = [&](const SceneDraw& d) {
         if(!keep.empty() && !keep[size_t(&d-scene_draws.data())]) return false;
         if(qualification_) return d.binding_index < 0 || !(d.flags & kSceneInitiallyHidden);
-        return d.binding_index < 0 || (size_t(d.binding_index) < scene_binding_states_.size() &&
-            scene_binding_states_[size_t(d.binding_index)].visible);
+        return d.binding_index < 0 || (size_t(d.binding_index) < movers.size() &&
+            movers[size_t(d.binding_index)].visible);
     };
     auto draw_matrix = [&](const SceneDraw& d, bool vertex_light, float emission,
                            bool& is_static, float& previous) {
         const float vertex_emission = vertex_light ? emission : 0.f;
         if (!qualification_ && d.binding_index >= 0) {
             float m[16];
-            scene_matrix_multiply(wvp, scene_binding_states_[size_t(d.binding_index)].delta, m);
+            scene_matrix_multiply(wvp, movers[size_t(d.binding_index)].delta, m);
             set_vertex_matrix(m, true, vertex_light, vertex_emission);
             is_static = false;
         } else if (!is_static || previous != vertex_emission) {
@@ -3922,10 +3901,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     for (size_t i = 0; i < scene_draws.size(); ++i) {
         const SceneDraw& draw = scene_draws[i];
         if (!visible(draw)) continue;
-        const SceneMaterial* material = nullptr;
-        const int look = materials_.shown(draw.material_index);
-        if (look >= 0) material = &materials_[size_t(look)];
-        const int slot = material && size_t(look) < material_texture_.size() ? material_texture_[size_t(look)] : -1;
+        const auto [material, slot, lm_slot] = tables_.picture(draw);
         if (material_audit_.draw(material, slot, draw.material_index) && log_)
             log_(("scene_materials LACK " + material_audit_.first).c_str());
         const uint32_t flags = material ? material->flags : 0;
@@ -3935,7 +3911,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const float* c = &draw_centers[i * 3];
             float moved[3];
             if (!qualification_ && draw.binding_index >= 0) {
-                const float* m = scene_binding_states_[size_t(draw.binding_index)].delta;
+                const float* m = movers[size_t(draw.binding_index)].delta;
                 for (int r = 0; r < 3; ++r)
                     moved[r] = m[r] * c[0] + m[4 + r] * c[1] + m[8 + r] * c[2] + m[12 + r];
                 c = moved;
@@ -3947,11 +3923,6 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         const bool masked = (flags & kMaterialMasked) != 0;
         const bool vertex_light = (flags & kMaterialVertexLight) != 0;
         const bool two_sided = (flags & kMaterialTwoSided) != 0;
-        int lm_slot = -1;
-        if (!vertex_light && draw.lightmap_index >= 0 &&
-            size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
-            size_t(draw.lightmap_index) < lightmap_texture_.size())
-            lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
         const uint64_t srgb = (!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb) ? 1ull : 0ull;
         const uint64_t loi = (material && material->vision_amount(runner_vision_) > 0) ? 1ull : 0ull;
         const uint64_t key =
@@ -4005,9 +3976,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
             for (const SceneDrawOrder& entry : bucket) {
                 const SceneDraw& draw = scene_draws[entry.index];
-                const SceneMaterial* material = nullptr;
-                const int look = materials_.shown(draw.material_index);
-                if (look >= 0) material = &materials_[size_t(look)];
+                const auto [material, slot, lm_slot] = tables_.picture(draw);
                 const uint32_t flags = material ? material->flags : 0;
                 const bool two_sided = (flags & kMaterialTwoSided) != 0;
                 const SceGxmCullMode cull = two_sided ? SCE_GXM_CULL_NONE : front_cull;
@@ -4030,14 +3999,6 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     cur_fp = fp;
                     cur_frag_valid = false;
                 }
-                int slot = -1;
-                if (material && size_t(look) < material_texture_.size())
-                    slot = material_texture_[size_t(look)];
-                int lm_slot = -1;
-                if (!vertex_light && draw.lightmap_index >= 0 &&
-                    size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
-                    size_t(draw.lightmap_index) < lightmap_texture_.size())
-                    lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
 
                 const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
                 draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission);
@@ -4123,9 +4084,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #endif
         for (const auto& entry : blended_order_) {
             const SceneDraw& draw = scene_draws[entry.second];
-            const SceneMaterial* material = nullptr;
-            const int look = materials_.shown(draw.material_index);
-            if (look >= 0) material = &materials_[size_t(look)];
+            const auto [material, slot, lm_slot] = tables_.picture(draw);
             const uint32_t flags = material ? material->flags : 0;
             const bool two_sided = (flags & kMaterialTwoSided) != 0;
             const SceGxmCullMode cull = two_sided ? SCE_GXM_CULL_NONE : front_cull;
@@ -4137,7 +4096,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             if (material && material->has_depth_gain()) {
                 float m[16];
                 const bool moved = !qualification_ && draw.binding_index >= 0;
-                if (moved) scene_matrix_multiply(wvp, scene_binding_states_[size_t(draw.binding_index)].delta, m);
+                if (moved) scene_matrix_multiply(wvp, movers[size_t(draw.binding_index)].delta, m);
                 sceGxmSetVertexProgram(context_, haze_.vs);
                 sceGxmSetFragmentProgram(context_, haze_.fs);
                 void* buffer = nullptr;
@@ -4157,10 +4116,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 continue;
             }
             if (material && material->has_added_light()) {
-                const size_t id = size_t(draw.material_index);
                 const bool moved = !qualification_ && draw.binding_index >= 0;
-                if (bind_added_light(*material, id < material_texture_.size() ? material_texture_[id] : -1, wvp,
-                                     moved ? scene_binding_states_[size_t(draw.binding_index)].delta : nullptr,
+                if (bind_added_light(*material, slot, wvp,
+                                     moved ? movers[size_t(draw.binding_index)].delta : nullptr,
                                      camera, double(t_draw0) / 1e6)) {
                     sceGxmSetVertexStream(context_, 0,
                         static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * kVertexStride);
@@ -4192,14 +4150,6 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 cur_fp = fp;
                 cur_frag_valid = false;
             }
-            int slot = -1;
-            if (material && size_t(look) < material_texture_.size())
-                slot = material_texture_[size_t(look)];
-            int lm_slot = -1;
-            if (!vertex_light && draw.lightmap_index >= 0 &&
-                size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
-                size_t(draw.lightmap_index) < lightmap_texture_.size())
-                lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
 
             const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
             draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission);

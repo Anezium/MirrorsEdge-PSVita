@@ -122,6 +122,27 @@ def near(rows, place, radius):
     return [r for r in rows if all(abs(r[a] - p) <= radius for a, p in zip("xyz", place))]
 
 
+def windows(run):
+    """The frames of a route by place and by zone: {"Office": rows, "zone 2": rows}. Paused frames are in it.
+
+    RUN holds frames.bin and flight.tsv. The n-th record of the run is the n-th frame of the route, also in the
+    builds that open a new chunk in each zone; the table has a row where the place or the zone changes.
+    """
+    run = Path(run)
+    chunks = read(run / "frames.bin")
+    if any(c["lost"] for c in chunks):
+        raise ValueError(f"{run}: the record lost its oldest frames")
+    rows = [r for c in chunks for r in c["rows"]]
+    with (run / "flight.tsv").open(encoding="utf-8", newline="") as source:
+        table = [t for t in csv.DictReader(source, delimiter="\t") if t.get("checkpoint")]
+    out = {}
+    for here, after in zip(table, table[1:] + [None]):
+        part = rows[int(here["frame"]):int(after["frame"]) if after else None]
+        for name in (here["checkpoint"], "zone " + here["zone"]):
+            out.setdefault(name, []).extend(part)
+    return out
+
+
 def summary(rows):
     intervals = [r["interval"] for r in rows]
     out = dict(frames=len(rows), fps=1e6 * len(rows) / sum(intervals),

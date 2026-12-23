@@ -1,0 +1,281 @@
+// A scene comes on screen as a whole zone or as streamed levels. Each draw must show the same thing both
+// ways: material, look, image, light image and mover.
+#include "core/me_campaign.h"
+#include "vita/level_resident.h"
+#include "vita/me_scene_material.h"
+#include "vita/scene_batch.h"
+#include "vita/scene_materials.h"
+#include "../../tools/packed_image.h"
+#include "../../tools/scene_chunk_cook.h"
+#include "test.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <numeric>
+#include <set>
+#include <tuple>
+
+namespace {
+using namespace amr::vita;
+
+// The name of a material without the slot in the name of a look, which moves with the level.
+std::string material_name(const SceneMaterial& m) {
+    MeMaterialLook look;
+    std::string path;
+    size_t slot = 0;
+    return look.parse(m.name, &path, &slot) ? look.name(path, 0) : m.name;
+}
+
+// What a draw shows, in names that do not depend on the way it came on screen.
+struct Shown {
+    std::string material, image, light, mover;
+    uint32_t flags = 0;
+    float strength = 0;
+    auto tie() const { return std::tie(material, image, light, mover, flags, strength); }
+    bool operator==(const Shown& o) const { return tie() == o.tie(); }
+};
+Shown shown(const SceneTables& tables, const SceneDraw& draw, const std::vector<std::string>& image_in_slot) {
+    const auto picture = tables.picture(draw);
+    const auto image = [&](int slot) { return slot < 0 ? std::string("none") : image_in_slot.at(size_t(slot)); };
+    Shown out;
+    if (picture.material) {
+        out.material = material_name(*picture.material);
+        out.flags = picture.material->flags;
+        out.strength = picture.material->runner_strength;
+    }
+    out.image = image(picture.base);
+    out.light = image(picture.light);
+    if (draw.binding_index >= 0) {
+        const auto& b = tables.bindings().at(size_t(draw.binding_index));
+        out.mover = b.level + "/" + b.actor + "/" + b.component;
+        CHECK_EQ(tables.movers().size(), tables.bindings().size());
+    }
+    return out;
+}
+
+SceneMaterial& add(SceneData& scene, const std::string& name, int image, uint32_t flags = 0) {
+    auto& m = scene.materials.emplace_back();
+    m.name = name;
+    m.texture_index = image;
+    m.flags = flags;
+    return m;
+}
+
+TEST(scene_tables_show_the_same_for_a_zone_and_for_its_levels) {
+    SceneData zone;
+    zone.vertices.resize(3);
+    zone.indices = {0, 1, 2};
+    zone.textures = {"wall", "button", "lit button", "glass", "atlas 1", "atlas 2", "missing"};
+    MeMaterialLook lit, painted;
+    lit.scalars = {{"lightup", 1, 0}};
+    painted.runner = true;
+    add(zone, "Wall", 0);
+    add(zone, "Button", 1);
+    add(zone, "Glass", 3, kMaterialTranslucent | kMaterialConstantOpacity | (128u << 8));
+    add(zone, lit.name("Button", 1), 2);
+    add(zone, "Lamp", -1, kMaterialVertexLight);
+    add(zone, painted.name("Wall", 0), 0, kMaterialRunnerVision).runner_actor = "Pipe";
+    add(zone, "Gone", 6);
+    for (int i = 0; i < 3; ++i) {
+        auto& l = zone.lightmaps.emplace_back();
+        l.texture_index = 4 + i % 2;
+        auto& b = zone.bindings.emplace_back();
+        b.level = "Level " + std::to_string(i % 2);
+        b.actor = "Door " + std::to_string(i);
+    }
+    // Every material with every light and mover, and draws that have none of them.
+    for (int m = -1; m < int(zone.materials.size()); ++m)
+        for (int l = -1; l < 3; ++l)
+            for (int b = -1; b < 3; ++b) {
+                if (m == 3 || m == 5) continue;  // no draw names a look
+                SceneDraw d;
+                d.vertex_count = d.index_count = 3;
+                d.material_index = m;
+                d.lightmap_index = l;
+                d.binding_index = b;
+                zone.draws.push_back(d);
+            }
+    // The images in another order in memory, one of them absent.
+    const std::vector<std::string> names = {"atlas 2", "glass", "wall", "unused", "lit button", "atlas 1", "button", "missing"};
+    std::vector<int> slots(names.size());
+    std::iota(slots.begin(), slots.end(), 0);
+    slots.back() = -1;
+    SceneTables whole;
+    whole.publish(zone, names, slots);
+
+    // One table object for all the scenes that follow each other, as in the renderer.
+    SceneTables streamed;
+    for (const std::vector<int>& order : {std::vector<int>{0, 1, 2}, {2, 0, 1}, {1}, {1, 2}, {0, 1, 2}}) {
+        chunk::Extract level[3];
+        for (size_t i = 0; i < zone.draws.size(); ++i) level[i % 3].append(zone, zone.draws[i]);
+        for (auto& one : level)  // the cook gives the light images of a level their place later
+            for (auto& l : one.chunk.scene.lightmaps) {
+                one.chunk.scene.textures.push_back(zone.textures.at(size_t(l.texture_index)));
+                l.texture_index = int(one.chunk.scene.textures.size()) - 1;
+            }
+        SceneData scene;
+        std::vector<SceneDraw> draws;
+        std::vector<size_t> source;
+        for (int id : order) {
+            const auto& one = level[id].chunk.scene;
+            const auto at = levels::join_level(scene, one, [&](int local) {
+                if (local < 0) return -1;
+                const auto& name = one.textures.at(size_t(local));
+                const auto it = std::find(scene.textures.begin(), scene.textures.end(), name);
+                if (it == scene.textures.end()) scene.textures.push_back(name);
+                return int(std::find(scene.textures.begin(), scene.textures.end(), name) - scene.textures.begin());
+            });
+            for (size_t i = 0; i < one.draws.size(); ++i) {
+                auto d = one.draws[i];
+                at.move(d);
+                draws.push_back(d);
+                source.push_back(size_t(id) + 3 * i);
+            }
+        }
+        std::vector<int> places(scene.textures.size());
+        for (size_t i = 0; i < places.size(); ++i) places[i] = scene.textures[i] == "missing" ? -1 : int(i);
+        streamed.publish(scene, scene.textures, places);
+        SceneMaterialAudit audit;
+        const auto compare = [&] {
+            for (size_t i = 0; i < draws.size(); ++i) {
+                const auto want = shown(whole, zone.draws[source[i]], names);
+                const auto got = shown(streamed, draws[i], scene.textures);
+                CHECK(got == want);
+                if (!(got == want))
+                    std::printf("    draw %zu: %s | %s | %s | %s, zone %s | %s | %s | %s\n", source[i],
+                                got.material.c_str(), got.image.c_str(), got.light.c_str(), got.mover.c_str(),
+                                want.material.c_str(), want.image.c_str(), want.light.c_str(), want.mover.c_str());
+                if (draws[i].material_index < 0) continue;
+                const auto picture = streamed.picture(draws[i]);
+                audit.draw(picture.material, picture.base, draws[i].material_index);
+            }
+        };
+        compare();
+        // What the renderer counts: here only the draws of the material whose image is missing.
+        const auto gone = size_t(std::count_if(draws.begin(), draws.end(), [&](const SceneDraw& d) {
+            return d.material_index >= 0 && scene.materials[size_t(d.material_index)].name == "Gone";
+        }));
+        CHECK_EQ(audit.no_material, 0u);
+        CHECK_EQ(audit.no_texture, gone);
+        // The game swaps the looks in, then paints. Both tables take the same orders, by name.
+        const auto swap = [](SceneTables& tables, const SceneData& data) {
+            for (size_t i = 0; i < data.materials.size(); ++i) {
+                MeMaterialLook look;
+                std::string path;
+                size_t slot = 0;
+                if (!look.parse(data.materials[i].name, &path, &slot)) continue;
+                CHECK(data.materials.at(slot).name == path);
+                tables.show(slot, i);
+                tables.set_runner_strength(i, .5f);
+            }
+        };
+        swap(whole, zone);
+        swap(streamed, scene);
+        SceneDraw button;
+        button.material_index = 1;
+        CHECK(shown(whole, button, names).image == "lit button");
+        compare();
+        whole.publish(zone, names, slots);
+        streamed.publish(scene, scene.textures, places);
+        compare();  // a new scene starts with the authored looks
+    }
+}
+
+struct Memory : levels::Allocator {
+    bool take(levels::Block& b) override {
+        b.base = new uint8_t[b.reserved()];
+        return true;
+    }
+    void give(levels::Block& b) override { delete[] b.base; }
+};
+
+TEST(scene_tables_of_the_flight_levels_show_what_the_zones_show) {
+    const char* pack = std::getenv("ME_LEVEL_PACK");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!pack || !stage) {
+        amrtest::skip("set ME_LEVEL_PACK and ME_FLIGHT_STAGE to compare levels with zones");
+        return;
+    }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    Memory memory;
+    levels::Resident display(memory);
+    SceneLodOptions options;
+    options.enabled = options.index16 = options.index_cdram = true;
+    std::string why;
+    if (!display.open(pack, 80 << 20, false, options, nullptr, why)) throw std::runtime_error(why);
+    SceneTables whole, streamed;
+    std::map<std::pair<std::string, std::string>, bool> known;
+    // The pack has numbers where a zone has file names: compare the pixels.
+    const auto same_image = [&](const std::string& name, const std::string& id) {
+        if (name == "none" || id == "none") return name == id;
+        const auto [it, fresh] = known.emplace(std::make_pair(name, id), false);
+        if (fresh) {
+            const auto source = packing::prepare(std::filesystem::path(stage) / "textures" / name);
+            const auto& packed = display.directory().images.at(size_t(std::stoul(id)));
+            it->second = packed.desc.format == source.texture.format && packed.desc.width == source.texture.width &&
+                         packed.desc.height == source.texture.height && packed.span.bytes == source.bytes.size() &&
+                         !std::memcmp(source.bytes.data(), display.image_data(unsigned(std::stoul(id))), source.bytes.size());
+        }
+        return it->second;
+    };
+    for (size_t z = 0; z < spec.zones.size(); ++z) {
+        const auto file = std::filesystem::path(stage) / ("E" + std::to_string(z)) / "scene" /
+                          (std::string(spec.persistent) + ".vsc");
+        SceneData raw, zone, scene;
+        if (!load_scene_file(file.string(), &raw, &why) ||
+            !batch_irradiance_scene(std::move(raw), &zone, &why, true)) throw std::runtime_error(why);
+        std::vector<int> slots(zone.textures.size());
+        std::iota(slots.begin(), slots.end(), 0);
+        whole.publish(zone, zone.textures, slots);
+        const levels::Resident::Names names(spec.zones[z].begin(), spec.zones[z].end());
+        std::vector<unsigned> images;
+        if (!display.update(names, {}, [] {}, why)) throw std::runtime_error(why);
+        display.assemble(scene, images);
+        slots.resize(images.size());
+        std::iota(slots.begin(), slots.end(), 0);
+        streamed.publish(scene, scene.textures, slots);
+
+        // Batches differ, so compare the set of things that the draws show.
+        using Row = std::tuple<std::string, uint32_t, std::string, bool>;
+        std::map<Row, std::set<std::string>> want, got;
+        SceneMaterialAudit audit;
+        const auto note = [&](auto& rows, const SceneTables& tables, const SceneDraw& d, const auto& textures) {
+            const auto s = shown(tables, d, textures);
+            rows[{s.material, s.flags, s.mover, s.light != "none"}].insert(s.image);
+            const auto picture = tables.picture(d);
+            audit.draw(picture.material, picture.base, d.material_index);
+        };
+        for (const auto& d : zone.draws) note(want, whole, d, zone.textures);
+        for (const auto* c : display.visible())
+            for (auto d : c->scene.draws) {
+                c->move(d);
+                note(got, streamed, d, scene.textures);
+            }
+        size_t absent = 0, extra = 0, other_image = 0;
+        for (const auto& [row, image] : want) {
+            const auto it = got.find(row);
+            if (it == got.end()) {
+                if (!absent++) std::printf("    absent: %s\n", std::get<0>(row).c_str());
+                continue;
+            }
+            const auto& packed = it->second;
+            const bool same = image.size() == packed.size() && std::all_of(image.begin(), image.end(), [&](const auto& name) {
+                return std::any_of(packed.begin(), packed.end(), [&](const auto& id) { return same_image(name, id); });
+            });
+            if (!same && !other_image++) std::printf("    another image: %s\n", std::get<0>(row).c_str());
+        }
+        for (const auto& row : got) extra += !want.count(row.first);
+        std::printf("    E%zu: %zu things on screen, %zu absent, %zu extra, %zu with another image\n",
+                    z, want.size(), absent, extra, other_image);
+        CHECK_EQ(absent, 0u);
+        CHECK_EQ(extra, 0u);
+        CHECK_EQ(other_image, 0u);
+        CHECK(want.size() > 100);
+        CHECK(!audit.lacks());
+    }
+    std::printf("    %zu pairs of images compared\n", known.size());
+    display.clear([] {});
+}
+} // namespace

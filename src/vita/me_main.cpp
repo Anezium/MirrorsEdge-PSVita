@@ -14,6 +14,7 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 
+#include "core/cache_hash.h"
 #include "core/actor_collision.h"
 #include "core/pose_blocks.h"
 #include "core/me_navigation.h"
@@ -890,6 +891,14 @@ int main() {
 #ifdef ME_AUTO_PLAYER
     SceIoStat route_stat{};
     route_boot = sceIoGetstat(AMR_VITA_DATA_ROOT "/flight.route", &route_stat) == 0;
+    if (route_boot) {
+        // Says which route this log belongs to. tools/deploy/accept.py takes no log without it.
+        amr::Sha256Digest hash{};
+        uint64_t bytes = 0;
+        log(amr::sha256_file(AMR_VITA_DATA_ROOT "/flight.route", &bytes, &hash)
+                ? "route file: sha256=" + amr::sha256_hex(hash) + " bytes=" + std::to_string(bytes)
+                : std::string("route file: unreadable"));
+    }
 #endif
     const bool loaded_profile = !route_boot && amr::load_me_profile(profile_dir, profile, profile_error);
     log(loaded_profile ? std::string("ME profile loaded from ") + profile_dir + "/profile.sav"
