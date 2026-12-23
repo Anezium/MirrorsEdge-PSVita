@@ -59,11 +59,13 @@ bool pose_slow = false;
 bool mover_tree_slow = false;
 bool mover_rows_slow = false;
 bool probe_batch_slow = false;
+bool wide_window_slow = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
 bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
 bool mover_rows_slow = std::getenv("ME_MOVER_ROWS_SLOW") != nullptr;
 bool probe_batch_slow = std::getenv("ME_PROBE_BATCH_SLOW") != nullptr;
+bool wide_window_slow = std::getenv("ME_WIDE_WINDOW_SLOW") != nullptr;
 #endif
 
 struct MeshData {

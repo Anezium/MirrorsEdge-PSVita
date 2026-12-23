@@ -1141,8 +1141,9 @@ void LevelCollisionWorld::clear_windows() {
     ray_hints_.fill({});
     for (auto& level : levels_) level.geometry->clear_sweep_cache();
     windows_.clear();
+    wide_windows_.clear();
     projections_.reset();
-    next_window_ = 0;
+    next_window_ = next_wide_window_ = 0;
 }
 void LevelCollisionWorld::update_stats() {
     clear_windows();
@@ -1161,24 +1162,30 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
     // sidedness, trace flags and the current actor/component state.
     // Use the unrounded requested motion, as in the actual contact kernel.
     // Two units of padding exceed the accumulated float error in this range.
-    constexpr Vec3 span{128.f, 128.f, 224.f};
+    constexpr Vec3 near{128.f, 128.f, 224.f}, far{256.f, 256.f, 224.f};
     constexpr float limit = 1048576.f;
     const Vec3 reach{std::abs(delta.x) + extent.x, std::abs(delta.y) + extent.y,
                      std::abs(delta.z) + extent.z};
+    const bool wide = !(reach.x <= near.x - 2 && reach.y <= near.y - 2);
+    // A wide window pays only with room to move on. Longer casts go without.
+    const float most = wide ? wide_window_slow ? 0.f : 224.f : near.x - 2;
     if (!(std::abs(start.x) <= limit && std::abs(start.y) <= limit && std::abs(start.z) <= limit &&
           extent.x >= 0.f && extent.y >= 0.f && extent.z >= 0.f &&
-          reach.x <= span.x - 2 && reach.y <= span.y - 2 && reach.z <= span.z - 2)) return nullptr;
-    for (const auto& win : windows_) {
+          reach.x <= most && reach.y <= most && reach.z <= near.z - 2)) return nullptr;
+    const Vec3 span = wide ? far : near;
+    auto& windows = wide ? wide_windows_ : windows_;
+    auto& next = wide ? next_wide_window_ : next_window_;
+    for (const auto& win : windows) {
         if (std::abs(start.x - win.center.x) + reach.x <= span.x - 2 &&
             std::abs(start.y - win.center.y) + reach.y <= span.y - 2 &&
             std::abs(start.z - win.center.z) + reach.z <= span.z - 2)
             return win.complete ? &win : nullptr;
     }
-    constexpr size_t capacity = 24;
-    if (windows_.empty()) windows_.reserve(capacity);
-    if (windows_.size() < capacity) windows_.emplace_back();
-    auto& win = windows_[next_window_];
-    next_window_ = (next_window_ + 1) % capacity;
+    const size_t capacity = wide ? 8 : 24;
+    if (windows.empty()) windows.reserve(capacity);
+    if (windows.size() < capacity) windows.emplace_back();
+    auto& win = windows[next];
+    next = (next + 1) % capacity;
     win.center = start;
     win.complete = false;
     win.used = 0;

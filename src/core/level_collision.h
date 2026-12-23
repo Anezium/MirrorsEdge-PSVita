@@ -146,7 +146,7 @@ private:
     // across a large number of streamed levels. Cache no collision result.
     struct TraceWindow {
         struct Range { uint32_t level, base, first, count; };
-        Vec3 center{};
+        Vec3 center{}, span{};
         std::array<Range, 32> ranges;
         std::array<uint32_t, 192> indices;
         mutable alc3::WindowClip clip;
@@ -154,9 +154,11 @@ private:
         bool complete = false;
     };
     const TraceWindow* nearby(const Vec3& start, const Vec3& delta, const Vec3& extent) const;
-    mutable std::vector<TraceWindow> windows_;
+    // Longer casts, such as a runner's hands, have a few wider windows of their
+    // own. They must not push out the ones that floor checks and steps use.
+    mutable std::vector<TraceWindow> windows_, wide_windows_;
     mutable std::unique_ptr<alc3::ProjectionCache> projections_;
-    mutable size_t next_window_ = 0;
+    mutable size_t next_window_ = 0, next_wide_window_ = 0;
     mutable bool visiting_window_ = false;
     struct RayHint {
         uintptr_t key = 0;
