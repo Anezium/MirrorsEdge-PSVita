@@ -4134,6 +4134,39 @@ TEST(me_flight_lift_button_works_after_a_death_and_leads_to_the_plaza) {
     });
 }
 
+// A policeman follows the player into the lift and ends the game there, just
+// after the lift has given its checkpoint. The ride starts again from it.
+TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        lift.corridor();
+        lift.enter();
+        lift.ticks(3, MeCross);
+        for (int i = 0; i < 300 && story.active_checkpoint() != "Elev_R1-St1"; ++i) lift.ticks(1);
+        CHECK(story.active_checkpoint() == "Elev_R1-St1");
+        lift.ticks(26);
+        auto* victim = lift.pawn();
+        CHECK(lift.w.event(victim, "Suicide"));
+        float lowest = 1e9f, highest = 0;
+        for (int i = 0; i < 700; ++i) {
+            lift.ticks(1);
+            if (!lift.pawn() || lift.pawn() == victim) continue;
+            const float z = lift.w.get_vec(lift.pawn(), "Location").z;
+            if (i % 50 == 0) std::printf("    %d: %.1f move %d %s\n", i, double(z), lift.move(), story.active_checkpoint().c_str());
+            lowest = std::min(lowest, z);
+            highest = std::max(highest, z);
+        }
+        CHECK(lowest > 3300.f);
+        CHECK(highest > 4200.f);
+        // The doors of the cabin opened on the way up. They stay open, and he walks out.
+        std::printf("    cabin door at %.1f\n", double(lift.door()));
+        CHECK_NEAR(lift.door(), 8372.f, .5f);
+        lift.put(lift.w.get_vec(lift.pawn(), "Location"), -16384);
+        lift.ticks(60, 0, true);
+        CHECK(lift.w.get_vec(lift.pawn(), "Location").y < 48300.f);
+    });
+}
+
 namespace {
 
 Object* office_actor(World& w) {

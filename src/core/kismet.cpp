@@ -1316,8 +1316,9 @@ std::vector<Kismet::ActiveOp>& Kismet::active_list(Object* seq) {
 }
 
 namespace {
-// Matinee carries hard attachments itself. A standing, blocking pawn instead
-// inherits the displacement of its locked floor, including the forced first sample.
+// Matinee carries what stands on a mover, and hard attachments, itself. A
+// blocking pawn that is locked to a floor without walking on it inherits the
+// displacement of that floor here, including the forced first sample.
 struct LockedFloor {
     World& w;
     Object* pawn = nullptr;
@@ -1327,6 +1328,7 @@ struct LockedFloor {
         if (w.linker().profile() != GameProfile::MirrorsEdge || !w.local_player()) return;
         pawn = w.get_object(w.local_player()->controller(), "Pawn");
         if (!pawn || !w.get_bool(pawn, "bLockBase") || !w.get_bool(pawn, "bBlockActors")) return;
+        if (w.get_byte(pawn, "Physics") == PHYS_Walking && !w.get_bool(pawn, "bHardAttach")) return;
         base = w.get_object(pawn, "Base");
         if (base) start = w.get_vec(base, "Location");
     }

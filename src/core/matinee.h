@@ -174,6 +174,9 @@ private:
         bool saved = false;
         Vec3 saved_loc{};
         Rot3 saved_rot{};
+        Object* saved_base = nullptr;  // compared with the base of the actor, never read alone
+        Vec3 saved_base_loc{};
+        Rot3 saved_base_rot{};
         Vec3 move_reference_pos{};
         Rot3 move_reference_rot{};
         uint8_t saved_physics = 0;
@@ -272,6 +275,9 @@ private:
     void set_actor_rot(Object* actor, const Rot3& r);
     Vec3 adjust_rail_move(Object* actor, Vec3 base, Rot3 rotation, float dt);
     void move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotation);
+    Object* rigid_base(Object* actor);
+    void save_relative_pose(Object* actor);
+    void follow_base(const TrackInst& ti, Vec3& location, Rot3& rotation);
     void set_move_pose(Object* target, const Vec3* loc, const Rot3* rot);
 
     void note(const std::string& key, const std::string& text);

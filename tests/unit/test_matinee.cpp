@@ -660,6 +660,58 @@ TEST(matinee_me_carries_walking_pawns_with_a_rotating_and_descending_base) {
     CHECK(near(w.get_vec(loose, "Location").z, 92.f));
 }
 
+// The door of a cabin opens while the cabin goes up and turns. Its track starts from
+// a place on the cabin (0x00e51ad0, 0x00e3ca00) and it keeps the place it reaches (0x00f04761).
+TEST(matinee_me_door_opens_on_a_moving_cabin_and_stays_open) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    Fixture f;
+    std::string err;
+    for (auto name : {"Core", "Engine"}) {
+        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+        if (!package) throw std::runtime_error(err);
+        f.lk.add_package(std::move(package));
+    }
+    if (!f.load({})) { CHECK(false); return; }
+    RetailMovement retail;
+    auto b = f.builder();
+    auto& w = *f.world;
+    auto* cabin = b.make("Engine.InterpActor", nullptr, "Cabin");
+    auto* door = b.make("Engine.InterpActor", nullptr, "Door");
+    CHECK(cabin && door);
+    if (!cabin || !door) return;
+    w.adopt_streamed_level(nullptr, {cabin, door});
+    w.set_vec(cabin, "Location", {50, 0, 0});
+    w.set_vec(door, "Location", {60, 0, 5});
+    w.set_vec(door, "RelativeLocation", {10, 0, 5});
+    w.set_bool(door, "bHardAttach", true);
+    w.set_bool(door, "bBlockActors", false);
+    w.set_object(door, "Base", cabin);
+    Builder::add_object(cabin, "Attached", door);
+    auto ride = make_rig(f, "Actor"), open = make_rig(f, "Actor");
+    bind_actor(f, ride, cabin);
+    bind_actor(f, open, door);
+    Builder::vector_curve(ride.track, "PosTrack", {{0.f, {50, 0, 0}}, {1.f, {50, 0, 100}}});
+    Builder::vector_curve(ride.track, "EulerTrack", {{0.f, {0, 0, 0}}, {1.f, {0, 0, 90}}});
+    Builder::set_byte(open.track, "MoveFrame", 1);  // IMF_RelativeToInitial
+    Builder::vector_curve(open.track, "PosTrack", {{0.f, {0, 0, 0}}, {1.f, {0, 20, 0}}});
+    CHECK(f.kismet->adopt_sequence(ride.seq, &err) && f.kismet->adopt_sequence(open.seq, &err));
+    CHECK(f.kismet->activate_input(open.interp, 0));
+    f.kismet->tick(.25f);
+    CHECK(near(w.get_vec(door, "Location").y, 5.f));
+    CHECK(near(w.get_vec(door, "RelativeLocation").y, 5.f));
+    CHECK(f.kismet->activate_input(ride.interp, 0));
+    f.kismet->tick(.75f);
+    f.kismet->tick(.25f);
+    f.kismet->tick(.25f);
+    // Open, and a quarter turn with the cabin: (10, 20, 5) on it is (-20, 10, 5) in the world.
+    const auto at = w.get_vec(door, "Location"), from = w.get_vec(cabin, "Location");
+    CHECK(near(from.z, 100.f) && w.get_rot(cabin, "Rotation").yaw == 16384);
+    CHECK(near(at.x - from.x, -20.f, .01f) && near(at.y - from.y, 10.f, .01f) && near(at.z - from.z, 5.f, .01f));
+    const auto place = w.get_vec(door, "RelativeLocation");
+    CHECK(near(place.x, 10.f, .01f) && near(place.y, 20.f, .01f) && near(place.z, 5.f, .01f));
+}
+
 TEST(matinee_completed_dispatches_set_physics_before_pawn_tick) {
     if (skip_if_no_data()) return;
     Fixture f;
