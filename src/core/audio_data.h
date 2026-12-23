@@ -54,6 +54,9 @@ struct AudioAsset {
     uint32_t resident() const { return head ? head : bytes; }
 
     std::string key() const { return package + "|" + object; }
+    // VAP1 only: the same for every key of one payload. Each package that
+    // embeds a sound has a key of its own for it.
+    uint64_t payload() const { return uint64_t(offset) << 32 | bytes; }
 };
 
 class Linker;

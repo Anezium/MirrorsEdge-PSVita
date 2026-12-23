@@ -125,13 +125,23 @@ struct AudioFeed::Impl {
         std::shared_ptr<AudioWave> wave;
         uint32_t bytes = 0;
     };
+    struct Given {
+        std::weak_ptr<AudioWave> wave;
+        uint32_t keys = 0;
+        bool whole = false;  // its rest was asked for
+    };
+    struct Row {
+        std::string_view key;
+        uint64_t payload = 0;
+    };
     std::shared_ptr<AudioBank> bank;
     AudioWorkerSync sync{true};
     std::deque<Request> requests, rests;              // sync
     std::vector<std::weak_ptr<AudioStream>> streams;  // sync
-    std::unordered_map<std::string_view, Warm> cache; // sync. Keys of the bank
-    std::unordered_set<std::string> given;            // sync
+    std::unordered_map<uint64_t, Warm> cache;         // sync. By payload
+    std::unordered_map<uint64_t, Given> given;        // sync. By payload
     std::string label;                                // sync. The next list
+    bool again = false;                               // sync. The game let go a wave of the list
     size_t ring_bytes = 0;                            // sync
     bool closing = false, paused = false;             // sync
     std::atomic<size_t> held{0}, warm_bytes{0};
@@ -139,7 +149,7 @@ struct AudioFeed::Impl {
     std::atomic<bool> warming{false};
 
     // Reader only. The waves of the list before go first, then the end of this one.
-    std::vector<std::string_view> list, before;
+    std::vector<Row> list, before;
     size_t at = 0, keep = 0;
 
     // A voice without data first, then the new waves, then the rest of the
@@ -160,13 +170,13 @@ struct AudioFeed::Impl {
     // Under the lock. False when only the waves before `least` are left.
     bool make_room(size_t bytes, size_t least) {
         while (held + warm_bytes + ring_bytes + bytes > kMaxBytes) {
-            std::string_view key;
+            uint64_t payload = 0;
             if (!before.empty()) {
-                key = before.back();
+                payload = before.back().payload;
                 before.pop_back();
-            } else if (keep > least) key = list[--keep];
+            } else if (keep > least) payload = list[--keep].payload;
             else return false;
-            auto it = cache.find(key);
+            auto it = cache.find(payload);
             if (it == cache.end()) continue;
             warm_bytes -= it->second.bytes;
             cache.erase(it);
@@ -178,21 +188,26 @@ struct AudioFeed::Impl {
         std::vector<std::string_view> keys;
         bank->cue(name, keys);
         // Music and films first: only their first chunk is read, and the cook
-        // put them late for their full size.
-        std::stable_partition(keys.begin(), keys.end(), [&](const auto& key) {
+        // put them late for their full size. Then the sounds of one or two
+        // chunks: a shot, a step or a hit has to be there at once. The
+        // ambience gives way: nobody hears a machine start late.
+        std::vector<Row> ranks[4];
+        std::unordered_set<uint64_t> named;
+        for (const auto& key : keys) {
             AudioAsset asset;
-            bank->find(key, &asset);
+            if (!bank->find(key, &asset) || !named.insert(asset.payload()).second) continue;
             asset.head = AudioStream::head_bytes(asset);
-            return AudioStream::streams(asset);
-        });
-        std::unordered_set<std::string_view> named(keys.begin(), keys.end());
-        std::vector<std::string_view> left;
+            const int rank = AudioStream::streams(asset) ? 0 : asset.category == "ambience" ? 3 : asset.head ? 2 : 1;
+            ranks[rank].push_back({key, asset.payload()});
+        }
+        std::vector<Row> left;
         for (auto* old : {&before, &list})  // the oldest leave first
             for (size_t i = old == &list ? keep : old->size(); i-- > 0;)
-                if (!named.count((*old)[i])) left.push_back((*old)[i]);
+                if (!named.count((*old)[i].payload)) left.push_back((*old)[i]);
         std::reverse(left.begin(), left.end());
         before = std::move(left);
-        list = std::move(keys);
+        list = std::move(ranks[0]);
+        for (int rank = 1; rank < 4; ++rank) list.insert(list.end(), ranks[rank].begin(), ranks[rank].end());
         at = 0;
         keep = list.size();  // any of them can already be there
     }
@@ -206,23 +221,24 @@ struct AudioFeed::Impl {
             sync.lock();
             return true;
         }
+        if (std::exchange(again, false)) at = 0;
         for (unsigned seen = 0; at < list.size(); ++seen) {
             if (seen == 16) {  // let the game in, and look at what it asked for
                 sync.unlock();
                 sync.lock();
                 return true;
             }
-            const auto key = list[at];
-            if (cache.count(key) || given.count(std::string(key))) { ++at; continue; }
+            const Row row = list[at];
+            if (cache.count(row.payload) || given.count(row.payload)) { ++at; continue; }
             Request request;
-            bank->find(key, &request.asset);
+            bank->find(row.key, &request.asset);
             request.asset.head = AudioStream::head_bytes(request.asset);
             const uint32_t bytes = request.asset.resident();
             // A large wave that does not fit leaves room for shorter ones.
             if (!make_room(bytes, at)) { ++at; continue; }
             keep = std::max(keep, ++at);
             request.wave = std::make_shared<AudioWave>();
-            cache[key] = {request.wave, bytes};
+            cache[row.payload] = {request.wave, bytes};
             warm_bytes += bytes;
             sync.unlock();
             read_first(request);
@@ -347,11 +363,16 @@ std::shared_ptr<AudioFeed> AudioFeed::start(std::shared_ptr<AudioBank> bank) {
 }
 
 std::shared_ptr<AudioWave> AudioFeed::take(const AudioAsset& asset, bool& warm, std::vector<uint8_t>* have) {
-    const auto key = asset.key();
     std::shared_ptr<AudioWave> wave;
-    if (have) wave = std::make_shared<AudioWave>(std::move(*have));
     impl_->sync.lock();
-    if (auto it = impl_->cache.find(key); it != impl_->cache.end()) {
+    auto& given = impl_->given[asset.payload()];
+    ++given.keys;
+    if ((wave = given.wave.lock())) {
+        if (wave->state.load(std::memory_order_acquire) == AudioWave::State::Failed) wave = nullptr;
+    }
+    if (!wave) given.whole = false;
+    if (!wave && have) wave = std::make_shared<AudioWave>(std::move(*have));
+    if (auto it = impl_->cache.find(asset.payload()); it != impl_->cache.end()) {
         auto& found = it->second.wave;
         if (!wave && found->state.load(std::memory_order_acquire) != AudioWave::State::Failed) wave = std::move(found);
         impl_->warm_bytes -= it->second.bytes;
@@ -362,19 +383,25 @@ std::shared_ptr<AudioWave> AudioFeed::take(const AudioAsset& asset, bool& warm, 
         wave = std::make_shared<AudioWave>();
         impl_->requests.push_back({asset, wave});
     }
-    if (asset.head && !AudioStream::streams(asset)) {
+    given.wave = wave;
+    if (asset.head && !AudioStream::streams(asset) && !given.whole) {
+        given.whole = true;
         impl_->rests.push_back({asset, wave});
         impl_->rests.back().asset.head = 0;
     }
-    impl_->given.insert(key);
     impl_->sync.signal();
     impl_->sync.unlock();
     return wave;
 }
 
-void AudioFeed::forget(const std::string& key) {
+void AudioFeed::forget(const AudioAsset& asset) {
     impl_->sync.lock();
-    impl_->given.erase(key);
+    auto it = impl_->given.find(asset.payload());
+    if (it != impl_->given.end() && !--it->second.keys) {
+        impl_->given.erase(it);
+        impl_->again = impl_->warming = true;
+        impl_->sync.signal();
+    }
     impl_->sync.unlock();
 }
 

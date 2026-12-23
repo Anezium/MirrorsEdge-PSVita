@@ -224,8 +224,10 @@ TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
     std::vector<AudioAsset> rows;
     const uint32_t blocks = 126, bytes = blocks * 260 * 2;  // two chunks: whole
     for (int i = 0; i < 400; ++i)
-        rows.push_back({"Test", std::to_string(i), "ima", {}, "sfx", 24000, 2, blocks * 512, bytes});
-    rows.push_back({"Test", "400", "ima", {}, "music", 24000, 1, 700 * 512, 700 * 260});
+        rows.push_back({"Test", std::to_string(i), "ima", {}, "sfx", 24000, 2, blocks * 512, bytes, 0, 0, 1.f, 1.f,
+                        uint32_t(i) * 4});  // the payloads overlap, only their place counts
+    rows.push_back({"Test", "400", "ima", {}, "music", 24000, 1, 700 * 512, 700 * 260, 0, 0, 1.f, 1.f, 2});
+    rows.push_back({"Test", "401", "ima", {}, "ambience", 24000, 2, blocks * 512, bytes, 0, 0, 1.f, 1.f, 1604});
     AudioCueInfo first, second, long_last;
     first.package = second.package = long_last.package = "@warm";
     long_last.path = "2";
@@ -233,9 +235,10 @@ TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
     second.path = "1";
     for (int i = 0; i < 300; ++i) first.waves.push_back(i);
     long_last.waves = first.waves;
+    long_last.waves.insert(long_last.waves.begin(), 401);
     long_last.waves.push_back(400);
     for (int i = 0; i < 150; ++i) second.waves.push_back(250 + (i * 7) % 150);
-    CHECK(audio_write_bank(dir.path + "/audio.vap", rows, {first, second, long_last}, std::vector<uint8_t>(700 * 260)));
+    CHECK(audio_write_bank(dir.path + "/audio.vap", rows, {first, second, long_last}, std::vector<uint8_t>(701 * 260)));
     std::string error;
     auto bank = AudioBank::open(dir.path + "/audio.vap", error);
     CHECK(bank);
@@ -267,13 +270,93 @@ TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
     CHECK(ready(second.waves[0]) && ready(second.waves[100]) && !ready(second.waves[149]) && !ready(150));
     // A wave that the game let go is read ahead again.
     feed->set_held(0);
-    feed->forget("Test|0");
+    AudioAsset gone;
+    CHECK(bank->find("Test|0", &gone));
     feed->warm("@warm.0");
     wait();
+    feed->forget(gone);
+    wait();
     CHECK(ready(0) && ready(1) && ready(151));
-    // Only the first chunk of a long wave, but before the short ones.
+    // Only the first chunk of a long wave, but before the short ones. The
+    // ambience comes last, wherever the list has it.
     feed->warm("@warm.2");
     wait();
-    CHECK(ready(400) && !ready(299));
+    CHECK(ready(400) && ready(2) && !ready(299) && !ready(401));
     CHECK_EQ(feed->failures(), 0u);
+}
+
+// Several packages embed the same sound. The bank stores its payload once and
+// memory holds it once. The name says nothing: equal names with other bytes
+// stay two sounds.
+TEST(audio_stream_holds_a_payload_once_whatever_its_names) {
+    amrtest::TempDir dir("audio-payload-XXXXXX");
+    std::vector<Wave> waves{make_wave("Shot", 9000, 1), make_wave("Shot", 9000, 1), make_wave("Long", 512 * 290, 1)};
+    waves[1].asset.package = "Other";
+    for (auto& b : waves[1].bytes) b ^= 0x11;
+    CHECK_EQ(waves[0].bytes.size(), waves[1].bytes.size());
+    std::vector<AudioAsset> rows;
+    std::vector<uint8_t> data;
+    AudioCueInfo list;
+    list.package = "@warm";
+    list.path = "0";
+    for (auto& w : waves) {
+        w.asset.offset = uint32_t(data.size());
+        data.insert(data.end(), w.bytes.begin(), w.bytes.end());
+        for (const char* package : {"", "Room", "Hall"}) {
+            rows.push_back(w.asset);
+            rows.back().package += package;
+            list.waves.push_back(int(rows.size()) - 1);
+        }
+    }
+    CHECK(audio_write_bank(dir.path + "/audio.vap", rows, {list}, data));
+    std::string error;
+    auto bank = AudioBank::open(dir.path + "/audio.vap", error);
+    CHECK(bank);
+    if (!bank) return;
+    AudioMixer mixer;
+    mixer.set_bank(bank);
+    CHECK(mixer.configure_output(true, {}));
+    CHECK(mixer.start_feed(true));
+    const auto feed = mixer.feed();
+    feed->warm("@warm.0");
+    CHECK(amrtest::wait_for_reads([&] { return !feed->warming(); }));
+    const size_t shot = waves[0].bytes.size(), long_head = 64 * 260, long_whole = waves[2].bytes.size();
+    CHECK_EQ(feed->warm_bytes(), 2 * shot + long_head);
+    std::map<std::string, std::shared_ptr<AudioWave>> got;
+    const auto take = [&](const std::string& key) {
+        AudioAsset asset;
+        CHECK(bank->find(key, &asset));
+        asset.head = AudioStream::head_bytes(asset);
+        bool warm = false;
+        auto wave = feed->take(asset, warm);
+        CHECK(warm);
+        got[key] = wave;
+        mixer.add_asset(asset, wave, asset.head ? asset.head + asset.bytes : asset.bytes);
+    };
+    for (const auto& a : rows) take(a.key());
+    CHECK_EQ(feed->warm_bytes(), 0u);
+    CHECK_EQ(feed->failures(), 0u);
+    CHECK(got["Test|Shot"] == got["TestRoom|Shot"] && got["Test|Shot"] == got["TestHall|Shot"]);
+    CHECK(got["Other|Shot"] == got["OtherRoom|Shot"] && got["Other|Shot"] != got["Test|Shot"]);
+    CHECK(got["Test|Shot"]->bytes == waves[0].bytes && got["Other|Shot"]->bytes == waves[1].bytes);
+    CHECK_EQ(mixer.encoded_bytes(), 2 * shot + long_head + long_whole);
+    CHECK_EQ(mixer.stats().rest_bytes, long_whole);
+    // The rest of the long one is read once for its three keys.
+    const auto& whole = got["Test|Long"];
+    CHECK(amrtest::wait_for_reads([&] { return whole->whole_state.load() != AudioWave::State::Pending; }));
+    CHECK(whole->whole == waves[2].bytes);
+    // It leaves with the last package that has it, and can be read ahead again.
+    const auto leave = [&](const std::string& package) {
+        return mixer.release_assets([&](const AudioAsset& a) { return a.package != package; }, [](const std::string&) {});
+    };
+    got.clear();
+    CHECK_EQ(leave("Test") + leave("TestRoom"), 0u);
+    CHECK_EQ(mixer.encoded_bytes(), 2 * shot + long_head + long_whole);
+    CHECK_EQ(leave("TestHall"), shot + long_head + long_whole);
+    CHECK_EQ(mixer.encoded_bytes(), shot);
+    CHECK_EQ(mixer.stats().rest_bytes, 0u);
+    feed->warm("@warm.0");
+    CHECK(amrtest::wait_for_reads([&] { return !feed->warming(); }));
+    CHECK_EQ(feed->warm_bytes(), shot + long_head);
+    mixer.shutdown_output();
 }

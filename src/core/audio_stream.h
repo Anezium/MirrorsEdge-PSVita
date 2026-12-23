@@ -26,6 +26,10 @@ struct AudioWave {
     std::atomic<State> state{State::Pending};
     std::vector<uint8_t> whole;
     std::atomic<State> whole_state{State::Pending};
+    // Game thread: how many assets of the mixer have this wave, and the bytes
+    // it counts for them together.
+    uint32_t holders = 0;
+    size_t held = 0, rest = 0;
 };
 
 // The chunks of one voice after the first one, read ahead in the order in
@@ -82,13 +86,15 @@ public:
     AudioFeed& operator=(const AudioFeed&) = delete;
 
     // The wave for the game, and what is missing of it on its way. `have` is
-    // its first part when another reader already had it.
+    // its first part when another reader already had it. All the keys of a
+    // payload get the same wave.
     std::shared_ptr<AudioWave> take(const AudioAsset& asset, bool& warm, std::vector<uint8_t>* have = nullptr);
-    void forget(const std::string& key);  // the game let the wave go
+    void forget(const AudioAsset& asset);  // the game let go what it took
     void set_held(size_t bytes);          // what the game holds
 
-    // Reads the waves of this cue ahead, in its order, as far as they fit. The
-    // waves of the list before it stay until their room is needed.
+    // Reads the waves of this cue ahead as far as they fit: the streamed ones,
+    // the short ones, the others, the ambience, each in the order of the cue.
+    // The waves of the list before it stay until their room is needed.
     void warm(const std::string& label);
     size_t warm_bytes() const;
     bool warming() const;

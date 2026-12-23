@@ -300,9 +300,9 @@ private:
         AudioAsset info;
         AudioCaptions::Track track;
         std::shared_ptr<AudioWave> wave;
-        size_t bytes = 0;  // counted in encoded_bytes, also while it is read
-        size_t rest() const { return info.head && bytes > info.head ? bytes - info.head : 0; }
+        size_t bytes = 0;  // of the wave in encoded_bytes, also while it is read
     };
+    size_t let_go(const Asset& asset);  // the bytes that nobody holds any more
     enum class Encoded : uint8_t { Ready, Wait, Failed };
     struct VorbisState;
     struct Voice {

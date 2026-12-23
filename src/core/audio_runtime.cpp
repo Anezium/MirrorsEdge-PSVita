@@ -1055,16 +1055,27 @@ void AudioMixer::add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded
 void AudioMixer::add_asset(const AudioAsset& asset, std::shared_ptr<AudioWave> wave, size_t bytes) {
     const auto key = asset.key();
     auto& entry = assets_[key];
-    if (entry) {
-        stats_.encoded_bytes -= entry->bytes;
-        stats_.rest_bytes -= entry->rest();
-    }
-    stats_.encoded_bytes += bytes;
+    // The assets of one payload share its wave and count it once.
+    if (entry) let_go(*entry);
+    const size_t rest = asset.head && bytes > asset.head ? bytes - asset.head : 0;
+    ++wave->holders;
+    stats_.encoded_bytes += std::max(bytes, wave->held) - wave->held;
+    stats_.rest_bytes += std::max(rest, wave->rest) - wave->rest;
+    wave->held = std::max(bytes, wave->held);
+    wave->rest = std::max(rest, wave->rest);
     asset_storage_.push_back(std::make_unique<const Asset>(Asset{asset, captions_.find(key), std::move(wave), bytes}));
     entry = asset_storage_.back().get();
-    stats_.rest_bytes += entry->rest();
     if (feed_) feed_->set_held(stats_.encoded_bytes);
     stats_.assets_resident = bank_ ? int(bank_->size()) : int(assets_.size());
+}
+
+size_t AudioMixer::let_go(const Asset& asset) {
+    auto& wave = *asset.wave;
+    if (--wave.holders) return 0;
+    const size_t bytes = std::exchange(wave.held, 0);
+    stats_.encoded_bytes -= bytes;
+    stats_.rest_bytes -= std::exchange(wave.rest, 0);
+    return bytes;
 }
 
 bool AudioMixer::has_asset(const std::string& key) const {
@@ -1096,17 +1107,17 @@ size_t AudioMixer::release_assets(const std::function<bool(const AudioAsset&)>& 
             ++next;
             if (held.count(asset.get())) return false;
             const auto key = asset->info.key();
-            bytes += asset->bytes;
-            stats_.rest_bytes -= asset->rest();
-            assets_.erase(key);
-            if (feed_) feed_->forget(key);
+            const auto it = assets_.find(key);
+            if (it == assets_.end() || it->second != asset.get()) return true;  // replaced
+            bytes += let_go(*asset);
+            assets_.erase(it);
+            if (feed_) feed_->forget(asset->info);
             freed(key);
             return true;
         }), asset_storage_.end());
     };
     if (output_) output_->pause(release);
     else release();
-    stats_.encoded_bytes -= bytes;
     if (feed_) feed_->set_held(stats_.encoded_bytes);
     return bytes;
 }
