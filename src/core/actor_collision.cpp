@@ -43,6 +43,7 @@
 namespace amr {
 bool me_skel_slow = std::getenv("ME_SKEL_SLOW") != nullptr;
 bool skel_ray_slow = std::getenv("ME_SKEL_RAY_SLOW") != nullptr;
+const bool box_touch = std::getenv("ME_BOX_TOUCH") != nullptr;  // the touches of before, to compare
 bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
 bool skel_bodies_slow = std::getenv("ME_SKEL_BODIES_SLOW") != nullptr;
 bool skel_ball_slow = std::getenv("ME_SKEL_BALL_SLOW") != nullptr;
@@ -2269,6 +2270,17 @@ bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
            std::fabs(a.location.z - b.location.z) <= a.half_extent.z + b.half_extent.z;
 }
 
+// AActor::IsOverlapping (00B93A80) and UCylinderComponent::PointCheck (00D33260).
+bool bodies_touch(World& w, const ActorShape& a, const ActorShape& b) {
+    constexpr auto round = ActorShape::Kind::Cylinder;
+    if (a.kind != round || b.kind != round || box_touch || w.linker().profile() != GameProfile::MirrorsEdge)
+        return shapes_overlap(a, b);
+    const float x = a.location.x - b.location.x, y = a.location.y - b.location.y;
+    const float z = a.location.z - b.location.z;
+    const float radius = a.half_extent.x + b.half_extent.x, height = a.half_extent.z + b.half_extent.z;
+    return z * z < height * height && x * x + y * y < radius * radius;
+}
+
 void actor_collision_release_world(const World& world) {
     g_body_sets.clear();
     const uint32_t id = world.generation();
@@ -2425,7 +2437,7 @@ private:
             }
             if (!eligible_touch(world_, pawn_, other)) return false;
             const ActorShape shape = actor_shape(world_, other);
-            return shape.valid() && (shapes_overlap(shape_, shape) || touching_.count(other));
+            return shape.valid() && (bodies_touch(world_, shape_, shape) || touching_.count(other));
         };
         size_t candidate = candidate_;
         for (size_t slot = next_; slot < end; ++slot) {
@@ -2512,7 +2524,7 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
         const ActorShape os = actor_shape(w, other);
         if (!os.valid()) continue;
         seen.push_back(other);
-        const bool overlap = shapes_overlap(ps, os);
+        const bool overlap = bodies_touch(w, ps, os);
         if (overlap && !touching.count(other)) {
             touch_begin(w, pawn, other, ps, os);
         } else if (!overlap && touching.count(other)) {
@@ -3358,7 +3370,8 @@ void actor_refresh_destination_touches(World& world, Object* actor) {
             volume_begin(world, pawn, vol, normal);
             scan.after_event();
         } else {
-            if (blocks_source(actor, other, candidate.component)) continue;
+            if (blocks_source(actor, other, candidate.component) ||
+                (shape.valid() && !bodies_touch(world, shape, candidate))) continue;
             accepted.insert(other);
             if (std::find(old.begin(), old.end(), other) == old.end()) {
                 touch_begin(world, actor, other, shape, candidate);

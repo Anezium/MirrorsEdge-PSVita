@@ -623,7 +623,7 @@ void is_overlapping(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
     const uint32_t hit = self != other && w.is_live(self) && w.is_live(other) &&
-                         shapes_overlap(actor_shape(w, self), actor_shape(w, other));
+                         bodies_touch(w, actor_shape(w, self), actor_shape(w, other));
     if (result) std::memcpy(result, &hit, sizeof hit);
 }
 

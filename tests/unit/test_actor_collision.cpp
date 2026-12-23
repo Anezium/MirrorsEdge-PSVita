@@ -556,6 +556,47 @@ TEST(actor_touch_pass_fires_touch_and_untouch) {
     CHECK_EQ(array_count(trigger, "Touching"), 0);
 }
 
+// The corner of the box around the two circles is outside both.
+TEST(actor_touch_of_two_cylinders_is_round_in_mirrors_edge) {
+    for (const bool edge : {false, true}) {
+        Fixture f;
+        CHECK(f.ok);
+        if (!f.ok) return;
+        Object* pawn = f.by_name("ThePawn");
+        Object* trigger = f.by_name("Trigger_0");
+        CHECK(pawn && trigger);
+        if (!pawn || !trigger) return;
+        if (edge) {
+            auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+            summary.version = 536;
+            summary.licensee = 43;
+        }
+        CHECK((f.lk.profile() == GameProfile::MirrorsEdge) == edge);
+        reset_counters();
+        f.component(pawn, 30.f, 78.f);
+        f.component(trigger, 256.f, 40.f);
+        put_bool(pawn, "bCollideActors", true);
+        put_bool(trigger, "bCollideActors", true);
+        put_bool(trigger, "bBlockActors", false);
+        put_vec(trigger, "Location", Vec3{0.f, 0.f, 78.f});
+        const auto at = [&](float x, float y, float z) {
+            put_vec(pawn, "Location", Vec3{x, y, z});
+            tick_actor_collision(*f.world, pawn);
+            return array_count(pawn, "Touching") == 1;
+        };
+        CHECK(at(268.f, 180.f, 78.f) == !edge);  // 323 from the axis, 286 is a touch
+        CHECK_EQ(g_touch, edge ? 0 : 2);
+        CHECK(at(226.f, 162.f, 78.f));           // 278
+        CHECK_EQ(g_touch, 2);
+        CHECK(at(268.f, 180.f, 78.f) == !edge);  // and it ends in the round too
+        CHECK_EQ(g_untouch, edge ? 2 : 0);
+        CHECK(at(285.f, 0.f, 78.f));
+        CHECK(!at(287.f, 0.f, 78.f));
+        CHECK(at(0.f, 0.f, 195.f));
+        CHECK(!at(0.f, 0.f, 197.f));
+    }
+}
+
 TEST(actor_touch_rejects_non_colliding_actor) {
     Fixture f;
     CHECK(f.ok);

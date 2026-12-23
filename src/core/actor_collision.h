@@ -101,6 +101,9 @@ bool actor_component_line_hit(World& world, Object* actor, Object* component,
                               const Vec3& start, const Vec3& end);
 // Axis-aligned overlap of two shapes (the narrow phase of the touch pass).
 bool shapes_overlap(const ActorShape& a, const ActorShape& b);
+// Whether two bodies touch. In Mirror's Edge two upright cylinders touch as
+// circles; every other pair is shapes_overlap.
+bool bodies_touch(World& world, const ActorShape& a, const ActorShape& b);
 const char* actor_shape_kind_name(ActorShape::Kind kind);
 
 // Forget runtime state without gameplay callbacks, unlinking reflected
