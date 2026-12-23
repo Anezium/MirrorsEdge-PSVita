@@ -710,6 +710,7 @@ enum class Kind {
     Slot,
     Synch,
     SkelControl,
+    AimOffset,
     Other,
 };
 
@@ -1202,6 +1203,30 @@ struct AnimTreeRuntime::Impl {
     std::array<ObjectPropCacheEntry, 128> object_prop_cache{};
     std::vector<std::vector<float>> base_weights;
     std::vector<std::vector<float>> per_bone;
+    // One UAnimNodeAimOffset of a policeman. `x` and `y` are its aim, -1 to 1;
+    // the bones are those of its profile with their ancestors, parents first.
+    struct AimNode {
+        enum class Source : uint8_t { Legs, Run, Script, Angles };
+        struct Bone {
+            uint16_t bone;
+            int16_t parent;       // index in `bones`
+            const uint8_t* poses; // AimComponent of the profile, null for an ancestor
+        };
+        int node;
+        Source source;
+        bool pitch, invert;
+        int profile = -1;
+        float x = 0.f, y = 0.f, steepness = 0.f;
+        float across[2] = {}, up[2] = {};  // the range of angles its poses cover, 0 for all
+        float stretch = 0.f;  // how much further its poses can put a bone
+        std::vector<Bone> bones;
+    };
+    std::vector<AimNode> aims;
+    struct {
+        int pose[3][3] = {};  // left to right, down to up
+        int turn = 0, move = 0;
+    } aim_layout;
+    std::vector<BoneXform> aim_bones;
     // Typically one root on AT_Cop. Keep the saved contribution sparse,
     // including on the player trees which have no such node.
     struct IgnoredTransform {
@@ -1523,6 +1548,8 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
 
 void bind_ignored_transforms(AnimTreeRuntime::Impl* im) {
     im->ignored.clear();
+    // The bones of a profile belong to the old skeleton.
+    for (auto& aim : im->aims) aim.profile = -1, aim.bones.clear();
     for (size_t ni = 0; ni < im->kinds.size(); ++ni) {
         if (im->kinds[ni] != Kind::IgnoreTransforms) continue;
         const auto* bones = get_array(im->nodes[ni], "BoneNames");
@@ -1674,6 +1701,14 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             for (Object* clip : ch)
                 if (const int ci = node_index(im, clip); ci >= 0)
                     im->node_props[size_t(ci)].leg_space = prop(clip, "AdjustForLegRotationSpaceHack");
+        if (im->td_bot && class_is(n, "AnimNodeAimOffset")) {
+            using Source = AnimTreeRuntime::Impl::AimNode::Source;
+            im->kinds[ni] = Kind::AimOffset;
+            const auto source = class_is(n, "TdAnimNodeDirBone") ? Source::Legs
+                : class_is(n, "TdAnimNodeLean") ? Source::Run
+                : get_bool(n, "bManualAim") ? Source::Script : Source::Angles;
+            im->aims.push_back({int(ni), source, get_bool(n, "bUsePitch"), get_bool(n, "bInvertXAxis")});
+        }
         im->base_weights[ni] = w;
         if (im->kinds[ni] == Kind::PerBone) {
             im->per_bone[ni] = float_array(n, "Child2PerBoneWeight");
@@ -3236,6 +3271,199 @@ void me_tick_anim_groups(AnimTreeRuntime::Impl* im, float dt) {
     members.swap(im->group_members);
 }
 
+// 00CF6330: the bones of the active profile. SetActiveProfileByName follows the
+// weapon of the policeman.
+void bind_aim(AnimTreeRuntime::Impl* im, AnimTreeRuntime::Impl::AimNode& aim, int profile) {
+    aim.profile = profile;
+    aim.stretch = 0.f;
+    aim.bones.clear();
+    Object* node = im->nodes[size_t(aim.node)];
+    Object* model = get_object(node, "TemplateNode");
+    const auto entry = apt::property(model ? model : node, "Profiles").element(profile);
+    const auto range = [&](const char* name, float (&out)[2]) {
+        const auto pair = entry.field(name);
+        out[0] = pair.field("X").as<float>(PropKind::Float);
+        out[1] = pair.field("Y").as<float>(PropKind::Float);
+    };
+    range("HorizontalRange", aim.across);
+    range("VerticalRange", aim.up);
+    const auto parts = entry.field("AimComponents");
+    const auto& mesh = im->mesh_entry->mesh;
+    std::vector<const uint8_t*> poses(mesh.bones.size());
+    std::vector<uint8_t> wanted(mesh.bones.size());
+    for (int i = 0; i < parts.array().num; ++i) {
+        const auto part = parts.element(i);
+        if (!i) {
+            static const char* const names[3][3] = {{"LD", "LC", "LU"}, {"CD", "CC", "CU"}, {"RD", "RC", "RU"}};
+            for (int x = 0; x < 3; ++x)
+                for (int y = 0; y < 3; ++y) {
+                    const auto pose = part.field(names[x][y]);
+                    if (!pose.data) return;
+                    im->aim_layout.pose[x][y] = int(pose.data - part.data);
+                    im->aim_layout.turn = int(pose.field("Quaternion").data - pose.data);
+                    im->aim_layout.move = int(pose.field("Translation").data - pose.data);
+                }
+        }
+        const auto& by_name = im->mesh_entry->bone_by_name;
+        const auto bone = by_name.find(names().str(part.field("BoneName").as<Name>(PropKind::Name)));
+        if (bone == by_name.end()) continue;
+        float furthest = 0.f;
+        for (const auto& column : im->aim_layout.pose)
+            for (const int pose : column) {
+                Vec3 move{};
+                std::memcpy(&move, part.data + pose + im->aim_layout.move, sizeof move);
+                furthest = std::max(furthest, std::sqrt(move.x * move.x + move.y * move.y + move.z * move.z));
+            }
+        aim.stretch += furthest;
+        poses[size_t(bone->second)] = part.data;
+        wanted[size_t(bone->second)] = 1;
+    }
+    std::vector<int16_t> slot(mesh.bones.size(), -1);
+    for (size_t b = mesh.bones.size(); b-- > 1;)
+        if (wanted[b] && mesh.bones[b].parent >= 0) wanted[size_t(mesh.bones[b].parent)] = 1;
+    for (size_t b = 0; b < mesh.bones.size(); ++b) {
+        if (!wanted[b]) continue;
+        const int parent = mesh.bones[b].parent;
+        slot[b] = int16_t(aim.bones.size());
+        aim.bones.push_back({uint16_t(b), parent >= 0 && size_t(parent) < b ? slot[size_t(parent)] : int16_t(-1), poses[b]});
+    }
+}
+
+// Where a policeman's body points: from his legs to his chest, and up or down.
+void tick_aim(AnimTreeRuntime::Impl* im, int ni, float dt) {
+    using Source = AnimTreeRuntime::Impl::AimNode::Source;
+    auto found = std::find_if(im->aims.begin(), im->aims.end(), [&](const auto& a) { return a.node == ni; });
+    if (found == im->aims.end() || !im->owner) return;
+    auto& aim = *found;
+    // Only the lean remembers its last value. The others are read when they are used.
+    if (!im->node_relevant[size_t(ni)] && aim.source != Source::Run) return;
+    Object* node = im->nodes[size_t(ni)];
+    Object* pawn = im->owner;
+    auto& w = *im->world;
+    const auto quarter = [](int angle) { return float(int16_t(angle)) / 16384.f; };
+    const auto turned = w.get_rot(pawn, "Rotation");
+    Object* ai = w.get_object(pawn, "Controller");
+    const bool aims = ai && apt::is_a(ai, "TdAIController");
+    const auto want = aims ? w.get_rot(ai, "AimingRotation") : ai ? w.get_rot(ai, "Rotation") : Rot3{0, turned.yaw, 0};
+    switch (aim.source) {
+    case Source::Legs: {
+        // 01212E30. Here the pitch of an aiming policeman is not made
+        // relative to his body, which never leans.
+        const auto whole = [&](const char* name) { return apt::property(pawn, name).as<int32_t>(PropKind::Int); };
+        const int low = whole("GoBackLegAngleLimitMin"), high = whole("GoBackLegAngleLimitMax");
+        const int legs = std::min(std::max(int(int16_t(whole("LegRotation") - turned.yaw)), low), high);
+        const float limit = w.get_byte(pawn, "MovementState") == 15 ? .7f : 1.f;
+        aim.x = std::clamp(float(legs) / float(std::max(legs >= 0 ? high : std::abs(low), 1)), -limit, limit);
+        aim.y = aim.pitch ? quarter(want.pitch - (aims ? 0 : turned.pitch)) : 0.f;
+        if (aim.invert) aim.x = -aim.x;
+        break;
+    }
+    case Source::Run: {
+        // 012100B0, he leans into a curve and against a slope.
+        const float to = w.get_float(pawn, "CurveSteepness");
+        aim.steepness += (to - aim.steepness) * std::clamp(dt * 7.f, 0.f, 1.f);
+        aim.x = -aim.steepness;
+        aim.y = -.04f * w.get_float(pawn, "InterpolatedSlope");
+        break;
+    }
+    case Source::Script: {
+        const auto at = apt::property(node, "Aim");
+        aim.x = at.field("X").as<float>(PropKind::Float);
+        aim.y = at.field("Y").as<float>(PropKind::Float);
+        break;
+    }
+    case Source::Angles:  // 01211E50
+        aim.x = quarter(want.yaw - turned.yaw);
+        aim.y = quarter(want.pitch - turned.pitch);
+        break;
+    }
+    const int profile = apt::property(node, "CurrentProfileIndex").as<int32_t>(PropKind::Int);
+    if (profile != aim.profile) bind_aim(im, aim, profile);
+}
+
+float aim_stretch(const AnimTreeRuntime::Impl* im, int ni) {
+    for (const auto& aim : im->aims)
+        if (aim.node == ni) return aim.stretch;
+    return 0.f;
+}
+
+struct PoseReach { float distance; bool discard_root; };
+void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float weight, PoseAcc* acc, int depth,
+               PoseReach* reach);
+
+// UAnimNodeAimOffset::GetBoneAtoms 00CFA8B0. Its profile holds nine poses, as
+// changes of each bone in the space of the component. The four around the aim
+// are mixed over the pose of the child.
+void eval_aim(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, int child, float weight, PoseAcc* acc, int depth) {
+    const auto found = std::find_if(im->aims.begin(), im->aims.end(), [&](const auto& a) { return a.node == ni; });
+    float at[2] = {found->x, found->y};
+    const float* const ranges[2] = {found->across, found->up};
+    for (int i = 0; i < 2; ++i) {
+        const float range = ranges[i][at[i] > 0.f];
+        if (range != 0.f) at[i] /= std::fabs(range);
+        at[i] = std::clamp(at[i], -1.f, 1.f);
+    }
+    if (found->bones.empty() || (std::fabs(at[0]) < 1e-4f && std::fabs(at[1]) < 1e-4f)) {
+        eval_pose(im, scratch, child, weight, acc, depth, nullptr);
+        return;
+    }
+    const auto& layout = im->aim_layout;
+    const int column = at[0] >= 0.f, row = at[1] >= 0.f;
+    const float across = at[0] >= 0.f ? at[0] : at[0] + 1.f, up = at[1] >= 0.f ? at[1] : at[1] + 1.f;
+    const auto mix = [](const BoneXform& a, const BoneXform& b, float t) {
+        const float s = 1.f - t;
+        const float k = a.rot.x*b.rot.x + a.rot.y*b.rot.y + a.rot.z*b.rot.z + a.rot.w*b.rot.w < 0.f ? -s : s;
+        BoneXform m;
+        m.rot = {a.rot.x*k + b.rot.x*t, a.rot.y*k + b.rot.y*t, a.rot.z*k + b.rot.z*t, a.rot.w*k + b.rot.w*t};
+        m.pos = {a.pos.x*s + b.pos.x*t, a.pos.y*s + b.pos.y*t, a.pos.z*s + b.pos.z*t};
+        return m;
+    };
+    auto& pose = scratch.acquire(im->mesh_entry->mesh.bones.size());
+    eval_pose(im, scratch, child, 1.f, &pose, depth, nullptr);
+    auto& comp = im->aim_bones;
+    comp.resize(found->bones.size());
+    for (size_t i = 0; i < found->bones.size(); ++i) {
+        const auto& entry = found->bones[i];
+        const auto local = pose.bone(entry.bone, im->reference(entry.bone));
+        const auto* parent = entry.parent >= 0 ? &comp[size_t(entry.parent)] : nullptr;
+        comp[i] = parent ? xform_mul(*parent, local) : local;
+        if (!entry.poses) continue;
+        const auto corner = [&](int x, int y) {
+            const uint8_t* from = entry.poses + layout.pose[x][y];
+            BoneXform one;
+            std::memcpy(&one.rot, from + layout.turn, sizeof one.rot);
+            std::memcpy(&one.pos, from + layout.move, sizeof one.pos);
+            return one;
+        };
+        const auto change = mix(mix(corner(column, row), corner(column + 1, row), across),
+                                mix(corner(column, row + 1), corner(column + 1, row + 1), across), up);
+        if (change.rot.w * change.rot.w < 1.f)
+            comp[i].rot = quat_normalize(quat_mul(quat_normalize(change.rot), comp[i].rot));
+        comp[i].pos = {comp[i].pos.x + change.pos.x, comp[i].pos.y + change.pos.y, comp[i].pos.z + change.pos.z};
+        BoneXform to = comp[i];
+        if (parent) {
+            const Quat back{-parent->rot.x, -parent->rot.y, -parent->rot.z, parent->rot.w};
+            to.rot = quat_mul(back, comp[i].rot);
+            to.pos = quat_rotate(back, {comp[i].pos.x - parent->pos.x, comp[i].pos.y - parent->pos.y,
+                                        comp[i].pos.z - parent->pos.z});
+        }
+        pose.pos[entry.bone] = to.pos;
+        pose.rot[entry.bone] = to.rot;
+        pose.weight[entry.bone] = 1.f;
+    }
+    for (size_t b = 0; b < pose.weight.size(); ++b) {
+        const auto bone = pose.bone(b, im->reference(b));
+        acc->add_bone(b, bone.pos, bone.rot, weight);
+    }
+    for (const auto& leaf : pose.leaves) acc->leaf(leaf.first) += leaf.second * weight;
+    if (pose.root_weight > 0.f) {
+        acc->root_delta.x += pose.root_delta.x * weight;
+        acc->root_delta.y += pose.root_delta.y * weight;
+        acc->root_delta.z += pose.root_delta.z * weight;
+        acc->root_weight += pose.root_weight * weight;
+    }
+}
+
 // UAnimNodeSynch::TickAnim (PC 0x00cf2480) + UpdateMasterNodeForGroup (0x00cefa60)
 // + GetRelativePosition (0x00ceed00).
 void me_tick_synch_node(AnimTreeRuntime::Impl* im, size_t ni, float dt, float w) {
@@ -3482,6 +3710,10 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
                     if (ci >= 0) im->weight_acc[size_t(ci)] += w;
             }
             break;
+        case Kind::AimOffset:
+            tick_aim(im, ni, dt);
+            if (im->node_relevant[i] && !ch.empty() && ch[0] >= 0) im->weight_acc[size_t(ch[0])] += w;
+            break;
         case Kind::Synch:
             me_tick_synch_node(im, i, dt, w);
             break;
@@ -3561,8 +3793,6 @@ float clip_stretch(SeqBinding& binding, const SkelMesh& mesh, bool discard_root)
     }
     return binding.stretch + (discard_root ? 0.f : binding.root_reach);
 }
-
-struct PoseReach { float distance; bool discard_root; };
 
 // A reach query follows the same active edges and resolves the same
 // sequence bindings. It needs neither interpolated rotations nor poses.
@@ -3818,6 +4048,13 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         }
         break;
     }
+    case Kind::AimOffset:
+        if (ch[0] >= 0 && !reach) {
+            eval_aim(im, scratch, ni, ch[0], weight, acc, depth + 1);
+            break;
+        }
+        if (reach) reach->distance += aim_stretch(im, ni);
+        [[fallthrough]];
     case Kind::ScaleRate:
     case Kind::Synch:
     case Kind::Other:
