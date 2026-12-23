@@ -25,6 +25,7 @@ inline constexpr const char* kArmedTemplates[] = {
 // SP00's sparring partner uses the same TdBotPawn and AI setup as story bots.
 void register_bot_natives(Vm& vm);
 void tick_bot_turn(World& w, Object* pawn, Object* move, float dt);
+void tick_bot_legs(World& w, Object* pawn);
 void tick_bot_focus(World& w, Object* bot);
 Levels parse_levels(std::istream& stream);
 Levels read_levels(const std::string& file);

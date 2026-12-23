@@ -2529,6 +2529,7 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
     }
     if (!w.is_live(pawn)) return;
     update_leg_rotation(w, pawn, dt);
+    if (apt::is_a(pawn, "TdBotPawn")) sp01::tick_bot_legs(w, pawn);
     if (w.prop_of(pawn, "ASPollSlots")) sample_speed(w, pawn, dt);
     if (!apt::is_a(pawn, "TdPlayerPawn")) return;
     // 012C3E60 polls reverb only after sound groups have been initialized.

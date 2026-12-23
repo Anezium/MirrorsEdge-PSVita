@@ -3930,6 +3930,68 @@ TEST(me_flight_policemen_clips_restart_when_they_come_back) {
     check_no_script_gap(w);
 }
 
+// While a clip turns the legs of a policeman away from his body, his hips stand
+// where the legs are (01233B30, 00D053D0). Without it they jump at both ends of
+// the clip that starts or stops a run.
+TEST(me_flight_plaza_policemen_hips_follow_their_legs) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    Object* op = nullptr;
+    for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+             w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+        if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
+    if (!op) throw std::runtime_error("first squad");
+    CHECK(w.kismet()->activate_input(op, 0));
+    int turned = 0, wrong = 0, left_on = 0;
+    float widest = 0;
+    for (int tick = 0; tick < 220; ++tick) {
+        game.ticks(1);
+        for (auto* bot : game.policemen()) {
+            auto* tree = animtree_runtime(w, w.get_object(bot, "Mesh"));
+            if (!tree) continue;
+            const bool on = w.get_bool(bot, "bUseLegRotationHack2");
+            const auto yaw = w.get_rot(bot, "Rotation").yaw;
+            const int leg = int16_t(apt::property(bot, "LegRotation").as<int32_t>(PropKind::Int) - yaw);
+            if (!w.get_bool(bot, "bUseLegRotation")) CHECK_EQ(leg, 0);
+            auto slot = apt::property(w.get_object(bot, "CustomFullBodyNode3p"), "Children");
+            for (int i = 1; i < slot.array().num; ++i) {
+                auto* clip = slot.element(i).field("Anim").object();
+                if (!clip || i != apt::property(w.get_object(bot, "CustomFullBodyNode3p"), "CustomChildIndex").as<int32_t>(PropKind::Int)) continue;
+                if (!on) {
+                    left_on += w.get_bool(clip, "bUseLegRotationHack2");
+                    continue;
+                }
+                ++turned;
+                const auto m = apt::property(clip, "AdjustForLegRotationSpaceHack").as<Mat4>(PropKind::Struct);
+                const float angle = float(leg) * (3.14159265f / 32768.f);
+                wrong += !w.get_bool(clip, "bUseLegRotationHack2") || std::fabs(m.m[2] - std::sin(angle)) > .001f ||
+                         std::fabs(m.m[0] - std::cos(angle)) > .001f;
+                widest = std::max(widest, std::fabs(angle));
+            }
+            Vec3 hips{};
+            if (tree->bone_transform(names().make("Hips"), 0, &hips, nullptr) && game.policemen().front() == bot) {
+                const auto at = w.get_vec(bot, "Location");
+                std::printf("    %d m%d leg %d hips %.2f %.2f %.2f\n", tick, int(w.get_byte(bot, "MovementState")), leg,
+                            double(hips.x - at.x), double(hips.y - at.y), double(hips.z - at.z));
+            }
+        }
+    }
+    std::printf("    %d ticks with turned legs, up to %.2f rad, %d wrong, %d left on\n", turned, double(widest), wrong, left_on);
+    CHECK(turned > 60);
+    CHECK(widest > .1f);
+    CHECK_EQ(wrong, 0);
+    CHECK_EQ(left_on, 0);
+    check_no_script_gap(w);
+}
+
 // What a level collides with does not depend on the zone it is cooked for.
 TEST(me_flight_collision_is_the_same_in_every_zone) {
     const char* stage = std::getenv("ME_FLIGHT_STAGE");
