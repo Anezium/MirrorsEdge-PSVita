@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "core/actor_collision.h"
 #include "core/linker.h"
 #include "core/me_path_fields.h"
 #include "core/script.h"
@@ -86,14 +87,21 @@ struct StoreForms {
     template <class F>
     void heard(const char* form, const amr::Property* p, size_t stored, F&& store) {
         // LifeSpan and bTickIsDisabled wake their actor, bStatic has the list read again.
-        const bool wakes = stored && amr::names().str(p->name) != "bStatic";
+        // The three others are counted for the touch check.
+        const std::string name = amr::names().str(p->name);
+        const bool collides = name == "bCollideActors" || name == "bWorldGeometry" || name == "CollisionComponent";
+        const bool wakes = stored && !collides && name != "bStatic";
+        const uint64_t collision = amr::actor_collision_stores();
         const uint32_t before = actor->lifetime;
         actor->lifetime |= amr::kAsleep;
         const size_t count = world.watched_stores();
         store();
-        const bool ok = world.watched_stores() - count == stored && !(actor->lifetime & amr::kAsleep) == wakes;
-        if (!ok) std::printf("    %s into %s: %zu reports, %s\n", form, amr::names().str(p->name).c_str(),
-                             world.watched_stores() - count, actor->lifetime & amr::kAsleep ? "asleep" : "awake");
+        const uint64_t heard = amr::actor_collision_stores() - collision;
+        const bool ok = world.watched_stores() - count == stored && !(actor->lifetime & amr::kAsleep) == wakes &&
+                        (stored ? heard == (collides ? stored : 0) : heard <= 1);
+        if (!ok) std::printf("    %s into %s: %zu reports, %d for the touch check, %s\n", form, name.c_str(),
+                             world.watched_stores() - count, int(heard),
+                             actor->lifetime & amr::kAsleep ? "asleep" : "awake");
         CHECK(ok);
         actor->lifetime = before;
     }
@@ -110,6 +118,18 @@ struct StoreForms {
         // A native stores by name. The first access of a literal finds the field, the next has its place.
         const std::string buffer = names().str(p->name);
         heard("set_float of a buffer", p, 1, [&] { world.set_float(actor, buffer.c_str(), 5.f); });
+    }
+
+    void objects(const amr::Property* p) {
+        using namespace amr;
+        t(EX_Let).instance(p).t(EX_NoObject).run("assignment of None", p, EX_Let);
+        t(EX_Let).instance(p).t(EX_DefaultVariable).object(p).run("assignment of an object", p, EX_Let);
+        t(EX_Let).through_self(p).t(EX_NoObject).run("assignment of an object through a context", p, EX_Let);
+        const std::string buffer = names().str(p->name);
+        heard("set_object of a buffer", p, 1, [&] { world.set_object(actor, buffer.c_str(), nullptr); });
+        const auto literal = [&] { world.set_object(actor, "CollisionComponent", nullptr); };
+        heard("first set_object of a literal", p, 1, literal);
+        heard("next set_object of a literal", p, 1, literal);
     }
 
     void bools(const amr::Property* p) {
@@ -150,7 +170,9 @@ inline size_t watched_fields_are_scalars(const amr::Linker& lk) {
         const auto* p = static_cast<const amr::Property*>(o);
         ++watched;
         CHECK(p->outer && p->outer->kind == amr::ObjKind::Class && p->array_dim == 1);
-        CHECK(p->pk == amr::PropKind::Float || p->pk == amr::PropKind::Bool);
+        CHECK(p->pk == amr::PropKind::Float || p->pk == amr::PropKind::Bool ||
+              ((p->pk == amr::PropKind::Object || p->pk == amr::PropKind::Component) &&
+               amr::names().str(p->name) == "CollisionComponent"));
     }
     return watched;
 }

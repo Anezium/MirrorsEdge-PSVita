@@ -47,6 +47,7 @@ bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
 bool skel_bodies_slow = std::getenv("ME_SKEL_BODIES_SLOW") != nullptr;
 bool skel_ball_slow = std::getenv("ME_SKEL_BALL_SLOW") != nullptr;
 bool actor_scan_slow = std::getenv("ME_ACTOR_SCAN_SLOW") != nullptr;
+bool touch_gates_slow = std::getenv("ME_TOUCH_GATES_SLOW") != nullptr;
 
 const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {
     if (!model || !model->package || model->export_index < 0) return nullptr;
@@ -382,6 +383,7 @@ uint64_t g_touch_epoch = 0;
 // Eligibility changes from script stores and World setters (including
 // Kismet ChangeCollision). Spatial data is watched separately.
 uint64_t g_motion_write_epoch = 0;
+uint64_t g_collision_stores = 0;  // stores into the fields that keep an actor out of every touch
 Class* g_volume_class = nullptr;
 Class* g_physics_volume_class = nullptr;
 Class* g_trigger_volume_class = nullptr;
@@ -802,6 +804,8 @@ bool script_shape_enabled(Object* actor, Object* component, const Vec3& extent,
 }  // namespace
 
 void actor_collision_note_write() { ++g_motion_write_epoch; }
+void actor_collision_note_store() { ++g_collision_stores; }
+uint64_t actor_collision_stores() { return g_collision_stores; }
 
 uint32_t retail_script_trace_flags(bool actors, bool hit_info, int32_t extra, bool ignores_destruction) {
     uint32_t flags = actors ? (extra & 8 ? 0x20DFu : 0x20BFu) : 0x2086u;
@@ -1330,9 +1334,34 @@ void audit_actor_scan(const Object* actor, bool same) {
 }
 #endif
 
+#ifndef __vita__
+bool check_touch_gates() {
+    static const bool on = std::getenv("ME_CHECK_TOUCH_GATES") != nullptr;
+    return on;
+}
+struct TouchGateAudit {
+    unsigned long long polls = 0, full = 0, gates = 0, lists = 0, listed = 0;
+    ~TouchGateAudit() {
+        if (polls)
+            std::fprintf(stderr, "ME_CHECK_TOUCH_GATES polls=%llu full=%llu gates=%llu lists=%llu actors=%llu differences=0\n",
+                         polls, full, gates, lists, listed);
+    }
+} g_touch_gate_audit;
+#endif
+
 class TouchBroadphase {
 public:
     explicit TouchBroadphase(TouchBroadphaseMode mode) : mode(mode) {}
+
+    // Each store into a field that decides who can be touched is counted.
+    static bool counts_stores(World& w) {
+        return !touch_gates_slow && w.linker().profile() == GameProfile::MirrorsEdge;
+    }
+    // A script may lend such a field to a function, which reports it before it
+    // stores. What is read while a script runs is read again after it.
+    static uint64_t settled_stores(World& w) {
+        return w.vm().at_unload_safe_point() ? g_collision_stores : UINT64_MAX;
+    }
 
     // Blocking script traces reject BlockingVolumes (handled by the level)
     // and require bBlockActors. Unlike the motion-list gates this latter
@@ -1364,8 +1393,13 @@ public:
         // Script traces still see volumes and brushes. Actor movement rejects
         // both, so keep its smaller list in the same actor order. The remaining
         // per-query filters (including bBlockActors) read live data.
+        const bool counted = counts_stores(w);
         if (motion_revision_ == w.actor_list_revision() && motion_epoch_ == g_touch_epoch &&
-            motion_write_epoch_ == g_motion_write_epoch && motion_generation_ == linker_generation()) {
+            motion_write_epoch_ == (counted ? g_collision_stores : g_motion_write_epoch) &&
+            motion_generation_ == linker_generation()) {
+#ifndef __vita__
+            if (counted && check_touch_gates()) check_motion(w);
+#endif
             return pawn_sweep ? sweep_ : motion_;
         }
         motion_.clear();
@@ -1400,11 +1434,25 @@ public:
         }
         motion_revision_ = w.actor_list_revision();
         motion_epoch_ = g_touch_epoch;
-        motion_write_epoch_ = g_motion_write_epoch;
+        motion_write_epoch_ = counted ? settled_stores(w) : g_motion_write_epoch;
         motion_generation_ = linker_generation();
         return pawn_sweep ? sweep_ : motion_;
     }
 
+#ifndef __vita__
+    // The kept lists have to be the ones that a new walk makes.
+    void check_motion(World& w) {
+        const auto motion = motion_, sweep = sweep_;
+        const auto epoch = motion_write_epoch_;
+        motion_revision_ = ~w.actor_list_revision();
+        motion_candidates(w, false);
+        motion_write_epoch_ = epoch;
+        ++g_touch_gate_audit.lists;
+        g_touch_gate_audit.listed += motion.size();
+        if (motion != motion_ || sweep != sweep_) throw std::logic_error("a store changed the actors of a trace unseen");
+    }
+
+#endif
     // Keep an ordered superset independent of the touch grid. In particular
     // world geometry and volumes can both participate in a destination test.
     static bool destinations(World& w, size_t first, std::vector<uint32_t>& slots,
@@ -1879,14 +1927,22 @@ private:
     }
 
     void poll(World& w, bool resumed) {
-        // During the ME actor loop the gates of an excluded shape depend
-        // only on the two flags and the primary component pointer. Scan all
-        // gates on entry, on list/eligibility changes, and after callbacks.
+        // The gates of an excluded shape depend only on the two flags and the
+        // primary component pointer. Scan them all after a counted store into
+        // one of them, when the list of actors changes, and after callbacks.
         // Always compare live shape words, including raw Location writes and
-        // size changes. Outside the loop native callers can also edit gates
-        // directly, so they keep the full comparison.
-        const bool batch = w.iterating_me_actors_;
-        const bool full = !batch || resumed || poll_frame_ != w.frame() || poll_epoch_ != g_motion_write_epoch;
+        // size changes. Without the count, scan at the first check of a tick
+        // too, and at each one outside the loop of the actors.
+        const bool counted = counts_stores(w), batch = w.iterating_me_actors_;
+        const bool full = resumed || (counted ? gate_stores_ != g_collision_stores || gate_revision_ != revision_
+                                              : !batch || poll_frame_ != w.frame() || poll_epoch_ != g_motion_write_epoch);
+#ifndef __vita__
+        if (counted && check_touch_gates()) {
+            ++g_touch_gate_audit.polls;
+            g_touch_gate_audit.full += full;
+            if (!full) check_gates();
+        }
+#endif
         if (full) {
             for (uint32_t i = 0; i < exclusions_.size();) {
 #if defined(__GNUC__) || defined(__clang__)
@@ -1925,7 +1981,7 @@ private:
 #endif
                 Watch& watch = watches_[slot];
                 if (watch.changed()) refresh_touch(w, watch);
-                if (batch && watch.shape) shape_slots_.push_back(slot);
+                if ((batch || counted) && watch.shape) shape_slots_.push_back(slot);
             }
         } else {
             for (const uint32_t slot : shape_slots_) {
@@ -1935,7 +1991,23 @@ private:
         }
         poll_frame_ = batch ? w.frame() : -1;
         poll_epoch_ = g_motion_write_epoch;
+        if (full && counted) {
+            gate_stores_ = settled_stores(w);
+            gate_revision_ = revision_;
+        }
     }
+
+#ifndef __vita__
+    void check_gates() const {
+        g_touch_gate_audit.gates += exclusions_.size() + watches_.size() - shape_slots_.size();
+        for (const auto& gate : exclusions_)
+            if (!gate.unchanged())
+                throw std::logic_error("a store opened a touch gate unseen: " + entries_[gate.id].actor->path());
+        for (const auto& watch : watches_)
+            if (!watch.shape && watch.changed())
+                throw std::logic_error("a store changed a touch gate unseen: " + entries_[watch.id].actor->path());
+    }
+#endif
 
     void gather(const TouchGrid& grid, const std::vector<uint32_t>& fallback,
                 const CellRect& cells, std::vector<uint32_t>& slots) const {
@@ -2031,6 +2103,7 @@ private:
         if (!reset && !volumes && revision_ == w.actor_list_revision()) return;
         poll_frame_ = -1;
         if (reset) {
+            gate_stores_ = UINT64_MAX;
             entries_.clear();
             free_ids_.clear();
             exclusions_.clear();
@@ -2108,6 +2181,7 @@ private:
     int pivot_frame_ = -1;
     int poll_frame_ = -1;
     uint64_t poll_epoch_ = 0;
+    uint64_t gate_stores_ = UINT64_MAX, gate_revision_ = UINT64_MAX;
     std::vector<Exclusion> exclusions_;
     std::vector<Watch> watches_;
     std::vector<uint32_t> touch_pos_, shape_slots_;

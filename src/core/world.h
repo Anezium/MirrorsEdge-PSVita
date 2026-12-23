@@ -464,6 +464,8 @@ private:
     Property* life_span_ = nullptr;
     Property* timers_prop_ = nullptr;
     Property* static_prop_ = nullptr;
+    // What says that an actor cannot be touched: bCollideActors, bWorldGeometry and CollisionComponent.
+    std::array<const Property*, 3> collision_props_{};
     Property* no_delete_prop_ = nullptr;
     SlomoSubmission last_slomo_submission_;
     uint64_t slomo_submissions_ = 0;

@@ -155,6 +155,7 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     life_span_ = pick("LifeSpan", PropKind::Float);
     timers_prop_ = prop("Timers");
     static_prop_ = pick("bStatic", PropKind::Bool);
+    collision_props_ = {prop("bCollideActors"), prop("bWorldGeometry"), prop("CollisionComponent")};
     filter_static_ = lk.profile() == GameProfile::MirrorsEdge;
     no_delete_prop_ = pick("bNoDelete", PropKind::Bool);
     Object* ts = lk.find("Engine.Actor.TimerData", "ScriptStruct");
@@ -389,6 +390,7 @@ void World::set_object(Object* o, const char* n, Object* v) {
         }
         std::memcpy(a, &v, sizeof v);
         note_reference(o, v);
+        stored(o, p);
         if ((n[0] | 32) == 'c' && (n[1] | 32) == 'o') {
             static const uint32_t component = names().make("CollisionComponent").index;
             if (p->name.index == component) actor_collision_note_write();
@@ -1371,6 +1373,7 @@ void World::restore_checkpoint_clock(int frame, double seconds) {
     frame_ = frame;
     time_ = seconds;
     tick_dirty_ = true;  // the fields came back without a report
+    actor_collision_note_store();
     set_world_time(0.f);
 }
 
@@ -1464,6 +1467,8 @@ void World::field_stored(Object* owner, const Property* p) {
     ++watched_stores_;
     if (p == static_prop_) tick_dirty_ = true;
     else if (p == life_span_ || p == tick_disabled_) wake(owner);
+    else if (std::find(collision_props_.begin(), collision_props_.end(), p) != collision_props_.end())
+        actor_collision_note_store();
 }
 
 void World::rouse(Object* actor) {

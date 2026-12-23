@@ -39,6 +39,8 @@ extern bool skel_bodies_slow;
 extern bool skel_ball_slow;
 // A/B control: filter every actor of a scan before looking at its place.
 extern bool actor_scan_slow;
+// A/B control: read the flags of every actor at the first touch check of a tick.
+extern bool touch_gates_slow;
 
 inline bool teleport_full = false;  // Boot experiment for destination scans.
 
@@ -112,6 +114,10 @@ void actor_collision_release_world(const World& world);
 // Signals a write to a property the motion-candidate exclusions read
 // (CollideActors, bWorldGeometry, CollisionComponent). Rebuild on the next query.
 void actor_collision_note_write();
+// The same for the touch check and for the actors of a trace: World::field_stored
+// calls it for each store into a marked field, whoever stores.
+void actor_collision_note_store();
+uint64_t actor_collision_stores();
 void actor_collision_remove(World& world, const ObjectSet& removed);
 void actor_collision_forget_objects(const ObjectSet& removed);
 // Binds the engine classes the pass tests (Volume, PhysicsVolume,
