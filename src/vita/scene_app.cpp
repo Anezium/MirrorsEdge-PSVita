@@ -377,6 +377,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             log_line(log, "stream read failed: %s", why.c_str());
             return false;
         }
+        const auto updated = now_us();
         if (resident.generation() != before) {
             SceneData current;
             std::vector<unsigned> textures;
@@ -390,15 +391,20 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 return false;
             }
         }
+        const auto bound = now_us();
         if (from != zone && !session.commit_zone_swap(zone, plan, why)) {
             log_line(log, "stream validate failed: %s", why.c_str());
             return false;
         }
+        const auto committed = now_us();
         if (resident.generation() != before || from != zone) {
             log_materials(from);
             renderer.mark_publication(from, zone);
             log_line(log, "stream_publish frame=%u from=E%d to=E%d visible=%u wait_ms=%.3f",
                      frame, from, zone, unsigned(resident.visible().size()), (now_us()-start)/1000.);
+            log_line(log, "stream_publish_parts frame=%u update_ms=%.3f bind_ms=%.3f commit_ms=%.3f files_ms=%.3f",
+                     frame, (updated-start)/1000., (bound-updated)/1000., (committed-bound)/1000.,
+                     from != zone ? session.swap_timing().files_ms : 0.);
             stream_memory("published");
             const auto& pools = resident.pools();
             log_line(log, "stream_usage frame=%u heap=%u vertex=%u index=%u texture=%u light=%u lod=%u",

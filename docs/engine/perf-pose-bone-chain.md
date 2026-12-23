@@ -62,7 +62,14 @@ Flight seed 1, Office ticks with policemen, instructions of the game thread per 
 
 By the fit of `fps-tick.md`, 885 k instructions are about 4 ms on the Vita. That is computed, not measured.
 
-An earlier version, a chain of bones for the one question of a policeman, was tried on the console in the Office: two runs with it and two without over fdc0ed10f53d085d. Median tick -0.84 ms, with 0.84 ms between two identical runs; p90 +0.42 ms, with 1.39 ms. Not proven.
+An earlier version, a chain of bones for the one question of a policeman, was tried on the console in the Office: two runs with it and two without over fdc0ed10f53d085d. Median tick -0.84 ms, with 0.84 ms between two identical runs; p90 +0.42 ms, with 1.39 ms. Not proven there. In the Avenue, 45 s, two runs each of e1530d98, it is:
+
+| Phase | Median, ms | Spread | p90, ms | Spread |
+| --- | --- | --- | --- | --- |
+| Pose | -1.35 | 0.06 | -1.92 | 0.13 |
+| Tick | -1.26 | 0.12 | -2.01 | 1.40, not proven |
+
+The median frame of the Avenue is held at 30 FPS, so it does not change.
 
 The snapshot pays more than before: the drawn poses are now evaluated there and no longer in the tick.
 

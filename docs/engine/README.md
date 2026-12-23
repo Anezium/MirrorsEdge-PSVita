@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 82)
+## Optimisations (`perf`, 83)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -36,6 +36,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Build the scenery list on the second skinning lane](perf-scenery-list-lane.md) | engine | host-proven | After the skin, the render thread chose the visible scenery clusters alone: 6 to 10 ms per frame in E3 (median, 22 December, no switch). |
 | [Cache fields needing destruction for the duration of a collection](perf-gc-owning-fields.md) | engine | host-proven | Collection repeatedly tests the entire class layout while freeing thousands of departing instances. |
 | [Cache function resolution per class, state and call site](perf-vm-call-caches.md) | engine | host-proven | Every virtual script call and every event searched its function by name through the state, its parents, then the class and its parents. |
+| [Change zone without opening a file](perf-zone-commit-files.md) | engine | host-proven | On the Vita, the publication that changes the zone of Flight from E3 to E4 took 212.0 and 231.7 ms (`stream_publish ... |
 | [Check cooked files against samples of the source, not the whole source](perf-sampled-source-identity.md) | engine | host-proven | At boot the console hashed 328,815,694 bytes of packages, only to prove that the collision files were cooked from them. |
 | [Clear references to a leaving zone from a list of holders](perf-departure-holders.md) | engine | host-proven | On the console the unload before the arrival in E3 stops the game thread for 802 ms, 717 ms of them in the collection (686 ms in the linker). |
 | [Clip static collision leaves to each short trace window](perf-trace-window-leaves.md) | engine | host-proven | A short movement probe can repeatedly walk a large building mesh even when only one wall is near the pawn. |
@@ -76,7 +77,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Read the next zone while the current one is played](perf-scene-prefetch.md) | engine | host-proven | At a zone change the player waits for the scene file, its LOD file and its textures to be read from the card. |
 | [Rebuild the collision of a mover only when its transform bits change](perf-mover-collision-poses.md) | engine | host-proven | Doors, lifts and other `InterpActor` meshes must collide at their live position, and each sweep computed it. |
 | [Record every frame of a run in memory and write it outside of play](perf-frame-probe.md) | engine | host-proven | An average frame time does not show where a run was slow, and writing a log line per frame makes the run slower. |
-| [Remember the leaves and sweeps of a mover until its placement changes](perf-standing-mover-leaves.md) | engine | host-proven | On the console the median collision time of the Avenue rose from 8.6 ms (a4577916) to 11.1 ms (e1b250d8). |
+| [Remember the leaves and sweeps of a mover until its placement changes](perf-standing-mover-leaves.md) | engine | vita-measured | On the console the median collision time of the Avenue rose from 8.6 ms (a4577916) to 11.1 ms (e1b250d8). |
 | [Remember where the drawn movers are in the actor list](perf-scene-binding-plan.md) | engine | host-proven | The renderer draws a static scene cooked offline, with matrices for the few parts that move. |
 | [Remove a level in one pass over the native tables](perf-level-removal-set.md) | engine | host-proven | Removing a level took up to 52.8 million host instructions on the Flight route. |
 | [Replace a hot script function by C++ only when its bytecode is recognised](perf-vm-verified-fast-bodies.md) | engine | host-proven | A few small script functions run hundreds of times per frame, for example the predicates that ask whether a bot is walking or whether input is ignored. |
@@ -222,7 +223,7 @@ Inside a kind, what any UE3 game can use comes first.
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
-| [Ask the console whether the tick computes or waits on memory](platform-memory-and-counters.md) | engine | host-proven | [Compiler options](perf-compiler-options.md) took 8 % of the code away and no time. |
+| [Ask the console whether the tick computes or waits on memory](platform-memory-and-counters.md) | engine | vita-measured | [Compiler options](perf-compiler-options.md) took 8 % of the code away and no time. |
 | [Attach native threads to pthread before they run C++ code](platform-threads-and-tls.md) | engine | host-proven | A worker started with `sceKernelCreateThread` shares its `thread_local` variables with the main thread, leaks memory, or crashes when it ends. |
 | [Feed the audio output from a fixed queue, on the clock of the device](platform-audio-output.md) | engine | host-proven | Sound cracked when a frame was late, and a full queue could damage samples being played. |
 | [Give a large array a kernel block when the heap has no hole for it](platform-fragmented-heap.md) | engine | vita-measured | After a long session the change from zone E2 to E3 of Flight ended the game with `std::bad_alloc`, with 88,265,408 bytes free in the heap. |

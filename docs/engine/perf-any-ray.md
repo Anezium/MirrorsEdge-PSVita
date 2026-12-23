@@ -56,7 +56,8 @@ Host, three pairs with the [window comparison](perf-trace-window-leaves.md)
 protocol. Mean whole-tick instructions in millions fell from 4.835 to 4.651
 in the fight (3.80%) and 5.578 to 5.314 in the climb (4.73%). The slowest
 22 climb frames averaged 9.788 versus 9.500. Of 433 climb frames, 23 cost
-more, at most 0.495 M on frame 7893. Vita time is unmeasured.
+more, at most 0.495 M on frame 7893. On the Vita it was measured
+with two other repairs only, see [the leaves of a mover](perf-standing-mover-leaves.md).
 
 ## Limits and reuse
 LineOfSightTo keeps the nearest hit for a target that is no pawn: the level can hold that actor.

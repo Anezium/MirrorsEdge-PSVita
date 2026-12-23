@@ -2,7 +2,7 @@
 title: Remember the leaves and sweeps of a mover until its placement changes
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [9bf7601b]
 files: [src/core/collision.cpp, src/core/collision.h, src/vita/me_main.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
@@ -51,7 +51,18 @@ Host, millions of instructions per tick on the Avenue, mean of seeds 1 to 3:
 | Collision | 1.194, now 1.069 | 2.225, now 1.926 | 1.262, now 1.057 |
 | Whole tick | 4.954, now 4.403 | 7.197, now 7.072 | 4.909, now 4.724 |
 
-Office, tunnels and Plaza do not change by more than 2%. Vita time is unmeasured.
+Office, tunnels and Plaza do not change by more than 2%.
+
+Vita, 23 December 2026, e1530d98 with `mover_tree_slow`, `anyray_slow` and `pose_slow` off against on, two runs each. All
+three together: this sheet, [any-ray questions](perf-any-ray.md) and [pose blocks](perf-mover-pose-blocks.md).
+In ms; "spread" is the gap between two identical runs. A change below twice the spread is not proven.
+
+| Place | Phase | Median | Spread | p90 | Spread |
+| --- | --- | --- | --- | --- | --- |
+| Office fight, 90 s | Collision | -1.86 | 0.33 | -2.19 | 0.52 |
+| Office fight, 90 s | Tick | -1.91 | 0.69 | -2.31 | 1.09 |
+| Avenue, 45 s | Collision | -0.94 | 0.16 | -1.78 | 0.38 |
+| Avenue, 45 s | Tick | -0.82 | 0.26 | -3.08 | 0.81 |
 
 ## Limits and reuse
 Eight bytes per mover. The tables are those of the static level and did not grow, so a mover can evict a

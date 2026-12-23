@@ -151,7 +151,7 @@ Property* Struct::find_prop(Name n) const {
     return nullptr;
 }
 
-uint64_t linker_generation_count = 0;
+uint64_t g_linker_generation = 0;
 namespace {
 Collector g_collector = Collector::Indexed;
 
@@ -203,7 +203,7 @@ Linker::~Linker() {
     for (Object* o : objects_) clear(o);
     for (Object* o : objects_) delete o;
     perf::native_slot.clear();
-    ++linker_generation_count;
+    ++g_linker_generation;
 }
 
 Class* Linker::own_class_shim(std::unique_ptr<Class> shim) {
@@ -2293,7 +2293,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     }
     last_outer_ = last_child_ = nullptr;
     ++binding_revision_;
-    ++linker_generation_count;
+    ++g_linker_generation;
     if (exports) *exports = link.exports;
     return true;
 }
@@ -2713,7 +2713,7 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
         packages_.erase(packages_.begin() + i);
     }
     for (size_t i = 0; i < packages_.size(); ++i) packages_[i]->link_slot_ = i;
-    linker_generation_count += names.size();
+    g_linker_generation += names.size();
     binding_revision_ += names.size();
 
     if (indexed && collector_ == Collector::Check) {

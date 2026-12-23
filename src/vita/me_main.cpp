@@ -900,6 +900,9 @@ int main() {
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
         amr::vm_original_code = sceIoGetstat(AMR_VITA_DATA_ROOT "/vm_original.flag", &mode_stat) == 0;
         std::fprintf(file, "ME vm_original=%d\n", amr::vm_original_code);
+        amr::literals_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/literals_slow.flag", &mode_stat) == 0;
+        if (amr::literals_slow) amr::names().forget_literals();
+        std::fprintf(file, "ME literals_slow=%d\n", amr::literals_slow);
         experiments.path_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/path_slow.flag", &mode_stat) == 0;
         amr::me_path_slow = experiments.path_slow;
         amr::me_skel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_slow.flag", &mode_stat) == 0;
@@ -930,6 +933,8 @@ int main() {
         if (experiments.pmu) amr::vita::start_pmu(experiments.pmu, file);
         amr::window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/window_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME window_slow=%d\n", amr::window_slow);
+        amr::vita::zone_commit_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/zone_commit_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME zone_commit_slow=%d\n", amr::vita::zone_commit_slow);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;
         amr::teleport_full = experiments.teleport_full;
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;

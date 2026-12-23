@@ -1618,6 +1618,8 @@ TEST(literal_is_told_from_a_buffer) {
     static char writable[] = "Location";
     char local[] = "Location";
     const std::string heap(64, 'L');
+    const bool slow = literals_slow;
+    literals_slow = false;
     CHECK(is_literal("Location"));
     CHECK(!is_literal(writable));
     CHECK(!is_literal(local));
@@ -1633,6 +1635,13 @@ TEST(literal_is_told_from_a_buffer) {
     CHECK_EQ(table.literal(spelling), UINT32_MAX);
     CHECK_EQ(table.intern(spelling), first);
     CHECK_EQ(table.literal(spelling), first);
+    // Switched off, the same names come from the compared path.
+    literals_slow = true;
+    table.forget_literals();
+    CHECK(!is_literal(spelling));
+    CHECK_EQ(table.intern(spelling), first);
+    CHECK_EQ(table.literal(spelling), UINT32_MAX);
+    literals_slow = slow;
 }
 
 TEST(world_property_cache_rechecks_both_colliding_spellings) {
