@@ -39,6 +39,7 @@
 #include "stream.h"
 #include "world.h"
 #include "detmath.h"
+#include "host_checks.h"
 
 namespace amr {
 bool me_skel_slow = std::getenv("ME_SKEL_SLOW") != nullptr;
@@ -1310,7 +1311,7 @@ struct CylinderPlace {
     }
 };
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // Repeats in full what the place alone has rejected.
 bool check_actor_scan() {
     static const bool on = std::getenv("ME_CHECK_ACTOR_SCAN") != nullptr;
@@ -3113,7 +3114,7 @@ bool destination_contact(World& w, Object* actor, Object* other, const ActorShap
         return true;
     };
     if (!possible()) {
-#ifndef __vita__
+#if ME_HOST_CHECKS
         static const bool check = std::getenv("ME_CHECK_TELEPORT");
         if (check && full()) throw VmError{"missing teleport candidate: " + other->path()};
 #endif
@@ -3152,7 +3153,7 @@ public:
         while (cursor < actors.size()) {
             if (indexed) {
                 const size_t slot = index == slots.size() ? actors.size() : slots[index++];
-#ifndef __vita__
+#if ME_HOST_CHECKS
                 static const bool check = std::getenv("ME_CHECK_TELEPORT");
                 if (check) {
                     for (; cursor < slot; ++cursor) {
@@ -3867,7 +3868,7 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
                 reject = clear(centre, radius);
         }
     }
-#ifndef __vita__
+#if ME_HOST_CHECKS
     static const bool check = std::getenv("ME_CHECK_SKEL") != nullptr;
     if (reject && !check) return;
 #else
@@ -3918,7 +3919,7 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
         }
     };
     const bool quick = set && measured && !skel_bodies_slow;
-#ifndef __vita__
+#if ME_HOST_CHECKS
     if (check) {
         struct Audit {
             unsigned long long rejected = 0, tested = 0, differences = 0;
@@ -4141,7 +4142,7 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
         for (const auto& gate : *gates) {
             if (!gate.enabled()) continue;
             if (moving_pawn && gate.place.pawn && !actor_scan_slow && gate.place.clear(gate.actor, start, end, wide)) {
-#ifndef __vita__
+#if ME_HOST_CHECKS
                 if (check_actor_scan()) {
                     CollisionHit h;
                     const ActorShape shape = actor_shape(w, gate.actor);
@@ -4249,7 +4250,7 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     auto far = [&](Object* other, const CylinderPlace& place) {
         if (!places || (!place.no_script && !(targets && place.no_target(other)) &&
                         ((limbs && place.pawn) || !place.clear(other, start, end, extent)))) return false;
-#ifndef __vita__
+#if ME_HOST_CHECKS
         if (check_actor_scan()) {
             CollisionHit h;
             audit_actor_scan(other, !trace_actor_candidate(w, other, self, only_blocking, script) ||

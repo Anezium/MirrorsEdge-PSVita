@@ -4276,7 +4276,7 @@ TEST(me_flight_host_display_read_takes_one_tick_however_slow) {
     flight_at(session, data, stage, "Office");
     HostDisplay display;
     display.open("SP01b", stage);
-    setenv("ME_DISPLAY_DELAY_US", "5000", 1);
+    display.resident.before_read = [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); };
     int slow = 0;
     for (int i = 0; i < 12; ++i) {
         const bool pending = display.resident.pending();
@@ -4286,7 +4286,6 @@ TEST(me_flight_host_display_read_takes_one_tick_however_slow) {
         ++slow;
         CHECK(!display.resident.pending() || display.resident.reads() > reads);  // ended, perhaps the next one began
     }
-    unsetenv("ME_DISPLAY_DELAY_US");
     CHECK(slow > 0);
 }
 

@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #ifdef __vita__
@@ -280,11 +279,7 @@ bool Resident::load(Chunk& chunk) {
 }
 
 void Resident::work() {
-#ifndef __vita__
-    // A slow card for the tests of the host.
-    if (const char* us = std::getenv("ME_DISPLAY_DELAY_US"))
-        std::this_thread::sleep_for(std::chrono::microseconds(std::strtoul(us, nullptr, 10)));
-#endif
+    if (before_read) before_read();
     try {
         if (!load(*job_)) read_error_ = "incomplete level read";
     } catch (const std::exception& e) { read_error_ = e.what(); }

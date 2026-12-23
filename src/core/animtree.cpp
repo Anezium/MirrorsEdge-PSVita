@@ -41,6 +41,7 @@
 #include "props.h"
 #include "world.h"
 #include "collision.h"
+#include "host_checks.h"
 #include "movement.h"
 #include "script.h"
 
@@ -576,7 +577,7 @@ void collect_nodes_by_class(AnimCache& c, Object* root, std::vector<Object*>* ou
 void collect_nodes(AnimCache& c, Object* root, std::vector<Object*>* out) {
     if (nodes_slow) return collect_nodes_by_name(c, root, out);
     collect_nodes_by_class(c, root, out);
-#ifndef __vita__
+#if ME_HOST_CHECKS
     static const bool check = std::getenv("ME_CHECK_NODES") != nullptr;
     if (!check) return;
     std::vector<Object*> expected;
@@ -890,7 +891,7 @@ Object* find_owner(World& world, Object* component) {
     return nullptr;
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // ME_CHECK_POSE_CHAIN: each pose of a plan against the pose built at once from
 // the live tree at the moment of the plan, byte by byte.
 struct PoseChainCheck {
@@ -1135,7 +1136,7 @@ struct AnimTreeRuntime::Impl {
     bool planned = false;
     BoneSet part_known;
     std::vector<BoneXform> part;
-#ifndef __vita__
+#if ME_HOST_CHECKS
     std::vector<BoneXform> checked;  // ME_CHECK_POSE_CHAIN: the same pose built at once
 #endif
     float bind_reach = -1.f, sampled_reach = -1.f;
@@ -4813,7 +4814,7 @@ bool pose_whole(const AnimTreeRuntime::Impl* im) {
     return im->local_pose.size() == im->mesh_entry->mesh.bones.size();
 }
 
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // Builds the pose at once, as the serial path does, and leaves no other trace.
 void check_plan(AnimTreeRuntime::Impl* im, bool root) {
     const auto motion = im->root_motion;
@@ -4862,7 +4863,7 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     im->has_root_motion = root && !plan.discard_root && sum.weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{sum.delta.x / sum.weight, sum.delta.y / sum.weight, sum.delta.z / sum.weight} : Vec3{0, 0, 0};
-#ifndef __vita__
+#if ME_HOST_CHECKS
     if (pose_chain_check.on) check_plan(im, root);
 #endif
     im->leaves.clear();
@@ -4885,7 +4886,7 @@ const BoneXform* local_bones(AnimTreeRuntime::Impl* im, const BoneSet& bones) {
         perf::RootZone<perf::RootPose> zone;
         evaluate_pose(im->plan, missing, im->anim_cache->pose_work, im->part.data());
         im->part_known.add(missing);
-#ifndef __vita__
+#if ME_HOST_CHECKS
         if (pose_chain_check.on) missing.each([&](size_t b) { pose_chain_check.bone(im->checked[b], im->part[b]); });
 #endif
     }
@@ -6001,7 +6002,7 @@ Mat4 AnimTreeRuntime::bone_matrix(int32_t index) {
     // One bone needs its own ancestors only, like the bodies of a physics query.
     if (index < 0 || !bone_matrices(matrices, !pose_chain_slow)) return result;
     matrices.get(index, result);
-#ifndef __vita__
+#if ME_HOST_CHECKS
     // ME_CHECK_BONES=1: the same bone from the whole pose, byte by byte.
     static struct Audit {
         bool on = std::getenv("ME_CHECK_BONES") != nullptr;
