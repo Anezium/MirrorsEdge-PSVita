@@ -82,6 +82,7 @@ set(AMR_CORE_SOURCES
   src/core/skelmesh.cpp
   src/core/anim.cpp
   src/core/animtree.cpp
+  src/core/pose_plan.cpp
   src/core/natives_anim.cpp
   src/core/audio_data.cpp
   src/core/audio_runtime.cpp
@@ -499,7 +500,8 @@ else()
     tests/unit/test_level_stream_gate.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
-    tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp
+    tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_pose_plan.cpp
+    tests/unit/test_actor_collision.cpp
     tests/unit/test_gxm_swizzle.cpp
     tests/unit/test_audio.cpp
     tests/unit/test_me_audio.cpp

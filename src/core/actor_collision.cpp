@@ -3631,14 +3631,22 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
     auto test = [&](CollisionHit& result) {
         AnimTreeRuntime::BoneMatrices pose;
         if (!tree->bone_matrices(pose, true)) return;
+        std::vector<int> bones, items;
         for (int i = 0; i < bodies.array().num; ++i) {
             auto* setup = bodies.element(i).object();
-            if (!apt::property(setup, "bBlockZeroExtent").flag()) continue;
-            const Name name = w.get_name(setup, "BoneName");
             int index;
+            if (!apt::property(setup, "bBlockZeroExtent").flag() ||
+                !tree->find_bone_index(w.get_name(setup, "BoneName"), &index)) continue;
+            bones.push_back(index);
+            items.push_back(i);
+        }
+        pose.prepare(bones);
+        for (size_t n = 0; n < items.size(); ++n) {
+            const int i = items[n];
+            auto* setup = bodies.element(i).object();
+            const Name name = w.get_name(setup, "BoneName");
             Mat4 bone;
-            if (!tree->find_bone_index(name, &index) || !pose.get(index, bone) || !remove_body_scale(bone))
-                continue;
+            if (!pose.get(bones[n], bone) || !remove_body_scale(bone)) continue;
             if (!aggregate_line_check(apt::property(setup, "AggGeom"), bone, scale.x, start, end, result)) continue;
             result.component = component;
             result.bone_name = name;
