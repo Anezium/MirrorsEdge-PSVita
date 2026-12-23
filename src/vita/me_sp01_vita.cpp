@@ -1414,7 +1414,8 @@ void warm_legacy_bank(AudioRuntime& mix, const campaign::ChapterSpec& chapter) {
     std::set<std::string> required, optional;
     visit([&](const auto& pkg, const auto& path) {
         if (opening.bed(pkg, path) || opening.incoming_script(pkg) ||
-            path.find("A_Bodyfalls.") == 0 || path.find(".Movement.") != path.npos)
+            path.find("A_Bodyfalls.") == 0 || path.find(".Movement.") != path.npos ||
+            path.find("A_Character_Female_01.Breath_") == 0)
             required.insert(pkg + "." + path);
         else if (opening.initial_script(pkg) || path.find("A_Material_Footstep.") == 0)
             optional.insert(pkg + "." + path);

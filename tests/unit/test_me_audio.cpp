@@ -642,6 +642,8 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     mark("AnimSequence_128.AnimNotify_Footstep_60", "A_Character_Female_01.Body.Roll");
     mark("AnimSequence_128.AnimNotify_Footstep_65", "_02_Female_FootStepWalk");
     mark("AnimSequence_163.AnimNotify_Sound_2", "A_Character_Effects.Movement.Vault");
+    // The breath of the clips has already used the pair, any number of times.
+    w.set_bool(pawn, "bAlternateSound", false);
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_48", "Breath_Medium_Short_Out");
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_48", "Breath_Medium_Short_In");
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_49", "A_Character_Female_01.Cloth.Run");

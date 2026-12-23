@@ -3027,8 +3027,13 @@ void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
         if (labels.count("TdGame.A_Character_Female_01.Body.BodyFall")) {
             labels.emplace("TdGame.A_Character_Female_01.Body.Roll");
             labels.emplace("TdGame.A_Character_Effects.Movement.Vault");
-            labels.emplace("TdGame.A_Character_Female_01.Breath_Medium.Breath_Medium_Short_In");
-            labels.emplace("TdGame.A_Character_Female_01.Breath_Medium.Breath_Medium_Short_Out");
+            // Her breath starts with the first tick and follows her speed.
+            for (const char* level : {"Soft", "Medium"})
+                for (const char* length : {"_Short", "_Long"})
+                    for (const char* way : {"_In", "_Out"}) {
+                        const std::string group = std::string("Breath_") + level;
+                        labels.emplace("TdGame.A_Character_Female_01." + group + "." + group + length + way);
+                    }
             labels.emplace("TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk");
         }
         // Edge_Start fires both of these on the second tick. Include the

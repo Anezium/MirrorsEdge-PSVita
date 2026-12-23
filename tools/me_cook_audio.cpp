@@ -189,7 +189,8 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter,
             int tier = 9;
             if (continuous || bed || transition ||
                 (film && (ends(pkg, "_CS") || path.find(".Music.CS") != path.npos))) tier = 0;
-            else if ((player && (path.find(".Cloth.") != path.npos || path.find("A_Material_Footstep.") == 0)) ||
+            else if ((player && (path.find(".Cloth.") != path.npos || path.find("A_Material_Footstep.") == 0 ||
+                                 path.find("A_Character_Female_01.Breath_") == 0)) ||
                      (path.find("A_Props_Interactive.") == 0 && sizes[i] < 64 * 1024)) tier = 1;
             else if (cue.category == "music") tier = !film && ends(path, "_01") ? 2 : 8;
             else if (placed[i]) {
