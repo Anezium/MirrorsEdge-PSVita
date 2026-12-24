@@ -3500,6 +3500,7 @@ TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
     bool lit = false;
     Object* thrower = nullptr;
     Object* light = nullptr;
+    Vec3 hand{}, blast{};
     for (int tick = 0; tick < 60 * 30 && (left < 0 || tick < left + 15 * 30); ++tick) {
         idle_tick(session, tick);
         auto throwing = [&](Object* bot) {
@@ -3510,13 +3511,25 @@ TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
             if (!w.is_live(actor)) continue;
             if (!thrower && apt::is_a(actor, "TdAIController") && throwing(actor)) { thrower = actor; entered = tick; }
             if (!apt::is_a(actor, "TdProj_Grenade")) continue;
-            if (thrown < 0) thrown = tick;
+            if (thrown < 0) {
+                thrown = tick;
+                hand = w.get_vec(actor, "Location");
+                // Its light is for somebody near who does not look at it, so she stands where it falls.
+                auto* her = w.local_player()->controller();
+                w.set_bool(her, "bGodMode", true);
+                if (auto* player = w.get_object(her, "Pawn")) w.set_vec(player, "Location", {3560, 1130, 12812});
+            }
+            if (w.get_byte(actor, "Physics") == 10) blast = w.get_vec(actor, "Location");
             if (auto* flash = w.get_object(actor, "DynamicLightFlashLight")) light = flash;
             lit |= light && w.get_bool(light, "bEnabled") && w.get_float(light, "Brightness") > 0.f;
         }
         if (thrower && left < 0 && !throwing(thrower)) left = tick;
     }
     std::printf("    grenade: wait from tick %d to %d, released at %d, flash=%d\n", entered, left, thrown, int(lit));
+    const float far = std::hypot(blast.x - hand.x, blast.y - hand.y);
+    std::printf("    from %.1f %.1f %.1f to %.1f %.1f %.1f, %.1f away\n", double(hand.x), double(hand.y), double(hand.z), double(blast.x),
+                double(blast.y), double(blast.z), double(far));
+    CHECK(far > 150.f);  // it goes off away from the hand
     CHECK(entered >= 0);
     CHECK(thrown > entered && left > thrown);
     CHECK(left - entered < 10 * 30);
@@ -6412,13 +6425,19 @@ TEST(me_flight_player_takes_and_drops_the_shotgun) {
     if (!lying) { CHECK(false); return; }
     // The button disarms first, so no other officer may stand in reach.
     const auto* officer = w.linker().find_class("TdGame.TdBotPawn");
-    for (int i = 0; i < 90; ++i) {
+    const auto* body = w.vm().me_state->rigid_bodies.find(w.get_object(lying, "CollisionComponent"));
+    int rests = -1;
+    for (int i = 0; i < 150; ++i) {
         for (auto* o : w.actors())
             if (w.is_live(o) && o->is_a(officer)) w.set_vec(o, "Location", {15056, 54880, 928});
+        if (rests < 0 && body && body->asleep) rests = i;
         game.tick();
     }
     CHECK(w.is_live(lying));
     const auto at = w.get_vec(lying, "Location"), her = w.get_vec(game.player(), "Location");
+    std::printf("    the weapon rests after %d ticks\n", rests);
+    CHECK(rests > 0);
+    CHECK(at.z < her.z - 60.f);  // on the ground
     const auto touches = [&](Object* o) {
         auto list = apt::property(game.player(), "Touching");
         for (int i = 0; i < list.array().num; ++i)
@@ -6435,6 +6454,65 @@ TEST(me_flight_player_takes_and_drops_the_shotgun) {
     std::printf("    shotgun picked up at tick %d\n", back);
     CHECK(back >= 0);
     if (back >= 0) CHECK_EQ(apt::property(w.get_object(game.player(), "Weapon"), "AmmoCount").as<int>(PropKind::Int), 5);
+}
+
+// The weapon of a dead officer lies where he fell. She takes it with the same button.
+TEST(me_flight_player_takes_the_weapon_of_a_dead_officer) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    for (int i = 0; i < 30; ++i) game.tick();
+    game.put({15056, 54880, 928}, 16384);
+    for (int i = 0; i < 135; ++i) game.tick();
+    game.put({15500, 62250, 1400}, 16384);
+    for (int i = 0; i < 45; ++i) game.tick();
+    auto* dead = game.bot();
+    if (!dead) { CHECK(false); return; }
+    // A policeman takes no harm from a blow without an author, and the story keeps this one alive.
+    if (auto* mind = w.get_object(dead, "Controller")) w.set_bool(mind, "bGodMode", false);
+    auto* bullet = w.linker().find_class("TdGame.TdDmgType_Bullet");
+    CHECK(bullet != nullptr);
+    CHECK(w.event_parms(dead, "TakeDamage", [&](Function* fn, uint8_t* args) {
+        const int damage = 10000;
+        const Vec3 at = w.get_vec(dead, "Location");
+        auto* by = w.get_object(game.player(), "Controller");
+        for (auto* p : fn->own_props) {
+            const auto key = names().str(p->name);
+            if (key == "Damage" || key == "DamageAmount") std::memcpy(args + p->offset, &damage, sizeof damage);
+            if (key == "HitLocation") std::memcpy(args + p->offset, &at, sizeof at);
+            if (key == "DamageType") std::memcpy(args + p->offset, &bullet, sizeof bullet);
+            if (key == "InstigatedBy") std::memcpy(args + p->offset, &by, sizeof by);
+        }
+    }));
+    const auto *pickup = w.linker().find_class("TdGame.TdPickup"), *officer = w.linker().find_class("TdGame.TdBotPawn");
+    CHECK(apt::property(dead, "Health").as<int>(PropKind::Int) <= 0);
+    Object* lying = nullptr;
+    for (int i = 0; i < 90; ++i) {
+        for (auto* o : w.actors()) {
+            if (!w.is_live(o)) continue;
+            if (o->is_a(pickup)) lying = o;
+            else if (o != dead && o->is_a(officer)) w.set_vec(o, "Location", {15056, 54880, 928});
+        }
+        game.tick();
+    }
+    CHECK(lying && w.is_live(lying));
+    if (!lying) return;
+    const auto at = w.get_vec(lying, "Location"), body = w.get_vec(dead, "Location");
+    std::printf("    body at %.1f %.1f %.1f, weapon at %.1f %.1f %.1f, body collides %d\n", double(body.x), double(body.y), double(body.z),
+                double(at.x), double(at.y), double(at.z), w.is_live(dead) && w.get_bool(dead, "bCollideActors"));
+    CHECK(!w.get_object(game.player(), "Weapon"));
+    game.put(body, 0);
+    for (int i = 0; i < 20; ++i) game.tick();
+    const int shells = apt::property(lying, "AmmoCount").as<int>(PropKind::Int);
+    int back = -1;
+    for (int i = 0; i < 60 && back < 0; ++i) {
+        game.tick(i < 3 ? MeTriangle : 0);
+        if (w.get_object(game.player(), "Weapon")) back = i;
+    }
+    std::printf("    weapon picked up at tick %d with %d shells\n", back, shells);
+    CHECK(back >= 0);
+    if (back >= 0) CHECK_EQ(apt::property(w.get_object(game.player(), "Weapon"), "AmmoCount").as<int>(PropKind::Int), shells);
 }
 
 // Avenue opens on Plaza while Faith still holds it. Its level leaves the game,
@@ -9292,4 +9370,54 @@ TEST(me_sp01_a_resumed_checkpoint_starts_the_clock_at_zero) {
     CHECK_EQ(seconds(), before);
     CHECK(session.tick_pad(idle));
     CHECK(seconds() > before);
+}
+
+// The two flashbangs of the story, recorded on the PC at 30 ticks a second: the place of each tick, in the air and after
+// the bounce. The start is the place of the hand, computed back from the first two rows.
+TEST(me_flight_a_grenade_flies_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    FlightLift game{session};
+    auto& w = game.w;
+    struct Row { int tick; Vec3 at; };
+    struct Throw { Vec3 stand, hand, speed; float near_after_bounce; Row rows[6]; };
+    const Throw throws[] = {
+        {{2739, 1656, 13470}, {3953.2766f, 1208.9108f, 12856.9199f}, {-383.840735f, -76.9629615f, 0}, .02f, {{1, {3939.132f, 1206.150f, 12857.804f}}, {8, {3849.740f, 1179.052f, 12837.415f}}, {16, {3759.260f, 1154.709f, 12742.939f}}, {17, {3747.910f, 1153.121f, 12739.965f}}, {18, {3738.081f, 1150.815f, 12745.667f}}, {21, {3706.758f, 1142.888f, 12755.167f}}}},
+        // The floor of the second one held the ball a little less than ours does.
+        {{2386, 1508, 13500}, {3652.2546f, 2569.8648f, 13322.0654f}, {-57.2966f, -368.7088f, 0}, 1.f, {{1, {3648.992f, 2557.381f, 13322.949f}}, {8, {3635.673f, 2462.318f, 13302.560f}}, {16, {3631.916f, 2360.493f, 13208.083f}}, {17, {3630.964f, 2350.316f, 13201.862f}}, {18, {3630.221f, 2341.237f, 13205.498f}}, {21, {3627.986f, 2314.289f, 13211.234f}}}}};
+    // The story opens these two doors before the throws.
+    for (const char* door : {"InterpActor_6", "InterpActor_12"})
+        w.set_bool(game.named(std::string("Escape_Off-R1_Spt.TheWorld.PersistentLevel.") + door), "bCollideActors", false);
+    auto* kind = w.linker().find_class("TdGame.TdProj_FlashbangGrenade");
+    CHECK(kind != nullptr);
+    for (const auto& one : throws) {
+        game.put(one.stand, 0);
+        game.ticks(30);
+        std::string why;
+        const float speed = std::sqrt(one.speed.x * one.speed.x + one.speed.y * one.speed.y);
+        auto* grenade = w.spawn(kind, nullptr, Name{}, one.hand, {16384, 16384, 0}, nullptr, &why, game.pawn());
+        CHECK(grenade != nullptr);
+        if (!grenade) { std::printf("    %s\n", why.c_str()); return; }
+        w.set_float(grenade, "Speed", speed);
+        w.set_float(grenade, "TimeToExplode", .75f);
+        const Vec3 way{one.speed.x / speed, one.speed.y / speed, 0};
+        CHECK(w.event_parms(grenade, "Init", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) if (names().str(p->name) == "Direction") std::memcpy(args + p->offset, &way, sizeof way);
+        }));
+        w.vm().me_state->rigid_bodies.step(w, 1.f / 30);  // the scene of the tick that throws it
+        int now = 1;
+        for (const auto& row : one.rows) {
+            for (; now < row.tick; ++now) game.ticks(1);
+            const auto at = w.is_live(grenade) ? w.get_vec(grenade, "Location") : Vec3{};
+            const float off = std::sqrt((at.x - row.at.x) * (at.x - row.at.x) + (at.y - row.at.y) * (at.y - row.at.y) + (at.z - row.at.z) * (at.z - row.at.z));
+            std::printf("    tick %d: %.3f %.3f %.3f, %.3f off\n", now, double(at.x), double(at.y), double(at.z), double(off));
+            CHECK(off < (now < 17 ? .02f : one.near_after_bounce));
+        }
+        int blast = now;
+        for (; blast < 60 && w.is_live(grenade) && w.get_byte(grenade, "Physics") == 10; ++blast) game.ticks(1);
+        std::printf("    it goes off in tick %d\n", blast - 1);
+        CHECK(blast < 60);
+    }
 }
