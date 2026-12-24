@@ -14,7 +14,6 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <map>
 #include <stdexcept>
 #include <map>
 #include <set>
@@ -7866,6 +7865,62 @@ TEST(me_flight_lift_spawned_policeman_knows_his_volume_at_once) {
     if (!fresh) throw std::runtime_error("no pawn: " + why);
     CHECK(w.get_object(fresh, "PhysicsVolume") == volume);
     std::printf("    %s\n", volume ? volume->path().c_str() : "-");
+}
+
+// What a line finds on things of the level, by the name of their mesh. The names on the right were read from the packages by
+// another program: the body of the mesh when the line meets a body that has one, else its first element that has one.
+struct MaterialPlace { const char *mesh, *physical; };
+void check_material_places(World& w, Object* pawn, std::initializer_list<MaterialPlace> places) {
+    std::map<std::string, std::map<std::string, int>> found;
+    for (auto* actor : w.actors()) {
+        auto* component = w.is_live(actor) && actor->is_a(w.linker().find_class("Engine.StaticMeshActor")) ? w.get_object(actor, "StaticMeshComponent") : nullptr;
+        auto* mesh = component ? w.get_object(component, "StaticMesh") : nullptr;
+        if (!mesh) continue;
+        const std::string name = names().str(mesh->name);
+        if (std::none_of(places.begin(), places.end(), [&](const auto& place) { return name == place.mesh; })) continue;
+        const Vec3 at = w.get_vec(actor, "Location");
+        for (const Vec3 off : {Vec3{0, 0, 0}, Vec3{40, 0, 0}, Vec3{0, 40, 0}, Vec3{-40, 0, 0}, Vec3{0, -40, 0}}) {
+            SweepHit hit;
+            if (!me_trace::movement_hit(w, pawn, {at.x + off.x, at.y + off.y, at.z + 600}, {at.x + off.x, at.y + off.y, at.z - 200}, {}, 0x2cce, hit, true, true) ||
+                hit.component != component) continue;
+            component_hit_physical_material(w, hit);
+            auto* physical = me_trace_physical_material(w, hit);
+            ++found[name][physical ? names().str(physical->name) : "None"];
+        }
+    }
+    for (const auto& place : places) {
+        const auto& got = found[place.mesh];
+        std::printf("    %s:", place.mesh);
+        for (const auto& [name, count] : got) std::printf(" %s %d", name.c_str(), count);
+        std::printf("\n");
+        CHECK(got.size() == 1 && got.begin()->first == place.physical);
+    }
+}
+
+TEST(me_materials_of_named_things_as_in_the_package) {
+    const char *data = std::getenv("ME_SP01_DATA"), *flight = std::getenv("ME_FLIGHT_STAGE"), *edge = std::getenv("ME_SP01_STAGE");
+    if (!data || !flight || !edge) {
+        std::printf("SKIP: needs ME_SP01_DATA, ME_SP01_STAGE and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    {
+        const auto levels = sp01::read_levels(std::string(edge) + "/zone0.levels");
+        MeRuntime runtime;
+        sp01::boot(runtime, data, std::string(edge) + "/plain", levels, "FRA");
+        sp01::Session story(runtime);
+        story.prepare(levels, edge);
+        const auto game = story.start();
+        std::string why;
+        if (!game.pawn || !story.advance_to_playable_start(why)) throw std::runtime_error("the roofs did not start: " + why);
+        auto& w = story.scene.world;
+        check_material_places(w, w.get_object(game.player_controller, "Pawn"),
+                              {{"S_RooftopStructure_04", "PM_Metal_PropLarge"}, {"S_CatWalkSystem_05_Plateau384", "PM_Metal_PropLarge"},
+                               {"S_LoadingPallet_01a", "PM_Wood_PropLargeSolid"}, {"ConstructionTent_01a", "PM_Plastic_PropLarge"}});
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, flight, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    check_material_places(game.w, game.pawn(), {{"S_H112_WallOpen_L12U", "PM_Concrete"}, {"S_FlowerBed_H136_End", "PM_Gravel"}});
 }
 
 // A policeman does not leave at full speed: a clip carries him for its first

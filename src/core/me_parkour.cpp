@@ -715,6 +715,7 @@ bool is_soft_landing_hit(World& w, SweepHit& hit) {
     // A physical material that only the instance names does not count.
     auto* phys = component_hit_physical_material(w, hit);
     hit.material_interface = material_without_instances(w, hit.material_interface);
+    if (!hit.material_interface) hit.section = -1;  // named once: the instance must not come back
     if (!hit.producer_phys_material) phys = component_hit_physical_material(w, hit);
     auto* property = w.get_object(phys, "PhysicalMaterialProperty");
     return property && apt::is_a(property, "TdPhysicalMaterialProperty") &&
@@ -743,9 +744,9 @@ void landing_surface(Vm& vm, Frame& f, Object* move, uint8_t* result) {
         const auto as = [&](Object* object, const char* type) { return object && object->is_a(w.linker().find_class(type)) ? object : nullptr; };
         Object* material = nullptr;
         if (auto* actor = as(hit.actor, "Engine.StaticMeshActor"))
-            material = as(mesh_first_material(w, component(w, actor, "StaticMeshComponent")), "Engine.MaterialInstanceConstant");
+            material = as(mesh_first_material(w, component(w, actor, "StaticMeshComponent"), hit), "Engine.MaterialInstanceConstant");
         if (auto* mesh = as(hit.component, "Engine.StaticMeshComponent"); mesh && !material)
-            material = as(mesh_first_material(w, mesh), "Engine.MaterialInstanceConstant");
+            material = as(mesh_first_material(w, mesh, hit), "Engine.MaterialInstanceConstant");
         w.set_object(move, "SoftLandingMaterialInstance", material);
         soft = 1;
     }

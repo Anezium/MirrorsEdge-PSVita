@@ -61,6 +61,11 @@
 #include "world.h"
 
 namespace amr {
+#ifdef __vita__
+bool no_hit_materials = false;
+#else
+bool no_hit_materials = std::getenv("ME_NO_HIT_MATERIALS") != nullptr;
+#endif
 namespace {
 
 // The fixed render surface this runtime presents, and the engine camera's
@@ -1900,6 +1905,57 @@ Object* trace_physical_material(World& w, const CollisionHit& hit, Object*& mate
     return nullptr;
 }
 
+// UStaticMeshComponent::GetMaterial (0x00be3ec0): the override of the component, else the element of the mesh.
+Object* element_material(World& w, Object* component, const alc3::MeshMaterials& list, uint32_t i) {
+    const auto* own = object_array(component, "Materials");
+    if (own && i < uint32_t(own->num)) if (auto* material = object_array_at(*own, int32_t(i))) return material;
+    const auto* mesh = obj_ref(w, component, "StaticMesh");
+    return mesh && mesh->package && i < list.count ? w.linker().resolve(mesh->package, list.list()[i]) : nullptr;
+}
+
+// The list of the cook belongs to the mesh that the level was saved with.
+const alc3::MeshMaterials* hit_materials(World& w, const CollisionHit& hit) {
+    if (!hit.materials || hit.source == CollisionSource::Bsp) return nullptr;
+    const auto* mesh = obj_ref(w, hit.component, "StaticMesh");
+    return mesh && mesh->export_index == hit.materials->mesh ? hit.materials : nullptr;
+}
+
+// What the check of a component leaves in the hit on the PC: the body for a hull (0x00dbb10a), the material for a line on a
+// triangle (0x00db015a) or on the BSP (0x00f0c67e).
+void me_hit_materials(World& w, CollisionHit& hit) {
+    if (no_hit_materials || hit.producer_phys_material || hit.material_interface) return;
+    if (hit.source == CollisionSource::Bsp) {
+        if (hit.materials && hit.actor && hit.section >= 0 && uint32_t(hit.section) < hit.materials->count)
+            hit.material_interface = w.linker().resolve(hit.actor->package, hit.materials->list()[hit.section]);
+        return;
+    }
+    const auto* list = hit_materials(w, hit);
+    if (!list) return;
+    if (hit.source != CollisionSource::StaticMesh)
+        hit.producer_phys_material = obj_ref(w, w.linker().resolve(obj_ref(w, hit.component, "StaticMesh")->package, list->body), "PhysMaterial");
+    else if (hit.section >= 0)
+        hit.material_interface = element_material(w, hit.component, *list, uint32_t(hit.section));
+}
+
+}  // namespace
+
+// DetermineCorrectPhysicalMaterial (0x00ef6ff0) of Actor.Trace.
+Object* me_trace_physical_material(World& w, const CollisionHit& hit) {
+    if (auto* override = obj_ref(w, hit.component, "PhysMaterialOverride")) return override;
+    if (hit.producer_phys_material) return hit.producer_phys_material;
+    if (hit.material_interface) return render_physical_material(w, hit.material_interface);
+    // 0x00ef6510: only the mesh of a StaticMeshActor, the first element that has one.
+    if (!hit.actor || !hit.actor->is_a(w.linker().find_class("Engine.StaticMeshActor"))) return nullptr;
+    const auto* list = hit_materials(w, hit);
+    auto* component = list ? obj_ref(w, hit.actor, "StaticMeshComponent") : nullptr;
+    if (!component || obj_ref(w, component, "StaticMesh") != obj_ref(w, hit.component, "StaticMesh")) return nullptr;
+    for (uint32_t i = 0; i < list->count; ++i)
+        if (auto* physical = render_physical_material(w, element_material(w, component, *list, i))) return physical;
+    return nullptr;
+}
+
+namespace {
+
 void publish_retail_trace_info(World& w, uint8_t* out, Property* property, const CollisionHit& hit) {
     const auto* type = prop_struct_type(property);
     if (!out || !type) return;
@@ -1908,8 +1964,9 @@ void publish_retail_trace_info(World& w, uint8_t* out, Property* property, const
         if (p && p->size() == sizeof(value))
             std::memcpy(out + p->offset, &value, sizeof(value));
     };
-    Object* material = nullptr;
-    Object* physical = hit.hit ? trace_physical_material(w, hit, material) : nullptr;
+    Object* material = hit.material_interface;
+    Object* physical = !hit.hit ? nullptr : w.linker().profile() == GameProfile::MirrorsEdge && !no_hit_materials ? me_trace_physical_material(w, hit)
+                                                                                           : trace_physical_material(w, hit, material);
     write("Material", concrete_trace_material(w, material));
     write("PhysMaterial", physical);
     write("Item", hit.item);
@@ -2003,7 +2060,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         script.flags = retail_script_trace_flags(trace_actors, hit_info_given, extra,
                                                 w.get_bool(self, "bMoveIgnoresDestruction"));
     auto query = script.geometry_query();
-    query.material = retail && hit_info_given;
+    query.material = query.bsp_material = retail && hit_info_given;
     query.retail_kdop = retail;
     const auto filter = blocking_volume_trace_filter(source, script.flags);
     query.filter = filter ? &filter : nullptr;
@@ -2027,6 +2084,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
     Object* hit_actor = nullptr;
     if (found) {
+        if (query.material && w.linker().profile() == GameProfile::MirrorsEdge) me_hit_materials(w, hit);
         // A BSP triangle is owned by a ULevel in the collision data.
         // Actor.Trace must publish a live Actor, including to TakeDamage.
         if (hit.source == CollisionSource::Bsp && w.linker().profile() == GameProfile::MirrorsEdge)
@@ -7458,6 +7516,11 @@ bool actor_animation_far_move(World& w, Object* actor, Vec3 destination) {
 // fallback rules. ALC retains the primitive/triangle and component rather
 // than pointers into the package. Decode just the producing body or section.
 Object* component_hit_physical_material(World& world, CollisionHit& hit) {
+    if (world.linker().profile() == GameProfile::MirrorsEdge) {
+        me_hit_materials(world, hit);
+        if (hit.producer_phys_material) return hit.producer_phys_material;
+        return hit.material_interface ? render_physical_material(world, hit.material_interface) : nullptr;
+    }
     if (!hit.producer_phys_material && !hit.material_interface && hit.component) {
         auto* mesh = obj_ref(world, hit.component, "StaticMesh");
         if (mesh && (hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box ||
@@ -7482,11 +7545,13 @@ Object* component_hit_physical_material(World& world, CollisionHit& hit) {
 
 Object* material_without_instances(World& w, Object* material) { return concrete_trace_material(w, material); }
 
-Object* mesh_first_material(World& w, Object* component) {
+Object* mesh_first_material(World& w, Object* component, const CollisionHit& hit) {
     const auto* slots = object_array(component, "Materials");
     auto* own = slots && slots->num > 0 ? object_array_at(*slots, 0) : nullptr;
     auto* mesh = own ? nullptr : obj_ref(w, component, "StaticMesh");
-    return mesh ? static_mesh_trace_slot(w.linker(), mesh, 0) : own;
+    if (!mesh) return own;
+    if (component == hit.component) if (const auto* list = hit_materials(w, hit)) return element_material(w, component, *list, 0);
+    return static_mesh_first_material(w.linker(), mesh);
 }
 
 bool actor_checked_far_move(World& w, Object* actor, Vec3 destination) {

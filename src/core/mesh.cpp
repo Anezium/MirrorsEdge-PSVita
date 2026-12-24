@@ -765,6 +765,7 @@ void retain_static_mesh_trace_data(Object* mesh) {
     auto& pkg = *mesh->package;
     const auto index = size_t(mesh->export_index);
     if (index >= pkg.exports().size() || pkg.trace_mesh_refs_.count(index) || pkg.released()) return;
+    if (pkg.summary().is_me()) return;  // big-endian below. The collision cook of a PC level holds these references.
 
     const auto& ex = pkg.exports()[index];
     if (ex.serial_size <= 0 || ex.serial_offset < 0) return;
@@ -1126,7 +1127,8 @@ bool decode_bsp(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk
     for (int32_t s = 0; s < surface_count; ++s) {
         Reader sp(d + pos + size_t(s) * surface_size, surface_size, !pc);
         BspSurfaceData& su = raw->surfaces[size_t(s)];
-        su.material = resolve_ref(pkg, lk, sp.i32());
+        su.reference = sp.i32();
+        su.material = resolve_ref(pkg, lk, su.reference);
         su.poly_flags = sp.u32();
         su.base_point = sp.i32();
         su.normal_vector = sp.i32();
@@ -1482,6 +1484,7 @@ bool load_me_bsp_tree(Linker& lk, Object* model, BspTree* out, std::string* erro
     const uint32_t outside = r.u32(), linked = r.u32();
     if (outside > 1 || linked > 1) return fail("BSP root");
     out->root_outside = outside != 0;
+    for (const auto& surface : raw.surfaces) out->materials.push_back(surface.reference);
     for (int32_t i = 0; i < raw.node_count; ++i) {
         const uint8_t* bytes = raw.nodes + size_t(i) * 64;
         Reader node(bytes, 64, false);

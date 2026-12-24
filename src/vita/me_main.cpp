@@ -23,6 +23,7 @@
 #include "core/matinee.h"
 #include "core/me_navigation.h"
 #include "core/movement.h"
+#include "core/natives_engine.h"
 #include "core/me_parkour.h"
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
@@ -1057,7 +1058,8 @@ int main() {
         std::fprintf(file, "ME bsp_triangles=%d ray_triangles=%d first_contact_slow=%d check_parts_slow=%d\n", amr::bsp_triangles,
                      amr::ray_triangles, amr::first_contact_slow, amr::check_parts_slow);
         amr::me_no_hull_push = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hull_push.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME no_hull_push=%d\n", amr::me_no_hull_push);
+        amr::no_hit_materials = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hit_materials.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME no_hull_push=%d no_hit_materials=%d\n", amr::me_no_hull_push, amr::no_hit_materials);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME travel_slow=%d\n", amr::travel_slow);
         amr::copy_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/copy_slow.flag", &mode_stat) == 0;
