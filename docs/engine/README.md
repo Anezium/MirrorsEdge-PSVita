@@ -163,7 +163,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 113)
+## Behaviour of the original engine (`rule`, 114)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -246,6 +246,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The first person view leans when she turns](rule-camera-lean-in-a-turn.md) | engine-in-game-file | host-proven | The view stayed level in every turn. |
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |
 | [The skip of a cutscene fades the sounds of the player controller](rule-cutscene-skip-ends-controller-sounds.md) | engine-in-game-file | host-proven | After the skip of a cutscene, its dialogue and its subtitles went on. |
+| [What Play, Reverse, Stop, Pause and Change Dir do to a Matinee](rule-matinee-inputs-against-the-pc.md) | engine-in-game-file | host-proven | A door that a second hit reversed jumped to its end first, and a scene that was stopped put its actors back at their start. |
 | [Which cooked scene to draw when levels stay in memory](rule-zone-to-draw.md) | engine-in-game-file | host-proven | Each zone of a chapter has its own cooked scene. |
 | [WorldInfo.SavedDeltaSeconds is the frame before the time dilation](rule-saved-delta-seconds.md) | engine-in-game-file | host-proven | Looking straight down, the player saw the inside of Faith's body. |
 | [A blow throws the player](rule-player-stumble.md) | game | host-proven | A policeman's blow took 25 points and left the player where they stood, held in the stumble for a second. |
