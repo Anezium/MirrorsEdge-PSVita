@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -59,15 +60,38 @@ private:
     }
 };
 
+struct MarkerFields {
+    explicit MarkerFields(Class* type) : location(type, "Location"), rotation(type, "Rotation") {}
+    bound::Vector location;
+    bound::Rotation rotation;
+};
+
 // One link and its slots.
 struct Link {
     Link(World& world, Object* object) : w(world), link(object), f(bound::bind<LinkFields>(world, object, false)) {
         if (link && link->props && f->slots) std::memcpy(&list, link->props + f->slots->offset, sizeof list);
     }
+    // The next link of a search: of the same class, so the same fields.
+    void go_to(Object* object) {
+        if (object->cls != link->cls) f = bound::bind<LinkFields>(w, object, false);
+        link = object;
+        list = {};
+        if (link->props && f->slots) std::memcpy(&list, link->props + f->slots->offset, sizeof list);
+    }
     World& w;
     Object* link;
     std::shared_ptr<const LinkFields> f;
     ScriptArray list{};
+    mutable std::shared_ptr<const MarkerFields> marks;  // of the markers of this link, all of one class
+    mutable Class* marks_of = nullptr;
+
+    const MarkerFields& mark(Object* m) const {
+        if (!marks || marks_of != m->cls) {
+            marks = bound::bind<MarkerFields>(w, m, false);
+            marks_of = m->cls;
+        }
+        return *marks;
+    }
 
     int count() const { return list.data ? list.num : 0; }
     bool has(int slot) const { return slot >= 0 && slot < count(); }
@@ -85,7 +109,7 @@ struct Link {
     Vec3 location(int slot, bool use_offset) const {
         const auto at = f->location(w, link);
         if (!has(slot)) return at;
-        if (auto* m = use_offset ? nullptr : marker(slot)) return w.get_vec(m, "Location");
+        if (auto* m = use_offset ? nullptr : marker(slot)) return mark(m).location(w, m);
         const auto r = f->rotation(w, link);
         const auto o = get<Vec3>(slot, f->offset);
         float x[3], y[3], z[3];
@@ -164,19 +188,19 @@ Rot3 pc_rotator(Quat q) {
 Rot3 Link::rotation(int slot, bool use_offset) const {
     const auto own = f->rotation(w, link);
     if (!has(slot)) return own;
-    if (auto* m = use_offset ? nullptr : marker(slot)) return w.get_rot(m, "Rotation");
+    if (auto* m = use_offset ? nullptr : marker(slot)) return mark(m).rotation(w, m);
     return pc_rotator(pc_multiply(pc_quat(own), pc_quat(get<Rot3>(slot, f->turn))));
 }
 
 struct CoverFields {
     explicit CoverFields(Class* type)
         : owner(type, "Owner"), link(type, "Link"), previous(type, "PreviousCoverLink"), always(type, "bAlwaysValid"),
-          last(type, "LastCoverTime"), slot(apt::find_property(type, "SlotIdx")),
+          last(type, "LastCoverTime"), ignore(apt::find_property(type, "IgnoreList")), slot(apt::find_property(type, "SlotIdx")),
           previous_slot(apt::find_property(type, "PreviousSlotIdx")) {}
     bound::Link owner, link, previous;
     bound::Flag always;
     bound::Scalar last;
-    const Property *slot, *previous_slot;
+    const Property *ignore, *slot, *previous_slot;
 
     static int number(Object* o, const Property* p) {
         int32_t v = 0;
@@ -204,9 +228,20 @@ struct Cover {
     Object* owner;
     std::shared_ptr<const GuardFields> g;
 
+    // What the enemy, his weapon and the clock give is asked once in a search: no script runs in between.
+    template<class T, class F> static T once(std::optional<T>& kept, F&& ask) {
+        if (!kept) kept = ask();
+        return *kept;
+    }
+    mutable std::optional<Object*> enemy_is, pawn_is;
+    mutable std::optional<Vec3> enemy_at, pawn_at;
+    mutable std::optional<float> least, most;
+    Vec3 enemy_location() const { return once(enemy_at, [&] { return w.get_vec(enemy(), "Location"); }); }
+    Vec3 pawn_location() const { return once(pawn_at, [&] { return w.get_vec(pawn(), "Location"); }); }
+
     float now() const { return w.get_float(w.world_info(), "TimeSeconds"); }
-    Object* enemy() const { return owner ? g->enemy(w, owner) : nullptr; }
-    Object* pawn() const { return owner ? g->pawn(w, owner) : nullptr; }
+    Object* enemy() const { return once(enemy_is, [&] { return owner ? g->enemy(w, owner) : nullptr; }); }
+    Object* pawn() const { return once(pawn_is, [&] { return owner ? g->pawn(w, owner) : nullptr; }); }
 
     bool ignored(Object* link, int slot) const;
     bool within_restraints(const Link& link) const;
@@ -214,7 +249,8 @@ struct Cover {
     bool direction_valid(const Link& link, int slot) const;
     int direction(const Link& link, int slot) const;
     bool valid(const Link& link, int slot, bool fire) const;
-    int quality(const Link& link, int slot) const;
+    // A place that is not nearer than `beat` is of no use to the search.
+    int quality(const Link& link, int slot, float beat = INFINITY) const;
     // The place that he left less than ten seconds ago.
     bool just_left(Object* link, int slot, float time) const {
         return link == f->previous(w, cover) && slot == f->number(cover, f->previous_slot) &&
@@ -233,11 +269,16 @@ Vec3 facing(Rot3 r) {
     return {v[0], v[1], v[2]};
 }
 
+float flat_square(Vec3 a, Vec3 b) {
+    const float x = a.x - b.x, y = a.y - b.y;
+    return y*y + x*x;
+}
+
 int int_of(Object* o, const char* field) { return apt::property(o, field).as<int32_t>(PropKind::Int); }
 
 // 0x012d8c30. An entry that has run out leaves the list.
 bool Cover::ignored(Object* link, int slot) const {
-    const auto list = apt::property(cover, "IgnoreList");
+    const apt::Value list{f->ignore, f->ignore && cover->props ? cover->props + f->ignore->offset : nullptr};
     if (!list.data || !list.array().num) return false;
     auto& array = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(list.data));
     const int stride = prop_element_stride(prop_inner(list.property));
@@ -297,7 +338,7 @@ bool Cover::direction_valid(const Link& link, int slot) const {
     if (!type || ((type == 2 || type == 3) && !link.flag(slot, f.pop_up))) return false;
     auto* target = enemy();
     if (!target) return false;  // the PC reads it without a test
-    const auto d = me_safe_normal(minus(w.get_vec(target, "Location"), link.location(slot, false)), true);
+    const auto d = me_safe_normal(minus(enemy_location(), link.location(slot, false)), true);
     auto turn = link.rotation(slot, false);
     const auto looks = [&](Rot3 r) {
         const auto v = me_safe_normal(facing(r));
@@ -343,32 +384,36 @@ bool friend_near(World& w, Object* manager, Object* self, Vec3 at, float radius)
     return false;
 }
 
-// 0x012d8cc0. The place of the enemy that the script gives is not read.
+// 0x012d8cc0. The place of the enemy that the script gives is not read. All the tests must hold and none of them changes
+// anything, so the cheap ones come first here; the PC starts with the claim and the restraints.
 bool Cover::valid(const Link& link, int slot, bool fire) const {
     if (f->always(w, cover)) return true;
     auto* target = enemy();
-    if (!link.link || !me_cover_claim_valid(w, link.link, owner, slot) || !within_restraints(link) || !target) return false;
+    if (!link.link || !target || !link.marker(slot)) return false;
     const auto at = link.location(slot, false);
-    const auto to = minus(w.get_vec(target, "Location"), at);
-    const auto d = me_safe_normal(to, true);
+    const auto to = minus(enemy_location(), at);
     const float distance = float(detmath::sqrt(double(to.y*to.y + to.x*to.x)));
-    if (distance > me_bot_combat_distance(w, owner) && !g->limits(w, owner)) return false;
-    if (enemy_minimum() > distance) return false;
+    if (once(least, [&] { return enemy_minimum(); }) > distance) return false;
+    const auto d = me_safe_normal(to, true);
     const auto v = facing(link.rotation(slot, false));
     const auto n = me_normal(v, (v.z*v.z + v.x*v.x) + v.y*v.y);
     if ((fire ? .8f : .85f) > (n.z*d.z + n.y*d.y) + n.x*d.x) return false;
-    return direction_valid(link, slot) && !friend_near(w, g->manager(w, owner), owner, at, 50.f);
+    if (distance > once(most, [&] { return me_bot_combat_distance(w, owner); }) && !g->limits(w, owner)) return false;
+    return direction_valid(link, slot) && me_cover_claim_valid(w, link.link, owner, slot) && within_restraints(link) &&
+           !friend_near(w, g->manager(w, owner), owner, at, 50.f);
 }
 
 // 0x012d9090: 0 no, 3 the best.
-int Cover::quality(const Link& link, int slot) const {
+int Cover::quality(const Link& link, int slot, float beat) const {
     ++me_cover_count.qualities;
     auto* target = enemy();
     auto* body = pawn();
-    if (!link.link || !target || !body || ignored(link.link, slot) || !valid(link, slot, false)) return 0;
-    const auto s = link.location(slot, false), p = w.get_vec(body, "Location"), e = w.get_vec(target, "Location");
+    if (!link.link || !target || !body || ignored(link.link, slot)) return 0;
+    const auto s = link.location(slot, false), p = pawn_location(), e = enemy_location();
+    // The PC asks these after `valid`: the answer is the same.
+    if (std::fabs(double(s.z) - p.z) > 150. || !(beat > flat_square(p, s)) || !valid(link, slot, false)) return 0;
     const auto length = [](double x, double y) { return detmath::sqrt(x*x + y*y); };
-    if (std::fabs(double(s.z) - p.z) > 150. || !direction(link, slot)) return 0;
+    if (!direction(link, slot)) return 0;
     const double sx = double(s.x) - p.x, sy = double(s.y) - p.y, ex = double(e.x) - p.x, ey = double(e.y) - p.y;
     const double ps_wide = length(sx, sy), pe_wide = length(ex, ey);
     const float ps = float(ps_wide), pe = float(pe_wide), se = float(length(double(e.x) - s.x, double(e.y) - s.y));
@@ -434,16 +479,17 @@ Object* me_closest_cover(World& w, Object* object, int& slot) {
     Object* best = nullptr;
     int most = 0;
     float nearest_yet = 1e9f;
-    for (auto* o = w.get_object(w.world_info(), "CoverList"); o;) {
-        const Link link(w, o);
+    auto* o = w.get_object(w.world_info(), "CoverList");
+    Link link(w, o);
+    while (o) {
         for (int i = 0; i < link.count(); ++i) {
             ++me_cover_count.slots;
             if (link.f->invalid(w, o) || link.f->until(w, o) > now || cover.current(o, i) || cover.just_left(o, i, now))
                 continue;
-            const int q = cover.quality(link, i);
+            // With a place of the best quality in hand, only a nearer one counts.
+            const int q = cover.quality(link, i, most == 3 ? nearest_yet : INFINITY);
             if (!q) continue;
-            const auto at = link.location(i, false);
-            const float x = from.x - at.x, y = from.y - at.y, d2 = y*y + x*x;
+            const float d2 = flat_square(from, link.location(i, false));
             if (q < most || (q == most && !(nearest_yet > d2))) continue;
             best = o;
             slot = i;
@@ -451,6 +497,7 @@ Object* me_closest_cover(World& w, Object* object, int& slot) {
             most = q;
         }
         o = link.f->next(w, o);
+        if (o) link.go_to(o);
     }
     return best;
 }

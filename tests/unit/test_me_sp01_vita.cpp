@@ -9327,4 +9327,9 @@ TEST(me_a_policeman_of_the_plaza_takes_cover_and_leaves_it) {
     for (const auto& e : w.event_errors()) std::printf("    event-error %dx %s\n", e.second, e.first.c_str());
     for (const auto& m : w.vm().missing_natives()) std::printf("    missing-native %s\n", m.c_str());
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+
+    // The Plaza leaves: so do its places.
+    std::string why;
+    if (!session.resume_checkpoint("Start", why)) throw std::runtime_error(why);
+    CHECK(!w.get_object(w.world_info(), "CoverList"));
 }
