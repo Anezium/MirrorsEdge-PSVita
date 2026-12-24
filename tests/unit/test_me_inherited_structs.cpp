@@ -124,6 +124,18 @@ TEST(me_inherited_structs_dump) {
         ++objects;
         compare_members(names().str(b->cls->name), b->path(), b->cls, a->props, b->props, out);
     }
+    // A lookup table whose operation is 0 was never baked. The readers of tables must not count on it.
+    size_t tables = 0, without_operation = 0;
+    for (const Object* o : is)
+        for (const Property* p : o && o->props && o->cls ? o->cls->all_props : std::vector<Property*>{}) {
+            const apt::Value v{p, o->props + p->offset};
+            const auto table = p->pk == PropKind::Struct ? v.field("LookupTable") : apt::Value{};
+            if (!table.property || table.array().num < 3) continue;
+            ++tables;
+            if (v.field("Op").as<uint8_t>(PropKind::Byte)) continue;
+            if (++without_operation <= 20) std::printf("    no operation: %s.%s\n", o->path().c_str(), names().str(p->name).c_str());
+        }
+    std::printf("    %zu lookup tables, %zu without an operation\n", tables, without_operation);
     std::ofstream file(to);
     for (const auto& [key, c] : out) file << key << '\t' << c.objects << '\t' << c.example << '\n';
     std::printf("    %zu packages, %zu objects, %zu changed values\n", packages.size(), objects, out.size());
