@@ -2,6 +2,7 @@
 // the level collision world.
 #include "movement.h"
 #include "bound_reads.h"
+#include "me_navigation.h"
 #include "me_parkour.h"
 #include "me_zipline.h"
 #include "me_trace.h"
@@ -20,7 +21,6 @@
 
 #include "linker.h"
 #include "names.h"
-#include "me_navigation.h"
 #include "natives_engine.h"
 #include "props.h"
 #include "player.h"

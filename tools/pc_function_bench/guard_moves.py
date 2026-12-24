@@ -192,7 +192,7 @@ def neighbours(v, r):
             v[f'pawn{n}.VelocityMagnitude2D'] = 0
 
 
-case('colleague_stands', 0x1247790, 0x124783B, 'src/core/me_navigation.cpp me_colleague_stands_at',
+case('colleague_stands', 0x1247790, 0x124783B, 'src/core/me_navigation.cpp me_place_taken',
      {'manager': 'TdAIManager', 'self': 'TdAIController', **{f'bot{n}': 'TdAIController' for n in range(2)}, **{f'pawn{n}': 'TdBotPawn' for n in range(2)}},
      [*axes('point', -5000, 5000), *[F(f'bot{n}.bIsImmobile', 'b') for n in range(2)], *[F(f'pawn{n}.VelocityMagnitude2D', 'f', 0, 500) for n in range(2)], *[x for n in range(2) for x in axes(f'pawn{n}.Location', -5000, 5000)]],
      [('ret', 'b')], title='ATdAIManager::IsPointOccupied (our name), a colleague stands there', this='manager', args=['&point', '&self'], host_args=[], ret='b', shape=neighbours, arrays={'manager.AIControllers': 3},

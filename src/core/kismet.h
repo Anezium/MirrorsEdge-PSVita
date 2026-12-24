@@ -404,6 +404,7 @@ private:
     void td_set_ammo_drop(Object* op, Object* pawn);
     void actor_factory_ended(Object* op);
     bool find_cutscene_actors(Object* op);  // 01259da0
+    bool level_left(Object* op);  // its level is cleaned up, not unloaded yet
     Object* td_factory_team(Object* op);
     Object* take_recycle_bot(Object* op, Class*& template_class);
     Object* factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,

@@ -164,7 +164,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 169)
+## Behaviour of the original engine (`rule`, 174)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -271,6 +271,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A policeman looks at the corners of her body only when she is within 20 units](rule-guard-sight-close.md) | game | host-proven | The last lines of sight of a policeman, those to the corners of her body, were not the lines the PC draws. |
 | [A policeman looks at what he follows, and he blinks](rule-policeman-look.md) | game | host-proven | The policemen kept the head and the eyes of their clip. |
 | [A policeman off his nodes goes back to the nearest one while she looks away](rule-guard-off-his-nodes.md) | game | host-proven | A policeman pushed off his path network, or landed on a ledge without a node in reach, stood still for good. |
+| [A policeman takes the speed that his leap needs](rule-policeman-leap-speed.md) | game | host-proven | A policeman came to an edge at the speed of his run, so he could land short of the next node or past it. |
 | [A policeman turns toward her while he strikes, and prepares his landing](rule-policeman-blow-and-fall.md) | game | host-proven | A policeman struck in the direction he had at the start of the blow: she could step aside. |
 | [A policeman walks or runs by his own rule, not by the speeds of the player](rule-policeman-walks-or-runs.md) | game | host-proven | At the first lift the policeman in front fired a second burst 50 ticks after the first, in 7 games of 10. |
 | [A policeman walks to the foot of a jump or a vault that he would reach at a bad angle](rule-policeman-line-up.md) | game | host-proven | On the PC a policeman who comes to a jump or a vault from the side slows to a walk, stops at the node before it and turns to face it. |
@@ -278,6 +279,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A policeman who is shot flinches](rule-policeman-flinch.md) | game | host-proven | A policeman who was shot and lived did not move at all. |
 | [A policeman who must go back turns round in his run](rule-policeman-turn-running.md) | game | host-proven | A policeman in full run whose next point was behind him curved round to it. |
 | [A policeman who walks into a wall tells his controller](rule-policeman-wall.md) | game | host-proven | A policeman who backed away from her and met a wall kept pushing against it until his order timed out. |
+| [A policeman without a way to the goal gets no route](rule-policeman-path-search.md) | game | host-proven | When no path led to the goal, a policeman walked to the node nearest to it. |
 | [A policeman's route starts where he stands](rule-policeman-route-start.md) | game | host-proven | Policemen went back to a node behind them before they left, and took other nodes than on the PC. |
 | [A pursuit helicopter can change its target between air nodes](rule-pursuit-helicopter.md) | game | host-proven | The pursuit helicopter could stay between the roofs for the rest of the chase after the pilot changed targets. |
 | [A running policeman leans into the curve](rule-policeman-leans-into-the-curve.md) | game | host-proven | A policeman who turned while he ran leaned to the outside of the curve. |
@@ -307,6 +309,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The actions of a leaving level end the policemen they made](rule-actions-clean-up-their-level.md) | game | host-proven | Policemen stayed alive when the level that had made them left. |
 | [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |
 | [The arms stay behind a turn of the view, and sway](rule-arm-springs.md) | game | host-proven | Faith's arms and her weapon were glued to the view. |
+| [The birth of the men answers as on the PC](rule-team-made-when-read.md) | game | host-proven | Three small answers of the factory actions differed from the PC: - An action that read the variable of a team before the first policeman of that team was born got nothing. |
 | [The breath of a clip goes in and out by its own flag](rule-breath-in-out.md) | game | host-proven | A clip with breaths takes one cue of a pair, in or out. |
 | [The breath of the player follows the speed](rule-breath-follows-speed.md) | game | host-proven | Faith did not breathe, at rest or in a run. |
 | [The clips of a scene call their steps, breath and blows](rule-scene-clip-events.md) | game | host-proven | The scenes played with the engine had their music and their voices, but not the sounds of their clips: no steps, no breath and no rustle of clothes of the player, no steps and no blows of the men. |
@@ -330,6 +333,8 @@ Inside a kind, what any UE3 game can use comes first.
 | [The speed of a step rounds its limit and its rate once](rule-speed-of-a-step-rounds-once.md) | game | host-proven | With the same acceleration, speed and friction, the speed that ours gave to a pawn was not the number of the PC. |
 | [The squad looks for her on the ground, not at a place in the air](rule-guards-last-seen-place.md) | game | host-proven | Policemen who noticed, heard or touched her while she jumped, climbed or crossed an obstacle ran to her place in the air. |
 | [The steps of a run along a wall](rule-steps-of-a-wall-run.md) | game | host-proven | In a long frame Faith ran along a wall for one step more than on the PC. |
+| [The time a policeman gets for a move comes from its length and his speed](rule-policeman-move-time.md) | game | host-proven | A policeman with no wanted speed, or one that flies or swims, got a wrong time before his move was given up. |
+| [The turn of a policeman's legs keeps the signs of the PC](rule-policeman-legs-zeros.md) | game | host-proven | The matrix that turns the legs under the body had zeros with another sign than on the PC. |
 | [The walk of one tick, piece by piece](rule-walk-of-a-tick.md) | game | host-proven | The walk splits a tick into pieces of 0.05 s and looks for the floor after each. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 | [What a link costs a policeman who looks for a way](rule-link-cost-guards.md) | game | host-proven | A policeman could choose another way than on the PC when floors, cover or colleagues count. |

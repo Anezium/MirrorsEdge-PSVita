@@ -112,7 +112,7 @@ const pcbench::Register turn("turn_running", [](Bench& b) {
     return [&b] { b.loose("ret") = turn_running(b.world, b.object("bot"), b.object("pawn"), vector(b, "point"), b.number("away")); };
 });
 const pcbench::Register colleague("colleague_stands", [](Bench& b) {
-    return [&b] { b.loose("ret") = me_colleague_stands_at(b.world, b.object("self"), vector(b, "point")); };
+    return [&b] { b.loose("ret") = me_place_taken(b.world, b.object("self"), vector(b, "point")); };
 });
 const pcbench::Register forced("forced_to_walk", [](Bench& b) {
     return [&b] { b.loose("ret") = forced_to_walk(b.world, b.object("bot"), int(b.loose("i"))); };

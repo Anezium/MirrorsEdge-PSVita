@@ -325,6 +325,12 @@ struct AnchorFields : path::Nearby {
     }
 };
 
+bool usable_anchor(World& w, Object* pawn, Object* node, const AnchorFields& row) {
+    if (row.type ? row.never : never_anchor(node)) return false;
+    if (row.type ? row.move : apt::is_a(node, "TdMoveNode")) return row.skippable.flag(w, node);
+    return !row.blocked.flag(w, node) && (!row.flying.flag(w, node) || w.get_bool(pawn, "bCanFly"));
+}
+
 struct Near {
     Object* node;
     const AnchorFields* row;
@@ -449,11 +455,7 @@ struct Around {
     }
 
     // 00EAEC30, and 01239F60 for a move node.
-    bool usable(Object* node, const AnchorFields& row) const {
-        if (row.type ? row.never : never_anchor(node)) return false;
-        if (row.type ? row.move : apt::is_a(node, "TdMoveNode")) return row.skippable.flag(w, node);
-        return !row.blocked.flag(w, node) && (!row.flying.flag(w, node) || w.get_bool(pawn, "bCanFly"));
-    }
+    bool usable(Object* node, const AnchorFields& row) const { return usable_anchor(w, pawn, node, row); }
     bool from_here(Object* node, const AnchorFields& row, bool start) const {
         return start ? !row.destination_only.flag(w, node)
                      : !row.source_only.flag(w, node) && !row.make_source.flag(w, node);
@@ -786,6 +788,24 @@ bool me_bot_actor_reachable(World& w, Object* pawn, Object* goal) {
     return walks_to(w, pawn, at, goal, false);
 }
 
+// AController::LineOfSightTo from the eyes of his pawn.
+bool me_controller_sees(World& w, Object* bot, Object* other) {
+    auto* pawn = w.get_object(bot, "Pawn");
+    if (!pawn || !w.is_live(pawn)) return false;
+    Vec3 eyes = w.get_vec(pawn, "Location");
+    eyes.z += w.get_float(pawn, "BaseEyeHeight");
+    bool seen = false;
+    w.event_parms(bot, "LineOfSightTo", [&](Function* fn, uint8_t* args) {
+        std::memcpy(args + apt::find_property(fn, "Other")->offset, &other, sizeof other);
+        std::memcpy(args + apt::find_property(fn, "chkLocation")->offset, &eyes, sizeof eyes);
+    }, [&](Function* fn, const uint8_t* args) {
+        seen = bool_get(fn->return_prop, args + fn->return_prop->offset);
+    }, true);
+    return seen;
+}
+
+bool me_usable_anchor(World& w, Object* pawn, Object* node) { return usable_anchor(w, pawn, node, AnchorFields(node)); }
+
 // 00FB2340. The node of a place: the first node he stands on, when he is slow,
 // else the nearer end of a link he stands on, else the nearest node in sight from
 // which, or to which, he can walk. When the goal is a pawn and no node will do, the
@@ -911,10 +931,7 @@ void me_find_bot_anchor(World& w, Object* controller) {
 
 bool me_can_be_anchor(World& w, Object* controller, Object* node) {
     auto* pawn = w.get_object(controller, "Pawn");
-    if (!node || !pawn) return false;
-    if (never_anchor(node)) return false;
-    if (apt::is_a(node, "TdMoveNode")) return w.get_bool(node, "bIsSkippable");
-    return !w.get_bool(node, "bBlocked") && (!w.get_bool(node, "bFlyingPreferred") || w.get_bool(pawn, "bCanFly"));
+    return node && pawn && me_usable_anchor(w, pawn, node);
 }
 
 // 011EAC10. No limit of distance and no line of sight: the script puts him there while she looks away.

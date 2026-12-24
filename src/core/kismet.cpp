@@ -4377,9 +4377,13 @@ void Kismet::actor_factory_ended(Object* op) {
     set_int_field(world_, op, "DeathCount", 0);
 }
 
+bool Kismet::level_left(Object* op) {
+    return !left_levels_.empty() &&
+           std::find(left_levels_.begin(), left_levels_.end(), graph_owner(sequence_of(op))) != left_levels_.end();
+}
+
 bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
-    if (!left_levels_.empty() && std::find(left_levels_.begin(), left_levels_.end(),
-                                           graph_owner(sequence_of(op))) != left_levels_.end()) return true;
+    if (level_left(op)) return true;
     if (!kbool(op, KbEnabled) || !world_.get_bool(op, "bIsSpawning") || arrivals_.ended(op)) return true;
     // 0x0125b92c: the action that makes policemen lasts until as many have died
     // as it makes. Until then the same wave does not come again.
@@ -4388,7 +4392,6 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     const auto reached = [&](const char* count) {
         return int_field(world_, op, count) >= int_field(world_, op, "SpawnCount");
     };
-    if (policemen && reached("SpawnedCount")) return reached("DeathCount");
     Object* factory = object_ref(world_, op, "Factory");
     std::vector<Object*> points = object_array(world_, op, "SpawnPoints");
     if (!factory || points.empty()) {
@@ -4405,6 +4408,7 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         }
         return true;
     }
+    if (policemen && reached("SpawnedCount")) return reached("DeathCount");
     // 0125b6ee: the setup of the last bot comes before the delay of the next,
     // which stands still meanwhile.
     if (int_field(world_, op, "DeferState")) {
@@ -4644,19 +4648,21 @@ bool Kismet::actor_factory_publish(Object* op, Object* factory, Object* spawned,
         return wrote;
     };
     const std::string numbered = "Spawned " + std::to_string(spawn_number);
-    if (!write_spawned(numbered)) write_spawned("Spawned");
-    bool fired = activate_named_output_link(op, numbered);
-    if (!fired) fired = activate_named_output_link(op, "Spawned");
-    bool fired_fallback = false;
-    if (!fired) {
-        fired = fire_output(op, 0);
-        fired_fallback = fired;
+    const bool done = spawn_number >= int_field(world_, op, "SpawnCount");
+    set_int_field(world_, op, "LastSpawnIdx", index);
+    bool fired;
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        // 0125b970: the first output only with the last man. 00e26f30, every other factory: with each actor.
+        write_spawned(numbered);
+        const bool all = !has_class(op, lk_.find_class("TdGame.SeqAct_TdActorFactory")) || done;
+        fired = all && fire_output(op, 0);
+        fired |= activate_named_output_link(op, numbered);
+    } else {
+        if (!write_spawned(numbered)) write_spawned("Spawned");
+        fired = activate_named_output_link(op, numbered) || activate_named_output_link(op, "Spawned");
+        fired = fired ? fired | (done && activate_named_output_link(op, "Finished")) : fire_output(op, 0);
     }
     if (fired && produced_output) *produced_output = true;
-    set_int_field(world_, op, "LastSpawnIdx", index);
-    const bool done = int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
-    if (done && !fired_fallback && activate_named_output_link(op, "Finished") && produced_output)
-        *produced_output = true;
     // 01258fb0 publishes the base factory pins before AddGunner. The crew
     // order is the connector order, which can differ from bot spawn order.
     if (op->cls->path() == "TdGame.SeqAct_TdHelicopterFactory") {
@@ -4718,38 +4724,38 @@ Object* Kismet::take_recycle_bot(Object* op, Class*& template_class) {
     return tmpl && tmpl->cls == template_class ? pawn : nullptr;
 }
 
+// 0x0125bd60. The variable makes its team the first time that anything reads it.
+static Object* ai_team_of(Linker& lk, World& w, Object* var, std::string* why = nullptr) {
+    auto* team = w.get_object(var, "Team");
+    if (w.is_live(team)) return team;
+    team = w.spawn(lk.find_class("TdGame.AITeam"), nullptr, Name{}, {}, {}, nullptr, why);
+    if (!team) return nullptr;
+    w.set_object(var, "Team", team);
+    w.set_byte(team, "Side", w.get_byte(var, "Side"));
+    auto* name = w.prop_of(team, "TeamName");
+    if (name && name->pk == PropKind::Str)
+        str_set(*reinterpret_cast<ScriptArray*>(team->props + name->offset), str_field(w, var, "TeamName"));
+    return team;
+}
+
 // Linked teams are shared by identity of the SeqVar_AITeam. Two variables
 // can have the same display name (e.g. Pusher_Cops). An unlinked story
 // factory owns a private team for all the pawns it spawns.
 Object* Kismet::td_factory_team(Object* op) {
     auto* team = world_.get_object(op, "Team");
-    if (!world_.is_live(team)) {
-        Object* var = nullptr;
-        for (auto* candidate : named_variables(op, "Team")) {
-            if (candidate && candidate->is_a(lk_.find_class("TdGame.SeqVar_AITeam"))) {
-                var = candidate;
-                break;
-            }
-        }
-        team = world_.get_object(var, "Team");
-        if (!world_.is_live(team)) {
-            std::string why;
-            team = world_.spawn(lk_.find_class("TdGame.AITeam"), nullptr, Name{}, {}, {}, nullptr, &why);
-            if (!team) {
-                stop(op, "Td team spawn refused: " + why);
-                return nullptr;
-            }
-            if (var) {
-                world_.set_object(var, "Team", team);
-                world_.set_byte(team, "Side", world_.get_byte(var, "Side"));
-                auto* name = world_.prop_of(team, "TeamName");
-                if (name && name->pk == PropKind::Str)
-                    str_set(*reinterpret_cast<ScriptArray*>(team->props + name->offset),
-                            str_field(world_, var, "TeamName"));
-            }
-        }
-        world_.set_object(op, "Team", team);
+    if (world_.is_live(team)) return team;
+    std::string why;
+    const auto linked = named_variables(op, "Team");
+    const auto var = std::find_if(linked.begin(), linked.end(), [&](Object* o) {
+        return o && o->is_a(lk_.find_class("TdGame.SeqVar_AITeam"));
+    });
+    team = var != linked.end() ? ai_team_of(lk_, world_, *var, &why)
+                               : world_.spawn(lk_.find_class("TdGame.AITeam"), nullptr, Name{}, {}, {}, nullptr, &why);
+    if (!team) {
+        stop(op, "Td team spawn refused: " + why);
+        return nullptr;
     }
+    world_.set_object(op, "Team", team);
     return team;
 }
 
@@ -4875,7 +4881,6 @@ bool Kismet::td_defer_step(Object* op, Object* factory) {
             if (auto* team = td_factory_team(op))
                 world_.call_with_object(team, names().make("AddMember"), ctrl, "AddMember");
         if (!world_.event(ctrl, "Initialize")) stop(op, "TdAIController.Initialize failed");
-        world_.set_bool(pawn, "SpawnedFromKismet", true);
         world_.set_bool(pawn, "bCollideWorld", true);
         world_.set_bool(pawn, "bHidden", false);
         world_.set_bool(pawn, "bInitializing", false);
@@ -5093,7 +5098,6 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 // after joining the team. RecycleBot retains that setup.
                 if (!recycled && !world_.event(ctrl, "Initialize"))
                     stop(op, "TdAIController.Initialize failed");
-                world_.set_bool(pawn, "SpawnedFromKismet", true);
             }
         } else if (Object* mesh = object_ref(world_, factory, "HelicopterSkeletalMesh")) {
             // UTdActorFactoryHelicopter (PC 0x01232270). Keep the hidden
@@ -5972,14 +5976,6 @@ Object* Kismet::resolve_named(Object* var) {
     return nullptr;
 }
 
-// The team is cached on the actual variable by the first factory using it.
-static Object* resolve_ai_team_var(Linker& lk, World& w, Object* var) {
-    Class* var_cls = lk.find_class("TdGame.SeqVar_AITeam");
-    if (!var_cls || !var->is_a(var_cls)) return nullptr;
-    auto* team = w.get_object(var, "Team");
-    return w.is_live(team) ? team : nullptr;
-}
-
 Object* Kismet::var_object(Object* var) {
     if (!var || !var->props || !var->cls) return nullptr;
     if (Object* named = resolve_named(var)) {
@@ -5993,7 +5989,8 @@ Object* Kismet::var_object(Object* var) {
     if (!own_getter) {
         if (kprop(var, KObjValue))
             if (Object* v = kobject(var, KObjValue)) return v;
-        return resolve_ai_team_var(lk_, world_, var);
+        const Class* teams = lk_.find_class("TdGame.SeqVar_AITeam");
+        return teams && var->is_a(teams) && !level_left(var) ? ai_team_of(lk_, world_, var) : nullptr;
     }
     Object* out = nullptr;
     world_.event_parms(
