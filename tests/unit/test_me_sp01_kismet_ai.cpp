@@ -1734,6 +1734,41 @@ TEST(me_sp01_bot_latent_motion) {
     });
 }
 
+// 011E7EC0 and 011EAC10. No node within 1200: he goes back to the nearest one if the player does not look, and only from the ground.
+TEST(me_sp01_bot_lost_far_from_the_nodes_comes_back) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        auto* pc = player ? w.get_object(player, "Controller") : nullptr;
+        if (!pawn || !bot || !pc) throw std::runtime_error("missing patrol bot");
+        w.set_object(bot, "Player", player);
+        w.set_object(bot, "PlayerController", pc);
+        w.set_bool(bot, "scriptingActivated", false);
+        auto lost = w.get_vec(pt2(w, 7717), "Location");
+        lost.z += 9000.f;
+        const auto search = [&](int state) {
+            w.set_vec(pawn, "Location", lost);
+            me_set_bot_anchor(w, pawn, nullptr);
+            w.set_byte(pawn, "MovementState", uint8_t(state));
+            CHECK(w.event(bot, "UpdateAnchor"));
+            return w.get_object(pawn, "Anchor");
+        };
+        CHECK(!search(2));
+        CHECK_EQ(w.get_vec(pawn, "Location").z, lost.z);
+        auto* camera = w.get_object(pc, "PlayerCamera");  // its last picture faces him
+        w.set_object(pc, "PlayerCamera", nullptr);
+        for (auto* o : {pc, player}) w.set_rot(o, "Rotation", {});
+        auto* node = search(1);
+        CHECK(node && node == me_nearest_anchor(w, bot, w.get_object(w.world_info(), "NavigationPointList")));
+        CHECK(w.get_vec(pawn, "Location").z < lost.z - 1200.f);
+        w.set_object(pc, "PlayerCamera", camera);
+        CHECK(!search(1));
+        CHECK_EQ(w.get_vec(pawn, "Location").z, lost.z);
+    });
+}
+
 // 011E86C0. A noise reaches a policeman only while he has no enemy, and only from as far as his own threshold (5000) times the
 // root of its loudness. The alertness, 100 for every policeman, plays no part.
 TEST(me_a_policeman_with_an_enemy_hears_nothing) {
