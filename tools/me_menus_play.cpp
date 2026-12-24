@@ -1,6 +1,7 @@
 // Walks through the menus of the player's packages as a player does, without a picture: each step presses a button and
 // says which scene is on top, what has the focus, whether the game stands still and which command came out.
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <sstream>
@@ -104,6 +105,61 @@ void picture(MeMenus& menus, const std::string& file) {
     if (!write_ui_picture(list, ui::menu_fade(r), 1280, 720, game ? game : "", file, &r.world.linker())) std::cout << "no picture\n";
 }
 
+// The interface calls the events of the running level by random names, some of them switched off: which ones are told, and
+// for whom. By the script of a scene and by the action of a scene, in turn.
+void events(ui::Runtime& r, uint32_t seed, int count) {
+    auto& w = r.world;
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    std::vector<Object*> all;
+    Object *scene = nullptr, *action = nullptr;
+    for (auto* o : w.linker().objects()) {
+        if (!o || !o->cls || !o->props || o->path().find("Default__") != std::string::npos) continue;
+        if (apt::is_a(o, "SeqEvent_RemoteEvent") && !w.get_name(o, "EventName").none()) all.push_back(o);
+        if (apt::is_a(o, "UIAction_ActivateLevelEvent") && apt::property(o, "OutputLinks").array().num == 2) action = o;
+    }
+    const auto open = apt::property(r.client, "ActiveScenes").array();
+    if (open.num) scene = static_cast<Object**>(open.data)[0];
+    if (all.empty() || !scene || !action) throw std::runtime_error("events: no level, no scene or no action");
+    const auto number = [&](Object* o, const char* name) {
+        return reinterpret_cast<int32_t*>(const_cast<uint8_t*>(apt::property(o, name).data));
+    };
+    auto* player = w.get_object(r.impl().player, "Actor");
+    for (int n = 0; n < count; ++n) {
+        std::cout << "events";
+        for (auto* o : all) {
+            w.set_bool(o, "bEnabled", dice(4) != 0);
+            w.set_bool(o, "bPlayerOnly", false);
+            *number(o, "TriggerCount") = *number(o, "MaxTriggerCount") = 0;
+            w.set_object(o, "Instigator", nullptr);
+            std::cout << '\t' << names().str(w.get_name(o, "EventName")) << ' ' << w.get_bool(o, "bEnabled");
+        }
+        const Name name = dice(8) ? w.get_name(all[dice(uint32_t(all.size()))], "EventName") : names().make("NobodyHearsThis");
+        const bool by_action = n & 1;
+        std::cout << "\nraise\t" << (by_action ? "action" : "scene") << '\t' << names().str(name) << '\n';
+        int answer = -1;
+        if (by_action) {
+            w.set_name(action, "EventName", name);
+            const auto links = apt::property(action, "OutputLinks");
+            const auto impulse = [&](int i) { return links.element(i).field("bHasImpulse"); };
+            for (int i = 0; i < 2; ++i) bool_set(impulse(i).property, const_cast<uint8_t*>(impulse(i).data), false);
+            ui::action_ops(r, action).activated(r, action);
+            answer = impulse(0).flag() + 2 * impulse(1).flag();
+        } else {
+            w.event_parms(scene, "ActivateLevelEvent", [&](Function* fn, uint8_t* parms) {
+                std::memcpy(parms + fn->own_props[0]->offset, &name, sizeof name);
+            }, [&](Function* fn, const uint8_t* parms) { answer = bool_get(fn->return_prop, parms + fn->return_prop->offset); });
+        }
+        std::cout << "raised\t" << answer;
+        for (size_t i = 0; i < all.size(); ++i)
+            for (int k = 0; k < *number(all[i], "TriggerCount"); ++k)
+                std::cout << '\t' << i << ' ' << (w.get_object(all[i], "Instigator") == player && player ? "player" : "nobody");
+        std::cout << '\n';
+    }
+}
+
 // Steps: a button, a number of frames to wait, picture:<file.ppm>, list:<word of a class name> or event:<game, pawn, player>:<name>.
 int main(int argc, char** argv) try {
     if (argc < 5) {
@@ -168,6 +224,10 @@ int main(int argc, char** argv) try {
                         w.kismet()->activate_input(op, 0);
                         break;
                     }
+                continue;
+            }
+            if (step.rfind("events:", 0) == 0) {  // events:<seed>:<count>, for tools/ui_tree_bench/game.py
+                events(menus.runtime(), uint32_t(std::atoi(step.c_str() + 7)), std::atoi(step.substr(step.rfind(':') + 1).c_str()));
                 continue;
             }
             int frames = std::atoi(step.c_str());

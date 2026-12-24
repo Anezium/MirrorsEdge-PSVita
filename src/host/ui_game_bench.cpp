@@ -92,6 +92,13 @@ int ui_game_bench(Linker& linker, uint32_t seed, int count) {
         asked("widget player", widget, "GetTdPlayerController", &first);
         asked("scene level", scene, "GetWorldInfo", nullptr);
         asked("widget level", widget, "GetWorldInfo", nullptr);
+        const bool moved = dice(2) != 0, inside = dice(4) != 0;
+        world.set_bool(scene, "bUpdateScenePositions", moved);
+        world.set_bool(scene, "bRefreshStringFormatting", false);
+        world.set_object(widget, "OwnerScene", inside ? scene : nullptr);
+        world.event(widget, "RequestFormattingUpdate");
+        std::printf("marks\t%d\t%d\t%d\t%d\n", int(moved), int(inside), int(ui::faces_resolved(runtime, scene, ui::Left)),
+                    int(world.get_bool(scene, "bRefreshStringFormatting")));
     }
     return 0;
 }
