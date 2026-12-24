@@ -282,3 +282,156 @@ case('in_melee_state', 0x120CFA0, 0x120CFAD, 'src/core/me_sp01.cpp:213', {'self'
      title='ATdAIAnimationController::IsInMeleeState', ret='b', host='native:IsInMeleeState')
 case('riot_is_wide', 0x11EAF30, 0x11EAF4B, 'src/core/me_sp01.cpp:242', {'self': 'TdAI_Riot', 'man': 'TdBotPawn'}, [F(f'self.Clients[{i}]', 'r:man') for i in range(5)], [('ret', 'b')],
      title='ATdAI_Riot::IsWide', ret='b', host='native:IsWide', arrays={'self.Clients': 5})
+
+
+# The point that a sniper aims at.
+def says(name, count, at=0):
+    """A script that returns a vector: the case gives it. `at` is the argument that names the place of the answer."""
+    def answer(m, this, args):
+        for n in XYZ:
+            m.uc.mem_write(args[at] + n, struct.pack('<I', m.log['values'][f'say.{name}+{n}']))
+        return args[at]
+    return Stub(name, count, answer)
+
+
+def drawn(m, this, args):
+    """rand() of the C library, from the seed of the case."""
+    state = m.log.setdefault('state', m.log['values']['seed']) * 214013 + 2531011 & 0xFFFFFFFF
+    m.log['state'] = state
+    return state >> 16 & 0x7FFF
+
+
+def squared(m, this, args):
+    """pow(x, 2): the number is still where the PC function kept it."""
+    return struct.unpack('<f', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 0x24, 4))[0] ** 2
+
+
+def sniper(v, r):
+    v['bot.TriggerBotAccuracy'] = bits(1.) if r.random() < .3 else v['bot.TriggerBotAccuracy']
+    if r.random() < .5:  # the place where the point ends, near or far
+        near = r.choice([3., 30., 300.])
+        for n in XYZ:
+            v[f'self.CurrentAimPoint+{n}'] = bits(real(v[f'say.GetBoneLocation+{n}']) + r.uniform(-near, near))
+    if r.random() < .5:
+        for n in XYZ:
+            v[f'self.BlindPosAdjustment+{n}'] = bits(r.uniform(-150, 150))
+    if not v.get('bot.Enemy', 1):
+        v['self.AimbotState'] = 1 if v['self.AimbotState'] == 0 else v['self.AimbotState']
+
+
+SNIPER = {'self': 'TdAimBotSniper', 'bot': 'TdAI_Sniper', 'enemy': 'TdPlayerPawn', 'mesh': 'TdSkeletalMeshComponent', 'area': 'TdExplosiveTargetArea', 'barrel': 'TdPlayerPawn', 'node': 'PathNode', **MOVES}
+SAID = [*axes('say.GetWeaponStartTraceLocation', -4000, 4000, far=False), *axes('say.GetBoneLocation', -4000, 4000, far=False)]
+FACING = [F(f'enemy.Rotation+{n}', 'i', -32768, 32767) for n in XYZ]
+WALK = [F('self.RandomWalkPosition', 'f', -1, 1, far=False), F('self.RandomWalkTarget', 'f', -1, 1, far=False)]
+FAR = [F('bot.EnemyDistance', 'f', 0, 4000), F('self.DistanceToLaserPoint', 'f', 0, 4000)]
+BLIND = [*axes('self.BlindPosBase', -4000, 4000, far=False), *axes('self.BlindPosAdjustment', -300, 300, far=False)]
+NODE = [F('bot.WhenPlayerNotVisibleAimAtThisPoint', 'r:node', choices=[0, 0, 1]), *axes('node.Location', -4000, 4000, far=False)]
+FIELDS = [F('bot.AlternativeTargetArea', 'r:area', choices=[0, 0, 0, 1]), F('bot.AlternativeTarget', 'r:barrel'), *axes('area.Location', -4000, 4000, far=False),
+          *axes('barrel.Location', -4000, 4000, far=False), *axes('area.OffsetFromTargetActorsPivot', -90, 90, far=False)]
+MUZZLE = {0x12520F0: says('GetWeaponStartTraceLocation', 1), 0xD1A9D0: says('GetBoneLocation', 4)}
+TURNED = (0x1172060, 0x1172120)
+SNIPED = dict(outer={'self': 'bot'}, refs={'enemy.Mesh3p': 'mesh', **{f'enemy.Moves[{i}]': k for i, k in enumerate(MOVES)}}, arrays={'enemy.Moves': 3})
+case('sniper_reset', 0x1252070, 0x1252095, 'src/core/me_ai.cpp:494', {'self': 'TdAimBotSniper'},
+     [F('self.OverriddenImprovementRate', 'f', -1, 1), F('self.bPullTrigger', 'b'), F('self.HeadShotAdjustment', 'f', 0, 30), F('self.CalibrateTime', 'f', 0, 3)],
+     [('self.bPullTrigger', 'b'), ('self.HeadShotAdjustment', 'f'), ('self.CalibrateTime', 'f')], title='UTdAimBotSniper::ResetAiming', host='native:ResetAiming')
+case('sniper_target', 0x1253170, 0x125325E, 'src/core/me_ai.cpp:480', SNIPER, [*SAID[3:], *FIELDS], out3('ret'), title='UTdAimBotSniper::GetTargetPos', args=['&ret', '&enemy'],
+     host='native:GetTargetPos', host_args=['&enemy'], blocks={'ret': 12}, readable=['ret'], stubs={0xD1A9D0: MUZZLE[0xD1A9D0]}, globals={0x2056440: 0x1000, 0x2056444: 0}, **SNIPED)
+case('sniper_blind_point', 0x1252B50, 0x1253125, 'src/core/me_ai.cpp:527', SNIPER,
+     [F('dt', 'f', .01, .1, far=False), *SAID[:3], *FACING, *WALK, *FAR, *BLIND, *NODE, F('bot.Enemy', 'r:enemy', choices=[0, 1, 1, 1])],
+     [*out3('self.BlindPos'), *out3('self.BlindPosAdjustment'), ('self.RandomWalkTarget', 'f')], title='UTdAimBotSniper::UpdateBlindPos', args=['dt'], host='native:UpdateBlindPos', stubs={0x12520F0: MUZZLE[0x12520F0]}, near={k: 5e-4 for k in (*[f'self.BlindPos+{n}' for n in XYZ], *[f'self.BlindPosAdjustment+{n}' for n in XYZ])},
+     code=[TURNED, MATRIX], tables=SINES, **SNIPED)
+case('sniper_tick', 0x12539A0, 0x1254B70, 'src/core/me_ai.cpp:597', SNIPER,
+     [F('dt', 'f', .01, .1, far=False), F('seed', 'i', 0, 1 << 30, far=False), F('self.AimbotState', 'y', 0, 2, far=False), F('bot.EnemyVisible', 'b'), F('bot.Enemy', 'r:enemy', choices=[0, 1, 1, 1, 1, 1, 1, 1]),
+      *SAID, *FACING, *WALK, *FAR, *BLIND, *NODE, *FIELDS, *[F(f'area.Rotation+{n}', 'i', -32768, 32767) for n in XYZ], *axes('enemy.Location', -4000, 4000, far=False), *axes('bot.LastActuallySeenLocation', -4000, 4000, far=False),
+      *axes('self.CurrentAimPoint', -6000, 6000, far=False), F('self.OverriddenImprovementRate', 'f', choices=[0, 0, bits(1.5)]), F('self.EnemyInvisibleTime', 'f', 0, 3), F('bot.LoseTargetTime', 'f', 0, 3),
+      F('self.CalibrateTime', 'f', 0, 3, far=False), F('bot.TimeToCalibrate', 'f', .5, 3, far=False), F('bot.TimeToCalibrateOnObjectFactor', 'f', .2, 3, far=False), F('bot.TriggerBotAccuracy', 'f', 0, .9, far=False),
+      F('self.CheckPullTriggerTime', 'f', 0, .4, far=False), F('bot.RandomWalkSpeed', 'f', 0, 3, far=False), F('bot.HomingInOnTargetSpeed', 'f', 0, 900, far=False), F('bot.AimOffset', 'f', 0, 300), F('self.HeadShotAdjustment', 'f', 0, 30),
+      F('self.bPullTrigger', 'b'), F('enemy.MovementState', 'y', 0, 2, far=False), *[F(f'{k}.{n}', 'f', 0, 2, choices=c) for k in MOVES for n, c in (('AiAimOneShotPenalty', [0, 0, bits(.5)]), ('AiAimPenalty', None))]],
+     [('self.AimbotState', 'y'), ('self.bPullTrigger', 'b'), *[(f'self.{k}', 'f') for k in ('EnemyInvisibleTime', 'RandomWalkTarget', 'RandomWalkPosition', 'CalibrateTime', 'HeadShotAdjustment', 'CheckPullTriggerTime')],
+      *[o for k in ('CurrentAimPoint', 'BlindPos', 'BlindPosBase', 'BlindPosAdjustment') for o in out3(f'self.{k}')], *[(f'self.CurrentRot+{n}', 'i') for n in XYZ]],
+     title='UTdAimBotSniper::Tick', args=['dt'], host='native:Tick',
+     code=[(0x1252980, 0x1252A9F), (0x1252AA0, 0x1252B41), (0x1252B50, 0x1253125), (0x1253170, 0x125325E), (0x1252070, 0x1252095), (0x116E670, 0x116E6D8), (0xEEDC30, 0xEEDC93), (0x12BA8B0, 0x12BA8CA), (0x12BA900, 0x12BA914), TURNED, MATRIX],
+     stubs={**MUZZLE, 0x1311720: Stub('pow(x, 2)', 0, squared, '2'), 0x12BA8D0: Stub('rand', 0, drawn)}, tables={**SINES, 0x1A8B7C8: struct.pack('<I', 0x12BA8D0)}, globals={0x2056440: 0x1000, 0x2056444: 0}, shape=sniper, **SNIPED,
+     near={**{f'self.CurrentAimPoint+{n}': .03 for n in XYZ}, **{f'self.{k}+{n}': 5e-4 for k in ('BlindPos', 'BlindPosAdjustment') for n in XYZ}, 'self.CurrentRot+0': 1, 'self.CurrentRot+4': 1},
+     note='one step of a rotation, 1/65536 of a turn, moves the point by .03 at 300 units')
+
+
+# The place of a sniper and the place that a policeman attacks from.
+def arc_cosine(m, this, args):
+    """The emulator does not give the number on the x87 stack: it is computed again from the two vectors, in the order of the PC."""
+    to, facing = (struct.unpack('<2f', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + at, 8)) for at in (8, 0x14))
+    x = facing[1] * to[1] + facing[0] * to[0]
+    return math.acos(x) if abs(x) <= 1 else math.nan
+
+
+def stands(v, r):
+    """Places near the rims of the volume, more often than chance gives."""
+    angle, far = r.uniform(-math.pi, math.pi), r.uniform(0, 1.2) * real(v['self.AttackVolumeRadius'])
+    for n, d in ((0, math.cos(angle)), (4, math.sin(angle))):
+        v[f'at+{n}'] = bits(real(v[f'self.Location+{n}']) + d * far)
+    v['at+8'] = bits(real(v['self.Location+8']) + r.uniform(-.6, .6) * real(v['self.AttackVolumeHeight']))
+
+
+for name, cls, pc, end, inner in (('sniper_spot', 'TdSniperSpot', 0x123C7A0, 0x123C8DF, [F('self.AttackVolumeInnerRadius', 'f', 0, 800, far=False)]),):
+    case(name, pc, end, 'src/core/me_sp01.cpp:370', {'self': cls},
+         [*axes('at', -4000, 4000), *axes('self.Location', -4000, 4000), *TURN, F('self.AttackVolumeRadius', 'f', 100, 3000, far=False), F('self.AttackVolumeHeight', 'f', 50, 900, far=False),
+          F('self.AttackVolumeAngle', 'f', 10, 360, far=False), *inner], [('ret', 'b')], title=f'A{cls}::PointInside', args=['at+0', 'at+4', 'at+8'], ret='b', host='native:PointInside', shape=stands,
+         code=[(0x4250E0, 0x42519E), MATRIX], tables=SINES, stubs={0x1311908: Stub('acos', 0, arc_cosine, '1')})
+
+
+# A man leaves his team.
+CREW = ('one', 'two', 'three')
+LEFT = 0x7000  # the name OnMemberRemoved
+
+
+def left(m, this, args):
+    """The event comes last: the list and the leader are what the function leaves."""
+    if args[0] != LEFT:
+        raise BenchFailure(f'fires the event {args[0]:x}')
+    data, count = struct.unpack('<Ii', m.uc.mem_read(this + 0x1C8, 8))
+    row = struct.unpack(f'<{count}I', m.uc.mem_read(data, 4 * count))
+    m.log['count'] = count
+    for i in range(2):
+        m.log[f'member{i}'] = CREW.index(label(m, row[i])) if i < count else 9
+    m.uc.mem_write(this + 0x1CC, struct.pack('<i', 3))  # the next row starts with three men
+
+
+def taken_out(m, this, args):
+    """TArray::Remove of one pointer."""
+    data, count, most = struct.unpack('<Iii', m.uc.mem_read(this, 12))
+    row = struct.unpack(f'<{count}I', m.uc.mem_read(data, 4 * count))
+    row = row[:args[0]] + row[args[0] + args[1]:]
+    m.uc.mem_write(data, struct.pack(f'<{len(row)}I', *row))
+    m.uc.mem_write(this + 4, struct.pack('<i', len(row)))
+
+
+def squad(v, r):
+    for i in range(3):
+        v[f'self.Members[{i}]'] = 1
+
+
+for gone in CREW:
+    case(f'team_remove_{gone}', 0x122C5A0, 0x122C60D, 'src/core/me_sp01.cpp:396', {'self': 'AITeam', **{k: 'TdAIController' for k in CREW}},
+         [F(f'self.Members[{i}]', f'r:{k}') for i, k in enumerate(CREW)] + [F('self.Leader', f'r:{gone}')], [('count', 'i'), ('member0', 'i'), ('member1', 'i'), *[(f'self.Leader', f'r:{k}') for k in CREW]],
+         title='AAITeam::RemoveMember', args=[f'&{gone}'], host=f'team_remove_{gone}', host_args=[], arrays={'self.Members': 3}, shape=squad, rows=4, note='the event OnMemberRemoved is fired on both sides, READ', code=[(0x122C500, 0x122C541)],
+         stubs={0x10DE6C0: Stub('remove from the array', 4, taken_out), 0x11090D0: Stub('find the event', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, left)},
+         globals={0x20559B4: LEFT, 0x20559B8: 0})
+
+# The sniper whose point has settled on something that explodes. What he does otherwise has the case of another lane.
+def fires(m, this, args):
+    m.log['event.FireWhenReady'] = m.log.get('event.FireWhenReady', 0) + 1
+
+
+case('sniper_fires_at_area', 0x11EAF50, 0x11EAF92, 'src/core/me_ai.cpp:918', {'self': 'TdAI_Sniper', 'aim': 'TdAimBotSniper', 'normal': 'TdAimBot', 'pawn': 'TdBotPawn', 'area': 'TdExplosiveTargetArea'},
+     [F('self.AlternativeTargetArea', 'r:area'), F('self.SniperAimBot', 'r:aim', choices=[1]), F('self.AimBot', 'r:aim', choices=[0, 1, 1, 1]), F('aim.CalibrateTime', 'f', 0, 3), F('self.TimeToCalibrate', 'f', 0, 3), F('pawn.bWantsToFire', 'b')],
+     [('event.FireWhenReady', 'i')], title='ATdAI_Sniper::CheckFireCondition', host='sniper_fires_at_area', host_args=[], refs={'self.myPawn': 'pawn'},
+     stubs={0x11E7770: Stub('FireWhenReady', 0, fires), 0x11EA200: Stub('the test of every policeman', 0, lambda m, this, args: 0)}, note='without a template the test of every policeman does nothing')
+
+# The two clips that bring a policeman into a fight and out of it.
+UPPER = {'upper1': 'TdAnimNodeSlot', 'upper3': 'TdAnimNodeSlot', 'clip1': 'AnimNodeSequence', 'clip3': 'AnimNodeSequence', 'mesh1': 'TdSkeletalMeshComponent', 'mesh3': 'TdSkeletalMeshComponent'}
+case('busy_melee', 0x120D1D0, 0x120D22A, 'src/core/me_sp01.cpp:208', {'self': 'TdAIAnimationController', 'pawn': 'TdBotPawn', **UPPER},
+     [F('pawn.Mesh', 'r:mesh1'), F('pawn.CustomUpperBodyNode1p', 'r:upper1', choices=[0, 1, 1, 1]), F('pawn.CustomUpperBodyNode3p', 'r:upper3', choices=[0, 1, 1, 1]),
+      *[f for k in '13' for f in (F(f'upper{k}.CustomChildIndex', 'i', choices=[0, 1, 1, 1]), F(f'upper{k}.bIsPlayingCustomAnim', 'b', choices=[1]), F(f'clip{k}.bPlaying', 'b', choices=[0, 1, 1]), F(f'clip{k}.AnimSeqName', 'i', 1, 3, far=False), F(f'clip{k}.AnimSeqName+4', 'i', choices=[0]))]],
+     [('ret', 'b')], title='ATdAIAnimationController::IsBusyMelee', ret='b', host='busy_melee', host_args=[], refs={'self.AiPawn': 'pawn', 'pawn.Mesh1p': 'mesh1', 'pawn.Mesh3p': 'mesh3', 'upper1.Children[1].Anim': 'clip1', 'upper3.Children[1].Anim': 'clip3'},
+     arrays={'upper1.Children': 2, 'upper3.Children': 2}, elements={'upper1.Children': CHILD, 'upper3.Children': CHILD}, code=[(0x12B1760, 0x12B18CA), (0xCF3270, 0xCF3293)],
+     globals={0x2056188: 1, 0x205618C: 0, 0x2056190: 2, 0x2056194: 0}, stubs={0xCF0580: Stub('cast', 0, lambda m, this, args: stack(m))})

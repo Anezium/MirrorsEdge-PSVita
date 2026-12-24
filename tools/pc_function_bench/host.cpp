@@ -248,9 +248,21 @@ PC_BENCH_EVENT Object*, const char* name, void (*)(Function*, uint8_t*, const vo
     pcbench::current->event(name);
     return true;
 }
-PC_BENCH_EVENT_PARMS Object*, const char* name, const std::function<void(Function*, uint8_t*)>&,
-    const std::function<void(Function*, const uint8_t*)>&, bool) {
-    pcbench::current->event(name);
+// The case can answer a script that returns a vector: say.GetBoneLocation+0, +4 and +8.
+PC_BENCH_EVENT_PARMS Object* self, const char* name, const std::function<void(Function*, uint8_t*)>& in,
+    const std::function<void(Function*, const uint8_t*)>& out, bool) {
+    auto& b = *pcbench::current;
+    const std::string answer = std::string("say.") + name + "+";
+    if (!b.has(answer + "0")) {
+        b.event(name);
+        return true;
+    }
+    auto* fn = self ? b.world.linker().find_function(self->cls, names().make(name)) : nullptr;
+    if (!fn || !fn->return_prop || fn->return_prop->size() != 12) throw std::runtime_error(std::string("no vector from ") + name);
+    std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+    if (in) in(fn, parms.data());
+    for (int k = 0; k < 12; k += 4) std::memcpy(parms.data() + fn->return_prop->offset + k, &b.loose(answer + std::to_string(k)), 4);
+    if (out) out(fn, parms.data());
     return true;
 }
 
@@ -331,6 +343,7 @@ int main() try {
     const auto run = [&](size_t r, uint32_t* got, const std::function<void()>& ready) {
         for (auto& [p, v] : fresh) p.put(v);
         for (size_t i = 0; i < in.size(); ++i) in[i].put(given[r * in.size() + i]);
+        if (given_keys.count("seed")) core_natives_seed(b.loose("seed"));  // the numbers drawn by chance
         if (ready) ready();
         try {
             call();

@@ -1,4 +1,5 @@
 // The Td* natives of the pawns, the controllers, the volumes and the path nodes that need something set up first.
+#include "core/me_ai.h"
 #include "core/me_parkour.h"
 #include "core/linker.h"
 #include "core/script.h"
@@ -10,6 +11,7 @@
 
 using namespace amr;
 using pcbench::Bench;
+using pcbench::Maker;
 
 namespace {
 Function* script(Bench& b, Object* self, const char* name) {
@@ -68,4 +70,55 @@ const pcbench::Register drop("can_drop_weapon", [](Bench& b) {
         b.loose("ret") = bool_get(fn->return_prop, parms.data() + fn->return_prop->offset);
     };
 });
+const pcbench::Register fires("sniper_fires_at_area", [](Bench& b) {
+    auto* self = b.object("self");
+    return [&b, self] { me_check_bot_fire(b.world, self); };
+});
+
+// The case writes the names 1 to 3; ours need the names of the clips.
+const pcbench::Register melee("busy_melee", [](Bench& b) {
+    auto* self = b.object("self");
+    auto* fn = script(b, self, "IsBusyMelee");
+    return [&b, self, fn] {
+        for (const char* clip : {"clip1", "clip3"}) {
+            auto* object = b.object(clip);
+            auto* at = object->props + b.world.prop_of(object, "AnimSeqName")->offset;
+            int32_t which;
+            std::memcpy(&which, at, 4);
+            const Name name = names().make(which == 1 ? "StandToMeleeStand" : which == 2 ? "StandMeleeToStand" : "StandToCrouch");
+            std::memcpy(at, &name, sizeof name);
+        }
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        b.vm.call(self, fn, parms.data(), true);
+        b.loose("ret") = bool_get(fn->return_prop, parms.data() + fn->return_prop->offset);
+    };
+});
+// A member leaves, so the list of the case is filled again for each row.
+Maker leaves(const char* gone) {
+    return [gone](Bench& b) -> std::function<void()> {
+        auto* self = b.object("self");
+        auto* fn = script(b, self, "RemoveMember");
+        return [&b, self, fn, gone] {
+            const Property* p = b.world.prop_of(self, "Members");
+            auto& list = *reinterpret_cast<ScriptArray*>(self->props + p->offset);
+            array_resize(list, 3, sizeof(Object*));
+            Object* crew[]{b.object("one"), b.object("two"), b.object("three")};
+            std::memcpy(list.data, crew, sizeof crew);
+            std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+            auto* who = b.object(gone);
+            for (const Property* q : fn->own_props)
+                if (q->prop_flags & CPF_Parm) std::memcpy(parms.data() + q->offset, &who, sizeof who);
+            b.vm.call(self, fn, parms.data(), true);
+            b.loose("count") = uint32_t(list.num);
+            for (int i = 0; i < 2; ++i) {
+                auto& out = b.loose("member" + std::to_string(i));
+                out = 9;
+                for (uint32_t k = 0; i < list.num && k < 3; ++k)
+                    if (static_cast<Object**>(list.data)[i] == crew[k]) out = k;
+            }
+        };
+    };
+}
+const pcbench::Register leaves_one("team_remove_one", leaves("one")), leaves_two("team_remove_two", leaves("two")),
+    leaves_three("team_remove_three", leaves("three"));
 }  // namespace

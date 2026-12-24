@@ -5,6 +5,7 @@
 #include "audio_runtime.h"
 #include "linker.h"
 #include "me_navigation.h"
+#include "me_parkour.h"
 #include "me_trace.h"
 #include "me_world.h"
 #include "movement.h"
@@ -439,6 +440,237 @@ void td_aim_rate(Vm& vm, Frame& f, Object* aim, uint8_t* result) {
     if (result) put_float(result, rate);
 }
 
+// A sniper does not spread his bullets: a point follows the enemy and his rifle and his laser look at it. The point
+// moves by one of three rules (AimbotState). 0: on the enemy, and closer to the middle as he calibrates. 1: he does not
+// see him and searches around the last place. 2: he has found him and comes back to him.
+enum : uint8_t { kSniperOnTarget, kSniperBlind, kSniperHomingIn };
+
+Vec3 vector_answer(World& w, Object* self, const char* name, const char* bone = nullptr) {
+    Vec3 out{};
+    w.event_parms(self, name, [&](Function* fn, uint8_t* args) {
+        if (!bone) return;
+        const Name joint = names().make(bone);
+        std::memcpy(args + fn->find_prop(names().make("BoneName"))->offset, &joint, sizeof joint);
+    }, [&](Function* fn, const uint8_t* args) { std::memcpy(&out, args + fn->return_prop->offset, sizeof out); });
+    return out;
+}
+
+Vec3 forward_of(Rot3 turn) {
+    float out[3];
+    rot_to_vector(turn.pitch, turn.yaw, out);
+    return {out[0], out[1], out[2]};
+}
+
+Rot3 heading_of(Vec3 v) {
+    const float in[3]{v.x, v.y, v.z};
+    int32_t out[3];
+    vector_to_rot(in, out);
+    return {out[0], out[1], out[2]};
+}
+
+double length(Vec3 v) {
+    return std::sqrt(double(v.x)*v.x + double(v.y)*v.y + double(v.z)*v.z);
+}
+
+bool sniper_is_far(World& w, Object* aim) {
+    return w.get_float(aim->outer, "EnemyDistance") - 100.f > w.get_float(aim, "DistanceToLaserPoint");
+}
+
+// 0x01253170
+Vec3 sniper_target(World& w, Object* aim, Object* enemy) {
+    auto* bot = aim->outer;
+    if (auto* area = w.get_object(bot, "AlternativeTargetArea")) {
+        auto* target = w.get_object(bot, "AlternativeTarget");
+        const auto at = w.get_vec(target ? target : area, "Location"), by = w.get_vec(area, "OffsetFromTargetActorsPivot");
+        return {at.x + by.x, at.y + by.y, at.z + by.z};
+    }
+    if (!enemy) return {};
+    auto at = vector_answer(w, w.get_object(enemy, "Mesh3p"), "GetBoneLocation", "Neck");
+    at.z -= 25.f;
+    return at;
+}
+
+// 0x01252070
+void reset_sniper_aim(World& w, Object* aim) {
+    if (w.get_float(aim, "OverriddenImprovementRate") > 0.f) return;
+    w.set_bool(aim, "bPullTrigger", false);
+    w.set_float(aim, "HeadShotAdjustment", 0.f);
+    w.set_float(aim, "CalibrateTime", 0.f);
+}
+
+// 0x01252980. A sniper who does not wait for a sure shot takes a chance five times a second.
+void sniper_trigger(World& w, Object* aim, float dt) {
+    auto* bot = aim->outer;
+    const float since = dt + w.get_float(aim, "CheckPullTriggerTime");
+    w.set_float(aim, "CheckPullTriggerTime", since);
+    if (w.get_byte(aim, "AimbotState") != kSniperOnTarget) return w.set_bool(aim, "bPullTrigger", false);
+    const float ready = w.get_float(aim, "CalibrateTime") / w.get_float(bot, "TimeToCalibrate");
+    const float least = w.get_float(bot, "TriggerBotAccuracy");
+    if (w.get_object(bot, "AlternativeTargetArea") || least == 1.f) return w.set_bool(aim, "bPullTrigger", ready >= 1.f);
+    if (!(since > .2)) return;
+    w.set_float(aim, "CheckPullTriggerTime", 0.f);
+    const float chance = float(core_natives_crt_rand()) * (1.f / 32767.f);
+    w.set_bool(aim, "bPullTrigger", (ready - least) / (1.f - least) >= chance);
+}
+
+// 0x01252aa0
+void sniper_sweep(World& w, Object* aim, float dt) {
+    const float target = w.get_float(aim, "RandomWalkTarget"), at = w.get_float(aim, "RandomWalkPosition");
+    const double step = double(w.get_float(aim->outer, "RandomWalkSpeed")) * dt;
+    if (step > std::fabs(double(target) - at))
+        w.set_float(aim, "RandomWalkTarget", float(core_natives_crt_rand()) * (2.f / 32767.f) - 1.f);
+    else w.set_float(aim, "RandomWalkPosition", target > at ? float(step) + at : at - float(step));
+}
+
+// 0x01252b50. Around the node that Kismet gives, else around the place where he saw the enemy last. That place runs
+// ahead of the enemy and up, to 300 units.
+void sniper_blind_point(World& w, Object* aim, float dt) {
+    auto* bot = aim->outer;
+    const auto muzzle = [&] { return vector_answer(w, bot, "GetWeaponStartTraceLocation"); };
+    if (auto* node = w.get_object(bot, "WhenPlayerNotVisibleAimAtThisPoint")) {
+        const auto from = muzzle(), at = w.get_vec(node, "Location");
+        const Vec3 d{at.x - from.x, at.y - from.y, at.z - from.z};
+        const auto dir = me_normal(d, (d.z*d.z + d.y*d.y) + d.x*d.x);
+        const float p = w.get_float(aim, "RandomWalkPosition");
+        return w.set_vec(aim, "BlindPos", {at.x - dir.y*p*250.f, at.y - -dir.x*p*250.f, at.z - p*p*2.f*p*250.f});
+    }
+    auto by = w.get_vec(aim, "BlindPosAdjustment");
+    if (auto* enemy = w.get_object(bot, "Enemy"); enemy && sniper_is_far(w, aim)) {
+        const auto ahead = forward_of(w.get_rot(enemy, "Rotation"));
+        by.z = dt*300.f + by.z;
+        by = {by.x + ahead.x*dt*600.f, by.y + ahead.y*dt*600.f, by.z + ahead.z*dt*600.f};
+        if (length(by) > 300.) {
+            const auto dir = me_normal(by, (by.y*by.y + by.z*by.z) + by.x*by.x);
+            by = {dir.x*300.f, dir.y*300.f, dir.z*300.f};
+        } else w.set_float(aim, "RandomWalkTarget", -w.get_float(aim, "RandomWalkTarget"));
+        w.set_vec(aim, "BlindPosAdjustment", by);
+    }
+    const auto from = muzzle(), base = w.get_vec(aim, "BlindPosBase");
+    const Vec3 d{base.x - from.x, base.y - from.y, 0.f};
+    const auto dir = me_normal(d, d.y*d.y + d.x*d.x);
+    const float p = w.get_float(aim, "RandomWalkPosition");
+    w.set_vec(aim, "BlindPos", {(base.x + by.x) - dir.y*250.f*p, (base.y + by.y) - -dir.x*250.f*p, (base.z + by.z) - p*0.f});
+}
+
+void sniper_goes_blind(World& w, Object* aim) {
+    w.set_byte(aim, "AimbotState", kSniperBlind);
+    w.set_float(aim, "RandomWalkTarget", 0.f);
+    w.set_float(aim, "RandomWalkPosition", 0.f);
+    w.set_vec(aim, "BlindPosBase", w.get_vec(aim->outer, "LastActuallySeenLocation"));
+    w.set_vec(aim, "BlindPosAdjustment", {});
+}
+
+Vec3 step_towards(Vec3 at, Vec3 to, float dt, float speed) {
+    const Vec3 d{to.x - at.x, to.y - at.y, to.z - at.z};
+    const auto dir = me_normal(d, (d.x*d.x + d.z*d.z) + d.y*d.y);
+    return {at.x + dir.x*dt*speed, at.y + dir.y*dt*speed, at.z + dir.z*dt*speed};
+}
+
+// The part of the tick for a sniper who sees his target. `rate` is his time to calibrate.
+void sniper_holds_target(World& w, Object* aim, Object* enemy, float dt, float rate) {
+    auto* bot = aim->outer;
+    auto to = sniper_target(w, aim, enemy);
+    to.z += w.get_float(aim, "HeadShotAdjustment");
+    // The point goes round the target to the front of it, 1.4 times the angle in a second.
+    const auto at = w.get_vec(aim, "CurrentAimPoint");
+    const auto from = heading_of({at.x - to.x, at.y - to.y, at.z - to.z}), front = w.get_rot(enemy, "Rotation");
+    const float turn = dt * 1.4f;
+    const auto part = [&](int32_t a, int32_t b) {
+        return int32_t(uint32_t(b) + uint32_t(int32_t(float(int16_t(uint32_t(a) - uint32_t(b))) * turn)));
+    };
+    const auto dir = forward_of({part(front.pitch, from.pitch), part(front.yaw, from.yaw), 0});
+    const float full = w.get_float(bot, "TimeToCalibrate");
+    float left = 1.f - w.get_float(aim, "CalibrateTime") / full;
+    left = left < 0.f ? 0.f : 1.f < left ? 1.f : left;
+    const float away = float(double(left) * left * w.get_float(bot, "AimOffset"));
+    w.set_vec(aim, "CurrentAimPoint", {dir.x*away + to.x, dir.y*away + to.y, dir.z*away + to.z});
+    if (.15f > left && sniper_is_far(w, aim))
+        w.set_float(aim, "HeadShotAdjustment", std::min(dt*100.f + w.get_float(aim, "HeadShotAdjustment"), 30.f));
+    float time = w.get_float(aim, "CalibrateTime");
+    if (!w.get_object(bot, "AlternativeTargetArea") && aim_penalty(w, enemy, "AiAimOneShotPenalty") > 0.f) {
+        if (time >= full) time = 0.f;
+    } else time = float(double(aim_penalty(w, enemy, "AiAimPenalty")) * rate + time);
+    w.set_float(aim, "CalibrateTime", std::min(time, full));
+}
+
+// 0x012539a0
+void tick_sniper_aim(World& w, Object* aim, float dt) {
+    auto* bot = aim->outer;
+    auto* enemy = w.get_object(bot, "Enemy");
+    auto* area = w.get_object(bot, "AlternativeTargetArea");
+    const float given = w.get_float(aim, "OverriddenImprovementRate");
+    float rate = given > 0.f ? given * dt : dt;
+    if (area) rate /= w.get_float(bot, "TimeToCalibrateOnObjectFactor");
+    if (!area && !enemy) w.set_byte(aim, "AimbotState", kSniperBlind);
+    sniper_trigger(w, aim, dt);
+    const bool seen = w.get_bool(bot, "EnemyVisible");
+    const float unseen = seen ? 0.f : w.get_float(aim, "EnemyInvisibleTime") + dt;
+    w.set_float(aim, "EnemyInvisibleTime", unseen);
+    switch (w.get_byte(aim, "AimbotState")) {
+    case kSniperOnTarget:
+        if (unseen > w.get_float(bot, "LoseTargetTime") && !area) {
+            sniper_goes_blind(w, aim);
+            return reset_sniper_aim(w, aim);
+        }
+        // The PC reads the enemy without asking, also when he aims at an area.
+        if (enemy) sniper_holds_target(w, aim, enemy, dt, rate);
+        break;
+    case kSniperBlind: {
+        if (seen) w.set_byte(aim, "AimbotState", kSniperHomingIn);
+        sniper_sweep(w, aim, dt);
+        sniper_blind_point(w, aim, dt);
+        const auto at = w.get_vec(aim, "CurrentAimPoint"), to = w.get_vec(aim, "BlindPos");
+        const double x = double(to.x) - at.x, y = double(to.y) - at.y, z = double(to.z) - at.z;
+        w.set_vec(aim, "CurrentAimPoint", std::sqrt(x*x + y*y + z*z) > 10. ? step_towards(at, to, dt, 160.f) : to);
+        break;
+    }
+    case kSniperHomingIn: {
+        if (!seen) sniper_goes_blind(w, aim);
+        const auto to = sniper_target(w, aim, enemy);
+        auto at = step_towards(w.get_vec(aim, "CurrentAimPoint"), to, dt, w.get_float(bot, "HomingInOnTargetSpeed"));
+        const double x = double(to.x) - at.x, y = double(to.y) - at.y, z = double(to.z) - at.z;
+        const double off = std::sqrt(x*x + y*y + z*z);
+        if (double(w.get_float(bot, "AimOffset")) >= off) w.set_byte(aim, "AimbotState", kSniperOnTarget);
+        else if (float(off) > 4000.f) {
+            // Too far to come back in time: he starts again in front of the target.
+            auto* target = area ? area : enemy;
+            const auto dir = forward_of(target ? w.get_rot(target, "Rotation") : Rot3{});
+            const auto place = target ? w.get_vec(target, "Location") : Vec3{};
+            at = {dir.x*4000.f + place.x, place.y + dir.y*4000.f, place.z + dir.z*4000.f};
+        }
+        w.set_vec(aim, "CurrentAimPoint", at);
+        break;
+    }
+    default: break;
+    }
+    const auto at = w.get_vec(aim, "CurrentAimPoint"), from = vector_answer(w, bot, "GetWeaponStartTraceLocation");
+    w.set_rot(aim, "CurrentRot", heading_of({at.x - from.x, at.y - from.y, at.z - from.z}));
+}
+
+void td_sniper_tick(Vm& vm, Frame& f, Object* aim, uint8_t*) {
+    const float dt = vm.get_float(f);
+    vm.finish(f);
+    tick_sniper_aim(*vm.world, aim, dt);
+}
+
+void td_sniper_reset(Vm& vm, Frame& f, Object* aim, uint8_t*) {
+    vm.finish(f);
+    reset_sniper_aim(*vm.world, aim);
+}
+
+void td_sniper_target(Vm& vm, Frame& f, Object* aim, uint8_t* result) {
+    auto* enemy = vm.get_object(f);
+    vm.finish(f);
+    const auto at = sniper_target(*vm.world, aim, enemy);
+    if (result) std::memcpy(result, &at, sizeof at);
+}
+
+void td_sniper_blind_point(Vm& vm, Frame& f, Object* aim, uint8_t*) {
+    const float dt = vm.get_float(f);
+    vm.finish(f);
+    sniper_blind_point(*vm.world, aim, dt);
+}
+
 // 01232FE0 uses the closest point on the bullet segment. The first 100
 // and last 50 units never play a flyby. Cooldown belongs to the listener.
 void td_proximity_shots(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
@@ -477,7 +709,7 @@ void me_check_bot_fire(World& w, Object* bot) {
     // pawn's scripted CheckFire decide when an actual burst can begin.
     auto* pawn = fields->my_pawn(w, bot);
     auto* tmpl = fields->my_template(w, bot);
-    if (!pawn || !tmpl) return;
+    if (!pawn) return;
     // 0x011eaf50: a sniper whose aim has settled on something that explodes shoots at it, whatever he sees.
     if (apt::is_a(bot, "TdAI_Sniper") && w.get_object(bot, "AlternativeTargetArea")) {
         auto* aim = w.get_object(bot, "AimBot");
@@ -486,6 +718,7 @@ void me_check_bot_fire(World& w, Object* bot) {
             return;
         }
     }
+    if (!tmpl) return;
     bool ok = fields->b_force_fire(w, bot);
     bool can = ok;
     if (ok) {
@@ -536,8 +769,10 @@ void me_check_bot_fire(World& w, Object* bot) {
 }
 
 void me_tick_bot_aim(World& w, Object* bot, float dt) {
-    if (auto* aim = w.get_object(bot, "AimBot"); aim && apt::is_a(aim, "TdAimBot"))
-        update_aim_dispersion(w, aim, dt);
+    auto* aim = w.get_object(bot, "AimBot");
+    if (!aim) return;
+    if (apt::is_a(aim, "TdAimBotSniper")) tick_sniper_aim(w, aim, dt);
+    else if (apt::is_a(aim, "TdAimBot")) update_aim_dispersion(w, aim, dt);
 }
 
 namespace {
@@ -809,6 +1044,10 @@ void register_me_ai_natives(Vm& vm) {
         {"TdGame.TdAimBotBase.Tick", td_aim_base_tick},
         {"TdGame.TdAimBotBase.GetImprovementRate", td_aim_base_rate},
         {"TdGame.TdAimBot.Tick", td_aim_tick},
+        {"TdGame.TdAimBotSniper.Tick", td_sniper_tick},
+        {"TdGame.TdAimBotSniper.ResetAiming", td_sniper_reset},
+        {"TdGame.TdAimBotSniper.GetTargetPos", td_sniper_target},
+        {"TdGame.TdAimBotSniper.UpdateBlindPos", td_sniper_blind_point},
         {"TdGame.TdAimBot.UpdateDispersion", td_aim_tick},
         {"TdGame.TdAimBot.GetImprovementRate", td_aim_rate},
         {"TdGame.TdPawn.GetAIAimingPenalty", td_aim_penalty},
