@@ -1174,10 +1174,10 @@ TEST(matinee_me_inputs_go_on_from_the_present_position) {
     k.tick(.1f);
     CHECK(near(x(), 0.f) && !on());
     CHECK_EQ(m->reversals(), 1);
-    give(Pause, .1f);  // nothing to pause; it wakes up and ends at the start
+    give(Pause, .1f);  // nothing to pause; it wakes up without its scene (0x00e520e0) and ends without an output
     k.tick(.1f);
     CHECK(!on());
-    CHECK_EQ(m->reversals(), 2);
+    CHECK_EQ(m->reversals(), 1);
 
     w.set_bool(rig.interp, "bRewindOnPlay", true);
     give(Play, .5f);

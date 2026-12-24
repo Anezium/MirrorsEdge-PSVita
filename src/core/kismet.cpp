@@ -228,6 +228,9 @@ bool uses_stock_action_handler(const Object* op, GameProfile profile) {
     X(ClassProximityTypes)            \
     X(Controller)                     \
     X(CurrentCloseCount)              \
+    X(CurrentIdx)                     \
+    X(SwitchDelay)                    \
+    X(NextLinkTime)                   \
     X(CurrentContextActor)            \
     X(DefaultValue)                   \
     X(Duration)                       \
@@ -305,7 +308,8 @@ enum KUpdateKind : uint8_t {
     KindOther, KindDelay, KindMultiLevelStreaming, KindLevelStreaming,
     KindWaitForLevelsVisible, KindPlaySound, KindInterp, KindCameraFade,
     KindChapterpoint, KindActorFactory, KindAIMoveToActor, KindPlayBink, KindTdFade,
-    KindCrossFadeMusic, KindTdAIPlayAnimation, KindCrowd, KindDummyFire, KindGrenade
+    KindCrossFadeMusic, KindTdAIPlayAnimation, KindCrowd, KindDummyFire, KindGrenade, KindDelaySwitch,
+    KindForceMips
 };
 
 struct KClassFields {
@@ -364,6 +368,8 @@ const KClassFields& kismet_class(Class* cls) {
         const std::string path = cls->path();
         fields.ignores_off = outputs_that_ignore_off(path);
         if (path == "Engine.SeqAct_Delay") fields.update_kind = KindDelay;
+        else if (path == "Engine.SeqAct_DelaySwitch") fields.update_kind = KindDelaySwitch;
+        else if (path == "Engine.SeqAct_ForceMaterialMipsResident") fields.update_kind = KindForceMips;
         else if (path == "Engine.SeqAct_MultiLevelStreaming") fields.update_kind = KindMultiLevelStreaming;
         else if (path == "Engine.SeqAct_LevelStreaming") fields.update_kind = KindLevelStreaming;
         else if (path == "Engine.SeqAct_WaitForLevelsVisible") fields.update_kind = KindWaitForLevelsVisible;
@@ -1483,18 +1489,22 @@ bool Kismet::activate_input(Object* op, int input_index) {
     // running Matinee immediately; they are not queued like other latent ops.
     if (interp_class_ && op->is_a(interp_class_)) {
         Object* seq = sequence_of(op);
-        populate_variables(op);
-        kset_bool(op, KbActive, true);
-        if (Property* ac = kprop(op, KActivateCount))
-            if (ac->pk == PropKind::Int) {
-                int32_t v = 0;
-                std::memcpy(&v, op->props + ac->offset, 4);
-                v += 1;
-                std::memcpy(op->props + ac->offset, &v, 4);
-            }
-        ++activations_;
-        ++op_class_counts_[op->cls ? op->cls->path() : "?"];
-        if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+        // 0x00e11d1c: an action that runs takes the input without a new activation.
+        const bool me = lk_.profile() == GameProfile::MirrorsEdge;
+        if (!me || !running(seq, op)) {
+            populate_variables(op);
+            kset_bool(op, KbActive, true);
+            if (Property* ac = kprop(op, KActivateCount))
+                if (ac->pk == PropKind::Int) {
+                    int32_t v = 0;
+                    std::memcpy(&v, op->props + ac->offset, 4);
+                    v += 1;
+                    std::memcpy(op->props + ac->offset, &v, 4);
+                }
+            ++activations_;
+            ++op_class_counts_[op->cls ? op->cls->path() : "?"];
+            if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+        }
         if (!matinee_) return false;
         if (!matinee_->has_data(op)) {
             stop(op, "SeqAct_Interp has no InterpData; the outputs fire at once");
@@ -1504,11 +1514,21 @@ bool Kismet::activate_input(Object* op, int input_index) {
             kset_bool(op, KbActive, false);
             return true;
         }
-        // One update of the PC reads Play and Reverse before Stop (0x00e522e0)
-        // and clears them all: a restart of this frame wins over a Reset.
-        if (uint8_t* halt = input_link(op, 2); halt && input_index <= 2) bool_put(n_.il_impulse, halt, false);
         LockedFloor floor(world_);
-        matinee_->activate(op, input_index);
+        if (me) {
+            // One update of the PC reads all the inputs (0x00e522e0) and clears them: a
+            // restart of this frame wins over the Stop that a Reset has set.
+            unsigned pulses = 1u << std::min(input_index, 31);
+            for (int i = 0; i < 5; ++i)
+                if (uint8_t* link = input_link(op, i); link && bool_at(n_.il_impulse, link)) {
+                    pulses |= 1u << i;
+                    bool_put(n_.il_impulse, link, false);
+                }
+            matinee_->activate_all(op, pulses);
+        } else {
+            if (uint8_t* halt = input_link(op, 2); halt && input_index <= 2) bool_put(n_.il_impulse, halt, false);
+            matinee_->activate(op, input_index);
+        }
         floor.carry();
         if (matinee_->wants_update(op) && seq) {
             bool listed = false;
@@ -2350,14 +2370,17 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             world_.event(pawn, input_index ? "DisableHairRagdoll" : "EnableHairRagdoll");
         return;
     }
-    if (cls == "Engine.SeqCond_IncrementFloat" && lk_.profile() == GameProfile::MirrorsEdge) {
+    if ((cls == "Engine.SeqCond_IncrementFloat" || cls == "Engine.SeqCond_CompareFloat") &&
+        lk_.profile() == GameProfile::MirrorsEdge) {
         // 00e19c70 uses addss, exact comparisons and five independent pins.
+        // 00e19750 compares alone.
+        const bool adds = cls == "Engine.SeqCond_IncrementFloat";
         kset_bool(op, KbAutoActivateOutputLinks, false);
-        const float a = world_.get_float(op, "ValueA") + kfloat(op, KIncrementAmount);
+        const float a = world_.get_float(op, "ValueA") + (adds ? kfloat(op, KIncrementAmount) : 0.f);
         const float b = world_.get_float(op, "ValueB");
-        world_.set_float(op, "ValueA", a);
+        if (adds) world_.set_float(op, "ValueA", a);
         // 00e0e300 -> 00e1d200 publishes to every A, including read links.
-        for (auto* var : named_variables(op, "A")) {
+        for (auto* var : adds ? named_variables(op, "A") : std::vector<Object*>{}) {
             if (!kprop(var, KFloatValue)) var = resolve_named(var);
             if (var && var->props) float_put(kprop(var, KFloatValue), var->props, a);
         }
@@ -2567,7 +2590,14 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     if (cls == "Engine.SeqAct_ActivateRemoteEvent") {
         const auto tag = kname(op, KEventName);
         if (tag.none()) return;
-        send_remote(tag, kobject(op, KInstigator));
+        Object* instigator = kobject(op, KInstigator);
+        Object* world = nullptr;
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            // 0x00e36500: the world is the originator, and the instigator too if there is none.
+            world = world_.world_info();
+            if (!instigator) kset_object(op, KInstigator, instigator = world);
+        }
+        send_remote(tag, instigator, world);
     } else if (retail_extent_enabled() && (cls == "Engine.SeqAct_AddInt" ||
                                            cls == "Engine.SeqAct_SubtractInt")) {
         const auto sum = [&](const char* connector, int32_t fallback) {
@@ -3006,6 +3036,12 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 if (Property* target = kprop(variable, KStrValue); target && target->pk == PropKind::Str)
                     str_set(*reinterpret_cast<ScriptArray*>(variable->props + target->offset), stored);
         }
+    } else if (cls == "Engine.SeqAct_DelaySwitch" && lk_.profile() == GameProfile::MirrorsEdge) {
+        delay_switch_activated(op);
+    } else if (cls == "Engine.SeqAct_ForceMaterialMipsResident" && lk_.profile() == GameProfile::MirrorsEdge) {
+        float_put(kprop(op, KRemainingTime), op->props, world_.get_float(op, "ForceDuration"));
+    } else if (cls == "Engine.SeqAct_CauseDamageRadial" && lk_.profile() == GameProfile::MirrorsEdge) {
+        radial_damage(op);
     } else if (cls == "Engine.SeqAct_Delay" || cls == "Engine.SeqAct_WaitForLevelsVisible") {
         // The action starts on activation; the wait or countdown runs in Update.
     } else if (cls == "AliceGame.SeqAct_Checkpoint") {
@@ -3892,6 +3928,22 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         kset_bool(op, KbAborted, false);
         break;
     }
+    case KindDelaySwitch:
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            *finished = delay_switch_update(op, dt, produced_output);
+            break;
+        }
+        [[fallthrough]];
+    case KindForceMips:
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            // 0x00e0bbe0, then 0x00e08420 sends Finished. The textures themselves need nothing here.
+            const float left = kfloat(op, KRemainingTime) - dt;
+            float_put(kprop(op, KRemainingTime), op->props, left);
+            *finished = left <= 0.f;
+            if (*finished) *produced_output = fire_output(op, 0);
+            break;
+        }
+        [[fallthrough]];
     case KindOther:
     default:
         if (latent(op)) {
@@ -4299,7 +4351,6 @@ void Kismet::give_impulses(Object* op, uint64_t inputs) {
             if (inputs >> i & 1) activate_input(op, i);
         return;
     }
-    if (interp_class_ && op->is_a(interp_class_)) clear();
     activate_input(op, first);
     clear();
 }
@@ -5617,7 +5668,7 @@ std::vector<std::string> Kismet::spawned_report(int frame) {
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
-bool Kismet::send_remote(Name tag, Object* instigator) {
+bool Kismet::send_remote(Name tag, Object* instigator, Object* originator) {
     if (tag.none()) return false;
     const auto name = names().str(tag);
     const auto receivers = remote_events_.find(name);
@@ -5627,7 +5678,7 @@ bool Kismet::send_remote(Name tag, Object* instigator) {
         return false;
     }
     for (Object* receiver : receivers->second)
-        activate_event(receiver, instigator, instigator);
+        activate_event(receiver, originator ? originator : instigator, instigator);
     return true;
 }
 
@@ -6324,6 +6375,94 @@ std::vector<Object*> Kismet::named_variables(Object* op, const char* desc) {
     return out;
 }
 
+namespace {
+
+// The published value of these is the sum of all the floats of the link.
+bool adds_floats(const Object* op) {
+    const auto path = op->cls->path();
+    return path == "Engine.SeqCond_IncrementFloat" || path == "Engine.SeqCond_CompareFloat";
+}
+
+float read_float_variable(World& world, Object* v, Property* field, GameProfile profile) {
+    float f = 0;
+    if (profile == GameProfile::MirrorsEdge && v->cls->path() == "Engine.SeqVar_RandomFloat") {
+        // v536 0xe0cec0 samples and stores FloatValue on each read. Its
+        // cooked zero is only the initial value.
+        const float low = world.get_float(v, "Min");
+        const float high = world.get_float(v, "Max");
+        const float unit = float(core_natives_crt_rand()) * (1.f / 32767.f);
+        f = low + (high - low) * unit;
+        float_put(field, v->props, f);
+    } else {
+        std::memcpy(&f, v->props + field->offset, 4);
+    }
+    return f;
+}
+
+}  // namespace
+
+// 0x00e1ebf0. The time between two outputs is the sum of the linked floats; a random one is drawn once here.
+void Kismet::delay_switch_activated(Object* op) {
+    float delay = 0.f;
+    for (Object* v : named_variables(op, "Delay")) {
+        if (!kprop(v, KFloatValue))
+            if (Object* named = resolve_named(v)) v = named;
+        if (Property* field = kprop(v, KFloatValue)) delay += read_float_variable(world_, v, field, lk_.profile());
+    }
+    int_put(kprop(op, KCurrentIdx), op->props, 0);
+    float_put(kprop(op, KSwitchDelay), op->props, delay);
+    float_put(kprop(op, KNextLinkTime), op->props, delay);
+}
+
+// 0x00e2a7a0. Each linked target is a centre and is not hurt itself. The place of the hit is the centre.
+void Kismet::radial_damage(Object* op) {
+    Object* instigator = kobject(op, KInstigator);
+    if (instigator && !has_class(instigator, controller_class_))
+        instigator = instigator->is_a(world_.pawn_class()) ? kobject(instigator, KController) : nullptr;
+    Object* const type = world_.get_object(op, "DamageType");
+    for (Object* centre : var_objects(op, "Target")) {
+        if (!has_class(centre, world_.actor_class()) || !world_.is_live(centre)) continue;
+        const Vec3 place = world_.get_vec(centre, "Location");
+        for (const RadialHit& hit : radial_hits(world_, centre, world_.get_float(op, "DamageRadius"), world_.get_float(op, "DamageAmount"),
+                                                world_.get_float(op, "Momentum"), world_.get_bool(op, "bDamageFalloff"))) {
+            if (trace_on_) trace("f" + std::to_string(frame_) + " radial damage " + std::to_string(hit.damage) + " " + hit.actor->path());
+            world_.event_parms(hit.actor, "TakeDamage", [&](Function* fn, uint8_t* parms) {
+                const auto put = [&](const char* name, const auto& value) {
+                    if (Property* p = fn->find_prop(names().make(name))) std::memcpy(parms + p->offset, &value, sizeof value);
+                };
+                put("DamageAmount", hit.damage);
+                put("EventInstigator", instigator);
+                put("HitLocation", place);
+                put("Momentum", hit.momentum);
+                put("DamageType", type);
+            });
+        }
+    }
+}
+
+// 0x00e1ecd0. One output each time the clock runs out, the first one too. An output that is switched off keeps its
+// turn, so the action stays there.
+bool Kismet::delay_switch_update(Object* op, float dt, bool* produced_output) {
+    Property* links = kprop(op, KOutputLinks);
+    if (!links || !kprop(op, KCurrentIdx) || !kprop(op, KSwitchDelay) || !kprop(op, KNextLinkTime)) return true;
+    const int32_t count = reinterpret_cast<const ScriptArray*>(op->props + links->offset)->num;
+    int32_t index = kint(op, KCurrentIdx);
+    float left = kfloat(op, KNextLinkTime);
+    if (left <= 0.f) {
+        if (index < count && fire_output(op, index)) {
+            *produced_output = true;
+            ++index;
+            for (Object* v : named_variables(op, "Active Link")) set_var_int(v, index);
+            int_put(kprop(op, KCurrentIdx), op->props, index);
+        }
+        left = kfloat(op, KSwitchDelay);
+    } else {
+        left -= dt;
+    }
+    float_put(kprop(op, KNextLinkTime), op->props, left);
+    return index >= count;
+}
+
 void Kismet::populate_variables(Object* op) {
     if (!op || !op->props) return;
     Property* p = kprop(op, KVariableLinks);
@@ -6378,23 +6517,10 @@ void Kismet::populate_variables(Object* op) {
                 bool b = var_bool(v, &ok);
                 if (ok) ints.push_back(b ? 1 : 0);
             } else if (dst->pk == PropKind::Float) {
-                if (!kprop(v, KFloatValue) && op->cls->path() == "Engine.SeqCond_IncrementFloat")
+                if (!kprop(v, KFloatValue) && adds_floats(op))
                     if (auto* named = resolve_named(v)) v = named;
                 if (Property* fv = kprop(v, KFloatValue)) {
-                    float f = 0;
-                    if (lk_.profile() == GameProfile::MirrorsEdge &&
-                        v->cls->path() == "Engine.SeqVar_RandomFloat") {
-                        // v536 0xe0cec0 samples and stores FloatValue on
-                        // each read. Its cooked zero is only the initial value.
-                        const float low = world_.get_float(v, "Min");
-                        const float high = world_.get_float(v, "Max");
-                        const float unit = float(core_natives_crt_rand()) * (1.f / 32767.f);
-                        f = low + (high - low) * unit;
-                        float_put(fv, v->props, f);
-                    } else {
-                        std::memcpy(&f, v->props + fv->offset, 4);
-                    }
-                    floats.push_back(f);
+                    floats.push_back(read_float_variable(world_, v, fv, lk_.profile()));
                 } else {
                     bool ok = false;
                     bool b = var_bool(v, &ok);
@@ -6448,7 +6574,7 @@ void Kismet::write_link_property(Object* op, Property* dst, const std::vector<Ob
         else std::memcpy(a, &ints.front(), 4);
     } else if (dst->pk == PropKind::Float && !floats.empty()) {
         float value = floats.front();
-        if (op->cls->path() == "Engine.SeqCond_IncrementFloat")
+        if (adds_floats(op))
             for (size_t i = 1; i < floats.size(); ++i) value += floats[i];
         std::memcpy(a, &value, 4);
     } else if (dst->pk == PropKind::Name && !strings.empty()) {

@@ -243,4 +243,12 @@ bool volume_contains_point(World& world, Object* volume, Vec3 point);
 std::vector<Object*> overlapping_actors(World& world, Object* self, Class* base, float radius,
                                         const Vec3* loc, bool ignore_hidden);
 
+// SeqAct_CauseDamageRadial, 0x00e2a7a0: what one centre does to the actors around it.
+struct RadialHit {
+    Object* actor = nullptr;
+    int32_t damage = 0;
+    Vec3 momentum{};
+};
+std::vector<RadialHit> radial_hits(World& world, Object* centre, float radius, float amount, float momentum, bool falloff);
+
 }  // namespace amr

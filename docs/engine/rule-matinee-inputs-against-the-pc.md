@@ -68,8 +68,7 @@ the packages wire to such an input, read from the packages and not played:
 - A second Play goes on without a rewind: Edge_Pt1_CS 178, Escape_R1-St1_Slc 2785, Escape_St1_Spt 14206.
 
 ## Limits and reuse
-- `Kismet` hands over only the first of several inputs of one tick. On a sleeping action the PC reads Stop with Change
-  Dir, or Pause with Change Dir, in another way.
+- Several inputs of one tick, and Stop or Pause on a sleeping action: see `rule-matinee-all-inputs-of-an-update.md`.
 - With `bClientSideOnly` and `bSkipUpdateIfNotVisible` the PC skips the step while nobody has drawn the actors for a
   second. That is not done. No action of the first two chapters saves these flags.
 - The rules are those of the engine. Another game can use `MatineeClock` after its own check against its program.
