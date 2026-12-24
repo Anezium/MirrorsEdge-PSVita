@@ -212,6 +212,11 @@ int main(int argc, char** argv) try {
         say(menus, w, "start");
         if (auto* audio = audio_instance())
             audio->on_group_volume = [](const std::string& group, float gain) { std::cout << "volume\t" << group << '\t' << gain << '\n'; };
+        const auto frame = [&] {
+            const auto wanted = next_frame();
+            menus.give_back();
+            return wanted;
+        };
         size_t told = 0;
         while (next < argc) {
             const std::string step = argv[next++];
@@ -324,11 +329,6 @@ int main(int argc, char** argv) try {
             }
             int frames = std::atoi(step.c_str());
             MeMenuOrder order;
-            const auto frame = [&] {
-                const auto wanted = next_frame();
-                menus.give_back();
-                return wanted;
-            };
             for (const auto& button : kButtons)
                 if (step == button.name) {
                     pad.buttons = button.bit;

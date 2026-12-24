@@ -9,7 +9,6 @@
 #include "core/kismet.h"
 #include "core/linker.h"
 #include "core/matinee.h"
-#include "core/natives_engine.h"
 #include "core/ui/base.h"
 #include "host/ui_widget_bench.h"
 
@@ -58,7 +57,7 @@ int director_bench(Linker& linker, uint32_t seed, int count) {
     Vm vm(linker);
     vm.register_core_natives();
     World world(linker, vm);
-    register_engine_natives(vm, world);
+    register_kismet_natives(vm, world);
     auto* event = static_cast<Function*>(linker.find("Engine.PlayerController.NotifyDirectorControl", "Function"));
     if (!event) return std::fprintf(stderr, "no NotifyDirectorControl\n"), 1;
     event->func_flags |= FUNC_Native;
@@ -121,7 +120,7 @@ int director_bench(Linker& linker, uint32_t seed, int count) {
         list(data, "InterpGroups", groups);
         std::printf("round%s\n", line.c_str());
 
-        const uint32_t cuts = dice(6);
+        const uint32_t cuts = 1 + dice(5);  // the PC also tells the player at the end of a track without any cut
         const auto keys = resize(track, "CutTrack", int32_t(cuts));
         uint32_t quarter = dice(3);
         for (uint32_t i = 0; i < cuts; ++i, quarter += dice(4)) {
@@ -158,6 +157,10 @@ int director_bench(Linker& linker, uint32_t seed, int count) {
                 const float at = float(dice(quarter + 3)) / 4.f + (dice(3) ? 0.f : 0.125f);
                 run("at\t" + std::to_string(bits(at)), [&] { matinee.set_position(op, at, dice(2) != 0); });
             }
+        }
+        if (!dice(4)) {  // the player already looks where he looked before
+            world.set_object(player, "ViewTarget", pawn);
+            std::printf("look\tPawn\n");
         }
         run("end\t0", [&] { matinee.halt(op); });
         matinee.checkpoint_clear();

@@ -3,8 +3,8 @@
     amr_me_ui <dir> tabs <seed> <count> > file ; python tabs.py file [...]
 
 Each round is one control with up to four pages and random sizes, places and owners, and one call: the docking of
-the buttons, the order of their sides, the width they share, a new screen, a key, a control or a page that starts, the names of its keys, and the
-functions of the scripts. What the super classes and the components are asked must be the same, in the same order,
+the buttons, the order of their sides, the width they share, a new screen, a key, a control or a page that starts, the
+names of its keys, and the functions of the scripts. What the super classes and the components are asked must be the same, in the same order,
 and so must what is left in the widgets.
 """
 import pathlib, struct, sys

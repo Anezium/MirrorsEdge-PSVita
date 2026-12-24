@@ -3,7 +3,7 @@
     amr_me_ui <dir> director <seed> <count> > file ; python director.py file [...]
 
 UInterpTrackDirector::UpdateTrack 0x00e42290 with the cut that has begun 0x00e3ce70 and the group of a name 0x00e3c540, and
-UInterpTrackInstDirector::TermTrackInst 0x00e424a0. Each round is one Matinee with up to four cameras and five cuts, moved
+UInterpTrackInstDirector::TermTrackInst 0x00e424a0. Each round is one Matinee with up to four cameras and one to five cuts, moved
 to random times, often the very time of a cut, while actors are deleted and the player looks elsewhere. What is asked of
 the controller must be the same, in the same order, with the same transition. What the controller answers when it is
 asked for its view (slot 38C) is given here: that function is not compared.
