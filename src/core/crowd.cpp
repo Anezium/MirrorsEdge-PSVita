@@ -734,9 +734,10 @@ void me_tick_crowd_agent(World& w, Object* agent, float dt) {
             me.seen = all.now;  // he stands where he was, and so does his box
             return;
         }
-        ticks += me.waited;
     }
-    me.waited = 0;  // whoever comes into the view goes on from where he stands
+    // The ticks he waited for, unless a picture has him: then he goes on from where he stands.
+    if (value<float>(a.seen, agent) <= all.now - 1.f) ticks += me.waited;
+    me.waited = 0;
     step(w, spawner, agent, dt, ticks);
     // His components tick after him (0x00b54910). A tree that nobody has seen for a second waits.
     auto* mesh = value<Object*>(a.mesh, agent);
