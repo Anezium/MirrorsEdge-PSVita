@@ -8217,7 +8217,17 @@ TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {
     // Place and speed of four ticks of the PC, and what it found in the next one.
     const struct { float y, speed; int state; } pc[] = {
         {3626.471f, 470.977f, 0}, {3658.536f, 484.307f, 0}, {3691.49f, 497.637f, 0}, {3708.3f, 504.302f, 1}};
-    for (const auto& row : pc) {
+    // 012BD8D3: hands on a wall end the zoom of a weapon that has one.
+    auto* controller = w.get_object(pawn, "Controller");
+    auto* rifle = session.runtime().vm->new_object(w.linker().find_class("TdGame.TdWeapon"), nullptr, names().make("Rifle"));
+    CHECK(rifle && controller);
+    if (!rifle || !controller) return;
+    auto* own = w.get_object(pawn, "MyWeapon");
+    w.set_object(pawn, "MyWeapon", rifle);
+    const float normal = w.get_float(controller, "DefaultFOV");
+    for (const bool zooms : {false, true}) for (const auto& row : pc) {
+        w.set_bool(rifle, "bCanZoom", zooms);
+        w.set_float(controller, "DesiredFOV", 20.f);
         w.set_vec(pawn, "Location", {842.f, row.y, 12509.f});
         w.set_vec(pawn, "Velocity", {0.f, row.speed, 0.f});
         w.set_rot(pawn, "Rotation", {0, 16384, 0});
@@ -8227,6 +8237,7 @@ TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {
         std::printf("    y %.0f: state %d, hands %.1f %.1f\n", double(row.y), w.get_byte(pawn, "AgainstWallState"),
                     double(left.y), double(right.y));
         CHECK_EQ(int(w.get_byte(pawn, "AgainstWallState")), row.state);
+        CHECK_EQ(w.get_float(controller, "DesiredFOV"), row.state && zooms ? normal : 20.f);
         if (!row.state) continue;
         CHECK_NEAR(left.x, 856.f, .1f);
         CHECK_NEAR(right.x, 828.f, .1f);
@@ -8234,6 +8245,8 @@ TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {
         CHECK_NEAR(right.y, 3837.f, .01f);
         CHECK_NEAR(left.z, 12577.f, .1f);
     }
+    w.set_object(pawn, "MyWeapon", own);
+    CHECK(normal > 20.f && w.event_errors().empty());
 }
 
 // A blink of the PC, tick by tick at 30 images a second (01226E10, 01226630): the upper and the lower lid of a man in the Office.
