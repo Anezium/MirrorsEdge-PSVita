@@ -31,6 +31,7 @@
 #include "core/particle_source.h"
 #include "core/skelmesh.h"
 #include "core/test_switch.h"
+#include "me_opening_locks.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
 
@@ -2233,6 +2234,7 @@ TEST(me_sp01_bot_damage_death_and_player_regen) {
     const auto game = session.start();
     CHECK(game.error.empty());
     auto& w = session.scene.world;
+    me_keep_story_input(w);
     auto& k = *w.kismet();
 
     auto* base = w.linker().find_class("Engine.SeqAct_ActorFactory");

@@ -624,8 +624,10 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     CHECK(story.tick(pad));
     CHECK(!w.get_bool(delay, "bDelayActive"));
     CHECK(!apt::property(delay, "OutputLinks").element(1).field("bHasImpulse").flag());
+    // An action is active as soon as it waits in the queue. A Pause does not start a delay that was stopped.
     CHECK(w.kismet()->activate_input(delay, 2));
-    CHECK(!w.get_bool(delay, "bActive"));
+    CHECK(story.tick(pad));
+    CHECK(!w.get_bool(delay, "bDelayActive"));
     CHECK(w.get_float(next, "Duration") >= 80 && w.get_float(next, "Duration") <= 85);
 
     auto* pawn = w.get_object(game.player_controller, "Pawn");
