@@ -312,7 +312,8 @@ struct TutorialTrial {
     }
 
     // PC: each custom clip tells the move when its weight is gone (012baa50, 0121f600, 00d1dcae), and that event ends a turn.
-    // So a turn asked for while the catch still blends out is over with the catch: she faces the other way without a clip.
+    // So a turn asked for while the catch still blends out is over with the catch, unless she comes through the bottom before
+    // that and starts the clip of the turn. The PC did both on this bar, me_pc_oracle_sp00_bar_turn.
     void turn_during_the_catch() {
         if (!grab(128)) return;
         hold(hz / 3, 0, 0);

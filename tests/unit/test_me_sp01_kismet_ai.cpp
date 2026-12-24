@@ -3253,7 +3253,8 @@ TEST(me_faith_steps_when_she_turns_on_the_spot) {
         // A view to one side turns her hips a little, so it stays the same until she is over her legs again.
         const auto look = [&](int32_t yaw) { w.set_rot(controller, "Rotation", {0, yaw, 0}); };
         const auto put_legs = [&](int32_t yaw) { std::memcpy(pawn->props + w.prop_of(pawn, "LegRotation")->offset, &yaw, 4); };
-        const auto legs = [&] { return read_int_prop(w, pawn, "LegRotation"); };
+        // The PC keeps the angle of the legs within one turn, so it may be a whole turn away from the body.
+        const auto legs = [&] { return body.yaw + int16_t(read_int_prop(w, pawn, "LegRotation") - body.yaw); };
         const auto hips = [&] {  // how far they turned, in degrees
             Quat q{};
             CHECK(tree->bone_transform(names().make("Hips"), 0, nullptr, &q));
