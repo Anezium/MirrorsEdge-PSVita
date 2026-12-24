@@ -451,10 +451,27 @@ std::vector<uint8_t> build_world(RedirectOn redirect = RedirectOn::None) {
         c.u64(0).u64(0).u16(uint16_t(table)).u32(STATE_Auto).i32(0);
     }
 
+    // ---- state Errand { Begin: Stop; }, pushed by a test over Busy.
+    int32_t errand = b.add_export(x.state_class, 0, thing, "Errand");
+    {
+        Asm s(b);
+        s.t(EX_Stop);
+        while ((s.mem + 1) % 4 != 0) s.t(EX_Nothing);
+        s.t(EX_LabelTable);
+        const int32_t table = s.mem;
+        s.name("Begin").i32(0).name("None").i32(0xFFFF);
+        Bytes& c = b.body(errand);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(busy).i32(0);
+        c.i32(s.mem).i32(int32_t(s.code.size())).raw(s.code);
+        c.u64(0).u64(0).u16(uint16_t(table)).u32(0).i32(0);
+    }
+
     x.prop_body(counter, items, 0);
     x.prop_body(items, f_nc, 0, items_inner, true);
     x.prop_body(items_inner, 0, 0);
-    x.class_body(thing, x.object, busy);
+    x.class_body(thing, x.object, errand);
     return b.build();
 }
 
@@ -1609,6 +1626,33 @@ TEST(vm_auto_state_code_with_latent_action) {
         std::printf("    VmError: %s\n", e.message.c_str());
         ++g_failures;
     }
+}
+
+// PushState (PC 0x0114eb60) keeps the position after the call: the state goes on
+// with its next statement when the pushed one ends, and does not call again.
+TEST(vm_state_goes_on_after_the_call_that_pushed_another) {
+    static int calls;
+    calls = 0;
+    TestWorld w(build_world());
+    CHECK(w.vm.register_native("TCore.Thing.LatentWait", [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+        vm.finish(f);
+        if (++calls < 4) vm.push_state(self, names().make("Errand"), Name{});
+    }));
+    const Property* counter = w.thing->find_prop(names().make("Counter"));
+    auto value = [&] { int32_t v; std::memcpy(&v, w.self->props + counter->offset, 4); return v; };
+    w.vm.goto_state(w.self, names().make("Busy"), Name{}, false, false);
+    StateFrame& sf = w.vm.state_of(w.self);
+    w.vm.process_state(w.self, 0.f);
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(value(), 1);
+    CHECK_EQ(sf.stack.size(), size_t(1));
+    CHECK(sf.state && names().str(sf.state->name) == "Errand");
+    w.vm.pop_state(w.self, false);
+    w.vm.process_state(w.self, 0.f);
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(value(), 11);
+    CHECK(sf.stack.empty());
+    CHECK_EQ(sf.code_offset, -1);
 }
 
 TEST(vm_missing_function_raises) {
