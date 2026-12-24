@@ -48,10 +48,11 @@ Ten seeds at the lift and seven in the Office, same places, same pad, normal dif
 | | before | | +381 to +449 | +486 to +550 | 55 of 359 |
 | | after | | +424 to +440 | +472 to +520 | 54 of 329 |
 
-Ticks at 30 Hz from the first round.
+Ticks at 30 Hz from the first round. The runs "before" and "after" are on two neighbouring versions; the second burst was
+counted on the direct parent too, 7 of 10.
 
-- The first policeman of the lift, tick by tick (seed 100): same move, same state and same rounds as the PC up to +123,
-  and never more than 6 units away up to +90. Before, he left the PC at +28.
+- The first policeman of the lift, tick by tick: same moves as the PC and at most 8 units away up to +90, in 4 of 5 seeds
+  compared. In seed 100 his second burst starts one tick before the PC's, at +117. Before, he left the PC at +28.
 - `me_sp01_bot_walks_or_runs_by_his_order` checks the table above. It fails without the change.
 
 ## Limits and reuse
