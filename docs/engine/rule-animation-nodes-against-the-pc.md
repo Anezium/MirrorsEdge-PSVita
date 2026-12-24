@@ -58,14 +58,16 @@ amount of work as before.
 ## Proof
 `python bench.py` with the cases of `cases_anim.py`, 4,000 inputs each. Without the change, the end of the step was red
 on 2,032 inputs and the forced change of the hang on 1,988. The case `clip_options` had 976 red inputs with the event kept to clips with
-root motion. All 49 cases are now accepted. 42 are the same bit for bit.
-The other seven have a limit in their case, and the bench always prints the difference:
+root motion. All 52 cases are now accepted. 42 are the same bit for bit.
+The other ten have a limit in their case, and the bench always prints the difference:
 
 | Case | Largest difference | Reason |
 |---|---|---|
 | `limb`, `limb_keeps_roll` | 0.004 units | the PC goes through matrices |
 | `wall_hand` | 0.003 units | the same |
 | `pose_offset` | 0.00024 | the PC rounds to its table of angles |
+| `eye`, `one_bone` | 0.00005 | the PC goes through matrices |
+| `clip_pose` | 0.0000002 | the last rounding of a rotation |
 | `directional`, `land` | 0.0000003 | the order of the operations |
 | `aim_angles` | one unit of angle in the direction of a cover | the rounding of `vector_to_rot` |
 
@@ -73,8 +75,9 @@ The other seven have a limit in their case, and the bench always prints the diff
 The bench proves a function for the inputs that it draws. No route of the game has been compared since these changes, and
 nobody has seen them on a screen.
 
-Not run on the bench, only read: the `InitAnim` functions, the head controls (01221b80, 012249b0) and
-`TdAnimNodeIgnoreTransforms`. Reading is not proof.
+Not run on the bench, only read: the `InitAnim` functions, `TdAnimNodeIgnoreTransforms`, the choice of the idle clip of
+Celeste, and three short functions that pass a value or a pose on. Reading is not proof. `bLoopingWithNotify` stays off
+in `clip_pose`.
 
 `clip_options` proves the flag, not the moment when a clip has lost its weight. In states 21, 25, 29 and 60 ours calls the
 move when the clip stops, and the PC when its weight is gone.
