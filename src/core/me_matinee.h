@@ -72,9 +72,12 @@ private:
         float start = 0, first = 0, last = 0, rate = 1;
         bool looping = false, reverse = false;
         float trim = 0;
+        Name name;
         MeClipEvents events, body_events;  // of the clip here, and of the one of her whole body
     };
     void play_events(World& world, Object* track, float from, float to, Object* pawn) const;
+    static const Key& key_at(const std::vector<Key>& keys, float position);
+    static float clock(const Key& key, float position, bool& looping);
     bool prepare_track(Linker& lk, Object* track, const std::vector<Object*>& channels, std::string& error);
     Object* component_ = nullptr;
     std::string level_;
@@ -109,6 +112,10 @@ public:
     const MeMatineeActor* celeste() const { return celeste_; }
     void begin_player(Object* rig, Object* pawn);
     void end_player();
+    // The scene is at a new time: her own body, arms and all, shows the clip of her track (GOG 00E50E20, 00E501A0).
+    void pose_player(World& world, Object* actor, Object* track, float time);
+    // The pawn that plays the clip of this rig, until her body is given back.
+    Object* player_of(Object* rig) const;
     const MeMatineeActor* player_track(Object* mesh) const {
         return mesh == player_mesh_ ? player_track_ : nullptr;
     }

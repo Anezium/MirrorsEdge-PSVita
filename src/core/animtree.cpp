@@ -5243,39 +5243,6 @@ void reach_once(AnimTreeRuntime::Impl* im, int root, PoseReach& reach) {
     }
 }
 
-bool matinee_player_pose(AnimTreeRuntime::Impl* im, const MeMatineeActor& rig) {
-    const auto* seq = rig.sequence();
-    SeqBinding* entry = nullptr;
-    if (!seq || !seq->object || !ensure_sequence(*im->anim_cache, seq->object, seq->object->outer,
-                                                  im->mesh_entry, &entry, im->world)) return false;
-    const auto& mesh = im->mesh_entry->mesh;
-    im->local_pose.resize(mesh.bones.size());
-    for (size_t i = 0; i < mesh.bones.size(); ++i) {
-        auto& pose = im->local_pose[i];
-        pose = im->reference(i);
-        // The attached pawn already follows the puppet's root in world
-        // space. Apply its child tracks to Mesh1p, including both eyes and
-        // the arms. The camera and the renderer consume this same pose.
-        if (i == size_t(mesh.root_motion_bone) || i + 1 >= entry->bone_track_offsets.size()) continue;
-        for (int j = entry->bone_track_offsets[i]; j < entry->bone_track_offsets[i + 1]; ++j) {
-            const auto t = size_t(entry->bone_tracks[size_t(j)]);
-            sample_track(seq->tracks[t], rig.time(), seq->length, rig.looping(),
-                         &pose.pos, &pose.rot, seq->basis(i));
-        }
-    }
-    im->has_root_motion = false;
-    im->root_motion = {};
-    im->leaves.clear();
-    AnimLeaf leaf;
-    leaf.sequence = seq->name;
-    leaf.weight = 1.f;
-    leaf.time = rig.time();
-    leaf.length = seq->length;
-    leaf.looping = rig.looping();
-    im->leaves.push_back(std::move(leaf));
-    return true;
-}
-
 SwingPose swing_of(AnimTreeRuntime::Impl* im) {
     SwingPose out;
     if (!im->swing) return out;
@@ -5398,11 +5365,6 @@ void build_pose_now(AnimTreeRuntime::Impl* im) {
     im->ball_bodies = 0;
     im->pose_pending = false;
     im->particle_bones_current = false;
-    const auto* me = im->world->vm().me_state;
-    if (me && me->matinee_cast) {
-        const auto* rig = me->matinee_cast->player_track(im->component);
-        if (rig && matinee_player_pose(im, *rig)) return;
-    }
     const SkelMesh& mesh = im->mesh_entry->mesh;
     // A nested pose query must not reset an outer evaluation's buffers.
     PoseScratch scratch;
@@ -5713,13 +5675,11 @@ void check_plan(AnimTreeRuntime::Impl* im, bool root) {
 #endif
 
 // Takes the pose of this moment as a plan. False when only the tree can build
-// it: another game, a Matinee pose, a trace observer.
+// it: another game, a trace observer.
 bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     if (pose_chain_slow || !im->is_me() || !im->tree_root || frame_observer()) return false;
     const auto& mesh = im->mesh_entry->mesh;
     if (mesh.bones.empty() || mesh.bones.size() > BoneSet::limit) return false;
-    const auto* me = im->world->vm().me_state;
-    if (me && me->matinee_cast && me->matinee_cast->player_track(im->component)) return false;
     AMR_COUNT_WORK(++n->plans);
     perf::RootZone<perf::RootPose> zone;
     auto& plan = im->plan;
@@ -6877,6 +6837,61 @@ bool AnimTreeRuntime::stop_custom_anim(Object* node, float blend_out) {
     return true;
 }
 
+// UAnimNodeSlot::MAT_SetAnimPosition (0x00cf30f0): the clip of a scene does not play, the scene holds its place.
+// TdPlayerPawn (0x012be9a0) also takes the movement and the turn of the root out of every clip of the slot.
+void AnimTreeRuntime::scene_clip(Object* slot, int channel, Name clip, float position, bool looping) {
+    if (!init_runtime(impl_) || !impl_->is_me()) return;
+    const int ni = node_index(impl_, slot);
+    if (ni < 0 || channel < 0 || impl_->kinds[size_t(ni)] != Kind::Slot) return;
+    const auto& children = impl_->children[size_t(ni)];
+    if (size_t(channel) + 1 < children.size()) {
+        Object* seq = children[size_t(channel) + 1];
+        if (AnimSequenceState* st = seq_state(impl_, seq)) {
+            if (get_name(seq, "AnimSeqName") != clip) set_anim(seq, clip);
+            st->playing = false;
+            st->looping = looping;
+            set_bool(seq, "bPlaying", false);
+            set_bool(seq, "bLooping", looping);
+            set_position(seq, position, false);  // MeMatineeCast::play_events calls the events
+        }
+    }
+    if (!class_is(slot, "TdAnimNodeSlot")) return;
+    for (size_t i = 1; i < children.size(); ++i) {
+        if (!seq_state(impl_, children[i])) continue;
+        for (const char* option : {"RootBoneOption", "RootRotationOption"})
+            if (auto* p = prop(children[i], option); p && p->pk == PropKind::Byte && p->size() == 3)
+                std::memset(children[i]->props + p->offset, 2, 3);
+    }
+}
+
+void me_scene_weights(const float* channels, int count, float* weights, int children) {
+    if (children == 1) weights[0] = 1.f;
+    if (children < 2) return;
+    float used = 0.f;
+    for (int i = children - 1; i > 0; --i) {
+        const float asked = i - 1 < count ? std::min(std::max(channels[i - 1], 0.f), 1.f) : 0.f;
+        weights[i] = (1.f - used) * asked;
+        used += weights[i];
+    }
+    weights[0] = 1.f - used;
+}
+
+void AnimTreeRuntime::scene_weights(Object* slot, const std::vector<float>& channels) {
+    if (!init_runtime(impl_) || !impl_->is_me()) return;
+    const int ni = node_index(impl_, slot);
+    if (ni < 0 || !impl_->has_blend[size_t(ni)] || impl_->kinds[size_t(ni)] != Kind::Slot) return;
+    auto& blend = impl_->blends[size_t(ni)];
+    me_scene_weights(channels.data(), int(channels.size()), blend.weight.data(), blend.child_count);
+    sync_td_slot_weights(slot, blend, impl_->node_props[size_t(ni)].tick);
+}
+
+// UTdPlayerPawn::MAT_FinishAnimControl (0x012beab0): every slot goes back to the tree in 0.1 seconds.
+void AnimTreeRuntime::scene_over() {
+    if (!init_runtime(impl_) || !impl_->is_me()) return;
+    for (size_t i = 0; i < impl_->nodes.size(); ++i)
+        if (impl_->kinds[i] == Kind::Slot && impl_->has_blend[i]) me_set_slot_target(impl_, i, 0, .1f);
+}
+
 Object* AnimTreeRuntime::custom_sequence(Object* node) const {
     if (impl_->is_me()) {
         const int ni = node_index(impl_, node);
@@ -7139,8 +7154,6 @@ float AnimTreeRuntime::trace_reach(Object* actor, Object* mesh) {
         radius = longest + bone_length(skeleton.mesh_origin);
     }
     if (!im->pose_pending) return radius;
-    const auto* me = im->world->vm().me_state;
-    if (me && me->matinee_cast && me->matinee_cast->player_track(im->component)) return -1.f;
     if (im->planned) {
         float distance = radius;
         for (const auto& step : im->plan.steps) {

@@ -2191,6 +2191,139 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
     }
 }
 
+// The scene of the bag handoff, from the stairs on. `look` sees every tick after it, with the action that started in it.
+static void bag_handoff(int hz, bool skip, const std::function<void(Sp01VitaSession&, Object* pawn, int since, bool over)>& look) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data, options.stage = stage, options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("SWAT_Response2", why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    PadSample pad;
+    pad.dt = 1.f / hz;
+    for (int i = 0; i < 200 && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
+    SceneData scene;
+    if (!session.pending_zone_swap() || !load_scene_file(session.zone_scene_path(Sp01RenderZone::Zone2), &scene, &why) ||
+        !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(scene.bindings), why)) throw std::runtime_error(why);
+    auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+    int handoff = -1, released = -1;
+    session.story().set_action_observer([&](Object* op, int) {
+        if (!op || !op->package || op->package->name() != "Edge_Pt2_Spt") return;
+        if (op->export_index + 1 == 8048) handoff = 0;
+        if (op->export_index + 1 == 8138) released = 0;  // SeqAct_Switch_16, on Completed
+    });
+    for (int frame = 0; frame < 60 * hz && released < hz; ++frame) {
+        PadSample now = pad;
+        if (handoff < 0 && frame < 2 * hz) now.ly = 0;
+        else if (handoff < 0 && frame < 2 * hz + int(hz * .28f)) now.lx = 255;
+        if (!session.tick_pad(now)) throw std::runtime_error("SP01 stopped");
+        // As soon as her body has a part of the scene.
+        if (skip && animtree_runtime(w, w.get_object(pawn, "Mesh1p"))->find_sequence(names().make("sp01_baghandoff_faith")) &&
+            w.get_bool(pawn, "bCutsceneIsSkippable")) {
+            session.press_hud(MeHudKey::Select);
+            skip = false;
+        }
+        look(session, pawn, handoff, released >= 0);
+        if (handoff >= 0) ++handoff;
+        if (released >= 0) ++released;
+    }
+    CHECK(handoff > 0 && released > 0);
+}
+
+// 0x012b9fd0, 0x012be9a0, 0x012beab0. The bag handoff brings her body into the scene over 0.3 seconds, by the curve of the
+// scene, and every scene lets it go in 0.1. A skip in the middle of the first fade leaves nothing of it.
+TEST(me_scene_fades_into_her_body_and_out_of_it) {
+    if (!std::getenv("ME_SP01_DATA") || !std::getenv("ME_SP01_STAGE")) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_SP01_STAGE\n");
+        return;
+    }
+    const Name slot_name = names().make("Custom_Canned");
+    for (const auto& [hz, skip] : {std::pair{30, false}, {60, false}, {30, true}}) {
+        float before = 0.f, turn = 0.f, move = 0.f, left = 0.f;
+        int rising = 0, full = 0, falling = 0, after = 0, compared = 0;
+        std::string worst;
+        Vec3 place{}, eye{};
+        bag_handoff(hz, skip, [&](Sp01VitaSession& session, Object* pawn, int, bool over) {
+            auto& w = session.story().scene.world;
+            const auto weight_in = [&](const char* mesh) {
+                auto* slot = animtree_runtime(w, w.get_object(pawn, mesh))->find_node(slot_name);
+                return apt::property(slot, "Children").element(1).field("Weight").as<float>(PropKind::Float);
+            };
+            PlayerCameraPOV view;
+            std::string why;
+            CHECK(session.player_view(view, why));
+            const float weight = weight_in("Mesh1p");
+            CHECK_EQ(weight, weight_in("Mesh3p"));
+            auto* arms = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+            auto* clip = apt::property(arms->find_node(slot_name), "Children").element(1).field("Anim").object();
+            const auto at = w.get_vec(pawn, "Location");
+            // 0x00d1db08: the scene turns both.
+            if (weight == 1.f || over) CHECK_EQ(w.get_rot(pawn, "Rotation").yaw, w.get_rot(w.get_object(pawn, "Controller"), "Rotation").yaw);
+            if (over) {
+                const float gone = 1.f - float(after + 1) * 10.f / float(hz);
+                CHECK_NEAR(weight, std::max(gone, 0.f), 1e-4f);
+                if (!after) left = std::hypot(at.x - place.x, at.y - place.y);
+                // Her eyes come down from the scene to where she stands: never more than a share of the way in a tick.
+                if (!skip) CHECK(std::abs(view.location.z - eye.z) < 4.f);
+                falling += weight > 1e-4f;  // six sixtieths of a second leave a rounding
+                ++after;
+            } else if (weight > 0.f) {
+                CHECK(weight >= before);
+                if (weight < 1.f) ++rising;
+                else {
+                    ++full;
+                    CHECK(!w.get_bool(clip, "bPlaying"));
+                    for (const char* option : {"RootBoneOption", "RootRotationOption"})
+                        for (int k = 0; k < 3; ++k) CHECK_EQ(int(clip->props[w.prop_of(clip, option)->offset + k]), 2);
+                    // With its whole weight the clip is her pose.
+                    const auto* rig = w.vm().me_state->matinee_cast->player_track(w.get_object(pawn, "Mesh1p"));
+                    std::vector<BoneXform> bones;
+                    if (!rig || !rig->sequence() || !arms->component_bones(&bones)) throw std::runtime_error("no pose in the scene");
+                    const auto& mesh = *arms->mesh();
+                    const auto& keys = *rig->sequence();
+                    const auto tracks = apt::property(keys.object->outer, "TrackBoneNames");
+                    for (size_t b = 0; b < mesh.bones.size(); ++b) {
+                        const int parent = mesh.bones[b].parent;
+                        if (int(b) == mesh.root_motion_bone || parent < 0 || parent == int(b)) continue;
+                        for (size_t t = 0; t < keys.tracks.size(); ++t) {
+                            if (names().str(tracks.element(int(t)).as<Name>(PropKind::Name)) != mesh.bones[b].name) continue;
+                            BoneXform key = mesh.bones[b].ref;
+                            sample_track(keys.tracks[t], rig->time(), keys.length, rig->looping(), &key.pos, &key.rot, keys.basis(b));
+                            ++compared;
+                            const auto& q = bones[size_t(parent)].rot;
+                            const Quat up{-q.x, -q.y, -q.z, q.w};
+                            const auto rot = quat_mul(up, bones[b].rot);
+                            const float dot = std::abs(rot.x * key.rot.x + rot.y * key.rot.y + rot.z * key.rot.z + rot.w * key.rot.w);
+                            const float angle = 2.f * std::acos(std::min(dot, 1.f)) * 57.29578f;
+                            const auto d = quat_rotate(up, {bones[b].pos.x - bones[size_t(parent)].pos.x, bones[b].pos.y - bones[size_t(parent)].pos.y,
+                                                            bones[b].pos.z - bones[size_t(parent)].pos.z});
+                            const float far = std::hypot(d.x - key.pos.x, d.y - key.pos.y, d.z - key.pos.z);
+                            move = std::max(move, far);
+                            // The controls of her tree work on these three during a scene too, as on the PC.
+                            const auto& name = mesh.bones[b].name;
+                            if (name == "SpineX" || name == "RightHand" || name == "EyeJoint") continue;
+                            if (angle > turn) turn = angle, worst = name + " at " + std::to_string(rig->time());
+                        }
+                    }
+                }
+            }
+            before = weight, place = at, eye = view.location;
+        });
+        std::printf("    %d Hz%s: rising %d, full %d, falling %d; from the clip %.4f degrees (%s), %.4f units, %d bones; moved %.4f at the end\n", hz,
+                    skip ? ", skipped" : "", rising, full, falling, turn, worst.c_str(), move, compared, left);
+        CHECK_NEAR(before, 0.f, 1e-6f);
+        CHECK_EQ(falling, hz / 10 - 1);
+        CHECK(compared > 50 * full);
+        CHECK(turn < .2f && move < .01f);
+        if (skip) continue;
+        CHECK(std::abs(float(full) - 17.5f * float(hz)) < 3.f);  // the scene lets her go when it ends, one second before the input comes back
+        CHECK_EQ(rising, 3 * hz / 10 - 1);
+        CHECK(left < .01f);
+    }
+}
+
 TEST(me_sp01_live_me_streaming_order_and_shared_collision) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");

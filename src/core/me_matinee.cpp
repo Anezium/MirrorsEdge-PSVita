@@ -203,6 +203,11 @@ void MeMatineeCast::begin_player(Object* rig, Object* pawn) {
     player_mesh_ = apt::property(pawn, "Mesh1p").object();
 }
 
+Object* MeMatineeCast::player_of(Object* rig) const {
+    if (!player_track_ || !player_mesh_ || find(apt::property(rig, "SkeletalMeshComponent").object()) != player_track_) return nullptr;
+    return player_mesh_->outer;
+}
+
 void MeMatineeCast::end_player() {
     player_track_ = nullptr;
     player_mesh_ = nullptr;
@@ -310,6 +315,7 @@ bool MeMatineeActor::prepare_track(Linker& lk, Object* track, const std::vector<
         }
         Key key;
         key.sequence = decoded;
+        key.name = name;
         key.bone_tracks.resize(mesh_.bones.size(), -1);
         for (int j = 0; j < bones.array().num; ++j) {
             const int bone = bone_index(bones.element(j).as<Name>(PropKind::Name));
@@ -428,6 +434,32 @@ void MeSceneClip::between(const MeClipEvents& events, float from, float to, std:
     events.between(now, detmath::fmod(played(to), span) + first, true, out);
 }
 
+// TdPlayerPawn.SetAnimPosition and SetAnimWeights listen in cinematic mode only. 0x012be6d0 lists the slots of Mesh1p
+// and Mesh3p, 0x012be9a0 and 0x012b9fd0 write in those that have the name of the track.
+void MeMatineeCast::pose_player(World& world, Object* actor, Object* track, float time) {
+    if (!player_track_ || !player_mesh_ || !world.is_live(player_mesh_->outer) ||
+        find(apt::property(actor, "SkeletalMeshComponent").object()) != player_track_) return;
+    const auto keys = player_track_->tracks_.find(track);
+    if (keys == player_track_->tracks_.end() || keys->second.empty()) return;
+    auto* pawn = player_mesh_->outer;
+    auto* controller = world.get_object(pawn, "Controller");
+    if (!controller || !world.get_bool(controller, "bCinematicMode")) return;
+    const auto& key = MeMatineeActor::key_at(keys->second, time);
+    bool looping = false;
+    const float place = MeMatineeActor::clock(key, time, looping);
+    const float weight = world.kismet()->matinee()->eval_float_curve(track, "FloatTrack", time);
+    const Name name = apt::property(track, "SlotName").as<Name>(PropKind::Name);
+    for (const char* mesh : {"Mesh1p", "Mesh3p"}) {
+        auto* tree = animtree_runtime(world, world.get_object(pawn, mesh));
+        if (!tree) continue;
+        for (auto* node : tree->nodes()) {
+            if (!apt::is_a(node, "AnimNodeSlot") || apt::property(node, "NodeName").as<Name>(PropKind::Name) != name) continue;
+            tree->scene_clip(node, 0, key.name, place, looping);
+            tree->scene_weights(node, {weight});
+        }
+    }
+}
+
 // The nodes of an animation tree that a scene writes its clips in. An actor without a tree has a single clip.
 static int scene_slots(Object* node, Name slot) {
     if (!node) return 0;
@@ -488,6 +520,20 @@ void MeMatineeActor::follow_player_bone() {
                  &pose.pos, &pose.rot, sequence_->basis(size_t(root_track_)));
 }
 
+const MeMatineeActor::Key& MeMatineeActor::key_at(const std::vector<Key>& keys, float position) {
+    const auto* key = &keys.front();
+    for (const auto& next : keys) {
+        if (next.start > position) break;
+        key = &next;
+    }
+    return *key;
+}
+
+float MeMatineeActor::clock(const Key& key, float position, bool& looping) {
+    looping = key.looping;
+    return me_clip_time(key.first, key.last, std::max(0.f, position - key.start) * key.rate, key.reverse, looping);
+}
+
 void MeMatineeActor::update(World& w) {
     auto* actor = component_->outer;
     if (tracks_.empty() || !w.is_live(actor)) return;
@@ -495,16 +541,10 @@ void MeMatineeActor::update(World& w) {
     const auto active = tracks_.find(w.kismet()->matinee()->anim_control(actor, position));
     if (active == tracks_.end() || active->second.empty()) return;
     const auto& keys = active->second;
-    const auto* key = &keys.front();
-    for (const auto& next : keys) {
-        if (next.start > position) break;
-        key = &next;
-    }
-    const float elapsed = std::max(0.f, position - key->start) * key->rate;
+    const auto* key = &key_at(keys, position);
     sequence_ = key->sequence;
-    looping_ = key->looping;
     root_track_ = key->bone_tracks.empty() ? -1 : key->bone_tracks[0];
-    time_ = me_clip_time(key->first, key->last, elapsed, key->reverse, looping_);
+    time_ = clock(*key, position, looping_);
     for (size_t i = 0; i < pose_.size(); ++i) {
         auto& pose = pose_[i];
         pose = mesh_.bones[i].ref;
@@ -529,7 +569,13 @@ void MeMatineeActor::update(World& w) {
         w.set_vec(point, "Location", xform_point(bone, w.get_vec(point, "RelativeLocation")));
         if (rider) {
             const auto offset = quat_from_rot(w.get_rot(point, "RelativeRotation"));
-            w.set_rot(point, "Rotation", rot_from_quat(quat_mul(bone.rot, offset)));
+            const auto turn = rot_from_quat(quat_mul(bone.rot, offset));
+            w.set_rot(point, "Rotation", turn);
+            // 0x00d1db08: her controller turns with her. PlayerTick then gives each of the two the turn of the other
+            // (TdPlayerController.UpdateRotation), so without this they are one tick apart for the whole scene.
+            auto* controller = w.get_object(point, "Controller");
+            if (w.is_live(controller) && apt::is_a(controller, "PlayerController") && w.get_bool(controller, "bCinematicMode"))
+                w.set_rot(controller, "Rotation", turn);
         }
     }
 }
