@@ -696,7 +696,7 @@ private:
         SceGxmTexture lens{};
         const SceGxmTexture* seen = nullptr;  // what the last pass puts over the scene, if anything
         bool ready = false, tased = false;
-    } grade_;
+    } cheap_grade_;
     bool create_cheap_grade(LogFn log);
     void release_cheap_grade();
     bool hit_is_cheap() const;
