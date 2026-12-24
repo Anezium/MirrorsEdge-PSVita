@@ -45,6 +45,9 @@ extern bool begin_slow;  // trial switch: read the templates and the class field
 // ME_PARTICLE_ORDER_SLOW=1 on the host, particle_order_slow.flag on the console.
 extern bool particle_order_slow;
 
+// UEmitterPool::TickSpecial (PC 0x00b542b0): an effect that was given a base moves with it, and is let go with it.
+void pool_follow_bases(World& w, Object* pool);
+
 class ParticleLife {
 public:
     ParticleLife(World& world, Vm& vm, ParticleLifeConfig config = {});

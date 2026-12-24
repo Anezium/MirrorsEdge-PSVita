@@ -90,3 +90,42 @@ CASES.append(Case('scene_clip', 0xE50E20, 0xE516D2, 'src/core/me_matinee.cpp:413
     globals={0x1FF9190: 0x7600, 0x1FF9194: 0}, once=own_state, stubs={0x1311738: Stub('fmod', 0, fmod, '2'), 0xE505D0: Stub('the channel', 0, lambda *a: 0), 0xE3D060: Stub('the clip of the name', 2, lambda m, t, a: m.objects['clip']), 0x11090D0: Stub('find the event', 3, lambda m, t, a: 0x7600),
                                               'SkeletalMeshActor+0xf4': Stub('SetAnimPosition', 3, placed), 'AnimNotify+0x114': Stub('Notify', 1, noted)},
     note='one key at a time; a jump of the scene and a step back call nothing'))
+
+
+# What goes with a thing that moves: the red help of the runner, and the smoke of a shot.
+for name, pc, end, cls in (('help_of_a_crate', 0xEA0C10, 0xEA0C54, 'KActor'), ('help_of_a_person', 0xD255D0, 0xD25614, 'SkeletalMeshActor')):
+    CASES.append(Case(name, pc, end, 'src/core/me_runner_vision.cpp:runner_vision_follow', {'self': cls, 'help': 'TdLOIAddOnObject'},
+                      [F('self.bLOIObject', 'b', choices=[1, 1, 0]), F('self.TdLOIAddOn', 'r:help', choices=[1, 1, 1, 0]), *[F(f'self.Location+{4 * k}', 'f', -30000, 30000) for k in range(3)]],
+                      [(f'help.CachedLocation+{4 * k}', 'f') for k in range(3)], args=[0], host_args=[], code=[(0xB51800, 0xB51803)], title=f'A{cls}::TickSpecial'))
+
+SMOKES = 3
+
+
+def take_out(m, this, args):
+    """Takes rows out of a list."""
+    data, num, _ = struct.unpack('<Iii', m.uc.mem_read(this, 12))
+    at, count, size = args[:3]
+    m.uc.mem_write(data + at * size, bytes(m.uc.mem_read(data + (at + count) * size, (num - at - count) * size)))
+    m.uc.mem_write(this + 4, struct.pack('<i', num - count))
+
+
+def full_list(m):
+    m.uc.mem_write(m.objects['self'] + 0x1E8, struct.pack('<i', SMOKES))
+
+
+def kept(m):
+    data, num = struct.unpack('<Ii', m.uc.mem_read(m.objects['self'] + 0x1E4, 8))
+    smokes, m.log['event.kept'] = [m.objects[f'smoke{k}'] for k in range(SMOKES)], 0
+    for n in range(num):
+        m.log['event.kept'] = 4 * m.log['event.kept'] + smokes.index(struct.unpack('<I', m.uc.mem_read(data + 32 * n, 4))[0]) + 1
+
+
+CASES.append(Case('smoke_follows', 0xB542B0, 0xB544F0, 'src/core/particle_life.cpp:pool_follow_bases', {'self': 'EmitterPool', 'thing': 'InterpActor', 'man': 'TdBotPawn', **{f'smoke{n}': 'ParticleSystemComponent' for n in range(SMOKES)}},
+    [f for n in range(SMOKES) for f in (F(f'self.RelativePSCs[{n}].PSC', f'r:smoke{n}', choices=[1, 1, 1, 1, 0]), F(f'self.RelativePSCs[{n}].Base', 'r:man' if n == 1 else 'r:thing', choices=[1, 1, 1, 1, 0]),
+                                        *[F(f'self.RelativePSCs[{n}].RelativeLocation+{4 * k}', 'f', -300, 300) for k in range(3)], *[F(f'self.RelativePSCs[{n}].RelativeRotation+{4 * k}', 'i', -70000, 70000) for k in range(3)],
+                                        *[F(f'smoke{n}.Translation+{4 * k}', 'f', -30000, 30000) for k in range(3)], *[F(f'smoke{n}.Rotation+{4 * k}', 'i', -70000, 70000) for k in range(3)])] +
+    [f for n in ('thing', 'man') for f in (F(f'{n}.bDeleteMe', 'b', choices=[0, 0, 0, 1]), *[F(f'{n}.Location+{4 * k}', 'f', -30000, 30000) for k in range(3)], *[F(f'{n}.Rotation+{4 * k}', 'i', -70000, 70000) for k in range(3)])] +
+    [F('self.IdealStaticMeshComponents', 'i', choices=[0]), F('self.IdealMaterialInstanceConstants', 'i', choices=[0])],
+    [(f'smoke{n}.{k}+{4 * a}', t) for n in range(SMOKES) for k, t in (('Translation', 'f'), ('Rotation', 'i')) for a in range(3)] + [('event.kept', 'i')], args=[0], host_args=[], title='UEmitterPool::TickSpecial',
+    arrays={'self.RelativePSCs': (SMOKES, 'Engine.EmitterPool.EmitterBaseInfo')}, setup=full_list, after=kept, stubs={0xC16A00: Stub('the component has moved', 0, lambda *a: 0), 0x10DE6C0: Stub('take rows out', 4, take_out)},
+    note='the count of spare meshes and materials of the pool is not compared, ours keeps none'))
