@@ -242,16 +242,74 @@ int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
     std::vector<Class*> types;
     for (Object* o : linker.objects())
         for (auto* c = o && o->kind == ObjKind::Class ? static_cast<Class*>(o) : nullptr; c; c = c->super_class())
-            if (names().str(c->name) == "UIDataProvider_TdLevelRaceStretch" || names().str(c->name) == "UIDataProvider_TdTimeTrialStretch") break;  // functions of their own
-            else if (c == top) types.push_back(static_cast<Class*>(o));
+            if (c == top) types.push_back(static_cast<Class*>(o));
     if (types.empty() || !picture) return std::fprintf(stderr, "no rows\n"), 1;
     static const char* const kTexts[] = {"", "edge", "a b", "Zed", "12"};
-    ui::start_data(runtime, nullptr, &error);  // the natives of the scripts ask the runtime that has started
+    ui::start_data(runtime, vm.new_object(linker.find_class("Engine.LocalPlayer"), nullptr, names().make("Owner")), &error);  // the natives of the scripts ask the runtime that has started
     auto* store = vm.new_object(linker.find_class("TdGame.UIDataStore_TdUnlocksData"), nullptr, names().make("Unlocks"));
     ui::provider(store).initialize(runtime, store);
     std::vector<ui::Field> held;
     ui::provider(store).fields(runtime, store, held);
     held.erase(std::remove_if(held.begin(), held.end(), [](const ui::Field& f) { return f.providers.empty(); }), held.end());
+    // The races ask the store of the races and the profile of the player.
+    auto* races = ui::find_store(runtime.stores, "TdTimeTrialData");
+    auto* online = ui::find_store(runtime.stores, "OnlinePlayerData");
+    auto* shown = online ? world.get_object(online, "ProfileProvider") : nullptr;
+    auto* profile = vm.new_object(linker.find_class("TdGame.TdProfileSettings"), nullptr, names().make("Player"));
+    if (!races || !shown || !profile) return std::fprintf(stderr, "no races %d %d %d %s\n", int(races != nullptr), int(online != nullptr), int(shown != nullptr), error.c_str()), 1;
+    ui::profile_defaults(world, profile);
+    const auto ids = apt::property(races, "StretchIdMapping"), bests = apt::property(races, "ProviderData").field("AllPersonalBestTimes");
+    std::vector<ui::Field> tracks;
+    ui::provider(races).fields(runtime, races, tracks);
+    const auto prepare_races = [&] {
+        world.set_object(shown, "Profile", dice(8) ? profile : nullptr);
+        ui::set_setting_number(profile, 1150, float(dice(1u << 16)) * float(1u << dice(15)));
+        int32_t open = 0;
+        ui::setting_whole(profile, 1150, open);
+        std::printf("races\t%d\t%d\t", int(world.get_object(shown, "Profile") != nullptr), open);
+        array_resize(array_at(ids.data), 5, sizeof(Name));
+        for (int i = 0; i < 5; ++i) {  // every name of a row is there, sometimes twice
+            const Name one = names().make(i ? kTexts[i] : dice(2) ? "None" : kTexts[1 + dice(4)]);
+            std::memcpy(static_cast<uint8_t*>(array_at(ids.data).data) + sizeof(Name) * size_t(i), &one, sizeof one);
+            std::printf("%s%s", i ? "," : "", names().str(one).c_str());
+        }
+        array_resize(array_at(bests.data), int32_t(2 + dice(4)), sizeof(float));
+        std::printf("\t");
+        for (int32_t i = 0; i < bests.array().num; ++i) {
+            const float time = float(int32_t(dice(4000)) - 1000) / 7.f;
+            uint32_t raw;
+            std::memcpy(static_cast<float*>(array_at(bests.data).data) + i, &time, 4), std::memcpy(&raw, &time, 4);
+            std::printf("%s%u", i ? "," : "", raw);
+        }
+        std::printf("\n");
+        for (const auto& list : tracks) {
+            std::printf("track\t%s", list.name.c_str());
+            for (auto* row : list.providers) {
+                const auto name = apt::property(row, "StretchNameId"), map = apt::property(row, "MapFileName");
+                if (!name.data || !map.data) return;
+                const Name one = names().make(kTexts[1 + dice(4)]);
+                std::memcpy(const_cast<uint8_t*>(name.data), &one, sizeof one);
+                std::printf("\t%s|%s", names().str(one).c_str(), str_get(map.as<ScriptArray>(PropKind::Str)).c_str());
+            }
+            std::printf("\n");
+            for (const char* ask : {"GetStretchId", "GetStretchProviderIndexFromId", "GetStretchMapFilename"}) {
+                const int32_t index = int32_t(dice(uint32_t(list.providers.size()) + 4)) - 2;
+                const Name tag = names().make(list.name);
+                std::printf("track_%s\t%d\t", ask, index);
+                world.event_parms(races, ask, [&](Function* fn, uint8_t* parms) {
+                    for (const auto* p : fn->own_props)
+                        if (p == fn->return_prop) continue;
+                        else if (p->pk == PropKind::Name) std::memcpy(parms + p->offset, &tag, sizeof tag);
+                        else if (p->pk == PropKind::Int) std::memcpy(parms + p->offset, &index, sizeof index);
+                }, [&](Function* fn, const uint8_t* parms) {
+                    const apt::Value answer{fn->return_prop, parms + fn->return_prop->offset};
+                    if (fn->return_prop->pk == PropKind::Str) std::printf("'%s", str_get(answer.as<ScriptArray>(PropKind::Str)).c_str());
+                    else std::printf("%d", answer.as<int32_t>(PropKind::Int));
+                });
+                std::printf("\n");
+            }
+        }
+    };
     // What a script gets in its UIProviderFieldValue.
     const auto told = [](Function* fn, const uint8_t* parms) {
         int32_t done = 0;
@@ -271,6 +329,8 @@ int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
         auto* o = list ? list->providers[size_t(place)] : vm.new_object(types[size_t(n) % types.size()], nullptr, names().make("Row"));
         if (!o) continue;
         auto* type = o->cls;
+        const bool stretch = apt::property(o, "StretchNameId").data != nullptr;
+        if (stretch) prepare_races();
         std::printf("row\t%s\n", names().str(type->name).c_str());
         std::vector<std::string> tags;
         for (auto* c = type; c; c = c->super_class()) {
@@ -294,10 +354,10 @@ int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
                     if (p->ref && p->ref->kind == ObjKind::Enum)
                         for (const auto one : static_cast<const Enum*>(p->ref)->values) list += (list.empty() ? "" : ",") + names().str(one);
                 } else if (p->pk == PropKind::Str) {
-                    value = kTexts[dice(5)];
+                    value = name == "ImageMarkup" && dice(2) ? "EngineResources.DefaultTexture" : kTexts[dice(5)];
                     str_set(array_at(at), value);
                 } else if (p->pk == PropKind::Name) {
-                    value = dice(4) ? kTexts[1 + dice(4)] : "None";
+                    value = stretch || dice(4) ? kTexts[1 + dice(4)] : "None";
                     const Name one = names().make(value);
                     std::memcpy(at, &one, sizeof one);
                 } else if (p->pk == PropKind::Object) {
@@ -317,6 +377,8 @@ int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
         for (const auto& one : fields) std::printf("\t%s:%d", one.name.c_str(), int(one.type));
         std::printf("\n");
         tags.push_back("Nothing");
+        if (stretch)
+            for (const char* own : {"FormattedQualifyingTime", "FriendlyNameWLock", "Image"}) tags.push_back(own);
         for (const auto& tag : tags) {
             ui::FieldValue value;
             const bool done = ui::provider(o).get(runtime, o, tag, -1, value);

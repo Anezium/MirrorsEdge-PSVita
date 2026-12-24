@@ -111,6 +111,7 @@ void profile_defaults(World& world, Object* profile);
 
 // The settings of a profile, by the number of the PC. False when the profile has no such setting.
 bool setting_number(const Object* profile, int32_t id, float& out);
+bool setting_whole(const Object* profile, int32_t id, int32_t& out);  // a set of bits, which a float cannot hold
 bool setting_choice(const Object* profile, int32_t id, int32_t& out);  // 01018350: one with named values
 bool setting_default(const Object* profile, int32_t id, float& out);
 bool setting_limits(const Object* profile, int32_t id, float& low, float& high);

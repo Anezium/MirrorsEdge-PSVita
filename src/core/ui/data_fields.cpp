@@ -244,7 +244,7 @@ FIELDS(GetFieldValueFromScript) {
     FieldValue value;
     auto* rt = data_runtime();
     const bool done = rt && provider(self).get(*rt, self, field, index, value);
-    if (done) give_value(vm, "Engine.UIDataProvider.GetFieldValueFromScript", out, names().make_split(field), value);
+    if (done || value.set) give_value(vm, "Engine.UIDataProvider.GetFieldValueFromScript", out, names().make_split(field), value);
     answer(r, done);
 }
 FIELDS(InitializeRuntimeFields) {

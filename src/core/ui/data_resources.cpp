@@ -172,12 +172,6 @@ class Stretch : public Resource {
 
 public:
     explicit Stretch(bool trial) : trial_(trial) {}
-    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {  // 0128c990, 0128c8c0
-        Resource::fields(rt, self, out);
-        out.push_back({"FormattedQualifyingTime", FieldType::Property, {}});
-        out.push_back({"FriendlyNameWLock", FieldType::Property, {}});
-        if (trial_) out.push_back({"Image", FieldType::Property, {}});
-    }
     bool cell(Runtime& rt, Object* self, const std::string& field, int32_t row, Name tag, FieldValue& out) const override;  // 0129cb10, 0128a6f0
 };
 
@@ -282,9 +276,9 @@ bool race_open(Runtime& rt, const Object* row) {
     auto* shown = store ? rt.world.get_object(store, "ProfileProvider") : nullptr;
     auto* profile = shown ? rt.world.get_object(shown, "Profile") : nullptr;
     const auto* races = find_store(rt.stores, "TdTimeTrialData");
-    float value = 0.f;
-    if (!profile || !races || !setting_number(profile, 1150, value)) return false;
-    return (uint32_t(int32_t(value)) >> (uint32_t(TimeTrials::id_of(races, TimeTrials::name_of(row)) - 1) & 31u) & 1u) != 0;
+    int32_t open = 0;
+    if (!profile || !races || !setting_whole(profile, 1150, open)) return false;
+    return (uint32_t(open) >> (uint32_t(TimeTrials::id_of(races, TimeTrials::name_of(row)) - 1) & 31u) & 1u) != 0;
 }
 
 bool Stretch::cell(Runtime& rt, Object* self, const std::string& field, int32_t row, Name tag, FieldValue& out) const {
@@ -295,7 +289,10 @@ bool Stretch::cell(Runtime& rt, Object* self, const std::string& field, int32_t 
         return out.set = true;
     };
     const auto time = [&](const char* which) { return apt::property(self, which).as<float>(PropKind::Float); };
-    if (same_text(name, "FormattedQualifyingTime")) return say(race_time(time("QualifyingTime")));
+    if (same_text(name, "FormattedQualifyingTime")) {
+        say(race_time(time("QualifyingTime")));
+        return false;  // the PC program writes the text and answers no
+    }
     if (same_text(name, "FriendlyNameWLock")) {
         if (!Resource::cell(rt, self, field, row, names().make("FriendlyName"), out)) return false;
         if (trial_ && !race_open(rt, self)) out.text += " <Strings:TdGameUI.TdSymbols.Locked>";
@@ -740,7 +737,7 @@ GAME(ProviderValue) {  // 01286060
     vm.finish(f);
     FieldValue value;
     const uint32_t found = data_runtime() && provider(self).cell(*data_runtime(), self, names().str(field), row, tag, value);
-    if (found) give_value(vm, "TdGame.UIDataStore_TdGameResource.GetValueFromProviderSet", out, tag, value);
+    if (found || value.set) give_value(vm, "TdGame.UIDataStore_TdGameResource.GetValueFromProviderSet", out, tag, value);
     if (r) std::memcpy(r, &found, sizeof found);
 }
 
