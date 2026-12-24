@@ -166,7 +166,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 222)
+## Behaviour of the original engine (`rule`, 223)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -326,6 +326,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A sniper aims with a point that searches, comes back and calibrates](rule-aim-point-of-a-sniper.md) | game | host-proven | The aim of a sniper did nothing. |
 | [A wall jump checks headroom on the free side of the wall](rule-wall-jump-clearance.md) | game | host-proven | A jump off a wall run can lose all upward speed beside a thin wall in Flight. |
 | [Before he walks, a policeman stands up and lets go the nodes he has passed](rule-guard-orders-before-the-walk.md) | game | host-proven | A crouched policeman with a move order slid along in his crouch. |
+| [Each music action has its own track](rule-music-action-owns-its-track.md) | game | host-proven | In the lift with the policemen of chapter 1 the stinger stopped as soon as it began. |
 | [Each place has its background sound, and the sounds of the other side go down](rule-background-sound-of-a-place.md) | game | host-proven | The city, the rooms, the corridors and the air ducts had no sound of their own. |
 | [Every effect of the HUD moves in one tick, as on the PC](rule-screen-effects-of-the-hud.md) | game | host-proven | Only the impact, the saturation and the charge of the slowed time moved. |
 | [Faith's body follows her aim, her turns, her landings and her moves](rule-faith-pose-nodes.md) | game | host-proven | In a turn on the spot Faith's hips and feet turned with the view: her feet slid on the ground. |

@@ -106,6 +106,7 @@ set(AMR_CORE_SOURCES
   src/core/me_native_gaps.cpp
   src/core/me_voice.cpp
   src/core/dead_actors.cpp
+  src/core/music_tracks.cpp
   src/core/kismet.cpp
   src/core/matinee.cpp
   src/core/streaming.cpp
