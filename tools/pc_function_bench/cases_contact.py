@@ -213,3 +213,11 @@ for name, who in (('noise', 'maker'), ('noise_of_her', 'she')):
         [(f'she.noise{n}{f}', 'f') for n in (1, 2) for f in ('time', 'loudness', 'spot+0', 'spot+4', 'spot+8')], title='APawn::vf_370, the noise is kept, and vf_374', this='she', args=['&' + who, 'loudness', 0, 0], host_args=[], shape=close_noise, edges=False,
         refs={f'{who}.Instigator': 'she', 'she.Instigator': 'she', 'she.Controller': 'mind', 'she.WorldInfo': 'level'}, globals={0x1FFBCA4: 0x3000}, code=[(0xF2E1F0, 0xF2E225)], stubs={0xB82C60: Stub('the first controller', 0, lambda m, this, args: 0)},
         words=None, note='who hears it has its own case (0x00fa67e0)'))
+
+# How long the helicopter gives itself for a way. It flies without physics, so the speed is the one on the ground.
+CASES.append(Case('helicopter_time', 0x1024020, 0x10240D7, 'src/core/me_helicopter_route.cpp:me_helicopter_move_time', {'self': 'TdVehicle_Helicopter', 'bot': 'TdAI_HeliController'},
+    [*[F(f'way+{4 * k}', 'f', -9000, 9000) for k in range(3)], F('self.DesiredSpeed', 'f', 0, 1, edges=[0], far=False), F('self.GroundSpeed', 'f', 100, 3000, far=False), F('self.TurnTime', 'f', 0, 5, far=False),
+     F('self.Rotation', 'i', -16384, 16384), F('self.Rotation+4', 'i', -70000, 70000), F('self.Rotation+8', 'i', choices=[0]), F('self.Physics', 'y', choices=[0]), F('bot.MoveTimer', 'f', -1, 9, far=False),
+     *[F(k, 'b', choices=[0]) for k in ('self.bIsCrouched', 'self.bIsWalking', 'bot.bPreparingMove')]],
+    [('bot.MoveTimer', 'f')], refs={'self.Controller': 'bot'}, args=['way+0', 'way+4', 'way+8'], host_args=[], title='AVehicle::setMoveTimer', code=[(0xF2EE30, 0xF2EF4C), (0x1172060, 0x117208E), (0x4A0D70, 0x4A0F10)],
+    tables={SINES: PC_SINES}))
