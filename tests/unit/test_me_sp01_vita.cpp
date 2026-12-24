@@ -6437,6 +6437,49 @@ TEST(me_flight_player_takes_and_drops_the_shotgun) {
     if (back >= 0) CHECK_EQ(apt::property(w.get_object(game.player(), "Weapon"), "AmmoCount").as<int>(PropKind::Int), 5);
 }
 
+// The weapon of a dead officer lies where he fell. She takes it with the same button.
+TEST(me_flight_player_takes_the_weapon_of_a_dead_officer) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    for (int i = 0; i < 30; ++i) game.tick();
+    game.put({15056, 54880, 928}, 16384);
+    for (int i = 0; i < 135; ++i) game.tick();
+    game.put({15500, 62250, 1400}, 16384);
+    for (int i = 0; i < 45; ++i) game.tick();
+    auto* dead = game.bot();
+    if (!dead) { CHECK(false); return; }
+    lethal_damage(w, dead);
+    const auto *pickup = w.linker().find_class("TdGame.TdPickup"), *officer = w.linker().find_class("TdGame.TdBotPawn");
+    Object* lying = nullptr;
+    for (int i = 0; i < 90; ++i) {
+        for (auto* o : w.actors()) {
+            if (!w.is_live(o)) continue;
+            if (o->is_a(pickup)) lying = o;
+            else if (o != dead && o->is_a(officer)) w.set_vec(o, "Location", {15056, 54880, 928});
+        }
+        game.tick();
+    }
+    CHECK(lying && w.is_live(lying));
+    if (!lying) return;
+    const auto at = w.get_vec(lying, "Location"), body = w.get_vec(dead, "Location");
+    std::printf("    body at %.1f %.1f %.1f, weapon at %.1f %.1f %.1f, body collides %d\n", double(body.x), double(body.y), double(body.z),
+                double(at.x), double(at.y), double(at.z), w.is_live(dead) && w.get_bool(dead, "bCollideActors"));
+    CHECK(!w.get_object(game.player(), "Weapon"));
+    game.put({at.x + 60, at.y, body.z}, 0);
+    for (int i = 0; i < 20; ++i) game.tick();
+    const int shells = apt::property(lying, "AmmoCount").as<int>(PropKind::Int);
+    int back = -1;
+    for (int i = 0; i < 60 && back < 0; ++i) {
+        game.tick(i < 3 ? MeTriangle : 0);
+        if (w.get_object(game.player(), "Weapon")) back = i;
+    }
+    std::printf("    weapon picked up at tick %d with %d shells\n", back, shells);
+    CHECK(back >= 0);
+    if (back >= 0) CHECK_EQ(apt::property(w.get_object(game.player(), "Weapon"), "AmmoCount").as<int>(PropKind::Int), shells);
+}
+
 // Avenue opens on Plaza while Faith still holds it. Its level leaves the game,
 // and the shotgun must stay in her hands and on the screen.
 TEST(me_flight_player_carries_the_shotgun_from_the_avenue_to_plaza) {
