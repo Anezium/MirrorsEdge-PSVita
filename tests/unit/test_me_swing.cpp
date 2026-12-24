@@ -233,7 +233,9 @@ struct TutorialTrial {
         // The climb ends on the near side of the platform, a few steps before the checkpoint.
         const int walk = front ? 0 : 5 * k;
         for (int i = 0; i < 55 * k + walk; ++i) {
-            hold(1, i < 16 * k ? MeL1 : 0, i < 43 * k + walk ? 0 : 128);
+            // She vaults onto the platform and keeps her speed. The stick held longer takes her over its far edge.
+            const bool there = !front && checkpoint("TdTutorialCheckpoint_45");
+            hold(1, i < 16 * k ? MeL1 : 0, i < 43 * k + walk && !there ? 0 : 128);
             if (move() == 50) {
                 const auto angle = std::abs(int(int16_t(yaw() - before)));
                 rotated |= angle > 7000 && angle < 24000;
