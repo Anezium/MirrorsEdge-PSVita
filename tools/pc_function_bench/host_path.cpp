@@ -21,8 +21,28 @@ bool given_floor(World& w, Object* pawn, Vec3 from, Vec3 to, Vec3 size, uint32_t
     return given_floor(w, pawn, from, to, size, flags, hit);
 }
 }
+#include "core/me_navigation.h"
+#include "host.h"
+namespace amr {
+// The anchor and the two rays of a clear way have their own cases: here the anchors are recorded and the way is an answer.
+inline int step_of(const std::function<bool(Object*)>& is) {
+    for (int k = 0; k < 3; ++k) if (is(pcbench::current->object("node" + std::to_string(k)))) return k;
+    throw std::runtime_error("not a node of the route");
+}
+inline void given_anchor(World&, Object*, Object* node) {
+    auto& past = pcbench::current->loose("anchored");
+    past = 4 * past + 1 + step_of([&](Object* o) { return o == node; });
+}
+inline bool given_way(World& w, Object*, Vec3 to, RouteRays*) {
+    return pcbench::current->loose("clear" + std::to_string(step_of([&](Object* o) { const Vec3 at = w.get_vec(o, "Location"); return at.x == to.x && at.y == to.y && at.z == to.z; })));
+}
+}
 #define movement_hit given_floor
+#define me_set_bot_anchor given_anchor
+#define me_bot_clear_way given_way
 #include "core/me_path.cpp"
+#undef me_bot_clear_way
+#undef me_set_bot_anchor
 #undef movement_hit
 #include "host.h"
 
@@ -47,6 +67,38 @@ const pcbench::Register arrived("reached", [](Bench& b) {
         w.set_float(standing_shape(w, self->cls), "CollisionHeight", w.get_float(b.object("tall"), "CollisionHeight"));
         w.set_float(standing_shape(w, w.linker().find_class("Engine.NavigationPoint")), "CollisionRadius", w.get_float(b.object("broad"), "CollisionRadius"));
         b.loose("ret") = reached(w, self, {b.number("point+0"), b.number("point+4"), b.number("point+8")}, goal);
+    };
+});
+// The route has its `count` nodes again before each row.
+template<class Run>
+auto on_route(Bench& b, Run run) {
+    return [&b, run] {
+        auto& route = object_array(b.world, b.object("bot"), "RouteCache");
+        const int count = int(b.loose("count"));
+        array_resize(route, count, sizeof(Object*));
+        for (int k = 0; k < count; ++k) static_cast<Object**>(route.data)[k] = b.object("node" + std::to_string(k));
+        b.loose("anchored") = 0;
+        run(b, b.world, b.object("bot"), b.object("self"));
+        b.loose("dropped") = count - route.num;
+    };
+}
+const pcbench::Register skip("skip_node", [](Bench& b) {
+    return on_route(b, [](Bench& b, World& w, Object* bot, Object* self) { b.loose("ret") = can_skip_node(w, bot, self, b.loose("marked")); });
+});
+const pcbench::Register drop("drop_node", [](Bench& b) {
+    return on_route(b, [](Bench&, World& w, Object* bot, Object* self) { drop_node(w, bot, self); });
+});
+const pcbench::Register landed("landed_nodes", [](Bench& b) {
+    return on_route(b, [](Bench&, World& w, Object* bot, Object* self) { drop_landed_nodes(w, bot, self); });
+});
+const pcbench::Register orders("move_orders", [](Bench& b) {
+    return on_route(b, [](Bench& b, World& w, Object* bot, Object* self) {
+        b.loose("ret") = walk_toward(w, bot, self, {b.number("point+0"), b.number("point+4"), b.number("point+8")}, b.object("node0"));
+    });
+});
+const pcbench::Register under("under_the_place", [](Bench& b) {
+    return [&b] {
+        b.loose("ret") = !out_of_reach(b.world, b.object("self"), {b.number("delta+0"), b.number("delta+4"), b.number("delta+8")}, b.loose("aimed") ? b.object("goal") : nullptr);
     };
 });
 const pcbench::Register anchor("valid_anchor", [](Bench& b) {

@@ -112,7 +112,7 @@ case('regenerate_health', 0x12B18F0, 0x12B1A33, 'src/core/me_player.cpp:235', {'
 SPEEDS = [F('self.ASFilterTime', 'f', .5, 2, far=False), F('self.ASPollSlots', 'i', choices=[13]), F('self.ASSlotPointer', 'i', 0, 12, far=False)] + \
     [F(f'self.ASTimeData[{n}]', 'f', .01, .2, far=False) for n in range(13)] + [F(f'self.ASDistanceData[{n}]', 'f', 0, 120, far=False) for n in range(13)]
 case('update_leaning', 0x1236220, 0x12362E0, 'src/core/me_sp01.cpp:232', {'self': 'TdBotPawn'},
-     [F('dt', 'f', .001, .1, far=False), F('self.OldYaw', 'i', -70000, 70000, edges=[32768, -32768]), F('self.Rotation+4', 'i', -70000, 70000),
+     [F('dt', 'f', .001, .1, far=False), F('self.OldYaw', 'i', -70000, 70000, edges=[32768, -32768]), F('self.Rotation+4', 'i', -70000, 70000), F('self.Rotation+8', 'i', choices=[0]),
       F('self.AnimationRunSpeed', 'f', 100, 600, far=False),
       F('self.RotationSpeedForMaxLean', 'f', 1, 200000, far=False)] + SPEEDS,
      [('self.OldYaw', 'i'), ('self.CurveSteepness', 'f')],
@@ -1099,3 +1099,103 @@ for name, goal, sense in (('start_node', None, 1), ('goal_node_pawn', 'TdPlayerP
          stubs={**WALK_STUBS, 0xF9FAF0: Stub('cost of a link', 1, cost_of_link), **OCTREE_STUBS, 0xC15290: Stub('move him', 5, stand_there), 0x408930: Stub('is a', 1, zero), 0xAE3F60: Stub('a class', 0, zero),
                 0x1112BB0: Stub('a class', 0, zero), 0xC156A0: Stub('make an anchor', 11, spawned), 0xFB1EA0: Stub('join the anchor', 4, zero), 0xEB00E0: cast_of(), 0x5960A0: cast_of(*NODES), 0xEB0320: cast_of(), 0xB938B0: Stub('his box', 2, corner_box), 0xF36D80: Stub('his size', 2, size_of_goal),
                 0x1232810: Stub('take the anchor', 1, zero), 0xB83190: Stub('time', 0, zero, 'f')}, note='four nodes and three links on a ground of eight strips. Where the PC makes an anchor on a link, the nearer end is compared')
+
+
+# The orders at the start of the walk of a guard: he stands up, he has landed, he lets nodes go.
+STEPS = [f'node{k}' for k in range(3)]
+
+
+def route_of(m):
+    v = m.log['values']
+    at = m.objects['bot'] + m.layout.fields('TdAIController')['RouteCache'][0]
+    data, = struct.unpack('<I', m.uc.mem_read(at, 4))
+    m.uc.mem_write(data, struct.pack('<3I', *[m.objects[n] for n in STEPS]))
+    m.uc.mem_write(at + 4, struct.pack('<2i', v['count'], 3))
+    m.log.update(dropped=0, anchored=0)
+
+
+def let_go(m, this, args):
+    first, count, size, _ = args
+    data, num = struct.unpack('<Ii', m.uc.mem_read(this, 8))
+    if (first, count, size) != (0, 1, 4) or num < 1:
+        raise BenchFailure(f'removes {count} from {first} of {num}')
+    m.uc.mem_write(data, bytes(m.uc.mem_read(data + 4, 4 * (num - 1))))
+    m.uc.mem_write(this + 4, struct.pack('<i', num - 1))
+    m.log['dropped'] += 1
+
+
+def leave_node(m, this, args):
+    at = this + m.layout.fields('NavigationPoint')['UsageCount'][0]
+    users, = struct.unpack('<i', m.uc.mem_read(at, 4))
+    m.uc.mem_write(at, struct.pack('<i', users - (users > 0)))
+
+
+def take_anchor(m, this, args):
+    m.log['anchored'] = 4 * m.log['anchored'] + 1 + [m.objects[n] for n in STEPS].index(args[0])
+
+
+def way_clear(m, this, args):
+    at = [m.objects[n] + m.layout.fields('NavigationPoint')['Location'][0] for n in STEPS]
+    return m.log['values'][f'clear{at.index(args[0])}']
+
+
+def crouch_event(m, this, args):
+    flag, = struct.unpack('<I', m.uc.mem_read(args[1], 4))
+    if args[0] != 0x1002 or flag:
+        raise BenchFailure(f'event {args[0]:x} with {flag}')
+    m.log['event.Crouch'] = m.log.get('event.Crouch', 0) + 1
+
+
+def few(key, *choices):
+    return F(key, 'b', choices=choices or (0, 0, 0, 1))
+
+
+def along_route(v, r):
+    for n in STEPS:
+        a, d = r.uniform(-math.pi, math.pi), r.choice((r.uniform(0, 400), r.uniform(190, 210)))
+        for k, x in enumerate((d * math.cos(a), d * math.sin(a), r.choice((0., r.uniform(-80, 80))))):
+            v[f'{n}.Location+{4 * k}'] = bits(real(v[f'self.Location+{4 * k}']) + x)
+
+
+GUARD = {'self': 'TdBotPawn', 'bot': 'TdAIController', 'animation': 'TdAIAnimationController', 'goal': 'NavigationPoint', 'old': 'NavigationPoint',
+         'node0': 'TdMoveNode', 'node1': 'NavigationPoint', 'node2': 'TdMoveNode', 'spec0': 'TdReachSpec', 'spec1': 'ReachSpec'}
+ROUTE_IN = [F('count', 'i', choices=[0, 1, 2, 3]), F('bot.MoveGoal', 'r:goal'), F('self.MovementState', 'y', choices=[1, 1, 1, 16]), few('spec0.bIsSkippable', 0, 1, 1),
+            *[few(f'{n}.bIsSkippable', 0, 1, 1, 1) for n in STEPS]]
+DROP_IN = [F('bot.MoveTarget', 'r:node0'), F('bot.OldMoveTarget', 'r:old'), few('bot.bSkipPathFind'), few('self.bForceKeepAnchor'), few('self.bRunPastNode'), F('bot.UpdatePathInFrames', 'i', 0, 3),
+           few('node0.bIsSpecialMove', 0, 1), few('node1.bIsSpecialMove', 0), few('node2.bIsSpecialMove', 0, 1), few('node0.bForceNewPath', 0, 1), few('node2.bForceNewPath', 0, 1),
+           *[F(f'{n}.UsageCount', 'i', 0, 2) for n in STEPS]]
+LAND_IN = [*axes('self.Location', -3000, 3000, far=False), F('self.Rotation+0', 'i', choices=[0, 0, 2000, 0xFFFFEC78]), F('self.Rotation+4', 'i', -70000, 70000), F('self.Rotation+8', 'i', choices=[0]),
+           *[x for n in STEPS for x in axes(n + '.Location', -3000, 3000, far=False)], *[few(f'clear{k}', 0, 1, 1, 1) for k in range(3)]]
+DROP_OUT = [('dropped', 'i'), ('anchored', 'i'), ('bot.MoveTarget', 'r:node0'), ('bot.OldMoveTarget', 'r:old'), ('bot.bSkipPathFind', 'b'), ('self.bForceKeepAnchor', 'b'), ('self.bRunPastNode', 'b'),
+            ('bot.UpdatePathInFrames', 'i'), *[(f'{n}.UsageCount', 'i') for n in STEPS]]
+ROUTE = dict(arrays={'bot.RouteCache': 3, 'node0.PathList': 1, 'node1.PathList': 1, 'node2.PathList': 0},
+             refs={'self.myController': 'bot', 'bot.Pawn': 'self', 'bot.myPawn': 'self', 'node0.PathList[0]': 'spec0', 'node1.PathList[0]': 'spec1',
+                   'spec0.Start': 'node0', 'spec0.End': 'node1', 'spec1.Start': 'node1', 'spec1.End': 'node2', **{f'bot.RouteCache[{k}]': n for k, n in enumerate(STEPS)}}, setup=route_of,
+             tables={SINES: SINE_TABLE}, code=[(0x11EF480, 0x11EF575), (0x11EE920, 0x11EE9EE), (0x11EFCA0, 0x11EFDF9), (0xEAB0B0, 0xEAB0F7), (0x1172060, 0x1172130), (0x4A0D70, 0x4A0F10),
+                                               (0x1232F80, 0x1232FB4), (0x1232FC0, 0x1232FD0), (0x120CF90, 0x120CF9D), (0x120D170, 0x120D1CA), (0xF2E980, 0xF2E9BB), (0x12326F0, 0x123272D), (0x1233F10, 0x12341FB)],
+             stubs={0x1232810: Stub('take the anchor', 1, take_anchor), 0xEB53D0: Stub('leave the node', 1, leave_node), 0x10DE6C0: Stub('remove', 4, let_go), 0x11E91F0: Stub('a clear way', 1, way_clear),
+                    0x11EB900: cast_of('node0', 'node2'), 0x11EB8A0: cast_of('spec0'), 0x5960A0: cast_of(*STEPS), 0x12B1760: Stub('no custom animation', 1, zero),
+                    0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, crouch_event)})
+case('skip_node', 0x11EE920, 0x11EE9EE, 'src/core/me_path.cpp:can_skip_node', GUARD, [F('marked', 'b'), *ROUTE_IN], [('ret', 'b')], title='ATdAIController::CanSkipPathNode',
+     this='bot', args=['marked'], ret='b', host_args=[], **ROUTE)
+case('drop_node', 0x11EF480, 0x11EF575, 'src/core/me_path.cpp:drop_node', GUARD, [F('count', 'i', choices=[0, 1, 2, 3]), *DROP_IN], DROP_OUT, title='ATdAIController (our name: DropNode), the first node of the route is done',
+     this='bot', host_args=[], **ROUTE)
+case('landed_nodes', 0x11EFCA0, 0x11EFDF9, 'src/core/me_path.cpp:drop_landed_nodes', GUARD, [*ROUTE_IN, *DROP_IN, *LAND_IN], DROP_OUT, title='ATdAIController (our name: DropLandedNodes), the nodes that a landing has passed',
+     this='bot', host_args=[], shape=along_route, note='the two rays of the way are an answer of the case', **ROUTE)
+case('move_orders', 0x1238760, 0x1238DD5, 'src/core/me_path.cpp:walk_toward', GUARD,
+     [*ROUTE_IN, *DROP_IN, *LAND_IN, F('self.ThisTick', 'f', choices=[0, bits(5e-7), bits(.033), bits(.033), bits(.016)]), F('animation.AnimationState', 'y', choices=[0, 0, 0, 1, 2]),
+      F('self.Controller', 'r:bot', choices=[1, 1, 1, 1, 0]), few('self.bAIIgnoreMoveInput', 0, 0, 0, 0, 1), few('self.bCanDoTakedownMoves', 0), few('bot.bForceMoveTowardToReturn', 0, 0, 0, 0, 1),
+      *[few('bot.' + k) for k in ('bMoveJustFinished', 'bLandingDone', 'bWaitForRotation', 'bFirstMoveTowards', 'bClearFirstMoveTowards', 'bAdjusting', 'bStopMoveToGoal')],
+      few('self.bHasStoppedAtFinalGoal'), F('self.DesiredRotation+4', 'i', -70000, 70000), F('self.AllowedYawError', 'i', choices=[2000, 20000]), F('bot.MoveTimer', 'f', -1, 3),
+      F('self.Physics', 'y', choices=[0, 2]), *axes('point', -3000, 3000, far=False)],
+     [('ret', 'b'), ('event.Crouch', 'i'), *DROP_OUT, *[('bot.' + k, 'b') for k in ('bForceMoveTowardToReturn', 'bMoveJustFinished', 'bLandingDone', 'bWaitForRotation', 'bFirstMoveTowards',
+      'bClearFirstMoveTowards', 'bStopMoveToGoal')], ('self.bHasStoppedAtFinalGoal', 'b'), ('bot.MoveTimer', 'f')],
+     title='ATdBotPawn::moveToward, the orders before the walk', args=['&point', '&node0'], ret='b', blocks={'point': 12}, readable=['point'], host_args=[], shape=along_route,
+     globals={0x20558B4: 0x1002, 0x20558B8: 0}, classes={'self': 0}, note='he does not walk yet (Physics 0 or 2): each step of the walk has its own case. He is never on his way down or up',
+     **{**ROUTE, 'refs': {**ROUTE['refs'], 'self.myAnimationController': 'animation', 'animation.AiPawn': 'self'}})
+case('under_the_place', 0x1234660, 0x12347B5, 'src/core/me_path.cpp:out_of_reach', {'self': 'TdBotPawn', 'bot': 'TdAIController', 'cylinder': 'CylinderComponent', 'goal': 'NavigationPoint'},
+     [F('aimed', 'b'), *[F(f'delta+{k}', 'f', -60, 60, edges=[34]) for k in (0, 4)], F('delta+8', 'f', choices=[0]), *axes('point', -3000, 3000, far=False), F('cylinder.CollisionRadius', 'f', choices=[bits(34.), bits(20.)]),
+      F('cylinder.CollisionHeight', 'f', choices=[bits(90.)]), F('self.MaxStepHeight', 'f', choices=[bits(35.)]), F('self.Physics', 'y', choices=[1])], [('ret', 'b')],
+     title='ATdBotPawn (our name: UnderThePlace), can he get to the point on foot', args=['&point', ('aimed', 'goal'), '&delta'], ret='b', blocks={'point': 12, 'delta': 12}, readable=['point', 'delta'],
+     host_args=[], refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'self.Controller': 'bot'},
+     stubs={0xF2E5B0: Stub('the event MoveUnreachable, empty in the scripts', 4, zero)}, note='the way is flat, as moveToward gives it: the ray to a goal high above him is then never reached')
