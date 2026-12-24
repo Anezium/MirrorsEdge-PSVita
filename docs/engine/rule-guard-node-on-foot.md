@@ -3,7 +3,7 @@ title: The node of a place is one from which a policeman can walk
 kind: rule
 scope: game
 status: host-proven
-commits: [3a1b21fd]
+commits: [3a1b21fd, 42d00e19]
 files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/core/me_path.cpp, src/core/perf.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
