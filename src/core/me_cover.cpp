@@ -18,6 +18,17 @@ namespace amr {
 CoverCount me_cover_count;
 
 namespace {
+// FRotationMatrix (0x004a0d70), with the products in the order of the PC. The shared rot_axes multiplies the sines first,
+// which is a bit away in the last place.
+void pc_axes(Rot3 r, float x[3], float y[3], float z[3]) {
+    const auto& m = UeMath::get();
+    const float sr = m.sin_u(r.roll), sp = m.sin_u(r.pitch), sy = m.sin_u(r.yaw);
+    const float cr = m.cos_u(r.roll), cp = m.cos_u(r.pitch), cy = m.cos_u(r.yaw);
+    x[0] = cy*cp;               x[1] = cp*sy;               x[2] = sp;
+    y[0] = cy*sp*sr - cr*sy;    y[1] = sy*sp*sr + cy*cr;    y[2] = -(cp*sr);
+    z[0] = -(cy*cr*sp + sy*sr); z[1] = cy*sr - cr*sy*sp;    z[2] = cp*cr;
+}
+
 struct LinkFields {
     explicit LinkFields(Class* type)
         : slots(apt::find_property(type, "Slots")), inner(slots ? prop_inner(slots) : nullptr),
@@ -50,7 +61,7 @@ private:
 
 // One link and its slots.
 struct Link {
-    Link(World& world, Object* object) : w(world), link(object), f(bound::bind<LinkFields>(world, object, me_names_slow)) {
+    Link(World& world, Object* object) : w(world), link(object), f(bound::bind<LinkFields>(world, object, false)) {
         if (link && link->props && f->slots) std::memcpy(&list, link->props + f->slots->offset, sizeof list);
     }
     World& w;
@@ -78,7 +89,7 @@ struct Link {
         const auto r = f->rotation(w, link);
         const auto o = get<Vec3>(slot, f->offset);
         float x[3], y[3], z[3];
-        rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
+        pc_axes(r, x, y, z);
         return {at.x + ((z[0]*o.z + y[0]*o.y) + x[0]*o.x), at.y + ((x[1]*o.x + z[1]*o.z) + y[1]*o.y),
                 at.z + ((x[2]*o.x + z[2]*o.z) + y[2]*o.y)};
     }
@@ -98,7 +109,7 @@ struct Link {
 // 0x0116f1c0. The rows of the matrix are the axes.
 Quat pc_quat(Rot3 r) {
     float m[3][3];
-    rot_axes(r.pitch, r.yaw, r.roll, m[0], m[1], m[2]);
+    pc_axes(r, m[0], m[1], m[2]);
     const float trace = (m[0][0] + m[1][1]) + m[2][2];
     if (trace > 0.f) {
         const float inv = me_inv_sqrt(trace + 1.f), s = inv*.5f;
@@ -144,7 +155,7 @@ Rot3 pc_rotator(Quat q) {
     r.yaw = nearest(detmath::atan2(x[1], x[0])*32768.*turn);
     r.pitch = nearest(detmath::atan2(x[2], detmath::sqrt(x[0]*x[0] + x[1]*x[1]))*32768.*turn);
     float bx[3], by[3], bz[3];
-    rot_axes(r.pitch, r.yaw, 0, bx, by, bz);
+    pc_axes({r.pitch, r.yaw, 0}, bx, by, bz);
     r.roll = nearest(detmath::atan2((z[2]*by[2] + z[1]*by[1]) + z[0]*by[0],
                                     (y[0]*by[0] + y[1]*by[1]) + y[2]*by[2])*32768.*turn);
     return r;
@@ -185,8 +196,8 @@ struct GuardFields {
 // What the functions of one TdCover share.
 struct Cover {
     Cover(World& world, Object* object)
-        : w(world), cover(object), f(bound::bind<CoverFields>(world, object, me_names_slow)), owner(f->owner(world, object)),
-          g(bound::bind<GuardFields>(world, owner, me_names_slow)) {}
+        : w(world), cover(object), f(bound::bind<CoverFields>(world, object, false)), owner(f->owner(world, object)),
+          g(bound::bind<GuardFields>(world, owner, false)) {}
     World& w;
     Object* cover;
     std::shared_ptr<const CoverFields> f;

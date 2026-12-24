@@ -496,9 +496,9 @@ bool me_inside_path_limits(World& w, Object* limits, Vec3 pos) {
     if (!(radius > 0.f)) return false;
     const float height = w.get_float(limits, "LimitHeight");
     const auto at = w.get_vec(limits, "Location");
-    if (height > 0.f && std::fabs(pos.z - at.z) > height) return false;
-    const float dx = pos.x - at.x, dy = pos.y - at.y;
-    return dx*dx + dy*dy < radius*radius;
+    if (height > 0.f && std::fabs(double(pos.z) - at.z) > height) return false;
+    const double dx = double(pos.x) - at.x, dy = double(pos.y) - at.y;
+    return radius > detmath::sqrt(dx*dx + dy*dy);
 }
 
 // 011E91F0. Two rays, one along each side of the pawn.
