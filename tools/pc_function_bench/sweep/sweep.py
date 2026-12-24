@@ -62,10 +62,7 @@ class Scene:
         self.pc, self.rows = pc, pc.scene['components']
         self.low, self.high, self.faces = {}, {}, {}
         for n, c in enumerate(self.rows):
-            k = c['component']
-            if c['class'] == 'TdAIPawnBlockingVolume':  # not for the player
-                continue
-            if not (c['bCollideActors'] and c['bBlockActors'] and k['CollideActors'] and k['BlockActors'] and k['BlockNonZeroExtent']):
+            if not pc.stops_player(c):
                 continue
             tri = self.triangles(n)
             if tri is None or not len(tri):
@@ -187,7 +184,7 @@ def places(a):
         host, scene = worlds[level]
         start, move, extent = (np.array(v, '<f4') for v in (start, move, extent))
         end = start + move
-        want, _ = scene.pc.world(scene.near(start, end, extent), start.tobytes(), end.tobytes(), extent.tobytes(), MODES[mode][1])
+        want, _ = scene.pc.world(start.tobytes(), end.tobytes(), extent.tobytes(), MODES[mode][1])
         got = host.ask(np.array([(-1, MODES[mode][0], start, end, extent)], ROW))[0]
         say = compare(want, got, float(np.linalg.norm(move)))
         red += say != 'same'
@@ -264,12 +261,11 @@ def main():
     for _ in range(a.rows):
         n, start, end, extent = one(scene, ids, r, a.mode, near)
         rows += [(n, ours_mode, start, end, extent), (-1, ours_mode, start, end, extent)]
-        around = scene.near(start, end, extent)
         box = start.tobytes(), end.tobytes(), extent.tobytes(), flags
-        wants += [(pc.check(n, *box), 1), pc.world(around, *box)]
+        wants += [(pc.check(n, *box), []), pc.world(*box)]
         if pc.scene['bsp']:
             rows.append((-2, ours_mode, start, end, extent))
-            wants.append((pc.solid(*box), 1))
+            wants.append((pc.solid(*box), []))
     kinds = np.array(['BSP alone' if row[0] == -2 else 'the first contact' if row[0] == -1 else 'one ' + scene.kind(row[0]) for row in rows])
     rows = np.array(rows, ROW)
     got = host.ask(rows)
@@ -281,10 +277,10 @@ def main():
             want, equal = wants[k]
             length = float(np.linalg.norm(rows[k]['end'].astype(float) - rows[k]['start']))
             say = compare(want, got[k], length)
-            if equal > 1:
+            if len(equal) > 1:
                 ties += 1
                 if say == 'another normal':
-                    say = 'another of equal times'
+                    say = 'another of equal times'  # the PC has several at the same time
             count[say] += 1
             if say not in ('same', 'near') and shown[say] < a.show:
                 shown[say] += 1

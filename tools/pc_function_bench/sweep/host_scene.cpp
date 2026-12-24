@@ -112,12 +112,27 @@ std::string mesh_row(Linker& lk, Object* mesh) {
         return std::string(!t ? "null" : t->bool_value ? "1" : "0");
     };
     const auto file_flag = [&](const char* name) { return words(mesh, name); };
-    return "{\"path\":" + quoted(mesh->path()) + ",\"line_tag\":" + flag("UseSimpleLineCollision") + ",\"box_tag\":" + flag("UseSimpleBoxCollision") +
+    return "{\"path\":" + quoted(mesh->path()) + ",\"bounds\":" + blob(tags.data + tags.end, 28, 7) + ",\"line_tag\":" + flag("UseSimpleLineCollision") + ",\"box_tag\":" + flag("UseSimpleBoxCollision") +
            ",\"line\":" + file_flag("UseSimpleLineCollision") + ",\"box\":" + file_flag("UseSimpleBoxCollision") +
            ",\"nodes\":" + blob(tags.data + nodes.data, size_t(nodes.count) * 32, size_t(nodes.count)) +
            ",\"triangles\":" + blob(tags.data + triangles.data, size_t(triangles.count) * 8, size_t(triangles.count)) +
            ",\"vertices\":" + blob(data.verts.data(), data.verts.size() * 12, data.verts.size()) +
            ",\"body\":" + (data.body_setup ? "1" : "0") + ",\"convex\":" + (data.body_setup ? aggregate(data.body_setup, "AggGeom") : "[]") + "}";
+}
+
+// The actors of a level in the order of ULevel::Actors, the order in which their components enter the octree.
+void read_order(const Linker& lk, Object* level, std::map<const Object*, size_t>& order) {
+    BodyTags tags;
+    if (!parse_body_tags(*level->package, size_t(level->export_index), level, &tags)) throw std::runtime_error("cannot read " + level->path());
+    int32_t head[2];  // the level itself, how many
+    if (!in_range(tags.end, 8, tags.size)) throw std::runtime_error("short level " + level->path());
+    std::memcpy(head, tags.data + tags.end, 8);
+    if (head[1] < 0 || !in_range(tags.end + 8, size_t(head[1]) * 4, tags.size)) throw std::runtime_error("another layout " + level->path());
+    for (int32_t i = 0; i < head[1]; ++i) {
+        int32_t at;
+        std::memcpy(&at, tags.data + tags.end + 8 + size_t(i) * 4, 4);
+        if (const Object* actor = lk.resolve(level->package, at)) order.emplace(actor, size_t(i));
+    }
 }
 
 // The solid of a level: UModel::Serialize up to the flag of its outside.
@@ -235,10 +250,15 @@ int main(int argc, char** argv) try {
     std::ofstream json(out + ".json");
     Levels ours;
     std::map<Object*, size_t> meshes;
+    std::map<const Object*, size_t> order;
     std::string mesh_rows, rows, bsp_rows;
     const std::unordered_set<std::string> wanted(levels.begin(), levels.end());
     for (Object* o : lk.objects()) {
         if (!o || !is_in_levels(o, wanted)) continue;
+        if (class_named(o, "Level") && !(o->flags & RF_ArchetypeObject)) {
+            read_order(lk, o, order);
+            continue;
+        }
         if (class_named(o, "Model") && class_named(o->outer, "Level")) {
             bsp_rows += (bsp_rows.empty() ? "" : ",\n") + bsp_row(o);
             continue;
@@ -258,7 +278,14 @@ int main(int argc, char** argv) try {
         ours.components.push_back(o);
         rows += (rows.empty() ? "{" : ",\n{") + shape + "," + actor_row(o->outer, o) + "}";
     }
-    json << "{\"meshes\":[" << mesh_rows << "],\n\"bsp\":[" << bsp_rows << "],\n\"components\":[" << rows << "]}\n";
+    std::string places;
+    for (const Object* c : ours.components) {
+        const auto at = order.find(c->outer);
+        places += (places.empty() ? "" : ",") + (at == order.end() ? "-1" : std::to_string(at->second));
+    }
+    std::string named;
+    for (const auto& level : levels) named += (named.empty() ? "" : ",") + quoted(level);
+    json << "{\"levels\":[" << named << "],\n\"order\":[" << places << "],\n\"meshes\":[" << mesh_rows << "],\n\"bsp\":[" << bsp_rows << "],\n\"components\":[" << rows << "]}\n";
     json.close();
     blobs.close();
 

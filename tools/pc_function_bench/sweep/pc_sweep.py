@@ -99,6 +99,8 @@ class Pc:
         self.meshes = {}
         self.placed = {}
         self.models = {}
+        self.names = {}
+        self.tree = None
 
     def invalid(self, uc, access, at, size, value, user):
         self.why = f'touches {at:08x} at {uc.reg_read(ux.UC_X86_REG_EIP):08x}'
@@ -206,6 +208,7 @@ class Pc:
         else:
             self.uc.mem_write(at + 0x1C0, self.aggregate(row['convex']))
         self.placed[n] = at
+        self.names[at] = n
         return at
 
     def matrix(self, n):
@@ -240,50 +243,164 @@ class Pc:
         missed = self.call(0xD33260, at, [HIT, HIT + 0x100, HIT + 0x120, 0]) if point else self.call(0xD33630, at, [HIT, HIT + 0x110, HIT + 0x100, HIT + 0x120, 0])
         return None if missed else Hit(bytes(self.uc.mem_read(HIT, HIT_WORDS)), -1)
 
+    def model(self, n):
+        if n not in self.models:
+            row = self.scene['bsp'][n]
+            at = self.models[n] = self.room(0x580)
+            self.uc.mem_write(at + 0x40, self.array(row['nodes']))
+            self.uc.mem_write(at + 0x90, self.array(row['hulls']))
+            self.uc.mem_write(at + 0x578, words(row['outside']))
+        return self.models[n]
+
     def solid(self, start, end, extent, flags=MOVE):
         """The BSP of the levels: UModel::LineCheck 0x00f0c3b0 for each, the first that is earlier stays (0x00c10440)."""
         best = None
         for n, row in enumerate(self.scene['bsp']):
             if not row['nodes'][2]:
                 continue
-            if n not in self.models:
-                at = self.models[n] = self.room(0x580)
-                self.uc.mem_write(at + 0x40, self.array(row['nodes']))
-                self.uc.mem_write(at + 0x90, self.array(row['hulls']))
-                self.uc.mem_write(at + 0x578, words(row['outside']))
             self.uc.mem_write(HIT, bytes(HIT_WORDS))
             self.uc.mem_write(HIT + 0x20, f32(1.))
             args = struct.unpack('<9I', end + start + extent)
-            if self.call(0xF0C3B0, self.models[n], [HIT, 0, 0, *args, flags]):
+            if self.call(0xF0C3B0, self.model(n), [HIT, 0, 0, *args, flags]):
                 continue
             hit = Hit(bytes(self.uc.mem_read(HIT, HIT_WORDS)), -1)
             if best is None or hit.time < best.time:
                 best = hit
         return best
 
-    def world(self, near, start, end, extent, flags=MOVE):
-        """UWorld::MultiLineCheck 0x00c10f70 with TRACE_SingleResult. `near` are the things in reach, already chosen: the
-        octree is not here. Returns the first contact and how many come at that time (their order is the octree's)."""
-        hits, short = [], np.float32(1)
-        solid = self.solid(start, end, extent, flags)
-        if solid:
-            hits.append(solid)
-            a, b = np.frombuffer(start, '<f4'), np.frombuffer(end, '<f4')
-            x, y, z = np.float32(solid.location[0]) - a[0], float(solid.location[1]) - float(a[1]), float(solid.location[2]) - float(a[2])
-            d = np.float32(math.sqrt(y * y + z * z + float(x) * float(x)))
-            short = min(np.float32(1), (d + np.float32(5)) * np.float32(solid.time) / (d + np.float32(.0001)))
-            end = (a + (b - a) * short).astype('<f4').tobytes()
-        if float(short) > 1e-8:
-            for n in near:
-                hit = self.check(n, start, end, extent, flags)
-                if hit:
-                    hit.time = float(short * np.float32(hit.time))
-                    hits.append(hit)
-        if not hits:
-            return None, 0
-        best = min(h.time for h in hits)
-        equal = [h for h in hits if h.time == best]
-        return equal[0], len(equal)
+    @staticmethod
+    def stops_player(row):
+        c = row['component']
+        return bool(row['class'] != 'TdAIPawnBlockingVolume' and row['bCollideActors'] and row['bBlockActors'] and
+                    c['CollideActors'] and c['BlockActors'] and c['BlockNonZeroExtent'])
+
+    def grown(self):
+        """The world with its levels and its octree. The PC's own functions add the things (0x0102e700), level after level in
+        the order of their actors, as at the start of a level."""
+        if self.tree is not None:
+            return self.tree
+        uc = self.uc
+        # A memory that only grows: get, resize, free (the table of FMalloc); the actor says that anything may meet it.
+        uc.mem_write(SMALL + 0x120, b'\xf4')
+        uc.mem_write(SMALL + 0x130, b'\xf4')
+        uc.mem_write(SMALL + 0x140, b'\xc2\x04\x00')
+        uc.mem_write(SMALL + 0x150, b'\xb8\x01\x00\x00\x00\xc2\x0c\x00')
+        uc.mem_write(SMALL + 0x160, words(SMALL + 0x170))
+        uc.mem_write(SMALL + 0x170, words(0, SMALL + 0x120, SMALL + 0x130, SMALL + 0x140))
+        uc.mem_write(0x2018708, words(SMALL + 0x160))
+        uc.hook_add(unicorn.UC_HOOK_CODE, self.on_memory, begin=SMALL + 0x120, end=SMALL + 0x130)
+        uc.hook_add(unicorn.UC_HOOK_CODE, self.on_sort, begin=0x10F2DA0, end=0x10F2DA0)
+        for at in (0x131110C, 0x10F2C90):  # memcpy, memmove
+            uc.hook_add(unicorn.UC_HOOK_CODE, self.on_copy, begin=at, end=at)
+        # Eight new nodes come from the C library too. Their memory is zero already, which is what 0x0102c140 leaves.
+        uc.hook_add(unicorn.UC_HOOK_CODE, lambda uc, at, size, _: self.back(0, 5), begin=0x1311112, end=0x1311112)
+        uc.mem_write(SMALL + 0x3000 + 0x19C, words(SMALL + 0x150))
+        for at, check in ((0x4000, 0xDB9D40), (0x5000, 0xF0DBD0)):  # a mesh asks 0x00dbaef0 through its table
+            uc.mem_write(SMALL + at, words(*[SMALL + 0x110] * 0x100))
+            uc.mem_write(SMALL + at + 0x21C, words(0xDBAEF0))
+            uc.mem_write(SMALL + at + 0x178, words(check))
+        # GWorld, whose first actor says that the play has begun: what can move goes into one node only.
+        world, level, first, tree = self.room(0x200), self.room(0x100), self.room(0x200), self.room(0x200)
+        uc.mem_write(0x1FFBCA4, words(world))
+        uc.mem_write(world + 0x50, words(level))
+        uc.mem_write(level + 0x3C, words(self.room(16), 1, 1))
+        uc.mem_write(struct.unpack('<I', uc.mem_read(level + 0x3C, 4))[0], words(first))
+        uc.mem_write(first + 0x1D0, words(0x200))
+        uc.mem_write(tree, words(0x1CB779C, self.room(0x40)))
+        uc.mem_write(world + 0x11C, words(tree))
+        levels = []
+        for n, row in enumerate(self.scene['bsp']):
+            if row['nodes'][2]:
+                levels.append(self.room(0x100))
+                uc.mem_write(levels[-1] + 0x90, words(self.model(n)))
+        at = self.room(4 * len(levels) + 4)
+        uc.mem_write(at, words(*levels))
+        uc.mem_write(world + 0x44, words(at, len(levels), len(levels)))
+        rows, order, names = self.scene['components'], self.scene['order'], self.scene['levels']
+        for n in sorted(range(len(rows)), key=lambda n: (names.index(rows[n]['level']), order[n], n)):
+            row = rows[n]
+            if not self.bounds(n):
+                continue
+            at = self.component(n)
+            actor, = struct.unpack('<I', uc.mem_read(at + 0x4C, 4))
+            uc.mem_write(actor, words(SMALL + 0x3000))
+            uc.mem_write(actor + 0x3C, words(8 if row['bStatic'] else 0, 0x40000000 if self.stops_player(row) else 0))
+            uc.mem_write(at, words(SMALL + (0x4000 if 'mesh' in row else 0x5000)))
+            uc.mem_write(at + 0x10C, words(0x24 | (0x10 if row['component']['BlockZeroExtent'] else 0)))
+            self.call(0x102E700, tree, [at])
+        self.memory = self.room(0x40000)
+        self.tree = world
+        return world
+
+    def bounds(self, n):
+        """What the octree goes by. A mesh: UpdateBounds 0x00be6df0, its own box and that of its hulls, and one unit more. A
+        brush: 0x00f0e2d0, the box of its faces; the corners of its hulls stand for them here. False: it has none."""
+        row, at = self.scene['components'][n], self.component(n)
+        if 'mesh' in row:
+            self.uc.mem_write(self.mesh(row['mesh']) + 0x90, self.raw(self.scene['meshes'][row['mesh']]['bounds']))
+            self.call(0xBE6DF0, at, [])
+            return True
+        points = [np.frombuffer(self.raw(h['VertexData']), '<f4').reshape(-1, 3) for h in row['convex'] if 'VertexData' in h]
+        if not points:
+            return False
+        points = np.concatenate(points)
+        middle, half = (points.min(0) + points.max(0)) / 2, (points.max(0) - points.min(0)) / 2
+        m = self.matrix(n)
+        self.uc.mem_write(at + 0xCC, (middle @ m[:3, :3] + m[3, :3]).astype('<f4').tobytes() + (half @ np.abs(m[:3, :3])).astype('<f4').tobytes())
+        return True
+
+    def back(self, value, args):
+        """Leaves a function of the C kind (args 0) or one that takes its arguments off the stack."""
+        uc, sp = self.uc, self.uc.reg_read(ux.UC_X86_REG_ESP)
+        uc.reg_write(ux.UC_X86_REG_EIP, struct.unpack('<I', uc.mem_read(sp, 4))[0])
+        uc.reg_write(ux.UC_X86_REG_ESP, sp + 4 + 4 * args)
+        uc.reg_write(ux.UC_X86_REG_EAX, value)
+
+    def on_memory(self, uc, at, size, _):
+        a, b = struct.unpack('<2I', uc.mem_read(uc.reg_read(ux.UC_X86_REG_ESP) + 4, 8))
+        if at == SMALL + 0x120:
+            return self.back(self.room(a), 2)
+        where = self.room(b)
+        if a:
+            uc.mem_write(where, bytes(uc.mem_read(a, min(b, HEAP + HEAP_SIZE - a))))
+        self.back(where, 3)
+
+    def on_copy(self, uc, at, size, _):
+        to, start, count = struct.unpack('<3I', uc.mem_read(uc.reg_read(ux.UC_X86_REG_ESP) + 4, 12))
+        uc.mem_write(to, bytes(uc.mem_read(start, count)))
+        self.back(to, 0)
+
+    def on_sort(self, uc, at, size, _):
+        """qsort comes from the C library, which is not here. Up to eight rows it looks for the latest and swaps it with the
+        last. Equal rows change places that way. For more it cuts in parts first: such a row does not count (`crowded`)."""
+        base, count, wide = struct.unpack('<3I', uc.mem_read(uc.reg_read(ux.UC_X86_REG_ESP) + 4, 12))
+        rows = [bytes(uc.mem_read(base + k * wide, wide)) for k in range(count)]
+        times = [struct.unpack_from('<f', r, 0x20)[0] for r in rows]
+        self.crowded = count > 8
+        for last in range(count - 1, 0, -1):
+            top = 0
+            for k in range(1, last + 1):
+                if times[k] > times[top]:
+                    top = k
+            rows[top], rows[last], times[top], times[last] = rows[last], rows[top], times[last], times[top]
+        uc.mem_write(base, b''.join(rows))
+        self.back(0, 0)
+
+    def world(self, start, end, extent, flags=MOVE):
+        """UWorld::MultiLineCheck 0x00c10f70. Returns the first contact and all that come at that time."""
+        world = self.grown()
+        uc = self.uc
+        self.crowded = False
+        uc.mem_write(SMALL + 0xA00, words(self.memory, self.memory + 0x40000))
+        uc.mem_write(HIT + 0x100, start)
+        uc.mem_write(HIT + 0x110, end)
+        uc.mem_write(HIT + 0x120, extent)
+        at, hits = self.call(0xC10F70, world, [SMALL + 0xA00, HIT + 0x110, HIT + 0x100, HIT + 0x120, flags, SMALL + 0xA40, 0]), []
+        while at:
+            raw = bytes(uc.mem_read(at, HIT_WORDS))
+            at, = struct.unpack_from('<I', raw)
+            hits.append(Hit(raw, self.names.get(struct.unpack_from('<I', raw, 0x30)[0], -1)))
+        return (hits[0], [h for h in hits if h.time == hits[0].time]) if hits else (None, [])
 
 
 class Hit:
