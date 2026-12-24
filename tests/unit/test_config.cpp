@@ -286,7 +286,7 @@ std::vector<uint8_t> test_container() {
     ini.key("Num", "42");
     ini.key("Rate", "+2.5");
     ini.key("bFlag", "TRUE");
-    ini.key("Title", "\"hello, world (x)\"");
+    ini.key("Title", "\"hello, world (x)");  // the last quote is missing, as in the game's DefaultEngine.ini
     ini.key("Mode", "Extra");
     ini.key("Target", "Missing.Thing");
     ini.key("Pair", "(Amount=7,Label=\"x\")");

@@ -140,7 +140,19 @@ struct SlideReplay {
         hold(1);
         auto* camera = w.get_object(pawn, "CustomCameraNode");
         CHECK(tree->played_animation(camera) == names().make("CrouchIntoStand"));
-        hold(hz / 2);
+        // 012BAAA7: the clip of the camera slot turns the view. The PC recording of the same clip rolls it by 1.39 degrees
+        // to one side, then by 1.17 to the other.
+        float left = 0, right = 0;
+        for (int i = 0; i < hz / 2; ++i) {
+            hold(1);
+            const float roll = camera_roll();
+            left = std::max(left, roll), right = std::min(right, roll);
+        }
+        std::printf("    standing up: camera roll %.2f %.2f\n", double(left), double(right));
+        CHECK_NEAR(left, 1.39f, .1f);
+        // The recording has 30 ticks a second: the clip is still whole at 0.5 s. With 60 the fade of the last 0.2 s starts
+        // one short tick earlier: the recorded roll at 0.483 s (between 0.97 and 1.17) times the weight 11/12.
+        CHECK_NEAR(right, hz == 30 ? -1.17f : -.98f, .1f);
         CHECK_NEAR(height(), floor - 2.15f, .01f);
         CHECK_NEAR(eye(), standing - 2.15f, 1.5f);
         CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::Objectives);
@@ -159,6 +171,16 @@ struct SlideReplay {
             return;
         }
         throw std::runtime_error(std::string("missing node for ") + clip);
+    }
+
+    // The roll that the camera bone adds to the eye, in degrees. Both in the space of
+    // the mesh: the two bones have different parents.
+    float camera_roll() const {
+        Quat e{}, c{};
+        CHECK(tree->bone_transform(names().make("EyeJoint"), 1, nullptr, &e));
+        CHECK(tree->bone_transform(names().make("CameraJoint"), 1, nullptr, &c));
+        const Quat q = quat_normalize(quat_mul({-e.x, -e.y, -e.z, e.w}, c));
+        return std::asin(std::clamp(2.f * (q.y * q.z - q.w * q.x), -1.f, 1.f)) * 57.29578f;
     }
 
     float eye(bool expect_limbs = false) {

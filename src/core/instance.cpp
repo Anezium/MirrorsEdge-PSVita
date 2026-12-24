@@ -112,10 +112,13 @@ void fill_struct_members(Struct* s, uint8_t* buf) {
 // table, op and dimensions. A serialized zero table replaces that array.
 // Lighting channels too: a retail sky light writes `Dynamic = false` alone and
 // keeps CompositeDynamic from its class, which is what lights a moving mesh.
+// The interface too: the sliders of the options leave out the step of 1 that
+// they have from their class, and the one without a step writes a zero.
 bool keeps_inherited_fields(const Property* property, const Struct* type) {
     static const Name channels = names().make("LightingChannelContainer"), distribution = names().make("RawDistributionFloat"),
                       spawn = names().make("ParticleModuleSpawn"), rate = names().make("Rate"), scale = names().make("RateScale");
-    if (type->name.index == channels.index) return true;
+    static const Name interface = names().make("UIRoot");
+    if (type->name.index == channels.index || (type->outer && type->outer->name.index == interface.index)) return true;
     return type->name.index == distribution.index && property->outer && property->outer->name.index == spawn.index &&
            (property->name.index == rate.index || property->name.index == scale.index);
 }
@@ -195,11 +198,13 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
                 break;
             }
         if (!found && !n.none()) {
-            // NAME_None is how the writer encodes a byte that does not name one
-            // of the Enum's values; keep 0 and only report real misses.
+            // Only report real misses: see below for NAME_None.
             ++c.st->enum_value_missing;
             record_error(c.st, "enum value " + names().str(n) + " missing on " + en->path());
         }
+        // The writer puts NAME_None for the last value (UIFACE_MAX) and above, and the reader gives the last
+        // value to any name that the Enum does not have: UByteProperty::SerializeItem, GOG 0x011551a0.
+        if (!found && !en->values.empty()) v = uint8_t(en->values.size() - 1);
         *dst = v;
         return r.ok();
     }

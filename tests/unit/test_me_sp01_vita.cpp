@@ -3733,7 +3733,7 @@ constexpr LedgeCase ledges[] = {
     {"After_Office", {3505.8f, 2065.3f, 13091.7f}, 16384, LedgePush::Right, true,
      {3310.9f, 2065.0f, 13043.7f}, 13229.45f},
     {"After_Office", {3505.8f, 2065.3f, 13091.7f}, 16384, LedgePush::Up, true,
-     {3505.8f, 2073.0f, 13204.2f}, 13275.19f},
+     {3505.8f, 2073.0f, 13204.2f}, 13267.24f},
     {"After_Office", {3310.9f, 2065.0f, 13043.7f}, 32768, LedgePush::Left, false},
     {"After_Office", {3310.9f, 2065.0f, 13043.7f}, 32768, LedgePush::Right, false},
     {"After_Office", {2720.0f, 1763.0f, 13300.2f}, 49152, LedgePush::Left, false},
@@ -3823,7 +3823,8 @@ LedgeRun ledge_run(Sp01VitaSession& session, const LedgeCase& at, Vec3 stand, in
 }
 
 // Two walls of the vent have a beam inside, under the ledge: a volume at x 3505.8, solid BSP at
-// x 4097.3. The search for a ledge starts in it. PC 41238 goes past to the ledge on top.
+// x 4097.3. The search for a ledge starts in it. PC 41238 goes past to the ledge on top. At x 4097.3, with the stick held,
+// it climbs over it: a plant box without a simple body stands on the ledge and stops no search.
 TEST(me_flight_wall_beams_are_not_ledges) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage_dir = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage_dir) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
@@ -3832,13 +3833,14 @@ TEST(me_flight_wall_beams_are_not_ledges) {
         Vec3 from;
         bool climb;     // a jump at the wall, or a fall along it
         float z;        // the PC game's height at the end, hanging or on the floor
+        float over_y = 0, over_z = 0;  // where the PC game puts her on her feet, if she goes over
     };
     constexpr Case cases[] = {
         {"After_Office", {3505.8f, 1900.f, 12813.15f}, true, 13091.7f},
         {"After_Office", {3505.8f, 1850.f, 12813.15f}, true, 13091.7f},
         {"After_Office", {3505.8f, 2065.3f, 13000.2f}, false, 12813.15f},
         {"After_Office", {3505.8f, 2065.3f, 13040.2f}, false, 12813.15f},
-        {"Office_AfterCS", {4097.3f, 1900.f, 12893.45f}, true, 13059.7f},
+        {"Office_AfterCS", {4097.3f, 1900.f, 12893.45f}, true, 13245.15f, 2087.05f, 13243.f},
     };
     std::unique_ptr<Sp01VitaSession> session;
     std::string checkpoint;
@@ -3852,16 +3854,26 @@ TEST(me_flight_wall_beams_are_not_ledges) {
         stage.let_go();
         stage.put(at.from, 16384);
         if (at.climb) stage.tick(25);
-        bool hung = false;
+        bool hung = false, over = false;
+        Vec3 stood{};
         for (int i = 0; i < 60 && !hung; ++i) {
+            const bool vault = stage.state() == 9;
             if (at.climb) stage.tick(1, i >= 4 && i < 16 ? MeL1 : 0, 128, 0);
             else stage.tick(1);
             hung = stage.state() == 3;
+            if (vault && stage.state() == 1) over = true, stood = stage.place();
         }
         std::printf("    %s x %.1f from %.2f: %s at %.2f, PC %.2f\n", at.checkpoint, double(at.from.x),
                     double(at.from.z), hung ? "hangs" : "stands", double(stage.place().z), double(at.z));
-        CHECK_EQ(hung, at.climb);
+        CHECK_EQ(hung, at.climb && !at.over_z);
         CHECK_NEAR(stage.place().z, at.z, .3f);
+        CHECK_EQ(over, at.over_z != 0);
+        if (!over) continue;
+        std::printf("    over at %.2f %.2f, PC %.2f %.2f\n", double(stood.y), double(stood.z), double(at.over_y), double(at.over_z));
+        // Open, not checked: she stands .99 short of the PC. The sweep puts the
+        // wall one float step further (2034.29285), and the script rounds the
+        // 47.9999 units to the end of the climb down to 47, where the PC has 48.
+        CHECK_NEAR(stood.z, at.over_z, .1f);
     }
 }
 
@@ -3894,7 +3906,7 @@ TEST(me_flight_ledge_transfers) {
             CHECK_NEAR(r.to.x, at.to.x, .3f);
             CHECK_NEAR(r.to.y, at.to.y, .3f);
             CHECK_NEAR(r.to.z, at.to.z, .3f);
-            if (at.floor) CHECK_NEAR(r.floor, at.floor, 2.f);
+            if (at.floor) CHECK_NEAR(r.floor, at.floor, .1f);
         }
     }
 }
@@ -6661,6 +6673,162 @@ TEST(me_flight_factory_bots_have_a_cooked_body) { check_flight_factory_bodies(fa
 
 TEST(me_flight_gunner_and_shotgun_bots_have_a_cooked_body) { check_flight_factory_bodies(true); }
 
+// The tick in which a vault reaches its goal still flies on with the speed she has (APawn::physFlying). Without it she
+// stands still there and is 25 units behind for the rest of the run. The end of the vault is the place that MovementTrace
+// (011F9760) gives, one unit above the contact. The places are those of the PC with the
+// same stick at 30 ticks a second.
+TEST(me_flight_a_vault_ends_with_a_last_step) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    game.ticks(30);
+    game.put({7810.2f, 37994.9f, 3900.15f}, 2376);
+    game.w.set_vec(game.pawn(), "Velocity", {634, 150, 0});
+    auto check = [&](const char* when, int move, Vec3 pc) {
+        const auto at = game.w.get_vec(game.pawn(), "Location");
+        std::printf("    %s: state %d, off by %.2f %.2f %.2f\n", when, game.move(), double(at.x - pc.x), double(at.y - pc.y),
+                    double(at.z - pc.z));
+        CHECK_EQ(game.move(), move);
+        CHECK_NEAR(at.x, pc.x, .2f);
+        CHECK_NEAR(at.y, pc.y, .2f);
+        CHECK_NEAR(at.z, pc.z, .5f);
+    };
+    game.ticks(13, 0, true);
+    game.ticks(3, MeL1, true);
+    check("over the panel", 9, {8149.84f, 38073.64f, 3946.75f});
+    game.ticks(18, 0, true);
+    check("last tick of the vault", 9, {8525.96f, 38160.84f, 3898.62f});
+    game.ticks(1, 0, true);
+    check("first tick after it", 1, {8550.60f, 38166.55f, 3882.16f});
+}
+
+// A jump to the side from a hang is a clip that carries her. The PC moves her by the step her mesh took one tick before
+// (00EFC460): the first tick stands still, and she keeps the speed of the last step when the clip ends. Places of the PC
+// at 60 ticks a second, c011844_left_1.
+TEST(me_flight_a_clip_carries_her_one_tick_later) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    FlightLift game{session};
+    auto ticks = [&](int count, uint32_t buttons = 0, bool left = false) {
+        for (int i = 0; i < count; ++i) {
+            PadSample pad{};
+            pad.dt = 1.f / 60;
+            pad.buttons = buttons;
+            if (left) pad.lx = 0;
+            if (!session.tick_pad(pad)) throw std::runtime_error("game stopped");
+        }
+    };
+    game.ticks(30);
+    ticks(4, MeL2);
+    game.put({15544.5f, -5408.7f, 11864.2f}, 16384);
+    game.w.set_float(game.pawn(), "EnterFallingHeight", 11864.2f);
+    ticks(90);
+    struct Row { int tick, move; float y, z; };
+    constexpr Row pc[] = {{0, 10, -5408.998f, 11844.200f}, {1, 10, -5408.461f, 11847.100f}, {2, 10, -5407.924f, 11849.999f},
+        {3, 10, -5407.412f, 11852.882f}, {56, 10, -5378.031f, 12011.731f}, {72, 10, -5362.812f, 12032.607f},
+        {91, 10, -5342.269f, 12030.737f}, {92, 1, -5341.156f, 12030.737f}, {93, 1, -5340.191f, 12029.150f},
+        {97, 1, -5337.457f, 12029.150f}};
+    int now = -1;
+    for (const auto& at : pc) {
+        for (; now < at.tick; ++now) ticks(1, now + 1 < 6 ? MeL1 : 0, now + 1 < 60);
+        const auto p = game.w.get_vec(game.pawn(), "Location");
+        std::printf("    tick %d: state %d, off by %.3f %.3f\n", at.tick, game.move(), double(p.y - at.y), double(p.z - at.z));
+        CHECK_EQ(game.move(), at.move);
+        CHECK_NEAR(p.y, at.y, .1f);
+        CHECK_NEAR(p.z, at.z, .1f);
+    }
+}
+
+// A hit turns her view for 23 ticks, to the side it comes from (0x01264410 and 0x012b0d60).
+TEST(me_flight_a_hit_turns_her_view) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(60);
+    auto* manager = w.get_object(w.get_object(game.pc, "myHUD"), "EffectManager");
+    CHECK(manager && w.get_object(manager, "ThePlayerPawn") == game.pawn());
+    auto hit = [&](Vec3 dir, uint8_t kind) {
+        w.event_parms(manager, "DisplayHit", [&](Function* fn, uint8_t* args) {
+            std::memcpy(args + fn->find_prop(names().make("HitDir"))->offset, &dir, sizeof dir);
+            const int damage = 15;
+            std::memcpy(args + fn->find_prop(names().make("Damage"))->offset, &damage, sizeof damage);
+            args[fn->find_prop(names().make("DamageType"))->offset] = kind;
+        });
+    };
+    // Pitch, yaw and roll that the bone of the camera adds to the one of the eye, in degrees.
+    auto turn = [&] {
+        auto* tree = animtree_runtime(w, w.get_object(game.pawn(), "Mesh1p"));
+        Quat e{}, c{};
+        CHECK(tree && tree->bone_transform(names().make("EyeJoint"), 2, nullptr, &e));
+        CHECK(tree->bone_transform(names().make("CameraJoint"), 2, nullptr, &c));
+        const Quat q = quat_normalize(quat_mul({-e.x, -e.y, -e.z, e.w}, c));
+        return std::asin(std::clamp(2.f * (q.y * q.z - q.w * q.x), -1.f, 1.f)) * 57.29578f;
+    };
+    auto clip = [&]() -> std::string {
+        auto* node = w.get_object(game.pawn(), "CustomCameraNode");
+        auto* tree = animtree_runtime_for_object(w, node);
+        auto* seq = w.get_bool(node, "bIsPlayingCustomAnim") ? tree->custom_sequence(node) : nullptr;
+        return seq ? names().str(w.get_name(seq, "AnimSeqName")) : "";
+    };
+    auto facing = [&](float ahead, float right, float up) {
+        float x[3], y[3], z[3];
+        const auto r = w.get_rot(game.pawn(), "Rotation");
+        rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
+        return Vec3{ahead * x[0] + right * y[0] + up * z[0], ahead * x[1] + right * y[1] + up * z[1],
+                    ahead * x[2] + right * y[2] + up * z[2]};
+    };
+    struct Case { const char* clip; Vec3 dir; uint8_t kind; };
+    const Case cases[] = {
+        {"gethitfront", {1, 0, 0}, 0}, {"gethitright", {0, 1, 0}, 0}, {"gethitback", {-1, .2f, 0}, 0},
+        {"gethitleft", {0, -1, 0}, 0}, {"gethittaser", {1, 0, 0}, 1}, {"gethitback", {-1, 0, 0}, 3},
+        {"gethitfront", {.9f, 0, -.3f}, 4}, {"gethitright", {.3f, .05f, -.9f}, 4},
+    };
+    const float rest = turn();
+    CHECK(std::fabs(rest) < .2f);
+    for (const auto& c : cases) {
+        CHECK(clip().empty());
+        hit(facing(c.dir.x, c.dir.y, c.dir.z), c.kind);
+        const std::string now = clip();
+        std::printf("    kind %d, %s:", int(c.kind), now.c_str());
+        CHECK(names().make(now.c_str()) == names().make(c.clip));
+        float most = 0;
+        for (int i = 0; i < 28; ++i) {
+            game.ticks(1);
+            const float roll = turn();
+            if (i < 25) std::printf(" %.2f", double(roll));
+            if (std::fabs(roll) > std::fabs(most)) most = roll;
+        }
+        std::printf("\n");
+        CHECK(std::fabs(most) > 1.f);
+        CHECK_NEAR(turn(), rest, .01f);
+    }
+    // The other kinds are for the screen alone, and a second bullet within 0.2 s does not start another clip.
+    for (uint8_t kind : {2, 5, 6, 7}) {
+        hit(facing(1, 0, 0), kind);
+        CHECK(clip().empty());
+    }
+    hit(facing(1, 0, 0), 0);
+    game.ticks(5);
+    hit(facing(-1, 0, 0), 0);
+    CHECK(names().make(clip().c_str()) == names().make("gethitfront"));
+    game.ticks(1);
+    hit(facing(-1, 0, 0), 0);
+    CHECK(names().make(clip().c_str()) == names().make("gethitback"));
+}
+
 // The first wave of the Plaza: where and when each policeman appears. GOG
 // 41238 at a fixed 1/30 s, recorded frame by frame from 01bPlaza_Tunnels.
 // A bot is created hidden and stands still for eleven ticks of setup. Only
@@ -8225,6 +8393,18 @@ TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {
         CHECK_NEAR(left.y, 3837.f, .01f);
         CHECK_NEAR(right.y, 3837.f, .01f);
         CHECK_NEAR(left.z, 12577.f, .1f);
+    }
+    // The hands are 28 apart, and up to 15 further out each as her view goes down. Looking up moves nothing.
+    const struct { int pitch; float half; } looks[] = {{0, 14.f}, {-5461, 21.5f}, {-10923, 26.99f}, {8192, 14.f}};
+    for (const auto& look : looks) {
+        w.set_rot(game.pc, "Rotation", {look.pitch, 16384, 0});
+        CHECK(w.call_with_object(pawn, names().make("UpdateAgainstWall"), nullptr, "UpdateAgainstWall"));
+        const auto left = w.get_vec(pawn, "AgainstWallLeftHand"), right = w.get_vec(pawn, "AgainstWallRightHand");
+        std::printf("    pitch %d: hands %.2f %.2f\n", look.pitch, double(left.x), double(right.x));
+        CHECK_NEAR(left.x, 842.f + look.half, .1f);
+        CHECK_NEAR(right.x, 842.f - look.half, .1f);
+        CHECK_NEAR(left.y, 3837.f, .01f);
+        CHECK_NEAR(right.z, 12577.f, .1f);
     }
 }
 

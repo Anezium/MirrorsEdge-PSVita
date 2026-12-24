@@ -1,0 +1,416 @@
+// Scenes: made ready, opened on the stack of the client, left.
+#include "core/ui/base.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace amr::ui {
+namespace {
+
+ScriptArray& list_of(Object* o, const char* name) {
+    return *reinterpret_cast<ScriptArray*>(o->props + apt::find_property(o->cls, name)->offset);
+}
+
+// 0x00c54a90. The scene says who may press keys: 4 is everyone at once.
+int32_t supported_players(Runtime& r, Object* o) {
+    auto* scene = scene_of(r, o);
+    if (!scene) return player_count(r);
+    uint8_t mode = 0;
+    const auto bound = apt::property(scene, "__GetSceneInputMode__Delegate").as<ScriptDelegate>(PropKind::Delegate);
+    auto* target = bound.function.none() || !bound.object ? scene : bound.object;
+    r.world.event_parms(target, bound.function.none() ? "GetSceneInputMode" : names().str(bound.function).c_str(), nullptr,
+                        [&](Function* fn, const uint8_t* parms) {
+                            if (fn->return_prop) mode = parms[fn->return_prop->offset];
+                        });
+    return mode == 4 ? 4 : player_count(r);
+}
+
+void resize_list(Object* o, const char* name, int32_t count, int32_t stride) {
+    auto& list = list_of(o, name);
+    const int32_t before = list.num;
+    array_resize(list, count, stride);
+    if (count > before) std::memset(static_cast<uint8_t*>(list.data) + before * stride, 0, size_t((count - before) * stride));
+}
+
+void prepare(Runtime& r, Object* o) {  // UIScreenObject 120, 0x00c834e0
+    make_events(r, o);
+    event_call(r, o, "Initialized", {});
+    auto* scene = is_widget(r, o) ? scene_of(r, o) : o;
+    if (!r.world.get_object(scene, "SceneClient")) return;
+    const int32_t players = std::max(1, supported_players(r, o));
+    for (int32_t player = 0; player < players; ++player) {
+        enter_first_state(r, o, player);
+        fire(r, o, player, r.impl().types.initialized, o, true);
+    }
+}
+
+void initialize_children(Runtime& r, Object* o, Object* scene, Object* owner) {
+    const uint8_t mask = r.world.get_byte(o, "PlayerInputMask");
+    for (int32_t i = 0; i < children_of(r, o).num; ++i) {
+        auto* child = child_of(r, o, i);
+        if (!child) continue;
+        track_players(r, child);
+        if (owner && mask != 0xff) event_call(r, child, "SetInputMask", {int32_t(mask), true});
+        r.ops(child).initialize(r, child, scene, owner);
+        event_call(r, child, "PostInitialize", {});
+    }
+}
+
+void widget_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {  // 0x00c83890
+    dock_of(r, o).owner = o;
+    const auto& f = r.impl().fields;
+    std::memcpy(o->props + f.owner_scene, &scene, sizeof scene);
+    std::memcpy(o->props + f.owner, &owner, sizeof owner);
+    if (!r.world.get_bool(o, "bInitialized")) {
+        if (const auto& ops = r.ops(o); ops.style_subscribers) ops.style_subscribers(r, o);
+        make_states(r, o);
+        prepare(r, o);
+        r.world.set_bool(o, "bInitialized", true);
+    }
+    initialize_children(r, o, r.world.get_object(o, "OwnerScene"), o);
+}
+
+void scene_initialize(Runtime& r, Object* scene, Object*, Object*) {  // 0x00c83700
+    if (!r.world.get_bool(scene, "bInitialized")) {
+        make_states(r, scene);
+        r.store("<SceneData:>", scene, nullptr);
+        prepare(r, scene);
+    }
+    initialize_children(r, scene, scene, nullptr);
+    r.world.set_bool(scene, "bInitialized", true);
+}
+
+// 0x0129d680 and 0x0129f5a0: a script variable for a widget takes the child of its name.
+void take_children(Runtime& r, Object* o, bool deep) {
+    for (const auto* p : o->cls->all_props) {
+        if (p->pk != PropKind::Object || !p->ref || !(p->prop_flags & CPF_Transient)) continue;
+        for (int32_t i = 0; i < std::max(1, p->array_dim); ++i) {
+            auto** value = reinterpret_cast<Object**>(o->props + p->offset) + i;
+            if (*value) continue;
+            auto* child = find_child(r, o, p->name, deep);
+            if (child && child->is_a(static_cast<Class*>(p->ref))) *value = child;
+        }
+    }
+}
+
+void game_scene_initialize(Runtime& r, Object* scene, Object* parent, Object* owner) {  // 0x0129f910
+    take_children(r, scene, false);
+    scene_initialize(r, scene, parent, owner);
+    take_children(r, scene, true);
+}
+void game_widget_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {
+    take_children(r, o, false);
+    widget_initialize(r, o, scene, owner);
+}
+
+// UIScreenObject.GetChildren 0x00c62e30, with the ones of the ones: a whole row, then what is under each of them.
+void add_children(Runtime& r, Object* o, std::vector<Object*>& out) {
+    const size_t first = out.size();
+    for (int32_t i = 0; i < children_of(r, o).num; ++i)
+        if (auto* child = child_of(r, o, i)) out.push_back(child);
+    for (size_t i = first, end = out.size(); i < end; ++i) add_children(r, out[i], out);
+}
+std::vector<Object*> all_children(Runtime& r, Object* o) {
+    std::vector<Object*> out;
+    add_children(r, o, out);
+    return out;
+}
+
+// 0x00c63e60
+void load_values(Runtime& r, Object* o) {
+    for (auto* child : all_children(r, o))
+        if (const auto& ops = r.ops(child); ops.refresh_value) ops.refresh_value(r, child, -1);
+}
+
+}  // namespace
+
+void save_values(Runtime& r, Object* o) {
+    for (auto* child : all_children(r, o))
+        if (const auto& ops = r.ops(child); ops.save_value) ops.save_value(r, child, -1);
+}
+
+namespace {
+
+// 0x00c641f0, behind the save when the scene wants it.
+void leave_values(Runtime& r, Object* o, bool save) {
+    if (save) save_values(r, o);
+    for (auto* child : all_children(r, o))
+        if (const auto& ops = r.ops(child); ops.clear_stores) ops.clear_stores(r, child);
+}
+
+void release_pressed(Runtime& r, Object* o) {
+    const auto* pressed = r.impl().types.pressed;
+    for (int32_t i = 0; i < children_of(r, o).num; ++i) {
+        auto* child = child_of(r, o, i);
+        if (!child) continue;
+        for (int32_t player = 0; player < player_count(r); ++player)
+            if (active_state(child, pressed, player)) deactivate_class(r, child, pressed, player);
+        release_pressed(r, child);
+    }
+}
+
+void uncover(Runtime& r, Object* scene, bool first) {  // UIScene 21C, 0x00c558f0
+    if (!first) event_call(r, scene, "SceneActivated", {false});
+    delegate_call(r, scene, "OnSceneActivated", {scene, first});
+}
+void cover(Runtime& r, Object* scene, Object* above) {  // UIScene 220, 0x00c64580
+    delegate_call(r, scene, "OnTopSceneChanged", {above});
+    release_pressed(r, scene);
+}
+void leave(Runtime& r, Object* scene) {  // UIScene 218, 0x00c64460
+    event_call(r, scene, "SceneDeactivated", {});
+    r.sound(r.world.get_name(scene, "SceneClosedCue"), 0);
+    leave_values(r, scene, r.world.get_bool(scene, "bSaveSceneValuesOnClose"));
+    delegate_call(r, scene, "OnSceneDeactivated", {scene});
+}
+
+// 0x011e6c00: the picture of the game behind the menu loses its colours.
+void set_saturation(Runtime& r) {
+    const auto& scenes = list_of(r.client, "ActiveScenes");
+    bool on = false;
+    if (scenes.num) {
+        auto** list = static_cast<Object**>(scenes.data);
+        const auto mode = [&](Object* scene) {
+            const auto value = apt::property(scene, "SaturateBackground");
+            return value.data ? int(value.as<uint8_t>(PropKind::Byte)) : 0;
+        };
+        if (list[scenes.num - 1] && mode(list[scenes.num - 1]) != 2)
+            for (int32_t i = 0; i < scenes.num && !on; ++i) on = mode(list[i]) == 1;
+    }
+    event_call(r, r.client, "ActivateBGSaturation", {on, true});
+}
+
+// GameUISceneClient 188, 0x00c2e410
+void scenes_changed(Runtime& r) {
+    update_input(r);
+    r.impl().pause_due = true;
+}
+
+}  // namespace
+
+int32_t player_count(Runtime& r) { return r.impl().player ? 1 : 0; }
+
+void track_players(Runtime& r, Object* o) {  // 11C, 0x00c629d0, 0x00c63dc0
+    if (!is_widget(r, o)) event_call(r, o, "CalculateInputMask", {});
+    const int32_t players = supported_players(r, o);
+    resize_list(o, "FocusControls", players, 2 * sizeof(Object*));
+    resize_list(o, "FocusPropagation", players, 4 * sizeof(Object*) + 4 + (sizeof(Object*) == 8 ? 4 : 0));
+}
+
+Object* find_child(Runtime& r, Object* o, Name tag, bool deep) {  // 0x00c59160
+    const int32_t count = children_of(r, o).num;
+    for (int32_t i = 0; i < count; ++i)
+        if (auto* child = child_of(r, o, i); child && r.world.get_name(child, "WidgetTag") == tag) return child;
+    for (int32_t i = 0; deep && i < count; ++i)
+        if (auto* child = child_of(r, o, i))
+            if (auto* found = find_child(r, child, tag, true)) return found;
+    return nullptr;
+}
+
+int32_t best_player(Runtime& r, Object* o) {  // 0x00c5f0b0
+    auto* scene = scene_of(r, o);
+    if (!scene) return 0;
+    return std::max(0, apt::property(scene, "LastPlayerIndex").as<int32_t>(PropKind::Int));
+}
+
+bool scene_active(Runtime& r, Object* scene) {  // UIScene.IsSceneActive 0x00c5f6d0
+    const auto& list = list_of(r.client, "ActiveScenes");
+    for (int32_t i = 0; i < list.num; ++i)
+        if (static_cast<Object**>(list.data)[i] == scene) return true;
+    return false;
+}
+
+Object* scene_by_tag(Runtime& r, Name tag, Object* player) {
+    const auto& list = list_of(r.client, "ActiveScenes");
+    for (int32_t i = 0; i < list.num; ++i) {
+        auto* scene = static_cast<Object**>(list.data)[i];
+        if (scene && r.world.get_name(scene, "SceneTag") == tag &&
+            (!player || r.world.get_object(scene, "PlayerOwner") == player)) return scene;
+    }
+    return nullptr;
+}
+
+Object* initialize_scene(Runtime& r, Object* source, Object* player) {  // client 150, 0x00c22c40
+    if (!source) return nullptr;
+    auto* scene = source->outer == r.client ? source : copy_scene(r, source);
+    auto& w = r.world;
+    if (scene != source) w.set_name(scene, "SceneTag", w.get_name(source, "SceneTag"));
+    w.set_object(scene, "PlayerOwner", player);
+    w.set_object(scene, "SceneClient", r.client);
+    track_players(r, scene);
+    if (!w.get_bool(scene, "bInitialized")) {
+        r.ops(scene).initialize(r, scene, nullptr, nullptr);
+        event_call(r, scene, "PostInitialize", {});
+    }
+    return scene;
+}
+
+void activate_scene(Runtime& r, Object* scene) {  // client 194, 0x00c22ee0
+    auto& w = r.world;
+    auto& scenes = list_of(r.client, "ActiveScenes");
+    if (scenes.num)
+        if (auto* top = static_cast<Object**>(scenes.data)[scenes.num - 1]) cover(r, top, scene);
+    array_resize(scenes, scenes.num + 1, sizeof(Object*));
+    static_cast<Object**>(scenes.data)[scenes.num - 1] = scene;
+    set_number(scene, "LastPlayerIndex", 0);
+    track_players(r, scene);  // 0x00c643a0
+    rebuild_navigation(r, scene);
+    load_values(r, scene);
+    event_call(r, scene, "SceneActivated", {true});
+    if (r.impl().scene_shown) r.impl().scene_shown(r, scene);
+    r.sound(w.get_name(scene, "SceneOpenedCue"), 0);
+    const auto& ops = r.ops(scene);
+    for (int32_t player = 0; player < std::max(1, supported_players(r, scene)); ++player) {
+        set_number(scene, "LastPlayerIndex", player);
+        if (ops.can_accept_focus(r, scene, player)) ops.set_focus(r, scene, nullptr, player);
+    }
+    set_number(scene, "LastPlayerIndex", 0);
+    scenes_changed(r);
+    uncover(r, scene, true);
+}
+
+bool deactivate_scene(Runtime& r, Object* scene) {  // client 198, 0x00c2c8c0
+    auto& w = r.world;
+    auto& scenes = list_of(r.client, "ActiveScenes");
+    int32_t at = 0;
+    while (at < scenes.num && static_cast<Object**>(scenes.data)[at] != scene) ++at;
+    if (at == scenes.num) return false;
+    static int depth = 0;  // 0x01ffc690
+    ++depth;
+    auto* owner = w.get_object(scene, "PlayerOwner");
+    for (int32_t i = scenes.num - 1; i >= at; --i) {  // the ones above go too, unless they wish to stay
+        if (i >= scenes.num) continue;
+        auto** list = static_cast<Object**>(scenes.data);
+        auto* above = list[i];
+        if (w.get_object(above, "PlayerOwner") != owner || (w.get_bool(above, "bExemptFromAutoClose") && i != at)) continue;
+        std::memmove(list + i, list + i + 1, size_t(scenes.num - i - 1) * sizeof(Object*));
+        array_resize(scenes, scenes.num - 1, sizeof(Object*));
+        leave(r, above);
+        forget_input(r, above);
+    }
+    if (depth == 1) scenes_changed(r);
+    if (depth == 1 && scenes.num) uncover(r, static_cast<Object**>(scenes.data)[scenes.num - 1], false);
+    --depth;
+    return true;
+}
+
+bool Runtime::open(Object* source, int32_t, Object** opened) {  // 0x00c22e00, 0x011e66c0
+    if (opened) *opened = nullptr;
+    auto* player = impl_->player;
+    if (source && !scene_by_tag(*this, world.get_name(source, "SceneTag"), player))
+        if (auto* scene = initialize_scene(*this, source, player)) {
+            activate_scene(*this, scene);
+            if (opened) *opened = scene;
+        }
+    set_saturation(*this);
+    return opened != nullptr;
+}
+
+bool Runtime::close(Object* scene) {  // 0x00c22e90, 0x011e6d70
+    auto* open = scene ? scene_by_tag(*this, world.get_name(scene, "SceneTag"), world.get_object(scene, "PlayerOwner"))
+                       : nullptr;
+    if (open) deactivate_scene(*this, open);
+    set_saturation(*this);
+    return open != nullptr;
+}
+
+// UIScene 1DC, 0x00c64870: every text is laid out again.
+void refresh_formatting(Runtime& r, Object* o) {
+    for (int32_t i = 0; i < children_of(r, o).num; ++i) {
+        auto* child = child_of(r, o, i);
+        if (!child) continue;
+        if (const auto& ops = r.ops(child); ops.refresh_formatting) ops.refresh_formatting(r, child);
+        refresh_formatting(r, child);
+    }
+}
+
+// What a scene asked for since the last time, UIScene 19C. Then the operations that take time.
+void update_scene(Runtime& r, Object* scene) {
+    const auto& f = r.impl().fields;
+    if (const auto& ops = r.ops(scene); ops.pre_render && !scene_flag(scene, f.pre_rendered)) {
+        ops.pre_render(r, scene);
+        set_scene_flag(scene, f.pre_rendered, true);
+    }
+    if (scene_flag(scene, f.formatting)) {
+        refresh_formatting(r, scene);
+        set_scene_flag(scene, f.formatting, false);
+        set_scene_flag(scene, f.positions, true);
+    }
+    if (scene_flag(scene, f.docking)) {
+        rebuild_docking(r, scene);
+        set_scene_flag(scene, f.docking, false);
+        set_scene_flag(scene, f.positions, true);
+    }
+    if (scene_flag(scene, f.positions)) {
+        resolve_positions(r, scene);
+        set_scene_flag(scene, f.positions, false);
+    }
+    if (scene_flag(scene, f.navigation)) {
+        rebuild_navigation(r, scene);
+        set_scene_flag(scene, f.navigation, false);
+    }
+}
+
+Object* sequence_of(Object* o) {
+    auto* provider = apt::property(o, "EventProvider").object();
+    return provider ? apt::property(provider, "EventContainer").object() : nullptr;
+}
+// The sequences of the widgets are nested in the one of the scene, 0x00c99ab0.
+void tick_widgets(Runtime& r, Object* o, float dt) {
+    if (auto* sequence = sequence_of(o)) tick_sequence(r, sequence, dt);
+    for (int32_t i = 0; i < children_of(r, o).num; ++i)
+        if (auto* child = child_of(r, o, i)) tick_widgets(r, child, dt);
+}
+
+void Runtime::tick(float dt) {
+    const auto list = apt::property(client, "ActiveScenes").array();
+    const std::vector<Object*> scenes(static_cast<Object**>(list.data), static_cast<Object**>(list.data) + list.num);
+    pass_time(*this, dt);
+    update_input(*this);
+    if (impl_->pause_due) {  // 0x011e74f0
+        impl_->pause_due = false;
+        event_call(*this, client, "ConditionalPause", {interface_active(*this, 4)});
+    }
+    for (auto* scene : scenes)  // 0x00c55a40
+        if (sequence_of(scene)) tick_widgets(*this, scene, dt);
+    for (auto* scene : scenes) {
+        const bool game = apt::is_a(scene, "TdUIScene");  // 0x0129eae0: the scenes of the game, with a call before and after
+        const bool top = list.num && scene == scenes.back();
+        if (game) event_call(*this, scene, "OnPreTick", {dt, top});
+        if (scene_active(*this, scene)) update_scene(*this, scene);
+        if (game) event_call(*this, scene, "OnPostTick", {dt, top});
+        if (apt::is_a(scene, "TdUIScene_MainMenu")) event_call(*this, scene, "Tick", {dt});  // 0x0129f070
+    }
+    tick_animations(*this, dt);
+}
+
+Object* Runtime::focused(const Object* container, int32_t player) const {
+    return focused_control(const_cast<Object*>(container), true, player);
+}
+
+// UIInteraction.PlayUISound 0x00c30bd0
+void Runtime::sound(Name cue, int32_t player) {
+    if (impl_->probe && impl_->probe(nullptr, "sound " + names().str(cue), nullptr)) return;
+    if (!skin || cue.none()) return;
+    const auto cues = apt::property(skin, "SoundCues");
+    for (int32_t i = 0; i < cues.array().num; ++i)
+        if (cues.element(i).field("SoundName").as<Name>(PropKind::Name) == cue) {
+            auto* found = cues.element(i).field("SoundToPlay").object();
+            if (found && impl_->play) impl_->play(*this, found, player);
+            return;
+        }
+}
+
+void add_scenes(Runtime& r) {
+    WidgetOps ops;
+    ops.initialize = widget_initialize;
+    widget_class(r, "Engine.UIObject", ops);
+    ops.initialize = game_widget_initialize;
+    widget_class(r, "TdGame.TdUIObject", ops);
+    ops.initialize = scene_initialize;
+    widget_class(r, "Engine.UIScene", ops);
+    ops.initialize = game_scene_initialize;
+    widget_class(r, "TdGame.TdUIScene", ops);
+}
+
+}  // namespace amr::ui

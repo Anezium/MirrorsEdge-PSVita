@@ -2853,10 +2853,10 @@ struct TdPhysics {
             };
             const bool glancing = vdot(me_safe_normal(wanted_way(c)),hit.normal)>w.get_float(c,"MinHitWall");
             if (!glancing) {
-                if (notify_hit_wall(c,hit.normal,hit.actor)) return;
+                if (notify_hit_wall(c,hit.normal,hit.actor) || !w.is_live(pawn)) return;
             }
             c = controller();
-            if (mode()==2 && w.get_bool(c,"bNotifyFallingHitWall")) {
+            if (mode()==2 && c && w.get_bool(c,"bNotifyFallingHitWall")) {
                 const auto old = velocity();
                 w.event_parms(c,"NotifyFallingHitWall",fill);
                 const auto v = velocity();
@@ -3522,11 +3522,7 @@ void me_advance_coil(World& w, Object* pawn, Object* move, float dt) {
     if (!(duration > 0.f)) return;
     const Vec3 delta{0, 0, w.get_float(move, "TotalHeightBoost") / duration * dt};
     w.set_float(move, "HeightBoostLeft", left - delta.z);
-    const Vec3 start = w.get_vec(pawn, "Location");
-    SweepHit hit;
-    auto* cw = w.get_bool(pawn, "bCollideWorld") ? movement_collision_for(start) : nullptr;
-    const bool blocked = trace_move(w, cw, pawn, start, delta, pawn_shape(w, pawn), &hit);
-    if (w.is_live(pawn)) w.set_vec(pawn, "Location", blocked ? hit.location : vadd(start, delta));
+    me_move_pawn(w, pawn, delta);
 }
 
 bool me_check_valid_floor(World& w, Object* pawn, Vec3 direction, Vec3 normal, bool slide) {

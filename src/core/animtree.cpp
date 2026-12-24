@@ -1559,6 +1559,8 @@ struct AnimTreeRuntime::Impl {
         TickOffset<PropKind::Struct> translation, rotation;
     };
     std::vector<ShiftControl> shift_controls;
+    struct ArmControl { Object* object; size_t bone; bool right; };
+    std::vector<ArmControl> arm_controls;
     // The head and the eyes of a policeman follow what he looks at.
     struct EyeControl {
         Object* object;
@@ -1907,6 +1909,19 @@ bool bind_shift(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
     return true;
 }
 
+// The arms of Faith and what they hold follow her view up and down (TdSkelControlAim1p).
+bool bind_arm(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
+    if (!im->td_player || !bone || !class_is(control, "TdSkelControlAim1p")) return false;
+    const auto side = get_byte(control, "AimingType");
+    if (side != 2 && side != 3) return false;
+    im->arm_controls.push_back({control, bone, side == 2});
+    im->component_turn = prop(im->component, "Rotation");
+    im->control_fields.strength = prop(control, "ControlStrength");
+    im->control_fields.target = prop(control, "StrengthTarget");
+    im->control_fields.left = prop(control, "BlendTimeToGo");
+    return true;
+}
+
 // The controls of the head of a policeman and of his eyes. TdHeadFocusHandler.Tick gives their strength and their aim.
 bool bind_look(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
     if (im->td_player || !bone || bot_heads_off) return false;
@@ -1980,6 +1995,7 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
     im->turn_controls.clear();
     im->limb_controls.clear();
     im->shift_controls.clear();
+    im->arm_controls.clear();
     im->eye_controls.clear();
     im->lid_controls.clear();
     im->head_bone = 0, im->head_chest = -1;
@@ -2006,6 +2022,7 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
         for (int length = 0; control && length < 8; ++length, control = get_object(control, "NextControl")) {
             if (im->new_poses && (bind_limb(im, control, size_t(found->second)) ||
                                   bind_shift(im, control, size_t(found->second)) ||
+                                  bind_arm(im, control, size_t(found->second)) ||
                                   bind_look(im, control, size_t(found->second)))) continue;
             const bool springs = control->is_a(spring);
             if ((!springs && !control->is_a(noise)) || !get_bool(control, "bApplyRotation") ||
@@ -2787,6 +2804,17 @@ T array_value(const ScriptArray* a, int i, T fallback) {
     T value;
     std::memcpy(&value, static_cast<const uint8_t*>(a->data) + size_t(i) * sizeof(T), sizeof(T));
     return value;
+}
+
+// ATdPawn::GetAimMode (012ba920) for the view: which arms follow it. 0 the left one, 1 the right one, 2 both.
+int td_view_mode(AnimTreeRuntime::Impl* im) {
+    Object* pawn = im->owner;
+    auto* move = array_object(read_array(pawn, im->owner_moves), int(cached_byte(im, pawn, "MovementState")));
+    const int mode = read_byte(move, im->move_aim.resolve(move, "AimMode"));
+    if (mode != 4) return mode;
+    const int arms = read_byte(pawn, im->weapon_state);
+    if (arms == 3 || read_byte(pawn, im->walking_state) > 2 || heavy_weapon(im)) return 2;
+    return arms == 2 || arms == 4 ? 1 : mode;
 }
 
 // How the arms aim in the move of the moment: ATdPawn::GetAimMode (012ba920) without the view, or the move alone.
@@ -5463,6 +5491,28 @@ void head_look(AnimTreeRuntime::Impl* im, HeadLook& out) {
     }
 }
 
+// GOG 012220C0, asked when the pose is made. The neck reaches forward when she looks down, and the arms go with it.
+void arm_aims(AnimTreeRuntime::Impl* im, std::vector<BoneAim>& out) {
+    out.clear();
+    if (im->arm_controls.empty()) return;
+    auto& w = *im->world;
+    Object* view = w.get_object(im->owner, "Controller");
+    if (!view) return;
+    const auto look = w.get_rot(view, "Rotation"), body = w.get_rot(im->owner, "Rotation");
+    const auto turn = quat_from_rot({int16_t(look.yaw - body.yaw) & ~3, 0, -look.pitch & ~3});
+    Vec3 shift{};
+    if (Object* neck = w.get_object(im->owner, "SwanNeck1p")) {  // 011B3A00
+        const auto reach = w.get_vec(neck, "Translation");
+        const auto back = [](const Rot3& r) { const auto q = quat_from_rot(r); return Quat{-q.x, -q.y, -q.z, q.w}; };
+        const auto world = quat_rotate(quat_from_rot({0, w.get_rot(im->owner, "PlayerCameraRotation").yaw, 0}), {reach.x, 0, -reach.y});
+        shift = quat_rotate(im->comp_to_mesh, quat_rotate(back(im->component_turn.read(im->component, Rot3{})), quat_rotate(back(body), world)));
+    }
+    for (const auto& control : im->arm_controls) {
+        const float strength = read_float(control.object, im->control_fields.strength);
+        if (strength > 1.e-5f) out.push_back({control.bone, turn, shift, strength});
+    }
+}
+
 void bone_shifts(AnimTreeRuntime::Impl* im, std::vector<BoneShift>& out) {
     out.clear();
     for (const auto& control : im->shift_controls) {
@@ -5538,8 +5588,9 @@ void build_pose_now(AnimTreeRuntime::Impl* im) {
     bone_shifts(im, im->plan.shifts);
     limb_pulls(im, im->plan.limbs);
     bone_turns(im, im->plan.turns);
+    arm_aims(im, im->plan.arms);
     head_look(im, im->plan.look);
-    apply_controls(im->plan.shifts, im->plan.limbs, im->plan.turns, im->plan.look, mesh, nullptr, im->local_pose.data());
+    apply_controls(im->plan.shifts, im->plan.limbs, im->plan.turns, im->plan.arms, im->plan.look, mesh, nullptr, im->local_pose.data());
     im->has_root_motion = !discard && acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
@@ -5851,6 +5902,7 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     bone_shifts(im, plan.shifts);
     limb_pulls(im, plan.limbs);
     bone_turns(im, plan.turns);
+    arm_aims(im, plan.arms);
     head_look(im, plan.look);
     im->playback_yaw = 0;
     auto& memory = im->anim_cache->planning;
@@ -6004,21 +6056,12 @@ const SkelMesh* AnimTreeRuntime::mesh() const {
 namespace {
 constexpr uint8_t kRmmTranslate = 0, kRmmVelocity = 1, kRmmIgnore = 2, kRmmAccel = 3;
 
-// The PC steps a pawn in his own tick, before his mesh, so with the delta the
-// mesh took one tick before (00EFC460). The stumble keeps that order: its first
-// tick falls with the speed the player had. So does the roll after a landing
-// (91): its first tick stands still, and the first one after it still moves.
-bool steps_before_mesh(uint8_t state) { return state == 35 || state == 55 || state == 91; }
-bool player_steps_before_mesh(AnimTreeRuntime::Impl* im) {
-    return im->td_player && im->owner && steps_before_mesh(get_byte(im->owner, "MovementState"));
-}
-
 // The first-person slot of a roll or of a stumble may be masked out of
 // the body's blended root. Its authored delta must still reach the solver.
 void recover_slot_root(AnimTreeRuntime::Impl* im) {
     auto* pawn = im->owner;
     const auto state = get_byte(pawn, "MovementState");
-    if ((state != 26 && !steps_before_mesh(state)) || get_object(pawn, "Mesh") != im->component ||
+    if ((state != 26 && state != 35 && state != 55 && state != 91) || get_object(pawn, "Mesh") != im->component ||
         cached_bool(im, im->component, "bForceDiscardRootMotion")) return;
     auto* move = apt::property(pawn, "Moves").element(state).object();
     if (state == 26 && !im->world->get_bool(move, "bIsDoingBackRoll")) return;
@@ -6047,8 +6090,8 @@ void recover_slot_root(AnimTreeRuntime::Impl* im) {
 // apply a pending RootMotionMode, move the extracted mesh-space delta to world
 // space with the component and owner rotation and scale, scale it by
 // RootMotionAccelScale, accumulate it in RootMotionDelta (cleared by physics)
-// and set RootMotionVelocity. In RMM_Accel the pawn's physics runs here, right
-// after extraction, instead of in its regular tick. RMM_Translate, RMM_Relative
+// and set RootMotionVelocity. In RMM_Accel the physics of a pawn who does not
+// tick with his mesh runs here, right after extraction. RMM_Translate, RMM_Relative
 // and root rotation are not used by the W1 combat clips and are not applied.
 void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     Object* mesh = im->component;
@@ -6123,7 +6166,7 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     }
     if (translation) std::memcpy(mesh->props + atom->offset + translation->offset, &accumulated, sizeof accumulated);
     world->set_vec(mesh, "RootMotionVelocity", velocity);
-    if (!playback && !im->td_bot && mode == kRmmAccel && !player_steps_before_mesh(im) && im->owner &&
+    if (!playback && !im->td_bot && mode == kRmmAccel && im->owner && !animtree_ticks_with_actor(*world, im->owner) &&
         world->is_live(im->owner) && world->pawn_class() && im->owner->is_a(world->pawn_class())) {
         tick_pawn(*world, im->owner, dt);
         tick_alice_special_move(*world, im->owner, dt);
@@ -6158,13 +6201,11 @@ void turn_with_clip(AnimTreeRuntime::Impl* im, float dt) {
 }
 }  // namespace
 
-// Mirror's Edge steps a policeman in his own tick, with the delta his mesh
-// took one tick before (00D23E73 only stores the mode, 00EFC460 consumes).
-// So does the player who stumbles or rolls.
+// Mirror's Edge steps a pawn in his own tick, with the delta his mesh took
+// one tick before (00D23E73 only stores the mode, 00EFC460 consumes): the first
+// tick of a clip keeps the speed of before, the first one after it still moves.
 bool animtree_drives_pawn_physics(World& world, Object* pawn) {
     if (animtree_ticks_with_actor(world, pawn)) return false;
-    if (world.linker().profile() == GameProfile::MirrorsEdge && pawn && pawn->props &&
-        steps_before_mesh(get_byte(pawn, "MovementState")) && class_is(pawn, "TdPlayerPawn")) return false;
     Object* mesh = pawn && pawn->props ? get_object(pawn, "Mesh") : nullptr;
     return mesh && get_byte(mesh, "RootMotionMode") == kRmmAccel && get_object(pawn, "Controller") &&
            get_object(mesh, "AnimTreeTemplate") && world.is_live(pawn);
@@ -6232,6 +6273,16 @@ void me_tick_controls(AnimTreeRuntime::Impl* im, float dt) {
     }
     for (const auto& control : im->shift_controls)
         tick_control(control.object, fields.strength, fields.target, fields.left);
+    if (!im->arm_controls.empty()) {  // 01222D50
+        const int mode = td_view_mode(im);
+        const auto move = cached_byte(im, im->owner, "MovementState");
+        for (const auto& arm : im->arm_controls) {
+            const float follows = mode == 2 || mode == (arm.right ? 1 : 0) ? 1.f : 0.f;
+            if (read_float(arm.object, fields.strength) != follows)
+                me_set_control_strength(*im->world, arm.object, follows, move == 17 || move == 63 ? .1f : .5f);
+            tick_control(arm.object, fields.strength, fields.target, fields.left);
+        }
+    }
     for (auto* control : {im->head_pitch, im->head_yaw})
         if (control) tick_control(control, fields.strength, fields.target, fields.left);
     for (const auto& eye : im->eye_controls)
@@ -8371,8 +8422,11 @@ const AnimAssetDecodeSample& animtree_largest_deferred_mesh(const Linker& lk) {
     return c ? c->largest_deferred_mesh : none;
 }
 
+// 00B55D50: each actor ticks, then its components (00B54910), then the next actor. So the timer of a weapon, whose actor
+// comes later, starts a clip that moves from the next tick.
 bool animtree_ticks_with_actor(World& world, const Object* pawn) {
-    return world.linker().profile() == GameProfile::MirrorsEdge && pawn && apt::is_a(pawn, "TdBotPawn");
+    return world.linker().profile() == GameProfile::MirrorsEdge && pawn &&
+           (apt::is_a(pawn, "TdBotPawn") || apt::is_a(pawn, "TdPlayerPawn"));
 }
 
 void animtree_world_tick(World& world, float dt, Object* only) {

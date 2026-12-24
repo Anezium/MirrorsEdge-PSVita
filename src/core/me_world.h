@@ -31,6 +31,7 @@ void me_tutorial_message_action(World& world, MeHud& hud, Object* op, int input)
 bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu);
 // TdPlayerController.IsLoadingLevel: a wanted level is not visible yet.
 bool me_loading_level(World& world);
+bool me_level_on_its_way(World& world, Object* level);  // the test of one of them
 // The native Tick of TdUIScene_LoadIndicator (GOG 0x0129f3c0). It alone gives
 // the controls back after TdHUD.NotifyDiskAccess(true, 10).
 void me_tick_load_indicator(World& world);
@@ -69,7 +70,10 @@ struct MeNativeState {
     Object* last_movement_trace_actor = nullptr;
     float near_clip = 10.f;
     double hit_flash_time = -1.0;
+    double view_jerk_time = -1.0;  // the last bullet or taser that moved the view
     float bot_turn_delay = 0.f;  // 020563F4: seconds before every bot turns at full speed again
+    // Client+44 and Client+48, zero until the profile is applied. The screen does not follow them yet.
+    float display_gamma = 0.f, display_contrast = 0.f;
 };
 
 struct MeHudLiveTelemetry {

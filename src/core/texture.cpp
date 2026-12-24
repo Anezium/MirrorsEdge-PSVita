@@ -1093,14 +1093,15 @@ bool read_pc_mips(Reader& r, const ExportEntry& ex, const Object& object, Textur
         m.bulk_count = r.i32();
         m.bulk_size = r.i32();
         m.bulk_offset = r.i32();
-        if (!r.ok() || (m.flags != 0 && m.flags != 0x11) || m.bulk_offset < 0 ||
+        if (!r.ok() || (m.flags != 0 && m.flags != 0x10 && m.flags != 0x11) || m.bulk_offset < 0 ||
             m.bulk_count <= 0 || m.bulk_count > 1 << 28 || m.bulk_size <= 0 || m.bulk_size > 1 << 28)
             return fail("PC mip header");
-        m.compressed = m.flags == 0x11;
+        m.compressed = (m.flags & 0x10) != 0;
+        const bool external = (m.flags & 1) != 0;  // else in this package, as the small pictures of the interface
         const auto* inline_data = r.here();
-        if (!m.compressed) {
+        if (!external) {
             m.data_offset = base + r.pos();
-            if (m.data_offset != uint32_t(m.bulk_offset) || m.bulk_count != m.bulk_size ||
+            if (m.data_offset != uint32_t(m.bulk_offset) || (!m.compressed && m.bulk_count != m.bulk_size) ||
                 size_t(m.bulk_size) > r.remaining()) return fail("PC inline mip extent");
             r.skip(size_t(m.bulk_size));
         }
@@ -1113,7 +1114,8 @@ bool read_pc_mips(Reader& r, const ExportEntry& ex, const Object& object, Textur
         if (max_dim > 0 && std::max(m.width, m.height) > max_dim && i + 1 < count) continue;
         if (m.compressed) {
             std::vector<uint8_t> bytes;
-            if (!caches.read(name, m.bulk_offset, m.bulk_size, &bytes, error) ||
+            if (!external) bytes.assign(inline_data, inline_data + m.bulk_size);
+            if ((external && !caches.read(name, m.bulk_offset, m.bulk_size, &bytes, error)) ||
                 !pc_lzo(bytes, m, error)) return false;
         } else m.data.assign(inline_data, inline_data + m.bulk_size);
         if (tex.mips.empty()) tex.first_mip = int(i);

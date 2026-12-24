@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# The order of the level sequences, one command: all.sh AMR_UNIT_TESTS WORK_FOLDER [PYTHON]
+# 1. 300 random graphs in six kinds: ours writes them, the PC program runs them, graphs.py compares.
+# 2. The real maps of chapters 0 and 1: each event alone, then all at once. The order of the actions is compared with
+#    ORDER_REFERENCE (one "sha256 map" line for each map; without it the file WORK/maps.sha256 is written and the step is red).
+# Needs ME_SP01_DATA, ME_CAMPAIGN_PLAIN, PC_BENCH_EXE, PC_BENCH_CLASSES, and KISMET_BENCH_PC as in graphs.py.
+set -u
+bin=$1 work=$2 python=${3:-python3} here=$(cd "$(dirname "$0")" && pwd) red=0
+mkdir -p "$work/graphs" "$work/order"
+export ME_SP01_DATA ME_CAMPAIGN_PLAIN
+
+graphs() {  # SEED COUNT KIND
+    local file="$work/graphs/$1.txt"
+    ME_KISMET_GRAPHS="$file,$1,$2${3:+,$3}" "$bin" --no-skip me_kismet_graphs_for_the_pc_bench > "$file.log" 2>&1 &&
+        "$python" -B "$here/graphs.py" "$file" > "$file.result" 2>&1
+    local rc=$?
+    cat "$file.result"
+    return $rc
+}
+graphs 1 60 flat,start,once & a=$!
+graphs 2 60 flat,start & b=$!
+wait $a || red=1; wait $b || red=1
+graphs 3 60 start,once & a=$!
+graphs 4 60 start & b=$!
+wait $a || red=1; wait $b || red=1
+graphs 5 60 once || red=1
+
+order() {  # part 0 or 1 of the maps
+    ls "$ME_CAMPAIGN_PLAIN" | sed 's/\.upk$//' | grep -E '^(Tutorial|Edge|Escape)_' | sort -u | awk "NR % 2 == $1" |
+        while read -r map; do
+            ME_KISMET_MAPS=$map ME_KISMET_ORDER="$work/order" "$bin" --no-skip me_kismet_order_of_real_maps > "$work/order/$map.log" 2>&1 ||
+                echo "$map did not run"
+        done
+}
+rm -f "$work"/order/*.txt
+order 0 & order 1 & wait
+(cd "$work/order" && for f in *.txt; do
+    if command -v sha256sum > /dev/null; then sha256sum < "$f"; else shasum -a 256 < "$f"; fi | sed "s/ .*/ ${f%.txt}/"
+done) > "$work/maps.sha256"
+if [ -f "${ORDER_REFERENCE:-}" ]; then
+    diff "$ORDER_REFERENCE" "$work/maps.sha256" > "$work/maps.diff" && echo "maps: $(wc -l < "$work/maps.sha256") as the reference" ||
+        { red=1; echo "maps that differ: $(sed -n 's/^[<>] [0-9a-f]* //p' "$work/maps.diff" | sort -u | tr '\n' ' ')"; }
+else
+    red=1; echo "maps: no ORDER_REFERENCE, $work/maps.sha256 written"
+fi
+exit $red

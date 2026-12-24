@@ -10,7 +10,9 @@
 
 #include "detmath.h"
 #include "ue_math.h"
+#include "config.h"
 #include "vm.h"
+#include "world.h"
 #include "core_operators.h"
 
 namespace amr {
@@ -1010,9 +1012,9 @@ NATIVE(FindObject) {
 NATIVE(Localize) {
     std::string section = vm.get_str(f), key = vm.get_str(f), package = vm.get_str(f);
     vm.finish(f);
-    vm.log().push_back("Localize(" + package + "." + section + "." + key +
-                       "): no .int resource store, returning a placeholder");
-    R_STR("<?int?" + section + "." + key + "?>");
+    // 010e41d0: a text that no file has is an empty one, not a mark for the player to read.
+    const auto* db = vm.world ? vm.world->game_config() : nullptr;
+    R_STR(db ? localize(*db, section, key, package) : std::string());
 }
 NATIVE(SaveConfig) {
     vm.finish(f);

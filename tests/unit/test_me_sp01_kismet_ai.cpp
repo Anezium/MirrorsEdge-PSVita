@@ -3,6 +3,7 @@
 // VM errors and missing natives. The test is gated on ME_SP01_DATA/STAGE like
 // the other SP01 receipts; without retail data it passes vacuously.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <random>
@@ -1684,6 +1685,61 @@ TEST(me_sp01_bot_heading_follows_a_set_rotation) {
     });
 }
 
+// 00EFE520. A policeman who walks backwards into a wall gives up that walk (TdAIController.NotifyHitWall). He does not when he
+// walks forward, nor when the wall is beside his way: AIController.MinHitWall is -0.5.
+TEST(me_a_policeman_who_backs_into_a_wall_gives_up_the_walk) {
+    struct Case { int action; float side; bool given_up; };
+    for (const Case c : {Case{2, 0, true}, Case{0, 0, false}, Case{2, 900, false}}) patrol_case([&](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        Object* owner = nullptr;
+        for (auto* a : w.actors())
+            if (!owner && a && w.get_bool(a, "bWorldGeometry") && w.get_bool(a, "bCollideActors") && !w.get_bool(a, "bDeleteMe")) owner = a;
+        if (!pawn || !bot || !owner) throw std::runtime_error("missing patrol bot");
+        const auto from = w.get_vec(pt2(w, 7717), "Location");
+        const auto half = actor_shape(w, pawn).half_extent;
+        GeometryCollisionWorld scene;
+        scene.geometry.add_box({from.x, from.y, from.z - half.z - 7.f}, {3000, 3000, 5}, owner, nullptr, CollisionSource::Box);
+        scene.geometry.add_box({from.x + half.x + 45.f, from.y, from.z}, {5, 3000, 500}, owner, nullptr, CollisionSource::Box);
+        scene.geometry.finalize();
+        struct Restore {
+            CollisionWorld* prev = collision_world();
+            ~Restore() { set_collision_world(prev); }
+        } restore;
+        set_collision_world(&scene);
+        const float length = std::sqrt(300.f * 300.f + c.side * c.side);
+        const Vec3 way{300.f / length, c.side / length, 0};
+        w.set_vec(pawn, "Location", from);
+        w.set_vec(pawn, "Velocity", {way.x * 300.f, way.y * 300.f, 0});
+        w.set_byte(pawn, "CurrentWalkingState", 2);
+        w.set_vec(pawn, "DirectionOfMovement", way);
+        w.set_byte(pawn, "MovementState", 1);
+        w.set_byte(pawn, "Physics", 1);
+        w.set_bool(pawn, "bAIIgnoreMoveInput", false);
+        w.set_object(bot, "PathLimits", nullptr);
+        w.set_byte(bot, "CurrentAdvanceAction", uint8_t(c.action));
+        const Vec3 point{from.x + 300.f, from.y + c.side, from.z};
+        CHECK(w.event_parms(bot, "MoveTo", [&](Function* fn, uint8_t* args) {
+            std::memcpy(args + fn->find_prop(names().make("NewDestination"))->offset, &point, sizeof point);
+        }, {}, true));
+        CHECK(bot_query<int32_t>(w, bot, "InLatentExecution", 501));
+        bool walks = true;
+        for (int i = 0; i < 12 && walks; ++i) {
+            tick_pawn(w, pawn, 1.f / 30.f);
+            walks = bot_query<int32_t>(w, bot, "InLatentExecution", 501) != 0;
+        }
+        const auto at = w.get_vec(pawn, "Location");
+        std::printf("    action %d side %.0f: went %.1f %.1f %.1f, walks %d\n", c.action, double(c.side), double(at.x - from.x),
+                    double(at.y - from.y), double(at.z - from.z), int(walks));
+        CHECK(at.x - from.x > 30.f);  // he met the wall
+        CHECK_EQ(walks, !c.given_up);
+        // 00EFEF3E: the step that met the wall comes down to the ground, unless the controller took it.
+        CHECK_EQ(at.z < from.z, c.action == 0);
+    });
+}
+
 TEST(me_sp01_bot_latent_motion) {
     patrol_case([](World& w, sp01::Session& s, Object* player) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
@@ -2808,6 +2864,46 @@ TEST(me_arms_stay_behind_a_turn_of_the_view) {
         }
         w.set_rot(controller, "Rotation", rotation);
         w.set_float(w.world_info(), "SavedDeltaSeconds", saved);
+    });
+}
+
+// 01222D50 and 012220C0. She looks down: her arms and what they hold turn as far as the view, her chest does not. A pistol
+// in one hand is held by the right arm alone when she stands, a run or a heavy weapon takes both.
+TEST(me_her_arms_follow_the_view_up_and_down) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        auto* controller = w.get_object(pawn, "Controller");
+        CHECK(tree && controller);
+        if (!tree || !controller) return;
+        const auto rotation = w.get_rot(controller, "Rotation");
+        const auto walk = w.get_byte(pawn, "CurrentWalkingState"), arms = w.get_byte(pawn, "WeaponAnimState");
+        const auto arm = [&](const char* bone) {
+            Quat q{};
+            CHECK(tree->bone_transform(names().make(bone), 2, nullptr, &q));
+            return q;
+        };
+        const auto look = [&](int pitch) { w.set_rot(controller, "Rotation", {pitch, w.get_rot(pawn, "Rotation").yaw, 0}); };
+        struct Case { int walk, arms; bool left, right; };
+        for (const Case c : {Case{4, 0, true, true}, Case{0, 3, true, true}, Case{0, 2, false, true}, Case{0, 0, false, false}}) {
+            w.set_byte(pawn, "CurrentWalkingState", uint8_t(c.walk));
+            w.set_byte(pawn, "WeaponAnimState", uint8_t(c.arms));
+            look(0);
+            for (int k = 0; k < 40; ++k) tree->tick(1.f / 30.f);
+            const Quat level[] = {arm("SpineXLeft"), arm("SpineXRight")};
+            look(-6000);
+            tree->tick(0);
+            const Quat down[] = {arm("SpineXLeft"), arm("SpineXRight")};
+            for (int i = 0; i < 2; ++i) {
+                const auto &a = level[i], &b = down[i];
+                const float cosine = std::abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
+                const float turned = 2.f * std::acos(std::min(cosine, 1.f)) * 10430.378f;
+                std::printf("    walk %d arms %d %s %.0f\n", c.walk, c.arms, i ? "right" : "left", double(turned));
+                CHECK_NEAR(turned, (i ? c.right : c.left) ? 6000.f : 0.f, 30.f);
+            }
+        }
+        w.set_byte(pawn, "CurrentWalkingState", walk);
+        w.set_byte(pawn, "WeaponAnimState", arms);
+        w.set_rot(controller, "Rotation", rotation);
     });
 }
 
@@ -3943,6 +4039,98 @@ TEST(me_sp01_kismet_ai_flight_street_receivers) {
                 k.tick(1.f / 30);
             }
         }
+    });
+}
+
+// The barge door (Interp 14206) hears a hit on each side: Play from one, Reverse from the other, and it has no flag
+// that rewinds it. A second hit from the same side leaves it where it stands (0x00e51d70). The game ships the output
+// of the other side disabled, so a hit there does nothing; its Reverse brings the door back from there (0x00e52308).
+TEST(me_flight_barge_door_goes_on_from_where_it_stands) {
+    flight_world(7, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto* interp = flight_export(w, "Escape_St1_Spt", 14206);
+        const auto doors = k.linked_object_values(interp, "Bargedoor");
+        CHECK_EQ(doors.size(), 1u);
+        if (doors.size() != 1 || !doors[0]) return;
+        const auto yaw = [&] { return w.get_rot(doors[0], "Rotation").yaw; };
+        const auto hit = [&] { CHECK(k.activate_output_link(flight_export(w, "Escape_St1_Spt", 14638), 0)); };
+        std::vector<int> turns;
+        const auto run = [&] {
+            turns.assign(1, yaw());
+            for (int i = 0; i < 20; ++i) {
+                k.tick(1.f / 30);
+                turns.push_back(yaw());
+            }
+        };
+        const int shut = yaw();
+        hit();
+        run();
+        const auto there = turns;
+        const int open = yaw();
+        std::printf("    door shut %d open %d\n", shut, open);
+        CHECK(std::abs(open - shut) > 8000);
+        CHECK(!w.get_bool(interp, "bActive"));
+        hit();
+        run();
+        for (int at : turns) CHECK(std::abs(at - open) <= 1);
+        CHECK(!w.get_bool(interp, "bActive"));
+        CHECK(!k.activate_output_link(flight_export(w, "Escape_St1_Spt", 14636), 0));
+        run();
+        for (int at : turns) CHECK(std::abs(at - open) <= 1);
+        CHECK(k.activate_input(interp, 1));
+        run();
+        // The way back passes the places of the way there, without a jump.
+        const auto widest = [](const std::vector<int>& at) {
+            int most = 0;
+            for (size_t i = 1; i < at.size(); ++i) most = std::max(most, std::abs(at[i] - at[i - 1]));
+            return most;
+        };
+        CHECK(widest(turns) <= widest(there) + 100);
+        CHECK(std::abs(yaw() - shut) <= 1);
+        CHECK_EQ(w.get_float(interp, "Position"), 0.f);
+        CHECK(!w.get_bool(interp, "bActive"));
+    });
+}
+
+// LevelReset sends Reverse to the doors of the lift (Interp 10578; its twin 10579 holds no door). Shut doors stay shut: the PC goes back
+// from the present place, it does not jump to the end first. Open ones shut in the time of the way back.
+TEST(me_flight_level_reset_leaves_shut_lift_doors_shut) {
+    flight_world(2, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        const auto spt = [&](int id) { return flight_export(w, "Escape_Off_Spt", id); };
+        const int id = 10578, reset = 11075, open = 11091;
+        std::vector<Object*> doors;
+        for (const char* group : {"lowerdoors", "lowerdoors2"})
+            for (auto* door : k.linked_object_values(spt(id), group)) doors.push_back(door);
+        CHECK(doors.size() >= 2);
+        std::vector<Vec3> shut;
+        for (auto* door : doors) shut.push_back(w.get_vec(door, "Location"));
+        const auto away = [&] {
+            float most = 0.f;
+            for (size_t i = 0; i < doors.size(); ++i) {
+                const auto at = w.get_vec(doors[i], "Location");
+                most = std::max(most, std::hypot(at.x - shut[i].x, at.y - shut[i].y, at.z - shut[i].z));
+            }
+            return most;
+        };
+        const auto farthest = [&] {
+            float most = 0.f;
+            for (int i = 0; i < 60; ++i) k.tick(1.f / 30), most = std::max(most, away());
+            return most;
+        };
+        CHECK(k.activate_output_link(spt(reset), 0));
+        CHECK(farthest() < .01f);
+        CHECK(!w.get_bool(spt(id), "bActive"));
+        CHECK(k.activate_output_link(spt(open), 0));
+        farthest();
+        const float gap = away();
+        std::printf("    doors %d open by %.2f\n", id, gap);
+        CHECK(gap > 20.f);
+        CHECK(k.activate_output_link(spt(reset), 0));
+        CHECK(farthest() <= gap + .01f);
+        CHECK(away() < .01f);
     });
 }
 

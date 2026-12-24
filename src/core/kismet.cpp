@@ -124,7 +124,13 @@ bool me_receiver(const std::string& cls) {
            cls == "TdGame.SeqAct_AIFireAt" || cls == "TdGame.SeqAct_AIForceWalking" ||
            cls == "TdGame.SeqAct_AIImmobile" || cls == "TdGame.SeqAct_TdAIStasis" ||
            cls == "TdGame.SeqAct_SetCombatRange" || cls == "TdGame.SeqAct_AIThrowGrenade" ||
-           cls == "Engine.SeqAct_SetMaterial" || cls == "Engine.SeqAct_CauseDamage";
+           cls == "Engine.SeqAct_SetMaterial" || cls == "Engine.SeqAct_CauseDamage" ||
+           cls == "Engine.SeqAct_Toggle" || cls == "Engine.SeqAct_SetSkeletalMesh" ||
+           cls == "Engine.SeqAct_SetParticleSysParam" || cls == "Engine.SeqAct_PlayFaceFXAnim" ||
+           cls == "Engine.SeqAct_ForceFeedback" || cls == "TdGame.SeqAct_TdPlayerFail" ||
+           cls == "TdGame.SeqAct_TdDisableReactionTime" || cls == "TdGame.SeqAct_TdEnableReactionTime" ||
+           cls == "TdGame.SeqAct_TdPauseTimer" || cls == "TdGame.SeqAct_TdFallOnBack" ||
+           cls == "TdGame.SeqAct_SetHeliSpeed" || cls == "TdGame.SeqAct_AISetSniperBlindAimSpot";
 }
 
 bool uses_stock_action_handler(const Object* op, GameProfile profile) {
@@ -305,6 +311,7 @@ enum KUpdateKind : uint8_t {
 struct KClassFields {
     Property* fields[KFieldCount]{};
     uint8_t update_kind = KindOther;
+    uint32_t ignores_off = 0;  // outputs that fire even if they are switched off
 };
 std::unordered_map<Class*, KClassFields> g_kismet_classes;
 Class* g_kismet_last_class = nullptr;
@@ -317,6 +324,24 @@ KClassEntry g_kismet_cache[64];
 
 uint64_t g_kismet_generation = 0;
 void kismet_fields_reset();
+
+// The original sets these outputs without a look at bDisabled. One bit for each output.
+uint32_t outputs_that_ignore_off(const std::string& path) {
+    static const std::unordered_map<std::string, uint32_t> table = {
+        {"Engine.SeqCond_CompareFloat", 0x1f},   {"Engine.SeqCond_CompareInt", 0x1f},
+        {"Engine.SeqCond_Increment", 0x1f},      {"Engine.SeqCond_IncrementFloat", 0x1f},
+        {"Engine.SeqCond_GetServerType", 7},     {"Engine.SeqCond_IsLoggedIn", 3},
+        {"Engine.SeqCond_IsSameTeam", 3},        {"Engine.SeqCond_IsInCombat", 3},
+        {"Engine.SeqAct_AddFloat", 1},           {"Engine.SeqAct_AddInt", 1},
+        {"Engine.SeqAct_SubtractFloat", 1},      {"Engine.SeqAct_SubtractInt", 1},
+        {"Engine.SeqAct_MultiplyFloat", 1},      {"Engine.SeqAct_MultiplyInt", 1},
+        {"Engine.SeqAct_DivideFloat", 1},        {"Engine.SeqAct_DivideInt", 1},
+        {"Engine.SeqAct_CastToFloat", 1},        {"Engine.SeqAct_CastToInt", 1},
+        {"Engine.SeqAct_CrossFadeMusicTracks", 1}, {"Engine.SeqAct_AIMoveToActor", 4},
+    };
+    const auto it = table.find(path);
+    return it == table.end() ? 0 : it->second;
+}
 
 const KClassFields& kismet_class(Class* cls) {
     // A destroyed linker frees its classes; a later one can reuse those
@@ -337,6 +362,7 @@ const KClassFields& kismet_class(Class* cls) {
         for (int i = 0; i < KFieldCount; ++i)
             fields.fields[i] = cls->find_prop(name_table.make(kFieldNames[i]));
         const std::string path = cls->path();
+        fields.ignores_off = outputs_that_ignore_off(path);
         if (path == "Engine.SeqAct_Delay") fields.update_kind = KindDelay;
         else if (path == "Engine.SeqAct_MultiLevelStreaming") fields.update_kind = KindMultiLevelStreaming;
         else if (path == "Engine.SeqAct_LevelStreaming") fields.update_kind = KindLevelStreaming;
@@ -1216,7 +1242,9 @@ bool Kismet::fire_output(Object* op, int index) {
     const int32_t es = stride_of(p);
     if (!arr->data || es <= 0 || index >= arr->num) return false;
     uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
-    if (bool_at(n_.ol_disabled, e)) return false;
+    if (bool_at(n_.ol_disabled, e) &&
+        !(lk_.profile() == GameProfile::MirrorsEdge && kismet_class(op->cls).ignores_off >> index & 1))
+        return false;
     bool_put(n_.ol_impulse, e, true);
     ++output_epoch_;
     if (chained() && op != executing_) {
@@ -1561,7 +1589,6 @@ bool Kismet::activate_input(Object* op, int input_index) {
             }
     }
 
-    if (me && kind == KindDelay && input_index != 0) return true;
     if (me && kind == KindPlaySound && input_index == 1) {
         // A tail can outlive the latent action. Silence it without a new
         // activation or a synthetic Stopped pulse.
@@ -1624,7 +1651,10 @@ bool Kismet::activate_input(Object* op, int input_index) {
     }
     if (kind == KindGrenade && !apt::property(op, "Targets").array().num) {
         if (auto* area = world_.get_object(op, "GrenadeTargetArea")) world_.event(area, "ThrowGrenade");
-    } else if (!bink && uses_stock_action_handler(op, lk_.profile())) dispatch_action_handlers(op);
+    } else if (!bink && uses_stock_action_handler(op, lk_.profile())) {
+        if (me && op->cls->path() == "Engine.SeqAct_Toggle") toggle_links(op);
+        dispatch_action_handlers(op);
+    }
     else if (!scripted) run_native_activated(op, input_index);
     if (uint8_t* in = input_link(op, input_index)) bool_put(n_.il_impulse, in, false);
 
@@ -1687,6 +1717,26 @@ std::vector<Object*> Kismet::target_objs(Object* op) {
     return out;
 }
 
+// 00e1c7d0, before it calls the handlers: the linked bools and events. The first active input decides.
+void Kismet::toggle_links(Object* op) {
+    const auto active = [&](int i) {
+        const uint8_t* in = input_link(op, i);
+        return in && bool_at(n_.il_impulse, in);
+    };
+    const int pin = active(0) ? 0 : active(1) ? 1 : active(2) ? 2 : -1;
+    const auto next = [&](bool now) { return pin < 0 ? now : pin == 2 ? !now : pin == 0; };
+    for (Object* var : named_variables(op, "Bool")) {
+        bool ok = false;
+        const bool now = var_bool(var, &ok);
+        if (ok) set_var_bool(var, next(now));
+    }
+    for (Object* event : event_link_events(op)) {
+        if (!event) continue;
+        kset_bool(event, KbEnabled, next(kbool(event, KbEnabled)));
+        world_.event(event, "Toggled");
+    }
+}
+
 void Kismet::dispatch_action_handlers(Object* op) {
     if (!kbool(op, KbCallHandler)) return;
     Name handler = world_.get_name(op, "HandlerName");
@@ -1740,6 +1790,11 @@ void Kismet::dispatch_action_handlers(Object* op) {
         }
     }
     if (targets.empty()) return;
+    const auto skipped = [&](Object* target) {
+        if (lk_.profile() == GameProfile::MirrorsEdge)
+            world_.note_once("Kismet " + cls + ": no " + names().str(handler) + " on " + target->cls->path() +
+                             ", the target is skipped as on the PC");
+    };
     auto* controller_class = lk_.find_class("Engine.Controller");
     const auto handler_name = names().str(handler);
     auto valid = [&](Object* o) {
@@ -1748,17 +1803,24 @@ void Kismet::dispatch_action_handlers(Object* op) {
     };
     for (Object* receiver : targets) {
         if (!valid(receiver)) continue;
+        auto* const target = receiver;
         Function* fn = vm_.find_function(receiver, handler);
         if (!fn && !retail) {
             if (receiver->is_a(world_.pawn_class()))
                 receiver = world_.get_object(receiver, "Controller");
             else if (receiver->is_a(controller_class))
                 receiver = world_.get_object(receiver, "Pawn");
-            else continue;
+            else {
+                skipped(target);
+                continue;
+            }
             if (!valid(receiver)) continue;
             fn = vm_.find_function(receiver, handler);
         }
-        if (!fn) continue;
+        if (!fn) {
+            skipped(target);
+            continue;
+        }
 
         Property* action = nullptr;
         unsigned num_parms = 0;
@@ -1771,7 +1833,10 @@ void Kismet::dispatch_action_handlers(Object* op) {
         }
         if (num_parms != 1 || !action || !action->ref ||
             action->ref->kind != ObjKind::Class ||
-            !op->is_a(static_cast<Class*>(action->ref))) continue;
+            !op->is_a(static_cast<Class*>(action->ref))) {
+            skipped(target);
+            continue;
+        }
         if (trace_on_)
             if (trace_on_) trace("f" + std::to_string(frame_) + " handler " + handler_name + " " + receiver->path());
         if (!world_.event_parms(receiver, handler_name.c_str(), [&](Function*, uint8_t* parms) {
@@ -3033,7 +3098,9 @@ void Kismet::run_native_activated(Object* op, int input_index) {
               (in_impulse ? " (In impulse)" : ""));
         if (kbool(op, KbOpen) && in_impulse) {
             fire_output(op, 0);
-            if (auto_close > 0 && activate_count >= kint(op, KCurrentCloseCount))
+            // The class of Mirror's Edge has no CurrentCloseCount: the limit is AutoCloseCount itself.
+            const int32_t limit = lk_.profile() == GameProfile::MirrorsEdge ? auto_close : kint(op, KCurrentCloseCount);
+            if (auto_close > 0 && activate_count >= limit)
                 kset_bool(op, KbOpen, false);  // closed due to autocount exceeded
         }
     } else if (retail_extent_enabled() && cls == "Engine.SeqCond_SwitchClass") {
@@ -3527,8 +3594,13 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             });
         }
     } else if (cls.rfind("Engine.SeqAct_", 0) == 0 || cls.rfind("AliceGame.SeqAct_", 0) == 0 ||
-               cls.rfind("TdGame.SeqAct_", 0) == 0 ||
-               cls.rfind("Kynapse.SeqAct_", 0) == 0) {
+               cls.rfind("TdGame.SeqAct_", 0) == 0 || cls.rfind("Kynapse.SeqAct_", 0) == 0 ||
+               (lk_.profile() == GameProfile::MirrorsEdge && cls.find(".UIAction_") != std::string::npos)) {
+        // Whatever else the PC does for this class, a target with a handler gets it (00e12820).
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            world_.note_native_gap(cls, "action without native code of ours", op->path());
+            dispatch_action_handlers(op);
+        }
         stop(op, "action " + cls + " is not simulated");
     }
 }
@@ -4189,27 +4261,24 @@ void Kismet::tick_chains(float dt) {
         if (work.active) {
             auto& list = *work.active;
             list.erase(std::remove_if(list.begin(), list.end(), [](const ActiveOp& a) { return !a.op; }), list.end());
-            for (size_t i = list.size(); i-- > 0;) {
-                Queued next{list[i].op, 0};
-                for (auto it = chain.begin(); it != chain.end(); ++it)
-                    if (it->op == next.op) {
-                        next.inputs = it->inputs;
-                        chain.erase(it);
-                        break;
-                    }
-                chain.push_back(next);
-            }
+            for (size_t i = list.size(); i-- > 0;) queue_op(work.seq, list[i].op, -1, true);
         }
         run_chain(work.seq, chain, dt);
     }
 }
 
 void Kismet::run_chain(Object* seq, std::vector<Queued>& chain, float dt) {
+    // 00e11ae0: what still runs is kept once, at the place of its first step, and waits on top for the next tick.
+    std::vector<Object*> kept;
     for (int steps = 0; !chain.empty() && steps < 999; ++steps) {
         const Queued next = chain.back();
         chain.pop_back();
         run_queued(seq, next, dt);
+        if (running(seq, next.op) && std::find(kept.begin(), kept.end(), next.op) == kept.end())
+            kept.push_back(next.op);
     }
+    for (size_t i = kept.size(); i-- > 0;)
+        if (running(seq, kept[i])) queue_op(seq, kept[i], -1, true);
 }
 
 void Kismet::give_impulses(Object* op, uint64_t inputs) {
@@ -5716,6 +5785,8 @@ bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
         }
         fire_output(ev, idx);
     }
+    // 00e123d0: an event waits in the queue even if each of its outputs is switched off.
+    if (chained() && ev != executing_) queue_op(sequence_of(ev), ev, -1, false);
     publish_variables(ev);
     return true;
 }

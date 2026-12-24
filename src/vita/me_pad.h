@@ -81,8 +81,13 @@ struct MePad {
         }
     }
 
-    PadSample gameplay(float dt, bool paused, bool was_paused, const MeProfile* profile) {
-        const auto& pad = input.last;
+    PadSample gameplay(float dt, bool paused, bool was_paused, const MeProfile* profile,
+                       bool sticks_swapped = false) {
+        auto pad = input.last;
+        if (sticks_swapped) {  // before the sensitivity, which is for the stick that looks
+            std::swap(pad.lx, pad.rx);
+            std::swap(pad.ly, pad.ry);
+        }
         PadSample sample;
         sample.dt = std::clamp(dt, 1.f / 240.f, .05f);
         sample.lx = pad.lx;
@@ -99,6 +104,7 @@ struct MePad {
         if (buttons & me_key::circle) sample.buttons |= MeCircle;
         if (buttons & me_key::square) sample.buttons |= MeSquare;
         if (buttons & me_key::triangle) sample.buttons |= MeTriangle;
+        if (buttons & me_key::up) sample.buttons |= MeUp;
         return sample;
     }
 };
