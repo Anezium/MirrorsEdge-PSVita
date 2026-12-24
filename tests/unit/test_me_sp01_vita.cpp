@@ -6404,6 +6404,37 @@ TEST(me_flight_player_takes_and_drops_the_shotgun) {
         if (w.is_live(o) && o->is_a(pickup)) shells = apt::property(o, "AmmoCount").as<int>(PropKind::Int);
     CHECK_EQ(shells, 5);
     CHECK(cast.undrawn().empty());
+
+    // It lies on the ground. The same button, beside it, puts it back in her hands with its shells.
+    Object* lying = nullptr;
+    for (auto* o : w.actors())
+        if (w.is_live(o) && o->is_a(pickup)) lying = o;
+    if (!lying) { CHECK(false); return; }
+    // The button disarms first, so no other officer may stand in reach.
+    const auto* officer = w.linker().find_class("TdGame.TdBotPawn");
+    for (int i = 0; i < 90; ++i) {
+        for (auto* o : w.actors())
+            if (w.is_live(o) && o->is_a(officer)) w.set_vec(o, "Location", {15056, 54880, 928});
+        game.tick();
+    }
+    CHECK(w.is_live(lying));
+    const auto at = w.get_vec(lying, "Location"), her = w.get_vec(game.player(), "Location");
+    const auto touches = [&](Object* o) {
+        auto list = apt::property(game.player(), "Touching");
+        for (int i = 0; i < list.array().num; ++i)
+            if (list.element(i).object() == o) return true;
+        return false;
+    };
+    std::printf("    pickup at %.1f %.1f %.1f, she at %.1f %.1f %.1f, collides %d, touched %d\n", double(at.x), double(at.y), double(at.z),
+                double(her.x), double(her.y), double(her.z), w.get_bool(lying, "bCollideActors"), int(touches(lying)));
+    int back = -1;
+    for (int i = 0; i < 60 && back < 0; ++i) {
+        game.tick(i < 3 ? MeTriangle : 0);
+        if (holds_shotgun(game)) back = i;
+    }
+    std::printf("    shotgun picked up at tick %d\n", back);
+    CHECK(back >= 0);
+    if (back >= 0) CHECK_EQ(apt::property(w.get_object(game.player(), "Weapon"), "AmmoCount").as<int>(PropKind::Int), 5);
 }
 
 // Avenue opens on Plaza while Faith still holds it. Its level leaves the game,

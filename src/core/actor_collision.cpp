@@ -83,7 +83,7 @@ enum FieldId {
     BlockingDesiredNPC, SkipDesiredVolumeBlock, PawnController, IsPlayer, BlockNPCOnly,
     Health, IgnoreAIBlocking, MovementState, BrushComponent, BrushAggGeom,
     Rotation, DrawScale, DrawScale3D, PrePivot, PainCausing, Stationary,
-    IgnoreForAITraces, TransparentToAI, BoneName, ActorCylinder, FieldCount
+    IgnoreForAITraces, TransparentToAI, BoneName, ActorCylinder, ActorComponents, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
@@ -146,7 +146,7 @@ CollisionClass make_collision_class(Class* cls) {
         "Health", "bIgnoreAIPawnBlockingVolumes", "MovementState", "BrushComponent", "BrushAggGeom",
         "Rotation", "DrawScale", "DrawScale3D", "PrePivot", "bPainCausing", "bStationary",
         "bIgnoreForAITraces", "bIsTransparentToPlayerAndAI", "BoneName",
-        "ActorCylinderComponent"
+        "ActorCylinderComponent", "Components"
     };
     static const char* const classes[] = {
         "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
@@ -817,6 +817,8 @@ bool script_shape_enabled(Object* actor, Object* component, const Vec3& extent,
 }
 
 }  // namespace
+
+static Object* secondary_cylinder(World& w, Object* actor, bool flags);
 
 void actor_collision_note_write() { ++g_motion_write_epoch; }
 void actor_collision_note_store(bool lent) {
@@ -2105,6 +2107,8 @@ private:
                     if (shape.valid()) {
                         cells = shape_cells(shape);
                         bin = cells.empty() ? Bin::Fallback : Bin::Cells;
+                    } else if (secondary_cylinder(w, actor, false)) {
+                        bin = Bin::Fallback;  // a weapon on the ground: few, so never worth a watch of the cylinder
                     }
                 }
             }
@@ -2686,6 +2690,43 @@ ActorShape actor_shape(World& w, Object* actor) {
     return s;
 }
 
+// AActor::IsOverlapping (PC 0x00b93a80): when the primary component of the other actor is no cylinder, all its
+// components are asked. A weapon on the ground touches so: its primary component is the mesh, which has no simple
+// shape. `flags` false finds a cylinder that is switched off too.
+static Object* secondary_cylinder(World& w, Object* actor, bool flags) {
+    if (w.linker().profile() != GameProfile::MirrorsEdge || !actor || !actor->props || !actor->cls) return nullptr;
+    const auto& cls = collision_class(actor->cls);
+    const auto* primary = object_prop(actor, cls.fields[CollisionComponent]);
+    if (!primary || !primary->cls) return nullptr;
+    const auto& kind = collision_class(primary->cls);
+    if (kind.types[CylinderComp] || kind.types[BoxComp] || kind.types[BrushComp] || kind.types[StaticMesh]) return nullptr;
+    const auto* p = cls.fields[ActorComponents];
+    if (!p || p->pk != PropKind::Array) return nullptr;
+    const auto& list = *reinterpret_cast<const ScriptArray*>(actor->props + p->offset);
+    for (int32_t i = 0; list.data && i < list.num; ++i) {
+        auto* component = static_cast<Object* const*>(list.data)[i];
+        if (class_contains(component, CylinderComp) &&
+            (!flags || (trace_flag(component, ComponentCollides) && trace_flag(component, BlockNonZeroExtent))))
+            return component;
+    }
+    return nullptr;
+}
+
+static ActorShape touch_shape(World& w, Object* actor) {
+    auto s = actor_shape(w, actor);
+    if (s.valid()) return s;
+    if (auto* component = secondary_cylinder(w, actor, true)) {
+        const float r = float_prop(component, own_prop(component, CollisionRadius), 0.f);
+        const float h = float_prop(component, own_prop(component, CollisionHeight), 0.f);
+        if (r > 0.01f && h > 0.01f) {
+            s.kind = ActorShape::Kind::Cylinder;
+            s.component = component;
+            s.half_extent = {r, r, h};
+        }
+    }
+    return s;
+}
+
 bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
     if (!a.valid() || !b.valid()) return false;
     return std::fabs(a.location.x - b.location.x) <= a.half_extent.x + b.half_extent.x &&
@@ -2859,7 +2900,7 @@ private:
                 return shapes_overlap(shape, shape_);
             }
             if (!eligible_touch(world_, pawn_, other)) return false;
-            const ActorShape shape = actor_shape(world_, other);
+            const ActorShape shape = touch_shape(world_, other);
             return shape.valid() && (bodies_touch(world_, shape_, shape) || touching_.count(other));
         };
         size_t candidate = candidate_;
@@ -2986,12 +3027,15 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
         const auto& cls = collision_class(other->cls);
         if (cls.types[StreamingVolume] || !bool_prop(other, cls.fields[CollideActors]) ||
             in_world_geometry(other, cls)) continue;
-        const ActorShape os = actor_shape(w, other);
+        const ActorShape os = touch_shape(w, other);
         if (!os.valid()) continue;
         seen.push_back(other);
         const bool overlap = bodies_touch(w, ps, os);
         if (by_time) {
             if (overlap != (touching.count(other) != 0)) {
+                // The sweep that starts a pair asks the flags of the component. The test that ends it does not.
+                if (overlap && !(trace_flag(os.component, ComponentCollides) && trace_flag(os.component, BlockNonZeroExtent)))
+                    continue;
                 if (overlap) fresh.push_back({touch_time(ps, pawn_movement_info(pawn).moves, os), other});
                 else gone.push_back(other);
             }
@@ -3014,9 +3058,9 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
     };
     for (const auto& [time, other] : fresh)
         if (still(other, false) && bool_prop(other, CollideActors))
-            touch_begin(w, pawn, other, ps, actor_shape(w, other));
+            touch_begin(w, pawn, other, ps, touch_shape(w, other));
     for (auto* other : gone)
-        if (still(other, true)) touch_end(w, pawn, other, ps, actor_shape(w, other));
+        if (still(other, true)) touch_end(w, pawn, other, ps, touch_shape(w, other));
 }
 
 bool resolves_pawn_zone(World& w, Object* pawn) {
@@ -3230,7 +3274,7 @@ void tick_actor_collision(World& w, Object* pawn) {
         for (auto* other : touching)
             if (!in_list(seen, other) && (!leaving || less(other, leaving))) leaving = other;
         if (!leaving) break;
-        touch_end(w, pawn, leaving, ps, actor_shape(w, leaving));
+        touch_end(w, pawn, leaving, ps, touch_shape(w, leaving));
     }
 
     // 2. Volumes: ActorEnteredVolume/ActorLeavingVolume and PhysicsVolume.
@@ -3953,6 +3997,7 @@ std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, flo
     std::vector<Object*> out;
     if (!self || !self->props || !self->cls) return out;
     const ActorShape ss = actor_shape(w, self);
+    const bool mirrors_edge = w.linker().profile() == GameProfile::MirrorsEdge;
     const Vec3 center = loc ? *loc : w.get_vec(self, "Location");
     for (Object* other : w.actors()) {
         if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
@@ -3961,7 +4006,7 @@ std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, flo
         if (ignore_hidden && bool_prop(other, Hidden)) continue;
         if (in_world_geometry(other)) continue;
         const ActorShape os = actor_shape(w, other);
-        if (!os.valid()) continue;
+        if (!os.valid() || (mirrors_edge && !trace_flag(os.component, ComponentCollides))) continue;
         const bool overlap =
             radius > 0.f
                 ? (std::fabs(os.location.x - center.x) <= radius + os.half_extent.x &&
@@ -4547,7 +4592,7 @@ CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t
 bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3& end,
                           float radius, float half_height, CollisionHit* hit, bool retail_extent,
                           bool ignore_bases) {
-    const bool td = retail_extent && w.linker().profile() == GameProfile::MirrorsEdge;
+    const bool mirrors_edge = w.linker().profile() == GameProfile::MirrorsEdge, td = retail_extent && mirrors_edge;
     const float r = td ? radius : radius * (retail_extent ? kRetailMoveExtentScale : 0.70710678f);
     const Vec3 extent{r, r, half_height};
     const bool moving_pawn = class_contains(self, Pawn);
@@ -4579,7 +4624,9 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
                     !trace_flag(body.component, ComponentCollides) ||
                     !trace_flag(body.component, BlockNonZeroExtent) ||
                     is_owned_by(other, self) || is_owned_by(self, other)) return;
-            } else if (!shape_sweep(body, start, end, extent, &h)) {
+            } else if (!shape_sweep(body, start, end, extent, &h) ||
+                       (mirrors_edge && !(trace_flag(body.component, ComponentCollides) &&
+                                          trace_flag(body.component, ComponentBlocksActors)))) {
                 return;
             }
             if (found && h.time >= best.time) return;
