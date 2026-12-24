@@ -48,6 +48,11 @@ Tests changed because the game was right:
 - `me_ladder_flight_12037_contact_mix` moved her 75 ticks after the start of Flight, inside the opening scene of 17 s
   (`Escape_Intro_Spt` `SeqAct_Interp_8`). `SeqAct_TdDisablePlayerInput_1` locks her input there on the first tick, by the links
   of the retail level. The test leaves that action out, as the tests of the tutorial and of Edge do.
+- `test_me_pain_edge` and `test_me_pain_flight` put her into the barbed wire 30 and 75 ticks after the start, inside the same
+  opening scenes. The script holds her in cinematic mode there, with `bGodMode` on, so the wire took nothing (100 for 65 and 75).
+  They now leave the same actions out. `me_pain_wire_hurts_her_when_the_opening_of_flight_ends` leaves nothing out: the wire takes
+  0 during the scene and 25 in tick 510 at 30 Hz, the tick that gives her back. 510 ticks are the 17 s of the scene. No recording
+  of the PC was compared for that tick.
 
 ## Limits and reuse
 `SeqAct_Interp`, remote events and random switches are in the random sequences since me/sequence-actions. A pause of a waiting delay, then a start, would
