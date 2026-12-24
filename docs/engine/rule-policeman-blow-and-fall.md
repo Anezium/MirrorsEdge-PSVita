@@ -26,18 +26,18 @@ The work of these two moves before the physics did not exist in ours. Only the c
 This changes the game, and it was not played yet.
 
 ## Why it is safe
-In the levels SP00 and SP01, no move a policeman performs has a common exit switched on: the flags are on moves of the
-player that his class inherits (the dodge jumps, the swing jump, the soft landing...). The common exits change nothing
-there. A policeman without an enemy keeps his direction; the PC would crash.
+In the three policeman classes of `TdGame` (`TdBotPawn`, `_Tutorial`, `NoPhysics`), the common exits are switched on only
+in moves of the player that the class inherits: the dodge jumps, the swing jump, the soft landing... No policeman was seen
+to use them. The common exits should therefore change nothing. A policeman without an enemy keeps his direction; the PC would crash.
 
 ## Proof
 The function of the PC alone against ours (`tools/pc_function_bench` of `me/guard-moves-bench`):
-- `melee_turn`: 5,262 inputs, same, bit for bit, 40 of 42 branches. The two others draw `DrawDebug`.
+- `melee_turn`: 4,638 inputs, same, bit for bit, 40 of 42 branches. The two others draw `DrawDebug`.
 - `falling_bot`: 4,000 inputs, same, bit for bit, 8 of 8 branches, with the ends and the flags of the line.
 - Red before: neither function existed.
 
-The switches of the moves were listed by a program on the classes of the policemen of SP00 and SP01.
+The switches of the moves were listed by a program on the three classes of `TdGame`.
 
 ## Limits and reuse
-Bench only: no whole level, no console. The policemen of later chapters were not listed.
+Bench only: no whole level, no console. The policeman classes of `TdSpContent` (SP01 and later) were not listed.
 Cost: a falling policeman casts one line per tick; not measured.
