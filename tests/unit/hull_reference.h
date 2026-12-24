@@ -39,9 +39,11 @@ inline Hit line_check(const Hull& hull, V start, V end, V extent) {
         low -= reach;
         high += reach;
         const float from = dot(start, n), speed = dot(end, n) - from;
-        // 00DD1CF3..00DD1D85: less than .01 outside
-        if (low > from && from > low - .01f) { close = true; close_normal = n * -1.f; }
-        if (from > high && high + .01f > from) { close = true; close_normal = n; }
+        // 00DD1C8D..00DD1D85: less than .01 outside, and a move of less than .01 along this axis (00DD1CED)
+        if (std::fabs(speed) < .01f) {
+            if (low > from && from > low - .01f) { close = true; close_normal = n * -1.f; }
+            if (from > high && high + .01f > from) { close = true; close_normal = n; }
+        }
         if (std::fabs(speed) < 1e-8f) return !(low > from) && !(from > high);
         float in = (low - from) / speed, away = (high - from) / speed;
         V side = n * -1.f;

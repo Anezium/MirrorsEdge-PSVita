@@ -1,0 +1,36 @@
+// A moving box against one convex hull, as the PC game works it out (GOG 0x00dd2000, box branch).
+#pragma once
+#include "vm.h"  // Vec3
+
+#include <cstdint>
+
+namespace amr {
+
+// All in the space of the hull. A direction may come twice, in either sense.
+struct HullView {
+    const Vec3* points;
+    uint32_t point_count;
+    const Vec3* faces;  // normals of length 1
+    uint32_t face_count;
+    const Vec3* edges;  // directions of length 1
+    uint32_t edge_count;
+};
+
+struct HullContact {
+    enum Kind : uint8_t {
+        Miss,
+        Entry,   // the box reaches the hull at `time`
+        Close,   // it starts less than .01 away and creeps towards it: contact at once, the normal leans back
+        Inside,  // it starts inside and does not leave by the nearer side: contact at once, against the move
+    };
+    Kind kind = Miss;
+    float time = 1.f;
+    Vec3 normal{0, 0, 0};  // out of the hull. An entry over an edge gives it as the PC does, shorter than 1.
+};
+
+// box_axes: the axes of the box in the space of the hull, x y z. half: its half size along them. limit: the time of
+// the best contact so far, 1 for the first hull.
+HullContact box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const Vec3& start, const Vec3& end,
+                           const Vec3& half, float limit = 1.f);
+
+}  // namespace amr
