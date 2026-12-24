@@ -1006,6 +1006,8 @@ int main() {
         SceIoStat mode_stat{};
         amr::me_names_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
+        amr::vita::decals = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_decals.flag", &mode_stat) != 0;
+        std::fprintf(file, "ME decals=%d\n", amr::vita::decals);
         amr::vita::beam_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;

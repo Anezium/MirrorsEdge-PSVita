@@ -4,6 +4,7 @@
 #endif
 #include "core/vita_paths.h"
 #include "vita/scene_batch.h"
+#include "vita/decal.h"
 #include "core/me_beam.h"
 #ifdef ME_VITA
 #include "vita/me_hud_gxm.h"
@@ -3959,21 +3960,22 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     }
     const auto& movers = tables_.movers();
     auto visible = [&](const SceneDraw& d) {
+        if ((d.flags & kSceneDecal) && !decals) return false;
         if(!keep.empty() && !keep[size_t(&d-scene_draws.data())]) return false;
         if(qualification_) return d.binding_index < 0 || !(d.flags & kSceneInitiallyHidden);
         return d.binding_index < 0 || (size_t(d.binding_index) < movers.size() &&
             movers[size_t(d.binding_index)].visible);
     };
     auto draw_matrix = [&](const SceneDraw& d, bool vertex_light, float emission,
-                           bool& is_static, float& previous) {
+                           bool& is_static, float& previous, const float* from) {
         const float vertex_emission = vertex_light ? emission : 0.f;
         if (!qualification_ && d.binding_index >= 0) {
             float m[16];
-            scene_matrix_multiply(wvp, movers[size_t(d.binding_index)].delta, m);
+            scene_matrix_multiply(from, movers[size_t(d.binding_index)].delta, m);
             set_vertex_matrix(m, true, vertex_light, vertex_emission);
             is_static = false;
         } else if (!is_static || previous != vertex_emission) {
-            set_vertex_matrix(wvp, true, vertex_light, vertex_emission);
+            set_vertex_matrix(from, true, vertex_light, vertex_emission);
             is_static = true;
         }
         previous = vertex_emission;
@@ -4017,7 +4019,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) {
             // Straight alpha with depth writes off has no effect at zero.
             if ((flags & kMaterialConstantOpacity) && material->opacity() == 0.f) continue;
-            const float* c = &draw_centers[i * 3];
+            const float* c = &draw_centers[((draw.flags & kSceneDecalOnGlass) ? glass_under(scene_draws, i) : i) * 3];
             float moved[3];
             if (!qualification_ && draw.binding_index >= 0) {
                 const float* m = movers[size_t(draw.binding_index)].delta;
@@ -4026,7 +4028,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 c = moved;
             }
             const float dx = c[0] - camera.x, dy = c[1] - camera.y, dz = c[2] - camera.z;
-            blended_order_.emplace_back(dx * dx + dy * dy + dz * dz, i);
+            const bool on_wall = (draw.flags & (kSceneDecal | kSceneDecalOnGlass)) == kSceneDecal;
+            blended_order_.emplace_back(on_wall ? INFINITY : dx * dx + dy * dy + dz * dz, i);
             continue;
         }
         const bool masked = (flags & kMaterialMasked) != 0;
@@ -4048,7 +4051,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     std::stable_sort(masked_order_.begin(), masked_order_.end(), order_less);
     std::sort(blended_order_.begin(), blended_order_.end(),
               [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b) {
-                  return a.first > b.first;
+                  return a.first != b.first ? a.first > b.first : a.second < b.second;
               });
     const uint64_t t_after_sort = sceKernelGetProcessTimeWide();
 
@@ -4110,7 +4113,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 }
 
                 const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
-                draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission);
+                draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission, wvp);
 
                 float tint[4];
                 material_tint(material, slot, tint);
@@ -4185,6 +4188,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         bool cur_frag_vc = false;
         bool cur_frag_masked = false;
         float cur_tint[4] = {}, cur_lm_tint[4] = {}, cur_dir_tint[4] = {};
+        float decal_wvp[16];
+        bool cur_decal = false;
+        pull_decal(wvp, camera.znear, decal_wvp);
 
 #ifdef ME_VITA
         // wait_previous_frame() retired all reads. Only refresh the mask
@@ -4262,10 +4268,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             }
 
             const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
-            draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission);
+            const bool is_decal = (draw.flags & kSceneDecal) != 0;
+            if (is_decal != cur_decal) cur_wvp_static = false;
+            cur_decal = is_decal;
+            draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission, is_decal ? decal_wvp : wvp);
 
             float tint[4];
             material_tint(material, slot, tint);
+            if (material && multiplies_frame(*material, draw)) for (int k = 0; k < 3; ++k) tint[k] = material->loi_color[k];
             const float additive_tint[4] = {0.12f, 0.12f, 0.12f, 1.0f};
             const auto* blend_tint = (flags & kMaterialAdditive) ? additive_tint : tint;
 #ifdef ME_VITA

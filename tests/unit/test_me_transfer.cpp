@@ -2,6 +2,8 @@
 #include <limits>
 #include "test.h"
 #include "core/me_sp01.h"
+#include "vita/camera.h"
+#include "vita/decal.h"
 #include "vita/post_lut.h"
 #include "../../tools/me_lightmaps.h"
 #include "../../tools/me_mover_light.h"
@@ -416,3 +418,38 @@ TEST(me_transfer_retail_world_and_camera) {
     }
 }
 } // namespace
+
+TEST(me_transfer_decal_is_pulled_as_on_the_pc) {
+    Camera cam;
+    cam.x = 100; cam.y = -50; cam.z = 30;
+    cam.yaw = .7f; cam.pitch = -.2f; cam.fov_y = 1.f; cam.zfar = 1000000.f;
+    float m[16], pulled[16];
+    camera_view_projection(cam, 960.f / 544.f, m);
+    pull_decal(m, cam.znear, pulled);
+    const auto clip = [](const float* a, const float p[3], int k) {
+        return double(p[0])*a[k] + double(p[1])*a[4+k] + double(p[2])*a[8+k] + a[12+k];
+    };
+    for (float far : {60.f, 700.f, 9000.f}) {
+        const float ahead[3] = {std::cos(cam.yaw)*std::cos(cam.pitch), std::sin(cam.yaw)*std::cos(cam.pitch), std::sin(cam.pitch)};
+        const float p[3] = {cam.x + far*ahead[0], cam.y + far*ahead[1], cam.z + far*ahead[2]};
+        const double w = clip(m, p, 3);
+        CHECK_NEAR(w, far, far * 1e-3);
+        for (int k : {0, 1, 3}) CHECK_NEAR(clip(pulled, p, k), clip(m, p, k), 1e-3);
+        // Depth from 0 to 1: the PC number, for the near plane of the camera.
+        CHECK_NEAR((clip(m, p, 2) - clip(pulled, p, 2)) / w / 2, 6e-5 * cam.znear / 10, 1e-7);
+        CHECK(decal_distance(far) < far);
+        CHECK_NEAR(10 / decal_distance(far) - 10 / far, 6e-5, 1e-6);
+    }
+}
+
+TEST(me_transfer_decal_on_glass_takes_the_place_of_the_glass) {
+    std::vector<SceneDraw> draws(5);
+    draws[2].flags = draws[3].flags = kSceneDecal | kSceneDecalOnGlass;
+    CHECK_EQ(glass_under(draws, 2), size_t(1));
+    CHECK_EQ(glass_under(draws, 3), size_t(1));
+    SceneMaterial m;
+    m.flags = kMaterialModulate;
+    m.texture_index = 0;
+    CHECK(multiplies_frame(m, draws[2]));
+    CHECK(!multiplies_frame(m, draws[1]));  // the other surfaces that multiply stay as they were
+}

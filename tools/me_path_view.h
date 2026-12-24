@@ -17,6 +17,7 @@
 #include "core/mesh.h"
 #include "core/texture.h"
 #include "vita/beam_sides.h"
+#include "vita/decal.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_file.h"
 #include "vita/scene_lod_stream.h"
@@ -228,7 +229,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             ray(x + .5f + (i ? 0 : step), y + .5f + (i ? step : 0), r);
             if (!p.at(r[0], r[1], near_[i], &z, &f)) std::copy_n(w, 3, near_[i]);
         }
-        float base[4] = {1, 1, 1, 1};
+        float base[4] = {1, 1, 1, 1}, encoded[3] = {1, 1, 1};
         const bool textured = m.texture_index >= 0;
         if (textured) {
             const auto uv = [&](const float q[3], int k) {
@@ -240,6 +241,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             const float u0 = uv(w, 0), v0 = uv(w, 1);
             const float du[2] = {uv(near_[0], 0) - u0, uv(near_[1], 0) - u0}, dv[2] = {uv(near_[0], 1) - v0, uv(near_[1], 1) - v0};
             chain.sample(u0, v0, du, dv, base);
+            std::copy_n(base, 3, encoded);
             if (chain.srgb) for (int k = 0; k < 3; ++k) base[k] = decode_srgb(base[k]);
         }
         if ((m.flags & kMaterialMasked) && base[3] < .5f) return false;
@@ -271,7 +273,11 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             *blend = '+';
             for (int k = 0; k < 3; ++k) rgb[k] = base[k] * m.loi_color[k];
         } else if (m.flags & kMaterialAdditive) *blend = 'd';
-        else if (m.flags & kMaterialModulate) *blend = '*';
+        else if (m.flags & kMaterialModulate) {
+            *blend = '*';
+            // The renderer gives these to the frame as they are.
+            if (multiplies_frame(m, d)) for (int k = 0; k < 3; ++k) rgb[k] = encoded[k] * m.loi_color[k];
+        }
         else if (m.flags & kMaterialTranslucent) {
             *blend = 'a';
             *alpha = (m.flags & kMaterialConstantOpacity) ? m.opacity() : base[3];
@@ -281,7 +287,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
 
     for (int pass = 0; pass < 2; ++pass) for (size_t di = 0; di < geometry.draws.size(); ++di) {
         const auto& d = geometry.draws[di];
-        if ((d.flags & kSceneInitiallyHidden) || d.material_index < 0) continue;
+        if ((d.flags & kSceneInitiallyHidden) || d.material_index < 0 || ((d.flags & kSceneDecal) && !decals)) continue;
         const auto& m = scene.materials[d.material_index];
         const bool blended = m.flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate);
         if (blended != (pass == 1)) continue;
@@ -323,12 +329,13 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 if (facing > 0 && (!(m.flags & kMaterialTwoSided) || ((d.flags & kSceneDarkBehind) && !view.beam_backs))) continue;
                 if (w[0] < 0 || w[1] < 0 || w[2] < 0 || depth < 10) continue;
                 const size_t i = size_t(y) * width + x;
-                if (depth > out.depth[i]) continue;
+                const float tested = d.flags & kSceneDecal ? decal_distance(depth) : depth;
+                if (tested > out.depth[i]) continue;
                 float rgb[3], light[3], alpha;
                 char blend;
                 if (blended) {
                     if (!shade(d, m, v, p, x, y, w, depth, rgb, light, &alpha, &blend, facing > 0)) continue;
-                    layers[i].push_back({depth, {rgb[0], rgb[1], rgb[2]}, alpha, blend});
+                    layers[i].push_back({tested, {rgb[0], rgb[1], rgb[2]}, alpha, blend});
                 } else {
                     if ((m.flags & kMaterialMasked) && !shade(d, m, v, p, x, y, w, depth, rgb, light, &alpha, &blend)) continue;
                     out.depth[i] = depth;
