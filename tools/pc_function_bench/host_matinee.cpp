@@ -89,6 +89,12 @@ const Register curve_vector("curve_vector", [](Bench& b) {
         b.number("place+0") = v.x, b.number("place+4") = v.y, b.number("place+8") = v.z;
     };
 });
+const Register colour("colour_bytes", [](Bench& b) {
+    return [&b] {
+        const uint8_t bytes[4] = {me_colour_byte(b.number("light+8")), me_colour_byte(b.number("light+4")), me_colour_byte(b.number("light+0")), 255};
+        std::memcpy(&b.loose("bytes+0"), bytes, 4);
+    };
+});
 const Register fade("fade_track", [](Bench& b) {
     return [&b] {
         auto* who = b.world.get_object(b.object("inst"), "GroupActor");

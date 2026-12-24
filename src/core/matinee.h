@@ -13,6 +13,8 @@
 
 namespace amr {
 
+uint8_t me_colour_byte(float light);
+
 class Kismet;
 struct CheckpointWriter;
 struct CheckpointReader;
@@ -263,6 +265,7 @@ private:
         Object* actor = nullptr;
         std::string cls;
         std::string prop_name;
+        Object* holder = nullptr;  // has `prop`: the actor or one of its components
         Property* prop = nullptr;
         uint8_t kind = 0;  // track kind, resolved once from cls
         TrackMeta meta;    // immutable track metadata, bound in init_play
@@ -337,6 +340,7 @@ private:
     void animate_focus(TrackInst* ti, bool on);
     void end_fades(Play& play);
     void save_move_reference(TrackInst* ti, float time) const;
+    void bind_track_property(TrackInst* ti);
     void save_track_property(TrackInst* ti);
 
     // Playback.

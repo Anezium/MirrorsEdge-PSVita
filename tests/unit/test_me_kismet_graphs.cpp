@@ -3,6 +3,7 @@
 // out the sequences inside a sequence, `start` the Stop and Pause of a Delay, `once` the links back to an earlier action, and `sound`
 // puts in actions that play a sound. ME_KISMET_MAPS names the map whose actors are the targets.
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
@@ -20,6 +21,8 @@
 #include "core/animtree.h"
 #include "core/instance.h"
 #include "core/kismet.h"
+#include "core/matinee.h"
+#include "core/particle_life.h"
 #include "core/me_campaign.h"
 #include "core/me_fade.h"
 #include "core/me_matinee.h"
@@ -510,6 +513,155 @@ TEST(me_scene_fades_the_camera_of_the_player) {
     CHECK_EQ(run(180).amount, 1.f);  // it stays to the end of the scene
     CHECK_EQ(run(30).amount, 0.f);
     CHECK(!w.get_bool(camera, "bEnableFading"));
+}
+
+// Lights, fogs, materials and particles that a scene moves. Each scene of these maps with such a track runs alone, and at three
+// moments each actor of the group must hold the value of the curve.
+TEST(me_scenes_move_components_materials_and_particles) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const struct { const char* map; int lights, scalars, vectors, particles; } maps[] = {
+        {"Subway_Train_Spt", 11, 2, 0, 0}, {"Subway_FanP_Spt", 5, 4, 0, 0}, {"Subway_NxtPlat_Spt", 1, 0, 0, 0}, {"Stormdrain_StdE_Spt", 0, 1, 0, 0},
+        {"Factory_Facto_Spt", 0, 0, 2, 0}, {"Scraper_Roof-Mill_Spt", 1, 0, 1, 0}, {"Edge_Pt1_Spt", 0, 0, 0, 12}};
+    for (const auto& want : maps) {
+        const std::string name = want.map;
+        if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+            amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+            return;
+        }
+        Map map(name, data, plain);
+        auto& w = *map.world;
+        auto& k = *w.kismet();
+        auto& lk = map.rt.linker;
+        w.enable_particle_life({});
+        MeNativeState state;
+        map.rt.vm->me_state = &state;
+        std::string why;
+        CHECK(k.initialize({name}, &why));
+        int lights = 0, scalars = 0, vectors = 0, particles = 0, wrong = 0;
+        const auto is = [&](Object* o, const char* cls) { return o && o->is_a(lk.find_class(cls)); };
+        const auto parameter = [&](Object* o, const char* list, const char* name_field, const char* value_field, Name wish, size_t size) {
+            std::array<float, 4> out{-77.f, 0.f, 0.f, 0.f};
+            const auto rows = apt::property(o, list);
+            for (int i = 0; i < rows.array().num; ++i)
+                if (rows.element(i).field(name_field).as<Name>(PropKind::Name) == wish) std::memcpy(out.data(), rows.element(i).field(value_field).data, size);
+            return out;
+        };
+        std::vector<Object*> scenes;
+        for (auto* o : lk.objects())
+            if (o && o->props && o->package && o->package->name() == name && is(o, "Engine.SeqAct_Interp")) scenes.push_back(o);
+        for (auto* scene : scenes) {
+            struct Moved { Object *track, *actor; };
+            std::vector<Moved> moved;
+            Object* clock = nullptr;
+            const auto links = apt::property(scene, "VariableLinks");
+            for (int i = 0; i < links.array().num; ++i)
+                for (int j = 0; j < links.element(i).field("LinkedVariables").array().num; ++j)
+                    if (auto* o = links.element(i).field("LinkedVariables").element(j).object(); is(o, "Engine.InterpData")) clock = o;
+            const auto groups = apt::property(clock, "InterpGroups");
+            const auto actors = me_group_actors(scene);
+            for (int i = 0; clock && i < groups.array().num; ++i) {
+                auto* group = groups.element(i).object();
+                std::string key = names().str(apt::property(group, "GroupName").as<Name>(PropKind::Name));
+                for (char& c : key) c = char(std::tolower(c));
+                const auto found = actors.find(key);
+                const auto tracks = apt::property(group, "InterpTracks");
+                for (int j = 0; found != actors.end() && j < tracks.array().num; ++j) {
+                    auto* track = tracks.element(j).object();
+                    const bool light = is(track, "Engine.InterpTrackFloatProp") && names().str(w.get_name(track, "PropertyName")).find("Component0.") != std::string::npos;
+                    if (light || is(track, "Engine.InterpTrackColorProp") || is(track, "Engine.InterpTrackFloatMaterialParam") ||
+                        is(track, "Engine.InterpTrackVectorMaterialParam") || is(track, "Engine.InterpTrackFloatParticleParam"))
+                        for (auto* actor : found->second) if (actor->path().rfind(name, 0) == 0) moved.push_back({track, actor});
+                }
+            }
+            if (moved.empty()) continue;
+            w.set_bool(scene, "bLooping", false);
+            CHECK(k.activate_input(scene, 0));
+            const float length = w.get_float(clock, "InterpLength"), rate = w.get_float(scene, "PlayRate");
+            for (int part = 0; part < 3; ++part) {
+                for (int step = 0; step < 20; ++step) k.tick(length * .33f / 20 / rate);
+                const float at = w.get_float(scene, "Position");
+                for (const auto& m : moved) {
+                    const auto& scene_eval = *k.matinee();
+                    if (is(m.track, "Engine.InterpTrackFloatProp") || is(m.track, "Engine.InterpTrackColorProp")) {
+                        const std::string property = names().str(w.get_name(m.track, "PropertyName"));
+                        const std::string field = property.substr(property.find('.') + 1);
+                        auto* component = w.get_object(m.actor, is(m.actor, "Engine.HeightFog") ? "Component" : "LightComponent");
+                        CHECK(component);
+                        if (!component) continue;
+                        if (is(m.track, "Engine.InterpTrackFloatProp")) {
+                            wrong += w.get_float(component, field.c_str()) != scene_eval.eval_float_curve(m.track, "FloatTrack", at);
+                        } else {
+                            const Vec3 v = scene_eval.eval_vector_curve(m.track, "VectorTrack", at);
+                            const auto color = apt::property(component, field.c_str());
+                            wrong += color.field("R").as<uint8_t>(PropKind::Byte) != me_colour_byte(v.x) || color.field("G").as<uint8_t>(PropKind::Byte) != me_colour_byte(v.y) ||
+                                     color.field("B").as<uint8_t>(PropKind::Byte) != me_colour_byte(v.z);
+                        }
+                        lights += part == 0;
+                    } else if (is(m.track, "Engine.InterpTrackFloatParticleParam")) {
+                        const auto got = parameter(w.get_object(m.actor, "ParticleSystemComponent"), "InstanceParameters", "Name", "Scalar", w.get_name(m.track, "ParamName"), 4);
+                        wrong += got[0] != scene_eval.eval_float_curve(m.track, "FloatTrack", at);
+                        particles += part == 0;
+                    } else {
+                        const bool scalar = is(m.track, "Engine.InterpTrackFloatMaterialParam");
+                        const auto got = parameter(w.get_object(m.actor, "MatInst"), scalar ? "ScalarParameterValues" : "VectorParameterValues", "ParameterName", "ParameterValue",
+                                                   w.get_name(m.track, "ParamName"), scalar ? 4 : 16);
+                        const Vec3 v = scalar ? Vec3{scene_eval.eval_float_curve(m.track, "FloatTrack", at)} : scene_eval.eval_vector_curve(m.track, "VectorTrack", at);
+                        wrong += got[0] != v.x || (!scalar && (got[1] != v.y || got[2] != v.z || got[3] != 1.f));
+                        (scalar ? scalars : vectors) += part == 0;
+                    }
+                }
+            }
+        }
+        std::printf("    %s: %d lights, %d scalars, %d vectors, %d particles, %d wrong\n", name.c_str(), lights, scalars, vectors, particles, wrong);
+        CHECK_EQ(wrong, 0);
+        CHECK(lights >= want.lights && scalars >= want.scalars && vectors >= want.vectors && particles >= want.particles);
+    }
+}
+
+// 0x00e4f380 gives a place in the scene to each actor of a group, not to the first alone.
+TEST(me_scene_moves_every_actor_of_a_group) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    for (const std::string name : {"Subway_Stat-Plat_Spt", "Factory_Facto_Spt", "Scraper_Roof-Mill_Spt", "Subway_FanP_Spt"}) {
+        if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+            amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+            return;
+        }
+        Map map(name, data, plain);
+        auto& w = *map.world;
+        auto& lk = map.rt.linker;
+        std::string why;
+        CHECK(w.kismet()->initialize({name}, &why));
+        int groups = 0, still = 0;
+        std::vector<Object*> scenes;
+        for (auto* o : lk.objects())
+            if (o && o->props && o->is_a(lk.find_class("Engine.SeqAct_Interp")) && o->path().rfind(name, 0) == 0) scenes.push_back(o);
+        for (auto* scene : scenes)
+            for (const auto& [key, actors] : me_group_actors(scene)) {
+                if (actors.size() < 2) continue;
+                bool movers = true;
+                for (auto* a : actors) movers &= a->is_a(lk.find_class("Engine.InterpActor"));
+                if (!movers) continue;
+                std::vector<std::pair<Vec3, Rot3>> before;
+                std::vector<bool> moved(actors.size());
+                for (auto* a : actors) before.push_back({w.get_vec(a, "Location"), w.get_rot(a, "Rotation")});
+                w.kismet()->activate_input(scene, 0);
+                for (int i = 0; i < 30; ++i) {
+                    w.kismet()->tick(1.f / 30);
+                    for (size_t a = 0; a < actors.size(); ++a) {
+                        const Vec3 at = w.get_vec(actors[a], "Location");
+                        const Rot3 turn = w.get_rot(actors[a], "Rotation");
+                        moved[a] = moved[a] || std::memcmp(&at, &before[a].first, sizeof at) || std::memcmp(&turn, &before[a].second, sizeof turn);
+                    }
+                }
+                w.kismet()->activate_input(scene, 2);
+                w.kismet()->tick(1.f / 30);
+                ++groups;
+                for (size_t a = 1; a < actors.size(); ++a) still += moved[a] != moved[0];
+            }
+        std::printf("    %s: %d groups of several movers, %d actors stay behind\n", name.c_str(), groups, still);
+        CHECK(groups > 0);
+        CHECK_EQ(still, 0);
+    }
 }
 
 // The order of the actions of real maps, to compare two builds: each event alone, then all of them in one tick.

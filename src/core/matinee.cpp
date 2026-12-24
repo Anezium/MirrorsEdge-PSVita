@@ -31,6 +31,7 @@
 #include "me_matinee.h"
 #include "me_world.h"
 #include "movement.h"
+#include "particle_life.h"
 #include "particle_source.h"
 #include "player.h"
 #include "perf.h"
@@ -285,7 +286,8 @@ Name name_at(Object* o, Property* p) {
 // Track classes the per-tick evaluator dispatches on, resolved once per track.
 enum TrackKind : uint8_t {
     TrackOther, TrackMove, TrackFloatProp, TrackVectorProp, TrackColorProp,
-    TrackLinearColorProp, TrackVisibility, TrackEvent, TrackFocus, TrackFade
+    TrackLinearColorProp, TrackVisibility, TrackEvent, TrackFocus, TrackFade,
+    TrackFloatMaterial, TrackVectorMaterial, TrackFloatParticle
 };
 
 uint8_t track_kind(const std::string& cls) {
@@ -298,6 +300,9 @@ uint8_t track_kind(const std::string& cls) {
     if (cls == "Engine.InterpTrackEvent") return TrackEvent;
     if (cls == "TdGame.TdInterpTrackDOFFocusDistance") return TrackFocus;
     if (cls == "Engine.InterpTrackFade") return TrackFade;
+    if (cls == "Engine.InterpTrackFloatMaterialParam") return TrackFloatMaterial;
+    if (cls == "Engine.InterpTrackVectorMaterialParam") return TrackVectorMaterial;
+    if (cls == "Engine.InterpTrackFloatParticleParam") return TrackFloatParticle;
     return TrackOther;
 }
 
@@ -1120,8 +1125,9 @@ void Matinee::init_play(Object* op, Play* play) {
             ti.cls = g->cls ? g->cls->path() : "?";
             ti.kind = track_kind(ti.cls);
             const std::string& cls = ti.cls;
-            if (gi.secondary && cls != "Engine.InterpTrackMove" &&
-                cls != "Engine.InterpTrackAnimControl" && cls != "Engine.InterpTrackVisibility") continue;
+            // Each further actor of a group gets the tracks that change an actor.
+            if (gi.secondary && (ti.kind == TrackEvent || ti.kind == TrackFocus || ti.kind == TrackFade ||
+                                 (ti.kind == TrackOther && cls != "Engine.InterpTrackAnimControl"))) continue;
             // A track with no keys does nothing on every tick; drop it so a
             // looping Matinee costs no per-frame work (the level's ambient
             // Matinees have empty movement and event tracks).
@@ -1140,6 +1146,10 @@ void Matinee::init_play(Object* op, Play* play) {
                 if (!curve_has_keys("VectorTrack")) continue;
             } else if (cls == "Engine.InterpTrackLinearColorProp") {
                 if (!curve_has_keys("LinearColorTrack")) continue;
+            } else if (ti.kind == TrackFloatMaterial || ti.kind == TrackFloatParticle) {
+                if (!curve_has_keys("FloatTrack")) continue;
+            } else if (ti.kind == TrackVectorMaterial) {
+                if (!curve_has_keys("VectorTrack")) continue;
             } else if (cls == "Engine.InterpTrackEvent") {
                 if (array_count(g, "EventTrack") == 0) continue;
             } else if (cls == "Engine.InterpTrackVisibility") {
@@ -1156,8 +1166,7 @@ void Matinee::init_play(Object* op, Play* play) {
                     cls == "Engine.InterpTrackColorProp" ||
                     cls == "Engine.InterpTrackLinearColorProp") {
                     ti.prop_name = names().str(get_name(g, "PropertyName"));
-                    if (ti.actor && ti.actor->cls && !ti.prop_name.empty())
-                        ti.prop = ti.actor->cls->find_prop(names().make(ti.prop_name));
+                    bind_track_property(&ti);
                     if (!ti.prop_name.empty() && !ti.prop) {
                         note("matinee-prop:" + cls + ":" + ti.prop_name,
                              "Matinee: property track " + cls + " names \"" + ti.prop_name +
@@ -1179,6 +1188,9 @@ void Matinee::init_play(Object* op, Play* play) {
                      "Matinee: Director cuts guide streaming and the live camera without "
                      "interpolating camera blends");
                 divergences_["director camera blends"]++;
+            } else if (ti.kind == TrackFloatMaterial || ti.kind == TrackVectorMaterial || ti.kind == TrackFloatParticle) {
+                bind_track_meta(&ti);
+                gi.tracks.push_back(std::move(ti));
             } else if (ti.kind == TrackFade) {  // the actor of the group of a director is the controller of the player
                 if (!gi.director) continue;
                 ti.actor = nullptr;
@@ -1203,8 +1215,7 @@ void Matinee::init_play(Object* op, Play* play) {
                      "Matinee: Director dialogue uses the paired SoundCue keys without facial morphs");
                 divergences_["FaceFX"]++;
             } else if (cls == "Engine.InterpTrackParticleReplay" ||
-                       cls == "Engine.InterpTrackEventPPEffect" ||
-                       cls == "Engine.InterpTrackFloatParticleParam") {
+                       cls == "Engine.InterpTrackEventPPEffect") {
                 note("matinee-particles:" + cls,
                      "Matinee: " + cls + " needs the particle system; its keys are counted and dropped");
                 divergences_["particles/PP effects"]++;
@@ -1324,16 +1335,17 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
     }
     case TrackFocus:
     case TrackFade:
+    case TrackFloatMaterial:
+    case TrackFloatParticle:
     case TrackFloatProp:
         m.pos = curve(t, "FloatTrack");
         m.curve_tension = prop("CurveTension");
         break;
     case TrackVectorProp:
     case TrackColorProp:
+    case TrackVectorMaterial:
     case TrackLinearColorProp: {
-        m.pos = curve(t, ti->kind == TrackColorProp     ? "VectorTrack"
-                         : ti->kind == TrackVectorProp  ? "VectorTrack"
-                                                        : "LinearColorTrack");
+        m.pos = curve(t, ti->kind == TrackLinearColorProp ? "LinearColorTrack" : "VectorTrack");
         m.curve_tension = prop("CurveTension");
         if (ti->prop && ti->prop->pk == PropKind::Struct) {
             Struct* ds = struct_of(ti->prop);
@@ -1379,9 +1391,39 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
     }
 }
 
+// 0x00e112f0: "Component.Property" names a component by its own name or by
+// the one it has in the class of the actor. A struct of the actor can stand
+// there too; no scene of the game has one.
+void Matinee::bind_track_property(TrackInst* ti) {
+    Object* actor = ti->actor;
+    if (!actor || !actor->cls || !actor->props || ti->prop_name.empty()) return;
+    const size_t dot = ti->prop_name.find('.');
+    ti->holder = actor;
+    if (dot != std::string::npos) {
+        const Name want = names().make(ti->prop_name.substr(0, dot));
+        const auto in_class = [&](Object* o) { return o->archetype ? o->archetype->name : o->name; };
+        const auto components = object_array(actor, "Components");
+        const auto pick = [&](const std::vector<Object*>& list, const auto& name) -> Object* {
+            for (Object* o : list) if (o->outer == actor && name(o) == want) return o;  // not the one of the class
+            return nullptr;
+        };
+        ti->holder = pick(components, [](Object* o) { return o->name; });
+        if (!ti->holder) ti->holder = pick(components, in_class);
+        for (Property* p : actor->cls->all_props) {
+            if (ti->holder) break;
+            if ((p->pk != PropKind::Object && p->pk != PropKind::Component) || p->array_dim > 1) continue;
+            Object* o = nullptr;
+            std::memcpy(&o, actor->props + p->offset, sizeof o);
+            if (o && o->outer == actor && in_class(o) == want) ti->holder = o;
+        }
+    }
+    if (ti->holder && ti->holder->cls && ti->holder->props)
+        ti->prop = ti->holder->cls->find_prop(names().make(dot == std::string::npos ? ti->prop_name : ti->prop_name.substr(dot + 1)));
+}
+
 void Matinee::save_track_property(TrackInst* ti) {
-    if (!ti || !ti->prop || !ti->actor || !ti->actor->props) return;
-    uint8_t* a = ti->actor->props + ti->prop->offset;
+    if (!ti || !ti->prop || !ti->actor || !ti->holder->props) return;
+    uint8_t* a = ti->holder->props + ti->prop->offset;
     ti->prop_saved = true;
     switch (ti->prop->pk) {
     case PropKind::Float: std::memcpy(&ti->saved_float, a, 4); break;
@@ -1888,7 +1930,7 @@ void Matinee::terminate(Play* play, bool restore) {
                     world_.set_rot(ti.actor, "Rotation", ti.saved_rot);
                 }
                 if (ti.prop_saved && ti.prop) {
-                    uint8_t* a = ti.actor->props + ti.prop->offset;
+                    uint8_t* a = ti.holder->props + ti.prop->offset;
                     if (ti.prop->pk == PropKind::Float)
                         std::memcpy(a, &ti.saved_float, 4);
                     else if (ti.prop->pk == PropKind::Struct) {
@@ -2065,6 +2107,12 @@ Object* Matinee::lookup_actor(const Play& play, const TrackInst& ti, float time,
     return target.actor ? target.actor : fallback;
 }
 
+// 0x0045e400: a light of 0 to 1 to the byte the PC stores, for one part of a colour.
+uint8_t me_colour_byte(float light) {
+    const float byte = float(std::pow(double(light), 0.45454543828964233) * 255.);
+    return byte > 0.f ? uint8_t(std::min(byte, 255.f)) : 0;
+}
+
 void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev,
                            bool jump, bool include_prev, float simulation_dt) {
     if (!ti || !ti->track || ti->track->props == nullptr) return;
@@ -2185,17 +2233,18 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
     case TrackFloatProp:
         if (ti->prop) {
             const float v = eval_curve(m.pos, time, float_at(ti->track, m.curve_tension));
+            uint8_t* to = ti->holder->props + ti->prop->offset;
             if (ti->prop->pk == PropKind::Float) {
-                std::memcpy(actor->props + ti->prop->offset, &v, 4);
+                std::memcpy(to, &v, 4);
             } else if (ti->prop->pk == PropKind::Byte) {
-                actor->props[ti->prop->offset] = uint8_t(std::lround(double(v)));
+                *to = uint8_t(std::lround(double(v)));
             } else if (ti->prop->pk == PropKind::Int) {
                 int32_t i = int32_t(std::lround(double(v)));
-                std::memcpy(actor->props + ti->prop->offset, &i, 4);
+                std::memcpy(to, &i, 4);
             } else if (ti->prop->pk == PropKind::Bool) {
-                bool_set(ti->prop, actor->props + ti->prop->offset, v != 0.f);
+                bool_set(ti->prop, to, v != 0.f);
             }
-            world_.stored(actor, ti->prop);
+            world_.stored(ti->holder, ti->prop);
         }
         break;
     case TrackVectorProp:
@@ -2204,9 +2253,10 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             Property* x = m.dest_x;
             Property* y = m.dest_y;
             Property* z = m.dest_z;
-            if (x) std::memcpy(actor->props + ti->prop->offset + x->offset, &v.x, 4);
-            if (y) std::memcpy(actor->props + ti->prop->offset + y->offset, &v.y, 4);
-            if (z) std::memcpy(actor->props + ti->prop->offset + z->offset, &v.z, 4);
+            uint8_t* to = ti->holder->props + ti->prop->offset;
+            if (x) std::memcpy(to + x->offset, &v.x, 4);
+            if (y) std::memcpy(to + y->offset, &v.y, 4);
+            if (z) std::memcpy(to + z->offset, &v.z, 4);
         }
         break;
     case TrackColorProp:
@@ -2216,16 +2266,39 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             Property* r = m.dest_x;
             Property* g = m.dest_y;
             Property* b = m.dest_z;
-            uint8_t* base = actor->props + ti->prop->offset;
+            uint8_t* base = ti->holder->props + ti->prop->offset;
             if (r && r->pk == PropKind::Byte) {
-                base[r->offset] = uint8_t(std::lround(double(v.x)));
-                if (g) base[g->offset] = uint8_t(std::lround(double(v.y)));
-                if (b) base[b->offset] = uint8_t(std::lround(double(v.z)));
+                Property* a = prop_of(struct_of(ti->prop), "A");
+                base[r->offset] = me_colour_byte(v.x);
+                if (g) base[g->offset] = me_colour_byte(v.y);
+                if (b) base[b->offset] = me_colour_byte(v.z);
+                if (a) base[a->offset] = 255;
             } else if (r) {
                 std::memcpy(base + r->offset, &v.x, 4);
                 if (g) std::memcpy(base + g->offset, &v.y, 4);
                 if (b) std::memcpy(base + b->offset, &v.z, 4);
             }
+        }
+        break;
+    // 0x00e42b70 and 0x00e42cb0: the actor of the group holds the instance. It keeps the last value.
+    case TrackFloatMaterial:
+    case TrackVectorMaterial:
+        if (Object* instance = actor->is_a(lk_.find_class("Engine.MaterialInstanceActor")) ? world_.get_object(actor, "MatInst") : nullptr) {
+            const Name parameter = get_name(ti->track, "ParamName");
+            const bool scalar = ti->kind == TrackFloatMaterial;
+            const float tension = float_at(ti->track, m.curve_tension);
+            const Vec3 v = scalar ? Vec3{eval_curve(m.pos, time, tension)} : eval_curve_vec(m.pos, time, tension);
+            const float color[4] = {v.x, v.y, v.z, 1.f};
+            world_.event_parms(instance, scalar ? "SetScalarParameterValue" : "SetVectorParameterValue", [&](Function* fn, uint8_t* p) {
+                if (auto* field = prop_of(fn, "ParameterName")) std::memcpy(p + field->offset, &parameter, sizeof parameter);
+                if (auto* field = prop_of(fn, "Value")) std::memcpy(p + field->offset, color, scalar ? 4 : 16);
+            }, {}, true);
+        }
+        break;
+    case TrackFloatParticle:  // 0x00e42b00
+        if (Object* system = actor->is_a(lk_.find_class("Engine.Emitter")) ? world_.get_object(actor, "ParticleSystemComponent") : nullptr) {
+            const float v = eval_curve(m.pos, time, float_at(ti->track, m.curve_tension));
+            if (auto* life = world_.particle_life()) life->set_parameter(system, get_name(ti->track, "ParamName"), 1, &v);
         }
         break;
     case TrackVisibility:

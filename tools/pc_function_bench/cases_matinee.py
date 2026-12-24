@@ -1,4 +1,5 @@
 """The inputs, the clock and the events of a SeqAct_Interp. Addresses and field names only."""
+import math
 import struct
 from bench import Case, F, bits, real
 from cases_anim import cast
@@ -121,3 +122,15 @@ for name, pc, end, track, size, wide in (('curve_float', 0xD4A1D0, 0xD4A368, 'In
         [('ret', 'f')] if wide == 1 else [(f'place+{4 * k}', 'f') for k in range(3)], this='curve', args=(['at', '&none', 'zero'] if wide == 1 else ['&place', 'at', '&none', 'zero']), host_args=[],
         blocks={'curve': 16, 'keys': 4 * size, 'none': 12, **({} if wide == 1 else {'place': 12})}, refs={'curve+0': 'keys'}, ret='f' if wide == 1 else None, shape=keyed(size),
         code=[(0xD0FD90, 0xD0FE26)] if wide == 1 else [(0x6BF570, 0x6BF5F2), (0x7B46D0, 0x7B4811)], title='FInterpCurve::Eval', near={**({'ret': 2e-4} if wide == 1 else {f'place+{4 * k}': 2e-4 for k in range(3)})}, note='the method of old content is left out, no map has it'))
+
+def power(m, this, args):
+    from cases import number_on_top
+    base = number_on_top(m, 1)
+    return math.pow(base, number_on_top(m)) if base >= 0 else math.nan
+
+
+# A colour that a scene moves: the light of the curve (0 to 1) to the bytes of a light component.
+CASES.append(Case('colour_bytes', 0x45E400, 0x45E4E4, 'src/core/matinee.cpp:me_colour_byte', {'self': 'PointLightComponent'},
+    [*[F(f'light+{4 * k}', 'f', -.2, 1.4, edges=[0, .5, 1], far=False) for k in range(3)], F('light+12', 'f', choices=[bits(1.)])], [('bytes+0', 'i')],
+    this='bytes', args=['&light'], host_args=[], blocks={'bytes': 4, 'light': 16}, title='FColor(FLinearColor)',
+    stubs={0x1311720: Stub('pow', 0, power, 'd', 2)}))
