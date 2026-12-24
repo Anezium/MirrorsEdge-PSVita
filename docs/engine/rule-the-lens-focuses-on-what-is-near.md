@@ -3,7 +3,7 @@ title: The lens focuses by itself on a near thing, with the values of the PC and
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [COMMIT]
+commits: [6c9a9830]
 files: [src/core/me_fade.cpp, src/core/me_fade.h, src/core/me_world.cpp, src/vita/me_main.cpp, src/vita/render.cpp, tools/me_path_view.cpp]
 games: [Mirror's Edge]
 ---
