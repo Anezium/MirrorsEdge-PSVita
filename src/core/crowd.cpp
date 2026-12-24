@@ -100,6 +100,9 @@ struct Member {
     Pose pose;
     Vec3 centre{}, axes[3]{};  // of the box, before his turn
     float reach = 0.f;         // no part of the box is farther from him, on any axis
+    bool turned = false;       // the two below are for this turn of his: most of the time he walks straight on
+    Rot3 turn{};
+    Vec3 middle{}, half{};
     float seen = -1.f;         // the time of his own last step
     CrowdLinks links;
 };
@@ -112,6 +115,11 @@ struct Seat {
     Object* const* mesh = nullptr;
 };
 
+struct Seats {  // of one spawner, in the order of its list
+    Object* spawner = nullptr;
+    std::vector<Seat> seats;
+};
+
 struct Rows {
     uint64_t generation = 0;
     path::Rows<AgentRow> agent{false};
@@ -122,8 +130,8 @@ struct Rows {
     path::Rows<CylinderRow> cylinder{false};
     path::Rows<ClipRow> clip{false};
     std::unordered_map<Object*, Member> members;
-    std::unordered_map<Object*, std::vector<Seat>> seats;  // of each spawner, in the order of his list
-    float now = -1.f, before = -1.f;                       // this tick and the last one
+    std::vector<Seats> seats;           // in the order of the spawners
+    float now = -1.f, before = -1.f;    // this tick and the last one
 };
 // A new world has new classes.
 Rows& rows() {
@@ -245,6 +253,7 @@ bool settle(World& w, Object* agent, const AgentRow& a, Member& m) {
     m.component = component;
     m.mesh = mesh;
     m.pose = pose;
+    m.turned = false;
     const auto on_him = quat_from_rot(pose.turn);
     m.centre = scaled(minus(plus(quat_rotate(on_him, scaled(box->origin, pose.scales, pose.scale)), pose.shift), pose.pivot), pose.own_scales, pose.own_scale);
     const Vec3 e = box->extent;
@@ -274,14 +283,20 @@ bool crowd_touches(World& w, Object* other, Member& m, Vec3 at, float most) {
     const auto& row = rows().agent(other);
     if (!on(row.collides, other)) return false;
     if (!settle(w, other, row, m)) return slow_touches(w, other, at, most);
-    const auto turn = quat_from_rot(value<Rot3>(row.rotation, other));
-    const Vec3 centre = plus(quat_rotate(turn, m.centre), value<Vec3>(row.at, other));
-    Vec3 half{};
-    for (const Vec3& side : m.axes) {
-        const Vec3 axis = quat_rotate(turn, side);
-        half = {half.x + std::fabs(axis.x), half.y + std::fabs(axis.y), half.z + std::fabs(axis.z)};
+    const Rot3 now = value<Rot3>(row.rotation, other);
+    if (!m.turned || std::memcmp(&m.turn, &now, sizeof now)) {
+        const auto turn = quat_from_rot(now);
+        m.middle = quat_rotate(turn, m.centre);
+        m.half = {};
+        for (const Vec3& side : m.axes) {
+            const Vec3 axis = quat_rotate(turn, side);
+            m.half = {m.half.x + std::fabs(axis.x), m.half.y + std::fabs(axis.y), m.half.z + std::fabs(axis.z)};
+        }
+        m.turn = now;
+        m.turned = true;
     }
-    return most >= outside(minus(centre, half), at, plus(centre, half));
+    const Vec3 centre = plus(m.middle, value<Vec3>(row.at, other));
+    return most >= outside(minus(centre, m.half), at, plus(centre, m.half));
 }
 
 // The PC asks the octree of all actors and keeps the members of a crowd, whoever their spawner is. We hold those in the
@@ -292,10 +307,14 @@ void crowd_near(World& w, Object* agent, Vec3 at, float radius, std::vector<Obje
     if (!kismet) return;
     const float most = radius * radius;
     auto& all = rows();
-    for (auto* spawner : kismet->crowds()) {
+    const auto& crowds = kismet->crowds();
+    if (all.seats.size() != crowds.size()) all.seats.resize(crowds.size());
+    for (size_t k = 0; k < crowds.size(); ++k) {
+        auto* spawner = crowds[k];
         const auto& list = array(all.spawner(spawner).members, spawner);
         if (!list.num) continue;
-        auto& seats = all.seats[spawner];
+        if (all.seats[k].spawner != spawner) all.seats[k] = {spawner, {}};
+        auto& seats = all.seats[k].seats;
         if (seats.size() != size_t(list.num)) seats.resize(size_t(list.num));
         for (int i = 0; i < list.num; ++i) {
             auto* other = static_cast<Object**>(list.data)[i];
