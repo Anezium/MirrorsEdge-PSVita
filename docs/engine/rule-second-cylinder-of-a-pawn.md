@@ -3,7 +3,7 @@ title: The second cylinder of a pawn stops other pawns
 kind: rule
 scope: game
 status: host-proven
-commits: []
+commits: [7e879ca7]
 files: [src/core/actor_collision.cpp, tests/unit/test_actor_collision.cpp]
 games: [Mirror's Edge]
 ---
