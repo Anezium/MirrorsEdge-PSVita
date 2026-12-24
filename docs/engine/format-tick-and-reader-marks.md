@@ -44,7 +44,7 @@ readers slow the bind.
 sleeps. The 50 us are a guess. It works from the first recorded frame on, like the marks. It can help only when the holder
 runs on another core.
 
-Vita, MEASURED, trial 12, run 2, 24 December, 2,700 ticks from `Office_AfterCS`, three launches with the flag and three
+Vita, MEASURED, trial 12, run 2, 24 December, 2,700 ticks from `Office_AfterCS`, three launches with `reads_after_show.flag` and three
 without. It stays off: no median, p90 or time under 20 FPS changes by more than twice the spread of identical launches.
 Time under 20 FPS 2.05 to 2.16 % with it, 2.24 to 2.39 % without (spread 0.15). Picture 1952 takes 47 ms with it and 65 to 85 ms without,
 and one of its three launches has a picture of 157 ms.
