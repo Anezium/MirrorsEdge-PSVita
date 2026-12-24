@@ -10015,39 +10015,39 @@ TEST(me_edge_a_blow_from_the_front_hits_as_on_the_pc) {
         game.put({-9135.73f, -2009.96f, 7261.f}, -393);
         game.ticks(10);
         const float floor = w.get_vec(game.pawn(), "Location").z;
-        int blows = 0, hits = 0, since = -1, first = -1;
-        for (int blow = 0; blow < 3; ++blow) {
-            const int32_t full = 100;
-            std::memcpy(game.pawn()->props + health->offset, &full, 4);
-            game.put({-9135.73f, -2009.96f, floor}, -393);
-            place(cop, {-9060.85f, -2014.15f, floor}, 32244);
+        const auto state_now = [&](Object* o) {
+            const auto* f = w.script_state(o);
+            return f && f->state ? names().str(f->state->name) : std::string("none");
+        };
+        // He decides alone. Only the ticks of his own blows count: he may also shoot.
+        int blows = 0, hits = 0, first = 0, since = -1, before = 0;
+        game.put({-9135.73f, -2009.96f, floor}, -393);
+        place(cop, {-9060.85f, -2014.15f, floor}, 32244);
+        for (int tick = 1, was = -1; tick <= 400 && blows < 3; ++tick) {
             game.ticks(1);
-            w.event_parms(cop, "SetMove", [](Function* fn, uint8_t* args) {
-                for (Property* p : fn->own_props)
-                    if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Byte) { args[p->offset] = 17; break; }
-            });
-            if (w.get_byte(cop, "MovementState") != 17) std::printf("    no blow: move %d\n", int(w.get_byte(cop, "MovementState")));
-            else ++blows;
-            const int before = life();
-            since = -1;
-            int seen = 17;
-            for (int i = 1; i <= 60 && since < 0; ++i) {
-                game.ticks(1);
-                if (const int now = w.get_byte(cop, "MovementState"); now != seen) std::printf("    tick %d: his move %d\n", i, seen = now);
-                if (life() < before) since = i;
-            }
+            const int now = w.get_byte(cop, "MovementState");
             const auto a = w.get_vec(cop, "Location"), b = w.get_vec(game.pawn(), "Location");
-            std::printf("    %s blow %d: health %d -> %d after %d ticks, distance %.1f, his move %d, hers %d\n", faulty ? "old reset" : "loader", blow,
-                        before, life(), since, double(std::hypot(a.x - b.x, a.y - b.y)), int(w.get_byte(cop, "MovementState")), game.move());
-            if (since > 0 && before - life() == 40) ++hits;
-            if (!blow) first = since;
-            game.ticks(60);
+            if (now != was) std::printf("    %s tick %d: his move %d, hers %d, distance %.1f, health %d, state %s\n", faulty ? "old reset" : "loader", tick, now,
+                                        game.move(), double(std::hypot(a.x - b.x, a.y - b.y)), life(), state_now(w.get_object(cop, "myController")).c_str());
+            if (now == 17 && was != 17) since = 0, before = life();
+            else if (since >= 0) {
+                ++since;
+                if (life() < before) {
+                    std::printf("    a blow takes %d health after %d ticks\n", before - life(), since);
+                    hits += before - life() == 40;
+                    if (!blows++) first = since;
+                    since = -1;
+                    const int32_t full = 100;
+                    std::memcpy(game.pawn()->props + health->offset, &full, 4);
+                } else if (now != 17) std::printf("    a blow misses\n"), since = -1, ++blows;
+            }
+            was = now;
         }
-        if (!faulty) {
-            CHECK_EQ(blows, 3);
+        if (faulty) CHECK(hits < 3);
+        else {
             CHECK_EQ(hits, 3);
             CHECK(std::abs(first - 20) <= 1);
-        } else CHECK(hits < 3);
+        }
     }
 #ifdef AMR_TEST_SWITCHES
     test_switch::structs_lose_inherited = false;
