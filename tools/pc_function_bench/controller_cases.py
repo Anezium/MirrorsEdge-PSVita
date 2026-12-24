@@ -39,7 +39,7 @@ def set_field(label, offset):
     return run
 
 
-def cases(case, tables):
+def cases(case, tables, known):
     path, sp01, cover = 'src/core/me_path.cpp', 'src/core/me_sp01.cpp', 'src/core/me_cover.cpp'
 
     # Is he between standing and crouching: the body sequence of his slot, by its name.
@@ -65,6 +65,39 @@ def cases(case, tables):
     case('bot_ticks', 0x11E7B30, 0x11E7B5D, 'src/core/me_ai.cpp', {'self': 'TdAIController', 'pawn': 'TdBotPawn'},
          [F('dt', 'f', 0, .1), F('kind', 'i', choices=[2]), F('self.Pawn', 'r:pawn', choices=[1, 1, 1, 0]), F('pawn.Health', 'i', -50, 100)], [('ret', 'b'), ('event.base', 'i')],
          title='ATdAIController::Tick', args=['dt', 'kind'], host_args=[], ret='b', stubs={0xB518A0: Stub('AController::Tick', 2, base)}, note='the tick of the class above is answered')
+
+    # The noises of the player.
+    def ray(m, this, args):
+        result, source, end, start, flags, extent, light = args
+        assert source == m.objects['self'] and flags == 4 and not light
+        m.log['rays'] = 1
+        for k, x in enumerate(struct.unpack('<3I', m.uc.mem_read(start, 12)) + struct.unpack('<3I', m.uc.mem_read(end, 12))):
+            m.log[f'ray+{4 * k}'] = x
+        wall = m.log['values']['wall']
+        m.uc.mem_write(result + 0x24, struct.pack('<f', .5 if wall else 1.))
+        return int(not wall)
+
+    def near_noise(v, r):
+        reach = abs(real(v['pawn.HearingThreshold'])) * math.sqrt(abs(real(v['loudness'])))
+        a, d = r.uniform(-math.pi, math.pi), (reach if math.isfinite(reach) else 1000.) * r.choice((.2, .49, .51, .9, 1., 1.1))
+        for k, x in enumerate((d * math.cos(a), d * math.sin(a), r.uniform(-50, 50))):
+            v[f'noise+{4 * k}'] = bits(real(v[f'pawn.Location+{4 * k}']) + x)
+    for name, cls, at, end in (('hear_guard', 'TdAIController', 0x11E86C0, 0x11E884E), ('hear_pilot', 'TdAI_HeliController', 0xFA67E0, 0xFA6972)):
+        case(name, at, end, 'src/core/me_ai.cpp', {'self': cls, 'pawn': 'TdBotPawn', 'maker': 'TdPlayerPawn', 'player': 'TdPlayerController'},
+             [*axes('noise', -9000, 9000), F('loudness', 'f', 0, 3), *axes('pawn.Location', -9000, 9000), F('pawn.HearingThreshold', 'f', 200, 4000), F('pawn.Alertness', 'f', -1.5, 1), F('pawn.BaseEyeHeight', 'f', 20, 80),
+              F('self.Enemy', 'r:maker', choices=[0, 0, 0, 1]), F('self.bUsePlayerHearing', 'b', choices=[0, 0, 0, 1]), F('pawn.bLOSHearing', 'b', choices=[1, 1, 0]), F('pawn.bMuffledHearing', 'b'), F('wall', 'i', choices=[0, 1])],
+             [('ret', 'b')], title=('ATdAIController' if name == 'hear_guard' else 'AController') + '::CanHear', args=['&noise', 'loudness', '&maker'], host='hears', host_args=[], ret='b', blocks={'noise': 12}, readable=['noise'], shape=near_noise,
+             refs={'self.Pawn': 'pawn', 'maker.Instigator': 'maker', 'maker.Controller': 'player'}, stubs={0xC14910: Stub('a wall of the level', 7, ray), 0x48DAB0: Stub('an empty hit', 2, lambda m, this, args: this)}, globals={0x1FFBCA4: 0},
+             note='the caller has already asked if the one who makes the noise has a controller')
+
+    # The search of a node has its own cases: here he takes what it finds.
+    start = next(c for c in known if c.name == 'start_node')
+    nodes = [k for k in start.objects if k[0] == 'n' and k[1:].isdigit()]
+    case('best_anchor', 0x11E7F00, 0x11E7F5A, 'src/core/me_navigation.cpp:me_find_bot_anchor', {**start.host_objects, 'bot': 'TdAIController'},
+         [f for f in start.inputs if f.key not in ('self.Anchor',)] + [F('self.Anchor', 'r:n0', choices=[0]), F('bot.Pawn', 'r:self', choices=[1, 1, 1, 1, 1, 0]), *[F(f'{n}.NetworkID', 'i', 0, 9) for n in nodes]],
+         [('self.Anchor', 'r:n0'), ('self.LastAnchor', 'r:n0'), ('self.LastValidAnchorTime', 'f'), ('self.LastAnchorNetworkId', 'i'), *[(f'{n}.AnchoredPawn', 'r:self') for n in nodes]], title='ATdAIController::SetBestAnchor', this='bot',
+         args=[], host='best_anchor', host_args=[], shape=start.shape, setup=start.setup, sample=1500, blocks=start.blocks, readable=start.readable, arrays=start.arrays, classes=start.classes, refs=start.refs, globals=start.globals,
+         scratch=start.scratch, stubs=start.stubs, tables=start.tables, code=[*start.code, (0xFB2340, 0xFB37C8), (0xF2E160, 0xF2E18F), (0x1232810, 0x123282D), (0xF2E0D0, 0xF2E159)], note='with the search of the node')
 
     # A route: from node0, or a later one, to node3.
     route = [f'node{n}' for n in range(4)]

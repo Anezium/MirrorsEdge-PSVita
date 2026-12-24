@@ -88,7 +88,9 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, near=None, after=None, read_after=(), edges=True, classes=None):
+                 note='', outer=None, ignored=None, tables=None, rows=None, near=None, after=None, read_after=(), edges=True, classes=None, setup=None, sample=0):
+        self.sample = sample  # a slow case: this many of its inputs, drawn at random
+        self.setup = setup  # called before each run of the PC: writes what the inputs cannot say, an octree
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -182,7 +184,7 @@ class PcSide:
 
     def stored(self, key):
         """In memory, and not an argument, the return or a record of a call."""
-        return key.split('.')[0].split('[')[0].split('+')[0] in (*self.case.objects, *self.case.blocks)
+        return key[0] == '@' or key.split('.')[0].split('[')[0].split('+')[0] in (*self.case.objects, *self.case.blocks)
 
     def address(self, key):
         inner = re.match(r'(\w+\.\w+)(?:\[(\d+)\])?\.(\w+)(?:\+(\d+))?$', key)
@@ -200,6 +202,8 @@ class PcSide:
                 raise BenchFailure(f'{kind} has no field {field}')
             off, size, _, bit = fields[field]
             return at + off + int(plus or 0), 4 if size > 4 else size, bit
+        if key[0] == '@':  # '@020563f4', a global variable of the PC; loose("@020563f4") for ours
+            return int(key[1:], 16), 4, 0
         path, _, plus = key.partition('+')
         path, _, index = path.partition('[')
         if path in self.memory:
@@ -221,6 +225,8 @@ class PcSide:
         m, case, uc = self.m, self.case, self.m.uc
         m.restore()
         for va, value in case.globals.items():
+            # A text is the label of a block or of an object: the global points to it.
+            value = (self.memory.get(value) or m.objects[value]) if isinstance(value, str) else value
             uc.mem_write(va, struct.pack('<I', value & 0xFFFFFFFF))
         for at, mask in self.noise.items():
             word = self.rng.getrandbits(32) & ~mask
@@ -242,6 +248,8 @@ class PcSide:
         self.placed = True
         self.log = {'values': values}
         m.log = self.log
+        if case.setup:
+            case.setup(m)
         # ('flag', 'label'): the object when the flag is set, else None.
         args = [(m.objects[a[1]] if values[a[0]] else 0) if isinstance(a, tuple) else values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
                 for a in case.args]
@@ -271,7 +279,7 @@ class PcSide:
         return out
 
 
-def make_rows(case, pc, count):
+def make_rows(case, pc, count, sample=0):
     r = random.Random(SEED)
     constants = set(case.thresholds)
     for c in pc.m.codes:
@@ -302,6 +310,9 @@ def make_rows(case, pc, count):
             values = dict(zip(names, x))
             case.shape(values, r)
             x[:] = [values[k] for k in names]
+    sample = sample or case.sample
+    if sample and sample < len(rows):
+        rows = r.sample(rows, sample)
     return [x + tail for x in rows]
 
 
@@ -309,7 +320,7 @@ def run_host(case, pc, rows):
     lines = [f'fn {case.host}']
     lines += [f'obj {a} {b}' for a, b in case.host_objects.items()]
     lines += [f'arr {a} {n[0] if isinstance(n, tuple) else n}' for a, n in case.arrays.items()]
-    lines += [f'ref {a} {b}' for a, b in case.refs.items() if b not in case.blocks]
+    lines += [f'ref {a} {b}' for a, b in case.refs.items() if b not in case.blocks]  # a block belongs to the PC only
     lines += [f'outer {a} {b}' for a, b in case.outer.items()]
     for a in case.host_args if case.host_args is not None else [a for a in case.args if a != '&ret' and not isinstance(a, int)]:
         lines.append(f'arg {a}')
@@ -341,12 +352,12 @@ class Result:
     pass
 
 
-def run_case(case, layout, image, count):
+def run_case(case, layout, image, count, sample=0):
     out = Result()
     out.case, t0 = case, time.time()
     pc = PcSide(case, layout, image)
     out.library = sorted({n for c in pc.m.codes for _, n in c.library})
-    rows = make_rows(case, pc, count)
+    rows = make_rows(case, pc, count, sample)
     pc_rows = [pc.run(x) for x in rows]
     out.pc_seconds = time.time() - t0
     out.edges, out.reached = pc.m.edges, pc.m.reached
@@ -441,6 +452,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('names', nargs='*')
     ap.add_argument('--rows', type=int, default=4000)
+    ap.add_argument('--sample', type=int, default=0, help='only this number of the inputs, while a case is written; no verdict')
     ap.add_argument('--tsv')
     ap.add_argument('--expect', choices=['red', 'green'], help='exit code 0 only if every case has this result')
     a = ap.parse_args()
@@ -449,7 +461,7 @@ def main():
         if a.names and case.name not in a.names:
             continue
         try:
-            r = run_case(case, layout, image, a.rows)
+            r = run_case(case, layout, image, a.rows, a.sample)
             report(r)
             table.append(table_row(r))
             ok &= bool(r.bad or r.notes) == (a.expect == 'red')

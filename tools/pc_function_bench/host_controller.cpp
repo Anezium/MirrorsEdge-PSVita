@@ -28,6 +28,20 @@ const pcbench::Register crouch("busy_crouching", [](Bench& b) {
     };
 });
 
+const pcbench::Register hears("hears", [](Bench& b) {
+    return [&b] {
+        auto& w = b.world;
+        const Vec3 noise{b.number("noise+0"), b.number("noise+4"), b.number("noise+8")};
+        b.loose("rays") = 0;
+        b.loose("ret") = me_hears_noise(w, b.object("self"), b.object("pawn"), noise, b.number("loudness"), [&](Vec3 eye) {
+            b.loose("rays") = 1;
+            const float at[] = {eye.x, eye.y, eye.z, noise.x, noise.y, noise.z};
+            for (int k = 0; k < 6; ++k) b.number("ray+" + std::to_string(4 * k)) = at[k];
+            return b.loose("wall") == 0;
+        });
+    };
+});
+
 // The lists lose their empty entries: each row starts with whole ones.
 const pcbench::Register group("cover_group", [](Bench& b) {
     auto* self = b.object("self");
