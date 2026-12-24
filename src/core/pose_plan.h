@@ -63,6 +63,7 @@ struct SeqBinding {
     mutable float limb_stretch = 0.f;  // the same sum over the limbs of `limb_bodies` alone
     mutable uint32_t limb_bodies = 0;
     float root_travel = 0.0f;  // net horizontal root motion over one loop (uu)
+    bool every_weapon = false;  // TdAnimSet.bIsCommonAnimSet of its set
 };
 
 // --- pose accumulation ------------------------------------------------------
@@ -166,8 +167,25 @@ struct PoseSampler {
 };
 
 // One clip at one time on one skeleton: a UAnimNodeSequence without its node.
+// UTdAnimNodePoseOffset::vf_198 012104E0. What the pose of a weapon changes in
+// a clip made for all the weapons, bone by bone, in the space of the parent.
+struct PoseOffset {
+    struct Row { Quat turn; Vec3 move; };
+    std::vector<int16_t> row;  // of each bone, -1 for a bone that stays
+    std::vector<Row> rows;
+    float stretch = 0.f;       // how much further it can put a bone
+    void apply(size_t bone, BoneXform& x) const {
+        if (bone >= row.size() || row[bone] < 0) return;
+        const Row& r = rows[size_t(row[bone])];
+        x.rot = quat_normalize(quat_mul(r.turn, x.rot));
+        x.pos = {x.pos.x + r.move.x, x.pos.y + r.move.y, x.pos.z + r.move.z};
+    }
+};
+
 struct ClipPose {
     const SeqBinding* clip = nullptr;
+    std::shared_ptr<const PoseOffset> offset;
+    int copy_from = -1, copy_to = -1;  // the camera bone follows the eyes
     const SkelMesh* mesh = nullptr;
     const SkelMesh* reference = nullptr;  // the bind pose, of the head for some policemen
     float time = 0.f, length = 0.f;
@@ -179,6 +197,7 @@ struct ClipPose {
     BoneXform root_at(float t) const;
     // `legs` places the hips of a policeman whose legs turn away from his body.
     BoneXform bone(size_t b, PoseSampler& sampler, const float (*legs)[4]) const;
+    BoneXform clip_bone(size_t b, PoseSampler& sampler, const float (*legs)[4]) const;
     PoseSampler sampler() const { return {time, length, looping, clip->seq.pc_keys}; }
 };
 
