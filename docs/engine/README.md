@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 138)
+## Optimisations (`perf`, 139)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -54,6 +54,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Cook the package bytes the parsers read into one blob](perf-package-body-blob.md) | engine | host-proven | Starting a level read the packages with thousands of small card reads: 3,543 reads and 33.61 MB for the nine startup packages of Alice, of which 12.26 MB were really used to create objects (6c35186a, 9c57c685). |
 | [Copy objects and structs by a plan of plain runs](perf-object-copy-plan.md) | engine | host-proven | The tick in which a guard of the Office fight appears cost 11 to 13 million instructions. |
 | [Decode a script once into a copy at the same offsets](perf-vm-decoded-code.md) | engine | vita-measured | In the Office fight of Flight the interpreter ran about 7,100 expressions per tick, at 109 host instructions each. |
+| [Decode clips and guard meshes on a reader thread before their first use](perf-decode-assets-ahead.md) | engine | host-proven | Three pictures of Flight stood still on the Vita (trial 12): 546 ms in the lift, 116 ms in the chase, 99 ms on the avenue. |
 | [Do less in the tick in which a level leaves](perf-unload-first-tick.md) | engine | host-proven | On the Vita the tick that clears `Escape_Off_Spt` (13,737 objects) spends 124 ms in the streaming. |
 | [Do no mixing work for silent voices and decode music ahead](perf-audio-mixer.md) | engine | host-proven | The software mixer was 6.161 ms of a 16.04 ms tick on the Vita (Alice L1, console run att12, cb498839). |
 | [Do the colour grade with a small one-dimensional table](perf-post-lut.md) | engine | vita-measured | The last pass applies the PC colour grade to every pixel of the screen, with 43 shader instructions. |
