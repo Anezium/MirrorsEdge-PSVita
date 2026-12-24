@@ -1953,6 +1953,24 @@ bool bind_look(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
     return true;
 }
 
+// The fields of a spring or of a noise, the same for every control of the class.
+void bind_control_fields(AnimTreeRuntime::Impl* im, Object* n, bool springs) {
+    im->control_fields = {prop(n, "ControlStrength"), prop(n, "StrengthTarget"), prop(n, "BlendTimeToGo"),
+                          prop(n, "BoneRotation")};
+    if (springs)
+        im->spring_fields = {prop(n, "InterpolateTime"), prop(n, "SpringMultiplier"), prop(n, "MaxVelocity"),
+                             prop(n, "MinVelocity"), prop(n, "HeavyWeaponModifier"), prop(n, "MinAngle"),
+                             prop(n, "MaxAngle"), prop(n, "LazyRotation"), prop(n, "AffectedAxis"),
+                             prop(n, "SourceAxis"), prop(n, "bIgnoreSlomo"), prop(n, "bOnlyPositiveInput"),
+                             prop(n, "bScaleByVelocity")};
+    else
+        im->noise_fields = {prop(n, "Frequency"), prop(n, "TargetInterpolationTime"), prop(n, "MaxVelocity"),
+                            prop(n, "MinVelocity"), prop(n, "TimeToUpdate"), prop(n, "MinAngle"),
+                            prop(n, "MaxAngle"), prop(n, "CurrentAngle"), prop(n, "TargetAngle"),
+                            prop(n, "LastSign"), prop(n, "AffectedAxis"), prop(n, "bAlwaysSwitchSign"),
+                            prop(n, "bScaleByVelocity")};
+}
+
 // The controls of these two classes. Of Faith: the view leans in a turn and shakes, the arms and the right hand stay
 // behind, the arms swing as she walks, and her head moves a little. Of a policeman: the chest runs ahead of his turn.
 void bind_turn_controls(AnimTreeRuntime::Impl* im) {
@@ -1992,21 +2010,7 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
             const auto same = [&](const auto& other) { return other.object == control; };
             const bool ticks = std::none_of(im->turn_controls.begin(), im->turn_controls.end(), same);
             im->turn_controls.push_back({control, size_t(found->second), springs, ticks, nodes_of_strength(im, control)});
-            auto* n = control;
-            im->control_fields = {prop(n, "ControlStrength"), prop(n, "StrengthTarget"), prop(n, "BlendTimeToGo"),
-                                  prop(n, "BoneRotation")};
-            if (springs)
-                im->spring_fields = {prop(n, "InterpolateTime"), prop(n, "SpringMultiplier"), prop(n, "MaxVelocity"),
-                                     prop(n, "MinVelocity"), prop(n, "HeavyWeaponModifier"), prop(n, "MinAngle"),
-                                     prop(n, "MaxAngle"), prop(n, "LazyRotation"), prop(n, "AffectedAxis"),
-                                     prop(n, "SourceAxis"), prop(n, "bIgnoreSlomo"), prop(n, "bOnlyPositiveInput"),
-                                     prop(n, "bScaleByVelocity")};
-            else
-                im->noise_fields = {prop(n, "Frequency"), prop(n, "TargetInterpolationTime"), prop(n, "MaxVelocity"),
-                                    prop(n, "MinVelocity"), prop(n, "TimeToUpdate"), prop(n, "MinAngle"),
-                                    prop(n, "MaxAngle"), prop(n, "CurrentAngle"), prop(n, "TargetAngle"),
-                                    prop(n, "LastSign"), prop(n, "AffectedAxis"), prop(n, "bAlwaysSwitchSign"),
-                                    prop(n, "bScaleByVelocity")};
+            bind_control_fields(im, control, springs);
         }
     }
     // The branch of LeftHand_GameIK is composed first (PrioritizedSkelBranches), and it hangs from the right hand.
@@ -2052,11 +2056,11 @@ bool spring_wanted(AnimTreeRuntime::Impl* im, Object* control) {
 }
 
 // UTdSkelControlLazySpring::TickSkelControl (GOG 01223210), before the strength of its parent. A direction follows the
-// controller late, and the bone turns by a part of what is left.
-void tick_spring(AnimTreeRuntime::Impl* im, Object* control, float dt) {
+// controller late, and the bone turns by a part of what is left. False without a controller: the strength stands still too.
+bool tick_spring(AnimTreeRuntime::Impl* im, Object* control, float dt) {
     const auto& f = im->spring_fields;
     auto* controller = read_object(im->owner, im->pawn_controller);
-    if (!controller) return;
+    if (!controller) return false;
     auto aim = im->actor_rotation.read(controller, Rot3{});
     const int want = int16_t(axis_of(aim, f.source.read(control, uint8_t{})));
     if (!spring_wanted(im, control)) {
@@ -2065,7 +2069,7 @@ void tick_spring(AnimTreeRuntime::Impl* im, Object* control, float dt) {
         write_int(control, f.lazy, want);
         me_set_control_strength(*im->world, control, 1.f, .1f);
     }
-    if (read_float(control, im->control_fields.strength) <= 1.e-5f) return;
+    if (read_float(control, im->control_fields.strength) <= 1.e-5f) return true;
     if (read_bool(control, f.real_time)) dt = read_float(im->world->world_info(), im->real_delta);
     int lazy = read_int(control, f.lazy);
     const float behind = float(int16_t(want - lazy)), far = std::fabs(behind);
@@ -2084,6 +2088,7 @@ void tick_spring(AnimTreeRuntime::Impl* im, Object* control, float dt) {
     axis_of(rotation, f.axis.read(control, uint8_t{})) =
         std::min(std::max(int(float(rest) * part), read_int(control, f.min_angle)), read_int(control, f.max_angle));
     im->control_fields.rotation.write(control, rotation);
+    return true;
 }
 
 // UTdSkelControlRandom::TickSkelControl (GOG 01223560), before the strength of its parent.
@@ -2137,17 +2142,17 @@ void tick_recoil(AnimTreeRuntime::Impl::LimbControl& c, float dt) {
 Vec3 to_component(AnimTreeRuntime::Impl* im, Vec3 p) {
     const auto& mesh = im->mesh_entry->mesh;
     const Quat basis = quat_from_rot({mesh.rot_origin[0], mesh.rot_origin[1], mesh.rot_origin[2]});
-    Vec3 at[4] = {{}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-    for (auto& v : at) {
-        const auto& o = mesh.mesh_origin;
-        v = quat_rotate(basis, {v.x + o.x, v.y + o.y, v.z + o.z});
-        if (!animtree_component_to_world(*im->world, im->component, im->owner, &v, false)) return {};
-    }
-    const auto axis = [&](const Vec3& tip) {
-        const Vec3 d{tip.x - at[0].x, tip.y - at[0].y, tip.z - at[0].z};
-        return ((p.x - at[0].x) * d.x + (p.y - at[0].y) * d.y + (p.z - at[0].z) * d.z) / (d.x * d.x + d.y * d.y + d.z * d.z);
+    const auto world_of = [&](Vec3 v, bool direction) {
+        v = quat_rotate(basis, v);
+        return animtree_component_to_world(*im->world, im->component, im->owner, &v, direction) ? v : Vec3{};
     };
-    return {axis(at[1]), axis(at[2]), axis(at[3])};
+    // The axes as directions: between two points of the world, far from its middle, they would lose 0.07 units.
+    const Vec3 from = world_of(mesh.mesh_origin, false);
+    const auto axis = [&](const Vec3& tip) {
+        const Vec3 d = world_of(tip, true);
+        return ((p.x - from.x) * d.x + (p.y - from.y) * d.y + (p.z - from.z) * d.z) / (d.x * d.x + d.y * d.y + d.z * d.z);
+    };
+    return {axis({1, 0, 0}), axis({0, 1, 0}), axis({0, 0, 1})};
 }
 
 // UTdSkelControlAgainstWall::TickSkelControl (GOG 012246B0), after the strength of its parent.
@@ -6097,6 +6102,62 @@ static bool can_release_this_tick(AnimTreeRuntime::Impl* im, float dt) {
     return false;
 }
 
+// The controls of the bones, after the nodes. The namespace of the file has no name, the tests include it.
+namespace {
+void me_tick_controls(AnimTreeRuntime::Impl* im, float dt) {
+    auto tick_control = [&](Object* control, auto strength, auto aim, auto blend) {
+        // USkelControlBase::TickSkelControl (D13435..D1349B).
+        const float left = read_float(control, blend);
+        const float target = read_float(control, aim);
+        const float current = read_float(control, strength);
+        if (left > 0.f || current != target) {
+            write_float(control, strength, left <= dt ? target : current + (target - current) / left * dt);
+            write_float(control, blend, std::max(0.f, left - dt));
+        }
+    };
+    for (auto* control : {im->swing, im->swing_root})
+        if (control) tick_control(control, im->swing_strength, im->swing_target, im->swing_left);
+    const auto& fields = im->control_fields;
+    const auto weight_of = [&](const std::vector<int>& strength_nodes) {  // 00D132A0
+        float weight = 0.f;
+        for (const int ni : strength_nodes)
+            if (im->node_relevant[size_t(ni)])
+                weight += read_float(im->nodes[size_t(ni)], im->node_props[size_t(ni)].tick->weight);
+        return std::min(weight, 1.f);
+    };
+    for (auto& control : im->limb_controls) {
+        using Kind = AnimTreeRuntime::Impl::LimbControl::Kind;
+        if (control.kind == Kind::Grip) tick_grip(im, control);
+        if (!control.strength_nodes.empty()) {
+            const float weight = weight_of(control.strength_nodes);
+            write_float(control.object, fields.strength, weight);
+            write_float(control.object, fields.target, weight);
+        }
+        tick_control(control.object, fields.strength, fields.target, fields.left);
+        if (control.kind == Kind::Recoil) tick_recoil(control, dt);
+        if (control.kind == Kind::Wall) tick_wall_hand(im, control, dt);
+    }
+    for (const auto& control : im->shift_controls)
+        tick_control(control.object, fields.strength, fields.target, fields.left);
+    for (auto* control : {im->head_pitch, im->head_yaw})
+        if (control) tick_control(control, fields.strength, fields.target, fields.left);
+    for (const auto& eye : im->eye_controls)
+        if (eye.ticks) tick_control(eye.object, fields.strength, fields.target, fields.left);
+    for (const auto& lid : im->lid_controls) tick_control(lid.object, fields.strength, fields.target, fields.left);
+    for (const auto& control : im->turn_controls) {
+        if (!control.ticks) continue;
+        if (!control.spring) tick_noise(im, control.object, dt);
+        else if (!tick_spring(im, control.object, dt)) continue;
+        if (!control.strength_nodes.empty()) {
+            const float weight = weight_of(control.strength_nodes);
+            write_float(control.object, fields.strength, weight);
+            write_float(control.object, fields.target, weight);
+        }
+        tick_control(control.object, fields.strength, fields.target, fields.left);
+    }
+}
+}  // namespace
+
 void AnimTreeRuntime::tick(float dt) {
     if (!init_runtime(impl_)) return;
     post_init_tree(impl_);
@@ -6110,55 +6171,7 @@ void AnimTreeRuntime::tick(float dt) {
     update_owner_state(impl_);
     if (impl_->is_me()) {
         me_tick_anim_nodes(impl_, dt);
-        auto tick_control = [&](Object* control, auto strength, auto aim, auto blend) {
-            // USkelControlBase::TickSkelControl (D13435..D1349B).
-            const float left = read_float(control, blend);
-            const float target = read_float(control, aim);
-            const float current = read_float(control, strength);
-            if (left > 0.f || current != target) {
-                write_float(control, strength, left <= dt ? target : current + (target - current) / left * dt);
-                write_float(control, blend, std::max(0.f, left - dt));
-            }
-        };
-        for (auto* control : {impl_->swing, impl_->swing_root})
-            if (control) tick_control(control, impl_->swing_strength, impl_->swing_target, impl_->swing_left);
-        const auto& fields = impl_->control_fields;
-        const auto weight_of = [&](const std::vector<int>& strength_nodes) {  // 00D132A0
-            float weight = 0.f;
-            for (const int ni : strength_nodes)
-                if (impl_->node_relevant[size_t(ni)])
-                    weight += read_float(impl_->nodes[size_t(ni)], impl_->node_props[size_t(ni)].tick->weight);
-            return std::min(weight, 1.f);
-        };
-        for (auto& control : impl_->limb_controls) {
-            using Kind = Impl::LimbControl::Kind;
-            if (control.kind == Kind::Grip) tick_grip(impl_, control);
-            if (!control.strength_nodes.empty()) {
-                const float weight = weight_of(control.strength_nodes);
-                write_float(control.object, fields.strength, weight);
-                write_float(control.object, fields.target, weight);
-            }
-            tick_control(control.object, fields.strength, fields.target, fields.left);
-            if (control.kind == Kind::Recoil) tick_recoil(control, dt);
-            if (control.kind == Kind::Wall) tick_wall_hand(impl_, control, dt);
-        }
-        for (const auto& control : impl_->shift_controls)
-            tick_control(control.object, fields.strength, fields.target, fields.left);
-        for (auto* control : {impl_->head_pitch, impl_->head_yaw})
-            if (control) tick_control(control, fields.strength, fields.target, fields.left);
-        for (const auto& eye : impl_->eye_controls)
-            if (eye.ticks) tick_control(eye.object, fields.strength, fields.target, fields.left);
-        for (const auto& lid : impl_->lid_controls) tick_control(lid.object, fields.strength, fields.target, fields.left);
-        for (const auto& control : impl_->turn_controls) {
-            if (!control.ticks) continue;
-            (control.spring ? tick_spring : tick_noise)(impl_, control.object, dt);
-            if (!control.strength_nodes.empty()) {
-                const float weight = weight_of(control.strength_nodes);
-                write_float(control.object, fields.strength, weight);
-                write_float(control.object, fields.target, weight);
-            }
-            tick_control(control.object, fields.strength, fields.target, fields.left);
-        }
+        me_tick_controls(impl_, dt);
     } else {
         std::fill(impl_->tick_weights.begin(), impl_->tick_weights.end(), -1.0f);
         update_selectors(impl_);
