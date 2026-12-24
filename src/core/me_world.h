@@ -14,6 +14,7 @@
 #include "me_parkour.h"
 #include "me_fade.h"
 #include "me_material_params.h"
+#include "me_rigid_body.h"
 #include "me_runner_vision.h"
 #include "player.h"
 #include "world.h"
@@ -60,6 +61,7 @@ struct MeNativeState {
     MeMatineeCast* matinee_cast = nullptr;
     MeRunnerVision runner_vision;
     MeMaterialParams material_params;
+    MeRigidBodies rigid_bodies;
     NavOctree navigation;
     Object* scene_client = nullptr;
     Object* tutorial_message = nullptr;

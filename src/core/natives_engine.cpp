@@ -945,15 +945,14 @@ void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
 }
 
 // UPrimitiveComponent::RigidBodyIsAwake queries the physics body's sim state.
-// No rigid body is ever simulated in this runtime, so nothing is awake; the
-// answer makes TdPickup.CheckForRigidBodySleepState take the same at-rest
-// path retail reaches once a dropped weapon finishes tumbling.
+// TdPickup.CheckForRigidBodySleepState asks it every second. An actor without
+// a body here is at rest.
 void n_RigidBodyIsAwake(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name bone = vm.get_name(f);
     vm.finish(f);
     (void)bone;
-    (void)self;
-    if (r) put_bool(r, false);
+    const auto* body = vm.me_state ? vm.me_state->rigid_bodies.find(self) : nullptr;
+    if (r) put_bool(r, body && !body->asleep);
 }
 
 // UPrimitiveComponent::SetBlockRigidBody (SUB_827AA8F0): stores the flag, then
@@ -6847,32 +6846,51 @@ void n_AddImpulse(Vm& vm, Frame& f, Object*, uint8_t* r) {
     log_once(vm, "Engine.PrimitiveComponent.AddImpulse",
              "no rigid body exists (the engine's GetNxActor is null); the impulse is dropped");
 }
-void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object*, uint8_t* r) {
+MeRigidBodies::Body* rigid_body(Vm& vm, Frame& f, Object* component) {
+    return vm.me_state ? vm.me_state->rigid_bodies.of(W(vm, f), component) : nullptr;
+}
+void change_speed(Vec3& speed, Vec3 value, bool add) {
+    speed = add ? Vec3{speed.x + value.x, speed.y + value.y, speed.z + value.z} : value;
+}
+
+void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 vel{};
     vm.get_struct(f, &vel, sizeof vel);
     bool add = vm.get_bool(f);
     if (!vm.last_parm_given()) add = false;
     vm.finish(f);
     (void)r;
-    (void)vel;
-    (void)add;
+    if (auto* body = rigid_body(vm, f, self)) {
+        change_speed(body->velocity, {vel.x * .02f, vel.y * .02f, vel.z * .02f}, add);
+        body->asleep = false;
+        return;
+    }
     log_once(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity",
              "no rigid body exists; the velocity is dropped");
 }
 
 // UPrimitiveComponent::WakeRigidBody (SUB_827AA688): wakes the named body.
-void n_WakeRigidBody(Vm& vm, Frame& f, Object*, uint8_t* r) {
+void n_WakeRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)vm.get_name(f);
     vm.finish(f);
     (void)r;
+    if (auto* body = rigid_body(vm, f, self)) {
+        body->asleep = false;
+        body->quiet = 0;
+        return;
+    }
     log_once(vm, "Engine.PrimitiveComponent.WakeRigidBody",
              "there is no rigid body; the wake (and the named bone) is dropped");
 }
 
 // A component without a PhysX actor has no body to put to sleep.
-void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
     (void)vm.get_name(f);
     vm.finish(f);
+    if (auto* body = rigid_body(vm, f, self)) {
+        body->asleep = true;
+        return;
+    }
     log_once(vm, "Engine.PrimitiveComponent.PutRigidBodyToSleep",
              "no rigid body exists (the engine's GetNxActor is null)");
 }
@@ -7042,13 +7060,17 @@ void n_SetCullDistance(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "simulated");
 }
 
-void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 velocity{};
     vm.get_struct(f, &velocity, sizeof velocity);
-    (void)vm.get_bool(f);
+    bool add = vm.get_bool(f);
+    if (!vm.last_parm_given()) add = false;
     vm.finish(f);
-    // Like SetRBLinearVelocity, a runtime without a physics body has no
-    // rigid-body angular velocity to update.
+    // Radians a second. An actor without a physics body has nothing to turn.
+    if (auto* body = rigid_body(vm, f, self)) {
+        change_speed(body->angular, velocity, add);
+        body->asleep = false;
+    }
 }
 
 // These move the non-simulated rigid body, not the component or actor.
@@ -7076,17 +7098,19 @@ void n_ResetInput(Vm& vm, Frame& f, Object* self, uint8_t*) {
         array_resize(*reinterpret_cast<ScriptArray*>(self->props + p->offset), 0, sizeof(Name));
 }
 
-void n_SetRBPosition(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_SetRBPosition(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 position{};
     vm.get_struct(f, &position, sizeof position);
     (void)vm.get_name(f);
     vm.finish(f);
+    if (vm.me_state) vm.me_state->rigid_bodies.place(W(vm, f), self, &position, nullptr);
 }
-void n_SetRBRotation(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_SetRBRotation(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     (void)vm.get_name(f);
     vm.finish(f);
+    if (vm.me_state) vm.me_state->rigid_bodies.place(W(vm, f), self, nullptr, &rotation);
 }
 
 void n_SetIgnoreOwnerHidden(Vm& vm, Frame& f, Object* self, uint8_t* r) {
