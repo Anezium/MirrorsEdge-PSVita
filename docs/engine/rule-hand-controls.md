@@ -85,8 +85,8 @@ movers near her now: +0.012 million a tick in the Office (+0.010..+0.014, collis
 0.06 ms. The console has not measured it.
 
 ## Limits and reuse
-- No recording of the PC shows a pistol, a ledge, a vault or a look down in a run. Those are read from the machine code and
-  tested against its formulas.
+- When this was written no recording of the PC showed a pistol, a ledge, a vault or a look down in a run. Those were read from
+  the machine code and tested against its formulas. `rule-arms-and-camera-follow.md` has the recordings.
 - The feet (`TdSkelControlFootPlacement`), the eyes, the heads and the eyelids still have no control.
 - `SkelControlLimb` belongs to the engine. A tree with other axes than `X` and `Y`, or with `bMaintainEffectorRelRot`, is
   left alone with a note in the log.

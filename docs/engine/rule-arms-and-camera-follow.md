@@ -40,10 +40,25 @@ games: [Mirror's Edge]
 | `me_slide_pose_sp00_30hz`, `_60hz`, `_full_entry` | 1.39 / -1.17 | red, 0 / 0 | green, 1.39 / -1.17 (60 ticks a second: 1.39 / -0.99) |
 | `me_her_arms_follow_the_view_up_and_down` | - | red | green |
 
+Shots, five view angles from -46 to 46 degrees for the machine gun (15 aim lines) and three for the pistol (8), standing:
+
+| Aim line against the PC | Before | Now |
+|---|---|---|
+| Start, from her place | 0.07 units at most | the same |
+| First shot of a burst, single shots | 0.000 degrees | 0.000 |
+| Second shot of a burst | 0.82 to 0.85 degrees off | 0.000 |
+| Third shot of a burst | 0.82 to 0.85 degrees off | **0.26 to 0.29 off, open** |
+
+Three pistol lines have no value: a policeman hit her on the PC 2 to 14 ticks before, which turns the view. The spread is random on
+both sides, 1.2 degrees at most, and not compared further.
+
 The recordings have 30 ticks a second. The value for 60 is not recorded: it is the recorded clip times the weight of its fade.
 Cost: none measured (1.990 against 1.991 million instructions a tick).
 
 ## Limits and reuse
+- Open: in a burst the clip of the second shot and later ones starts one tick earlier than on the PC, so the third shot leaves
+  0.26 degrees lower. The likely reason is the order in a tick: there the refire comes after the mesh of the pawn has moved, here
+  before. It concerns everything a weapon starts, not this change, and is not repaired here.
 - Her view when she is hit is another change (branch me/hit-turns-view).
 - On the recording of the slope the view differs from tick 376 on. That is not the view: she catches a ledge on the PC, and
   falls in ours, because of a contact with a wall three ticks before.
