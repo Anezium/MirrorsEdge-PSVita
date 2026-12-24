@@ -48,6 +48,11 @@ public:
     virtual Object* resolve_list(Runtime&, Object* self, const std::string& field) const { return nullptr; }   // 154
     virtual void tags(Runtime&, Object* self, const std::string& field, std::vector<Name>& out) const {}       // C 08
     virtual bool rows(Runtime&, Object* self, const std::string& field, std::vector<int32_t>& out) const { return false; }  // E 10
+    virtual int32_t count(Runtime& rt, Object* self, const std::string& field) const {                         // E 0C
+        std::vector<int32_t> all;
+        rows(rt, self, field, all);
+        return int32_t(all.size());
+    }
     virtual bool enabled(Runtime&, Object* self, const std::string& field, int32_t row) const { return true; } // E 14
     virtual bool cell(Runtime&, Object* self, const std::string& field, int32_t row, Name tag, FieldValue& out) const {
         return false;                                                                                          // C 10
@@ -82,6 +87,7 @@ void start_stores(Runtime&, Object* client, Object* player);
 // Runtime::start calls this once its interaction exists: the client, then the stores of the configuration.
 bool start_data(Runtime&, Object* player, std::string* error);
 void stop_data(Runtime&);
+Runtime* data_runtime();  // the one between start_data and stop_data: script natives get none
 
 // Every setting at the value a new player has (011b9780).
 void profile_defaults(World& world, Object* profile);

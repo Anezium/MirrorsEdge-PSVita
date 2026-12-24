@@ -162,6 +162,7 @@ bool start_data(Runtime& rt, Object* player, std::string* error) {
     start_stores(rt, rt.stores, player);
     return true;
 }
+Runtime* data_runtime() { return owner(); }
 void stop_data(Runtime& rt) {
     if (owner() == &rt) owner() = nullptr;
     forget_save(rt);

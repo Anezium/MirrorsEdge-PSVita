@@ -159,12 +159,33 @@ void raw_styles(ui::Runtime& rt) {
 
 // Calls the natives of a profile as the lines of a file say, "function<tab>argument<tab>...", one argument for each
 // parameter: numbers and floats by their bits, lists of floats with commas. For the comparison with the PC.
+// STORE= plays them on a data store, and "rows<tab>field" and "levels<tab>mask" are two more lines then.
 int play_profile(ui::Runtime& rt, const char* path) {
+    const char* tag = std::getenv("STORE");
     auto* type = rt.world.linker().find_class("TdGame.TdProfileSettings");
-    auto* profile = type ? rt.vm.new_object(type, nullptr, type->name) : nullptr;
+    auto* profile = tag ? ui::find_store(rt.stores, tag) : type ? rt.vm.new_object(type, nullptr, type->name) : nullptr;
+    if (profile) type = profile->cls;
     std::ifstream lines(path);
     if (!profile || !lines) return std::fprintf(stderr, "%s: no profile or no file\n", path), 1;
     Raw raw;
+    auto lists = [&] {  // each list of the store with the properties of its rows
+        std::vector<ui::Field> fields;
+        if (tag) ui::provider(profile).fields(rt, profile, fields);
+        std::string out;
+        for (const auto& field : fields) {
+            if (field.providers.empty()) continue;
+            out += (out.empty() ? "" : ",") + quoted(field.name) + ":[";
+            for (size_t i = 0; i < field.providers.size(); ++i) {
+                std::vector<Property*> own;
+                for (auto* c = field.providers[i]->cls; c && names().str(c->name) != "UIResourceDataProvider"; c = c->super_class())
+                    own.insert(own.end(), c->own_props.begin(), c->own_props.end());
+                out += (i ? "," : "") + raw.fields(own, field.providers[i]->props);
+            }
+            out += "]";
+        }
+        return "{" + out + "}";
+    };
+    if (tag) std::printf("%s\n", lists().c_str());
     std::printf("%s\n", raw.fields(type->all_props, profile->props).c_str());
     for (std::string line; std::getline(lines, line);) {
         std::vector<std::string> words;
@@ -180,6 +201,21 @@ int play_profile(ui::Runtime& rt, const char* path) {
                 const uint32_t bits = uint32_t(std::strtoul(words[next++].c_str(), nullptr, 10));
                 std::memcpy(const_cast<uint8_t*>(map.field(name).data), &bits, 4);
             }
+        }
+        if (words[0] == "rows" && words.size() == 2) {
+            std::vector<int32_t> rows;
+            const bool good = ui::provider(profile).rows(rt, profile, words[1], rows);
+            std::string list;
+            for (const int32_t row : rows) list += (list.empty() ? "" : ",") + std::to_string(row);
+            std::printf("{\"ran\":%d,\"rows\":[%s]}\n", good, list.c_str());
+            continue;
+        }
+        if (words[0] == "levels" && words.size() == 2) {
+            auto* store = ui::find_store(rt.stores, "OnlinePlayerData");
+            auto* shown = store ? rt.world.get_object(store, "ProfileProvider") : nullptr;
+            if (shown) ui::set_setting_number(rt.world.get_object(shown, "Profile"), 1001, float(std::atoi(words[1].c_str())));
+            std::printf("{\"ran\":%d}\n", shown != nullptr);
+            continue;
         }
         std::string answer = "null";
         const bool ran = rt.world.event_parms(profile, words[0].c_str(), [&](Function* fn, uint8_t* parms) {
@@ -202,6 +238,11 @@ int play_profile(ui::Runtime& rt, const char* path) {
                 } else { const uint32_t bits = uint32_t(std::strtoul(word.c_str(), nullptr, 10)); std::memcpy(at, &bits, 4); }
             }
         }, [&](Function* fn, const uint8_t* parms) { answer = raw.fields(fn->own_props, parms); });
+        if (tag) {
+            std::printf("{\"ran\":%d,\"parms\":%s,\"current\":%d,\"last\":%d,\"lists\":%s}\n", ran, answer.c_str(),
+                        ui::get_int(profile, "CurrentObjectiveIndex"), ui::get_int(profile, "LastReachedChallengeIndex"), lists().c_str());
+            continue;
+        }
         std::string bytes;
         char two[3];
         for (const uint8_t byte : ui::take_settings(profile)) std::snprintf(two, sizeof two, "%02x", byte), bytes += two;
