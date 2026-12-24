@@ -31,6 +31,10 @@ void me_set_bot_anchor(World& w, Object* pawn, Object* node);
 void me_find_bot_anchor(World& w, Object* controller);
 Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start, float* away = nullptr,
                        RouteRays* rays = nullptr);
+// AController::LineOfSightTo from the eyes of his pawn.
+bool me_controller_sees(World& w, Object* bot, Object* other);
+// ANavigationPoint::IsUsableAnchorFor and its overrides.
+bool me_usable_anchor(World& w, Object* pawn, Object* node);
 Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& route);
 bool me_bot_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays = nullptr);
 bool me_inside_path_limits(World& w, Object* limits, Vec3 pos);

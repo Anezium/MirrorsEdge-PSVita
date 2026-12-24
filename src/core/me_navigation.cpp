@@ -286,6 +286,12 @@ struct AnchorFields : path::Nearby {
     }
 };
 
+bool usable_anchor(World& w, Object* pawn, Object* node, const AnchorFields& row) {
+    if (row.type ? row.never : never_anchor(node)) return false;
+    if (row.type ? row.move : apt::is_a(node, "TdMoveNode")) return row.skippable.flag(w, node);
+    return !row.blocked.flag(w, node) && (!row.flying.flag(w, node) || w.get_bool(pawn, "bCanFly"));
+}
+
 struct Near {
     Object* node;
     const AnchorFields* row;
@@ -393,11 +399,7 @@ struct Around {
     }
 
     // 00EAEC30, and 01239F60 for a move node.
-    bool usable(Object* node, const AnchorFields& row) const {
-        if (row.type ? row.never : never_anchor(node)) return false;
-        if (row.type ? row.move : apt::is_a(node, "TdMoveNode")) return row.skippable.flag(w, node);
-        return !row.blocked.flag(w, node) && (!row.flying.flag(w, node) || w.get_bool(pawn, "bCanFly"));
-    }
+    bool usable(Object* node, const AnchorFields& row) const { return usable_anchor(w, pawn, node, row); }
     bool from_here(Object* node, const AnchorFields& row, bool start) const {
         return start ? !row.destination_only.flag(w, node)
                      : !row.source_only.flag(w, node) && !row.make_source.flag(w, node);
@@ -495,6 +497,24 @@ Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& rout
 // else the nearer end of a link he stands on, else the nearest node in sight. A
 // sight line alone is insufficient to jump the actor across a gap, so
 // acquisition changes only the anchor and never the pawn transform.
+// AController::LineOfSightTo from the eyes of his pawn.
+bool me_controller_sees(World& w, Object* bot, Object* other) {
+    auto* pawn = w.get_object(bot, "Pawn");
+    if (!pawn || !w.is_live(pawn)) return false;
+    Vec3 eyes = w.get_vec(pawn, "Location");
+    eyes.z += w.get_float(pawn, "BaseEyeHeight");
+    bool seen = false;
+    w.event_parms(bot, "LineOfSightTo", [&](Function* fn, uint8_t* args) {
+        std::memcpy(args + apt::find_property(fn, "Other")->offset, &other, sizeof other);
+        std::memcpy(args + apt::find_property(fn, "chkLocation")->offset, &eyes, sizeof eyes);
+    }, [&](Function* fn, const uint8_t* args) {
+        seen = bool_get(fn->return_prop, args + fn->return_prop->offset);
+    }, true);
+    return seen;
+}
+
+bool me_usable_anchor(World& w, Object* pawn, Object* node) { return usable_anchor(w, pawn, node, AnchorFields(node)); }
+
 Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away, RouteRays* rays) {
     Around tree(w, pawn, loc);
     const auto v = w.get_vec(pawn, "Velocity");
@@ -590,6 +610,15 @@ bool me_colleague_stands_at(World& w, Object* controller, Vec3 point) {
 }
 
 namespace {
+// 01232D60. One move of the test: to the end, or to the contact.
+bool probe_step(World& w, Object* pawn, Vec3& pos, Vec3 to, Vec3 size, SweepHit& hit, uint64_t batch,
+                me_trace::WalkBlockers* blockers) {
+    const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, false, false, SweepContact::Any, batch,
+                                                blockers, batch && !probe_batch_slow);
+    pos = blocked ? hit.location : to;
+    return blocked;
+}
+
 // Walking branch of pointReachable. Keep every sweep on a temporary
 // position. A path query must not move the pawn, change Base, or fire Touch.
 bool can_walk_to(World& w, Object* controller, Object* pawn, Vec3 goal) {
@@ -603,13 +632,7 @@ bool can_walk_to(World& w, Object* controller, Object* pawn, Vec3 goal) {
     // No script or motion between these probes. A later call gets a new batch.
     me_trace::WalkBlockers blockers;
     const uint64_t batch = me_path_slow ? 0 : collision_world()->next_sweep_batch();
-    auto sweep = [&](Vec3 to) {
-        const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, false, false,
-                                                    SweepContact::Any, batch, me_path_slow ? nullptr : &blockers,
-                                                    batch && !probe_batch_slow);
-        pos = blocked ? hit.location : to;
-        return blocked;
-    };
+    auto sweep = [&](Vec3 to) { return probe_step(w, pawn, pos, to, size, hit, batch, me_path_slow ? nullptr : &blockers); };
     auto vertical = [&](float dz) { return sweep({pos.x, pos.y, pos.z + dz}); };
     vertical(-(.5f * size.z + step + 4.f));
     float stride = size.x;

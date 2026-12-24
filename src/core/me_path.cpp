@@ -7,6 +7,8 @@
 #include "me_parkour.h"
 #include "me_path_fields.h"
 #include "me_bot_motion.h"
+#include "movement.h"
+#include "natives_engine.h"
 
 #include "actor_collision.h"
 #include "particle_source.h"
@@ -127,12 +129,15 @@ struct NodeFields : path::Nearby {
     Field fear{type, "FearCost"};
     Field cost{type, "Cost"};
     Field special{type, "SpecialMoveCost"};
+    Field flying{type, "bFlyingPreferred"};
+    Field holder{type, "AnchoredPawn"};
     const Property* links = apt::find_property(type, "PathList");
     bool direct = !search_slow && next.holds(PropKind::Object) && previous.holds(PropKind::Object) &&
                   next_ordered.holds(PropKind::Object) && prev_ordered.holds(PropKind::Object) &&
                   position.holds(PropKind::Struct) && blocked.holds(PropKind::Bool) &&
                   visited.holds(PropKind::Bool) && endpoint.holds(PropKind::Bool) &&
-                  transient_end.holds(PropKind::Bool) && weight.holds(PropKind::Int) &&
+                  transient_end.holds(PropKind::Bool) && flying.holds(PropKind::Bool) &&
+                  holder.holds(PropKind::Object) && weight.holds(PropKind::Int) &&
                   extra.holds(PropKind::Int) && transient.holds(PropKind::Int) && fear.holds(PropKind::Int) &&
                   cost.holds(PropKind::Int) && (!move || special.holds(PropKind::Int));
 
@@ -424,36 +429,69 @@ struct Pending {
     }
 };
 
-Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_length, bool partial) {
+// 00F35730. The node of a pawn that he looks for: the one it stands on or goes to, or the last one found for it.
+Object* node_of_goal(World& w, Object* pawn, Object* goal) {
+    auto* bot = w.get_object(goal, "Controller");
+    Object* node = nullptr;
+    if (valid_anchor(w, goal)) {
+        node = w.get_object(goal, "Anchor");
+    } else if (const auto* state = bot ? w.script_state(bot) : nullptr; state && state->latent && (!state->latent_id || state->latent_id == 503)) {
+        auto* to = w.get_object(bot, "MoveTarget");
+        if (to && w.is_live(to) && apt::is_a(to, "NavigationPoint")) node = to;
+    }
+    if (!node) {
+        node = w.get_object(goal, "LastAnchor");
+        const float now = w.get_float(w.world_info(), "TimeSeconds"), young = w.get_byte(goal, "Physics") == 2 ? 1.f : .25f;
+        if (!node || !w.is_live(node) || node == w.get_object(pawn, "Anchor") || !bot ||
+            !(now - w.get_float(goal, "LastValidAnchorTime") < young) || !me_controller_sees(w, bot, node)) return nullptr;
+    }
+    return me_usable_anchor(w, pawn, node) ? node : nullptr;
+}
+
+// ATdBotPawn 012359C0, called by AController 00FA3370. No route when no path leads to the end: the PC never reads
+// bReturnPartial.
+Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_length) {
     perf::FrameTimer timer(&perf::FrameTimers::path);
     auto* pawn = w.get_object(bot, "Pawn");
     if (!pawn || !w.is_live(pawn)) return nullptr;
     w.set_bool(bot, "bPreparingMove", false);
     w.set_float(bot, "LastRouteFind", w.get_float(w.world_info(), "TimeSeconds"));
-    auto& cache = object_array(w, bot, "RouteCache");
-    array_resize(cache, 0, sizeof(Object*));
-    w.set_object(bot, "RouteGoal", nullptr);
-    w.set_float(bot, "RouteDist", 0.f);
     w.set_float(pawn, "NextPathRadius", 0.f);
+    const float now = w.get_float(w.world_info(), "TimeSeconds");
+    if (w.get_float(pawn, "FindAnchorFailedTime") == now) return nullptr;  // no second search in one tick
     const auto at = w.get_vec(pawn, "Location");
     // No script and no motion until the route is ready.
     RouteRays rays(at);
     float start_away = 0.f, end_away = 0.f;
+    const bool to_pawn = apt::is_a(actor, "Pawn");
+    auto* end = apt::is_a(actor, "NavigationPoint") ? actor : to_pawn ? node_of_goal(w, pawn, actor) : nullptr;
+    const bool given = end && w.is_live(end);
     auto* start = w.get_object(pawn, "Anchor");
     const bool kept = valid_anchor(w, pawn);
     if (!kept) {
         start = me_nearby_node(w, pawn, at, true, &start_away, &rays);
         me_set_bot_anchor(w, pawn, start);
     }
-    if (!start) return nullptr;
-    auto* end = apt::is_a(actor, "NavigationPoint") ? actor
-              : apt::is_a(actor, "Pawn") && valid_anchor(w, actor) ? w.get_object(actor, "Anchor") : nullptr;
-    const bool given = end && w.is_live(end);
-    if (given) end_away = distance(w.get_vec(end, "Location"), finish);
-    else end = me_nearby_node(w, pawn, finish, false, &end_away, &rays);
-    if (!end) return nullptr;
+    if (!start) {
+        w.set_float(pawn, "FindAnchorFailedTime", now);
+        return nullptr;
+    }
+    if (given) {
+        const auto to = w.get_vec(end, "Location");  // 01235B22, in the 53 bits of the PC
+        const double x = double(to.x) - finish.x, y = double(to.y) - finish.y, z = double(to.z) - finish.z;
+        end_away = float(std::sqrt(z*z + y*y + x*x));
+    } else {
+        end = me_nearby_node(w, pawn, finish, false, &end_away, &rays);
+        if (!end) return nullptr;
+        if (to_pawn) {  // 00F2E490: the next search of this pawn starts from it
+            w.set_object(actor, "LastAnchor", end);
+            w.set_float(actor, "LastValidAnchorTime", now);
+        }
+    }
+    auto& cache = object_array(w, bot, "RouteCache");
     // Both ends at one node: he stays, or goes to the node first.
     if (end == start && !(kept && given)) {
+        array_resize(cache, 0, sizeof(Object*));
         auto* only = start;
         if (!(w.get_float(pawn, "VelocityMagnitude") > 350.f)) {
             const auto origin = w.get_vec(start, "Location");
@@ -468,10 +506,14 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
     }
     const int mask = integer(w, bot, "PathNetworkMask");
     const int a = integer(w, start, "NetworkID"), b = integer(w, end, "NetworkID");
-    if ((a & mask) != (b & mask) && a != -1 && b != -1) return nullptr;
+    const bool apart = (a & mask) != (b & mask) && a != -1 && b != -1;
     if (max_length <= 0 || max_length > kBlocked) max_length = kBlocked;
+    array_resize(cache, 0, sizeof(Object*));
     auto search = [&](bool slow, auto remember) -> Object* {
         Travel travel(w, bot, pawn, start, actor, finish);
+        const bool flies = w.get_bool(pawn, "bCanFly");
+        if (w.get_bool(pawn, "bCanCrouch"))  // 00FB0BBF: low and thin places are open to him
+            travel.size = {w.get_float(pawn, "CrouchRadius"), 0.f, w.get_float(pawn, "CrouchHeight")};
         if (!slow && !travel_slow && !travel.safer) travel.inputs.emplace(w, bot, travel.old_path);
         path::Rows<NodeFields> nodes(slow);
         path::Rows<SpecFields> specs(slow);
@@ -486,9 +528,13 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
             row.transient_end.set_flag<direct>(w, p, false);
             row.weight.store<direct>(w, p, kBlocked);
             const auto cost = int64_t(row.extra.number<direct>(w, p)) + row.transient.number<direct>(w, p) +
-                              row.fear.number<direct>(w, p);
+                              row.fear.number<direct>(w, p) + (flies && !row.flying.flag<direct>(w, p) ? 4000 : 0);
             row.cost.store<direct>(w, p, int(std::clamp<int64_t>(cost, -kBlocked, kBlocked)));
             row.transient.store<direct>(w, p, 0);
+            // 00EBAA80: the dead leave their node.
+            if (auto* holder = row.holder.link<direct>(w, p); holder && w.is_live(holder) &&
+                (!w.get_object(holder, "Controller") || integer(w, holder, "Health") <= 0))
+                row.holder.set_link<direct>(w, p, nullptr);
             return row.next.link<direct>(w, p);
         };
         for (auto* p = w.get_object(w.world_info(), "NavigationPointList"); p;) {
@@ -499,7 +545,7 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
             p = row.direct && p->props ? reset(std::true_type{}, p, row)
                                        : reset(std::false_type{}, p, row);
         }
-        if (!have_start || !have_end) return nullptr;
+        if (!have_start || !have_end || apart) return nullptr;
         std::priority_queue<Pending> open;
         int ordinal = 0;
         const auto& initial = nodes(start);
@@ -507,7 +553,6 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
         initial.weight.store(w, start, behind);
         open.push({behind, ordinal++, start});
         Object* best = nullptr;
-        float closest = distance(initial.position.location(w, start), finish);
         while (!open.empty()) {
             const auto next = open.top();
             open.pop();
@@ -519,13 +564,6 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
             if (source.endpoint.flag(w, from)) {
                 best = from;
                 break;
-            }
-            if (partial) {
-                const auto d = distance(source.position.location(w, from), finish);
-                if (d < closest) {
-                    closest = d;
-                    best = from;
-                }
             }
             auto* prev = source.previous.link(w, from);
             const auto& prior = prev ? nodes(prev) : source;
@@ -622,14 +660,13 @@ void td_find_path(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
     }
     int length = vm.get_int(f);
     if (!vm.last_parm_given()) length = 0;
-    bool partial = vm.get_bool(f);
-    if (!vm.last_parm_given()) partial = true;
+    vm.get_bool(f);  // bReturnPartial, which 012359C0 never reads
     vm.finish(f);
     auto& w = *vm.world;
     auto* pawn = w.get_object(bot, "Pawn");
     Object* move = nullptr;
     if (toward && target && me_is_helicopter(w, pawn)) move = me_helicopter_find_path(w, pawn, target);
-    else if (!toward || target) move = find_path(w, bot, target, goal, length, partial);
+    else if (!toward || target) move = find_path(w, bot, target, goal, length);
     if (result) put_object(result, move);
 }
 
