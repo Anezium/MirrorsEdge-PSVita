@@ -314,9 +314,12 @@ bool parse_bool_text(const std::string& text, bool* out) {
 }
 
 std::string text_value(const std::string& text) {
-    std::string out;
-    if (unquote(trim_copy(text), &out)) return out;
-    return trim_copy(text);
+    std::string out, line = trim_copy(text);
+    if (unquote(line, &out)) return out;
+    // The PC takes a line whose last quote is missing. DefaultEngine.ini of Mirror's Edge has one: the class of
+    // the store with the buttons of the menus.
+    if (!line.empty() && line.front() == '"' && unquote(line + '"', &out)) return out;
+    return line;
 }
 
 // UE3 object text: "Path", Path, Class'Path' or Object'Path'.
