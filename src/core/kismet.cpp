@@ -725,6 +725,7 @@ void Kismet::bind() {
     seq_var_object_class_ = lk_.find_class("Engine.SeqVar_Object");
     seq_var_external_class_ = lk_.find_class("Engine.SeqVar_External");
     seq_action_class_ = lk_.find_class("Engine.SequenceAction");
+    ui_action_class_ = lk_.find_class("Engine.UIAction");
     latent_class_ = lk_.find_class("Engine.SeqAct_Latent");
     interp_class_ = lk_.find_class("Engine.SeqAct_Interp");
     if (lk_.profile() == GameProfile::MirrorsEdge) {
@@ -2214,6 +2215,12 @@ static void td_set_crowd_damping(World& w, Object* op, const std::vector<Object*
 
 void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
+    if (interface_action && ui_action_class_ && op->is_a(ui_action_class_)) {
+        const uint32_t outputs = interface_action(op);
+        for (int i = 0; i < 32; ++i)
+            if (outputs >> i & 1) fire_output(op, i);
+        return;
+    }
     const std::string cls = op->cls->path();
     const bool vot05 = op->package && op->package->name() == "Chapter1_W1_VoT_05_S";
     const bool vot06 = op->package && op->package->name() == "Chapter1_W1_VoT_06_S";

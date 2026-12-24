@@ -186,6 +186,7 @@ void write_variables(Object* op);  // 150, 0x00e0e300: after it
 const ActionOps& action_ops(Runtime& r, const Object* op);
 void action_activated(Runtime& r, Object* op);  // what every operation of the interface does first
 void raise_output(Object* op, int32_t i);
+uint32_t level_action(Runtime& r, Object* op);  // for Kismet::interface_action
 
 // ---- animations, base_animation.cpp ----
 void tick_animation(Runtime& r, Object* o, float dt);

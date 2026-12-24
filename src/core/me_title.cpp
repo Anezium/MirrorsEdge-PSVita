@@ -8,6 +8,8 @@
 #include "core/config.h"
 #include "core/game.h"
 #include "core/kismet.h"
+#include "core/me_parkour.h"
+#include "core/me_training.h"
 #include "core/natives_engine.h"
 #include "core/player.h"
 #include "core/ui/ui.h"
@@ -67,7 +69,9 @@ void MeTitle::start(MeProfile* profile, const std::string& save_dir) {
     register_anim_natives(vm, w);
     register_audio_natives(vm, w);
     register_me_pc_startup_natives(vm);
+    register_me_gameplay_natives(vm);
     register_me_player_natives(vm);
+    register_me_parkour_natives(w, vm);
     vm.me_state = &state_;
     player_ = std::make_unique<LocalPlayer>(w, vm);
     menus_ = std::make_unique<MeMenus>(w, vm, *player_);

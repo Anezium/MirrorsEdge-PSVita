@@ -506,6 +506,29 @@ void PlayerConsoleCommand(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     if (out) put_str(out, "");
 }
 
+// The provider of the state of the game shows the fields of one object, 0x00cb13e0.
+UI_NATIVE(BindProviderInstance) {
+    auto* source = vm.get_object(f);
+    vm.finish(f);
+    auto& w = running->world;
+    const auto* type = static_cast<const Class*>(w.get_object(self, "DataClass"));
+    const bool fits = source && (!type || source->is_a(type));
+    if (fits) {
+        w.set_object(self, "DataSource", source);
+        event_call(*running, self, "ProviderInstanceBound", {source});
+    }
+    if (out) put_bool(out, fits);
+}
+UI_NATIVE(UnbindProviderInstance) {  // 0x00cb1470
+    vm.finish(f);
+    auto& w = running->world;
+    if (auto* source = w.get_object(self, "DataSource")) {
+        w.set_object(self, "DataSource", nullptr);
+        event_call(*running, self, "ProviderInstanceUnbound", {source});
+    }
+    if (out) put_bool(out, true);
+}
+
 }  // namespace
 
 void add_natives(Runtime& r) {
@@ -556,6 +579,8 @@ void add_natives(Runtime& r) {
         {"Engine.SequenceObject.GetWorldInfo", WorldOfInterface},
         {"Engine.Engine.GetCurrentWorldInfo", WorldOfInterface},
         {"Engine.UISceneClient.OpenScene", OpenScene},
+        {"Engine.UIDynamicDataProvider.BindProviderInstance", BindProviderInstance},
+        {"Engine.UIDynamicDataProvider.UnbindProviderInstance", UnbindProviderInstance},
         {"Engine.UISceneClient.InitializeScene", InitializeScene},
         {"Engine.UISceneClient.CloseScene", CloseScene},
         {"Engine.UISceneClient.IsUIActive", IsUIActive},

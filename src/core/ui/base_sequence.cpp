@@ -277,6 +277,25 @@ void activate_level_event(Runtime& r, Object* op) {  // UIAction_ActivateLevelEv
     raise(op, "OutputLinks", level_event(r, r.world.get_name(op, "EventName")) ? 1 : 0);
 }
 
+Object* scene_of_action(Runtime& r, Object* op) {  // UIAction.GetOwner, then UIScreenObject 17C
+    auto* o = owner_of_sequence(r, op);
+    while (o && !apt::is_a(o, "UIScene")) o = r.world.get_object(o, "Owner");
+    return o;
+}
+void open_scene_action(Runtime& r, Object* op) {  // UIAction_OpenScene 0x00e6d290
+    action_activated(r, op);
+    Object* opened = nullptr;
+    const bool done = r.open(r.world.get_object(op, "Scene"), 0, &opened);
+    r.world.set_object(op, "OpenedScene", opened);
+    raise(op, "OutputLinks", done && opened ? 0 : 1);
+}
+void close_scene_action(Runtime& r, Object* op) {  // UIAction_CloseScene 0x00e6d390
+    action_activated(r, op);
+    auto* scene = r.world.get_object(op, "Scene");
+    if (!scene && r.world.get_bool(op, "bAutoTargetOwner")) scene = scene_of_action(r, op);
+    raise(op, "OutputLinks", r.close(scene) ? 0 : 1);
+}
+
 // ---- running ----
 
 Object* running_sequence(Runtime& r, Object* op) {  // 0x00e6ca60: a sequence of a state runs in the one above it
@@ -596,7 +615,24 @@ bool caption_over(Runtime& r, Object* op, float) {  // UIAction_TdMainMenuStickC
     return over;
 }
 
+uint32_t level_action(Runtime& r, Object* op) {
+    const auto& ops = action_ops(r, op);
+    if (!ops.activated) return 0;
+    ops.activated(r, op);
+    uint32_t outputs = 0;
+    const auto links = apt::property(op, "OutputLinks").array();
+    for (int32_t i = 0; i < links.num && i < 32; ++i) {
+        const auto impulse = entry(op, "OutputLinks", i).field("bHasImpulse");
+        if (!impulse.flag()) continue;
+        outputs |= 1u << i;
+        set_flag(impulse, false);
+    }
+    return outputs;
+}
+
 void add_actions(Runtime& r) {
+    action_class(r, "Engine.UIAction_OpenScene", {open_scene_action});
+    action_class(r, "Engine.UIAction_CloseScene", {close_scene_action});
     action_class(r, "TdGame.UIAction_TdMainMenuStickCaptionAnimation", {nullptr, caption_over});
     action_class(r, "Engine.SequenceAction", {call_handler});
     action_class(r, "Engine.UIAction", {action_activated});
