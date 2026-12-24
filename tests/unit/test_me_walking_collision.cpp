@@ -81,6 +81,8 @@ void on_sp00(Replay replay, int hz = 30) {
     }
     if (!data && !alc) return;
     if (!data || !alc) throw std::runtime_error("SP00 needs both the package and collision directories");
+    // The draws of the cases before this one would choose other clips, and her clips move her.
+    core_natives_seed(1);
     MeRuntime runtime;
     if (!runtime.boot(data, "FRA", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
         throw std::runtime_error("SP00 walking boot failed");
