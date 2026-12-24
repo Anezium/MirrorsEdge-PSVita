@@ -164,6 +164,8 @@ public:
     std::vector<Object*> linked_object_values(Object* op, const std::string& desc);
     std::vector<Object*> linked_ops(Object* op, Class* want, bool recurse);
     void populate_variables(Object* op);
+    void delay_switch_activated(Object* op);
+    bool delay_switch_update(Object* op, float dt, bool* produced_output);
     void publish_variables(Object* op);
     void abort_for(Object* actor);
     // Before a level stops being visible: its actions end what they made. Runs script.

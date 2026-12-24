@@ -227,6 +227,9 @@ bool uses_stock_action_handler(const Object* op, GameProfile profile) {
     X(ClassProximityTypes)            \
     X(Controller)                     \
     X(CurrentCloseCount)              \
+    X(CurrentIdx)                     \
+    X(SwitchDelay)                    \
+    X(NextLinkTime)                   \
     X(CurrentContextActor)            \
     X(DefaultValue)                   \
     X(Duration)                       \
@@ -304,7 +307,7 @@ enum KUpdateKind : uint8_t {
     KindOther, KindDelay, KindMultiLevelStreaming, KindLevelStreaming,
     KindWaitForLevelsVisible, KindPlaySound, KindInterp, KindCameraFade,
     KindChapterpoint, KindActorFactory, KindAIMoveToActor, KindPlayBink, KindTdFade,
-    KindCrossFadeMusic, KindTdAIPlayAnimation, KindCrowd, KindDummyFire, KindGrenade
+    KindCrossFadeMusic, KindTdAIPlayAnimation, KindCrowd, KindDummyFire, KindGrenade, KindDelaySwitch
 };
 
 struct KClassFields {
@@ -363,6 +366,7 @@ const KClassFields& kismet_class(Class* cls) {
         const std::string path = cls->path();
         fields.ignores_off = outputs_that_ignore_off(path);
         if (path == "Engine.SeqAct_Delay") fields.update_kind = KindDelay;
+        else if (path == "Engine.SeqAct_DelaySwitch") fields.update_kind = KindDelaySwitch;
         else if (path == "Engine.SeqAct_MultiLevelStreaming") fields.update_kind = KindMultiLevelStreaming;
         else if (path == "Engine.SeqAct_LevelStreaming") fields.update_kind = KindLevelStreaming;
         else if (path == "Engine.SeqAct_WaitForLevelsVisible") fields.update_kind = KindWaitForLevelsVisible;
@@ -2301,14 +2305,17 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         if (!input_index && world_.get_bool(op, "bPhysXNotGate")) fire_output(op, 0);
         return;
     }
-    if (cls == "Engine.SeqCond_IncrementFloat" && lk_.profile() == GameProfile::MirrorsEdge) {
+    if ((cls == "Engine.SeqCond_IncrementFloat" || cls == "Engine.SeqCond_CompareFloat") &&
+        lk_.profile() == GameProfile::MirrorsEdge) {
         // 00e19c70 uses addss, exact comparisons and five independent pins.
+        // 00e19750 compares alone.
+        const bool adds = cls == "Engine.SeqCond_IncrementFloat";
         kset_bool(op, KbAutoActivateOutputLinks, false);
-        const float a = world_.get_float(op, "ValueA") + kfloat(op, KIncrementAmount);
+        const float a = world_.get_float(op, "ValueA") + (adds ? kfloat(op, KIncrementAmount) : 0.f);
         const float b = world_.get_float(op, "ValueB");
-        world_.set_float(op, "ValueA", a);
+        if (adds) world_.set_float(op, "ValueA", a);
         // 00e0e300 -> 00e1d200 publishes to every A, including read links.
-        for (auto* var : named_variables(op, "A")) {
+        for (auto* var : adds ? named_variables(op, "A") : std::vector<Object*>{}) {
             if (!kprop(var, KFloatValue)) var = resolve_named(var);
             if (var && var->props) float_put(kprop(var, KFloatValue), var->props, a);
         }
@@ -2957,6 +2964,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 if (Property* target = kprop(variable, KStrValue); target && target->pk == PropKind::Str)
                     str_set(*reinterpret_cast<ScriptArray*>(variable->props + target->offset), stored);
         }
+    } else if (cls == "Engine.SeqAct_DelaySwitch" && lk_.profile() == GameProfile::MirrorsEdge) {
+        delay_switch_activated(op);
     } else if (cls == "Engine.SeqAct_Delay" || cls == "Engine.SeqAct_WaitForLevelsVisible") {
         // The action starts on activation; the wait or countdown runs in Update.
     } else if (cls == "AliceGame.SeqAct_Checkpoint") {
@@ -3837,6 +3846,12 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         *finished = true;
         break;
     }
+    case KindDelaySwitch:
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            *finished = delay_switch_update(op, dt, produced_output);
+            break;
+        }
+        [[fallthrough]];
     case KindOther:
     default:
         if (latent(op)) {
@@ -6272,6 +6287,68 @@ std::vector<Object*> Kismet::named_variables(Object* op, const char* desc) {
     return out;
 }
 
+namespace {
+
+// The published value of these is the sum of all the floats of the link.
+bool adds_floats(const Object* op) {
+    const auto path = op->cls->path();
+    return path == "Engine.SeqCond_IncrementFloat" || path == "Engine.SeqCond_CompareFloat";
+}
+
+float read_float_variable(World& world, Object* v, Property* field, GameProfile profile) {
+    float f = 0;
+    if (profile == GameProfile::MirrorsEdge && v->cls->path() == "Engine.SeqVar_RandomFloat") {
+        // v536 0xe0cec0 samples and stores FloatValue on each read. Its
+        // cooked zero is only the initial value.
+        const float low = world.get_float(v, "Min");
+        const float high = world.get_float(v, "Max");
+        const float unit = float(core_natives_crt_rand()) * (1.f / 32767.f);
+        f = low + (high - low) * unit;
+        float_put(field, v->props, f);
+    } else {
+        std::memcpy(&f, v->props + field->offset, 4);
+    }
+    return f;
+}
+
+}  // namespace
+
+// 0x00e1ebf0. The time between two outputs is the sum of the linked floats; a random one is drawn once here.
+void Kismet::delay_switch_activated(Object* op) {
+    float delay = 0.f;
+    for (Object* v : named_variables(op, "Delay")) {
+        if (!kprop(v, KFloatValue))
+            if (Object* named = resolve_named(v)) v = named;
+        if (Property* field = kprop(v, KFloatValue)) delay += read_float_variable(world_, v, field, lk_.profile());
+    }
+    int_put(kprop(op, KCurrentIdx), op->props, 0);
+    float_put(kprop(op, KSwitchDelay), op->props, delay);
+    float_put(kprop(op, KNextLinkTime), op->props, delay);
+}
+
+// 0x00e1ecd0. One output each time the clock runs out, the first one too. An output that is switched off keeps its
+// turn, so the action stays there.
+bool Kismet::delay_switch_update(Object* op, float dt, bool* produced_output) {
+    Property* links = kprop(op, KOutputLinks);
+    if (!links || !kprop(op, KCurrentIdx) || !kprop(op, KSwitchDelay) || !kprop(op, KNextLinkTime)) return true;
+    const int32_t count = reinterpret_cast<const ScriptArray*>(op->props + links->offset)->num;
+    int32_t index = kint(op, KCurrentIdx);
+    float left = kfloat(op, KNextLinkTime);
+    if (left <= 0.f) {
+        if (index < count && fire_output(op, index)) {
+            *produced_output = true;
+            ++index;
+            for (Object* v : named_variables(op, "Active Link")) set_var_int(v, index);
+            int_put(kprop(op, KCurrentIdx), op->props, index);
+        }
+        left = kfloat(op, KSwitchDelay);
+    } else {
+        left -= dt;
+    }
+    float_put(kprop(op, KNextLinkTime), op->props, left);
+    return index >= count;
+}
+
 void Kismet::populate_variables(Object* op) {
     if (!op || !op->props) return;
     Property* p = kprop(op, KVariableLinks);
@@ -6326,23 +6403,10 @@ void Kismet::populate_variables(Object* op) {
                 bool b = var_bool(v, &ok);
                 if (ok) ints.push_back(b ? 1 : 0);
             } else if (dst->pk == PropKind::Float) {
-                if (!kprop(v, KFloatValue) && op->cls->path() == "Engine.SeqCond_IncrementFloat")
+                if (!kprop(v, KFloatValue) && adds_floats(op))
                     if (auto* named = resolve_named(v)) v = named;
                 if (Property* fv = kprop(v, KFloatValue)) {
-                    float f = 0;
-                    if (lk_.profile() == GameProfile::MirrorsEdge &&
-                        v->cls->path() == "Engine.SeqVar_RandomFloat") {
-                        // v536 0xe0cec0 samples and stores FloatValue on
-                        // each read. Its cooked zero is only the initial value.
-                        const float low = world_.get_float(v, "Min");
-                        const float high = world_.get_float(v, "Max");
-                        const float unit = float(core_natives_crt_rand()) * (1.f / 32767.f);
-                        f = low + (high - low) * unit;
-                        float_put(fv, v->props, f);
-                    } else {
-                        std::memcpy(&f, v->props + fv->offset, 4);
-                    }
-                    floats.push_back(f);
+                    floats.push_back(read_float_variable(world_, v, fv, lk_.profile()));
                 } else {
                     bool ok = false;
                     bool b = var_bool(v, &ok);
@@ -6396,7 +6460,7 @@ void Kismet::write_link_property(Object* op, Property* dst, const std::vector<Ob
         else std::memcpy(a, &ints.front(), 4);
     } else if (dst->pk == PropKind::Float && !floats.empty()) {
         float value = floats.front();
-        if (op->cls->path() == "Engine.SeqCond_IncrementFloat")
+        if (adds_floats(op))
             for (size_t i = 1; i < floats.size(); ++i) value += floats[i];
         std::memcpy(a, &value, 4);
     } else if (dst->pk == PropKind::Name && !strings.empty()) {
