@@ -138,6 +138,7 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
         camera.znear = session.near_clip();
     }
     camera_set_view(camera, view.location, view.rotation, view.fov, 960.f / 544.f);
+    camera.zoom = view.zoom();
     renderer.select_me_post(camera);
     return true;
 }

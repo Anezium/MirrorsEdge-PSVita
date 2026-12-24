@@ -19,7 +19,7 @@ The choices of Mirror's Edge sit in the code of the menu, the start, the charact
 | Render resolution: `render_scale` | `me_save.h:39` | 1.0 (960 × 544) | At 1.0, GPU fragment work 23.4 ms in the Office (1). Other scales: not measured | No |
 | Scenery detail: `lod_bias` | `me_main.cpp:585`, tutorial `:772` | 1.45, tutorial 1.0 | Not measured | No |
 | Small far scenery: `cull_pixels`, `cull_min_distance` | `me_main.cpp:586`, `:587` | under 14 pixels, beyond 2,500 units; not in the tutorial | Not measured | No |
-| Draw distance set in the maps | Not built: the cook only lists it (`amr_meshes.cpp:3139`) | none | Not measured | No |
+| Draw distance set in the maps | Written, not run ([entry](rule-scenery-has-a-draw-distance.md)). Same rule as the PC | `draw_distance_off.flag` | Computed gain up to .6 ms | Yes, streamed levels |
 | Distance of characters: `character_distance` | `me_sp01_vita.h:25` | 12,000 units | Three near guards: 2.0 ms of a 20.7 ms frame (2) | No |
 | Poses drawn per frame: `character_poses` | `me_sp01_vita.h:152` | 3 | Three guards held still: 0.5 ms less (2) | No: hits read the pose of the game |
 | Skinned levels: `skeletal_mesh_lod_bias` | `me_mesh_level.cpp`, no bias | rule of the PC | Not measured; 1.3 MiB of heap on the host (3) | No |

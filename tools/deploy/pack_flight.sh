@@ -14,4 +14,5 @@ rm -rf -- "$chunks"
     8+Escape_Off-R1_Slc+Escape_Off-R1_Slc_Lgts+Escape_Off+Escape_Off_Art+Escape_Off_Lgts+Escape_Off_Spt+Escape_Intro-Off_Spt \
     4+6 0+2 2+3 3+4 4+5 5+6 6+7+Escape_Off-R1_Spt 7+8+Escape_Off-R1_Spt 1+6 --cap 83886080
 "$host/me_stream_pack" --check "$scratch/levels.vlp" --stage SP01b "$stage" --cap 83886080
+cp "$chunks/levels.reach" "$stage/levels.reach"
 mv "$scratch/levels.vlp" "$stage/levels.vlp"

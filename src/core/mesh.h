@@ -87,6 +87,7 @@ struct RenderMesh {
     std::array<std::vector<std::array<float, 2>>, 2> more_uvs;
     std::vector<uint32_t> vertex_colors;
     int32_t lightmap_channel = 0;
+    Vec3 bounds_origin{};  // of the bounds in the PC file
 
     std::array<float, 2> uv(size_t vertex, int channel) const {
         const auto& v = vertices.at(vertex);

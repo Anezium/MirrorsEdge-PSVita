@@ -31,7 +31,7 @@ float angular_epsilon(const Camera& cam, const SceneLodOptions& opt) {
 }
 
 bool same_camera(const Camera& a, const Camera& b, const SceneLodOptions& opt) {
-    if (a.fov_y != b.fov_y || a.znear != b.znear || a.zfar != b.zfar) return false;
+    if (a.fov_y != b.fov_y || a.zoom != b.zoom || a.znear != b.znear || a.zfar != b.zfar) return false;
     const float angle = angular_epsilon(a, opt);
     if (opt.camera_pos_epsilon <= 0.f && angle <= 0.f) {
         return a.x == b.x && a.y == b.y && a.z == b.z &&
@@ -401,7 +401,9 @@ void SceneLodStream::visit(uint32_t index, const View& view, unsigned planes) {
             int8_t level = -1;
             if (!view.outside(leaf.bounds, remaining)) {
                 level = view.choose_leaf(leaf, prev);
-                if (node.tower_mask & (1u << (j - node.begin))) {
+                if (!gone_.empty() && gone_[lods_.clusters[leaf.cluster].draw]) {
+                    level = -1;
+                } else if (node.tower_mask & (1u << (j - node.begin))) {
                     const auto& c = lods_.clusters[leaf.cluster];
                     if (level < 0 && towers_[tower_by_draw_[c.draw]].protect) level = 2;
                     while (level > 0 && !c.count[level]) --level;
@@ -413,6 +415,16 @@ void SceneLodStream::visit(uint32_t index, const View& view, unsigned planes) {
             }
         }
     }
+}
+
+bool SceneLodStream::set_reaches(const DrawReaches::Level& level) {
+    if (!DrawReaches::sorted(level.rows, level.draws)) return false;
+    for (size_t i = 0; i < lods_.clusters.size(); ++i)
+        if (lods_.clusters[i].draw >= level.draws) return false;
+    reaches_ = level.rows;
+    gone_.assign(reaches_.empty() ? 0 : level.draws, 0);
+    has_view_ = false;
+    return true;
 }
 
 void SceneLodStream::select(const Camera& cam, float width, float aspect, float bias,
@@ -448,6 +460,13 @@ void SceneLodStream::select(const Camera& cam, float width, float aspect, float 
         for (auto& tower : towers_) {
             const float limit2 = 4.f * view.cull_px2 * (tower.protect ? 1.f : 1.44f);
             tower.protect = tower.height2 * view.focal2 >= view.distance2(tower.bounds) * limit2;
+        }
+        for (size_t i = 0; i < reaches_.size();) {
+            const uint32_t draw = reaches_[i].draw;
+            bool gone = true;
+            for (; i < reaches_.size() && reaches_[i].draw == draw; ++i)
+                gone = gone && reaches_[i].gone(view.position, cam.zoom);
+            gone_[draw] = gone;
         }
         if (!nodes_.empty()) visit(0, view, View::all_planes);
         camera_ = cam;

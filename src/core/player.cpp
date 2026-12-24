@@ -938,6 +938,7 @@ static bool read_pov(Object* camera, const char* holder, PlayerCameraPOV* out) {
     if (!out) return false;
     *out = {};
     if (!camera) return false;
+    out->usual_fov = get_float_on(camera, "DefaultFOV");
     Property* cc = prop_on(camera, holder);
     if (!cc || !cc->ref || !camera->props) return false;
     Property* pp = static_cast<Struct*>(cc->ref)->find_prop(names().make("POV"));

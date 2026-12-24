@@ -658,7 +658,10 @@ bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* er
     if (mesh && mesh->package && mesh->package->summary().is_me()) {
         Reader r, nodes, triangles;
         if (!me_tail(*mesh, false, owned, r, error, &out->lightmap_channel)) return false;
-        r.skip(32);  // bounds and BodySetup
+        out->bounds_origin.x = r.f32();
+        out->bounds_origin.y = r.f32();
+        out->bounds_origin.z = r.f32();
+        r.skip(20);  // the rest of the bounds and BodySetup
         uint32_t count;
         if (!me_bulk(r, 32, count, nodes) || !me_bulk(r, 8, count, triangles) || r.u32() != 16) {
             if (error) *error = "invalid PC kDOP or mesh revision";

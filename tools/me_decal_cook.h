@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -114,6 +115,7 @@ struct LevelDecals {
     std::map<Object*, std::vector<Decal>> on;  // by the surface that they lie on
     std::list<RenderMesh> meshes;
     std::ofstream list;
+    std::function<void(const std::vector<Object*>&)> drawn;  // after a draw, with the surfaces that it lies on
     bool drawing = false;  // the material is for a decal
     std::map<Object*, int> limits;
     std::set<int> brightening;  // materials
@@ -250,6 +252,11 @@ struct LevelDecals {
             const uint16_t white[4] = {one, one, one, one};
             for (size_t i = first_vertex; i < scene.vertices.size(); ++i)
                 std::memcpy(reinterpret_cast<uint8_t*>(&scene.vertices[i]) + 16, white, sizeof white);
+        }
+        if (drawn) {
+            std::vector<Object*> surfaces;
+            for (const auto* part : parts) surfaces.push_back(part->piece.receiver);
+            drawn(surfaces);
         }
         ++draws;
         triangles += count / 3;

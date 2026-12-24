@@ -22,6 +22,7 @@ struct Camera {
     float znear = 16.0f;         // UE units
     float zfar = 20000.0f;
     float roll = 0;              // radians, appended for existing aggregate initializers
+    float zoom = 1;              // field of view over the usual one: under 1, far scenery shows (draw_reach.h)
 };
 
 struct CameraAxes {

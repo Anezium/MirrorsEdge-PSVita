@@ -3,6 +3,7 @@
 #include "vita/me_sp01_vita.h"
 #include "vita/scene_lod_stream.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -825,6 +826,85 @@ TEST(lod_stream_cull_pixels_protects_near_and_culls_micro_clusters) {
     stream.select(far_cam, 960, 960.f / 544.f, 0);
     stream.upload(SIZE_MAX);
     CHECK(stream.draws().size() < near_draws);
+}
+
+TEST(lod_stream_leaves_out_what_is_beyond_its_draw_distance) {
+    Fixture f;
+    constexpr float aspect = 960.f/544.f;
+    SceneLodOptions opt;
+    opt.index16 = true;
+    std::vector<uint16_t> gpu(f.capacity+2, 555), plain_gpu = gpu;
+    SceneLodStream stream, plain;
+    CHECK(stream.reset(f.lods, f.source, &f.centers, opt, gpu.data()+1, f.capacity*2));
+    CHECK(plain.reset(f.lods, f.source, &f.centers, opt, plain_gpu.data()+1, f.capacity*2));
+    DrawReaches::Level level;
+    level.draws = uint32_t(f.source.size());
+    // Draw 1: one object. Draw 3: two objects, which go one after the other.
+    level.rows = {{1, {100, 0, 0}, 200.f}, {3, {100, 0, 0}, 200.f}, {3, {100, 0, 0}, 400.f}};
+    CHECK(stream.set_reaches(level));
+    auto shows = [&](float x, float zoom, bool one, bool three) {
+        Camera cam;
+        cam.x = x;
+        cam.zoom = zoom;
+        stream.select(cam, 960, aspect, 0);
+        stream.upload(SIZE_MAX);
+        plain.select(cam, 960, aspect, 0);
+        plain.upload(SIZE_MAX);
+        bool drawn[9]{};
+        for (const auto& d : stream.draws()) drawn[d.material_index] = true;
+        CHECK_EQ(drawn[1], one);
+        CHECK_EQ(drawn[3], three);
+        // Nothing else changes.
+        for (size_t i = 0; i < f.lods.clusters.size(); ++i) {
+            const auto draw = f.lods.clusters[i].draw;
+            const bool gone = (draw == 1 && !one) || (draw == 3 && !three);
+            CHECK_EQ(int(stream.selection()[i]), gone ? -1 : int(plain.selection()[i]));
+        }
+    };
+    shows(0, 1, true, true);
+    shows(-100, 1, true, true);     // at the distance: still drawn
+    shows(-101, 1, false, true);
+    shows(-301, 1, false, false);
+    shows(-301, .5f, false, true);  // the player looks closer: 401 units count as 200.5
+    shows(-299, .5f, true, true);   // 399 as 199.5
+    shows(-299, 1, false, true);    // the zoom alone makes a new choice
+    shows(0, 1, true, true);
+
+    CHECK(stream.set_reaches({level.draws, {}}));
+    shows(-301, 1, true, true);
+    CHECK(!stream.set_reaches({3, {}}));                                 // fewer draws than the clusters
+    CHECK(!stream.set_reaches({level.draws, {{9, {0, 0, 0}, 1.f}}}));     // no such draw
+    CHECK(!stream.set_reaches({level.draws, {{1, {0, 0, 0}, 0.f}}}));     // no distance
+    CHECK(!stream.set_reaches({level.draws, {{3, {0, 0, 0}, 1.f}, {1, {0, 0, 0}, 1.f}}}));
+
+    // A new scene starts without distances.
+    CHECK(stream.set_reaches(level));
+    CHECK(stream.reset(f.lods, f.source, &f.centers, opt, gpu.data()+1, f.capacity*2));
+    shows(-301, 1, true, true);
+}
+
+TEST(draw_reaches_file_round_trip) {
+    const std::string path = "draw-reach-test.reach";
+    DrawReaches a, b;
+    a.sources.resize(2);
+    a.sources[1][0] = 7;
+    a.levels["One"] = {4, {{0, {1, 2, 3}, 5000.f}, {3, {-1, 0, .5f}, 20000.f}}};
+    a.levels["Two"] = {1, {}};
+    CHECK(a.write(path));
+    CHECK(b.read(path));
+    CHECK(b.sources == a.sources);
+    CHECK_EQ(b.levels.size(), 2u);
+    CHECK_EQ(b.levels["One"].draws, 4u);
+    CHECK_EQ(b.levels["One"].rows.size(), 2u);
+    CHECK_EQ(b.levels["One"].rows[1].draw, 3u);
+    CHECK_EQ(b.levels["One"].rows[1].centre[2], .5f);
+    CHECK_EQ(b.levels["One"].rows[1].distance, 20000.f);
+    std::FILE* file = std::fopen(path.c_str(), "ab");
+    std::fputc(0, file);
+    std::fclose(file);
+    CHECK(!b.read(path));  // a byte too many
+    std::remove(path.c_str());
+    CHECK(!b.read(path));
 }
 
 TEST(lod_stream_roll_alone_invalidates_visibility) {
