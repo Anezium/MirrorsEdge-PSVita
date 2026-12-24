@@ -6901,7 +6901,7 @@ void n_SetRBCollidesWithChannel(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     log_once(vm, "Engine.PrimitiveComponent.SetRBCollidesWithChannel",
              "no physics body exists; the RBCollideWithChannels bit is written and no body is updated");
 }
-void n_AddImpulse(Vm& vm, Frame& f, Object*, uint8_t* r) {
+void n_AddImpulse(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 impulse{};
     vm.get_struct(f, &impulse, sizeof impulse);
     Vec3 pos{};
@@ -6913,10 +6913,10 @@ void n_AddImpulse(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (!vm.last_parm_given()) vel_change = false;
     vm.finish(f);
     (void)r;
-    (void)impulse;
-    (void)pos;
-    (void)bone;
-    (void)vel_change;
+    if (vm.me_state && vm.world && vm.world->find_animtree_runtime(self)) {
+        animtree_runtime(*vm.world, self)->push_body(bone, pos, impulse, vel_change);
+        return;
+    }
     log_once(vm, "Engine.PrimitiveComponent.AddImpulse",
              "no rigid body exists (the engine's GetNxActor is null); the impulse is dropped");
 }

@@ -32,6 +32,7 @@
 #include "vm.h"
 
 namespace amr {
+class MeRagdoll;
 struct ScriptArray;
 
 class Linker;
@@ -287,6 +288,12 @@ public:
     Object* owner() const;
     const SkelMesh* mesh() const;
     void tick(float dt);
+    // The bodies of a dead policeman that his scripts hold in place. All of them, until a script lets some go.
+    void hold_bodies(bool hold);
+    void hold_bodies(bool hold, const std::vector<Name>& bones, bool others_opposite);
+    // Pushes one body, as the PC only when no script holds it. It moves with the next tick of the tree.
+    void push_body(Name bone, const Vec3& point, const Vec3& impulse, bool velocity_change);
+    const MeRagdoll* ragdoll() const;
     void reset_trace_clock();
     void clear_trace_weights();
 

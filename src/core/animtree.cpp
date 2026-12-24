@@ -1155,6 +1155,10 @@ struct AnimTreeRuntime::Impl {
     bool td_bot = false;
     bool new_poses = true;  // see old_poses
     std::unique_ptr<MeRagdoll> ragdoll;
+    struct Push { Name bone; Vec3 point, impulse; bool velocity_change; };
+    std::vector<Push> pushes;           // of this tick
+    bool bodies_held = true;            // the bodies that are not in the list
+    std::vector<Name> bodies_apart;     // the list: the opposite
     bool td_pawn_slots() const { return td_player || td_training || td_bot; }
     bool pose_pending = false;
     // The waiting pose and the local transforms it has given so far.
@@ -6300,7 +6304,44 @@ void me_tick_controls(AnimTreeRuntime::Impl* im, float dt) {
         tick_control(control.object, fields.strength, fields.target, fields.left);
     }
 }
+
+void push_bodies(AnimTreeRuntime::Impl* im, const SkelMesh& mesh) {
+    for (const auto& push : im->pushes)
+        im->ragdoll->add_impulse(mesh, push.bone.none() ? std::string() : names().str(push.bone), push.point,
+                                 push.impulse, push.velocity_change);
+}
 }  // namespace
+
+const MeRagdoll* AnimTreeRuntime::ragdoll() const { return impl_->ragdoll.get(); }
+
+// UPhysicsAssetInstance::SetAllBodiesFixed (PC 00BD7590)
+void AnimTreeRuntime::hold_bodies(bool hold) {
+    impl_->bodies_held = hold;
+    impl_->bodies_apart.clear();
+}
+
+// UPhysicsAssetInstance::SetNamedBodiesFixed (PC 00BD8780)
+void AnimTreeRuntime::hold_bodies(bool hold, const std::vector<Name>& bones, bool others_opposite) {
+    if (others_opposite) {
+        impl_->bodies_held = !hold;
+        impl_->bodies_apart = bones;
+        return;
+    }
+    auto& apart = impl_->bodies_apart;
+    for (const Name bone : bones) {
+        const auto at = std::find(apart.begin(), apart.end(), bone);
+        if (hold == impl_->bodies_held) { if (at != apart.end()) apart.erase(at); }
+        else if (at == apart.end()) apart.push_back(bone);
+    }
+}
+
+// The PC pushes a body at once and forgets a push on one that a script holds (its kinematic flag, 00D45A1B). Ours start
+// with the tick that follows the script which let them go: a push waits for that tick, and never for a later one.
+void AnimTreeRuntime::push_body(Name bone, const Vec3& point, const Vec3& impulse, bool velocity_change) {
+    const auto& apart = impl_->bodies_apart;
+    const bool held = impl_->bodies_held != (std::find(apart.begin(), apart.end(), bone) != apart.end());
+    if (!held) impl_->pushes.push_back({bone, point, impulse, velocity_change});
+}
 
 void AnimTreeRuntime::tick(float dt) {
     if (!init_runtime(impl_)) return;
@@ -6336,7 +6377,9 @@ void AnimTreeRuntime::tick(float dt) {
             // per death, even if an asset is missing or incomplete.
             impl_->ragdoll = std::make_unique<MeRagdoll>();
             impl_->ragdoll->start(*impl_->world, mesh, skeleton, impl_->local_pose);
+            push_bodies(impl_, skeleton);
         } else {
+            push_bodies(impl_, skeleton);
             impl_->ragdoll->advance(*impl_->world, mesh, skeleton, dt, impl_->local_pose);
         }
         impl_->particle_bones_current = impl_->skinned_valid = false;
@@ -6360,6 +6403,7 @@ void AnimTreeRuntime::tick(float dt) {
             build_pose_now(impl_);
         }
     }
+    impl_->pushes.clear();
     process_root_motion(impl_, dt);
     if (impl_->td_bot) turn_with_clip(impl_, dt);
     if (impl_->td_training && impl_->world->is_live(impl_->owner)) {

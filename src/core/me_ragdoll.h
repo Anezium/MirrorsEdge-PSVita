@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "skelmesh.h"
@@ -16,8 +17,13 @@ public:
                const std::vector<BoneXform>& local);
     void advance(World& world, Object* component, const SkelMesh& mesh, float dt,
                  std::vector<BoneXform>& local);
+    // A push of a script on the body of one bone. The point is a place in the world, zero is the middle of the body.
+    void add_impulse(const SkelMesh& mesh, const std::string& bone, Vec3 point, Vec3 impulse, bool velocity_change);
     size_t body_count() const { return bodies_.size(); }
     size_t joint_count() const { return joints_.size(); }
+    Vec3 body_velocity(size_t body) const { return bodies_[body].velocity; }
+    Vec3 body_spin(size_t body) const { return bodies_[body].angular; }
+    float body_mass(size_t body) const;
     bool asleep() const { return asleep_; }
 
 private:
