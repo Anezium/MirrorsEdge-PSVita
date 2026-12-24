@@ -19,6 +19,7 @@ A reading misses what looks like a mistake in the PC code, and those are the pla
 | Function | PC | Ours before | In the game |
 |---|---|---|---|
 | `GetCustomAnimation` for a clip of the lower body | no answer, 012b1760 | the clip | no script asks for that kind |
+| `PlayCustomAnim`, root motion of a weapon clip on the third person node | asks whether the pawn shows her first person mesh, 012b1a40 | asked after the third person mesh | a policeman's weapon clip never moves his body, whatever the script asks |
 
 ## Proof
 `python bench.py NAME` in [tools/pc_function_bench](../../tools/pc_function_bench/README.md), the cases of

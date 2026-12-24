@@ -357,7 +357,8 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         w.set_bool(node, "bIsPlayingCustomAnim", true);
     };
     play(slots[type].first, "Mesh1p");
-    play(slots[type].third, "Mesh3p");
+    // For the clip of a weapon 0x012b1a40 asks after her first person mesh both times.
+    play(slots[type].third, type == 7 ? "Mesh1p" : "Mesh3p");
 }
 
 float relative_extent(float base, float x, float y);
