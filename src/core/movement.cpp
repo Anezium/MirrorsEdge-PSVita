@@ -2839,6 +2839,24 @@ struct TdPhysics {
         return dot_zyx(desired,along)<=0 ? Vec3{} : along;
     }
 
+    // AActor::MoveSmooth (PC 0x00efa280).
+    void move_smooth(Vec3 delta) {
+        auto h = move(delta);
+        if (h.time >= 1 || !w.is_live(pawn)) return;
+        const auto way = me_safe_normal(delta);
+        const Vec3 n = h.normal;
+        if (std::fabs(n.z) < .2f && -way.z < .5f && -way.z > -.2f) {
+            step_up(way, vmul(delta, 1-h.time), h);
+            return;
+        }
+        const auto slide = vmul(vsub(delta, vmul(n, (n.y*delta.y + n.x*delta.x) + n.z*delta.z)), 1-h.time);
+        if (dot_zyx(slide, delta) < 0) return;
+        h = move(slide);
+        if (h.time >= 1 || !w.is_live(pawn)) return;
+        hit_wall(h);
+        if (w.is_live(pawn)) move(two_walls(slide, way, n, h));
+    }
+
     void fall_wall(const SweepHit& hit) {
         // 00EFE520, falling path. The two actual +3BC implementations
         // (01CEC270 and 01CF1BB8) both return false at 00B97720.
@@ -3510,6 +3528,10 @@ bool me_move_pawn(World& w, Object* pawn, Vec3 delta, bool ignore_bases) {
     td.move(delta, ignore_bases ? 1u : 0u);
     const auto end = td.loc();
     return end.x != start.x || end.y != start.y || end.z != start.z;
+}
+
+void me_move_pawn_smooth(World& w, Object* pawn, Vec3 delta) {
+    TdPhysics{w, pawn, pawn_shape(w, pawn), g_pawn_info[pawn]}.move_smooth(delta);
 }
 
 void me_advance_coil(World& w, Object* pawn, Object* move, float dt) {

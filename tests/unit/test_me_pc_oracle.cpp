@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "../../tools/pc_oracle/tape_replay.h"
 #include "core/me_runtime.h"
@@ -31,6 +32,13 @@ constexpr float kPushSpeed = 7.f;
 // The turn on a bar adds the rotation of its clip tick by tick. At the end of the clip ours is 33 of 65536 away, 0.18
 // degrees, and exact again when the clip has left.
 constexpr int kYaw = 40;
+
+// Ticks where the place itself makes a gap larger. "to" is included.
+struct WiderGap {
+    std::string label;
+    int from, to;
+    float distance, speed;
+};
 
 struct PcTick {
     Vec3 loc, vel;
@@ -64,7 +72,8 @@ float gap(const Vec3& a, const Vec3& b) {
     return std::max({std::fabs(a.x - b.x), std::fabs(a.y - b.y), std::fabs(a.z - b.z)});
 }
 
-void compare_with_pc(const std::string& tape, const std::set<std::string>& pushing = {}) {
+void compare_with_pc(const std::string& tape, const std::set<std::string>& pushing = {},
+                     const std::vector<WiderGap>& wider = {}) {
     const char *data = std::getenv("ME_SP00_DATA"), *alc = std::getenv("ME_SP00_ALC");
     if (!data || !alc) {
         std::printf("SKIP: needs ME_SP00_DATA and ME_SP00_ALC\n");
@@ -95,10 +104,10 @@ void compare_with_pc(const std::string& tape, const std::set<std::string>& pushi
         const int state = session.world.get_byte(replay.game.pawn, "MovementState");
         const int yaw = session.world.get_rot(replay.game.pawn, "Rotation").yaw;
         const int turned = found != pc.end() && found->second.has_yaw ? std::abs(int(int16_t(yaw - found->second.yaw))) : 0;
-        const float allowed = pushing.count(label) ? kPushSpeed : kSpeed;
-        const bool same = found != pc.end() && gap(loc, found->second.loc) <= kDistance && gap(vel, found->second.vel) <= allowed &&
-            physics == found->second.physics && state == found->second.move_state &&
-            turned <= kYaw;
+        float allowed = pushing.count(label) ? kPushSpeed : kSpeed, reach = kDistance;
+        for (const auto& w : wider) if (w.label == label && index >= w.from && index <= w.to) { reach = w.distance; allowed = w.speed; }
+        const bool same = found != pc.end() && gap(loc, found->second.loc) <= reach && gap(vel, found->second.vel) <= allowed &&
+            physics == found->second.physics && state == found->second.move_state && turned <= kYaw;
         CHECK(same);
         ++compared;
         if (same) {
@@ -128,5 +137,13 @@ TEST(me_pc_oracle_sp00_rest_starts) { compare_with_pc("sp00_rest_starts"); }
 TEST(me_pc_oracle_sp00_stairs) { compare_with_pc("sp00_stairs"); }
 TEST(me_pc_oracle_sp00_natural) { compare_with_pc("sp00_natural"); }
 TEST(me_pc_oracle_sp00_buttons) { compare_with_pc("sp00_buttons"); }
+// At 30 Hz the PC loses the speed of this vault: 463 forward becomes .09. Without the step of the console, so do we.
+TEST(me_pc_oracle_sp00_rail_flat) {
+    // Three places where a small gap grows. On tick 20 she rests on the end of the planks, a face that drops 10.9 units
+    // per unit of way, so .07 become .79 in height and the vault starts from there. On tick 13 the jump reaches a fixed
+    // height from a start .017 higher, half a unit per second. On tick 31 she lands on the edge of a box.
+    compare_with_pc("sp00_rail_flat", {}, {{"flat_vault", 20, 29, .8f, 4.5f}, {"jump_vault", 13, 13, kDistance, .52f},
+                                           {"jump_vault", 31, 33, 1.1f, 33.f}});
+}
 TEST(me_pc_oracle_sp00_box_natural) { compare_with_pc("sp00_box_natural", {"step42_rest", "low25_rest"}); }
 TEST(me_pc_oracle_sp00_bar_turn) { compare_with_pc("sp00_bar_turn"); }

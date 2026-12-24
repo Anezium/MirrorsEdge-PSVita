@@ -675,6 +675,231 @@ TEST(matinee_me_carries_walking_pawns_with_a_rotating_and_descending_base) {
     CHECK(near(w.get_vec(hard, "RelativeLocation").y, 0.f));  // 00C12C08 does not refresh it
 }
 
+namespace {
+// Boxes that go where their actors are.
+class BoxWorld final : public CollisionWorld {
+public:
+    struct Box { Object* actor; Object* component; Vec3 half; };
+    explicit BoxWorld(World& world) : w(world), before(collision_world()) { set_collision_world(this); }
+    ~BoxWorld() override { set_collision_world(before); }
+    World& w;
+    std::vector<Box> boxes;
+
+    bool line_trace(const Vec3& a, const Vec3& b, const Vec3& extent, SweepHit* hit, const Object* only, float, bool,
+                    SweepContact, const LineTraceQuery* query) override {
+        *hit = SweepHit{};
+        hit->time = 1;
+        for (const auto& box : boxes) {
+            if (only ? only != box.component : query && !query->accepts(box.actor, box.component, CollisionSource::StaticMesh)) continue;
+            const Vec3 at = w.get_vec(box.actor, "Location");
+            const float s[3]{a.x - at.x, a.y - at.y, a.z - at.z}, d[3]{b.x - a.x, b.y - a.y, b.z - a.z};
+            const float half[3]{box.half.x + extent.x, box.half.y + extent.y, box.half.z + extent.z};
+            float in = -1e30f, out = 1;
+            int axis = 0;
+            for (int i = 0; i < 3; ++i) {
+                if (d[i] == 0) {
+                    if (std::fabs(s[i]) >= half[i]) in = 2;
+                    continue;
+                }
+                const float side = d[i] > 0 ? 1.f : -1.f;
+                const float t0 = (-side * half[i] - s[i]) / d[i], t1 = (side * half[i] - s[i]) / d[i];
+                if (t0 > in) in = t0, axis = i;
+                out = std::min(out, t1);
+            }
+            if (in < 0 || in >= out || in >= hit->time) continue;
+            float n[3]{};
+            n[axis] = d[axis] > 0 ? -1.f : 1.f;
+            hit->hit = true;
+            hit->time = in;
+            hit->normal = {n[0], n[1], n[2]};
+            hit->location = {a.x + d[0] * in, a.y + d[1] * in, a.z + d[2] * in};
+            hit->actor = box.actor;
+            hit->component = box.component;
+            hit->source = CollisionSource::StaticMesh;
+        }
+        return hit->hit;
+    }
+    bool sweep_cylinder(const Vec3& a, const Vec3& b, float radius, float height, SweepHit* hit, const Vec3*,
+                        const LineTraceQuery* query) override {
+        return line_trace(a, b, {radius, radius, height}, hit, nullptr, -2.f, false, SweepContact::Any, query);
+    }
+    const CollisionStats& stats() const override { return none; }
+    bool component_box(const Object* component, Vec3* low, Vec3* high) const override {
+        for (const auto& box : boxes) {
+            if (box.component != component) continue;
+            const Vec3 at = w.get_vec(box.actor, "Location");
+            *low = {at.x - box.half.x, at.y - box.half.y, at.z - box.half.z};
+            *high = {at.x + box.half.x, at.y + box.half.y, at.z + box.half.z};
+            return true;
+        }
+        return false;
+    }
+    bool overlaps_component(const Object* component, const Vec3& at, const Vec3& half) const override {
+        Vec3 low, high;
+        return component_box(component, &low, &high) && at.x + half.x > low.x && at.x - half.x < high.x &&
+               at.y + half.y > low.y && at.y - half.y < high.y && at.z + half.z > low.z && at.z - half.z < high.z;
+    }
+
+private:
+    CollisionWorld* before;
+    CollisionStats none;
+};
+
+// A mover of 40 x 200 x 200 units, a wall and a pawn 40 wide and 180 high.
+struct PushRoom {
+    Fixture f;
+    RetailMovement retail;
+    std::unique_ptr<BoxWorld> geometry;
+    MeNativeState session;
+    Object *mover = nullptr, *wall = nullptr, *pawn = nullptr;
+    Rig ride;
+
+    ~PushRoom() { if (f.vm) f.vm->me_state = nullptr; }
+    Object* solid(Builder& b, const char* name, Vec3 at, Vec3 half) {
+        auto& w = *f.world;
+        auto* actor = b.make("Engine.InterpActor", nullptr, name);
+        auto* part = b.make("Engine.StaticMeshComponent", actor, "Part");
+        if (!actor || !part) return nullptr;
+        for (const char* flag : {"bCollideActors", "bBlockActors"}) w.set_bool(actor, flag, true);
+        for (const char* flag : {"CollideActors", "BlockActors", "BlockZeroExtent", "BlockNonZeroExtent"}) w.set_bool(part, flag, true);
+        w.set_object(actor, "CollisionComponent", part);
+        w.set_byte(actor, "Physics", 0);
+        w.set_vec(actor, "Location", at);
+        geometry->boxes.push_back({actor, part, half});
+        return actor;
+    }
+    bool open(Vec3 mover_at, Vec3 mover_half, Vec3 wall_at, Vec3 wall_half, Vec3 pawn_at) {
+        const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+        if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return false; }
+        std::string err;
+        for (auto name : {"Core", "Engine"}) {
+            auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+            if (!package) throw std::runtime_error(err);
+            f.lk.add_package(std::move(package));
+        }
+        if (!f.load({})) { CHECK(false); return false; }
+        register_engine_actor_natives(*f.vm, *f.world);
+        register_kismet_natives(*f.vm, *f.world);
+        f.vm->me_state = &session;
+        auto& w = *f.world;
+        geometry = std::make_unique<BoxWorld>(w);
+        auto b = f.builder();
+        mover = solid(b, "Door", mover_at, mover_half);
+        wall = solid(b, "Wall", wall_at, wall_half);
+        pawn = b.make("Engine.Pawn", nullptr, "Walker");
+        auto* body = b.make("Engine.CylinderComponent", pawn, "Body");
+        CHECK(mover && wall && pawn && body);
+        if (!mover || !wall || !pawn || !body) return false;
+        for (const char* flag : {"CollideActors", "BlockActors", "BlockZeroExtent", "BlockNonZeroExtent"}) w.set_bool(body, flag, true);
+        w.set_float(body, "CollisionRadius", 20.f);
+        w.set_float(body, "CollisionHeight", 90.f);
+        w.set_object(pawn, "CollisionComponent", body);
+        w.set_object(pawn, "CylinderComponent", body);
+        for (const char* flag : {"bCollideActors", "bBlockActors", "bCollideWorld", "bPushedByEncroachers"}) w.set_bool(pawn, flag, true);
+        w.set_vec(pawn, "Location", pawn_at);
+        w.adopt_streamed_level(nullptr, {mover, wall, pawn});
+        ride = make_rig(f, "Actor");
+        bind_actor(f, ride, mover);
+        return true;
+    }
+    void play(Vec3 to) {
+        std::string err;
+        const Vec3 from = at(mover);
+        Builder::vector_curve(ride.track, "PosTrack", {{0.f, {from.x, from.y, from.z}}, {1.f, {to.x, to.y, to.z}}});
+        CHECK(f.world->kismet()->adopt_sequence(ride.seq, &err));
+        CHECK(f.world->kismet()->activate_input(ride.interp, 0));
+    }
+    void tick(int count, float dt = 1.f / 32) {
+        while (count--) f.world->kismet()->tick(dt);
+    }
+    Vec3 at(Object* actor) { return f.world->get_vec(actor, "Location"); }
+};
+}  // namespace
+
+// 0x00c12f50: the mover takes its place first, then moves the pawn out of it, up to the contact.
+TEST(matinee_me_a_mover_pushes_the_pawn_that_stands_in_its_way) {
+    PushRoom r;
+    if (!r.open({0, 0, 0}, {20, 100, 100}, {1000, 0, 0}, {10, 100, 100}, {63, 0, 0})) return;
+    auto& w = *r.f.world;
+    r.play({320, 0, 0});
+    r.tick(1);
+    CHECK(near(r.at(r.mover).x, 10.f));
+    CHECK(near(r.at(r.pawn).x, 63.f));  // not reached yet
+    CHECK(near(w.get_vec(r.mover, "Velocity").x, 320.f));
+    r.tick(9);
+    CHECK(near(r.at(r.mover).x, 100.f));
+    const float gap = r.at(r.pawn).x - (100.f + 40.f);
+    CHECK(gap >= 0.f && gap < 1.5f);
+    CHECK(near(r.at(r.pawn).y, 0.f) && near(r.at(r.pawn).z, 0.f));
+    CHECK(w.get_bool(r.mover, "bBlockActors"));
+    CHECK(w.get_bool(r.pawn, "bForceFloorCheck"));
+    CHECK(r.f.world->kismet()->activate_input(r.ride.interp, 3));  // Pause
+    r.tick(2);
+    CHECK(near(r.at(r.mover).x, 100.f));
+    CHECK(near(w.get_vec(r.mover, "Velocity").x, 0.f));
+    CHECK(w.event_errors().empty());
+}
+
+// Scripts that jump off a mover add its speed. A seek gives none, and the track goes on at its own.
+TEST(matinee_me_a_seek_of_the_track_gives_the_mover_no_speed) {
+    PushRoom r;
+    if (!r.open({0, 0, 0}, {20, 100, 100}, {0, 5000, 0}, {10, 100, 100}, {0, 3000, 0})) return;
+    auto& w = *r.f.world;
+    auto& matinee = *w.kismet()->matinee();
+    const auto speed = [&] { return w.get_vec(r.mover, "Velocity").x; };
+    r.play({320, 0, 0});
+    r.tick(2);
+    CHECK(near(speed(), 320.f));
+    for (const float at : {.75f, .25f}) {
+        matinee.set_position(r.ride.interp, at, true);
+        CHECK(near(r.at(r.mover).x, at * 320.f));
+        CHECK(near(speed(), 320.f));
+        // Between two ticks, then by an action of the same tick.
+        if (at > .5f) r.tick(1);
+        else matinee.update(r.ride.interp, 1.f / 32);
+        CHECK(near(r.at(r.mover).x, at * 320.f + 10.f));
+        CHECK(near(speed(), 320.f));
+    }
+    r.tick(40);
+    CHECK(near(r.at(r.mover).x, 320.f) && speed() == 0.f);
+    CHECK(w.event_errors().empty());
+}
+
+// Between the mover and a wall: InterpActor.EncroachingOn answers with bStopOnEncroach.
+TEST(matinee_me_a_mover_that_squeezes_a_pawn_asks_its_script) {
+    for (const bool stops : {true, false}) {
+        PushRoom r;
+        if (!r.open({0, 0, 0}, {20, 100, 100}, {130, 0, 0}, {10, 100, 100}, {70, 0, 0})) return;
+        auto& w = *r.f.world;
+        w.set_bool(r.mover, "bStopOnEncroach", stops);
+        r.play({320, 0, 0});
+        // The script lets it pass again when the track is beyond the middle of the pawn.
+        r.tick(8);
+        CHECK(r.at(r.pawn).x <= 100.f && r.at(r.pawn).x > 97.f);
+        CHECK(near(r.at(r.mover).x, stops ? 60.f : 80.f));
+        CHECK(near(w.get_vec(r.mover, "Velocity").x, stops ? 0.f : 320.f));
+        CHECK(w.event_errors().empty());
+    }
+}
+
+// 0x00c12b8e: a lift that carries a pawn up to a ceiling stops there, and the pawn stays on it.
+TEST(matinee_me_a_lift_stops_when_the_ceiling_holds_its_pawn) {
+    PushRoom r;
+    if (!r.open({0, 0, 0}, {100, 100, 10}, {0, 0, 300}, {100, 100, 10}, {0, 0, 101})) return;
+    auto& w = *r.f.world;
+    w.set_byte(r.pawn, "Physics", PHYS_Walking);
+    w.set_object(r.pawn, "Base", r.mover);
+    w.set_bool(r.mover, "bStopOnEncroach", true);
+    r.play({0, 0, 320});
+    r.tick(5);
+    CHECK(near(r.at(r.mover).z, 50.f) && near(r.at(r.pawn).z, 151.f));
+    r.tick(15);  // the head meets the ceiling at 200
+    CHECK(r.at(r.pawn).z <= 200.f && r.at(r.pawn).z > 180.f);
+    CHECK(r.at(r.mover).z <= 100.f && r.at(r.mover).z > 80.f);
+    CHECK(near(w.get_vec(r.mover, "Velocity").z, 0.f));
+    CHECK(w.event_errors().empty());
+}
+
 // World reports what joins, leaves or changes its Base, and the index of attached
 // actors moves that one actor. A mover must carry the same actors as with a full pass.
 // Stormdrain and Cranes: a scaffold falls when she steps on it. AActor::SetBase tells the mover, its script tells Kismet.

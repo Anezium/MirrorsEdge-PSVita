@@ -46,6 +46,13 @@ void me_tick_player_move(World& world, Object* pawn, float dt);
 // The console sets 1/60: ledge grabs then work as on a PC at 60 Hz. The
 // default suits comparisons with recordings made at 30 Hz.
 inline float me_fall_step = 0.f;
+// How much of a step of her fall to take now. The last leg of a vault ends with its timer, and the way is as
+// long as that timer: the step is cut there, as if the frame of a 60 Hz PC ended at that moment.
+float me_fall_part(World& world, Object* pawn, float step);
+// Off: the vault loses its speed when a frame leaves some of its time, as in the PC game at 30 Hz.
+inline bool me_vault_keeps_speed = true;
+// In less than 20 us she moves less than a float can hold beside a place in the level. No step is that short.
+constexpr float kMeShortStep = 2.e-5f;
 // The PC game refuses every ledge for 0.2 s after a falling pawn is pushed off
 // an edge it cannot stand on. The console clears this: docs/ME_ORIGINAL_BUGS.md, 2.
 inline bool me_edge_push_stops_grab = true;

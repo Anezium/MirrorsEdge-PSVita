@@ -4041,6 +4041,7 @@ void Kismet::tick(float dt) {
         ticking_ = true;
         tick_sequences(dt);
     }
+    if (matinee_) matinee_->rest_movers();
     if (flush_requested_) flush_level_streaming();
     if (perf::on) {
         perf::rows[perf::kKismetFind].calls += perf::rows[perf::kFindProp].calls - find0;
