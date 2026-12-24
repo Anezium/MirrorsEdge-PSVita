@@ -21,6 +21,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from gates import own_rules
 from gates.verdict import Verdict
 
 COLUMNS = "id name state reason proof touches note".split()
@@ -263,7 +264,8 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
             v.red("state-without-proof", r["id"], f"{r['name']}: {r['state']}")
 
     counts = vita_conditionals(sources)
-    before = vita_conditionals(tree(repo or src, parent)) if parent else {}
+    old = tree(repo or src, parent) if parent else None
+    before = vita_conditionals(old) if parent else {}
     if not parent:
         v.grey("no-parent", "vita-conditionals", "without the commit before this one, their number was not compared")
     for path, count in sorted(counts.items()) if parent else ():
@@ -273,6 +275,11 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
             v.red("vita-conditionals", path, f"{before.get(path, 0)} before, {count} now. A check of the host goes under ME_HOST_CHECKS")
     for path in without_checks_header(sources):
         v.red("host-checks-header", path, "does not include host_checks.h")
+
+    if (folder / "own-rules.tsv").is_file():
+        program = own_rules.program(folder)
+        own_rules.check(v, read_table(folder / "own-rules.tsv"), sources, old, {n.split(".")[0] for n in data.natives},
+                        program and program.deviations)
 
     order = []
     for identity, (row, name, rate) in rows.items():
