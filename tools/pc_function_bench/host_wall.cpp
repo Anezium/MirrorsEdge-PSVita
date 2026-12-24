@@ -1,0 +1,70 @@
+// The physics of the run and the climb along a wall. The file is included, not linked, to reach its local functions.
+#include "core/movement.cpp"
+
+#include "host.h"
+
+using namespace amr;
+using pcbench::Bench;
+
+namespace {
+// Gives the collisions of the case one after the other, and keeps every move and every trace that was asked.
+struct CannedWorld final : CollisionWorld {
+    Bench& b;
+    CollisionStats none{};
+    int moves = 0, traces = 0;
+    explicit CannedWorld(Bench& bench) : b(bench) {}
+    void keep(const std::string& key, const Vec3& v) {
+        b.number(key + "+0") = v.x;
+        b.number(key + "+4") = v.y;
+        b.number(key + "+8") = v.z;
+    }
+    bool answer(const std::string& key, SweepHit* hit) {
+        if (!b.has(key + ".hit") || !b.loose(key + ".hit")) return false;
+        *hit = {};
+        hit->time = b.number(key + ".time");
+        hit->normal = {b.number(key + ".normal+0"), b.number(key + ".normal+4"), b.number(key + ".normal+8")};
+        return true;
+    }
+    bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit* hit, const Vec3* delta, const LineTraceQuery*) override {
+        if (delta->x == 0 && delta->y == 0 && delta->z == 0) return false;
+        const std::string key = "m" + std::to_string(moves++);
+        keep(key + ".delta", *delta);
+        return answer(key, hit);
+    }
+    bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit, const Object*, float, bool, SweepContact,
+                    const LineTraceQuery*) override {
+        const std::string key = "t" + std::to_string(traces++);
+        keep(key + ".start", start);
+        keep(key + ".end", end);
+        keep(key + ".extent", extent);
+        const bool hits = answer(key, hit);
+        const float toward = hit->normal.x * (end.x - start.x) + hit->normal.y * (end.y - start.y) + hit->normal.z * (end.z - start.z);
+        if (hits && toward > 0) hit->normal = {-hit->normal.x, -hit->normal.y, -hit->normal.z};  // it faces the start
+        return hits;
+    }
+    const CollisionStats& stats() const override { return none; }
+};
+
+std::function<void()> wall(Bench& b, uint8_t physics) {
+    auto world = std::make_shared<CannedWorld>(b);
+    set_collision_world(world.get());
+    auto* pawn = b.object("self");
+    // The script that hears it stops the pawn: what follows is the fall, another function.
+    b.on_event = [&b, pawn](const std::string& name) {
+        if (name != "FallingOffWall") return;
+        const auto was = b.world.get_byte(pawn, "Physics");
+        b.world.set_byte(pawn, "Physics", 0);
+        if (was == 12 || was == 13) b.world.set_bool(pawn, "bIsWallWalking", false);
+    };
+    return [&b, world, pawn, physics] {
+        world->moves = world->traces = 0;
+        b.world.set_byte(pawn, "Physics", physics);
+        TdPhysics td{b.world, pawn, pawn_shape(b.world, pawn), g_pawn_info[pawn]};
+        td.wall(b.number("dt"), int(b.loose("iteration")), physics);
+        b.loose("event.moves") = uint32_t(world->moves);
+        b.loose("event.traces") = uint32_t(world->traces);
+    };
+}
+const pcbench::Register run("wall_run", [](Bench& b) { return wall(b, 12); });
+const pcbench::Register climb("wall_climb", [](Bench& b) { return wall(b, 13); });
+}  // namespace

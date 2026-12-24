@@ -204,8 +204,9 @@ class PcSide:
             n = int(index.rstrip(']'))
             if member:
                 for off, size, _, _, name in self.m.layout.structs[self.case.elements[path]]['fields']:
-                    if name.partition(':')[0] == member:
-                        return self.arrays[path] + self.stride(path) * n + off, size, 0
+                    name, _, flag = name.partition(':')
+                    if name == member:
+                        return self.arrays[path] + self.stride(path) * n + off, size, int(flag or 0)
                 raise BenchFailure(f'{self.case.elements[path]} has no field {member}')
             if kind == 'FScriptArray':
                 return self.arrays[path] + self.stride(path) * n + int(plus or 0), 4, 0
@@ -248,6 +249,8 @@ class PcSide:
         for key, kind in case.outputs:
             if key == 'ret':
                 v = int(ret != 0) if kind == 'b' else ret & 0xFF if kind == 'y' else self.numbers.get(ret, 0xFFFFFFFF) if kind == 'r' else ret
+            elif key.startswith('ret='):  # which object it returns
+                v = int(ret == m.objects[key[4:]])
             elif not self.stored(key):
                 v = self.log.get(key, preset(key, kind))
             else:

@@ -157,6 +157,27 @@ struct Leaving {
     }
 };
 
+// 0x011e7c00: too short a run after too sharp a turn. `dot` compares the two directions.
+bool short_run(float dot, float length) {
+    return (length < 500.f && dot < -.5f) || (length < 450.f && dot < -.3f) || (length < 400.f && dot < -.1f) ||
+           (length < 350.f && dot < .2f) || (length < 300.f && dot < .5f);
+}
+
+// What a link with a move costs more than a walk, TdMoveReachSpec 0x012433b0 and TdReachSpec_Vault 0x01244410.
+int move_cost(World& w, Object* spec, Object* prev, Object* from, Object* to) {
+    int total = 0;
+    auto* before = prev && !apt::is_a(spec, "TdReachSpec_GrabHeave") ? w.get_object(prev, "previousPath") : nullptr;
+    if (before) {
+        const auto a = w.get_vec(before, "Location"), b = w.get_vec(prev, "Location"), c = w.get_vec(from, "Location");
+        const auto dir = direction({a.x, a.y, 0}, {b.x, b.y, 0});
+        const float x = c.x - b.x, y = c.y - b.y, length = detmath::sqrt(x*x + y*y), scale = 1.f / length;
+        if (short_run(y*scale*dir.y + scale*x*dir.x, length)) total += integer(w, spec, "WalkToNodeCost");
+    }
+    if (apt::is_a(spec, "TdReachSpec_Vault") && apt::is_a(to, "TdMoveNode_Vault"))
+        total += integer(w, to, w.get_bool(spec, "bHighVault") ? "iHighVaultCost" : "iVaultOntoCost");
+    return total;
+}
+
 // TdReachSpec::CostFor (0123CFF0). The radius, flags and current limits
 // apply to the querying pawn. Extra and transient costs belong to the node.
 struct Travel {
@@ -216,6 +237,7 @@ struct Travel {
         }
         if (end.z - origin.z > 200.f) total += edge.height_diff.number<direct>(w, spec);
         if (flags & 8) total += edge.jump.number<direct>(w, spec);
+        if (edge.type ? edge.move : apt::is_a(spec, "TdMoveReachSpec")) total += move_cost(w, spec, leaving.prev, from, to);
         if (!safer && from == anchor && (inputs ? inputs->distance : w.get_float(bot, "EnemyDistance")) > 800.f) {
             const auto v = w.get_vec(pawn, "Velocity");
             const float walk = w.get_float(pawn, "AnimationWalkSpeed") + 5.f;
