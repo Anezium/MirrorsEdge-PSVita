@@ -17,6 +17,8 @@ namespace amr { namespace vita {
 // sun_haze.flag: draw the haze toward the sun. bloom.flag: draw the glare around what is brighter than white. With both
 // off, nothing of this file runs and no memory is taken.
 inline bool sun_haze = false, bloom = false;
+// keep_depth.flag, to measure only: store the depth of the scene each frame, as both need, and draw nothing with it.
+inline bool keep_depth = false;
 
 // The picture stores the square root of the light, in the units of the stored scene: 1 is as far as the table goes.
 constexpr int kLightWidth = 240, kLightHeight = 136;

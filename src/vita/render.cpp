@@ -3924,7 +3924,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     const bool scaled = scene_target_ != nullptr;
 #ifdef ME_VITA
     // The depth leaves the tiles only for the picture of a death and the light of the air, which read it.
-    const bool keeps_depth = light_.seen || (death_.depth_terms && death_.shows(screen_fade_));
+    const bool keeps_depth = keep_depth || light_.seen || (death_.depth_terms && death_.shows(screen_fade_));
     if (scaled) sceGxmDepthStencilSurfaceSetForceStoreMode(
         &scene_depth_, keeps_depth ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
                                    : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
