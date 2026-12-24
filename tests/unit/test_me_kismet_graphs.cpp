@@ -3,6 +3,7 @@
 // out the sequences inside a sequence, `start` the Stop and Pause of a Delay, `once` the links back to an earlier action. ME_KISMET_MAPS names the map whose actors are the targets.
 #include <algorithm>
 #include <cstdio>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -469,9 +470,14 @@ TEST(me_kismet_order_of_real_maps) {
             if (o && o->props && o->package && o->package->name() == name && o->is_a(map.rt.linker.find_class("Engine.SequenceEvent"))) events.push_back(o);
         k.set_trace(true);
         auto& lines = const_cast<std::vector<std::pair<int, std::string>>&>(k.trace_lines());
+        double spent = 0;
+        int steps = 0;
         const auto play = [&](const std::string& what, int ticks) {
             for (int tick = 0; tick < ticks; ++tick) {
+                const auto began = std::chrono::steady_clock::now();
                 k.tick(1.f / 30.f);
+                spent += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - began).count();
+                ++steps;
                 for (const auto& [frame, text] : lines) {
                     (void)frame;
                     if (const auto at = text.find(" activate "); at != std::string::npos)
@@ -481,12 +487,14 @@ TEST(me_kismet_order_of_real_maps) {
             }
         };
         for (size_t i = 0; i < events.size(); ++i) {
+            core_natives_seed(uint32_t(i) + 1);  // the draws of one event do not move those of the next
             k.activate_event(events[i], nullptr, nullptr);
             play(std::to_string(i) + " " + names().str(events[i]->cls->name), 45);
         }
+        core_natives_seed(1);
         for (auto* event : events) k.activate_event(event, nullptr, nullptr);
         play("all", 90);
         std::fclose(out);
-        std::printf("    %s %zu events\n", name.c_str(), events.size());
+        std::printf("    %s %zu events, %.2f us for each tick\n", name.c_str(), events.size(), spent / std::max(steps, 1));
     }
 }

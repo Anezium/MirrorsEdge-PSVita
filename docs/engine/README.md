@@ -164,7 +164,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 199)
+## Behaviour of the original engine (`rule`, 200)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -353,6 +353,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The policemen speak when the queue of the PC lets them](rule-policeman-voices.md) | game | host-proven | No policeman ever spoke, and the pursuit helicopter gave no order over its radio. |
 | [The policemen take cover](rule-guards-take-cover.md) | game | host-proven | On PC a policeman goes to cover when Faith holds a weapon, or when he is under fire, and she is far enough. |
 | [The pursuit cop runs on after a jump, climbs with his clip and ends his slide](rule-pursuit-cop-moves.md) | game | host-proven | The pursuit cop has moves that no other guard has. |
+| [The queue of a level sequence, and what waits in it for the next tick](rule-sequence-queue-order.md) | game | host-proven | In some ticks the actions of a level ran in another order than on the PC. |
 | [The second cylinder of a pawn stops other pawns](rule-second-cylinder-of-a-pawn.md) | game | host-proven | Faith could walk up to 60 units from the middle of a policeman. |
 | [The sequence actions of Mirror's Edge, compared with the PC program](rule-sequence-actions-against-the-pc.md) | game | host-proven | The actions that a level script calls were written one by one, each for the scene that needed it. |
 | [The speed of a step rounds its limit and its rate once](rule-speed-of-a-step-rounds-once.md) | game | host-proven | With the same acceleration, speed and friction, the speed that ours gave to a pawn was not the number of the PC. |
