@@ -44,8 +44,8 @@ void me_tick_player_move(World& world, Object* pawn, float dt);
 // The console sets 1/60: ledge grabs then work as on a PC at 60 Hz. The
 // default suits comparisons with recordings made at 30 Hz.
 inline float me_fall_step = 0.f;
-// How much of a step of her fall to take now. A move that brings her to a place ends with its timer, and the
-// way is as long as that timer: the step is cut there, as if the frame of a 60 Hz PC ended at that moment.
+// How much of a step of her fall to take now. The last leg of a vault ends with its timer, and the way is as
+// long as that timer: the step is cut there, as if the frame of a 60 Hz PC ended at that moment.
 float me_fall_part(World& world, Object* pawn, float step);
 // Off: the vault loses its speed when a frame leaves some of its time, as in the PC game at 30 Hz.
 inline bool me_vault_keeps_speed = true;

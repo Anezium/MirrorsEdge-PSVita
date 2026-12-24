@@ -324,6 +324,16 @@ TEST(me_walking_sp00_a_vault_keeps_its_speed_at_any_frame) {
                 const auto part = [&](float left) { r.w.set_float(vault, "Timer", left); return me_fall_part(r.w, r.game.pawn, .016f); };
                 CHECK(part(.3f) == .016f && part(.007f) == .007f && part(.01601f) == .01601f);
                 CHECK(part(0) == .016f && part(1.e-6f) == .016f);  // no timer, or no time in which she could move
+                // Other moves with a place and a timer keep their whole step: a climb here.
+                auto* climb = me_move_at(r.w, r.game.pawn, 6);
+                CHECK(climb != nullptr);
+                r.w.set_byte(r.game.pawn, "MovementState", 6);
+                r.w.set_bool(climb, "bUsePreciseLocation", true);
+                r.w.set_float(climb, "Timer", .007f);
+                CHECK(me_fall_part(r.w, r.game.pawn, .016f) == .016f);
+                r.w.set_bool(climb, "bUsePreciseLocation", false);
+                r.w.set_float(climb, "Timer", 0);
+                r.w.set_byte(r.game.pawn, "MovementState", 9);
                 r.w.set_float(vault, "Timer", timer);
             }
             vaulted |= move == 9;
