@@ -36,6 +36,7 @@ change with speed.
 | Line tests, for each sound that asks | 1 per interval (0.2 s or more) | not measured |
 
 ## Limits and reuse
-- The PC also takes the high tones away behind a wall (`OcclusionFilterDuckLevel`). Our mixer has no such filter.
-- `SoundOffset` and `LowPassMultiplier` are not read. A stop still goes by action, not by cue and target.
+- The high tones behind a wall, a linked `SoundOffset` and the stop by cue came later, see
+  [the sound nodes](rule-sound-nodes-against-the-pc.md).
+- `LowPassMultiplier` is not read: every action of the game holds 1.
 - Lines chained on `Finished` come earlier than before, and so does what they start.

@@ -55,7 +55,7 @@ Vorbis in FRA and INT; the language comparison uses Celeste's Hint 5.
 - PC `SoundGroup` leaves route to `Music`, `SFX` or `VO`. Modulation and
   delays use the authored uniform distributions. The existing plan has
   scalar radii and loop counts, so those use distribution midpoints.
-  Unimplemented `TdSoundNode*` effects remain mixer pass-through nodes.
+  The `TdSoundNode*` nodes are in [the sound nodes](engine/rule-sound-nodes-against-the-pc.md).
   Explicit null child slots are removed with their matching coefficients.
 - `stb_vorbis` decodes in memory. `ima_encode` keeps source rates and
   channels, with 260 bytes per 512 frames per channel, channel-major.
