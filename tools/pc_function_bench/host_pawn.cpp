@@ -6,10 +6,15 @@
 #include "core/script.h"
 #include "core/vm.h"
 #include "host.h"
+#include "host_slots.h"
 #include <cstring>
 
 using namespace amr;
 using pcbench::Bench;
+using pcbench::SlotTree;
+
+std::function<Object*(Object*)> SlotTree::sequence_of;
+std::function<bool(Object*, Name, float, float, float, bool, bool)> SlotTree::play;
 
 namespace {
 const pcbench::Register physics("set_physics", [](Bench& b) {
@@ -50,6 +55,75 @@ const pcbench::Register legs("leg_matrix", [](Bench& b) {
             m[2][k] = x;
         }
         std::memcpy(at, m, sizeof m);
+    };
+});
+
+// The nodes for custom clips are called n0, n1... and their clips s0, s1...
+std::string slot_label(Bench& b, Object* slot) {
+    for (auto& [label, object] : b.objects) if (object == slot) return label;
+    throw std::runtime_error("a node of no name");
+}
+Function* script(Bench& b, const char* name) {
+    auto* fn = b.world.linker().find_function(b.object("self")->cls, names().make(name));
+    if (!fn) throw std::runtime_error(std::string("no script function ") + name);
+    return fn;
+}
+// Calls a native as the scripts do, with one word for each argument (two for a name).
+std::function<void()> scripted(Bench& b, const char* name, std::vector<std::string> keys) {
+    auto* fn = script(b, name);
+    return [&b, fn, keys] {
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 8, 0);
+        size_t n = 0;
+        for (const Property* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || p->prop_flags & CPF_ReturnParm || n >= keys.size()) continue;
+            const uint32_t value = b.loose(keys[n++]);
+            auto* at = parms.data() + p->offset;
+            if (p->pk == PropKind::Bool) bool_set(p, at, value != 0);
+            else if (p->pk == PropKind::Byte) *at = uint8_t(value);
+            else std::memcpy(at, &value, sizeof value);
+        }
+        b.vm.call(b.object("self"), fn, parms.data(), true);
+    };
+}
+void give_slots(Bench& b) {
+    SlotTree::sequence_of = [&b](Object* slot) {
+        const auto n = slot_label(b, slot);
+        b.loose("asked." + n) = 1;
+        return b.object("s" + n.substr(1));
+    };
+}
+const pcbench::Register custom("get_custom_animation", [](Bench& b) {
+    give_slots(b);
+    return scripted(b, "GetCustomAnimation", {"kind"});
+});
+const pcbench::Register start("play_custom_anim", [](Bench& b) {
+    give_slots(b);
+    SlotTree::play = [&b](Object* slot, Name clip, float rate, float in, float out, bool loop, bool over) {
+        const auto n = slot_label(b, slot);
+        ++b.loose("played." + n);
+        std::memcpy(&b.loose("started.name"), &clip, 4);
+        b.number("started.rate") = rate;
+        b.number("started.in") = in;
+        b.number("started.out") = out;
+        b.loose("started.loop") = loop;
+        b.loose("started.over") = over;
+        return true;
+    };
+    auto call = scripted(b, "PlayCustomAnim", {"kind", "name", "rate", "in", "out", "loop", "over", "motion", "turn"});
+    return [&b, call] {
+        // What a clip and its node become once it runs is another case.
+        std::map<Object*, std::vector<uint8_t>> before;
+        for (auto& [label, object] : b.objects)
+            if (label.size() < 4) before[object].assign(object->props, object->props + object->cls->props_size);
+        call();
+        // The options that the clip got say what the PC would have been asked for.
+        for (auto& [label, slot] : b.objects) {
+            if (label[0] != 'n' || !b.loose("played." + label)) continue;
+            auto* seq = b.object("s" + label.substr(1));
+            b.loose("motion." + label) = b.world.get_byte(seq, "RootBoneOption") == 2;
+            b.loose("started.turn") = b.world.get_byte(seq, "RootRotationOption") == 2;
+        }
+        for (auto& [object, bytes] : before) std::memcpy(object->props, bytes.data(), bytes.size());
     };
 });
 }  // namespace

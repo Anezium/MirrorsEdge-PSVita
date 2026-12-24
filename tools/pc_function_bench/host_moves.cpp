@@ -1,5 +1,8 @@
 // The moves of the player. The file is included, not linked, to reach its local functions.
+#include "host_slots.h"
+#define animtree_runtime_for_object pcbench::SlotTree::find
 #include "core/me_parkour.cpp"
+#undef animtree_runtime_for_object
 
 #include "core/actor_collision.h"
 #include "core/ue_math.h"

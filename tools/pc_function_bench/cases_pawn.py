@@ -143,3 +143,29 @@ case('stop_custom_anim', 0x12BAB30, 0x12BAD9E, 'src/core/me_player.cpp:744',
      arrays={'self.Moves': 1, **{f'{n}.Children': 2 for n in NODES}, **{f'{n}.TargetWeight': 2 for n in NODES}}, elements={f'{n}.Children': CHILD for n in NODES},
      refs={'self.Moves[0]': 'move', **{f'{n}.Children[1].Anim': s for n, s in SEQUENCES.items()}}, code=[(0xCF3180, 0xCF31A5), (0xCF3270, 0xCF3293), (0xCEFF80, 0xCF0036)],
      stubs={0x12B0600: Stub('OnAnimationStopped', 1, notified), 0xCF0580: Stub('cast', 0, lambda m, this, args: stack(m))}, shape=slot_choice)
+
+case('get_custom_animation', 0x12B1760, 0x12B18C9, 'src/core/me_parkour.cpp:283',
+     {'self': 'TdPlayerPawn', 'first': 'TdSkeletalMeshComponent', 'third': 'TdSkeletalMeshComponent', **{n: 'TdAnimNodeSlot' for n in NODES}, **{s: 'AnimNodeSequence' for s in SEQUENCES.values()}},
+     [F('kind', 'y', 0, 9), *STATE, F('self.Mesh', 'r:first')], [(f'asked.{n}', 'b') for n in NODES], title='ATdPawn::GetCustomAnimation', args=['kind'], host_args=[],
+     refs={'self.Mesh1p': 'first', 'self.Mesh3p': 'third'}, stubs={0xCF3270: Stub('GetCustomAnimNodeSeq', 0, the_sequence)}, shape=slot_choice)
+
+
+def played(m, this, args):
+    if not args[0]:
+        return
+    n = label(m, args[0])
+    m.log['played.' + n] = m.log.get('played.' + n, 0) + 1
+    m.log['motion.' + n] = args[8]
+    for key, v in zip(('name', 'rate', 'in', 'out', 'loop', 'over', 'turn'), (args[1], *args[3:8], args[9])):
+        m.log['started.' + key] = v
+
+
+SWITCH = [F(k, 'i', choices=[0, 1]) for k in ('loop', 'over', 'motion', 'turn')]
+case('play_custom_anim', 0x12B1A40, 0x12B21DC, 'src/core/me_parkour.cpp:314',
+     {'self': 'TdPlayerPawn', 'first': 'TdSkeletalMeshComponent', 'third': 'TdSkeletalMeshComponent', **{n: 'TdAnimNodeSlot' for n in NODES}, **{s: 'AnimNodeSequence' for s in SEQUENCES.values()}},
+     [F('kind', 'y', 0, 9), F('name', 'i', 1, 9, far=False), F('zero', 'i', choices=[0]), F('rate', 'f', -2, 2), F('in', 'f', 0, 1), F('out', 'f', 0, 1), *SWITCH, *STATE,
+      F('self.Mesh', 'r:first'), F('self.MovementState', 'y', choices=[1])],
+     [(f'{k}.{n}', 'b') for n in NODES for k in ('played', 'motion')] + [(f'started.{k}', 'f' if k in ('rate', 'in', 'out') else 'i') for k in ('name', 'rate', 'in', 'out', 'loop', 'over', 'turn')],
+     title='ATdPawn::PlayCustomAnim', args=['kind', 'name', 'zero', 'rate', 'in', 'out', 'loop', 'over', 'motion', 'turn'], host_args=[],
+     refs={'self.Mesh1p': 'first', 'self.Mesh3p': 'third'}, stubs={0x12BAA50: Stub('play in one node', 10, played), 0x12BEC20: Stub('tell the other machines', 10, count('told'))},
+     shape=slot_choice)
