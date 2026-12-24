@@ -1929,6 +1929,14 @@ MeHudAction Session::press_hud(MeHudKey key) {
     return action;
 }
 
+// LoadMap 0x011c6a70 sends both kinds, in the order of the events of the checkpoint. On a reload
+// TdSPStoryGame.TriggerEventsOnLevelReload does the same.
+static bool checkpoint_event(const Object* ev) {
+    if (!ev || !ev->cls) return false;
+    const auto name = ev->cls->name;
+    return name == names().make("SeqEvt_TdCheckpointActivated") || name == names().make("SeqEvt_TdCheckpointLoaded");
+}
+
 GameStartup Session::start() {
     if (!streaming || player_) throw std::logic_error("expected a prepared story world");
     auto& w = scene.world;
@@ -1951,8 +1959,7 @@ GameStartup Session::start() {
     if (game.error.empty()) state_.runner_vision.start(w, game.player_controller);
     if (game.player_start == start && game.pawn) {
         for (auto* ev : w.kismet()->events())
-            if (ev->cls->name == names().make("SeqEvt_TdCheckpointLoaded") &&
-                w.get_object(ev, "Originator") == start)
+            if (checkpoint_event(ev) && w.get_object(ev, "Originator") == start)
                 w.kismet()->activate_event(ev, start, game.pawn);
     }
     return game;
@@ -2152,9 +2159,8 @@ namespace {
 // sequence. These bits are the pending activations: Kismet only queues
 // delayed inputs when it consumes them on the first sequence tick.
 void clear_checkpoint_impulses(World& w) {
-    const auto loaded = names().make("SeqEvt_TdCheckpointLoaded");
     for (auto* ev : w.kismet()->events()) {
-        if (!ev || ev->package != w.world_info()->package || !ev->cls || ev->cls->name != loaded) continue;
+        if (!ev || ev->package != w.world_info()->package || !checkpoint_event(ev)) continue;
         auto* links = w.prop_of(ev, "OutputLinks");
         auto* inner = links && links->pk == PropKind::Array ? prop_inner(links) : nullptr;
         auto* row = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;

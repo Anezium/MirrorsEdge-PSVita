@@ -341,6 +341,8 @@ private:
     void start_director(Play& play);
     float compute_length(Object* data) const;
     void save_actor(GroupInst* gi, TrackInst* ti);
+    Object* player_display() const;
+    void animate_focus(TrackInst* ti, bool on);
     void save_move_reference(TrackInst* ti, float time) const;
     void save_track_property(TrackInst* ti);
 

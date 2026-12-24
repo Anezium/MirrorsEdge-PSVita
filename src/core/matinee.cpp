@@ -284,7 +284,7 @@ Name name_at(Object* o, Property* p) {
 // Track classes the per-tick evaluator dispatches on, resolved once per track.
 enum TrackKind : uint8_t {
     TrackOther, TrackMove, TrackFloatProp, TrackVectorProp, TrackColorProp,
-    TrackLinearColorProp, TrackVisibility, TrackEvent
+    TrackLinearColorProp, TrackVisibility, TrackEvent, TrackFocus
 };
 
 uint8_t track_kind(const std::string& cls) {
@@ -295,6 +295,7 @@ uint8_t track_kind(const std::string& cls) {
     if (cls == "Engine.InterpTrackLinearColorProp") return TrackLinearColorProp;
     if (cls == "Engine.InterpTrackVisibility") return TrackVisibility;
     if (cls == "Engine.InterpTrackEvent") return TrackEvent;
+    if (cls == "TdGame.TdInterpTrackDOFFocusDistance") return TrackFocus;
     return TrackOther;
 }
 
@@ -1166,6 +1167,9 @@ void Matinee::init_play(Object* op, Play* play) {
                 bind_track_meta(&ti);
                 save_move_reference(&ti, get_float(op, "Position"));
                 gi.tracks.push_back(std::move(ti));
+            } else if (ti.kind == TrackFocus) {  // it drives the display of the player, whoever is in the group
+                bind_track_meta(&ti);
+                gi.tracks.push_back(std::move(ti));
             } else if (cls == "Engine.InterpTrackDirector") {
                 if (gi.director && !play->director && array_count(g, "CutTrack") > 0)
                     play->director = g;
@@ -1242,6 +1246,18 @@ void Matinee::save_actor(GroupInst* gi, TrackInst* ti) {
     (void)gi;
 }
 
+Object* Matinee::player_display() const {
+    auto* player = world_.local_player();
+    auto* hud = player ? world_.get_object(player->controller(), "myHUD") : nullptr;
+    return hud && hud->is_a(lk_.find_class("TdGame.TdHUD")) ? hud : nullptr;
+}
+
+// 0x01213e00 and 0x01213e50: from the start of the action to its end the look of the player finds nothing.
+void Matinee::animate_focus(TrackInst* ti, bool on) {
+    ti->saved = on;
+    if (auto* hud = player_display()) world_.set_bool(hud, "bAnimatedFocusDistance", on);
+}
+
 void Matinee::save_move_reference(TrackInst* ti, float time) const {
     const TrackMeta& m = ti->meta;
     if (ti->kind != TrackMove || byte_at(ti->track, m.move_frame) != 1) return;
@@ -1293,6 +1309,7 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
         }
         break;
     }
+    case TrackFocus:
     case TrackFloatProp:
         m.pos = curve(t, "FloatTrack");
         m.curve_tension = prop("CurveTension");
@@ -1593,6 +1610,10 @@ void Matinee::give_input(Object* op, Play& play, unsigned pulse) {
         if (!play.no_scene) {
             for (GroupInst& gi : play.groups)
                 for (TrackInst& ti : gi.tracks) {
+                    if (ti.kind == TrackFocus) {
+                        animate_focus(&ti, true);
+                        continue;
+                    }
                     if (!ti.saved) {
                         save_actor(nullptr, &ti);
                         save_move_reference(&ti, play.position);
@@ -1856,7 +1877,8 @@ void Matinee::terminate(Play* play, bool restore) {
     std::set<Object*> finished;
     for (GroupInst& gi : play->groups) {
         for (TrackInst& ti : gi.tracks) {
-            if (!ti.actor) continue;
+            if (ti.kind == TrackFocus && ti.saved) animate_focus(&ti, false);
+            if (!ti.actor || ti.kind == TrackFocus) continue;
             if (restore && ti.saved) {
                 if (ti.kind == TrackMove) {
                     set_move_pose(ti.actor, &ti.saved_loc, &ti.saved_rot);
@@ -2055,7 +2077,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
     if (perf::on) perf::bump(perf::kMatineeTrack);
     const TrackMeta& m = ti->meta;
     Object* actor = ti->actor;
-    if (!actor && ti->kind != TrackEvent) return;
+    if (!actor && ti->kind != TrackEvent && ti->kind != TrackFocus) return;
     if (bool_at(ti->track, m.disable)) return;
     switch (ti->kind) {
     case TrackMove: {
@@ -2149,6 +2171,15 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
                 target->props[m.actor_physics->offset] = kPhysInterpolating;
             if (!ti->saved) save_actor(nullptr, ti);
         }
+        break;
+    }
+    case TrackFocus: {  // 0x01214e60
+        float focus = eval_curve(m.pos, time, float_at(ti->track, m.curve_tension));
+        if (!(focus >= .1f)) focus = .1f;
+        world_.event_parms(player_display(), "SetFocusDistance", [&](Function* fn, uint8_t* args) {
+            for (Property* p : fn->own_props)
+                if (p->pk == PropKind::Float) { std::memcpy(args + p->offset, &focus, 4); break; }
+        });
         break;
     }
     case TrackFloatProp:
