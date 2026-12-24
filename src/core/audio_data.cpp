@@ -1385,6 +1385,10 @@ void AudioGroups::update(const Object* device, double now, Gains& gains) {
         end = clock(apt::property(device, "SoundModeEndTime"));
         dirty = true;
     }
+    if (now < begin) {  // the clock started again at zero: the fade keeps the time it had left
+        end += now - begin;
+        begin = now;
+    }
     if (!dirty && end <= begin) return;
     if (dirty) {
         dirty = false;
