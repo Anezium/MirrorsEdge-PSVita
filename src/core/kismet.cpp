@@ -5657,7 +5657,8 @@ bool Kismet::activate_event(Object* ev, Object* originator, Object* instigator,
         if (bEnable->pk == PropKind::Bool && !bool_get(bEnable, ev->props + bEnable->offset)) return false;
     const int max_trigger = kint(ev, KMaxTriggerCount);
     const int triggers = kint(ev, KTriggerCount);
-    if (max_trigger > 0 && triggers >= max_trigger) return false;
+    // 0x00e06849: only 0 has no limit. A count of -1 never runs.
+    if ((lk_.profile() == GameProfile::MirrorsEdge ? max_trigger != 0 : max_trigger > 0) && triggers >= max_trigger) return false;
     const float delay = kfloat(ev, KReTriggerDelay);
     if (delay > 0.f && triggers > 0) {
         const float last = kfloat(ev, KActivationTime);

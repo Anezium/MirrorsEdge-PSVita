@@ -37,7 +37,8 @@ A changed order changes which draw a random switch gets. A recorded play can go 
 ## Proof
 `tools/kismet_bench/all.sh` runs 300 random sequences in the original program and in ours, 212,167 values: all equal. With the
 code before this change 64 of the 300 differ. It also compares the order on the 94 maps with a kept result, which is our own
-result, not one of the PC: nine maps differ with the old code.
+result: nine maps differ with the old code. Since me/sequence-maps the same command also runs the sequences of these 94 maps in
+the original program: 11,251,453 values, all equal, so the kept order is the order of the PC within the limits below.
 
 ## Limits and reuse
 `SeqAct_Interp`, remote events and random switches are in the random sequences since me/sequence-actions. A pause of a waiting delay, then a start, would
