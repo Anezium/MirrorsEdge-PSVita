@@ -1,0 +1,356 @@
+#include "me_rigid_body.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "animtree.h"
+#include "collision.h"
+#include "detmath.h"
+#include "me_trace.h"
+#include "natives_engine.h"
+#include "particle_source.h"
+#include "world.h"
+
+namespace amr {
+namespace {
+// Read in the PC executable 58de3df2 unless marked. PhysX default: known from the documentation of the library.
+constexpr float kUnits = 50.f;             // world units in a metre
+constexpr float kSkin = .025f;             // the shapes are made larger by it (measured on the bounce of a grenade)
+constexpr float kStep = .02f;              // longest step, 0x00ac1700
+constexpr float kFastestSpin = 7.f;        // PhysX default, measured
+constexpr float kSlowestBounce = 2.f;      // PhysX default
+constexpr float kWakeSeconds = .4f;        // PhysX default
+constexpr int kPasses = 8;
+
+Vec3 add(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 sub(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 mul(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+float length(Vec3 a) { return detmath::sqrt(dot(a, a)); }
+Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+Quat inverse(Quat q) { return {-q.x, -q.y, -q.z, q.w}; }
+
+// The inverse of a symmetric matrix.
+bool invert(const float m[9], float out[9]) {
+    const Vec3 a{m[0], m[1], m[2]}, b{m[3], m[4], m[5]}, c{m[6], m[7], m[8]};
+    const Vec3 bc = cross(b, c), ca = cross(c, a), ab = cross(a, b);
+    const float det = dot(a, bc);
+    if (!(det > 0)) return false;
+    const float k = 1.f / det;
+    const Vec3 columns[] = {mul(bc, k), mul(ca, k), mul(ab, k)};
+    for (int i = 0; i < 3; ++i) {
+        out[i] = columns[i].x;
+        out[3 + i] = columns[i].y;
+        out[6 + i] = columns[i].z;
+    }
+    return true;
+}
+}  // namespace
+
+// The shapes of a body, with the scale of the component. Creation on the PC: 0x00bd9c20.
+bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Vec3 drawn_half) {
+    const auto material = setup ? apt::property(setup, "PhysMaterial").object() : nullptr;
+    const auto value = [&](const char* name, float fallback) {
+        return material ? apt::property(material, name).as<float>(PropKind::Float, fallback) : fallback;
+    };
+    friction = value("Friction", .7f);
+    restitution = value("Restitution", .3f);
+    linear_damping = value("LinearDamping", .01f);
+    angular_damping = value("AngularDamping", 0.f);
+    if (setup && apt::property(setup, "SleepFamily").as<uint8_t>(PropKind::Byte) == 1) sleep_energy = .01f;
+
+    struct Solid { float mass; Vec3 moment, x, y, z; };
+    std::vector<Solid> solids;
+    float mass = 0;
+    const float to_metres = scale / kUnits;
+    const auto box = [&](Shape& s, Solid& solid, float x, float y, float z) {
+        s.x = mul(solid.x, x);
+        s.y = mul(solid.y, y);
+        s.z = mul(solid.z, z);
+        solid.mass = 8.f * x * y * z;
+        solid.moment = {(y * y + z * z) / 3.f, (x * x + z * z) / 3.f, (x * x + y * y) / 3.f};
+    };
+    const auto keep = [&](const Shape& s, const Solid& solid) {
+        if (!(solid.mass > 0)) return false;
+        center = add(center, mul(s.center, solid.mass));
+        mass += solid.mass;
+        shapes.push_back(s);
+        solids.push_back(solid);
+        return true;
+    };
+    if (!setup) {
+        Shape s;
+        s.center = mul(drawn_middle, to_metres);
+        Solid solid{0, {}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        box(s, solid, drawn_half.x * to_metres + kSkin, drawn_half.y * to_metres + kSkin, drawn_half.z * to_metres + kSkin);
+        if (!keep(s, solid)) return false;
+    }
+    const auto geometry = apt::property(setup, "AggGeom");
+    for (const char* kind : {"SphereElems", "BoxElems", "SphylElems"}) {
+        if (!setup) break;
+        const auto elements = geometry.field(kind);
+        for (int i = 0; i < elements.array().num; ++i) {
+            const auto element = elements.element(i);
+            if (element.field("bNoRBCollision").flag()) continue;
+            const auto matrix = element.field("TM");
+            const auto axis = [&](const char* key) { return matrix.field(key).as<Vec3>(PropKind::Struct); };
+            const auto size = [&](const char* key) { return element.field(key).as<float>(PropKind::Float) * to_metres; };
+            Shape s;
+            s.center = mul(axis("WPlane"), to_metres);
+            Solid solid{0, {}, axis("XPlane"), axis("YPlane"), axis("ZPlane")};
+            if (kind[0] == 'B') {
+                box(s, solid, .5f * size("X") + kSkin, .5f * size("Y") + kSkin, .5f * size("Z") + kSkin);
+            } else {
+                const float r = s.radius = size("Radius") + kSkin, h = kind[3] == 'e' ? 0.f : .5f * size("Length");
+                s.z = mul(solid.z, h);
+                const float tube = 2.f * h, caps = 4.f * r / 3.f;
+                solid.mass = 3.14159265f * r * r * (tube + caps);
+                const float side = (tube * (r * r / 4.f + h * h / 3.f) + caps * (.4f * r * r + h * h + .75f * h * r)) / (tube + caps);
+                solid.moment = {side, side, (tube * r * r / 2.f + caps * .4f * r * r) / (tube + caps)};
+            }
+            if (!keep(s, solid)) return false;
+        }
+    }
+    if (shapes.empty()) return false;
+    center = mul(center, 1.f / mass);
+    float total[9]{};
+    reach = 0;
+    for (size_t i = 0; i < shapes.size(); ++i) {
+        auto& s = shapes[i];
+        const auto& solid = solids[i];
+        s.center = sub(s.center, center);
+        reach = std::max(reach, length(s.center) + s.radius + length(add(add(s.x, s.y), s.z)));
+        const Vec3 axes[] = {solid.x, solid.y, solid.z};
+        const float moments[] = {solid.moment.x, solid.moment.y, solid.moment.z}, share = solid.mass / mass;
+        const float c[] = {s.center.x, s.center.y, s.center.z}, far = dot(s.center, s.center);
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 3; ++col) {
+                float sum = (row == col ? far : 0.f) - c[row] * c[col];
+                for (int k = 0; k < 3; ++k) {
+                    const float a[] = {axes[k].x, axes[k].y, axes[k].z};
+                    sum += moments[k] * a[row] * a[col];
+                }
+                total[3 * row + col] += share * sum;
+            }
+    }
+    return invert(total, inertia);
+}
+
+Vec3 MeRigidBodies::Body::bone() const { return sub(position, quat_rotate(rotation, center)); }
+
+// One step of the scene. The order was found with two recordings of a grenade: speed first, then place. The contacts
+// are those at the start of the step, and the turn of the step is the one the contact gives, not yet cut to the limit.
+void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>& planes) {
+    if (const float spin = length(angular); spin > kFastestSpin) angular = mul(angular, kFastestSpin / spin);
+    velocity.z += gravity * dt;
+    velocity = mul(velocity, 1.f - linear_damping * dt);
+    angular = mul(angular, 1.f - angular_damping * dt);
+
+    struct Contact { Vec3 arm, normal; float target, pushed; Vec3 rubbed; };
+    Contact contacts[32];
+    int count = 0;
+    Vec3 correction{};
+    struck = false;
+    const auto turn = [&](Vec3 torque) {
+        const Vec3 local = quat_rotate(inverse(rotation), torque);
+        const float* m = inertia;
+        return quat_rotate(rotation, {m[0] * local.x + m[1] * local.y + m[2] * local.z,
+                                      m[3] * local.x + m[4] * local.y + m[5] * local.z,
+                                      m[6] * local.x + m[7] * local.y + m[8] * local.z});
+    };
+    const auto speed_at = [&](Vec3 arm) { return add(velocity, cross(angular, arm)); };
+    for (const auto& plane : planes) {
+        float deepest = 0;
+        const float middle = dot(sub(position, plane.at), plane.normal);
+        const bool passes = middle + dot(velocity, plane.normal) * dt < 0;  // the PC could go through
+        for (const auto& s : shapes) {
+            const bool box = s.radius == 0, ball = !box && !dot(s.z, s.z);
+            for (int corner = 0; corner < (box ? 8 : ball ? 1 : 2); ++corner) {
+                Vec3 p = add(s.center, mul(s.z, corner & 1 ? 1.f : -1.f));
+                if (box) p = add(p, add(mul(s.x, corner & 2 ? 1.f : -1.f), mul(s.y, corner & 4 ? 1.f : -1.f)));
+                const Vec3 arm = sub(quat_rotate(rotation, p), mul(plane.normal, s.radius));
+                const float depth = -(middle + dot(arm, plane.normal));
+                if ((depth <= 0 && !passes) || count == 32) continue;
+                deepest = std::max(deepest, depth);
+                const float closing = -dot(speed_at(arm), plane.normal);
+                if (closing > kSlowestBounce) struck = true;
+                contacts[count++] = {arm, plane.normal, closing > kSlowestBounce ? restitution * closing : 0.f, 0, {}};
+            }
+        }
+        if (deepest > kSkin) correction = add(correction, mul(plane.normal, .2f * (deepest - kSkin)));
+    }
+    const auto push = [&](const Contact& c, Vec3 impulse) {
+        velocity = add(velocity, impulse);
+        angular = add(angular, turn(cross(c.arm, impulse)));
+    };
+    const auto weight = [&](const Contact& c, Vec3 way) { return 1.f + dot(cross(turn(cross(c.arm, way)), c.arm), way); };
+    for (int pass = 0; pass < (count > 1 ? kPasses : 1); ++pass)
+        for (int i = 0; i < count; ++i) {
+            auto& c = contacts[i];
+            const float wanted = (c.target - dot(speed_at(c.arm), c.normal)) / weight(c, c.normal);
+            const float pushed = std::max(0.f, c.pushed + wanted);
+            push(c, mul(c.normal, pushed - c.pushed));
+            c.pushed = pushed;
+            const Vec3 slip = speed_at(c.arm), along = sub(slip, mul(c.normal, dot(slip, c.normal)));
+            const float fast = length(along);
+            if (fast < 1.e-6f) continue;
+            const Vec3 way = mul(along, 1.f / fast);
+            Vec3 rubbed = sub(c.rubbed, mul(way, fast / weight(c, way)));
+            const float most = friction * c.pushed, much = length(rubbed);
+            if (much > most) rubbed = mul(rubbed, most / much);
+            push(c, sub(rubbed, c.rubbed));
+            c.rubbed = rubbed;
+        }
+
+    position = add(position, mul(velocity, dt));
+    // An overlap as deep as the skin stays. A deeper one is pushed out slowly, a bounce ends it by itself. Not read.
+    if (!struck) position = add(position, correction);
+    if (const float spin = length(angular); spin > 0) {
+        const float half = .5f * spin * dt, k = detmath::sin(half) / spin;
+        rotation = quat_normalize(quat_mul({angular.x * k, angular.y * k, angular.z * k, detmath::cos(half)}, rotation));
+    }
+    // Energy for a mass of one. In the air it never sleeps.
+    const Vec3 local = quat_rotate(inverse(rotation), angular);
+    const float energy = .5f * (dot(velocity, velocity) + dot(local, local) * reach * reach * .4f);
+    quiet = count && energy < sleep_energy ? quiet + dt : 0;
+    if (quiet >= kWakeSeconds) {
+        asleep = true;
+        velocity = angular = {};
+    }
+}
+
+bool MeRigidBodies::drives(World& w, const Object* actor) {
+    if (!actor || w.get_byte(const_cast<Object*>(actor), "Physics") != 10) return false;
+    const auto& lk = w.linker();
+    // A KActor needs its shapes from the static mesh (RB_BodySetup of StaticMesh.BodySetup) and a wake by a touch.
+    const auto *grenade = lk.find_class("TdGame.TdProj_Grenade"), *pickup = lk.find_class("TdGame.TdPickup");
+    return (grenade && actor->is_a(grenade)) || (pickup && actor->is_a(pickup));
+}
+
+MeRigidBodies::Body* MeRigidBodies::find(Object* component) {
+    const auto it = bodies_.find(component);
+    return it == bodies_.end() ? nullptr : &it->second.body;
+}
+
+MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component) {
+    if (auto* body = find(component)) return body;
+    auto* actor = component ? w.get_object(component, "Owner") : nullptr;
+    if (!w.is_live(actor) || !drives(w, actor)) return nullptr;
+    auto* asset = w.get_object(component, "PhysicsAsset");
+    const auto* mesh = animtree_cached_mesh(w.linker(), w.get_object(component, "SkeletalMesh"));
+    if (!asset || !mesh || mesh->bones.empty()) return nullptr;
+    // The packages of the weapons are not on the console: their asset is a name without content. The box of the drawn
+    // mesh is close to the box of the asset. The importer of the engine made that box twice as large, but added only a
+    // tenth below (Y in the axes of the mesh). The second body of the Minimi, on a joint, is left out.
+    const Vec3 middle = mesh->bounds_origin, wide = mesh->bounds_extent;
+    const float half_y = wide.y / 1.55f;
+    const Vec3 drawn_middle{middle.x, middle.y + wide.y - 2.f * half_y, middle.z}, drawn_half{.5f * wide.x, half_y, .5f * wide.z};
+    auto* setup = apt::property(asset, "BodySetup").element(0).object();
+    Entry entry;
+    entry.actor = actor;
+    const Vec3 scale = w.get_vec(component, "Scale3D");
+    if (!entry.body.read(setup, w.get_float(component, "Scale") * scale.x, drawn_middle, drawn_half)) return nullptr;
+    const auto name = setup ? names().str(w.get_name(setup, "BoneName")) : mesh->bones[0].name;
+    size_t bone = 0;
+    while (bone < mesh->bones.size() && mesh->bones[bone].name != name) ++bone;
+    if (bone == mesh->bones.size()) return nullptr;
+    BoneXform rest = mesh->bones[bone].ref;
+    for (int up = mesh->bones[bone].parent; up >= 0; up = mesh->bones[up].parent) rest = xform_mul(mesh->bones[up].ref, rest);
+    const auto* r = mesh->rot_origin;
+    const Quat origin = quat_from_rot({r[0], r[1], r[2]});
+    entry.drawn = quat_mul(origin, rest.rot);
+    entry.body.rotation = quat_normalize(quat_mul(quat_from_rot(w.get_rot(actor, "Rotation")),
+                                                  quat_mul(quat_from_rot(w.get_rot(component, "Rotation")), entry.drawn)));
+    entry.body.position = add(mul(w.get_vec(actor, "Location"), 1.f / kUnits), quat_rotate(entry.body.rotation, entry.body.center));
+    entry.body.velocity = mul(w.get_vec(actor, "Velocity"), 1.f / kUnits);
+    const auto* pickup = w.linker().find_class("TdGame.TdPickup");
+    entry.before_scene = pickup && actor->is_a(pickup);
+    return &bodies_.emplace(component, std::move(entry)).first->second.body;
+}
+
+// SetRBPosition and SetRBRotation move the bone. A turn leaves the bone where it is.
+void MeRigidBodies::place(World& w, Object* component, const Vec3* at, const Rot3* rotation) {
+    auto* body = of(w, component);
+    if (!body) return;
+    Vec3 bone = at ? mul(*at, 1.f / kUnits) : body->bone();
+    if (rotation) body->rotation = quat_from_rot(*rotation);
+    body->position = add(bone, quat_rotate(body->rotation, body->center));
+}
+
+void MeRigidBodies::step(World& w, float dt) {
+    rays_ = 0;
+    if (bodies_.empty() || !(dt > 0)) return;
+    dt = std::min(dt, .3333f);
+    const int steps = std::clamp(int(std::ceil(dt / kStep)), 1, 5);
+    order_.clear();
+    for (const auto& [component, entry] : bodies_) order_.push_back(component);
+    for (auto* component : order_) {  // the sound of a bounce can make or end a body
+        const auto it = bodies_.find(component);
+        if (it == bodies_.end()) continue;
+        auto& entry = it->second;
+        if (!w.is_live(entry.actor) || w.get_byte(entry.actor, "Physics") != 10) {
+            bodies_.erase(it);
+            continue;
+        }
+        auto& body = entry.body;
+        if (entry.before_scene) write(w, component, entry);
+        if (body.asleep) continue;
+        const float gravity = actor_gravity_z(w, entry.actor) / kUnits, h = dt / steps;
+        const bool collides = w.get_bool(component, "BlockRigidBody");
+        bool struck = false;
+        for (int i = 0; i < steps && !body.asleep; ++i) {
+            planes_.clear();
+            if (collides) {
+                const Vec3 from = mul(body.position, kUnits);
+                const float speed = length(body.velocity);
+                const auto look = [&](Vec3 way, float far) {
+                    SweepHit hit{};
+                    ++rays_;
+                    if (!me_trace::world_ray(entry.actor, from, add(from, mul(way, far * kUnits)), 0x86, hit)) return;
+                    if (dot(hit.normal, way) > 0) hit.normal = mul(hit.normal, -1);
+                    for (const auto& p : planes_)
+                        if (dot(p.normal, hit.normal) > .99f) return;
+                    planes_.push_back({mul(hit.location, 1.f / kUnits), hit.normal});
+                };
+                look({0, 0, -1}, body.reach + std::max(0.f, -body.velocity.z) * h + kSkin);
+                if (speed > .1f) look(mul(body.velocity, 1.f / speed), 3.f * body.reach + speed * h);
+            }
+            body.step(gravity, h, planes_);
+            struck |= body.struck;
+        }
+        entry.moving = true;
+        if (!entry.before_scene) write(w, component, entry);
+        if (struck && w.get_bool(component, "bNotifyRigidBodyCollision")) {
+            // The PC compares a force with the threshold. Not read: ours asks for a real bounce.
+            w.event(entry.actor, "RigidBodyCollision");
+        }
+    }
+}
+
+void MeRigidBodies::write(World& w, Object* component, Entry& entry) {
+    if (!entry.moving) return;
+    auto& body = entry.body;
+    auto* actor = entry.actor;
+    w.set_vec(actor, "Velocity", mul(body.velocity, kUnits));
+    w.set_vec(actor, "AngularVelocity", body.angular);
+    const Vec3 at = mul(body.bone(), kUnits), was = w.get_vec(actor, "Location"), d = sub(at, was);
+    if (dot(d, d) > .0001f) w.set_vec(actor, "Location", at);
+    // The actor keeps its rotation, the mesh shows the one of the body.
+    w.set_rot(component, "Rotation", rot_from_quat(quat_mul(inverse(quat_from_rot(w.get_rot(actor, "Rotation"))),
+                                                          quat_mul(body.rotation, inverse(entry.drawn)))));
+    entry.moving = !body.asleep;
+}
+
+Vec3 me_radial_impulse(Vec3 origin, float radius, float strength, bool fades, Vec3 centre) {
+    // The PC keeps the differences in its wide registers for the length.
+    const Vec3 from = mul(origin, .02f);
+    const double x = double(centre.x) - from.x, y = double(centre.y) - from.y, z = double(centre.z) - from.z;
+    const Vec3 way{float(x), float(y), float(z)};
+    const float far = float(std::sqrt(z * z + y * y + x * x)), units = far * kUnits;
+    if (units > radius) return {};
+    const float inverse = far != 0 ? 1.f / far : 1.f;
+    const float much = fades ? (1.f - units / radius) * (strength * .02f) : strength * .02f;
+    return {way.x * inverse * much, way.y * inverse * much, way.z * inverse * much};
+}
+
+}  // namespace amr

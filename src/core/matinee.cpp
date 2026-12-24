@@ -1634,7 +1634,7 @@ void Matinee::bind_cast(Object* op, Play& play) {
         // Resolve it at activation, after Kismet has filled the variable.
         // The live sessions install the TdDisable/EnablePlayerInput
         // observers with their HUD. A simulation without that presenter
-        // has no matching FinishAnimControl and keeps driving the pawn.
+        // keeps driving the pawn.
         if (!vm_.me_state || !vm_.me_state->hud || !vm_.me_state->matinee_cast || !world_.local_player() ||
             !me_first_person_rig(me_cast_mesh(apt::property(group.actor, "SkeletalMeshComponent").object())))
             continue;
@@ -2031,6 +2031,11 @@ void Matinee::terminate(Play* play, bool restore) {
             }
             if (finished.insert(ti.actor).second) call_actor_event(ti.actor, "InterpolationFinished");
         }
+        // 0x00e3fe00: a group with a track of animation gives the body back here, with the scene. The delay on the
+        // action that gives the input back (one second after the bag handoff) holds the input only.
+        if (!gi.anim_control || !gi.actor || !vm_.me_state || !vm_.me_state->matinee_cast) continue;
+        if (auto* pawn = vm_.me_state->matinee_cast->player_of(gi.actor); pawn && world_.is_live(pawn))
+            world_.event(pawn, "FinishAnimControl");
     }
 }
 
@@ -2158,6 +2163,8 @@ void Matinee::update_tracks(Play* play, float time, float prev, bool jump, bool 
             update_track(play, &gi, &ti, time, prev, jump, include_prev, simulation_dt);
         if (gi.anim_control && gi.actor && !jump && time > prev && vm_.me_state && vm_.me_state->matinee_cast)
             vm_.me_state->matinee_cast->play_events(world_, gi.actor, gi.anim_control, prev, time);
+        if (gi.anim_control && gi.actor && vm_.me_state && vm_.me_state->matinee_cast)
+            vm_.me_state->matinee_cast->pose_player(world_, gi.actor, gi.anim_control, time);
     }
 }
 
@@ -2506,6 +2513,11 @@ void Matinee::checkpoint_restore(Object* op, CheckpointReader& r) {
     // delivering historical event/audio keys.
 }
 
+bool matinee_skip_place(float position, float length, float* place) {
+    *place = length - .01f;
+    return position < *place;
+}
+
 bool Matinee::skippable_cutscenes(bool skip, bool* seeked) {
     // TdPlayerController 0x011c3850 / 0x011c3910. A standalone world
     // accepts both server and client-only actions, including paused plays.
@@ -2514,8 +2526,8 @@ bool Matinee::skippable_cutscenes(bool skip, bool* seeked) {
         const auto& play = plays_.at(op);
         if (!play.playing || !get_bool(op, "bIsSkippable")) continue;
         if (!skip) return true;
-        const float end = play.length - .01f;
-        if (play.position < end) seeks.emplace_back(op, end);
+        float end;
+        if (matinee_skip_place(play.position, play.length, &end)) seeks.emplace_back(op, end);
     }
     if (seeked) *seeked = !seeks.empty();
     engine_event("skip_input");

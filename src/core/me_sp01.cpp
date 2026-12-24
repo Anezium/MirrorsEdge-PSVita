@@ -1556,7 +1556,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     for (const auto& level : levels)
         if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
     state_.matinee_cast = matinee_cast_.get();
-    if (chapter_->id != "SP01a") {
+    {  // how levels come and go: all of a request together, their classes too
         unsigned units = 0;
 #ifdef __vita__
         std::ifstream setting(root + "/stream-units.txt");
@@ -1569,6 +1569,8 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         if (const char* setting = std::getenv("AMR_STREAM_HELD_US"))
             streaming->set_held_slice_time(unsigned(std::strtoul(setting, nullptr, 10)));
 #endif
+        // The display of the first chapter changes a whole zone at once, so its levels come in one tick.
+        if (chapter_->id == "SP01a") units = 0;
         streaming->set_slice_units(units);
         // Same first candidate as read_collision, independent of the order
         // used to select the UPK. Other field roots use the checked fallback.
@@ -1671,8 +1673,7 @@ void Session::stream_changed(const StreamingEvent& change) {
         return;
     }
     if (scene.collision.level(name)) return;  // visibility change
-    if (chapter_->id != "SP01a") throw std::logic_error("unprepared story arrival " + name);
-    publish_level(name);
+    throw std::logic_error("unprepared story arrival " + name);
 }
 
 // The game already stands still for the collection of the levels that left.
@@ -1782,7 +1783,9 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
             work.load = std::make_unique<CollisionLoad>();
             work.load->ahead = streaming->take_collision(name);
         }
-        if (!read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_,
+        // Without folders per zone, the levels of the start lie in the first one.
+        const char* folder = contains(chapter_->zones.front(), name) ? "/zone0" : "/zone2";
+        if (!read_collision(*chapter_, scene, hashes_, name, root_ + folder, zone_roots_,
                             *work.load, &providers, deadline)) return false;
         auto prepared = std::move(work.load->ahead);
         images.push_back(std::move(work.load->result));
@@ -1809,60 +1812,6 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
     arrival_.reset();
     step_watch.mark("attach");
     return true;
-}
-
-void Session::publish_level(const std::string& name) {
-    auto& w = scene.world;
-    auto& lk = w.linker();
-    const auto start = activation_clock();
-    size_t index = 0;
-    while (index < lk.packages().size() && lk.packages()[index]->name() != name) ++index;
-    if (index == lk.packages().size()) throw std::runtime_error("missing streamed package " + name);
-    auto* pkg = lk.packages()[index].get();
-    const auto& objects = lk.package_exports(index);
-    const auto count = objects.size();
-    // Recycled linker slots need not be in export order. Preserve the old
-    // slot order for newly allocated inherited mesh instances only.
-    std::vector<Object*> inherited, volumes;
-    const auto* volume = lk.find_class("Engine.Volume");
-    const auto* skeletal = lk.find_class("Engine.SkeletalMeshActorMAT");
-    bool needs_cast = contains(chapter_->cast_levels, name);
-    for (auto* object : objects) {
-        if (!object || (object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
-        if (object->archetype && (object->archetype->flags & RF_ArchetypeObject) &&
-            me_placed_actor(object)) inherited.push_back(object);
-        if (object->is_a(volume)) volumes.push_back(object);
-        if (!needs_cast && object->is_a(skeletal)) needs_cast = true;
-    }
-    std::sort(inherited.begin(), inherited.end(),
-              [](const Object* a, const Object* b) { return a->id < b->id; });
-    instance_me_meshes(w, inherited);
-    retain_story_animations(lk, {name}, &templates_);
-    const auto meshes = activation_clock();
-    // A script level of the start zone comes back at a respawn.
-    const char* folder = contains(chapter_->zones.front(), name) ? "/zone0" : "/zone2";
-    const auto cost = adopt_collision(*chapter_, scene, hashes_, name, root_ + folder, zone_roots_);
-    const auto collision = activation_clock();
-    if (!volumes.empty()) w.capture_volume_model_bounds(volumes);
-    const auto bounds = activation_clock();
-    std::string why;
-    if (needs_cast && !matinee_cast_->prepare_level(w, name, why)) throw std::runtime_error(why);
-    const auto matinee = activation_clock();
-    pkg->release_bytes();
-    const auto released = activation_clock();
-    using std::to_string;
-    streaming->record_publication("activation sink " + name +
-        " exports=" + to_string(count) +
-        " mesh_candidates=" + to_string(inherited.size()) +
-        " volume_candidates=" + to_string(volumes.size()) +
-        " cast=" + to_string(needs_cast) +
-        " meshes_us=" + to_string(meshes - start) +
-        " collision_us=" + to_string(collision - meshes) +
-        " bounds_us=" + to_string(bounds - collision) +
-        " matinee_us=" + to_string(matinee - bounds) +
-        " release_us=" + to_string(released - matinee) +
-        " hash_bytes=" + to_string(cost.package_bytes) +
-        " sample_bytes=" + to_string(cost.sample_bytes));
 }
 
 MeHudLiveTelemetry Session::hud_telemetry() {
@@ -2055,11 +2004,8 @@ bool Session::load_levels(const Levels& levels, std::string& error) {
             return false;
         }
         if (!scene.collision.level(level)) {
-            if (chapter_->id != "SP01a") {
-                error = "missing collision " + level;
-                return false;
-            }
-            publish_level(level);
+            error = "missing collision " + level;
+            return false;
         }
     }
     return true;
@@ -2069,13 +2015,7 @@ bool Session::load_levels(const Levels& levels, std::string& error) {
 // its metadata. Such a level stays, and the script reset does what it can.
 bool Session::level_can_unload(const std::string& level) {
     std::string why;
-    if (!streaming->preflight_unload(level, why)) return false;
-    if (chapter_->id != "SP01a") return true;
-    const auto& lk = scene.world.linker();  // no detach of classes there
-    for (size_t i = 0; i < lk.packages().size(); ++i)
-        if (lk.packages()[i]->name() == level)
-            return !lk.package_has_fields(i) && !lk.package_has_metadata_dependency(i);
-    return false;
+    return streaming->preflight_unload(level, why);
 }
 
 // UTdGameEngine::Tick 0x011c8150 answers bReloadScriptLevels with 0x011c6360:
@@ -2376,7 +2316,7 @@ bool Session::tick(const PadSample& pad) {
     }
     const bool active = input_.tick(scene, pad);
     if (white_fades_off && reloads_scripts() && !finish_checkpoint_reload()) return false;
-    if (changes.size() > first_change && chapter_->id != "SP01a")
+    if (changes.size() > first_change)
         streaming->record_arrival(changes.back().frame, tick.finish());
     return active;
 }

@@ -35,6 +35,25 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_fade_f.cg shaders/grade_w1_lut_fade_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_death_f.cg shaders/grade_w1_lut_death_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_death_flat_f.cg shaders/grade_w1_lut_death_flat_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../sun_haze_f.cg shaders/sun_haze_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../speed_v.cg shaders/speed_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_speed_f.cg shaders/grade_speed_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_speed_f.cg shaders/grade_light_speed_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glare_gather_f.cg shaders/glare_gather_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glare_across_f.cg shaders/glare_across_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glare_down_f.cg shaders/glare_down_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../hit_v.cg shaders/hit_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_hit_f.cg shaders/grade_hit_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_hit_fade_f.cg shaders/grade_hit_fade_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_hit_death_f.cg shaders/grade_hit_death_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../hit_taser_v.cg shaders/hit_taser_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_hit_taser_f.cg shaders/grade_hit_taser_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../lens_gather_f.cg shaders/lens_gather_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../lens_across_f.cg shaders/lens_across_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../lens_down_f.cg shaders/lens_down_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_f.cg shaders/grade_light_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_fade_f.cg shaders/grade_light_fade_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_death_f.cg shaders/grade_light_death_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_f.cg shaders/grade_w1_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_nograde.cg shaders/tex_char_f_nograde.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_nograde.cg shaders/tex_lit_f_nograde.cg
@@ -54,4 +73,6 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_beam_noise_f.cg shaders/tex_beam_noise_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_beam_slow_f.cg shaders/tex_beam_slow_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_beam_noise_slow_f.cg shaders/tex_beam_noise_slow_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_decal_f.cg shaders/tex_decal_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_decal_bright_f.cg shaders/tex_decal_bright_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_add_f.cg shaders/tex_add_f.cg)

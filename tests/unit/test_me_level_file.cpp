@@ -9,6 +9,20 @@
 using namespace amr;
 using namespace amr::vita;
 
+// The red of a weapon is a row that no section draws. An older file has none, and nothing turns red.
+TEST(me_loi_glow_row_belongs_to_the_material_of_its_name) {
+    const uint32_t red = kMeLoiGlow | 80u << 8;
+    const std::vector<AliceMaterial> rows = {{0, 0, "sight"}, {1, kAliceTwoSided, "gun"}, {2, red, "gun"}};
+    CHECK_EQ(loi_glow_row(rows, 0), -1);
+    CHECK_EQ(loi_glow_row(rows, 1), 2);
+    CHECK_EQ(loi_glow_row(rows, 2), -1);
+    CHECK_EQ(loi_glow_row(rows, 3), -1);
+    CHECK_EQ(loi_glow_row({{0, 0, "gun"}}, 0), -1);
+    CHECK_EQ(loi_glow_channel(red, 0), 10.f);
+    CHECK_EQ(loi_glow_channel(red, 1), 0.f);
+    CHECK_EQ(loi_glow_channel(red, 2), 0.f);
+}
+
 TEST(me_level_file_header_round_trip) {
     SkelMesh source;
     source.bones.resize(1);

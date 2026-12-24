@@ -40,6 +40,13 @@ void me_weapon_loi_notify(World& w, Object* weapon, bool on) {
     w.set_float(weapon, "LOILastUpdateEffectAmount", on ? 1.f : 0.f);
 }
 
+float me_weapon_red(World& w, Object* weapon) {
+    // The PC gives this same number to every material instance of the weapon's mesh. Here GetNumElements says 0
+    // and the script makes no instance, so the number comes from the weapon.
+    const float amount = w.get_float(weapon, "LOILastUpdateEffectAmount");
+    return amount > 0.f ? amount < 1.f ? amount : 1.f : 0.f;  // ConstantClamp of the material
+}
+
 void me_tick_weapon(World& w, Object* weapon, float dt) {
     if (w.get_float(weapon, "LOIDisplayEffectTime") > 0.f) fade_red(w, weapon, dt);
     const auto* list = apt::find_property(weapon->cls, "PendingImpacts");

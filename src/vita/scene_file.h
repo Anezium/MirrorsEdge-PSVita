@@ -43,6 +43,13 @@ constexpr uint32_t kSceneInitiallyHidden = 1u << 1;
 // Set when a level is read, never in a file: a beam of light that gives no light from behind (vita/beam_sides.h).
 constexpr uint32_t kSceneDarkBehind = 1u << 2;
 
+// A decal: the surface under it is in the same place, so it needs a small pull toward the eye (vita/decal.h).
+constexpr uint32_t kSceneDecal = 1u << 3;
+// The decal lies on glass. It follows the draws of that glass in the file, and is blended right after them.
+constexpr uint32_t kSceneDecalOnGlass = 1u << 4;
+// The decal can brighten: the frame is multiplied by colour plus alpha, from 0 to 2, and not by the colour.
+constexpr uint32_t kSceneDecalBrightens = 1u << 5;
+
 // Material flags in the scene file.
 enum : uint32_t {
     kMaterialTwoSided = 1,

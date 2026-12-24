@@ -167,6 +167,9 @@ Rot3 matinee_rotation_by_quat(int32_t count, float time, const Key& key) {
 bool matinee_event_due(float key, float last, float now, float length, bool reverse, bool jump,
                        bool forwards, bool backwards, bool jumping);
 
+// Where a skip puts a cutscene, TdPlayerController 0x011c3910: a hundredth of a second before its end, unless it is past that.
+bool matinee_skip_place(float position, float length, float* place);
+
 class Matinee {
 public:
     Matinee(Linker& lk, Vm& vm, World& world, Kismet& kismet);

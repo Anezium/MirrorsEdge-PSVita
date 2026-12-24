@@ -105,13 +105,16 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player) {
     w.set_object(local_player, "PlayerPostProcess", chain);
 }
 
+float me_material_scalar(World& w, Object* instance, const char* parameter) {
+    float value = 0.f;
+    if (instance) read_parameter(w, instance, "ScalarParameterValues", parameter, &value, 1);
+    return value;
+}
+
 float me_death_amount(World& w, Object* hud) {
     auto* manager = w.get_object(hud, "EffectManager");
     if (!w.get_bool(w.get_object(manager, "DeathEffect"), "bShowInGame")) return 0.f;
-    float amount = 0.f;
-    read_parameter(w, w.get_object(manager, "DeathEffectMaterialInstance"), "ScalarParameterValues", "DeathAmount",
-                   &amount, 1);
-    return std::clamp(amount, 0.f, 1.f);
+    return std::clamp(me_material_scalar(w, w.get_object(manager, "DeathEffectMaterialInstance"), "DeathAmount"), 0.f, 1.f);
 }
 
 MeHitPicture me_hit_picture(World& w) {
@@ -121,6 +124,7 @@ MeHitPicture me_hit_picture(World& w) {
     if (!manager) return picture;
     if (auto* lens = w.get_object(manager, "DOFAndBloomPP")) {
         picture.blur = w.get_float(lens, "MaxFarBlurAmount");
+        picture.near_blur = w.get_float(lens, "MaxNearBlurAmount");
         picture.focus = w.get_float(lens, "FocusDistance");
     }
     // An instance without a value of its own shows the one of its parent: the taser and the electric fence share one
@@ -135,7 +139,14 @@ MeHitPicture me_hit_picture(World& w) {
     };
     auto shown = [&](const char* hud_effect) { return w.get_object(w.get_object(manager, hud_effect), "Effect"); };
     read(w.get_object(manager, "HealthEffect"), "Health", picture.health);
+    // The material: minus the tangent of .65 of the time, a turn being 1.33333 long.
+    if (picture.health <= .4f) {
+        const double turns = double(w.get_float(w.world_info(), "TimeSeconds")) * .65 / 1.33333;
+        picture.beat = std::clamp(float(-std::tan(6.283185307179586 * (turns - std::floor(turns)))), 0.f, 1.f);
+    }
     read(shown("TaserHitEffect"), "FXFScreen_TaserDamage", picture.taser);
+    // Every movement of the material comes back to its start after 20 seconds.
+    if (picture.taser > 0.f) picture.taser_time = std::fmod(w.get_float(w.world_info(), "TimeSeconds"), 20.f);
     read(shown("MeleeHitEffect"), "FXFScreen_MeleeDamage", picture.melee);
     read(shown("MeleeHitEffect"), "FXFScreen_MeleeHitDirection", picture.melee_side);
     read(shown("FallDamageEffect"), "FXFScreen_FallDamage", picture.fall);

@@ -242,7 +242,8 @@ struct AudioCueInfo {
     float volume_multiplier = 1.0f;
     float pitch_multiplier = 1.0f;
     float duration = 0;
-    int32_t max_concurrent = 0;
+    int32_t max_concurrent = 0, never_above = 0;  // AbsoluteMaxConcurrentPlayCount
+    float time_to_live = 0.f;
     float max_audible_distance = 0;
     bool override_attenuation = false;
     int32_t loop_count = -1;  // -1: no looping node
@@ -257,6 +258,13 @@ struct AudioCueInfo {
 
     bool has_graph() const { return first_node >= 0; }
 };
+
+// USoundCue::CalculateMaxAudibleDistance (PC 0x00b76c80): the widest radius of the nodes. A cue that loops, or has no
+// radius, is heard everywhere.
+constexpr float kHeardEverywhere = 524288.f;
+float sound_reach(const AudioCueInfo& cue);
+// USoundCue::IsAudible (PC 0x00b76d90)
+bool sound_in_reach(float reach, const Vec3& from, const Vec3& listener);
 
 // One placed ambient sound actor.
 struct AudioAmbientInfo {

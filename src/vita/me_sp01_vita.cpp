@@ -1422,6 +1422,12 @@ const Mat4* Sp01VitaCharacters::draw_carry(size_t slot) const {
     return row < live_npcs_.size() && live_npcs_[row].carried ? &live_npcs_[row].carry : nullptr;
 }
 
+float Sp01VitaCharacters::draw_red(size_t slot) const {
+    if (slot < kPlayerWeapon || slot >= kFirstProp) return 0.f;
+    const auto* pose = weapons_[slot - kPlayerWeapon].pose;
+    return pose ? pose->red : 0.f;
+}
+
 int Sp01VitaCharacters::draw_mesh(size_t slot) const {
     if (slot < kMaxLiveNpcs)
         return slot < live_npcs_.size() && live_npcs_[slot].visible

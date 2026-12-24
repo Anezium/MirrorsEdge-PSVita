@@ -153,7 +153,6 @@ private:
     void levels_left();
     size_t release_sounds();
     int sounds_wait_ = 0;  // ticks that the release may still wait for the mixer
-    void publish_level(const std::string& name);
     struct ArrivalWork;
     std::shared_ptr<ArrivalWork> arrival_;
     bool prepare_arrivals(const Levels& levels, uint64_t deadline = 0);

@@ -470,6 +470,14 @@ TEST(me_sp01_one_bone_has_the_bytes_of_the_whole_pose) {
     std::printf("    one bone: %u bones, %u meshes by their chain\n", unsigned(bones), unsigned(chains));
 }
 
+// The first tick of the chapter starts the intro, which hangs her on a helicopter (0x00d1d770 puts her on its bone). A test of
+// the roof plays without it.
+static void without_intro(World& w) {
+    for (auto* seq : w.kismet()->sequences())
+        for (auto* op : w.kismet()->sequence_objects(seq))
+            if (op && apt::is_a(op, "SeqEvent_RemoteEvent") && w.get_name(op, "EventName") == names().make("IntroCS")) w.set_bool(op, "bEnabled", false);
+}
+
 TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -486,6 +494,7 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     CHECK(game.error.empty());
     auto& w = session.scene.world;
     auto& k = *w.kismet();
+    without_intro(w);
     auto node = [&](int id) -> Object* {
         for (auto* o : w.linker().objects())
             if (o && o->export_index + 1 == id && o->package && o->package->name() == "Edge_Pt2_Spt")
@@ -650,7 +659,7 @@ constexpr int kSetup = 11;
 void patrol_case(const std::function<void(World&, sp01::Session&, Object*)>& run) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
-    if (!data && !stage) return;
+    if (!data && !stage) { amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE"); return; }
     if (!data || !stage) throw std::runtime_error("SP01 data and stage must be paired");
     const std::string root(stage);
     const auto levels = sp01::read_levels(root + "/zone0.levels");
@@ -777,6 +786,89 @@ TEST(me_sp01_targeting_uses_visible_list_pawn_and_camera_frames) {
         std::memcpy(const_cast<uint8_t*>(loc), &offset, sizeof offset);
         CHECK(!target("GetAATarget", 100.f));
         CHECK(target("GetMeleeTarget", 100.f) == first);
+    });
+}
+
+TEST(me_campaign_taser_selection) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        for (int id : {8169, 8157, 8172, 8171}) CHECK(w.kismet()->activate_input(pt2(w, id), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* bot = w.get_object(w.get_object(pt2(w, 8521), "ObjValue"), "Controller");
+        auto* mgr = w.get_object(bot, "AIManager");
+        auto* first = pt2(w, 7845);
+        auto* second = pt2(w, 7850);
+        if (!bot || !mgr) throw std::runtime_error("missing pursuit query fixture");
+        const auto origin = w.get_vec(first, "Location");
+        w.set_object(w.world_info(), "NavigationPointList", first);
+        w.set_object(first, "nextNavigationPoint", second);
+        w.set_object(second, "nextNavigationPoint", nullptr);
+        w.set_vec(second, "Location", origin);
+        w.set_float(w.world_info(), "TimeSeconds", 10.f);
+        w.set_vec(mgr, "PlayerViewpointLocation",
+                  {origin.x, origin.y, origin.z + 94.f - w.get_float(bot, "PlayerLookAtOffsetZ")});
+        auto query = [&](float range, float height, bool expected, Object* target, bool reset = true) {
+            if (reset) put_int(mgr->props + w.prop_of(mgr, "TaserSpotSearchesThisFrame")->offset, 0);
+            CHECK(w.event_parms(mgr, "FindBestTaserSpot", [&](Function* fn, uint8_t* args) {
+                auto arg = [&](const char* name, auto value) {
+                    auto* p = fn->find_prop(names().make(name));
+                    if (!p || p->size() != sizeof value) throw std::runtime_error(name);
+                    std::memcpy(args + p->offset, &value, sizeof value);
+                };
+                arg("C", bot);
+                arg("np", second);
+                arg("Point", Vec3{origin.x, origin.y, origin.z - 10.f});
+                arg("NetworkID", read_int_prop(w, first, "NetworkID"));
+                arg("MaxDist", range);
+                arg("MaxDistZ", height);
+            }, [&](Function* fn, const uint8_t* args) {
+                Object* point = nullptr;
+                std::memcpy(&point, args + fn->find_prop(names().make("np"))->offset, sizeof point);
+                CHECK(point == target);
+                CHECK(bool_get(fn->return_prop, args + fn->return_prop->offset) == expected);
+            }, true));
+        };
+        query(10, 11, false, nullptr);
+        query(11, 10, false, nullptr);
+        query(11, 11, true, first);
+        query(11, 11, true, nullptr, false);
+        w.set_object(bot, "Player", nullptr);
+        query(11, 11, true, nullptr);
+        CHECK_EQ(w.get_float(first, "IgnoreAsTaserSpotTimeStamp"), 10.f);
+        w.set_object(bot, "Player", player);
+        w.set_float(w.world_info(), "TimeSeconds", 13.f);
+        query(11, 11, true, second);
+        w.set_object(second, "AnchoredPawn", player);
+        query(11, 11, false, nullptr);
+        w.set_float(w.world_info(), "TimeSeconds", 13.01f);
+        query(11, 11, true, first);
+
+        // The pursuit state's fallback rejects a peer's goal and checks
+        // horizontal separation even when that pawn is on a different floor.
+        auto* peer = w.get_object(w.get_object(pt2(w, 8522), "ObjValue"), "Controller");
+        auto closest = [&](float minimum_z) {
+            Object* found = nullptr;
+            CHECK(w.event_parms(bot, "GetNavpointClosestToPoint", [&](Function* fn, uint8_t* args) {
+                const Vec3 point{origin.x, origin.y, origin.z - 10.f};
+                auto arg = [&](const char* name) { return args + fn->find_prop(names().make(name))->offset; };
+                std::memcpy(arg("Point"), &point, sizeof point);
+                put_int(arg("NetworkID"), read_int_prop(w, first, "NetworkID"));
+                put_float(arg("MaxDist"), 11.f);
+                put_float(arg("MaxDistZ"), 11.f);
+                put_float(arg("MinDistZ"), minimum_z);
+            }, [&](Function* fn, const uint8_t* args) {
+                std::memcpy(&found, args + fn->return_prop->offset, sizeof found);
+            }, true));
+            return found;
+        };
+        CHECK(closest(10.f) == nullptr);
+        CHECK(closest(9.f) == first);
+        w.set_object(peer, "MoveGoal", first);
+        CHECK(closest(9.f) == nullptr);
+        w.set_object(peer, "MoveGoal", nullptr);
+        w.set_vec(w.get_object(peer, "Pawn"), "Location", {origin.x + 49.f, origin.y, origin.z + 300.f});
+        CHECK(closest(9.f) == nullptr);
+        w.set_vec(w.get_object(peer, "Pawn"), "Location", {origin.x + 50.f, origin.y, origin.z + 300.f});
+        CHECK(closest(9.f) == first);
     });
 }
 
@@ -1933,6 +2025,7 @@ TEST(me_sp01_bot_latent_motion) {
 // 011E7EC0 and 011EAC10. No node within 1200: he goes back to the nearest one if the player does not look, and only from the ground.
 TEST(me_sp01_bot_lost_far_from_the_nodes_comes_back) {
     patrol_case([](World& w, sp01::Session& s, Object* player) {
+        without_intro(w);
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
         patrol_ticks(s, 7 + kSetup);
         auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
@@ -2167,6 +2260,7 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
     const auto game = session.start();
     CHECK(game.error.empty());
     auto& w = session.scene.world;
+    without_intro(w);
     auto& k = *w.kismet();
 
     stream_factory_floor(session);

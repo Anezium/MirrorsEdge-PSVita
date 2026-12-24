@@ -773,6 +773,7 @@ bool Instancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const
     InstanceStats parsed;
     size_t end = r.pos();
     parse_list(o, r.pos(), r, buf, src_cls, src, &parsed, &end, &ps);
+    take_template_name(lk_, o, r);
     merge_stats(*st_, parsed);
     const int64_t native = int64_t(r.size()) - int64_t(end);
     if (native > 0) {
@@ -785,6 +786,15 @@ bool Instancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const
 }
 
 }  // namespace
+
+void take_template_name(Linker& lk, Object* o, Reader record) {
+    if (!o->package->summary().is_me() || !o->outer || !(o->outer->flags & RF_ClassDefaultObject) ||
+        (o->flags & RF_ClassDefaultObject) || !o->is_a(lk.find_class("Core.Component"))) return;
+    const auto* field = o->cls->find_prop(names().make("TemplateName"));
+    if (!field || field->pk != PropKind::Name || !o->props) return;
+    const Name name = o->package->read_name(record);
+    if (record.ok()) std::memcpy(o->props + field->offset, &name, sizeof name);
+}
 
 bool instantiate_all(Linker& lk, InstanceStats* st, const std::function<void()>& after_defaults) {
     InstanceStats local;
