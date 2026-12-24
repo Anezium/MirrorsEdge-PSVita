@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "audio_data.h"
+#include "audio_limit.h"
 #include "audio_prefetch.h"
 #include "audio_stream.h"
 #include "scripted_sound.h"
@@ -53,10 +54,16 @@ struct AudioLeaf {
     float radius_max = 100000.0f;
     float db_at_max = -60.0f;
     int distance_model = 0;
+    bool low_pass = false;       // the high tones fall between the next two
     float lpf_radius_min = 0.0f;
     float lpf_radius_max = 0.0f;
+    std::vector<SoundFalloff> outer;  // of the attenuation nodes above the last one
     std::vector<AudioVelocity> velocity;
     SoundLeafNodes nodes;
+    int round = -1;              // the loop that starts this part of the cue again, or none
+    SoundFalloff falloff() const {
+        return {attenuate, radius_min, radius_max, db_at_max, distance_model, low_pass, lpf_radius_min, lpf_radius_max};
+    }
     bool looping() const { return loop_count == 0 || loop_count > 1; }
 };
 
@@ -120,6 +127,10 @@ struct AudioPlan {
     uint8_t group_index = 0;
     float group_max_distance = 0.f;
     AudioMarker marker;
+    // A loop with something to draw below it. When all its waves have ended, that part starts again, with new draws
+    // (00B7FE50, 00B7FD90). `above` is what the nodes over the loop gave: it stays.
+    struct Round { int node; AudioLeaf above; };
+    std::vector<Round> rounds;
     std::vector<SoundDuck> ducks;  // what the cue asks of the other sounds when it starts
     double duration = 0.0;  // longest leaf path, seconds; 0 = infinite/unknown
 };
@@ -149,15 +160,24 @@ struct SoundStart {
     float distance = 0.f;  // to the listener (0122AF51)
 };
 
-// Builds the leaf plan of one cue. `used` is the per-cue state for
+// Of the random nodes of a cue, by the number of the node.
+using AudioRandomUsed = std::map<int, SoundRandomMemory>;
+
+// Builds the leaf plan of one cue. `used` is the state of the cue for
 // bRandomizeWithoutReplacement (null when not needed); `rng` is consumed in a
 // fixed node order. Returns false only for a malformed node graph.
 bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, AudioRandom* rng,
-                      std::vector<uint8_t>* used, AudioPlan* out, std::string* why, SoundStart start = {});
+                      AudioRandomUsed* used, AudioPlan* out, std::string* why, SoundStart start = {});
+// The next turn of one loop of that cue.
+bool audio_plan_round(const AudioCueInfo& cue, const AudioPlan::Round& round, const AudioAssetLookup& lookup, AudioRandom* rng,
+                      AudioRandomUsed* used, AudioPlan* out, SoundStart start = {});
 
 // Component-level 2D playback suppresses both attenuation and panning. A
 // SoundNode's bSpatialize=false alone only suppresses panning.
 void audio_plan_allow_spatialization(AudioPlan* plan, bool allow);
+
+// Trial switch of the console: distant sounds keep their high tones, as before.
+extern bool sound_far_tones_stay;
 
 // The mixer consumes AudioPlan leaves and produces stereo s16 at 48 kHz.
 struct AudioSubtitlePolicy {
@@ -278,6 +298,9 @@ public:
     uint32_t play(const AudioPlan& plan, const std::string& cue, const std::string& sound_class,
                   const Vec3* source, float volume = 1.0f, float pitch = 1.0f, bool ui = false,
                   bool ambient = false, AudioSubtitlePolicy subtitle = {});
+    // More voices for a sound that plays, with the numbers `leaves`. A voice that has ended gives up its number.
+    bool add(uint32_t instance, const AudioPlan& plan, const std::vector<int>& leaves);
+    void end_rounds(uint32_t instance);  // no more of them: the sound ends with the voices it has
     bool playing(uint32_t instance) const;
     // Plays until somebody stops it.
     bool endless(uint32_t instance) const;
@@ -352,9 +375,8 @@ private:
         bool started = false;
         bool finished = false;
         bool spatial = true;
-        bool attenuate = true;
-        float radius_min = 1, radius_max = 100000, db_at_max = -60;
-        int distance_model = 0;
+        SoundFalloff falloff{true, 1, 100000, -60};
+        std::vector<SoundFalloff> outer;
         Vec3 source{0, 0, 0};
         bool has_source = false;
         float fade_from = 1, fade_to = 1, fade_time = 0, fade_t = 0;
@@ -390,7 +412,9 @@ private:
         std::string sound_class;
         std::vector<Voice> voices;
         bool finished = false;
+        bool rounds = false;      // goes on without a voice until somebody stops it
         float volume = 1.0f;
+        float start_volume = 1.0f;
         float pitch = 1.0f;
     };
 
@@ -400,6 +424,10 @@ private:
     size_t skip_delay(Voice& v, size_t frames) const;
     void advance_voice(Voice& v, size_t frames);
     void voice_event(Voice& v, Event::Kind kind);
+    Voice make_voice(const AudioLeaf& leaf, const AudioPlan& plan, const Asset* asset, const Instance& inst) const;
+    void prepare_output(Voice& v);
+    void take_voices(uint32_t instance, std::vector<Voice>& voices);
+    static bool goes_on(const Instance& inst);
     void render_voice(Voice& v, float* out_l, float* out_r, size_t frames);
     Encoded encoded_block(Voice& v, uint32_t block, uint32_t current, const uint8_t** data, size_t* stride);
     Encoded try_block(Voice& v, uint32_t frame);
@@ -410,7 +438,9 @@ private:
     bool ensure_vorbis(Voice& v, double frame);
     bool open_vorbis(Voice& v, const std::string& path);
     void close_vorbis(Voice& v);
+    float distance_of(const Voice& v) const;  // negative without a place
     float distance_gain(const Voice& v) const;
+    float distance_high(const Voice& v) const;
     float pan_of(const Voice& v) const;
     void emit(const Event& e);
 
@@ -504,6 +534,7 @@ struct AudioRuntimeStats {
     int ambient_started = 0;
     int requests = 0;
     int finishes = 0;
+    int limited = 0;  // stopped by the limit of their cue
     int stops = 0;
     int native_calls = 0;
     uint64_t frames = 0;
@@ -564,6 +595,8 @@ public:
     // Native surface.
     Object* actor_play_sound(Object* actor, Object* cue, const Vec3* location, bool use_location,
                              bool* started, SoundTie tie = SoundTie::Unknown);
+    // PlayerController.HearSound (PC 0x00ef4480): a sound out of the reach of its cue does not start at all.
+    bool hears(Object* actor, Object* cue, const Vec3& from);
     void play_ui_sound(Object* cue);
     // Listener-relative unless a Matinee actor supplies the source.
     uint32_t play_director_cue(Object* cue, float volume, float pitch, Object* source = nullptr,
@@ -603,6 +636,15 @@ public:
     void restore_checkpoint_music(Object* cue);
     void kismet_music(Object* op);
     void adjust_music(float duration, float level);
+    // The track that a SeqAct_CrossFadeMusicTracks plays, in music_tracks.cpp. Each action has its own.
+    bool music_has_track(const Object* op) const;
+    bool music_plays(const Object* op, const Object* cue) const;
+    void music_queued(const Object* op);
+    struct MusicFade { float in_time, in_level, out_time, out_level; };
+    void music_start(Object* op, Object* cue, const MusicFade& fade);
+    void music_fade_out(const Object* op, float duration, float level);
+    void music_adjust(const Object* op, float duration, float level);
+    void collect_music();
     void kismet_sound_mode(Object* op);
 
     void tick(float dt, bool paused = false);
@@ -682,7 +724,8 @@ private:
     AudioMarker marker_;
     struct CueEntry {
         AudioCueInfo info;
-        std::vector<uint8_t> random_used;
+        AudioRandomUsed random_used;
+        CueVoices voices;
         bool captured = false;
     };
     struct Binding {
@@ -711,6 +754,17 @@ private:
         float played = 0.f, max_audible_distance = 0.f;
         int leaves = 0;
         bool placed = false;  // a leaf is beside its actor
+        // The loops of the cue that draw again. `next` is drawn and read ahead while this turn plays.
+        struct Round {
+            AudioPlan::Round loop;
+            std::vector<int> leaves;
+            int left = 0;  // voices of this turn that still play
+            AudioPlan next;
+        };
+        std::vector<Round> rounds;
+        SoundStart start;
+        bool spatial_allowed = true, has_place = false;
+        bool cycles_apart = false;  // a placed actor waits its delays itself (update_cycles)
         void keep_nodes(AudioPlan& plan, const Vec3* at);
     };
     // Speech that nobody heard yet, for take_heard().
@@ -753,12 +807,18 @@ private:
     void update_ambient_ranges(float dt);
     void update_cycles(Object* component, ComponentState& state, float dt);
     void stop_cycles(ComponentState& state);
+    void draw_round(CueEntry& entry, Binding& b, Binding::Round& round);
+    void start_rounds();
+    std::vector<uint32_t> due_rounds_;  // instances with a loop whose waves have ended
     void make_listener();
     std::string cue_label(Object* cue) const;
     std::string wave_name(const std::string& asset_key) const;
     void trace_line(const std::string& line);
     void on_audio_event(const AudioMixer::Event& e);
     void finish_binding(uint32_t instance);
+    static uint64_t voice_key(const Object* component, uint32_t instance);
+    bool count_voice(CueEntry& entry, uint64_t key);
+    void end_voice(Object* cue, Object* component, uint32_t instance);
     void stop_binding(uint32_t instance, bool stopped);
     void apply_action(Object* op, Object* cue, float volume, float pitch, bool spatial,
                       const Vec3* location);
@@ -777,6 +837,29 @@ private:
     std::map<Object*, CueEntry> cues_;
     std::map<Object*, ComponentState> components_;
     std::map<uint32_t, Binding> bindings_;
+    // The three volumes of a component, which the PC multiplies (0x00b6f570). Times in seconds of playing, -1: no fade.
+    struct MusicVolume {
+        float time = 0.f;
+        bool fresh = true;  // the first update leaves the time at 0
+        float in_stop = -1.f, in_level = 1.f;
+        float out_start = 0.f, out_stop = -1.f, out_level = 1.f;
+        float adjust_start = 0.f, adjust_stop = -1.f, adjust_level = 1.f, adjust_from = 1.f;
+        float next(float dt);
+        bool over() const { return out_stop != -1.f && out_stop < time; }
+    };
+    struct MusicTrack {
+        const Object* op;  // null: no action refers to it
+        bool last;         // the level of its action left, but WorldInfo.LastMusicAction still holds it
+        std::string cue;
+        uint32_t instance;
+        MusicVolume volume;
+        float heard;  // the last volume that the mixer got
+    };
+    std::vector<MusicTrack> music_;
+    const Object* last_music_ = nullptr;  // WorldInfo.LastMusicAction
+    bool last_music_left_ = false;        // that action went with its level
+    void music_level_leaves(const ObjectSet& removed);
+    void update_music(float dt);
     std::vector<uint32_t> deferred_finishes_;
     bool paused_ = false;
     mutable std::map<std::string, AudioAsset> assets_;
@@ -792,6 +875,7 @@ private:
     bool level_music_checked_ = false;
     uint64_t ambient_actor_revision_ = 0;
     std::vector<Object*> ranged_ambients_;
+    double real_time_ = 0;
     int frame_ = 0;
     AudioMixer::OutputSink sink_;
     CaptionObserver caption_observer_;
@@ -820,6 +904,8 @@ void audio_remove_level(const World& world, const ObjectSet& removed);
 size_t audio_release_waves(const World& world, const std::unordered_set<std::string>& left);
 bool audio_output_rests(const World& world);  // a release would not wait for the mix
 void audio_visit_objects(const World& world, const std::function<void(Object*)>& visit);
+// At the collection after levels have left: the music that ended or lost its action.
+void audio_collect_music(const World& world);
 void audio_collect_dead(const World& world, const std::function<bool(Object*)>& dead);
 void audio_forget_native_objects(const ObjectSet& removed);
 void audio_poll_kismet();                           // natives_audio.cpp

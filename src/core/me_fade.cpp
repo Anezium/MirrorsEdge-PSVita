@@ -97,6 +97,10 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player) {
             w.set_float(effect, "MaxNearBlurAmount", 0.f);
             w.set_float(effect, "MaxFarBlurAmount", 0.f);
             w.set_float(effect, "FocusDistance", MeHitPicture{}.focus);
+            // UpdateDOF of the scripts focuses by itself on what is this near, and takes a blur away at this speed. The
+            // class has 400 and 1.5.
+            w.set_float(effect, "AutofocusMaxDistance", 150.f);
+            w.set_float(effect, "AutofocusSpeedDown", 6.f);
         }
         auto* at = static_cast<uint8_t*>(effects.data) + size_t(i) * prop_element_stride(inner);
         std::memcpy(at, &effect, sizeof effect);
@@ -105,24 +109,37 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player) {
     w.set_object(local_player, "PlayerPostProcess", chain);
 }
 
+float me_material_scalar(World& w, Object* instance, const char* parameter) {
+    float value = 0.f;
+    if (instance) read_parameter(w, instance, "ScalarParameterValues", parameter, &value, 1);
+    return value;
+}
+
 float me_death_amount(World& w, Object* hud) {
     auto* manager = w.get_object(hud, "EffectManager");
     if (!w.get_bool(w.get_object(manager, "DeathEffect"), "bShowInGame")) return 0.f;
-    float amount = 0.f;
-    read_parameter(w, w.get_object(manager, "DeathEffectMaterialInstance"), "ScalarParameterValues", "DeathAmount",
-                   &amount, 1);
-    return std::clamp(amount, 0.f, 1.f);
+    return std::clamp(me_material_scalar(w, w.get_object(manager, "DeathEffectMaterialInstance"), "DeathAmount"), 0.f, 1.f);
 }
 
 MeHitPicture me_hit_picture(World& w) {
-    MeHitPicture picture;
     auto* player = w.local_player();
-    auto* manager = player ? w.get_object(w.get_object(player->controller(), "myHUD"), "EffectManager") : nullptr;
+    return me_hit_picture(w, player ? w.get_object(w.get_object(player->controller(), "myHUD"), "EffectManager") : nullptr);
+}
+
+MeHitPicture me_hit_picture(World& w, Object* manager) {
+    MeHitPicture picture;
     if (!manager) return picture;
     if (auto* lens = w.get_object(manager, "DOFAndBloomPP")) {
         picture.blur = w.get_float(lens, "MaxFarBlurAmount");
+        picture.near_blur = w.get_float(lens, "MaxNearBlurAmount");
         picture.focus = w.get_float(lens, "FocusDistance");
+        const auto runs = [&](const char* timer) { return w.get_float(manager, timer) > 0.f; };
+        const bool of_a_hit = runs("HitEffectBlurFadeInTimer") || runs("HitEffectBlurTimer") || runs("HitEffectBlurFadeOutTimer") ||
+                              w.get_bool(manager, "bReactionTimeActivated");
+        // Each use of the lens has a key of its own.
+        if (!(of_a_hit ? hit_pictures : near_focus)) picture.blur = picture.near_blur = 0.f;
     }
+    if (!hit_pictures) return picture;
     // An instance without a value of its own shows the one of its parent: the taser and the electric fence share one
     // effect, and the instance of the fence is the child.
     auto read = [&](Object* effect, const char* parameter, float& out) {
@@ -135,7 +152,14 @@ MeHitPicture me_hit_picture(World& w) {
     };
     auto shown = [&](const char* hud_effect) { return w.get_object(w.get_object(manager, hud_effect), "Effect"); };
     read(w.get_object(manager, "HealthEffect"), "Health", picture.health);
+    // The material: minus the tangent of .65 of the time, a turn being 1.33333 long.
+    if (picture.health <= .4f) {
+        const double turns = double(w.get_float(w.world_info(), "TimeSeconds")) * .65 / 1.33333;
+        picture.beat = std::clamp(float(-std::tan(6.283185307179586 * (turns - std::floor(turns)))), 0.f, 1.f);
+    }
     read(shown("TaserHitEffect"), "FXFScreen_TaserDamage", picture.taser);
+    // Every movement of the material comes back to its start after 20 seconds.
+    if (picture.taser > 0.f) picture.taser_time = std::fmod(w.get_float(w.world_info(), "TimeSeconds"), 20.f);
     read(shown("MeleeHitEffect"), "FXFScreen_MeleeDamage", picture.melee);
     read(shown("MeleeHitEffect"), "FXFScreen_MeleeHitDirection", picture.melee_side);
     read(shown("FallDamageEffect"), "FXFScreen_FallDamage", picture.fall);
@@ -159,6 +183,33 @@ MeScreenFade me_screen_fade(World& w) {
         read_parameter(w, w.get_object(hud, "FadeEffectMaterialInstance"), "VectorParameterValues", "FadeColor",
                        fade.color, 3);
     return fade;
+}
+
+MeCameraFade me_camera_fade(World& w) {
+    MeCameraFade fade;
+    auto* player = w.local_player();
+    auto* camera = player ? w.get_object(player->controller(), "PlayerCamera") : nullptr;
+    if (white_fades_off || !camera || !w.get_bool(camera, "bEnableFading")) return fade;
+    fade.amount = std::clamp(w.get_float(camera, "FadeAmount"), 0.f, 1.f);
+    if (auto* p = w.prop_of(camera, "FadeColor"); p && p->elem_size == 4) {  // B, G, R, A
+        const uint8_t* bytes = camera->props + p->offset;
+        for (int i = 0; i < 3; ++i) fade.color[i] = float(bytes[2 - i]) / 255.f;
+    }
+    return fade;
+}
+
+void me_track_camera_fade(World& w, Object* controller, float at) {
+    auto* camera = controller && !w.get_bool(controller, "bDeleteMe") ? w.get_object(controller, "PlayerCamera") : nullptr;
+    if (!camera || w.get_bool(camera, "bDeleteMe")) return;
+    w.set_bool(camera, "bEnableFading", true);
+    w.set_float(camera, "FadeAmount", std::clamp(at, 0.f, 1.f));
+}
+
+void me_end_camera_fade(World& w, Object* controller, bool persist) {
+    auto* camera = controller && !persist ? w.get_object(controller, "PlayerCamera") : nullptr;
+    if (!camera || w.get_bool(camera, "bDeleteMe")) return;
+    w.set_bool(camera, "bEnableFading", false);
+    w.set_float(camera, "FadeAmount", 0.f);
 }
 
 bool me_fade_nodes_follow_hud(World& w) { return !white_fades_off && fading_hud(w); }

@@ -118,6 +118,16 @@ struct MeLightMap {
 };
 bool read_me_lightmaps(Linker& lk, Object* component, std::vector<MeLightMap>* lods,
                        std::string* error);
+// What a DecalComponent of a PC level stores: for each surface that the decal lies on, the triangles of that
+// surface, already cut to the frame of the decal. A piece on a mesh is in the space of the mesh; a piece on
+// the BSP is in the frame of the decal: distance, tangent, binormal.
+struct MeDecalPiece {
+    Object* receiver = nullptr;
+    std::vector<Vec3> points;
+    std::vector<std::array<float, 2>> uvs;
+    std::vector<uint16_t> indices;
+};
+bool read_me_decal(Linker& lk, Object* component, std::vector<MeDecalPiece>* pieces, std::string* error);
 // The first native LOD0 element in cook order, gated by the separate LODInfo count.
 // Retain compact collision-material references, not native mesh bodies.
 void retain_static_mesh_trace_data(Object* mesh);

@@ -17,7 +17,14 @@
 #include "detmath.h"
 #include "linker.h"
 #include "natives_engine.h"
+#include "actor_collision.h"
+#include "audio_runtime.h"
+#include "movement.h"
+#include "natives_engine.h"
 #include "package.h"
+#include "particle_collision.h"
+#include "particle_cylinder.h"
+#include "particle_kill_box.h"
 #include "particle_program.h"
 #include "particle_source.h"
 #include "ue_math.h"
@@ -181,6 +188,21 @@ struct ParticleLife::Instance {
         Vec3 location{}, velocity{}, base_velocity{}, acceleration{};
     };
     std::vector<Particle> live;
+    // What only the particles that meet the world need, in the order of `live`.
+    struct Meeting {
+        Vec3 old{}, size{}, base_size{}, damping{}, damping_rotation{};
+        uint32_t flags = 0;
+        int32_t left = 0;
+        float delay = 0;
+    };
+    std::vector<Meeting> meetings;
+    void remove(size_t i) {  // the last one takes the place, as in KillParticles
+        std::swap(live[i], live.back());
+        live.pop_back();
+        if (meetings.size() <= live.size()) return;
+        std::swap(meetings[i], meetings[live.size()]);
+        meetings.resize(live.size());
+    }
     Vec3 location{}, old_location{};
     Random rng;
     std::vector<Random> module_streams;
@@ -340,6 +362,7 @@ struct ParticleLife::TickCache {
 };
 
 bool particle_order_slow = std::getenv("ME_PARTICLE_ORDER_SLOW") != nullptr;
+bool particle_hits_off = std::getenv("ME_NO_PARTICLE_HITS") != nullptr;
 
 ParticleLife::ParticleLife(World& world, Vm& vm, ParticleLifeConfig config)
     : world_(world), vm_(vm), config_(config), programs_(std::make_unique<Programs>()),
@@ -396,6 +419,16 @@ void ParticleLife::event(const Record* r, const char* what, const std::string& d
 
 void ParticleLife::set_program(const Object* system, Program program) {
     programs_->by_system[system] = std::make_shared<const Program>(std::move(program));
+}
+
+// The weapon classes load at startup and name effects that only the levels
+// carry. The component keeps that name; the template behind it is looked up
+// again for each use, because the level that holds it comes and goes.
+Object* ParticleLife::loaded(Object* system) const { return world_.linker().loaded_copy(system, "ParticleSystem"); }
+
+void ParticleLife::bind_template(Record& r, Object* system) {
+    r.system = loaded(system);
+    r.program = program(r.system);
 }
 
 std::shared_ptr<const Program> ParticleLife::program(Object* system) {
@@ -692,6 +725,7 @@ void ParticleLife::activate(Object* component, bool just_attached) {
     if (!rp) return;
     Record& r = *rp;
     Object* c = r.component;
+    if (!r.system || r.system->synthesized) bind_template(r, get_ref(c, "Template"));
     const bool direct = (get_flag(c, "bOverrideLODMethod") ? get_byte(c, "LODMethod")
                          : (r.program ? r.program->lod_method : 0)) == 1;  // PARTICLESYSTEMLODMETHOD_DirectSet
     // Automatic LOD reads the view distance. Until that is reverse engineered
@@ -773,10 +807,9 @@ void ParticleLife::set_template(Object* component, Object* system) {
     Record& r = *rp;
     set_flag(component, "bWasCompleted", false);
     const bool was_active = get_flag(component, "bIsActive") && !get_flag(component, "bWasDeactivated");
-    const bool changed = system != r.system;
+    const bool changed = loaded(system) != r.system;
     reset_particles(r, changed);
-    r.system = system;
-    r.program = program(system);
+    bind_template(r, system);
     set_ref(component, "Template", system);
     set_real(component, "WarmupTime", r.program ? r.program->warmup : 0.f);
     event(&r, "set_template", changed ? "changed" : "same");
@@ -990,10 +1023,7 @@ Object* ParticleLife::checkout(Object* pool, Object* system) {
     // The live Template property decides, as in retail; a script can assign
     // it without SetTemplate.
     Object* live = get_ref(result, "Template");
-    if (r && live != r->system) {
-        r->system = live;
-        r->program = program(live);
-    }
+    if (r && loaded(live) != r->system) bind_template(*r, live);
     if (r && live == system && system) {
         // Same template: reset, force-kill, then reactivate as just attached.
         reset_particles(*r, false);
@@ -1071,10 +1101,7 @@ void ParticleLife::attached(Object* component, Object* owner, Object* mesh, Name
         r.visual_socket = socket;
     }
     if (!r.system) {
-        if (Object* t = get_ref(component, "Template")) {
-            r.system = t;
-            r.program = program(t);
-        }
+        if (Object* t = get_ref(component, "Template")) bind_template(r, t);
     }
     const bool auto_activate = get_flag(component, "bAutoActivate");
     if (r.system && auto_activate && (r.instances.empty() || get_flag(component, "bResetOnDetach")))
@@ -1117,7 +1144,7 @@ bool ParticleLife::read_step(Object* system) {
 bool ParticleLife::prepare(const std::vector<Object*>& objects, size_t& cursor, const std::function<bool()>& over) {
     while (cursor < objects.size()) {
         Object* o = objects[cursor];
-        Object* system = !begin_slow && owns(o) ? get_ref(o, "Template") : nullptr;
+        Object* system = !begin_slow && owns(o) ? loaded(get_ref(o, "Template")) : nullptr;
         bool look = false;
         if (system && !programs_->by_system.count(system)) {
             const bool done = read_step(system);
@@ -1274,6 +1301,30 @@ const ParticleLife::TickProperties& ParticleLife::tick_properties(const Object* 
     return *entry.fields;
 }
 
+void pool_follow_bases(World& w, Object* pool) {
+    const Property* row = nullptr;
+    auto* list = array_of(pool, "RelativePSCs", &row);
+    if (!list || !list->num || !row) return;
+    const int stride = prop_element_stride(row);
+    const Property* deleted = w.prop("bDeleteMe");
+    for (int n = 0; n < list->num;) {
+        auto* at = static_cast<uint8_t*>(list->data) + size_t(n) * size_t(stride);
+        const apt::Value info{row, at};
+        auto* effect = info.field("PSC").as<Object*>(PropKind::Component);
+        auto* base = info.field("Base").as<Object*>(PropKind::Object);
+        if (!effect || !base || !deleted || bool_get(deleted, base->props + deleted->offset)) {
+            std::memmove(at, at + stride, size_t(list->num - n - 1) * size_t(stride));
+            array_resize(*list, list->num - 1, stride);
+            continue;
+        }
+        const auto from = w.get_vec(base, "Location"), way = info.field("RelativeLocation").as<Vec3>(PropKind::Struct);
+        const auto turned = w.get_rot(base, "Rotation"), turn = info.field("RelativeRotation").as<Rot3>(PropKind::Struct);
+        w.set_vec(effect, "Translation", {way.x + from.x, way.y + from.y, way.z + from.z});
+        w.set_rot(effect, "Rotation", {turned.pitch + turn.pitch, turned.yaw + turn.yaw, turned.roll + turn.roll});
+        ++n;
+    }
+}
+
 void ParticleLife::tick(float dt) {
     // Includes preparation of visual commands, but not render-owner simulation.
     perf::RootZone<perf::RootParticle> root;
@@ -1287,6 +1338,7 @@ void ParticleLife::tick(float dt) {
             visual_commands_.push_back(std::move(clock));
         }
     }
+    for (auto* pool : pools_) pool_follow_bases(world_, pool);
     ensure_tick_order();
     auto& order = tick_cache_->order.groups();
     // Eligibility is snapshotted before any component callback, as before.
@@ -1470,8 +1522,7 @@ void ParticleLife::tick_instance(Record& r, size_t slot, float dt, bool suppress
     // KillParticles: swap the dead index to the back of the active list.
     for (size_t i = e.live.size(); i-- > 0;) {
         if (!(e.live[i].relative > 1.f)) continue;
-        std::swap(e.live[i], e.live.back());
-        e.live.pop_back();
+        e.remove(i);
     }
     if (!e.halt && !suppress && e.time >= 0.f &&
         (lod.loops == 0 || e.loops < lod.loops || e.seconds < e.duration * float(lod.loops) || first))
@@ -1556,6 +1607,7 @@ void ParticleLife::birth(Record& r, size_t slot, float spawn_time, float interpo
     const bool spatial = r.program->completion == apt::Completion::FullScalar;
     const Parameters params{r.component};
     Instance::Particle p;
+    Instance::Meeting meeting;
     if (!lod.local) p.location = e.location;
     for (size_t i = 0; i < lod.modules.size(); ++i) {
         const Module& m = lod.modules[i];
@@ -1594,15 +1646,14 @@ void ParticleLife::birth(Record& r, size_t slot, float spawn_time, float interpo
                     p.base_velocity = add(p.base_velocity, w);
                 }
             } else {
-                const float height = m.third.scalar(e.time, rng, params);
-                float* d = &dir.x;
-                const unsigned k = std::min<unsigned>(m.mode, 2);
-                const float axial = d[k] * height * .5f;
-                d[k] = 0;
-                if (m.flag1 || dot(dir, dir) > 1.f) dir = safe_normal(dir);
-                dir = mul(dir, radius);
-                (&dir.x)[k] = axial;
-                offset = add(center, dir);
+                const CylinderRules rules{std::min<unsigned>(m.mode, 2), m.flag1, m.flag3};
+                offset = cylinder_offset(dir, center, radius, m.third.scalar(e.time, rng, params), rules);
+                if (m.flag2 && m.visual) {
+                    const Vec3 v = mul(cylinder_speed(lod.local ? offset : r.pose.normal(offset), center, rules),
+                                       m.visual->cylinder_velocity.scalar(e.time, rng, params));
+                    p.velocity = add(p.velocity, v);
+                    p.base_velocity = add(p.base_velocity, v);
+                }
             }
             p.location = add(p.location, lod.local ? offset : r.pose.normal(offset));
             break;
@@ -1626,6 +1677,21 @@ void ParticleLife::birth(Record& r, size_t slot, float spawn_time, float interpo
             p.acceleration = add(p.acceleration, a);
             p.velocity = add(p.velocity, mul(a, spawn_time));
             p.base_velocity = add(p.base_velocity, mul(a, spawn_time));
+            break;
+        }
+        case Kind::Size: {
+            const Vec3 size = m.value.value(e.time, rng, params);
+            meeting.size = add(meeting.size, size);
+            meeting.base_size = add(meeting.base_size, size);
+            break;
+        }
+        case Kind::Collision: {  // PC 0x00f6ad70
+            const auto& c = *m.collision;
+            meeting.damping = c.damping.value(e.time, rng, params);
+            meeting.damping_rotation = c.damping_rotation.value(e.time, rng, params);
+            meeting.left = int32_t(c.max.scalar(e.time, rng, params));
+            meeting.delay = c.delay.scalar(e.time, rng, params);
+            if (meeting.delay > spawn_time) meeting.flags |= kParticleCollisionWaits;
             break;
         }
         case Kind::Sibling: {
@@ -1659,6 +1725,11 @@ void ParticleLife::birth(Record& r, size_t slot, float spawn_time, float interpo
     }
     if (!lod.local && dot(sub(e.old_location, e.location), sub(e.old_location, e.location)) > 1.f)
         p.location = add(p.location, mul(sub(e.old_location, e.location), interpolation));
+    if (lod.collides) {
+        meeting.old = p.location;  // PC 0x01093280
+        e.meetings.resize(e.live.size());
+        e.meetings.push_back(meeting);
+    }
     p.location = add(p.location, mul(p.velocity, spawn_time));
     // Allocate only once an emitter actually births a particle. A modest
     // initial slab avoids repeated 1/2/4/8 growth on low-rate emitters.
@@ -1670,6 +1741,10 @@ void ParticleLife::spatial_update(Record& r, size_t slot, float dt) {
     Instance& e = *r.instances[slot];
     const Lod& lod = r.program->slots[slot].lods[size_t(e.lod)];
     const Parameters params{r.component};
+    if (lod.collides) {
+        e.meetings.resize(e.live.size());
+        for (auto& meeting : e.meetings) meeting.size = meeting.base_size;
+    }
     for (size_t i = 0; i < lod.modules.size(); ++i) {
         const Module& m = lod.modules[i];
         Random& rng = e.rng;
@@ -1681,11 +1756,26 @@ void ParticleLife::spatial_update(Record& r, size_t slot, float dt) {
             for (size_t k = e.live.size(); k-- > 0;) {
                 const Vec3 at = lod.local ? r.pose.normal(e.live[k].location) : e.live[k].location;
                 if (!killed_by_height(at.z, height, m.flag1)) continue;
-                std::swap(e.live[k], e.live.back());
-                e.live.pop_back();
+                e.remove(k);
             }
             break;
         }
+        case Kind::KillBox: {
+            Vec3 low = m.value.value(e.time, rng, params), high = m.extra.value(e.time, rng, params);
+            if (!m.flag2) low = add(low, r.pose.origin), high = add(high, r.pose.origin);
+            for (size_t k = e.live.size(); k-- > 0;) {
+                const Vec3 at = lod.local ? r.pose.normal(e.live[k].location) : e.live[k].location;
+                if (box_kills(at, low, high, m.flag1)) e.remove(k);
+            }
+            break;
+        }
+        case Kind::SizeLife:
+            for (size_t k = 0; k < e.meetings.size(); ++k) {
+                const Vec3 v = m.value.value(e.live[k].relative, rng, params);
+                e.meetings[k].size = mul(e.meetings[k].size, {m.flag1 ? v.x : 1, m.flag2 ? v.y : 1, m.flag3 ? v.z : 1});
+            }
+            break;
+        case Kind::Collision: meet_world(r, slot, m, dt); break;
         case Kind::Acceleration:
             for (auto& p : e.live) {
                 p.velocity = add(p.velocity, mul(p.acceleration, dt));
@@ -1728,7 +1818,145 @@ void ParticleLife::spatial_update(Record& r, size_t slot, float dt) {
         default: break;
         }
     }
-    for (auto& p : e.live) p.location = add(p.location, mul(p.velocity, dt));
+    if (!lod.collides) {
+        for (auto& p : e.live) p.location = add(p.location, mul(p.velocity, dt));
+        return;
+    }
+    for (size_t k = 0; k < e.live.size(); ++k) {  // PC 0x01093530
+        auto& p = e.live[k];
+        e.meetings[k].old = p.location;
+        if (!(e.meetings[k].flags & (kParticleFrozen | kParticleKeepsPlace))) p.location = add(p.location, mul(p.velocity, dt));
+    }
+}
+
+// --- particles that meet the world ------------------------------------------
+
+namespace {
+
+// UWorld::SingleLineCheck (PC 0x00c14910) with the flags of the module. Bit 0x20 lets the targets of a projectile through,
+// before the blocking bit is looked at (AActor::ShouldTrace, 0x00b92180). Nothing moves between the particles of one tick:
+// their rays share the list of the actors and the movers nearby.
+struct ParticleRays {
+    World& w;
+    Object* source;
+    ActorLineTrace policy{source, ActorTraceTargets::Projectile};
+    CollisionActorFilter filter;
+    std::vector<Object*> actors;
+    uint64_t batch = 0;
+
+    ParticleRays(World& world, Object* from, Vec3 low, Vec3 high) : w(world), source(from) {
+        policy.flags = 0x20ff;
+        filter = blocking_volume_trace_filter(source, policy.flags);
+        // Two units more on each side than the rays need.
+        actors = actor_trace_candidates(w, source, false, policy, mul(add(low, high), .5f), add(mul(sub(high, low), .5f), {2, 2, 2}));
+        policy.among = &actors;
+        if (auto* geometry = collision_world()) batch = geometry->next_sweep_batch();
+    }
+    ParticleRays(const ParticleRays&) = delete;
+
+    bool check(Vec3 start, Vec3 end, CollisionHit* hit) {
+        policy.latest = 1;
+        bool found = false;
+        if (auto* geometry = collision_world()) {
+            auto query = policy.geometry_query();
+            query.material = query.retail_kdop = query.nearby_movers = true;
+            query.sweep_batch = batch;
+            query.filter = filter ? &filter : nullptr;
+            found = geometry->line_trace(start, end, {}, hit, nullptr, -2.f, false, SweepContact::Any, &query);
+            if (found) {
+                adjust_retail_trace_hit(*hit, start, end);
+                policy.latest = hit->time;
+                if (hit->source == CollisionSource::Bsp) hit->actor = w.world_info();
+            }
+        }
+        CollisionHit other;
+        if (actor_trace(w, source, start, end, {}, false, &other, &policy) && (!found || other.time <= hit->time)) {
+            *hit = other;
+            found = true;
+        }
+        return found;
+    }
+};
+
+} // namespace
+
+void ParticleLife::meet_world(Record& r, size_t slot, const Module& m, float dt) {
+    const auto& c = *m.collision;
+    if (!r.owner || (c.drop_detail && get_flag(world_.world_info(), "bDropDetail"))) return;
+    Instance& e = *r.instances[slot];
+    CollisionSpace space;
+    space.local = r.program->slots[slot].lods[size_t(e.lod)].local;
+    space.scale = r.pose.scale;
+    if (space.local) {
+        const Vec3 origin = r.pose.origin;
+        for (int i = 0; i < 3; ++i) {
+            const Vec3 axis = r.pose.axes[i];
+            const float size = (&r.pose.scale.x)[i], part = size != 0 ? 1.f / size : 0.f;
+            const Vec3 row = mul(axis, size), column = mul(axis, part);
+            for (int k = 0; k < 3; ++k) {
+                space.world[i][k] = (&row.x)[k];
+                space.inverse[k][i] = (&column.x)[k];
+            }
+            space.world[i][3] = space.inverse[i][3] = 0;
+            space.world[3][i] = (&origin.x)[i];
+            space.inverse[3][i] = -dot(origin, column);
+        }
+        space.world[3][3] = space.inverse[3][3] = 1;
+    }
+    // First where each of them looks: no ray changes the next one.
+    struct Asked {
+        size_t at;
+        CollidingParticle particle;
+        CollisionRay ray;
+    };
+    std::vector<Asked> asked;
+    Vec3 low{}, high{};
+    for (size_t k = e.live.size(); k-- > 0;) {
+        const auto& p = e.live[k];
+        auto& meeting = e.meetings[k];
+        Asked a{k, {}, {}};
+        auto& now = a.particle;
+        now.old = meeting.old, now.location = p.location, now.size = meeting.size;
+        now.base_velocity = p.base_velocity, now.velocity = p.velocity;
+        now.relative = p.relative, now.flags = meeting.flags;
+        now.damping = meeting.damping, now.damping_rotation = meeting.damping_rotation;
+        now.left = meeting.left, now.delay = meeting.delay;
+        const bool asks = collision_ray(now, c.rules, space, dt, &a.ray);
+        meeting.flags = now.flags;
+        if (!asks) continue;
+        if (asked.empty()) low = high = a.ray.from;
+        for (const Vec3 end : {a.ray.from, a.ray.end}) {
+            low = {std::min(low.x, end.x), std::min(low.y, end.y), std::min(low.z, end.z)};
+            high = {std::max(high.x, end.x), std::max(high.y, end.y), std::max(high.z, end.z)};
+        }
+        asked.push_back(a);
+    }
+    if (asked.empty()) return;
+    collision_rays_ += asked.size();
+    ParticleRays rays(world_, r.owner, low, high);
+    for (auto& [k, now, ray] : asked) {
+        auto& p = e.live[k];
+        auto& meeting = e.meetings[k];
+        CollisionHit hit;
+        if (!rays.check(ray.from, ray.end, &hit)) continue;
+        if (c.sound)
+            if (auto* cue = !hit.actor ? nullptr : landing_sound(world_, component_hit_physical_material(world_, hit),
+                                                                 c.default_material.empty() ? nullptr : world_.linker().find(c.default_material), c.sound_kind)) {
+                ++collision_sounds_;
+                if (auto* audio = audio_instance(vm_))
+                    audio->actor_play_sound(world_.world_info(), cue, &hit.location, true, nullptr, SoundTie::Loose);
+            }
+        const CollisionContact contact{hit.normal, hit.time, hit.actor && hit.actor->is_a(world_.pawn_class())};
+        const auto result = collide(now, c.rules, space, ray, contact);
+        if (result.killed) {
+            e.remove(k);
+            continue;
+        }
+        if (result.bounced && c.push && hit.component)
+            world_.note_once("a particle would push what it hits: the engine has no AddImpulse on a component yet");
+        p.location = now.location, p.velocity = now.velocity, p.base_velocity = now.base_velocity;
+        meeting.flags = now.flags, meeting.left = now.left;
+    }
 }
 
 // --- completion ------------------------------------------------------------

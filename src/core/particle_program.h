@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "particle_collision.h"
 #include "particle_image.h"
 #include "vm.h"
 
@@ -71,9 +72,10 @@ struct Distribution {
 
 enum class Kind : uint8_t {
     Lifetime, Location, Sphere, Cylinder, Velocity, Acceleration,
-    AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, Sibling,
-    Color, ColorLife, ColorScale, Size, SizeLife, SizeScale, SizeTime,
-    Rotation, RotationRate, SubUV, Orbit, Dynamic, MeshRotation, MeshRotationRate
+    AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, KillBox, Sibling,
+    Color, ColorLife, ColorScale, Size, SizeLife, SizeScale, SizeTime, SizeSpeed,
+    Rotation, RotationRate, RotationRateLife, SubUV, Orbit, Dynamic, MeshRotation, MeshRotationRate, MeshRotationRateLife,
+    Collision
 };
 
 struct DynamicParameter {
@@ -89,6 +91,15 @@ struct VisualModule {
     std::vector<DynamicParameter> dynamic;
 };
 
+// ParticleModuleCollision, and what TdParticleModuleCollision adds: the sound.
+struct CollisionModule {
+    CollisionRules rules;
+    Distribution damping, damping_rotation, max, delay, mass;
+    bool push = false, drop_detail = false, sound = false;
+    uint8_t sound_kind = 0;        // ParticleType
+    std::string default_material;  // path of DefaultImpactMaterial
+};
+
 struct Module {
     Kind kind = Kind::Lifetime;
     Distribution value, extra, third;
@@ -102,6 +113,7 @@ struct Module {
     Name seed_parameter;
     std::vector<int32_t> seeds;
     std::shared_ptr<VisualModule> visual;
+    std::shared_ptr<CollisionModule> collision;
 };
 
 struct Burst {
@@ -128,6 +140,8 @@ struct VisualMeshVertex {
 struct VisualLod {
     bool sprite = true;
     uint8_t subuv = 0, alignment = 0;
+    uint8_t render_mode = 0;  // EmitterRenderMode: only 0 draws a sprite, 3 is a helper for the others
+    uint8_t lock_axis = 0;    // ParticleModuleOrientationAxisLock: 0 faces the camera, 1 to 6 lie on X, Y, Z, -X, -Y, -Z
     uint16_t columns = 1, rows = 1;
     int32_t random_changes = 0;
     VisualMaterial material;
@@ -138,7 +152,7 @@ struct Lod {
     bool enabled = false, legacy = false, local = false;
     bool duration_range = false, delay_range = false, delay_first = false, recalc = false;
     bool kill_on_deactivate = false, kill_on_completed = false;
-    bool mesh = false, anim_trail = false, has_spawn = false;
+    bool mesh = false, anim_trail = false, has_spawn = false, collides = false;
     float duration = 0, duration_low = 0, delay = 0, delay_low = 0;
     int32_t loops = 0;
     Distribution rate, rate_scale;

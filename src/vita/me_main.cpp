@@ -21,6 +21,7 @@
 #include "core/component_time.h"
 #include "core/pose_blocks.h"
 #include "core/matinee.h"
+#include "core/crowd.h"
 #include "core/me_navigation.h"
 #include "core/movement.h"
 #include "core/natives_engine.h"
@@ -43,6 +44,7 @@
 #include "core/scene_binding.h"
 #include "core/thread_layout.h"
 #include "core/vita_paths.h"
+#include "vita/decal.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_pad_replay.h"
@@ -1008,10 +1010,23 @@ int main() {
         SceIoStat mode_stat{};
         amr::me_names_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
+        amr::vita::decals = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_decals.flag", &mode_stat) != 0;
+        std::fprintf(file, "ME decals=%d\n", amr::vita::decals);
         amr::vita::beam_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
+        amr::vita::sun_haze = sceIoGetstat(AMR_VITA_DATA_ROOT "/sun_haze.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME sun_haze=%d\n", amr::vita::sun_haze);
+        amr::speed_blur = sceIoGetstat(AMR_VITA_DATA_ROOT "/speed_blur.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME speed_blur=%d\n", amr::speed_blur);
+        amr::vita::bloom = sceIoGetstat(AMR_VITA_DATA_ROOT "/bloom.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
+        amr::hit_pictures = sceIoGetstat(AMR_VITA_DATA_ROOT "/hit_pictures.flag", &mode_stat) == 0;
+        amr::near_focus = sceIoGetstat(AMR_VITA_DATA_ROOT "/near_focus.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME hit_pictures=%d near_focus=%d\n", amr::hit_pictures, amr::near_focus);
+        amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
         amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
         amr::death_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/death_flat.flag", &mode_stat) == 0;
@@ -1078,6 +1093,12 @@ int main() {
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
         amr::particle_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_order_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
+        amr::particle_hits_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_particle_hits.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME no_particle_hits=%d\n", amr::particle_hits_off);
+        amr::crowd_on = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd.flag", &mode_stat) == 0;
+        amr::crowd_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd_slow.flag", &mode_stat) == 0;
+        amr::crowd_walk_only = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd_walk_only.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME crowd=%d slow=%d walk_only=%d\n", amr::crowd_on, amr::crowd_slow, amr::crowd_walk_only);
         amr::template_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/template_list_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME template_list_slow=%d\n", amr::template_list_slow);
         amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
@@ -1179,6 +1200,8 @@ int main() {
         std::fprintf(file, "ME stream_wait_flat=%d\n", experiments.stream_wait_flat);
         amr::sound_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_inline.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sound_inline=%d\n", amr::sound_inline);
+        amr::sound_far_tones_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_far_tones_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME sound_far_tones_off=%d\n", amr::sound_far_tones_stay);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;
         amr::teleport_full = experiments.teleport_full;
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;
@@ -1236,7 +1259,21 @@ int main() {
     auto chapter = amr::MeChapter::SP00;
     for (const auto installed : chapters)
         if (amr::vita::chapter_live_flag_present(root, amr::me_chapter_id(installed))) chapter = installed;
-    if (route_boot) chapter = amr::MeChapter::SP01b;
+#ifdef ME_AUTO_PLAYER
+    if (route_boot) {
+        std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
+        route::Window window;
+        try {
+            route::read(input, &window);
+            if (!amr::me_chapter_for_id(window.chapter, chapter)) throw std::runtime_error("unknown route chapter");
+        } catch (const std::exception& e) {
+            log(std::string("Flight route refused: ") + e.what());
+            std::fclose(file);
+            return 1;
+        }
+        log("route chapter: " + window.chapter);
+    }
+#endif
     const bool direct_story = chapter != amr::MeChapter::SP00;
     const bool direct_sp00 = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &st) == 0;
     const bool direct_qual = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/qual.flag", &st) == 0;

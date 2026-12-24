@@ -1,4 +1,4 @@
-// Which body of a pawn a sweep can meet. The rules are private to the file.
+// Which body of a pawn a sweep can meet, and which actors touch. The rules are private to the file.
 // The case answers the ray of the sight.
 #include "core/me_trace.h"
 namespace amr::me_trace {
@@ -7,6 +7,7 @@ bool ray_of_the_case(World&, Object* source, Vec3 from, Vec3 to, uint32_t flags,
 #define world_or_mover_ray ray_of_the_case
 #include "core/actor_collision.cpp"
 #undef world_or_mover_ray
+#include "core/me_rigid_body.h"
 #include "host.h"
 
 using namespace amr;
@@ -34,6 +35,40 @@ const pcbench::Register volume("volume_trace", [](pcbench::Bench& b) {
         b.loose("ret") = td_volume_allows_trace(collision_class(volume->cls), volume, source, b.loose("flags"));
     };
 });
+// Which actor stops which.
+const pcbench::Register blocked_by("blocked_by", [](pcbench::Bench& b) {
+    std::vector<Object*> who;
+    for (const auto* name : {"door", "crate", "she", "wall", "air", "mind", "shot", "fence", "gate", "car"}) who.push_back(b.object(name));
+    return [&b, who, part = b.object("part")] {
+        b.loose("ret") = blocks_source(who[b.loose("one")], who[b.loose("two")], b.loose("solid") ? part : nullptr);
+    };
+});
+// A box swept against the cylinder of a pawn.
+const pcbench::Register cylinder_sweep("cylinder_sweep", [](pcbench::Bench& b) {
+    return [&b, self = b.object("self")] {
+        const auto at = [&](const char* name, int n) -> float& { return b.number(std::string(name) + "+" + std::to_string(n)); };
+        const auto vector = [&](const char* name, int n = 0) { return Vec3{at(name, n), at(name, n + 4), at(name, n + 8)}; };
+        ActorShape shape;
+        shape.kind = ActorShape::Kind::Cylinder;
+        shape.component = self;
+        const auto place = apt::property(self, "LocalToWorld");
+        std::memcpy(&shape.location, place.data + 48, sizeof shape.location);
+        const float r = b.world.get_float(self, "CollisionRadius");
+        shape.half_extent = {r, r, b.world.get_float(self, "CollisionHeight")};
+        CollisionHit hit{};
+        const bool met = sweep_cylinder_component(shape, vector("from"), vector("to"), vector("box"), &hit);
+        b.loose("ret") = !met;
+        const float out[] = {hit.location.x, hit.location.y, hit.location.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.time};
+        for (int n = 0; n < 7; ++n) at("hit", 8 + 4 * n) = met ? out[n] : 0.f;
+    };
+});
+const pcbench::Register actor_place("actor_place", [](pcbench::Bench& b) {
+    return [&b, self = b.object("self")] {
+        float matrix[16], scale[3];
+        collision_actor_transform(self, matrix, scale, true);
+        for (int n = 0; n < 16; ++n) b.number("place+" + std::to_string(4 * n)) = matrix[n] * (n < 12 ? scale[n / 4] : 1.f);
+    };
+});
 // Which volumes stop a policeman.
 const pcbench::Register ai_volume("ai_volume", [](pcbench::Bench& b) {
     return [&b] {
@@ -56,6 +91,49 @@ const pcbench::Register visible("visible_colliding", [](Bench& b) {
                 b.loose("seen" + std::to_string(b.loose("seen")++)) = n;
             ++n;
         }
+    };
+});
+// A volume with a box around his place, or far from it.
+const pcbench::Register around("volume_around", [](pcbench::Bench& b) {
+    auto* volume = b.object("self");
+    auto* source = b.objects.count("source") ? b.object("source") : nullptr;
+    return [&b, volume, source] {
+        ActorShape box;
+        box.kind = ActorShape::Kind::Box;
+        box.half_extent = {10, 10, 10};
+        if (source) box.location = b.world.get_vec(source, "Location");
+        if (!b.loose("say.inside")) box.location.x += 100;
+        g_volume_shapes[volume].shape = box;
+        b.loose("ret") = td_volume_allows_trace(collision_class(volume->cls), volume, source, b.loose("flags"));
+    };
+});
+// Which actors touch.
+const pcbench::Register touch("touch", [](Bench& b) {
+    return [&b] {
+        auto &self = *b.object("self"), &other = *b.object("other");
+        b.loose("ret") = b.world.get_bool(&other, "bCollideActors") && !is_based_on(&self, &other) && !is_based_on(&other, &self) &&
+                         bodies_touch(b.world, actor_shape(b.world, &self), touch_shape(b.world, &other));
+    };
+});
+const pcbench::Register radial("radial_impulse", [](Bench& b) {
+    return [&b] {
+        const auto vec = [&](const char* key) {
+            const std::string k(key);
+            return Vec3{b.number(k + "+0"), b.number(k + "+4"), b.number(k + "+8")};
+        };
+        const Vec3 origin = vec("origin"), given = me_radial_impulse(origin, b.number("radius"), b.number("strength"), b.loose("falloff") == 1, vec("centre"));
+        b.number("event.x") = given.x;
+        b.number("event.y") = given.y;
+        b.number("event.z") = given.z;
+    };
+});
+// The kind of collision of an actor. Ours also marks him for a network game, which the PC leaves to its caller.
+const pcbench::Register type("collision_type", [](pcbench::Bench& b) {
+    return [&b] {
+        auto* actor = b.object("self");
+        const bool dirty = b.world.get_bool(actor, "bNetDirty");
+        set_collision_type(b.world, actor, uint8_t(b.loose("type")));
+        b.world.set_bool(actor, "bNetDirty", dirty);
     };
 });
 }  // namespace

@@ -3,8 +3,8 @@ title: The clips of a scene call their steps, breath and blows
 kind: rule
 scope: game
 status: host-proven
-commits: [6f78ffe7]
-files: [src/core/me_matinee.cpp, src/core/me_matinee.h, src/core/matinee.cpp, src/core/audio_runtime.cpp, tests/unit/test_me_sp01_vita.cpp]
+commits: [6f78ffe7, 2c368173]
+files: [src/core/me_matinee.cpp, src/core/me_matinee.h, src/core/matinee.cpp, src/core/audio_runtime.cpp, tests/unit/test_me_sp01_vita.cpp, tools/pc_function_bench/cases_contact.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -36,6 +36,9 @@ It follows the machine code of the PC (GOG addresses).
   and 2 while it loaded that chapter, and 2 steps and 1 breath belong to every load. Without the change the case finds none.
 - The opening of chapter 3 fits the same count: 26, 30 and 8 on the PC, twice what its clip has.
 - `me_scene_clip_calls_its_events`: the limits of a step, a cut clip, a faster one, a loop and a reversed one.
+- Bench case `scene_clip`: the three functions run for real on 2,500 steps, the same events in the same order. Before
+  the second commit 16 of 1,500 steps differed: an event exactly at the start of a clip that loops, or exactly at
+  its end. The place of a loop is now computed in double, as the PC does.
 - The clock of the clips was compared with the machine code for the 1028 keys of the maps: nothing to change.
 
 ## Limits and reuse

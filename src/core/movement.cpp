@@ -3037,8 +3037,10 @@ struct TdPhysics {
 
     // APawn::physFlying (0x00f00c30).
     void fly(float dt) {
+        fly(dt, me_flight(w, pawn, me_current_move(w, pawn), {velocity(), w.get_vec(pawn, "Acceleration")}, dt));
+    }
+    void fly(float dt, Vec3 delta) {
         auto start = loc();
-        const auto delta = me_flight(w, pawn, me_current_move(w, pawn), {velocity(), w.get_vec(pawn, "Acceleration")}, dt);
         auto h = move(delta);
         if (h.time < 1) {
             w.set_vec(pawn, "Floor", h.normal);
@@ -3547,6 +3549,18 @@ void alice_lockon_walking_tail(World& w, Object* pawn) { lockon_walking_tail(w, 
 
 void me_fly(World& w, Object* pawn, float dt) {
     TdPhysics{w, pawn, pawn_shape(w, pawn), g_pawn_info[pawn]}.fly(dt);
+}
+
+void me_fly_with_clip(World& w, Object* pawn, float dt) {
+    // APawn::CalcVelocity (0x00efc460) in mode 3: the speed of the clip as it is, without friction or a highest speed.
+    const auto root = take_root_motion(w, pawn, dt);
+    if (!root.accel_mode) return me_fly(w, pawn, dt);  // the clip has not moved yet in its first tick: she keeps her speed
+    const auto slide = take_slide_velocity(w, pawn, dt);
+    const Vec3 v{root.translation.x / dt + slide.x, root.translation.y / dt + slide.y, root.translation.z / dt + slide.z};
+    w.set_vec(pawn, "Velocity", v);
+    w.set_vec(pawn, "Acceleration", vmul(v, 1.f / dt));
+    w.set_bool(pawn, "bJustTeleported", false);
+    TdPhysics{w, pawn, pawn_shape(w, pawn), g_pawn_info[pawn]}.fly(dt, vmul(v, dt));
 }
 
 bool me_move_pawn(World& w, Object* pawn, Vec3 delta, bool ignore_bases) {

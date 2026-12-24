@@ -32,6 +32,7 @@
 #include "vm.h"
 
 namespace amr {
+class MeRagdoll;
 struct ScriptArray;
 
 class Linker;
@@ -243,6 +244,10 @@ inline constexpr const char* blade_probe_clips[] = {
 void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects);
 // Decode once, sharing the tree cache even if no live component exists yet.
 // The pointer expires when its level or the linker's cache is released.
+// The box of a mesh, read while the bytes of its package are there. A crowd needs no more of a mesh that is not drawn.
+struct MeshBox { Vec3 origin{}, extent{}; };
+void animtree_keep_mesh_box(Linker& lk, Object* mesh);
+const MeshBox* animtree_mesh_box(const Linker& lk, Object* mesh);
 const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh);
 // The skeleton, frame and materials of a mesh, without its geometry. From the mesh that a tree has decoded, if
 // any: it used up the bytes that a closed package kept. Else as load_skeletal_bind_pose.
@@ -287,7 +292,14 @@ public:
     Object* component() const;
     Object* owner() const;
     const SkelMesh* mesh() const;
+    void place_attached();  // what hangs on its bones
     void tick(float dt);
+    // The bodies of a dead policeman that his scripts hold in place. All of them, until a script lets some go.
+    void hold_bodies(bool hold);
+    void hold_bodies(bool hold, const std::vector<Name>& bones, bool others_opposite);
+    // Pushes one body, as the PC only when no script holds it. It moves with the next tick of the tree.
+    void push_body(Name bone, const Vec3& point, const Vec3& impulse, bool velocity_change);
+    const MeRagdoll* ragdoll() const;
     void reset_trace_clock();
     void clear_trace_weights();
 
@@ -311,11 +323,17 @@ public:
     float time_left(Object* node) const;
     float global_play_rate(Object* node) const;
     bool set_active_child(Object* node, int child_index, float blend_time);
+    // UAnimNodeBlend::SetBlendTarget (0x00cee1b0): the share of the second child, from 0 to 1.
+    bool set_blend(Object* node, float target, float blend_time);
     // UTdAnimNodeBlendList::SetActiveMove. `force` starts the blend again for the child that is active already.
     bool set_active_move(Object* node, int child, bool force);
     float play_custom_anim(Object* node, Name anim_name, float rate, float blend_in,
                            float blend_out, bool looping, bool override_anim, float start);
     bool stop_custom_anim(Object* node, float blend_out);
+    // A scene writes its clips and their weights in a slot of the player's own tree.
+    void scene_clip(Object* slot, int channel, Name clip, float position, bool looping);
+    void scene_weights(Object* slot, const std::vector<float>& channels);
+    void scene_over();
     bool play_config_anim(Object* pawn, const Struct& type, const uint8_t* config, int config_type);
     Object* configured_sequence(Object* slot) const;
     bool stop_config_anim(Object* pawn, const ScriptArray* names, float blend_out, bool force_stop, bool force_end);
@@ -340,6 +358,7 @@ public:
     // the next pose evaluation on this runtime.
     struct BoneMatrices {
         std::vector<BoneXform>* pose = nullptr;
+        const SkelMesh* mesh = nullptr;  // the component's own, where `skeleton` is that of the pose
         // Physics asks for a small subset. Shared ancestors are valid only
         // inside this batch, while the evaluated local pose is borrowed.
         const SkelMesh* skeleton = nullptr;
@@ -351,7 +370,8 @@ public:
         void prepare(const std::vector<int>& bones) const;
         bool get(int32_t index, Mat4& result) const;
     };
-    bool bone_matrices(BoneMatrices& out, bool sparse = false);
+    // `still` also takes a mesh without an animation tree, in its reference pose.
+    bool bone_matrices(BoneMatrices& out, bool sparse = false, bool still = false);
     // Component-space radius of bone origins, negative if unbounded.
     float trace_reach(Object* actor, Object* mesh);
     // The bodies of a physics asset on one skeleton. `reach` is how far the shape
@@ -402,6 +422,8 @@ private:
 };
 
 AnimTreeRuntime* animtree_runtime(World& world, Object* component);
+// UAnimNodeSlot::MAT_SetAnimWeights (0x00cefc10): the last channel takes its share first, child 0 has what is left.
+void me_scene_weights(const float* channels, int count, float* weights, int children);
 // The runtime owning `object`: its component, a node (through SkelComponent or
 // the registry), or a Pawn's Mesh.
 AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object);

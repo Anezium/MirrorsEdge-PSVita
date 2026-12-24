@@ -4,6 +4,9 @@
 #include "core/world.h"
 #include "core/particle_source.h"
 #include <cstdlib>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#endif
 #include <fstream>
 #include <map>
 #include <tuple>
@@ -15,13 +18,36 @@ namespace amr::vita {
 class RouteHeap {
     std::ofstream out;
     int previous = -1;
+    std::ofstream live;
+    std::string part;
+    size_t most = 0, least = 0;
+    int seen = 0;
+    void row(int frame) {
+        if (seen) live << frame << '\t' << part << '\t' << seen << '\t' << least << '\t' << most << std::endl;
+        most = seen = 0;
+    }
 public:
     explicit RouteHeap(const std::string& table) {
         if (!std::getenv("ME_ROUTE_HEAP")) return;
+        live.open(table + ".live.tsv");
+        live << "last_frame\tcheckpoint\tsamples\tleast_bytes\tmost_bytes\n";
         out.open(table + ".heap.tsv");
         out.exceptions(std::ios::badbit | std::ios::failbit);
         out << "frame\tzone\tsource\tclass\towner\tcount\tbytes\tlive_actors\tdeleted_actors\n";
     }
+    // Bytes the whole process holds, least and most of each chapter part.
+    // Compare two builds with it; the host's pointers are twice as wide.
+    void in_use(int frame, const std::string& checkpoint) {
+#ifdef __APPLE__
+        if (!live.is_open()) return;
+        if (checkpoint != part) { row(frame); part = checkpoint; }
+        if (frame%15) return;
+        const size_t now = mstats().bytes_used;
+        most = std::max(most, now);
+        least = seen++ ? std::min(least, now) : now;
+#endif
+    }
+    void end(int frame) { if (live.is_open()) row(frame); }
     void sample(World& w, int frame, int zone) {
         if (!out.is_open() || previous == zone) return;
         previous = zone;

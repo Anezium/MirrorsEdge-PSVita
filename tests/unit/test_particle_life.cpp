@@ -818,6 +818,28 @@ TEST(particle_life_kill_height_threshold_equality) {
     }
 }
 
+TEST(particle_life_kill_box) {
+    Fixture* f = fixture();
+    if (!f) return;
+    for (float z : {100.f, 99.f}) {
+        Lod l = lod(1, 1.f, 4, 0.9f);
+        Module at;
+        at.kind = Kind::Location;
+        at.value = constant3({0, 0, z});
+        l.modules.push_back(at);
+        Module kill;
+        kill.kind = Kind::KillBox;
+        kill.value = constant3({-1, -1, 50}), kill.extra = constant3({1, 1, 100});
+        kill.flag1 = true;  // bKillInside
+        kill.flag2 = true;  // bAbsolute
+        l.modules.push_back(kill);
+        CHECK(l.spatial());
+        Running r = start(*f, program({{l}}, apt::Completion::FullScalar), z == 100.f ? "BoxSide" : "BoxInside");
+        f->life().tick(kDt);
+        CHECK_EQ(f->life().live_particles(r.psc), z == 100.f ? size_t(4) : size_t(0));
+    }
+}
+
 TEST(particle_life_lod_transition) {
     Fixture* f = fixture();
     if (!f) return;

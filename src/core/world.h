@@ -243,6 +243,10 @@ public:
     uint64_t actor_list_revision() const { return actor_list_revision_; }
     // The controllers among actors(), in the same order.
     const std::vector<Object*>& controllers();
+    // WorldInfo.ControllerList and PawnList as they stand now. Each newcomer goes in front (0x00b83040,
+    // 0x00b85420), so the newest comes first, and what joins during a walk is not met.
+    std::vector<Object*> controller_list();
+    std::vector<Object*> pawn_list() const;
     void configure_touch_broadphase(TouchBroadphaseMode mode);
     uint64_t touch_broadphase_checks() const;
     const std::vector<Object*>& motion_candidates(bool pawn_sweep = false);
@@ -347,6 +351,7 @@ private:
     friend AnimTreeRuntime* animtree_runtime_for_object(World&, Object*);
     friend void animtree_reset_component(World&, Object*);
     friend void animtree_release_world(World&);
+    friend void animtree_world_tick(World&, float, Object*);
     friend void animtree_remove_level(World&, const ObjectSet&);
     friend size_t animtree_runtime_count(const World&);
     friend bool animtree_visual_socket(World&, const Object*, Name, Vec3*, Rot3*);
@@ -423,6 +428,7 @@ private:
     Class* pilot_class_ = nullptr;
     Class* heli_sniper_class_ = nullptr;
     Class* dynamic_anchor_class_ = nullptr;
+    Class* crowd_agent_class_ = nullptr;
     Class* td_ai_manager_class_ = nullptr;
     Class* td_hud_class_ = nullptr;
     Class* td_weapon_class_ = nullptr;
@@ -491,6 +497,7 @@ private:
     std::vector<Object*> tick_list_;  // full snapshot for the current iteration
     std::vector<uint64_t> tick_awake_;  // a bit for each slot of it to visit: neither static nor asleep
     std::vector<std::pair<Object*, bool>> tick_moves_;  // what joined or left since, for the next tick
+    std::vector<size_t> tick_late_;  // the slots of the actors that tick after the walk
     size_t tick_holes_ = 0;
     size_t watched_stores_ = 0;
     void rouse(Object* actor);

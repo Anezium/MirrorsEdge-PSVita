@@ -465,6 +465,17 @@ std::string disassemble(const Linker& lk, const Struct* s) {
             Object* o = lk.object(id);
             out += "         property " + (o ? o->path() : std::string("None")) + "\n";
         }
+        // What a branch or a number needs to be read: the target of the jump, the value of the constant.
+        const auto value = [&](auto into, const char* form) {
+            if (size_t(at) + 1 + sizeof into > s->script.size()) return;
+            std::memcpy(&into, s->script.data() + at + 1, sizeof into);
+            std::snprintf(buf, sizeof buf, form, into);
+            out += buf;
+        };
+        if (t == EX_Jump || t == EX_JumpIfNot) value(uint16_t{}, "         to %u\n");
+        if (t == EX_IntConst) value(int32_t{}, "         = %d\n");
+        if (t == EX_IntConstByte || t == EX_ByteConst) value(uint8_t{}, "         = %u\n");
+        if (t == EX_FloatConst) value(float{}, "         = %g\n");
     };
     v.on_native = [&](int32_t, int idx) {
         auto it = lk.natives_by_index().find(idx);

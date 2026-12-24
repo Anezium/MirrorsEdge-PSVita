@@ -104,6 +104,27 @@ void on_sp00(Replay replay, int hz = 30) {
     CHECK(w.vm().missing_natives().empty());
 }
 
+// The rules of the retail game were on in the chapters only: the start of a chapter set them, and the tutorial has its own.
+// Each MeWorld sets them now and gives back what was there.
+TEST(me_walking_sp00_the_tutorial_has_the_rules_of_the_chapters) {
+    const bool before = retail_extent_enabled();
+    set_retail_extent(false);
+    on_sp00([](Walk& r) {
+        CHECK(retail_extent_enabled());
+        // The delay before the picture comes back on the first reset of a lesson: Kismet sets it to .1 s.
+        const std::string sequence = "Tutorial_p.TheWorld.PersistentLevel.Main_Sequence.";
+        auto* set = r.w.linker().find(sequence + "SeqAct_SetFloat_0");
+        auto* delay = r.w.linker().find(sequence + "SeqVar_Float_1");
+        if (!set || !delay || !r.w.kismet()) throw std::runtime_error("missing SP00 delay");
+        CHECK(r.w.get_float(delay, "FloatValue") == 0.f);
+        CHECK(r.w.kismet()->activate_input(set, 0));
+        for (int i = 0; i < 2; ++i) r.tick(128, 128);
+        CHECK(r.w.get_float(delay, "FloatValue") == .1f);
+    });
+    CHECK(!retail_extent_enabled());
+    set_retail_extent(before);
+}
+
 // A native HitWall can move a door without executing a script instruction.
 // Observe the IDs passed to collision on both sides of that same contact.
 TEST(me_walking_refreshes_mover_batch_after_native_hit_wall) {

@@ -270,7 +270,8 @@ TEST(me_fall_death_sp00_first_gap) {
     check_blink(trace);
     CHECK_EQ(trace.peak, 0.f);  // nobody dies in the training
     if (banks) {
-        CHECK(trace.fall_sound && trace.impact_sound);
+        // UncontrolledFall.Landed asks for the impact only at zero health, and PreventDeath has put hers back by then.
+        CHECK(trace.fall_sound && !trace.impact_sound);
         // Only a few new sounds of her steps, clothes and breath come in during the fall, 2 to 24 KB each.
         CHECK(audio->mixer().encoded_bytes() - warm_bytes < 256 * 1024 && !audio->stats().errors);
         // They come from what was read ahead: no sound of the fall waits for the card.
@@ -306,7 +307,7 @@ TEST(me_fall_death_sp00_first_gap) {
     check_blink(trace);
     CHECK(!w.get_bool(game.pawn, "bHidden") && w.get_byte(game.pawn, "MovementState") == 1);
     CHECK(std::abs(position().x - checkpoint.x) < 25.f && hud.state().death_fade == 0.f);
-    if (banks) CHECK(trace.fall_sound && trace.impact_sound);
+    if (banks) CHECK(trace.fall_sound && !trace.impact_sound);
 
     // Enumerate the challenges that actually have a start action in this
     // map. The enum also contains unused challenges and wildcard entries.

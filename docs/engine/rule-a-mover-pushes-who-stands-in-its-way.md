@@ -3,7 +3,7 @@ title: A mover pushes who stands in its way
 kind: rule
 scope: engine
 status: host-proven
-commits: [574ea50c, 7e9c30cd, 0e8d9fd6]
+commits: [574ea50c, 7e9c30cd, 0e8d9fd6, 32439075]
 files: [src/core/mover_push.cpp, src/core/mover_push.h, src/core/matinee.cpp, src/core/matinee.h, src/core/movement.cpp, src/core/collision.cpp, src/core/level_collision.cpp, src/core/pc_matrix.h, tools/pc_function_bench/cases_movers.py, tests/unit/test_matinee.cpp, tests/unit/test_me_walking_collision.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -80,8 +80,12 @@ Unit cases on the data of the game:
 - The mover is asked with the query of `point_check`, so its hulls answer
   ([a box meets the hulls of the package](rule-box-meets-hulls-of-the-package.md)). The case of the door is red with
   `ME_HULL_TRIANGLES=1`: triangles do not see a small box inside the leaf.
-- In a corner with a ledge, a leaf that does not stop lifted her along its face, up to 200 units in a trial by hand. The
-  push itself is that of the PC, the place was not compared with a recording.
+- In a corner with a ledge, a leaf that does not stop can lift her along its face. A slow leaf put there by hand did it by
+  200 units. MEASURED on the host for the doors of the tutorial, The Edge and Flight that push and have `bStopOnEncroach`
+  off, 10 that swing and 16 of lifts, each at its own speed and in the direction in which it really opens: two lift her,
+  and from places where she cannot be. The upper door of Escape_R1-St1_Spt (InterpActor_7) does it from the hall, when she
+  stands in the cabin. The second lift of the Office (Escape_Off_Spt.InterpActor_3) does it from the wall between the
+  cabins.
 - Only pawns are pushed. Projectiles and loose objects are not.
 - Pawns are taken in the order of the actor list. The PC takes them in the order of its hash, which shows only when two
   pawns touch the same mover in the same tick.

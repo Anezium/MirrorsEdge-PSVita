@@ -23,6 +23,8 @@ struct View {
     std::string checkpoint;
     int pitch = 0;
     bool film = false;  // a film that the player may skip is playing, see Player::needs_film
+    bool complete = false;  // the chapter is over and the screen that says so is up
+    float lean = 0;     // on a beam: how far she leans, -1 to 1. She falls after she stays at one of the ends
 };
 struct Step {
     std::string op, name;
@@ -47,6 +49,7 @@ inline std::string absent_after_resume(const std::vector<Step>& steps, const std
 struct Window {
     std::string start;
     int frames = 0;
+    std::string chapter = "SP01b";  // the line "chapter ID" before everything else names another one
 };
 
 inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
@@ -59,6 +62,12 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
         s.line = ++n;
         std::istringstream row(line.substr(0, line.find('#')));
         if (!(row >> s.op)) continue;
+        if (window && s.op == "chapter" && steps.empty() && !window->frames) {
+            std::string extra;
+            if (!(row >> window->chapter) || window->chapter.size() > 8 || row >> extra)
+                throw std::runtime_error("invalid route chapter");
+            continue;
+        }
         if (window && s.op == "window" && steps.empty() && !window->frames) {
             int seconds;
             std::string extra;
@@ -82,7 +91,8 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
         }
         else if (s.op == "event") {
             row >> s.name >> s.seconds;
-            valid = s.name == "ground" || s.name == "hang" || s.name == "interact" || s.name == "film";
+            valid = s.name == "ground" || s.name == "hang" || s.name == "interact" || s.name == "film" ||
+                    s.name == "complete";
         }
         else if (s.op == "skip") s.seconds = 2;  // for the film to end
         else if (s.op == "look") {
@@ -107,8 +117,9 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
             throw std::runtime_error("invalid route line " + std::to_string(n));
         steps.push_back(s);
     }
-    if (steps.empty() || steps.front().op != "check" || steps.back().op != "check" || file.bad())
-        throw std::runtime_error("route must begin and end at a checkpoint");
+    if (steps.empty() || steps.front().op != "check" || file.bad() ||
+        (steps.back().op != "check" && steps.back().name != "complete"))
+        throw std::runtime_error("route must begin at a checkpoint and end at one or with the chapter");
     if (window && window->frames && std::none_of(steps.begin(), steps.end(), [&](const Step& s) {
             return s.op == "check" && s.name == window->start;
         })) throw std::runtime_error("unknown route checkpoint");
@@ -225,7 +236,7 @@ public:
                 if (ready(s.name)) { seek(cursor+1); continue; }
             } else if (s.op == "event") {
                 const int state = s.name == "ground" ? 1 : s.name == "hang" ? 3 : 39;
-                if (s.name == "film" ? v.film : v.move == state) { seek(cursor+1); continue; }
+                if (s.name == "film" ? v.film : s.name == "complete" ? v.complete : v.move == state) { seek(cursor+1); continue; }
             } else if (s.op == "face") {
                 // Turn in place before Use, even when the approach was a strafe.
                 const float turn = turn_to(s.x-v.x,s.y-v.y,v.yaw);
@@ -275,6 +286,8 @@ public:
                     if ((s.op == "climb" || s.op == "mount") && age % (hz/2+1) != hz/2) p.key = Key::Jump;
                     if (s.op == "slide") p.key = Key::Slide;
                     if (s.op == "barge" && age % (hz/3+1) == 0) p.key = Key::Attack;
+                    // On a beam the side stick corrects the lean. The game itself keeps her on the middle line.
+                    if (v.move == 29) p.lx = axis(v.lean * -4.f);
                     ++age;
                     return p;
                 }

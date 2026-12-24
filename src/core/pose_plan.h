@@ -183,6 +183,17 @@ struct PoseOffset {
     }
 };
 
+// Three settings of a clip node about the first bone, for a clip whose root is somewhere in the level
+// (UAnimNodeSequence::GetAnimationPose 0x00d05080).
+struct RootRules {
+    bool from_first = false;  // bIgnoreRootOffset: its place, less the place of the first frame
+    bool no_turn = false, no_place = false;  // bZeroRootRotation, bZeroRootTranslation
+    void finish(BoneXform& x) const {
+        if (no_turn) x.rot = {};
+        if (no_place) x.pos = {};
+    }
+};
+
 struct ClipPose {
     const SeqBinding* clip = nullptr;
     std::shared_ptr<const PoseOffset> offset;
@@ -193,6 +204,7 @@ struct ClipPose {
     bool looping = false;
     bool still = false;       // the root keeps its first rotation: it is discarded, or turns the actor
     uint8_t options[3]{};     // RootBoneOption
+    RootRules rules;
     Quat mesh_to_comp, comp_to_mesh;
 
     BoneXform root_at(float t) const;
@@ -234,6 +246,11 @@ struct BoneMask {
     // the component. Empty when the node mixes every bone against its parent.
     std::vector<BodyBone> body;
     BoneSet turned;  // of these, the ones where it makes a difference
+    // The bones of `weight` that are exactly 0 or 1.
+    void sort_bones();
+    // 00CF56F0: 1 for the first bones of the branches and all that hangs from them, 0 for the rest. With `below` only what
+    // hangs from the first bones. Returns the list for set_body.
+    std::vector<uint8_t> set_branches(const std::vector<int>& first, bool below, const SkelMesh& mesh);
     // False if the list does not fit the skeleton: it then stays empty.
     bool set_body(const std::vector<uint8_t>& bones, const SkelMesh& mesh);
 };
@@ -356,7 +373,7 @@ struct HeadLook {
 // A plan can wait while a level leaves. animtree_remove_level reads it before that only if it points at
 // something that goes: a new pointer here has to be known to `names_departing` there.
 struct PosePlan {
-    enum class Do : uint8_t { Clip, Mask, Aim, Hide, Bind };
+    enum class Do : uint8_t { Clip, Rest, Mask, Aim, Hide, Bind, Blend };  // Rest: the reference pose
     struct Step {
         Do what;
         int16_t into = 0;         // accumulator that receives the result

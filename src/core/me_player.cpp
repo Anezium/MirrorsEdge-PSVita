@@ -813,7 +813,7 @@ void cutscene(Vm& vm, Frame& f, Object* controller, uint8_t* result) {
 void begin_anim_control(Vm& vm, Frame& f, Object*, uint8_t*) {
     // TdPlayerPawn has an array of animation sets here, unlike Pawn's
     // InterpGroup parameter. The script installs them in Mesh1p/Mesh3p.
-    // MeMatineeCast samples the corresponding rig's track each tick.
+    // MeMatineeCast::pose_player writes the clip in the slots of her trees.
     uint8_t scratch[sizeof(ScriptArray)]{};
     Property* array = nullptr;
     vm.get_ref(f, scratch, &array);
@@ -821,9 +821,11 @@ void begin_anim_control(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
 }
 
-void finish_anim_control(Vm& vm, Frame& f, Object*, uint8_t*) {
+void finish_anim_control(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     // The script restores physics, input and animation sets.
     vm.finish(f);
+    for (const char* mesh : {"Mesh1p", "Mesh3p"})
+        if (auto* tree = animtree_runtime(*vm.world, vm.world->get_object(pawn, mesh))) tree->scene_over();
     if (vm.me_state && vm.me_state->matinee_cast) vm.me_state->matinee_cast->end_player();
 }
 
@@ -939,17 +941,6 @@ void step_hud_fade(Vm& vm, Object* hud, float dt, float real) {
     if (!instance || instance->package) throw VmError{"missing private HUD fade material"};
     // A cubic with zero tangents.
     set_material_scalar(instance, names().make("FadeInAmount"), t*t*(3.f - 2.f*t));
-}
-
-// TdHudEffectManager, 0x01265490 and 0x01262080: the picture of a death goes to black in 3 s.
-void step_death_effect(World& w, Object* hud, float dt) {
-    const float amount = me_death_amount(w, hud);
-    auto* manager = w.get_object(hud, "EffectManager");
-    if (amount <= 0.f || !w.get_bool(manager, "bFadeInDeathEffect")) return;
-    auto* instance = w.get_object(manager, "DeathEffectMaterialInstance");
-    if (!instance || instance->package) throw VmError{"missing private death material"};
-    set_material_scalar(instance, names().make("DeathAmount"),
-                        std::min(1.f, amount + w.get_float(manager, "DeathEffectSpeed") * dt));
 }
 
 void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
@@ -1873,7 +1864,6 @@ void me_tick_hud(Vm& vm, Object* hud, float dt) {
     // PostRender gives the real time to the PC, one frame late.
     const float real = w.get_float(w.world_info(), "SavedDeltaSeconds");
     step_hud_fade(vm, hud, dt, real);
-    step_death_effect(w, hud, dt);
     me_step_hud_effects(w, hud, dt, real);
 }
 }  // namespace amr

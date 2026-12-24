@@ -41,6 +41,9 @@ The black was an overlay of our HUD with its own speed, `max(1, DeathEffectSpeed
 - `tests/test_fade_shader.py`: the text of the shader against the nodes of the material, at 5 amounts, 4 places,
   6 depths and 21 greys. The greatest difference is 0.0006 of white: `PlayerAimingDistance` keeps its default of 1 unit.
 
+- The order was compared with the PC game on 24 Dec 2026 (`DeathAmount` .25, .5 and 1 at the first roof, things far away): before the grade
+  the gap is 1.3, 1.3 and .3 of 255, after the grade it would be 4.4, 10.9 and 1.3.
+
 ## Gain
 Not a speed change. The final pass has 38 instructions and 5 texture reads while a player dies, 33 and 4 with the flat one,
 13 and 4 at other times. No time was measured on the console.

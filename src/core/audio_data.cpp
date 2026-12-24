@@ -967,16 +967,28 @@ std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots, bo
         n.place.once = get_bool(o, "bCalculateOnce");
         n.place.eyes = get_bool(o, "bRelativeToCamera");
         n.place.beside = apt::property(o, "RelativePos").as<Vec3>(PropKind::Struct);
+    } else if (n.cls == "SoundNodeOscillator") {
+        n.oscillator.volume = get_bool(o, "bModulateVolume");
+        n.oscillator.pitch = get_bool(o, "bModulatePitch");
+        const char* parts[] = {"Amplitude", "Frequency", "Offset", "Center"};
+        for (int i = 0; i < 4; ++i) pc_range(o, parts[i], n.oscillator_range[i][0], n.oscillator_range[i][1]);
     } else if (n.cls == "SoundNodeLooping") {
         n.loop_count = pc_midpoint(o, "LoopCount");
         float least = 0.f;
         pc_range(o, "LoopCount", least, n.loop_max);
     } else if (n.cls == "SoundNodeAttenuation" || n.cls == "TdSoundNodeAttenuation" || ambient) {
-        n.radius_min = pc_midpoint(o, "MinRadius");
-        n.radius_max = pc_midpoint(o, "MaxRadius");
-        if (get_bool(o, "bAttenuateWithLowPassFilter")) {
-            n.lpf_radius_min = pc_midpoint(o, "LPFMinRadius");
-            n.lpf_radius_max = pc_midpoint(o, "LPFMaxRadius");
+        const auto radius = [&](int which, const char* key) {
+            float low = 0, high = 0;
+            pc_range(o, key, low, high);
+            n.radius_spread[which] = (high - low) * 0.5f;
+            return (low + high) * 0.5f;
+        };
+        n.radius_min = radius(0, "MinRadius");
+        n.radius_max = radius(1, "MaxRadius");
+        n.low_pass = get_bool(o, "bAttenuateWithLowPassFilter");
+        if (n.low_pass) {
+            n.lpf_radius_min = radius(2, "LPFMinRadius");
+            n.lpf_radius_max = radius(3, "LPFMaxRadius");
         }
         n.distance_model = n.distance_algorithm = get_int(o, "DistanceModel");
         if (n.cls == "SoundNodeAmbientNonLoop") {
@@ -986,7 +998,11 @@ std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots, bo
     }
     // Silent input sockets are serialized as index 0. Compact their matching
     // coefficients too, otherwise Random can pick a nonexistent child.
-    if (n.cls == "SoundNodeRandom") n.weights.resize(children.size(), 1.f);
+    if (n.cls == "SoundNodeRandom") {
+        // 00B7F0EF: the PC picks an empty slot like another one, and that play is silent.
+        n.weights.resize(children.size(), 1.f);
+        return children;
+    }
     if (!n.input_volume.empty()) n.input_volume.resize(children.size(), 1.f);
     for (size_t i = children.size(); i-- > 0;) {
         if (children[i]) continue;
@@ -1131,6 +1147,7 @@ struct Builder {
         for (Object* child : children) {
             if (!child) {
                 ++out->graph_missing;
+                if (n.cls == "SoundNodeRandom" && pc_audio(o)) cue->nodes[size_t(index)].children.push_back(-1);
                 continue;
             }
             const int ci = capture_node(child, index, depth + 1, cue);
@@ -1151,6 +1168,8 @@ struct Builder {
         c.pitch_multiplier = get_float(o, "PitchMultiplier", 1.0f);
         c.duration = get_float(o, "Duration", 0);
         c.max_concurrent = get_int(o, "MaxConcurrentPlayCount", 0);
+        c.never_above = get_int(o, "AbsoluteMaxConcurrentPlayCount", 0);
+        c.time_to_live = get_float(o, "timeToLive", 0.f);
         c.max_audible_distance = get_float(o, "MaxAudibleDistance", 0);
         c.override_attenuation = get_bool(o, "bOverrideAttenuation", false);
         c.facefx_group = get_str(o, "FaceFXGroupName");
@@ -1331,7 +1350,10 @@ struct LiveCapture {
         ++cue->node_classes[n.cls];
         cue->max_depth = std::max(cue->max_depth, depth);
         for (Object* child : children) {
-            if (!child) continue;
+            if (!child) {
+                if (n.cls == "SoundNodeRandom" && pc_audio(o)) cue->nodes[size_t(index)].children.push_back(-1);
+                continue;
+            }
             const int ci = capture(child, index, depth + 1);
             if (ci >= 0) cue->nodes[size_t(index)].children.push_back(ci);
         }
@@ -1485,6 +1507,8 @@ bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& 
     out->pitch_multiplier = get_float(cue, "PitchMultiplier", 1.0f);
     out->duration = get_float(cue, "Duration", 0);
     out->max_concurrent = get_int(cue, "MaxConcurrentPlayCount", 0);
+    out->never_above = get_int(cue, "AbsoluteMaxConcurrentPlayCount", 0);
+    out->time_to_live = get_float(cue, "timeToLive", 0.f);
     out->max_audible_distance = get_float(cue, "MaxAudibleDistance", 0);
     out->override_attenuation = get_bool(cue, "bOverrideAttenuation", false);
     out->facefx_group = get_str(cue, "FaceFXGroupName");
@@ -1494,7 +1518,23 @@ bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& 
     cap.package = cue->package;
     cap.resolve = resolve;
     if (Object* first = get_object(cue, "FirstNode")) out->first_node = cap.capture(first, -1, 0);
+    if (out->pc_audio) out->max_audible_distance = sound_reach(*out);
     return true;
+}
+
+float sound_reach(const AudioCueInfo& cue) {
+    if (cue.first_node < 0) return 0.f;
+    float reach = 0.f;
+    for (const auto& n : cue.nodes) {
+        if (n.cls == "SoundNodeLooping") reach = kHeardEverywhere;
+        else if (n.radius_max > reach) reach = n.radius_max;
+    }
+    return reach == 0.f ? kHeardEverywhere : reach;
+}
+
+bool sound_in_reach(float reach, const Vec3& from, const Vec3& listener) {
+    const float x = listener.x - from.x, y = listener.y - from.y, z = listener.z - from.z;
+    return reach * reach >= (x * x + z * z) + y * y;
 }
 
 bool audio_build_inventory(Linker& lk, const std::vector<std::string>& level_packages,

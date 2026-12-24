@@ -45,6 +45,13 @@ extern bool begin_slow;  // trial switch: read the templates and the class field
 // ME_PARTICLE_ORDER_SLOW=1 on the host, particle_order_slow.flag on the console.
 extern bool particle_order_slow;
 
+// UEmitterPool::TickSpecial (PC 0x00b542b0): an effect that was given a base moves with it, and is let go with it.
+void pool_follow_bases(World& w, Object* pool);
+
+// Trial switch: no particle meets the world. Read with the templates, so only at the start:
+// ME_NO_PARTICLE_HITS=1 on the host, no_particle_hits.flag on the console.
+extern bool particle_hits_off;
+
 class ParticleLife {
 public:
     ParticleLife(World& world, Vm& vm, ParticleLifeConfig config = {});
@@ -112,6 +119,8 @@ public:
 
     // Test hooks.
     uint64_t late_templates() const { return late_templates_; }  // decoded while an actor started
+    uint64_t collision_rays() const { return collision_rays_; }  // since the start
+    uint64_t collision_sounds() const { return collision_sounds_; }
     void set_program(const Object* system, particles::Program program);
     size_t live_particles(const Object* component) const;
     uint32_t generation(const Object* component) const;
@@ -136,6 +145,9 @@ public:
 private:
     struct Instance;
     struct Record;
+    Object* loaded(Object* system) const;
+    void bind_template(Record& r, Object* system);
+    void meet_world(Record& r, size_t slot, const particles::Module& m, float dt);
     Record* record(Object* component, bool create = true);
     const Record* find(const Object* component) const;
     uint32_t stream_seed(const Record& r, uint32_t slot) const;
@@ -181,7 +193,7 @@ private:
     float visual_world_dilation_ = 1;
     uint64_t activations_ = 0;
     uint32_t pool_created_ = 0;
-    uint64_t events_ = 0, late_templates_ = 0;
+    uint64_t events_ = 0, late_templates_ = 0, collision_rays_ = 0, collision_sounds_ = 0;
     std::FILE* trace_ = nullptr;
     struct TickCache;
     std::unique_ptr<TickCache> tick_cache_;

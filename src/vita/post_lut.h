@@ -2,6 +2,7 @@
 // mixing and final display exponent remain exact for London. W1Combat has
 // no cross-channel mixing and folds display gamma into the half-float table.
 #pragma once
+#include "core/me_fade.h"
 #include "core/me_post.h"
 #include "vita/pc_post_math.h"
 #include <algorithm>
@@ -33,6 +34,9 @@ public:
     struct SceneSample {
         const void* pixels;
         int width, height;
+        // The light that the last pass added to it, as square roots of linear light (added_light.h). Null without it.
+        const void* light;
+        int light_width, light_height;
 
         float luminance(float gain) const {
             if (!pixels || width <= 0 || height <= 0 || !(gain > 0)) return .25f;
@@ -47,6 +51,13 @@ public:
                     std::memcpy(&word, rgba + (y*width + x)*4, sizeof word);
                     for (int k = 0; k < 3; ++k)
                         sum[k] += xbox_gamma_to_linear_fast(((word >> (8*k)) & 255) / 255.f);
+                    if (!light) continue;
+                    const size_t place = (y*light_height/height)*light_width + x*light_width/width;
+                    std::memcpy(&word, static_cast<const uint8_t*>(light) + place*4, sizeof word);
+                    for (int k = 0; k < 3; ++k) {
+                        const float root = ((word >> (8*k)) & 255) / 255.f;
+                        sum[k] += root * root;
+                    }
                 }
             }
             // SM3 0x6a0575e substitutes neutral 0.25 for an empty red sample.
@@ -63,33 +74,74 @@ public:
             peak = std::max(peak, s.highlights[k] * (1 + s.shadows[k]));
         return peak;
     }
+    // Above 0: the scene is stored low enough to hold this much light before the exposure, whatever the exposure is. The
+    // glare needs it. The table then follows the exposure in steps.
+    float room = 0, peak = 1;
+    // The fade of the camera. The PC mixes it between the levels and the display gamma, before anything is cut at white.
+    MeCameraFade fade, faded;  // asked for, and in the table
+
     bool rebuild_me(const MePostSettings& s, float g) {
         if (!(g >= 1 && g <= 4) || !s.valid()) return false;
-        if (me_curves && gamma == g && same_grade(s, cached)) {
+        const float need = room * camera.exposure();
+        // A light far above white is still white in a half fade. The scene is then stored lower, by as much as the fade
+        // takes: that loses no step, and the material uniforms hold the difference. A sixteenth is dark enough to stop.
+        const bool fades = fade.amount > 0;
+        const float white = range(s) / std::max(1 - fade.amount, 1 / 16.f);
+        const bool fits = !(room > 0) || (need <= peak && peak <= std::max(white, need * 1.12f));
+        const bool same_fade = fade.amount == faded.amount && (!fades || std::equal(fade.color, fade.color + 3, faded.color));
+        if (me_curves && gamma == g && fits && same_fade && same_grade(s, cached)) {
             cached.desaturation = s.desaturation;
             return false;
         }
         // All 633 WorldInfos and 168 campaign volumes have zero desaturation.
         // The separable GXM resolve cannot mix channels (see me_grade).
-        const float peak = range(s);
+        peak = std::max(white, need * 1.04f);
         // Share the expensive exponent across channels with identical levels.
         const auto same_levels = [&](int k) {
             return s.highlights[k] == s.highlights[0] && s.midtones[k] == s.midtones[0] &&
-                   s.shadows[k] == s.shadows[0];
+                   s.shadows[k] == s.shadows[0] && (!fades || fade.color[k] == fade.color[0]);
         };
         const bool shared[] = {false, same_levels(1), same_levels(2)};
         const MePostCurve curve(s);
-        for (unsigned i = 0; i < size; ++i) {
+        // Says too which channels are cut, at black or at white: a line may not cross the bend there.
+        const auto row = [&](unsigned i, float out[3]) {
+            unsigned cut = 0;
             const float linear = xbox_gamma_to_linear_fast(float(i) / (size - 1)) * peak;
             float first = 0;
             for (int k = 0; k < 3; ++k) {
-                const float x = shared[k] ? first :
-                    std::pow(std::max(.0001f, me_level(s, linear, k)), 1.f / g);
+                float x = first;
+                if (!shared[k]) {
+                    x = me_level(s, linear, k);
+                    if (fades) x = x * (1 - fade.amount) + fade.color[k] * fade.amount;
+                    cut |= (x >= 1 ? 1u : x <= .0001f ? 2u : 0u) << (2 * k);
+                    x = std::pow(std::max(.0001f, x), 1.f / g);
+                }
                 if (k == 0) first = x;
-                data[i][k] = half(curve.evaluate(x, k));
+                out[k] = curve.evaluate(x, k);
             }
+            return cut;
+        };
+        const auto store = [&](unsigned i, const float value[3]) {
+            for (int k = 0; k < 3; ++k) data[i][k] = half(value[k]);
             data[i][3] = half(1.f);
+        };
+        // A fade makes a new table in each frame: every entry in the dark, every eighth above it.
+        const unsigned fine = fades ? 256 : size;
+        float at[3], next[3], mid[3];
+        for (unsigned i = 0; i < fine; ++i) row(i, at), store(i, at);
+        for (unsigned i = fine, cut = fine < size ? row(fine, at) : 0; i < size; i += 8) {
+            const unsigned after = row(std::min(i + 8, size - 1), next);
+            const bool line = after == cut && i + 8 < size;
+            store(i, at);
+            for (unsigned j = 1; j < 8; ++j) {
+                if (line) for (int k = 0; k < 3; ++k) mid[k] = at[k] + (next[k] - at[k]) * (float(j) / 8);
+                else row(i + j, mid);
+                store(i + j, mid);
+            }
+            std::copy_n(next, 3, at);
+            cut = after;
         }
+        faded = fade;
         cached = s;
         gamma = g;
         me_curves = true;
@@ -114,7 +166,7 @@ public:
     }
     void build_me(const MePost& post, float g, float& linear_gain, float& vertex_gain) {
         build_me(post, g);
-        linear_gain = camera.exposure() / range(cached);
+        linear_gain = camera.exposure() / peak;
         vertex_gain = std::pow(linear_gain, 1.f / 2.2f);
     }
     bool update_me(float x, float y, float z, uint64_t now_us, float g,
@@ -129,7 +181,7 @@ public:
         last_us = now_us;
         camera.adapt(dt, dt > 0 ? frame.luminance(linear_gain) : .25f);
         const bool changed = rebuild_me(camera.settings(), g);
-        const float gain = camera.exposure() / range(cached);
+        const float gain = camera.exposure() / peak;
         if (gain != linear_gain) {
             linear_gain = gain;
             vertex_gain = std::pow(gain, 1.f/2.2f);
@@ -162,7 +214,7 @@ public:
         if (me_curves && cached.desaturation > 0) {
             float linear[3];
             for (int k = 0; k < 3; ++k)
-                linear[k] = xbox_gamma_to_linear_fast(in[k]) * range(cached);
+                linear[k] = xbox_gamma_to_linear_fast(in[k]) * peak;
             me_grade(cached, linear, out, gamma);
             return;
         }

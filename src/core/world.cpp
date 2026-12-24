@@ -18,6 +18,7 @@
 #include "me_parkour.h"
 #include "me_sp01.h"
 #include "me_ai.h"
+#include "crowd.h"
 #include "me_helicopter.h"
 #include "me_voice.h"
 #include "me_world.h"
@@ -1391,7 +1392,7 @@ enum TickRole : uint32_t {
     TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
     TickTdAIManager = 1u << 12, TickTdHud = 1u << 13, TickHeliSniper = 1u << 14, TickTdWeapon = 1u << 15,
-    TickTdVoice = 1u << 16, TickFlare = 1u << 17,
+    TickTdVoice = 1u << 16, TickFlare = 1u << 17, TickLate = 1u << 18, TickCrowd = 1u << 19,
 };
 }
 
@@ -1414,12 +1415,14 @@ uint32_t World::tick_class_roles(const Class* cls) {
         if (base == pilot_class_) roles |= TickPilot;
         if (base == heli_sniper_class_) roles |= TickHeliSniper;
         if (base == dynamic_anchor_class_) roles |= TickAnchor;
+        if (base == crowd_agent_class_) roles |= TickCrowd;
         if (base == td_ai_manager_class_) roles |= TickTdAIManager;
         if (base == td_hud_class_) roles |= TickTdHud;
         if (base == td_weapon_class_) roles |= TickTdWeapon;
         if (base == td_voice_manager_class_) roles |= TickTdVoice;
         if (base == flare_class_) roles |= TickFlare;
     }
+    if (iterating_me_actors_ && cls->cdo && get_byte(cls->cdo, "TickGroup") == 2) roles |= TickLate;
     entry = {cls, roles};
     if (iterating_me_actors_ && gap_classes_.insert(cls).second) me_note_tick_gaps(*this, cls);
     return roles;
@@ -1521,6 +1524,22 @@ const std::vector<Object*>& World::controllers() {
         controllers_revision_ = actor_list_revision_;
     }
     return controllers_;
+}
+
+std::vector<Object*> World::controller_list() {
+    std::vector<Object*> list;
+    const auto& all = controllers();
+    for (size_t i = all.size(); i-- > 0;) if (is_live(all[i])) list.push_back(all[i]);
+    return list;
+}
+
+std::vector<Object*> World::pawn_list() const {
+    std::vector<Object*> list;
+    const auto* pawns = lk_.find_class("Engine.Pawn");
+    size_t next = 0;
+    while (Object* a = pawns ? next_actor_of_class(pawns, &next) : nullptr) if (is_live(a)) list.push_back(a);
+    std::reverse(list.begin(), list.end());
+    return list;
 }
 
 // The walk of this tick keeps its snapshot. The next one starts from it.
@@ -1658,6 +1677,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         pilot_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliController") : nullptr;
         heli_sniper_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliSniper") : nullptr;
         dynamic_anchor_class_ = iterating_me_actors_ ? lk_.find_class("Engine.DynamicAnchor") : nullptr;
+        crowd_agent_class_ = iterating_me_actors_ ? lk_.find_class("Engine.CrowdAgent") : nullptr;
         td_ai_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIManager") : nullptr;
         td_hud_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdHUD") : nullptr;
         td_weapon_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdWeapon") : nullptr;
@@ -1666,16 +1686,25 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
-    for (size_t i = 0; i < tick_list_.size(); ++i) {
+    // TG_PostAsyncWork: vehicles, grenades and rigid bodies tick after all the others. A pilot gives his orders first,
+    // and the crew aims from where the aircraft was.
+    tick_late_.clear();
+    size_t late_next = 0;
+    bool late = false;
+    for (size_t i = 0;; ++i) {
         // A callback can unfreeze a later actor. On such a store resume
         // the full snapshot immediately after the last dispatched slot.
-        if (filter_static_ && !tick_dirty_) {
+        if (!late && i < tick_list_.size() && filter_static_ && !tick_dirty_) {
             const size_t from = i;
             i = next_awake(from);
 #if ME_HOST_CHECKS
             if (awake_check.on) awake_check.slots(*this, tick_list_, from, i);
 #endif
-            if (i == tick_list_.size()) break;
+        }
+        late = late || i >= tick_list_.size();
+        if (late) {
+            if (late_next == tick_late_.size()) break;
+            i = tick_late_[late_next++];
         }
         Object* a = tick_list_[i];
         if (!is_live(a)) continue;
@@ -1694,6 +1723,10 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // This cache binds class roles only. Flags and liveness are still
         // checked at their original callback boundaries on the actor snapshot.
         const uint32_t roles = tick_class_roles(a->cls);
+        if ((roles & TickLate) && !late) {
+            tick_late_.push_back(i);
+            continue;
+        }
         perf::RootZone<perf::RootPawn> pawn_root(roles & (TickPawn | TickTdAI));
         const bool kynapse = roles & TickKynapse;
         if (kynapse && get_bool(a, "bPauseTick")) continue;
@@ -1832,6 +1865,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         }
         if ((roles & TickHelicopter) && is_live(a)) me_tick_helicopter(*this, a, dt);
         if ((roles & TickAnchor) && is_live(a)) me_tick_dynamic_anchor(*this, a);
+        if ((roles & TickCrowd) && is_live(a)) me_tick_crowd_agent(*this, a, dt);
         if ((roles & TickTdHud) && is_live(a)) me_tick_hud(vm_, a, dt);
         if ((roles & TickTdWeapon) && is_live(a)) me_tick_weapon(*this, a, dt);
         if ((roles & TickFlare) && is_live(a) && local_player_) me_tick_flare(*this, a, local_player_->player_camera());
@@ -1859,6 +1893,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     // Keep the viewport dispatch for other game profiles and for local
     // input drivers without a controller in this frame's actor snapshot.
     if (!player_dispatched && local_player_) dispatch_player();
+    // The physics scene steps after the actors (PC 0x00ac2da0, called at 0x00b5bba6).
+    if (vm_.me_state && vm_.me_state->rigid_bodies.size()) vm_.me_state->rigid_bodies.step(*this, dt);
     {
         perf::RootZone<perf::RootAnimTree> root;
         perf::Zone z(perf::kAnimTree);

@@ -97,6 +97,17 @@ const pcbench::Register nearby("nearby_node", [](Bench& b) {
     };
 });
 
+const pcbench::Register crowd_way("crowd_path", [](Bench& b) {
+    static MeNativeState state;
+    return [&b] {
+        auto* before = std::exchange(b.vm.me_state, &state);
+        state.navigation = {};  // the nodes moved
+        auto* found = me_crowd_path(b.world, place(b, "at"), b.number("distance"), b.object("n0")->cls);
+        b.vm.me_state = before;
+        for (auto& [label, object] : b.objects) if (label[0] == 's') b.loose("ret=" + label) = object == found;
+    };
+});
+
 Vec3 vec(Bench& b, const std::string& key) { return {b.number(key + "+0"), b.number(key + "+4"), b.number(key + "+8")}; }
 
 // Gives the answer of the case and keeps what was asked.

@@ -796,6 +796,19 @@ Object* Linker::find(const std::string& path, const char* class_name) const {
     return list[0];
 }
 
+Object* Linker::loaded_copy(Object* asset, const char* class_name) const {
+    if (!asset || !asset->synthesized) return asset;
+    size_t count = 0;
+    Object* const* list = by_path_.lookup(NameTable::lower(asset->path()), &count);
+    for (size_t i = 0; i < count; ++i) {
+        Object* o = list[i];
+        if (!o->synthesized && o->package && o->export_index >= 0 && !(o->lifetime & kLeft) && o->cls &&
+            names().str(o->cls->name) == class_name)
+            return o;
+    }
+    return asset;
+}
+
 Class* Linker::find_class(const std::string& path) const {
     Object* o = find(path, "Class");
     return o && o->kind == ObjKind::Class ? static_cast<Class*>(o) : nullptr;
@@ -2212,6 +2225,7 @@ bool restore_instance(Linker& lk, Package& image, Object* o, std::vector<Object*
             !stats.bad_array_index && !stats.unsupported_props) {
             if (stats.departing || (base && ((base->lifetime & kHolder) || can_outlive(o, base))))
                 holders.push_back(o);
+            take_template_name(lk, o, body);
             return true;
         }
     }
@@ -2242,13 +2256,8 @@ bool Linker::preflight_field_detach(const std::string& name, FieldDetach& split,
 void trust_source_dates(bool on) { g_source_dates = on; }
 bool source_dates_trusted() { return g_source_dates; }
 
-#ifdef __vita__
-bool natives_reread = false;
-bool restore_slow = false;
-#else
 bool natives_reread = std::getenv("ME_NATIVES_REREAD") != nullptr;
 bool restore_slow = std::getenv("ME_RESTORE_SLOW") != nullptr;
-#endif
 
 Linker::HoldNatives::~HoldNatives() {
     for (const auto& pkg : lk_.packages_) decltype(pkg->held_natives_)().swap(pkg->held_natives_);

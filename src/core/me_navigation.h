@@ -1,5 +1,7 @@
 #pragma once
 
+#include "me_nav_octree.h"
+
 #include <cstdint>
 #include <unordered_set>
 #include <vector>
@@ -17,6 +19,7 @@ class World;
 class Vm;
 class ObjectSet;
 struct Object;
+struct Class;
 struct Vec3;
 struct RouteRays;
 
@@ -37,6 +40,22 @@ Object* me_nearest_anchor(World& w, Object* controller);
 // `goal`: who stands at the point, when it is the end of a route.
 Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start, float* away = nullptr,
                        RouteRays* rays = nullptr, Object* goal = nullptr);
+// USeqAct_CrowdSpawner, 0x00fbd450: the path nearest to `at` that leaves a node of this class.
+// `near` keeps the links around one person from one tick to the next. The answer is the same without it.
+struct CrowdLinks {
+    uint64_t octree = 0;  // its revision
+    Class* node_class = nullptr;
+    Vec3 at{};
+    float reach = 0.f;
+    struct Link {
+        NavOctree::Box box;
+        Object *node, *path, *from, *to;
+        int32_t from_at, to_at;  // where their locations are in their properties
+    };
+    std::vector<Link> links;  // in the order of the octree
+};
+Object* me_crowd_path(World& w, Vec3 at, float distance, Class* node_class, CrowdLinks* near = nullptr);
+bool me_crowd_path_ends(World& w, Object* path, Vec3& start, Vec3& end);
 // AController::LineOfSightTo from the eyes of his pawn.
 bool me_controller_sees(World& w, Object* bot, Object* other);
 // ANavigationPoint::IsUsableAnchorFor and its overrides.

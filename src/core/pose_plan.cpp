@@ -59,8 +59,16 @@ BoneXform ClipPose::clip_bone(size_t b, PoseSampler& sampler, const float (*m)[4
     // PreviousTime to CurrentTime as root motion (in component axes,
     // through the mesh RotOrigin). The root-motion bone is RefBox on a
     // mesh with bUseRefBoxBone (SPEC-W1-vorpal-slide-and-pose), else 0.
-    if (b == size_t(mesh->root_motion_bone) && still) x.rot = root_at(0.0f).rot;
-    if (b == size_t(mesh->root_motion_bone) && (options[0] || options[1] || options[2])) {
+    const bool root = b == size_t(mesh->root_motion_bone);
+    // 0x00d052d0: before the options, so an axis that they lock is at the first frame all the same (0x00d04139). A root
+    // without a track keeps its rest and none of the settings (0x00d051b6).
+    const bool ruled = root && clip->bone_track_offsets[b] < clip->bone_track_offsets[b + 1];
+    if (ruled && rules.from_first) {
+        const Vec3 first = root_at(0.f).pos;
+        x.pos = {x.pos.x - first.x, x.pos.y - first.y, x.pos.z - first.z};
+    }
+    if (root && still) x.rot = root_at(0.0f).rot;
+    if (root && (options[0] || options[1] || options[2])) {
         const auto initial = root_at(0.0f);
         const Vec3 first = quat_rotate(mesh_to_comp, initial.pos);
         Vec3 current = quat_rotate(mesh_to_comp, x.pos);
@@ -69,6 +77,7 @@ BoneXform ClipPose::clip_bone(size_t b, PoseSampler& sampler, const float (*m)[4
         if (options[2]) current.z = first.z;
         x.pos = quat_rotate(comp_to_mesh, current);
     }
+    if (ruled) rules.finish(x);  // 0x00d05365
     if (b == 1 && m)  // 00D053D0: the hips, only their place
         x.pos = {x.pos.x * m[0][0] + x.pos.y * m[1][0] + x.pos.z * m[2][0] + m[3][0],
                  x.pos.x * m[0][1] + x.pos.y * m[1][1] + x.pos.z * m[2][1] + m[3][1],
@@ -138,6 +147,35 @@ BoneXform mask_bone(const PoseAcc& a, const PoseAcc& b, size_t bone, const BoneX
                  xa.pos.z + (xb.pos.z - xa.pos.z) * per};
     x.rot = anim_rotation(xa.rot, xb.rot, per, pc);
     return x;
+}
+
+void BoneMask::sort_bones() {
+    none = all = {};
+    for (size_t b = 0; b < BoneSet::limit; ++b) {
+        const float share = b < weight.size() ? weight[b] : 1.f;
+        if (share == 0.f) none.set(b);
+        if (share == 1.f) all.set(b);
+    }
+}
+
+std::vector<uint8_t> BoneMask::set_branches(const std::vector<int>& first, bool below, const SkelMesh& mesh) {
+    const size_t count = mesh.bones.size();
+    const auto starts = [&](int bone) { return std::find(first.begin(), first.end(), bone) != first.end(); };
+    weight.assign(count, 0.f);
+    std::vector<uint8_t> edge(count, 0);
+    for (size_t b = 0; b < count; ++b) {
+        const int parent = mesh.bones[b].parent;
+        if (below ? b && starts(parent) : starts(int(b))) weight[b] = 1.f;
+        else if (b && parent >= 0) weight[b] = weight[size_t(parent)];
+        // The PC compares with the bone before it in the list, not with the parent.
+        if (b && weight[b] != weight[b - 1])
+            for (int up = int(b); up >= 0 && !edge[size_t(up)]; up = mesh.bones[size_t(up)].parent) edge[size_t(up)] = 1;
+    }
+    sort_bones();
+    std::vector<uint8_t> bones;
+    for (size_t b = 0; b < count; ++b)
+        if (edge[b]) bones.push_back(uint8_t(b));
+    return bones;
 }
 
 bool BoneMask::set_body(const std::vector<uint8_t>& bones, const SkelMesh& mesh) {
@@ -495,6 +533,7 @@ void ask_steps(const PosePlan& plan, const BoneSet& bones, PoseWork& work) {
         wanted = result;
         switch (step.what) {
         case PosePlan::Do::Clip:
+        case PosePlan::Do::Rest:
             break;
         case PosePlan::Do::Mask: {
             auto &a = work.wanted[size_t(step.a)], &b = work.wanted[size_t(step.b)];
@@ -515,6 +554,9 @@ void ask_steps(const PosePlan& plan, const BoneSet& bones, PoseWork& work) {
             work.wanted[size_t(step.a)] = from;
             break;
         }
+        case PosePlan::Do::Blend:
+            work.wanted[size_t(step.a)] = wanted;
+            break;
         // Between the two, what the branch gives to this bone is thrown away.
         case PosePlan::Do::Bind:
             result.clear(size_t(step.index));
@@ -550,6 +592,9 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
             });
             break;
         }
+        case PosePlan::Do::Rest:
+            wanted.each([&](size_t b) { into.add_bone(b, reference[b].ref.pos, reference[b].ref.rot, step.weight); });
+            break;
         case PosePlan::Do::Mask: {
             mask_pose(*work.poses[size_t(step.a)], *work.poses[size_t(step.b)], *plan.reference, *step.mask, step.child2,
                       wanted, step.weight, into);
@@ -558,6 +603,14 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
         case PosePlan::Do::Aim: {
             auto& from = *work.poses[size_t(step.a)];
             plan.aims[size_t(step.index)].apply(plan.aim_layout, *plan.reference, &work.wanted[size_t(step.a)], from, work.aim);
+            wanted.each([&](size_t b) {
+                const auto x = from.bone(b, reference[b].ref);
+                into.add_bone(b, x.pos, x.rot, step.weight);
+            });
+            break;
+        }
+        case PosePlan::Do::Blend: {
+            const auto& from = *work.poses[size_t(step.a)];
             wanted.each([&](size_t b) {
                 const auto x = from.bone(b, reference[b].ref);
                 into.add_bone(b, x.pos, x.rot, step.weight);

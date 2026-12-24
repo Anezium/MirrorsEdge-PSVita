@@ -241,6 +241,15 @@ case('scale_play_rate', *RATE[0], 'src/core/animtree.cpp:3824', {'self': 'TdAnim
      [F('self.TdPawnOwner', 'r:pawn')] + SPEEDS, [('ret', 'f')], ret='f', title='UTdAnimNodeSequence::ScalePlayRate')
 
 
+SHARE = [F('self.Child2Weight', 'f', 0, 1), F('self.Child2WeightTarget', 'f', 0, 1), F('self.BlendTimeToGo', 'f', 0, .3, edges=[0]), F('self.Children[0].Weight', 'f', 0, 1), F('self.Children[1].Weight', 'f', 0, 1)]
+SHARED = dict(refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'}, arrays={'self.Children': 2}, elements={'self.Children': CHILD})
+WHO = {'self': 'AnimNodeBlend', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn'}
+case('share_order', 0xCEE1B0, 0xCEE217, 'src/core/animtree.cpp:set_blend_target', WHO, [F('target', 'f', -.5, 1.5), F('seconds', 'f', -.1, .4, edges=[0]), *SHARE], [(f.key, 'f') for f in SHARE],
+     title='UAnimNodeBlend::SetBlendTarget', args=['target', 'seconds'], host_args=[], **SHARED)
+case('share_tick', 0xCEE0D0, 0xCEE1A3, 'src/core/animtree.cpp:me_step_blend', WHO, [F('dt', 'f', .001, .1, far=False), *SHARE], [(f.key, 'f') for f in SHARE],
+     title='UAnimNodeBlend::TickAnim', args=['dt', 'dt'], host_args=[], stubs={0xCEDEF0: Stub('tick of the base class', 2, lambda m, this, args: 0)}, **SHARED)
+
+
 def fmod(m, this, args):
     y, x = m.x87(0), m.x87(1)
     return math.fmod(x, y) if y and math.isfinite(x) and y == y else math.nan
@@ -273,6 +282,44 @@ case('sequence_tick', 0x1220550, 0x122069F, 'src/core/animtree.cpp:3959',
      stubs={0x1311738: Stub('fmod', 0, fmod, '2'), 0x131172C: Stub('floor', 0, floor, 'd')}, globals={0x1F75D30: 0x3D088889}, shape=sequence_shape,
      title='UTdAnimNodeSequence::TickAnim with AdvanceBy, ScalePlayRate and OnAnimEnd', ignored={'self.CachedBoneAtoms+4': 'the pose of the last frame, ours keeps none in the node'})
 
+CLIP = {'self': 'TdAnimNodeSequence', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn', 'clip': 'AnimSequence'}
+ONE_CLIP = {'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', 'self.AnimSeq': 'clip'}
+case('clip_place', 0xD04500, 0xD045C4, 'src/core/animtree.cpp:me_set_position', CLIP,
+     [F('time', 'f', -1, 4, edges=[0.], far=False), F('fire', 'i', 0, 1), F('self.CurrentTime', 'f', 0, 3), F('self.PreviousTime', 'f', 0, 3), F('clip.SequenceLength', 'f', .1, 3, far=False),
+      F('self.NodeTotalWeight', 'f', 0, 1), F('self.NotifyWeightThreshold', 'f', 0, 1), F('self.bNoNotifies', 'b'), F('self.bLooping', 'b'), F('self.bCached', 'b', choices=[1])],
+     [('self.CurrentTime', 'f'), ('self.PreviousTime', 'f')], args=['time', 'fire'], host_args=[], refs=ONE_CLIP, arrays={'clip.Notifies': 0}, code=[(0xD02990, 0xD02C03)],
+     title='UAnimNodeSequence::SetPosition, without marks in the clip', ignored={'self.CachedBoneAtoms+4': 'the pose of the last frame, ours keeps none in the node'})
+case('clip_time', 0xD023D0, 0xD02407, 'src/core/animtree.cpp:me_playback_length', CLIP,
+     [F('clip.SequenceLength', 'f', .1, 3, far=False), F('clip.RateScale', 'f', .5, 2, edges=[1.]), F('self.Rate', 'f', -2, 2, edges=[0., 1.]), F('mesh.GlobalAnimRateScale', 'f', .5, 2, edges=[1.]),
+      F('self.SynchGroupName+0', 'i', choices=[0]), F('self.SynchGroupName+4', 'i', choices=[0])],
+     [('ret', 'f')], ret='f', refs=ONE_CLIP, host_args=[], code=[(0xD045D0, 0xD04676)], title='UAnimNodeSequence::GetAnimPlaybackLength with GetGlobalPlayRate, in no group')
+
+GROUP = 'self.Groups[0]'
+STEP = [f'seq{n}' for n in range(3)]
+
+
+def in_step(v, r):
+    for n in range(3):
+        length = v[f'clip{n}.SequenceLength'] = bits(max(real(v[f'clip{n}.SequenceLength']), .1))
+        v[f'seq{n}.CurrentTime'] = bits(r.choice([real(length) * r.random(), 0., real(length)]) if r.random() < .9 else real(v[f'seq{n}.CurrentTime']))
+
+
+case('synch_tick', 0xCF2480, 0xCF26F4, 'src/core/animtree.cpp:me_tick_synch_node',
+     {'self': 'AnimNodeSynch', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn', **{k: 'TdAnimNodeSequence' for k in STEP}, **{f'clip{n}': 'AnimSequence' for n in range(3)}},
+     [F('dt', 'f', .001, .1, far=False), F('weight', 'f', choices=[0x3F800000]), F(f'{GROUP}.MasterNode', 'r:seq0'), F(f'{GROUP}.RateScale', 'f', .5, 2, edges=[1.]),
+      F(f'{GROUP}.bFireSlaveNotifies', 'b'), F(f'{GROUP}.bUseSharedMasterControlNode', 'b', choices=[0, 0, 0, 1]), F(f'{GROUP}.SharedMasterRelativePosition', 'f', 0, 1), F(f'{GROUP}.SharedMasterMoveDelta', 'f', 0, .1),
+      F('self.bRelevant', 'b'), F('pawn.Mesh', 'r:mesh')] +
+     [f for n in range(3) for f in (F(f'seq{n}.NodeTotalWeight', 'f', 0, 1, edges=[0., .99999, 1.], far=False), F(f'seq{n}.CurrentTime', 'f', 0, 3, far=False), F(f'seq{n}.PreviousTime', 'f', 0, 3), F(f'seq{n}.Rate', 'f', -2, 2, edges=[1., 0.], far=False),
+                                    F(f'seq{n}.SynchPosOffset', 'f', 0, 1, edges=[0., .5], far=False), F(f'seq{n}.bForceAlwaysSlave', 'b', choices=[0, 0, 1]), F(f'seq{n}.bPlaying', 'b', choices=[1, 1, 1, 0]), F(f'seq{n}.bLooping', 'b', choices=[1, 1, 1, 0]),
+                                    F(f'seq{n}.bNoNotifies', 'b', choices=[1]), F(f'seq{n}.bLoopingWithNotify', 'b', choices=[0]), F(f'seq{n}.NotifyWeightThreshold', 'f', 0, 1), F(f'seq{n}.bCauseActorAnimEnd', 'b', choices=[0]), F(f'seq{n}.bForceRefposeWhenNotPlaying', 'b', choices=[0]), F(f'seq{n}.bHasLockedAnimation', 'b', choices=[0]), F(f'seq{n}.bCached', 'b', choices=[1]),
+                                    F(f'seq{n}.SynchGroupName+0', 'i', choices=[0]), F(f'seq{n}.SynchGroupName+4', 'i', choices=[0]), F(f'clip{n}.SequenceLength', 'f', .1, 3, far=False), F(f'clip{n}.RateScale', 'f', .5, 2, edges=[1.], far=False))],
+     [(f'{GROUP}.MasterNode', 'r'), (f'{GROUP}.SharedMasterRelativePosition', 'f'), (f'{GROUP}.SharedMasterMoveDelta', 'f')] + [(f'seq{n}.{k}', t) for n in range(3) for k, t in (('CurrentTime', 'f'), ('PreviousTime', 'f'), ('bPlaying', 'b'))],
+     host='tick_synch', args=['dt', 'weight'], host_args=[], shape=in_step, blocks={'members': 12}, readable=['members'], arrays={'self.Children': 0, 'self.Groups': (1, 'Engine.AnimNodeSynch.SynchGroup'), **{f'clip{n}.Notifies': 0 for n in range(3)}, **{f'seq{n}.ParentNodes': 0 for n in range(3)}},
+     lists={f'{GROUP}.SeqNodes': ('members', 3)}, refs={'mesh.Owner': 'pawn', **{f'members+{4 * n}': f'seq{n}' for n in range(3)}, **{f'seq{n}.SkelComponent': 'mesh' for n in range(3)}, **{f'seq{n}.TdPawnOwner': 'pawn' for n in range(3)}, **{f'seq{n}.AnimSeq': f'clip{n}' for n in range(3)}},
+     code=[(0xCEDEF0, 0xCEDF3E), (0xCEFA60, 0xCEFAD4), (0xCEED00, 0xCEEDAD), (0x12101B0, 0x12101F8), (0xD02FB0, 0xD031FB), (0xD02990, 0xD02C03), (0x41E0B0, 0x41E0CF), (0x120E040, 0x120E07C), (0xD028D0, 0xD0298D)],
+     stubs={0x1311738: Stub('fmod', 0, fmod, '2'), 0x131172C: Stub('floor', 0, floor, 'd')}, globals={0x1F75D30: 0x3D088889, 0x2020740: 0},
+     title='UAnimNodeSynch::TickAnim with its master, the relative place and AdvanceBy of each clip', ignored={f'seq{n}.CachedBoneAtoms+4': 'the pose of the last frame, ours keeps none in the node' for n in range(3)})
+
 
 # Blends that write the weights themselves.
 def rand(m, this, args):
@@ -303,6 +350,21 @@ whole('speed_tick', 0xCEEA50, 0xCEEB83, 'TdAnimNodeBlendBySpeed', [(0x1213CE0, 0
        F('pawn.Velocity+8', 'f', -900, 400)] + [F(f'self.Constraints[{n}]', 'f', 0, 800) for n in range(5)], enums=False, children=4, times=(), extra=speed_shape,
       arrays={'self.Constraints': 5}, ignored={'self.Speed': 'nothing else reads it', 'self.LastChannel': 'ours asks the active child'}, scaled=False,
       title='UAnimNodeBlendBySpeed::TickAnim with UTdAnimNodeBlendBySpeed::CalcSpeed')
+
+
+def plain_speed_shape(v, r):
+    speed_shape(v, r)
+    v.pop('pawn.AverageSpeed', None)
+    if r.random() < .3:  # just at a limit
+        v.update({f'pawn.{f}+{4 * k}': (v[f'self.Constraints[{r.randrange(5)}]'] if not k else 0) for f in ('Velocity', 'Acceleration') for k in range(3)})
+
+
+whole('plain_speed_tick', 0xCEEA50, 0xCEEB83, 'AnimNodeBlendBySpeed', [(0xCEEB90, 0xCEEBF8)], {},
+      [F('self.LastChannel', 'i', 0, 3, far=False), F('self.BlendUpTime', 'f', 0, .5, far=False), F('self.BlendDownTime', 'f', 0, .5, far=False),
+       F('self.BlendDownPerc', 'f', 0, .5, far=False), F('self.bUseAcceleration', 'b'), F('pawn.Velocity+8', 'f', -900, 400)] + [F(f'pawn.Acceleration+{4 * k}', 'f', -700, 700) for k in range(3)] +
+      [F(f'self.Constraints[{n}]', 'f', 0, 800) for n in range(5)], enums=False, children=4, times=(), extra=plain_speed_shape,
+      arrays={'self.Constraints': 5}, ignored={'self.Speed': 'nothing else reads it', 'self.LastChannel': 'ours asks the active child'}, scaled=False,
+      title='UAnimNodeBlendBySpeed::TickAnim, the class of the engine')
 
 case('lean_tick', 0x12100B0, 0x121014A, 'src/core/animtree.cpp:4301', {'self': 'TdAnimNodeLean', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn'},
      [F('dt', 'f', .001, .1), F('self.InterpolatedCurveSteepness', 'f', -1, 1), F('pawn.CurveSteepness', 'f', -1, 1), F('pawn.InterpolatedSlope', 'f', -45, 45),
@@ -400,7 +462,16 @@ control_case('shake', 0x1223560, 0x1223765, 'TdSkelControlRandom', [F('seed', 'i
              F('self.bAlwaysSwitchSign', 'b'), F('pawn.WeaponAnimState', 'y', 0, 4)] + SPEED + ARMS,
              TURNED + [(f'self.{k}', 'i') for k in ('CurrentAngle', 'TargetAngle', 'LastSign')] + [('self.TimeToUpdate', 'f')], 'UTdSkelControlRandom::TickSkelControl',
              {'weapon': 'TdWeapon'}, [(0x12B0900, 0x12B0914)], stubs={RAND: Stub('rand', 0, rand)}, globals={RAND_IMPORT: RAND})
+# The arms of Faith: how much they follow her view, and where they point. The move of a slot is a move of hers; 17 and 63 are quicker.
+ARM_MOVES = {f'move{n}': 'TdMove:TdMove_Walking' for n in (0, 1, 2, 17, 63)}
+control_case('arm_strength_moves', 0x1222D50, 0x1222E1B, 'TdSkelControlAim1p', [F('self.AimingType', 'y', choices=[2, 3]), F('pawn.MovementState', 'y', choices=[0, 1, 2, 17, 63]), F('pawn.AgainstWallState', 'y', 0, 4),
+             F('pawn.WeaponAnimState', 'y', 0, 4), F('pawn.CurrentWalkingState', 'y', 0, 5)] + ARMS + [F(f'{m}.AimMode', 'y', 0, 4) for m in ARM_MOVES], [], 'UTdSkelControlAim1p::TickSkelControl',
+             {'weapon': 'TdWeapon', **ARM_MOVES}, [(0x12BA920, 0x12BAA50), (0x11F2D70, 0x11F2D76), (0x12B0900, 0x12B0914)], {f'pawn.Moves[{m[4:]}]': m for m in ARM_MOVES}, {0xF2DFE0: Stub('IsHumanControlled', 0, lambda m, this, args: 1)}, {'pawn.Moves': 64}, given=False)
 EFFECTOR = [(f'self.EffectorLocation+{n}', 'f') for n in (0, 4, 8)]
+# The eyes of a policeman. No script and no tree of the game changes LookAtAlpha: 1, its target 1, no time to go.
+control_case('eye_tick', 0xD13860, 0xD13911, 'TdSkelControlLookAt', [F('self.LookAtAlpha', 'f', choices=[bits(1.)]), F('self.LookAtAlphaTarget', 'f', choices=[bits(1.)]),
+             F('self.LookAtAlphaBlendTimeToGo', 'f', choices=[0])], [('self.LookAtAlpha', 'f'), ('self.LookAtAlphaTarget', 'f'), ('self.LookAtAlphaBlendTimeToGo', 'f')],
+             'USkelControlLookAt::TickSkelControl', given=False, note='the strength of the look itself is 1 in the whole game, as asked here')
 control_case('recoil', 0x1222B60, 0x1222BD6, 'TdSkelControlRecoil', [F('self.RecoverDelay', 'f', -.01, .2, far=False), F('self.EffectorLocation+0', 'f', -1, 12),
              F('self.InterpFactor', 'f', 0, 20), F('self.MinInterpValue', 'f', 0, 1)], EFFECTOR[:1] + [('self.RecoverDelay', 'f')], 'UTdSkelControlRecoil::TickSkelControl')
 
@@ -790,3 +861,192 @@ case('rest_bones', 0x12109D0, 0x1210D37, 'src/core/animtree.cpp:5682', {'self': 
      elements={'self.Children': CHILD}, blocks={'atoms': 12, 'out': 192, 'bones': 6 * 0x48, 'rest': 20}, lists={'atoms': ('out', 6), 'skin.RefSkeleton': ('bones', 6), 'self.BoneIndices': ('rest', 5)}, shape=rest_shape,
      stubs={0xCF7DF0: Stub('the pose kept from before', 3, lambda *a: 0), 0x1212590: Stub('the pose of the clip', 4, child_atoms)}, near={k: 2e-7 for k in REST_OUT}, note='ours makes each rotation a unit again',
      title='UTdAnimNodeIgnoreTransforms::GetBoneAtoms')
+
+
+# The aim over the body: nine poses of a profile, the four around the aim mixed, over a chain of four bones of which two have poses.
+AIMED = 4
+def aim_shape(v, r):
+    for n in range(AIMED):
+        v.update({f'child+{32 * n + 4 * k}': bits(a) for k, a in enumerate([real(bits(a)) for a in any_turn(r)] + [r.uniform(-60, 60) for _ in range(3)] + [1.])})
+    for c in range(2):
+        for p in range(9):
+            angle, axis = r.choice([0., r.uniform(-1, 1), r.uniform(-.2, .2)]), [r.uniform(-1, 1) for _ in range(3)]
+            size = math.sqrt(sum(a * a for a in axis)) or 1.
+            turn = [a / size * math.sin(angle / 2) for a in axis] + [math.cos(angle / 2)]
+            turn = [-a for a in turn] if r.random() < .2 else turn
+            v.update({f'poses+{260 * c + 8 + 28 * p + 4 * k}': bits(a) for k, a in enumerate(turn + [r.uniform(-9, 9) for _ in range(3)])})
+    if r.random() < .15:  # a bone that the profile does not turn
+        for p in range(9):
+            v.update({f'poses+{8 + 28 * p + 4 * k}': bits(a) for k, a in enumerate([0., 0., 0., 1.])})
+
+
+def aim_children(m, this, args):
+    m.allow(m.spans_by_label['atom'], 128)
+    m.uc.mem_write(m.spans_by_label['atom'], struct.pack('<32I', *(m.log['values'][f'child+{4 * k}'] for k in range(32))))
+
+
+def the_profile(m, this, args):
+    at = m.spans_by_label['profile']
+    m.uc.mem_write(at + 0x18, struct.pack('<I', m.spans_by_label['poses']))
+    m.allow(at + 0x18, 4)
+    return at
+
+
+case('aim_pose', 0xCFA8B0, 0xCFC697, 'src/core/pose_plan.cpp:79', {'self': 'AnimNodeAimOffset', 'mesh': 'SkeletalMeshComponent', 'skin': 'SkeletalMesh', 'pawn': 'TdBotPawn'},
+     [F(f'child+{4 * k}', 'f', choices=[0]) for k in range(32)] + [F(f'poses+{260 * c + 8 + 4 * k}', 'f', choices=[0]) for c in range(2) for k in range(63)] +
+     [F('self.Aim', 'f', -1.3, 1.3), F('self.Aim+4', 'f', -1.3, 1.3), F('self.AngleOffset', 'f', choices=[0]), F('self.AngleOffset+4', 'f', choices=[0]), F('self.bForceAimDir', 'b', choices=[0]), F('self.ForcedAimDir', 'y', choices=[4]),
+      F('self.PassThroughAtOrAboveLOD', 'i', choices=[1000]), F('mesh.PredictedLODLevel', 'i', choices=[0]), F('zero', 'i', choices=[0]), F('kids+8', 'i', choices=[0]), F('need', 'i', choices=[0x03020100])] +
+     [F(f'profile+{8 + 4 * k}', 'f', choices=[bits(0.), bits(s), bits(.5 * s)]) for k, s in enumerate((-1., 1., -1., 1.))] + [F(f'which+{4 * k}', 'i', choices=[c & 0xFFFFFFFF]) for k, c in enumerate((-1, 0, -1, 1))] + [F(f'bones+{72 * k + 56}', 'i', choices=[p]) for k, p in enumerate((0, 0, 1, 2))],
+     [(f'atom+{32 * n + 4 * k}', 'f') for n in range(AIMED) for k in range(7)], args=['&atoms', '&wanted', '&root', '&flag'], host_args=[], refs={'self.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin'},
+     blocks={'atoms': 12, 'atom': 128, 'wanted': 12, 'need': 4, 'flag': 4, 'root': 32, 'profile': 36, 'poses': 520, 'which': 16, 'bones': 288, 'kids': 64, 'space': 512},
+     read_after=['root', 'flag', 'space'], lists={'atoms': ('atom', AIMED), 'wanted': ('need', AIMED), 'self.RequiredBones': ('need', AIMED), 'self.BoneToAimCpnt': ('which', AIMED), 'skin.RefSkeleton': ('bones', AIMED), 'self.Children': ('kids', 1)}, shape=aim_shape,
+     code=[(0xCFEBC0, 0xCFEBE3), (0xCED670, 0xCED7BD), (0xCED630, 0xCED66C), (0x695C40, 0x695D3B), (0xCF05E0, 0xCF06E7), (0x545D60, 0x545D8A), (0x545E00, 0x545E37), (0x4814E0, 0x481621), (0x4465B0, 0x4466D0), (0x116F1C0, 0x116F400)],
+     stubs={0xCF7DF0: Stub('the pose of this tick is known', 3, lambda *a: 0), 0xCEF3D0: Stub('the profile', 0, the_profile), 0xCEDCB0: Stub('the pose of the skeleton', 0, aim_children), 0xCF7E50: Stub('keep the pose', 3, lambda *a: 0), 0x40ADC0: Stub('make room', 3, lambda *a: 0), 0x44A940: Stub('inverse of a matrix', 1, inverse)},
+     globals={0x2020740: 0, 0x1FFCE6C: 99}, pointers={0x1FFCE68: 'space'}, tables={0x1F659E4: bytes(32)}, same_estimate=True, turns=[f'atom+{32 * n}' for n in range(AIMED)], near={f'atom+{32 * n + 4 * k}': 3e-4 if k < 4 else 3e-3 for n in range(AIMED) for k in range(7)}, note='a turn so small that its w rounds to about 1 is lost or found again by that rounding: sin of half the angle is right to 3.5e-4, on the PC and here', title='UAnimNodeAimOffset::GetBoneAtoms')
+
+
+# A blend of three children, the second of them a blend of two: how a change of animation looks while it plays.
+# Bone 0 is the root of the clips, its movement goes apart. The pose is compared on the three others.
+MIXED = 4
+def shares(r, n):
+    """The weights of the children of one blend: one alone, some in play, or a change that has just begun or is nearly over."""
+    w = [r.random() if r.random() < .75 else 0. for _ in range(n)]
+    if r.random() < .15:
+        w = [1. if k == r.randrange(n) else r.choice([0., 2e-5, 5e-5, 3e-4]) for k in range(n)]
+    total = sum(w)
+    return [a / total for a in w] if total else [1.] + [0.] * (n - 1)
+
+
+def mix_shape(v, r, blends=(('self', 3), ('inner', 2)), clips=4):
+    for name, n in blends:
+        v.update({f'{name}.Children[{k}].Weight': bits(a) for k, a in enumerate(shares(r, n))})
+    for c in range(clips):
+        v[f'clip{c}.RootBoneOption[1]'] = v[f'clip{c}.RootBoneOption[2]'] = v[f'clip{c}.RootBoneOption[0]']
+    spread = r.choice([.1, .5, 1.2, 3.])  # how far the clips are from each other
+    for b in range(MIXED):
+        base = any_turn(r)
+        for c in range(clips):
+            angle, axis = r.uniform(-spread, spread), any_turn(r)[:3]
+            size = math.sqrt(sum(a * a for a in axis)) or 1.
+            q = quat_product(base, [a / size * math.sin(angle / 2) for a in axis] + [math.cos(angle / 2)])
+            q = [-a for a in q] if r.random() < .3 else q
+            v.update({f'pose+{128 * c + 32 * b + 4 * k}': bits(a) for k, a in enumerate(q + [r.uniform(-60, 60) for _ in range(3)])})
+
+
+def quat_product(a, b):
+    return [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+            a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
+
+
+def mix_clip(m, this, args):
+    at = struct.unpack('<I', m.uc.mem_read(args[0], 4))[0]
+    c, v = [m.objects[f'clip{n}'] for n in range(4)].index(this), m.log['values']
+    m.allow(at, 128)
+    m.uc.mem_write(at, struct.pack('<32I', *(v.get(f'pose+{128 * c + 4 * k}', bits(1.)) for k in range(32))))
+    m.allow(args[2], 32), m.allow(args[3], 4)
+    moves = v[f'clip{c}.RootBoneOption[0]'] == 2
+    m.uc.mem_write(args[2], struct.pack('<4f3If', 0, 0, 0, 1, *(v[f'way+{12 * c + 4 * k}'] if moves else 0 for k in range(3)), 1))
+    m.uc.mem_write(args[3], struct.pack('<I', moves))
+
+
+def mix_room(m, this, args):
+    used = m.log.get('used', 0)
+    m.log['used'] = used + 128
+    m.compare(m.spans_by_label['space'], 512), m.allow(m.spans_by_label['space'], 512)
+    m.uc.mem_write(this, struct.pack('<Iii', m.spans_by_label['space'] + used, args[0], args[0]))
+    return 0
+
+
+def mix_memory(m):
+    """The pose, and what a node keeps of each child: whether it moves the root, and how."""
+    m.compare(m.spans_by_label['out'], 128), m.compare(m.spans_by_label['root'], 32), m.allow(m.spans_by_label['root'], 32)
+    for name, n in (('self', 3), ('inner', 2)):
+        at = struct.unpack('<I', m.uc.mem_read(m.objects[name] + 0xBC, 4))[0]
+        for k in range(n):
+            m.compare(at + 0x40 * k + 0x14, 0x24), m.allow(at + 0x40 * k + 0x14, 0x24)
+
+
+def no_way(m):
+    """Without a clip that moves the root, the PC leaves the place it was asked for as it was."""
+    if not struct.unpack('<I', m.uc.mem_read(m.spans_by_label['flag'], 4))[0]:
+        m.uc.mem_write(m.spans_by_label['root'], bytes(32))
+
+
+MIX_OUT = [f'out+{32 * n + 4 * k}' for n in range(1, MIXED) for k in range(7)]
+MIX_FREE = 0xCFE20F  # the space after the function, for the way back into the allocator
+case('blend_pose', 0xCFD770, 0xCFE20F, 'src/core/animtree.cpp:5845', {'self': 'AnimNodeBlendList', 'inner': 'AnimNodeBlendList', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'pawn': 'TdBotPawn', **{f'clip{n}': 'TdAnimNodeSequence' for n in range(4)}},
+     [F(f'pose+{128 * c + 32 * b + 4 * k}', 'f', choices=[0]) for c in range(4) for b in range(MIXED) for k in range(7)] + [F(f'clip{c}.RootBoneOption[{k}]', 'y', choices=[0, 2]) for c in range(4) for k in range(3)] +
+     [F(f'way+{4 * k}', 'f', -9, 9, far=False) for k in range(12)] + [F('self.Children[0].Anim', 'r:clip0', choices=[1]), F('self.Children[1].Anim', 'r:inner', choices=[1]), F('self.Children[2].Anim', 'r:clip1', choices=[1]),
+      F('inner.Children[0].Anim', 'r:clip2', choices=[1]), F('inner.Children[1].Anim', 'r:clip3', choices=[1])] + [F(f'{name}.Children[{k}].Weight', 'f', 0, 1) for name, n in (('self', 3), ('inner', 2)) for k in range(n)] +
+     [F(f'{name}.Children[{k}].bMirrorSkeleton', 'b', choices=[0]) for name, n in (('self', 3), ('inner', 2)) for k in range(n)] + [F('need', 'i', choices=[0x03020100]), F('table+12', 'i', choices=[MIX_FREE])],
+     [(k, 'f') for k in MIX_OUT] + [('flag', 'i')] + [(f'root+{16 + 4 * k}', 'f') for k in range(3)], args=['&atoms', '&wanted', '&root', '&flag'], host_args=[], refs={'self.SkelComponent': 'mesh', 'inner.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin', 'allocator+0': 'table'},
+     arrays={'self.Children': 3, 'inner.Children': 2}, elements={'self.Children': CHILD, 'inner.Children': CHILD}, shape=mix_shape, edges=False, turns=[f'out+{32 * n}' for n in range(1, MIXED)],
+     blocks={'atoms': 12, 'out': 128, 'wanted': 12, 'need': 4, 'root': 32, 'flag': 4, 'bones': MIXED * 0x48, 'space': 512, 'allocator': 4, 'table': 16, 'pose': 512, 'way': 48}, lists={'atoms': ('out', MIXED), 'wanted': ('need', MIXED), 'skin.RefSkeleton': ('bones', MIXED)},
+     read_after=['space'], globals={0x1F78AA0: 0x1234, 0x2018708: 0}, tables={0x1F659E4: struct.pack('<8f', 0, 0, 0, 1, 0, 0, 0, 1)}, same_estimate=True,
+     stubs={0xCF7DF0: Stub('the pose kept from before', 3, lambda *a: 0), 0xCF7E50: Stub('keep the pose', 3, lambda *a: 0), 0x40ADC0: Stub('make room', 3, mix_room), 0x1212590: Stub('the pose of the clip', 4, mix_clip),
+            MIX_FREE: Stub('free', 1, lambda *a: 0), 0x404320: Stub('the allocator', 0, lambda m, t, a: m.set_global(0x2018708, m.spans_by_label['allocator']))},
+     setup=mix_memory, after=no_way, note='the place of the root is compared apart, and no bone of ours has a size; ours divides a place by the weights that were counted, which leaves out a child of 0.00001',
+     near={**{f'out+{32 * n + 4 * k}': 1e-6 if k < 4 else 1e-3 for n in range(1, MIXED) for k in range(7)}, **{f'root+{16 + 4 * k}': 2e-6 for k in range(3)}},
+     title='UAnimNodeBlendBase::GetBoneAtoms')
+
+
+# Two clips under a mask. Bone 0 is the root: its share decides which clip carries the body.
+def mask_shape(v, r):
+    mix_shape(v, r, (), 2)
+    child2 = r.choice([0., 1., 5e-6, 2e-5, .99998, .999995]) if r.random() < .5 else r.random()
+    v['self.Child2Weight'] = v['self.Children[1].Weight'] = bits(child2)
+    v['self.Children[0].Weight'] = bits(1. - real(bits(child2)))
+    for b in range(MIXED):
+        v[f'self.Child2PerBoneWeight[{b}]'] = bits(r.choice([0., 1.]) if r.random() < .7 else r.random())
+
+
+def mask_memory(m):
+    m.compare(m.spans_by_label['out'], 128), m.compare(m.spans_by_label['root'], 32), m.allow(m.spans_by_label['root'], 32)
+
+
+MASK_FREE = 0xCF9E94  # the space after the function, for the way back into the allocator
+case('mask_pose', 0xCF8D40, 0xCF9E94, 'src/core/animtree.cpp:root_shares', {'self': 'AnimNodeBlendPerBone', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'pawn': 'TdBotPawn', 'clip0': 'TdAnimNodeSequence', 'clip1': 'TdAnimNodeSequence', 'clip2': 'TdAnimNodeSequence', 'clip3': 'TdAnimNodeSequence'},
+     [F(f'pose+{128 * c + 32 * b + 4 * k}', 'f', choices=[0]) for c in range(2) for b in range(MIXED) for k in range(7)] + [F(f'clip{c}.RootBoneOption[{k}]', 'y', choices=[0, 2]) for c in range(2) for k in range(3)] +
+     [F(f'way+{4 * k}', 'f', -9, 9, far=False) for k in range(6)] + [F(f'self.Children[{c}].Anim', f'r:clip{c}', choices=[1]) for c in range(2)] + [F(f'self.Children[{c}].Weight', 'f', 0, 1) for c in range(2)] +
+     [F(f'self.Children[{c}].bMirrorSkeleton', 'b', choices=[0]) for c in range(2)] + [F('self.Child2Weight', 'f', 0, 1), F('self.bForceLocalSpaceBlend', 'b', choices=[1])] +
+     [F(f'self.Child2PerBoneWeight[{b}]', 'f', 0, 1) for b in range(MIXED)] + [F('need', 'i', choices=[0x03020100]), F('table+12', 'i', choices=[MASK_FREE])],
+     [(k, 'f') for k in MIX_OUT] + [('flag', 'i')] + [(f'root+{16 + 4 * k}', 'f') for k in range(3)], args=['&atoms', '&wanted', '&root', '&flag'], host_args=[], refs={'self.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin', 'allocator+0': 'table'},
+     arrays={'self.Children': 2, 'self.Child2PerBoneWeight': MIXED, 'self.LocalToCompReqBones': 0}, elements={'self.Children': CHILD}, shape=mask_shape, edges=False, turns=[f'out+{32 * n}' for n in range(1, MIXED)],
+     blocks={'atoms': 12, 'out': 128, 'wanted': 12, 'need': 4, 'root': 32, 'flag': 4, 'bones': MIXED * 0x48, 'space': 512, 'allocator': 4, 'table': 16, 'pose': 512, 'way': 48}, lists={'atoms': ('out', MIXED), 'wanted': ('need', MIXED), 'skin.RefSkeleton': ('bones', MIXED)},
+     read_after=['space'], globals={0x1F78AA0: 0x1234, 0x2018708: 0}, tables={0x1F659E4: struct.pack('<8f', 0, 0, 0, 1, 0, 0, 0, 1)}, same_estimate=True, code=[(0x695C40, 0x695D40)],
+     stubs={0xCF7DF0: Stub('the pose kept from before', 3, lambda *a: 0), 0xCF7E50: Stub('keep the pose', 3, lambda *a: 0), 0x40ADC0: Stub('make room', 3, mix_room), 0x1212590: Stub('the pose of the clip', 4, mix_clip),
+            MASK_FREE: Stub('free', 1, lambda *a: 0), 0x404320: Stub('the allocator', 0, lambda m, t, a: m.set_global(0x2018708, m.spans_by_label['allocator']))},
+     setup=mask_memory, after=no_way, note='the bones are mixed against their parent here, the edge in the space of the body has its unit case',
+     near={**{f'out+{32 * n + 4 * k}': 1e-6 if k < 4 else 1e-3 for n in range(1, MIXED) for k in range(7)}, **{f'root+{16 + 4 * k}': 2e-6 for k in range(3)}},
+     title='UAnimNodeBlendPerBone::GetBoneAtoms, with the movement of the root')
+
+
+# The first bone of a clip, and the settings of its node. The clip has two keys, at its start and at its end.
+def two_keys(m, this, args):
+    m.allow(args[0], 32)
+    key = 'bone' if args[1] else 'now' if m.log['values']['self.CurrentTime'] and args[2] else 'first'
+    m.uc.mem_write(args[0], struct.pack('<8I', *(m.log['values'][f'{key}+{4 * k}'] for k in range(7)), bits(1.)))
+
+
+def key_shape(v, r):
+    for name, at in (('first', 0), ('now', 0), ('bone', 0), ('rest', 0xC)):
+        v.update({f'{name}+{at + 4 * k}': bits(a) for k, a in enumerate([real(bits(a)) for a in any_turn(r)] + [r.uniform(-200, 200) for _ in range(3)])})
+    v.update({f'self.RootBoneOption[{k}]': v['self.RootBoneOption[0]'] for k in (1, 2)})
+    v.update({f'self.RootRotationOption[{k}]': v['self.RootRotationOption[0]'] for k in (1, 2)})
+
+
+OPTIONS = [F(f'self.{o}[{k}]', 'y', choices=[0, 1]) for o in ('RootBoneOption', 'RootRotationOption') for k in range(3)]
+case('clip_root', 0xD05080, 0xD05539, 'src/core/pose_plan.cpp:48', {'self': 'AnimNodeSequence', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'anim': 'AnimSequence', 'set': 'AnimSet', 'pawn': 'TdPlayerPawn'},
+     [F(f'{name}+{at + 4 * k}', 'f', choices=[0]) for name, at in (('first', 0), ('now', 0), ('bone', 0), ('rest', 0xC)) for k in range(7)] +
+     [F(f'self.{k}', 'b') for k in ('bIgnoreRootOffset', 'bZeroRootRotation', 'bZeroRootTranslation', 'bLooping')] + OPTIONS +
+     [F('self.bUseLegRotationHack2', 'b', choices=[0]), F('self.CurrentTime', 'f', choices=[bits(0.), bits(2.)]), F('anim.bIgnoreInitialRootOffset', 'b', choices=[0]), F('anim.bNoLoopingInterpolation', 'b', choices=[0]),
+      F('set.bAnimRotationOnly', 'b', choices=[0]), F('mesh.bUseRawData', 'b'), F('tracks+0', 'i', choices=[0, 0, 0, 0xFFFFFFFF])],
+     [(f'out+{32 * n + 4 * k}', 'f') for n in range(2) for k in range(8)], args=['&anim', '&index', '&atoms', '&needed', '&moved', '&moves'], host_args=[],
+     refs={'self.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin'}, blocks={'index': 4, 'atoms': 12, 'out': 64, 'needed': 12, 'bones': 4, 'links': 0x28, 'tracks': 8, 'rest': 0x48, 'moved': 32, 'moves': 4, 'turn': 64},
+     lists={'atoms': ('out', 2), 'needed': ('bones', 2), 'set.LinkupCache': ('links', 1), 'links+16': ('tracks', 2), 'skin.RefSkeleton': ('rest', 1)}, words={'index+0': 0, 'bones+0': 0x100, 'tracks+4': 1},
+     readable=['turn'], scratch={'moved': 32, 'moves': 4}, shape=key_shape, code=[(0xD03200, 0xD04460)],
+     stubs={0xD08250: Stub('the set of the clip', 0, lambda m, this, args: m.objects['set']), 0xD09400: Stub('a track of the clip', 5, two_keys),
+            0x4A0D70: Stub('the turn of the mesh', 1, lambda m, this, args: m.spans_by_label['turn']), 0x44A940: Stub('its inverse', 1, lambda *a: 0)},
+     globals={**{0x1F659E4 + 4 * k: bits(1.) if k in (3, 7) else 0 for k in range(8)}, **{0x1F73520 + 4 * k: bits(float(k == 3)) for k in range(4)}},
+     near={f'out+{32 * n + 4 * k}': 2e-7 for n in range(2) for k in range(4)},
+     title='UAnimNodeSequence::GetAnimationPose, with the root bone', note='the three axes of an option are alike, as the scripts set them; ours makes each rotation of a clip a unit again')

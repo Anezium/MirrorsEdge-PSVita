@@ -201,8 +201,14 @@ bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op, bool core_
 NativeFn Vm::native_of(const Function* fn) const {
     if (!fn) return nullptr;
     if (fn->native_owner == this) return fn->native_fn;
-    auto it = by_func_.find(const_cast<Function*>(fn));
-    return it == by_func_.end() ? nullptr : it->second;
+    if (auto it = by_func_.find(const_cast<Function*>(fn)); it != by_func_.end()) return it->second;
+    // A class that declares a native of its parent again has its own exec in the tables of the PC (0x010fce50 looks
+    // up the class and the name), and that exec calls the same virtual method. One body serves both here.
+    if (!(fn->func_flags & FUNC_Native) || !fn->outer || fn->outer->kind != ObjKind::Class) return nullptr;
+    for (auto* cls = static_cast<const Class*>(fn->outer)->super_class(); cls; cls = cls->super_class())
+        if (const auto own = cls->funcs.find(name_key(fn->name)); own != cls->funcs.end())
+            return own->second->func_flags & FUNC_Native ? native_of(own->second) : nullptr;
+    return nullptr;
 }
 
 // The one place a native implementation runs, so the per-native profile sees

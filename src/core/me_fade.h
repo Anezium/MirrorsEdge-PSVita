@@ -18,14 +18,25 @@ extern bool death_flat;
 // value a member asks for nothing. The rule rule-hud-hit-effects says what the PC draws from each.
 struct MeHitPicture {
     float blur = 0.f, focus = 1600.f;      // MaxFarBlurAmount and FocusDistance of the lens
+    float near_blur = 0.f;                 // MaxNearBlurAmount: before the focus, while the time is slow
     float health = 1.f;                    // what she has left, 1: whole
-    float taser = 0.f;                     // a taser or an electric fence
+    float beat = 0.f;                      // the red of a deep wound, 0 to 1, by the time of the world
+    float taser = 0.f, taser_time = 0.f;   // a taser or an electric fence, and the time that moves its picture
     float melee = 0.f, melee_side = 0.f;   // the side is a part of a full turn: ahead 0, right .25, behind .5, left .75
     float fall = 0.f;
     float flash = 0.f;
     float saturation = 0.f;                // the pale blue picture of ActivateSaturationEffect
+
+    bool lens() const { return blur > 0.f || near_blur > 0.f; }
+    // Something that the console draws. The saturation is not written.
+    bool shown() const { return lens() || health < 1.f || taser > 0.f || melee > 0.f || fall > 0.f || flash > 0.f; }
 };
+// hit_pictures.flag: draw them. Off, the values are not even read.
+inline bool hit_pictures = false;
+// near_focus.flag: draw the lens when the display focuses by itself, on a near thing or on what a scene asks for.
+inline bool near_focus = false;
 MeHitPicture me_hit_picture(World& w);
+MeHitPicture me_hit_picture(World& w, Object* manager);  // the TdHudEffectManager of a display
 
 // The fade of TdHUD as the last step on the picture, under the HUD and the menus.
 struct MeScreenFade {
@@ -47,6 +58,19 @@ struct MeScreenFade {
     void death_terms(float out[3]) const;
 };
 
+// The fade of the camera of the player, from a scene (InterpTrackFade) or from SeqAct_CameraFade. The PC mixes it in its
+// tone mapping, 0x012d64e0, on the linear colour after the desaturation and before the display gamma and the colour
+// curves: colour (1 - amount) + color amount.
+struct MeCameraFade {
+    float amount = 0.f;  // 0: nothing to draw
+    float color[3]{};    // FadeColor / 255 as it is, linear
+};
+MeCameraFade me_camera_fade(World& w);
+// 0x00e46c20: a scene moves the fade. `at` is the value of its curve.
+void me_track_camera_fade(World& w, Object* controller, float at);
+// 0x00e50570: the scene ends.
+void me_end_camera_fade(World& w, Object* controller, bool persist);
+
 // The PC gives its player the chain Startup_INT.FX_PostProcess. The scripts of the HUD look there for the effects
 // they show, and show nothing without them. The fade and the death of that chain are drawn. The values of a hit are
 // ready in MeHitPicture.
@@ -61,6 +85,7 @@ void me_look_ahead(World& w, Object* hud);
 void me_tick_flare(World& w, Object* flare, Object* camera);
 MeScreenFade me_screen_fade(World& w);
 void me_set_material_scalar(Object* instance, Name parameter, float value);
+float me_material_scalar(World& w, Object* instance, const char* parameter);  // 0 when no script has set it
 // The TdHudEffect classes, me_hud_effects.cpp: a hit starts one, each tick moves the ones that run. `direction` is where
 // the blow or the fall came from, for the effects that have a DirectionName.
 void me_start_hud_effect(World& w, Object* effect, float strength, float direction);

@@ -151,6 +151,12 @@ auto on_route(Bench& b, Run run) {
         b.loose("dropped") = count - route.num;
     };
 }
+const pcbench::Register first("first_of_route", [](Bench& b) {
+    return on_route(b, [](Bench& b, World& w, Object* bot, Object*) {
+        const auto* node = route_node(w, bot, 0);
+        for (const char* name : {"node0", "node1", "node2"}) b.loose(std::string("ret=") + name) = node == b.object(name);
+    });
+});
 const pcbench::Register skip("skip_node", [](Bench& b) {
     return on_route(b, [](Bench& b, World& w, Object* bot, Object* self) { b.loose("ret") = can_skip_node(w, bot, self, b.loose("marked")); });
 });

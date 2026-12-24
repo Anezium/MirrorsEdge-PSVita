@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "core/audio_limit.h"
 #include "core/audio_data.h"
 #include "core/audio_ring.h"
 #include "core/audio_runtime.h"
@@ -246,8 +247,10 @@ TEST(me_audio_pc_random_keeps_weights_aligned_across_empty_and_shared_slots) {
     CHECK(audio_capture_cue(&cue, &captured));
     CHECK(!captured.nodes.empty());
     if (captured.nodes.empty()) return;
-    CHECK_EQ(captured.nodes[0].children.size(), 2u);
-    CHECK(captured.nodes[0].weights == std::vector<float>({1.f, 3.f}));
+    // 00B7F0EF: the empty slot keeps its place and its weight. When it is picked, nothing plays.
+    CHECK_EQ(captured.nodes[0].children.size(), 3u);
+    CHECK(captured.nodes[0].children[0] > 0 && captured.nodes[0].children[1] == -1 && captured.nodes[0].children[2] > 0);
+    CHECK(captured.nodes[0].weights == std::vector<float>({1.f, 100.f, 3.f}));
 }
 
 TEST(me_audio_ambient_nonloop_reads_cooked_slots_and_distributions) {
@@ -368,6 +371,25 @@ static bool audible_music(const AudioRuntime& audio, const std::string& key) {
     return false;
 }
 
+TEST(me_audio_limit_of_one_sound) {
+    CueVoices voices;
+    // A cry of Faith: one at a time, and one of the last 0.8 s goes on unless two are too many.
+    CHECK_EQ(voices.play(1, 0.f, 1, .8f, 1), 0u);
+    CHECK_EQ(voices.play(2, .1f, 1, .8f, 1), 1u);
+    voices.end(1);
+    // The new one takes the slot of the first, so it is the one that stops.
+    CHECK_EQ(voices.play(3, 2.f, 1, .8f, 1), 3u);
+    voices.end(3);
+    voices.end(2);
+    CHECK_EQ(voices.playing(), 0);
+    // Limit 1 and at most 3: the first stops only after its time.
+    CHECK_EQ(voices.play(4, 3.f, 1, .5f, 3), 0u);
+    CHECK_EQ(voices.play(5, 3.2f, 1, .5f, 3), 0u);
+    CHECK_EQ(voices.play(4, 3.3f, 1, .5f, 3), 0u);  // the same component again: its time starts anew
+    CHECK_EQ(voices.playing(), 2);
+    CHECK_EQ(voices.play(6, 3.75f, 1, .5f, 3), voices.slot(0));
+}
+
 TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
     const char* pack = std::getenv("ME_SIM_PERF_PACK");
     const char* alc = std::getenv("ME_SIM_PERF_ALC");
@@ -434,6 +456,18 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
         PadSample pad{};
         pad.dt = 1.f / 30;
         for (int i = 0; i < 900; ++i) session.tick_pad(pad);
+        // The level places the hard wind 24 times. Above 20 at once the sound in the first slot stops (00B7DA60): the first
+        // wind, and then each new one, which gets the slot that is free.
+        std::vector<std::string> stopped;
+        for (const auto& line : audio->trace_lines())
+            if (const auto at = line.find(" limit of cue="); at != line.npos) {
+                stopped.push_back(line.substr(at + 14));
+                std::puts(line.c_str());
+            }
+        CHECK_EQ(stopped.size(), 4u);
+        CHECK_EQ(audio->stats().limited, 4);
+        for (size_t i = 0; i < stopped.size(); ++i)
+            CHECK(stopped[i] == std::string("Tutorial_Aud.A_Ambience_Wind.Wind.WindHard playing=21 ") + (i ? "new" : "first"));
         if (reader) {
             audio->flush_output();
             // As in the Edge: while long sounds play, their rest takes the room of the end of the plan, the ambience.
@@ -453,8 +487,9 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
             ++radio;
         }
         CHECK_EQ(radio, 1);
-        CHECK(audible_music(*audio, "A_M_Menu|RAW.A_M_Menu"));
-        CHECK(!audio->checkpoint_music().empty());
+        // No level of the training has a music cue or a music action.
+        CHECK(!audible_music(*audio, "A_M_Menu|RAW.A_M_Menu"));
+        CHECK(audio->checkpoint_music().empty());
         if (lang == "FRA") {
             // Move outside every placed emitter, then back to one of the
             // overlapping VehiclePack radii. Use mixer time, independent of
@@ -485,7 +520,7 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
             for (tick = 1; tick <= 480; ++tick) audio->tick(.1f);
             audio->set_voice_observer({});
             CHECK(starts >= 2 && waves.size() >= 2);
-            CHECK(!audio->checkpoint_music().empty());
+            CHECK(audio->checkpoint_music().empty());
         }
         CHECK_EQ(audio->mixer().stats().voice_steals, 0);
         CHECK_EQ(audio->stats().errors, 0);
@@ -786,8 +821,8 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     const auto activations = count();
     CHECK(k->activate_input(op, 1));
     k->tick(.25f);
-    CHECK(!stopped() && !w.get_bool(op, "bActive"));
-    CHECK_EQ(count(), activations);
+    CHECK(stopped() && !w.get_bool(op, "bActive"));  // 0x00e27ea0: a Stop starts an action that has ended
+    CHECK_EQ(count(), activations + 1);
     CHECK(k->activate_input(op, 0));
     CHECK_NEAR(remaining(), full, 1.e-4);
     CHECK(k->activate_input(op, 1));
@@ -958,8 +993,13 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
         return where;
     };
     CHECK(says(position) == "with him");
-    CHECK(says({0, 0, 0}) == "with him");
     CHECK(says({position.x + 1, position.y, position.z}) == "behind");
+    // A zero that the script gives is asked for its reach as it is: only a place left out is his own (0x00EF8799, 0x00EF44CF).
+    CHECK(says({0, 0, 0}) == "silent");
+    position = {100, 0, 0};
+    w.set_vec(pawn, "Location", position);
+    audio->set_listener(position, 0, 0);
+    CHECK(says({0, 0, 0}) == "with him");
     CHECK_EQ(audio->stats().errors, 0);
 }
 
@@ -987,6 +1027,10 @@ TEST(me_audio_sp01_each_place_has_its_background) {
     auto& w = story.scene.world;
     CHECK(game.pawn && audio && audio->ready());
     if (!game.pawn || !audio || !audio->ready()) return;
+    // The intro hangs her on a helicopter in the first tick (0x00d1d770). This test is about the roof.
+    for (auto* seq : w.kismet()->sequences())
+        for (auto* op : w.kismet()->sequence_objects(seq))
+            if (op && apt::is_a(op, "SeqEvent_RemoteEvent") && w.get_name(op, "EventName") == names().make("IntroCS")) w.set_bool(op, "bEnabled", false);
     std::string why;
     CHECK(story.advance_to_playable_start(why));
     auto* pawn = game.pawn;

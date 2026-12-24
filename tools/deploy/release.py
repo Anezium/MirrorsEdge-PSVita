@@ -238,7 +238,7 @@ def release(config, commit):
     # The verdict also names what each red gate hides, so it comes before the refusal.
     verdict = commit_gate.check(game, work, src, config, gates=[g["name"] for g in receipt["gates"]])
     if "needs" in config:
-        verdict.merge(needs_gate.from_config(config, game, src))
+        verdict.merge(needs_gate.from_config(config, game, src, full))
     elif game.get("needs"):
         verdict.red("needs-absent", "config", "the configuration names no table of needs")
     verdict.show(lambda line: print(line, flush=True), limit=20)
@@ -246,6 +246,8 @@ def release(config, commit):
     if red:
         raise Refused("; ".join(red))
     receipt["grey"] = {code: sorted(items) for code, items in verdict.greys.items()}
+    if verdict.accepted:
+        receipt["accepted_by_name"] = verdict.accepted
     if digests(out) != files:
         raise Refused("a gate changed the files it checked")
     text = manifest_text(files)
@@ -254,6 +256,8 @@ def release(config, commit):
     (out / MANIFEST).write_bytes(text.encode())
     receipt_path.write_text(json.dumps(receipt, indent=1), encoding="utf-8")
     print(f"receipt {receipt['id']} commit {full[:12]} files {len(files)}")
+    for line in verdict.names():
+        print("accepted by name, not green:", line)
     return receipt
 
 

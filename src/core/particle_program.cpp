@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "particle_life.h"
 #include "particle_source.h"
 
 namespace amr::particles {
@@ -118,6 +119,7 @@ struct Reflected : apt::Value {
     Reflected field(const char* key) const { return apt::Value::field(key); }
     Name name() const { return as<Name>(PropKind::Name); }
     std::string name_key() const { return NameTable::lower(names().str(name())); }
+    std::string object_path() const { return object() ? object()->path() : std::string(); }
     Reflected structure() const { return *this; }
     template<class F> void each(F visit) const {
         for (int i = 0; i < array().num; ++i) visit(Reflected{element(i)});
@@ -199,10 +201,7 @@ template<class V> void source(Distribution& d, const std::string& type, const V&
 void finish_table(Distribution& d) {
     if (d.source != Distribution::Source::Missing || d.lookup.size() < 3) return;
     const uint8_t dimension = d.vector ? 3 : 1;
-    // Op 0 tables are baked constants whose chunk bytes were left at zero:
-    // two identical samples after the header, read as Op None.
-    if (d.op == 0) d.chunk = dimension;
-    if (!d.chunk || d.lookup.size() < size_t(2 + d.chunk)) return;
+    if (!d.op || !d.chunk || d.lookup.size() < size_t(2 + d.chunk)) return;
     if (d.op >= 2 && d.chunk < 2 * dimension) return;
     if (d.op > 3) return;
     d.source = Distribution::Source::Table;
@@ -225,6 +224,12 @@ Distribution distribution(const Cooked& field, bool visual) {
     d.chunk = r.u8();
     d.time_scale = r.f32();
     d.start_time = r.f32();
+    // Packs of the other game that were cooked while the loader lost the inherited members: a baked table without its
+    // operation and chunk size. Its first sample stood for the whole table.
+    if (!d.op && d.lookup.size() >= 3) {
+        d.op = 1;
+        d.chunk = d.vector ? 3 : 1;
+    }
     const auto type = field.image->string(r.u32());
     if (visual) {
         d.visual_table = true;
@@ -289,6 +294,12 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
         m.flag1 = flag(f, time ? "bEnableX" : "MultiplyX", true);
         m.flag2 = flag(f, time ? "bEnableY" : "MultiplyY", true);
         m.flag3 = flag(f, time ? "bEnableZ" : "MultiplyZ", true);
+    } else if (type == "ParticleModuleSizeMultiplyVelocity") {
+        m.kind = Kind::SizeSpeed;
+        m.value = raw("VelocityMultiplier");
+        m.flag1 = flag(f, "MultiplyX", true);
+        m.flag2 = flag(f, "MultiplyY", true);
+        m.flag3 = flag(f, "MultiplyZ", true);
     } else if (type == "ParticleModuleSizeScale") {
         m.kind = Kind::SizeScale;
         m.value = raw("SizeScale");
@@ -298,6 +309,9 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
     } else if (is(type, "ParticleModuleRotationRate")) {
         m.kind = Kind::RotationRate;
         m.value = raw("StartRotationRate");
+    } else if (type == "ParticleModuleRotationRateMultiplyLife" || type == "ParticleModuleMeshRotationRateMultiplyLife") {
+        m.kind = type == "ParticleModuleRotationRateMultiplyLife" ? Kind::RotationRateLife : Kind::MeshRotationRateLife;
+        m.value = raw("LifeMultiplier");
     } else if (is(type, "ParticleModuleMeshRotation")) {
         m.kind = Kind::MeshRotation;
         m.value = raw("StartRotation");
@@ -340,9 +354,41 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
 
 template<class V> void module(Lod& lod, const std::string& type, const V& fields, bool visual) {
     if (!flag(fields, "bEnabled", true)) return;
+    if (type == "ParticleModuleOrientationAxisLock") {
+        if (visual) lod.visual->lock_axis = byte(fields, "LockAxisFlags");
+        return;
+    }
     Module m;
     auto raw = [&](const char* name) { return distribution(fields.field(name), visual); };
-    if (is(type, "ParticleModuleLifetime")) {
+    // The clock side follows the particles that meet the world. The length of their ray is their size.
+    if (!visual && (type == "ParticleModuleCollision" || type == "TdParticleModuleCollision")) {
+        if (particle_hits_off) return;
+        m.kind = Kind::Collision;
+        m.collision = std::make_shared<CollisionModule>();
+        auto& c = *m.collision;
+        c.rules = {byte(fields, "CollisionCompletionOption"), flag(fields, "bPawnsDoNotDecrementCount"),
+                   flag(fields, "bOnlyVerticalNormalsDecrementCount"), number(fields, "DirScalar"), number(fields, "VerticalFudgeFactor")};
+        c.damping = raw("DampingFactor");
+        c.damping_rotation = raw("DampingFactorRotation");
+        c.max = raw("MaxCollisions");
+        c.delay = raw("DelayAmount");
+        c.mass = raw("ParticleMass");
+        c.push = flag(fields, "bApplyPhysics");
+        c.drop_detail = flag(fields, "bDropDetail");
+        c.sound = flag(fields, "bPlaySoundOnCollision");
+        c.sound_kind = byte(fields, "ParticleType");
+        c.default_material = fields.field("DefaultImpactMaterial").object_path();
+        lod.collides = true;
+    } else if (!visual && is(type, "ParticleModuleSize")) {
+        m.kind = Kind::Size;
+        m.value = raw("StartSize");
+    } else if (!visual && type == "ParticleModuleSizeMultiplyLife") {
+        m.kind = Kind::SizeLife;
+        m.value = raw("LifeMultiplier");
+        m.flag1 = flag(fields, "MultiplyX", true);
+        m.flag2 = flag(fields, "MultiplyY", true);
+        m.flag3 = flag(fields, "MultiplyZ", true);
+    } else if (is(type, "ParticleModuleLifetime")) {
         m.kind = Kind::Lifetime;
         m.value = raw("Lifetime");
     } else if (type == "ParticleModuleKillHeight") {
@@ -351,6 +397,12 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
         m.flag1 = flag(fields, "bFloor");
         m.flag2 = flag(fields, "bAbsolute");
         m.flag3 = flag(fields, "bApplyPSysScale");
+    } else if (type == "ParticleModuleKillBox") {
+        m.kind = Kind::KillBox;
+        m.value = raw("LowerLeftCorner");
+        m.extra = raw("UpperRightCorner");
+        m.flag1 = flag(fields, "bKillInside");
+        m.flag2 = flag(fields, "bAbsolute");
     } else if (type == "ParticleModuleLocationEmitter") {
         m.kind = Kind::Sibling;
         if (visual) {
@@ -403,7 +455,7 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
         static constexpr const char* axis[] = {"Positive_X", "Negative_X", "Positive_Y",
                                                "Negative_Y", "Positive_Z", "Negative_Z"};
         for (unsigned i = 0; i < 6; ++i) if (flag(fields, axis[i], true)) m.axes |= uint8_t(1u << i);
-        if (!sphere && visual) {
+        if (!sphere) {
             m.visual = std::make_shared<VisualModule>();
             m.visual->cylinder_velocity = raw("VelocityScale");
         }
@@ -437,6 +489,14 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
     lod.modules.push_back(std::move(m));
 }
 
+// Only a ray asks for the size. Elsewhere it would draw random numbers for nothing.
+void finish_modules(Lod& lod, bool visual) {
+    if (visual || lod.collides) return;
+    lod.modules.erase(std::remove_if(lod.modules.begin(), lod.modules.end(), [](const Module& m) {
+        return m.kind == Kind::Size || m.kind == Kind::SizeLife;
+    }), lod.modules.end());
+}
+
 template<class V> void required(Lod& lod, const V& r) {
     lod.legacy = flag(r, "bUseLegacyEmitterTime", true);
     lod.duration = number(r, "EmitterDuration", 1);
@@ -455,6 +515,7 @@ template<class V> void required(Lod& lod, const V& r) {
         auto& v = *lod.visual;
         v.subuv = byte(r, "InterpolationMethod");
         v.alignment = byte(r, "ScreenAlignment");
+        v.render_mode = byte(r, "EmitterRenderMode");
         v.columns = uint16_t(std::clamp(integer(r, "SubImages_Horizontal", 1), 1, 256));
         v.rows = uint16_t(std::clamp(integer(r, "SubImages_Vertical", 1), 1, 256 / v.columns));
         v.random_changes = integer(r, "RandomImageChanges");
@@ -632,7 +693,8 @@ float Distribution::scalar(float time, Random& rng, const Parameters& params) co
 bool Lod::spatial() const {
     if (trail.render_as_blade) return true;
     for (const Module& m : modules)
-        if (m.kind == Kind::KillHeight || m.kind == Kind::Sibling) return true;
+        if (m.kind == Kind::KillHeight || m.kind == Kind::KillBox || m.kind == Kind::Sibling || m.kind == Kind::Collision)
+            return true;
     return false;
 }
 
@@ -755,6 +817,7 @@ Program decode(const apt::Image& image, uint32_t template_id, bool visual) {
                 if (!visual || lod.visual->sprite || lod.mesh || lod.anim_trail ||
                     lod.trail.render_as_blade) module(lod, type, fields, visual);
             }
+            finish_modules(lod, visual);
         }
     }
     r.u32();
@@ -827,6 +890,9 @@ void Decoder::emitter(const Object* emitter) {
             if (!visual_ || lod.visual->sprite || lod.mesh || lod.anim_trail || lod.trail.render_as_blade)
                 module(lod, apt::type_name(object), ObjectFields{object}, visual_);
         });
+        finish_modules(lod, visual_);
+        lod.modules.shrink_to_fit();  // a template stays for the whole chapter part, and a module is 700 bytes on a PC
+        lod.bursts.shrink_to_fit();
         if (lod.spatial()) full_ = true;
         if (lod.enabled && lod.has_spawn && !lod.anim_trail && !lod.rate.valid()) {
             unknown_ = true;

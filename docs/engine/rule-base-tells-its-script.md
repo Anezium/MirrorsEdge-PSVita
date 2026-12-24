@@ -54,5 +54,4 @@ before. A crate on the plank starts nothing, and a plank that already moves does
 Not played yet in Stormdrain or Cranes.
 
 ## Limits and reuse
-The bench has no skeleton below the actor. For a bone, ours keeps `BaseSkelComponent` also when the pose is not ready, and it
-does not look for a socket of that name. An actor that is destroyed does not send `Detach` yet, see KNOWN_DIVERGENCES.
+The bench has no skeleton below the actor. Sockets came later, see [the actors on a bone](rule-actors-on-a-bone.md). An actor that is destroyed does not send `Detach` yet, see KNOWN_DIVERGENCES.

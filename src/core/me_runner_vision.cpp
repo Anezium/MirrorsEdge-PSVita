@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "me_world.h"
+#include "particle_source.h"
 #include "props.h"
 
 namespace amr {
@@ -63,6 +64,16 @@ void MeRunnerVision::start(World& w, Object* controller) {
     refresh(w);
 }
 
+bool runner_vision_moves(const Object* actor) {
+    // TickSpecial of the three: 00EA0C10, 00D255D0, 00E3C010. The PC copies nothing for another class.
+    return apt::is_a(actor, "KActor") || apt::is_a(actor, "SkeletalMeshActor") || apt::is_a(actor, "InterpActor");
+}
+
+void runner_vision_follow(World& w, Object* actor) {
+    if (!w.get_bool(actor, "bLOIObject")) return;
+    if (auto* addon = w.get_object(actor, "TdLOIAddOn")) w.set_vec(addon, "CachedLocation", w.get_vec(actor, "Location"));
+}
+
 void MeRunnerVision::refresh(World& w) {
     entries_.clear();
     slots_.clear();
@@ -90,6 +101,7 @@ void MeRunnerVision::refresh(World& w) {
         e.strength = w.get_float(addon, "ActualLOILevel");
         e.no_delay = w.get_float(addon, "LookAtDelay") < 0.f &&
                      w.get_float(addon, "ProximityDelay") == 0.f;
+        e.moves = runner_vision_moves(actor);
         slots_.emplace(actor->path(), int(entries_.size()));
         entries_.push_back(e);
     }
@@ -142,6 +154,10 @@ void MeRunnerVision::update(World& w, float dt) {
     for (auto& e : entries_) {
         Object* add = e.addon;
         if (!w.is_live(e.actor)) { e.strength = 0; continue; }
+        if (e.moves) {
+            runner_vision_follow(w, e.actor);
+            e.proximity.center = w.get_vec(add, "CachedLocation");
+        }
         // PC 00FFA700, 00FFADE0. A Kismet command bypasses both proximity
         // and the hold countdown until OnDeactivateLOI explicitly releases it.
         if (!bool_get(kismet, add->props + kismet->offset)) {

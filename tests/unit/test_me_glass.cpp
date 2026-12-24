@@ -1,0 +1,332 @@
+// Every pane of glass of Flight is an actor of the level with a script of its own: a hit hides it and takes its
+// collision away, makes an effect and plays a sound. The script of each pane says what must happen. Here each one is
+// broken with shots, with the damage of the shoulder (TdDmgType_Barge), and by the barge move of Faith from just before it,
+// in the chapter as it is played.
+//
+//     ME_GLASS_TABLE=FILE    one line for each pane and way
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "core/actor_collision.h"
+#include "core/collision.h"
+#include "core/kismet.h"
+#include "core/me_campaign.h"
+#include "core/me_sp01.h"
+#include "core/me_trace.h"
+#include "core/particle_source.h"
+#include "core/player.h"
+#include "test.h"
+#include "vita/me_sp01_vita.h"
+
+using namespace amr;
+using namespace amr::vita;
+
+namespace {
+constexpr float kStep = 1.f / 30;
+
+struct Flight {
+    Sp01VitaSession session;
+
+    Flight(const char* data, const char* stage, const std::string& point) {
+        Sp01VitaOptions opt;
+        opt.chapter = "SP01b";
+        opt.language = "FRA";
+        opt.root = data;
+        opt.stage = stage;
+        std::string why;
+        if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+            !session.resume_checkpoint(point, why))
+            throw std::runtime_error(point + ": " + why);
+    }
+    World& w() { return session.story().scene.world; }
+    Object* controller() { return w().local_player()->controller(); }
+    void tick() {
+        PadSample pad{};
+        pad.dt = kStep;
+        if (!session.tick_pad(pad)) throw std::runtime_error("the game stopped");
+    }
+};
+
+std::vector<Object*> list(Object* owner, const char* name) {
+    std::vector<Object*> out;
+    auto rows = apt::property(owner, name);
+    for (int i = 0; i < rows.array().num; ++i) out.push_back(rows.element(i).object());
+    return out;
+}
+
+// One pane: the actors that break one after the other, the first being the whole glass.
+struct Pane {
+    Object* script = nullptr;
+    std::vector<Object*> glass, events;
+    bool barge = false;
+};
+
+std::vector<Pane> panes(World& w) {
+    std::map<Object*, Pane> by_script;
+    std::vector<Object*> order;
+    for (auto* event : w.kismet()->events()) {
+        if (apt::type_name(event) != "SeqEvent_TakeDamage") continue;
+        auto* actor = w.get_object(event, "Originator");
+        auto* script = w.get_object(event, "ParentSequence");
+        if (!w.is_live(actor) || !script || !apt::is_a(actor, "InterpActor")) continue;
+        auto& pane = by_script[script];
+        if (!pane.script) order.push_back(script);
+        pane.script = script;
+        pane.events.push_back(event);
+        for (auto* type : list(event, "DamageTypes")) pane.barge |= type && names().str(type->name) == "TdDmgType_Barge";
+        if (std::find(pane.glass.begin(), pane.glass.end(), actor) == pane.glass.end()) pane.glass.push_back(actor);
+    }
+    std::vector<Pane> out;
+    for (auto* script : order) {
+        auto& pane = by_script[script];
+        // Glass makes an effect when it breaks; a thing that only counts its hits is no pane.
+        const auto ops = list(script, "SequenceObjects");
+        if (std::none_of(ops.begin(), ops.end(), [](Object* op) { return op && apt::type_name(op) == "SeqAct_ActorFactory"; })) continue;
+        std::stable_sort(pane.glass.begin(), pane.glass.end(),
+                         [&](Object* a, Object* b) { return w.get_bool(a, "bHidden") < w.get_bool(b, "bHidden"); });
+        out.push_back(pane);
+    }
+    return out;
+}
+
+bool gone(World& w, Object* actor) { return !w.is_live(actor) || w.get_bool(actor, "bHidden"); }
+
+// Where on the way the actor stops a ray, or a body of this size, before anything else does. Below zero: it does not.
+float meets(World& w, Object* actor, Vec3 from, Vec3 to, Vec3 size) {
+    SweepHit hit;
+    auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+    return me_trace::movement_hit(w, pawn, from, to, size, 0x209f, hit) && hit.actor == actor ? hit.time : -1;
+}
+
+struct Line { Vec3 from, to; float at = -1; bool found = false; };
+
+// A line that meets the actor, looked for around its place along the three axes.
+Line line_to(World& w, Object* actor, Vec3 size) {
+    const Vec3 at = w.get_vec(actor, "Location");
+    for (const float d : {60.f, 150.f})
+        for (int far = 0; far <= 7; ++far)
+            for (int a = -far; a <= far; ++a)
+                for (int b = -far; b <= far; ++b) {
+                    if (std::max(std::abs(a), std::abs(b)) != far) continue;
+                    const float u = a * 50.f + 7, v = b * 50.f + 7;
+                    for (int axis = 0; axis < 6; ++axis) {
+                        const Vec3 mid = axis / 2 == 0 ? Vec3{at.x, at.y + u, at.z + v} : axis / 2 == 1 ? Vec3{at.x + u, at.y, at.z + v} : Vec3{at.x + u, at.y + v, at.z};
+                        const float e = axis % 2 ? -d : d;
+                        const Vec3 out = axis / 2 == 0 ? Vec3{e, 0, 0} : axis / 2 == 1 ? Vec3{0, e, 0} : Vec3{0, 0, e};
+                        const Vec3 from{mid.x + out.x, mid.y + out.y, mid.z + out.z}, to{mid.x - out.x, mid.y - out.y, mid.z - out.z};
+                        if (const float t = meets(w, actor, from, to, size); t >= 0) return {from, to, t, true};
+                    }
+                }
+    return {};
+}
+
+bool hurt(World& w, Object* by, Object* actor, const char* type) {
+    auto* kind = w.linker().find_class(std::string("TdGame.") + type);
+    const Vec3 at = w.get_vec(actor, "Location"), push{1000, 0, 0};
+    const int32_t amount = 100;
+    return w.event_parms(actor, "TakeDamage", [&](Function* fn, uint8_t* p) {
+        int vectors = 0, numbers = 0;
+        for (const Property* one : fn->own_props) {
+            if (!(one->prop_flags & CPF_Parm)) continue;
+            const auto name = names().str(one->name);
+            if (one->pk == PropKind::Int && !numbers++) std::memcpy(p + one->offset, &amount, 4);
+            else if (one->pk == PropKind::Struct && one->size() == sizeof at) std::memcpy(p + one->offset, vectors++ ? &push : &at, sizeof at);
+            else if (name == "EventInstigator") std::memcpy(p + one->offset, &by, sizeof by);
+            else if (name == "DamageType") std::memcpy(p + one->offset, &kind, sizeof kind);
+        }
+    });
+}
+
+// She stands before the glass and runs at it: her move looks for what is in its way and hits it, in its own script.
+// What the move does not find she runs into and does not break.
+bool barge(World& w, Object* actor, const char* kind, const Line& way) {
+    auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+    Object* move = nullptr;
+    for (auto* one : list(pawn, "Moves")) if (one && apt::type_name(one) == kind) move = one;
+    if (!move || !way.found) return false;
+    const Vec3 was = w.get_vec(pawn, "Location"), speed = w.get_vec(pawn, "Velocity");
+    const Rot3 turn = w.get_rot(pawn, "Rotation");
+    const Vec3 all{way.to.x - way.from.x, way.to.y - way.from.y, way.to.z - way.from.z};
+    const float length = std::sqrt(all.x * all.x + all.y * all.y + all.z * all.z);
+    const Vec3 ahead{all.x / length, all.y / length, all.z / length};
+    const float before = way.at * length - 40;
+    w.set_vec(pawn, "Location", {way.from.x + ahead.x * before, way.from.y + ahead.y * before, way.from.z + ahead.z * before});
+    w.set_vec(pawn, "Velocity", {ahead.x * 500, ahead.y * 500, ahead.z * 500});
+    w.set_rot(pawn, "Rotation", {ahead.z ? -16384 : 0, int32_t(std::atan2(ahead.y, ahead.x) * 32768 / 3.14159265f), 0});
+    w.event_parms(move, "CanDoMove", [](Function*, uint8_t*) {});
+    bool found = false;
+    auto rows = apt::property(move, "BargeActorList");
+    for (int i = 0; i < rows.array().num; ++i) found |= rows.element(i).field("BargeActor").object() == actor;
+    w.set_vec(pawn, "Location", was);
+    w.set_vec(pawn, "Velocity", speed);
+    w.set_rot(pawn, "Rotation", turn);
+    if (!found) return false;
+    w.set_bool(move, "bHasDealtDamage", false);
+    w.event_parms(move, "BargeHitNotify", [](Function*, uint8_t*) {});
+    w.set_bool(move, "bHasDealtDamage", false);
+    return true;
+}
+
+int number(World& w, Object* o, const char* field) {
+    const auto* p = w.prop_of(o, field);
+    int32_t v = 0;
+    if (p && o->props) std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+
+// What the level says of an actor that did not do as it should.
+std::string facts(World& w, Object* actor) {
+    auto* part = w.get_object(actor, "CollisionComponent");
+    auto* mesh = w.get_object(part, "StaticMesh");
+    std::string out = names().str(actor->name);
+    const auto add = [&](Object* from, const char* name) { out += std::string(" ") + name + (w.get_bool(from, name) ? "=1" : "=0"); };
+    for (const char* name : {"bInteractable", "bCollideActors", "bBlockActors", "bProjTarget"}) add(actor, name);
+    if (part) for (const char* name : {"CollideActors", "BlockActors", "BlockZeroExtent", "BlockNonZeroExtent"}) add(part, name);
+    if (mesh) for (const char* name : {"UseSimpleLineCollision", "UseSimpleBoxCollision"}) add(mesh, name);
+    const Vec3 at = w.get_vec(actor, "Location");
+    const Rot3 turn = w.get_rot(actor, "Rotation");
+    char text[200];
+    std::snprintf(text, sizeof text, " at %.0f %.0f %.0f yaw %d mesh %s", at.x, at.y, at.z, turn.yaw, mesh ? mesh->path().c_str() : "none");
+    return out + text;
+}
+
+const char* kWays[] = {"shot", "barge", "her barge"};
+
+// `covered`: panes that the level itself keeps from everybody (a solid plane lies over the roof glass of the plaza).
+// `passed_by`: panes that her move leaves alone, their actors are not interactable (the display cases).
+void break_all(int zone, int covered = 0, int passed_by = 0) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    std::string point;
+    for (const auto& c : campaign::chapter_for_id("SP01b")->checkpoints)
+        if (c.zone == zone && point.empty()) point = c.name;
+    CHECK(!point.empty());
+    const char* path = std::getenv("ME_GLASS_TABLE");
+    FILE* table = path ? std::fopen(path, "a") : nullptr;
+    if (table) std::setvbuf(table, nullptr, _IOLBF, 4096);  // several zones write at the same time
+    int broken = 0, seen = 0, kept = 0, passed = 0;
+    std::set<std::string> done;
+    int session = 0;
+    for (int way = 0; way < 3; ++way) for (bool left = true; left && session < 12; ++session) {
+        // A level goes away while the panes of the others break: what is left waits for the next session.
+        left = false;
+        Flight f(data, stage, point);
+        auto& w = f.w();
+        auto* by = f.controller();
+        std::vector<Object*> started;
+        int started_here = 0;
+        w.kismet()->set_action_observer([&](Object* op, int) { started.push_back(op); });
+        // The events of a pane stay with its script; they go when its level goes.
+        const auto still_there = [&](const Pane& pane) {
+            const auto& all = w.kismet()->events();
+            return std::find(all.begin(), all.end(), pane.events.front()) != all.end();
+        };
+        std::vector<std::pair<std::string, Pane>> rows;
+        for (const auto& pane : panes(w)) rows.push_back({pane.script->path(), pane});
+        for (const auto& [name, pane] : rows) {
+            if ((way && !pane.barge) || done.count(kWays[way] + name)) continue;
+            if (!still_there(pane)) {
+                left = true;
+                continue;
+            }
+            // The blow that broke another pane of this session may have reached this one too.
+            if (started_here && gone(w, pane.glass.front())) {
+                left = true;
+                continue;
+            }
+            ++started_here;
+            ++seen;
+            started.clear();
+            std::string wrong;
+            const auto fault = [&](const std::string& text) { wrong += (wrong.empty() ? "" : ", ") + text; };
+            auto* first = pane.glass.front();
+            const Vec3 body{20, 20, 20};  // what her move sweeps, 0x011fa370
+            std::vector<std::pair<Object*, Line>> shots, walks;
+            const auto look = [&](Object* actor) {
+                shots.push_back({actor, line_to(w, actor, {})});
+                walks.push_back({actor, line_to(w, actor, body)});
+            };
+            std::string about;
+            for (auto* actor : pane.glass) about += facts(w, actor) + "; ";
+            if (gone(w, first)) fault("not there at the start");
+            else look(first);
+            const bool reached = !shots.empty() && shots.front().second.found;
+            std::string note;
+            if (!reached) note = "a solid thing of the level covers it";
+            else if (way == 2 && !w.get_bool(first, "bInteractable")) note = "her move passes it by";
+            if (!note.empty() && way == 2) {
+                ++(reached ? passed : kept);
+                if (reached && barge(w, first, "TdMove_Barge", shots.front().second)) fault("her move finds it");
+            }
+            // The first hit cracks the glass, a second one breaks it. The shoulder does both at once.
+            const bool struck = way < 2 || note.empty();
+            for (size_t hit = 0; struck && hit < pane.glass.size(); ++hit) {
+                Object* now = nullptr;
+                for (auto* actor : pane.glass) if (!gone(w, actor)) { now = actor; break; }
+                if (!now || (way && hit)) break;
+                if (hit) {
+                    look(now);
+                    if (reached && !shots.back().second.found) fault(names().str(now->name) + " stops no shot before");
+                }
+                if (way == 2 && now == first && !barge(w, now, "TdMove_Barge", shots.front().second)) fault("her move does not find it");
+                if (way < 2) hurt(w, by, now, way ? "TdDmgType_Barge" : "TdDmgType_Bullet");
+                for (int i = 0; i < 4; ++i) f.tick();
+            }
+            if (!still_there(pane)) {
+                // Its level went away under the blow.
+                left = true;
+                --seen;
+                continue;
+            }
+            done.insert(kWays[way] + name);
+            if (struck) for (auto* actor : pane.glass) if (!gone(w, actor)) fault(names().str(actor->name) + " is still seen");
+            if (struck) for (const auto& [actor, line] : shots) if (line.found && w.is_live(actor) && meets(w, actor, line.from, line.to, {}) >= 0) fault(names().str(actor->name) + " stops a shot after");
+            if (struck) for (const auto& [actor, line] : walks) if (line.found && w.is_live(actor) && meets(w, actor, line.from, line.to, body) >= 0) fault(names().str(actor->name) + " stops her after");
+            std::set<Object*> ran(started.begin(), started.end());
+            int effects = 0, sounds = 0;
+            for (auto* op : ran) {
+                const auto type = apt::type_name(op);
+                if (type == "SeqAct_ActorFactory") {
+                    ++effects;
+                    if (number(w, op, "SpawnedCount") < 1) fault(names().str(op->name) + "_" + std::to_string(op->export_index + 1) + " makes no effect");
+                } else if (type == "SeqAct_TdPlaySound") {
+                    ++sounds;
+                    if (!w.get_object(op, "PlaySound")) fault("a sound without a cue");
+                }
+            }
+            if (struck && !effects) fault("no effect starts");
+            if (struck && !sounds) fault("no sound starts");
+            broken += wrong.empty();
+            if (table) std::fprintf(table, "%s\t%s\t%s\t%d\t%d\t%d\t%s\n", point.c_str(), name.c_str(), kWays[way], int(pane.glass.size()), effects, sounds, wrong.empty() ? ((struck ? "breaks" : "") + std::string(struck && !note.empty() ? ", " : "") + note).c_str() : wrong.c_str());
+            else if (!wrong.empty()) std::printf("    %s %s: %s\n", name.c_str(), kWays[way], wrong.c_str());
+            if (!wrong.empty()) std::printf("    %s %s: %s\n", name.c_str(), kWays[way], about.c_str());
+        }
+        for (const auto& [error, times] : w.event_errors()) std::printf("    error %s\n", error.c_str());
+        for (const auto& native : w.vm().missing_natives()) std::printf("    missing %s\n", native.c_str());
+        CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+    }
+    if (table) std::fclose(table);
+    std::printf("    %s: %d of %d blows as they should be, %d panes covered, %d passed by\n", point.c_str(), broken, seen, kept, passed);
+    CHECK(seen > 0);
+    CHECK_EQ(broken, seen);
+    CHECK_EQ(kept, covered);
+    CHECK_EQ(passed, passed_by);
+}
+}  // namespace
+
+// Zone 0 has no pane, and zone 1 is another entry to levels of the zones 4 and 5.
+TEST(me_glass_zone_2) { break_all(2, 0, 14); }
+TEST(me_glass_zone_3) { break_all(3, 0, 14); }
+TEST(me_glass_zone_4) { break_all(4); }
+TEST(me_glass_zone_5) { break_all(5); }
+TEST(me_glass_zone_6) { break_all(6); }
+TEST(me_glass_zone_7) { break_all(7); }
+TEST(me_glass_zone_8) { break_all(8, 9); }

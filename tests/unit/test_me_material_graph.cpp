@@ -52,6 +52,61 @@ struct Expression : Object {
     void pin(const char* key, Object* value) { field(key,PropKind::Struct,value); }
 };
 
+TEST(me_material_graph_only_the_outdoor_reflection_is_blue) {
+    for (const char* cube : {"M_GenericCubemaps.Indoors.CM_GenericIndoors","M_GenericCubemaps.Materials.CM_Chrome_01",""})
+        for (int k=0;k<3;++k) CHECK_NEAR(reflected_light(cube)[k],.18f,1e-6f);
+    const auto sky=reflected_light("M_GenericCubemaps.Outdoors.CM_GenericOutdoors");
+    CHECK(sky[0]>.18f && sky[2]>sky[1] && sky[1]>sky[0]);
+}
+
+// A screen shows its pictures in turn, by the sign of a wave of the time. The cook takes the one of the time 0.
+TEST(me_material_graph_screen_is_baked_at_the_time_zero) {
+    Expression time("MaterialExpressionTime"), speed("MaterialExpressionScalarParameter"), clock("MaterialExpressionMultiply");
+    speed.field("DefaultValue",PropKind::Float,3.f);
+    speed.field("ParameterName",PropKind::Name,names().make("SpeedMultiplier"));
+    clock.pin("A",&time);
+    clock.pin("B",&speed);
+    Expression first("MaterialExpressionConstant"), second("MaterialExpressionConstant"), zero("MaterialExpressionConstant");
+    first.field("R",PropKind::Float,.7f);
+    second.field("R",PropKind::Float,.2f);
+    for (const bool cosine : {true,false}) {
+        Expression wave(cosine ? "MaterialExpressionCosine" : "MaterialExpressionSine"), choice("MaterialExpressionIf");
+        wave.pin("Input",&clock);
+        wave.field("Period",PropKind::Float,20.f);
+        choice.pin("A",&wave);
+        choice.pin("B",&zero);
+        choice.pin("AGreaterThanB",&first);
+        choice.pin("AEqualsB",&first);
+        choice.pin("ALessThanB",&second);
+        Expression base("Material");
+        base.pin("EmissiveColor",&choice);
+        Object* all[]={&time,&wave};
+        Property one;
+        one.kind=ObjKind::Property;
+        one.pk=PropKind::Object;
+        one.elem_size=sizeof(Object*);
+        base.field("Expressions",PropKind::Array,ScriptArray{all,2,2});
+        base.fields.back().ref=&one;
+        const auto p=Compiler(&base).compile(MaterialBlend::Opaque);
+        // Only a graph with a Cosine is a screen: a lamp that blinks by a Sine stays refused.
+        CHECK_EQ(p.complete(),cosine);
+        if (!cosine) { CHECK(p.error.find("unsupported")!=std::string::npos); continue; }
+        const auto out=bake(p,[](Object*) { return TextureData{}; },4);
+        CHECK(out.valid);
+        CHECK_NEAR(out.solid[0],.7f,1e-5f);
+
+        // A wave over the surface is not one picture.
+        Expression place("MaterialExpressionTextureCoordinate");
+        Expression ripple("MaterialExpressionCosine"), sea("Material");
+        ripple.pin("Input",&place);
+        sea.pin("EmissiveColor",&ripple);
+        all[1]=&ripple;
+        sea.field("Expressions",PropKind::Array,ScriptArray{all,2,2});
+        sea.fields.back().ref=&one;
+        CHECK(!Compiler(&sea).compile(MaterialBlend::Opaque).complete());
+    }
+}
+
 TEST(me_material_graph_atomic_pins_cycles_and_limits) {
     Expression literal("MaterialExpressionConstant"), cycle("MaterialExpressionOneMinus");
     cycle.pin("Input",&cycle);
@@ -586,6 +641,55 @@ TEST(me_material_graph_runner_vision_keeps_the_authored_paint) {
     CHECK_NEAR(out.solid[1],.25,1e-6);
 }
 
+// The red of a gun that she can take: the emission of every weapon of the game has this graph.
+TEST(me_material_loi_glow_reads_the_red_of_a_weapon) {
+    Class texture_type;
+    texture_type.name=names().make("Texture2D");
+    Object paint, shine;
+    paint.cls=shine.cls=&texture_type;
+    Expression uv("MaterialExpressionTextureCoordinate"), other("MaterialExpressionTextureCoordinate");
+    uv.field("CoordinateIndex",PropKind::Int,2);
+    Expression d("MaterialExpressionTextureSample"), s("MaterialExpressionTextureSample");
+    d.field("Texture",PropKind::Object,&paint); d.pin("Coordinates",&uv);
+    s.field("Texture",PropKind::Object,&shine); s.pin("Coordinates",&uv);
+    Expression five("MaterialExpressionConstant"), red("MaterialExpressionConstant3Vector");
+    five.field("R",PropKind::Float,5.f);
+    red.field("R",PropKind::Float,1.f);
+    Expression strength("MaterialExpressionScalarParameter"), clamp("MaterialExpressionConstantClamp");
+    strength.field("ParameterName",PropKind::Name,names().make("LOI_Strength"));
+    clamp.pin("Input",&strength);
+    Expression bright("MaterialExpressionMultiply"), tinted("MaterialExpressionMultiply");
+    Expression half("MaterialExpressionMultiply"), glow("MaterialExpressionAdd"), material("Material");
+    bright.pin("A",&s); bright.pin("B",&five);
+    tinted.pin("A",&bright); tinted.pin("B",&red);
+    half.pin("A",&tinted); half.pin("B",&clamp);
+    glow.pin("A",&half); glow.pin("B",&half);
+    material.pin("DiffuseColor",&d);
+    material.pin("EmissiveColor",&glow);
+    MaterialInfo info;
+    info.material=&material;
+    info.texture=&paint;
+    CHECK(!me_loi_glow(info).texture);  // no strength parameter, no light
+    info.has_loi_strength=true;
+    auto light=me_loi_glow(info);
+    CHECK(light.texture==&shine);
+    CHECK_EQ(light.colour[0],10.f);
+    CHECK_EQ(light.colour[1],0.f);
+    CHECK_EQ(light.colour[2],0.f);
+    // A vertex keeps one coordinate pair, the one of the paint.
+    Expression moved("MaterialExpressionTextureSample"), once("MaterialExpressionMultiply"), elsewhere("Material");
+    moved.field("Texture",PropKind::Object,&shine); moved.pin("Coordinates",&other);
+    once.pin("A",&moved); once.pin("B",&clamp);
+    elsewhere.pin("DiffuseColor",&d); elsewhere.pin("EmissiveColor",&once);
+    info.material=&elsewhere;
+    CHECK(!me_loi_glow(info).texture);
+    // A light that is always on is not this one.
+    Expression lamp("Material");
+    lamp.pin("DiffuseColor",&d); lamp.pin("EmissiveColor",&bright);
+    info.material=&lamp;
+    CHECK(!me_loi_glow(info).texture);
+}
+
 // The lamps of the Flight office are switched off by an instance colour that has no parameter name.
 TEST(me_material_graph_instance_colour_without_a_parameter_name) {
     for (const char* key : {"None","Tint"}) {
@@ -968,15 +1072,20 @@ TEST(me_material_graph_retail_selected_permutations) {
     CHECK(compile("Escape_Intro",3689).alpha<0);
     auto facade=compile("Escape_Intro",3599);
     CHECK(facade.fresnel && facade.reflection && streams(facade,2)==2);
-    CHECK_NEAR(sample(facade)[0],128./255*(1+.725*1.25*(.09+std::pow(.18,6))),1e-5);
+    // Half the light of the sky, plus its sixth power with .55 of the colour taken out, and a tint on both.
+    const auto sky=reflected_light("M_GenericCubemaps.Outdoors.CM_GenericOutdoors");
+    const double paint[]={128./255,64./255,192./255}, tint[]={1.25,1.3,1.4};
+    const double grey=.3*std::pow(sky[0],6)+.59*std::pow(sky[1],6)+.11*std::pow(sky[2],6);
+    for (int k=0;k<3;++k)
+        CHECK_NEAR(sample(facade)[k],paint[k]*(1+.725*tint[k]*(.5*sky[k]+.45*std::pow(sky[k],6)+.55*grey)),1e-5);
     auto edge=compile("Edge_Pt1",2898);
-    CHECK_NEAR(sample(edge)[0],128./255*(1+4*64./255+1.7*.18),1e-5);
+    CHECK_NEAR(sample(edge)[0],128./255*(1+4*64./255+1.7*sky[0]),1e-5);
     auto disconnected=compile("Escape_Off_Bac",716);
     CHECK(disconnected.masked && disconnected.alpha<0 && disconnected.control_only(disconnected.textures.at(0)));
-    for (auto p : {compile("Escape_Off_Bac",715),disconnected,compile("Escape_Intro_Bac",4681)}) {
+    // The strength of the reflection is a parameter of the material: 1, 1 and .8 in the packages.
+    for (const auto& [p,strength] : {std::pair{compile("Escape_Off_Bac",715),1.},{disconnected,1.},{compile("Escape_Intro_Bac",4681),.8}}) {
         auto c=sample(p);
-        CHECK_EQ(c[0],c[2]);
-        CHECK_NEAR(c[0],96./255+.18*192./255*(p.trace.find("Multiplier")==std::string::npos ? 1 : .8),.05);
+        for (int k=0;k<3;++k) CHECK_NEAR(c[k],96./255+sky[k]*strength*192./255,1e-5);
     }
     for (auto p : {compile("Escape_Off",3352),compile("Edge_Pt1",2932),compile("Escape_R1",2779)}) {
         CHECK_EQ(streams(p,2),2u);
@@ -1050,9 +1159,13 @@ TEST(me_material_graph_flight_readback_and_budget) {
                 m.name=="B_BD_Commercial.BD_Commercial_02.M_BD_16_04" ||
                 m.name.find("B_BD_Residential.BD_Residential_01.M_BDR01_0")==0) {
                 auto rgba=pixels(TextureFormat::DXT1);
-                double delta=0;
-                for (size_t i=0;i<rgba.size();i+=4) delta+=int(rgba[i])-rgba[i+2];
-                CHECK(std::abs(delta)*4/rgba.size()<8);
+                double mean[3]{};
+                for (size_t i=0;i<rgba.size();++i) if (i%4<3) mean[i%4]+=rgba[i]*4./rgba.size();
+                // The paint is grey. Two facades reflect enough of the sky to turn blue, the others do not.
+                const double blue=mean[2]-mean[0];
+                if (m.name=="B_C_06.M_C_06_02" || m.name=="B_BD_Residential.BD_Residential_01.M_BDR01_02")
+                    CHECK(blue>8 && blue<16 && mean[1]>mean[0] && mean[1]<mean[2]);
+                else CHECK(std::abs(blue)<1 && std::abs(mean[1]-mean[0])<1);
                 seen.insert("facade");
             }
         }

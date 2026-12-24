@@ -12,6 +12,8 @@
 #define private public
 #include "core/audio_runtime.h"
 #undef private
+#include "core/audio_limit.h"
+#include "core/particle_source.h"
 #include "core/scripted_sound.h"
 #include "host.h"
 
@@ -46,6 +48,22 @@ const pcbench::Register sound_places("sound_places", [](Bench& b) {
             for (uint32_t i = 0; i < 4; ++i)
                 if (n < found.size() && found[n] == b.object(labels[i])) place = i + 1;
         }
+    };
+});
+// The slots of a cue as the case gives them: all are used once, then some are given back in the order of the case.
+const pcbench::Register cue_limit("cue_limit", [](Bench& b) {
+    return [&b] {
+        const auto of = [](const char* name, int i) { return std::string(name) + std::to_string(i); };
+        CueVoices voices;
+        for (int i = 0; i < int(b.loose("used")); ++i) voices.play(uint64_t(i) + 1, b.number(of("start.", i)), 1000, 1e9f, 1000);
+        for (int i = 0; i < int(b.loose("freed")); ++i) voices.end(uint64_t(b.loose(of("gone.", i))) + 1);
+        const uint64_t sound = b.loose("sound") + 1;
+        const auto info = [&](const char* name) { return apt::property(b.object("self"), name).as<int32_t>(PropKind::Int, -1); };
+        if (b.loose("ends")) voices.end(sound);
+        else b.loose("event.stopped") = uint32_t(voices.play(sound, b.number("now"), info("MaxConcurrentPlayCount"),
+                                                             b.world.get_float(b.object("self"), "timeToLive"), info("AbsoluteMaxConcurrentPlayCount")));
+        b.loose("event.playing") = uint32_t(voices.playing());
+        for (int i = 0; i < 25; ++i) b.loose(of("event.slot.", i)) = uint32_t(voices.slot(size_t(i)));
     };
 });
 const pcbench::Register speaker("speaker", [](Bench& b) {
@@ -212,12 +230,77 @@ const pcbench::Register sound_side("sound_side", [](Bench& b) {
         b.loose("child") = plan.leaves.empty() ? 0 : plan.leaves.size() > 1 ? 3 : plan.leaves[0].asset_key == waves[1].key() ? 2 : 1;
     };
 });
+const pcbench::Register sound_random("sound_random", [](Bench& b) {
+    return [&b] {
+        auto* node = b.object("self");
+        const auto* gains = static_cast<const float*>(apt::property(node, "Weights").as<ScriptArray>(PropKind::Array, {}).data);
+        const auto spent = [&](int n) -> uint32_t& { return b.loose("spent+" + std::to_string(4 * n)); };
+        const bool once = b.world.get_bool(node, "bRandomizeWithoutReplacement");
+        SoundRandomMemory memory;
+        std::vector<float> weights;
+        for (int n = 0; n < 5; ++n) memory.used.push_back(int(spent(n))), weights.push_back(gains[n]);
+        auto& count = *reinterpret_cast<int32_t*>(node->props + node->cls->find_prop(names().make("NumRandomUsed"))->offset);
+        memory.count = count;
+        const int pick = sound_random_child(weights, 5, once ? &memory : nullptr, float(int(b.loose("draw"))) / 32767.f);
+        auto* const* below = static_cast<Object* const*>(apt::property(node, "ChildNodes").as<ScriptArray>(PropKind::Array, {}).data);
+        b.loose("child") = below[pick] ? uint32_t(pick) + 1 : 0;
+        for (int n = 0; n < 5; ++n) spent(n) = uint32_t(memory.used[size_t(n)]);
+        count = memory.count;
+    };
+});
+const pcbench::Register sound_oscillator("sound_oscillator", [](Bench& b) {
+    return [&b] {
+        auto node = audio_node_info(b.object("self")).oscillator;
+        node.amplitude = b.number("data+4"), node.frequency = b.number("data+8"), node.offset = b.number("data+12"), node.center = b.number("data+16");
+        SoundLeafNodes nodes;
+        float high = 1.f;
+        nodes.oscillators = {node};
+        nodes.apply({}, b.world.get_float(b.object("sound"), "PlaybackTime"), 1.f, field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"), high);
+    };
+});
+const pcbench::Register sound_attenuation("sound_attenuation", [](Bench& b) {
+    return [&b] {
+        const auto node = audio_node_info(b.object("self"));
+        AudioPlan plan;
+        plan.leaves.resize(1);
+        auto& leaf = plan.leaves[0];
+        leaf.attenuate = node.attenuate, leaf.low_pass = node.low_pass, leaf.distance_model = node.distance_model, leaf.db_at_max = node.db_attenuation_at_max;
+        leaf.radius_min = b.number("data+4"), leaf.radius_max = b.number("data+8"), leaf.lpf_radius_min = b.number("data+12"), leaf.lpf_radius_max = b.number("data+16");
+        audio_plan_allow_spatialization(&plan, b.world.get_bool(b.object("sound"), "bAllowSpatialization"));
+        const double d = sound_distance(b.world.get_vec(b.object("sound"), "CurrentLocation"), {b.number("listener+4"), b.number("listener+8"), b.number("listener+12")});
+        field(b, "sound", "CurrentVolume") *= leaf.falloff().level(d);
+        field(b, "sound", "CurrentHighFrequencyGain") *= leaf.falloff().high(d);
+    };
+});
 const pcbench::Register sound_far("sound_far", [](Bench& b) {
     return [&b] {
         const Vec3 from = b.world.get_vec(b.object("sound"), "CurrentLocation");
-        const float distance = sound_distance(from, {b.number("listener+4"), b.number("listener+8"), b.number("listener+12")});
+        const float distance = float(sound_distance(from, {b.number("listener+4"), b.number("listener+8"), b.number("listener+12")}));
         if (b.world.get_bool(b.object("self"), "bAttenuate"))
             field(b, "sound", "CurrentVolume") *= sound_start_level(b.number("nearest"), b.number("farthest"), distance);
+    };
+});
+
+// How far a cue carries. The radius of a node is a constant distribution here.
+const pcbench::Register sound_near("sound_near", [](Bench& b) {
+    static const char* const nodes[] = {"near", "far"};
+    std::vector<Object*> radius;
+    for (const auto* name : nodes) {
+        auto* object = b.object(name);
+        object->package = object->cls->package;  // read as a node of the game
+        radius.push_back(b.world.new_subobject(b.world.linker().find_class("Engine.DistributionFloatConstant"), object));
+        const auto to = apt::property(object, "MaxRadius").field("Distribution");
+        if (!to.data || !radius.back()) throw std::runtime_error("no radius");
+        std::memcpy(const_cast<uint8_t*>(to.data), &radius.back(), sizeof(Object*));
+    }
+    return [&b, radius] {
+        for (int n = 0; n < 2; ++n) b.world.set_float(radius[size_t(n)], "Constant", b.number("radius+" + std::to_string(4 * n)));
+        AudioCueInfo cue;
+        if (!audio_capture_cue(b.object("self"), &cue, [](AudioNodeInfo&) { return false; })) throw std::runtime_error("no cue");
+        const auto place = [&](const char* name) { return Vec3{b.number(std::string(name) + "+0"), b.number(std::string(name) + "+4"), b.number(std::string(name) + "+8")}; };
+        const float reach = sound_reach(cue);
+        b.number("reach") = reach;
+        b.loose("ret") = sound_in_reach(reach, place("from"), place("ears"));
     };
 });
 
@@ -256,4 +339,25 @@ std::function<void()> longest(Bench& b) {
 }
 
 pcbench::Register ramps("sound_ramp", ramp), tests("sound_occlusion", test), waves("longest_wave", longest);
+}  // namespace
+
+// The clock of the world, for a case that names it "now".
+template<auto Member> struct OpenClock {
+    friend double& clock_of(amr::World& w) { return w.*Member; }
+};
+double& clock_of(amr::World& w);
+template struct OpenClock<&amr::World::time_>;
+namespace {
+const auto noise = [](pcbench::Bench& b, const char* who) -> std::function<void()> {
+    return [&b, self = b.object(who)] {
+        clock_of(b.world) = b.number("now");
+        const auto* fn = b.world.linker().find_function(self->cls, amr::names().make("MakeNoise"));
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        std::memcpy(parms.data() + fn->find_prop(amr::names().make("Loudness"))->offset, &b.loose("loudness"), 4);
+        b.vm.call(self, const_cast<amr::Function*>(fn), parms.data(), true);
+        clock_of(b.world) = 0.;
+    };
+};
+const pcbench::Register noise_thing("noise", [](pcbench::Bench& b) { return noise(b, "maker"); });
+const pcbench::Register noise_her("noise_of_her", [](pcbench::Bench& b) { return noise(b, "she"); });
 }  // namespace

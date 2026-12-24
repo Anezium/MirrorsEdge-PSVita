@@ -29,7 +29,7 @@ the manager as on the PC, and no longer a time of ours. The manager's flags and 
 
 Our post process chain now holds the lens (`DOFAndBloomEffect`) and `HealthEffect`, `TaserEffect`, `MeleeEffect`,
 `FallDamageEffect`, `FlashbangEffect` and `SaturationFilter` beside the death and the fade, so the scripts of the HUD
-turn these effects on. They are not drawn. `me_hit_picture` gives their values of the frame in one table, `MeHitPicture`.
+turn these effects on. rule-hit-pictures draws them. `me_hit_picture` gives their values of the frame in one table, `MeHitPicture`.
 
 ### What each value needs on the screen
 Read in the materials of Startup_INT, in the order of the chain. "Scene" is a read of the picture under the effect.
@@ -75,5 +75,5 @@ cases differ on 1643 and 636 of 2000 inputs. Not measured on the console.
 
 ## Limits and reuse
 Still missing: the particles (0x01262550, 0x01262260), the reaction time while it runs (0x01262ca0), the long fall
-(`UncontrolledFallingEffect`), and the drawing of the table. Each drawn effect costs GPU time that has to be measured.
+(`UncontrolledFallingEffect`) and the saturation. Each drawn effect costs GPU time that has to be measured.
 The envelope is generic: a game with the same fade, hold and fade rule can take it.

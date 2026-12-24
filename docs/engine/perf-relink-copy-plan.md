@@ -22,6 +22,8 @@ been written to it.
   former loop.
 - The storage is destroyed and cleared only from the second list of values that is tried.
 - `restore_slow.flag` on the console, or `ME_RESTORE_SLOW=1`, gives the former way.
+  The variable is read without a guard on `__vita__`, as `world.cpp` reads its switches. The console has no
+  such variable, and `me_main.cpp` then sets the switch from the flag. `ME_NATIVES_REREAD` is read the same way.
 
 ## Why it is safe
 Both ways copy the same properties of the same template. The storage comes from `calloc`, so it is

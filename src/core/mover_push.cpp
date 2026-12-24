@@ -26,6 +26,8 @@ struct Flag {
 Vec3 minus(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 
 // Where the mover carries a point that stands still on it. The sums are in the order of the PC (0x00c1328c).
+// The PC makes the two matrices with AActor::WorldToLocal (0x00b5f870, called at 0x00c12fdc with the old place)
+// and AActor::LocalToWorld (0x00b5f1f0, called at 0x00c130a8 with the new one). Both read PrePivot.
 Vec3 carried(World& w, Object* mover, const Vec3& at, const Vec3& from, const Rot3& from_rotation) {
     const float whole = w.get_float(mover, "DrawScale");
     const Vec3 scale = w.get_vec(mover, "DrawScale3D");

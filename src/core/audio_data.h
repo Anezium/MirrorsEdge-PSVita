@@ -176,6 +176,8 @@ struct AudioNodeInfo {
     float delay_min = 0, delay_max = 0;
     float radius_min = 0, radius_max = 0;
     float lpf_radius_min = 0, lpf_radius_max = 0;
+    bool low_pass = false;       // the high tones fall between these two
+    float radius_spread[4]{};    // how far a play may draw from the four radii, in their order
     float falloff_distance = 0;
     float db_attenuation_at_max = 0;
     int distance_algorithm = 0;
@@ -200,6 +202,8 @@ struct AudioNodeInfo {
     float envelope_range[4][2]{};  // attack, decay, sustain, release
     SoundSlowMotion slow;
     SoundPlace place;
+    SoundOscillator oscillator;
+    float oscillator_range[4][2]{};  // amplitude, frequency, offset, center
     std::vector<Name> mix_names;   // of a mix group node or a duck trigger
     std::vector<int> mix_groups;
     bool duck_others = false;
@@ -242,7 +246,8 @@ struct AudioCueInfo {
     float volume_multiplier = 1.0f;
     float pitch_multiplier = 1.0f;
     float duration = 0;
-    int32_t max_concurrent = 0;
+    int32_t max_concurrent = 0, never_above = 0;  // AbsoluteMaxConcurrentPlayCount
+    float time_to_live = 0.f;
     float max_audible_distance = 0;
     bool override_attenuation = false;
     int32_t loop_count = -1;  // -1: no looping node
@@ -257,6 +262,13 @@ struct AudioCueInfo {
 
     bool has_graph() const { return first_node >= 0; }
 };
+
+// USoundCue::CalculateMaxAudibleDistance (PC 0x00b76c80): the widest radius of the nodes. A cue that loops, or has no
+// radius, is heard everywhere.
+constexpr float kHeardEverywhere = 524288.f;
+float sound_reach(const AudioCueInfo& cue);
+// USoundCue::IsAudible (PC 0x00b76d90)
+bool sound_in_reach(float reach, const Vec3& from, const Vec3& listener);
 
 // One placed ambient sound actor.
 struct AudioAmbientInfo {

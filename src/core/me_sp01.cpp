@@ -1,5 +1,6 @@
 #include "arrival_timing.h"
 #include "me_sp01.h"
+#include "crowd.h"
 
 #include <algorithm>
 #include <cmath>
@@ -121,7 +122,33 @@ void td_bot_init_move_objects(Vm& vm, Frame& f, Object* self, uint8_t* result) {
         w.set_object(mesh, "PhysicsAssetInstance", vm.new_object(cls, mesh, Name{}));
 }
 
-// What the scripts ask of that instance when he dies. The letters are the kinds of the parameters.
+AnimTreeRuntime* tree_of_bodies(Vm& vm, Object* instance) {
+    Object* mesh = instance ? instance->outer : nullptr;
+    return vm.world->find_animtree_runtime(mesh) ? animtree_runtime_for_object(*vm.world, mesh) : nullptr;
+}
+
+void set_all_bodies_fixed(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool fixed = vm.get_bool(f);
+    vm.finish(f);
+    if (auto* tree = tree_of_bodies(vm, self)) tree->hold_bodies(fixed);
+}
+
+// UPhysicsAssetInstance::SetNamedBodiesFixed (0x00bd8780)
+void set_named_bodies_fixed(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool fixed = vm.get_bool(f);
+    ScriptArray names{};
+    (void)vm.get_ref(f, reinterpret_cast<uint8_t*>(&names));
+    (void)vm.get_object(f);
+    const bool others = vm.get_bool(f);
+    const bool others_given = vm.last_parm_given();
+    vm.finish(f);
+    std::vector<Name> bones(names.data ? names.num : 0);
+    if (!bones.empty()) std::memcpy(bones.data(), names.data, bones.size() * sizeof(Name));
+    array_free(names);
+    if (auto* tree = tree_of_bodies(vm, self)) tree->hold_bodies(fixed, bones, others && others_given);
+}
+
+// What else the scripts ask of that instance when he dies. The letters are the kinds of the parameters.
 template<char... Kinds>
 void no_bodies(Vm& vm, Frame& f, Object*, uint8_t*) {
     const auto skip = [&](char kind) {
@@ -895,7 +922,8 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAIController.IsMoving", td_ai_is_moving},
         {"TdGame.TdBotPawn.GetIgnoreMoveInput", td_bot_ignores_move_input},
         {"TdGame.TdBotPawn.UpdateHitReaction", td_bot_update_hit_reaction},
-        {"Engine.PhysicsAssetInstance.SetAllBodiesFixed", no_bodies<'b'>},
+        {"Engine.PhysicsAssetInstance.SetAllBodiesFixed", set_all_bodies_fixed},
+        {"Engine.PhysicsAssetInstance.SetNamedBodiesFixed", set_named_bodies_fixed},
         {"Engine.PhysicsAssetInstance.SetAngularDriveScale", no_bodies<'f', 'f', 'f'>},
         {"Engine.PhysicsAssetInstance.SetAllMotorsAngularDriveStrength", no_bodies<'f', 'f', 'f', 'o'>},
         {"Engine.PhysicsAssetInstance.SetNamedMotorsAngularPositionDrive", no_bodies<'b', 'b', 'n', 'o', 'b'>},
@@ -1098,7 +1126,7 @@ Levels restore_levels(World& world, Object* start) {
 }
 
 Session::Session(MeRuntime& runtime)
-    : scene(runtime), runtime_(runtime), previous_extent_(retail_extent_enabled()) {}
+    : scene(runtime), runtime_(runtime) {}
 
 Session::~Session() {
     // Flush legacy unseeded Pt2 additions once, outside the activation tick.
@@ -1114,7 +1142,6 @@ Session::~Session() {
     player_.reset();
     streaming.reset();
     begin_exit_step("session members and world");
-    set_retail_extent(previous_extent_);
     if (runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
 }
 
@@ -1234,6 +1261,7 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     const auto expired = [&](const char* what) { return !retain_whole && over(what); };
     const auto* anim_set = lk.find_class("Engine.AnimSet");
     const auto* skel_mesh = lk.find_class("Engine.SkeletalMesh");
+    const auto* crowd = lk.find_class("Engine.SeqAct_CrowdSpawner");
     const auto* bot = lk.find_class("TdGame.TdBotPawn");
     const auto* vehicle = lk.find_class("TdGame.TdVehicle_Helicopter");
     const auto* weapon = lk.find_class("TdGame.TdWeapon");
@@ -1348,6 +1376,24 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
                 else keep_mesh(o);
             }
         }
+        if (crowd && o->is_a(crowd)) {
+            // His box for the walk. The body and its clips only when he is drawn.
+            const auto body = [&](Object* mesh) {
+                animtree_keep_mesh_box(lk, mesh);
+                if (!mesh || !crowd_drawn()) return;
+                keep_mesh(mesh);
+                work.people.push_back(mesh);
+            };
+            const auto kinds = apt::property(o, "RandomAgents");
+            for (int i = 0; i < kinds.array().num; ++i) body(kinds.element(i).field("FlockMesh").object());
+            body(apt::property(o, "FlockMesh").object());
+            collect(o, "FlockMeshes", body);
+            if (crowd_drawn()) collect(o, "FlockAnimSets", [&](Object* set) {
+                keep_set(set);
+                collect(set, "Sequences", [&](Object* seq) { work.people.push_back(seq); });
+            });
+            return;
+        }
         if (!o->is_a(bot) && !o->is_a(vehicle) && !o->is_a(weapon) && !o->is_a(factory)) return;
         // Instanced defaults contain inherited component references. Keep the
         // existing tree walk too, for node-specific clips and attachments.
@@ -1378,6 +1424,15 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         animtree_retain_native_assets(lk, {first, first + ptrdiff_t(count)}, by, true);
         work.kept += count;
         if (expired("clips")) return false;
+    }
+    // A trigger can start a street in front of the player. Its bodies and clips are decoded now, and not then.
+    while (work.decoded < work.people.size()) {
+        auto* item = work.people[work.decoded++];
+        if (std::find(work.people.begin(), work.people.begin() + ptrdiff_t(work.decoded) - 1, item) != work.people.begin() + ptrdiff_t(work.decoded) - 1)
+            continue;
+        std::string why;
+        if (!animtree_cached_mesh(lk, item)) animtree_cached_sequence(lk, item, why);
+        if (expired("pedestrians")) return false;
     }
     if (!roots.empty()) animtree_retain_level_assets(lk, roots, {}, by, true);
     step_watch.mark("level assets");
@@ -1417,7 +1472,6 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         throw std::invalid_argument("chapter zone directory count");
     zone_roots_ = std::move(zone_roots);
     const auto begin = activation_clock();
-    set_retail_extent(true);  // one-based SeqAct_Switch indices, not legacy replay slots
     std::string why;
     instance_me_meshes(w);
     if (!w.adopt_levels(levels, &why)) throw std::runtime_error(why);
@@ -1532,7 +1586,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     for (const auto& level : levels)
         if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
     state_.matinee_cast = matinee_cast_.get();
-    if (chapter_->id != "SP01a") {
+    {  // how levels come and go: all of a request together, their classes too
         unsigned units = 0;
 #ifdef __vita__
         std::ifstream setting(root + "/stream-units.txt");
@@ -1545,6 +1599,8 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         if (const char* setting = std::getenv("AMR_STREAM_HELD_US"))
             streaming->set_held_slice_time(unsigned(std::strtoul(setting, nullptr, 10)));
 #endif
+        // The display of the first chapter changes a whole zone at once, so its levels come in one tick.
+        if (chapter_->id == "SP01a") units = 0;
         streaming->set_slice_units(units);
         // Same first candidate as read_collision, independent of the order
         // used to select the UPK. Other field roots use the checked fallback.
@@ -1647,8 +1703,7 @@ void Session::stream_changed(const StreamingEvent& change) {
         return;
     }
     if (scene.collision.level(name)) return;  // visibility change
-    if (chapter_->id != "SP01a") throw std::logic_error("unprepared story arrival " + name);
-    publish_level(name);
+    throw std::logic_error("unprepared story arrival " + name);
 }
 
 // The game already stands still for the collection of the levels that left.
@@ -1758,7 +1813,9 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
             work.load = std::make_unique<CollisionLoad>();
             work.load->ahead = streaming->take_collision(name);
         }
-        if (!read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_,
+        // Without folders per zone, the levels of the start lie in the first one.
+        const char* folder = contains(chapter_->zones.front(), name) ? "/zone0" : "/zone2";
+        if (!read_collision(*chapter_, scene, hashes_, name, root_ + folder, zone_roots_,
                             *work.load, &providers, deadline)) return false;
         auto prepared = std::move(work.load->ahead);
         images.push_back(std::move(work.load->result));
@@ -1785,60 +1842,6 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
     arrival_.reset();
     step_watch.mark("attach");
     return true;
-}
-
-void Session::publish_level(const std::string& name) {
-    auto& w = scene.world;
-    auto& lk = w.linker();
-    const auto start = activation_clock();
-    size_t index = 0;
-    while (index < lk.packages().size() && lk.packages()[index]->name() != name) ++index;
-    if (index == lk.packages().size()) throw std::runtime_error("missing streamed package " + name);
-    auto* pkg = lk.packages()[index].get();
-    const auto& objects = lk.package_exports(index);
-    const auto count = objects.size();
-    // Recycled linker slots need not be in export order. Preserve the old
-    // slot order for newly allocated inherited mesh instances only.
-    std::vector<Object*> inherited, volumes;
-    const auto* volume = lk.find_class("Engine.Volume");
-    const auto* skeletal = lk.find_class("Engine.SkeletalMeshActorMAT");
-    bool needs_cast = contains(chapter_->cast_levels, name);
-    for (auto* object : objects) {
-        if (!object || (object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
-        if (object->archetype && (object->archetype->flags & RF_ArchetypeObject) &&
-            me_placed_actor(object)) inherited.push_back(object);
-        if (object->is_a(volume)) volumes.push_back(object);
-        if (!needs_cast && object->is_a(skeletal)) needs_cast = true;
-    }
-    std::sort(inherited.begin(), inherited.end(),
-              [](const Object* a, const Object* b) { return a->id < b->id; });
-    instance_me_meshes(w, inherited);
-    retain_story_animations(lk, {name}, &templates_);
-    const auto meshes = activation_clock();
-    // A script level of the start zone comes back at a respawn.
-    const char* folder = contains(chapter_->zones.front(), name) ? "/zone0" : "/zone2";
-    const auto cost = adopt_collision(*chapter_, scene, hashes_, name, root_ + folder, zone_roots_);
-    const auto collision = activation_clock();
-    if (!volumes.empty()) w.capture_volume_model_bounds(volumes);
-    const auto bounds = activation_clock();
-    std::string why;
-    if (needs_cast && !matinee_cast_->prepare_level(w, name, why)) throw std::runtime_error(why);
-    const auto matinee = activation_clock();
-    pkg->release_bytes();
-    const auto released = activation_clock();
-    using std::to_string;
-    streaming->record_publication("activation sink " + name +
-        " exports=" + to_string(count) +
-        " mesh_candidates=" + to_string(inherited.size()) +
-        " volume_candidates=" + to_string(volumes.size()) +
-        " cast=" + to_string(needs_cast) +
-        " meshes_us=" + to_string(meshes - start) +
-        " collision_us=" + to_string(collision - meshes) +
-        " bounds_us=" + to_string(bounds - collision) +
-        " matinee_us=" + to_string(matinee - bounds) +
-        " release_us=" + to_string(released - matinee) +
-        " hash_bytes=" + to_string(cost.package_bytes) +
-        " sample_bytes=" + to_string(cost.sample_bytes));
 }
 
 MeHudLiveTelemetry Session::hud_telemetry() {
@@ -2031,11 +2034,8 @@ bool Session::load_levels(const Levels& levels, std::string& error) {
             return false;
         }
         if (!scene.collision.level(level)) {
-            if (chapter_->id != "SP01a") {
-                error = "missing collision " + level;
-                return false;
-            }
-            publish_level(level);
+            error = "missing collision " + level;
+            return false;
         }
     }
     return true;
@@ -2045,13 +2045,7 @@ bool Session::load_levels(const Levels& levels, std::string& error) {
 // its metadata. Such a level stays, and the script reset does what it can.
 bool Session::level_can_unload(const std::string& level) {
     std::string why;
-    if (!streaming->preflight_unload(level, why)) return false;
-    if (chapter_->id != "SP01a") return true;
-    const auto& lk = scene.world.linker();  // no detach of classes there
-    for (size_t i = 0; i < lk.packages().size(); ++i)
-        if (lk.packages()[i]->name() == level)
-            return !lk.package_has_fields(i) && !lk.package_has_metadata_dependency(i);
-    return false;
+    return streaming->preflight_unload(level, why);
 }
 
 // UTdGameEngine::Tick 0x011c8150 answers bReloadScriptLevels with 0x011c6360:
@@ -2352,7 +2346,7 @@ bool Session::tick(const PadSample& pad) {
     }
     const bool active = input_.tick(scene, pad);
     if (white_fades_off && reloads_scripts() && !finish_checkpoint_reload()) return false;
-    if (changes.size() > first_change && chapter_->id != "SP01a")
+    if (changes.size() > first_change)
         streaming->record_arrival(changes.back().frame, tick.finish());
     return active;
 }

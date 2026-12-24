@@ -2,7 +2,12 @@
 #include <limits>
 #include "test.h"
 #include "core/me_sp01.h"
+#include "vita/added_light.h"
+#include "vita/hit_picture.h"
+#include "vita/camera.h"
+#include "vita/decal.h"
 #include "vita/post_lut.h"
+#include "vita/speed_mesh.h"
 #include "../../tools/me_lightmaps.h"
 #include "../../tools/me_mover_light.h"
 
@@ -213,6 +218,48 @@ TEST(me_transfer_grade_order_primary_ramps_headroom_and_cache) {
     CHECK(lut.rebuild_me(p,2.2f));
     CHECK(lut.rebuild_me(p,2.4f));
     CHECK(!lut.rebuild_me(p,2.4f));
+}
+
+// 012d64e0: the levels, saturate(L (1 - a) + color a), the display gamma, the curves.
+TEST(me_transfer_camera_fade_is_in_the_colour_table) {
+    PostLut plain, lut;
+    auto p = edge();
+    p.shadows[0] = .02f;
+    p.highlights[1] = 1.3f;
+    p.midtones[2] = 1.2f;
+    plain.build_me(p, 2.2f);
+    lut.build_me(p, 2.2f);
+    const MePostCurve curve(p);
+    const float colors[][3] = {{0,0,0},{1,1,1},{.6f,.2f,0}};
+    float worst = 0;
+    for (const auto& color : colors)
+        for (float a : {.02f,.25f,.5f,.75f,.9f,.97f,1.f}) {
+            lut.fade.amount = a;
+            std::copy_n(color, 3, lut.fade.color);
+            CHECK(lut.rebuild_me(p, 2.2f));
+            CHECK(!lut.rebuild_me(p, 2.2f));
+            // Up to the light that the table holds, far above white without a fade.
+            for (int i = 0; i <= 2000; ++i) {
+                const float light = lut.peak * i / 2000 * (i / 2000.f);
+                const float e = xbox_linear_to_gamma_fast(light / lut.peak);
+                const float in[3] = {e,e,e};
+                float out[3];
+                lut.apply(in, out);
+                for (int k = 0; k < 3; ++k) {
+                    const float x = std::clamp(me_level(p, light, k) * (1 - a) + color[k] * a, 0.f, 1.f);
+                    worst = std::max(worst, std::fabs(out[k] - curve.evaluate(std::pow(std::max(.0001f, x), 1 / 2.2f), k)));
+                }
+            }
+            // A half fade to black leaves a light at twice white as white as before.
+            if (a <= .9f) CHECK(lut.peak * (1 - a) >= PostLut::range(p) * .999f);
+        }
+    std::printf("camera fade: worst %.3f of 255\n", worst * 255);
+    CHECK(worst < 1.f / 255);  // .95 without a fade too
+    // Without a fade the table is the one of before, bit for bit.
+    lut.fade = {};
+    CHECK(lut.rebuild_me(p, 2.2f));
+    CHECK(lut.data == plain.data);
+    CHECK_EQ(lut.peak, plain.peak);
 }
 
 TEST(me_transfer_directional_planes_vertex_atlas_and_emission) {
@@ -434,4 +481,267 @@ TEST(me_transfer_retail_world_and_camera) {
         }
     }
 }
+
+TEST(me_transfer_added_light_matches_the_formula_of_the_haze) {
+    MeHaze haze;
+    haze.on = true;
+    haze.sun[0] = 200000, haze.sun[1] = 30000, haze.sun[2] = 90000;
+    haze.color[0] = 1, haze.color[1] = .8f, haze.color[2] = .5f;
+    haze.angle_curve = 3, haze.angle_start = .2f, haze.angle_high = .9f;
+    haze.distance_curve = .6f, haze.distance_divider = 20000;
+    haze.close_high = .5f, haze.far_high = 2, haze.far_distance = 60000, haze.multiplier = .3f;
+    Camera camera{100, -200, 300, .15f, .4f};
+    camera.fov_y = 1;
+    camera.zfar = 1000000;
+    const float aspect = 960.f / 544, gain = .7f;
+    const SunHazeTerms terms(haze, camera, aspect, gain);
+    CHECK(terms.seen);
+    const float eye[3] = {camera.x, camera.y, camera.z};
+    float sun[3];
+    haze.toward_sun(eye, sun);
+    const auto axes = camera_axes(camera);
+    for (float u : {.02f, .5f, .9f}) for (float v : {.1f, .6f}) for (float along : {50.f, 9000.f, 1000000.f}) {
+        const float x = (2 * u - 1) * std::tan(.5f) * aspect, y = (1 - 2 * v) * std::tan(.5f), length = std::sqrt(x*x + y*y + 1);
+        const float ray[3] = {axes.forward.x + axes.right.x * x + axes.up.x * y, axes.forward.y + axes.right.y * x + axes.up.y * y,
+                              axes.forward.z + axes.right.z * x + axes.up.z * y};
+        float want[3], got[3];
+        haze.light((ray[0] * sun[0] + ray[1] * sun[1] + ray[2] * sun[2]) / length, along * length, want);
+        terms.pixel(u, v, along, got);
+        for (int k = 0; k < 3; ++k) CHECK_NEAR(got[k] * got[k], std::clamp(want[k] * gain, 0.f, 1.f), .0005f);
+        // The shader finds the depth again from the buffer value of the scene.
+        const float z = terms.depth[0] - terms.depth[1] / along;
+        CHECK(z <= 1.f);
+    }
+    // Nothing is seen with the sun behind, or without the switch of the level.
+    camera.yaw += 3.14159f;
+    camera.pitch = -.4f;
+    CHECK(!SunHazeTerms(haze, camera, aspect, gain).seen);
+    haze.on = false;
+    CHECK(!SunHazeTerms(haze, camera, aspect, gain).seen);
+}
+
+TEST(me_transfer_added_light_table_and_exposure) {
+    PostLut lut;
+    CHECK(lut.rebuild_me(edge(), 2.f));
+    std::vector<uint32_t> table(size_t(LightTable::columns) * LightTable::rows);
+    LightTable().build(lut, table.data());
+    for (int i = 0; i < 256; ++i) {
+        const float stored = i / 255.f, in[3] = {stored, stored, stored};
+        float plain[3], sum[3];
+        lut.apply(in, plain);
+        CHECK_NEAR(LightTable::read(table.data(), stored, 0, 1), plain[1], 1.f / 255);  // no light: the same colour
+        const float more = xbox_linear_to_gamma_fast(xbox_gamma_to_linear_fast(stored) + .25f * .25f);
+        const float lit[3] = {more, more, more};
+        lut.apply(lit, sum);
+        CHECK_NEAR(LightTable::read(table.data(), stored, .25f, 1), sum[1], 2.f / 255);
+    }
+    std::vector<uint32_t> scene(32 * 18, 0xff000000u), light(8 * 4, 0xff808080u);
+    const float added = (128 / 255.f) * (128 / 255.f);
+    CHECK_NEAR((PostLut::SceneSample{scene.data(), 32, 18, light.data(), 8, 4}.luminance(1)), added, .0001f);
+}
+
+TEST(me_transfer_mesh_of_the_speed_blur_covers_the_screen_once) {
+    const SpeedMesh mesh;
+    double area = 0;
+    for (size_t i = 0; i < mesh.indices.size(); i += 3) {
+        const auto &a = mesh.points[mesh.indices[i]], &b = mesh.points[mesh.indices[i + 1]], &c = mesh.points[mesh.indices[i + 2]];
+        const double one = ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+        CHECK(one > 0);
+        area += one;
+    }
+    CHECK_NEAR(float(area), 4.f, 1.e-5f);
+    for (const auto& p : mesh.points) {
+        CHECK_EQ(PostLut::unhalf(PostLut::half(p.u)), p.u);
+        CHECK_EQ(PostLut::unhalf(PostLut::half(p.v)), p.v);
+        CHECK(std::abs(p.line) <= .07f);
+    }
+    CHECK_EQ(SpeedMesh::line(.3f, .4f), 0.f);  // still in the middle
+    CHECK_NEAR(SpeedMesh::line(0, 1), .05f, 1.e-6f);
+    CHECK_NEAR(SpeedMesh::line(1, -1), -.07f * .70711f, 1.e-5f);
+}
+
+TEST(me_transfer_room_above_white_for_the_glare) {
+    PostLut plain, roomy;
+    float gain = 0, more = 0, vertex = 0;
+    auto post = edge();
+    post.manual = 1;
+    roomy.room = kGlareRoom;
+    plain.build_me(post, 2.f, gain, vertex);
+    roomy.build_me(post, 2.f, more, vertex);
+    const float exposure = roomy.camera.exposure();
+    CHECK_NEAR(gain, exposure, 1.e-6f);
+    CHECK(more * kGlareRoom <= 1.0001f);  // the stored scene goes past white before the exposure
+    CHECK(GlareTerms(more, 1, 100000).edge[2] < 1);
+    // The picture is the same colour, only stored lower.
+    for (float linear : {.02f, .2f, .5f, .9f}) {
+        float in[3], a[3], b[3];
+        std::fill_n(in, 3, xbox_linear_to_gamma_fast(linear * gain));
+        plain.apply(in, a);
+        std::fill_n(in, 3, xbox_linear_to_gamma_fast(linear * more));
+        roomy.apply(in, b);
+        CHECK_NEAR(a[1], b[1], .006f);
+    }
+}
 } // namespace
+
+TEST(me_transfer_taser_matches_the_material_of_the_pc) {
+    TaserPicture taser;
+    CHECK(!taser.ready() && !taser.read(std::vector<uint8_t>(20)));
+    taser.noise.resize(size_t(TaserPicture::side) * TaserPicture::side, 100);
+    for (int i = 0; i < TaserPicture::steps; ++i) taser.ramp[size_t(i)] = i < 64 ? 40 : 200;
+    for (size_t i = 0; i < taser.round.size(); ++i) taser.round[i] = uint8_t(i % 200);
+    TaserPicture again;
+    CHECK(again.read(taser.write()) && again.noise == taser.noise && again.round == taser.round && again.ramp == taser.ramp);
+    CHECK_NEAR(taser.beat(7.25f), 40 / 255.f, 1e-4f);
+    CHECK_NEAR(taser.beat(.75f), 200 / 255.f, 1e-4f);
+    CHECK_NEAR(taser.beat(3.f), 120 / 255.f, 1e-3f);  // from the last value to the first
+
+    MeHitPicture hit;
+    hit.taser = .6f, hit.taser_time = 12.75f;
+    CHECK(hit.shown() && !hit.lens());
+    const TaserTerms terms(hit, taser);
+    CHECK_NEAR(terms.pan[0], .5f, 1e-4f);
+    CHECK_NEAR(terms.pan[2], 1 - .5625f, 1e-4f);
+    // The numbers of hit_taser_v and grade_hit_taser_f, and the material: the shift and the light of one spot.
+    const float cloud = 100 / 255.f, beat = 200 / 255.f, round = 150 / 255.f / TaserPicture::round_scale, moved = beat * cloud;
+    CHECK_NEAR(terms.mix[0] * cloud, .2f * moved, 1e-5f);
+    const float wave = 150 / 255.f * terms.mix[1] * cloud;
+    CHECK_NEAR(wave + terms.mix[3], .5f * 5 * round * moved + .02f, 1e-5f);
+    CHECK_NEAR(2 * wave + 150 / 255.f * terms.mix[2] + 10 * terms.mix[3], 5 * round * (moved + .25f) + .2f, 1e-5f);
+    // It goes out over the last fifth of its strength.
+    hit.taser = .1f;
+    CHECK_NEAR(TaserTerms(hit, taser).mix[0], terms.mix[0] / 2, 1e-6f);
+    // Without a taser the grid holds no light.
+    std::vector<HitGrid::Vertex> grid(HitGrid::points);
+    HitGrid::fill(hit, grid.data(), &taser);
+    CHECK_EQ(int(grid[150].part[3]), 150);
+    HitGrid::fill(hit, grid.data());
+    CHECK_EQ(int(grid[150].part[3]), 0);
+    // The border of a wound moves with the picture, by the shift of its corner.
+    hit.taser = 1, hit.health = .5f;
+    HitGrid::fill(hit, grid.data(), &taser);
+    const float stays = 1 - .2f * moved;
+    CHECK_NEAR(grid[HitGrid::columns].part[0] / 255.f, HitMaterials::clear(.5f, stays, 0), 1.f / 255);
+    CHECK(HitMaterials::clear(.5f, stays, 0) > HitMaterials::clear(.5f, 1, 0) + 5.f / 255);
+}
+
+TEST(me_transfer_hit_pictures_match_the_materials_of_the_pc) {
+    // One corner of the grid through the numbers of grade_hit_f, on a colour of the screen.
+    const auto shown = [&](const MeHitPicture& hit, int column, int row, const float c[3], float out[3]) {
+        const HitMix mix(hit);
+        std::vector<HitGrid::Vertex> grid(HitGrid::points);
+        HitGrid::fill(hit, grid.data());
+        const float pale = c[0] * mix.grey[0] + c[1] * mix.grey[1] + c[2] * mix.grey[2] + mix.mix[1];
+        for (int k = 0; k < 3; ++k)
+            out[k] = std::clamp((c[k] * mix.mix[0] + pale) *
+                                grid[size_t(row) * (HitGrid::columns + 1) + column].part[k] / 255.f, 0.f, 1.f);
+    };
+    MeHitPicture none, wound, deep, blow, fall, flash;
+    CHECK(!none.shown() && !none.lens());
+    wound.health = .7f, deep.health = .2f, deep.beat = .8f, blow.melee = .6f, blow.melee_side = .25f, fall.fall = .5f, flash.flash = 1;
+    float worst = 0;
+    for (const auto* hit : {&none, &wound, &deep, &blow, &fall, &flash}) {
+        for (int row = 0; row <= HitGrid::rows; ++row) for (int column = 0; column <= HitGrid::columns; ++column)
+            for (float grey : {.002f, .02f, .1f, .3f, .7f}) {
+                const float colour[3] = {grey * 1.1f, grey, grey * .9f};
+                float ours[3], pc[3];
+                shown(*hit, column, row, colour, ours);
+                std::copy_n(colour, 3, pc);
+                HitMaterials::apply(*hit, float(column) / HitGrid::columns, float(row) / HitGrid::rows, pc);
+                for (int k = 0; k < 3; ++k) worst = std::max(worst, std::abs(ours[k] - std::clamp(pc[k], 0.f, 1.f)));
+            }
+    }
+    CHECK(worst < 6.f / 255);
+    // The PC game at the first roof, whole and wounded to 30 of 100: even spots of its two pictures, by their pixel.
+    MeHitPicture low;
+    low.health = .3f;
+    const float spots[][8] = {{280, 80, 27.7f, 21.9f, 64.1f, 16.3f, 15.3f, 23.2f}, {900, 680, 30.3f, 33.7f, 107.8f, 22.1f, 22.7f, 36.4f},
+                              {120, 80, 21.2f, 18.6f, 60.7f, 9.f, 8.9f, 14.f}, {200, 680, 30.f, 31.2f, 100.2f, 14.8f, 15.f, 23.9f},
+                              {520, 620, 48.7f, 53.7f, 156.9f, 48.5f, 49.7f, 76.1f}, {480, 660, 30.f, 33.4f, 105.9f, 25.8f, 26.4f, 42.3f}};
+    for (const auto& s : spots) {
+        float c[3] = {s[2] / 255, s[3] / 255, s[4] / 255};
+        HitMaterials::apply(low, (s[0] + .5f) / 1280, (s[1] + .5f) / 720, c);
+        for (int k = 0; k < 3; ++k) CHECK_NEAR(c[k] * 255, s[5 + k], 1.5f);
+    }
+    // The side of the blow: from the right, the right of the picture loses its green.
+    float left[3], right[3];
+    HitMaterials::left(blow, .1f, .5f, left);
+    HitMaterials::left(blow, .9f, .5f, right);
+    CHECK(right[1] < left[1] - .1f);
+    CHECK_EQ(right[0], 1.f);
+    // The lens: sharp at its focus, the most of the blur from 400 units behind it, nothing before it without near blur.
+    MeHitPicture lens;
+    lens.blur = .75f;
+    CHECK(lens.lens() && lens.shown());
+    CHECK_EQ(LensTerms::share(lens, 1600), 0.f);
+    CHECK_NEAR(LensTerms::share(lens, 1800), .25f, 1.e-6f);
+    CHECK_EQ(LensTerms::share(lens, 5000), .75f);
+    CHECK_EQ(LensTerms::share(lens, 100), 0.f);
+    // The grid covers the screen once.
+    std::vector<uint16_t> corners(HitGrid::corners);
+    HitGrid::indices(corners.data());
+    std::vector<HitGrid::Vertex> grid(HitGrid::points);
+    HitGrid::fill(none, grid.data());
+    double area = 0;
+    for (size_t i = 0; i < corners.size(); i += 3) {
+        const auto &a = grid[corners[i]], &b = grid[corners[i + 1]], &c = grid[corners[i + 2]];
+        area += std::abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+    }
+    CHECK_NEAR(float(area), 4.f, 1.e-5f);
+}
+
+TEST(me_transfer_decal_is_pulled_as_on_the_pc) {
+    Camera cam;
+    cam.x = 100; cam.y = -50; cam.z = 30;
+    cam.yaw = .7f; cam.pitch = -.2f; cam.fov_y = 1.f; cam.zfar = 1000000.f;
+    float m[16], pulled[16];
+    camera_view_projection(cam, 960.f / 544.f, m);
+    pull_decal(m, cam.znear, pulled);
+    const auto clip = [](const float* a, const float p[3], int k) {
+        return double(p[0])*a[k] + double(p[1])*a[4+k] + double(p[2])*a[8+k] + a[12+k];
+    };
+    for (float far : {60.f, 700.f, 9000.f}) {
+        const float ahead[3] = {std::cos(cam.yaw)*std::cos(cam.pitch), std::sin(cam.yaw)*std::cos(cam.pitch), std::sin(cam.pitch)};
+        const float p[3] = {cam.x + far*ahead[0], cam.y + far*ahead[1], cam.z + far*ahead[2]};
+        const double w = clip(m, p, 3);
+        CHECK_NEAR(w, far, far * 1e-3);
+        for (int k : {0, 1, 3}) CHECK_NEAR(clip(pulled, p, k), clip(m, p, k), 1e-3);
+        // Depth from 0 to 1: the PC number, for the near plane of the camera.
+        CHECK_NEAR((clip(m, p, 2) - clip(pulled, p, 2)) / w / 2, 6e-5 * cam.znear / 10, 1e-7);
+        CHECK(decal_distance(far) < far);
+        CHECK_NEAR(10 / decal_distance(far) - 10 / far, 6e-5, 1e-6);
+    }
+}
+
+TEST(me_transfer_decal_multiplies_the_light_of_the_frame) {
+    // The short form against the light itself, for every code of the frame and factors from 0 to 4.
+    float dark = 0, bright = 0, root_alone = 0;
+    for (int code = 0; code < 256; ++code) {
+        const float frame = code / 255.f;
+        CHECK_EQ(int(std::lround(darken_frame(frame, 1) * 255)), code);
+        CHECK_EQ(int(std::lround(brighten_frame(frame, 1) * 255)), code);
+        for (float root = 0; root <= 2; root += .05f) {
+            const float pc = std::min(1.f, xbox_linear_to_gamma_fast(xbox_gamma_to_linear_fast(frame) * root * root));
+            if (root <= 1) {
+                dark = std::max(dark, std::abs(darken_frame(frame, root) - pc) * 255);
+                if (frame < .25f) root_alone = std::max(root_alone, std::abs(frame * root - pc) * 255);
+            } else {
+                bright = std::max(bright, std::abs(brighten_frame(frame, root) - pc) * 255);
+            }
+        }
+    }
+    std::printf("  decal: darker %.1f, brighter %.1f, the root alone in the dark %.1f\n", dark, bright, root_alone);
+    CHECK(dark < 13 && root_alone > 15);
+}
+
+TEST(me_transfer_decal_on_glass_takes_the_place_of_the_glass) {
+    std::vector<SceneDraw> draws(5);
+    draws[2].flags = draws[3].flags = kSceneDecal | kSceneDecalOnGlass;
+    CHECK_EQ(glass_under(draws, 2), size_t(1));
+    CHECK_EQ(glass_under(draws, 3), size_t(1));
+    SceneMaterial m;
+    m.flags = kMaterialModulate;
+    m.texture_index = 0;
+    CHECK(multiplies_frame(m, draws[2]));
+    CHECK(!multiplies_frame(m, draws[1]));  // the other surfaces that multiply stay as they were
+}

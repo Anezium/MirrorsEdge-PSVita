@@ -17,6 +17,7 @@
 #include "me_placement.h"
 #include "me_runtime.h"
 #include "me_training.h"
+#include "movement.h"
 #include "natives_engine.h"
 #include "props.h"
 #include "ue_math.h"
@@ -451,8 +452,10 @@ void instance_me_meshes(World& world, const std::vector<Object*>& objects) {
     }
 }
 
+// Every start of a Mirror's Edge level goes through here, the tutorial as the chapters.
 MeWorld::MeWorld(MeRuntime& runtime)
-    : world(runtime.linker, *runtime.vm), runtime_(runtime) {
+    : world(runtime.linker, *runtime.vm), runtime_(runtime), previous_extent_(retail_extent_enabled()) {
+    set_retail_extent(true);
     world.set_game_config(runtime.config);
 }
 
@@ -470,6 +473,7 @@ MeWorld::~MeWorld() {
         set_collision_world(nullptr);
         actor_collision_reset();
     }
+    set_retail_extent(previous_extent_);
 }
 
 bool MeWorld::prepare(const std::string& directory, std::string& error) {
@@ -748,6 +752,17 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     LocalPlayer* lp = world.local_player();
     if (!lp) return out;
     out.fade = me_screen_fade(world);
+    out.camera_fade = me_camera_fade(world);
+    if (hit_pictures || near_focus) out.hit = me_hit_picture(world);
+    PlayerCameraPOV eye;
+    if (speed_blur && lp->camera_pov(&eye)) {
+        auto* info = world.world_info();
+        const float at[3] = {eye.location.x, eye.location.y, eye.location.z};
+        float look[3];
+        rot_to_vector(eye.rotation.pitch, eye.rotation.yaw, look);
+        speed_blur_.step({}, at, look, world.get_float(info, "DeltaSeconds") * world.get_float(info, "TdTimeDilation"));
+        out.speed_blur = speed_blur_.amount({});
+    }
     Object* controller = lp->controller();
     Object* pawn = world.get_object(controller, "Pawn");
     if (!world.is_live(pawn)) return out;

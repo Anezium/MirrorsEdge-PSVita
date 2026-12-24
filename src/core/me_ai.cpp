@@ -101,10 +101,122 @@ void td_closest_friend(Vm& vm, Frame& f, Object* self, uint8_t* result) {
 }
 
 bool node_allows(World& w, Object* point, Object* pawn) {
-    // NavigationPoint::IsUsableBy (00EAEC30).
-    return !w.get_bool(point, "bBlocked") &&
-           (!w.get_bool(point, "bFlyingPreferred") || w.get_bool(pawn, "bCanFly")) &&
-           (!w.get_bool(point, "bBlockedForVehicles") || !apt::is_a(pawn, "Vehicle"));
+    // The virtual IsUsableBy: 00EAEC30 of a node, 01239F60 of a node with a move.
+    return me_usable_anchor(w, pawn, point);
+}
+
+// Both queries use navigation list order for ties and CanBeDestination
+// (011E9150) for eligibility. They apply different exclusion rules.
+template<class Accept>
+Object* nearest_destination(World& w, Object* bot, Vec3 from, int network, float range, Accept accept) {
+    if (!bot) return nullptr;
+    const int mask = int_field(bot, "PathNetworkMask");
+    auto* limits = w.get_object(bot, "PathLimits");
+    auto* pawn = w.get_object(bot, "Pawn");
+    float nearest = range * range;
+    Object* best = nullptr;
+    for (auto* p = w.get_object(w.world_info(), "NavigationPointList"); p;
+         p = w.get_object(p, "nextNavigationPoint")) {
+        if ((int_field(p, "NetworkID") & mask) != (network & mask)) continue;
+        const auto pos = w.get_vec(p, "Location");
+        const float x = pos.x - from.x, y = pos.y - from.y, z = pos.z - from.z;
+        const float d2 = z*z + x*x + y*y;
+        if (!(d2 < nearest) || w.get_object(p, "AnchoredPawn") || !node_allows(w, p, pawn) ||
+            apt::is_a(p, "CoverSlotMarker") || (limits && !me_inside_path_limits(w, limits, pos)) ||
+            !accept(p, pos, d2)) continue;
+        best = p;
+        nearest = d2;
+    }
+    return best;
+}
+
+// 011ECA20 and 012476F0. A peer reserves its goal and a horizontal
+// radius around its pawn, irrespective of the difference in elevation.
+void td_closest_navpoint(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
+    Vec3 from{};
+    vm.get_struct(f, &from, sizeof from);
+    const int network = vm.get_int(f);
+    float range = vm.get_float(f);
+    if (!vm.last_parm_given()) range = 1000000.f;
+    const float minimum = vm.get_float(f);
+    float height = vm.get_float(f);
+    if (!vm.last_parm_given()) height = 1000000.f;
+    const float min_height = vm.get_float(f);
+    auto* filter = vm.get_object(f);
+    vm.finish(f);
+    auto* required = filter && filter->kind == ObjKind::Class ? static_cast<Class*>(filter) : nullptr;
+    auto& w = *vm.world;
+    const auto peers = apt::property(w.get_object(bot, "AIManager"), "AIControllers");
+    auto* best = nearest_destination(w, bot, from, network, range, [&](Object* p, Vec3 pos, float d2) {
+        const float dz = std::abs(pos.z - from.z);
+        if (!(d2 > minimum * minimum && dz > min_height && dz < height) ||
+            (required && !p->is_a(required))) return false;
+        for (int i = 0; i < peers.array().num; ++i) {
+            auto* other = peers.element(i).object();
+            if (!other || other == bot) continue;
+            if (w.get_object(other, "MoveGoal") == p) return false;
+            if (auto* pawn = w.get_object(other, "Pawn")) {
+                const auto at = w.get_vec(pawn, "Location");
+                const float x = at.x - pos.x, y = at.y - pos.y;
+                if (x*x + y*y < 2500.f) return false;
+            }
+        }
+        return true;
+    });
+    if (result) put_object(result, best);
+}
+
+// ATdAIManager::FindBestTaserSpot (01247500). A deferred search and a
+// rejected sight line both return true with no point. Only an exhausted
+// candidate list tells the pursuit state to give up.
+bool find_taser_spot(World& w, Object* manager, Object* bot, Vec3 from, int network,
+                     float range, float height, Object*& best) {
+    best = nullptr;
+    // The manager's scripted Tick clears this before the next round.
+    if (int_field(manager, "TaserSpotSearchesThisFrame")) return true;
+    auto* count = w.prop_of(manager, "TaserSpotSearchesThisFrame");
+    if (!count || count->pk != PropKind::Int) throw std::runtime_error("missing taser search counter");
+    put_int(manager->props + count->offset, 1);
+    const auto now = w.get_float(w.world_info(), "TimeSeconds");
+    best = nearest_destination(w, bot, from, network, range, [&](Object* p, Vec3 pos, float) {
+        return now - w.get_float(p, "IgnoreAsTaserSpotTimeStamp") > 3.f &&
+               std::abs(double(pos.z) - from.z) < height;
+    });
+    if (!best) return false;
+
+    // CanSeePlayerFromPoint (011EB1D0) tests the winner only.
+    auto* player = w.get_object(bot, "Player");
+    auto* tracker = w.get_object(bot, "AIManager");
+    if (player && tracker) {
+        auto eye = w.get_vec(best, "Location");
+        eye.z += 93.15f;
+        auto target = w.get_vec(tracker, "PlayerViewpointLocation");
+        target.z += w.get_float(bot, "PlayerLookAtOffsetZ");
+        SweepHit hit;
+        if (!me_trace::world_ray(bot, eye, target, 0xa2286, hit) || !hit.actor || hit.actor == player)
+            return true;
+    }
+    w.set_float(best, "IgnoreAsTaserSpotTimeStamp", now);
+    best = nullptr;
+    return true;
+}
+
+void td_taser_spot(Vm& vm, Frame& f, Object* manager, uint8_t* result) {
+    auto* bot = vm.get_object(f);
+    Object* scratch = nullptr;
+    auto* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&scratch));
+    Vec3 from{};
+    vm.get_struct(f, &from, sizeof from);
+    const int network = vm.get_int(f);
+    float range = vm.get_float(f);
+    if (!vm.last_parm_given()) range = 1000000.f;
+    float height = vm.get_float(f);
+    if (!vm.last_parm_given()) height = 1000000.f;
+    vm.finish(f);
+    Object* point = nullptr;
+    const bool ok = find_taser_spot(*vm.world, manager, bot, from, network, range, height, point);
+    if (out) put_object(out, point);
+    if (result) put_bool(result, ok);
 }
 
 Object* firing_position(World& w, Object* self, int network, Class* required) {
@@ -1090,6 +1202,21 @@ bool me_line_of_sight(World& w, Object* controller, Object* other, const Vec3* g
     return sees_a_corner(pos, size.radius, clear);
 }
 
+// AController::CanSeeByPoints (00FA52A0): within the sight of his pawn, inside its cone, and no wall in between.
+bool me_can_see_by_points(World& w, Object* controller, Vec3 from, Vec3 to, Rot3 look) {
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (!pawn) return false;
+    const Vec3 way{to.x - from.x, to.y - from.y, to.z - from.z};
+    const float sight = w.get_float(pawn, "SightRadius");
+    if (way.z * way.z + way.y * way.y + way.x * way.x > sight * sight) return false;
+    const auto line = me_safe_normal_zyx(way);
+    float ahead[3];
+    rot_to_vector(look.pitch, look.yaw, ahead);
+    if (w.get_float(pawn, "PeripheralVision") > ahead[1] * line.y + ahead[0] * line.x + ahead[2] * line.z) return false;
+    SweepHit hit;
+    return !me_trace::world_ray(pawn, from, to, 0x22286, hit);
+}
+
 void me_tick_pilot_sight(World& w, Object* bot) {
     // TdAI_HeliController (012300D0) looks on every tick. Its SeePlayer only stores the enemy and
     // nothing handles a lost one, so a look at the enemy it has cannot change anything.
@@ -1272,6 +1399,7 @@ void register_me_ai_natives(Vm& vm) {
         {"TdGame.TdGrenadeTargetArea.IsPawnInArea", td_in_grenade_area},
         {"Engine.Controller.StopLatentExecution", td_stop_latent},
         {"TdGame.TdAIManager.GetBlockingPawn", td_blocking_pawn},
+        {"TdGame.TdAIManager.FindBestTaserSpot", td_taser_spot},
         {"TdGame.TdAimBotBase.GetMaxOffset", td_max_offset},
         {"TdGame.TdAimBotBase.Tick", td_aim_base_tick},
         {"TdGame.TdAimBotBase.GetImprovementRate", td_aim_base_rate},
@@ -1292,6 +1420,7 @@ void register_me_ai_natives(Vm& vm) {
         {"TdGame.TdAIController.ThrowGrenade", td_throw_grenade},
         {"TdGame.TdAIController.OkToLaySuppressionFire", td_suppression},
         {"TdGame.TdAIController.FindGoodFiringPosition", td_firing_position},
+        {"TdGame.TdAIController.GetNavpointClosestToPoint", td_closest_navpoint},
         {"TdGame.TdAIController.SelectAdvancePoint", td_select_advance_point},
         {"TdGame.TdWeapon.GetMinKeepFiringTime", td_keep_firing_time<false>},
         {"TdGame.TdWeapon.GetMaxKeepFiringTime", td_keep_firing_time<true>},

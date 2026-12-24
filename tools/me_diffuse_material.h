@@ -395,6 +395,13 @@ struct Settings {
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
 };
 
+// What stands for a reflection, which has no direction in a baked image. The sky and the city are the mean of that cube
+// picture over the half in front of the surface: they are blue and lighter than the neutral grey of all others.
+inline Vec reflected_light(const std::string& cube) {
+    if (cube == "M_GenericCubemaps.Outdoors.CM_GenericOutdoors") return {.293f,.357f,.583f,1};
+    return {.18f,.18f,.18f,1};
+}
+
 struct Compiler {
     // Runner Vision adds its colour at run time, so its strength is zero in the
     // cooked base. The player's controller raises it on the actors it lights.
@@ -417,6 +424,28 @@ struct Compiler {
         if (!runner_strength(e)) return false;
         p.runner = true;
         return settings.runner == 0;
+    }
+
+    // The screens on the walls change their picture with the time, through a Cosine. Those materials, and no other,
+    // are baked as they are at the time 0: one of their pictures, not a mix.
+    std::optional<bool> screen;
+    bool is_screen() {
+        if (!screen) {
+            screen = false;
+            const auto list = apt::property(inputs.base,"Expressions");
+            for (int i = 0; i < list.array().num; ++i)
+                if (auto* e = list.element(i).object(); e && apt::type_name(e) == "MaterialExpressionCosine") screen = true;
+        }
+        return *screen;
+    }
+    // The value of a register that holds one number everywhere.
+    std::optional<float> number_of(int id) const {
+        const auto& n = p.code[id];
+        if (n.op == Op::Constant) return n.value[0];
+        if (n.op != Op::Multiply && n.op != Op::Add) return {};
+        const auto a = number_of(n.a), b = number_of(n.b);
+        if (!a || !b) return {};
+        return n.op == Op::Add ? *a + *b : *a * *b;
     }
 
     static float number(Object* o, const char* key, float fallback = 0) {
@@ -522,7 +551,7 @@ struct Compiler {
                 // Neutral incident radiance proxy. Keep the actual graph's
                 // reflection weights, tint, exponent and desaturation.
                 p.reflection = true;
-                return p.emit({Op::Cube,0,0,0,{.18f,.18f,.18f,1},4});
+                return p.emit({Op::Cube,0,0,0,reflected_light(t->path()),4});
             }
             if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
             int uv = inputs.pin(e,"Coordinates") ? pin(e,"Coordinates") :
@@ -571,6 +600,17 @@ struct Compiler {
             // Equal expressions with different pin masks are not identical.
             if (a == b) return a;
             return p.emit({Op::Lerp,a,b,pin(e,"Alpha",.5f)});
+        }
+        if (type == "Time" && !live && is_screen()) {
+            trace << "=0";
+            return p.constant(0);
+        }
+        if ((type == "Sine" || type == "Cosine") && !live && is_screen()) {
+            // Nothing else than the time may move it: a wave over the surface is not one picture.
+            if (const auto x = number_of(pin(e,"Input"))) {
+                const float period = number(e,"Period",1), angle = period > 0 ? *x * 6.28318531f / period : *x;
+                return p.constant(type == "Sine" ? std::sin(angle) : std::cos(angle));
+            }
         }
         if (type == "SquareRoot")
             return p.emit({Op::Power,pin(e,"Input"),p.constant(.5f)});
@@ -1076,7 +1116,7 @@ inline float fit_emission(std::vector<float>& base, const std::vector<float>& gl
 template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
-            bool shaded = true, float least_emission = 0, float light = .5f) {
+            bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1197,6 +1237,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     const bool pack = p.alpha >= 0 && (p.masked || p.code[p.alpha].streams);
     std::vector<Vec> reg;
     std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0), glow(p.glow >= 0 ? w*h*3 : 0);
+    if (linear) linear->resize(rgb.size());  // the colour before the factor, the limit at one and BC1
     for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
         int i=y*w+x;
         Streams uv;
@@ -1208,6 +1249,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             if (!std::isfinite(color[k])) return {};
             out.solid[k]=std::max(0.f,color[k]);
             out.peak[k]=std::max(out.peak[k],color[k]);
+            if (linear) (*linear)[i*3+k]=out.solid[k];
             // Preserve a separable uniform multiplier in the renderer's
             // linear tint, so values above one survive BC1 quantization.
             rgb[i*3+k]=factor[k] > 0 ? std::clamp(color[k]/factor[k],0.f,1.f) : 0.f;

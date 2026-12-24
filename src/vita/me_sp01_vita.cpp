@@ -276,10 +276,11 @@ void Sp01SkinBatch::run_lane() {
     }
 }
 
-void Sp01SkinBatch::run(SkinWorkers& workers, const std::function<void()>* beside) {
+void Sp01SkinBatch::run(SkinWorkers& workers, const std::function<void()>* beside, MeCrowdDraw* people) {
     std::atomic<bool> taken{!beside};
     const auto once = [&] { if (!taken.exchange(true, std::memory_order_relaxed)) (*beside)(); };
-    workers.run_auxiliary([&] { run_lane(); once(); }, [&] { once(); run_lane(); });
+    const auto street = [&] { if (people) people->run_lane(); };
+    workers.run_auxiliary([&] { run_lane(); once(); street(); }, [&] { once(); run_lane(); street(); });
 }
 
 bool chapter_live_flag_present(const std::string& root, const std::string& chapter) {
@@ -766,6 +767,15 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         return load_alice_mesh(dir + "/" + file, &mesh, &error, BindNormals::Authored, skin_layout_);
     };
     if (!load_mesh("faith-upper.vsk", upper) || !load_mesh("faith-lower.vsk", parts[0])) return false;
+    people_.reset();
+    if (crowd_drawn()) {
+        people_ = std::make_unique<MeCrowdDraw>();
+        std::string why;
+        if (!people_->load(dir, why)) {
+            undrawn_.push_back("the people in the street: " + why);
+            people_.reset();
+        }
+    }
 
     struct Spec {
         Sp01NpcMeshKind kind;
@@ -1136,6 +1146,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
             first_person_visible_ = true;
         }
     }
+    if (people_) people_->hide();
     if (pose_.empty()) return false;
     if (cost) cost->player = lap();
     if (!npc_available()) {
@@ -1365,6 +1376,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         row.level = runtime.body.drawn;
     }
     if (cost) cost->guards = lap();
+    if (people_ && camera) people_->capture(w, frustum, level_view_, drawn_);
     capture_props(w, camera ? &frustum : nullptr, anchor);
     if (cost) cost->props = lap();
     capture_weapons(w, component);
@@ -1420,6 +1432,12 @@ const Mat4* Sp01VitaCharacters::draw_carry(size_t slot) const {
     if (slot >= kFirstProp) return nullptr;
     const size_t row = slot < kMaxLiveNpcs ? slot : weapons_[slot - kPlayerWeapon].row;
     return row < live_npcs_.size() && live_npcs_[row].carried ? &live_npcs_[row].carry : nullptr;
+}
+
+float Sp01VitaCharacters::draw_red(size_t slot) const {
+    if (slot < kPlayerWeapon || slot >= kFirstProp) return 0.f;
+    const auto* pose = weapons_[slot - kPlayerWeapon].pose;
+    return pose ? pose->red : 0.f;
 }
 
 int Sp01VitaCharacters::draw_mesh(size_t slot) const {
@@ -1568,7 +1586,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         segments[count++] = {&mesh, &prop.palette, &prop.normals, out, nullptr, lines ? &prop.bones : nullptr};
     }
     Sp01SkinBatch batch{segments.data(), count};
-    batch.run(*workers_, beside);
+    batch.run(*workers_, beside, people_.get());
     for (size_t i = 0; i < dirty_count; ++i) {
         dirty[i]->skinned_serial = dirty[i]->pose_serial;
         dirty[i]->relevel = false;
