@@ -203,6 +203,10 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter, cons
             // Her breath comes after her steps and the main music of the zone.
             const bool breath = player && path.find("A_Character_Female_01.Breath_") == 0;
             const bool impact = path.find("A_Effects_Bullet_") == 0;
+            // The steps and hands of the player on what the levels are made of (wood, grating, glass...). Each level has its
+            // own copy, which only its physical materials name.
+            const bool surface = linked[i] && path.find("_Female_") != path.npos &&
+                                 (path.find("A_Material_Footstep.") == 0 || path.find("A_Material_Handstep.") == 0);
             const bool combat = player && (impact || path.find(".Oral_Impact.") != path.npos ||
                                 path.find(".Body.") != path.npos || path.find("A_Character_Melee.") == 0);
             // Packed music and exterior beds use whole IMA buffers. Prefer
@@ -212,7 +216,7 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter, cons
             if (continuous || bed || transition ||
                 (film && (ends(pkg, "_CS") || path.find(".Music.CS") != path.npos))) tier = 0;
             else if ((player && (path.find(".Cloth.") != path.npos || path.find("A_Material_Footstep.") == 0)) ||
-                     (path.find("A_Props_Interactive.") == 0 && sizes[i] < 64 * 1024)) tier = 1;
+                     (path.find("A_Props_Interactive.") == 0 && sizes[i] < 64 * 1024) || surface) tier = 1;
             else if (cue.category == "music") tier = !film && ends(path, "_01") ? 2 : 8;
             else if (breath) tier = 2;
             else if (spoken[i]) tier = 3;
@@ -221,7 +225,7 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter, cons
                 else if (cue.sound_group == "OutdoorAmbient") tier = 4;
                 else if (sizes[i] > 220 * 1024 && cue.category == "sfx") tier = 6;
                 else tier = 3;
-            } else if (zone && !film && combat) tier = 3;
+            } else if ((zone && !film && combat) || (impact && linked[i])) tier = 3;
             else if (impact && resident.count(pkg + "_Aud") && sizes[i] < 96 * 1024) tier = 5;
             else if (linked[i]) tier = 8;
             order.emplace_back(tier, breath ? 1 : -placed[i] - linked[i], sizes[i], i);
