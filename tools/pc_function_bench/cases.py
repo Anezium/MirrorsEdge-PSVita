@@ -562,3 +562,50 @@ case('zone', 0x12C3E60, 0x12C4647, 'src/core/zone_ambience.cpp',
             0xB6D260: Stub('copy the levels', 1, lambda m, t, a: 0), 0xB6C1E0: Stub('copy the levels', 1, lambda m, t, a: 0), 0xB6DB90: Stub('new levels', 0, zone_levels),
             DEVICE: Stub('the device', 0, lambda m, t, a: m.spans_by_label['device']), SET_VOLUME: Stub('mix volume', 4, mix_group), SET_FILTER: Stub('mix filter', 4, mix_group),
             0xB6A300: zone_fade('in'), 0xB6FE70: zone_fade('out')})
+
+# How far a guard fights, and the times of his bursts. The weapon asks its owner if he chases her.
+ARMED = {'self': 'TdBotPawn', 'weapon': 'TdWeapon', 'owner': 'TdBotPawn', 'bot': 'TdAIController'}
+ARMED_CASTS = {0x11F3660: path_cast('TdBotPawn', 'self', 'owner')}
+OF_WEAPON = [F('weapon.Owner', 'r:owner'), F('owner.bChaseAI', 'b'), F('self.bChaseAI', 'b')]
+RANGES = [(0x120C890, 0x120C8BC), (0x120C8C0, 0x120C8EC)]
+
+
+def fight_distance(name, title, lo, hi, kinds, temporary=True, weapon='r:weapon', **k):
+    more = [F('self.bUseTemporaryCombatRange', 'b'), F('self.TemporaryCombatRange', 'f', 0, 3000)] if temporary else []
+    for kind in kinds:
+        more += [F(f'self.bForceCombatRange_{kind}', 'b'), F(f'self.ForcedCombatRange_{kind}', 'f', 0, 3000)]
+        more += [F(f'weapon.CombatRange_{kind}{c}', 'f', 0, 3000) for c in ('', '_CHASE')]
+    case(name, lo, hi, 'src/core/me_player.cpp:1187', ARMED, more + OF_WEAPON + k.pop('fields', []) + [F('self.MyWeapon', weapon)],
+         [('ret', 'f')], title=f'ATdBotPawn::{title}', ret='f', host=f'native:{title}', code=RANGES + k.pop('code', []), stubs=ARMED_CASTS, **k)
+
+
+fight_distance('fight_most', 'GetMaxCombatDistance', 0x12362E0, 0x123633D, ['Max'])
+fight_distance('fight_most_own', 'GetMaxCombatDistance_Internal', 0x1232F40, 0x1232F79, ['Max'], temporary=False)
+fight_distance('fight_preferred', 'GetPreferredCombatDistance', 0x1236890, 0x12368E8, ['Preferred'])
+fight_distance('fight_preferred_own', 'GetPreferredCombatDistance_Internal', 0x1233490, 0x12334C9, ['Preferred'], temporary=False)
+
+
+def armed(v, r):
+    """The PC reads the weapon in his hand without a test once he owns one."""
+    if v['self.Weapon']:
+        v['self.MyWeapon'] = 1
+
+
+fight_distance('fight_least', 'GetMinCombatDistance', 0x1236DC0, 0x1236E50, ['Preferred'], shape=armed,
+               fields=[F('self.Weapon', 'r:weapon'), F('weapon.CombatRange_Min', 'f', 0, 3000)],
+               code=[(0x120C3B0, 0x120C3B7), (0x1236890, 0x12368E8)])
+
+FIRING = [F('squared', 'f', 0, 9e6, edges=[240000]), F('weapon.CombatRange_Max', 'f', 0, 3000), F('weapon.CombatRange_Max_CHASE', 'f', 0, 3000),
+          *OF_WEAPON]
+case('firing_range', 0x1236340, 0x1236375, 'src/core/me_player.cpp:1240', ARMED, FIRING + [F('self.MyWeapon', 'r:weapon', choices=[1])],
+     [('ret', 'y')], title='ATdBotPawn::ClassifyAIFiringRange', args=['squared'], ret='b', host='native:ClassifyAIFiringRange',
+     code=RANGES, stubs=ARMED_CASTS)
+BURSTS = [f'weapon.AimedBurst_{n}{c}+{k}' for n in ('Near', 'Mid', 'Far') for c in ('', '_CHASE') for k in (0, 4, 8, 12)]
+case('firing_state', 0x1236380, 0x1236449, 'src/core/me_player.cpp:1258', ARMED,
+     [F('mood', 'y', 0, 1), *FIRING, F('self.Weapon', 'r:weapon'), F('self.MyWeapon', 'r:weapon'), F('self.Controller', 'r:bot'),
+      F('self.FiringMood', 'y', 0, 1), F('self.FiringRange', 'y', 0, 2),
+      *[F(b, 'i', 1, 20) if b[-2:] in ('+0', '+4') else F(b, 'f', 0, 5) for b in BURSTS]],
+     [('self.FiringMood', 'y'), ('self.FiringRange', 'y'), ('self.CurrentBurstMin', 'i'), ('self.CurrentBurstMax', 'i'),
+      ('self.BurstDelayMin', 'f'), ('self.BurstDelayMax', 'f')],
+     title='ATdBotPawn::SetAIFiringState', args=['mood', 'squared'], host='native:SetAIFiringState', shape=armed,
+     code=[*RANGES, (0x120C8F0, 0x120C97A)], stubs=ARMED_CASTS)
