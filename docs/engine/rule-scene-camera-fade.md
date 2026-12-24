@@ -3,7 +3,7 @@ title: The fade track of a scene moves the fade of the camera, as SeqAct_CameraF
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [b3e507b0]
 files: [src/core/me_fade.h, src/core/me_fade.cpp, src/core/matinee.cpp, src/core/matinee.h, tools/pc_function_bench/cases_matinee.py]
 games: [Mirror's Edge]
 ---
