@@ -1,4 +1,5 @@
 #include "lift_tracks.h"
+#include "core/test_switch.h"
 #include "core/ai_arrival.h"
 #include "core/template_copy.h"
 #include "tree_text.h"
@@ -9970,6 +9971,83 @@ TEST(me_sp01_a_roll_keeps_its_speed_when_it_ends) {
                 men);
     CHECK_EQ(men, 4);
     CHECK_EQ(perfect, 4);
+}
+
+// A policeman strikes her from 75 units, straight in front, on the roof of the Edge. PC (pc-melee-blow.tsv, 30 Hz):
+// every blow takes 40 health, 20 ticks after his move becomes 17.
+TEST(me_edge_a_blow_from_the_front_hits_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("set ME_SP01_DATA and ME_SP01_STAGE");
+    for (const bool faulty : {false, true}) {
+#ifdef AMR_TEST_SWITCHES
+        test_switch::structs_lose_inherited = faulty;
+#else
+        if (faulty) break;
+#endif
+        Sp01VitaSession session;
+        Sp01VitaOptions options;
+        options.root = data;
+        options.stage = stage;
+        options.language = "FRA";
+        std::string why;
+        if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+            !session.resume_checkpoint("Cops", why)) throw std::runtime_error(why);
+        FlightLift game{session};
+        auto& w = game.w;
+        game.ticks(90);
+        std::vector<Object*> men;
+        for (auto* o : w.actors())
+            if (o && w.is_live(o) && apt::is_a(o, "TdBotPawn_PatrolCop") && w.get_object(w.get_object(o, "myController"), "Enemy") == game.pawn())
+                men.push_back(o);
+        if (men.empty()) throw std::runtime_error("no policeman");
+        auto* cop = men.front();
+        for (size_t i = 1; i < men.size(); ++i) w.event(men[i], "Suicide");
+        const auto place = [&](Object* who, Vec3 at, int yaw) {
+            w.set_vec(who, "Location", at);
+            w.set_vec(who, "Velocity", {});
+            w.set_rot(who, "Rotation", {0, yaw, 0});
+            w.set_rot(who, "DesiredRotation", {0, yaw, 0});
+        };
+        const auto* health = apt::find_property(game.pawn()->cls, "Health");
+        const auto life = [&] { int32_t v; std::memcpy(&v, game.pawn()->props + health->offset, 4); return v; };
+        game.put({-9135.73f, -2009.96f, 7261.f}, -393);
+        game.ticks(10);
+        const float floor = w.get_vec(game.pawn(), "Location").z;
+        int blows = 0, hits = 0, since = -1, first = -1;
+        for (int blow = 0; blow < 3; ++blow) {
+            const int32_t full = 100;
+            std::memcpy(game.pawn()->props + health->offset, &full, 4);
+            game.put({-9135.73f, -2009.96f, floor}, -393);
+            place(cop, {-9060.85f, -2014.15f, floor}, 32244);
+            game.ticks(1);
+            w.event_parms(cop, "SetMove", [](Function* fn, uint8_t* args) {
+                for (Property* p : fn->own_props)
+                    if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Byte) { args[p->offset] = 17; break; }
+            });
+            if (w.get_byte(cop, "MovementState") != 17) std::printf("    no blow: move %d\n", int(w.get_byte(cop, "MovementState")));
+            else ++blows;
+            const int before = life();
+            since = -1;
+            for (int i = 1; i <= 60 && since < 0; ++i) {
+                game.ticks(1);
+                if (life() < before) since = i;
+            }
+            const auto a = w.get_vec(cop, "Location"), b = w.get_vec(game.pawn(), "Location");
+            std::printf("    %s blow %d: health %d -> %d after %d ticks, distance %.1f, his move %d, hers %d\n", faulty ? "old reset" : "loader", blow,
+                        before, life(), since, double(std::hypot(a.x - b.x, a.y - b.y)), int(w.get_byte(cop, "MovementState")), game.move());
+            if (since > 0 && before - life() == 40) ++hits;
+            if (!blow) first = since;
+            game.ticks(60);
+        }
+        if (!faulty) {
+            CHECK_EQ(blows, 3);
+            CHECK_EQ(hits, 3);
+            CHECK(std::abs(first - 20) <= 1);
+        } else CHECK(hits < 3);
+    }
+#ifdef AMR_TEST_SWITCHES
+    test_switch::structs_lose_inherited = false;
+#endif
 }
 
 // The PC opens the map again to resume a checkpoint, so its clock starts at zero. A reload after a death goes on in the
