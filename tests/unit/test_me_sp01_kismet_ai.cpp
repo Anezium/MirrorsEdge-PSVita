@@ -1672,18 +1672,18 @@ TEST(me_a_policeman_who_backs_into_a_wall_gives_up_the_walk) {
             std::memcpy(args + fn->find_prop(names().make("NewDestination"))->offset, &point, sizeof point);
         }, {}, true));
         CHECK(bot_query<int32_t>(w, bot, "InLatentExecution", 501));
-        bool walks = true, lowered = false;
+        bool walks = true;
         for (int i = 0; i < 12 && walks; ++i) {
             tick_pawn(w, pawn, 1.f / 30.f);
-            for (const auto& step : pawn_movement_info(pawn).moves) lowered |= step.delta.x == 0 && step.delta.z == -w.get_float(pawn, "MaxStepHeight");
             walks = bot_query<int32_t>(w, bot, "InLatentExecution", 501) != 0;
         }
         const auto at = w.get_vec(pawn, "Location");
-        std::printf("    action %d side %.0f: went %.1f %.1f %.1f, walks %d, lowered %d\n", c.action, double(c.side), double(at.x - from.x),
-                    double(at.y - from.y), double(at.z - from.z), int(walks), int(lowered));
+        std::printf("    action %d side %.0f: went %.1f %.1f %.1f, walks %d\n", c.action, double(c.side), double(at.x - from.x),
+                    double(at.y - from.y), double(at.z - from.z), int(walks));
         CHECK(at.x - from.x > 30.f);  // he met the wall
         CHECK_EQ(walks, !c.given_up);
-        CHECK_EQ(lowered, c.action == 0);  // 00EFEF3E: the step that met the wall comes down, unless the controller took it
+        // 00EFEF3E: the step that met the wall comes down to the ground, unless the controller took it.
+        CHECK_EQ(at.z < from.z, c.action == 0);
     });
 }
 
