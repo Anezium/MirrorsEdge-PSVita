@@ -404,6 +404,21 @@ void SetAudioDeviceToUse(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.get_str(f);
     vm.finish(f);
 }
+// 0x011b8000 reads the key that the installer of the PC left in the registry: an empty text without one.
+void GetCDKey(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    vm.finish(f);
+    if (out) put_str(out, "");
+}
+// 0x011aac30: is the download program of the publisher here? 0x012a87a0 answers no without its library.
+void IsEADMInstalled(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    vm.finish(f);
+    if (out) put_bool(out, false);
+}
+// 0x011a7010: the kind of copy that the question about a newer version names.
+void GetParamSuffix(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    vm.finish(f);
+    if (out) put_int(out, 32);
+}
 // 0x0129e780
 void IsStreamingLevels(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
@@ -657,6 +672,9 @@ void add_natives(Runtime& r) {
         {"TdGame.TdUIScene.GetCurrentAudioDevice", GetCurrentAudioDevice},
         {"TdGame.TdUIScene.SetAudioDeviceToUse", SetAudioDeviceToUse},
         {"TdGame.TdUIScene.IsStreamingLevels", IsStreamingLevels},
+        {"TdGame.TdEADMPatcherWrapper.GetCDKey", GetCDKey},
+        {"TdGame.TdEADMPatcherWrapper.GetParamSuffix", GetParamSuffix},
+        {"TdGame.TdEADMPatcherWrapper.IsEADMInstalled", IsEADMInstalled},
         {"Engine.UIInteraction.IsMenuLevel", IsMenuLevel},
         {"TdGame.TdUIScene.StartMovie", StartMovie},
         {"TdGame.TdUIScene.StopMovie", StopMovie},

@@ -27,22 +27,33 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "end of chapter": ("story", "", "60 op:SeqAct_TdLevelCompleted 120 60"),
     "stay in training": ("training", "", f"60 {END} 90 circle 60 60 start 30 circle 30"),
     "leave training": ("training", "", f"60 {END} 90 cross 60 60"),
+    "no network": ("title", "", "150 down 30 cross 90 right 60 cross 60 30 circle 60 60 cross 60 circle 60"),
+    # One program from the title to the level and back, as on the console.
+    "whole new game": ("whole", "", "150 cross 90 cross 60 cross 60 60 start 60 up 20 cross 60 cross 60 cross 60 150"),
+    "whole continue": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 cross 60 60 start 60 circle 60 "
+                       "start 60 up 20 cross 60 cross 60 cross 60 150 cross 90 cross 60 60"),
+    "whole chapter": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 down 20 cross 60 right 30 cross 60 right 30 cross 60 60"),
 }
 runs = {}
 
 
 def walk(name):
     place, save, steps = WALKS[name]
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory() as home:
+        folder = os.path.join(home, "save")
+        os.mkdir(folder)
         given = {"title": [PACKAGES, folder, f"{PACKAGES}:{FRONT}"],
                  "story": [STAGE, folder, f"{STAGE}/sp01_z0", PACKAGES, STORY],
+                 "whole": [PACKAGES, folder, STAGE, f"{PACKAGES}:{FRONT}"],
                  "training": [f"{STAGE}/sp00", folder, f"{STAGE}/sp00/collision", PACKAGES, "?Game=TdGame.TdSPTutorialGame"]}[place]
         run = subprocess.run([PROGRAM, place, *given, *steps.split()], text=True, encoding="utf-8", errors="replace",
-                             capture_output=True, env={**os.environ, "ME_SAVE": save} if save else dict(os.environ), timeout=300)
+                             capture_output=True, cwd=home, timeout=300,
+                             env={**os.environ, "HOME": home, **({"ME_SAVE": save} if save else {})})
+        beside = sorted(set(os.listdir(home)) - {"save"})  # a save outside the folder that was given
     rows = [line.split("\t") for line in run.stdout.splitlines()
             if "\t" in line and not line.startswith(("log", "startup"))]
     first = next((i for i, r in enumerate(rows) if r[0] == "start"), len(rows))
-    return run, rows[first:]
+    return run, rows[first:], beside
 
 
 def setUpModule():
@@ -54,7 +65,7 @@ def setUpModule():
 
 class Menus(unittest.TestCase):
     def rows(self, name):
-        run, rows = runs[name]
+        run, rows, _ = runs[name]
         self.assertEqual(run.returncode, 0, run.stderr[-2000:])
         return rows
 
@@ -113,6 +124,41 @@ class Menus(unittest.TestCase):
     def test_the_end_of_the_training_goes_to_the_main_menu(self):
         self.assertIn("TdMessageBox", [scene for scene, _, _ in self.scenes("leave training")])
         self.assertEqual(self.order("leave training")[0], "main menu")
+
+    def test_a_race_without_network_is_offline(self):
+        seen = [scene for scene, _, _ in self.scenes("no network")]
+        self.assertIn("tdstart>TdMainMenu>TdOnlineCheck", seen)
+        self.assertIn("tdstart>TdMainMenu>TdTTSelectStretchOffline", seen)
+        self.assertEqual(seen[-1], "tdstart>TdMainMenu")
+
+    def orders(self, name):
+        return [r[1:4] for r in self.rows(name) if r[0] == "order"]
+
+    def test_new_game_to_the_first_ticks_and_back(self):
+        self.assertEqual(self.orders("whole new game")[0], ["play", "SP00", ""])
+        self.assertEqual([o[0] for o in self.orders("whole new game")], ["play", "main menu"])
+        seen = self.scenes("whole new game")
+        self.assertIn(("TdTutorialPause", "ResumeGameButton", "paused"), seen)
+        self.assertEqual(seen[-1][::2], ("tdstart", "runs"))
+
+    def test_continue_pause_quit_and_continue_again(self):
+        there = ["play", "SP01a", "Before_Balance_Walk"]
+        orders = self.orders("whole continue")
+        self.assertEqual((orders[0], orders[1][0], orders[2]), (there, "main menu", there))
+        seen = self.scenes("whole continue")
+        paused = seen.index(("TdSPPause", "ResumeGameButton", "paused"))
+        self.assertIn(("", "-", "runs"), seen[paused:])
+        self.assertEqual(seen[-1], ("", "-", "runs"))
+        starts = [r[4] for r in self.rows("whole continue") if r[0] == "start" and len(r) > 4]
+        self.assertIn(starts[1], starts[2:])  # the same place both times (the pause is a button "start" as well)
+
+    def test_a_chapter_and_a_checkpoint_chosen_by_keys(self):
+        self.assertIn("tdstart>TdMainMenu>TdLoadLevel>TdLoadCheckpoint", [scene for scene, _, _ in self.scenes("whole chapter")])
+        self.assertEqual(self.orders("whole chapter"), [["play", "SP01a", "After_Intro"]])
+        self.assertEqual(self.scenes("whole chapter")[-1], ("", "-", "runs"))
+
+    def test_only_the_given_folder_holds_a_save(self):
+        self.assertEqual({name: run[2] for name, run in runs.items() if run[2]}, {})
 
 
 if __name__ == "__main__":
