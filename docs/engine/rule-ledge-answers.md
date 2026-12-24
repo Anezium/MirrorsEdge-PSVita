@@ -45,6 +45,10 @@ The roof of the first gap of the tutorial, played with the input of a recording 
 over to both corners with the stick pushed, 750 ticks. She is held as on the PC, at most 0.71 units away. The run before this
 change gives the same places: that roof does not show the fault, only the functions do.
 
+Test changed because the game was right: `me_parkour_sp00_falling_ledge` expected her exactly 30 units from the wall. At 30 Hz the
+normal of that wall is 0.99999994, and 0x011F3C40 (`1 - m*m` in 32 bits, 0x011F3F05) makes her 0.0086 wider. The test now uses that
+formula, with the same tolerances.
+
 ## Limits and reuse
 Not reached by these inputs: a ledge inside a `TdMovementExclusionVolume` (the search for the volume is answered "none"). It is the
 function that the search with the hands already uses.

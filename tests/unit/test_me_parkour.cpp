@@ -707,7 +707,12 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
                 CHECK(before.z < 5801.f - 92.8f - 2.f); // below the alignment tolerance
                 // The failed approach still consumes just the remaining XY
                 // distance, even when less than one unit remains at 60 Hz.
-                const float target = w.get_vec(pawn, "MoveLedgeLocation").x - 30.f;
+                // 0x011f3c40 makes her cylinder wider for a wall that is not along an axis, in 32-bit steps (0x011f3f05).
+                // At 30 Hz the normal of this wall is one step short of 1, and she stops 0.0086 before the 30 units.
+                const auto wall = w.get_vec(pawn, "MoveNormal");
+                const float m = std::max(std::fabs(wall.x), std::fabs(wall.y)), square = m * m;
+                const double wider = 30. * std::sqrt(1. - std::min(square, 1.f)) * m * .8284270167350769;
+                const float target = float(w.get_vec(pawn, "MoveLedgeLocation").x - 30. - wider);
                 CHECK_NEAR(pos.x, target, .02f);
                 CHECK_NEAR(w.get_vec(pawn, "Velocity").x, (target - before.x) / pad.dt, .05f);
                 missed = true;
