@@ -2311,7 +2311,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
                                    simulation_dt);
         set_move_pose(target, drives_location ? &loc : nullptr,
                       has_rot || (rot_mode == 1 && has_pos) ? &rot : nullptr,
-                      play->playing && !jump && simulation_dt > 0.f, simulation_dt);
+                      !jump && simulation_dt > 0.f, simulation_dt);  // the last step pushes too, it no longer plays then
         save_relative_pose(target);
         if ((has_pos || has_rot) && target == actor) {
             // An inactive relative seek (including SeqAct_Interp.Reset) is
