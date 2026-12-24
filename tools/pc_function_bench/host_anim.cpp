@@ -383,6 +383,53 @@ const pcbench::Register one_bone("one_bone", [](Bench& b) {
     };
 });
 
+// Nine poses over a chain of four bones, of which 1 and 3 have poses.
+const pcbench::Register aim_pose("aim_pose", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto mesh = std::make_shared<SkelMesh>();
+    auto list = std::make_shared<std::vector<AimBone>>();
+    auto poses = std::make_shared<std::vector<float>>(130);
+    auto& im = tree->im;
+    constexpr int parents[] = {-1, 0, 1, 2};
+    mesh->bones.resize(4);
+    for (int n = 0; n < 4; ++n) {
+        mesh->bones[size_t(n)].parent = parents[n];
+        list->push_back({uint16_t(n), int16_t(parents[n]), n & 1 ? reinterpret_cast<const uint8_t*>(poses->data() + 65 * (n / 2)) : nullptr});
+    }
+    im.aims.push_back({0, AnimTreeRuntime::Impl::AimNode::Source::Script, false, false});
+    im.aims[0].bones = list;
+    AimLayout layout;
+    for (int x = 0; x < 3; ++x)
+        for (int y = 0; y < 3; ++y) layout.pose[x][y] = 8 + 28 * (3 * x + 2 - y);
+    layout.move = 16;
+    return [&b, tree, mesh, list, poses, layout, &im] {
+        const auto at = [&](const std::string& key, int k) -> float& { return b.number(key + "+" + std::to_string(4 * k)); };
+        for (int c = 0; c < 2; ++c)
+            for (int k = 0; k < 63; ++k) (*poses)[size_t(65 * c + 2 + k)] = at("poses", 65 * c + 2 + k);
+        auto& aim = im.aims[0];
+        const auto wanted = apt::property(b.object("self"), "Aim");
+        aim.x = wanted.field("X").as<float>(PropKind::Float);
+        aim.y = wanted.field("Y").as<float>(PropKind::Float);
+        for (int k = 0; k < 2; ++k) aim.across[k] = at("profile", 2 + k), aim.up[k] = at("profile", 4 + k);
+        PoseAcc pose;
+        pose.reset(4);
+        for (int n = 0; n < 4; ++n) {
+            pose.rot[size_t(n)] = {at("child", 8 * n), at("child", 8 * n + 1), at("child", 8 * n + 2), at("child", 8 * n + 3)};
+            pose.pos[size_t(n)] = {at("child", 8 * n + 4), at("child", 8 * n + 5), at("child", 8 * n + 6)};
+            pose.weight[size_t(n)] = 1.f;
+        }
+        AimPose out;
+        std::vector<BoneXform> comp;
+        if (aim_of(&im, 0, out)) out.apply(layout, *mesh, nullptr, pose, comp);
+        for (int n = 0; n < 4; ++n) {
+            const auto& q = pose.rot[size_t(n)];
+            const auto& p = pose.pos[size_t(n)];
+            const float v[] = {q.x, q.y, q.z, q.w, p.x, p.y, p.z};
+            for (int k = 0; k < 7; ++k) at("atom", 8 * n + k) = v[k];
+        }
+    };
+});
+
 // The pose of a clip of three bones without tracks: the eyes, the camera and a hand.
 const pcbench::Register clip_pose("clip_pose", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);

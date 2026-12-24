@@ -790,3 +790,45 @@ case('rest_bones', 0x12109D0, 0x1210D37, 'src/core/animtree.cpp:5682', {'self': 
      elements={'self.Children': CHILD}, blocks={'atoms': 12, 'out': 192, 'bones': 6 * 0x48, 'rest': 20}, lists={'atoms': ('out', 6), 'skin.RefSkeleton': ('bones', 6), 'self.BoneIndices': ('rest', 5)}, shape=rest_shape,
      stubs={0xCF7DF0: Stub('the pose kept from before', 3, lambda *a: 0), 0x1212590: Stub('the pose of the clip', 4, child_atoms)}, near={k: 2e-7 for k in REST_OUT}, note='ours makes each rotation a unit again',
      title='UTdAnimNodeIgnoreTransforms::GetBoneAtoms')
+
+
+# The aim over the body: nine poses of a profile, the four around the aim mixed, over a chain of four bones of which two have poses.
+AIMED = 4
+def aim_shape(v, r):
+    for n in range(AIMED):
+        v.update({f'child+{32 * n + 4 * k}': bits(a) for k, a in enumerate([real(bits(a)) for a in any_turn(r)] + [r.uniform(-60, 60) for _ in range(3)] + [1.])})
+    for c in range(2):
+        for p in range(9):
+            angle, axis = r.choice([0., r.uniform(-1, 1), r.uniform(-.2, .2)]), [r.uniform(-1, 1) for _ in range(3)]
+            size = math.sqrt(sum(a * a for a in axis)) or 1.
+            turn = [a / size * math.sin(angle / 2) for a in axis] + [math.cos(angle / 2)]
+            turn = [-a for a in turn] if r.random() < .2 else turn
+            v.update({f'poses+{260 * c + 8 + 28 * p + 4 * k}': bits(a) for k, a in enumerate(turn + [r.uniform(-9, 9) for _ in range(3)])})
+    if r.random() < .15:  # a bone that the profile does not turn
+        for p in range(9):
+            v.update({f'poses+{8 + 28 * p + 4 * k}': bits(a) for k, a in enumerate([0., 0., 0., 1.])})
+
+
+def aim_children(m, this, args):
+    m.allow(m.spans_by_label['atom'], 128)
+    m.uc.mem_write(m.spans_by_label['atom'], struct.pack('<32I', *(m.log['values'][f'child+{4 * k}'] for k in range(32))))
+
+
+def the_profile(m, this, args):
+    at = m.spans_by_label['profile']
+    m.uc.mem_write(at + 0x18, struct.pack('<I', m.spans_by_label['poses']))
+    m.allow(at + 0x18, 4)
+    return at
+
+
+case('aim_pose', 0xCFA8B0, 0xCFC697, 'src/core/pose_plan.cpp:79', {'self': 'AnimNodeAimOffset', 'mesh': 'SkeletalMeshComponent', 'skin': 'SkeletalMesh', 'pawn': 'TdBotPawn'},
+     [F(f'child+{4 * k}', 'f', choices=[0]) for k in range(32)] + [F(f'poses+{260 * c + 8 + 4 * k}', 'f', choices=[0]) for c in range(2) for k in range(63)] +
+     [F('self.Aim', 'f', -1.3, 1.3), F('self.Aim+4', 'f', -1.3, 1.3), F('self.AngleOffset', 'f', choices=[0]), F('self.AngleOffset+4', 'f', choices=[0]), F('self.bForceAimDir', 'b', choices=[0]), F('self.ForcedAimDir', 'y', choices=[4]),
+      F('self.PassThroughAtOrAboveLOD', 'i', choices=[1000]), F('mesh.PredictedLODLevel', 'i', choices=[0]), F('zero', 'i', choices=[0]), F('kids+8', 'i', choices=[0]), F('need', 'i', choices=[0x03020100])] +
+     [F(f'profile+{8 + 4 * k}', 'f', choices=[bits(0.), bits(s), bits(.5 * s)]) for k, s in enumerate((-1., 1., -1., 1.))] + [F(f'which+{4 * k}', 'i', choices=[c & 0xFFFFFFFF]) for k, c in enumerate((-1, 0, -1, 1))] + [F(f'bones+{72 * k + 56}', 'i', choices=[p]) for k, p in enumerate((0, 0, 1, 2))],
+     [(f'atom+{32 * n + 4 * k}', 'f') for n in range(AIMED) for k in range(7)], args=['&atoms', '&wanted', '&root', '&flag'], host_args=[], refs={'self.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin'},
+     blocks={'atoms': 12, 'atom': 128, 'wanted': 12, 'need': 4, 'flag': 4, 'root': 32, 'profile': 36, 'poses': 520, 'which': 16, 'bones': 288, 'kids': 64, 'space': 512},
+     read_after=['root', 'flag', 'space'], lists={'atoms': ('atom', AIMED), 'wanted': ('need', AIMED), 'self.RequiredBones': ('need', AIMED), 'self.BoneToAimCpnt': ('which', AIMED), 'skin.RefSkeleton': ('bones', AIMED), 'self.Children': ('kids', 1)}, shape=aim_shape,
+     code=[(0xCFEBC0, 0xCFEBE3), (0xCED670, 0xCED7BD), (0xCED630, 0xCED66C), (0x695C40, 0x695D3B), (0xCF05E0, 0xCF06E7), (0x545D60, 0x545D8A), (0x545E00, 0x545E37), (0x4814E0, 0x481621), (0x4465B0, 0x4466D0), (0x116F1C0, 0x116F400)],
+     stubs={0xCF7DF0: Stub('the pose of this tick is known', 3, lambda *a: 0), 0xCEF3D0: Stub('the profile', 0, the_profile), 0xCEDCB0: Stub('the pose of the skeleton', 0, aim_children), 0xCF7E50: Stub('keep the pose', 3, lambda *a: 0), 0x40ADC0: Stub('make room', 3, lambda *a: 0), 0x44A940: Stub('inverse of a matrix', 1, inverse)},
+     globals={0x2020740: 0, 0x1FFCE6C: 99}, pointers={0x1FFCE68: 'space'}, tables={0x1F659E4: bytes(32)}, same_estimate=True, turns=[f'atom+{32 * n}' for n in range(AIMED)], near={f'atom+{32 * n + 4 * k}': 3e-4 if k < 4 else 3e-3 for n in range(AIMED) for k in range(7)}, note='a turn so small that its w rounds to about 1 is lost or found again by that rounding: sin of half the angle is right to 3.5e-4, on the PC and here', title='UAnimNodeAimOffset::GetBoneAtoms')
