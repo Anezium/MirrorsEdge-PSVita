@@ -1380,7 +1380,7 @@ void Matinee::activate(Object* op, int input) {
     Play& play = plays_[op];
     if (!play.initialized) init_play(op, &play);
     const int in = input < 0 ? 0 : input;
-    if (lk_.profile() == GameProfile::MirrorsEdge) return give_input(op, play, in);
+    if (lk_.profile() == GameProfile::MirrorsEdge) return give_input(op, play, 1u << std::min(in, 31));
     const char* what = "play";
     play.ended = false;
     // A replay after completion re-saves the pose the tracks start from. The
@@ -1567,14 +1567,21 @@ void Matinee::store(const Play& play) {
 
 // The first update of an action reads the inputs that activated it once more: a Change Dir
 // that starts an action turns it twice (0x00e52070, then 0x00e522e0).
-void Matinee::give_input(Object* op, Play& play, int input) {
+void Matinee::activate_all(Object* op, unsigned pulses) {
+    Play& play = plays_[op];
+    if (!play.initialized) init_play(op, &play);
+    give_input(op, play, pulses);
+}
+
+void Matinee::give_input(Object* op, Play& play, unsigned pulse) {
     static const char* const said[] = {"play", "reverse", "stop", "pause", "change dir"};
+    int input = 0;
+    while (input < 5 && !(pulse >> input & 1)) ++input;
     if (input > 4) {
         note("matinee-blend", "Matinee: the PC reads no input after Change Dir (0x00e522e0)");
         return;
     }
     const bool was_playing = play.playing, first = !play.active;
-    const unsigned pulse = 1u << input;
     const auto move = [&](MatineeClock::Act how, float to) { act(play, how, to, 0.f); };
     play.position = mget_float(op, MoPosition);
     play.active = play.given = true;
@@ -1815,7 +1822,7 @@ void Matinee::stop_input(Object* op) {
 void Matinee::halt(Object* op) {
     auto it = plays_.find(op);
     if (it == plays_.end() || !it->second.active) return;
-    give_input(op, it->second, 2);
+    give_input(op, it->second, MatineeClock::Stop);
     it->second.given = false;  // the caller spends the whole update on it
 }
 

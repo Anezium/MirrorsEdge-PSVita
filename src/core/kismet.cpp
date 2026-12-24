@@ -1487,18 +1487,22 @@ bool Kismet::activate_input(Object* op, int input_index) {
     // running Matinee immediately; they are not queued like other latent ops.
     if (interp_class_ && op->is_a(interp_class_)) {
         Object* seq = sequence_of(op);
-        populate_variables(op);
-        kset_bool(op, KbActive, true);
-        if (Property* ac = kprop(op, KActivateCount))
-            if (ac->pk == PropKind::Int) {
-                int32_t v = 0;
-                std::memcpy(&v, op->props + ac->offset, 4);
-                v += 1;
-                std::memcpy(op->props + ac->offset, &v, 4);
-            }
-        ++activations_;
-        ++op_class_counts_[op->cls ? op->cls->path() : "?"];
-        if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+        // 0x00e11d1c: an action that runs takes the input without a new activation.
+        const bool me = lk_.profile() == GameProfile::MirrorsEdge;
+        if (!me || !running(seq, op)) {
+            populate_variables(op);
+            kset_bool(op, KbActive, true);
+            if (Property* ac = kprop(op, KActivateCount))
+                if (ac->pk == PropKind::Int) {
+                    int32_t v = 0;
+                    std::memcpy(&v, op->props + ac->offset, 4);
+                    v += 1;
+                    std::memcpy(op->props + ac->offset, &v, 4);
+                }
+            ++activations_;
+            ++op_class_counts_[op->cls ? op->cls->path() : "?"];
+            if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+        }
         if (!matinee_) return false;
         if (!matinee_->has_data(op)) {
             stop(op, "SeqAct_Interp has no InterpData; the outputs fire at once");
@@ -1508,11 +1512,21 @@ bool Kismet::activate_input(Object* op, int input_index) {
             kset_bool(op, KbActive, false);
             return true;
         }
-        // One update of the PC reads Play and Reverse before Stop (0x00e522e0)
-        // and clears them all: a restart of this frame wins over a Reset.
-        if (uint8_t* halt = input_link(op, 2); halt && input_index <= 2) bool_put(n_.il_impulse, halt, false);
         LockedFloor floor(world_);
-        matinee_->activate(op, input_index);
+        if (me) {
+            // One update of the PC reads all the inputs (0x00e522e0) and clears them: a
+            // restart of this frame wins over the Stop that a Reset has set.
+            unsigned pulses = 1u << std::min(input_index, 31);
+            for (int i = 0; i < 5; ++i)
+                if (uint8_t* link = input_link(op, i); link && bool_at(n_.il_impulse, link)) {
+                    pulses |= 1u << i;
+                    bool_put(n_.il_impulse, link, false);
+                }
+            matinee_->activate_all(op, pulses);
+        } else {
+            if (uint8_t* halt = input_link(op, 2); halt && input_index <= 2) bool_put(n_.il_impulse, halt, false);
+            matinee_->activate(op, input_index);
+        }
         floor.carry();
         if (matinee_->wants_update(op) && seq) {
             bool listed = false;
@@ -4282,7 +4296,6 @@ void Kismet::give_impulses(Object* op, uint64_t inputs) {
             if (inputs >> i & 1) activate_input(op, i);
         return;
     }
-    if (interp_class_ && op->is_a(interp_class_)) clear();
     activate_input(op, first);
     clear();
 }
