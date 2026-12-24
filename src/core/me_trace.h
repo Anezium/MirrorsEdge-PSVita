@@ -105,6 +105,8 @@ inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 exte
     query.material = true;
     const auto filter = blocking_volume_trace_filter(pawn, flags);
     query.filter = &filter;
+    // With 0x100000 a volume asks where the pawn stands: only a walk in thought keeps him in place.
+    if (blockers || !(flags & 0x100000u)) query.rules = LineTraceQuery::kMoveRules | flags;
     // UWorld::MoveActor and a line check run the same LineCheck of each component: a trace that stands for a move
     // must not stop at the inner side of a hull either.
     bool found = collision_world()->line_trace(start, end, extent, &hit, nullptr, -2.f,

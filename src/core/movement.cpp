@@ -352,6 +352,7 @@ LineTraceQuery pawn_collision_query(World& w, Object* pawn, const CollisionActor
                     w.get_bool(pawn, "bCollideComplex");
     query.filter = filter ? &filter : nullptr;
     query.sweep_batch = sweep_batch;
+    query.rules = LineTraceQuery::kPawnRules;
     return query;
 }
 
@@ -369,11 +370,13 @@ bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
     const bool ignore_bases = td_move && (move_flags & 1);
     if (ignore_bases) {
         query.context = &pawn;
+        query.rules |= 1;
         query.accept = [](const void* source, Object* actor, Object*, CollisionSource) {
             return !actor || !actor_is_based_on(*static_cast<Object* const*>(source), actor);
         };
     } else if (use_retail_extent && w.get_byte(pawn, "Physics") == PHYS_Slide) {
         query.context = pawn;
+        query.rules |= 2;
         query.accept = [](const void* source, Object* actor, Object* component, CollisionSource) {
             return retail_move_blocker(static_cast<const Object*>(source), actor, component);
         };
