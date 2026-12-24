@@ -138,3 +138,21 @@ for name, me, other in (('line_of_sight_pilot', 'TdAI_HeliController', 'TdPlayer
         blocks={'from': 12}, readable=['from'], code=[(0xB8EC40, 0xB8EC61), (0xB99640, 0xB99643), (0xF36D80, 0xF36DD8), (0xB965E0, 0xB96655), (0xFA3C20, 0xFA3C2F), (0xFA6680, 0xFA67E0), (0xB5F7B0, 0xB5F7B3)],
         globals={0x1FFBCA4: 0}, setup=NO_RAY, arrays={'other.Components': 1}, refs={'other.Components[0]': 'cylinder', **({'other.CylinderComponent': 'cylinder'} if body else {})},
         stubs={0xC14910: sees('self'), 0xB976C0: Stub('nothing', 1, lambda *a: 0), 0xB938B0: Stub('the box of his components', 2, one_cylinder), 0xB92990: Stub('a cylinder', 0, lambda m, this, args: struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ESP) + 4, 4))[0])}, note='the walls are inputs: which one a ray hits is not compared'))
+
+
+# The kind of collision that a level or a script gives to an actor. Its components leave the scene and come back: not here.
+SHAPE = [f'part.{x}' for x in ('CollideActors', 'BlockActors', 'BlockZeroExtent', 'BlockNonZeroExtent', 'BlockRigidBody')]
+KIND = ['self.bCollideActors', 'self.bBlockActors', 'self.BlockRigidBody', *SHAPE]
+
+
+def no_block_left(v, r):
+    """The PC keeps bBlockActors of an actor without collision, ours clears it. No level turns such an actor on again."""
+    if v['type'] == 1:
+        v['self.bBlockActors'] = 0
+
+
+CASES.append(Case('collision_type', 0xBA8E70, 0xBA8E7F, 'src/core/actor_collision.cpp:set_collision_type', {'self': 'KActor', 'part': 'StaticMeshComponent'},
+    [F('type', 'y', 1, 7), F('self.bDeleteMe', 'b', choices=[0]), F('self.CollisionType', 'y', 0, 7), F('self.bWorldGeometry', 'b'), F('self.CollisionComponent', 'r:part', choices=[0, 1, 1, 1, 1, 1]), F('part.bAttached', 'b', choices=[0]), *[F(x, 'b') for x in KIND]],
+    [('self.CollisionType', 'y'), *[(x, 'b') for x in KIND]], title='AActor::SetCollisionType', args=['type'], host='collision_type', host_args=[], shape=no_block_left, arrays={'self.Components': 1}, refs={'self.Components[0]': 'part'},
+    code=[(0xBA6E60, 0xBA72C0), (0xBA6D80, 0xBA6E59)], stubs={0xBA4880: Stub('no actor above in the archetypes', 0, lambda *a: 0), 0xB5F1F0: Stub('where the actor is', 1, lambda m, this, args: args[0])}, globals={0x1F78AA0: 0, 0x1FFBEE8: 1}, scratch={0: 4},
+    note='type 0, the class defaults, is read only'))
