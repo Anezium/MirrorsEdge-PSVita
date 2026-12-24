@@ -3,7 +3,7 @@ title: The actors around a place that can be seen from it
 kind: rule
 scope: game
 status: host-proven
-commits: []
+commits: [1f5b69ca]
 files: [src/core/actor_collision.cpp, src/core/actor_collision.h, src/core/me_trace.h, src/core/natives_engine.cpp, tools/pc_function_bench/cases_sight.py]
 games: [Mirror's Edge]
 ---
