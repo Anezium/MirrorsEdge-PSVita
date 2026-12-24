@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The order of the level sequences, one command: all.sh AMR_UNIT_TESTS WORK_FOLDER [PYTHON]
-# 1. 420 random graphs in seven kinds: ours writes them, the PC program runs them, graphs.py compares.
+# 1. 660 random graphs in nine kinds: ours writes them, the PC program runs them, graphs.py compares.
 # 2. The real maps of chapters 0 and 1: each event alone, then all at once. The order of the actions is compared with
 #    ORDER_REFERENCE (one "sha256 map" line for each map; without it the file WORK/maps.sha256 is written and the step is red).
 # Needs ME_SP01_DATA, ME_CAMPAIGN_PLAIN, PC_BENCH_EXE, PC_BENCH_CLASSES, and KISMET_BENCH_PC as in graphs.py.
@@ -25,6 +25,9 @@ graphs 4 60 start & b=$!
 wait $a || red=1; wait $b || red=1
 graphs 5 60 once & a=$!
 graphs 6 120 start,once,more & b=$!
+wait $a || red=1; wait $b || red=1
+graphs 7 120 start,once,chance & a=$!
+graphs 8 120 start,once,more,chance & b=$!
 wait $a || red=1; wait $b || red=1
 
 order() {  # part 0 or 1 of the maps

@@ -1,7 +1,8 @@
 // Random level sequences for tools/kismet_bench/graphs.py: what our scheduler and our actions do with each of them, so
 // that the PC program can run the same ones. ME_KISMET_GRAPHS=OUT,SEED,COUNT[,WORD...] asks for the file. `flat` leaves
 // out the sequences inside a sequence, `start` the Stop and Pause of a Delay, `once` the links back to an earlier action.
-// `more` adds the DelaySwitch, the CompareFloat and the ForceMaterialMipsResident. ME_KISMET_MAPS names the map whose actors are the targets.
+// `chance` adds the RandomSwitch, the random float of a DelaySwitch and the events at a distance: both sides draw from the
+// same start for each sequence. `more` adds the DelaySwitch, the CompareFloat and the ForceMaterialMipsResident. ME_KISMET_MAPS names the map whose actors are the targets.
 #include <algorithm>
 #include <cstdio>
 #include <chrono>
@@ -49,7 +50,7 @@ struct Graphs {
     MeRuntime& rt;
     World& world;
     uint32_t seed;
-    bool nested, only_start, once, more;
+    bool nested, only_start, once, more, chance;
     int graph = 0;
     std::vector<Object*> pool;
     std::set<std::string> told;
@@ -122,6 +123,7 @@ struct Graphs {
         if (op.type == "Sequence") return all ? "\tbEnabled=1" : s;
         if (op.type == "SeqVar_Bool") return s = "\tbValue=" + value(op.o, "bValue");
         if (op.type == "SeqVar_Int") return s = "\tIntValue=" + value(op.o, "IntValue");
+        if (op.type == "SeqVar_RandomFloat") return s = (all ? "\tMin=" + value(op.o, "Min") + "\tMax=" + value(op.o, "Max") : "") + "\tFloatValue=" + value(op.o, "FloatValue");
         if (op.type == "SeqVar_Float") return s = "\tFloatValue=" + value(op.o, "FloatValue");
         if (all) {
             say("bLatentExecution");
@@ -130,6 +132,8 @@ struct Graphs {
             if (op.type == "SeqAct_Delay") say("Duration");
             if (op.type == "SeqAct_Gate") say("AutoCloseCount");
             if (op.type == "SeqCond_Increment") say("IncrementAmount"), say("ValueB");
+            if (op.type == "SeqAct_ActivateRemoteEvent" || op.type == "SeqEvent_RemoteEvent") s += "\tEventName=" + names().str(at(op.o, "EventName").as<Name>(PropKind::Name));
+            if (op.type == "SeqAct_RandomSwitch") say("bLooping"), say("bAutoDisableLinks");
             if (op.type == "SeqAct_Switch") say("IncrementAmount"), say("bLooping"), say("bAutoDisableLinks"), say("LinkCount");
             if (op.type == "SeqAct_ForceMaterialMipsResident") say("ForceDuration");
             if (op.type == "SeqCond_CompareFloat") say("ValueA"), say("ValueB");
@@ -141,6 +145,7 @@ struct Graphs {
         if (op.type == "SeqAct_DelaySwitch") say("CurrentIdx"), say("SwitchDelay"), say("NextLinkTime");
         if (op.type == "SeqAct_Gate") say("bOpen");
         if (op.type == "SeqAct_Switch") say("Indices");
+        if (op.type == "SeqAct_RandomSwitch") say("AutoDisabledIndices");
         if (op.type == "SeqCond_Increment") say("ValueA");
         return s;
     }
@@ -166,12 +171,16 @@ struct Graphs {
             for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqAct_FinishSequence", seq);
         }
         for (int i = 2 + int(dice(6)); i-- > 0;) add(types[dice(8)], seq);
+        if (chance) {
+            for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqAct_RandomSwitch", seq);
+            for (int i = int(dice(3)); i-- > 0;) add("Engine.SeqAct_ActivateRemoteEvent", seq);
+        }
         if (more) {
             for (int i = 1 + int(dice(3)); i-- > 0;) {
                 const uint32_t which = dice(6);
                 add(which > 1 ? "Engine.SeqAct_DelaySwitch" : which ? "Engine.SeqCond_CompareFloat" : "Engine.SeqAct_ForceMaterialMipsResident", seq);
             }
-            for (int i = 0; i < 4; ++i) add(i % 2 ? "Engine.SeqVar_Int" : "Engine.SeqVar_Float", seq);
+            for (int i = 0; i < 4; ++i) add(i % 2 ? "Engine.SeqVar_Int" : chance && i ? "Engine.SeqVar_RandomFloat" : "Engine.SeqVar_Float", seq);
         }
         for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqVar_Bool", seq);
         if (nested && depth < 2)
@@ -194,7 +203,12 @@ struct Graphs {
         if (op.type == "SeqVar_Bool") return put(at(o, "bValue"), int32_t(dice(2)));
         if (op.type == "SeqVar_Int") return put(at(o, "IntValue"), int32_t(dice(9)));
         if (op.type == "SeqVar_Float") return put(at(o, "FloatValue"), float(dice(5)) / 32.f);
+        if (op.type == "SeqVar_RandomFloat") return put(at(o, "Min"), float(dice(3)) / 32.f), put(at(o, "Max"), float(3 + dice(4)) / 32.f);
         int inputs = 1, outputs = 1 + int(dice(2));
+        if (chance && (op.type == "SeqAct_ActivateRemoteEvent" || op.type == "SeqEvent_RemoteEvent")) {
+            static const char* const tags[] = {"KGOne", "KGTwo", "KGThree"};
+            put(at(o, "EventName"), names().make(tags[dice(3)]));
+        }
         if (op.type == "Sequence") {
             inputs = i ? 1 + int(dice(2)) : 0;
             outputs = i ? 1 + int(dice(2)) : 0;
@@ -202,7 +216,7 @@ struct Graphs {
         } else if (op.type.rfind("SeqEvent", 0) == 0) {
             inputs = 0;
             flag(at(o, "bEnabled"), true);
-            put(at(o, "MaxTriggerCount"), int32_t(op.type == "SeqEvent_SequenceActivated" ? dice(4) : 0));
+            put(at(o, "MaxTriggerCount"), int32_t(op.type == "SeqEvent_SequenceActivated" ? dice(4) : chance ? 1 + dice(5) : 0));
             put(at(o, "ReTriggerDelay"), 0.f);
         } else if (op.type == "SeqAct_Toggle" || op.type == "SeqAct_Delay") {
             inputs = 3;
@@ -216,6 +230,12 @@ struct Graphs {
             outputs = 2 + int(dice(3));
         } else if (op.type == "SeqAct_DelaySwitch") {
             outputs = 1 + int(dice(4));
+        } else if (op.type == "SeqAct_RandomSwitch") {
+            inputs = 2;
+            outputs = 1 + int(dice(4));
+            flag(at(o, "bLooping"), dice(2));
+            flag(at(o, "bAutoDisableLinks"), dice(3) != 0);
+            put(at(o, "LinkCount"), int32_t(outputs));
         } else if (op.type == "SeqCond_CompareFloat") {
             outputs = 5;
             put(at(o, "ValueA"), float(dice(4)) / 8.f);
@@ -247,7 +267,7 @@ struct Graphs {
             const auto links = resize(at(o, "VariableLinks"), 2);
             for (int n = 0; n < 2; ++n) {
                 text(links.element(n).field("LinkDesc"), n ? "Active Link" : "Delay");
-                const auto vars = of(op.parent, {n ? "SeqVar_Int" : "SeqVar_Float"});
+                const auto vars = n ? of(op.parent, {"SeqVar_Int"}) : of(op.parent, {"SeqVar_Float", "SeqVar_RandomFloat"});
                 const auto list = resize(links.element(n).field("LinkedVariables"), int32_t(dice(uint32_t(vars.size()) + 1)));
                 for (int32_t k = 0; k < list.array().num; ++k) put(list.element(k), ops[size_t(vars[size_t(k)])].o);
             }
@@ -378,6 +398,7 @@ struct Graphs {
         k.set_trace(true);
         std::string why;
         if (!k.adopt_sequence(ops[0].o, &why)) throw std::runtime_error(why);
+        core_natives_seed(uint32_t(graph));
         std::vector<int> events;
         for (size_t i = 0; i < ops.size(); ++i)
             if (ops[i].type == "SeqEvent_RemoteEvent") events.push_back(int(i));
@@ -471,7 +492,7 @@ TEST(me_kismet_graphs_for_the_pc_bench) {
     std::FILE* out = std::fopen(words[0].c_str(), "w");
     CHECK(out);
     const auto has = [&](const char* word) { return std::find(words.begin() + 3, words.end(), word) != words.end(); };
-    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once"), has("more")};
+    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once"), has("more"), has("chance")};
     graphs.actors();
     for (int n = std::atoi(words[2].c_str()); n-- > 0;) graphs.one();
     std::fclose(out);
@@ -547,7 +568,7 @@ TEST(me_radial_damage_reaches_the_actors) {
     Map map("Escape_Off-R1_Spt", data, plain);
     World& w = *map.world;
     std::FILE* none = std::tmpfile();
-    Graphs graph{none, map.rt, w, 1, false, false, false, false};
+    Graphs graph{none, map.rt, w, 1, false, false, false, false, false};
     const int seq = graph.add("Engine.Sequence", -1), event = graph.add("Engine.SeqEvent_RemoteEvent", seq),
               action = graph.add("Engine.SeqAct_CauseDamageRadial", seq), target = graph.add("Engine.SeqVar_Object", seq);
     const auto o = [&](int i) { return graph.ops[size_t(i)].o; };

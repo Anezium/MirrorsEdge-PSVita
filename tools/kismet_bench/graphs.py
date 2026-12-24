@@ -27,7 +27,8 @@ if 'PC_BENCH_CLASSES' in os.environ:
 FIND_OR_NONE, WORLD, SECONDS, INFO = 0x1109010, 0x1FFBCA4, 0xB83190, 0xB822C0
 FIRE, STEP, ACTIVATED, GONE = 0x18C, 0x158, 0x15C, 0x44  # slots
 FUNCTIONS = {0xE1C7D0: 'Toggle', 0xE12820: 'the common part of an action', 0xE123D0: 'an event', 0xE12300: 'the step of a sequence',
-             0xE1EBF0: 'DelaySwitch', 0xE1ECD0: 'its clock', 0xE19750: 'CompareFloat', 0xE0BBE0: 'the time of ForceMaterialMipsResident',
+             0xE1EBF0: 'DelaySwitch', 0xE1ECD0: 'its clock', 0xE19750: 'CompareFloat', 0xE0BD80: 'RandomSwitch', 0xE36500: 'ActivateRemoteEvent',
+             0xE0BBE0: 'the time of ForceMaterialMipsResident',
              0xE11AE0: 'the run of its actions', 0xE0E530: 'the queue', 0xE37C50: 'a sequence starts', 0xE12CA0: 'Finish'}
 IN, OUT, VAR, EVENTS = 0x20, 0x2C, 0x40, 0x24  # sizes of a link
 FLOATS = {'RemainingTime', 'SwitchDelay', 'NextLinkTime', 'FloatValue'}
@@ -45,6 +46,12 @@ class Pc(Tree):
         self.answer(FIND_OR_NONE, 3, self.find, 12)
         self.ran, self.dead = self.thunk(3, self.run_script, 12), self.thunk(1, lambda a: self.this() in self.gone, 0)
         self.gone = set()
+        self.dice = 0
+        self.write(self.imports['rand'], '<I', self.thunk(0, self.rand, 0))
+
+    def rand(self, _):
+        self.dice = (self.dice * 214013 + 2531011) & 0xFFFFFFFF
+        return self.dice >> 16 & 0x7FFF
 
     def key(self, name):
         return next((p + name for p in 'UA' if p + name in self.native), None)
@@ -82,7 +89,7 @@ class Pc(Tree):
         if name[0] == 'b' and name[1].isupper() and name != 'bValue':
             word, bit = self.flag(kind, name)
             return self.read(at + word, '<I') >> bit & 1
-        if name == 'Indices':
+        if name in ('Indices', 'AutoDisabledIndices'):
             data, count = self.read(at + self.offset(kind, name), '<II')
             return '[' + ','.join(str(self.read(data + 4 * i, '<i')) for i in range(count))
         return self.read(at + self.offset(kind, name), '<I' if name in FLOATS else '<i')
@@ -92,8 +99,10 @@ class Pc(Tree):
             word, bit = self.flag(kind, name)
             old = self.read(at + word, '<I')
             self.write(at + word, '<I', old & ~(1 << bit) | int(text) << bit)
+        elif name == 'EventName':
+            self.write(at + self.offset(kind, name), '<II', self.name(text) if text != 'None' else 0, 0)
         elif text[0] == '[':
-            self.array(at, kind, name, [int(x) & 0xFFFFFFFF for x in text[1:].split(',')])
+            self.array(at, kind, name, [int(x) & 0xFFFFFFFF for x in text[1:].split(',') if x])
         else:
             self.write(at + self.offset(kind, name), '<I', int(text) & 0xFFFFFFFF)
 
@@ -142,7 +151,8 @@ class Run:
     """One file. A graph that differs goes on from another state, so only its first step that differs counts."""
     KINDS = ('Sequence', 'SeqAct_Toggle', 'SeqAct_Delay', 'SeqAct_Switch', 'SeqAct_Gate', 'SeqCond_Increment', 'SeqCond_CompareBool',
              'SeqAct_FinishSequence', 'SeqEvent_RemoteEvent', 'SeqEvent_SequenceActivated', 'SeqAct_DelaySwitch',
-             'SeqCond_CompareFloat', 'SeqAct_ForceMaterialMipsResident', 'SeqVar_Bool', 'SeqVar_Int', 'SeqVar_Float')
+             'SeqCond_CompareFloat', 'SeqAct_ForceMaterialMipsResident', 'SeqAct_RandomSwitch',
+             'SeqAct_ActivateRemoteEvent', 'SeqVar_RandomFloat', 'SeqVar_Bool', 'SeqVar_Int', 'SeqVar_Float')
 
     def __init__(self):
         pc = self.pc = Pc()
@@ -168,6 +178,7 @@ class Run:
         pc.reset()
         pc.who, pc.order = {}, []
         self.graph += 1
+        pc.dice = self.graph
         self.ops, self.links, self.lists, self.step, self.now, self.lost, self.joined = {}, [], [], 0, 0., None, False
 
     def join(self):
