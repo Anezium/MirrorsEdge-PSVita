@@ -3,7 +3,7 @@ title: The four controller types of the options and the weapon zoom, on a pad wi
 kind: rule
 scope: game
 status: host-proven
-commits: [5f35c197]
+commits: [36dd182f, 39000654]
 files: [src/core/me_parkour.cpp, src/core/me_parkour.h, src/vita/me_pad.h, src/core/me_hud.cpp, src/core/ui/data_stores.cpp]
 games: [Mirror's Edge]
 ---
