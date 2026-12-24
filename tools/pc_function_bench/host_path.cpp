@@ -37,6 +37,25 @@ inline bool given_way(World& w, Object*, Vec3 to, RouteRays*) {
     return pcbench::current->loose("clear" + std::to_string(step_of([&](Object* o) { const Vec3 at = w.get_vec(o, "Location"); return at.x == to.x && at.y == to.y && at.z == to.z; })));
 }
 }
+#include "core/natives_engine.h"
+#include "core/player.h"
+namespace amr {
+inline PlayerCameraPOV given_view(World&, Object*) {
+    auto& b = *pcbench::current;
+    PlayerCameraPOV view;
+    view.location = {b.number("eye+0"), b.number("eye+4"), b.number("eye+8")};
+    view.rotation = {int32_t(b.loose("look+0")), int32_t(b.loose("look+4")), int32_t(b.loose("look+8"))};
+    return view;
+}
+inline bool given_spot(World&, Object*, Vec3& at) {
+    auto& b = *pcbench::current;
+    if (!b.loose("fits")) return false;
+    at.z += b.number("lift");
+    return true;
+}
+}
+#define me_player_view given_view
+#define actor_test_spot given_spot
 #define movement_hit given_floor
 #define me_set_bot_anchor given_anchor
 #define me_bot_clear_way given_way
@@ -44,6 +63,8 @@ inline bool given_way(World& w, Object*, Vec3 to, RouteRays*) {
 #undef me_bot_clear_way
 #undef me_set_bot_anchor
 #undef movement_hit
+#undef actor_test_spot
+#undef me_player_view
 #include "host.h"
 
 using pcbench::Bench;
@@ -90,6 +111,9 @@ const pcbench::Register drop("drop_node", [](Bench& b) {
 });
 const pcbench::Register landed("landed_nodes", [](Bench& b) {
     return on_route(b, [](Bench&, World& w, Object* bot, Object* self) { drop_landed_nodes(w, bot, self); });
+});
+const pcbench::Register unseen("runs_unseen", [](Bench& b) {
+    return on_route(b, [](Bench& b, World& w, Object* bot, Object* self) { b.loose("ret") = runs_unseen(w, bot, self); });
 });
 const pcbench::Register orders("move_orders", [](Bench& b) {
     return on_route(b, [](Bench& b, World& w, Object* bot, Object* self) {

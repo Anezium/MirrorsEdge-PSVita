@@ -1268,6 +1268,69 @@ case('move_orders', 0x1238760, 0x1238DD5, 'src/core/me_path.cpp:walk_toward', GU
      title='ATdBotPawn::moveToward, the orders before the walk', args=['&point', '&node0'], ret='b', blocks={'point': 12}, readable=['point'], host_args=[], shape=along_route,
      globals={0x20558B4: 0x1002, 0x20558B8: 0}, classes={'self': 0}, note='he does not walk yet (Physics 0 or 2): each step of the walk has its own case. He is never on his way down or up',
      **{**ROUTE, 'refs': {**ROUTE['refs'], 'self.myAnimationController': 'animation', 'animation.AiPawn': 'self'}})
+SHE_LOOKS = 0x1003  # the names of three script functions, as the case gives them
+
+
+def script_call(m, this, args):
+    what, flag = args[0], m.uc.mem_read(args[1], 1)[0]
+    if this != m.objects['self'] or (what, flag) not in ((SHE_LOOKS + 1, 1), (SHE_LOOKS + 2, 0)):
+        raise BenchFailure(f'event {what:x} with {flag}')
+    name = 'event.' + ('SetMove', 'SetWalking')[what - SHE_LOOKS - 1]
+    m.log[name] = m.log.get(name, 0) + 1
+
+
+def her_view(m, this, args):
+    v = m.log['values']
+    if this != m.objects['she']:
+        raise BenchFailure('the view of another player')
+    for at, k in zip(args, ('eye', 'look')):
+        m.uc.mem_write(at, struct.pack('<3I', *[v[f'{k}+{4 * n}'] for n in range(3)]))
+
+
+def test_place(m, this, args):
+    """FarMoveActor as a test: finds a place near the wanted one, and does move him there."""
+    actor, to, test, unchecked, attached = args
+    v = m.log['values']
+    if (actor, test, unchecked, attached) != (m.objects['self'], 1, 0, 0):
+        raise BenchFailure('another kind of move')
+    if v['fits']:
+        x, y, z = struct.unpack('<3f', m.uc.mem_read(to, 12))
+        m.uc.mem_write(actor + 0xE8, struct.pack('<3f', x, y, f32(z + real(v['lift']))))
+    return v['fits']
+
+
+def behind_her(v, r):
+    along_route(v, r)
+    a = r.uniform(-math.pi, math.pi)
+    d = r.choice((0., r.uniform(0, 300), r.uniform(300, 3000)))
+    for k, x in enumerate((d * math.cos(a), d * math.sin(a), r.uniform(-200, 200))):
+        v[f'eye+{4 * k}'] = bits(real(v[f'node0.Location+{4 * k}']) + x)
+    if r.random() < .8:
+        v['look+4'] = int((a + r.uniform(-1.5, 1.5)) * 32768 / math.pi) & 0xFFFFFFFF
+    if r.random() < .5:
+        d = r.uniform(50, 700)
+        for n, m in (('node1', 'node0'), ('node2', 'node1')):
+            b = r.uniform(-.8, .8)
+            for k, x in enumerate((d * math.cos(b), d * math.sin(b), r.uniform(-60, 60))):
+                v[f'{n}.Location+{4 * k}'] = bits(real(v[f'{m}.Location+{4 * k}']) + x)
+
+
+case('runs_unseen', 0x1237090, 0x12375FB, 'src/core/me_path.cpp:runs_unseen', {**GUARD, 'she': 'TdPlayerController'},
+     [F('count', 'i', choices=[3, 3, 3, 3, 3, 2, 1, 0]), *[f for f in ROUTE_IN if f.key not in ('count', 'self.MovementState')], *[f for f in DROP_IN if f.key != 'node1.bIsSpecialMove' and 'UsageCount' not in f.key], *[f for f in LAND_IN if 'clear' not in f.key],
+      F('bot.TimeSincePlayerLookedAtMe', 'f', choices=[bits(x) for x in (1.01, 1.5, 4., 30., 9., 1., .4)]), few('node1.bIsSpecialMove', 1, 1, 1, 1, 0), few('old.bIsSpecialMove', 0, 0, 0, 0, 0, 1), F('self.Anchor', 'r:old', choices=[1, 1, 1, 1, 1, 0]),
+      *[F(f'{n}.UsageCount', 'i', choices=[1] * 9 + [0, 2]) for n in STEPS], *axes('eye', -3000, 3000, far=False), F('look+0', 'i', choices=[0, 3000, 0xFFFFEC78, 60000]), F('look+4', 'i', -70000, 70000), F('look+8', 'i', choices=[0]),
+      F('fits', 'i', choices=[1, 1, 1, 1, 1, 1, 0]), F('lift', 'f', choices=[0, 0, bits(12.5)]), few('node2.bNeedsVelocityToTrigger', 1, 1, 0), few('node2.bForceWalkToStartNode', 0, 0, 1), F('self.CurrentWalkingState', 'y', choices=[0, 2, 4]),
+      F('self.AnimationRunSpeed', 'f', choices=[bits(511.3), bits(600.)]), F('self.AnimationWalkSpeed', 'f', choices=[bits(97.2), bits(170.)]), *axes('self.Acceleration', -2048, 2048, far=False), *axes('self.Velocity', -600, 600, far=False),
+      few('bot.bIsWalkingToNode'), few('bot.bWaitForRotation'), few('bot.bMoveJustFinished', 0, 1), F('self.CurrentRotationSpeed', 'i', -20000, 20000), *axes('self.DirectionOfMovement', -1, 1, far=False)],
+     [('ret', 'b'), ('event.SetMove', 'i'), ('event.SetWalking', 'i'), *DROP_OUT, *[(f'self.{k}+{4 * n}', 'f') for k in ('Location', 'Acceleration', 'Velocity', 'DirectionOfMovement') for n in range(3)], *[(f'self.Rotation+{4 * n}', 'i') for n in range(3)],
+      ('self.CurrentRotationSpeed', 'i'), *[('bot.' + k, 'b') for k in ('bIsWalkingToNode', 'bWaitForRotation', 'bMoveJustFinished')]],
+     title='ATdBotPawn (our name: RunsUnseen), a runner whom she does not see stands at his next node at once', ret='b', host_args=[], shape=behind_her, blocks={'eye': 12, 'look': 12},
+     globals={0x1FFBCA4: 0, 0x20555D0: SHE_LOOKS + 1, 0x20555D4: 0, 0x1FF9250: SHE_LOOKS + 2, 0x1FF9254: 0},
+     note='which of the two speeds he gets is asked of the PC function 0x011ed320, for the second node; no node of the case is a grab and heave',
+     **{**ROUTE, 'refs': {**ROUTE['refs'], 'bot.PlayerController': 'she'},
+        'code': ROUTE['code'] + [(0xEAA4A0, 0xEAA4A7), (0x116E670, 0x116E6CE), (0x1232EE0, 0x1232F3F), (0x11ED320, 0x11ED909), (0x11E7C00, 0x11E7C9B), (0x11E7E40, 0x11E7E55), (0x11EE270, 0x11EE3D3)],
+        'stubs': {**ROUTE['stubs'], 0x5D94F0: Stub('where she looks from', 2, her_view), 0xC15290: Stub('a place for him', 5, test_place), 0x11EB960: Stub('is a grab and heave', 0, zero), 0xB8E5D0: Stub('run it', 3, script_call),
+                  0xEEF970: Stub('turn', 3, lambda m, this, args: m.uc.mem_write(this + 0xF4, struct.pack('<3I', *args)) or 1)}})
 case('under_the_place', 0x1234660, 0x12347B5, 'src/core/me_path.cpp:out_of_reach', {'self': 'TdBotPawn', 'bot': 'TdAIController', 'cylinder': 'CylinderComponent', 'goal': 'NavigationPoint'},
      [F('aimed', 'b'), *[F(f'delta+{k}', 'f', -60, 60, edges=[34]) for k in (0, 4)], F('delta+8', 'f', choices=[0]), *axes('point', -3000, 3000, far=False), F('cylinder.CollisionRadius', 'f', choices=[bits(34.), bits(20.)]),
       F('cylinder.CollisionHeight', 'f', choices=[bits(90.)]), F('self.MaxStepHeight', 'f', choices=[bits(35.)]), F('self.Physics', 'y', choices=[1])], [('ret', 'b')],
