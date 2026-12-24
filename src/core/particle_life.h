@@ -136,6 +136,8 @@ public:
 private:
     struct Instance;
     struct Record;
+    Object* loaded(Object* system) const;
+    void bind_template(Record& r, Object* system);
     Record* record(Object* component, bool create = true);
     const Record* find(const Object* component) const;
     uint32_t stream_seed(const Record& r, uint32_t slot) const;

@@ -398,6 +398,16 @@ void ParticleLife::set_program(const Object* system, Program program) {
     programs_->by_system[system] = std::make_shared<const Program>(std::move(program));
 }
 
+// The weapon classes load at startup and name effects that only the levels
+// carry. The component keeps that name; the template behind it is looked up
+// again for each use, because the level that holds it comes and goes.
+Object* ParticleLife::loaded(Object* system) const { return world_.linker().loaded_copy(system, "ParticleSystem"); }
+
+void ParticleLife::bind_template(Record& r, Object* system) {
+    r.system = loaded(system);
+    r.program = program(r.system);
+}
+
 std::shared_ptr<const Program> ParticleLife::program(Object* system) {
     if (!system) return nullptr;
     auto it = programs_->by_system.find(system);
@@ -692,6 +702,7 @@ void ParticleLife::activate(Object* component, bool just_attached) {
     if (!rp) return;
     Record& r = *rp;
     Object* c = r.component;
+    if (!r.system || r.system->synthesized) bind_template(r, get_ref(c, "Template"));
     const bool direct = (get_flag(c, "bOverrideLODMethod") ? get_byte(c, "LODMethod")
                          : (r.program ? r.program->lod_method : 0)) == 1;  // PARTICLESYSTEMLODMETHOD_DirectSet
     // Automatic LOD reads the view distance. Until that is reverse engineered
@@ -774,10 +785,9 @@ void ParticleLife::set_template(Object* component, Object* system) {
     Record& r = *rp;
     set_flag(component, "bWasCompleted", false);
     const bool was_active = get_flag(component, "bIsActive") && !get_flag(component, "bWasDeactivated");
-    const bool changed = system != r.system;
+    const bool changed = loaded(system) != r.system;
     reset_particles(r, changed);
-    r.system = system;
-    r.program = program(system);
+    bind_template(r, system);
     set_ref(component, "Template", system);
     set_real(component, "WarmupTime", r.program ? r.program->warmup : 0.f);
     event(&r, "set_template", changed ? "changed" : "same");
@@ -991,10 +1001,7 @@ Object* ParticleLife::checkout(Object* pool, Object* system) {
     // The live Template property decides, as in retail; a script can assign
     // it without SetTemplate.
     Object* live = get_ref(result, "Template");
-    if (r && live != r->system) {
-        r->system = live;
-        r->program = program(live);
-    }
+    if (r && loaded(live) != r->system) bind_template(*r, live);
     if (r && live == system && system) {
         // Same template: reset, force-kill, then reactivate as just attached.
         reset_particles(*r, false);
@@ -1072,10 +1079,7 @@ void ParticleLife::attached(Object* component, Object* owner, Object* mesh, Name
         r.visual_socket = socket;
     }
     if (!r.system) {
-        if (Object* t = get_ref(component, "Template")) {
-            r.system = t;
-            r.program = program(t);
-        }
+        if (Object* t = get_ref(component, "Template")) bind_template(r, t);
     }
     const bool auto_activate = get_flag(component, "bAutoActivate");
     if (r.system && auto_activate && (r.instances.empty() || get_flag(component, "bResetOnDetach")))
@@ -1118,7 +1122,7 @@ bool ParticleLife::read_step(Object* system) {
 bool ParticleLife::prepare(const std::vector<Object*>& objects, size_t& cursor, const std::function<bool()>& over) {
     while (cursor < objects.size()) {
         Object* o = objects[cursor];
-        Object* system = !begin_slow && owns(o) ? get_ref(o, "Template") : nullptr;
+        Object* system = !begin_slow && owns(o) ? loaded(get_ref(o, "Template")) : nullptr;
         bool look = false;
         if (system && !programs_->by_system.count(system)) {
             const bool done = read_step(system);
