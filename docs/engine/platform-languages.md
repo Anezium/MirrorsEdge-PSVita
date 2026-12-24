@@ -29,7 +29,28 @@ A language that is not on the card, a list that says nothing, a card from before
 An older build passes over the name in `settings.sav`, and drops it when it saves: the console decides again.
 
 ## Proof
-@PROOF@
+Letters in video memory, KB per page of the menus (MEASURED on the PC with the page loader of the console and its pack):
+
+| Page | FRA | INT | DEU | ESN | ITA | POL | RUS | CZE | HUN | POR |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Main menu | 256 | 192 | 192 | 256 | 256 | 320 | 192 | 192 | 384 | 352 |
+| Pause | 256 | 256 | 288 | 288 | 256 | 448 | 320 | 320 | 448 | 288 |
+| Options | 192 | 192 | 256 | 288 | 192 | 256 | 320 | 320 | 448 | 352 |
+| Game settings | 320 | 320 | 320 | 384 | 320 | 320 | 384 | 448 | 448 | 448 |
+| Gamepad | 384 | 384 | 384 | 384 | 384 | 416 | 384 | 544 | 480 | 448 |
+| Video | 320 | 320 | 320 | 384 | 320 | 320 | 320 | 384 | 448 | 448 |
+| Sound | 320 | 320 | 320 | 320 | 320 | 448 | 320 | 320 | 384 | 448 |
+
+The worst is HUN, Options: 256 KB over French. The memory that the loader holds grows by 256 KB at most. The order was 0.3 MB.
+
+- Captions (MEASURED): those made from the texts equal those of the packages in English, 68, 274 and 443 tracks of three banks. In French 4 lines differ in each bank, two cries and two impacts (`A_VO_AI_Success_11` to `14`): the package kept the English description, the text has the French one, and the text wins. The game marks all four as never shown.
+- Voices (MEASURED): one line of SP00, cooked and decoded for each of the seven languages with voices. No silence, seven different sounds, 8.2 to 9.3 seconds, 100 to 114 KB.
+- Letters: each character of every caption of the ten languages has a picture in our own letters.
+- Unit tests of the choice at the start, of the name in `settings.sav` in both ways, and of the texts. `tests/test_me_languages.py` for the converter.
+- Not done: no build for the console and no run on it. The start by the language of the console, the loading screen and the folders of the voices are read, not run.
+
+## Gain
+Ten languages in the place of two. No speed is gained or lost by design; not measured on the console. The size of all the sounds of a language on the card is not measured: one line of each was cooked.
 
 ## Limits and reuse
 The console has no Czech and no Hungarian in its settings: these two start when they are first in the list, or alone. Japanese, Korean and Chinese are open: 900 to 1500 letters each need a measure of memory. The menus of ours, which the real ones replace, stay French or English.
