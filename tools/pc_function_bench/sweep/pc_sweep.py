@@ -155,13 +155,18 @@ class Pc:
 
     # The shapes.
     def aggregate(self, convex):
-        """KAggregateGeom: its ConvexElems at +0x24, 0x64 bytes each."""
+        """KAggregateGeom: balls, boxes, capsules of 0x50 bytes each, and at +0x24 its ConvexElems, 0x64 bytes each."""
         hulls = [h for h in convex if 'VertexData' in h]
         at = self.room(0x64 * len(hulls) + 16)
         for k, h in enumerate(hulls):
             data = b''.join(self.array(h[n]) for n in ('VertexData', 'PermutedVertexData', 'FaceTriData', 'EdgeDirections', 'FaceNormalDirections', 'FacePlaneData'))
             self.uc.mem_write(at + 0x64 * k, data + self.raw(h['ElemBox']))
-        return bytes(0x24) + words(at, len(hulls), len(hulls))
+        out = b''
+        for name in ('SphereElems', 'BoxElems', 'SphylElems'):
+            found = [h['elements'] for h in convex if h.get('other') == name]
+            assert not found or found[0][1] == 0x50 * found[0][2]
+            out += self.array(found[0]) if found else bytes(12)
+        return out + words(at, len(hulls), len(hulls))
 
     def mesh(self, n):
         if n not in self.meshes:

@@ -87,11 +87,22 @@ class Scene:
         for h in convex:
             v = np.frombuffer(self.pc.raw(h['VertexData']), '<f4').reshape(-1, 3)
             out.append(v[np.frombuffer(self.pc.raw(h['FaceTriData']), '<i4').reshape(-1, 3)])
+        for h in (m or c)['convex']:
+            if h.get('other') != 'BoxElems':
+                continue
+            for e in np.frombuffer(self.pc.raw(h['elements']), '<f4').reshape(-1, 20):
+                corners = np.array([[x, y, z] for x in (-.5, .5) for y in (-.5, .5) for z in (-.5, .5)], '<f4') * e[16:19]
+                v = corners @ e[:16].reshape(4, 4)[:3, :3] + e[12:15]
+                out.append(v[np.array([(0, 1, 3), (0, 3, 2), (4, 7, 5), (4, 6, 7), (0, 5, 1), (0, 4, 5), (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 7, 3), (1, 5, 7)])].astype('<f4'))
         return np.concatenate(out) if out else None
 
     def kind(self, n):
         c = self.rows[n]
-        return 'volume' if 'mesh' not in c else 'mesh by its triangles' if self.pc.scene['meshes'][c['mesh']]['box_tag'] == 0 else 'mesh by its hulls'
+        if 'mesh' not in c:
+            return 'volume'
+        m = self.pc.scene['meshes'][c['mesh']]
+        boxes = any(h.get('other') == 'BoxElems' for h in m['convex'])
+        return 'mesh by its triangles' if m['box_tag'] == 0 else 'mesh with boxes' if boxes else 'mesh by its hulls'
 
     def near(self, start, end, extent):
         lo, hi = np.minimum(start, end) - extent - 2, np.maximum(start, end) + extent + 2

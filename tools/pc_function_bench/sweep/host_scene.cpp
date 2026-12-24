@@ -71,7 +71,9 @@ std::string convex(const uint8_t* aggregate, const Struct* type) {
         if (q->pk != PropKind::Array) continue;
         const auto& list = *reinterpret_cast<const ScriptArray*>(aggregate + q->offset);
         if (q->name != names().make("ConvexElems")) {
-            if (list.num) out += (out.size() > 1 ? "," : "") + ("{\"other\":" + quoted(names().str(q->name)) + ",\"count\":" + std::to_string(list.num) + "}");
+            // Balls, boxes and capsules: TM, their sizes and two flags, as they lie in memory.
+            if (list.num) out += (out.size() > 1 ? "," : "") + ("{\"other\":" + quoted(names().str(q->name)) + ",\"elements\":" +
+                                 blob(list.data, size_t(list.num) * size_t(prop_inner(q)->elem_size), size_t(list.num)) + "}");
             continue;
         }
         const Property* inner = prop_inner(q);
