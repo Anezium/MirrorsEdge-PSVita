@@ -35,6 +35,14 @@ Il réutilise le socle UE3 déjà éprouvé sur vraie PS Vita :
 3. **Preuve visuelle PS Vita** : extraction/cooking d'une carte (ex. *Prologue* / tutoriel sur les toits) avec lightmaps Beast et mesure RAM/FPS sur Vita3K puis vraie Vita.
 4. **Preuve gameplay `TdGame`** : mouvement de base, requêtes de géométrie parkour et premiers `TdMove_*` (saut, vault, wallrun, climb, slide) + Kismet du tutoriel.
 
+## Controls: what differs from the PC game
+
+- **Sticks:** one round dead zone of 15 % for each stick, instead of the PC's 30 % on each axis. The sticks of the Vita
+  are short, so small moves and diagonals answer better this way. This is a choice, not a fault:
+  [why and how](docs/engine/rule-vita-stick-dead-zone.md).
+
+The other known differences are in [KNOWN_DIVERGENCES](docs/KNOWN_DIVERGENCES.md).
+
 ## Données du jeu
 
 Aucune donnée propriétaire du jeu (`.upk`, `.u`, `.xxx`, `.tfc`, `.bik`, exécutables, captures) ne doit entrer dans ce dépôt ; tout reste dans un dossier local séparé hors git.
