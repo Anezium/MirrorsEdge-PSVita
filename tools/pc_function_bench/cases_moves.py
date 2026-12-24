@@ -17,7 +17,7 @@ EVENTS = {
     'UpdateGrabType': (0x20557C4, 0x11F26B0, 0x11F26F0), 'TriggerDamage': (0x20557AC, 0x11F2760, 0x11F279B),
     'SetPawnRotation': (0x2055754, 0x11F2810, 0x11F2850), 'PerformDoubleJump': (0x205570C, 0x11F2870, 0x11F289E),
     'FoundPossibleHandPlant': (0x20556DC, 0x11F28A0, 0x11F28CE), 'PrepareForForwardImpact': (0x205571C, 0x11F2910, 0x11F293E),
-    'PlayForwardImpact': (0x2055714, 0x11F2940, 0x11F296E), 'SetMove': (0x20555D0, 0, 0), 'FallingOffWall': (0x2055510, 0x11F36F0, 0x11F371E),
+    'PlayForwardImpact': (0x2055714, 0x11F2940, 0x11F296E), 'SetMove': (0x20555D0, 0, 0), 'FoundReachableHandPlant': (0x20556E4, 0x11F2100, 0x11F212E), 'FallingOffWall': (0x2055510, 0x11F36F0, 0x11F371E),
 }
 # The arguments that a case compares, and where a script function finds them.
 ARGUMENTS = {'SetMove': {'NewMove': (0, 'y'), 'bCheckCanDo': (8, 'b')}, 'AbortShimmy': {'bForceVelStop': (0, 'b')}, 'SetPawnRotation': {'RadAngle': (0, 'f')},
@@ -488,6 +488,47 @@ move('adjust_grab', 0x12063F0, 0x120676A, 'src/core/me_parkour.cpp:1501', 'TdMov
       F('self.MinGrabLedgeAdjustDistance', 'f', 0, 50), *axes('self.PreciseLocation', -100, 100)],
      [('pawn.MoveLedgeResult', 'i'), *[(f'{n}+{4 * k}', 'f') for n in ('pawn.MoveLedgeLocation', 'pawn.MoveLedgeNormal', 'pawn.MoveNormal', 'pawn.MoveLocation', 'self.PreciseLocation') for k in range(3)], *FOUND],
      'UTdMove_IntoGrab::vf_124', args=(), shape=scene, host='adjust_grab', note='no volume at the ledge', **also(also(PLANT, BODY), also(AHEAD, dict(code=[(0x11F9C30, 0x11F9FBA), (0x11F3C40, 0x11F3F35)]))))
+
+# What a move in the air starts by itself: a run on the wall, a climb, a vault, a grip. The search for the ledge and the questions of the climb and of the grip run too.
+def may_start(m, this, args):
+    label = next(k for k, v in m.objects.items() if v == this)
+    for key in (f'event.asks.{label}', 'event.OnCanDoMove'):
+        m.log[key] = m.log.get(key, 0) + 1
+    return m.log['values'][f'can.{label}']
+
+
+def ahead(values, r):
+    """The same tidy place. The grip and the climb get what a player gives them."""
+    if r.random() < .03:
+        for k in range(r.choice([1, 2, 3, 3])):
+            values[f'pawn.Velocity+{4 * k}'] = bits(r.choice([0., -5e-5]))
+    elif r.random() < .5:
+        return
+    else:
+        scene(values, r)
+    if values['oracle.odd'] == 0:
+        values['grab.GrabDesiredLedgeOffset+8'] = bits(r.uniform(40, 100))
+        values['pawn.MovementState'], values['pawn.MoveActionHint'] = 6, 3
+        values['self.MoveActiveTime'], values['self.bDelayTimeCheckAutoMoves'] = bits(1.), bits(.1)
+
+
+STARTS = {40: 'run', 6: 'climb', 81: 'board', 9: 'vault', 14: 'grab'}
+move('auto_moves', 0x1206F60, 0x12071E2, 'src/core/me_parkour.cpp:1527', 'TdPhysicsMove:TdMove_Jump',
+     [*SEARCH, *STANDING, *[F(REACH[0].key, 'f', choices=[0, 0, 0, bits(1.)])], *axes('grab.GrabDesiredLedgeOffset', -20, 100), F('grab.IntoGrabMaxDistance', 'f', 50, 600), F('pawn.MovementState', 'y', choices=[6, 6, 2]),
+      F('grab.GrabMinGrabableZNormal', 'f', 0, 1), F('grab.IntoGrabMaxAngle', 'f', 60, 180), F('grab.IntoGrabMinInitialAlignSpeed', 'f', -900, 100), *axes('pawn.MoveLedgeNormal', -1, 1), *axes('pawn.MoveLedgeLocation', -100, 100),
+      *axes('pawn.Location', -100, 100), *AIR, *axes('pawn.MoveNormal', -1, 1), F('pawn.MoveActionHint', 'y', choices=[3, 3, 3, 0]), F('climb.WallClimbingMaxDistance2D', 'f', 50, 400), F('climb.MinWallHeight', 'f', -100, 150),
+      F('climb.WallClimbingVelocityStartLimit', 'f', 0, 400), F('climb.WallClimbingVerticalStartAngle', 'f', 20, 100), F('pawn.Controller', 'r:controller', choices=[0, 1, 1, 1, 1, 1, 1, 1]), *angles('controller.Rotation'),
+      F('pawn.MyWeapon', 'r:weapon', choices=[0, 1, 1, 1]), F('weapon.WeaponType', 'y', choices=[0, 0, 0, 0, 0, 2, 1]), F('self.bCheckForWallClimb', 'b'), F('self.bCheckForVaultOver', 'b'), F('self.bCheckForGrab', 'b', choices=[0, 1, 1]), F('self.MoveActiveTime', 'f', 0, 1),
+      F('self.bDelayTimeCheckAutoMoves', 'f', 0, .5), F('run.NextMove', 'y', choices=[4, 5]), *[F(f'can.{k}', 'i', choices=[0, 0, 1]) for k in ('run', 'board', 'vault')], F('pawn.MoveLedgeResult', 'i', 0, 2),
+      F('pawn.bFoundLedge', 'b')],
+     [('pawn.MoveLedgeResult', 'i'), *[(f'{n}+{4 * k}', 'f') for n in ('pawn.MoveLedgeLocation', 'pawn.MoveLedgeNormal', 'pawn.MoveNormal') for k in range(3)], *FOUND, ('pawn.bFoundLedge', 'b'),
+      *[(f'event.asks.{k}', 'i') for k in ('run', 'board', 'vault')], ('event.OnCanDoMove', 'i'), *fired('SetMove', 'FoundReachableHandPlant')],
+     'UTdPhysicsMove::vf_124', events=['SetMove', 'FoundReachableHandPlant'], args=(), shape=ahead, host='auto_moves', arrays={'pawn.Moves': 82}, note='no volume at the ledge. Whether a move may start is answered',
+     **also(also(PLANT, BODY), also(AHEAD, dict(
+         objects={'controller': 'TdPlayerController', 'weapon': 'TdWeapon', 'run': 'TdMove_WallRun', 'climb': 'TdMove_WallClimb', 'board': 'TdMove', 'vault': 'TdMove', 'grab': 'TdMove_IntoGrab'},
+         refs={**{f'pawn.Moves[{n}]': k for n, k in STARTS.items()}, **{f'{k}.PawnOwner': 'pawn' for k in STARTS.values()}},
+         code=[(0x12B0900, 0x12B0914), (0x11F5000, 0x11F5820), (0x11F9C30, 0x11F9FBA), LOCAL_TRACE, (0x409430, 0x409456), (0x48DAB0, 0x48DB0D)],
+         stubs={0x11F1F60: Stub('OnCanDoMove', 0, may_start), 0x1206A30: Stub('is a TdMove_WallRun', 0, on_stack)}))))
 
 def turned(values, by):
     """She runs along the wall, `by` away from facing it."""

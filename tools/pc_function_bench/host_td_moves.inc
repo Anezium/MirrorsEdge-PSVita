@@ -125,6 +125,21 @@ pcbench::Maker native_in_world(const char* name) {
         if (auto* p = fn->return_prop) b.loose("ret") = p->pk == PropKind::Bool ? bool_get(p, parms.data() + p->offset) : word(parms.data() + p->offset, p->pk);
     });
 }
+// check_auto_moves: each move that is asked gives its own answer.
+const pcbench::Register auto_moves("auto_moves", [](Bench& b) {
+    auto run = in_world([](Bench& b, Object* move, Object* pawn) { check_auto_moves(b.world, pawn, move); })(b);
+    const auto usual = b.answer;
+    b.answer = [&b, usual](Object* object, const char* name, const Bench::Write& w, const Bench::Read& r) {
+        if (!std::strcmp(name, "OnCanDoMove"))
+            for (const auto& [label, known] : b.objects)
+                if (known == object) {
+                    ++b.loose("event.asks." + label);
+                    b.loose("answer.OnCanDoMove") = b.loose("can." + label);
+                }
+        usual(object, name, w, r);
+    };
+    return run;
+});
 const pcbench::Register double_jump("native_in_world:CheckDoubleJump", native_in_world("CheckDoubleJump"));
 const pcbench::Register hand_plant("native_in_world:DetectPossibleHandPlant", native_in_world("DetectPossibleHandPlant"));
 // FindWallSide and FindWallForward: a side goes in, the place of the wall comes out.
