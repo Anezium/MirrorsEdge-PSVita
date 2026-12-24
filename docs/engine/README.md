@@ -165,7 +165,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 183)
+## Behaviour of the original engine (`rule`, 184)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -345,6 +345,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The steps of a run along a wall](rule-steps-of-a-wall-run.md) | game | host-proven | In a long frame Faith ran along a wall for one step more than on the PC. |
 | [The time a policeman gets for a move comes from its length and his speed](rule-policeman-move-time.md) | game | host-proven | A policeman with no wanted speed, or one that flies or swims, got a wrong time before his move was given up. |
 | [The turn of a policeman's legs keeps the signs of the PC](rule-policeman-legs-zeros.md) | game | host-proven | The matrix that turns the legs under the body had zeros with another sign than on the PC. |
+| [The Vita sticks use one round dead zone of 15 % instead of the PC's 30 % per axis](rule-vita-stick-dead-zone.md) | game | host-proven | The PC game ignores the first 30 % of each stick axis, one axis at a time (`DeadZone=0.3` of its gamepad bindings). |
 | [The walk of one tick, piece by piece](rule-walk-of-a-tick.md) | game | host-proven | The walk splits a tick into pieces of 0.05 s and looks for the floor after each. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 | [What a link costs a policeman who looks for a way](rule-link-cost-guards.md) | game | host-proven | A policeman could choose another way than on the PC when floors, cover or colleagues count. |

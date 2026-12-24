@@ -22,6 +22,10 @@ diagonal, and nothing jumps at the edge of the dead zone. It serves both sticks,
 
 The owner of the project decided on 24 December 2026 to keep this rule for the release.
 
+## Why it is safe
+Only the raw stick changes. All rules of movement and aim after it are those of the PC, and a full push gives the full speed
+as on the PC.
+
 ## Proof
 `test_me_controls_30fps.cpp` checks the dead zone, the diagonal and the full push.
 
