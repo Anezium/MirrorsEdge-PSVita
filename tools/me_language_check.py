@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -34,57 +35,55 @@ def make_card(card, languages, game, packages, fonts, voices, captions):
 
 def main(arguments):
     program, game, packages, title, fonts, voices, pictures, work = (Path(a) for a in arguments)
-    card, bad = work / "card", 0
+    card, results = work / "card", []
 
     def start(name, console, language, speaker, captions=None):
-        nonlocal bad
-        save = work / "save"
+        save = work / "saves" / f"{name} {console}"
         shutil.rmtree(save, ignore_errors=True)
-        save.mkdir()
+        save.mkdir(parents=True)
         try:
-            done = subprocess.run([program, "start", card, save, f"{packages}:{title}", str(console), "150", "memory"],
+            done = subprocess.run([program, "start", card, save, f"{packages}:{title}", str(console), "150", "cross", "90", "memory"],
                                   capture_output=True, timeout=110, stdin=subprocess.DEVNULL,
                                   env=dict(os.environ, ME_PICTURES=str(pictures)))
         except subprocess.TimeoutExpired:
-            bad += 1
-            return print(name, "BAD: hangs")
-        out = done.stdout.decode("utf-8", "replace")
-        rows = {line.split("\t")[0]: line.split("\t")[1:] for line in out.splitlines()}
-        said = rows.get("voices", ["", "", "", "", ""])
-        menu = "TdMainMenu" in "".join(rows.get("150", []))
+            return f"{name}\tconsole {console}\tBAD: hangs"
+        rows = {line.split("\t")[0]: line.split("\t")[1:] for line in done.stdout.decode("utf-8", "replace").splitlines()}
+        said = rows.get("voices", [""] * 5)
+        menu = "TdMainMenu" in "".join(rows.get("90", []))
         letters = rows.get("memory", [""])[-2:] == ["without picture 0", "of another package 0"]
         good = (done.returncode == 0 and rows.get("language", [""])[0] == language and said[0] == speaker and
-                (said[1] == "ready") == (speaker != "none") and (said[3] == (captions or language) or speaker == "none") and menu and letters)
-        bad += not good
-        print(f"{name}\tconsole {console}\t{rows.get('language', ['?'])[0]}\tvoices {said[0]}\tcaptions {said[3]}\t{said[4]}\t"
-              + ("good" if good else f"BAD: exit {done.returncode} menu {menu} letters {letters} "
-                 + done.stderr.decode("utf-8", "replace")[-300:]), flush=True)
+                (said[1] == "ready") == (speaker != "none") and (said[3] == (captions or language) or speaker == "none") and
+                menu and letters)
+        return "\t".join([name, f"console {console}", rows.get("language", ["?"])[0], "voices " + said[0], "captions " + said[3],
+                          said[4], "good" if good else f"BAD: exit {done.returncode} menu {menu} letters {letters} "
+                          + done.stderr.decode("utf-8", "replace")[-300:]])
+
+    def cases(*rows):  # on the card as it is now
+        with ThreadPoolExecutor(3) as pool:
+            for line in pool.map(lambda row: start(*row), rows):
+                results.append(line)
+                print(line, flush=True)
 
     def make(languages):
         make_card(card, languages, game, packages, fonts, voices, program.parent / "me_cook_captions")
 
     make(ALL)
-    for console in [-1, *range(20), 99]:
-        language = CONSOLE.get(console, "INT")
-        start("all ten", console, language, language if language in VOICES else "INT")
-    shutil.rmtree(card / "audio/POL")
-    shutil.rmtree(card / "audio/FRA")
-    # The captions go with the folder: English ones then.
-    for console, language in ((16, "POL"), (2, "FRA")):
-        start("no voices of its own", console, language, "INT", captions="INT")
-    shutil.rmtree(card / "menus/RUS")
-    start("no letters", 8, "INT", "INT")
-    shutil.rmtree(card / "game/TdGame/Localization/DEU")
-    start("no texts", 4, "INT", "INT")
+    cases(*(("all ten", console, CONSOLE.get(console, "INT"),
+             CONSOLE.get(console, "INT") if CONSOLE.get(console, "INT") in VOICES else "INT") for console in [-1, *range(20), 99]))
+    # Each fault is on another language, so one card has them all. The captions go with the folder: English ones then.
+    for gone in ("audio/POL", "audio/FRA", "menus/RUS", "game/TdGame/Localization/DEU"):
+        shutil.rmtree(card / gone)
+    cases(("no voices of its own", 16, "POL", "INT", "INT"), ("no voices of its own", 2, "FRA", "INT", "INT"),
+          ("no letters", 8, "INT", "INT"), ("no texts", 4, "INT", "INT"))
     (card / "languages.txt").write_text("")
-    start("empty list", 5, "INT", "INT")
+    cases(("empty list", 5, "INT", "INT"))
     for first in ("CZE", "HUN"):
         make([first, "FRA"])
-        start("first of the list", 1, first, "INT")
-        start("other of the list", 2, "FRA", "FRA")
+        cases((first + " first in the list", 1, first, "INT"), (first + " first in the list", 2, "FRA", "FRA"))
     shutil.rmtree(card / "audio")
-    start("no voices at all", 2, "FRA", "none")
-    print("all good" if not bad else f"{bad} bad")
+    cases(("no voices at all", 2, "FRA", "none"))
+    bad = sum(not line.endswith("good") for line in results)
+    print("all good" if not bad else f"{bad} bad", len(results))
     return bool(bad)
 
 

@@ -51,7 +51,9 @@ No page takes a letter of another package, and pictures of the Polish, Russian, 
 - Voices (MEASURED): one line of SP00, cooked and decoded for each of the seven languages with voices. No silence, seven different sounds, 8.2 to 9.3 seconds, 100 to 114 KB.
 - Letters: each character of every caption of the ten languages has a picture in our own letters.
 - Unit tests of the choice at the start, of the name in `settings.sav` in both ways, and of the texts. `tests/test_me_languages.py` for the converter.
-- Not done: no build for the console and no run on it. The start by the language of the console, the loading screen and the folders of the voices are read, not run.
+- The start (MEASURED on the PC, `tools/me_language_check.py`, 32 of 32): the same function as the console (`me_language_start`), up to the main menu, with its fonts, its voices and its captions. Values -1 to 19 and 99 of the system setting; a language without its voices speaks English and shows English captions; one without its texts or its letters is not taken; an empty list is English; Czech and Hungarian start when they are first in the list.
+- The program for the console compiles and links with all of it. eboot.bin 5,297,851 bytes, beside 4,627,278 of release 90bd84ac: the difference is all the work since, not the languages alone.
+- Not done: nothing was run on the console. A card without any voices closes the program with the reason in its log (READ).
 
 ## Gain
 Ten languages in the place of two. No speed is gained or lost by design; not measured on the console. The size of all the sounds of a language on the card is not measured: one line of each was cooked.

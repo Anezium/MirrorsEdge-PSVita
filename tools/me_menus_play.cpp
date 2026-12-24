@@ -206,8 +206,10 @@ void voices(MeTitle& title, const std::string& root, MeHudLanguage language) {
     const bool ready = !dir.empty() && audio.initialize(options, &error);
     AudioCaptions captions;
     if (!captions.load(options.captions)) captions.load(dir + "/audio.vst");
-    std::cout << '\t' << (ready ? "ready" : "not ready") << '\t' << audio.stats().assets << '\t' << captions.language() << '\t'
-              << (captions.size() && captions.at(0).count() ? captions.at(0).text(0) : "") << '\n';
+    std::cout << '\t' << (ready ? "ready" : "not ready") << '\t' << audio.stats().assets << '\t' << captions.language() << '\t';
+    if (captions.size())
+        for (uint32_t i = 0; i < captions.at(0).count(); ++i) std::cout << captions.at(0).text(i) << ' ';
+    std::cout << '\n';
 }
 
 // Steps: a button, a number of frames to wait, memory, picture:<file.ppm>, list:<word of a class name>, event:<game, pawn,
