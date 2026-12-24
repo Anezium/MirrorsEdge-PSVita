@@ -4,14 +4,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <map>
 #include <string>
+#include <vector>
 
 #include "core/actor_collision.h"
+#include "core/anim.h"
 #include "core/animtree.h"
+#include "core/me_matinee.h"
 #include "core/me_runtime.h"
 #include "core/me_swing.h"
 #include "core/me_world.h"
 #include "core/movement.h"
+#include "core/particle_source.h"
 #include "core/props.h"
 #include "test.h"
 
@@ -581,6 +586,72 @@ TEST(me_parkour_sp00_wall_turn_and_jump_to_grab) {
         play_tutorial([&](TutorialTrial& test, int, World&) { test.wall_turn(front); });
 }
 
+// The place of a hand below the root as the clips of the package put it, for the angle of her body (01213950). Before the bar
+// and under it the arms play the front clip; behind it the back clip takes a share that grows with the angle.
+struct SwingClips {
+    World& w;
+    AnimTreeRuntime& tree;
+    struct Clip { const AnimSequence* sequence = nullptr; std::vector<std::string> tracks; };
+    std::map<Object*, Clip> loaded;
+    const Clip& clip(Object* sequence) {
+        auto& c = loaded[sequence];
+        if (c.sequence) return c;
+        std::string why;
+        c.sequence = animtree_cached_sequence(w.linker(), sequence, why);
+        if (!c.sequence) throw std::runtime_error("swing clip: " + why);
+        const auto bones = apt::property(sequence->outer, "TrackBoneNames");
+        for (int i = 0; i < bones.array().num; ++i) c.tracks.push_back(names().str(bones.element(i).as<Name>(PropKind::Name)));
+        return c;
+    }
+    std::vector<Object*> nodes() {
+        for (auto* node : tree.nodes()) {
+            if (node->cls->name != names().make("TdAnimNodeSwing") || tree.node_weight(node) < .999f) continue;
+            std::vector<Object*> out;
+            for (int i = 0; i < 3; ++i)
+                out.push_back(apt::property(node, "Children").element(i).field("Anim").as<Object*>(PropKind::Object));
+            return out;
+        }
+        return {};
+    }
+    Vec3 place(const char* name, float angle) {
+        const auto children = nodes();
+        if (children.size() != 3) throw std::runtime_error("the bar has no pose of its own");
+        Object* const front = children[0];
+        Object* const back = children[2];
+        if (w.get_name(front, "AnimSeqName") != names().make("swingposefronttop") ||
+            w.get_name(back, "AnimSeqName") != names().make("swingposebacktop"))
+            throw std::runtime_error("the bar plays other clips");
+        const float behind = std::clamp(-angle * 2.f / 3.14159265f, 0.f, 1.f);
+        const std::pair<Object*, float> mix[] = {{front, 1.f - behind}, {back, behind}};
+        const auto& bones = tree.mesh()->bones;
+        Vec3 at{};
+        const auto find = [&](const std::string& n) {
+            return size_t(std::find_if(bones.begin(), bones.end(), [&](const auto& b) { return b.name == n; }) - bones.begin());
+        };
+        for (size_t b = find(name); b; b = size_t(bones[b].parent)) {
+            Vec3 pos{};
+            Quat rot{0, 0, 0, 0};
+            for (const auto& [node, share] : mix) {
+                if (share <= 0.f) continue;
+                const auto& c = clip(w.get_object(node, "AnimSeq"));
+                const size_t t = size_t(std::find(c.tracks.begin(), c.tracks.end(), bones[b].name) - c.tracks.begin());
+                Vec3 p = bones[b].ref.pos;
+                Quat q = bones[b].ref.rot;
+                if (t < c.tracks.size())
+                    sample_track(c.sequence->tracks[t], w.get_float(node, "CurrentTime"), c.sequence->length,
+                                 w.get_bool(node, "bLooping"), &p, &q, c.sequence->basis(1));
+                const float s = rot.x * q.x + rot.y * q.y + rot.z * q.z + rot.w * q.w < 0.f ? -share : share;
+                rot = {rot.x + s * q.x, rot.y + s * q.y, rot.z + s * q.z, rot.w + s * q.w};
+                pos = {pos.x + share * p.x, pos.y + share * p.y, pos.z + share * p.z};
+            }
+            const float n = std::sqrt(rot.x * rot.x + rot.y * rot.y + rot.z * rot.z + rot.w * rot.w);
+            at = quat_rotate({rot.x / n, rot.y / n, rot.z / n, rot.w / n}, at);
+            at = {at.x + pos.x, at.y + pos.y, at.z + pos.z};
+        }
+        return at;
+    }
+};
+
 TEST(me_swing_sp00_first_person_bar_pivot) {
     play_tutorial([](TutorialTrial& test, int hz, World& w) {
         test.start();
@@ -598,6 +669,7 @@ TEST(me_swing_sp00_first_person_bar_pivot) {
             if (!tree->bone_transform(names().make(name), space, &v, nullptr)) throw std::runtime_error(name);
             return v;
         };
+        SwingClips clips{w, *tree};
         bool forward = false, backward = false;
         for (int i = 0; i < 2 * hz; ++i) {
             test.hold(1, 0, 0);
@@ -632,10 +704,17 @@ TEST(me_swing_sp00_first_person_bar_pivot) {
             const auto radius = [&](Vec3 v) { return std::hypot(v.y - grip.y, v.z - grip.z); };
             const auto left = joint("LeftHand"), right = joint("RightHand"), eye = joint("EyeJoint");
             CHECK(left.x > grip.x + 20.f && right.x < grip.x - 20.f);
-            // Behind the bar the clip of the swing back closes the hands a little.
-            const float play = a < 0.f ? 2.f : 1.f;
-            CHECK_NEAR(radius(left), 15.f, play);
-            CHECK_NEAR(radius(right), 15.f, play);
+            Vec3 from{};
+            Quat turn{};
+            CHECK(tree->bone_transform(names().make("root"), 1, &from, &turn));
+            for (const char* hand : {"LeftHand", "RightHand"}) {
+                const auto at = quat_rotate(turn, clips.place(hand, a)), ours = joint(hand, 1);
+                const float off = std::hypot(std::hypot(ours.x - from.x - at.x, ours.y - from.y - at.y), ours.z - from.z - at.z);
+                if (i % 8 == 0)
+                    std::printf("    angle %.2f %s radius %.2f, %.3f from the clip\n", double(a), hand,
+                                double(radius(joint(hand))), double(off));
+                CHECK(off < .1f);
+            }
             CHECK_NEAR(eye.x, grip.x, .1f);
             CHECK_NEAR(radius(eye), 48.f, 1.f);
             PlayerCameraPOV view;
