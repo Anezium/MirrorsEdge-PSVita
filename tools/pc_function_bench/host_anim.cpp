@@ -580,6 +580,8 @@ const pcbench::Register control("tick_control", [](Bench& b) {
     bind_control_fields(&im, c, springs);
     if (springs || class_is(c, "TdSkelControlRandom")) {
         im.turn_controls.push_back({c, 0, springs, true, gives});
+    } else if (class_is(c, "TdSkelControlAim1p")) {
+        im.arm_controls.push_back({c, 1, false});
     } else {
         const bool recoil = class_is(c, "TdSkelControlRecoil"), wall = class_is(c, "TdSkelControlAgainstWall");
         Limb limb{c, recoil ? Limb::Kind::Recoil : wall ? Limb::Kind::Wall : Limb::Kind::Script, {}, false, false,
@@ -594,12 +596,22 @@ const pcbench::Register control("tick_control", [](Bench& b) {
         auto& im = tree->im;
         im.node_relevant = {uint8_t(read_bool(im.nodes[0], im.node_props[0].tick->relevant))};
         core_natives_seed(b.loose("seed"));
+        for (auto& arm : im.arm_controls) arm.right = get_byte(c, "AimingType") == 2;
         for (auto& limb : im.limb_controls) {
             if (limb.kind != Limb::Kind::Wall) continue;
             limb.left = get_bool(c, "bLeftHand");
             limb.low = get_vec(c, "MinLocation"), limb.high = get_vec(c, "MaxLocation"), limb.offset = get_vec(c, "HandOffset");
         }
         me_tick_controls(&im, b.number("dt"));
+    };
+});
+
+// Where the arms of Faith point and how far they reach, as the control holds it on the PC.
+const pcbench::Register arms("arm_aim", [](Bench& b) {
+    return [&b] {
+        const auto aim = arm_aim(b.world, b.object("pawn"), b.world.get_rot(b.object("pc"), "Rotation"));
+        b.world.set_rot(b.object("self"), "BoneRotation", aim.turn);
+        b.world.set_vec(b.object("self"), "BoneTranslation", aim.reach);
     };
 });
 

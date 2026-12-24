@@ -5507,21 +5507,33 @@ void head_look(AnimTreeRuntime::Impl* im, HeadLook& out) {
 }
 
 // GOG 012220C0, asked when the pose is made. The neck reaches forward when she looks down, and the arms go with it.
+struct ArmAim {
+    Rot3 turn;
+    Vec3 reach{};  // in the world
+};
+
+ArmAim arm_aim(World& w, Object* pawn, const Rot3& look) {
+    ArmAim out{{int16_t(look.yaw - w.get_rot(pawn, "Rotation").yaw), 0, -look.pitch}};
+    if (Object* neck = w.get_object(pawn, "SwanNeck1p")) {  // 011B3A00
+        const auto reach = w.get_vec(neck, "Translation");
+        float ahead[3];
+        rot_to_vector(0, w.get_rot(pawn, "PlayerCameraRotation").yaw, ahead);
+        out.reach = {ahead[0] * reach.x, ahead[1] * reach.x, -reach.y};
+    }
+    return out;
+}
+
 void arm_aims(AnimTreeRuntime::Impl* im, std::vector<BoneAim>& out) {
     out.clear();
     if (im->arm_controls.empty()) return;
     auto& w = *im->world;
     Object* view = w.get_object(im->owner, "Controller");
     if (!view) return;
-    const auto look = w.get_rot(view, "Rotation"), body = w.get_rot(im->owner, "Rotation");
-    const auto turn = quat_from_rot({int16_t(look.yaw - body.yaw) & ~3, 0, -look.pitch & ~3});
-    Vec3 shift{};
-    if (Object* neck = w.get_object(im->owner, "SwanNeck1p")) {  // 011B3A00
-        const auto reach = w.get_vec(neck, "Translation");
-        const auto back = [](const Rot3& r) { const auto q = quat_from_rot(r); return Quat{-q.x, -q.y, -q.z, q.w}; };
-        const auto world = quat_rotate(quat_from_rot({0, w.get_rot(im->owner, "PlayerCameraRotation").yaw, 0}), {reach.x, 0, -reach.y});
-        shift = quat_rotate(im->comp_to_mesh, quat_rotate(back(im->component_turn.read(im->component, Rot3{})), quat_rotate(back(body), world)));
-    }
+    const auto aim = arm_aim(w, im->owner, w.get_rot(view, "Rotation"));
+    const auto turn = quat_from_rot({aim.turn.pitch & ~3, 0, aim.turn.roll & ~3});
+    const auto back = [](const Rot3& r) { const auto q = quat_from_rot(r); return Quat{-q.x, -q.y, -q.z, q.w}; };
+    const auto shift = quat_rotate(im->comp_to_mesh, quat_rotate(back(im->component_turn.read(im->component, Rot3{})),
+                                                                 quat_rotate(back(w.get_rot(im->owner, "Rotation")), aim.reach)));
     for (const auto& control : im->arm_controls) {
         const float strength = read_float(control.object, im->control_fields.strength);
         if (strength > 1.e-5f) out.push_back({control.bone, turn, shift, strength});
