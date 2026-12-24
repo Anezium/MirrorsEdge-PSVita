@@ -86,6 +86,15 @@ struct Place {
     uint32_t mask() const { return kind == 'b' ? prop->bool_mask : ~0u; }
 };
 
+// A curve is a structure around its points: the case names the curve alone.
+const Property* points_of(const Property* p, uint8_t*& at) {
+    if (!p || p->pk != PropKind::Struct || !prop_struct_type(p)) return p;
+    const auto* points = prop_struct_type(p)->find_prop(names().make("Points"));
+    if (!points || points->pk != PropKind::Array) return p;
+    at += points->offset;
+    return points;
+}
+
 Place place(Bench& b, const std::string& key, const std::string& kind) {
     const auto plus = key.find('+'), bracket = key.find('['), dot = key.find('.');
     const std::string path = key.substr(0, std::min(plus, bracket)), label = path.substr(0, dot);
@@ -100,6 +109,7 @@ Place place(Bench& b, const std::string& key, const std::string& kind) {
     p.prop = b.world.prop_of(object, name.c_str());
     if (!p.prop) throw std::runtime_error("our class has no field " + key);
     p.at = object->props + p.prop->offset;
+    if (bracket != std::string::npos) p.prop = points_of(p.prop, p.at);
     auto pk = p.prop->pk;
     if (bracket != std::string::npos) {
         const int n = std::stoi(key.substr(bracket + 1));
@@ -287,9 +297,11 @@ int main() try {
         } else if (word == "arr") {
             const auto dot = a.find('.');
             auto* object = b.object(a.substr(0, dot));
-            auto* p = world.prop_of(object, a.substr(dot + 1).c_str());
+            const Property* p = world.prop_of(object, a.substr(dot + 1).c_str());
+            uint8_t* at = p ? object->props + p->offset : nullptr;
+            p = points_of(p, at);
             if (!p || p->pk != PropKind::Array) throw std::runtime_error("no array " + a);
-            auto& array = *reinterpret_cast<ScriptArray*>(object->props + p->offset);
+            auto& array = *reinterpret_cast<ScriptArray*>(at);
             array_resize(array, 0, prop_element_stride(prop_inner(p)));
             array_resize(array, std::stoi(c), prop_element_stride(prop_inner(p)));
         } else if (word == "ref") place(b, a, "r:" + c).put(1);

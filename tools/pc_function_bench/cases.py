@@ -340,3 +340,6 @@ case('viewpoint', 0x12333A0, 0x123345F, 'src/core/me_sp01.cpp:600', {'self': 'Td
      [(f'ret+{4 * k}', 'f') for k in range(3)], title='ATdBotPawn::GetViewpointLocation', args=['&ret', 'crouched'], blocks={'ret': 12}, host_args=['crouched'],
      host='native:GetViewpointLocation', code=[(0x1232F80, 0x1232FB4), (0x120CF90, 0x120CF9D), (0x120D170, 0x120D1CA)], note='out of cover, no custom animation',
      **CROUCHING)
+
+import cases_td  # noqa: E402  the Td* natives of the pawns, controllers, volumes and nodes
+CASES += cases_td.CASES
