@@ -582,9 +582,10 @@ bool me_place_taken(World& w, Object* controller, Vec3 place) {
 
 namespace {
 
-// ATdBotPawn::vf_3AC (01232D60). One move of the test: to the end, or to the contact.
+// ATdBotPawn::vf_3AC (01232D60). One move of the test: to the end, or to the contact. The contact is the one a component of
+// the PC reports, a little before the surface: from the exact one, the next move would begin inside the hull under his feet.
 bool probe_step(World& w, Object* pawn, Vec3& pos, Vec3 to, Vec3 size, SweepHit& hit, uint64_t batch, me_trace::WalkBlockers* blockers) {
-    const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, false, false, SweepContact::Any, batch,
+    const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, true, true, SweepContact::Any, batch,
                                                 blockers, batch && !probe_batch_slow);
     pos = blocked ? hit.location : to;
     return blocked;
