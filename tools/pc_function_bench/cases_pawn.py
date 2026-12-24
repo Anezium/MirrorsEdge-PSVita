@@ -225,3 +225,25 @@ case('bot_start', 0x120B3B0, 0x120B684, 'src/core/me_path.cpp:1138', {'self': 'T
      refs={'self.PawnOwner': 'pawn', 'self.BotOwner': 'pawn', 'pawn.myController': 'bot', 'world.Game': 'game'}, globals={0x1FFBCA4: 0}, code=[(0x11FA870, 0x11FA8D0), (0x116E670, 0x116E6CE)], shape=toward,
      stubs={**BASE, 0xB822C0: Stub('GetWorldInfo', 0, lambda m, this, args: m.objects['world']), 0x11F37F0: Stub('GetMoveToDestination', 1, destination),
             0xEEDEE0: Stub('IsPaused', 0, lambda m, this, args: 0), 0x12BA830: Stub('UpdateLegToWorldMatrix', 1, tracked)}, note='the tick of TdPhysicsMove is answered, the game is not paused')
+
+# The second cylinder of a pawn. The source is a number, only the two casts look at it:
+# 1 nobody, 2 another actor, 3 a TdPawn, 4 a guard, 5 the player.
+SOURCES = {'other': 'KActor', 'plain': 'TdPawn', 'guard': 'TdBotPawn', 'faith': 'TdPlayerPawn'}
+
+
+def cast(name, least):
+    def answer(m, this, args):
+        who = stack(m)
+        return who if who >= least and who > 2 else 0
+    return Stub(name, 0, answer)
+
+
+for name, cls, end, where in (('should_trace', 'TdPlayerPawn', 0x12C383C, 0x12C3800), ('should_trace_guard', 'TdBotPawn', 0x12C3E53, 0x12C3E00)):
+    case(name, where, end, 'src/core/actor_collision.cpp:4452', {'self': cls, 'wide': 'CylinderComponent', **SOURCES},
+         [F('source', 'i', choices=[1, 2, 3, 4, 5]), F('flags', 'i', choices=[0, 1, 0x10, 0x11, 0x20DE, 0x20DF, 0x2086, 0x80]), F('self.bStationary', 'b'),
+          F('self.ActorCylinderComponent', 'r:wide', choices=[0, 1, 1, 1]), F('wide.CollisionRadius', 'f', choices=[bits(45.)]), F('wide.CollisionHeight', 'f', choices=[bits(90.)]),
+          F('wide.CollideActors', 'b', choices=[1]), F('wide.BlockNonZeroExtent', 'b', choices=[1])],
+         [('ret', 'b')], args=['&wide', 'source', 'flags'], ret='b', host='should_trace', code=[(0xF2E070, 0xF2E095)],
+         title=('ATdPawn' if cls == 'TdPlayerPawn' else 'ATdBotPawn') + '::ShouldTrace, APawn::ShouldTrace',
+         stubs={0x11C3390: cast('is a TdPawn', 3), 0x1211470: cast('is a TdPlayerPawn', 5)},
+         note='ours asks for the second cylinder where the trace needs it; the flags of the component are on')
