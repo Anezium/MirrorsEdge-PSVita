@@ -353,6 +353,7 @@ void Runtime::tick(float dt) {
         if (game) event_call(*this, scene, "OnPostTick", {dt, top});
         if (apt::is_a(scene, "TdUIScene_MainMenu")) event_call(*this, scene, "Tick", {dt});  // 0x0129f070
     }
+    tick_animations(*this, dt);
 }
 
 Object* Runtime::focused(const Object* container, int32_t player) const {

@@ -553,7 +553,14 @@ bool level_event(Runtime& r, Name event) {  // 0x0129ed00
 
 void action_class(Runtime& r, const char* path, const ActionOps& ops) { r.impl().action_tables[path] = ops; }
 
+bool caption_over(Runtime& r, Object* op, float) {  // UIAction_TdMainMenuStickCaptionAnimation 0x012820b0
+    const bool over = r.world.get_bool(op, "bIsDone");
+    if (over) raise(op, "OutputLinks", 0);
+    return over;
+}
+
 void add_actions(Runtime& r) {
+    action_class(r, "TdGame.UIAction_TdMainMenuStickCaptionAnimation", {nullptr, caption_over});
     action_class(r, "Engine.SequenceAction", {call_handler});
     action_class(r, "Engine.UIAction", {action_activated});
     action_class(r, "Engine.SeqCond_CompareInt", {compare_int});
@@ -564,7 +571,7 @@ void add_actions(Runtime& r) {
                              "Engine.UIAction_PublishValue", "TdGame.UIAction_TdCreateGame",
                              "TdGame.UIAction_TdGetCheckpointData", "TdGame.UIAction_TdGetMapData",
                              "TdGame.UIAction_TdGetOptionButtonCellValue", "TdGame.UIAction_TdGetOptionButtonIndex",
-                             "TdGame.UIAction_TdMainMenuStickCaptionAnimation"})
+                             })
         action_class(r, path, {unwritten});
 }
 

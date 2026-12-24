@@ -166,6 +166,11 @@ void action_class(Runtime& r, const char* path, const ActionOps& ops);
 Object* owner_of_sequence(Runtime& r, Object* op);  // UIAction.GetOwner
 void add_actions(Runtime& r);
 
+// ---- animations, base_animation.cpp ----
+void tick_animation(Runtime& r, Object* o, float dt);
+void tick_animations(Runtime& r, float dt);  // of the widgets that asked for it
+void add_animation(Runtime& r);
+
 // ---- navigation, base_navigation.cpp ----
 void rebuild_navigation(Runtime& r, Object* o);
 bool navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player);

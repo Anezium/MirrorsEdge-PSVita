@@ -14,6 +14,7 @@ void add_base(Runtime& r) {
     add_actions(r);
     add_scenes(r);
     add_natives(r);
+    add_animation(r);
     add_bindings(r);
 }
 

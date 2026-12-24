@@ -553,12 +553,111 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
     return 0;
 }
 
+// Random animations on a picture and a label, with the values before and after one step of time, for
+// tools/ui_tree_bench/anim.py. Reals are written as the numbers of their bits.
+int animate(Linker& linker, uint32_t seed, int count) {
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    ui::Runtime runtime(world, vm);
+    std::string error;
+    if (!runtime.bind_layout(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    ui::add_base(runtime);
+    runtime.impl().probe = [&](Object*, const std::string& what, bool*) {
+        std::printf("call\t%s\n", what.c_str());
+        return true;
+    };
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    const auto real = [&] { return float(dice(4001)) / 1000.f - 1.f; };
+    const auto put = [](const apt::Value& to, auto value) {
+        if (to.data) std::memcpy(const_cast<uint8_t*>(to.data), &value, sizeof value);
+    };
+    const auto bits = [](float v) {
+        uint32_t n;
+        std::memcpy(&n, &v, sizeof n);
+        return n;
+    };
+    const auto made = [&](const char* path) { return vm.new_object(linker.find_class(path), nullptr, names().make(path)); };
+    const auto grow = [](const apt::Value& list, int32_t n) {
+        array_resize(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(list.data)), n,
+                     prop_element_stride(prop_inner(list.property)));
+    };
+    const auto flag = [&](const apt::Value& to, bool on) { bool_set(to.property, const_cast<uint8_t*>(to.data), on); };
+    const char* const parts[] = {"R", "G", "B", "A"};
+    for (int n = 0; n < count; ++n) {
+        const bool image = dice(3) != 0;
+        auto* o = made(image ? "Engine.UIImage" : "Engine.UILabel");
+        auto* component = made(image ? "Engine.UIComp_DrawImage" : "Engine.UIComp_DrawString");
+        world.set_object(o, image ? "ImageComponent" : "StringRenderComponent", component);
+        const auto custom = apt::property(component, image ? "StyleCustomization" : "TextStyleCustomization");
+        const auto told = [&](const char* when) {
+            const auto* v = reinterpret_cast<const uint32_t*>(custom.data);  // the colour, then at 7 what counts
+            std::printf("%s\t%u\t%u\t%u\t%u\t%u\t%u\n", when, bits(world.get_float(o, "Opacity")), v[0], v[1], v[2], v[3],
+                        v[7] & 1);
+        };
+        world.set_float(o, "Opacity", real());
+        std::printf("widget\t%s\n", image ? "image" : "label");
+        const auto stack = apt::property(o, "AnimStack");
+        grow(stack, 1 + int32_t(dice(3)));
+        for (int32_t i = 0; i < stack.array().num; ++i) {
+            auto* sequence = made("Engine.UIAnimationSeq");
+            const auto entry = stack.element(i);
+            const float length = float(1 + dice(8)) / 4.f, rate = dice(4) ? 1.f : float(1 + dice(30)) / 10.f;
+            const float at = float(dice(1000)) / 1000.f * length;
+            const bool playing = dice(5) != 0, loops = dice(2) != 0;
+            world.set_float(sequence, "SeqDuration", length);
+            put(entry.field("SeqRef"), sequence);
+            put(entry.field("PlaybackRate"), rate);
+            put(entry.field("AnimTime"), at);
+            flag(entry.field("bIsPlaying"), playing);
+            flag(entry.field("bIsLooping"), loops);
+            std::printf("entry\t%u\t%u\t%u\t%d\t%d\n", bits(length), bits(rate), bits(at), playing, loops);
+            const auto tracks = apt::property(sequence, "Tracks");
+            grow(tracks, 1 + int32_t(dice(2)));
+            for (int32_t k = 0; k < tracks.array().num; ++k) {
+                const auto track = tracks.element(k);
+                put(track.field("TrackType"), uint8_t(5 + dice(2)));
+                std::printf("track\t%d\n", int(track.field("TrackType").as<uint8_t>(PropKind::Byte)));
+                const auto keys = track.field("KeyFrames");
+                grow(keys, 1 + int32_t(dice(7)));
+                const int32_t last = keys.array().num - 1;
+                for (int32_t j = 0; j <= last; ++j) {
+                    const auto key = keys.element(j);
+                    // The last mark is the end, or a little before it.
+                    put(key.field("TimeMark"), last ? float(j) / float(last) * (j == last && dice(3) == 0 ? .9f : 1.f) : float(dice(2)));
+                    put(key.field("Data").field("DestAsFloat"), real());
+                    for (const char* part : parts) put(key.field("Data").field("DestAsColor").field(part), real());
+                    std::printf("key\t%u\t%u", bits(key.field("TimeMark").as<float>(PropKind::Float)),
+                                bits(key.field("Data").field("DestAsFloat").as<float>(PropKind::Float)));
+                    for (const char* part : parts)
+                        std::printf("\t%u", bits(key.field("Data").field("DestAsColor").field(part).as<float>(PropKind::Float)));
+                    std::printf("\n");
+                }
+            }
+        }
+        told("before");
+        for (int step = 0; step < 3; ++step) {
+            const float dt = float(dice(600)) / 1000.f;
+            std::printf("step\t%u\n", bits(dt));
+            ui::tick_animation(runtime, o, dt);
+            told("after");
+            for (int32_t i = 0; i < stack.array().num; ++i)
+                std::printf("at\t%u\t%d\n", bits(stack.element(i).field("AnimTime").as<float>(PropKind::Float)),
+                            stack.element(i).field("LoopCount").as<int32_t>(PropKind::Int));
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
     if (command != "reach" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5)) {
+        !(command == "drive" && argc > 5) && !(command == "anim" && argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
                              "       %s <dir> drive <Package.Scene> <seed> <orders>\n", argv[0], argv[0], argv[0]);
@@ -600,6 +699,7 @@ int main(int argc, char** argv) {
     }
     if (command == "drive")
         return drive(linker, argv[3], uint32_t(std::strtoul(argv[4], nullptr, 10)), std::atoi(argv[5]));
+    if (command == "anim") return animate(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "open")
         return open(linker, config, std::strtof(argv[3], nullptr), std::strtof(argv[4], nullptr),
                     std::vector<std::string>(argv + 5, argv + argc));

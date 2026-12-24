@@ -1,4 +1,8 @@
 // The native functions of the scripts that belong to scenes, states, focus, events and positions.
+#include <algorithm>
+
+#include "core/config.h"
+#include "core/me_world.h"
 #include "core/ui/base.h"
 
 namespace amr::ui {
@@ -342,6 +346,42 @@ UI_NATIVE(IsPlayingMovie) {  // 0x0129e1a0
     vm.finish(f);
     if (out) put_bool(out, running->world.get_bool(self, "bCurrentlyPlayingMovie"));
 }
+const ConfigKey* engine_setting(const char* section, const char* key) {
+    const auto* config = running->world.game_config();
+    const auto* file = config ? config->file_for_config("Engine") : nullptr;
+    const auto* list = file ? file->section(section) : nullptr;
+    return list ? list->find(key) : nullptr;
+}
+UI_NATIVE(GetCurrentAudioDevice) {  // 0x0129ee90
+    vm.finish(f);
+    const auto* device = engine_setting("ALAudio.ALAudioDevice", "DeviceName");
+    if (out) put_str(out, device ? device->value : "");
+}
+UI_NATIVE(SetAudioDeviceToUse) {  // 0x0129e660 keeps a name for the next start. This machine has one device.
+    vm.get_str(f);
+    vm.finish(f);
+}
+UI_NATIVE(IsStreamingLevels) {  // 0x0129e780
+    vm.finish(f);
+    if (out) put_bool(out, me_loading_level(running->world));
+}
+// 0x00c31e10: the map of the menus is the one that the settings of the game start without a server.
+UI_NATIVE(IsMenuLevel) {
+    std::string map = vm.get_str(f);
+    const bool given = vm.last_parm_given();
+    vm.finish(f);
+    const auto* info = running->world.world_info();
+    if ((!given || map.empty()) && info) {
+        const Object* top = info;
+        while (top->outer) top = top->outer;
+        map = names().str(top->name);
+    }
+    const size_t folder = map.find_last_of("/\\");
+    if (folder != std::string::npos) map.erase(0, folder + 1);
+    map.erase(std::min(map.find_last_of('.'), map.size()));
+    const auto* menu = engine_setting("URL", "LocalMap");
+    if (out) put_bool(out, menu && names().make(map) == names().make(menu->value));
+}
 UI_NATIVE(StopMovie) {  // 0x0129efe0
     vm.finish(f);
     auto& w = running->world;
@@ -413,6 +453,7 @@ void add_natives(Runtime& r) {
         {"Engine.UIScene.GetWorldInfo", WorldOfInterface},
         {"TdGame.TdUIObject.GetWorldInfo", WorldOfInterface},
         {"Engine.SequenceObject.GetWorldInfo", WorldOfInterface},
+        {"Engine.Engine.GetCurrentWorldInfo", WorldOfInterface},
         {"Engine.UISceneClient.OpenScene", OpenScene},
         {"Engine.UISceneClient.InitializeScene", InitializeScene},
         {"Engine.UISceneClient.CloseScene", CloseScene},
@@ -434,6 +475,10 @@ void add_natives(Runtime& r) {
         {"Engine.MaterialInstanceConstant.SetParent", SetParent},
         {"Engine.WorldInfo.IsConsoleBuild", IsConsoleBuild},
         {"TdGame.TdUIScene.IsPlayingMovie", IsPlayingMovie},
+        {"TdGame.TdUIScene.GetCurrentAudioDevice", GetCurrentAudioDevice},
+        {"TdGame.TdUIScene.SetAudioDeviceToUse", SetAudioDeviceToUse},
+        {"TdGame.TdUIScene.IsStreamingLevels", IsStreamingLevels},
+        {"Engine.UIInteraction.IsMenuLevel", IsMenuLevel},
         {"TdGame.TdUIScene.StopMovie", StopMovie}};
     for (const auto& native : natives) r.vm.register_native(native.path, native.run);
 }
