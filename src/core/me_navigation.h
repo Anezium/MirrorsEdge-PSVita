@@ -47,7 +47,12 @@ struct CrowdLinks {
     Class* node_class = nullptr;
     Vec3 at{};
     float reach = 0.f;
-    std::vector<NavOctree::Entry> links;  // in the order of the octree
+    struct Link {
+        NavOctree::Box box;
+        Object *node, *path, *from, *to;
+        int32_t from_at, to_at;  // where their locations are in their properties
+    };
+    std::vector<Link> links;  // in the order of the octree
 };
 Object* me_crowd_path(World& w, Vec3 at, float distance, Class* node_class, CrowdLinks* near = nullptr);
 bool me_crowd_path_ends(World& w, Object* path, Vec3& start, Vec3& end);

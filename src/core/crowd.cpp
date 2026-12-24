@@ -106,6 +106,10 @@ struct Member {
 struct Seat {
     Object* agent = nullptr;
     Member* member = nullptr;
+    // Where he keeps his place and his mesh, looked for once.
+    const uint8_t* props = nullptr;
+    const Vec3* at = nullptr;
+    Object* const* mesh = nullptr;
 };
 
 struct Rows {
@@ -297,14 +301,19 @@ void crowd_near(World& w, Object* agent, Vec3 at, float radius, std::vector<Obje
             auto* other = static_cast<Object**>(list.data)[i];
             if (!other || other == agent) continue;
             auto& seat = seats[size_t(i)];
-            if (seat.agent != other) seat = {other, &all.members[other]};
-            const Member& m = *seat.member;
-            if (m.mesh && (m.seen == all.now || m.seen == all.before) && other->props) {
+            if (seat.agent != other || seat.props != other->props) {
                 const auto& row = all.agent(other);
-                const Vec3 there = value<Vec3>(row.at, other);
+                seat = {other, &all.members[other], other->props};
+                if (other->props && row.at.prop && row.mesh.prop) {
+                    seat.at = reinterpret_cast<const Vec3*>(other->props + row.at.prop->offset);
+                    seat.mesh = reinterpret_cast<Object* const*>(other->props + row.mesh.prop->offset);
+                }
+            }
+            const Member& m = *seat.member;
+            if (m.mesh && (m.seen == all.now || m.seen == all.before) && seat.at) {
                 const float reach = m.reach + radius;
-                if ((std::fabs(there.x - at.x) > reach || std::fabs(there.y - at.y) > reach || std::fabs(there.z - at.z) > reach) &&
-                    value<Object*>(row.mesh, other) == m.component) continue;
+                if ((std::fabs(seat.at->x - at.x) > reach || std::fabs(seat.at->y - at.y) > reach || std::fabs(seat.at->z - at.z) > reach) &&
+                    *seat.mesh == m.component) continue;
             }
             if (w.is_live(other) && crowd_touches(w, other, *seat.member, at, most)) found.push_back(other);
         }

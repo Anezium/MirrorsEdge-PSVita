@@ -821,12 +821,18 @@ struct PlaceField {
     Class* type;
     path::Field at{type, "Location"};
 };
+struct FirstPointField {
+    explicit FirstPointField(Object* o) : type(o ? o->cls : nullptr) {}
+    Class* type;
+    path::Field first{type, "NavigationPointList"};
+};
 // The people of a crowd ask for a path each tick: the fields stay until the classes change.
 struct CrowdPathRows {
     uint64_t generation = 0;
     path::Rows<CrowdPathFields> starts{false};
     path::Rows<path::SpecFields> ends{false};
     path::Rows<PlaceField> places{false};
+    path::Rows<FirstPointField> lists{false};
 };
 CrowdPathRows& crowd_rows() {
     static CrowdPathRows rows;
@@ -851,18 +857,25 @@ Object* me_crowd_path(World& w, Vec3 at, float distance, Class* node_class, Crow
     auto* state = w.vm().me_state;
     if (!state || !node_class) return nullptr;
     auto& tree = state->navigation;
-    enter_octree(w, tree);
+    auto& rows = crowd_rows();
+    auto* info = w.world_info();
+    // A level that arrives puts its points before the others: when the first one is known, all are.
+    if (auto* first = info ? rows.lists(info).first.link(w, info) : nullptr; first && !tree.holds(first)) enter_octree(w, tree);
     Object* best = nullptr;
     float least = 3.4e38f;
     const float reach = distance * 2.f;
-    const auto ask = [&](const NavOctree::Entry& e) {
-        Vec3 start, end;
-        if (!e.path || !e.node->is_a(node_class) || !w.is_live(e.node) || !me_crowd_path_ends(w, e.path, start, end)) return;
+    const auto measure = [&](Object* path, Vec3 start, Vec3 end) {
         const Vec3 p = crowd_point(at, start, end);
         const float x = p.x - at.x, y = p.y - at.y, z = p.z - at.z, away = (x * x + z * z) + y * y;
-        if (least > away) least = away, best = e.path;
+        if (least > away) least = away, best = path;
     };
-    if (!near) return tree.within(at, reach, ask), best;
+    if (!near) {
+        tree.within(at, reach, [&](const NavOctree::Entry& e) {
+            Vec3 start, end;
+            if (e.path && e.node->is_a(node_class) && w.is_live(e.node) && me_crowd_path_ends(w, e.path, start, end)) measure(e.path, start, end);
+        });
+        return best;
+    }
     // Every tick he asks again, and in a tick he makes two or three units. The links a little farther stay the only ones
     // that can answer until he has walked that far.
     constexpr float walk = 100.f, margin = 1.f;
@@ -875,12 +888,22 @@ Object* me_crowd_path(World& w, Vec3 at, float distance, Class* node_class, Crow
         near->reach = reach;
         near->links.clear();
         const Vec3 size{reach + walk, reach + walk, reach + walk};
-        tree.visit({minus(at, size), along(at, size, 1.f)}, [&](const NavOctree::Entry& e) { if (e.path) near->links.push_back(e); });
+        tree.visit({minus(at, size), along(at, size, 1.f)}, [&](const NavOctree::Entry& e) {
+            // The octree holds only links inside one level: their ends stay the same as long as it does.
+            if (!e.path || !e.node->is_a(node_class)) return;
+            auto* from = rows.starts(e.path).start.link(w, e.path);
+            auto* to = rows.ends(e.path).target(e.path);
+            if (!from || !to) return;
+            const auto &a = rows.places(from).at, &b = rows.places(to).at;
+            if (a.prop && b.prop) near->links.push_back({e.box, e.node, e.path, from, to, a.prop->offset, b.prop->offset});
+        });
     }
     const Vec3 size{reach, reach, reach};
     const NavOctree::Box around{minus(at, size), along(at, size, 1.f)};
     for (const auto& e : near->links)
-        if (NavOctree::touch(e.box, around) && NavOctree::inside(e.box, at, reach)) ask(e);
+        if (NavOctree::touch(e.box, around) && NavOctree::inside(e.box, at, reach) && w.is_live(e.node) &&
+            (e.from == e.node || w.is_live(e.from)) && w.is_live(e.to))
+            measure(e.path, *reinterpret_cast<const Vec3*>(e.from->props + e.from_at), *reinterpret_cast<const Vec3*>(e.to->props + e.to_at));
     return best;
 }
 
