@@ -652,12 +652,151 @@ int animate(Linker& linker, uint32_t seed, int count) {
     return 0;
 }
 
+// Random sequences, and the state of every operation after each event and each step of time, for
+// tools/ui_tree_bench/sequences.py.
+int sequences(Linker& linker, uint32_t seed, int count) {
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    ui::Runtime runtime(world, vm);
+    std::string error;
+    if (!runtime.bind_layout(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    ui::add_base(runtime);
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    const auto made = [&](const char* path, Object* outer = nullptr) {
+        return vm.new_object(linker.find_class(path), outer, names().make(path));
+    };
+    const auto grow = [&](Object* o, const char* list, int32_t n) {
+        const auto at = apt::property(o, list);
+        array_resize(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(at.data)), n, prop_element_stride(prop_inner(at.property)));
+    };
+    const auto put = [](const apt::Value& to, auto value) {
+        if (to.data) std::memcpy(const_cast<uint8_t*>(to.data), &value, sizeof value);
+    };
+    const auto flag = [](const apt::Value& to, bool on) {
+        if (to.data) bool_set(to.property, const_cast<uint8_t*>(to.data), on);
+    };
+    const auto integer = [](Object* o, const char* name) { return apt::property(o, name).as<int32_t>(PropKind::Int); };
+    const auto bits = [](float v) {
+        uint32_t n;
+        std::memcpy(&n, &v, sizeof n);
+        return n;
+    };
+    const auto delay = [&] { return dice(3) ? 0.f : float(1 + dice(6)) / 8.f; };
+    const char* const types[] = {"Engine.UIEvent", "Engine.UIAction_SetFocus", "Engine.UIAction_ActivateState",
+                                 "Engine.SeqCond_CompareInt", "TdGame.UIAction_TdMainMenuStickCaptionAnimation"};
+    std::map<const Object*, int> number;
+    const auto who = [&](const Object* o) { return o && number.count(o) ? number[o] : -1; };
+    runtime.impl().probe = [&](Object* o, const std::string& what, bool*) {
+        if (who(o) >= 0) std::printf("call\t%d\t%s\n", who(o), what.c_str());  // the handlers of the owner have no function
+        return true;
+    };
+    for (int n = 0; n < count; ++n) {
+        number.clear();
+        runtime.impl().delayed.clear();
+        auto* owner = made("Engine.UIObject");
+        auto* sequence = made("Engine.UISequence", owner);
+        std::printf("sequence\n");
+        std::vector<Object*> ops;
+        const int size = 3 + int(dice(7));
+        for (int i = 0; i < size; ++i) {
+            const int type = i == 0 ? 0 : int(dice(5));
+            auto* op = made(types[type], sequence);
+            number[op] = i;
+            ops.push_back(op);
+            world.set_object(op, "ParentSequence", sequence);
+            for (const char* name : {"bLatentExecution", "bAutoActivateOutputLinks", "bCallHandler", "bAutoTargetOwner", "bIsDone"})
+                if (const auto at = apt::property(op, name); at.data) flag(at, dice(3) != 0);
+            // Without the handler the state action asks the widget for a state, and here it has none to give.
+            if (type == 2) world.set_bool(op, "bCallHandler", true);
+            if (type == 1) world.set_bool(op, "bAutoTargetOwner", false);
+            grow(op, "InputLinks", 1 + int32_t(dice(2)));
+            grow(op, "OutputLinks", type == 3 ? 5 : 2 + int32_t(dice(2)));
+            grow(op, "VariableLinks", 0);
+            if (type == 0) put(apt::property(op, "MaxTriggerCount"), int32_t(dice(4)));
+            if (type == 3) {
+                put(apt::property(op, "ValueA"), int32_t(dice(3)));
+                put(apt::property(op, "ValueB"), int32_t(dice(3)));
+            }
+            const auto on = [&](const char* name) { return int(apt::property(op, name).flag()); };
+            std::printf("op\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", names().str(op->cls->name).c_str(),
+                        on("bLatentExecution"), on("bAutoActivateOutputLinks"), on("bCallHandler"), on("bAutoTargetOwner"),
+                        on("bIsDone"), integer(op, "MaxTriggerCount"), integer(op, "ValueA"), integer(op, "ValueB"),
+                        integer(op, "PlayerIndex"), integer(op, "GamepadID"));
+        }
+        for (auto* op : ops) {
+            for (const char* list : {"InputLinks", "OutputLinks"}) {
+                const auto links = apt::property(op, list);
+                for (int32_t i = 0; i < links.array().num; ++i) {
+                    const auto link = links.element(i);
+                    flag(link.field("bDisabled"), dice(6) == 0);
+                    put(link.field("ActivateDelay"), delay());
+                    std::printf("link\t%d\t%s\t%d\t%u", who(op), list, int(link.field("bDisabled").flag()),
+                                bits(link.field("ActivateDelay").as<float>(PropKind::Float)));
+                    if (const auto to = link.field("Links"); to.data) {
+                        array_resize(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(to.data)), int32_t(dice(3)),
+                                     prop_element_stride(prop_inner(to.property)));
+                        for (int32_t k = 0; k < to.array().num; ++k) {
+                            auto* next = ops[dice(uint32_t(size))];
+                            const int32_t input = int32_t(dice(uint32_t(apt::property(next, "InputLinks").array().num)));
+                            put(to.element(k).field("LinkedOp"), next);
+                            put(to.element(k).field("InputLinkIdx"), input);
+                            std::printf("\t%d\t%d", who(next), input);
+                        }
+                    }
+                    std::printf("\n");
+                }
+            }
+        }
+        for (int step = 0; step < 8; ++step) {
+            if (dice(4) == 0)
+                for (auto* op : ops)
+                    if (const auto done = apt::property(op, "bIsDone"); done.data) {
+                        flag(done, dice(2) != 0);
+                        std::printf("done\t%d\t%d\n", who(op), int(done.flag()));
+                    }
+            if (step % 2 == 0) {
+                Object* event = ops[0];
+                for (auto* op : ops)
+                    if (apt::is_a(op, "UIEvent") && dice(2)) event = op;
+                const bool now = dice(2) != 0;
+                std::printf("fire\t%d\t%d\n", who(event), now);
+                const bool ran = ui::activate_event(runtime, event, 0, owner, owner, now);
+                std::printf("ran\t%d\n", ran);
+            } else {
+                const float dt = float(1 + dice(8)) / 16.f;
+                std::printf("tick\t%u\n", bits(dt));
+                ui::tick_sequence(runtime, sequence, dt);
+            }
+            for (auto* op : ops) {
+                std::printf("is\t%d\t%d\t%d\t%d\t%d\t", who(op), int(world.get_bool(op, "bActive")), integer(op, "ActivateCount"),
+                            integer(op, "PlayerIndex"), integer(op, "GamepadID"));
+                for (const char* list : {"InputLinks", "OutputLinks"})
+                    for (int32_t i = 0; i < apt::property(op, list).array().num; ++i)
+                        std::printf("%d", int(apt::property(op, list).element(i).field("bHasImpulse").flag()));
+                std::printf("\n");
+            }
+            std::printf("waits");
+            const auto active = apt::property(sequence, "ActiveSequenceOps").array();
+            for (int32_t i = 0; i < active.num; ++i) std::printf("\t%d", who(static_cast<Object**>(active.data)[i]));
+            std::printf("\ndelayed");
+            for (const auto& d : runtime.impl().delayed)
+                std::printf("\t%d %d %d %u", who(d.from), who(d.op), d.input, bits(d.left));
+            std::printf("\n");
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
     if (command != "reach" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5) && !(command == "anim" && argc > 4)) {
+        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences") && argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
                              "       %s <dir> drive <Package.Scene> <seed> <orders>\n", argv[0], argv[0], argv[0]);
@@ -699,6 +838,8 @@ int main(int argc, char** argv) {
     }
     if (command == "drive")
         return drive(linker, argv[3], uint32_t(std::strtoul(argv[4], nullptr, 10)), std::atoi(argv[5]));
+    if (command == "sequences")
+        return sequences(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "anim") return animate(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "open")
         return open(linker, config, std::strtof(argv[3], nullptr), std::strtof(argv[4], nullptr),

@@ -40,7 +40,7 @@ void prepare(Runtime& r, Object* o) {  // UIScreenObject 120, 0x00c834e0
     const int32_t players = std::max(1, supported_players(r, o));
     for (int32_t player = 0; player < players; ++player) {
         enter_first_state(r, o, player);
-        fire(r, o, player, r.impl().types.initialized, o);
+        fire(r, o, player, r.impl().types.initialized, o, true);
     }
 }
 
@@ -333,9 +333,13 @@ void update_scene(Runtime& r, Object* scene) {
     }
 }
 
+Object* sequence_of(Object* o) {
+    auto* provider = apt::property(o, "EventProvider").object();
+    return provider ? apt::property(provider, "EventContainer").object() : nullptr;
+}
+// The sequences of the widgets are nested in the one of the scene, 0x00c99ab0.
 void tick_widgets(Runtime& r, Object* o, float dt) {
-    if (auto* provider = apt::property(o, "EventProvider").object())
-        if (auto* container = apt::property(provider, "EventContainer").object()) tick_sequence(r, container, dt);
+    if (auto* sequence = sequence_of(o)) tick_sequence(r, sequence, dt);
     for (int32_t i = 0; i < children_of(r, o).num; ++i)
         if (auto* child = child_of(r, o, i)) tick_widgets(r, child, dt);
 }
@@ -345,7 +349,8 @@ void Runtime::tick(float dt) {
     const std::vector<Object*> scenes(static_cast<Object**>(list.data), static_cast<Object**>(list.data) + list.num);
     pass_time(*this, dt);
     update_input(*this);
-    for (auto* scene : scenes) tick_widgets(*this, scene, dt);
+    for (auto* scene : scenes)  // 0x00c55a40
+        if (sequence_of(scene)) tick_widgets(*this, scene, dt);
     for (auto* scene : scenes) {
         const bool game = apt::is_a(scene, "TdUIScene");  // 0x0129eae0: the scenes of the game, with a call before and after
         const bool top = list.num && scene == scenes.back();

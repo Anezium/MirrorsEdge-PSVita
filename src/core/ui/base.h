@@ -154,10 +154,11 @@ void enter_first_state(Runtime& r, Object* o, int32_t player);
 void add_states(Runtime& r);
 
 // ---- events and sequences, base_sequence.cpp ----
-// UIScreenObject.ActivateEventByClass 0x00c634b0. The operations behind the event run before it returns.
-void fire(Runtime& r, Object* o, int32_t player, const Class* event, Object* activator = nullptr);
+// UIScreenObject.ActivateEventByClass 0x00c634b0. The operations behind the event run at the next step of time, or
+// before it returns when it is wanted now.
+void fire(Runtime& r, Object* o, int32_t player, const Class* event, Object* activator = nullptr, bool now = false);
 bool queue_operation(Runtime& r, Object* op);  // from outside the run of its sequence
-bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Object* activator);
+bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Object* activator, bool now);
 // The events of a widget and of its present states, or of one state only.
 std::vector<Object*> events_of(Runtime& r, Object* o, const Class* type, Object* state = nullptr);
 void tick_sequence(Runtime& r, Object* sequence, float dt);

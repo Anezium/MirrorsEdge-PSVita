@@ -155,12 +155,12 @@ UI_NATIVE(ActivateEventByClass) {  // 0x00c6c750
     const int32_t player = vm.get_int(f);
     auto* type = static_cast<Class*>(vm.get_object(f));
     auto* activator = vm.get_object(f);
-    vm.get_bool(f);  // at once: nothing else is done here
+    const bool now = vm.get_bool(f);
     ScriptArray outputs{}, events{};
     vm.get_ref(f, reinterpret_cast<uint8_t*>(&outputs));
     vm.get_ref(f, reinterpret_cast<uint8_t*>(&events));
     vm.finish(f);
-    if (type) fire(*running, self, player, type, activator);
+    if (type) fire(*running, self, player, type, activator, now);
 }
 UI_NATIVE(GetActivePlayerCount) {
     vm.finish(f);
@@ -321,11 +321,11 @@ UI_NATIVE(ConditionalActivateUIEvent) {
     const int32_t player = vm.get_int(f);
     auto* owner = vm.get_object(f);
     auto* activator = vm.get_object(f);
-    vm.get_bool(f);
+    const bool now = vm.get_bool(f);
     ScriptArray outputs{};
     vm.get_ref(f, reinterpret_cast<uint8_t*>(&outputs));
     vm.finish(f);
-    const bool done = activate_event(*running, self, player, owner, activator);
+    const bool done = activate_event(*running, self, player, owner, activator, now);
     if (out) put_bool(out, done);
 }
 

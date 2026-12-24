@@ -1,5 +1,4 @@
-// The events of the widgets and the operations that hang on them. Unlike the sequences of a level, these run
-// to their end inside the call that raised the event.
+// The events of the widgets and the operations that hang on them.
 #include "core/kismet.h"
 #include "core/ui/base.h"
 
@@ -240,12 +239,11 @@ void change_state(Runtime& r, Object* op) {  // UIAction_ActivateState 0x00e6cf9
     raise(op, "OutputLinks", failed ? 1 : 0);
 }
 
-void set_focus_action(Runtime& r, Object* op) {  // UIAction_SetFocus 0x00e6e4b0
+void set_focus_action(Runtime& r, Object* op) {  // UIAction_SetFocus 0x00e6e4b0: widgets only, for the first player
     action_activated(r, op);
-    const int32_t player = apt::property(op, "PlayerIndex").as<int32_t>(PropKind::Int);
     for (int32_t i = 0; i < apt::property(op, "Targets").array().num; ++i) {
         auto* target = static_cast<Object**>(apt::property(op, "Targets").array().data)[i];
-        if (target && apt::find_property(target->cls, "StateStack")) r.ops(target).set_focus(r, target, nullptr, player);
+        if (is_widget(r, target)) r.ops(target).set_focus(r, target, nullptr, 0);
     }
 }
 
@@ -278,7 +276,7 @@ void queue(Object* sequence, Object* op, bool top) {  // USequence.QueueSequence
     std::rotate(items, items + list.num - 1, items + list.num);
 }
 
-void receive(Runtime& r, Object* sequence, Object* from, const Link& link) {  // USequenceOp 168
+void receive(Runtime& r, Object* sequence, Object* from, const Link& link, bool top) {  // USequenceOp 168
     const auto input = entry(link.op, "InputLinks", link.input);
     if (!input.data || input.field("bDisabled").flag()) return;
     set_flag(input.field("bHasImpulse"), true);
@@ -286,13 +284,13 @@ void receive(Runtime& r, Object* sequence, Object* from, const Link& link) {  //
     if (const auto to = apt::property(link.op, "PlayerIndex"); to.data) std::memcpy(writable(to), &player, sizeof player);
     if (link.op->is_a(r.impl().types.action))  // 0x00e5e680: one pad, the one of the player
         if (const auto to = apt::property(link.op, "GamepadID"); to.data) std::memcpy(writable(to), &player, sizeof player);
-    queue(sequence, link.op, true);
+    queue(sequence, link.op, top);
 }
 
 void run(Runtime& r, Object* sequence, float dt) {  // USequence.ExecuteActiveOps 0x00e11ae0
     auto& w = r.world;
     std::vector<Object*> latent;
-    for (int step = 0; step < 1000; ++step) {
+    for (int step = 0; step < 999; ++step) {  // a sequence that turns on itself stops there
         const auto active = apt::property(sequence, "ActiveSequenceOps").array();
         if (!active.num) break;
         auto* op = static_cast<Object**>(active.data)[active.num - 1];
@@ -344,7 +342,7 @@ void run(Runtime& r, Object* sequence, float dt) {  // USequence.ExecuteActiveOp
                 else delayed.push_back({sequence, op, item.first.op, item.first.input, item.second});
             }
         for (auto item = next.rbegin(); item != next.rend(); ++item)
-            if (item->second <= 0.f) receive(r, sequence, op, item->first);
+            if (item->second <= 0.f) receive(r, sequence, op, item->first, true);
     }
     for (auto op = latent.rbegin(); op != latent.rend(); ++op)
         if (w.get_bool(*op, "bActive")) queue(sequence, *op, true);
@@ -457,7 +455,7 @@ bool queue_operation(Runtime& r, Object* op) {
     return true;
 }
 
-bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Object* activator) {
+bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Object* activator, bool now_wanted) {
     auto& w = r.world;
     const int32_t count = apt::property(event, "TriggerCount").as<int32_t>(PropKind::Int);
     const int32_t most = apt::property(event, "MaxTriggerCount").as<int32_t>(PropKind::Int);
@@ -466,7 +464,7 @@ bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Ob
     if (!owner || (most && count >= most)) return false;
     if (count && delay != 0.f && now - w.get_float(event, "ActivationTime") <= delay) return false;
     bool allowed = true;
-    if (delegate_call(r, event, "AllowEventActivation", {player, owner, activator, false}, &allowed) && !allowed) return false;
+    if (delegate_call(r, event, "AllowEventActivation", {player, owner, activator, now_wanted}, &allowed) && !allowed) return false;
     w.set_object(event, "EventOwner", owner);
     w.set_object(event, "EventActivator", activator);
     std::memcpy(writable(apt::property(event, "PlayerIndex")), &player, sizeof player);
@@ -483,6 +481,10 @@ bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Ob
 
     auto* sequence = running_sequence(r, event);
     if (!sequence) return false;
+    if (!now_wanted) {
+        queue(sequence, event, false);
+        return true;
+    }
     // What was waiting in the sequence comes after this event.
     std::vector<Object*> waiting;
     while (const int32_t n = apt::property(sequence, "ActiveSequenceOps").array().num) {
@@ -495,12 +497,12 @@ bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Ob
     return true;
 }
 
-void fire(Runtime& r, Object* o, int32_t player, const Class* event, Object* activator) {
+void fire(Runtime& r, Object* o, int32_t player, const Class* event, Object* activator, bool now) {
     if (r.impl().probe && r.impl().probe(o, names().str(event->name), nullptr)) return;
-    for (auto* found : events_of(r, o, event)) activate_event(r, found, player, o, activator);
+    for (auto* found : events_of(r, o, event)) activate_event(r, found, player, o, activator, now);
     for (auto* parent = parent_of(r, o); parent; parent = parent_of(r, parent))  // 0x00c5ee40
         for (auto* found : events_of(r, parent, event))
-            if (r.world.get_bool(found, "bPropagateEvent")) activate_event(r, found, player, o, activator);
+            if (r.world.get_bool(found, "bPropagateEvent")) activate_event(r, found, player, o, activator, now);
 }
 
 bool Runtime::fire(Object* widget, const char* event_class, int32_t player, Object* activator) {
@@ -526,7 +528,9 @@ void make_events(Runtime& r, Object* o) {
                 r.world.set_object(sequence, "ParentSequence", container);
 }
 
-void tick_sequence(Runtime& r, Object* sequence, float dt) {
+void tick_sequence(Runtime& r, Object* sequence, float dt) {  // USequence 158, 0x00e12300
+    for (auto* above = sequence; above; above = apt::property(above, "ParentSequence").object())  // 0x00e06730
+        if (!r.world.get_bool(above, "bEnabled")) return;
     auto& delayed = r.impl().delayed;
     std::vector<Delayed> due;
     for (size_t i = 0; i < delayed.size();) {
@@ -535,7 +539,7 @@ void tick_sequence(Runtime& r, Object* sequence, float dt) {
             delayed.erase(delayed.begin() + ptrdiff_t(i));
         } else ++i;
     }
-    for (const auto& item : due) receive(r, sequence, item.from, {item.op, item.input});
+    for (const auto& item : due) receive(r, sequence, item.from, {item.op, item.input}, false);
     run(r, sequence, dt);
 }
 
