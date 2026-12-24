@@ -401,6 +401,10 @@ control_case('shake', 0x1223560, 0x1223765, 'TdSkelControlRandom', [F('seed', 'i
              TURNED + [(f'self.{k}', 'i') for k in ('CurrentAngle', 'TargetAngle', 'LastSign')] + [('self.TimeToUpdate', 'f')], 'UTdSkelControlRandom::TickSkelControl',
              {'weapon': 'TdWeapon'}, [(0x12B0900, 0x12B0914)], stubs={RAND: Stub('rand', 0, rand)}, globals={RAND_IMPORT: RAND})
 EFFECTOR = [(f'self.EffectorLocation+{n}', 'f') for n in (0, 4, 8)]
+# The eyes of a policeman. No script and no tree of the game changes LookAtAlpha: 1, its target 1, no time to go.
+control_case('eye_tick', 0xD13860, 0xD13911, 'TdSkelControlLookAt', [F('self.LookAtAlpha', 'f', choices=[bits(1.)]), F('self.LookAtAlphaTarget', 'f', choices=[bits(1.)]),
+             F('self.LookAtAlphaBlendTimeToGo', 'f', choices=[0])], [('self.LookAtAlpha', 'f'), ('self.LookAtAlphaTarget', 'f'), ('self.LookAtAlphaBlendTimeToGo', 'f')],
+             'USkelControlLookAt::TickSkelControl', given=False, note='the strength of the look itself is 1 in the whole game, as asked here')
 control_case('recoil', 0x1222B60, 0x1222BD6, 'TdSkelControlRecoil', [F('self.RecoverDelay', 'f', -.01, .2, far=False), F('self.EffectorLocation+0', 'f', -1, 12),
              F('self.InterpFactor', 'f', 0, 20), F('self.MinInterpValue', 'f', 0, 1)], EFFECTOR[:1] + [('self.RecoverDelay', 'f')], 'UTdSkelControlRecoil::TickSkelControl')
 

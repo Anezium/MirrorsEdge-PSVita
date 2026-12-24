@@ -584,6 +584,8 @@ const pcbench::Register control("tick_control", [](Bench& b) {
     bind_control_fields(&im, c, springs);
     if (springs || class_is(c, "TdSkelControlRandom")) {
         im.turn_controls.push_back({c, 0, springs, true, gives});
+    } else if (class_is(c, "TdSkelControlLookAt")) {
+        im.eye_controls.push_back({c, 0, true, {}});
     } else {
         const bool recoil = class_is(c, "TdSkelControlRecoil"), wall = class_is(c, "TdSkelControlAgainstWall");
         Limb limb{c, recoil ? Limb::Kind::Recoil : wall ? Limb::Kind::Wall : Limb::Kind::Script, {}, false, false,
