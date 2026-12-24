@@ -93,6 +93,21 @@ const pcbench::Register ledge("ledge", [](Bench& b) {
         b.loose("event.timer") = !runs && b.world.is_timer_active(pawn, slide, pawn);
     };
 });
+const pcbench::Register slope("slope_slide", [](Bench& b) {
+    auto* pawn = b.object("self");
+    return [&b, pawn] {
+        const auto three = [&](const std::string& key) { return Vec3{b.number(key + "+0"), b.number(key + "+4"), b.number(key + "+8")}; };
+        SweepHit hit;
+        hit.time = b.number("hit+32");
+        hit.normal = {b.number("hit+20"), b.number("hit+24"), b.number("hit+28")};
+        hit.component = b.object("solid");
+        TdPhysics td{b.world, pawn, pawn_shape(b.world, pawn), g_pawn_info[pawn]};
+        const auto left = td.slope_slide(three("delta"), hit);
+        b.number("ret+0") = left.x;
+        b.number("ret+4") = left.y;
+        b.number("ret+8") = left.z;
+    };
+});
 const pcbench::Register floor("valid_floor", [](Bench& b) {
     auto world = std::make_shared<CannedWorld>(b);
     set_collision_world(world.get());

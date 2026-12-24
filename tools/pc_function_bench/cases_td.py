@@ -702,3 +702,26 @@ case('ledge', 0x12BE0F0, 0x12BE6CB, 'src/core/me_parkour.cpp:2568', {'self': 'Td
      stubs={0xC14910: Stub('SingleLineCheck', 7, looked), 0xEF0330: Stub('IsTimerActive', 3, runs), 0xEF36F0: Stub('SetTimer', 5, timer), 0x12B2780: Stub('the move of vertigo', 0, lambda m, this, args: struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 4, 4))[0]),
             0x12337C0: Stub('CanDoMove', 1, lambda m, this, args: m.log.update({'event.CanDoMove': 1}) or m.log['values']['say.CanDoMove']), 0x11090D0: Stub('find the event', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, new_move)},
      near={k: 1e-2 for key in ('ret', 'high.LastVertigoEdgePosition', 'high.LastActualVertigoEdgePosition', *SEEN) for k, _ in out3(key)}, note='the world answers from the case, and the scripts CanDoMove and SetMove')
+
+
+# What is left of a step after a contact while she falls.
+PHYS_MATERIAL = 0x128  # PrimitiveComponent.PhysMaterialOverride
+
+
+def struck(v, r):
+    way, up = r.uniform(-math.pi, math.pi), r.choice([0., r.uniform(-.1, .1), r.uniform(-1, 1), r.uniform(0, .7)])
+    v.update({f'hit+{20 + n}': bits(x) for n, x in zip(XYZ, (math.sqrt(1 - up * up) * math.cos(way), math.sqrt(1 - up * up) * math.sin(way), up))})
+
+
+def first_word(m, this, args):
+    return struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 4, 4))[0]
+
+
+case('slope_slide', 0x12C2980, 0x12C29A7, 'src/core/movement.cpp:2718',
+     {'self': 'TdPlayerPawn', 'brain': 'TdPlayerController', 'solid': 'StaticMeshComponent', 'ice': 'PhysicalMaterial', 'step': 'PhysicalMaterial', 'slips': 'TdPhysicalMaterialProperty', 'holds': 'TdPhysicalMaterialProperty'},
+     [*axes('delta', -60, 60), *[F(f'hit+{20 + n}', 'f', -1, 1, far=False) for n in XYZ], F('hit+32', 'f', 0, 1), F('hit+40', 'r:solid', choices=[1]), F('hit+44', 'i', choices=[0]), F('self.MovementState', 'y', choices=[1, 2, 2, 2, 72]), F('self.bUncontrolledSlide', 'b', choices=[0, 0, 1]), *axes('self.UncontrolledSlideNormal', -1, 1, far=False),
+      F('solid.PhysMaterialOverride', 'r:ice', choices=[0, 1, 1]), F('self.LastFootstepMaterial', 'r:step', choices=[0, 1, 1]), F('ice.PhysicalMaterialProperty', 'r:slips', choices=[0, 1, 1]), F('step.PhysicalMaterialProperty', 'r:holds', choices=[0, 1, 1]),
+      F('slips.bEnableUncontrolledSlide', 'b'), F('holds.bEnableUncontrolledSlide', 'b')],
+     [*out3('ret'), ('self.bUncontrolledSlide', 'b'), *out3('self.UncontrolledSlideNormal')], title='ATdPawn::vf_3F8, along a slope', shape=struck,
+     blocks={'ret': 12, 'delta': 12, 'hit': 76}, args=['&ret', '&delta', '&hit'], host_args=[], refs={'self.Controller': 'brain'}, code=[(0x12BEB80, 0x12BEC1A), (0xF00A10, 0xF00C2C)], readable=['delta', 'hit'],
+     stubs={0xD42E40: Stub('the material of a component', 0, lambda m, this, args: struct.unpack('<I', m.uc.mem_read(this + PHYS_MATERIAL, 4))[0]), 0xF2DFE0: Stub('IsHumanControlled', 0, lambda m, this, args: 1), 0x11F9620: Stub('is it a material of the game', 0, first_word)}, near={k: 2e-3 for k, _ in out3('ret')})
