@@ -105,6 +105,7 @@ void set_save(Runtime&, MeProfile* profile, const std::string& dir);
 void forget_save(Runtime&);
 
 void forget_skin();
+const std::vector<std::pair<Object*, Object*>>& style_states(Runtime&, const Object* style);  // UIStyle.StateDataMap
 // Runtime::style for a state that no widget has to be in. `state` may be a template.
 bool style_in_state(Runtime&, const uint8_t* reference, const Object* state, StyleValue& out);
 

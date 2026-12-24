@@ -305,6 +305,10 @@ bool Runtime::style(Object* widget, const char* reference_property, StyleValue& 
     return reference.data && style(widget, reference.data, out);
 }
 
+const std::vector<std::pair<Object*, Object*>>& style_states(Runtime& rt, const Object* style) {
+    return states_of(rt, style);
+}
+
 void forget_skin() { loaded() = {}; }
 
 void add_styles(Runtime& rt) { rt.impl().restyle = styles_changed; }

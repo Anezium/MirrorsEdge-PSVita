@@ -31,7 +31,7 @@ using namespace amr;
 namespace {
 
 const char* const kCode[] = {"Core", "Engine", "GameFramework", "IpDrv", "Ts", "Tp", "Fp", "TdGame"};
-const char* const kInterface[] = {"UI_Fonts_Final", "UI_Skins", "TdUIResources", "TdUI", "TdUI_FrontEnd",
+const char* const kInterface[] = {"UI_Fonts_Final", "DefaultUISkin", "UI_Skins", "TdUIResources", "TdUI", "TdUI_FrontEnd",
                                   "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options"};
 
 bool under(const Object* object, const Object* top) {

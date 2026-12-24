@@ -2,7 +2,9 @@
 //   amr_me_ui_data texts <game folder> <language>    every localised text: file, section, key, text
 //   amr_me_ui_data styles <packages> <game folder> <language>    the value of every style, for each state
 //   amr_me_ui_data menus <packages> <game folder> <language>    every value that a widget of the scenes is bound to
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -60,7 +62,7 @@ int texts(const std::string& game, const std::string& language) {
 }
 
 const char* const kPackages[] = {"Core", "Engine", "GameFramework", "IpDrv", "Ts", "Tp", "Fp", "TdGame",
-                                 "UI_Fonts_Final", "UI_Skins", "TdUIResources", "TdUI", "TdUI_FrontEnd",
+                                 "UI_Fonts_Final", "DefaultUISkin", "UI_Skins", "TdUIResources", "TdUI", "TdUI_FrontEnd",
                                  "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options"};
 
 // The markups of every UIDataStoreBinding inside a value.
@@ -81,6 +83,70 @@ void bindings(const Property* p, const uint8_t* data, const std::function<void(c
         const auto list = *reinterpret_cast<const ScriptArray*>(data);
         for (int32_t i = 0; i < list.num; ++i)
             bindings(prop_inner(p), static_cast<const uint8_t*>(list.data) + size_t(i) * prop_element_stride(prop_inner(p)), found);
+    }
+}
+
+// The styles as the packages hold them, before anything is resolved, for the program of the PC.
+void raw_styles(ui::Runtime& rt) {
+    std::map<const Object*, int> ids{{nullptr, 0}};
+    std::vector<const Object*> order;
+    auto id = [&](const Object* o) {
+        const auto [it, fresh] = ids.emplace(o, int(ids.size()));
+        if (fresh) order.push_back(o);
+        return it->second;
+    };
+    for (const Object* o : rt.world.linker().objects())
+        if (o && o->cls && o->props && (apt::is_a(o, "UISkin") || apt::is_a(o, "UIStyle") || apt::is_a(o, "UIStyle_Data") || apt::is_a(o, "UIState"))) id(o);
+    std::function<std::string(const Property*, const uint8_t*)> value = [&](const Property* p, const uint8_t* at) -> std::string {
+        std::string out;
+        const int count = std::max(1, int(p->array_dim));
+        for (int i = 0; i < count; ++i, at += p->elem_size) {
+            char text[48] = "null";
+            std::string one;
+            uint32_t bits = 0;
+            switch (p->pk) {
+            case PropKind::Float: std::memcpy(&bits, at, 4); std::snprintf(text, sizeof text, "%u", bits); one = text; break;
+            case PropKind::Int: std::memcpy(&bits, at, 4); std::snprintf(text, sizeof text, "%u", bits); one = text; break;
+            case PropKind::Byte: one = std::to_string(*at); break;
+            case PropKind::Bool: one = bool_get(p, at) ? "1" : "0"; break;
+            case PropKind::Name: { Name n; std::memcpy(&n, at, sizeof n); one = quoted(names().str(n)); break; }
+            case PropKind::Object: case PropKind::Component: case PropKind::Class: {
+                Object* o; std::memcpy(&o, at, sizeof o); one = std::to_string(id(o)); break; }
+            case PropKind::Struct:
+                one = "{";
+                for (const auto* q : prop_struct_type(p)->all_props) one += (one.size() > 1 ? "," : "") + quoted(names().str(q->name)) + ":" + value(q, at + q->offset);
+                one += "}";
+                break;
+            case PropKind::Array: {
+                one = "[";
+                const auto a = apt::Value{p, at}.array();
+                for (int32_t k = 0; k < a.num; ++k) { const auto e = apt::Value{p, at}.element(k); one += (k ? "," : "") + value(e.property, e.data); }
+                one += "]";
+                break;
+            }
+            default: one = "null";
+            }
+            out += (i ? "," : "") + one;
+        }
+        return count > 1 ? "[" + out + "]" : out;
+    };
+    for (size_t i = 0; i < order.size(); ++i) {
+        const Object* o = order[i];
+        const auto* type = o->kind == ObjKind::Class ? static_cast<const Class*>(o) : nullptr;
+        std::printf("{\"id\":%d,\"path\":%s,\"class\":%d,\"outer\":%d,\"archetype\":%d,\"flags\":%llu,\"super\":%d", id(o),
+                    quoted(o->path()).c_str(), id(o->cls), id(o->outer), id(o->archetype), (unsigned long long)(o->flags),
+                    type ? id(type->super) : 0);
+        if (!type && o->props && o->cls && (apt::is_a(o, "UISkin") || apt::is_a(o, "UIStyle") || apt::is_a(o, "UIStyle_Data"))) {
+            std::string all;
+            for (const auto* p : o->cls->all_props) all += (all.empty() ? "" : ",") + quoted(names().str(p->name)) + ":" + value(p, o->props + p->offset);
+            std::printf(",\"values\":{%s}", all.c_str());
+        }
+        if (apt::is_a(o, "UIStyle")) {
+            std::string all;
+            for (const auto& [state, data] : ui::style_states(rt, o)) all += (all.empty() ? "[" : ",[") + std::to_string(id(state)) + "," + std::to_string(id(data)) + "]";
+            std::printf(",\"states\":[%s]", all.c_str());
+        }
+        std::printf("}\n");
     }
 }
 
@@ -109,7 +175,14 @@ void styles(ui::Runtime& rt) {
                         ui::StyleValue v;
                         if (!ui::style_in_state(rt, at, state, v)) continue;
                         const float fit[4] = {float(v.image_adjust[0]), float(v.image_adjust[1]), float(v.image_align[0]), float(v.image_align[1])};
-                        std::printf("{\"widget\":%s,\"style\":%s,\"state\":%s,\"text\":%s,\"image\":%s,\"font\":%s,\"picture\":%s,"
+                        int32_t ref[4] = {};
+                        const apt::Value r{p, at};
+                        std::memcpy(ref, r.field("AssignedStyleID").data, sizeof ref);
+                        const auto* required = r.field("RequiredStyleClass").object();
+                        std::printf("{\"id\":[%d,%d,%d,%d],\"tag\":%s,\"required\":%s,\"template\":%s,", ref[0], ref[1], ref[2], ref[3],
+                                    quoted(names().str(r.field("DefaultStyleTag").as<Name>(PropKind::Name))).c_str(),
+                                    quoted(required ? required->path() : "").c_str(), quoted(state->path()).c_str());
+                        std::printf("\"widget\":%s,\"style\":%s,\"state\":%s,\"text\":%s,\"image\":%s,\"font\":%s,\"picture\":%s,"
                                     "\"uv\":%s,\"attributes\":%u,\"align\":[%d,%d,%d,%d],\"scale\":%s,\"spacing\":%s,\"fit\":[%d,%.9g],"
                                     "\"padding\":[%s,%s],\"adjust\":%s}\n",
                                     quoted(widget->path()).c_str(), quoted(name).c_str(), quoted(state->cls->path()).c_str(),
@@ -198,7 +271,8 @@ int menus(const std::string& folder, const std::string& game, const std::string&
 
     if (only_styles) {
         runtime.skin = linker.find("UI_Skins.UI_Skins_TDUISkins2");
-        styles(runtime);
+        if (std::getenv("RAW")) raw_styles(runtime);
+        else styles(runtime);
         return 0;
     }
     for (const char* tag : {"OnlinePlayerData", "TdGameData"}) {

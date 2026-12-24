@@ -3,7 +3,7 @@ title: A text of the player's files reads as on the PC, in every language
 kind: rule
 scope: engine
 status: host-proven
-commits: [a15f168f]
+commits: [715319ac, 50c94bb0]
 files: [src/core/config.h, src/core/config.cpp, src/core/natives_core.cpp, src/host/amr_me_ui_data.cpp, tests/unit/test_ui_data.cpp]
 games: [Mirror's Edge]
 ---
