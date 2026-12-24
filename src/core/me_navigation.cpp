@@ -569,6 +569,37 @@ void me_find_bot_anchor(World& w, Object* controller) {
     me_set_bot_anchor(w, pawn, me_nearby_node(w, pawn, w.get_vec(pawn, "Location"), true));
 }
 
+bool me_can_be_anchor(World& w, Object* controller, Object* node) {
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (!node || !pawn) return false;
+    if (never_anchor(node)) return false;
+    if (apt::is_a(node, "TdMoveNode")) return w.get_bool(node, "bIsSkippable");
+    return !w.get_bool(node, "bBlocked") && (!w.get_bool(node, "bFlyingPreferred") || w.get_bool(pawn, "bCanFly"));
+}
+
+// 011EAC10. No limit of distance and no line of sight: the script puts him there while she looks away.
+Object* me_nearest_anchor(World& w, Object* controller) {
+    auto* pawn = w.get_object(controller, "Pawn");
+    auto* bot = w.get_object(controller, "myPawn");
+    if (!pawn || !bot) return nullptr;
+    const Vec3 at = w.get_vec(pawn, "Location");
+    const auto number = [](Object* o, const char* name) { return apt::property(o, name).as<int32_t>(PropKind::Int); };
+    const int32_t last = number(bot, "LastAnchorNetworkId"), mask = number(controller, "PathNetworkMask");
+    Object* best = nullptr;
+    float nearest = 0.f;
+    for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;
+         node = w.get_object(node, "nextNavigationPoint")) {
+        if (!me_can_be_anchor(w, controller, node)) continue;
+        if (last && (number(node, "NetworkID") & mask) != (last & mask)) continue;
+        const Vec3 d = minus(w.get_vec(node, "Location"), at);
+        const float d2 = d.x*d.x + d.z*d.z + d.y*d.y;
+        if (best && !(nearest > d2)) continue;
+        best = node;
+        nearest = d2;
+    }
+    return best;
+}
+
 namespace {
 float planar_sq(Vec3 a, Vec3 b) {
     const float x = b.x - a.x, y = b.y - a.y;

@@ -302,11 +302,47 @@ void td_bot_set_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     me_set_bot_anchor(*vm.world, self, anchor);
 }
 
-template<bool update>
-void td_ai_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+void td_ai_set_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    if (update && vm.world->get_bool(self, "scriptingActivated")) return;
     me_find_bot_anchor(*vm.world, self);
+}
+
+// 011E8040. The master of a wide shield wall looks for a node with the width of the wall.
+void td_riot_set_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    const auto clients = apt::property(self, "Clients");
+    const bool wide = w.get_bool(self, "IAmShieldMaster") && clients.array().num > 4 &&
+                      (clients.element(3).object() || clients.element(4).object());
+    Object* body = wide ? w.get_object(w.get_object(self, "myPawn"), "CylinderComponent") : nullptr;
+    const float radius = body ? w.get_float(body, "CollisionRadius") : 0.f;
+    if (body) w.set_float(body, "CollisionRadius", w.get_float(self, "FormationCollisionRadius"));
+    me_find_bot_anchor(w, self);
+    if (body) w.set_float(body, "CollisionRadius", radius);
+}
+
+// 011E7EC0. Without a node in reach the script takes over: he goes back to the nearest one while she looks away.
+void td_ai_update_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    if (w.get_bool(self, "scriptingActivated")) return;
+    w.event(self, "SetBestAnchor");
+    auto* pawn = w.get_object(self, "Pawn");
+    auto* bot = w.get_object(self, "myPawn");
+    if (pawn && bot && !w.get_object(pawn, "Anchor") && w.get_byte(bot, "MovementState") == 1)
+        w.event(self, "NoReachableAnchor");
+}
+
+void td_ai_get_nearest_anchor(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    Object* node = me_nearest_anchor(*vm.world, self);
+    if (result) std::memcpy(result, &node, sizeof node);
+}
+
+void td_ai_can_be_anchor(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Object* node = vm.get_object(f);
+    vm.finish(f);
+    if (result) put_bool(result, me_can_be_anchor(*vm.world, self, node));
 }
 
 // PointInside of an attack node (0123C690) and of a sniper spot (0123C7A0): a
@@ -741,8 +777,12 @@ void register_bot_natives(Vm& vm) {
         // No native AI timeline is allocated here. Let Destroyed continue
         // through the scripted manager, team and cover-controller cleanup.
         {"TdGame.TdAIController.RemoveFromTimeline", empty_no_parm_native},
-        {"TdGame.TdAIController.SetBestAnchor", td_ai_best_anchor<false>},
-        {"TdGame.TdAIController.UpdateAnchor", td_ai_best_anchor<true>},
+        {"TdGame.TdAIController.SetBestAnchor", td_ai_set_best_anchor},
+        {"TdGame.TdAI_Riot.SetBestAnchor", td_riot_set_best_anchor},
+        {"TdGame.TdAI_Tutorial.SetBestAnchor", empty_no_parm_native},
+        {"TdGame.TdAIController.GetNearestAnchor", td_ai_get_nearest_anchor},
+        {"TdGame.TdAIController.CanBeAnchor", td_ai_can_be_anchor},
+        {"TdGame.TdAIController.UpdateAnchor", td_ai_update_anchor},
         // 011E8010, 011E8020 and 011E8030 only return: these bots do not walk.
         {"TdGame.TdAI_HeliSniper.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAI_Gunner.UpdateAnchor", empty_no_parm_native},
