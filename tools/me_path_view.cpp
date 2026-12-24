@@ -1,6 +1,6 @@
 // Usage: me_path_view --scenes <chapter dir> --cameras <tsv> [--captures <dir>]
 //                     [--report <tsv>] [--pictures <dir>] [--threads 6]
-//                     [--data <game data> --plain <dir> --chapter SP01b]
+//                     [--data <game data> --plain <dir> --chapter SP01b [--haze 1]]
 //
 // Follows a camera path through cooked scenes with the geometry the console
 // draws (tools/image_check/README.md, "A camera that moves"). Every step is
@@ -143,6 +143,24 @@ struct Finish {
     }
 };
 
+// The haze toward the sun, on the light of the scene before the exposure.
+void add_haze(const MeHaze& haze, const View& v, Picture& p) {
+    if (!haze.shown()) return;
+    const float tx = std::tan(v.fov * 3.14159265f / 360), ty = tx * kHeight / kWidth;
+    const float cy = std::cos(v.yaw), sy = std::sin(v.yaw), cp = std::cos(v.pitch), sp = std::sin(v.pitch);
+    float sun[3];
+    haze.toward_sun(v.eye, sun);
+    for (size_t i = 0; i < p.depth.size(); ++i) {
+        const float x = ((i % kWidth + .5f) / kWidth * 2 - 1) * tx, y = (1 - (i / kWidth + .5f) / kHeight * 2) * ty;
+        const float ray[3] = {cy * cp - x * sy - y * cy * sp, sy * cp + x * cy - y * sy * sp, sp + y * cp};
+        const float length = std::sqrt(1 + x * x + y * y);
+        const float facing = (ray[0] * sun[0] + ray[1] * sun[1] + ray[2] * sun[2]) / length;
+        float more[3];
+        haze.light(facing, p.vertex[i] < 0 ? 65535.f : p.depth[i] * length, more);
+        for (int k = 0; k < 3; ++k) p.rgb[i * 3 + k] += more[k];
+    }
+}
+
 struct Sum {
     int pixels = 0, bad = 0;
     double a[3]{}, b[3]{}, gap = 0, light_a[3]{}, light_b[3]{};
@@ -159,6 +177,7 @@ int run(int argc, char** argv) {
     const auto views = read_views(arg["--cameras"]);
     const int threads = arg.count("--threads") ? std::stoi(arg["--threads"]) : 6;
     const float screen_gamma = arg.count("--gamma") ? std::stof(arg["--gamma"]) : kMeDisplayGamma;
+    const bool hazy = arg.count("--haze") && arg["--haze"] != "0";
     const fs::path root = arg["--scenes"], pictures = arg["--pictures"], captures = arg["--captures"];
     if (!pictures.empty()) fs::create_directories(pictures);
     std::ofstream report;
@@ -224,8 +243,12 @@ int run(int argc, char** argv) {
                     job.levels = zone.applied;
                 }
                 const auto& v = views[job.view];
-                const auto ours = draw(scene, job.geometry, texture, v, kWidth, kHeight);
-                const auto full = draw(scene, zone.full, texture, v, kWidth, kHeight);
+                const auto made = [&](const Geometry& geometry, const View& view) {
+                    auto p = draw(scene, geometry, texture, view, kWidth, kHeight);
+                    if (hazy && !grade.empty()) add_haze(grade[job.view - first].haze, view, p);
+                    return p;
+                };
+                const auto ours = made(job.geometry, v), full = made(zone.full, v);
                 const bool has_pc = !captures.empty() && fs::exists(captures / (v.name + ".bmp"));
                 const auto pc = has_pc ? capture(captures / (v.name + ".bmp")) : std::vector<float>{};
                 std::ostringstream text;
@@ -244,7 +267,7 @@ int run(int argc, char** argv) {
                     // from the depth that the PC reads.
                     auto deep = v;
                     deep.true_depth = true;
-                    const auto exact = screen(draw(scene, job.geometry, texture, deep, kWidth, kHeight));
+                    const auto exact = screen(made(job.geometry, deep));
                     if (!pictures.empty())
                         write_ppm(pictures / (v.name + ".depth.ppm"), [&](size_t i, int k) { return exact[i * 3 + k]; });
                     double off[2]{}, light = 0;
