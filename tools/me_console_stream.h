@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -23,6 +24,7 @@ namespace amr {
 class ConsoleStream {
     std::shared_ptr<StreamModel> model_;
     std::map<std::string, int> marks_;
+    std::map<std::string, unsigned, AsciiCaseInsensitiveLess> display_;
     struct Left { unsigned us; float late; };
     std::map<int, Left> free_;
     std::string checkpoint_;
@@ -49,7 +51,13 @@ public:
             std::string kind, name;
             row >> kind >> name;
             if (kind == "record") row >> model_->record_us[name];
-            else if (kind == "reader") row >> model_->reader[name].bodies >> model_->reader[name].meshes;
+            else if (kind == "reader") {
+                auto& r = model_->reader[name];
+                if (row >> r.bodies >> r.meshes && !(row >> r.shared)) {  // an older file has no share
+                    r.shared = 1;
+                    row.clear();
+                }
+            } else if (kind == "display") row >> display_[name];
             else if (kind == "mark") row >> marks_[name];
             else if (kind == "free") row >> free_[std::stoi(name)].us >> free_[std::stoi(name)].late;
             else row.setstate(std::ios::failbit);
@@ -59,10 +67,19 @@ public:
             throw std::runtime_error(std::string("console stream figures: incomplete ") + path);
     }
     explicit operator bool() const { return bool(model_); }
+    // The time that the display needs for its half of a level, when the file has it.
+    std::function<unsigned(const std::string&)> display() const {
+        if (display_.empty()) return {};
+        return [this](const std::string& level) {
+            const auto it = display_.find(level);
+            return it == display_.end() ? 0u : it->second;
+        };
+    }
 
     // Before each game tick, as the console's frame does.
-    void frame(sp01::Session& story, int frame) {
+    void frame(sp01::Session& story, int frame, bool display_reads = false) {
         if (!model_) return;
+        model_->display_reads = display_reads;
         auto& stream = *story.streaming;
         stream.simulate(model_);
         if (story.active_checkpoint() != checkpoint_) {

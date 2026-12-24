@@ -10,6 +10,7 @@
 #include <thread>
 #endif
 
+#include "core/host_checks.h"
 #include "core/level_stream_gate.h"
 #include "core/thread_layout.h"
 #include "vita/level_pack.h"
@@ -138,7 +139,11 @@ public:
     size_t generation() const { return generation_; }
     size_t reads() const { return reads_; }
     bool pending() const { return job_ != nullptr; }
-    bool completed() const { return job_ && done_.load(); }
+    bool completed() const { return job_ && done(); }
+    const char* reading() const { return job_ ? dir_.levels[job_->level].name : ""; }  // the level of the pending read
+#if ME_HOST_CHECKS
+    bool held = false;  // the read goes on for the game although its bytes are there: a slow card
+#endif
     // Once per frame. True when the wait after a show (reads_after_show) ends: update has guesses to read.
     bool wait_ended() { return show_wait_ && !--show_wait_; }
     void (*before_read)() = nullptr;  // on the reader thread, for a test that plays a slow card
@@ -171,6 +176,12 @@ private:
     ReadMark mark_;  // of the reader until done_
     Chunk* job_ = nullptr;
     std::atomic<bool> cancel_{false}, done_{false};
+    bool done() const {
+#if ME_HOST_CHECKS
+        if (held) return false;
+#endif
+        return done_.load();
+    }
 #ifdef __vita__
     int worker_ = -1;
     static int entry(unsigned, void*);

@@ -1131,7 +1131,9 @@ void Streaming::open_slice(bool held, bool wanted) {
     late_deadline_ = 0;
     if (room_end_) {
         const auto room = room_us_ = unsigned(room_end_ > now ? std::min<uint64_t>(room_end_ - now, kFullSlice) : 0);
-        const auto least = std::clamp(wanted ? wanted_us_ : 0, std::min(kFullSlice, kLeastSlice * (1 + waited_ / 60)), kFullSlice);
+        // A room that nearly holds that time is enough: the rest would make the frame late.
+        const bool short_of_it = wanted && uint64_t(room) * 10 < uint64_t(wanted_us_) * 9;
+        const auto least = std::clamp(short_of_it ? wanted_us_ : 0, std::min(kFullSlice, kLeastSlice * (1 + waited_ / 60)), kFullSlice);
         slice_us_ = held ? kFullSlice : std::max(room, least);
         ahead_deadline_ = held ? now + kFullSlice : room >= kLeastSlice ? now + room : 0;
     } else if (budget_us_ && wait_most_us_) {
@@ -1628,6 +1630,9 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
         std::printf("%s\n", line.c_str());
     }
     if (!units || expired(deadline)) return;
+    // The bind of the level before ended in its own visit, so this one can come before the paths of that level are
+    // in. All of them in one tick would stop the picture. The visit waits, not its turn.
+    if (room_end_ && deadline && !held && lk_.by_path_.unsettled()) return;
     publish_slice(units, deadline);
     visits_.consume();
 }
@@ -1650,7 +1655,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
             auto path = files_.find(name);
             if (path == files_.end()) throw std::runtime_error("unstaged package " + name);
             const bool ahead = &job != slice_.get();
-            if (model_ && model_->tick < model_->bodies_ready) return;
+            if (model_ && model_->bodies_left > 0) return;
 #ifndef __vita__
             // The host's ticks do not wait for its own disk, except for a level
             // that the game wants now. Then no other read may be in the way. With
@@ -1665,7 +1670,10 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                 auto image = collision_files_.find(name);
                 job.started = package_worker_->start_bodies(name, path->second,
                     image == collision_files_.end() ? AsyncPackageLoader::CollisionFiles{} : image->second);
-                if (model_ && job.started) model_->bodies_ready = model_->tick + model_->reader[name].bodies;
+                if (model_ && job.started) {
+                    model_->bodies_left = model_->reader[name].bodies;
+                    model_->shared = model_->reader[name].shared;
+                }
                 return;
             }
             AsyncPackageLoader::Result read;
@@ -1917,6 +1925,9 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
         debit(unsigned(pre.objects.size()));
         log_slice("transfer", name, used, start);
         job.next();
+        // The bind belongs to this visit. When the transfer has used the room of the frame, it goes on in the next
+        // ticks and does not wait for the next visit.
+        if (room_end_ && deadline && !remaining && arrivals_.prepare_step) job.binding = true;
     }
     auto& pre = preloaded_.at(row.name);
     const ArrivalHooks::Levels levels{pre.package->name()};
@@ -2758,7 +2769,7 @@ void Streaming::update_streaming(int frame) {
     // A script flush ticks streaming again without advancing the world.
     const bool held = frame == frame_;
     frame_ = frame;
-    if (model_) ++model_->tick;
+    if (model_) model_->step();
     if (package_worker_ && !files_.empty()) package_worker_->release_cancelled();
     if (mesh_worker_) mesh_worker_->release_cancelled();
     if (preparing() && (!sliced() || frame == 0 || draining_ || checkpoint_boot_ || !pending_assets_.empty()))

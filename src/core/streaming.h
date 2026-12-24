@@ -197,11 +197,19 @@ class NativeRetention;
 // by a factor that differs for each step, so its own clock and its own disk
 // prove nothing about a deadline. Time in the model moves with the work alone.
 struct StreamModel {
-    struct Reader { unsigned bodies = 0, meshes = 0; };  // ticks from request to result
+    // Ticks from request to result, and the part of its work that a read of bodies does in a tick in which the display
+    // reads too. Both use one card and the same cores.
+    struct Reader { unsigned bodies = 0, meshes = 0; double shared = 1; };
     std::map<std::string, double> record_us;             // by step, as the log names it
     std::map<std::string, Reader, AsciiCaseInsensitiveLess> reader;
     double now_us = 1;
-    unsigned tick = 0, bodies_ready = 0, meshes_ready = 0;
+    unsigned tick = 0, meshes_ready = 0;
+    double bodies_left = 0, shared = 1;
+    bool display_reads = false;
+    void step() {
+        ++tick;
+        bodies_left -= display_reads ? shared : 1;
+    }
 };
 
 class Streaming {
@@ -281,7 +289,7 @@ public:
     void set_held_slice_time(unsigned microseconds) { held_slice_us_ = microseconds; }
     // Or the moment, on this object's clock, at which the frame of the coming
     // tick is full. Work for later levels then uses only what is left before it.
-    // `wanted_us` is what a level that the game waits for gets at least.
+    // `wanted_us` is what a level that the game waits for gets, unless the room is nine tenths of it or more.
     void set_tick_end(uint64_t when, unsigned wanted_us = 0) {
         room_end_ = when ? when : 1;
         wanted_us_ = wanted_us;

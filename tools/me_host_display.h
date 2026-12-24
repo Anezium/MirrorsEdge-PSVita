@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <stdexcept>
 #include <sys/mman.h>
 #include <thread>
@@ -38,6 +39,8 @@ class HostDisplay {
     std::vector<unsigned> textures_;
     std::vector<SceneDraw> draws_;
     std::vector<float> centers_;
+    size_t reads_ = 0;
+    unsigned left_ = 0;
 
 public:
     levels::Resident resident{memory_};
@@ -45,6 +48,8 @@ public:
     SceneLodOptions options;
     Camera camera{};
     bool enabled = false;
+    std::function<unsigned(const std::string&)> read_ticks;  // of one level on the console. Empty: the next tick has it
+    bool reads() const { return left_ && resident.pending(); }
     const auto& draws() const { return draws_; }
 
     void open(const std::string& chapter, const std::string& stage) {
@@ -73,13 +78,20 @@ public:
         std::string why;
         // A level arrives once its display is there. A read that began in one tick ends before the
         // next one, or the tick of the arrival would follow the load of this machine.
+        resident.held = false;
         while (resident.pending() && !resident.completed()) std::this_thread::sleep_for(std::chrono::microseconds(20));
+        if (left_) --left_;
+        resident.held = reads();
         if (request_.sample(spec, session, resident) || resident.completed()) {
             if (!resident.update(request_.visible, request_.ahead, [] {}, why, request_.requests)) throw std::runtime_error(why);
             if (before != resident.generation()) resident.assemble(scene, textures_);
             if (commit && zone != session.active_zone_index() &&
                 !session.commit_zone_swap(zone, SceneBindingPlan(scene.bindings), why))
                 throw std::runtime_error(why);
+        }
+        if (reads_ != resident.reads()) {
+            reads_ = resident.reads();
+            left_ = read_ticks && resident.pending() ? read_ticks(resident.reading()) : 0;
         }
         PlayerCameraPOV view;
         if (!session.player_view(view, why)) throw std::runtime_error(why);
