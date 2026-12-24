@@ -98,6 +98,14 @@ case('slot_tick', 0xCF32F0, 0xCF347F, 'src/core/animtree.cpp:me_step_linear_blen
      code=[(0xCF3180, 0xCF31A5), (0xCEFF80, 0xCF0036), (0xD02D30, 0xD02DC8), (0xD045D0, 0xD04676), (0xCEDEF0, 0xCEDF3E)],
      stubs={0xCF0580: anim.cast(), 0xCEDEA0: Stub('the child gets its weight', 1, lambda *a: 0)}, title='UAnimNodeSlot::TickAnim with StopCustomAnim, SetActiveChild and GetTimeLeft', shape=slot_shape)
 
+# A crossfader that holds two clips at fixed shares: what each clip gets in one tick. The tree gives the node its full weight.
+case('crossfader', 0xCF5590, 0xCF5675, 'src/core/animtree.cpp:share_two', {'self': 'AnimNodeCrossfader', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn', 'first': 'TdAnimNodeSequence', 'second': 'TdAnimNodeSequence'},
+     [F('dt', 'f', .001, .1, far=False), F('self.Child2Weight', 'f', 0, 1, edges=[0., .25564, .5, 1.], far=False), F('self.BlendTimeToGo', 'f', choices=[0]), F('self.PendingBlendOutTimeOneShot', 'f', choices=[0]), F('self.bDontBlendOutOneShot', 'b'),
+      F('self.NodeTotalWeight', 'f', choices=[0x3F800000]), F('self.bRelevant', 'b', choices=[1]), F('first.TotalWeightAccumulator', 'f', choices=[0]), F('second.TotalWeightAccumulator', 'f', choices=[0])],
+     [('first.TotalWeightAccumulator', 'f'), ('second.TotalWeightAccumulator', 'f')] + [(f'self.Children[{c}].{k}', 'f') for c in range(2) for k in ('Weight', 'TotalWeight')], args=['dt', 'dt'], host_args=['dt'], host='crossfade',
+     refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', 'self.Children[0].Anim': 'first', 'self.Children[1].Anim': 'second'}, arrays={'self.Children': 2}, elements={'self.Children': CHILD},
+     code=[(0xCEE0D0, 0xCEE1A3), (0xCEDEF0, 0xCEDF3E), (0xCEDEA0, 0xCEDEE6)], title='UAnimNodeCrossfader::TickAnim with UAnimNodeBlend::TickAnim, no blend running')
+
 # The nodes of a hang, a ledge and a swing, for one whole tick.
 TURN = dict(edges=[0, 16384, -16384, 32768, -32768])
 SET_MOVE = (0x1210020, 0x12100AA)
