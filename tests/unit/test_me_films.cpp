@@ -79,6 +79,18 @@ TEST(me_films_story_film_has_its_length_and_its_lines) {
     CHECK(!films.playing() && films.subtitle().empty());
 }
 
+TEST(me_films_without_the_sound_of_a_language_speak_english_then_any_other) {
+    Folder folder;
+    const auto file = [&](const char* language) {
+        MeFilms films(folder.path.string(), language);
+        return films.play("scene_01", false) ? std::filesystem::path(films.film()->file).filename().string() : std::string();
+    };
+    CHECK(file("FRA") == "a.mp4" && file("INT") == "b.mp4");
+    CHECK(file("HUN") == "b.mp4");
+    std::ofstream(folder.path / "films.tsv") << "name\tseconds\tsound\tlanguage\tfile\nscene_01\t76.009\tMovieVoice\tFRA\ta.mp4\n";
+    CHECK(file("HUN") == "a.mp4" && file("INT") == "a.mp4");
+}
+
 TEST(me_films_loading_film_turns_until_it_is_stopped) {
     Folder folder;
     const auto db = settings();

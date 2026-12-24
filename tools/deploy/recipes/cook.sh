@@ -24,6 +24,12 @@ pids=()
 # asked for (me_languages.py choose); this recipe takes the two that the earlier cooks of the sounds have
 LANGUAGES=${LANGUAGES:-FRA INT}; languages() { python3 "$SRC/tools/me_languages.py" "$@" --languages "$LANGUAGES"; }
 VOICES=$(languages voices "$C/game"); LETTERS=$(languages letters "$C/game")
+# the films of the story (docs/engine/rule-films-over-the-screen.md): 150 MB for one language. They do not depend on the commit:
+# FILMS=<folder that me_cook_films.py made>, else the ones of the last release; COOK_FILMS=<TdGame/Movies of the player> makes
+# them here, with ffmpeg and ffprobe
+if [ -n "${COOK_FILMS:-}" ]; then FILMS=$S/films
+ python3 "$SRC/tools/me_cook_films.py" "$COOK_FILMS" "$FILMS" $VOICES --ffmpeg "${FFMPEG:-ffmpeg}" --ffprobe "${FFPROBE:-ffprobe}" >films.log 2>&1 || { tail -2 films.log; exit 1; }; fi
+FILMS=${FILMS:-$W/films}; if [ -d "$FILMS" ]; then cp -a "$FILMS" $O/films; echo films-ok; else echo "no films: the game goes on without them"; fi
 # the bank of Flight, for a commit whose cook writes the plans of each zone (me/opt-2 and later)
 if [ -n "${COOK_AUDIO:-}" ]; then for l in $VOICES; do room; rm -rf $O/sp01b/audio/$l audio-$l
  ( $H/me_cook_audio "$C" "$S/audio-$l" --plain "$S/audio-plain" --loc "$S/audio-plain" --chapter sp01b --sets all --format vap --lang $l >audio-$l.log 2>&1
