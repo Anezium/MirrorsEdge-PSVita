@@ -223,6 +223,7 @@ bool widget_docking_node(Runtime& r, Object* widget, std::vector<DockingNode>& s
 // 0x00c5ac40
 void add_docking_link(Runtime& r, Object* widget, std::vector<DockingNode>& stack) {
     const auto& ops = r.ops(widget);
+    if (ops.before_docking) ops.before_docking(r, widget);
     for (int face = Left; face < FaceCount; ++face) {
         ops.add_docking_node(r, widget, stack, Face(face));
         dock_of(r, widget).resolved[face] = 0;

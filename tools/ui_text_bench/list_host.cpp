@@ -135,6 +135,43 @@ void sort_case() {
     for (const auto& row : rows) std::printf("%d ", row.source);
 }
 
+void stretch_case() {
+    struct Row {
+        std::u16string name, flag;
+        int source;
+    };
+    std::vector<Row> rows;
+    rows.resize(size_t(whole()));
+    for (size_t i = 0; i < rows.size(); ++i) rows[i].name = text(), rows[i].flag = text(), rows[i].source = int(i);
+    list_sort(
+        int32_t(rows.size()),
+        [&](int32_t a, int32_t b) {
+            const auto &x = rows[size_t(a)], &y = rows[size_t(b)];
+            return stretch_compare(x.flag, x.source, y.flag, y.source);
+        },
+        [&](int32_t a, int32_t b) { std::swap(rows[size_t(a)], rows[size_t(b)]); });
+    for (const auto& row : rows) std::printf("%d ", row.source);
+}
+
+void sorted_case() {
+    ListLayout list;
+    const bool shown = whole() != 0;
+    list.any = whole() != 0;
+    list.index = whole(), list.top = whole(), list.visible = whole();
+    list.rows.resize(size_t(whole()));
+    std::vector<int> enabled;
+    for (size_t i = 0; i < list.rows.size(); ++i) enabled.push_back(whole());
+    list.enabled = [&](int32_t i) { return enabled[size_t(i)] != 0; };
+    for (auto& row : list.rows) row.source = 100 + whole();
+    for (int n = whole(); n > 0; --n) list.selected.push_back(whole());
+    for (auto& row : list.rows) row.state = list.chosen(row.source) ? CellState::Selected : CellState::Normal;
+    list.sorted(list.index >= 0 ? 100 + list.index : -1, shown);
+    std::printf("%d %d ", list.index, list.top);
+    for (const auto& row : list.rows) std::printf("%d", int(row.state));
+    for (const int one : list.selected) std::printf(",%d", one);
+    for (const auto& row : list.rows) std::printf(" %d", row.source);
+}
+
 void bar_case() {
     float v[6];
     for (float& one : v) one = number();  // the start, the end, the part, the least, the place, the bar
@@ -151,6 +188,8 @@ int main() {
     while (std::cin >> kind) {
         if (kind == "L") list_case();
         if (kind == "S") sort_case();
+        if (kind == "T") stretch_case();
+        if (kind == "R") sorted_case();
         if (kind == "B") bar_case();
         std::printf("\n");
     }

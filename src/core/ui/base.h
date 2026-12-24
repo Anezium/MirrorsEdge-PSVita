@@ -50,10 +50,12 @@ struct Delayed {  // USequence.DelayedActivatedOps
 
 struct Input;  // base_input.cpp
 struct Drawn;  // widget_objects.h
+struct Lists;  // widget_lists.cpp
 
 struct Runtime::Impl {
     std::shared_ptr<Input> input;
     std::shared_ptr<Drawn> drawn;                     // the texts and the fonts of the open scenes
+    std::shared_ptr<Lists> lists;                     // the lists of the open scenes
     std::function<void(std::vector<Name>&)> pressed;  // the keys that are down when a menu opens
     std::vector<Delayed> delayed;
     Types types;
@@ -187,6 +189,8 @@ void add_animation(Runtime& r);
 // ---- navigation, base_navigation.cpp ----
 void rebuild_navigation(Runtime& r, Object* o);
 bool navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player);
+bool focus_first(Runtime& r, Object* o, int32_t player, bool first);       // of its class
+bool focus_first_here(Runtime& r, Object* o, int32_t player, bool first);  // of every class
 bool next_control(Runtime& r, Object* o, Object* sender, int32_t player, bool forward);
 void add_navigation(Runtime& r);
 
@@ -215,6 +219,7 @@ void add_scenes(Runtime& r);
 void add_natives(Runtime& r);
 void add_bindings(Runtime& r);  // base_binding.cpp
 bool set_dock_parameters(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding);  // in pixels
+bool dock_to(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding);  // in the unit that the face has
 bool scene_active(Runtime& r, Object* scene);
 void save_values(Runtime& r, Object* scene);  // UIScene.SaveSceneDataValues 0x00c63f50, and the widgets stay subscribed
 inline void restyle(Runtime& r, Object* widget) {

@@ -143,15 +143,21 @@ bool component_style(Runtime& r, Object* component, const char* name, StyleValue
     return !named && std::strcmp(name, "DropShadowStyle") != 0 && r.style(component->outer, "PrimaryStyle", out);
 }
 
+// A widget and the style that its text has: another style in the text is looked up the same way.
+struct Writer {
+    Object* widget;
+    apt::Value reference;
+};
+
 // A style of the skin by its name, for the state of this widget.
-bool style_named(Runtime& r, Object* component, const std::string& tag, StyleValue& out) {
-    const auto own = apt::property(component, "StringStyle");
+bool style_named(Runtime& r, const Writer& writer, const std::string& tag, StyleValue& out) {
+    const auto& own = writer.reference;
     const auto name = own.field("DefaultStyleTag");
     Name wanted;
     if (!own.data || !name.data || !apt::existing_name(tag.c_str(), &wanted)) return false;
     std::vector<uint8_t> reference(size_t(own.property->elem_size), 0);
     std::memcpy(reference.data() + (name.data - own.data), &wanted, sizeof wanted);
-    return r.style(component->outer, reference.data(), out);
+    return r.style(writer.widget, reference.data(), out);
 }
 
 // 0x00c8fd20
@@ -173,7 +179,7 @@ struct Modifier {
     StyleValue now;
     explicit Modifier(const StyleValue& base) : groups{{base, {}}}, now(base) {}
 
-    bool styles(Runtime& r, Object* component, const std::string& field) {  // 0x00c50ea0
+    bool styles(Runtime& r, const Writer& writer, const std::string& field) {  // 0x00c50ea0
         if (field == "/") {
             if (groups.size() > 1) groups.pop_back();
             now = groups.back().style;
@@ -181,7 +187,7 @@ struct Modifier {
             return true;
         }
         StyleValue style;
-        if (!style_named(r, component, field, style)) return false;
+        if (!style_named(r, writer, field, style)) return false;
         groups.push_back({style, {}});
         now = style;
         return true;
@@ -210,9 +216,9 @@ struct Modifier {
                 now.text_color[i] = float(std::atof(field.c_str() + at + 2));
         return true;
     }
-    bool apply(Runtime& r, Object* component, const Chunk& chunk) {
+    bool apply(Runtime& r, const Writer& writer, const Chunk& chunk) {
         const auto field = narrow(chunk.field);
-        if (chunk.store == u"Styles") return styles(r, component, field);
+        if (chunk.store == u"Styles") return styles(r, writer, field);
         if (chunk.store == u"Fonts") return fonts(r, field);
         return chunk.store == u"Color" && color(field);
     }
@@ -220,7 +226,7 @@ struct Modifier {
 
 struct Parser {
     Runtime& r;
-    Object* component;
+    Writer writer;
     StringState& state;
     Modifier style;
     bool plain;
@@ -250,11 +256,11 @@ struct Parser {
                 continue;
             }
             if (!chunk.usable()) continue;
-            if (style.apply(r, component, chunk)) continue;  // an empty node on the PC
+            if (style.apply(r, writer, chunk)) continue;  // an empty node on the PC
             FieldValue value;
-            if (!r.read(narrow(chunk.source), scene_of(r, component->outer), value)) {
+            if (!r.read(narrow(chunk.source), scene_of(r, writer.widget), value)) {
                 // An empty piece when the store exists and has nothing to say, none without a store.
-                if (r.store(narrow(chunk.source), scene_of(r, component->outer), nullptr)) add({});
+                if (r.store(narrow(chunk.source), scene_of(r, writer.widget), nullptr)) add({});
                 continue;
             }
             if (value.type == FieldType::RangeProperty && (value.current != 0.f || value.minimum != 0.f || value.maximum != 0.f ||
@@ -391,6 +397,19 @@ bool same(const StyleValue& a, const StyleValue& b) {
            equal(a.text_padding, b.text_padding);
 }
 
+// The nodes of the text, again when its value or its style is another one.
+void read_text(Runtime& r, const Writer& writer, const StyleValue& style, bool plain, Object* picture, StringState& state) {
+    if (state.parsed && same(style, state.style)) return;
+    state.source.clear();
+    state.looks.clear();
+    state.pictures.clear();
+    Parser parser{r, writer, state, Modifier(style), plain};
+    if (picture) parser.add({}, picture);
+    else parser.parse(state.value);
+    state.style = style;
+    state.parsed = true;
+}
+
 }  // namespace
 
 bool told(Runtime& r, Object* component, const std::string& what) {
@@ -497,13 +516,9 @@ void restyle_text(Runtime& r, Object* component) {
 
 void parse_text(Runtime& r, Object* component, const StyleValue& style) {
     auto& state = drawn(r).strings[component];
-    state.source.clear();
-    state.looks.clear();
-    state.pictures.clear();
-    const bool plain = r.world.get_bool(component, "bIgnoreMarkup");
-    Parser{r, component, state, Modifier(style), plain}.parse(state.value);
-    state.style = style;
-    state.parsed = true;
+    state.parsed = false;
+    read_text(r, {component->outer, apt::property(component, "StringStyle")}, style, r.world.get_bool(component, "bIgnoreMarkup"),
+              nullptr, state);
 }
 
 void resolve_text(Runtime& r, Object* component) {
@@ -515,14 +530,54 @@ void resolve_text(Runtime& r, Object* component) {
     const auto place = place_of(r, component, style);
     TextBox box;
     if (!string_box(place, box)) return;
-    if (!state.parsed || !same(style, state.style)) {
-        parse_text(r, component, style);
-    }
+    if (!state.parsed || !same(style, state.style)) parse_text(r, component, style);
     std::copy(style.text_scale, style.text_scale + 2, box.scale);
     state.waiting = false;
     state.extent = format(rules_of(r, style, place.viewport), box, state.source, state.nodes);
     state.box = box;
     size_widget(r, component, place, state.extent.w);
+}
+
+void set_free_text(StringState& state, const std::string& value) {
+    state.value = widen(value);
+    state.parsed = false;
+}
+std::string free_text(const StringState& state) {
+    std::string out;
+    for (const auto& node : state.source) out += narrow(node.text);
+    return out;
+}
+void read_free_text(Runtime& r, Object* widget, const uint8_t* reference, const StyleValue& style, Object* picture,
+                    StringState& state) {
+    auto own = apt::property(widget, "PrimaryStyle");
+    own.data = reference;
+    read_text(r, {widget, own}, style, false, picture, state);
+}
+float line_of(Runtime& r, const StringState& state, float height) {
+    float tall = 0.f;
+    const auto look = [&](const Object* object) {
+        const auto* font = load_font(r, object);
+        return font ? float(font->font.scale(height)) * default_size(font->font, nullptr, height).h : 0.f;
+    };
+    for (size_t i = 0; i < state.source.size(); ++i)
+        if (!state.source[i].picture) tall = std::max(tall, look(state.looks[i].font));
+    return tall != 0.f ? tall : look(state.style.font);
+}
+void lay_out_free_text(Runtime& r, Object* widget, const TextBox& box, StringState& state) {
+    float viewport[2];
+    viewport_size(r, widget, viewport);
+    state.box = box;
+    std::copy(state.style.text_scale, state.style.text_scale + 2, state.box.scale);
+    state.box.height = text_height(viewport[0]);
+    state.extent = format(rules_of(r, state.style, viewport), state.box, state.source, state.nodes);
+}
+void draw_free_text(Runtime& r, Object* widget, const StringState& state, const TextBox& place, bool whole, float alpha,
+                    DrawList& out) {
+    float viewport[2];
+    viewport_size(r, widget, viewport);
+    TextBox box = state.box;
+    box.x = place.x, box.y = place.y, box.w = place.w, box.h = place.h;
+    draw_nodes(r, state, box, rules_of(r, state.style, viewport), whole, nullptr, alpha, out);
 }
 
 bool plan_string(Runtime& r, Object* component, StringPlan& plan) {
@@ -635,6 +690,10 @@ void draw_image(Runtime& r, Object* component, const ImageBox& place, float alph
     ImageBox box = place;
     if (custom.set & 1) std::copy_n(custom.coordinates, 4, box.coordinates);  // 0x00c43210
     box.whole = !r.world.get_bool(component, "bDisablePixelAligning");
+    draw_picture(r, picture, mine, style, box, alpha, out);
+}
+
+void draw_picture(Runtime&, Object* picture, bool mine, const StyleValue& style, const ImageBox& box, float alpha, DrawList& out) {
     ImageLook look;
     for (int i = 0; i < 2; ++i) {
         look.adjust[i] = Adjust(style.image_adjust[i]);

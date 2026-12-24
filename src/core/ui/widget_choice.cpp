@@ -33,17 +33,7 @@ std::string source_of(Object* o) {
 Name key_name(const char* text) { return names().make(text); }
 Object* part(Runtime& r, Object* o, const char* name) { return r.world.get_object(o, name); }
 
-// A UIScreenValue_Extent of `widget` in pixels, 0x00c1f560 and 0x00c1f490.
-float pixels(Runtime& r, Object* widget, const char* name) {
-    const auto extent = apt::property(widget, name);
-    const float value = extent.field("Value").as<float>(PropKind::Float);
-    const auto unit = extent.field("ScaleType").as<uint8_t>(PropKind::Byte);  // EUIExtentEvalType
-    const bool down = extent.field("Orientation").as<uint8_t>(PropKind::Byte) != 0;
-    if (!unit) return value;
-    if (unit == 4) return value * r.viewport()[down];
-    auto* base = unit == 1 ? widget : unit == 2 ? parent_of(r, widget) : scene_of(r, widget);
-    return value * get_extent(r, base, down, Scale::PixelViewport);
-}
+float pixels(Runtime& r, Object* widget, const char* name) { return extent_pixels(r, widget, apt::property(widget, name)); }
 
 bool has_focus(Runtime& r, Object* o) { return active_state(o, r.impl().types.focused, 0) != nullptr; }  // 0x00c5a110
 
@@ -464,6 +454,16 @@ void SliderGetValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00c571
 }
 
 }  // namespace
+
+float extent_pixels(Runtime& r, Object* widget, const apt::Value& extent) {
+    const float value = extent.field("Value").as<float>(PropKind::Float);
+    const auto unit = extent.field("ScaleType").as<uint8_t>(PropKind::Byte);  // EUIExtentEvalType
+    const bool down = extent.field("Orientation").as<uint8_t>(PropKind::Byte) != 0;
+    if (!unit) return value;
+    if (unit == 4) return value * r.viewport()[down];
+    auto* base = unit == 1 ? widget : unit == 2 ? parent_of(r, widget) : scene_of(r, widget);
+    return value * get_extent(r, base, down, Scale::PixelViewport);
+}
 
 void add_choices(Runtime& r) {
     running = &r;

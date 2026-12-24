@@ -293,6 +293,11 @@ int list_compare(const ListOrder& order, const std::u16string (&a)[2], const std
     return result;
 }
 
+int stretch_compare(const std::u16string& flag_a, int32_t a, const std::u16string& flag_b, int32_t b) {
+    const bool last_a = flag_a == u"B" || flag_a == u"b", last_b = flag_b == u"B" || flag_b == u"b";
+    return last_a == last_b ? a - b : int(last_a) - int(last_b);
+}
+
 void list_sort(int32_t count, const std::function<int(int32_t, int32_t)>& compare,
                const std::function<void(int32_t, int32_t)>& swap) {
     if (count < 2) return;

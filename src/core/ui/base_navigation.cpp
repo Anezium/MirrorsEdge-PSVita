@@ -134,13 +134,18 @@ bool holds(Runtime& r, Object* o, const Object* child) {  // UIScreenObject.Cont
     return false;
 }
 
-bool focus_first(Runtime& r, Object* o, int32_t player, bool first) {  // 148, 0x00c5a4a0 and 14C, 0x00c5a510
+bool focus_first(Runtime& r, Object* o, int32_t player, bool first) {
+    const auto& ops = r.ops(o);
+    return ops.focus_end ? ops.focus_end(r, o, player, first) : focus_first_here(r, o, player, first);
+}
+bool focus_first_here(Runtime& r, Object* o, int32_t player, bool first) {  // 148, 0x00c5a4a0 and 14C, 0x00c5a510
     const auto* links = targets(o, player);
     auto* child = links ? first ? links->first : links->last : nullptr;
     return child && (focus_first(r, child, player, first) || r.ops(o).set_focus_to_child(r, o, child, player));
 }
 
 bool navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) {  // UIScreenObject 158, 0x00c744c0
+    if (const auto& ops = r.ops(o); ops.focus_sender) sender = ops.focus_sender(r, o, sender);
     if (sender && is_widget(r, sender) && holds(r, o, sender)) {
         auto* next = neighbour(sender, face);
         auto* ahead = next;
@@ -157,6 +162,7 @@ bool navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) 
 
 // UIScreenObject 150, 0x00c74360 and 154, 0x00c74410
 bool next_control(Runtime& r, Object* o, Object* sender, int32_t player, bool forward) {
+    if (const auto& ops = r.ops(o); ops.focus_sender) sender = ops.focus_sender(r, o, sender);
     if (is_widget(r, sender) && holds(r, o, sender)) {
         const auto* links = targets(sender, player);
         auto* next = links ? forward ? links->next : links->previous : nullptr;

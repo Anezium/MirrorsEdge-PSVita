@@ -130,18 +130,23 @@ bool set_dock_parameters(Runtime& r, Object* o, Face face, Object* target, Face 
     return set_dock_target(r, o, face, target, target_face) && set_dock_padding(r, o, face, padding, 0, true);
 }
 
+bool dock_to(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding) {
+    return o && set_dock_target(r, o, face, target, target_face) && set_dock_padding(r, o, face, padding, 0, false);
+}
+
 void add_bindings(Runtime& r) {
     running = &r;
     WidgetOps ops;
     ops.refresh_value = refresh;
     ops.clear_stores = clear;
     for (const char* path : {"Engine.UILabel", "Engine.UILabelButton", "Engine.UIImage"}) widget_class(r, path, ops);
-    for (const std::string path : {"Engine.UILabel.", "Engine.UILabelButton.", "Engine.UIImage.", "Engine.UISlider.",
+    for (const std::string path : {"Engine.UILabel.", "Engine.UILabelButton.", "Engine.UIImage.", "Engine.UISlider.", "Engine.UIList.",
                                    "TdGame.UITdOptionButton."}) {
         r.vm.register_native(path + "SetDataStoreBinding", SetDataStoreBinding);
         r.vm.register_native(path + "GetDataStoreBinding", GetDataStoreBinding);
         r.vm.register_native(path + "RefreshSubscriberValue", RefreshSubscriberValue);
-        r.vm.register_native(path + "NotifyDataStoreValueUpdated", NotifyDataStoreValueUpdated);
+        if (path != "Engine.UIList.")  // widget_lists.cpp has it
+            r.vm.register_native(path + "NotifyDataStoreValueUpdated", NotifyDataStoreValueUpdated);
         r.vm.register_native(path + "SaveSubscriberValue", SaveSubscriberValue);
     }
     r.vm.register_native("Engine.UIObject.SetDockParameters", SetDockParameters);
