@@ -83,11 +83,35 @@ inline Hit line_check(const Hull& hull, V start, V end, V extent) {
     return out;
 }
 
-inline void add_triangle(Hull& hull, const std::array<V, 3>& t) {
-    for (const V& p : t) hull.points.push_back(p);
-    const V n = unit(cross(t[1] - t[0], t[2] - t[0]));
-    if (dot(n, n) > .5f) hull.faces.push_back(n);
-    for (int k = 0; k < 3; ++k) hull.edges.push_back(unit(t[(k + 1) % 3] - t[k]));
+// The hull of these triangles with the lists of the package: FaceNormalDirections and EdgeDirections hold each direction
+// once, in the order of the triangles, without the seams inside a flat side. Compared with the 1,850 hulls of Flight of up
+// to 8 corners: the same edges in all, the same faces in all but two.
+inline Hull hull_of(const std::vector<std::array<V, 3>>& triangles) {
+    Hull hull;
+    constexpr float same = .9997f;
+    const auto once = [&](std::vector<V>& list, V d) {
+        if (dot(d, d) < .5f) return;
+        for (const V& o : list) if (std::fabs(dot(o, d)) > same) return;
+        list.push_back(d);
+    };
+    const auto normal = [](const std::array<V, 3>& t) { return unit(cross(t[1] - t[0], t[2] - t[0])); };
+    const auto holds = [](const std::array<V, 3>& t, V p) {
+        for (const V& c : t) if (c.x == p.x && c.y == p.y && c.z == p.z) return true;
+        return false;
+    };
+    for (const auto& t : triangles) {
+        hull.points.insert(hull.points.end(), t.begin(), t.end());
+        once(hull.faces, normal(t));
+    }
+    for (const auto& t : triangles)
+        for (int k = 0; k < 3; ++k) {
+            const V a = t[k], b = t[(k + 1) % 3];
+            bool seam = false;
+            for (const auto& o : triangles)
+                seam |= &o != &t && holds(o, a) && holds(o, b) && dot(normal(o), normal(t)) > same;
+            if (!seam) once(hull.edges, unit(b - a));
+        }
+    return hull;
 }
 // A bent brush is no hull. The PC cuts it into pieces that a cooked level does not hold.
 inline bool bent(const Hull& hull) {

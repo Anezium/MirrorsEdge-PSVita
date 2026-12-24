@@ -15,7 +15,7 @@ struct Box {
     Box(Vec3 lo, Vec3 hi) {
         for (int k = 0; k < 8; ++k) points.push_back({k & 1 ? hi.x : lo.x, k & 2 ? hi.y : lo.y, k & 4 ? hi.z : lo.z});
     }
-    HullContact check(Vec3 from, Vec3 move, Vec3 half, float limit = 1.f) const {
+    HullAnswer check(Vec3 from, Vec3 move, Vec3 half, float limit = 1.f) const {
         const Vec3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
         return box_hull_check({points.data(), uint32_t(points.size()), faces.data(), 3, edges.data(), 3}, axes, from,
                               {from.x + move.x, from.y + move.y, from.z + move.z}, half, limit);
@@ -29,24 +29,24 @@ TEST(hull_check_a_close_start_counts_only_for_a_creeping_move) {
     const Box wall({-500, -200, -200}, {500, 0, 200});
     const auto at = [&](float gap, float dy, float dx = -22) { return wall.check({0, 30 + gap, 0}, {dx, dy, 0}, kHalf); };
     const auto hit = at(.004f, -.008f);
-    CHECK(hit.kind == HullContact::Close);
+    CHECK(hit.kind == HullAnswer::Close);
     CHECK(hit.time == 0.f);
     CHECK(hit.normal.y > .99f && std::fabs(hit.normal.x - .05f) < .001f);  // against the move
-    CHECK(at(.004f, -.02f).kind == HullContact::Entry);                    // towards the wall, no creeping
-    CHECK(at(.004f, 0.f).kind == HullContact::Miss);                       // along the wall
-    CHECK(at(.004f, .005f).kind == HullContact::Miss);                     // away from it
-    CHECK(at(.02f, -.008f).kind == HullContact::Miss);                     // too far to count, too slow to arrive
+    CHECK(at(.004f, -.02f).kind == HullAnswer::Entry);                    // towards the wall, no creeping
+    CHECK(at(.004f, 0.f).kind == HullAnswer::Miss);                       // along the wall
+    CHECK(at(.004f, .005f).kind == HullAnswer::Miss);                     // away from it
+    CHECK(at(.02f, -.008f).kind == HullAnswer::Miss);                     // too far to count, too slow to arrive
 }
 
 TEST(hull_check_a_start_inside_stops_or_leaves_by_the_nearer_side) {
     const Box wall({-500, -200, -200}, {500, 0, 200});
     const auto along = wall.check({0, 29.9f, 0}, {-22, 0, 0}, kHalf);
-    CHECK(along.kind == HullContact::Inside);
+    CHECK(along.kind == HullAnswer::Inside);
     CHECK(along.time == 0.f);
     CHECK(along.normal.x == 1.f);
-    CHECK(wall.check({0, 29.9f, 0}, {0, 5, 0}, kHalf).kind == HullContact::Miss);     // straight out
-    CHECK(wall.check({0, 29.9f, 0}, {4, 5, 0}, kHalf).kind == HullContact::Inside);   // more than 26 degrees off
-    CHECK(wall.check({0, -150, 0}, {0, 5, 0}, kHalf).kind == HullContact::Inside);    // the far side is nearer
+    CHECK(wall.check({0, 29.9f, 0}, {0, 5, 0}, kHalf).kind == HullAnswer::Miss);     // straight out
+    CHECK(wall.check({0, 29.9f, 0}, {4, 5, 0}, kHalf).kind == HullAnswer::Inside);   // more than 26 degrees off
+    CHECK(wall.check({0, -150, 0}, {0, 5, 0}, kHalf).kind == HullAnswer::Inside);    // the far side is nearer
 }
 
 // Turned and leaning hulls against the test model, which was written apart from this function.

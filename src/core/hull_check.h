@@ -16,7 +16,7 @@ struct HullView {
     uint32_t edge_count;
 };
 
-struct HullContact {
+struct HullAnswer {
     enum Kind : uint8_t {
         Miss,
         Entry,   // the box reaches the hull at `time`
@@ -28,9 +28,9 @@ struct HullContact {
     Vec3 normal{0, 0, 0};  // out of the hull. An entry over an edge gives it as the PC does, shorter than 1.
 };
 
-// box_axes: the axes of the box in the space of the hull, x y z. half: its half size along them. limit: the time of
-// the best contact so far, 1 for the first hull.
-HullContact box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const Vec3& start, const Vec3& end,
+// box_axes: the axes of the box in the space of the hull, x y z. half: its half size along them. limit: 1 for a
+// box. The PC gives each hull its own answer and compares the times after (0x00dd40db..0x00dd4125).
+HullAnswer box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const Vec3& start, const Vec3& end,
                            const Vec3& half, float limit = 1.f);
 
 }  // namespace amr

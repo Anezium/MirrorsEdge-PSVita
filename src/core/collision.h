@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "objects.h"
@@ -34,6 +35,8 @@ extern bool mover_rows_slow;
 // no script between them: ledges, hands against a wall, a walk to a point.
 extern bool probe_batch_slow;
 extern bool wide_window_slow;
+// A/B control: the box of a pawn meets the triangles of a hull again, one by one.
+extern bool hull_triangles;
 
 class Linker;
 namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; }
@@ -452,6 +455,9 @@ private:
     void clear_sweep_cache();
     struct SweepCache;
     mutable std::unique_ptr<SweepCache> sweep_cache_;
+    struct HullSet;
+    const HullSet& hull_set(uint32_t mesh, CollisionSource source) const;
+    mutable std::unordered_map<uint32_t, std::unique_ptr<HullSet>> hull_sets_;  // of the meshes that a pawn came near
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);

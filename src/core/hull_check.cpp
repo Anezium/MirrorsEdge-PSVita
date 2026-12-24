@@ -6,7 +6,7 @@
 namespace amr {
 namespace {
 
-using Extended = long double;  // where the PC keeps a term on the x87 stack
+using Extended = double;  // where the PC keeps a term on the x87 stack, which it sets to 53 bits
 
 Vec3 cross(const Vec3& a, const Vec3& b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
@@ -93,9 +93,9 @@ struct Clip {
 
 }  // namespace
 
-HullContact box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const Vec3& start, const Vec3& end,
+HullAnswer box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const Vec3& start, const Vec3& end,
                            const Vec3& half, float limit) {
-    HullContact out;
+    HullAnswer out;
     out.time = limit;
     Clip clip{hull, box_axes, start, end, half};
     if (!hull.point_count || !clip.all()) return out;
@@ -104,10 +104,10 @@ HullContact box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], cons
     if (clip.close && (!(clip.enter > limit) || same(clip.close_normal, clip.enter_normal) ||
                        same(clip.close_normal, minus(clip.enter_normal)))) {
         const Vec3 way = unit(move), &n = clip.close_normal;
-        return {HullContact::Close, 0.f, unit({n.x - way.x * .05f, n.y - way.y * .05f, n.z - way.z * .05f})};
+        return {HullAnswer::Close, 0.f, unit({n.x - way.x * .05f, n.y - way.y * .05f, n.z - way.z * .05f})};
     }
     if (clip.enter > limit) return out;
-    if (clip.enter >= 0.f) return {HullContact::Entry, clip.enter, clip.enter_normal};
+    if (clip.enter >= 0.f) return {HullAnswer::Entry, clip.enter, clip.enter_normal};
     // 0x00dd2c84..0x00dd2f3c: inside. The way out is open when the hull ends sooner in front than it began behind.
     const Vec3 way = unit(move);
     if (-clip.enter > clip.leave) {
@@ -117,7 +117,7 @@ HullContact box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], cons
             return out;
         }
     }
-    return {HullContact::Inside, 0.f, minus(way)};
+    return {HullAnswer::Inside, 0.f, minus(way)};
 }
 
 }  // namespace amr

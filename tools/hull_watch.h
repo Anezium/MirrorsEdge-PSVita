@@ -80,8 +80,9 @@ private:
                             same(near_[k].triangles[0], body.triangles[0]);
                 if (known) continue;
             }
-            hr::Hull hull;
-            for (const auto& t : body.triangles) hr::add_triangle(hull, {v(t[0]), v(t[1]), v(t[2])});
+            std::vector<std::array<hr::V, 3>> sides;
+            for (const auto& t : body.triangles) sides.push_back({v(t[0]), v(t[1]), v(t[2])});
+            hr::Hull hull = hr::hull_of(sides);
             if (!hr::bent(hull)) bodies[body.component].push_back(std::move(hull));
         }
         for (const auto& [component, hulls] : bodies) {
