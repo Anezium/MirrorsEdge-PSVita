@@ -77,6 +77,14 @@ const pcbench::Register corner("node_destination", [](Bench& b) {
         b.number("out+8") = at.z;
     };
 });
+const pcbench::Register leg("take_leg", [](Bench& b) {
+    return [&b] {
+        auto& w = b.world;
+        auto *self = b.object("self"), *pawn = b.object("pawn"), *goal = b.object("node0");
+        start_move<true>(b.vm, self, pawn, goal, w.get_vec(goal, "Location"), nullptr, b.number("offset"), false);
+        b.vm.state_of(self).latent = nullptr;
+    };
+});
 const pcbench::Register route("set_route", [](Bench& b) {
     return [&b] {
         auto& w = b.world;

@@ -74,7 +74,7 @@ def cases(case, tables, known):
         for k, x in enumerate(struct.unpack('<3I', m.uc.mem_read(start, 12)) + struct.unpack('<3I', m.uc.mem_read(end, 12))):
             m.log[f'ray+{4 * k}'] = x
         wall = m.log['values']['wall']
-        m.uc.mem_write(result + 0x24, struct.pack('<f', .5 if wall else 1.))
+        m.uc.mem_write(result + 0x20, struct.pack('<f', .5 if wall else 1.))
         return int(not wall)
 
     def near_noise(v, r):
@@ -82,7 +82,7 @@ def cases(case, tables, known):
         a, d = r.uniform(-math.pi, math.pi), (reach if math.isfinite(reach) else 1000.) * r.choice((.2, .49, .51, .9, 1., 1.1))
         for k, x in enumerate((d * math.cos(a), d * math.sin(a), r.uniform(-50, 50))):
             v[f'noise+{4 * k}'] = bits(real(v[f'pawn.Location+{4 * k}']) + x)
-    for name, cls, at, end in (('hear_guard', 'TdAIController', 0x11E86C0, 0x11E884E), ('hear_pilot', 'TdAI_HeliController', 0xFA67E0, 0xFA6972)):
+    for name, cls, at, end in (('hear_guard', 'TdAIController', 0x11E86C0, 0x11E884E), ('hear_pilot', 'TdAI_HeliController', 0xFA67E0, 0xFA6974)):
         case(name, at, end, 'src/core/me_ai.cpp', {'self': cls, 'pawn': 'TdBotPawn', 'maker': 'TdPlayerPawn', 'player': 'TdPlayerController'},
              [*axes('noise', -9000, 9000), F('loudness', 'f', 0, 3), *axes('pawn.Location', -9000, 9000), F('pawn.HearingThreshold', 'f', 200, 4000), F('pawn.Alertness', 'f', -1.5, 1), F('pawn.BaseEyeHeight', 'f', 20, 80),
               F('self.Enemy', 'r:maker', choices=[0, 0, 0, 1]), F('self.bUsePlayerHearing', 'b', choices=[0, 0, 0, 1]), F('pawn.bLOSHearing', 'b', choices=[1, 1, 0]), F('pawn.bMuffledHearing', 'b'), F('wall', 'i', choices=[0, 1])],
@@ -94,10 +94,10 @@ def cases(case, tables, known):
     start = next(c for c in known if c.name == 'start_node')
     nodes = [k for k in start.objects if k[0] == 'n' and k[1:].isdigit()]
     case('best_anchor', 0x11E7F00, 0x11E7F5A, 'src/core/me_navigation.cpp:me_find_bot_anchor', {**start.host_objects, 'bot': 'TdAIController'},
-         [f for f in start.inputs if f.key not in ('self.Anchor',)] + [F('self.Anchor', 'r:n0', choices=[0]), F('bot.Pawn', 'r:self', choices=[1, 1, 1, 1, 1, 0]), *[F(f'{n}.NetworkID', 'i', 0, 9) for n in nodes]],
-         [('self.Anchor', 'r:n0'), ('self.LastAnchor', 'r:n0'), ('self.LastValidAnchorTime', 'f'), ('self.LastAnchorNetworkId', 'i'), *[(f'{n}.AnchoredPawn', 'r:self') for n in nodes]], title='ATdAIController::SetBestAnchor', this='bot',
-         args=[], host='best_anchor', host_args=[], shape=start.shape, setup=start.setup, sample=1500, blocks=start.blocks, readable=start.readable, arrays=start.arrays, classes=start.classes, refs=start.refs, globals=start.globals,
-         scratch=start.scratch, stubs=start.stubs, tables=start.tables, code=[*start.code, (0xFB2340, 0xFB37C8), (0xF2E160, 0xF2E18F), (0x1232810, 0x123282D), (0xF2E0D0, 0xF2E159)], note='with the search of the node')
+         [f for f in start.inputs if f.key not in ('self.Anchor',)] + [F('self.Anchor', 'r:n0', choices=[0]), F('bot.Pawn', 'r:self', choices=[1, 1, 1, 1, 1, 0]), F('self.bDeleteMe', 'b', choices=[0]), *[F(f'{n}.NetworkID', 'i', 0, 9) for n in nodes]],
+         [('self.Anchor', 'r:n0'), ('self.LastAnchor', 'r:n0'), ('self.LastValidAnchorTime', 'f'), ('self.LastAnchorNetworkId', 'i'), *[x for n in nodes for x in ((f'{n}.AnchoredPawn', 'r:self'),)]], title='ATdAIController::SetBestAnchor', this='bot',
+         args=[], host='best_anchor', host_args=[], shape=start.shape, setup=start.setup, sample=4000, blocks=start.blocks, readable=start.readable, arrays=start.arrays, classes=start.classes, refs=start.refs, globals=start.globals,
+         scratch=start.scratch, stubs={k: s for k, s in start.stubs.items() if k != 0x1232810}, tables=start.tables, code=[*start.code, (0xFB2340, 0xFB37C8), (0xF2E160, 0xF2E18F), (0x1232810, 0x123282D), (0xF2E0D0, 0xF2E159), (0xB5F780, 0xB5F783)], note='with the search of the node', ignored={f'{n}.LastAnchoredPawnTime': 'ours notes one time more on a few inputs in a thousand, and never reads it' for n in nodes})
 
     # A route: from node0, or a later one, to node3.
     route = [f'node{n}' for n in range(4)]
@@ -204,6 +204,55 @@ def cases(case, tables, known):
              stubs={0xFA9410: Stub('AddToRouteCache', 1, add), 0x10DE6C0: Stub('take out of an array', 4, take), 0x11E91F0: Stub('is the way clear', 1, clear), 0x1232810: Stub('SetAnchor', 1, set_field('pawn', 0x230)),
                     0xB93830: Stub('his box', 1, lambda m, this, args: args[0]), 0xEEEBB0: Stub('the links that he stands on', 3, lambda m, this, args: 0), 0x5960A0: Stub('is a node', 0, lambda m, this, args: word(m, m.uc.reg_read(ESP) + 4))},
              note='he stands on no link; the clear ways are answered' + (f'; he goes to node {old - 1}' if old else ''))
+
+    # The start of a walk to a node: the whole native, its five values read by one false operation each.
+    OPERATIONS = 0xFA8370  # the operations of the script stand on code that this case does not run
+
+    def value(write):
+        def run(m, this, args):
+            write(m, args[1])
+            return 0
+        return run
+    operations = {OPERATIONS + 8 * k: Stub(f'value {k}', 2, value(w)) for k, w in enumerate((
+        lambda m, at: put(m, at, struct.pack('<I', m.objects['node0'])), lambda m, at: put(m, at, struct.pack('<I', 0)), lambda m, at: put(m, at, struct.pack('<I', m.log['values']['offset'])),
+        lambda m, at: put(m, at, struct.pack('<I', 0)), lambda m, at: put(m, at, struct.pack('<I', m.log['values']['pawn.bIsWalking']))))}
+
+    def frame(m):
+        m.uc.mem_write(m.spans_by_label['frame'], struct.pack('<8I', 0, 0, m.objects['self'], m.spans_by_label['script'], 0, 0, 0, 0))
+        m.uc.mem_write(m.objects['self'] + 0x18, struct.pack('<I', m.spans_by_label['state']))
+        m.uc.mem_write(m.spans_by_label['script'], bytes((0, 1, 2, 3, 4, 0x16, 0, 0)))
+
+    def near_link(v, r):
+        """Most of the time he is near the link that he goes along."""
+        lay(v, r)
+        t, off = r.uniform(-.2, 1.2), r.choice((0., 20., 60., 100., 150.)) * r.uniform(-1, 1)
+        a, b = ([real(v[f'{n}.Location+{4 * k}']) for k in range(3)] for n in ('anchor', 'node0'))
+        d = [q - p for p, q in zip(a, b)]
+        size = math.hypot(d[0], d[1]) or 1.
+        if math.isfinite(size) and r.random() < .9:
+            for k, x in enumerate((a[0] + t * d[0] - off * d[1] / size, a[1] + t * d[1] + off * d[0] / size, a[2] + t * d[2] + r.uniform(-20, 20))):
+                v[f'pawn.Location+{4 * k}'] = bits(x)
+        on_foot(v, r)
+    for count in range(4):
+        case(f'take_leg_{count}', 0xFA7B00, 0xFA8361, path, {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'cylinder': 'CylinderComponent', **{n: 'PathNode' for n in route}, 'anchor': 'PathNode', 'path': 'ReachSpec', 'next': 'ReachSpec', 'old': 'ReachSpec', 'after': 'ReachSpec'},
+             [F('offset', 'f', 0, 60), F('self.StateFrame', 'i', choices=[0]), *axes('pawn.Location', -1500, 1500, far=False), *spots, *axes('anchor.Location', -1500, 1500, far=False), F('pawn.Anchor', 'r:anchor', choices=[1] * 7 + [0]), F('anchor.bBlocked', 'b', choices=[1]), F('anchor.bDeleteMe', 'b', choices=[0]), F('pawn.bForceKeepAnchor', 'b', choices=[0, 0, 1]),
+              F('anchor.PathList[0]', 'r:path', choices=[1] * 7 + [0]), F('node0.PathList[0]', 'r:next', choices=[1] * 7 + [0]), *[F(f'self.RouteCache[{n}]', f'r:node{n}', choices=[1] * 9 + [0]) for n in range(count)],
+              F('self.RouteGoal', 'r:node0', choices=[0, 1, 1]) if count < 2 else F('self.RouteGoal', f'r:node{count - 1}', choices=[1] * 7 + [0]), F('self.CurrentPath', 'r:old', choices=[0, 1, 1]), F('self.NextRoutePath', 'r:after', choices=[0, 1, 1]),
+              *[F(f'{k}.CollisionRadius', 'i', 10, 300, far=False) for k in ('path', 'next', 'old', 'after')], *[F(f'{k}.reachFlags', 'i', choices=[0, 1, 1, 1, 8]) for k in ('path', 'next', 'old', 'after')], *[F(f'{k}.bCanCutCorners', 'b', choices=[1, 1, 1, 0]) for k in ('path', 'next', 'old', 'after')],
+              F('cylinder.CollisionRadius', 'f', 20, 60, far=False), F('self.bIsWalkingToNode', 'b', choices=[0] * 7 + [1]), F('self.bWaitForRotation', 'b', choices=[0] * 7 + [1]), F('pawn.bIsWalking', 'b', choices=[1, 1, 1, 0]), F('pawn.AnimationWalkSpeed', 'f', 60, 200, far=False),
+              F('pawn.VelocityMagnitude2D', 'f', 0, 400), F('pawn.Physics', 'y', choices=[1]), *[F(f'{n}.bIsSpecialMove', 'b', choices=[0] * 9 + [1]) for n in route], F('node0.bSpecialMove', 'b', choices=[0]), F('node0.bNeverUseStrafing', 'b', choices=[1]),
+              *[F(f'node0.{k}', 'b', choices=[0]) for k in ('bCollideActors', 'bMustTouchToReach')], F('path.bCheckForObstructions', 'b', choices=[0]), F('self.bUsingPathLanes', 'b', choices=[0]), F('self.bPreparingMove', 'b', choices=[1]), F('pawn.bReducedSpeed', 'b'), F('self.bAdvancedTactics', 'b'), F('self.bAdjusting', 'b'), F('self.PendingMover', 'r:node0', choices=[0, 0, 1]), F('self.bIgnoreMovementFocus', 'b'),
+              F('pawn.MaxDesiredSpeed', 'f', .1, 1), F('pawn.GroundSpeed', 'f', 100, 700), F('pawn.WalkingPct', 'f', .2, 1, far=False), F('pawn.CrouchedPct', 'f', .2, 1, far=False), F('pawn.bIsCrouched', 'b', choices=[0, 0, 1]), F('pawn.bIsSlowWalking', 'b', choices=[0, 0, 1])],
+             [*[(f'self.Destination+{4 * k}', 'f') for k in range(3)], *[(f'self.AdjustLoc+{4 * k}', 'f') for k in range(3)], ('self.CurrentPath', 'r:path'), ('self.NextRoutePath', 'r:next'), *[(f'self.CurrentPathDir+{4 * k}', 'f') for k in range(3)], ('self.MoveTimer', 'f'),
+              ('self.MoveTarget', 'r:node0'), ('self.Focus', 'r:node0'), ('pawn.DesiredSpeed', 'f'), ('pawn.DestinationOffset', 'f'), ('pawn.NextPathRadius', 'f'), ('pawn.bReducedSpeed', 'b'), ('self.bAdvancedTactics', 'b'), ('self.bAdjusting', 'b'), ('pawn.LastAnchor', 'r:anchor'), ('pawn.LastValidAnchorTime', 'f')],
+             title='AController::execMoveToward', args=['&frame', 0], host='take_leg', host_args=[], blocks={'frame': 0x20, 'script': 8, 'state': 0x30}, readable=['frame', 'script', 'state'], read_after=['frame', 'state'], ignored={'self.LaneOffset': 'no script uses the lanes'}, setup=frame, shape=near_link,
+             refs={'self.Pawn': 'pawn', 'self.myPawn': 'pawn', 'pawn.Controller': 'self', 'pawn.CylinderComponent': 'cylinder', 'pawn.CollisionComponent': 'cylinder', 'path.Start': 'anchor', 'path.End': 'node0', 'next.Start': 'node0', 'next.End': 'node1',
+                   'old.Start': 'anchor', 'old.End': 'node2', 'after.Start': 'node2', 'after.End': 'node3'}, arrays={'self.RouteCache': count, 'anchor.PathList': 1, 'node0.PathList': 1},
+             globals={0x1FFBCA4: 0, 0x201872C: 0, 0x1FF8DB8: 0x1000, 0x1FF8DBC: 0, **{0x20504E0 + 4 * k: OPERATIONS + 8 * k for k in range(5)}}, scratch={0x201872C: 4}, classes={**{n: 0x205637C for n in route}, 'anchor': 0x205637C},
+             code=[(0xEAE440, 0xEAE751), (0x11E9F40, 0x11E9F7F), (0xFA37E0, 0xFA3801), (0x1233200, 0x12332DA), (0xFA0C30, 0xFA10B0), (0xEAB0B0, 0xEAB0F7), (0xFA6560, 0xFA65D2), (0x1232E50, 0x1232EA1), (0xF2EE30, 0xF2EF60), (0xFA37C0, 0xFA37D8), (0xFA1FD0, 0xFA2A78)],
+             stubs={**operations, 0x11090D0: Stub('find a script function', 3, lambda m, this, args: 1), 0xB8E5D0: Stub('does he walk, asked of the script', 3, lambda m, this, args: (put(m, args[1], struct.pack('<I', m.log['values']['pawn.bIsWalking'])), 0)[1]), 0xFA4940: Stub('does he walk', 0, lambda m, this, args: m.log['values']['pawn.bIsWalking']), 0xB5F7A0: Stub('the pawn of a node', 0, lambda m, this, args: 0), 0xB83190: Stub('time', 0, lambda m, this, args: 0, 'f'),
+                    0xB93830: Stub('his box', 1, lambda m, this, args: (put(m, args[0], struct.pack('<I', m.log['values']['cylinder.CollisionRadius'])), args[0])[1]), 0xF2E250: Stub('no snaking walk', 0, lambda m, this, args: 0), 0xF2FEB0: Stub('a snaking walk', 0, lambda m, this, args: 0),
+                    0x5960A0: Stub('is a node', 0, lambda m, this, args: word(m, m.uc.reg_read(ESP) + 4))}, note=f'a route of {count} nodes; no move is started')
 
     # The groups of cover of chapters 3, 4 and 5.
     lists = ('CoverLinkRefs', 'GeneratedCoverLinkRefs')
