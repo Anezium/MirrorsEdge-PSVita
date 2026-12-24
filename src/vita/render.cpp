@@ -2342,7 +2342,7 @@ bool Renderer::create_haze_shader(LogFn log) {
 bool Renderer::create_light_shaders(LogFn log) {
     static const char* const constants[] = {"wvp", "uCamera", "uLight", "uFade", "uScroll", "uGain"};
     const struct { const char *vertex, *fragment; unsigned needs; } programs[] = {
-        {"tex_beam_v", "tex_beam_f", 0xf},
+        {"tex_beam_v", beam_slow ? "tex_beam_slow_f" : "tex_beam_f", 0xf},
         {beam_slow ? "tex_beam_v" : "tex_beam_noise_v", beam_slow ? "tex_beam_noise_slow_f" : "tex_beam_noise_f",
          beam_slow ? 0x1fu : 0x3fu},
         {nullptr, "tex_add_f", 0x4}};
