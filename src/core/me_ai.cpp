@@ -5,6 +5,7 @@
 #include "audio_runtime.h"
 #include "linker.h"
 #include "me_navigation.h"
+#include "me_path_fields.h"
 #include "me_trace.h"
 #include "me_world.h"
 #include "movement.h"
@@ -603,6 +604,114 @@ void me_take_guard_place(World& w, Object* controller, int before) {
     }
 }
 
+namespace {
+Vec3 unit(Vec3 v) {
+    const float sq = v.x*v.x + v.y*v.y + v.z*v.z;
+    if (sq < 1.e-8f) return {};
+    const float s = 1.f / std::sqrt(sq);
+    return {v.x * s, v.y * s, v.z * s};
+}
+
+// The three places the squad remembers and what it knows of them.
+struct LastSeen {
+    World& w;
+    Object *manager, *enemy;
+
+    Vec3 at(const char* name) const { return w.get_vec(manager, name); }
+    bool is(const char* name) const { return w.get_bool(manager, name); }
+    void set(const char* name, bool v) const { w.set_bool(manager, name, v); }
+
+    // 012468D0. While she hangs, climbs or crosses something, her own place is no place to run to.
+    bool on_her_way() const {
+        switch (w.get_byte(enemy, "MovementState")) {
+        case 3: case 6: case 7: case 8: case 9: case 10: case 13: case 14: case 21: case 22: case 28: case 29: case 30:
+        case 31: case 37: case 47: case 49: case 50: case 51: case 52: case 73: case 81: return true;
+        default: return false;
+        }
+    }
+    void seen(Vec3 place) const {  // 01246AB0
+        const Vec3 last = at("LastSeenLocation"), old = at("OldLastSeenLocation");
+        if (distance_sq(old, last) > 10000.f) {
+            w.set_vec(manager, "ReallyOldLastSeenLocation", old);
+            w.set_vec(manager, "OldLastSeenLocation", last);
+        }
+        set("bLastSeenLocationHasBeenRestored", false);
+        set("bPredictedLastSeenLocationHasBeenSet", false);
+        set("bHaveTriedToPredict", false);
+        w.set_vec(manager, "LastSeenLocation", place);
+    }
+    void restore(Vec3 place) const {  // 01246B80
+        set("bLastSeenLocationHasBeenRestored", true);
+        const Vec3 old = at("OldLastSeenLocation");
+        w.set_vec(manager, "LastSeenLocation",
+                  distance_sq(old, place) < 4900.f ? at("ReallyOldLastSeenLocation") : old);
+    }
+    // 012481F0. The end of the nearest move she is heading for, within 700.
+    void predict() const {
+        set("bHaveTriedToPredict", true);
+        const Vec3 from = w.get_vec(enemy, "Location"), v = w.get_vec(enemy, "Velocity");
+        Vec3 heading = unit({v.x, v.y, 0.f});
+        if (heading.x == 0.f && heading.y == 0.f) {
+            const auto look = w.get_rot(enemy, "Rotation");
+            float ahead[3];
+            rot_to_vector(look.pitch, look.yaw, ahead);
+            heading = {ahead[0], ahead[1], ahead[2]};
+        }
+        float best = 1.e8f;
+        for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;
+             node = w.get_object(node, "nextNavigationPoint")) {
+            const Vec3 at = w.get_vec(node, "Location");
+            const float away = distance_sq(from, at);
+            if (!(best > away) || away > 1000.f * 1000.f || !apt::is_a(node, "TdMoveNode")) continue;
+            const Vec3 half = actor_shape(w, node).half_extent;
+            const auto out = [](float d, float size) { d = std::max(0.f, std::fabs(d) - size); return d * d; };
+            if (out(from.x - at.x, half.x) + out(from.y - at.y, half.y) + out(from.z - at.z, half.z) > 700.f * 700.f)
+                continue;
+            auto* spec = path::reach_spec(node, w.get_object(node, "Destination"));
+            if (!spec || !apt::is_a(spec, "TdMoveReachSpec")) continue;
+            const Vec3 a = w.get_vec(w.get_object(spec, "Start"), "Location"), b = w.get_vec(path::endpoint(spec), "Location");
+            const Vec3 way = unit({b.x - a.x, b.y - a.y, 0.f});
+            if (!(way.x * heading.x + way.y * heading.y > .8f)) continue;
+            w.set_vec(manager, "LastSeenLocation", b);
+            set("bPredictedLastSeenLocationHasBeenSet", true);
+            best = away;
+        }
+    }
+    void in_the_air() const {
+        const Vec3 at = w.get_vec(enemy, "Location");
+        if (w.get_vec(enemy, "Velocity").z == 0.f) return;
+        SweepHit floor;
+        if (me_trace::world_ray(enemy, at, {at.x, at.y, at.z - 350.f}, 0x2286, floor, nullptr))
+            seen({floor.location.x, floor.location.y, floor.location.z + 80.f});
+        else if (!is("bHaveTriedToPredict")) predict();
+        else if (!is("bPredictedLastSeenLocationHasBeenSet") && !is("bLastSeenLocationHasBeenRestored")) restore(at);
+    }
+};
+}  // namespace
+
+// 01248940. Where the squad looks for her: once in a tick for all of them, and never a place in the air.
+void me_set_last_seen(World& w, Object* manager, Object* enemy, Vec3 place) {
+    const float now = w.get_float(w.world_info(), "TimeSeconds");
+    if (w.get_float(manager, "LSLTimeStamp") >= now) return;
+    const LastSeen last{w, manager, enemy};
+    if (!enemy) {
+        w.set_vec(manager, "LastSeenHeadLocation", place);
+        last.seen(place);
+    } else {
+        w.set_object(manager, "Enemy", enemy);
+        if (last.on_her_way()) {
+            if (!last.is("bHaveTriedToPredict")) last.predict();
+        } else if (w.get_byte(enemy, "Physics") == 1) {
+            last.seen(w.get_vec(enemy, "Location"));
+        } else {
+            last.in_the_air();
+        }
+        w.set_vec(manager, "LastSeenHeadLocation", w.get_vec(manager, "PlayerViewpointLocation"));
+    }
+    w.set_bool(manager, "CheckedLastSeenLocation", false);
+    w.set_float(manager, "LSLTimeStamp", now);
+}
+
 void me_tick_bot_sight(World& w, Object* bot) {
     // TdAIController (011EAB60) and TdAIManager (012474B0). The script
     // advances the shared index once per tick, including after a recycle.
@@ -614,8 +723,13 @@ void me_tick_bot_sight(World& w, Object* bot) {
     const auto bots = apt::property(manager, "AIControllers");
     const int count = bots.array().num;
     if (count <= 0) return;
-    const int index = int_field(manager, "UpdateVisibilityIndex");
-    if (bots.element(index >= 0 && index < count ? index : count - 1).object() != bot) return;
+    int index = int_field(manager, "UpdateVisibilityIndex");
+    if (index < 0 || index >= count) {
+        index = count - 1;
+        if (auto* p = w.prop_of(manager, "UpdateVisibilityIndex"); p && p->pk == PropKind::Int)
+            std::memcpy(manager->props + p->offset, &index, sizeof index);
+    }
+    if (bots.element(index).object() != bot) return;
     if (can_see_player(w, bot, manager, player, w.get_vec(pawn, "ViewPointLocation"))) {
         const auto event = names().make("SeePlayer");
         if (w.vm().is_event_probed(bot, event))

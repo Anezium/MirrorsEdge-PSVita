@@ -387,17 +387,19 @@ void td_ai_team_member(Vm& vm, Frame& f, Object* self, uint8_t*) {
     auto& list = *reinterpret_cast<ScriptArray*>(self->props + members->offset);
     auto** values = static_cast<Object**>(list.data);
     int32_t count = 0;
+    bool member = false;
     for (int32_t i = 0; i < list.num; ++i) {
-        if (values[i] == controller) {
-            if (add) return;
-        } else if (!add) values[count++] = values[i];
+        if (values[i] == controller) member = true;
+        else if (!add) values[count++] = values[i];
     }
     if (add) {
-        const int32_t index = list.num;
-        array_resize(list, index + 1, sizeof(Object*));
-        static_cast<Object**>(list.data)[index] = controller;
-        note_reference(self, controller);
         if (!w.get_object(self, "Leader")) w.set_object(self, "Leader", controller);
+        if (!member) {
+            const int32_t index = list.num;
+            array_resize(list, index + 1, sizeof(Object*));
+            static_cast<Object**>(list.data)[index] = controller;
+            note_reference(self, controller);
+        }
         w.call_with_object(controller, names().make("OnNewTeam"), self, "OnNewTeam");
         w.call_with_object(self, names().make("OnMemberAdded"), controller, "OnMemberAdded");
     } else {
@@ -417,48 +419,29 @@ void td_ai_team_member(Vm& vm, Frame& f, Object* self, uint8_t*) {
 // this cook.
 void td_ai_set_last_seen_location(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* enemy = vm.get_object(f);
-    Vec3 override_loc{};
-    vm.get_struct(f, &override_loc, sizeof override_loc);
-    const bool has_override = vm.last_parm_given();
+    Vec3 place{};
+    vm.get_struct(f, &place, sizeof place);
     vm.finish(f);
-    auto& w = *vm.world;
-    Vec3 loc = override_loc;
-    if (!has_override && enemy) loc = w.get_vec(enemy, "Location");
-    w.set_vec(self, "LastSeenLocation", loc);
-    w.set_bool(self, "CheckedLastSeenLocation", false);
+    me_set_last_seen(*vm.world, self, enemy, place);
 }
 
-// TdAIManager.GetNumberOfFriendsWithinRadius2D is a pure retail native whose
-// body is not published. Its only cooked caller (TriggerVO) passes a bot's
-// controller, the bot's location and a radius, then compares the count
-// against per-voice-over minimum-friend thresholds, so it measures how many
-// AI allies stand near the speaker. Mirror's Edge fields a single hostile
-// faction per encounter, so friends of a bot are the other live bot pawns;
-// the 2D in the name excludes the vertical axis from the radius test.
-void td_ai_friends_within_radius2d(Vm& vm, Frame& f, Object*, uint8_t* result) {
+// 012466E0. The other policemen with a body, nearer than the radius on the flat.
+void td_ai_friends_within_radius2d(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     Object* controller = vm.get_object(f);
     Vec3 center{};
     vm.get_struct(f, &center, sizeof center);
     const float radius = vm.get_float(f);
     vm.finish(f);
-    int32_t count = 0;
     auto& w = *vm.world;
-    auto* bot_class = vm.linker().find_class("TdGame.TdBotPawn");
-    Object* own_pawn = controller ? w.get_object(controller, "Pawn") : nullptr;
-    if (bot_class && radius > 0.f) {
-        size_t next = 0;
-        for (;;) {
-            Object* pawn = w.next_actor_of_class(bot_class, &next);
-            if (!pawn) break;
-            if (pawn == own_pawn || !w.is_live(pawn)) continue;
-            int32_t health = 0;
-            if (Property* hp = w.prop_of(pawn, "Health"))
-                std::memcpy(&health, pawn->props + hp->offset, sizeof health);
-            if (health <= 0) continue;
-            const Vec3 loc = w.get_vec(pawn, "Location");
-            const float dx = loc.x - center.x, dy = loc.y - center.y;
-            if (dx * dx + dy * dy <= radius * radius) ++count;
-        }
+    int32_t count = 0;
+    const auto bots = apt::property(self, "AIControllers");
+    for (int i = 0, n = bots.array().num; i < n; ++i) {
+        Object* other = bots.element(i).object();
+        Object* pawn = other && other != controller ? w.get_object(other, "Pawn") : nullptr;
+        if (!pawn) continue;
+        const Vec3 at = w.get_vec(pawn, "Location");
+        const float x = at.x - center.x, y = at.y - center.y;
+        if (radius * radius > x*x + y*y) ++count;
     }
     if (result) std::memcpy(result, &count, sizeof count);
 }
