@@ -327,6 +327,7 @@ struct Cook {
     int active_texture_cap = 512;
     bool allow_missing_diffuse = false;
     bool lighter_levels = false;  // only the story characters choose a level
+    bool loi_light = false;       // only a weapon turns red
     std::string title;
     float max_delta = 0, max_quantization = 0, max_vertex_error = 0;
 
@@ -438,6 +439,41 @@ struct Cook {
         }
         return {obj->path(), id, info.two_sided, info.blend == MaterialBlend::Masked,
                 info.blend == MaterialBlend::Translucent, pan ? vita::kMeRotorPan : spin ? vita::kMeRotorSpin : 0u};
+    }
+
+    // The row with the light that LOI_Strength adds to a material, for the materials that have it.
+    void loi_rows(const std::vector<Object*>& materials, std::vector<VitaMeshMaterial>& table) {
+        std::set<Object*> done;
+        for (auto* obj : materials) {
+            if (!obj || !done.insert(obj).second) continue;
+            const auto glow = me_loi_glow(resolve_material(lk, obj));
+            if (!glow.texture) {
+                report << "  " << obj->path() << " has no LOI light\n";
+                continue;
+            }
+            uint32_t flags = vita::kMeLoiGlow;
+            for (int k = 0; k < 3; ++k) {
+                const float eighths = glow.colour[k] * 8.f;
+                if (!(eighths >= 0.f && eighths <= 255.f && eighths == std::floor(eighths)))
+                    throw std::runtime_error(obj->path() + ": the LOI light does not fit in its row");
+                flags |= uint32_t(eighths) << (8 + 8 * k);
+            }
+            const auto id = asset_id(glow.texture) + "-loi";
+            if (textures.insert(id).second) {
+                const auto path = (dst / (id + ".vtex")).string();
+                TextureData data, check;
+                std::string error;
+                // A sign for a second, on a small thing: half the size of its paint.
+                if (!load_texture(glow.texture, owners, active_texture_cap / 2, &data, &error) ||
+                    !write_vita_texture(data, path, &error) || !read_vita_texture(path, &check, &error) ||
+                    check.mips.size() != data.mips.size() || check.mips.at(0).data != data.mips.at(0).data)
+                    throw std::runtime_error(glow.texture->path() + ": " + error);
+                texture_bytes += fs::file_size(path);
+                report << "  LOI light " << id << ".vtex " << data.mips[0].width << 'x' << data.mips[0].height
+                       << " sRGB=" << data.srgb << " bytes=" << fs::file_size(path) << '\n';
+            }
+            table.push_back({obj->path(), id, false, false, false, flags});
+        }
     }
 
     // VSK stores one diffuse pair per vertex. Resolve it in the source
@@ -554,6 +590,7 @@ struct Cook {
         // empty slot. Keep both the slot and the triangles that use it.
         for (auto* obj : source.materials)
             table.push_back(material(obj ? obj : default_material));
+        if (loi_light) loi_rows(source.materials, table);
         const auto path = (dst / file).string();
         if (!write_vita_mesh(source, table, path, &error, level) ||
             !vita::load_alice_mesh(path, &runtime, &error, vita::BindNormals::Authored)) throw std::runtime_error(error);
@@ -606,7 +643,9 @@ struct Cook {
             // Both views and several templates can use a single export.
             if (!seen.insert(asset).second) continue;
             Part part{"weapon-" + asset_id(asset) + ".vsk", asset};
+            loi_light = true;
             mesh(part);
+            loi_light = false;
         }
     }
 

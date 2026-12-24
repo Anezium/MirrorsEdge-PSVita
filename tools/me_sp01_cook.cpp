@@ -424,6 +424,20 @@ struct Cook {
         strip::Box box;
     };
     std::map<std::string, std::vector<Panel>> panels;  // by level
+    // The decals of the level, by the surface that they lie on. See emit_decals().
+    struct Decal {
+        Object *component, *material;
+        MeDecalPiece piece;
+    };
+    std::map<Object*, std::vector<Decal>> decals_on;
+    std::list<RenderMesh> decal_meshes;
+    std::ofstream decal_list;
+    bool decal = false;  // the material is for a decal
+    std::set<int> brightening;  // materials
+    int decal_draws = 0, decals_left = 0;
+    size_t decal_triangles = 0;
+    float worst_decal_uv = 0;
+    int decal_sides[2][2]{};  // triangles by surface and by the side they face
     bool joining = false;  // the next draw becomes a part of the last one
     std::vector<std::string> draw_levels;  // the level of each draw
 
@@ -467,6 +481,9 @@ struct Cook {
         views << std::setprecision(9);
         provenance.exceptions(std::ios::failbit | std::ios::badbit);
         provenance.open(dst / "material-graph.tsv");
+        decal_list.exceptions(std::ios::failbit | std::ios::badbit);
+        decal_list.open(dst / "decals.tsv");
+        decal_list << "level\texport\tmaterial\tx\ty\tz\ttriangles\twhere\n";
         provenance << "draw\tlevel\tpackage\texport\tslot\tuv\tu\tv\ttranslucent\tfresnel\treflection\trecipe_v1\n";
         manifest.open(dst / "materials.tsv");
         manifest << "material\tflags\ttexture\trule\n";
@@ -782,6 +799,73 @@ struct Cook {
         return true;
     }
 
+    // A picture has no value above one. The part of the factor that all colours share goes to the alpha, up to
+    // one, and the rest to the colour. So "leave the frame alone" stays exact, and the largest factor is two.
+    static void split_factor(TextureData& image, const graph::Vec& peak) {
+        float scale[3];
+        for (int k = 0; k < 3; ++k) scale[k] = std::pow(peak[k], 1 / 2.2f) / 255;
+        for (auto& m : image.mips) {
+            std::vector<uint8_t> rgba, data;
+            std::string why;
+            if (!decode_texture_mip(m, image.format, &rgba, &why)) throw std::runtime_error(why);
+            for (int by = 0; by < (m.height + 3) / 4; ++by) for (int bx = 0; bx < (m.width + 3) / 4; ++bx) {
+                uint8_t rest[16][3], shared[16];
+                for (int i = 0; i < 16; ++i) {
+                    const auto* px = &rgba[(std::min(m.height - 1, by*4 + i/4) * m.width + std::min(m.width - 1, bx*4 + i%4)) * 4];
+                    float f[3];
+                    for (int k = 0; k < 3; ++k) {
+                        f[k] = px[k] * scale[k];
+                        if (std::fabs(f[k] - 1) < .02f) f[k] = 1;  // the rounding of the first picture
+                    }
+                    const float a = std::min({f[0], f[1], f[2], 1.f});
+                    shared[i] = uint8_t(std::lround(255 * a));
+                    for (int k = 0; k < 3; ++k) rest[i][k] = uint8_t(std::lround(255 * std::min(f[k] - a, 1.f)));
+                }
+                data.resize(data.size() + 16);
+                encode_bc3_alpha(shared, &data[data.size() - 16]);
+                encode_bc1_block(rest, &data[data.size() - 8]);
+            }
+            m.data = std::move(data);
+            m.bulk_count = m.bulk_size = int(m.data.size());
+        }
+        image.format = TextureFormat::DXT5;
+    }
+
+    // A decal that multiplies the frame. The frame holds a curve near the square root of the light, and so does
+    // the picture: it goes to the frame as it is, without light and exposure. See vita/decal.h.
+    bool lower_decal(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
+                     unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
+        if (!p.complete() || p.color < 0 || p.emitter || (graph::streams(p,4) & graph::view_input)) {
+            rule += " diagnostic=" + (p.error.empty() ? "decal-colour" : p.error);
+            return false;
+        }
+        auto load = [&](Object* tex) { return source(tex, max_diffuse); };
+        auto out = graph::bake(p, load, max_diffuse, mesh, first, count);
+        const bool brightens = out.valid && std::max({out.peak[0], out.peak[1], out.peak[2]}) > 1.001f;
+        if (brightens) {
+            graph::Vec factor = graph::scalar(1);
+            for (int k = 0; k < 3; ++k) factor[k] = std::max(out.peak[k], 1e-3f);
+            out = graph::bake(p, load, max_diffuse, mesh, first, count, factor);
+            if (out.valid && !out.image.mips.empty()) split_factor(out.image, factor);
+            brightening.insert(int(scene.materials.size()));
+        }
+        if (!out.valid || out.image.mips.empty()) {
+            rule += " diagnostic=decal-picture";
+            return false;
+        }
+        baked_uv.emplace(int(scene.materials.size()), out.uv);
+        mat.flags = vita::SceneMaterial::kBaseTint | vita::kMaterialVertexLight;
+        std::fill_n(mat.loi_color, 3, 1.f);
+        mat.texture_index = store(out.image, "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex", info, false);
+        rule += " decal-factor";
+        if (brightens) {
+            char text[48];
+            std::snprintf(text, sizeof text, " brightens=%.3g", std::max({out.peak[0], out.peak[1], out.peak[2]}));
+            rule += text;
+        }
+        return true;
+    }
+
     // Any other additive surface that does not depend on the eye: its light is an image.
     bool lower_added(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
                      unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
@@ -848,10 +932,11 @@ struct Cook {
         }
         const auto& p = prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
+        const bool multiplies = decal && info.blend == MaterialBlend::Modulate;
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
         // The renderer shows a surface without light at full brightness.
         const bool lightless = !lit && !shaded && !special && takes_light(obj);
-        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used,mixed ? mesh : nullptr,mixed ? first : 0);
+        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (multiplies ? 1u << 31 : 0u),mixed ? mesh : nullptr,mixed ? first : 0);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
         if (ad.mask) ads.insert(obj);
@@ -897,6 +982,9 @@ struct Cook {
             mat.texture_index = int(scene.textures.size());
             scene.textures.push_back(filename);
             info.rule = "emissive cloud and dome vertex gradient";
+        } else if (multiplies) {
+            compiled = lower_decal(info,p,mesh,first,count,mat,rule);
+            if (!compiled) throw std::runtime_error(mat.name + ": decal not baked" + rule);
         } else if (gain) {
             compiled = true;
             mat.flags = vita::SceneMaterial::kBaseTint;  // no light, no texture
@@ -1188,7 +1276,146 @@ struct Cook {
                 if (glows(scene.draws[j])) scene.draws[j].lightmap_index = -1;
             ++atlas_lit;
         }
+        decals_of(obj, first_draw, bound ? int32_t(scene.bindings.size()) - 1 : -1);
         ++placed;
+    }
+
+    static float number(Object* obj, const char* name, float fallback) {
+        const auto p = apt::property(obj, name);
+        return p.data ? p.as<float>(PropKind::Float) : fallback;
+    }
+
+    void leave_decal(Object* component, const std::string& why) {
+        ++decals_left;
+        const auto* mat = apt::property(component, "DecalMaterial").object();
+        const auto at = value<Vec3>(component, "HitLocation", PropKind::Struct);
+        decal_list << component->package->name() << '\t' << component->export_index + 1 << '\t'
+                   << (mat ? mat->path() : "-") << '\t' << at.x << '\t' << at.y << '\t' << at.z << "\t0\t" << why << '\n';
+    }
+
+    // Reads the decals of the level before its surfaces, so that a decal on glass can follow the glass.
+    void find_decal(Object* component) {
+        if (!component || !component->cls || component->export_index < 0 || !me_placed_actor(component->outer) ||
+            !apt::is_a(component, "DecalComponent") || !apt::is_a(component->outer, "DecalActor")) return;
+        if (flag(component->outer, "bHidden") || flag(component, "HiddenGame")) return leave_decal(component, "hidden");
+        auto* mat = apt::property(component, "DecalMaterial").object();
+        if (!mat) return leave_decal(component, "no material");
+        std::vector<MeDecalPiece> pieces;
+        std::string why;
+        if (!read_me_decal(lk, component, &pieces, &why)) throw std::runtime_error(component->path() + ": " + why);
+        pieces.erase(std::remove_if(pieces.begin(), pieces.end(), [](const auto& p) { return p.indices.empty(); }), pieces.end());
+        if (pieces.empty()) return leave_decal(component, "no triangles in the PC file");
+        auto [entry, added] = materials.try_emplace(mat);
+        if (added) entry->second = resolve(mat);
+        const auto blend = entry->second.blend;
+        const auto model = apt::property(lk_base(mat), "LightingModel");
+        const bool unlit = model.data && model.as<uint8_t>(PropKind::Byte) == 2;
+        if ((blend != MaterialBlend::Modulate && blend != MaterialBlend::Translucent) || !unlit)
+            return leave_decal(component, "takes light or is solid");
+        for (auto& p : pieces) decals_on[p.receiver].push_back({component, mat, std::move(p)});
+    }
+
+    // The material at the end of a chain of instances.
+    static Object* lk_base(Object* mat) {
+        for (int i = 0; i < 16 && mat && !apt::is_a(mat, "Material"); ++i) mat = apt::property(mat, "Parent").object();
+        return mat;
+    }
+
+    // One draw for the pieces of a decal. `binding` is the moving thing they go with.
+    void emit_decal(const std::vector<const Decal*>& parts, uint32_t flags, int32_t binding) {
+        auto& mesh = decal_meshes.emplace_back();
+        mesh.num_tex_coords = 1;
+        const auto* component = parts.front()->component;
+        const auto vec = [&](const char* name) { return value<Vec3>(component, name, PropKind::Struct); };
+        const auto at = vec("HitLocation"), n = vec("HitNormal"), t = vec("HitTangent"), b = vec("HitBinormal");
+        const auto dot = [](const Vec3& p, const Vec3& q) { return p.x*q.x + p.y*q.y + p.z*q.z; };
+        auto* obj = parts.front()->component;
+        const float scale[2] = {number(obj,"TileX",1) / number(obj,"Width",200), number(obj,"TileY",1) / number(obj,"Height",200)};
+        const float shift[2] = {number(obj,"OffsetX",0) + .5f, number(obj,"OffsetY",0) + .5f};
+        for (const auto* part : parts) {
+            const bool bsp = part->piece.receiver->cls->name == names().make("ModelComponent");
+            const Transform pose = bsp ? Transform() : Transform(part->piece.receiver);
+            const auto first = uint32_t(mesh.vertices.size());
+            for (size_t i = 0; i < part->piece.points.size(); ++i) {
+                const auto& p = part->piece.points[i];
+                RenderVertex v;
+                v.pos = bsp ? Vec3{at.x - p.x*n.x + p.y*t.x + p.z*b.x, at.y - p.x*n.y + p.y*t.y + p.z*b.y,
+                                   at.z - p.x*n.z + p.y*t.z + p.z*b.z} : pose.point(p);
+                v.u = part->piece.uvs[i][0];
+                v.v = part->piece.uvs[i][1];
+                // The file holds each corner twice: its place, and its place in the picture. They must agree.
+                const Vec3 d{v.pos.x - at.x, v.pos.y - at.y, v.pos.z - at.z};
+                worst_decal_uv = std::max({worst_decal_uv, std::fabs(shift[0] - dot(d,t)*scale[0] - v.u),
+                                           std::fabs(shift[1] - dot(d,b)*scale[1] - v.v)});
+                mesh.vertices.push_back(v);
+            }
+            for (size_t i = 0; i + 2 < part->piece.indices.size(); i += 3) {
+                uint32_t c[3];
+                for (int k = 0; k < 3; ++k) c[k] = first + part->piece.indices[i + k];
+                if (pose.mirrored) std::swap(c[1], c[2]);
+                const auto &p = mesh.vertices[c[0]].pos, &q = mesh.vertices[c[1]].pos, &r = mesh.vertices[c[2]].pos;
+                const Vec3 e{q.x-p.x, q.y-p.y, q.z-p.z}, f{r.x-p.x, r.y-p.y, r.z-p.z};
+                const float side = dot({e.y*f.z - e.z*f.y, e.z*f.x - e.x*f.z, e.x*f.y - e.y*f.x}, n);
+                ++decal_sides[bsp][side > 0];
+                mesh.indices.insert(mesh.indices.end(), {c[0], c[1], c[2]});
+            }
+        }
+        const auto count = uint32_t(mesh.indices.size());
+        const auto level = obj->package->name();
+        const auto first_vertex = scene.vertices.size();
+        decal = true;
+        emit(level, mesh.vertices, mesh.indices, 0, count, parts.front()->material, nullptr, nullptr, 0, &mesh);
+        decal = false;
+        auto& draw = scene.draws.back();
+        draw.flags = vita::kSceneDecal | flags | (brightening.count(draw.material_index) ? vita::kSceneDecalBrightens : 0);
+        draw.binding_index = binding;
+        if (scene.materials.at(draw.material_index).flags & vita::kMaterialVertexLight) {
+            const auto one = float_to_half(1.f);
+            const uint16_t white[4] = {one, one, one, one};
+            for (size_t i = first_vertex; i < scene.vertices.size(); ++i)
+                std::memcpy(reinterpret_cast<uint8_t*>(&scene.vertices[i]) + 16, white, sizeof white);
+        }
+        ++decal_draws;
+        decal_triangles += count / 3;
+        const auto p = vec("HitLocation");
+        decal_list << level << '\t' << obj->export_index + 1 << '\t' << parts.front()->material->path() << '\t'
+                   << p.x << '\t' << p.y << '\t' << p.z << '\t' << count / 3 << '\t'
+                   << (binding >= 0 ? "moves with " + scene.bindings[binding].actor :
+                       flags & vita::kSceneDecalOnGlass ? "on glass " + parts.front()->piece.receiver->path() : "on a wall") << '\n';
+    }
+
+    // The decals on a mesh that moves, or that is glass, follow its draws. The others wait for emit_decals().
+    void decals_of(Object* receiver, size_t first_draw, int32_t binding) {
+        const auto it = decals_on.find(receiver);
+        if (it == decals_on.end()) return;
+        const bool glass = std::any_of(scene.draws.begin() + first_draw, scene.draws.end(), [&](const auto& d) {
+            return scene.materials.at(d.material_index).flags &
+                (vita::kMaterialTranslucent | vita::kMaterialAdditive | vita::kMaterialModulate);
+        });
+        if (binding < 0 && !glass) return;
+        const uint32_t hidden = scene.draws.back().flags & vita::kSceneInitiallyHidden;
+        const auto parts = std::move(it->second);
+        decals_on.erase(it);
+        for (const auto& part : parts) emit_decal({&part}, (glass ? vita::kSceneDecalOnGlass : 0) | hidden, binding);
+    }
+
+    void emit_decals() {
+        std::map<std::pair<std::string, int>, std::vector<const Decal*>> solid;
+        for (const auto& [receiver, parts] : decals_on) for (const auto& part : parts) {
+            if (!receiver) { leave_decal(part.component, "its surface is not in the file"); continue; }
+            solid[{part.component->package->name(), part.component->export_index}].push_back(&part);
+        }
+        for (auto& [key, parts] : solid) {
+            std::sort(parts.begin(), parts.end(), [](const Decal* a, const Decal* b) {
+                return a->piece.receiver->export_index < b->piece.receiver->export_index;
+            });
+            emit_decal(parts, 0, -1);
+        }
+        decal_list.close();
+        std::printf("decals draws=%d triangles=%zu left=%d worst_uv=%.4f sides mesh %d/%d bsp %d/%d\n", decal_draws,
+                    decal_triangles, decals_left, worst_decal_uv, decal_sides[0][0], decal_sides[0][1],
+                    decal_sides[1][0], decal_sides[1][1]);
+        if (worst_decal_uv > .02f) throw std::runtime_error("a decal is not where its picture says");
     }
 
     void list_mutable(Object* obj, Object* mat, int section, bool hidden_game) {
@@ -1660,6 +1887,7 @@ struct Cook {
     void finish(size_t map_count) {
         survey.run(stem, "scene", "strip doors", [&] { emit_strip_doors(); });
         emit_wire_meshes();
+        emit_decals();
         // One row for each draw of the scene, so only now: a fence joins several panels.
         if (draw_levels.size() != scene.draws.size()) throw std::runtime_error("a draw without its level");
         for (size_t i = 0; i < draw_levels.size(); ++i)
@@ -2105,6 +2333,11 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
     me::story_cook::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC",
                           limit, start, stem, story, catalog);
     cook.chapter = lights;
+    for (size_t n = 0; n < lk.packages().size(); ++n) {
+        if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
+        for (auto* obj : lk.package_exports(n))
+            survey.run(lk.packages()[n]->name(), "decal", obj ? obj->path() : "", [&] { cook.find_decal(obj); });
+    }
     for (size_t n = 0; n < lk.packages().size(); ++n) {
         if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
         for (auto* obj : lk.package_exports(n))

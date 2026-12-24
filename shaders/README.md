@@ -18,7 +18,7 @@ Two Cg program pairs draw the level:
 | `tex_beam_noise_v.cg` | vertex | shaft or card of light: the inputs of `tex_beam_v` plus `uFade`, `uScroll`, `uGain` |
 | `tex_beam_noise_f.cg` | fragment | the same, after `tex_beam_noise_v`: moving noise in `tex`, `uLight` (colour times exposure) |
 | `tex_beam_slow_f.cg`, `tex_beam_noise_slow_f.cg` | fragment | the first programs of cones and shafts, both after `tex_beam_v`; only `beam_slow.flag` loads them |
-| `tex_add_f.cg` | fragment | additive surface with a baked colour, after `tex_v`: `tex`, `uLight` |
+| `tex_add_f.cg` | fragment | additive surface with a baked colour, and the red of a weapon, after `tex_v`: `tex`, `uLight` |
 
 The beams and `tex_add_f` read the frame (`FRAGCOLOR`), add linear light and encode the sum. They write the format
 of the frame themselves, so they are created with `SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED` and no blend

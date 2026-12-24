@@ -118,6 +118,7 @@ test `me_flight_lift_button_works_after_a_death_and_leads_to_the_plaza`.
 
 ## Limits and reuse
 The original also reads the keys of a track in world frame (`IMF_World`) on the base of the actor
-(0x00E3CA76). Here they are in the world. No such actor was looked for.
+(0x00E3CA76). Here they are in the world. In the packages none of the 2319 bound move tracks has such an actor
+from the start; an actor that a script puts on a base in play was not looked for.
 Engine rules. Broken-tangent evaluation (`IMT_UseBrokenTangentEval`) and several actors for one group are not complete;
 see [MATINEE.md](../MATINEE.md).

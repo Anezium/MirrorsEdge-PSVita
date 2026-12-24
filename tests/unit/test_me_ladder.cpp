@@ -18,6 +18,7 @@
 #include "core/movement.h"
 #include "core/particle_source.h"
 #include "core/props.h"
+#include "me_opening_locks.h"
 #include "test.h"
 
 using namespace amr;
@@ -232,6 +233,7 @@ void at_both_rates(F scenario, bool with_audio = false) {
         if (!prepared) throw std::runtime_error(why);
         if (bank && (!audio_instance(*runtime.vm) || !audio_instance(*runtime.vm)->ready())) throw std::runtime_error("SP00 bank missing");
         const auto game = session.start();
+        me_keep_tutorial_input(session.world);
         auto& w = session.world;
         if (!game.error.empty() || !game.pawn || !game.player_input || !game.player_controller)
             throw std::runtime_error("SP00 ladder start failed " + game.error);
@@ -834,6 +836,9 @@ TEST(me_ladder_flight_12037_contact_mix) {
         auto* ladder = runtime.linker.find("Escape_Intro.TheWorld.PersistentLevel.TdLadderVolume_0");
         if (!ladder || !game.pawn || !game.error.empty()) throw std::runtime_error("Flight start " + game.error);
         CHECK_EQ(ladder->export_index + 1, 12037);
+        // The first tick of the opening also hangs her on the scene, and a session without scenes lets her fall from there.
+        me_keep_input_in_opening(world, "Escape_Intro_Spt.TheWorld.PersistentLevel.Main_Sequence",
+                                 {"SeqAct_TdDisablePlayerInput_1", "SeqAct_AttachToActor_3"});
         if (hz == 60) {
             for (const char* cue : {"TdGame.A_Material_Footstep.Metal_Ladder._02_Female_FootStepWalk",
                                     "TdGame.A_Material_Handstep.Metal_Ladder._21_Female_HandStepSoft"})
@@ -965,11 +970,47 @@ TEST(me_ladder_flight_12037_contact_mix) {
         for (const auto& g : gains) if (!expected.count(g)) std::printf("Flight %d gains %s\n", hz, g.c_str());
         CHECK(gains == expected);
         // The power without them, over the audit window: the levels of the build before those rules, the cistern
-        // without its 1.3 (-27.543 and -26.869 with it).
-        CHECK_NEAR(db(ladder_own), hz == 30 ? -44.455 : -44.846, .08);
-        CHECK_NEAR(db(cistern_own), hz == 30 ? -29.822 : -29.148, .08);
+        // without its 1.3. The sounds draw their wave, volume and pitch from one random stream, so what the opening plays
+        // before moves these numbers. They are those of the build before the rule of 0x00d1d770 with this same start.
+        CHECK_NEAR(db(ladder_own), hz == 30 ? -44.992 : -44.476, .08);
+        CHECK_NEAR(db(cistern_own), hz == 30 ? -29.473 : -28.551, .08);
         CHECK_NEAR(db(dialogue), hz == 30 ? -29.017 : -29.036, .08);
         check_notify_transform(*runtime.vm, world, game.pawn, *audio, contacts);
         check_groups(runtime);
     }
+}
+
+// PC: a new tutorial locks move, look and buttons (2, 2, 1) on its first tick. The end of the camera pan
+// gives look and buttons back at tick 452, 30 ticks a second. The first lesson keeps the last move lock.
+TEST(me_tutorial_opening_returns_the_input_when_the_pc_does) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data && !alc) return;
+    if (!data || !alc) throw std::runtime_error("both ME_SP00_DATA and ME_SP00_ALC are required");
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    const auto game = session.start();
+    if (!game.error.empty() || !game.player_controller) throw std::runtime_error("SP00 start failed " + game.error);
+    auto& w = session.world;
+    PadSample idle{};
+    idle.dt = 1.f / 30;
+    auto lock = [&](const char* name) { return w.get_byte(game.player_controller, name); };
+    int right = 0;
+    for (int tick = 1; tick <= 470; ++tick) {
+        if (!session.tick_pad(idle)) throw std::runtime_error("SP00 opening stopped");
+        const bool pan = tick < 452;
+        if (lock("bIgnoreMoveInput") == (pan ? 2 : 1) && lock("bIgnoreLookInput") == (pan ? 2 : 0) &&
+            lock("bIgnoreButtonInput") == (pan ? 1 : 0)) {
+            ++right;
+            continue;
+        }
+        std::printf("    tick %d: move %d look %d buttons %d\n", tick, lock("bIgnoreMoveInput"),
+                    lock("bIgnoreLookInput"), lock("bIgnoreButtonInput"));
+        break;
+    }
+    CHECK_EQ(right, 470);
 }

@@ -495,6 +495,12 @@ void trim_route(World& w, Object* bot, Object* pawn, RouteRays& rays) {
     me_set_bot_anchor(w, pawn, anchor);
 }
 
+// The first one is the answer of a search: vf_370 of ATdAIController, SetPath (0x011eaa40).
+Object* route_node(World& w, Object* bot, int i) {
+    const auto& route = object_array(w, bot, "RouteCache");
+    return i < route.num ? static_cast<Object**>(route.data)[i] : nullptr;
+}
+
 // ATdAIController::SetRouteCache (011EF6A0). The search left the way back from its last node: here is the way there.
 void set_route(World& w, Object* bot, Object* pawn, Object* end, float start_away, float end_away, RouteRays& rays) {
     w.set_object(bot, "RouteGoal", end);
@@ -726,7 +732,7 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
         best = search(me_path_slow, [](Object*) {});
     if (!best) return nullptr;
     set_route(w, bot, pawn, best, start_away, end_away, rays);
-    return cache.num ? *static_cast<Object**>(cache.data) : nullptr;  // SetPath (011EAA40)
+    return route_node(w, bot, 0);
 }
 
 template<bool toward>
@@ -1003,11 +1009,6 @@ Vec3 leg_start(World& w, Object* bot, Object* pawn) {
     auto* anchor = w.get_object(pawn, "Anchor");
     return !anchor || w.get_bool(bot, "bFirstDestination") ? w.get_vec(bot, "StartingLocation")
                                                            : w.get_vec(anchor, "Location");
-}
-
-Object* route_node(World& w, Object* bot, int i) {
-    const auto& route = object_array(w, bot, "RouteCache");
-    return i < route.num ? static_cast<Object**>(route.data)[i] : nullptr;
 }
 
 int leg_radius(World& w, Object* bot) {
@@ -1301,12 +1302,13 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
     if (!lining_up && !w.get_bool(pawn, "bRunPastNode") && state == 1 &&
         (goal ? me_bot_reached_destination(w, pawn, goal, &point) : reached(w, pawn, point, nullptr))) {
         w.set_vec(pawn, "Acceleration", {});
-        if (!adjusting && goal) advance_route(w, bot, pawn);
+        advance_route(w, bot, pawn);  // 01232730, also while he steps aside
         return true;
     }
     if (!lining_up && turn_running(w, bot, pawn, point, away)) return false;
     if (!lining_up && out_of_reach(w, pawn, delta, goal)) return true;
-    if (!lining_up && state == 1 && !adjusting && goal && pass_node(w, bot, pawn, at, point, away)) return true;
+    // 01238C08..01238C3B ask it for each kind of move, also while he steps aside.
+    if (!lining_up && state == 1 && pass_node(w, bot, pawn, at, point, away)) return true;
     steer(w, bot, pawn, direction(at, aim), dt);
     if (adjusting || !goal || !apt::is_a(goal, "Pawn")) return false;
     return away < actor_shape(w, pawn).half_extent.x + actor_shape(w, goal).half_extent.x +
@@ -1324,12 +1326,34 @@ bool poll_move(World& w, Object* bot, float dt) {
     if (left < 0.f && w.get_byte(pawn, "Physics") != 2) return true;
     if (toward && w.get_bool(bot, "bPreparingMove")) return false;
     if (w.get_bool(bot, "bAdjusting")) {
-        if (!walk_toward(w, bot, pawn, w.get_vec(bot, "AdjustLoc"), nullptr)) return false;
-        w.set_bool(bot, "bAdjusting", false);
+        // 00FA83BC. On the way to a node he also stops stepping aside when his speed leads away from the place at the
+        // side, and he is done when the node itself is reached.
+        const auto side = w.get_vec(bot, "AdjustLoc");
+        w.set_bool(bot, "bAdjusting", !walk_toward(w, bot, pawn, side, nullptr));
+        if (toward && !w.is_live(goal = w.get_object(bot, "MoveTarget"))) return true;
+        if (w.get_bool(bot, "bAdjusting")) {
+            if (!toward || !apt::is_a(goal, "NavigationPoint")) return false;
+            const auto at = w.get_vec(pawn, "Location"), speed = w.get_vec(pawn, "Velocity");
+            if (me_bot_reached(w, pawn, at, w.get_vec(goal, "Location"), goal)) return true;
+            if (!((side.z - at.z) * speed.z + (side.y - at.y) * speed.y + (side.x - at.x) * speed.x < 0.f)) return false;
+            w.set_bool(bot, "bAdjusting", false);
+        }
     }
     const Vec3 target = toward ? destination(w, bot, pawn, goal) : w.get_vec(bot, "Destination");
     if (toward) w.set_vec(bot, "Destination", target);
-    return walk_toward(w, bot, pawn, target, goal);
+    if (walk_toward(w, bot, pawn, target, goal)) return true;
+    if (!toward) return false;
+    // 00FA877E: over the place without having reached it, his time runs out faster. Too high above it, with something else
+    // than the goal in between, he gives up.
+    if (!w.is_live(goal = w.get_object(bot, "MoveTarget"))) return true;
+    if (w.get_byte(pawn, "Physics") != 1) return false;
+    const auto at = w.get_vec(pawn, "Location");
+    const float x = at.x - target.x, y = at.y - target.y, radius = actor_shape(w, pawn).half_extent.x;
+    if (!(radius * radius > y * y + x * x)) return false;
+    w.set_float(bot, "MoveTimer", w.get_float(bot, "MoveTimer") - w.get_float(pawn, "AvgPhysicsTime"));
+    if (!(at.z - target.z > w.get_float(pawn, "MaxStepHeight") * 2.f + radius)) return false;
+    SweepHit under;
+    return me_trace::world_ray(pawn, at, target, 0x2286, under, nullptr) && under.time < 1.f && under.actor != goal;
 }
 
 // The speed that a runner needs at the end of a roof, and where he must have it. ATdAIController::ShouldForceSpeed (0x011ecc20) and
@@ -1567,7 +1591,8 @@ void me_tick_bot_gait(World& w, Object* pawn, Object* move, float dt) {
     const auto state = w.get_byte(pawn, "MovementState");
     const char *clock = "TimeIntoRotation", *length = "RotationTime";
     if (state == 41) {
-        // 011FDFD0. Until his foot is in place, he goes on as he was.
+        // 011FDFD0. Until his foot is in place, he goes on the way he moves,
+        // which is not the way his body faces when his walk was cut short.
         if (!w.get_bool(move, "bStopAnimationStarted")) {
             stride_along(w, bot, pawn, w.get_vec(pawn, "VelocityDir"), integer(w, pawn, "DeltaRotation"), dt);
             return;
@@ -1626,14 +1651,6 @@ void me_tick_bot_gait(World& w, Object* pawn, Object* move, float dt) {
     }
 }
 
-// APawn::vf_334 (00F2E3C0). While he steps aside the goal is only a place.
-bool me_bot_reached(World& w, Object* pawn, Vec3 at, Vec3 point, Object* goal) {
-    auto* bot = goal ? w.get_object(pawn, "Controller") : nullptr;
-    return reached(w, pawn, at, point, bot && w.get_bool(bot, "bAdjusting") ? nullptr : goal);
-}
-
-bool me_bot_anchor_valid(World& w, Object* pawn, Vec3 at) { return valid_anchor(w, pawn, at); }
-
 bool me_link_closed(World& w, Object* pawn, Object* spec, Object* goal) {
     auto* start = w.get_object(pawn, "Anchor");
     const Travel travel(w, w.get_object(pawn, "Controller"), pawn, start, goal, w.get_vec(goal, "Location"));
@@ -1657,6 +1674,14 @@ Vec3 me_corner_destination(World& w, Object* bot, Object* pawn, Object* goal) {
     const Vec3 leave = me_safe_normal({to.x - from.x, to.y - from.y, 0.f}, true);
     return {at.x + leave.x * room, at.y + leave.y * room, at.z};
 }
+
+// APawn::vf_334 (00F2E3C0). While he steps aside the goal is only a place.
+bool me_bot_reached(World& w, Object* pawn, Vec3 at, Vec3 point, Object* goal) {
+    auto* bot = goal ? w.get_object(pawn, "Controller") : nullptr;
+    return reached(w, pawn, at, point, bot && w.get_bool(bot, "bAdjusting") ? nullptr : goal);
+}
+
+bool me_bot_anchor_valid(World& w, Object* pawn, Vec3 at) { return valid_anchor(w, pawn, at); }
 
 bool me_bot_reached_destination(World& w, Object* pawn, Object* goal, const Vec3* where) {
     if (!w.is_live(goal)) return false;

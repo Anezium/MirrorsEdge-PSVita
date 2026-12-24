@@ -269,6 +269,8 @@ public:
     void set_npc_visible(const std::vector<uint8_t>& visible);
     // Moves the world space vertices of a row at draw time. Null draws them where they are.
     void set_npc_carry(size_t instance, const Mat4* carry);
+    // How strong the LOI light of the materials of a row is, 0 to 1. At 0 nothing more is drawn.
+    void set_npc_red(size_t instance, float amount);
     void set_character_visible(bool visible) { character_visible_ = visible; }
     // The baked-irradiance probe grid the character lights sample, or null when
     // the deploy has no irradiance.probes file.
@@ -357,6 +359,7 @@ private:
     float exposure_ = 1, vertex_exposure_ = 1;
     bool scene_mips_ = true;
     bool hsr_opaque_ = false, active_hsr_ = false;
+    SceGxmFragmentProgram* fragment_decal_ = nullptr;  // frame * (colour + alpha)
     std::string lightmap_format_ = "rgb9e5";
     std::string grade_mode_ = "fragment";
     float display_gamma_ = kDisplayGamma;
@@ -402,6 +405,7 @@ private:
         std::vector<int> material_texture;
 #ifdef ME_VITA
         int eye_shadow = -1;
+        std::vector<int> loi_glow;  // the row of each material, loi_glow_row; empty when the mesh has none
 #endif
     };
 
@@ -708,6 +712,7 @@ private:
         unsigned sampler = 0;
     } added_[3];  // cone; shaft or card; baked, after the vertex program of textured draws
     bool create_light_shaders(LogFn log);
+    void draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp);
     bool bind_added_light(const SceneMaterial& material, int slot, const float* wvp, const float* delta,
                           const Camera& camera, double seconds);
     struct AircraftShaders {
@@ -865,6 +870,7 @@ private:
     size_t npc_dynamic_start_ = 0;
     std::vector<uint8_t> npc_instance_visible_;
     std::vector<std::pair<bool, Mat4>> npc_carry_;
+    std::vector<float> npc_red_;
     size_t npc_vertex_bytes_ = 0;
     // Character lighting: the baked-irradiance probe grid, one light per NPC
     // instance and one for Alice/the outfit.

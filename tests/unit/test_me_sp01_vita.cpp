@@ -1,3 +1,4 @@
+#include "lift_tracks.h"
 #include "core/ai_arrival.h"
 #include "core/template_copy.h"
 #include "tree_text.h"
@@ -5,6 +6,8 @@
 #include "vita/scene_batch.h"
 #include "../../tools/me_host_display.h"
 #include "core/particle_life.h"
+#include "../../src/core/work_counts.h"
+
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -34,6 +37,7 @@
 #include "core/engine_events.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
+#include "core/me_weapon_tick.h"
 #include "core/me_ai.h"
 #include "core/me_cover.h"
 #include "core/me_sp01.h"
@@ -1927,7 +1931,10 @@ TEST(me_sp01_vita_continue_story) {
         }
         const auto moved = location();
         CHECK(std::hypot(moved.x - start.x, moved.y - start.y) > 1.f);
-        CHECK(story.active_checkpoint() == name);
+        // The level makes SWAT_Response active when SWAT_Response2 loads: same weight, so the script accepts it.
+        const std::string held = std::string(name) == "SWAT_Response2" ? "SWAT_Response" : name;
+        CHECK(story.active_checkpoint() == held);
+        const auto again = w.get_vec(sp01::checkpoint(w, held), "Location");
         auto* victim = pawn();
         CHECK(victim);
         if (!victim) return;
@@ -1936,9 +1943,9 @@ TEST(me_sp01_vita_continue_story) {
         for (int i = 0; i < 300 && (!pawn() || pawn() == victim); ++i) CHECK(session.tick_pad(pad));
         CHECK(pawn() && pawn() != victim);
         if (!pawn()) return;
-        CHECK_NEAR(location().x, start.x, 1.f);
-        CHECK_NEAR(location().y, start.y, 1.f);
-        CHECK(story.active_checkpoint() == name);
+        CHECK_NEAR(location().x, start.x + again.x - marker.x, 1.f);
+        CHECK_NEAR(location().y, start.y + again.y - marker.y, 1.f);
+        CHECK(story.active_checkpoint() == held);
         CHECK(!session.pending_zone_swap());
         const auto& late = audio->cold_waves();
         if (late.size() != known) throw std::runtime_error(std::string(name) + ": read late: " + late.back());
@@ -2192,6 +2199,275 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
         CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
         std::printf("    SP01 %d Hz handoff=%d release=%d helicopter=%d complete=%d skips=%d\n",
                     hz, handoff, released, helicopter, frame, seeks);
+    }
+}
+
+// The scene of the bag handoff, from the stairs on. `look` sees every tick after it, with the action that started in it.
+static void bag_handoff(int hz, bool skip, const std::function<void(Sp01VitaSession&, Object* pawn, int since, bool over)>& look) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data, options.stage = stage, options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("SWAT_Response2", why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    PadSample pad;
+    pad.dt = 1.f / hz;
+    for (int i = 0; i < 200 && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
+    SceneData scene;
+    if (!session.pending_zone_swap() || !load_scene_file(session.zone_scene_path(Sp01RenderZone::Zone2), &scene, &why) ||
+        !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(scene.bindings), why)) throw std::runtime_error(why);
+    auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+    int handoff = -1, released = -1;
+    session.story().set_action_observer([&](Object* op, int) {
+        if (!op || !op->package || op->package->name() != "Edge_Pt2_Spt") return;
+        if (op->export_index + 1 == 8048) handoff = 0;
+        if (op->export_index + 1 == 8138) released = 0;  // SeqAct_Switch_16, on Completed
+    });
+    for (int frame = 0; frame < 60 * hz && released < hz; ++frame) {
+        PadSample now = pad;
+        if (handoff < 0 && frame < 2 * hz) now.ly = 0;
+        else if (handoff < 0 && frame < 2 * hz + int(hz * .28f)) now.lx = 255;
+        if (!session.tick_pad(now)) throw std::runtime_error("SP01 stopped");
+        // As soon as her body has a part of the scene.
+        if (skip && animtree_runtime(w, w.get_object(pawn, "Mesh1p"))->find_sequence(names().make("sp01_baghandoff_faith")) &&
+            w.get_bool(pawn, "bCutsceneIsSkippable")) {
+            session.press_hud(MeHudKey::Select);
+            skip = false;
+        }
+        look(session, pawn, handoff, released >= 0);
+        if (handoff >= 0) ++handoff;
+        if (released >= 0) ++released;
+    }
+    CHECK(handoff > 0 && released > 0);
+}
+
+// A scene as the memory of the PC game had it, thirty times a second: the slot of her arms, her eyes, the bones of her arms.
+struct RecordedScene {
+    struct Tick { float weight = 0.f; Vec3 eye{}; Rot3 turn{}; std::map<std::string, Vec3> bones; };
+    std::map<int, Tick> ticks;
+    int fade = 0;  // the first tick with a part of the scene in it
+};
+RecordedScene read_scene(const char* path) {
+    RecordedScene scene;
+    if (!path) return scene;
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error(std::string("no recording ") + path);
+    std::vector<std::string> names;
+    for (std::string line; std::getline(in, line);) {
+        std::vector<std::string> f;
+        for (size_t at = 0; at <= line.size();) {
+            const auto end = std::min(line.find('\t', at), line.size());
+            f.push_back(line.substr(at, end - at));
+            at = end + 1;
+        }
+        const auto n = [&](size_t i) { return std::stof(f.at(i)); };
+        if (f[0] == "N" && f.at(1) == "0")
+            for (size_t i = 2; i < f.size(); ++i) names.push_back(f[i].substr(f[i].find('=') + 1));
+        else if (f[0] == "C") {
+            auto& tick = scene.ticks[std::stoi(f.at(1))];
+            tick.eye = {n(11), n(12), n(13)};
+            tick.turn = {std::stoi(f.at(14)), std::stoi(f.at(15)), std::stoi(f.at(16))};
+        } else if (f[0] == "L" && f.at(2) == "0" && f.at(3) == "Custom_Canned") scene.ticks[std::stoi(f[1])].weight = n(11);
+        else if (f[0] == "B" && f.at(2) == "0") scene.ticks[std::stoi(f[1])].bones[names.at(size_t(std::stoi(f.at(3))))] = {n(13), n(14), n(15)};
+    }
+    for (const auto& [at, tick] : scene.ticks)
+        if (tick.weight > 0.f) { scene.fade = at; break; }
+    return scene;
+}
+
+// 0x012b9fd0, 0x012be9a0, 0x012beab0. The bag handoff brings her body into the scene over 0.3 seconds, by the curve of the
+// scene, and every scene lets it go in 0.1. A skip in the middle of the first fade leaves nothing of it.
+TEST(me_scene_fades_into_her_body_and_out_of_it) {
+    if (!std::getenv("ME_SP01_DATA") || !std::getenv("ME_SP01_STAGE")) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_SP01_STAGE\n");
+        return;
+    }
+    const Name slot_name = names().make("Custom_Canned");
+    const auto recorded = read_scene(std::getenv("ME_SCENE_BAG"));
+    if (recorded.ticks.empty()) std::printf("    without ME_SCENE_BAG: not compared with the recording of the PC\n");
+    Vec3 stands{};  // where the whole scene leaves her, and her yaw
+    int looks = 0;
+    for (const auto& [hz, skip] : {std::pair{30, false}, {60, false}, {30, true}}) {
+        float before = 0.f, turn = 0.f, move = 0.f, left = 0.f;
+        int rising = 0, full = 0, falling = 0, after = 0, compared = 0, held = 0;
+        float off_hand = 0.f;
+        int tick = 0, pc_first = -1, pc_ticks = 0, pc_turn = 0, pc_bones = 0;
+        float pc_eye = 0.f, pc_during = 0.f, pc_after = 0.f;
+#ifdef AMR_WORK_COUNTS
+        work::Counts counts;
+        struct { int ticks = 0; uint64_t poses = 0, chains = 0, bones = 0; } cost[3];  // before, in and after the scene
+        struct Counting { ~Counting() { work::counts = nullptr; } } counting;
+#endif
+        std::string worst, worst_during, worst_after;
+        Vec3 place{}, eye{};
+        int yaw = 0;
+        // Her idle hands sway by a random number. The one of the recording is not known: of the seeds 1 to 8 six stay 0.0232
+        // units from it after the scene, and two 0.1469. In the scene the seed changes nothing.
+        core_natives_seed(2);
+        bag_handoff(hz, skip, [&](Sp01VitaSession& session, Object* pawn, int, bool over) {
+            auto& w = session.story().scene.world;
+            const auto weight_in = [&](const char* mesh) {
+                auto* slot = animtree_runtime(w, w.get_object(pawn, mesh))->find_node(slot_name);
+                return apt::property(slot, "Children").element(1).field("Weight").as<float>(PropKind::Float);
+            };
+            PlayerCameraPOV view;
+            std::string why;
+            CHECK(session.player_view(view, why));
+            const float weight = weight_in("Mesh1p");
+#ifdef AMR_WORK_COUNTS
+            if (work::counts) {
+                auto& part = cost[over && weight <= 0.f ? 2 : weight > 0.f];
+                ++part.ticks;
+                for (auto n : counts.poses) part.poses += n;
+                part.chains += counts.chains, part.bones += counts.bones;
+            }
+            counts = {};
+            work::counts = nullptr;  // not the poses that this test asks for
+#endif
+            CHECK_EQ(weight, weight_in("Mesh3p"));
+            auto* arms = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+            auto* clip = apt::property(arms->find_node(slot_name), "Children").element(1).field("Anim").object();
+            const auto at = w.get_vec(pawn, "Location");
+            if (hz == 30 && !skip && weight > 0.f && pc_first < 0) pc_first = tick - recorded.fade;
+            if (const auto row = recorded.ticks.find(tick++ - pc_first); pc_first >= 0 && row != recorded.ticks.end()) {
+                const auto& pc = row->second;
+                ++pc_ticks;
+                CHECK_NEAR(weight, pc.weight, 1e-5f);
+                // Before the scene takes her, she stands where each of the two players had walked to.
+                if (over || apt::property(pawn, "BaseSkelComponent").object()) {
+                    const Vec3 far{view.location.x - pc.eye.x, view.location.y - pc.eye.y, view.location.z - pc.eye.z};
+                    pc_eye = std::max(pc_eye, std::hypot(far.x, far.y, far.z));
+                    pc_turn = std::max({pc_turn, std::abs(int(int16_t(view.rotation.pitch - pc.turn.pitch))), std::abs(int(int16_t(view.rotation.yaw - pc.turn.yaw)))});
+                }
+                std::vector<BoneXform> all;
+                if (!arms->component_bones(&all)) throw std::runtime_error("no pose");
+                // The spring that leans her view (bb965b03) turns the hands too: only where the lean is the same.
+                if ((weight == 1.f || (over && weight == 0.f)) && std::abs(int(int16_t(view.rotation.roll - pc.turn.roll))) < 2)
+                    for (size_t b = 0; b < all.size(); ++b)
+                        if (const auto bone = pc.bones.find(arms->mesh()->bones[b].name); bone != pc.bones.end()) {
+                            const auto& a = bone->second;
+                            const auto& hand = pc.bones.at("RightHand");
+                            // The bag hangs here. When she is done with it the clip leaves this bone 1100 units away, where a
+                            // hair of a turn is a step.
+                            if (bone->first == "RightWeapon" && std::hypot(a.x - hand.x, a.y - hand.y, a.z - hand.z) > 1000.f) continue;
+                            ++pc_bones;
+                            float& most = over ? pc_after : pc_during;
+                            const float off = std::hypot(all[b].pos.x - a.x, all[b].pos.y - a.y, all[b].pos.z - a.z);
+                            if (off > most) most = off, (over ? worst_after : worst_during) = bone->first + " at " + std::to_string(row->first);
+                        }
+            }
+            // 0x00d1d770: the bag hangs on the bone of WeaponSocket, in the hands that she sees.
+            const auto attached = apt::property(pawn, "Attached");
+            for (int i = 0; i < attached.array().num; ++i) {
+                auto* bag = attached.element(i).object();
+                if (!w.is_live(bag) || w.get_name(bag, "Tag") != names().make("Bag")) continue;
+                const auto* part = apt::property(bag, "BaseSkelComponent").object();
+                CHECK(part && part == w.get_object(pawn, "Mesh1p"));
+                BoneXform hand, root;
+                const auto* rig = w.vm().me_state->matinee_cast->find(apt::property(bag, "SkeletalMeshComponent").object());
+                if (!rig || !arms->bone_transform(names().make("RightWeapon"), 0, &hand.pos, &hand.rot) ||
+                    !rig->bone_transform(w, names().make(rig->mesh().bones.at(0).name), 0, root)) throw std::runtime_error("no bag");
+                const auto hold = xform_point(hand, w.get_vec(bag, "RelativeLocation"));
+                const auto there = w.get_vec(bag, "Location");
+                off_hand = std::max(off_hand, std::hypot(hold.x - there.x, hold.y - there.y, hold.z - there.z));
+                // Its own clip has the path of the whole hand in its root. The settings of its node take that off.
+                off_hand = std::max(off_hand, std::hypot(root.pos.x - there.x, root.pos.y - there.y, root.pos.z - there.z));
+                const auto turn = quat_from_rot(w.get_rot(bag, "Rotation")), want = quat_mul(hand.rot, quat_from_rot(w.get_rot(bag, "RelativeRotation")));
+                CHECK(std::abs(turn.x * want.x + turn.y * want.y + turn.z * want.z + turn.w * want.w) > .99999f);
+                if (!held++) {
+                    const auto r = w.get_rot(bag, "RelativeRotation");  // of the socket: the action adds nothing
+                    CHECK(r.pitch == 16384 && r.yaw == 16384 && !r.roll);
+                    const auto l = w.get_vec(bag, "RelativeLocation");
+                    std::printf("    the bag: weight %.3f, %d %d %d, %.3f %.3f %.3f\n", weight, r.pitch, r.yaw, r.roll, l.x, l.y, l.z);
+                }
+            }
+            // 0x00d1db08: the scene turns both.
+            if (weight == 1.f || over) CHECK_EQ(w.get_rot(pawn, "Rotation").yaw, w.get_rot(w.get_object(pawn, "Controller"), "Rotation").yaw);
+            if (over) {
+                const float gone = 1.f - float(after + 1) * 10.f / float(hz);
+                CHECK_NEAR(weight, std::max(gone, 0.f), 1e-4f);
+                if (!after) left = std::hypot(at.x - place.x, at.y - place.y);
+                if (!after) {
+                    // The gate that a skip opens leads to a SeqAct_Teleport of the level, two units away: the tick before counts.
+                    if (!skip) stands = at, looks = w.get_rot(pawn, "Rotation").yaw & 65535;
+                    std::printf("    the scene left her %.4f units and %d of 65536 from where the whole scene does\n",
+                                std::hypot(place.x - stands.x, place.y - stands.y), std::abs(int16_t(yaw - looks)));
+                    CHECK(std::hypot(place.x - stands.x, place.y - stands.y) < .01f && std::abs(int16_t(yaw - looks)) <= 1);
+                }
+                // Her eyes come down from the scene to where she stands: never more than a share of the way in a tick.
+                if (!skip) CHECK(std::abs(view.location.z - eye.z) < 4.f);
+                falling += weight > 1e-4f;  // six sixtieths of a second leave a rounding
+                ++after;
+            } else if (weight > 0.f) {
+                CHECK(weight >= before);
+                if (weight < 1.f) ++rising;
+                else {
+                    ++full;
+                    CHECK(!w.get_bool(clip, "bPlaying"));
+                    for (const char* option : {"RootBoneOption", "RootRotationOption"})
+                        for (int k = 0; k < 3; ++k) CHECK_EQ(int(clip->props[w.prop_of(clip, option)->offset + k]), 2);
+                    // With its whole weight the clip is her pose.
+                    const auto* rig = w.vm().me_state->matinee_cast->player_track(w.get_object(pawn, "Mesh1p"));
+                    std::vector<BoneXform> bones;
+                    if (!rig || !rig->sequence() || !arms->component_bones(&bones)) throw std::runtime_error("no pose in the scene");
+                    const auto& mesh = *arms->mesh();
+                    const auto& keys = *rig->sequence();
+                    const auto tracks = apt::property(keys.object->outer, "TrackBoneNames");
+                    for (size_t b = 0; b < mesh.bones.size(); ++b) {
+                        const int parent = mesh.bones[b].parent;
+                        if (int(b) == mesh.root_motion_bone || parent < 0 || parent == int(b)) continue;
+                        for (size_t t = 0; t < keys.tracks.size(); ++t) {
+                            if (names().str(tracks.element(int(t)).as<Name>(PropKind::Name)) != mesh.bones[b].name) continue;
+                            BoneXform key = mesh.bones[b].ref;
+                            sample_track(keys.tracks[t], rig->time(), keys.length, rig->looping(), &key.pos, &key.rot, keys.basis(b));
+                            ++compared;
+                            const auto& q = bones[size_t(parent)].rot;
+                            const Quat up{-q.x, -q.y, -q.z, q.w};
+                            const auto rot = quat_mul(up, bones[b].rot);
+                            const float dot = std::abs(rot.x * key.rot.x + rot.y * key.rot.y + rot.z * key.rot.z + rot.w * key.rot.w);
+                            const float angle = 2.f * std::acos(std::min(dot, 1.f)) * 57.29578f;
+                            const auto d = quat_rotate(up, {bones[b].pos.x - bones[size_t(parent)].pos.x, bones[b].pos.y - bones[size_t(parent)].pos.y,
+                                                            bones[b].pos.z - bones[size_t(parent)].pos.z});
+                            const float far = std::hypot(d.x - key.pos.x, d.y - key.pos.y, d.z - key.pos.z);
+                            move = std::max(move, far);
+                            // The controls of her tree work on these three during a scene too, as on the PC.
+                            const auto& name = mesh.bones[b].name;
+                            if (name == "SpineX" || name == "RightHand" || name == "EyeJoint") continue;
+                            if (angle > turn) turn = angle, worst = name + " at " + std::to_string(rig->time());
+                        }
+                    }
+                }
+            }
+            before = weight, place = at, eye = view.location, yaw = w.get_rot(pawn, "Rotation").yaw & 65535;
+#ifdef AMR_WORK_COUNTS
+            work::counts = &counts;
+#endif
+        });
+#ifdef AMR_WORK_COUNTS
+        for (const auto& part : cost)
+            if (part.ticks) std::printf("    a tick %s the scene: %.2f whole poses, %.2f parts of one, %.1f bones\n", &part == cost ? "before" : &part == cost + 1 ? "in" : "after",
+                                        double(part.poses) / part.ticks, double(part.chains) / part.ticks, double(part.bones) / part.ticks);
+#endif
+        std::printf("    the bag was in her hand for %d ticks, %.4f units off\n", held, off_hand);
+        CHECK(held > (skip ? 0 : full - 3) && off_hand < .01f);
+        std::printf("    %d Hz%s: rising %d, full %d, falling %d; from the clip %.4f degrees (%s), %.4f units, %d bones; moved %.4f at the end\n", hz,
+                    skip ? ", skipped" : "", rising, full, falling, turn, worst.c_str(), move, compared, left);
+        if (pc_first >= 0 && !recorded.ticks.empty()) {
+            std::printf("    against the PC: %d ticks, eyes %.4f units and %d of 65536, %d bones, %.4f units in the scene (%s) and %.4f after it (%s)\n",
+                        pc_ticks, pc_eye, pc_turn, pc_bones, pc_during, worst_during.c_str(), pc_after, worst_after.c_str());
+            CHECK(pc_ticks > 60 && pc_bones > 1000);
+            CHECK(pc_eye < .02f && pc_turn <= 2 && pc_during < .2f && pc_after < .05f);
+        }
+        CHECK_NEAR(before, 0.f, 1e-6f);
+        CHECK_EQ(falling, hz / 10 - 1);
+        CHECK(compared > 50 * full);
+        CHECK(turn < .2f && move < .01f);
+        if (skip) continue;
+        CHECK(std::abs(float(full) - 17.5f * float(hz)) < 3.f);  // the scene lets her go when it ends, one second before the input comes back
+        CHECK_EQ(rising, 3 * hz / 10 - 1);
+        CHECK(left < .01f);
     }
 }
 
@@ -2915,6 +3191,37 @@ static void factory_npcs(SkinLayout layout) {
                 CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
             }
             CHECK_EQ(rendered(), count);
+            // The gun of one officer turns red for half a second. The renderer gets the value of that gun,
+            // on each frame, and 0 for all the others. It fades with the cube of the time gone (0120c770).
+            auto* red_gun = gun_mesh->outer;
+            auto* owner = w.get_object(red_gun, "Owner");
+            const auto reds = [&] {
+                CHECK(session.capture_characters(why));
+                std::vector<float> values;
+                for (size_t j = 0; j < Cast::kMaxDraws; ++j)
+                    if (cast.draw_red(j) != 0.f) {
+                        CHECK(j > Cast::kPlayerWeapon && j < Cast::kFirstProp && cast.draw_mesh(j) >= 0);
+                        values.push_back(cast.draw_red(j));
+                    }
+                return values;
+            };
+            CHECK(reds().empty());
+            CHECK(w.event_parms(owner, "WeaponLOINotifyON", [&](Function* fn, uint8_t* args) {
+                const float time = .5f;
+                std::memcpy(args + apt::find_property(fn, "EffectDisplayTime")->offset, &time, sizeof time);
+            }));
+            CHECK(reds() == std::vector<float>{1.f});
+            me_tick_weapon(w, red_gun, .25f);
+            CHECK(reds() == std::vector<float>{.875f});
+            me_tick_weapon(w, red_gun, .25f);
+            CHECK(reds().empty());
+            CHECK(w.event_parms(owner, "WeaponLOINotifyON", [&](Function* fn, uint8_t* args) {
+                const float time = 400.f;  // the state of the bot takes it away again
+                std::memcpy(args + apt::find_property(fn, "EffectDisplayTime")->offset, &time, sizeof time);
+            }));
+            CHECK_EQ(reds().size(), 1u);
+            CHECK(w.event(owner, "WeaponLOINotifyOFF"));
+            CHECK(reds().empty());
         }
     }
 
@@ -3498,6 +3805,8 @@ TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
     bool lit = false;
     Object* thrower = nullptr;
     Object* light = nullptr;
+    Vec3 hand{}, blast{};
+    float life = -1;
     for (int tick = 0; tick < 60 * 30 && (left < 0 || tick < left + 15 * 30); ++tick) {
         idle_tick(session, tick);
         auto throwing = [&](Object* bot) {
@@ -3508,18 +3817,58 @@ TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
             if (!w.is_live(actor)) continue;
             if (!thrower && apt::is_a(actor, "TdAIController") && throwing(actor)) { thrower = actor; entered = tick; }
             if (!apt::is_a(actor, "TdProj_Grenade")) continue;
-            if (thrown < 0) thrown = tick;
+            if (thrown < 0) {
+                thrown = tick;
+                hand = w.get_vec(actor, "Location");
+                // Its light is for somebody near who does not look at it, so she stands where it falls.
+                auto* her = w.local_player()->controller();
+                w.set_bool(her, "bGodMode", true);
+                if (auto* player = w.get_object(her, "Pawn")) w.set_vec(player, "Location", {3560, 1130, 12812});
+            }
+            if (w.get_byte(actor, "Physics") == 10) blast = w.get_vec(actor, "Location");
+            else if (life < 0) life = w.get_float(actor, "LifeSpan");
             if (auto* flash = w.get_object(actor, "DynamicLightFlashLight")) light = flash;
             lit |= light && w.get_bool(light, "bEnabled") && w.get_float(light, "Brightness") > 0.f;
         }
         if (thrower && left < 0 && !throwing(thrower)) left = tick;
     }
     std::printf("    grenade: wait from tick %d to %d, released at %d, flash=%d\n", entered, left, thrown, int(lit));
+    const float far = std::hypot(blast.x - hand.x, blast.y - hand.y);
+    std::printf("    from %.1f %.1f %.1f to %.1f %.1f %.1f, %.1f away\n", double(hand.x), double(hand.y), double(hand.z), double(blast.x),
+                double(blast.y), double(blast.z), double(far));
+    std::printf("    it goes off with %.3f s to live\n", double(life));
+    CHECK(far > 150.f);  // it goes off away from the hand
+    CHECK(std::fabs(life - 9.2333f) < .001f);  // both recordings of the PC have 9.23332 there
     CHECK(entered >= 0);
     CHECK(thrown > entered && left > thrown);
     CHECK(left - entered < 10 * 30);
     CHECK(lit);
     check_no_script_gap(w);
+}
+
+// A vehicle ticks after its pilot (TG_PostAsyncWork): on its first tick it already has a target and flies to it. It
+// steered to the middle of the world for one tick, and its whole flight was another one.
+TEST(me_flight_helicopter_ticks_after_its_pilot) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SoftLanding");
+    auto& w = session.story().scene.world;
+    Object* heli = nullptr;
+    for (int tick = 0; tick < 300 && !heli; ++tick) {
+        idle_tick(session, tick);
+        for (auto* actor : w.actors())
+            if (w.is_live(actor) && apt::is_a(actor, "TdVehicle_Helicopter")) heli = actor;
+    }
+    CHECK(heli);
+    if (!heli) return;
+    const auto at = w.get_vec(heli, "Location"), to = w.get_vec(heli, "WantedPosition"), push = w.get_vec(heli, "Acceleration");
+    const Vec3 way{to.x - at.x, to.y - at.y, to.z - at.z};
+    const auto size = [](Vec3 v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); };
+    std::printf("    first push %.3f %.3f %.3f, wanted place %.0f units away\n", double(push.x), double(push.y), double(push.z), double(size(way)));
+    CHECK(size(push) > 1.f);
+    CHECK((push.x * way.x + push.y * way.y + push.z * way.z) / (size(push) * size(way)) > .999f);
 }
 
 // The clip of the roll moves her by her walk, as on the PC: she goes up a kerb of eight units in the middle of the roll,
@@ -4477,6 +4826,7 @@ struct FlightLift {
     World& w = session.story().scene.world;
     Object* pc = w.local_player()->controller();
     int now = 0;
+    float step = 1.f / 30;
 
     Object* pawn() const { return w.get_object(pc, "Pawn"); }
     int move() const { return w.get_byte(pawn(), "MovementState"); }
@@ -4484,7 +4834,7 @@ struct FlightLift {
         for (int i = 0; i < count; ++i, ++now) {
             take_zone_swap(session, "lift");
             PadSample pad{};
-            pad.dt = 1.f / 30;
+            pad.dt = step;
             pad.buttons = buttons;
             if (forward) pad.ly = 0;
             if (session.tick_pad(pad)) continue;
@@ -6417,6 +6767,102 @@ TEST(me_flight_player_takes_and_drops_the_shotgun) {
         if (w.is_live(o) && o->is_a(pickup)) shells = apt::property(o, "AmmoCount").as<int>(PropKind::Int);
     CHECK_EQ(shells, 5);
     CHECK(cast.undrawn().empty());
+
+    // It lies on the ground. The same button, beside it, puts it back in her hands with its shells.
+    Object* lying = nullptr;
+    for (auto* o : w.actors())
+        if (w.is_live(o) && o->is_a(pickup)) lying = o;
+    if (!lying) { CHECK(false); return; }
+    // The button disarms first, so no other officer may stand in reach.
+    const auto* officer = w.linker().find_class("TdGame.TdBotPawn");
+    const auto* body = w.vm().me_state->rigid_bodies.find(w.get_object(lying, "CollisionComponent"));
+    int rests = -1;
+    for (int i = 0; i < 150; ++i) {
+        for (auto* o : w.actors())
+            if (w.is_live(o) && o->is_a(officer)) w.set_vec(o, "Location", {15056, 54880, 928});
+        if (rests < 0 && body && body->asleep) rests = i;
+        game.tick();
+    }
+    CHECK(w.is_live(lying));
+    const auto at = w.get_vec(lying, "Location"), her = w.get_vec(game.player(), "Location");
+    std::printf("    the weapon rests after %d ticks\n", rests);
+    CHECK(rests > 0);
+    CHECK(at.z < her.z - 60.f);  // on the ground
+    const auto touches = [&](Object* o) {
+        auto list = apt::property(game.player(), "Touching");
+        for (int i = 0; i < list.array().num; ++i)
+            if (list.element(i).object() == o) return true;
+        return false;
+    };
+    std::printf("    pickup at %.1f %.1f %.1f, she at %.1f %.1f %.1f, collides %d, touched %d\n", double(at.x), double(at.y), double(at.z),
+                double(her.x), double(her.y), double(her.z), w.get_bool(lying, "bCollideActors"), int(touches(lying)));
+    int back = -1;
+    for (int i = 0; i < 60 && back < 0; ++i) {
+        game.tick(i < 3 ? MeTriangle : 0);
+        if (holds_shotgun(game)) back = i;
+    }
+    std::printf("    shotgun picked up at tick %d\n", back);
+    CHECK(back >= 0);
+    if (back >= 0) CHECK_EQ(apt::property(w.get_object(game.player(), "Weapon"), "AmmoCount").as<int>(PropKind::Int), 5);
+}
+
+// The weapon of a dead officer lies where he fell. She takes it with the same button.
+TEST(me_flight_player_takes_the_weapon_of_a_dead_officer) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    for (int i = 0; i < 30; ++i) game.tick();
+    game.put({15056, 54880, 928}, 16384);
+    for (int i = 0; i < 135; ++i) game.tick();
+    game.put({15500, 62250, 1400}, 16384);
+    for (int i = 0; i < 45; ++i) game.tick();
+    auto* dead = game.bot();
+    if (!dead) { CHECK(false); return; }
+    // A policeman takes no harm from a blow without an author, and the story keeps this one alive.
+    if (auto* mind = w.get_object(dead, "Controller")) w.set_bool(mind, "bGodMode", false);
+    auto* bullet = w.linker().find_class("TdGame.TdDmgType_Bullet");
+    CHECK(bullet != nullptr);
+    CHECK(w.event_parms(dead, "TakeDamage", [&](Function* fn, uint8_t* args) {
+        const int damage = 10000;
+        const Vec3 at = w.get_vec(dead, "Location");
+        auto* by = w.get_object(game.player(), "Controller");
+        for (auto* p : fn->own_props) {
+            const auto key = names().str(p->name);
+            if (key == "Damage" || key == "DamageAmount") std::memcpy(args + p->offset, &damage, sizeof damage);
+            if (key == "HitLocation") std::memcpy(args + p->offset, &at, sizeof at);
+            if (key == "DamageType") std::memcpy(args + p->offset, &bullet, sizeof bullet);
+            if (key == "InstigatedBy") std::memcpy(args + p->offset, &by, sizeof by);
+        }
+    }));
+    const auto *pickup = w.linker().find_class("TdGame.TdPickup"), *officer = w.linker().find_class("TdGame.TdBotPawn");
+    CHECK(apt::property(dead, "Health").as<int>(PropKind::Int) <= 0);
+    Object* lying = nullptr;
+    for (int i = 0; i < 90; ++i) {
+        for (auto* o : w.actors()) {
+            if (!w.is_live(o)) continue;
+            if (o->is_a(pickup)) lying = o;
+            else if (o != dead && o->is_a(officer)) w.set_vec(o, "Location", {15056, 54880, 928});
+        }
+        game.tick();
+    }
+    CHECK(lying && w.is_live(lying));
+    if (!lying) return;
+    const auto at = w.get_vec(lying, "Location"), body = w.get_vec(dead, "Location");
+    std::printf("    body at %.1f %.1f %.1f, weapon at %.1f %.1f %.1f, body collides %d\n", double(body.x), double(body.y), double(body.z),
+                double(at.x), double(at.y), double(at.z), w.is_live(dead) && w.get_bool(dead, "bCollideActors"));
+    CHECK(!w.get_object(game.player(), "Weapon"));
+    game.put(body, 0);
+    for (int i = 0; i < 20; ++i) game.tick();
+    const int shells = apt::property(lying, "AmmoCount").as<int>(PropKind::Int);
+    int back = -1;
+    for (int i = 0; i < 60 && back < 0; ++i) {
+        game.tick(i < 3 ? MeTriangle : 0);
+        if (w.get_object(game.player(), "Weapon")) back = i;
+    }
+    std::printf("    weapon picked up at tick %d with %d shells\n", back, shells);
+    CHECK(back >= 0);
+    if (back >= 0) CHECK_EQ(apt::property(w.get_object(game.player(), "Weapon"), "AmmoCount").as<int>(PropKind::Int), shells);
 }
 
 // Avenue opens on Plaza while Faith still holds it. Its level leaves the game,
@@ -6808,9 +7254,24 @@ TEST(me_flight_a_hit_turns_her_view) {
     game.ticks(5);
     hit(facing(-1, 0, 0), 0);
     CHECK(names().make(clip().c_str()) == names().make("gethitfront"));
+    // The manager takes each tick from 0.2 (0x01265490), and a hit asks for exactly zero (0x01264410). Six ticks of 1/30
+    // leave 7e-9 in a float, so the seventh is the first that lets a bullet through.
+    game.ticks(1);
+    hit(facing(-1, 0, 0), 0);
+    CHECK(names().make(clip().c_str()) == names().make("gethitfront"));
     game.ticks(1);
     hit(facing(-1, 0, 0), 0);
     CHECK(names().make(clip().c_str()) == names().make("gethitback"));
+}
+
+// Starts a factory by hand and closes its Spawn input. The level starts the same factory a little later by
+// itself. A start of an action that runs makes no second wave, but it runs the action once more in that tick,
+// in the queue of the PC too (00e11ae0): the next man would come a tick early. The recordings have one start.
+static void start_factory_once(World& w, Object* op) {
+    CHECK(w.kismet()->activate_input(op, 0));
+    const auto off = apt::property(op, "InputLinks").element(0).field("bDisabled");
+    if (!off.property || !off.data) throw std::runtime_error("no Spawn input on " + op->path());
+    bool_set(off.property, const_cast<uint8_t*>(off.data), true);
 }
 
 // The first wave of the Plaza: where and when each policeman appears. GOG
@@ -6862,7 +7323,7 @@ TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
             for (auto* bot : game.policemen()) known.insert(bot);
             Object* bot = nullptr;
             int created = 0, first = 0, wave = 0;
-            CHECK(w.kismet()->activate_input(op, 0));
+            start_factory_once(w, op);
             for (int tick = 0; tick < 100 && wave < 3; ++tick) {
                 game.ticks(1);
                 for (auto* a : game.policemen()) {
@@ -7509,94 +7970,136 @@ TEST(me_flight_plaza_paths_join_the_streamed_parts) {
     CHECK_EQ(count().open, 0);
 }
 
-// The end of the solar roofs, played by hand on the PC: the player passes the
-// lift hall by its side room, over two fences, while its three policemen run
-// back to the door he came in by. He repeats that way here, to the half second.
-TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
+// The end of the solar roofs, played by hand on the PC three times: the player passes the lift hall by its side room while
+// its three policemen run back to the door he came in by. He does the same steps here, the frames last as long, and the
+// random timers of the policemen fire at the ticks of the PC. So each policeman has to be where he was on the PC, at each
+// tick. The limits are what is left of the difference (docs/engine/rule-guard-controller.md).
+struct LiftPlay {
+    const char* name;
+    const LiftStep* way; size_t steps;
+    const LiftThrow* throws; size_t thrown;
+    const LiftMan (*men)[3]; size_t ticks;
+    struct Limit { float until, away[3], speed; } limits[2];  // seconds, units, units/s on average
+};
+
+void lift_play(const LiftPlay& play) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) {
         std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
         return;
     }
-    struct Step { int x, y, z, yaw; };
-    // From 1.5 s before the policemen appear, one step each half second.
-    static const Step way[] = {
-        {8549, 43303, 3325, 21178}, {8474, 43550, 3325, 18445}, {8440, 43700, 3325, 15345}, {8396, 43922, 3325, 13928},
-        {8395, 44191, 3325, 15062}, {8426, 44478, 3325, 15790}, {8431, 44778, 3325, 16911}, {8368, 45077, 3325, 22419},
-        {8128, 45259, 3325, 27978}, {7862, 45417, 3325, 23340}, {7777, 45582, 3416, 19112}, {7749, 45690, 3477, 20843},
-        {7678, 45877, 3325, 23049}, {7561, 46079, 3325, 19782}, {7506, 46345, 3325, 17868}, {7475, 46634, 3325, 16347},
-        {7507, 46931, 3325, 14300}, {7581, 47232, 3325, 13338}, {7681, 47537, 3335, 13000}, {7768, 47799, 3442, 13052},
-        {7817, 47945, 3447, 5264}, {7943, 48061, 3325, 122}, {8155, 48113, 3325, -13030}, {8303, 48245, 3325, -13684},
-        {8414, 48315, 3325, -13684}, {8455, 48460, 3325, 12565}, {8523, 48518, 3325, -296}, {8518, 48512, 3325, 0}};
     Sp01VitaSession session;
     flight_at(session, data, stage, "Chase_SolarPanels");
     FlightLift game{session};
     auto& w = game.w;
     game.ticks(5);
-    auto walk = [&](float seconds) {
-        const float at = std::clamp((seconds + 1.5f) * 2.f, 0.f, float(std::size(way) - 1));
-        const auto &a = way[size_t(at)], &b = way[std::min(size_t(at) + 1, std::size(way) - 1)];
-        const float k = at - std::floor(at);
-        const int turn = int16_t(uint16_t(b.yaw - a.yaw));
+    const auto time = [&](size_t i) { return play.way[i].time / 1e5f; };
+    const auto walk = [&](float seconds) {
+        size_t i = 0;
+        while (i + 1 < play.steps && time(i + 1) <= seconds) ++i;
+        const auto &a = play.way[i], &b = play.way[std::min(i + 1, play.steps - 1)];
+        const float k = b.time > a.time ? std::clamp((seconds - time(i)) / (time(i + 1) - time(i)), 0.f, 1.f) : 0.f;
+        game.put({(a.x + k*(b.x - a.x)) / 100.f, (a.y + k*(b.y - a.y)) / 100.f, (a.z + k*(b.z - a.z)) / 100.f}, uint16_t(a.yaw));
         auto* p = game.pawn();
-        const Vec3 to{a.x + k*(b.x - a.x), a.y + k*(b.y - a.y), a.z + k*(b.z - a.z)};
-        game.put(to, a.yaw + int(k*turn));
-        w.set_vec(p, "Velocity", {2.f*(b.x - a.x), 2.f*(b.y - a.y), 0.f});
+        w.set_vec(p, "Velocity", {a.vx / 10.f, a.vy / 10.f, a.vz / 10.f});
+        w.set_byte(p, "Physics", uint8_t(a.physics));
+        w.set_byte(p, "MovementState", uint8_t(a.move));
     };
     std::vector<Object*> squad;
-    int tick = 0;
-    for (; tick < 90 && squad.empty(); ++tick) {
+    for (int tick = 0; tick < 90 && squad.empty(); ++tick) {
         walk(std::min(-1.5f + tick/30.f, 0.f));
         game.ticks(1);
         for (auto* bot : game.policemen())
             if (const auto at = w.get_vec(bot, "Location"); at.y > 48300.f && at.y < 48700.f) squad.push_back(bot);
     }
-    std::printf("    %zu policemen after %d ticks\n", squad.size(), tick);
     CHECK_EQ(squad.size(), 3u);
     if (squad.size() != 3) return;
-    // Their places on the PC 7 and 8 s after they appear, in two plays. The two in front run at 500 units/s. The third
-    // runs too in one play, and in the other he has stopped at 47,930 to let them pass.
-    static const struct { float near, far; } seen[2][3] = {{{45801.f, 46447.f}, {46601.f, 46833.f}, {47322.f, 47935.f}},
-                                                           {{45308.f, 45947.f}, {46101.f, 46334.f}, {46822.f, 47930.f}}};
-    float last[3] = {1e9f, 1e9f, 1e9f}, back = 0.f;
-    // The third starts beside the link to his node, so he aims at the node itself. At the side of the node, where the next
-    // link leaves, he would be 1.3 units further left. From the recording: 8422.70 at 48526.61, 8424.02 at 48518.36.
-    bool passed = false;
-    for (int i = 1; i <= 15*30; ++i) {
-        walk(i/30.f);
-        game.ticks(1);
-        const int second = i%30 ? 0 : i/30;
-        if (second) std::printf("    %2d s", second);
-        for (int n = 0; n < 3; ++n) {
-            const auto at = w.get_vec(squad[n], "Location"), v = w.get_vec(squad[n], "Velocity");
-            const float speed = std::hypot(v.x, v.y);
-            if (n == 2 && !passed && at.y < 48524.f) {
-                passed = true;
-                CHECK_NEAR(at.x, 8422.70f + (48526.61f - at.y) * .16f, .3f);
-            }
-            if (i >= 7*30 && i <= 9*30) {
-                back = std::max(back, at.y - last[n]);
-                last[n] = std::min(last[n], at.y);
-            }
-            if (!second) continue;
-            // They turn, then a clip starts them: 0 to 41 units/s on the PC.
-            if (second == 1) CHECK(speed < 60.f);
-            std::printf(" | %6.0f %6.0f v%3.0f m%d", double(at.x), double(at.y), double(speed),
-                        int(w.get_byte(squad[n], "MovementState")));
-            if (second == 7 || second == 8) {
-                // The third is in the way of the second for a moment, at another moment than on the PC.
-                CHECK(at.y > seen[second - 7][n].near - 400.f && at.y < seen[second - 7][n].far + (n == 1 ? 450.f : 400.f));
-                if (n < 2) CHECK_NEAR(speed, 500.f, 1.f);
-            }
-            // On the PC they wait at 45,265 to 45,680, near the door. The play in which the third stops ends before.
-            if (second == 15 && n < 2) CHECK(at.y < 46000.f);
-        }
-        if (second) std::printf("\n");
+
+    // The timer of his orders in a fight and the one of his advance, both thrown between 0.1 and 0.2 s.
+    const Name orders = names().make("TestCombatTransitions"), advance = names().make("TestAdvanceMovement");
+    struct Timers {
+        std::vector<int> fires;
+        std::map<int, float> rates;
+        int first = 0, next = 0;
+        float order_rate = 0.f, set = 0.f;
+    } timers[3];
+    for (size_t i = 0; i < play.thrown; ++i) {
+        const auto& t = play.throws[i];
+        if (t.kind == 0) timers[t.who].first = t.step;
+        else if (t.kind == 1) timers[t.who].fires.push_back(t.step);
+        else timers[t.who].rates[t.step] = t.rate / 1000.f;
     }
-    CHECK(passed);
-    CHECK(back < 1.f);  // nobody turns back on his way
-    check_no_script_gap(w);
+    size_t start = 0;
+    while (start + 1 < play.steps && play.way[start].time < 0) ++start;
+    const auto throw_dice = [&](int i, Object* ai, Timers& t) {
+        if (t.order_rate == 0.f && i > 30) t.order_rate = w.timer_rate(ai, orders, ai);
+        if (t.order_rate != 0.f && i <= t.first + 1)
+            w.set_timer(ai, i < t.first ? 9.f : i == t.first ? .001f : t.order_rate, true, orders, ai);
+        const float now = w.timer_rate(ai, advance, ai);
+        const auto set = [&](float rate) { w.set_timer(ai, t.set = rate, true, advance, ai); };
+        if (now != 0.f && now != t.set) {  // a new throw
+            const auto next = std::find_if(t.fires.begin(), t.fires.end(), [&](int at) { return at >= i; });
+            t.next = next != t.fires.end() && time(start + size_t(*next)) - time(start + size_t(i)) < .23f ? *next : 0;
+            t.set = now;
+            if (t.next) {
+                set(9.f);
+                t.fires.erase(t.fires.begin(), next + 1);
+            }
+        }
+        if (t.next && i == t.next) set(.001f);
+        else if (t.next && i == t.next + 1) {
+            const auto rate = t.rates.find(t.next);
+            t.next = 0;
+            set(rate == t.rates.end() ? .15f : rate->second);
+        }
+    };
+
+    size_t limit = 0;
+    float away[3]{}, speed[3]{};
+    int count = 0;
+    for (int i = 1; size_t(i) <= play.ticks && start + size_t(i) < play.steps; ++i) {
+        const float now = time(start + size_t(i));
+        const bool last = size_t(i) == play.ticks;
+        if (now > play.limits[limit].until || last) {
+            const auto& l = play.limits[limit];
+            std::printf("    %s until %.2f s:", play.name, double(l.until));
+            for (int n = 0; n < 3; ++n) {
+                std::printf("  %.2f units, %.1f units/s", double(away[n]), double(speed[n] / std::max(count, 1)));
+                CHECK(away[n] <= l.away[n]);
+                CHECK(count > 0 && speed[n] / std::max(count, 1) <= l.speed);
+                away[n] = speed[n] = 0.f;
+            }
+            std::printf("\n");
+            count = 0;
+            if (last || ++limit == std::size(play.limits) || play.limits[limit].until == 0.f) break;
+        }
+        game.step = now - time(start + size_t(i) - 1);
+        walk(now);
+        for (int n = 0; n < 3; ++n) throw_dice(i, w.get_object(squad[n], "Controller"), timers[n]);
+        game.ticks(1);
+        ++count;
+        for (int n = 0; n < 3; ++n) {
+            const auto& man = play.men[i - 1][n];
+            const auto at = w.get_vec(squad[n], "Location"), v = w.get_vec(squad[n], "Velocity");
+            away[n] = std::max(away[n], std::hypot(at.x - man.x / 100.f, at.y - man.y / 100.f));
+            speed[n] += std::fabs(std::hypot(v.x, v.y) - man.speed / 10.f);
+        }
+    }
 }
+
+#define LIFT_PLAY(id) #id, lift_way_##id, std::size(lift_way_##id), lift_throws_##id, std::size(lift_throws_##id), \
+                      lift_men_##id, std::size(lift_men_##id)
+TEST(me_flight_lift_policemen_run_as_on_the_pc_first_play) {
+    lift_play({LIFT_PLAY(t0157), {{6.3f, {1.f, 1.5f, 3.5f}, 2.f}, {0.f, {}, 0.f}}});
+}
+TEST(me_flight_lift_policemen_run_as_on_the_pc_second_play) {
+    // The third one leaves his last place some ticks later than on the PC, at 4.6 s.
+    lift_play({LIFT_PLAY(t0317), {{4.6f, {1.f, 4.f, 4.f}, 4.f}, {6.3f, {1.f, 4.f, 40.f}, 40.f}}});
+}
+TEST(me_flight_lift_policemen_run_as_on_the_pc_third_play) {
+    lift_play({LIFT_PLAY(human), {{3.6f, {1.f, 3.5f, 3.5f}, 3.f}, {8.4f, {7.f, 20.f, 14.f}, 6.f}}});
+}
+#undef LIFT_PLAY
 
 // The player runs straight at the lift. A burst starts wide of him and closes in
 // on him: on the PC (ten recordings, 30 Hz) the first bullet hurts 123 to 148
@@ -7697,7 +8200,7 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
              w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
         if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
     if (!op) throw std::runtime_error("first squad");
-    CHECK(w.kismet()->activate_input(op, 0));
+    start_factory_once(w, op);
     struct Change { int tick, move; Vec3 at; };
     std::vector<Object*> squad;
     std::vector<std::vector<Change>> seen;
@@ -7970,7 +8473,8 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
     };
     game.enter();
     std::map<Object*, int> before, leaned;
-    for (int tick = 0; tick < 120; ++tick) {
+    // In the first 4 s they mostly turn in the run (move 44, up to 3121 a tick) or strike her, so 10 s are measured.
+    for (int tick = 0; tick < 300; ++tick) {
         for (auto* bot : squad) {
             before[bot] = w.is_live(bot) ? w.get_rot(bot, "Rotation").yaw : 0;
             leaned[bot] = w.is_live(bot) ? lean_yaw(bot) : 0;
@@ -7988,7 +8492,7 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
             }
     }
     std::printf("    %d turns of 2000 in 1/30 s, %d of 1500\n", full, slow);
-    CHECK(full > 10);
+    CHECK(full > 25);
     CHECK(slow < 3);  // the end of a turn can have any length
     std::printf("    %d ticks with a lean, %d to the outside\n", leans, outward);
     CHECK(leans > 10);
@@ -8084,7 +8588,8 @@ TEST(me_flight_policemen_do_not_stand_like_boxers) {
         w.set_bool(game.pc, "bGodMode", true);  // or they shoot her down
         game.enter();
         const auto squad = game.policemen();
-        for (int tick = 0; tick < 150; ++tick) {
+        // On the PC they stop for 0.2 s only in the first 5 s, and stand at the end of the way.
+        for (int tick = 0; tick < 300; ++tick) {
             game.ticks(1);
             for (auto* bot : squad) {
                 auto* tree = w.is_live(bot) ? animtree_runtime(w, w.get_object(bot, "Mesh")) : nullptr;
@@ -8416,7 +8921,7 @@ TEST(me_flight_policemen_look_at_her) {
     }
     std::vector<float> eyes, heads;
     int men = 0, asked = 0;
-    for (uint32_t seed = 1; seed <= 2; ++seed) {
+    for (uint32_t seed = 1; seed <= 3; ++seed) {
         core_natives_seed(seed);
         Sp01VitaSession session;
         flight_at(session, data, stage, "Chase_SolarPanels");
@@ -8426,6 +8931,7 @@ TEST(me_flight_policemen_look_at_her) {
         w.set_bool(game.pc, "bGodMode", true);  // or they shoot her down
         game.enter();
         std::map<Object*, std::pair<Vec3, int>> before;
+        std::map<Object*, Vec3> turned;
         for (int tick = 0; tick < 240; ++tick) {
             // They are seen: nothing is drawn here, and a man out of sight keeps his last pose.
             for (auto* bot : game.policemen()) w.set_float(bot, "LastRenderTime", w.get_float(w.world_info(), "TimeSeconds"));
@@ -8457,6 +8963,13 @@ TEST(me_flight_policemen_look_at_her) {
                 const auto side = [](Vec3 v) { return std::atan2(v.y, v.x) * 57.29578f; };
                 const Vec3 to{target.x - from.x, target.y - from.y, target.z - from.z}, looks = axis(eye);
                 const Vec3 off{to.y * looks.z - to.z * looks.y, to.z * looks.x - to.x * looks.z, to.x * looks.y - to.y * looks.x};
+                // One who strikes her moves his head between the pose and the measure: he is judged when it is at rest.
+                const Vec3 faces = axis(head);
+                const auto [last, first] = turned.try_emplace(bot, faces);
+                const Vec3 was_facing = last->second;
+                const bool rests = !first && faces.x * was_facing.x + faces.y * was_facing.y + faces.z * was_facing.z > std::cos(.5f / 57.29578f);
+                last->second = faces;
+                if (!rests) continue;
                 eyes.push_back(std::atan2(std::sqrt(off.x * off.x + off.y * off.y + off.z * off.z),
                                           to.x * looks.x + to.y * looks.y + to.z * looks.z) * 57.29578f);
                 const float offset = std::remainder(side({target.x - at.x, target.y - at.y, 0}) - side(axis(chest)), 360.f);
@@ -9599,5 +10112,235 @@ TEST(me_flight_voice_queue_reaches_mixer) {
     for (int i = 1; i <= 4; ++i) idle_tick(session, i);
     CHECK_EQ(queue.array().num, 0);
     CHECK_EQ(history.array().num, 1);
+    check_no_script_gap(w);
+}
+
+// The weapon class loads at startup, where its effects are names without a package. The levels bring the templates.
+TEST(me_flight_weapon_effects_find_their_templates) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(66);
+    auto* gun = w.linker().find_class("TdSharedContent.TdWeapon_Machinegun_FNMinimi");
+    CHECK(gun != nullptr);
+    w.event_parms(game.pawn(), "CreateInventory", [gun](Function* fn, uint8_t* parms) {
+        for (Property* p : fn->own_props)
+            if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) && names().str(p->name) == "NewInvClass")
+                std::memcpy(parms + p->offset, &gun, sizeof gun);
+    });
+    game.ticks(70);
+    size_t shell_slots = 0, shells = 0, flash_slots = 0;
+    uint64_t rays = w.particle_life()->collision_rays(), most = 0;
+    for (int i = 0; i < 150; ++i) {
+        w.set_float(game.pawn(), "Health", 100.f);
+        game.ticks(1, MeSquare, false);
+        auto* held = w.get_object(game.pawn(), "Weapon");
+        auto* shell = w.get_object(w.get_object(held, "ShellEjectEmitter"), "ParticleSystemComponent");
+        auto* flash = w.get_object(held, "MuzzleFlashPSC");
+        shell_slots = std::max(shell_slots, w.particle_life()->instance_slots(shell));
+        shells = std::max(shells, w.particle_life()->live_particles(shell));
+        flash_slots = std::max(flash_slots, w.particle_life()->instance_slots(flash));
+        const auto now = w.particle_life()->collision_rays();
+        most = std::max(most, now - rays);
+        rays = now;
+    }
+    // A shell lives 2 s: at this rate of fire about 17 of them are there at once, and each asks one ray in a tick.
+    std::printf("shells: at most %zu alive and %llu rays in a tick, %llu landings heard\n", shells, (unsigned long long)most,
+                (unsigned long long)w.particle_life()->collision_sounds());
+    CHECK(most > 5 && most <= shells);
+    CHECK(w.particle_life()->collision_sounds() > 5);
+    CHECK_EQ(shell_slots, size_t(1));
+    CHECK_EQ(flash_slots, size_t(16));
+    CHECK(shells > 0);
+}
+
+// TdMOVE_Disarm.StartMiss plays SnatchFail with root motion: she steps forward with the grab at nothing.
+TEST(me_flight_a_missed_disarm_carries_her_forward) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    FlightLift game{session};
+    game.ticks(60);
+    auto& w = game.w;
+    auto* pawn = game.pawn();
+    auto* move = apt::property(pawn, "Moves").element(18).object();
+    CHECK(move != nullptr);
+    if (!move) return;
+    w.set_bool(move, "bForceMiss", true);
+    w.event_parms(pawn, "SetMove", [](Function* fn, uint8_t* args) {
+        for (Property* p : fn->own_props)
+            if ((p->prop_flags & CPF_Parm) && names().str(p->name) == "NewMove") args[p->offset] = 18;
+    });
+    const auto from = w.get_vec(pawn, "Location");
+    const float yaw = w.get_rot(pawn, "Rotation").yaw * (3.14159265f / 32768.f);
+    int missed = 0;
+    float forward = 0, side = 0, up = 0;
+    for (; missed < 90 && game.move() == 18; ++missed) {
+        const auto at = w.get_vec(pawn, "Location");
+        forward = (at.x - from.x) * std::cos(yaw) + (at.y - from.y) * std::sin(yaw);
+        side = (at.y - from.y) * std::cos(yaw) - (at.x - from.x) * std::sin(yaw);
+        up = at.z - from.z;
+        if (missed % 5 == 0) std::printf("    tick %d: %.2f forward, %.2f right, %.2f up\n", missed, double(forward), double(side), double(up));
+        game.ticks(1);
+    }
+    std::printf("    %d ticks: %.2f forward, %.2f right, %.2f up, then state %d\n", missed, double(forward), double(side), double(up), game.move());
+    CHECK(forward > 20.f);
+    CHECK_EQ(game.move(), 1);
+}
+
+// A blast that reaches a prop runs the script of the prop to its end. The prop has no body yet and stays.
+TEST(me_flight_a_blast_reaches_a_prop) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    auto& w = session.story().scene.world;
+    idle_tick(session, 0);
+    std::vector<Object*> props;
+    for (auto* a : w.actors())
+        if (w.is_live(a) && apt::is_a(a, "KActor")) props.push_back(a);
+    auto* type = w.linker().find_class("Engine.DamageType");
+    CHECK(!props.empty() && type != nullptr);
+    if (props.empty() || !type) return;
+    const float was = w.get_float(type->cdo, "RadialDamageImpulse");
+    w.set_float(type->cdo, "RadialDamageImpulse", 100);
+    int asked = 0;
+    for (auto* prop : props) {
+        const Vec3 at = w.get_vec(prop, "Location");
+        w.set_bool(prop, "bDamageAppliesImpulse", true);
+        asked += w.event_parms(prop, "TakeRadiusDamage", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) {
+                const auto name = names().str(p->name);
+                const float number = name == "BaseDamage" ? 50.f : name == "DamageRadius" ? 500.f : 1000.f;
+                if (name == "BaseDamage" || name == "DamageRadius" || name == "Momentum") std::memcpy(args + p->offset, &number, 4);
+                if (name == "DamageType") std::memcpy(args + p->offset, &type, sizeof type);
+                if (name == "HurtOrigin") std::memcpy(args + p->offset, &at, sizeof at);
+            }
+        });
+    }
+    w.set_float(type->cdo, "RadialDamageImpulse", was);
+    std::printf("    %zu props, %d ran the script\n", props.size(), asked);
+    CHECK(asked == int(props.size()));
+    check_no_script_gap(w);
+}
+
+// The two flashbangs of the story, recorded on the PC at 30 ticks a second: the place of each tick, in the air and after
+// the bounce. The start is the place of the hand, computed back from the first two rows.
+TEST(me_flight_a_grenade_flies_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    FlightLift game{session};
+    auto& w = game.w;
+    struct Row { int tick; Vec3 at; };
+    struct Throw { Vec3 stand, hand, speed; float near_after_bounce; Row rows[6]; };
+    const Throw throws[] = {
+        {{2739, 1656, 13470}, {3953.2766f, 1208.9108f, 12856.9199f}, {-383.840735f, -76.9629615f, 0}, .02f, {{1, {3939.132f, 1206.150f, 12857.804f}}, {8, {3849.740f, 1179.052f, 12837.415f}}, {16, {3759.260f, 1154.709f, 12742.939f}}, {17, {3747.910f, 1153.121f, 12739.965f}}, {18, {3738.081f, 1150.815f, 12745.667f}}, {21, {3706.758f, 1142.888f, 12755.167f}}}},
+        // The floor of the second one held the ball a little less than ours does.
+        {{2386, 1508, 13500}, {3652.2546f, 2569.8648f, 13322.0654f}, {-57.2966f, -368.7088f, 0}, 1.f, {{1, {3648.992f, 2557.381f, 13322.949f}}, {8, {3635.673f, 2462.318f, 13302.560f}}, {16, {3631.916f, 2360.493f, 13208.083f}}, {17, {3630.964f, 2350.316f, 13201.862f}}, {18, {3630.221f, 2341.237f, 13205.498f}}, {21, {3627.986f, 2314.289f, 13211.234f}}}}};
+    // The story opens these two doors before the throws.
+    for (const char* door : {"InterpActor_6", "InterpActor_12"})
+        w.set_bool(game.named(std::string("Escape_Off-R1_Spt.TheWorld.PersistentLevel.") + door), "bCollideActors", false);
+    auto* kind = w.linker().find_class("TdGame.TdProj_FlashbangGrenade");
+    CHECK(kind != nullptr);
+    for (const auto& one : throws) {
+        game.put(one.stand, 0);
+        game.ticks(30);
+        std::string why;
+        const float speed = std::sqrt(one.speed.x * one.speed.x + one.speed.y * one.speed.y);
+        auto* grenade = w.spawn(kind, nullptr, Name{}, one.hand, {16384, 16384, 0}, nullptr, &why, game.pawn());
+        CHECK(grenade != nullptr);
+        if (!grenade) { std::printf("    %s\n", why.c_str()); return; }
+        w.set_float(grenade, "Speed", speed);
+        w.set_float(grenade, "TimeToExplode", .75f);
+        const Vec3 way{one.speed.x / speed, one.speed.y / speed, 0};
+        CHECK(w.event_parms(grenade, "Init", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) if (names().str(p->name) == "Direction") std::memcpy(args + p->offset, &way, sizeof way);
+        }));
+        w.vm().me_state->rigid_bodies.step(w, 1.f / 30);  // the scene of the tick that throws it
+        int now = 1;
+        for (const auto& row : one.rows) {
+            for (; now < row.tick; ++now) game.ticks(1);
+            const auto at = w.is_live(grenade) ? w.get_vec(grenade, "Location") : Vec3{};
+            const float off = std::sqrt((at.x - row.at.x) * (at.x - row.at.x) + (at.y - row.at.y) * (at.y - row.at.y) + (at.z - row.at.z) * (at.z - row.at.z));
+            std::printf("    tick %d: %.3f %.3f %.3f, %.3f off\n", now, double(at.x), double(at.y), double(at.z), double(off));
+            CHECK(off < (now < 17 ? .02f : one.near_after_bounce));
+        }
+        int blast = now;
+        for (; blast < 60 && w.is_live(grenade) && w.get_byte(grenade, "Physics") == 10; ++blast) game.ticks(1);
+        std::printf("    it goes off in tick %d\n", blast - 1);
+        // The timer runs 23 ticks, as on the PC. There the tick of the throw is the first of them, here it moves the scene alone.
+        CHECK(blast == 24);
+    }
+}
+
+// A flashbang hurts whom it can see. The PC finds its victims without a sight test (CollidingActors, 321), then the
+// script asks the controller of each: CanSeeByPoints, else LineOfSightTo. Behind a wall both say no.
+TEST(me_flight_a_flash_does_not_pass_a_wall) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(30);
+    auto* pawn = game.pawn();
+        auto* kind = w.linker().find_class("TdGame.TdProj_FlashbangGrenade");
+    const Vec3 her = w.get_vec(pawn, "Location");
+    // Around her at the height of her eyes: the nearest place she sees, and one just behind a wall.
+    const Vec3 eyes{her.x, her.y, her.z + w.get_float(pawn, "BaseEyeHeight")};
+    std::optional<Vec3> open, hidden;
+    float yaw_open = 0, yaw_hidden = 0;
+    for (int k = 0; k < 32; ++k) {
+        const float a = float(k) * 6.2831853f / 32;
+        const Vec3 way{std::cos(a), std::sin(a), 0};
+        SweepHit hit{};
+        const bool wall = me_trace::world_ray(pawn, eyes, {eyes.x + 300 * way.x, eyes.y + 300 * way.y, eyes.z}, 0x2086, hit);
+        const float far = wall ? std::hypot(hit.location.x - eyes.x, hit.location.y - eyes.y) : 1e9f;
+        if (!wall && !open) { open = Vec3{eyes.x + 200 * way.x, eyes.y + 200 * way.y, eyes.z}; yaw_open = a; }
+        if (wall && far < 200 && !hidden) { hidden = Vec3{eyes.x + (far + 80) * way.x, eyes.y + (far + 80) * way.y, eyes.z}; yaw_hidden = a; }
+    }
+    CHECK(open && hidden);
+    if (!open || !hidden) return;
+    const auto* last = w.prop_of(pawn, "LastDamageTaken");
+    const auto taken = [&] {
+        int number = 0;
+        std::memcpy(&number, pawn->props + last->offset, 4);
+        float real = 0;
+        std::memcpy(&real, pawn->props + last->offset, 4);
+        return last->pk == PropKind::Float ? real : float(number);
+    };
+    const auto stun = [&](Vec3 at, float yaw) {
+        const Rot3 look{0, int(yaw * 10430.378f), 0};
+        w.set_rot(game.pc, "Rotation", look);
+        w.set_rot(pawn, "Rotation", look);
+        std::memset(pawn->props + last->offset, 0, 4);
+        std::string why;
+        auto* grenade = w.spawn(kind, nullptr, Name{}, at, {}, nullptr, &why, pawn);
+        CHECK(grenade != nullptr);
+        if (!grenade) return -1.f;
+        const float damage = 50, radius = 1000;
+        auto* type = w.get_object(grenade, "MyDamageType");
+        CHECK(w.event_parms(grenade, "HurtRadius", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) {
+                const auto name = names().str(p->name);
+                if (name == "BaseDamage") std::memcpy(args + p->offset, &damage, 4);
+                if (name == "InDamageRadius") std::memcpy(args + p->offset, &radius, 4);
+                if (name == "DamageType") std::memcpy(args + p->offset, &type, sizeof type);
+                if (name == "HurtOrigin") std::memcpy(args + p->offset, &at, sizeof at);
+            }
+        }));
+        return taken();
+    };
+    const float seen = stun(*open, yaw_open), away = stun(*open, yaw_open + 3.14159f), walled = stun(*hidden, yaw_hidden);
+    std::printf("    damage: %.2f in view, %.2f with her back to it, %.2f behind a wall\n", double(seen), double(away), double(walled));
+    CHECK(seen > 0);
+    CHECK(away > 0 && away < seen);
+    CHECK(walled == 0);
     check_no_script_gap(w);
 }

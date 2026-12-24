@@ -24,6 +24,10 @@ pids=()
 if [ -n "${COOK_AUDIO:-}" ]; then for l in FRA INT; do room; rm -rf $O/sp01b/audio/$l audio-$l
  ( $H/me_cook_audio "$C" "$S/audio-$l" --plain "$S/audio-plain" --loc "$S/audio-plain" --chapter sp01b --sets all --format vap --lang $l >audio-$l.log 2>&1
    mv audio-$l/$l $O/sp01b/audio/$l; echo audio-$l-ok ) & pids+=($!); done
+ # The bank of the tutorial has the plan of its one zone.
+ for l in FRA INT; do room; rm -rf $O/audio/$l tutorial-audio-$l
+ ( $H/me_cook_audio "$T/sp00" "$S/tutorial-audio-$l" --loc "$S/audio-plain" --format vap --lang $l >tutorial-audio-$l.log 2>&1
+   mkdir -p $O/audio; mv tutorial-audio-$l/$l $O/audio/$l; echo tutorial-audio-$l-ok ) & pids+=($!); done
  # The two banks of the Edge have their plans from the same cook.
  for z in 0 2; do for l in FRA INT; do room; rm -rf $O/sp01_z$z/audio/$l edge-audio-$z-$l
  ( $H/me_cook_audio "$T" "$S/edge-audio-$z-$l" --levels "$T/sp01_z0/zone$z.levels" --format vap --lang $l >edge-audio-$z-$l.log 2>&1

@@ -61,13 +61,13 @@ MeGroupActors me_group_actors(Object* op) {
             if (!apt::is_a(actor, "Actor")) continue;
             auto& actors = groups[desc];
             if (std::find(actors.begin(), actors.end(), actor) != actors.end()) continue;
-            // Keep the original first actor for non-skeletal groups. Player
+            // A group has one instance for each of its actors (0x00e4f688). Player
             // variables resolve separately at activation and never replace a rig.
             if (actors.empty()) actors.push_back(actor);
             else if (apt::is_a(actor, "SkeletalMeshActor") && !apt::is_a(actors.front(), "SkeletalMeshActor"))
                 actors.front() = actor;
             else if (apt::is_a(actor, "SkeletalMeshActorMAT")) actors.insert(actors.begin(), actor);
-            else if (apt::is_a(actor, "SkeletalMeshActor")) actors.push_back(actor);
+            else if (apt::is_a(actor, "SkeletalMeshActor") || !apt::is_a(actors.front(), "SkeletalMeshActor")) actors.push_back(actor);
         }
     }
     return groups;
@@ -203,6 +203,11 @@ void MeMatineeCast::begin_player(Object* rig, Object* pawn) {
     player_mesh_ = apt::property(pawn, "Mesh1p").object();
 }
 
+Object* MeMatineeCast::player_of(Object* rig) const {
+    if (!player_track_ || !player_mesh_ || find(apt::property(rig, "SkeletalMeshComponent").object()) != player_track_) return nullptr;
+    return player_mesh_->outer;
+}
+
 void MeMatineeCast::end_player() {
     player_track_ = nullptr;
     player_mesh_ = nullptr;
@@ -210,16 +215,14 @@ void MeMatineeCast::end_player() {
 
 void MeMatineeCast::update(World& world) {
     for (auto* actor : cast_order_) actor->update(world);
-    // Evaluate all channels before testing shared clips. The order of actor
-    // pointers in the map must not introduce a one-frame lag on attachments.
-    for (auto* rig : cast_order_) {
-        auto& actor = *rig;
-        actor.shared_motion_ = player_track_ && player_mesh_ && &actor != player_track_ &&
-            actor.sequence_ && actor.sequence_ == player_track_->sequence() &&
-            world.get_object(actor.component_->outer, "Base") == player_mesh_->outer;
-        if (actor.shared_motion_) actor.follow_player_bone();
-    }
+    // All poses first: the order of the rigs must not leave what hangs on them one frame behind.
     for (auto* rig : placement_order_) rig->place_children(world);
+    for (auto* rig : cast_order_) {
+        auto* actor = rig->component_->outer;
+        if (!world.is_live(actor)) continue;
+        const auto& attached = *reinterpret_cast<const ScriptArray*>(actor->props + rig->attached_->offset);
+        if (attached.num) me_place_attached(world, attached, rig->component_);
+    }
 }
 
 void MeMatineeCast::play_events(World& world, Object* actor, Object* track, float from, float to) {
@@ -258,13 +261,13 @@ bool MeMatineeActor::prepare(World& w, Object* actor, Object* component,
     component_ = component;
     level_ = actor->package->name();
     mesh_asset_ = mesh;
-    if (!mesh_matrix(w, placed_frame_)) {
+    if (Mat4 frame; !mesh_matrix(w, frame)) {
         error = component->path() + ": invalid Matinee mesh frame";
         return false;
     }
-    const auto* r = mesh_.rot_origin;
-    placed_rotation_ = quat_mul(quat_from_rot(w.get_rot(component_->outer, "Rotation")),
-        quat_mul(quat_from_rot(w.get_rot(component_, "Rotation")), quat_from_rot({r[0],r[1],r[2]})));
+    attached_ = actor->cls->find_prop(names().make("Attached"));
+    if (auto* node = apt::property(component, "Animations").object(); node && apt::is_a(node, "AnimNodeSequence"))
+        rules_ = {w.get_bool(node, "bIgnoreRootOffset"), w.get_bool(node, "bZeroRootRotation"), w.get_bool(node, "bZeroRootTranslation")};
     for (const auto& bone : mesh_.bones) {
         pose_.push_back(bone.ref);
         bone_names_.push_back(names().make(bone.name));
@@ -310,6 +313,7 @@ bool MeMatineeActor::prepare_track(Linker& lk, Object* track, const std::vector<
         }
         Key key;
         key.sequence = decoded;
+        key.name = name;
         key.bone_tracks.resize(mesh_.bones.size(), -1);
         for (int j = 0; j < bones.array().num; ++j) {
             const int bone = bone_index(bones.element(j).as<Name>(PropKind::Name));
@@ -341,27 +345,16 @@ int MeMatineeActor::bone_index(Name name) const {
 }
 
 bool MeMatineeActor::mesh_matrix(World& w, Mat4& out) const {
-    if (shared_motion_) {
-        out = placed_frame_;
-        return true;
-    }
     const auto* r = mesh_.rot_origin;
     return animtree_mesh_matrix(w, component_, mesh_.mesh_origin, {r[0],r[1],r[2]}, out);
 }
 
+// Links that the level itself has. SetBase adds to them while the game runs (me_place_attached).
 void MeMatineeActor::place_children(World& w) const {
-    if (!w.is_live(component_->outer)) return;
-    for (auto* child : bone_children_) {
-        if (!w.is_live(child) || w.get_object(child, "Base") != component_->outer ||
-            apt::property(child, "BaseSkelComponent").object() != component_) continue;
-        BoneXform bone;
-        if (!bone_transform(w, w.get_name(child, "BaseBoneName"), 0, bone)) continue;
-        w.set_vec(child, "Location", xform_point(bone, w.get_vec(child, "RelativeLocation")));
-        if (!w.get_bool(child, "bIgnoreBaseRotation")) {
-            const auto offset = quat_from_rot(w.get_rot(child, "RelativeRotation"));
-            w.set_rot(child, "Rotation", rot_from_quat(quat_mul(bone.rot, offset)));
-        }
-    }
+    auto* actor = component_->outer;
+    if (!w.is_live(actor)) return;
+    for (auto* child : bone_children_)
+        if (w.is_live(child) && w.get_object(child, "Base") == actor) me_place_on_bone(w, child, component_);
 }
 
 bool MeMatineeActor::bone_transform(World& w, Name name, int space, BoneXform& out) const {
@@ -371,10 +364,7 @@ bool MeMatineeActor::bone_transform(World& w, Name name, int space, BoneXform& o
     if (space >= 2) return true;
     while ((bone = mesh_.bones[size_t(bone)].parent) >= 0)
         out = xform_mul(pose_[size_t(bone)], out);
-    if (space == 0 && shared_motion_) {
-        out.pos = mat4_point(placed_frame_, out.pos);
-        out.rot = quat_mul(placed_rotation_, out.rot);
-    } else if (space == 0) {
+    if (space == 0) {
         const auto& o = mesh_.mesh_origin;
         const auto* r = mesh_.rot_origin;
         const Quat basis = quat_from_rot({r[0], r[1], r[2]});
@@ -450,6 +440,32 @@ void MeSceneClip::between(const MeClipEvents& events, float from, float to, std:
     events.between(now, place(to), true, out);
 }
 
+// TdPlayerPawn.SetAnimPosition and SetAnimWeights listen in cinematic mode only. 0x012be6d0 lists the slots of Mesh1p
+// and Mesh3p, 0x012be9a0 and 0x012b9fd0 write in those that have the name of the track.
+void MeMatineeCast::pose_player(World& world, Object* actor, Object* track, float time) {
+    if (!player_track_ || !player_mesh_ || !world.is_live(player_mesh_->outer) ||
+        find(apt::property(actor, "SkeletalMeshComponent").object()) != player_track_) return;
+    const auto keys = player_track_->tracks_.find(track);
+    if (keys == player_track_->tracks_.end() || keys->second.empty()) return;
+    auto* pawn = player_mesh_->outer;
+    auto* controller = world.get_object(pawn, "Controller");
+    if (!controller || !world.get_bool(controller, "bCinematicMode")) return;
+    const auto& key = MeMatineeActor::key_at(keys->second, time);
+    bool looping = false;
+    const float place = MeMatineeActor::clock(key, time, looping);
+    const float weight = world.kismet()->matinee()->eval_float_curve(track, "FloatTrack", time);
+    const Name name = apt::property(track, "SlotName").as<Name>(PropKind::Name);
+    for (const char* mesh : {"Mesh1p", "Mesh3p"}) {
+        auto* tree = animtree_runtime(world, world.get_object(pawn, mesh));
+        if (!tree) continue;
+        for (auto* node : tree->nodes()) {
+            if (!apt::is_a(node, "AnimNodeSlot") || apt::property(node, "NodeName").as<Name>(PropKind::Name) != name) continue;
+            tree->scene_clip(node, 0, key.name, place, looping);
+            tree->scene_weights(node, {weight});
+        }
+    }
+}
+
 // The nodes of an animation tree that a scene writes its clips in. An actor without a tree has a single clip.
 static int scene_slots(Object* node, Name slot) {
     if (!node) return 0;
@@ -498,16 +514,18 @@ void MeMatineeActor::play_events(World& w, Object* track, float from, float to, 
     }
 }
 
-// A prop based on the player moves with one of the player's bones: the Office
-// paper is track 74 of Faith's clip. Its root then has the keys of a child
-// bone. The root of any other prop is a root, whatever its track is: the Edge
-// flags have theirs on track 21.
-void MeMatineeActor::follow_player_bone() {
-    if (root_track_ <= 0 || pose_.empty()) return;
-    auto& pose = pose_[0];
-    pose = mesh_.bones[0].ref;
-    sample_track(sequence_->tracks[size_t(root_track_)], time_, sequence_->length, looping_,
-                 &pose.pos, &pose.rot, sequence_->basis(size_t(root_track_)));
+const MeMatineeActor::Key& MeMatineeActor::key_at(const std::vector<Key>& keys, float position) {
+    const auto* key = &keys.front();
+    for (const auto& next : keys) {
+        if (next.start > position) break;
+        key = &next;
+    }
+    return *key;
+}
+
+float MeMatineeActor::clock(const Key& key, float position, bool& looping) {
+    looping = key.looping;
+    return me_clip_time(key.first, key.last, std::max(0.f, position - key.start) * key.rate, key.reverse, looping);
 }
 
 void MeMatineeActor::update(World& w) {
@@ -517,16 +535,9 @@ void MeMatineeActor::update(World& w) {
     const auto active = tracks_.find(w.kismet()->matinee()->anim_control(actor, position));
     if (active == tracks_.end() || active->second.empty()) return;
     const auto& keys = active->second;
-    const auto* key = &keys.front();
-    for (const auto& next : keys) {
-        if (next.start > position) break;
-        key = &next;
-    }
-    const float elapsed = std::max(0.f, position - key->start) * key->rate;
+    const auto* key = &key_at(keys, position);
     sequence_ = key->sequence;
-    looping_ = key->looping;
-    root_track_ = key->bone_tracks.empty() ? -1 : key->bone_tracks[0];
-    time_ = me_clip_time(key->first, key->last, elapsed, key->reverse, looping_);
+    time_ = clock(*key, position, looping_);
     for (size_t i = 0; i < pose_.size(); ++i) {
         auto& pose = pose_[i];
         pose = mesh_.bones[i].ref;
@@ -534,25 +545,13 @@ void MeMatineeActor::update(World& w) {
         if (track >= 0)
             sample_track(sequence_->tracks[size_t(track)], time_, sequence_->length, looping_,
                          &pose.pos, &pose.rot, sequence_->basis(i));
-    }
-
-    // Both the optional look button and the scripted demonstration use
-    // TdLookAtPoints based on Celeste's skeleton. SetBase maintains Attached.
-    const auto attached = apt::property(actor, "Attached");
-    for (int i = 0; i < attached.array().num; ++i) {
-        auto* point = attached.element(i).object();
-        if (!w.is_live(point) || apt::property(point, "BaseSkelComponent").object() != component_)
-            continue;
-        const bool rider = point->is_a(w.pawn_class()) && w.get_object(point, "Base") == actor &&
-                           w.get_byte(point, "Physics") == 0;
-        if (!rider && !apt::is_a(point, "TdLookAtPoint")) continue;
-        BoneXform bone;
-        if (!bone_transform(w, w.get_name(point, "BaseBoneName"), 0, bone)) continue;
-        w.set_vec(point, "Location", xform_point(bone, w.get_vec(point, "RelativeLocation")));
-        if (rider) {
-            const auto offset = quat_from_rot(w.get_rot(point, "RelativeRotation"));
-            w.set_rot(point, "Rotation", rot_from_quat(quat_mul(bone.rot, offset)));
+        if (i || track < 0) continue;
+        if (rules_.from_first) {  // as ClipPose::clip_bone
+            BoneXform first;
+            sample_track(sequence_->tracks[size_t(track)], 0.f, sequence_->length, looping_, &first.pos, &first.rot, sequence_->basis(0));
+            pose.pos = {pose.pos.x - first.pos.x, pose.pos.y - first.pos.y, pose.pos.z - first.pos.z};
         }
+        rules_.finish(pose);
     }
 }
 }  // namespace amr

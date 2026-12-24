@@ -55,6 +55,6 @@ a case with such a line that must be red.
 None in time. A gap of ours costs the effect of that native, not the game.
 
 ## Limits and reuse
-Not run on the console and not compiled for it. A loop in a function that depends on an earlier answer
+The Vita compiler takes the changed files without an error (syntax check only, no build). Not run on the console. A loop in a function that depends on an earlier answer
 without asking again has no limit, as on the PC. State code that meets a real
 error, and not a missing native, still stops for that actor.

@@ -517,9 +517,7 @@ void me_tick_dynamic_anchor(World& w, Object* node) {
         return path && start_of(path) == node;
     };
     if (uses(w.get_object(node, "CurrentUser"))) return;
-    auto* controllers = w.linker().find_class("Engine.Controller");
-    size_t next = 0;
-    while (auto* bot = w.next_actor_of_class(controllers, &next))
+    for (auto* bot : w.controller_list())
         if (uses(bot)) return w.set_object(node, "CurrentUser", bot);
     w.destroy(node);
 }

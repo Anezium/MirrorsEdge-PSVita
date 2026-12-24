@@ -33,7 +33,6 @@ inputs each. They compare the times, the list, the order of the events and the v
 | Cost per weapon and tick | not measured | not measured |
 
 ## Limits and reuse
-- The red is in the game state, but not in the picture yet: here only the materials of a level draw `LOI_Strength`, not
-  those of characters and weapons.
+- The red on the weapon: see `rule-weapon-red-is-drawn.md`.
 - The mark on the wall is not drawn: `DecalManager.AreDynamicDecalsEnabled` says no here.
 - No game was played with this change. It lets more sounds and effects start in a fight.

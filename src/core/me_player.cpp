@@ -813,7 +813,7 @@ void cutscene(Vm& vm, Frame& f, Object* controller, uint8_t* result) {
 void begin_anim_control(Vm& vm, Frame& f, Object*, uint8_t*) {
     // TdPlayerPawn has an array of animation sets here, unlike Pawn's
     // InterpGroup parameter. The script installs them in Mesh1p/Mesh3p.
-    // MeMatineeCast samples the corresponding rig's track each tick.
+    // MeMatineeCast::pose_player writes the clip in the slots of her trees.
     uint8_t scratch[sizeof(ScriptArray)]{};
     Property* array = nullptr;
     vm.get_ref(f, scratch, &array);
@@ -821,9 +821,11 @@ void begin_anim_control(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
 }
 
-void finish_anim_control(Vm& vm, Frame& f, Object*, uint8_t*) {
+void finish_anim_control(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     // The script restores physics, input and animation sets.
     vm.finish(f);
+    for (const char* mesh : {"Mesh1p", "Mesh3p"})
+        if (auto* tree = animtree_runtime(*vm.world, vm.world->get_object(pawn, mesh))) tree->scene_over();
     if (vm.me_state && vm.me_state->matinee_cast) vm.me_state->matinee_cast->end_player();
 }
 

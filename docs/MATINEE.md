@@ -168,11 +168,12 @@ Implemented:
   range values, constant segments, linear segments, cubic Hermite.
 - Movement tracks: `PosTrack`, `EulerTrack`, `MoveFrame` world/relative-to-
   initial, `LookupTrack` group selection, `RotMode` LookAtGroup,
-  `bDisableMovement`, zero-key tracks dropped, `Physics = PHYS_Interpolating`
+  `bUseQuatInterpolation`, `bDisableMovement`, zero-key tracks dropped, `Physics = PHYS_Interpolating`
   and the saved physics restored on completion.
 - Float, vector, colour and linear-colour property tracks writing
-  `PropertyName` on the group actor (float/byte/int/bool and Vector/FColor/
+  `PropertyName` on each actor of the group or on one of its components (`Component.Property`; float/byte/int/bool and Vector/FColor/
   FLinearColor structs).
+- Material (number and colour) and particle parameter tracks.
 - Event tracks (`EventTrack` keys, forward/backward and jump flags, owning
   action's named output links) and visibility tracks (`bHidden`).
 - For level streaming, the latest active Director with a resolvable camera
@@ -259,8 +260,7 @@ Divergences (also listed in `docs/KNOWN_DIVERGENCES.md`):
 - No blend weight (`BlendIn`/`BlendOut` log once), no client-side skip
   (`bIsSkippable`/`bSkipUpdateIfNotVisible` ignored), no replication
   (`ReplicatedActor` ignored), no `Base`-children propagation (the world has no
-  attachment update), no quaternion/`bUseQuatInterpolation` path (the stored
-  cubic tangents are used), no multi-`InterpGroupActorInfo` binding (this cook
+  attachment update), no multi-`InterpGroupActorInfo` binding (this cook
   stores direct actors in the variable links).
 - `bLooping` Matinees never fire Completed, exactly as the engine: none of the
   35 first-900-frame actions completes.

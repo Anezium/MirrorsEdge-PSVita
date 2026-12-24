@@ -89,10 +89,6 @@ void me_start_hud_effect(World& w, Object* effect, float strength, float directi
 void me_step_hud_effect(World& w, Object* effect, float dt);
 void me_step_saturation_effect(World& w, Object* effect, float real);
 void me_step_hud_effects(World& w, Object* hud, float dt, float real);
-// True when each SeqAct_TdFadeEffect ends with the fade of the HUD, and not after its own FadeTime.
-bool me_fade_nodes_follow_hud(World& w);
-// 01258da0: a node without a player or a HUD does not wait.
-bool me_fade_node_ended(World& w, Object* node);
 // TdHudEffectManager.DisplayHit starts the effects itself, and names here what is not on the screen of the HUD: the view
 // that jerks, a cloud of particles before the eye, the black after a deadly fall.
 struct MeHitOrder {
@@ -100,6 +96,10 @@ struct MeHitOrder {
 };
 MeHitOrder me_start_hit(World& w, Object* manager, int damage, uint8_t kind, float side);
 float me_hit_side(World& w, Object* pawn, Vec3 dir);
+// True when each SeqAct_TdFadeEffect ends with the fade of the HUD, and not after its own FadeTime.
+bool me_fade_nodes_follow_hud(World& w);
+// 01258da0: a node without a player or a HUD does not wait.
+bool me_fade_node_ended(World& w, Object* node);
 // The fade of a HUD that starts, for a checkpoint that the PC enters through LoadMap.
 void me_restart_start_fade(World& w);
 

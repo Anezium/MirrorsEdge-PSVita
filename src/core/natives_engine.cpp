@@ -53,6 +53,7 @@
 #include "movement.h"
 #include "npc_notifies.h"
 #include "package.h"
+#include "particle_source.h"
 #include "pc_matrix.h"
 #include "player.h"
 #include "ue_math.h"
@@ -623,6 +624,44 @@ static bool skeletal_base_frame(World& world, Object* base, Object* component,
     return tree && tree->bone_transform(bone, 0, &frame.pos, &frame.rot);
 }
 
+}  // namespace
+// 0x00d1d906 to 0x00d1db1e. bIgnoreBaseRotation is not asked there.
+bool me_place_on_bone(World& world, Object* child, const Object* component) {
+    auto* with = obj_ref(world, child, "BaseSkelComponent");
+    BoneXform bone;
+    if (!with || (component && with != component) ||
+        !skeletal_base_frame(world, with->outer, with, world.get_name(child, "BaseBoneName"), bone)) return false;
+    world.set_vec(child, "Location", xform_point(bone, world.get_vec(child, "RelativeLocation")));
+    const auto turn = rot_from_quat(quat_mul(bone.rot, quat_from_rot(world.get_rot(child, "RelativeRotation"))));
+    world.set_rot(child, "Rotation", turn);
+    if (!child->is_a(world.pawn_class())) return true;
+    // 0x00d1db08: her controller turns with her. PlayerTick then gives each of the two the turn of the other
+    // (TdPlayerController.UpdateRotation), so without this they are one tick apart for the whole scene.
+    auto* controller = world.get_object(child, "Controller");
+    if (world.is_live(controller) && apt::is_a(controller, "PlayerController") && world.get_bool(controller, "bCinematicMode"))
+        world.set_rot(controller, "Rotation", turn);
+    return true;
+}
+
+void me_place_attached(World& world, const ScriptArray& attached, const Object* component, int depth) {
+    if (depth > 8) return;
+    for (int32_t i = 0; i < attached.num; ++i) {
+        auto* child = object_array_at(attached, i);
+        if (!world.is_live(child) || !me_place_on_bone(world, child, component)) continue;
+        if (const auto* more = object_array(child, "Attached"); more && more->num) me_place_attached(world, *more, nullptr, depth + 1);
+    }
+}
+
+namespace {
+
+// USkeletalMesh::FindSocket 0x00d26f80.
+static Object* find_socket(World& world, Object* mesh, Name name) {
+    const auto* sockets = mesh ? object_array(mesh, "Sockets") : nullptr;
+    for (int32_t i = 0; sockets && i < sockets->num; ++i)
+        if (auto* socket = object_array_at(*sockets, i); socket && world.get_name(socket, "SocketName") == name) return socket;
+    return nullptr;
+}
+
 // Rotation of an actor in the frame of its base (0x00b91d10).
 static void set_relative_rotation(World& world, Object* actor, Object* base) {
     world.set_rot(actor, "RelativeRotation",
@@ -634,6 +673,16 @@ static void set_relative_rotation(World& world, Object* actor, Object* base) {
 // (0x012b2550) keeps nothing.
 static void set_pawn_floor(World& world, Object* pawn, const Vec3& floor) {
     if (!world.get_bool(pawn, "bLockBase")) world.set_vec(pawn, "Floor", floor);
+}
+
+// 0x00b943b6: a component that has this bone, and no other component that moves its bones.
+static bool has_bone(World& world, Object* component, Name bone) {
+    if (bone.none() || obj_ref(world, component, "ParentAnimComponent")) return false;
+    if (const auto* cast = world.vm().me_state ? world.vm().me_state->matinee_cast : nullptr)
+        if (const auto* rig = cast->find(component)) return rig->bone_index(bone) >= 0;
+    auto* tree = world.find_animtree_runtime(component);
+    int index = -1;
+    return tree && tree->find_bone_index(bone, &index) && index >= 0;
 }
 
 // AActor::SetBase (0x00b94230) of Mirror's Edge.
@@ -668,7 +717,14 @@ static void me_set_actor_base(World& world, Object* actor, Object* base, Object*
             world.set_vec(actor, "RelativeLocation", {at.x - from.x, at.y - from.y, at.z - from.z});
             set_relative_rotation(world, actor, base);
         }
-        if (component && !bone.none()) {
+        // 0x00b94381: a name is first the name of a socket, and then the actor starts at the place of that socket.
+        auto* socket = component ? find_socket(world, obj_ref(world, component, "SkeletalMesh"), bone) : nullptr;
+        if (socket) bone = world.get_name(socket, "BoneName");
+        if (socket && has_bone(world, component, bone)) {
+            store_skeleton(component, bone);
+            world.set_vec(actor, "RelativeLocation", world.get_vec(socket, "RelativeLocation"));
+            world.set_rot(actor, "RelativeRotation", world.get_rot(socket, "RelativeRotation"));
+        } else if (component && has_bone(world, component, bone)) {
             store_skeleton(component, bone);
             // Rebase the current world pose onto the NEW
             // bone before script applies the action's relative offset.
@@ -1000,9 +1056,9 @@ void n_SetHasPhysicsAssetInstance(Vm& vm, Frame& f, Object* self, uint8_t*) {
              "physics assets are not instantiated; the flag is written");
 }
 
-// UPrimitiveComponent::SetActorCollision: this cook's declaration has exactly
-// two bool parameters (no AlwaysCheckCollision). Retail applies the flags to
-// the component and its owner actor.
+// UPrimitiveComponent::SetActorCollision (PC 0x00d32520): this cook's declaration has exactly two bool parameters
+// (no AlwaysCheckCollision). Mirror's Edge writes the flags of the component alone: a weapon thrown away turns off
+// its mesh and the pickup keeps touching with its cylinder.
 void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool collide = vm.get_bool(f);
     const bool block = vm.get_bool(f);
@@ -1010,6 +1066,7 @@ void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!self || !self->props) return;
     set_bool_on(self, "CollideActors", collide);
     set_bool_on(self, "BlockActors", block);
+    if (vm.linker().profile() == GameProfile::MirrorsEdge) return;
     if (Object* owner = W(vm, f).get_object(self, "Owner")) {
         W(vm, f).set_bool(owner, "bCollideActors", collide);
         set_bool_on(owner, "bBlockActors", block);
@@ -1017,15 +1074,14 @@ void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
 }
 
 // UPrimitiveComponent::RigidBodyIsAwake queries the physics body's sim state.
-// No rigid body is ever simulated in this runtime, so nothing is awake; the
-// answer makes TdPickup.CheckForRigidBodySleepState take the same at-rest
-// path retail reaches once a dropped weapon finishes tumbling.
+// TdPickup.CheckForRigidBodySleepState asks it every second. An actor without
+// a body here is at rest.
 void n_RigidBodyIsAwake(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name bone = vm.get_name(f);
     vm.finish(f);
     (void)bone;
-    (void)self;
-    if (r) put_bool(r, false);
+    const auto* body = vm.me_state ? vm.me_state->rigid_bodies.find(self) : nullptr;
+    if (r) put_bool(r, body && !body->asleep);
 }
 
 // UPrimitiveComponent::SetBlockRigidBody (SUB_827AA8F0): stores the flag, then
@@ -1140,6 +1196,12 @@ void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object* controller, uint8_t* r) {
 // AllActors / DynamicActors (SUB_826A8768 / SUB_826A8A00): a foreach over the
 // live actors that are a BaseClass; DynamicActors skips bStatic actors. The
 // loop body runs through Vm::iterate, exactly like EX_DynArrayIterator.
+// On the PC the variable of the loop is None once the loop has met all.
+bool end_of_loop(uint8_t* out) {
+    std::memset(out, 0, sizeof(Object*));
+    return false;
+}
+
 void actor_iterator(Vm& vm, Frame& f, const char* native, bool dynamic_only) {
     World& w = W(vm, f);
     Object* base_obj = vm.get_object(f);
@@ -1158,7 +1220,7 @@ void actor_iterator(Vm& vm, Frame& f, const char* native, bool dynamic_only) {
             std::memcpy(out, &a, sizeof a);
             return true;
         }
-        return false;
+        return end_of_loop(out);
     });
 }
 
@@ -1169,18 +1231,33 @@ void n_DynamicActors(Vm& vm, Frame& f, Object*, uint8_t*) {
     actor_iterator(vm, f, "Engine.Actor.DynamicActors", true);
 }
 
-// UWorldInfo::AllControllers / AllNavigationPoints (SUB_826A5C30 /
-// SUB_826A51D8): a foreach over the live actors of a BaseClass, the same loop
-// as AllActors but entered from WorldInfo.
+// UWorldInfo::AllControllers (0x00eef040): the list of controllers, the newest first.
 void n_AllControllers(Vm& vm, Frame& f, Object*, uint8_t*) {
-    actor_iterator(vm, f, "Engine.WorldInfo.AllControllers", false);
+    World& w = W(vm, f);
+    Object* base_obj = vm.get_object(f);
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    const auto list = w.controller_list();
+    size_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        while (next < list.size()) {
+            Object* a = list[next++];
+            if ((base && !a->is_a(base)) || !w.is_live(a)) continue;
+            std::memcpy(out, &a, sizeof a);
+            return true;
+        }
+        return end_of_loop(out);
+    });
 }
+// UWorldInfo::AllNavigationPoints (SUB_826A51D8): the same loop as AllActors but entered from WorldInfo.
 void n_AllNavigationPoints(Vm& vm, Frame& f, Object*, uint8_t*) {
     actor_iterator(vm, f, "Engine.WorldInfo.AllNavigationPoints", false);
 }
 
-// UWorldInfo::AllPawns (SUB_826A4E30 in the PC recompilation notes): the same
-// actor-list foreach as AllActors, plus the optional centre/radius filter.
+// UWorldInfo::AllPawns (0x00eef2d0): the list of pawns, the newest first, with the optional centre/radius filter.
 void n_AllPawns(Vm& vm, Frame& f, Object*, uint8_t*) {
     World& w = W(vm, f);
     Object* base_obj = vm.get_object(f);
@@ -1196,10 +1273,12 @@ void n_AllPawns(Vm& vm, Frame& f, Object*, uint8_t*) {
     Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
     const bool radius_filter = have_location && have_radius && test_radius > 0.f;
     const float radius2 = test_radius * test_radius;
+    const auto list = w.pawn_list();
     size_t next = 0;
     vm.iterate(f, [&]() -> bool {
-        while (Object* a = w.next_actor_of_class(base, &next)) {
-            if (!a || !w.is_live(a)) continue;
+        while (next < list.size()) {
+            Object* a = list[next++];
+            if ((base && !a->is_a(base)) || !w.is_live(a)) continue;
             if (radius_filter) {
                 const Vec3 loc = w.get_vec(a, "Location");
                 const float dx = loc.x - test_location.x;
@@ -1210,7 +1289,7 @@ void n_AllPawns(Vm& vm, Frame& f, Object*, uint8_t*) {
             std::memcpy(out, &a, sizeof a);
             return true;
         }
-        return false;
+        return end_of_loop(out);
     });
 }
 
@@ -1925,8 +2004,6 @@ void log_trace_gap(Vm& vm, const char* native) {
         log_once(vm, native, "no level collision world is installed");
 }
 
-Object* render_physical_material(World& world, Object* material);
-
 Object* concrete_trace_material(World& w, Object* material) {
     auto* instances = w.linker().find_class("Engine.MaterialInstance");
     std::set<Object*> seen;
@@ -2377,8 +2454,7 @@ void n_MakeNoise(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!controller_class) return;
     const Name event = names().make("HearNoise");
     std::vector<Object*> listeners;
-    size_t cursor = 0;
-    while (auto* controller = world.next_actor_of_class(controller_class, &cursor))
+    for (auto* controller : world.controller_list())  // 0x00f2eb70: the newest hears first
         if (!controller->is_a(player_class)) listeners.push_back(controller);
 
     for (auto* controller : listeners) {
@@ -3382,6 +3458,17 @@ void n_MountFaceFXAnimSet(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)set;
     log_once(vm, "Engine.FaceFXAsset.MountFaceFXAnimSet",
              "FaceFX is not implemented; the animation set is not mounted");
+}
+
+// USkeletalMeshComponent::PlayFaceFXAnim: no face moves here, so nothing starts. The action PlayFaceFXAnim asks for it
+// through the handler of its target, also in the training level.
+void n_PlayFaceFXAnim(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.get_object(f);
+    vm.get_str(f);
+    vm.get_str(f);
+    vm.finish(f);
+    if (r) put_bool(r, false);
+    log_once(vm, "Engine.SkeletalMeshComponent.PlayFaceFXAnim", "PlayFaceFXAnim: FaceFX not implemented, no face animation");
 }
 
 // Only Alice's player-pawn overrides use these cooked effects. The shared
@@ -5582,6 +5669,8 @@ void n_GetKynapsePawnTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* res
     put_vec(result, world.get_vec(self, "Location"));
 }
 
+}  // namespace
+
 Object* render_physical_material(World& world, Object* material) {
     const auto* interface_class = world.linker().find_class("Engine.MaterialInterface");
     const auto* instance_class = world.linker().find_class("Engine.MaterialInstance");
@@ -5604,6 +5693,8 @@ Object* render_physical_material(World& world, Object* material) {
     }
     return nullptr;
 }
+
+namespace {
 
 void n_GetPhysMatFromStaticMesh(Vm& vm, Frame& f, Object*, uint8_t* result) {
     Object* mesh = vm.get_object(f);
@@ -6508,10 +6599,9 @@ void n_PickTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     std::memcpy(&threshold, aim, sizeof threshold);
     if (r) put_object(r, nullptr);
     if (threshold >= 1.f || w.get_byte(self, "Role") < 3) return;
-    auto* controllers = w.linker().find_class("Engine.Controller");
     auto* cls = type && type->kind == ObjKind::Class ? static_cast<Class*>(type)
                                                     : w.linker().find_class("Engine.Pawn");
-    if (!controllers || !cls) return;
+    if (!cls) return;
     auto* own = w.get_object(self, "Pawn");
     auto* pri = w.get_object(self, "PlayerReplicationInfo");
     const float pitch_floor = 3.f * threshold - 2.f;
@@ -6522,8 +6612,7 @@ void n_PickTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (xy_squared > 1e-8f)
         horizontal = vec_scale(horizontal, 1.f / detmath::sqrt(xy_squared));
     Object* best = nullptr;
-    size_t cursor = 0;
-    while (auto* controller = w.next_actor_of_class(controllers, &cursor)) {
+    for (auto* controller : w.controller_list()) {
         auto* pawn = w.get_object(controller, "Pawn");
         if (!pawn || pawn == own || !w.is_live(controller) || !pawn->is_a(cls) ||
             !w.get_bool(pawn, "bProjTarget") || w.get_object(pawn, "DrivenVehicle") ||
@@ -6572,7 +6661,7 @@ void n_LineOfSightTo(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool los = false;
     if (w.linker().profile() == GameProfile::MirrorsEdge) {
         // 00FA3560: a place at the origin of the level counts as none.
-        Vec3 at;
+        Vec3 at{};
         if (chk_given && chk) std::memcpy(&at, chk, 12);
         los = me_line_of_sight(w, self, other, at.x != 0.f || at.y != 0.f || at.z != 0.f ? &at : nullptr);
     } else if (other) {
@@ -6615,11 +6704,8 @@ void n_RouteCacheEmpty(Vm& vm, Frame& f, Object* self, uint8_t*) {
     array_free(*reinterpret_cast<ScriptArray*>(self->props + rc->offset));
 }
 
-// AController::CanSeeByPoints: a point-to-point visibility query used by the
-// AI scripts to test whether the last-seen position is observable from the
-// bot's viewpoint. Retail walks the navigation visibility; this runtime has
-// no nav mesh, so the same world-geometry trace used by LineOfSightTo is the
-// closest faithful test.
+// AController::CanSeeByPoints (00FA52A0): the point is within the sight radius of the pawn, inside its field of view,
+// and nothing of the level is in between.
 void n_CanSeeByPoints(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 view{}, target{};
     vm.get_struct(f, &view, sizeof view);
@@ -6627,7 +6713,10 @@ void n_CanSeeByPoints(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     vm.finish(f);
-    (void)rotation;
+    if (World& w = W(vm, f); w.linker().profile() == GameProfile::MirrorsEdge) {
+        if (r) put_bool(r, me_can_see_by_points(w, self, view, target, rotation));
+        return;
+    }
     auto* geometry = collision_world();
     const bool blocked = geometry && geometry->ray_blocked(target,view,nullptr,self,RayPurpose::Visibility);
     if (r) put_bool(r, !blocked);
@@ -6848,12 +6937,16 @@ void n_SetPushesRigidBodies(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "no rigid bodies exist; bPushesRigidBodies is written and nothing is pushed");
 }
 
-// USkeletalMeshComponent::GetSocketByName: the mesh's socket object. Mesh
-// assets are not loaded, so None is returned (the engine's no-mesh case).
-void n_GetSocketByName(Vm& vm, Frame& f, Object*, uint8_t* r) {
+// USkeletalMeshComponent::GetSocketByName: the socket object of the mesh. The other game does not load its mesh assets, so
+// it gets None, as the engine answers without a mesh.
+void n_GetSocketByName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Name socket = vm.get_name(f);
     vm.finish(f);
-    (void)socket;
+    World& world = W(vm, f);
+    if (world.linker().profile() == GameProfile::MirrorsEdge) {
+        if (r) put_object(r, self ? find_socket(world, obj_ref(world, self, "SkeletalMesh"), socket) : nullptr);
+        return;
+    }
     log_once(vm, "Engine.SkeletalMeshComponent.GetSocketByName",
              "skeletal mesh assets are not loaded, so no socket objects exist; returning None");
     if (r) put_object(r, nullptr);
@@ -6928,32 +7021,79 @@ void n_AddImpulse(Vm& vm, Frame& f, Object*, uint8_t* r) {
     log_once(vm, "Engine.PrimitiveComponent.AddImpulse",
              "no rigid body exists (the engine's GetNxActor is null); the impulse is dropped");
 }
-void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object*, uint8_t* r) {
+MeRigidBodies::Body* rigid_body(Vm& vm, Frame& f, Object* component) {
+    return vm.me_state ? vm.me_state->rigid_bodies.of(W(vm, f), component) : nullptr;
+}
+void change_speed(Vec3& speed, Vec3 value, bool add) {
+    speed = add ? Vec3{speed.x + value.x, speed.y + value.y, speed.z + value.z} : value;
+}
+
+// PrimitiveComponent.AddRadialImpulse (00D45C80).
+void n_AddRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 origin{};
+    vm.get_struct(f, &origin, sizeof origin);
+    const float radius = vm.get_float(f), strength = vm.get_float(f);
+    const uint8_t falloff = vm.get_byte(f);
+    bool speed = vm.get_bool(f);
+    if (!vm.last_parm_given()) speed = false;
+    vm.finish(f);
+    auto* body = rigid_body(vm, f, self);
+    if (!body || W(vm, f).get_bool(self, "bIgnoreRadialImpulse")) return;
+    if (!speed) {
+        log_once(vm, "Engine.PrimitiveComponent.AddRadialImpulse", "a body has no mass here, so only a change of speed moves it");
+        return;
+    }
+    change_speed(body->velocity, me_radial_impulse(origin, radius, strength, falloff == 1, body->position), true);
+    body->asleep = false;
+    body->quiet = 0;
+}
+
+// StaticMeshComponent.DisableRBCollisionWithSMC (00D437E0) tells the scene that two bodies pass through each other.
+// Bodies here meet the level alone.
+void n_DisableRBCollisionWithSMC(Vm& vm, Frame& f, Object*, uint8_t*) {
+    (void)vm.get_object(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+}
+
+void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 vel{};
     vm.get_struct(f, &vel, sizeof vel);
     bool add = vm.get_bool(f);
     if (!vm.last_parm_given()) add = false;
     vm.finish(f);
     (void)r;
-    (void)vel;
-    (void)add;
+    if (auto* body = rigid_body(vm, f, self)) {
+        change_speed(body->velocity, {vel.x * .02f, vel.y * .02f, vel.z * .02f}, add);
+        body->asleep = false;
+        return;
+    }
     log_once(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity",
              "no rigid body exists; the velocity is dropped");
 }
 
 // UPrimitiveComponent::WakeRigidBody (SUB_827AA688): wakes the named body.
-void n_WakeRigidBody(Vm& vm, Frame& f, Object*, uint8_t* r) {
+void n_WakeRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)vm.get_name(f);
     vm.finish(f);
     (void)r;
+    if (auto* body = rigid_body(vm, f, self)) {
+        body->asleep = false;
+        body->quiet = 0;
+        return;
+    }
     log_once(vm, "Engine.PrimitiveComponent.WakeRigidBody",
              "there is no rigid body; the wake (and the named bone) is dropped");
 }
 
 // A component without a PhysX actor has no body to put to sleep.
-void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
     (void)vm.get_name(f);
     vm.finish(f);
+    if (auto* body = rigid_body(vm, f, self)) {
+        body->asleep = true;
+        return;
+    }
     log_once(vm, "Engine.PrimitiveComponent.PutRigidBodyToSleep",
              "no rigid body exists (the engine's GetNxActor is null)");
 }
@@ -7123,13 +7263,17 @@ void n_SetCullDistance(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "simulated");
 }
 
-void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 velocity{};
     vm.get_struct(f, &velocity, sizeof velocity);
-    (void)vm.get_bool(f);
+    bool add = vm.get_bool(f);
+    if (!vm.last_parm_given()) add = false;
     vm.finish(f);
-    // Like SetRBLinearVelocity, a runtime without a physics body has no
-    // rigid-body angular velocity to update.
+    // Radians a second. An actor without a physics body has nothing to turn.
+    if (auto* body = rigid_body(vm, f, self)) {
+        change_speed(body->angular, velocity, add);
+        body->asleep = false;
+    }
 }
 
 // These move the non-simulated rigid body, not the component or actor.
@@ -7157,17 +7301,19 @@ void n_ResetInput(Vm& vm, Frame& f, Object* self, uint8_t*) {
         array_resize(*reinterpret_cast<ScriptArray*>(self->props + p->offset), 0, sizeof(Name));
 }
 
-void n_SetRBPosition(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_SetRBPosition(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 position{};
     vm.get_struct(f, &position, sizeof position);
     (void)vm.get_name(f);
     vm.finish(f);
+    if (vm.me_state) vm.me_state->rigid_bodies.place(W(vm, f), self, &position, nullptr);
 }
-void n_SetRBRotation(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_SetRBRotation(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     (void)vm.get_name(f);
     vm.finish(f);
+    if (vm.me_state) vm.me_state->rigid_bodies.place(W(vm, f), self, nullptr, &rotation);
 }
 
 void n_SetIgnoreOwnerHidden(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -7907,6 +8053,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeys", n_GetAliceKeys),
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeyIndex", n_GetAliceKeyIndex),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.PlayFaceFXAnim", n_PlayFaceFXAnim),
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurAbilityCamera", n_GetCurAbilityCamera),
@@ -8035,6 +8182,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PhysicsAssetInstance.SetNamedRBBoneSprings", n_SetNamedRBBoneSprings),
         NATIVE_CASE("Engine.PlayerController.GetViewTarget", n_GetViewTarget),
         NATIVE_CASE("Engine.PrimitiveComponent.AddImpulse", n_AddImpulse),
+        NATIVE_CASE("Engine.PrimitiveComponent.AddRadialImpulse", n_AddRadialImpulse),
+        NATIVE_CASE("Engine.StaticMeshComponent.DisableRBCollisionWithSMC", n_DisableRBCollisionWithSMC),
         NATIVE_CASE("Engine.PrimitiveComponent.SetCullDistance", n_SetCullDistance),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBChannel", n_SetRBChannel),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBCollidesWithChannel",

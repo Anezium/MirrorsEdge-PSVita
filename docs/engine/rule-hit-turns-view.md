@@ -30,6 +30,9 @@ games: [Mirror's Edge]
   Our clip gives 1.32, 4.20, 6.63, 8.41, 8.49, 7.32, 6.25 ... -1.73: the same curve with the constant 0.09 of her rest pose, within
   0.1 degree after the first four ticks.
 - `me_flight_a_hit_turns_her_view`: red on the parent branch (no clip, no turn), green here.
+  Its last check was wrong by one tick: the PC takes each tick from `SpazzElapse` (0x01265490) and lets a bullet through at
+  exactly zero (0x01264410). Six ticks of 1/30 leave 7e-9 of the 0.2 s, so the seventh is the first. COMPUTED, and both functions
+  agree with the PC in the bench (`hud_manager`, `display_hit`).
 - Replay of the pistol recording with me/bot-pawn, me/root-motion-order and me/arms-follow-view: the hits of the PC at their
   ticks (172, 202, 241, 267, 319, 327, 357), our policemen's own hits left out. The eight shots leave within 0.0001 degree of
   the PC; three were 8.40, 1.23 and 5.58 degrees off without the hits. Her view stays within 0.07 degree over 400 ticks.

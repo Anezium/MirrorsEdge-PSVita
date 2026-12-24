@@ -3,7 +3,7 @@ import math
 import struct
 import cases as links
 import cases_moves as mv
-from bench import F, bits, real
+from bench import Case, F, bits, real
 from cases_moves import ABOVE, ABOVE_NOTE, AIR, BODY, FREE, LOCAL_TRACE, PLACE, QUIET_PHYSICS, SPEED, also, angles, asked, axes, fired, hits, off
 from pcfn import Stub
 
@@ -106,3 +106,70 @@ bot('bot_get_distance', 0x11F8AC0, 0x11F8B90, 2455, 'TdMove_BotPursuitGetDistanc
     [*[(f'pawn.Rotation+{4 * k}', 'i') for k in range(3)], ('pawn.LegRotation', 'i')], 'UTdMove_BotPursuitGetDistance::TickMove', globals={0x1FFBCA4: 0x3000},
     **also(TICK, dict(objects={'info': 'WorldInfo', 'game': 'TdGameInfo'}, refs={'pawn.WorldInfo': 'info', 'info.Game': 'game', 'game.WorldInfo': 'info'}, code=[(0xEEDEE0, 0xEEDF04), (0xEEF970, 0xEEFA11)],
                       stubs={**FREE, 0xB822C0: Stub('the world info', 0, lambda m, this, args: m.objects['info'])})))
+
+
+# Where a pursuit cop may stand to fire his taser, and the node he takes when there is none.
+SPOTS = {'near': 'PathNode', 'far': 'NavigationPoint', 'jump': 'TdMoveNode', 'start': 'TdPlaceableCheckpoint'}
+IN_ROW = [*SPOTS, None]
+SEARCH = [*[f for n in SPOTS for f in (*axes(f'{n}.Location', -4000, 4000), F(f'{n}.NetworkID', 'i', 0, 7, choices=[0, 1, 1, 1, 5]), F(f'{n}.AnchoredPawn', 'r:guard', choices=[0, 0, 0, 1]),
+                             F(f'{n}.bBlocked', 'b', choices=[0, 0, 0, 1]), F(f'{n}.bFlyingPreferred', 'b', choices=[0, 0, 1]))],
+          *axes('from', -4000, 4000, far=False), F('network', 'i', choices=[1, 1, 0, 5]), F('bot.PathNetworkMask', 'i', choices=[0xFFFFFFFF, 0xFFFFFFFF, 0, 1, 4]), F('pawn.bCanFly', 'b'), F('jump.bIsSkippable', 'b'),
+          F('bot.PathLimits', 'r:guard', choices=[0]), F('start.nextNavigationPoint', 'r:near', choices=[0])]
+
+
+def around_him(v, r):
+    for n in SPOTS:
+        for k in range(3):
+            v[f'{n}.Location+{4 * k}'] = bits(real(v[f'from+{4 * k}']) + (r.uniform(-1500, 1500) if k < 2 else r.choice((0, 99, 101, 250, 399, 401, 499, 501, -300, -450))))
+        if 'other.Location+0' in v and r.random() < .2:
+            v['other.Location+0'], v['other.Location+4'] = (bits(real(v[f'{n}.Location+{4 * k}']) + r.uniform(-45, 45)) for k in range(2))
+
+
+def lately(v, r):
+    around_him(v, r)
+    for n in SPOTS:
+        v[f'{n}.IgnoreAsTaserSpotTimeStamp'] = bits(real(v['level.TimeSeconds']) - r.choice((0., 1., 2.99, 3., 3.01, 60.)))
+
+
+ON_THE_LIST = dict(refs={'bot.Pawn': 'pawn', 'bot.myPawn': 'pawn', 'bot.AIManager': 'manager', 'level.NavigationPointList': 'near',
+                         **{f'{a}.nextNavigationPoint': b for a, b in zip(IN_ROW, IN_ROW[1:]) if b}},
+                   code=[(0x11E9150, 0x11E91F0), (0xEAEC30, 0xEAEC99), (0x1239F60, 0x1239F6F), (0x11BDB30, 0x11BDB40)], globals={0x1FFBE5C: 1, 0x1FFD9B8: 1, 0x1FFBCA4: 0}, shape=around_him,
+                   note='no node is the marker of a cover, no list of limits, no class filter')
+LISTED = {0xB822C0: Stub('the level', 0, lambda m, this, args: m.objects['level']), 0x408930: Stub('a vehicle or a marker', 1, lambda m, this, args: 0)}
+CASES.append(Case('taser_fallback_node', 0x11ECA20, 0x11ECBEE, 'src/core/me_ai.cpp:110',
+    {'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'guard': 'TdBotPawn', 'other': 'TdBotPawn', 'colleague': 'TdAIController', 'manager': 'TdAIManager', 'level': 'WorldInfo', **SPOTS},
+    [*SEARCH, *axes('other.Location', -4000, 4000, far=False), F('range', 'f', choices=[bits(3000.), bits(1200.), bits(1e6)]), F('least', 'f', choices=[bits(100.), bits(500.)]), F('high', 'f', choices=[bits(500.), bits(1e6)]),
+     F('low', 'f', choices=[0, bits(100.)]), F('colleague.MoveGoal', 'r:far', choices=[0, 0, 0, 1]), F('colleague.Pawn', 'r:other', choices=[1])],
+    [('ret', 'b'), *[(f'ret={n}', 'b') for n in SPOTS]], title='ATdAIController::GetNavpointClosestToPoint', this='bot', ret='b', args=['from+0', 'from+4', 'from+8', 'network', 'range', 'least', 'high', 'low', 0],
+    host='native:bot.GetNavpointClosestToPoint', host_args=['from+0', 'from+4', 'from+8', 'network', 'range', 'least', 'high', 'low'], arrays={'manager.AIControllers': 2},
+    **also(ON_THE_LIST, dict(refs={'manager.AIControllers[0]': 'bot', 'manager.AIControllers[1]': 'colleague'}, code=[(0x12476F0, 0x1247798)], stubs=LISTED))))
+
+
+def his_sight(m, this, args):
+    """SingleLineCheck: the ray, its flags, and what it meets."""
+    m.log['rays'] = m.log.get('rays', 0) + 1
+    m.log['flags'] = args[4]
+    for n, at in ((0, args[3]), (3, args[2])):
+        for k, x in enumerate(struct.unpack('<3I', m.uc.mem_read(at, 12))):
+            m.log[f'ray0+{4 * (n + k)}'] = x
+    met = m.log['values']['met']
+    if met:
+        m.uc.mem_write(args[0] + 4, struct.pack('<I', m.objects['wall' if met == 1 else 'player']))
+    return int(not met)
+
+
+def found(m):
+    at, = struct.unpack('<I', m.uc.mem_read(m.spans_by_label['spot'], 4))
+    for n in SPOTS:
+        m.log[f'found_{n}'] = int(at == m.objects[n])
+
+
+CASES.append(Case('taser_spot', 0x1247500, 0x12476E8, 'src/core/me_ai.cpp:147',
+    {'manager': 'TdAIManager', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'guard': 'TdBotPawn', 'player': 'TdPlayerPawn', 'wall': 'Actor', 'level': 'WorldInfo', **SPOTS},
+    [*SEARCH, F('range', 'f', choices=[bits(3000.), bits(1200.), bits(1e6)]), F('high', 'f', choices=[bits(400.), bits(1e6)]), F('level.TimeSeconds', 'f', 0, 900, far=False),
+     *[F(f'{n}.IgnoreAsTaserSpotTimeStamp', 'f', -10, 900) for n in SPOTS], F('manager.TaserSpotSearchesThisFrame', 'i', choices=[0, 0, 0, 0, 1]), F('bot.Player', 'r:player', choices=[1, 1, 1, 0]),
+     *axes('manager.PlayerViewpointLocation', -4000, 4000), F('bot.PlayerLookAtOffsetZ', 'f', -30, 60), F('met', 'i', choices=[0, 1, 2])],
+    [('ret', 'b'), *[(f'found_{n}', 'b') for n in SPOTS], *[(f'{n}.IgnoreAsTaserSpotTimeStamp', 'f') for n in SPOTS], ('manager.TaserSpotSearchesThisFrame', 'i'), ('rays', 'i'), ('flags', 'i'), *[(f'ray0+{4 * k}', 'f') for k in range(6)]],
+    title='ATdAIManager::FindBestTaserSpot, and ATdAIController::CanSeePlayerFromPoint', this='manager', ret='b', args=['&bot', '&spot', 'from+0', 'from+4', 'from+8', 'network', 'range', 'high'],
+    blocks={'spot': 4}, readable=['spot'], scratch={'spot': 4}, after=found, setup=lambda m: m.log.update(rays=0), host='taser_spot', host_args=[],
+    **also(ON_THE_LIST, dict(refs={'manager.WorldInfo': 'level'}, code=[(0x11EB1D0, 0x11EB319)], shape=lately, stubs={**LISTED, 0xC14910: Stub('his sight', 7, his_sight)}))))

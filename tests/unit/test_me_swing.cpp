@@ -616,13 +616,28 @@ TEST(me_parkour_sp00_wall_turn_and_jump_to_grab) {
         play_tutorial([&](TutorialTrial& test, int, World&) { test.wall_turn(front); });
 }
 
-// The place of a hand below the root as the clips of the package put it, for the angle of her body (01213950). Before the bar
-// and under it the arms play the front clip; behind it the back clip takes a share that grows with the angle.
+// The place of a joint below the root as the clips of the package put it, for the angle of her body (01213950). Before the bar
+// and behind it one clip takes a share that grows with the angle. The rest goes to the clips under the bar, which a
+// crossfader holds at fixed shares (00CEE0D0).
 struct SwingClips {
     World& w;
     AnimTreeRuntime& tree;
     struct Clip { const AnimSequence* sequence = nullptr; std::vector<std::string> tracks; };
+    struct Mix {
+        Vec3 pos{};
+        Quat rot{0, 0, 0, 0};
+        void add(const Vec3& p, const Quat& q, float share) {
+            const float s = rot.x * q.x + rot.y * q.y + rot.z * q.z + rot.w * q.w < 0.f ? -share : share;
+            rot = {rot.x + s * q.x, rot.y + s * q.y, rot.z + s * q.z, rot.w + s * q.w};
+            pos = {pos.x + share * p.x, pos.y + share * p.y, pos.z + share * p.z};
+        }
+        Quat turn() const {
+            const float n = std::sqrt(rot.x * rot.x + rot.y * rot.y + rot.z * rot.z + rot.w * rot.w);
+            return {rot.x / n, rot.y / n, rot.z / n, rot.w / n};
+        }
+    };
     std::map<Object*, Clip> loaded;
+    apt::Value limbs;
     const Clip& clip(Object* sequence) {
         auto& c = loaded[sequence];
         if (c.sequence) return c;
@@ -633,36 +648,43 @@ struct SwingClips {
         for (int i = 0; i < bones.array().num; ++i) c.tracks.push_back(names().str(bones.element(i).as<Name>(PropKind::Name)));
         return c;
     }
-    std::vector<Object*> nodes() {
+    std::vector<std::pair<Object*, float>> shares(float angle) {
+        const auto child = [](Object* node, int i) {
+            return apt::property(node, "Children").element(i).field("Anim").as<Object*>(PropKind::Object);
+        };
+        const float turned = std::clamp(angle * 2.f / 3.14159265f, -1.f, 1.f);
         for (auto* node : tree.nodes()) {
             if (node->cls->name != names().make("TdAnimNodeSwing") || tree.node_weight(node) < .999f) continue;
-            std::vector<Object*> out;
-            for (int i = 0; i < 3; ++i)
-                out.push_back(apt::property(node, "Children").element(i).field("Anim").as<Object*>(PropKind::Object));
-            return out;
+            auto* const mask = child(node, 1);  // takes other bones than those of the limbs from its second clip
+            auto* const middle = child(mask, 0);
+            if (middle->cls->name != names().make("AnimNodeCrossfader"))
+                throw std::runtime_error("the bar has no crossfader");
+            limbs = apt::property(mask, "Child2PerBoneWeight");
+            const float second = w.get_float(middle, "Child2Weight");
+            const std::vector<std::pair<Object*, float>> mix = {{child(node, 0), std::max(turned, 0.f)},
+                                                                {child(node, 2), std::max(-turned, 0.f)},
+                                                                {child(middle, 0), 1.f - second},
+                                                                {child(middle, 1), second}};
+            const char* const clips[] = {"swingposefronttop", "swingposebacktop", "swingposefronttop", "swingposebackstraight"};
+            for (size_t i = 0; i < mix.size(); ++i)
+                if (w.get_name(mix[i].first, "AnimSeqName") != names().make(clips[i]))
+                    throw std::runtime_error("the bar plays other clips");
+            return mix;
         }
-        return {};
+        throw std::runtime_error("the bar has no pose of its own");
     }
     Vec3 place(const char* name, float angle) {
-        const auto children = nodes();
-        if (children.size() != 3) throw std::runtime_error("the bar has no pose of its own");
-        Object* const front = children[0];
-        Object* const back = children[2];
-        if (w.get_name(front, "AnimSeqName") != names().make("swingposefronttop") ||
-            w.get_name(back, "AnimSeqName") != names().make("swingposebacktop"))
-            throw std::runtime_error("the bar plays other clips");
-        const float behind = std::clamp(-angle * 2.f / 3.14159265f, 0.f, 1.f);
-        const std::pair<Object*, float> mix[] = {{front, 1.f - behind}, {back, behind}};
+        const auto mix = shares(angle);
         const auto& bones = tree.mesh()->bones;
         Vec3 at{};
         const auto find = [&](const std::string& n) {
             return size_t(std::find_if(bones.begin(), bones.end(), [&](const auto& b) { return b.name == n; }) - bones.begin());
         };
         for (size_t b = find(name); b; b = size_t(bones[b].parent)) {
-            Vec3 pos{};
-            Quat rot{0, 0, 0, 0};
-            for (const auto& [node, share] : mix) {
-                if (share <= 0.f) continue;
+            if (limbs.element(int(b)).as<float>(PropKind::Float) != 0.f) throw std::runtime_error("a masked bone");
+            Mix whole, under;  // the mask makes one pose of the two clips under the bar before the angle mixes it
+            for (size_t i = 0; i < mix.size(); ++i) {
+                const auto& [node, share] = mix[i];
                 const auto& c = clip(w.get_object(node, "AnimSeq"));
                 const size_t t = size_t(std::find(c.tracks.begin(), c.tracks.end(), bones[b].name) - c.tracks.begin());
                 Vec3 p = bones[b].ref.pos;
@@ -670,13 +692,11 @@ struct SwingClips {
                 if (t < c.tracks.size())
                     sample_track(c.sequence->tracks[t], w.get_float(node, "CurrentTime"), c.sequence->length,
                                  w.get_bool(node, "bLooping"), &p, &q, c.sequence->basis(1));
-                const float s = rot.x * q.x + rot.y * q.y + rot.z * q.z + rot.w * q.w < 0.f ? -share : share;
-                rot = {rot.x + s * q.x, rot.y + s * q.y, rot.z + s * q.z, rot.w + s * q.w};
-                pos = {pos.x + share * p.x, pos.y + share * p.y, pos.z + share * p.z};
+                (i < 2 ? whole : under).add(p, q, share);
             }
-            const float n = std::sqrt(rot.x * rot.x + rot.y * rot.y + rot.z * rot.z + rot.w * rot.w);
-            at = quat_rotate({rot.x / n, rot.y / n, rot.z / n, rot.w / n}, at);
-            at = {at.x + pos.x, at.y + pos.y, at.z + pos.z};
+            whole.add(under.pos, under.turn(), 1.f - mix[0].second - mix[1].second);
+            at = quat_rotate(whole.turn(), at);
+            at = {at.x + whole.pos.x, at.y + whole.pos.y, at.z + whole.pos.z};
         }
         return at;
     }
@@ -737,7 +757,7 @@ TEST(me_swing_sp00_first_person_bar_pivot) {
             Vec3 from{};
             Quat turn{};
             CHECK(tree->bone_transform(names().make("root"), 1, &from, &turn));
-            for (const char* hand : {"LeftHand", "RightHand"}) {
+            for (const char* hand : {"LeftHand", "RightHand", "LeftFoot", "RightFoot"}) {
                 const auto at = quat_rotate(turn, clips.place(hand, a)), ours = joint(hand, 1);
                 const float off = std::hypot(std::hypot(ours.x - from.x - at.x, ours.y - from.y - at.y), ours.z - from.z - at.z);
                 if (i % 8 == 0)
