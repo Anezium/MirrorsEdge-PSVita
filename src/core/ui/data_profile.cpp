@@ -818,6 +818,18 @@ bool set_setting_number(Object* profile, int32_t id, float value) {
     else held.set_int(int32_t(value));
     return true;
 }
+bool setting_text(const Object* profile, int32_t id, std::string& out) {
+    const auto held = Settings(const_cast<Object*>(profile)).data(id);
+    if (!held || *held.type != String) return false;
+    out = held.text();
+    return true;
+}
+bool set_setting_text(Object* profile, int32_t id, const std::string& value) {
+    auto held = Settings(profile).data(id);
+    if (!held) return false;
+    held.set_bytes(String, value);
+    return true;
+}
 void settings_of_console(Object* profile) {
     const auto list = apt::property(profile, "DefaultSettings");
     for (const int32_t id : {250, 402}) {  // ControllerVibration, ControllerTilt

@@ -31,6 +31,7 @@ Object* viewport_of(Runtime& r, Object* player) {
         const auto* type = r.world.linker().find_class(get_text(engine, "ConsoleClassName"));
         r.world.set_object(viewport, "ViewportConsole", make(r, type ? type->path().c_str() : "Engine.Console", viewport));
     }
+    if (player) r.world.set_object(player, "ViewportClient", viewport);
     const Property* property = nullptr;
     auto* players = reinterpret_cast<ScriptArray*>(slot(engine, "GamePlayers", &property));
     if (player && players && !players->num) {

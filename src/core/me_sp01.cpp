@@ -1590,7 +1590,8 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
             [this](const Levels& batch, uint64_t deadline) { return prepare_arrivals(batch, deadline); }
         });
     }
-    for (const auto& pkg : lk.packages()) pkg->release_bytes();
+    for (const auto& pkg : lk.packages())
+        if (!me_menu_package(pkg->name())) pkg->release_bytes();
     // After_Intro moves the listener to a different roof. Its first ambient
     // update, music and both sides of the run would otherwise read compressed
     // waves on the game thread. Warm after releasing package storage.

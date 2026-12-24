@@ -1040,7 +1040,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     options.me_prefetch_geometry();
                 snapshot_log("SP01 live checkpoint frame=%d name=%s",
                          frames + 1, prev_sp01_checkpoint.c_str());
-                if (auto* prof = hud->profile(); prof && !hud->save_dir().empty() &&
+                if (auto* prof = hud->profile(); !menus && prof && !hud->save_dir().empty() &&
                     prof->last_checkpoint_name != prev_sp01_checkpoint) {
                     prof->last_checkpoint_name = prev_sp01_checkpoint;
                     save_me_profile_later(hud->save_dir(), *prof);

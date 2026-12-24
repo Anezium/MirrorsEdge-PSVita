@@ -66,6 +66,9 @@ bool told(Runtime& r, Object* component, const std::string& what);
 bool told(Runtime& r, Object* component, const char* what, int number);
 
 const LoadedFont* load_font(Runtime& r, const Object* font);
+// The cooked level packages hold copies of fonts and pictures, and a level closes its files once it is loaded. Then the
+// same object of a menu package, whose file is open.
+const Object* readable(const Linker& linker, const Object* object);
 
 // ---- UIComp_DrawString ----
 void set_text(Runtime& r, Object* component, const std::string& value);     // 0x00c99b90

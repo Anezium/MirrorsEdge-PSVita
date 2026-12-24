@@ -65,9 +65,15 @@ MeMenuOrder me_menu_order(const std::string& command) {
 std::vector<std::string> me_menu_packages(bool title) {
     std::vector<std::string> names = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", "UI_Skins", "TdUIResources", "TdUI"};
     if (title) names.push_back("TdUI_FrontEnd");
-    names.insert(names.end(), {"TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options"});
+    names.insert(names.end(), {"TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options", "UI_Fonts_PS3", "UI_Menus"});
     if (title) names.insert(names.end(), {"TdUI_FrontEnd_TimeTrial", "TdUIResources_CheckpointImages", "TdMenuContent"});
     return names;
+}
+
+bool me_menu_package(const std::string& name) {
+    if (!me_real_menus) return false;
+    const auto names = me_menu_packages(false);
+    return std::find(names.begin(), names.end(), name) != names.end();
 }
 
 void add_me_menu_packages(Linker& linker, const std::string& data) {

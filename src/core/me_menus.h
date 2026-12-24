@@ -36,6 +36,8 @@ MeMenuOrder me_menu_order(const std::string& command);
 
 // The packages that hold the scenes, to link with the ones of a level.
 std::vector<std::string> me_menu_packages(bool title);
+// One of them, while they are in use: its pictures and fonts are read when a scene shows them, so its file stays open.
+bool me_menu_package(const std::string& name);
 // Opens them into a linker that is not linked yet, without the ones that are there already.
 void add_me_menu_packages(class Linker& linker, const std::string& data);
 

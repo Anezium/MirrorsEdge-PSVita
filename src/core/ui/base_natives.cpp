@@ -432,6 +432,12 @@ UI_NATIVE(ConditionalPropagateEnabledState) {  // 0x00c63370, 0x00c65340
     }
     if (out) put_bool(out, any);
 }
+// WorldInfo.ForceGarbageCollection 0x00b51af0: the next tick collects the objects that nobody holds. Here the levels are
+// given back when they leave, so a pause has nothing to wait for.
+UI_NATIVE(NothingToCollect) {
+    vm.get_bool(f);
+    vm.finish(f);
+}
 UI_NATIVE(NoError) {  // Ts.TsSystem.GetLastError 0x0119a550: nothing here fails behind the back of a scene
     vm.finish(f);
     if (out) *out = 0;
@@ -457,6 +463,29 @@ UI_NATIVE(SetParent) {
     auto* parent = vm.get_object(f);
     vm.finish(f);
     if (parent != self) running->world.set_object(self, "Parent", parent);
+}
+
+// The provider of the state of the game shows the fields of one object, 0x00cb13e0.
+UI_NATIVE(BindProviderInstance) {
+    auto* source = vm.get_object(f);
+    vm.finish(f);
+    auto& w = running->world;
+    const auto* type = static_cast<const Class*>(w.get_object(self, "DataClass"));
+    const bool fits = source && (!type || source->is_a(type));
+    if (fits) {
+        w.set_object(self, "DataSource", source);
+        event_call(*running, self, "ProviderInstanceBound", {source});
+    }
+    if (out) put_bool(out, fits);
+}
+UI_NATIVE(UnbindProviderInstance) {  // 0x00cb1470
+    vm.finish(f);
+    auto& w = running->world;
+    if (auto* source = w.get_object(self, "DataSource")) {
+        w.set_object(self, "DataSource", nullptr);
+        event_call(*running, self, "ProviderInstanceUnbound", {source});
+    }
+    if (out) put_bool(out, true);
 }
 
 #undef UI_NATIVE
@@ -506,29 +535,6 @@ void PlayerConsoleCommand(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     if (out) put_str(out, "");
 }
 
-// The provider of the state of the game shows the fields of one object, 0x00cb13e0.
-UI_NATIVE(BindProviderInstance) {
-    auto* source = vm.get_object(f);
-    vm.finish(f);
-    auto& w = running->world;
-    const auto* type = static_cast<const Class*>(w.get_object(self, "DataClass"));
-    const bool fits = source && (!type || source->is_a(type));
-    if (fits) {
-        w.set_object(self, "DataSource", source);
-        event_call(*running, self, "ProviderInstanceBound", {source});
-    }
-    if (out) put_bool(out, fits);
-}
-UI_NATIVE(UnbindProviderInstance) {  // 0x00cb1470
-    vm.finish(f);
-    auto& w = running->world;
-    if (auto* source = w.get_object(self, "DataSource")) {
-        w.set_object(self, "DataSource", nullptr);
-        event_call(*running, self, "ProviderInstanceUnbound", {source});
-    }
-    if (out) put_bool(out, true);
-}
-
 }  // namespace
 
 void add_natives(Runtime& r) {
@@ -544,6 +550,7 @@ void add_natives(Runtime& r) {
             r.vm.register_native(native.path, native.run);
         }
     const struct { const char* path; NativeFn run; } natives[] = {
+        {"Engine.WorldInfo.ForceGarbageCollection", NothingToCollect},
         {"Engine.UIScreenObject.ActivateState", ActivateState},
         {"Engine.UIScreenObject.DeactivateState", DeactivateState},
         {"Engine.UIScreenObject.ActivateStateByClass", ChangeStateByClass<activate_class>},
