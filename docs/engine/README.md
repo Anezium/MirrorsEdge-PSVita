@@ -291,7 +291,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 
-## File formats (`format`, 14)
+## File formats (`format`, 15)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -302,6 +302,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Marks of a long tick, of the lock waits and of the level readers](format-tick-and-reader-marks.md) | engine | host-proven | In trial 10 the show of the last level of R1 took 67 to 98 ms to bind in eleven launches and 19.5 ms in one, for the same work. |
 | [Record what the screen showed and what was heard around the events of a run](format-device-record.md) | engine | host-proven | Four faults reached a player although each part of the code said it was right: a death without its white screen, a fight without voices, a chapter whose scenery had no textures, and a game without any particle. |
 | [Static meshes with four texture channels](format-static-mesh-four-uv.md) | engine | host-proven | `P_SP07.Clusters.S_SP07_Cluster_CatwalkSplit_01` did not load: `PC attribute stream`. |
+| [The map behind a menu is cooked as a scene without a player](format-backdrop-map.md) | engine | host-proven | The main menu of the PC stands in front of a city. |
 | [What differs between package 536 and package 690](format-package-versions.md) | engine | host-proven | Two UE3 games three years apart do not share the same file layout, and one wrong field shifts everything after it. |
 | [What every cooked file must say about its origin](format-cooked-file-identity.md) | engine | host-proven | A cooked file from yesterday's code or from another copy of the game loads without error and gives a wrong game. |
 | [Where the light maps of BSP surfaces are stored](format-bsp-light-maps.md) | engine | host-proven | Floors and walls made of BSP were white, because their surface record contains no light map. |
