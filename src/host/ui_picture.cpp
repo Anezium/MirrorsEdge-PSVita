@@ -132,7 +132,9 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
     std::map<const Object*, Pixels> textures;
     Masks masks;
     const char* clock = std::getenv("ME_TIME");
-    std::vector<float> image(size_t(width * height) * 3, .25f);
+    const char* shade = std::getenv("ME_GROUND");  // what is behind the page, 0..1
+    const float ground = shade ? float(std::atof(shade)) : .25f;
+    std::vector<float> image(size_t(width * height) * 3, ground);
     const auto draw = [&](const ui::Quad& q, const uint8_t* stored) {  // stored: the colour of the vertices of the console
         const Pixels* texture = nullptr;
         if (q.column >= 0 && !masks.ready) masks = read_masks(q.texture, caches);
@@ -192,7 +194,7 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
     for (const auto& q : list.quads) draw(q, nullptr);
     if (std::getenv("ME_BATCHES")) {  // the picture again, from what the renderer of the console gets
         const auto pc = image;
-        std::fill(image.begin(), image.end(), .25f);
+        std::fill(image.begin(), image.end(), ground);
         ui::UiBatches ready;
         ready.build(list, float(width), float(height));
         for (const auto& batch : ready.batches)

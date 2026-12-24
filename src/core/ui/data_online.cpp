@@ -358,6 +358,11 @@ bool start_online(Runtime& rt, std::string* error) {
         if (setter) pass(service, setter, one);
     };
     part("UoSystem", "Tp.TpUoSystem", "SetSystemInterface");
+    // 0x011cecd0 reads four pads on each tick. The first one of the console is always there: the bar of the buttons has
+    // no red band then, and the pages show their keys for a pad.
+    if (auto* pads = rt.world.get_object(service, "UoSystem"))
+        if (const auto mask = apt::property(pads, "LastInputDeviceConnectedMask"); mask.data)
+            *reinterpret_cast<int32_t*>(const_cast<uint8_t*>(mask.data)) = 1;
     part("UoPlayer", "Tp.TpUoPlayer", "SetPlayerInterface");
     part("UoPlayerEx", "Tp.TpUoPlayerEx", "SetPlayerInterfaceEx");
     part("UoStats", "Tp.TpUoStats", "SetStatsInterface");
