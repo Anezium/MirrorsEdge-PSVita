@@ -209,6 +209,7 @@ something different from the original, with the reason and how it could be check
 | **Page of the pad in the options (Mirror's Edge)** | A list, "button: action", with the buttons of this console | A drawing of the PlayStation 3 pad with the actions around it | The drawing shows buttons that the console does not have. Choice of 24 Dec 2026. `docs/engine/rule-controller-types.md` |
 | **Films of the menus (Mirror's Edge)** | With the real menus, a film that a scene starts is over at the next tick: the one of the title after a wait, and the ones before and after a chapter | The film plays, and the scene waits for its end | No player of films is connected to `ui::Runtime::films` yet |
 | **Options without effect (Mirror's Edge)** | Brightness, contrast, vibration, tilt, the audio device and the video page of the PC take the game's disabled state | They act | The console has no such hardware, or the renderer does not read the value yet (brightness, contrast) |
+| **Keys in a list with every row refused (Mirror's Edge)** | The search for the next row gives up after twice the number of rows | Without a choice it looks for ever, and the game hangs | Machine code of the PC (0x00C89800). [Register](engine/rule-interface-lists.md) |
 
 ## Runtime decision for overlapping level streaming
 

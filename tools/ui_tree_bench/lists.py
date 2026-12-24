@@ -130,7 +130,12 @@ def compare(path):
 
     # ---- the cells ----
     pc.answer(CONSTRUCT, 10, lambda a: pc.object(pc.kinds[a[0]]), 0)
-    pc.answer(CELL_STYLE, 1, lambda a: 0, 4)
+    # 0xC8B1C0: the style of a cell is the one of the state of its row, as the current state of the list draws it, or as the
+    # disabled state does when the store refuses the row (0xC87CC0, 0xC90240).
+    chosen = []
+    pc.answer(0xC4B0B0, 2, lambda a: pc.this(), 8)
+    pc.answer(0xC4FE80, 1, lambda a: chosen.append((pc.this(), a[0])) or 0, 4)
+    pc.answer(0x798830, 1, lambda a: 0, 0)
     pc.answer(FROM_VALUE, 2, lambda a: now.__setitem__('text', cut(a[1] + 0xC)) or 1, 0)  # a text without markup, or a picture
     pc.answer(SET_NODES, 1, lambda a: texts.__setitem__(pc.this(), now['text']) or 1, 4)
     pc.answer(PARSE_TEXT, 2, lambda a: texts.__setitem__(pc.this(), cut(a[0])) or 1, 8)
@@ -139,7 +144,7 @@ def compare(path):
     # ---- the list ----
     pc.type(LIST)
     table = pc.new('<220I', *pc.read(pc.native[LIST]['vtable'], '<220I'))
-    for at, words, answer in ((0x218, 2, lambda a: say('above changed')), (0x158, 3, lambda a: say('navigate', a[1] & 0xFF)), (0x190, 4, lambda a: 0),
+    for at, words, answer in ((0x218, 2, lambda a: say('above changed')), (0x158, 3, lambda a: say('navigate', a[1] & 0xFF)), (0x190, 4, lambda a: now.__setitem__('asked', now.get('asked', ()) + (tuple(a[:4]),))),
                               (0x17C, 0, lambda a: scene), (0x2AC, 1, lambda a: -1), (0x124, 3, lambda a: 1)):
         pc.write(table + at, '<I', pc.thunk(words, answer, 4 * words))
     side = pc.alloc(0x40)
@@ -148,9 +153,12 @@ def compare(path):
     presenters = pc.new('<100I', *pc.read(pc.native['UUIComp_ListPresenter']['vtable'], '<100I'))
     pc.write(presenters + 0x128, '<I', pc.thunk(0, lambda a: 0, 0))
     scene, another = pc.object('UUIScene'), pc.alloc(64)
-    for made in ('UUIState_Active', 'UUIListString', 'UUIComp_ListElementSorter', 'UUIComp_ListPresenter'):
+    for made in ('UUIState_Active', 'UUIState_Enabled', 'UUIState_Disabled', 'UUIListString', 'UUIComp_ListElementSorter', 'UUIComp_ListPresenter'):
         pc.type(made), pc.table(made)
     pc.mark()
+    inside = dict.fromkeys((0xC89640, 0xC906D0, 0xC95980), 0)  # helpers: each run of theirs is part of an order compared here
+    for at in inside:
+        pc.uc.hook_add(4, lambda uc, address, size, data: inside.__setitem__(address, inside[address] + 1), None, at, at)
 
     checked, wrong, order, done, bound = 0, 0, None, {}, {}
     o = p = sorter = 0
@@ -164,10 +172,12 @@ def compare(path):
             for cache in (now, texts, pc.models):
                 cache.clear()
             pc.calls = []
-            columns, wrap, visible, free, many, now['source'], hears, shown, sorts, first, second, reverse, mutex[0], mutex[1] = map(int, v)
+            columns, wrap, visible, free, many, now['source'], hears, shown, sorts, first, second, reverse, mutex[0], mutex[1], dims = map(int, v)
             o, p = pc.object(LIST), pc.object('UUIComp_ListPresenter')
             pc.write(o, '<I', table)
             pc.write(o + 0x3DC, '<I', side)
+            states = [pc.object('UUIState_Enabled')] + [pc.object('UUIState_Disabled')] * dims
+            pc.write(o + 0x7C, '<III', pc.new('<%dI' % len(states), *states), len(states), len(states))
             pc.write(p, '<I', presenters)
             pc.write(p + 0x28, '<I', o)
             pc.write(o + 0x418, '<5i4BI', -1, -1, visible, 0, 0, 0, 0, 2, wrap, many | free << 3)
@@ -229,10 +239,22 @@ def compare(path):
                 items, count = pc.read(p + 0x58, '<II')
                 looks = ''
                 for i in range(count):
-                    looks += str(pc.read(items + 0x24 * i + 0x20, '<B'))
+                    state = pc.read(items + 0x24 * i + 0x20, '<B')
                     at, columns = pc.read(items + 0x24 * i + 0x14, '<II')
+                    for c in range(columns):
+                        for given in range(4):  # only the style of its own state is taken
+                            chosen.clear()
+                            pc.call(CELL_STYLE, at + 0x8C * c, given)
+                            assert [one[0] for one in chosen] == [at + 0x8C * c + 0xC + 0x20 * state] * (given == state), (order, chosen)
+                            if chosen:
+                                look = chosen[0][1]
+                    looks += str(state) + '-+'[look == 0]
                     looks += ''.join("'" + texts.get(pc.read(at + 0x8C * c + 8, '<I'), '') for c in range(columns))
-                mine = [*pc.read(o + 0x418, '<2i'), joined(ints(o + offset('Items'))), joined(ints(o + offset('SelectedItems'))), looks]
+                flags = pc.read(p + 0x64, '<I')  # 0xC906D0: the layout is asked again, with a pass over the positions
+                again, asked = flags >> 2 & 1, now.pop('asked', ())
+                assert set(asked) == ({(0, 1, 0, 0)} if again else set()), (order, again, asked)
+                pc.write(p + 0x64, '<I', flags & ~4)
+                mine = [again, *pc.read(o + 0x418, '<2i'), joined(ints(o + offset('Items'))), joined(ints(o + offset('SelectedItems'))), looks]
             elif what == 'sorter':
                 flags, *numbers = pc.read(sorter + 0x48, '<I4i')
                 mine = [*numbers, flags >> 1 & 3]
@@ -245,7 +267,7 @@ def compare(path):
                     print('  line', line + 1, 'after', order, what, '\n    ours', v, '\n    PC  ', mine)
                 if wrong > 40:
                     break
-    print(pathlib.Path(path).name, checked, 'values,', len(done), 'kinds of order,', sum(done.values()), 'orders,', wrong, 'different')
+    print(pathlib.Path(path).name, checked, 'values,', len(done), 'kinds of order,', sum(done.values()), 'orders,', wrong, 'different; runs of', *('0x%X %d' % one for one in inside.items()))
     return wrong or not checked
 
 

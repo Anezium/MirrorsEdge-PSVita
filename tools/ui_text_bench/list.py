@@ -11,7 +11,7 @@ from unicorn import x86_const as ux
 
 LIST, PRESENTER, SORTER = 29670840, 29677568, 29675584
 NAMES = {'L': 'columns 0xC94570, 0xC873D0, rows 0xC876E0, 0xC98650, 0xC94BB0, visible 0xC906F0, choice 0xC8B620, 0xC89A70, '
-              'top 0xC89750, keys 0xC89800, draw 0xC98790, 0xC98A10, 0xC950D0',
+              'top 0xC89750, keys 0xC89800, draw 0xC86830, 0xC98790, 0xC98A10, 0xC950D0, room 0xC86800, 0xC90970, 0xC90A60, 0xC90E20',
          'S': 'sort 0xC9D7C0, 0xC9A630, 0xC95980, 0xC9CD40', 'T': 'sort of the time trials 0x1293A90, 0x12877F0', 'R': 'choice after a sort 0xC89E20', 'B': 'scroll bar 0xC76180, 0xC760C0, 0xC76310, 0xC789C0'}
 
 
@@ -44,7 +44,8 @@ class Bench:
         self.method(0x11090D0, 3, lambda t, a: 7)
         self.lists = self.table(LIST, 0x320, {0x0F4: (3, self.on_script), 0x1DC: (0, lambda t, a: 0), 0x190: (4, lambda t, a: 0),
                                               0x300: (2, lambda t, a: 0), 0x2AC: (1, lambda t, a: -1), 0x308: (0, lambda t, a: 0),
-                                              0x17C: (0, lambda t, a: self.scene)})
+                                              0x17C: (0, lambda t, a: self.scene), 0x1C4: (0, lambda t, a: 4)})
+        self.method(0xC560D0, 1, lambda t, a: 0)  # the super class has its own bench
         self.scene = 0
         self.presenters = self.table(PRESENTER, 0x180, {0x140: (0, lambda t, a: 0)})
         self.overlays = self.table(None, 0x200, {0x11C: (2, self.on_overlay)})
@@ -172,13 +173,11 @@ class Bench:
         pc.write(p, '<I', self.presenters)
         pc.write(p + 0x28, '<I', o)
         pc.write(p + 0x4C, '<6I', cells, n, n, self.items, len(rows), len(rows))
-        pc.write(p + 0x64, '<I', 8 if every else 0)
+        pc.write(p + 0x64, '<I', 12 if every else 4)
+        pc.write(o + 0x5C, '<I', 2)
         picture = pc.new('<I', self.overlays)
         pc.write(p + 0x74, '<4I', *[picture] * 4)
-        box = pc.alloc(0x60)
-        pc.write(box, '<4f', edges[0], edges[1], struct.unpack('<f', struct.pack('<f', edges[2] - edges[0]))[0] - bar, edges[3] - edges[1])
-        pc.write(box + 0x40, '<f', height_of)
-        pc.call(0xC98530, p, box)  # nothing asks for the scroll bar
+        pc.call(0xC86800, o, 0)  # nothing asks for the scroll bar
         out = self.log
         for i in range(n):
             out.append('%08x %08x' % (pc.read(cells + 0xAC * i + SIZE, '<I'), pc.read(cells + 0xAC * i + 0xA8, '<I')))
@@ -189,7 +188,7 @@ class Bench:
             out.append('%d %d %d ' % (done, *pc.read(o + 0x418, '<2i')) +
                        ''.join(str(pc.read(self.items + 0x24 * i + 0x20, '<B')) for i in range(len(rows))) +
                        ''.join(',%d' % pc.read(chosen[0] + 4 * i, '<i') for i in range(chosen[1])) + ' |')
-        pc.call(0xC98790, p, 0)
+        pc.call(0xC86830, o, 0)
         return re.sub(r'\bo\d+ ', 'o ', ' '.join(out))
 
 
