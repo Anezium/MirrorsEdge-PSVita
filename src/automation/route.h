@@ -11,10 +11,10 @@
 #include <vector>
 
 namespace route {
-enum class Key { None, Jump, Slide, Use, Attack, Skip };  // Skip: the button that skips a film
+enum class Key { None, Jump, Slide, Use, Attack, Skip, Turn, React, Weapon };  // Skip: the button that skips a film
 struct Pad {
     int lx = 128, ly = 128, rx = 128, ry = 128;
-    Key key = Key::None;
+    Key key = Key::None, also = Key::None;  // two buttons at the most, as jump and attack
 };
 struct View {
     float x, y, z;
@@ -25,13 +25,38 @@ struct View {
     bool film = false;  // a film that the player may skip is playing, see Player::needs_film
     bool complete = false;  // the chapter is over and the screen that says so is up
     float lean = 0;     // on a beam: how far she leans, -1 to 1. She falls after she stays at one of the ends
+    bool foe = false;   // the partner or the enemy of the lesson lives, at this place
+    float foe_x = 0, foe_y = 0, foe_z = 0;
+    bool held = false;  // the game has taken the controls to show something: the clock of a step stands still
+    float swing = 0;    // on a bar (move 60): the angle, positive in front of it
 };
 struct Step {
     std::string op, name;
+    std::string from;  // check: a restart here stands at the start of this earlier checkpoint
     float x = 0, y = 0, z = 0, radius = 0, seconds = 0, pitch = 0;
     int line = 0;
     bool resumed = false;  // check: the game does not award it after a resume at the check before
+    Key keys[2] = {Key::None, Key::None};  // press, ahead, hold, go
+    int state = 0;                         // go: the MovementState that ends it
+    bool straight = false;  // jump, climb, hold, go: on the ground the stick is straight ahead, the view alone steers
 };
+
+// "jump", or "jump+attack", or "-" for none.
+inline bool read_keys(const std::string& text, Key (&keys)[2]) {
+    static constexpr struct { const char* name; Key key; } names[] = {
+        {"jump",Key::Jump}, {"slide",Key::Slide}, {"use",Key::Use}, {"attack",Key::Attack},
+        {"select",Key::Skip}, {"turn",Key::Turn}, {"react",Key::React}, {"weapon",Key::Weapon}};
+    if (text == "-") return true;
+    std::istringstream in(text);
+    std::string word;
+    int n = 0;
+    while (std::getline(in,word,'+')) {
+        const auto* found = std::find_if(std::begin(names),std::end(names),[&](const auto& k) { return word == k.name; });
+        if (found == std::end(names) || n == 2) return false;
+        keys[n++] = found->key;
+    }
+    return n > 0;
+}
 
 // The checkpoint that a run from this start may go without, or none.
 inline std::string absent_after_resume(const std::vector<Step>& steps, const std::string& start) {
@@ -81,7 +106,10 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
         else if (s.op == "check") {
             row >> s.name >> s.seconds;
             std::string word;
-            if (row && row >> word) s.resumed = valid = word == "resumed";
+            if (row && row >> word) {
+                if (word == "from") row >> s.from;
+                else s.resumed = valid = word == "resumed";
+            }
             else if (row.eof() && s.seconds > 0) row.clear();
         }
         else if (s.op == "until") row >> s.name >> s.seconds;
@@ -95,6 +123,25 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
                     s.name == "complete";
         }
         else if (s.op == "skip") s.seconds = 2;  // for the film to end
+        else if (s.op == "press" || s.op == "ahead") {
+            std::string keys;
+            row >> keys >> s.seconds;
+            valid = (s.op == "ahead" || keys != "-") && read_keys(keys,s.keys);
+        }
+        else if (s.op == "go") {
+            std::string keys;
+            row >> keys >> s.state >> s.x >> s.y >> s.z >> s.seconds;
+            valid = read_keys(keys,s.keys) && s.state > 0 && s.state < 256 && std::isfinite(s.x+s.y+s.z);
+        }
+        else if (s.op == "hold") {
+            std::string keys;
+            row >> keys >> s.x >> s.y >> s.z >> s.seconds;
+            valid = read_keys(keys,s.keys) && std::isfinite(s.x+s.y+s.z);
+        }
+        else if (s.op == "foe") {
+            row >> s.radius >> s.seconds;
+            valid = s.radius > 0 && s.radius < 5000;
+        }
         else if (s.op == "look") {
             int ticks = 0;
             row >> s.pitch >> ticks;
@@ -107,11 +154,17 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
         }
         else {
             valid = s.op == "run" || s.op == "enter" || s.op == "jump" || s.op == "slide" ||
-                    s.op == "climb" || s.op == "mount" || s.op == "barge" || s.op == "die" || s.op == "fatal_jump";
+                    s.op == "climb" || s.op == "mount" || s.op == "barge" || s.op == "swing" || s.op == "edge" || s.op == "roll" || s.op == "cross" ||
+                    s.op == "die" || s.op == "fatal_jump";
             row >> s.x >> s.y >> s.z >> s.radius >> s.seconds;
             valid &= s.radius > 0 && s.radius < 5000 && std::isfinite(s.x+s.y+s.z);
         }
         std::string extra;
+        if (valid && row && (s.op == "jump" || s.op == "climb" || s.op == "hold" || s.op == "go")) {
+            // The last word of the line. Nothing there is right too.
+            if (row >> extra) valid = s.straight = extra == "straight";
+            else row.clear();
+        }
         if (!valid || !row || !(s.seconds > 0 && s.seconds <= 900) || row >> extra ||
             steps.size() >= 4096 || s.name.size() > 63)
             throw std::runtime_error("invalid route line " + std::to_string(n));
@@ -129,8 +182,8 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
 class Player {
     std::vector<Step> path;
     size_t cursor = 0, restart = 0;
-    int age = 0, phase = 0, hz, retries = 0, dead_ticks = 0, stale = 0;
-    float best = 1e30f;
+    int age = 0, phase = 0, hz, retries = 0, dead_ticks = 0, stale = 0, held = 0;
+    float best = 1e30f, swung = 0, last_z = 0;
     bool dying = false;
     std::string absent;
     std::vector<bool> died;
@@ -138,6 +191,12 @@ class Player {
         cursor = at;
         stale = age = phase = 0;
         best = 1e30f;
+    }
+    size_t resume_at(size_t at) const {
+        const auto& from = path[at].from;
+        if (from.empty()) return at;
+        for (size_t i=at; i-- > 0;) if (path[i].op == "check" && path[i].name == from) return i+1;
+        return at;
     }
     static int axis(float value) {
         if (std::abs(value) < .02f) return 128;
@@ -154,6 +213,12 @@ class Player {
         p.rx = axis(turn * 5.f);
         p.lx = axis(std::sin(turn));
         p.ly = axis(-std::cos(turn));
+        return p;
+    }
+    // The PC takes the sideways part of the stick into a jump. With "straight" she leaves the ground where she looks.
+    static Pad toward(const Step& s, const View& v) {
+        Pad p = toward(s.x-v.x,s.y-v.y,v.yaw);
+        if (s.straight && v.move == 1 && std::abs(turn_to(s.x-v.x,s.y-v.y,v.yaw)) < .5f) { p.lx = 128; p.ly = 0; }
         return p;
     }
     void fail(const char* reason) { failure = std::string(reason) + " line " + std::to_string(line()); }
@@ -184,6 +249,19 @@ class Player {
         ++age;
         return true;
     }
+    static void hold(Pad& p, const Step& s) { p.key = s.keys[0]; p.also = s.keys[1]; }
+    // Run to the partner and turn to him.
+    bool meet(const Step& s, const View& v, Pad& p) {
+        if (age >= int(std::lround(s.seconds * hz))) { fail(v.foe ? "the partner is out of reach" : "no partner"); return true; }
+        ++age;
+        if (!v.foe) return true;
+        const float dx = v.foe_x-v.x, dy = v.foe_y-v.y, turn = turn_to(dx,dy,v.yaw);
+        const bool near = std::sqrt(dx*dx+dy*dy) <= s.radius;
+        if (near && std::abs(turn) <= .12f) { seek(cursor+1); return false; }
+        p = toward(dx,dy,v.yaw);
+        if (near) p.lx = p.ly = 128;  // turn in place
+        return true;
+    }
 public:
     int deaths = 0, planned = 0, max_stale = 0;
     std::string failure;
@@ -208,6 +286,8 @@ public:
     template<class Ready>
     Pad tick(const View& v, Ready ready) {
         if (done()) return {};
+        const float rise = v.z-last_z;
+        last_z = v.z;
         if (v.dead) {
             if (!dying) {
                 ++deaths;
@@ -227,8 +307,13 @@ public:
             // Always restart at the observed save, never request a checkpoint switch.
             for (size_t i=restart; i<path.size(); ++i)
                 if (path[i].op == "check" && path[i].name == v.checkpoint) { restart = i; break; }
-            seek(restart);
+            seek(resume_at(restart));
         }
+        if (v.held && path[cursor].op != "until" && path[cursor].op != "check" && path[cursor].op != "event") {
+            if (++held > 90*hz) fail("the controls do not come back");
+            return {};
+        }
+        held = 0;
         while (!done()) {
             const Step& s = path[cursor];
             const bool expired = age >= int(std::lround(s.seconds * hz));
@@ -259,6 +344,25 @@ public:
                 Pad p;
                 if (s.op == "skip" ? skip(v,p) : look(s,v,p)) return failure.empty() ? p : Pad{};
                 continue;
+            } else if (s.op == "foe") {
+                Pad p;
+                if (meet(s,v,p)) return failure.empty() ? p : Pad{};
+                continue;
+            } else if (s.op == "go") {
+                if (v.move == s.state) { seek(cursor+1); continue; }
+                if (!expired) {
+                    ++age;
+                    Pad p = toward(s,v);
+                    hold(p,s);
+                    return p;
+                }
+            } else if (s.op == "press" || s.op == "hold" || s.op == "ahead") {
+                if (expired) { seek(cursor+1); continue; }
+                ++age;
+                Pad p = s.op == "hold" ? toward(s,v) : Pad{};
+                if (s.op == "ahead") p.ly = 0;  // where she looks, for a move that turns the view itself
+                hold(p,s);
+                return p;
             } else if (s.op == "wait" || s.op == "use" || s.op == "attack") {
                 if (expired) { seek(cursor+1); continue; }
                 ++age;
@@ -271,7 +375,9 @@ public:
                 const float dist = std::sqrt(dx*dx+dy*dy+dz*dz);
                 // A pass through the air does not count as being up there.
                 const bool there = dist <= s.radius && (s.op != "mount" || v.move == 1 || v.move == 15);
-                if (died[cursor] || (s.op != "die" && s.op != "fatal_jump" && there)) {
+                // The end of a chapter part can lie on the way: the game has placed her elsewhere by then.
+                const bool crossed = s.op == "cross" && cursor+1 < path.size() && path[cursor+1].name == v.checkpoint;
+                if (crossed || died[cursor] || (s.op != "die" && s.op != "fatal_jump" && there)) {
                     seek(cursor+1);
                     continue;
                 }
@@ -281,10 +387,23 @@ public:
                     // Door traversal has a separate time limit and wait log.
                     if (s.op == "enter" || dist <= s.radius || dist < best-5) { best = dist; stale = 0; }
                     else max_stale = std::max(max_stale, ++stale);
-                    Pad p = toward(dx,dy,v.yaw);
+                    Pad p = toward(s,v);
                     if ((s.op == "jump" || s.op == "fatal_jump") && age < hz/2) p.key = Key::Jump;
                     if ((s.op == "climb" || s.op == "mount") && age % (hz/2+1) != hz/2) p.key = Key::Jump;
                     if (s.op == "slide") p.key = Key::Slide;
+                    // One press for the roll: a second one too soon after it does not count.
+                    if (s.op == "roll" && v.move == 2 && dz > rise * .15f * hz) p.key = Key::Slide;
+                    // Along a ledge: the stick alone, she faces the wall.
+                    if (s.op == "edge") {
+                        p.lx = std::sin(turn_to(dx,dy,v.yaw)) > 0 ? 255 : 1;
+                        p.ly = p.rx = 128;
+                    }
+                    // Swing with the stick and let the bar go on the way up, in front of it.
+                    if (s.op == "swing" && v.move == 60) {
+                        if (v.swing > .6f && v.swing > swung) p.key = Key::Jump;
+                        p.lx = 128; p.ly = 0;
+                    }
+                    swung = v.swing;
                     if (s.op == "barge" && age % (hz/3+1) == 0) p.key = Key::Attack;
                     // On a beam the side stick corrects the lean. The game itself keeps her on the middle line.
                     if (v.move == 29) p.lx = axis(v.lean * -4.f);

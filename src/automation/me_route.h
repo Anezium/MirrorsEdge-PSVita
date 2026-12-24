@@ -17,6 +17,7 @@
 #endif
 #include "core/me_parkour.h"
 #include "core/player.h"
+#include "core/me_world.h"
 #include "vita/me_sp01_vita.h"
 
 namespace amr::vita {
@@ -54,11 +55,14 @@ inline PadSample controls(route::Pad p) {
     pad.ly = p.ly;
     pad.rx = p.rx;
     pad.ry = p.ry;
-    switch (p.key) {
-        case route::Key::Jump: pad.buttons = MeL1; break;
-        case route::Key::Slide: pad.buttons = MeL2; break;
-        case route::Key::Use: pad.buttons = MeCross; break;
-        case route::Key::Attack: pad.buttons = MeSquare; break;
+    for (const auto key : {p.key,p.also}) switch (key) {
+        case route::Key::Jump: pad.buttons |= MeL1; break;
+        case route::Key::Slide: pad.buttons |= MeL2; break;
+        case route::Key::Use: pad.buttons |= MeCross; break;
+        case route::Key::Attack: pad.buttons |= MeSquare; break;
+        case route::Key::Turn: pad.buttons |= MeR1; break;
+        case route::Key::React: pad.buttons |= MeR2; break;
+        case route::Key::Weapon: pad.buttons |= MeTriangle; break;
         case route::Key::Skip: case route::Key::None: break;
     }
     return pad;
@@ -86,7 +90,8 @@ inline void stick_as_on_pc(PadSample& pad) {
 class SkipButton {
     bool held = false;
 public:
-    void update(Sp01VitaSession& game, route::Key key) {
+    template<class Session>
+    void update(Session& game, route::Key key) {
         const bool down = key == route::Key::Skip;
         if (held && !down) game.press_hud(MeHudKey::Select);
         held = down;
@@ -153,8 +158,7 @@ struct MeReport : route::Report {
     }
 };
 
-inline void census(route::Report& r, Sp01VitaSession& game) {
-    auto& w = game.story().scene.world;
+inline void census(route::Report& r, World& w) {
     r.actors = r.enemies = r.scripts = r.actions = 0;
     for (auto* a : w.actors()) {
         if (!w.is_live(a)) continue;
@@ -164,8 +168,6 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
     for (const auto& e : w.event_errors()) r.scripts += e.second;
     r.natives = int(w.vm().missing_natives().size());
     if (w.kismet()) r.action_counts(w.kismet()->stops());
-    const auto& stats = game.story().streaming->stats();
-    r.streaming = stats.failed + stats.tags_failed;
 #ifdef ME_VITA
     SceKernelFreeMemorySizeInfo mem{};
     mem.size = sizeof mem;
@@ -185,13 +187,26 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
 #endif
 }
 
-inline void record(MeReport& r, Sp01VitaSession& game, const route::View& v, const route::Player& p,
-                   bool timed = false) {
-    const bool emit = r.begin_frame(v,game.active_zone_index(),p.done() || timed);
+inline void census(route::Report& r, Sp01VitaSession& game) {
+    census(r,game.story().scene.world);
+    const auto& stats = game.story().streaming->stats();
+    r.streaming = stats.failed + stats.tags_failed;
+}
+
+// The tutorial has one zone.
+inline void census(route::Report& r, MeWorld& game) { census(r,game.world); }
+inline World& route_world(MeWorld& game) { return game.world; }
+inline World& route_world(Sp01VitaSession& game) { return game.story().scene.world; }
+inline int route_zone(MeWorld&) { return 0; }
+inline int route_zone(Sp01VitaSession& game) { return game.active_zone_index(); }
+
+template<class Session>
+void record(MeReport& r, Session& game, const route::View& v, const route::Player& p, bool timed = false) {
+    const bool emit = r.begin_frame(v,route_zone(game),p.done() || timed);
 #ifdef ME_VITA
     const auto start = engine_clock_us();
 #endif
-    r.movers(game.story().scene.world,emit);
+    r.movers(route_world(game),emit);
     if (emit) {
         census(r,game);
 #ifdef ME_VITA
