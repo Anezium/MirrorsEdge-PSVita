@@ -163,7 +163,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 137)
+## Behaviour of the original engine (`rule`, 138)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -216,6 +216,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A checkpoint that is resumed starts the clock of the world at zero](rule-resumed-checkpoint-starts-the-clock.md) | engine-in-game-file | host-proven | Prologue, checkpoint "Cops": she falls 7.8 m. |
 | [A clip starts again when its node becomes relevant](rule-clip-restart-on-relevance.md) | engine-in-game-file | host-proven | A clip that came back into the tree went on from where it had been left. |
 | [A factory of policemen stays active until its men have died](rule-factory-active-until-its-men-die.md) | engine-in-game-file | host-proven | In After_Office both squads came twice at the same places: 14 policemen, 7 on the PC. |
+| [A hit turns Faith's view](rule-hit-turns-view.md) | engine-in-game-file | host-proven | - When a bullet, a blow or a taser hit Faith, only the screen changed. |
 | [A jump between ledges searches with both hands, from a ledge as from a ladder](rule-ledge-transfer-search.md) | engine-in-game-file | host-proven | In the vent of Flight, a jump to the left from one ledge to the next (3505.8, 2065.3, 13091.7) brought Faith 46.7 units too low: z 12997.0, 13043.7 on the PC. |
 | [A policeman with an enemy hears nothing](rule-policeman-hearing.md) | engine-in-game-file | host-proven | A player who hid from the policemen was still known to all of them. |
 | [A prop held by the player uses the rotation rule of a child bone](rule-prop-child-bone-convention.md) | engine-in-game-file | host-proven | In a cinematic, the sheet of paper that the player takes was turned the wrong way in the hand. |
@@ -291,7 +292,6 @@ Inside a kind, what any UE3 game can use comes first.
 | [The breath of a clip goes in and out by its own flag](rule-breath-in-out.md) | game | host-proven | A clip with breaths takes one cue of a pair, in or out. |
 | [The breath of the player follows the speed](rule-breath-follows-speed.md) | game | host-proven | Faith did not breathe, at rest or in a run. |
 | [The clips of a scene call their steps, breath and blows](rule-scene-clip-events.md) | game | host-proven | The scenes played with the engine had their music and their voices, but not the sounds of their clips: no steps, no breath and no rustle of clothes of the player, no steps and no blows of the men. |
-| [The effects of a hit on the screen, their strength tick by tick](rule-hud-hit-effects.md) | game | host-proven | When she is hit, the PC game shows a material over the picture: blood, a taser, a fall, a blow, a flash grenade, a loss of colour. |
 | [The fades of the HUD are drawn in the final colour pass, and a respawn opens from white](rule-hud-fades-in-the-colour-pass.md) | game | host-proven | The PC opens a respawn, a chapter and many cuts from white. |
 | [The hands take the pose of the weapon in the clips made for all weapons](rule-weapon-pose.md) | game | host-proven | The hands did not close on a shotgun or a machine gun; repaired from the machine code, not compared with a PC recording. |
 | [The hips of a policeman stay over his legs](rule-policeman-hips.md) | game | host-proven | When a policeman starts or stops, his body already looks at the player while his legs still turn. |
@@ -301,6 +301,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The picture of a death goes dark over three seconds, as the effect of the PC](rule-death-goes-dark-in-three-seconds.md) | game | host-proven | A death took 0.75 s to a black screen, with a red tint. |
 | [The squad looks for her on the ground, not at a place in the air](rule-guards-last-seen-place.md) | game | host-proven | Policemen who noticed, heard or touched her while she jumped, climbed or crossed an obstacle ran to her place in the air. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
+| [What a hit does to the screen, which effect it starts and its strength tick by tick](rule-hud-hit-effects.md) | game | host-proven | When she is hit, the PC game shows a material over the picture: blood, a taser, a fall, a blow, a flash grenade, a loss of colour. |
 | [What a link costs a policeman who looks for a way](rule-link-cost-guards.md) | game | host-proven | A policeman could choose another way than on the PC when floors, cover or colleagues count. |
 | [Whether a policeman can walk to an actor is the whole question of the PC](rule-guard-can-walk-to-an-actor.md) | game | host-proven | A policeman asked for a path to somebody he could walk to, or walked straight at somebody he could not reach. |
 | [Which arms follow her view in a jump, on a ledge and on a ladder](rule-arms-in-a-jump.md) | game | host-proven | In a jump at low speed, her arms did not follow her view. |
