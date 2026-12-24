@@ -344,10 +344,11 @@ class Machine:
             self.uc.mem_write(at, bytes((b,)))
         self.written.clear()
 
-    def run(self, this, args, kind):
-        """One call. `args` are 32-bit words, `kind` the return: 'f' (ST0), 'i' (EAX) or None."""
+    def run(self, this, args, kind, start=None):
+        """One call. `args` are 32-bit words, `kind` the return: 'f' (ST0), 'i' (EAX) or None. `start` is another function,
+        of `code`, that runs on what the first one left."""
         uc = self.uc
-        if self.written:
+        if self.written and not start:
             raise BenchFailure('restore() was not called after the last run')
         self.fail = self.last = None
         esp = STACK + STACK_SIZE - 0x1000
@@ -360,7 +361,7 @@ class Machine:
         uc.reg_write(ux.UC_X86_REG_FPCW, X87_CONTROL)
         uc.reg_write(ux.UC_X86_REG_MXCSR, MXCSR)
         try:
-            uc.emu_start(self.main.start, STOP, count=200000)
+            uc.emu_start(start or self.main.start, STOP, count=200000)
         except unicorn.UcError as e:
             self.fail = self.fail or f'{e} (at {uc.reg_read(ux.UC_X86_REG_EIP):08x})'
         if self.fail:

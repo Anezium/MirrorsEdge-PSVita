@@ -85,7 +85,7 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None, lists=None, turns=()):
+                 note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None, lists=None, turns=(), then=(), after=None):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -185,8 +185,9 @@ class PcSide:
             n = int(index.rstrip(']'))
             if member:
                 for off, size, _, _, name in self.m.layout.structs[self.case.elements[path]]['fields']:
-                    if name == member:
-                        return self.arrays[path] + self.stride(path) * n + off, size, 0
+                    bit = dict(re.findall(r'(\w+):(\d+)', name)).get(member)
+                    if name == member or bit:
+                        return self.arrays[path] + self.stride(path) * n + off, size, int(bit or 0)
                 raise BenchFailure(f'{self.case.elements[path]} has no field {member}')
             if kind == 'FScriptArray':
                 return self.arrays[path] + self.stride(path) * n + int(plus or 0), 4, 0
@@ -197,7 +198,7 @@ class PcSide:
         m, case, uc = self.m, self.case, self.m.uc
         m.restore()
         for va, value in case.globals.items():
-            uc.mem_write(va, struct.pack('<I', value & 0xFFFFFFFF))
+            uc.mem_write(va, struct.pack('<I', (value(m) if callable(value) else value) & 0xFFFFFFFF))
         for at, mask in self.noise.items():
             word = self.rng.getrandbits(32) & ~mask
             uc.mem_write(at, struct.pack('<I', word))
@@ -220,6 +221,10 @@ class PcSide:
         args = [a(m) if callable(a) else values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
                 for a in case.args]
         ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and ('f' if case.ret == 'f' else 'i'))
+        for at in case.then if ret else ():  # what the engine calls on the same object when the answer is yes
+            m.run(m.objects[case.this], (), None, at)
+        if case.after:
+            case.after(m)  # turns what it left in memory into records
         for at, mask in self.noise.items():
             now = struct.unpack('<I', uc.mem_read(at, 4))[0]
             if (now ^ before[at]) & ~mask:

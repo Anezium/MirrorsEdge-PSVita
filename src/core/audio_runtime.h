@@ -526,6 +526,10 @@ enum class SoundTie : uint8_t {
     Loose,    // nobody's: the sound goes on without the actor
 };
 
+// Who speaks for SeqAct_TdPlaySoundOnRandomAI (01259a60): the first guard that stands between the two distances of the
+// action from the player. `controllers` is WorldInfo.ControllerList: the newest first.
+Object* me_sound_speaker(World& world, Object* op, const std::vector<Object*>& controllers);
+
 class AudioRuntime {
 public:
     AudioRuntime(Linker& lk, World& world, Vm& vm);

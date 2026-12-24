@@ -238,9 +238,10 @@ PC_BENCH_EVENT Object*, const char* name, void (*)(Function*, uint8_t*, const vo
     pcbench::current->event(name);
     return true;
 }
-PC_BENCH_EVENT_PARMS Object*, const char* name, const std::function<void(Function*, uint8_t*)>&,
-    const std::function<void(Function*, const uint8_t*)>&, bool) {
+PC_BENCH_EVENT_PARMS Object* object, const char* name, const std::function<void(Function*, uint8_t*)>& write,
+    const std::function<void(Function*, const uint8_t*)>& read, bool) {
     pcbench::current->event(name);
+    if (pcbench::current->answer) pcbench::current->answer(object, name, write, read);
     return true;
 }
 

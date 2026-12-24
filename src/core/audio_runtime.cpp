@@ -3784,6 +3784,25 @@ float AudioRuntime::cue_duration(Object* cue) {
     return float(plan.duration);
 }
 
+Object* me_sound_speaker(World& w, Object* op, const std::vector<Object*>& controllers) {
+    const auto* player_class = w.linker().find_class("GameFramework.GamePlayerController");
+    const auto* guard_class = w.linker().find_class("TdGame.TdAIController");
+    const auto player = std::find_if(controllers.begin(), controllers.end(), [&](Object* c) { return c->is_a(player_class); });
+    auto* faith = player == controllers.end() ? nullptr : w.get_object(*player, "Pawn");
+    if (!faith) return nullptr;
+    const Vec3 at = w.get_vec(faith, "Location");
+    const float low = w.get_float(op, "MinDistanceToPlayer"), high = w.get_float(op, "MaxDistanceToPlayer");
+    for (auto* c : controllers) {
+        auto* pawn = c->is_a(guard_class) ? w.get_object(c, "Pawn") : nullptr;
+        if (!pawn) continue;
+        const Vec3 to = w.get_vec(pawn, "Location");
+        const double x = double(at.x) - to.x, y = double(at.y) - to.y;  // the height does not count
+        const double distance = std::sqrt(y * y + x * x);
+        if (distance > low && high > float(distance)) return pawn;
+    }
+    return nullptr;
+}
+
 void AudioRuntime::kismet_play_sound(Object* op) {
     if (!op) return;
     Object* cue = obj_object(op, "PlaySound");
@@ -3795,11 +3814,15 @@ void AudioRuntime::kismet_play_sound(Object* op) {
     float volume = obj_float(op, "VolumeMultiplier", 1.0f);
     const float pitch = obj_float(op, "PitchMultiplier", 1.0f);
     std::vector<Object*> targets = obj_objects(op, "Targets");
-    // Select a speaker on the local copy. Keep the real action as the
-    // binding so its fades and Stop apply to every selected speaker.
-    if (targets.size() > 1 && op->cls->path() == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
-        const int count = std::max(0, obj_int(op, "ActivateCount", 0) - 1);
-        if (auto* selected = targets[count % targets.size()]) targets.assign(1, selected);
+    // The linked actors only say that the sound has a place: a guard near the player speaks, or nobody.
+    if (!targets.empty() && op->cls->path() == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
+        std::vector<Object*> controllers;
+        const auto* type = lk_.find_class("Engine.Controller");
+        for (size_t i = world_.actors().size(); i-- > 0;)
+            if (auto* c = world_.actors()[i]; c && c->is_a(type) && world_.is_live(c)) controllers.push_back(c);
+        auto* speaker = me_sound_speaker(world_, op, controllers);
+        if (!speaker) return;
+        targets.assign(1, speaker);
     }
     if (options_.level_trace) {
         trace_line("level kismet op=" + object_label(op) + " cue=" + cue_label(cue) + " targets=" + std::to_string(targets.size()));

@@ -870,6 +870,7 @@ Object* Kismet::game_sequence(const Object* world_info) const {
 
 namespace {
 void object_array_add_unique(Object* owner, const char* name, Object* value);
+std::vector<Object*> object_array_values(Object* owner, const char* name);
 bool object_array_remove(Object* owner, const char* name, Object* value);
 }  // namespace
 
@@ -1644,8 +1645,15 @@ bool Kismet::activate_input(Object* op, int input_index) {
         // Without a HUD that fades, nothing calls the delegate of the node.
         if (kismet_class(op->cls).update_kind == KindTdFade && !me_fade_node_follows_hud(world_, op))
             a.delay = kfloat(op, KFadeTime);
-        if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0)
-            start_me_action_anim(world_, op, target_objs(op));
+        if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0) {
+            const auto pawns = target_objs(op);
+            // 00e129f0 and 00e0ac60: the action belongs to the controllers it finds, and is aborted without any.
+            for (auto* before : object_array_values(op, "LatentActors")) object_array_remove(op, "LatentActors", before);
+            for (auto* pawn : pawns)
+                if (auto* ai = world_.get_object(pawn, "Controller"); world_.is_live(ai)) object_array_add_unique(op, "LatentActors", ai);
+            kset_bool(op, KbAborted, object_array_values(op, "LatentActors").empty());
+            start_me_action_anim(world_, op, pawns);
+        }
         if (seq) active_list(seq).push_back(a);
     } else {
         if (!is_a(op, gfx_open_class_) && kbool(op, KbAutoActivateOutputLinks) &&
@@ -2234,6 +2242,26 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // 0125e6a0, bPhysXNotGate XOR the hardware PhysX flag (zero on Vita).
         kset_bool(op, KbAutoActivateOutputLinks, false);
         if (!input_index && world_.get_bool(op, "bPhysXNotGate")) fire_output(op, 0);
+        return;
+    }
+    if (cls == "TdGame.SeqAct_TdDisarmRopeburn") {
+        // 0125b010 stands in the place of the automatic outputs: one of the two, by the button of the player.
+        kset_bool(op, KbAutoActivateOutputLinks, false);
+        const auto pawns = linked_object_values(op, "PlayerPawn");
+        auto* pawn = pawns.empty() ? nullptr : pawns.front();
+        if (!has_class(pawn, lk_.find_class("TdGame.TdPlayerPawn"))) return;
+        auto* controller = world_.get_object(pawn, "Controller");
+        if (has_class(controller, lk_.find_class("TdGame.TdPlayerController")))
+            fire_output(op, world_.get_bool(controller, "bRopeburnDisarmSucceeded") ? 0 : 1);
+        return;
+    }
+    if (cls == "TdGame.SeqAct_TdHairPhysicsControl") {
+        // 0125aef0
+        const auto targets = linked_object_values(op, "Target");
+        auto* pawn = targets.empty() ? nullptr : targets.front();
+        if (has_class(pawn, lk_.find_class("TdGame.TdPlayerController"))) pawn = world_.get_object(pawn, "myPawn");
+        if (has_class(pawn, lk_.find_class("TdGame.TdPlayerPawn")) && input_index <= 1)
+            world_.event(pawn, input_index ? "DisableHairRagdoll" : "EnableHairRagdoll");
         return;
     }
     if (cls == "Engine.SeqCond_IncrementFloat" && lk_.profile() == GameProfile::MirrorsEdge) {
@@ -3735,15 +3763,16 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
              !world_.is_live(ctrl) || (ctrl->flags & RF_PendingKill));
         const bool aborted = lost || world_.get_bool(op, "bAborted");
         bool throwing = false;
-        if (!aborted && ctrl) {
+        if (!lost && ctrl) {
             world_.event_parms(ctrl, "IsThrowingKismetTriggeredGrenade", {},
                 [&](Function* fn, const uint8_t* p) {
                     if (auto* r = fn->return_prop) throwing = bool_get(r, p + r->offset);
                 });
         }
         if (!throwing) {
-            world_.set_bool(op, "bAborted", aborted);
-            *produced_output = fire_output(op, aborted && apt::property(op, "OutputLinks").array().num > 1 ? 1 : 0);
+            // One output for the bot that answers, then the one of the end of every lasting action (00e08420).
+            if (!lost && ctrl) *produced_output = fire_output(op, 0);
+            *produced_output |= fire_output(op, aborted && apt::property(op, "OutputLinks").array().num > 1 ? 1 : 0);
             world_.set_bool(op, "bAborted", false);
         }
         *finished = !throwing;
@@ -3759,10 +3788,15 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     case KindTdAIPlayAnimation: {
         const auto state = update_me_action_anim(world_, op, input == 1);
         if (state == MeActionAnim::Playing) break;
-        // A terminal action emits exactly one impulse, even when both
-        // outputs feed the same switch. An idle Stop is never a success.
-        *produced_output = fire_output(op, state == MeActionAnim::Finished ? 0 : 1);
         *finished = true;
+        if (state == MeActionAnim::Idle) break;  // a Stop without a Start has no output
+        for (auto* ai : object_array_values(op, "LatentActors"))
+            if (!world_.is_live(ai)) kset_bool(op, KbAborted, true);  // 00e083c0
+        // The update (012598b2) and then the end that all lasting actions share (00e08420) choose an output each. A
+        // stopped or interrupted animation gives both: only this lets a chain go on after an animation that loops.
+        *produced_output = fire_output(op, state == MeActionAnim::Finished ? 0 : 1);
+        *produced_output |= fire_output(op, kbool(op, KbAborted) ? 1 : 0);
+        kset_bool(op, KbAborted, false);
         break;
     }
     case KindOther:

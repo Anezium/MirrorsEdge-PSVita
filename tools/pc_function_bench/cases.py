@@ -345,3 +345,5 @@ import cases_anim  # noqa: E402  the nodes of the animation trees
 CASES += list(cases_anim.CASES)
 import cases_nodes  # noqa: E402  nodes, bone controls, sequence actions, sounds and HUD effects
 CASES += cases_nodes.CASES
+import cases_kismet
+CASES += cases_kismet.CASES

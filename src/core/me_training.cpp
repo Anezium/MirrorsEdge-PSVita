@@ -386,6 +386,7 @@ bool place_animation_pawn(World& w, Object* action, Object* pawn) {
         const auto rotation = w.get_rot(action, "PawnRotation");
         w.set_rot(pawn, "Rotation", rotation);
         w.set_rot(pawn, "DesiredRotation", rotation);
+        if (auto* legs = w.prop_of(pawn, "LegRotation")) std::memcpy(pawn->props + legs->offset, &rotation.yaw, sizeof rotation.yaw);  // 012595a5
     }
     return true;
 }
@@ -462,8 +463,11 @@ void bot_animation_collision(World& w, Object* pawn, bool enabled) {
 }
 
 bool in_playback(World& w, Object* ai) {
-    const auto* frame = ai ? w.vm().current_state_frame(ai) : nullptr;
-    return frame && frame->state && frame->state->name == names().make("AnimationPlayback");
+    bool playing = false;
+    w.event_parms(ai, "IsInAnimationPlaybackState", {}, [&](Function* fn, const uint8_t* p) {
+        if (auto* r = fn->return_prop) playing = bool_get(r, p + r->offset);
+    });
+    return playing;
 }
 
 bool start_patrol_animation(World& w, Object* action, Object* pawn) {
@@ -494,17 +498,17 @@ bool start_patrol_animation(World& w, Object* action, Object* pawn) {
 }  // namespace
 
 void start_me_action_anim(World& w, Object* action, const std::vector<Object*>& targets) {
-    bool found = false;
     for (auto* pawn : targets) {
         if (!w.is_live(pawn) || !apt::is_a(pawn, "TdBotPawn")) continue;
         if (apt::is_a(pawn, "TdBotPawn_Tutorial")) {
             start_me_training_anim(w, action, pawn);
             return;
         }
-        found |= start_patrol_animation(w, action, pawn);
+        start_patrol_animation(w, action, pawn);
     }
-    w.set_bool(action, "bStartedAnimation", found);
-    w.set_bool(action, "bStoppedAnimation", !found);
+    // 012596a1: started, even when no pawn could play it. The next update then finishes it.
+    w.set_bool(action, "bStartedAnimation", true);
+    w.set_bool(action, "bStoppedAnimation", false);
 }
 
 MeActionAnim update_me_action_anim(World& w, Object* action, bool stop) {
@@ -515,21 +519,16 @@ MeActionAnim update_me_action_anim(World& w, Object* action, bool stop) {
     const int count = targets.array().num;
     if (!w.get_bool(action, "bStartedAnimation")) {
         w.set_bool(action, "bStoppedAnimation", false);
-        return MeActionAnim::Aborted;
+        return MeActionAnim::Idle;
     }
-    bool interrupted = stop || !count;
+    bool interrupted = stop;
     bool active = false;
     for (int i = 0; i < count; ++i) {
         auto* pawn = targets.element(i).object();
         auto* ai = w.is_live(pawn) ? w.get_object(pawn, "myController") : nullptr;
-        if (!w.is_live(ai) || w.get_object(ai, "myPawn") != pawn) {
-            interrupted = true;
-            continue;
-        }
-        if (in_playback(w, ai)) {
-            if (stop) w.event(ai, "OnStopCustomAnimation");
-            else active = true;
-        }
+        if (!w.is_live(ai) || w.get_object(ai, "myPawn") != pawn) continue;
+        if (stop) w.event(ai, "OnStopCustomAnimation");  // 01258b80, whatever the controller does
+        else active |= in_playback(w, ai);
         interrupted |= w.get_bool(ai, "bAnimationPlaybackInterrupted");
     }
     if (active) return MeActionAnim::Playing;
