@@ -62,6 +62,10 @@ inline std::array<float,4> fades(const Light& l) {
     return {1/l.eye, 1/l.wall, l.kind == Kind::Card ? 1.f : 0.f, -near_plane/l.eye};
 }
 
+// Strength of a shaft or a card with the constants of its shape, for shaders/tex_beam_noise_v.cg. Its pixels multiply
+// by u*(1-u) either way: right for a card, and a shaft goes through u = 1/2, so 4 takes the quarter out again.
+inline float shaft_gain(const Light& l) { return l.strength*5*(l.kind == Kind::Card ? 3 : 4); }
+
 // Offsets of the two noise layers. Whole turns are dropped while the time still has all its digits.
 inline std::array<float,4> scroll(double seconds) {
     auto turn = [&](double speed) { const double t = seconds*speed; return float(t-std::floor(t)); };

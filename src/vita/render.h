@@ -598,7 +598,7 @@ private:
     bool create_haze_shader(LogFn log);
     // Additive light, added to the decoded frame: beams (core/me_beam.h) and baked surfaces.
     struct LightShaders {
-        enum Constant { kMatrix, kCamera, kLight, kFade, kScroll, kConstants };
+        enum Constant { kMatrix, kCamera, kLight, kFade, kScroll, kGain, kConstants };
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
         SceGxmFragmentProgram* fs = nullptr;

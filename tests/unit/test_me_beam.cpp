@@ -1,4 +1,5 @@
 #include "test.h"
+#include "../../tools/me_beam_half.h"
 #include "../../tools/me_beam_material.h"
 #include "vita/beam_sides.h"
 
@@ -248,6 +249,42 @@ TEST(me_beam_of_a_scene_shows_one_side_only_when_every_level_is_dark_behind) {
     draws[0].material_index = 0;
     draws[0].vertex_count = uint32_t(good.vertices.size());
     CHECK_EQ(BeamSides(draws,materials,good.vertices.data()).mark(draws),0u);
+}
+
+// The programs of shafts and cards keep most of their values in 16 bits (tools/me_beam_half.h).
+TEST(me_beam_in_16_bits_stays_within_a_step_of_the_frame) {
+    beam::Dice dice;
+    for (const bool cut : {false,true}) {
+        const beam::Half h{cut};
+        // No light, no change: the frame of a pixel that a beam only touches keeps every code.
+        for (int code=0;code<256;++code) CHECK_EQ(beam::add_half(code,.7f,0,h),code);
+        size_t over = 0, lit = 0;
+        double sum = 0;
+        constexpr int tries = 200000;
+        for (int n=0;n<tries;++n) {
+            const beam::Light l{n & 1 ? beam::Kind::Shaft : beam::Kind::Card,200,2000,1+std::floor(10*dice())};
+            beam::Pixel p;
+            p.view = {2*dice()-1,2*dice()-1,2*dice()-.7f};
+            p.u = dice(); p.v = dice();
+            p.depth = beam::near_plane+3000*dice()*dice();
+            const beam::V3 ray{6000*dice()-3000,6000*dice()-3000,1000*dice()-500}, room{900*dice()-50,900*dice(),700*dice()};
+            p.gap = beam::gap(room,ray,p.depth);
+            const float noise[2] = {dice(),dice()};
+            const float full = std::max(beam::shade(l,p,[&](int k, float, float) { return noise[k]; }),0.f);
+            const float half = beam::shade_half(l,p,ray,room,noise[0],noise[1],h);
+            const float colour = 1.5f*dice();
+            const int code = int(256*dice()), before = beam::add_full(code,colour,full), now = beam::add_half(code,colour,half,h);
+            const int d = std::abs(now-before);
+            lit += before > code;
+            over += d > 1;
+            sum += d;
+            if (before < 64) CHECK(d <= 1);
+            CHECK(d <= 2);
+        }
+        CHECK(lit > tries/10);
+        CHECK(over <= (cut ? 5u : 0u));
+        CHECK(sum/tries < .05);
+    }
 }
 
 TEST(me_beam_numbers_survive_the_scene_file) {

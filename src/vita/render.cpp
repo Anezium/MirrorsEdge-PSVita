@@ -2340,10 +2340,11 @@ bool Renderer::create_haze_shader(LogFn log) {
 }
 
 bool Renderer::create_light_shaders(LogFn log) {
-    static const char* const constants[] = {"wvp", "uCamera", "uLight", "uFade", "uScroll"};
+    static const char* const constants[] = {"wvp", "uCamera", "uLight", "uFade", "uScroll", "uGain"};
     const struct { const char *vertex, *fragment; unsigned needs; } programs[] = {
         {"tex_beam_v", "tex_beam_f", 0xf},
-        {"tex_beam_v", beam_slow ? "tex_beam_noise_slow_f" : "tex_beam_noise_f", 0x1f},
+        {beam_slow ? "tex_beam_v" : "tex_beam_noise_v", beam_slow ? "tex_beam_noise_slow_f" : "tex_beam_noise_f",
+         beam_slow ? 0x1fu : 0x3fu},
         {nullptr, "tex_add_f", 0x4}};
     const struct { const char* name; unsigned offset; SceGxmAttributeFormat format; uint8_t count; } inputs[] = {
         {"aPosition", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aRoom", 12, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
@@ -2421,9 +2422,11 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
         me::beam::V3 eye{camera.x, camera.y, camera.z};
         if (delta) eye = me::beam::eye_before(delta, eye);
         const float place[4] = {eye[0], eye[1], eye[2], me::beam::room_span};
+        const float gain = me::beam::shaft_gain(light);
         set(LightShaders::kCamera, 4, place);
         set(LightShaders::kFade, 4, me::beam::fades(light).data());
         set(LightShaders::kScroll, 4, me::beam::scroll(seconds).data());
+        set(LightShaders::kGain, 1, &gain);
     }
     sceGxmSetFragmentTexture(context_, kind.sampler, slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_);
     return true;
