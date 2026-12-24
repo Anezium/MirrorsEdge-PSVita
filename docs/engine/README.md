@@ -161,7 +161,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 104)
+## Behaviour of the original engine (`rule`, 110)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -175,6 +175,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A ray that starts inside a volume or in solid BSP touches it at once](rule-ray-starts-in-solid.md) | engine | host-proven | In the vent of Flight, a jump at two walls left Faith hanging in the middle of the wall: z 12980.2 at x 3505.8 and 12995.7 at x 4097.3. |
 | [A running MoveToward answers to its number](rule-latent-action-numbers.md) | engine | host-proven | `Controller.InLatentExecution(503)` said false while the generic `MoveToward` moved the pawn, and `InLatentExecution(0)` said true, as if nothing ran. |
 | [A spawned actor belongs to the level of its owner and leaves without a script call](rule-spawn-in-level-of-owner.md) | engine | host-proven | Memory grew with each death and each Continue, until the console refused an allocation in normal play. |
+| [A state goes on after the call that pushed another state](rule-state-return-after-push.md) | engine | host-proven | In the Office a policeman ran to his place, fired one round and turned his back. |
 | [A trace that stands for a move skips the inner side of a hull](rule-blocking-trace-skips-back-faces.md) | engine | host-proven | Leaning on a parapet at 60 Hz, the player was thrown 17 units off it now and then. |
 | [A two-sided box trace crosses the hull edges with the box axes](rule-two-sided-box-trace-axes.md) | engine | host-proven | In the silo of Jacknife the player jumps at a hanging container and never catches its edge. |
 | [A virtual call through a missing PC receiver still has a return type](rule-pc-none-virtual.md) | engine | host-proven | With the street officer and crowd actions enabled, a full Flight run failed on frame 14758 in TdAimBot.GetTargetViewpointLocation at bytecode offset 102. |
@@ -204,17 +205,20 @@ Inside a kind, what any UE3 game can use comes first.
 | [The chest keeps its own direction when the legs play another clip](rule-chest-in-body-space.md) | engine | host-proven | A body that walks or turns with one clip and holds a gun with another one had its chest, arms and gun turned by its hips. |
 | [The graph of a prefab is a template, only the graph of a level runs](rule-prefab-graph-is-a-template.md) | engine | host-proven | A level package also holds the prefabs it places, each with its own Kismet graph. |
 | [The nearly flat top of a hull does not answer for its side](rule-hull-top-is-not-its-side.md) | engine | host-proven | A wall run stopped by itself after a third of a second, at the height where the player should have run on. |
+| [The sine table of rotations is the one of the PC](rule-sine-table.md) | engine | host-proven | Every rotation reads a table of 16,384 sines. |
 | [The turn of a clip turns the policeman who plays it](rule-clip-turns-policeman.md) | engine | host-proven | Two of the three guards who come out of the lift of the Office kept the heading of the lift. |
 | [Two upright cylinders touch as circles, in the order of the move](rule-round-touch.md) | engine | host-proven | In the Office fight Faith died about half a second later than on the PC. |
 | [What plays in a level never keeps another level loaded](rule-detach-live-instances.md) | engine | host-proven | Stormdrain, after the sluice valve: `Stormdrain_All_SPT` refused to leave on every tick, 184 times, and the next levels waited behind it. |
 | [Which actors tick, and in which order one actor does its work](rule-actor-tick-filters-and-order.md) | engine | host-proven | Input arrived one frame late, and disabled actors kept running their timers, because the steps of a tick were in the wrong order. |
 | [Which levels are loaded at the start and how volumes select them](rule-streaming-start-set.md) | engine | host-proven | Starting at the map's `PlayerStart` loads the wrong rooms, and some levels never load. |
+| [A checkpoint that is resumed starts the clock of the world at zero](rule-resumed-checkpoint-starts-the-clock.md) | engine-in-game-file | host-proven | Prologue, checkpoint "Cops": she falls 7.8 m. |
 | [A clip starts again when its node becomes relevant](rule-clip-restart-on-relevance.md) | engine-in-game-file | host-proven | A clip that came back into the tree went on from where it had been left. |
 | [A factory of policemen stays active until its men have died](rule-factory-active-until-its-men-die.md) | engine-in-game-file | host-proven | In After_Office both squads came twice at the same places: 14 policemen, 7 on the PC. |
 | [A jump between ledges searches with both hands, from a ledge as from a ladder](rule-ledge-transfer-search.md) | engine-in-game-file | host-proven | In the vent of Flight, a jump to the left from one ledge to the next (3505.8, 2065.3, 13091.7) brought Faith 46.7 units too low: z 12997.0, 13043.7 on the PC. |
 | [A prop held by the player uses the rotation rule of a child bone](rule-prop-child-bone-convention.md) | engine-in-game-file | host-proven | In a cinematic, the sheet of paper that the player takes was turned the wrong way in the hand. |
 | [A respawn loads the script levels again](rule-script-level-reload.md) | engine-in-game-file | host-proven | Flight, the lift after the rooftops. |
 | [A respawn releases the keys that the player holds](rule-reset-releases-keys.md) | engine-in-game-file | host-proven | The player slides or crouches with R, opens the pause menu, lets R go and restarts from the last checkpoint. |
+| [A roll steps through her walk, and she keeps its speed when it ends](rule-roll-keeps-its-speed.md) | engine-in-game-file | host-proven | At the checkpoint "Cops" of the prologue, a player who does nothing dies 3.4 s after the start on the PC. |
 | [A trace without the Pawns flag does not see pawns](rule-trace-pawns-flag.md) | engine-in-game-file | host-proven | Flight, the lift button. |
 | [Bake a material graph over the period of its slowest layer](rule-bake-material-graph.md) | engine-in-game-file | host-proven | Walls lost their paint, floors showed stretched blocks, black pipes were white and blue statues were grey. |
 | [Bake each look that a material can take in the game](rule-material-looks.md) | engine-in-game-file | host-proven | Flight, the first lift. |
@@ -242,11 +246,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [Which cooked scene to draw when levels stay in memory](rule-zone-to-draw.md) | engine-in-game-file | host-proven | Each zone of a chapter has its own cooked scene. |
 | [WorldInfo.SavedDeltaSeconds is the frame before the time dilation](rule-saved-delta-seconds.md) | engine-in-game-file | host-proven | Looking straight down, the player saw the inside of Faith's body. |
 | [A blow throws the player](rule-player-stumble.md) | game | host-proven | A policeman's blow took 25 points and left the player where they stood, held in the stumble for a second. |
+| [A chain of script actions runs to its end in the tick it starts](rule-script-chains.md) | game | host-proven | Doors, lifts, films and arrivals started one to three ticks later than on the PC, one tick for each link of the script. |
 | [A factory sets its policeman up over eleven hidden ticks](rule-factory-bot-setup.md) | game | host-proven | Plaza, end of chapter 1. |
 | [A fresh TdActorFactoryAI spawn resolves the default template to Assault](rule-default-assault.md) | game | host-proven | At 01bPlaza_Tunnels six officers spawned without weapons. |
 | [A policeman is carried by a clip when he starts and stops, and turns before his node](rule-bot-start-stop.md) | game | host-proven | Policemen went round in circles, or turned on the spot, before the lift `Elev_R1-St1` (end of E6) and in the Plaza. |
 | [A policeman keeps the distance of his weapon, updated every tick](rule-combat-distances.md) | game | host-proven | Every policeman wanted to come closer, whatever his weapon and his distance. |
 | [A policeman looks at what he follows, and he blinks](rule-policeman-look.md) | game | host-proven | The policemen kept the head and the eyes of their clip. |
+| [A policeman walks or runs by his own rule, not by the speeds of the player](rule-policeman-walks-or-runs.md) | game | host-proven | At the first lift the policeman in front fired a second burst 50 ticks after the first, in 7 games of 10. |
 | [A policeman's route starts where he stands](rule-policeman-route-start.md) | game | host-proven | Policemen went back to a node behind them before they left, and took other nodes than on the PC. |
 | [A pursuit helicopter can change its target between air nodes](rule-pursuit-helicopter.md) | game | host-proven | The pursuit helicopter could stay between the roofs for the rest of the chase after the pilot changed targets. |
 | [A running policeman passes beside another one](rule-policeman-sidestep.md) | game | host-proven | A policeman who touched a colleague stopped against him, then started again. |
