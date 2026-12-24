@@ -25,6 +25,7 @@ __nativecolor __regformat unsigned char4 main(
     float3 V = normalize(vView.xyz);
     float2 spot = 0.5f - V.xy * rsqrt(0.85f * (V.z + 8.0f));
     float light = tex2D(tex, float2(spot.x, vView.w)).g * tex2D(tex, spot).a;
+    if (light <= 0.0f) return frame;  // outside of the spot: half of the pixels of a cone
     float3 t = vRoom.xyz / max(abs(vRay.xyz), 0.001f);
     float room = min(t.x, min(t.y, t.z)) * vRoom.w;
     light *= saturate(uFade.x * vRoom.w + uFade.w) * saturate(uFade.y * room);

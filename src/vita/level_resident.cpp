@@ -1,5 +1,6 @@
 #include "vita/level_resident.h"
 #include "vita/me_scene_material.h"
+#include "vita/beam_sides.h"
 #include "core/cache_hash.h"
 #include "core/engine_clock.h"
 
@@ -51,7 +52,7 @@ struct Reader {
 };
 
 bool decode(char version, const Level& l, const std::vector<uint8_t>& meta, const uint8_t* payload,
-            void* index, const SceneLodOptions& options, Chunk& chunk) {
+            const uint8_t* vertices, void* index, const SceneLodOptions& options, Chunk& chunk) {
     static_assert(sizeof(SceneLodCluster) == 72 && sizeof(SceneDraw) == 32, "VLP1 records");
     const bool relative = version != '1';
     Reader r{meta.data(), meta.size()};
@@ -117,6 +118,17 @@ bool decode(char version, const Level& l, const std::vector<uint8_t>& meta, cons
                 if ((relative ? local[c.first[k]+p] : words[c.first[k]+p] - d.first_vertex) >= d.vertex_count) return false;
         }
     }
+    const auto start = std::chrono::steady_clock::now();
+    BeamSides sides(scene.draws, scene.materials, reinterpret_cast<const SceneVertex*>(vertices));
+    for (unsigned j = 0; sides.beams() && j < l.clusters; ++j) {
+        const auto& c = clusters[j];
+        for (int k = 0; k < 3; ++k) sides.add(c.draw, c.count[k], [&](unsigned p) -> uint32_t {
+            return relative ? local[c.first[k]+p] : words[c.first[k]+p] - scene.draws[c.draw].first_vertex;
+        });
+    }
+    chunk.beams = unsigned(sides.beams());
+    chunk.dark_behind = sides.mark(scene.draws);
+    chunk.sides_us = unsigned(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count());
     return chunk.stream.reset_view({{groups,l.groups}, {clusters,l.clusters}, {words,relative ? 0u : l.words},
                                     {exact,l.groups}, {local,relative ? l.words : 0u}},
                                    scene.draws, &centers, options, index, l.indices.bytes, std::move(logical));
@@ -289,7 +301,8 @@ bool Resident::load(Chunk& chunk) {
     CacheHash hash;
     hash.update(meta.data(), meta.size());
     hash.update(lod, l.lod.bytes);
-    if (hash.digest() != l.checksum || !decode(dir_.header.version, l, meta, lod, pools_.address(Index, chunk.indices), options_, chunk))
+    if (hash.digest() != l.checksum || !decode(dir_.header.version, l, meta, lod, pools_.address(Vertex, chunk.vertices),
+                                             pools_.address(Index, chunk.indices), options_, chunk))
         return false;
     mark_.decoded = engine_clock_us();
     for (auto i : fresh_)
@@ -422,8 +435,9 @@ bool Resident::join(bool cancel, std::string& why) {
         }
         char line[256];
         std::snprintf(line, sizeof line, "stream_chunk level=%s lod=%u bank=%s light_cdram=%u "
-                      "light_phycont=%u light_user=%u new_textures=%u", l.name, l.lod.bytes,
-                      bank(pools_.placement(Lod, chunk->lod)), light[0], light[1], light[2], unsigned(fresh_.size()));
+                      "light_phycont=%u light_user=%u new_textures=%u beams=%u dark_behind=%u sides_us=%u", l.name, l.lod.bytes,
+                      bank(pools_.placement(Lod, chunk->lod)), light[0], light[1], light[2], unsigned(fresh_.size()),
+                      chunk->beams, chunk->dark_behind, chunk->sides_us);
         log_(line);
     }
     return true;

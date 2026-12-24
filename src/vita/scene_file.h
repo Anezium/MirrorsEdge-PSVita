@@ -40,6 +40,8 @@ struct SceneDraw {
 
 // Hidden InterpActors still need their baked pose when gameplay unhides them.
 constexpr uint32_t kSceneInitiallyHidden = 1u << 1;
+// Set when a level is read, never in a file: a beam of light that gives no light from behind (vita/beam_sides.h).
+constexpr uint32_t kSceneDarkBehind = 1u << 2;
 
 // Material flags in the scene file.
 enum : uint32_t {

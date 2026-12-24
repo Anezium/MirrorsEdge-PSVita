@@ -263,10 +263,12 @@ static void trace_hit(const route::Report& r, Sp01VitaSession& game, int& health
 // ME_ROUTE_TICKS=1 writes one row per tick beside the table. The names shared
 // with the PC recorder let tools/pc_oracle/diff.py compare the two.
 class RouteTicks {
-    std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose};
+    std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose}, cameras{nullptr,std::fclose};
 public:
     explicit RouteTicks(const std::string& table) {
         if (!std::getenv("ME_ROUTE_TICKS")) return;
+        cameras.reset(std::fopen((table+".cameras.tsv").c_str(),"w"));
+        if (cameras) std::fputs("# zone\tcamera\tx\ty\tz\tyaw\tpitch\tfov\texposure\tgamma\n",cameras.get());
         out.reset(std::fopen((table+".ticks.csv").c_str(),"w"));
         if (!out) throw std::runtime_error("cannot open tick trace");
         std::fputs("label,tick,frame,zone,loc_x,loc_y,loc_z,vel_x,vel_y,vel_z,acc_x,acc_y,acc_z,rot_yaw,input_forward,input_strafe,view_pitch,view_yaw,physics,"
@@ -285,6 +287,9 @@ public:
         PlayerCameraPOV pov;
         std::string why;
         if (!game.player_view(pov,why)) pov.fov = -1;
+        else if (cameras) std::fprintf(cameras.get(),"E%d\tt%d\t%.2f\t%.2f\t%.2f\t%.5f\t%.5f\t%.3f\t1\t2\n",game.active_zone_index(),frame,
+            double(pov.location.x),double(pov.location.y),double(pov.location.z),pov.rotation.yaw*3.14159265358979/32768,
+            pov.rotation.pitch*3.14159265358979/32768,double(pov.fov));
         auto* camera = w.get_object(pc,"PlayerCamera");
         std::fprintf(out.get(),"route,%d,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%.9g,%.9g,%d,%d,%d,%d,%d,%d,%d,%d,%u,%.9g,%.9g\n",
             line,frame,game.active_zone_index(),double(p.x),double(p.y),double(p.z),double(v.x),double(v.y),double(v.z),

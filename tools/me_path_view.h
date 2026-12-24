@@ -16,6 +16,7 @@
 #include "core/me_beam.h"
 #include "core/mesh.h"
 #include "core/texture.h"
+#include "vita/beam_sides.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_file.h"
 #include "vita/scene_lod_stream.h"
@@ -28,7 +29,22 @@ struct View {
     float fov = 85.424f;                 // horizontal, degrees
     float exposure = 1, gamma = 2;
     bool true_depth = false;  // beams of light fade before the surface behind them, not before the measured room
+    double seconds = 0;       // place of the moving noise in shafts of light
+    bool beam_backs = false;  // draws beams from behind too where they are dark, as beam_backs.flag does
 };
+
+// One pixel of one triangle of a beam (core/me_beam.h) that no opaque surface hides: what the fragment program runs for.
+struct BeamFragment {
+    size_t pixel;
+    const vita::SceneDraw& draw;
+    const vita::SceneMaterial& material;
+    const uint32_t* corner;
+    const float* weight;
+    float depth, light;  // light before colour and exposure
+    bool back;           // the triangle turns its other side to the eye
+    const float* sample; // the two texels that it read
+};
+using BeamSeen = std::function<void(const BeamFragment&)>;
 
 // All levels, as stored: the console filters the stored values and decodes sRGB after it.
 struct Chain {
@@ -120,7 +136,7 @@ using Textures = std::function<const Chain&(int)>;
 
 // One thread. `scene` has passed through batch_irradiance_scene.
 inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, const Textures& texture,
-                    const View& view, int width, int height, float console_width = 960) {
+                    const View& view, int width, int height, float console_width = 960, const BeamSeen& beam_seen = {}) {
     using namespace vita;
     Picture out;
     out.w = width;
@@ -179,7 +195,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
 
     // Colour, light and alpha of a surface at a pixel.
     const auto shade = [&](const SceneDraw& d, const SceneMaterial& m, const uint32_t v[3], const Plane& p, int x, int y,
-                           const float w[3], float depth, float rgb[3], float light[3], float* alpha, char* blend) {
+                           const float w[3], float depth, float rgb[3], float light[3], float* alpha, char* blend, bool back = false) {
         *alpha = 1;
         *blend = 'o';
         std::fill_n(light, 3, 1.f);
@@ -193,15 +209,17 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             const auto& chain = texture(m.texture_index);
             const auto kind = me::beam::unpack(m.flags);
             const float* behind = view.true_depth ? &out.depth[size_t(y) * width + x] : nullptr;
+            float read[2]{};
             const float x_ = me::beam::at_pixel(kind,
                 [&](int j, int k) { const auto& q = scene.vertices[v[j]]; return k == 0 ? q.x : k == 1 ? q.y : q.z; },
                 [&](int j) { return reinterpret_cast<const uint8_t*>(&scene.vertices[v[j]]) + 12; }, w, view.eye, depth,
                 [&](int layer, float s, float t) {
                     float texel[4];
                     chain.bilinear(chain.levels.front(), s, t, texel);
-                    return texel[kind.kind == me::beam::Kind::Cone && layer ? 3 : 1];
-                }, {}, behind);
+                    return read[layer] = texel[kind.kind == me::beam::Kind::Cone && layer ? 3 : 1];
+                }, me::beam::scroll(view.seconds), behind);
             for (int k = 0; k < 3; ++k) rgb[k] = m.loi_color[k] * x_;
+            if (beam_seen) beam_seen({size_t(y) * width + x, d, m, v, w, depth, x_, back, read});
             return true;
         }
         float near_[2][3];  // weights one console pixel to the right and below
@@ -302,14 +320,14 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 ray(x + .5f, y + .5f, r);
                 if (!p.at(r[0], r[1], w, &depth, &facing)) continue;
                 // The converter normalises winding: a front face is negative.
-                if (!(m.flags & kMaterialTwoSided) && facing > 0) continue;
+                if (facing > 0 && (!(m.flags & kMaterialTwoSided) || ((d.flags & kSceneDarkBehind) && !view.beam_backs))) continue;
                 if (w[0] < 0 || w[1] < 0 || w[2] < 0 || depth < 10) continue;
                 const size_t i = size_t(y) * width + x;
                 if (depth > out.depth[i]) continue;
                 float rgb[3], light[3], alpha;
                 char blend;
                 if (blended) {
-                    if (!shade(d, m, v, p, x, y, w, depth, rgb, light, &alpha, &blend)) continue;
+                    if (!shade(d, m, v, p, x, y, w, depth, rgb, light, &alpha, &blend, facing > 0)) continue;
                     layers[i].push_back({depth, {rgb[0], rgb[1], rgb[2]}, alpha, blend});
                 } else {
                     if ((m.flags & kMaterialMasked) && !shade(d, m, v, p, x, y, w, depth, rgb, light, &alpha, &blend)) continue;
@@ -374,6 +392,11 @@ public:
     bool open(vita::SceneData input, vita::SceneLods sidecar, std::string* why) {
         if (!vita::batch_irradiance_scene(std::move(input), &scene, why, true)) return false;
         lods = std::move(sidecar);
+        vita::BeamSides sides(scene.draws, scene.materials, scene.vertices.data());
+        for (const auto& c : lods.clusters) for (int k = 0; k < 3; ++k) sides.add(c.draw, c.count[k], [&](uint32_t p) {
+            return lods.relative.empty() ? lods.indices[c.first[k] + p] - scene.draws[c.draw].first_vertex : lods.relative[c.first[k] + p];
+        });
+        sides.mark(scene.draws);
         full.draws = scene.draws;
         full.indices.assign(scene.indices.begin(), scene.indices.end());
         owner.assign(scene.vertices.size(), -1);

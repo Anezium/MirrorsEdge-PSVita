@@ -176,7 +176,8 @@ checks both, then compares the hits of the policemen.
 
 Set `ME_ROUTE_TICKS=1` to write `TABLE.ticks.csv` beside the run table: place, velocity, view, field of view,
 movement state and pad of every tick. The columns shared with the PC recorder have its names, so
-`tools/pc_oracle/diff.py` compares the two.
+`tools/pc_oracle/diff.py` compares the two. The run also writes `TABLE.cameras.tsv`, a path for `me_beam_cost`
+(see [the image checks](../tools/image_check/README.md)).
 
 ## Host memory snapshots
 

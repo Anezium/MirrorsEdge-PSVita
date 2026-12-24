@@ -105,6 +105,7 @@ struct Chunk : LevelTables {
     LevelStreamGate::Ticket ticket = 0;
     bool complete = false, published = false, visible = false;
     bool game_owned = false;
+    unsigned beams = 0, dark_behind = 0, sides_us = 0;  // beams of light with two sides, those that need one, time to know it
 };
 
 // Only the game owner edits the directory, residency and publication state.

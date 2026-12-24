@@ -1,5 +1,7 @@
 #include "test.h"
+#include "../../tools/me_beam_half.h"
 #include "../../tools/me_beam_material.h"
+#include "vita/beam_sides.h"
 
 namespace {
 using namespace amr;
@@ -109,6 +111,180 @@ TEST(me_beam_graph_is_recognised_by_its_numbers) {
     auto tinted = cone(.3f,500);
     tinted.emission = tinted.emit({Op::Coord,0,0,0,{1,1}});
     CHECK(!beam::match(tinted));
+}
+
+namespace {
+// Most light that a triangle gives to eyes behind it, close and far, over random pixels.
+float light_from_behind(const beam::V3 (&at)[3], const beam::Corner (&c)[3], beam::Dice& dice, int tries) {
+    const beam::Light l{beam::Kind::Shaft,50,200,15};
+    const beam::V3 e{at[1][0]-at[0][0],at[1][1]-at[0][1],at[1][2]-at[0][2]}, f{at[2][0]-at[0][0],at[2][1]-at[0][1],at[2][2]-at[0][2]};
+    beam::V3 side{e[2]*f[1]-e[1]*f[2],e[0]*f[2]-e[2]*f[0],e[1]*f[0]-e[0]*f[1]};
+    const float size = std::sqrt(beam::dot(side,side));
+    std::array<uint8_t,12> bytes[3];
+    for (int j=0;j<3;++j) {
+        auto open = c[j];
+        open.u = open.v = .3f;
+        open.room.fill(800);
+        bytes[j] = beam::pack(open);
+    }
+    float most = 0;
+    for (int n=0;n<tries;++n) {
+        float w[3] = {dice(),dice(),dice()};
+        const float sum = w[0]+w[1]+w[2];
+        for (auto& x : w) x /= sum;
+        // From the near plane on, most of them close and at a flat angle.
+        const float away = beam::near_plane*std::pow(100.f,dice()*dice()), turn = 6.2831853f*dice(), rise = dice()*dice();
+        beam::V3 eye{};
+        const float el = std::sqrt(beam::dot(e,e));
+        const beam::V3 s{side[0]/size,side[1]/size,side[2]/size}, x{e[0]/el,e[1]/el,e[2]/el};
+        const beam::V3 y{s[1]*x[2]-s[2]*x[1],s[2]*x[0]-s[0]*x[2],s[0]*x[1]-s[1]*x[0]};
+        const float flat = std::sqrt(1-rise*rise);
+        for (int k=0;k<3;++k) {
+            const float pixel = w[0]*at[0][k]+w[1]*at[1][k]+w[2]*at[2][k];
+            eye[k] = pixel+away*(flat*(std::cos(turn)*x[k]+std::sin(turn)*y[k])-rise*s[k]);
+        }
+        most = std::max(most,beam::at_pixel(l,[&](int j, int k) { return at[j][k]; },[&](int j) { return bytes[j].data(); },
+                                            w,eye.data(),away+.01f,[](int, float, float) { return 1.f; }));
+    }
+    return most;
+}
+
+// A tube along z around the origin, packed as the cook does, with its outside shown and two triangles per side.
+struct Tube { std::vector<vita::SceneVertex> vertices; std::vector<uint16_t> indices; };
+Tube tube(float radius, float length, float lean = 0, int sides = 16) {
+    Tube t;
+    for (int i=0;i<=sides;++i) for (int end=0;end<2;++end) {
+        const float a = 6.2831853f*i/sides;
+        beam::Corner c;
+        c.normal = {std::cos(a+lean),std::sin(a+lean),0};
+        c.tangent = {-std::sin(a+lean),std::cos(a+lean),0};
+        vita::SceneVertex v;
+        v.x = radius*std::cos(a); v.y = radius*std::sin(a); v.z = end ? length : 0;
+        const auto b = beam::pack(c);
+        std::memcpy(reinterpret_cast<uint8_t*>(&v)+12,b.data(),12);
+        t.vertices.push_back(v);
+        if (i < sides) for (int k : end ? std::initializer_list<int>{1,3,2} : std::initializer_list<int>{0,1,2})
+            t.indices.push_back(uint16_t(2*i+k));
+    }
+    return t;
+}
+}  // namespace
+
+TEST(me_beam_is_called_dark_behind_only_when_no_eye_there_sees_light) {
+    beam::Dice dice;
+    int dark = 0, refused = 0, right_to_refuse = 0;
+    for (int n=0;n<3000;++n) {
+        beam::V3 at[3]{};
+        beam::Corner c[3];
+        const float width = 20*std::pow(20.f,dice()), length = width*std::pow(20.f,dice()), lean = .7f*dice()*dice();
+        at[1] = {length*(dice()-.5f),width,0};
+        at[2] = {length,width*dice(),0};
+        const float round = dice() < .5f ? 0 : .6f*dice()*(dice() < .7f ? 1 : -1), spin = .3f*dice()*dice();
+        for (int j=0;j<3;++j) {
+            // The triangle shows its +z side. Normals that open like a tube, or close, with some noise.
+            beam::V3 v{lean*(2*dice()-1),lean*(2*dice()-1)+round*(at[j][1]/width-.5f),1}, t{1,spin*(2*dice()-1),0};
+            for (auto* a : {&v,&t}) {
+                const float s = std::sqrt(beam::dot(*a,*a));
+                for (auto& x : *a) x /= s;
+                if (a == &v) { const float up = beam::dot(v,t); for (int k=0;k<3;++k) t[k] -= up*v[k]; }
+            }
+            c[j].normal = v; c[j].tangent = t;
+            c[j] = beam::unpack(beam::pack(c[j]).data());
+        }
+        const bool said = beam::dark_behind(at,c);
+        const float light = light_from_behind(at,c,dice,said ? 1500 : 300);
+        if (said) { ++dark; CHECK_NEAR(light,0,1e-6f); }
+        else { ++refused; right_to_refuse += light > 1e-4f; }
+    }
+    // The case says something only if both answers come up, and if a careless yes would lose light.
+    CHECK(dark > 300);
+    CHECK(refused > 300);
+    CHECK(right_to_refuse > 300);
+
+    // From the other side the same triangle does shine: the rule knows its sides.
+    const beam::V3 at[3] = {{0,0,0},{0,100,0},{100,0,0}}, mirrored[3] = {at[0],at[2],at[1]};
+    beam::Corner flat[3];
+    for (auto& x : flat) x.normal = {0,0,-1};
+    CHECK(beam::dark_behind(at,flat) != beam::dark_behind(mirrored,flat));
+    // No area: nothing is drawn. Almost none: its side is not known.
+    CHECK(beam::dark_behind({at[0],at[0],at[1]},flat));
+    CHECK(!beam::dark_behind({at[0],{100,.01f,0},{200,0,0}},flat));
+}
+
+TEST(me_beam_of_a_scene_shows_one_side_only_when_every_level_is_dark_behind) {
+    using namespace vita;
+    std::vector<SceneMaterial> materials(3);
+    const auto material = [](beam::Kind kind) {
+        return kMaterialAdditive | kMaterialVertexLight | SceneMaterial::kBaseTint | *beam::pack({kind,200,2000,5});
+    };
+    materials[0].flags = material(beam::Kind::Shaft) | kMaterialTwoSided;
+    materials[1].flags = material(beam::Kind::Cone) | kMaterialTwoSided;
+    materials[2].flags = material(beam::Kind::Shaft);
+    const auto good = tube(200,800), leaning = tube(200,800,.7f);
+    const auto marked = [&](const Tube& near_, const Tube& far_, int material, int actor = -1) {
+        std::vector<SceneDraw> draws(1);
+        draws[0].vertex_count = uint32_t(near_.vertices.size()+far_.vertices.size());
+        draws[0].material_index = material;
+        draws[0].binding_index = actor;
+        auto vertices = near_.vertices;
+        vertices.insert(vertices.end(),far_.vertices.begin(),far_.vertices.end());
+        BeamSides sides(draws,materials,vertices.data());
+        sides.add(0,uint32_t(near_.indices.size()),[&](uint32_t k) { return near_.indices[k]; });
+        sides.add(0,uint32_t(far_.indices.size()),[&](uint32_t k) { return uint32_t(near_.vertices.size())+far_.indices[k]; });
+        const unsigned n = sides.mark(draws);
+        CHECK_EQ(n,(draws[0].flags & kSceneDarkBehind) ? 1u : 0u);
+        return n == 1;
+    };
+    CHECK(marked(good,good,0));
+    CHECK(!marked(good,leaning,0));   // one level of detail is enough
+    CHECK(!marked(leaning,good,0));
+    CHECK(!marked(good,good,1));      // a cone shines on both sides
+    CHECK(!marked(good,good,2));      // shows one side already
+    CHECK(!marked(good,good,0,0));    // an actor can stretch or mirror it
+    auto inside_out = good;
+    for (size_t k=0;k<inside_out.indices.size();k+=3) std::swap(inside_out.indices[k],inside_out.indices[k+1]);
+    CHECK(!marked(inside_out,inside_out,0));
+    // A draw whose triangles nobody showed to the rule stays as it is.
+    std::vector<SceneDraw> draws(1);
+    draws[0].material_index = 0;
+    draws[0].vertex_count = uint32_t(good.vertices.size());
+    CHECK_EQ(BeamSides(draws,materials,good.vertices.data()).mark(draws),0u);
+}
+
+// The programs of shafts and cards keep most of their values in 16 bits (tools/me_beam_half.h).
+TEST(me_beam_in_16_bits_stays_within_a_step_of_the_frame) {
+    beam::Dice dice;
+    for (const bool cut : {false,true}) {
+        const beam::Half h{cut};
+        // No light, no change: the frame of a pixel that a beam only touches keeps every code.
+        for (int code=0;code<256;++code) CHECK_EQ(beam::add_half(code,.7f,0,h),code);
+        size_t over = 0, lit = 0;
+        double sum = 0;
+        constexpr int tries = 200000;
+        for (int n=0;n<tries;++n) {
+            const beam::Light l{n & 1 ? beam::Kind::Shaft : beam::Kind::Card,200,2000,1+std::floor(10*dice())};
+            beam::Pixel p;
+            p.view = {2*dice()-1,2*dice()-1,2*dice()-.7f};
+            p.u = dice(); p.v = dice();
+            p.depth = beam::near_plane+3000*dice()*dice();
+            const beam::V3 ray{6000*dice()-3000,6000*dice()-3000,1000*dice()-500}, room{900*dice()-50,900*dice(),700*dice()};
+            p.gap = beam::gap(room,ray,p.depth);
+            const float noise[2] = {dice(),dice()};
+            const float full = std::max(beam::shade(l,p,[&](int k, float, float) { return noise[k]; }),0.f);
+            const float half = beam::shade_half(l,p,ray,room,noise[0],noise[1],h);
+            const float colour = 1.5f*dice();
+            const int code = int(256*dice()), before = beam::add_full(code,colour,full), now = beam::add_half(code,colour,half,h);
+            const int d = std::abs(now-before);
+            lit += before > code;
+            over += d > 1;
+            sum += d;
+            if (before < 64) CHECK(d <= 1);
+            CHECK(d <= 2);
+        }
+        CHECK(lit > tries/10);
+        CHECK(over <= (cut ? 5u : 0u));
+        CHECK(sum/tries < .05);
+    }
 }
 
 TEST(me_beam_numbers_survive_the_scene_file) {
