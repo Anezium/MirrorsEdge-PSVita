@@ -17,14 +17,17 @@ Only the timer of the PC function `0x012c3e60` was written. Nothing read `TdReve
 - Each 0.4 s, the place with the highest priority that holds the pawn (`0x00c0f170`) fades its loop in, the last one
   fades out (`0x012279b0`, `0x01227990`).
 - From a room to the street or back, the groups `IndoorAmbient` and `OutdoorAmbient`, `OutdoorAmbientProps`, `Helicopter`
-  go to 1 or 0.15 in 0.6 s.
-- Each place owns its sound component. The start list of the first roof reads one more loop, `City.08`.
+  go to 1 or 0.15 in 0.6 s. The 1 replaces the volume of the settings: `OutdoorAmbientProps` starts at 1.3 and has 1 from
+  the first place on (`0x012c4169`), 2.3 dB less.
+- Each place owns its sound component.
 
 ## Why it is safe
 The sounds use the voices, fades and reads that the mixer already had. No converted data changes.
 
 ## Proof
 - Function bench, case `zone`: the same bits as the PC on 4,000 inputs. Red before, the function was not there.
+- `me_ladder_flight_12037_contact_mix`: the volumes of the nodes and of the groups for the cistern, the ladder and the speech
+  on the first roof of Flight. Without them the levels are those of the build before, to 0.001 dB with the same draws.
 - `me_audio_sp01_each_place_has_its_background`: five places of Edge one after the other, the fades, the loop, no voice
   taken from another sound.
 
