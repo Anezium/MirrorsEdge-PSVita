@@ -404,6 +404,32 @@ case('fire_condition', 0x11EA200, 0x11EA642, 'src/core/me_ai.cpp:474', {**GUARD,
             0x11E7770: logged('FireWhenReady'), **EVENTS, 0xB8E5D0: Stub('run a script function', 3, fire_event)}, globals={0x20554D8: 0x1001, 0x20554DC: 0}, note='alone in his squad; the clock of the level is at 0')
 
 
+def sight_ray(m, this, args):
+    result, source, end, start, flags, extent, light = args
+    n = m.log['rays'] = m.log.get('rays', 0) + 1
+    for k, x in enumerate((*vector(m, start), *vector(m, end))):
+        m.log[f'ray{n - 1}+{4 * k}'] = x
+    m.log['flags'] = flags
+    if source != m.objects['self'] or light or any(vector(m, extent)):
+        raise BenchFailure('another kind of ray')
+    m.uc.mem_write(result + 4, struct.pack('<I', m.objects['wall'] if m.log['values'][f'wall{n - 1}'] else 0))
+    return 0
+
+
+def body_box(m, this, args):
+    h = real(m.log['values']['cylinder.CollisionHeight'])
+    m.uc.mem_write(args[0], struct.pack('<6f', -30, -30, -h, 30, 30, h))
+    return args[0]
+
+
+def seen_from(v, r):
+    d = r.choice((30, 60, 300, 1500, 2100, 6000))
+    for k in range(3):
+        at = real(v[f'player.Location+{4 * k}'])
+        v[f'from+{4 * k}'] = bits(at + r.uniform(-d, d) / 1.6)
+        v[f'manager.PlayerViewpointLocation+{4 * k}'] = bits(at + r.uniform(-20, 20))
+
+
 def in_line(v, r):
     """Colleagues close to the line of the shot, before and behind him."""
     a, b = r.uniform(-math.pi, math.pi), r.uniform(-.6, .6)
@@ -435,3 +461,65 @@ for name, me, other in (('blocking_pawn', 'TdAIController', 'TdAIController'), (
                'pawn.Weapon': 'weapon', 'bot0.myPawn': 'pawn0', 'bot1.myPawn': 'pawn1'},
          code=[(0x409400, 0x409426)], stubs={0x1117920: Stub('a name', 3, zero), 0x119D1B0: Stub('the class', 0, zero), 0x119D360: Stub('the class', 0, zero),
                                               0x408930: Stub('is a riot policeman', 1, lambda m, this, args, riot=(me, other): int(m.objects['self'] == this and 'Riot' in riot[0] or m.objects['bot0'] == this and 'Riot' in riot[1]))})
+
+case('sight', 0x11EBAA0, 0x11EC190, 'src/core/me_ai.cpp:201',
+     {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'player': 'TdPlayerPawn', 'manager': 'TdAIManager', 'cylinder': 'CylinderComponent', 'wall': 'Actor'},
+     [*axes('from', -5000, 5000, far=False), *axes('player.Location', -5000, 5000, far=False), *axes('manager.PlayerViewpointLocation', -5000, 5000, far=False),
+      F('self.PlayerLookAtOffsetZ', 'f', -30, 30, far=False), F('self.Enemy', 'r:player'), F('cylinder.CollisionHeight', 'f', choices=[bits(90.)]),
+      F('cylinder.CollisionRadius', 'f', choices=[bits(30.)]), F('self.bIsPlayer', 'b', choices=[0]), *[F(f'wall{n}', 'i', choices=[0, 1, 1, 1]) for n in range(4)]],
+     [('ret', 'b'), ('rays', 'i'), ('flags', 'i')] + [(f'ray{n}+{4 * k}', 'f') for n in range(4) for k in range(6)], title='ATdAIController::vf_348, can he see the player',
+     args=['&player', 0, '&from', 0], ret='b', host_args=[], blocks={'from': 12}, readable=['from'], shape=seen_from, code=[(0xB8EC40, 0xB8EC61), (0xB99640, 0xB99643)],
+     refs={'self.myPawn': 'pawn', 'self.Pawn': 'pawn', 'self.AIManager': 'manager', 'player.CollisionComponent': 'cylinder'}, globals={0x1FFBCA4: 0},
+     stubs={0xC14910: Stub('ray', 7, sight_ray), 0xB938B0: Stub('box', 2, body_box), 0xB976C0: Stub('nothing', 1, zero), 0xB92990: Stub('a collision component', 0, path_cast('', 'cylinder').answer)},
+     note='the walls are inputs: which one a ray hits is not compared')
+
+
+def near_points(v, r):
+    for a in ('pawn', *(f'node{n}' for n in range(4))):
+        for k in (0, 4):
+            v[f'{a}.Location+{k}'] = bits(r.uniform(-2000, 2000))
+
+
+SPOTS = {f'node{n}': c for n, c in enumerate(('NavigationPoint', 'PathNode', 'NavigationPoint', 'CoverSlotMarker'))}
+case('firing_position', 0x11EC190, 0x11EC348, 'src/core/me_ai.cpp:81',
+     {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'manager': 'TdAIManager', 'spot': 'NavigationPoint', **SPOTS, 'bot0': 'TdAIController', 'bot1': 'TdAIController'},
+     [F('network', 'i', 0, 7), F('self.PathNetworkMask', 'i', choices=[0, 1, 3, 0xFFFFFFFF]), F('manager.PlayerNavigationPoint', 'r:spot', choices=[1] * 9 + [0]), F('self.PathLimits', 'r:spot', choices=[0]),
+      F('pawn.bCanFly', 'b'), *axes('pawn.Location', -2000, 2000), F('bot0.GoodFiringPosition', 'r:node0'), F('bot1.GoodFiringPosition', 'r:node1'), F('self.GoodFiringPosition', 'r:node2')] +
+     [x for n in range(4) for x in axes(f'node{n}.Location', -2000, 2000) + [F(f'node{n}.NetworkID', 'i', 0, 3), F(f'node{n}.bBlocked', 'b', choices=[0, 0, 0, 1]),
+      F(f'node{n}.bFlyingPreferred', 'b', choices=[0, 0, 0, 1]), F(f'node{n}.bBlockedForVehicles', 'b'), F(f'node{n}.bDeleteMe', 'b', choices=[0])]],
+     [(f'ret=node{n}', 'b') for n in range(4)], title='ATdAIController::FindGoodFiringPosition', args=['network', 0], ret='i', host='native:FindGoodFiringPosition', host_args=['network', '0'],
+     shape=near_points, arrays={'manager.AIControllers': 3, 'spot.CanSeeMePoints': 4},
+     refs={'self.Pawn': 'pawn', 'self.AIManager': 'manager', 'manager.AIControllers[0]': 'bot0', 'manager.AIControllers[1]': 'self', 'manager.AIControllers[2]': 'bot1',
+           **{f'spot.CanSeeMePoints[{n}]': f'node{n}' for n in range(4)}},
+     code=[(0x11E9150, 0x11E91F0), (0xEAEC30, 0xEAEC99)], globals={0x1FFD9B8: 1, 0x1FFBE5C: 2},
+     stubs={0x5AFE50: path_cast('CoverLink'), 0x408930: Stub('is a', 1, lambda m, this, args: int(args[0] == 1 and this == m.objects['node3']))}, note='no filter of class')
+
+
+def flyby(m, this, args):
+    m.log['played'] = 1
+    for k, x in enumerate(vector(m, args[4])):
+        m.log[f'at+{4 * k}'] = x
+    return 0
+
+
+def past_him(v, r):
+    a, b = r.uniform(-math.pi, math.pi), r.uniform(-.4, .4)
+    d = (math.cos(a) * math.cos(b), math.sin(a) * math.cos(b), math.sin(b))
+    length, t, side = r.choice((60, 149, 151, 900, 3000)), r.uniform(0, 3000), r.choice((20, 150, 400))
+    for k in range(3):
+        start = real(v[f'start+{4 * k}'])
+        eye = start + t * d[k] + r.uniform(-side, side)
+        v[f'end+{4 * k}'] = bits(start + length * d[k])
+        v[f'manager.PlayerViewpointLocation+{4 * k}'] = bits(eye)
+        v[f'player.Location+{4 * k}'] = bits(eye - (60 if k == 2 else 0))
+
+
+case('proximity_shots', 0x1232FE0, 0x12331FA, 'src/core/me_ai.cpp:442',
+     {'self': 'TdBotPawn', 'bot': 'TdAIController', 'enemy': 'TdPlayerPawn', 'player': 'TdPlayerPawn', 'manager': 'TdAIManager', 'weapon': 'TdWeapon', 'cue': 'SoundCue', 'info': 'WorldInfo'},
+     [*axes('start', -3000, 3000, far=False), *axes('end', -3000, 3000, far=False), *axes('player.Location', -3000, 3000, far=False), *axes('manager.PlayerViewpointLocation', -3000, 3000, far=False),
+      F('self.myController', 'r:bot'), F('bot.Enemy', 'r:enemy'), F('self.MyWeapon', 'r:weapon'), F('weapon.bPlayFlyBys', 'b', choices=[1, 1, 1, 0]), F('player.LastFlybyStamp', 'f', -3, .3),
+      F('info.TimeSeconds', 'f', choices=[0]), F('self.bulletFlyby', 'r:cue', choices=[1])],
+     [('player.LastFlybyStamp', 'f')], title='ATdBotPawn::CheckForProximityShots', args=[*(f'{a}+{4 * k}' for a in ('start', 'end') for k in range(3))], host='native:CheckForProximityShots',
+     shape=past_him, refs={'bot.Player': 'player', 'bot.myEnemy': 'player', 'bot.AIManager': 'manager', 'self.WorldInfo': 'info'}, globals={0x1FFBCA4: 0},
+     stubs={0xB83190: Stub('time', 0, zero, 'f'), 0x421670: Stub('random', 0, lambda m, this, args: .5, 'f'), 0xEF81A0: Stub('play', 7, flyby)},
+     note='the random draw is one half on both sides; the sound itself is not compared')
