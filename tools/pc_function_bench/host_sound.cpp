@@ -1,5 +1,17 @@
 // The breath of a clip, called without a mixer: what stays is the flag that chooses between in and out.
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+#define private public
 #include "core/audio_runtime.h"
+#undef private
 #include "host.h"
 
 using namespace amr;
@@ -19,6 +31,20 @@ const pcbench::Register character_sound("character_sound", [](Bench& b) {
         for (int n = 0; n < 6; ++n)
             if (cue && cue == b.object("cue" + std::to_string(n))) b.loose("cue") = uint32_t(n) + 1;
         if (cue) b.loose("placed") = !me_notify_follows(b.world, notify);
+    };
+});
+// The runtime has no sounds: only the choice of the actors is asked.
+const pcbench::Register sound_places("sound_places", [](Bench& b) {
+    register_audio_runtime(b.vm, b.world);
+    return [&b] {
+        bool linked = false;
+        const auto found = audio_instance(b.vm)->sound_targets(b.object("self"), &linked);
+        const char* const labels[] = {"pawn", "pc", "ctrl", "other"};
+        for (size_t n = 0; n < 3; ++n) {
+            auto& place = b.loose("place." + std::to_string(n)) = 0;
+            for (uint32_t i = 0; i < 4; ++i)
+                if (n < found.size() && found[n] == b.object(labels[i])) place = i + 1;
+        }
     };
 });
 const pcbench::Register speaker("speaker", [](Bench& b) {
