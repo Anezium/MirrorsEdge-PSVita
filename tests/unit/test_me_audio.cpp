@@ -719,7 +719,7 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     if (!game.pawn || !audio || !audio->ready() || !op || !random) return;
     std::string why;
     CHECK(story.advance_to_playable_start(why));
-    const auto duration = audio->cue_duration(w.get_object(op, "PlaySound"));
+    const auto duration = longest_wave(w.get_object(op, "PlaySound"));
     CHECK(duration > 0.f);
     w.set_float(op, "ExtraDelay", .5f);
     w.set_float(w.world_info(), "TimeDilation", .5f);
@@ -791,6 +791,65 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     CHECK_EQ(audio->stats().requests, before.requests + 1);
     CHECK(k->activate_input(random, 1));
     CHECK_EQ(audio->stats().stops, before.stops + 1);
+
+    // Any other action plays on each of its targets. A controller stands for his pawn.
+    {
+        auto* wheels = runtime.linker.find("Edge_Pt1-Pt2_Slc.TheWorld.PersistentLevel.Main_Sequence.Prefabs."
+                                           "SPT_OnewayDoor_Seq.SeqAct_PlaySound_0");
+        auto& on = *reinterpret_cast<ScriptArray*>(wheels->props + w.prop_of(wheels, "Targets")->offset);
+        auto& vars = *reinterpret_cast<ScriptArray*>(wheels->props + w.prop_of(wheels, "VariableLinks")->offset);
+        const auto kept = on;
+        const auto kept_vars = vars.num;
+        vars.num = 0;
+        on = {speakers, 2, 2};
+        const auto start = audio->stats().requests;
+        CHECK(k->activate_input(wheels, 0));
+        CHECK_EQ(audio->stats().requests, start + 2);
+        on = kept;
+        vars.num = kept_vars;
+        CHECK(k->activate_input(wheels, 1));
+    }
+    // Behind a wall the sound goes down to the level of the action in its fade time, and comes back.
+    {
+        list = {speakers, 1, 1};
+        variables.num = 0;
+        w.set_float(random, "FadeInTime", 0.f);
+        w.set_float(random, "OcclusionCheckInterval", .01f);
+        w.set_float(random, "OcclusionVolumeDuckLevel", .3f);
+        w.set_float(random, "OcclusionFadeTime", .1f);
+        const auto here = w.get_vec(pawn, "Location");
+        const auto heard = [&](Vec3 at) {
+            audio->set_listener(at, 0, 0);
+            CHECK(k->activate_input(random, 0));
+            audio->clear_trace();
+            for (int i = 0; i < 8; ++i) {
+                w.tick(1.f / 30);
+                audio->tick(1.f / 30);
+            }
+            audio->flush_output();
+            float gain = -1.f, own = 1.f;
+            unsigned long newest = 0;
+            for (const auto& line : audio->trace_lines()) {
+                if (line.find("level voice ") != 0 || line.find("|A_VO_") == line.npos) continue;
+                const auto number = [&](const char* key) { return line.c_str() + line.find(key) + std::strlen(key); };
+                const auto id = std::strtoul(number(" id="), nullptr, 10);
+                if (id < newest) continue;
+                // The cue draws its own volume at each play: compare with the first tick, before the ramp.
+                const float base = std::strtof(number(" base="), nullptr);
+                if (id > newest) own = base;
+                newest = id;
+                gain = base / own;
+            }
+            CHECK(k->activate_input(random, 1));
+            return gain;
+        };
+        const float open = heard({here.x, here.y, here.z + 20.f}), wall = heard({here.x, here.y, here.z - 400.f});
+        std::printf("    in the open %.3f, under the floor %.3f\n", open, wall);
+        CHECK_NEAR(open, 1.f, 1e-5f);
+        CHECK_NEAR(wall, .3f, 1e-5f);
+        list = original;
+        variables.num = variable_count;
+    }
 
     auto* vault = runtime.linker.find("AS_C1P_OneHanded_Common.AS_C1P_OneHanded_Common."
                                       "AnimSequence_163.AnimNotify_Sound_2");
