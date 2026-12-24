@@ -7956,7 +7956,8 @@ TEST(me_flight_policemen_do_not_stand_like_boxers) {
     game.enter();
     const auto squad = game.policemen();
     int standing = 0, boxing = 0;
-    for (int tick = 0; tick < 150; ++tick) {
+    // On the PC they stop for 0.2 s only in the first 5 s, and stand at the end of the way.
+    for (int tick = 0; tick < 300; ++tick) {
         w.set_float(game.pawn(), "Health", 100.f);
         game.ticks(1);
         for (auto* bot : squad) {
@@ -8277,7 +8278,7 @@ TEST(me_flight_policemen_look_at_her) {
     }
     std::vector<float> eyes, heads;
     int men = 0, asked = 0;
-    for (uint32_t seed = 1; seed <= 2; ++seed) {
+    for (uint32_t seed = 1; seed <= 3; ++seed) {
         core_natives_seed(seed);
         Sp01VitaSession session;
         flight_at(session, data, stage, "Chase_SolarPanels");
@@ -8286,6 +8287,7 @@ TEST(me_flight_policemen_look_at_her) {
         game.corridor();
         game.enter();
         std::map<Object*, std::pair<Vec3, int>> before;
+        std::map<Object*, Vec3> turned;
         for (int tick = 0; tick < 240; ++tick) {
             w.set_float(game.pawn(), "Health", 100.f);
             // They are seen: nothing is drawn here, and a man out of sight keeps his last pose.
@@ -8318,6 +8320,13 @@ TEST(me_flight_policemen_look_at_her) {
                 const auto side = [](Vec3 v) { return std::atan2(v.y, v.x) * 57.29578f; };
                 const Vec3 to{target.x - from.x, target.y - from.y, target.z - from.z}, looks = axis(eye);
                 const Vec3 off{to.y * looks.z - to.z * looks.y, to.z * looks.x - to.x * looks.z, to.x * looks.y - to.y * looks.x};
+                // One who strikes her moves his head between the pose and the measure: he is judged when it is at rest.
+                const Vec3 faces = axis(head);
+                const auto [last, first] = turned.try_emplace(bot, faces);
+                const Vec3 was_facing = last->second;
+                const bool rests = !first && faces.x * was_facing.x + faces.y * was_facing.y + faces.z * was_facing.z > std::cos(.5f / 57.29578f);
+                last->second = faces;
+                if (!rests) continue;
                 eyes.push_back(std::atan2(std::sqrt(off.x * off.x + off.y * off.y + off.z * off.z),
                                           to.x * looks.x + to.y * looks.y + to.z * looks.z) * 57.29578f);
                 const float offset = std::remainder(side({target.x - at.x, target.y - at.y, 0}) - side(axis(chest)), 360.f);
