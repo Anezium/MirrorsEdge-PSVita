@@ -150,7 +150,9 @@ struct SlideReplay {
         }
         std::printf("    standing up: camera roll %.2f %.2f\n", double(left), double(right));
         CHECK_NEAR(left, 1.39f, .1f);
-        CHECK_NEAR(right, -1.17f, .1f);
+        // The recording has 30 ticks a second: the clip is still whole at 0.5 s. With 60 the fade of the last 0.2 s starts
+        // one short tick earlier: the recorded roll at 0.483 s (between 0.97 and 1.17) times the weight 11/12.
+        CHECK_NEAR(right, hz == 30 ? -1.17f : -.98f, .1f);
         CHECK_NEAR(height(), floor - 2.15f, .01f);
         CHECK_NEAR(eye(), standing - 2.15f, 1.5f);
         CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::Objectives);
