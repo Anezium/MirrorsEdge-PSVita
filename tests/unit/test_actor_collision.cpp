@@ -2306,18 +2306,88 @@ TEST(touch_broadphase_keeps_the_actors_that_stay) {
         spawn(620.f);
         spawn(640.f);
         walk();
-        w.adopt_streamed_level(nullptr, {triggers[3], triggers[6], triggers[7]});
+        // A level that leaves marks its actors as deleted. Another load has them without the mark.
+        const auto come_back = [&](const std::vector<Object*>& actors) {
+            for (Object* a : actors) put_bool(a, "bDeleteMe", false);
+            w.adopt_streamed_level(nullptr, actors);
+        };
+        come_back({triggers[3], triggers[6], triggers[7]});
+        const auto rows = std::ptrdiff_t(log.size());
+        walk();
+        CHECK(std::any_of(log.begin() + rows, log.end(), [&](const std::string& row) {
+            return row.find(names().str(triggers[3]->name)) != std::string::npos; }));
+        actor_collision_remove(w, removed);
+        w.remove_level(removed);
+        actor_collision_leave(w, removed);
+        come_back({triggers[7], triggers[3], triggers[6]});
+        walk();
+        // The last actor of the list goes and comes back while a level leaves, with
+        // no query between them. A new actor is then in front of one that stays.
+        removed = {triggers[0]};
+        const auto last = std::find(triggers.begin(), triggers.end(), w.actors().back());
+        CHECK(last != triggers.end());
+        if (last == triggers.end()) return;
+        Object* back = *last;
+        put_vec(back, "Location", Vec3{900.f, 0.f, 78.f});
+        put_bool(back, "bCollideActors", true);
+        put_bool(back, "bBlockActors", true);
         walk();
         actor_collision_remove(w, removed);
         w.remove_level(removed);
         actor_collision_leave(w, removed);
-        w.adopt_streamed_level(nullptr, {triggers[7], triggers[3], triggers[6]});
-        walk();
+        w.remove_level({back});
+        spawn(860.f);
+        Object* fresh = triggers.back();
+        put_bool(fresh, "bCollideActors", true);
+        put_bool(fresh, "bBlockActors", true);
+        come_back({back});
+        CHECK(w.actors().back() == back && w.actors()[w.actors().size() - 2] == fresh);
+        for (float x : {860.f, 900.f, 880.f, 0.f}) {
+            put_vec(pawn, "Location", Vec3{x, 0.f, 78.f});
+            actor_refresh_destination_touches(w, pawn);
+            tick_and_log(f, pawn, log);
+            std::string row = "hits";
+            for (const auto& hit : actor_trace_hits(w, pawn, {820.f, 0.f, 78.f}, {1000.f, 0.f, 78.f}, {}, false))
+                row += hit.actor == fresh ? " new" : hit.actor == back ? " back" : " other";
+            log.push_back(row);
+        }
+        CHECK(log.back().find("new") != std::string::npos && log.back().find("back") != std::string::npos);
         CHECK_EQ(touch_index_builds, before);
         check_level_index = false;
     };
     compare_modes(scenario, TouchBroadphaseMode::On);
     compare_modes(scenario);
+}
+
+// Destroyed actors are freed without a new object_generation(), and a new actor
+// can get the address of one. The lists of the traces ask again after the notice.
+TEST(trace_lists_do_not_know_an_address_after_its_object_has_gone) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+    summary.version = 536;
+    summary.licensee = 43;
+    World& w = *f.world;
+    w.configure_touch_broadphase(TouchBroadphaseMode::On);
+    Object* trigger = f.by_name("Trigger_0");
+    f.component(trigger, 22.f, 25.f);
+    put_bool(trigger, "bCollideActors", true);
+    const auto listed = [&] {
+        const auto& list = w.motion_candidates(false);
+        return std::find(list.begin(), list.end(), trigger) != list.end();
+    };
+    CHECK(listed());
+    const auto generation = object_generation();
+    w.remove_level({trigger});
+    actor_collision_leave(w, {trigger});
+    put_bool(trigger, "bCollideActors", false);  // what comes next at this address, with no store reported
+    w.adopt_streamed_level(nullptr, {trigger});
+    CHECK(!listed());
+    actor_collision_leave(w, {trigger});  // and with the list of actors as it is
+    put_bool(trigger, "bCollideActors", true);
+    CHECK(listed());
+    CHECK_EQ(object_generation(), generation);
 }
 
 // The box of a model that has gone says nothing about the next model there.

@@ -1411,6 +1411,7 @@ public:
             if (!again || !departure_index_slow) ++g_touch_epoch;
             return;
         }
+        // Destroyed actors are freed without a new object_generation().
         index->motion_revision_ = ~uint64_t(0);
         if (!index->current()) return;  // the next query builds it from nothing
         if (!again || index->revision_ != kLeft) index->release_all(removed);
@@ -2211,13 +2212,13 @@ private:
     // appended and destroyed ones released, so neither rebuilds the index.
     //
     // Entries are keyed by Object pointer and watch raw addresses inside
-    // property blocks, so they must not outlive the objects. Objects and
-    // their property blocks are freed only by a level unload (which calls
-    // actor_collision_remove and then unloads the package) or by destroying a
-    // linker; both change the epoch or the linker generation, and the next
-    // sync starts from scratch without reading any old entry. A freed address
-    // reused by a new actor or component can therefore never match a kept
-    // entry. Object::id is recycled by the linker too, so it is no better key.
+    // property blocks, so they must not outlive the objects. A level that
+    // leaves and the collection of destroyed actors name what they free to
+    // leave(), which releases those entries first. A linker that is destroyed
+    // with its objects changes object_generation(), and the next sync starts
+    // from nothing without reading any old entry. A freed address reused by a
+    // new actor or component can therefore never match a kept entry.
+    // Object::id is recycled by the linker too, so it is no better key.
     void sync(World& w) {
 #if ME_HOST_CHECKS
         if (check_level_index && !full_build_) {
@@ -2272,6 +2273,8 @@ private:
             ++audit.queries;
             destinations_.collect(0, kept, shape, encroach);
             full.destinations_.collect(0, now, shape, encroach);
+            for (size_t i = 1; i < kept.size(); ++i)
+                if (kept[i - 1] >= kept[i]) fail(kept[i], "order of the destination");
             for (const uint32_t slot : now)
                 if (!std::binary_search(kept.begin(), kept.end(), slot)) fail(slot, "destination");
             audit.more += kept.size() - now.size();
@@ -2353,6 +2356,8 @@ private:
                     while (j < now.size() && list_[i] != now[j] && map_.find(now[j]) == kNil) add_next();
                 if (j < now.size() && list_[i] == now[j]) {
                     if (i == j) ++prefix;
+                    // A new one in front of him: he left the list and came back.
+                    // The destinations are then made again from `prefix` on.
                     in_order = in_order && first_new == SIZE_MAX;
                     if (in_order) moved_[i] = uint32_t(j);
                     entries_[id].slot = uint32_t(j);
