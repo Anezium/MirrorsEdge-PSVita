@@ -2187,12 +2187,19 @@ bool Kismet::subtitles_forced_off() const {
     return world_.get_bool(world_.game_engine(), "bSubtitlesForcedOff");
 }
 
+// 00F95A47 asks for a higher priority: of two equal signs the first stays until its end.
 const Kismet::Subtitle* Kismet::subtitle() const {
     const Subtitle* current = nullptr;
     for (const auto& cue : subtitles_)
         if (cue.start <= subtitle_time_ && subtitle_time_ < cue.start + cue.duration &&
-            (!current || current->priority <= cue.priority)) current = &cue;
+            (!current || current->priority < cue.priority)) current = &cue;
     return current;
+}
+
+// The PC config overlay retains the selected translation's extension.
+static std::string game_language(const ConfigDb* db) {
+    const auto* file = db ? db->localization_file("TdGame") : nullptr;
+    return file ? NameTable::lower(file->name.substr(file->name.rfind('.') + 1)) : "int";
 }
 
 // 0125f060 resolves each Strings data-store reference before queuing the
@@ -2200,18 +2207,20 @@ const Kismet::Subtitle* Kismet::subtitle() const {
 void Kismet::trigger_subtitle(Object* op) {
     auto entries = apt::property(op, "Subtitles");
     auto* engine = world_.game_engine();
-    if (!entries.array().num || !world_.get_bool(engine, "bSubtitlesEnabled") ||
-        world_.get_bool(engine, "bSubtitlesForcedOff")) return;
     const auto* db = world_.game_config();
+    // 0125F2AA: in another language than English this is what a sign says, and the option for subtitles does not hide it.
+    const bool translation = game_language(db) != "int";
+    if (!entries.array().num || (!translation && (!world_.get_bool(engine, "bSubtitlesEnabled") ||
+                                                  world_.get_bool(engine, "bSubtitlesForcedOff")))) return;
     const float duration = world_.get_float(op, "Duration");
     const float priority = world_.get_float(op, "Priority");
     const bool wrap = world_.get_bool(op, "bManualWordWrap");
     // FSubtitleManager::SetSubtitle (00f94eb0) replaces the sequence by ID.
     if (!std::isfinite(priority) || priority <= 0.f ||
         !std::isfinite(duration) || duration <= 0.f) return;
-    subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
-        return cue.source == op;
-    }), subtitles_.end());
+    const auto same = [&](const Subtitle& cue) { return cue.source == op; };
+    auto place = std::find_if(subtitles_.begin(), subtitles_.end(), same) - subtitles_.begin();
+    subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), same), subtitles_.end());
     if (subtitles_.empty()) subtitle_time_ = 0.f;
     for (int i = 0; i < entries.array().num; ++i) {
         const auto entry = entries.element(i);
@@ -2232,7 +2241,7 @@ void Kismet::trigger_subtitle(Object* op) {
         const float start = std::min(duration, entry.field("Time").as<float>(PropKind::Float));
         const float end = std::min(duration, entries.element(i + 1).field("Time").as<float>(PropKind::Float, duration));
         if (text.find_first_not_of(" \t\r\n") != std::string::npos && end > start)
-            subtitles_.push_back({std::move(text), subtitle_time_ + start, end - start, priority, wrap, op});
+            subtitles_.insert(subtitles_.begin() + place++, {std::move(text), subtitle_time_ + start, end - start, priority, wrap, op, translation});
     }
 }
 
@@ -2369,12 +2378,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         return;
     }
     if (cls == "TdGame.SeqCond_TdCaseLanguage") {
-        // The PC config overlay retains the selected translation's extension.
-        const auto* db = world_.game_config();
-        const auto* file = db ? db->localization_file("TdGame") : nullptr;
-        const auto lang = file ? NameTable::lower(file->name.substr(file->name.rfind('.') + 1)) : "int";
         kset_bool(op, KbAutoActivateOutputLinks, false);
-        fire_output(op, td_language_output(lang));
+        fire_output(op, td_language_output(game_language(world_.game_config())));
         return;
     }
     if (lk_.profile() == GameProfile::MirrorsEdge && cls == "Engine.SeqAct_SetMatInstScalarParam") {

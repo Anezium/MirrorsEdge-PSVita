@@ -1750,8 +1750,90 @@ void register_me_player_natives(Vm& vm) {
             throw std::runtime_error(std::string("missing player declaration: ") + e.name);
 }
 
+namespace {
+// AController::GetTeamNum 0x00fa45a0, APawn 0x00f2e4c0.
+uint8_t team_number(World& w, Object* pawn) {
+    auto* controller = w.get_object(pawn, "Controller");
+    auto* info = w.get_object(controller ? controller : pawn, "PlayerReplicationInfo");
+    if (!controller && !info)
+        if (auto* vehicle = w.get_object(pawn, "DrivenVehicle")) return team_number(w, vehicle);
+    auto* team = w.get_object(info, "Team");
+    return team ? uint8_t(read_int(team, "TeamIndex")) : 0xff;
+}
+
+bool of_class(World& w, Object* actor, const char* cls) { return actor && actor->is_a(w.linker().find_class(cls)); }
+}  // namespace
+
+void me_look_ahead(World& w, Object* hud) {
+    if (w.get_bool(hud, "bAnimatedFocusDistance")) return;
+    auto* player = w.get_object(hud, "PlayerOwner");
+    auto* pawn = w.get_object(player, "Pawn");
+    w.set_bool(hud, "bCrosshairOnEnemy", false);
+    const auto see = [&](Object* target, float distance) {
+        w.set_object(hud, "TargetingActor", target);
+        w.set_float(hud, "TargetingHitDistance", distance);
+    };
+    PlayerCameraPOV view;
+    SweepHit hit;
+    Vec3 start{};
+    bool found = false;
+    if (pawn && read_view_target(w.get_object(player, "PlayerCamera"), &view) && collision_world()) {
+        float ahead[3];
+        rot_to_vector(view.rotation.pitch, view.rotation.yaw, ahead);
+        const float reach = w.get_float(hud, "TargetingMaxDistance");
+        start = view.location;
+        const Vec3 end{ahead[0]*reach + start.x, ahead[1]*reach + start.y, ahead[2]*reach + start.z};
+        found = me_trace::movement_hit(w, pawn, start, end, {}, 0xa24df, hit, false, true);
+    }
+    if (!found) return see(nullptr, w.get_float(w.linker().find_class("TdGame.TdHUD")->cdo, "TargetingMaxDistance"));
+    w.set_vec(hud, "TargetingHitLocation", hit.location);
+    const double x = double(start.x) - hit.location.x, y = double(start.y) - hit.location.y, z = double(start.z) - hit.location.z;
+    const float distance = float(std::sqrt((z*z + y*y) + x*x));
+    if (hit.actor && w.get_bool(player, "bCanSeeLOI") && w.get_bool(hit.actor, "bLOIObject")) {
+        auto* info = w.get_object(w.world_info(), "GRI");
+        const auto* kept = w.prop_of(info, "GameClass");
+        const auto* game = kept ? *reinterpret_cast<Object* const*>(info->props + kept->offset) : nullptr;
+        if (!game || names().str(game->name) != "TdSPTimeTrialGame") w.event(hit.actor, "ActivateLOI");
+    }
+    if (of_class(w, hit.actor, "Engine.Pawn") && read_int(hit.actor, "Health") > 0) {
+        w.set_bool(hud, "bCrosshairOnEnemy", team_number(w, hit.actor) != team_number(w, pawn));
+        return see(hit.actor, distance);
+    }
+    see(of_class(w, hit.actor, "Engine.InterpActor") && w.get_bool(hit.actor, "bIsStickyWhenAimedAt") ? hit.actor : nullptr, distance);
+}
+
+void me_tick_flare(World& w, Object* flare, Object* camera) {
+    PlayerCameraPOV view;
+    if (!read_view_target(camera, &view)) return;
+    const auto minus = [](Vec3 a, Vec3 b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; };
+    const auto rotation = w.get_rot(flare, "Rotation");
+    float d[3];
+    rot_to_vector(rotation.pitch, rotation.yaw, d);
+    const Vec3 at = w.get_vec(flare, "Location"), eye = me_safe_normal_zyx(minus(view.location, at));
+    float facing = (d[1]*eye.y + d[2]*eye.z) + d[0]*eye.x;
+    if (!(facing >= 0.f)) facing = 0.f;
+    if (auto* light = w.get_object(flare, "Light")) {
+        // The light thrown back by the flare, as by a mirror that faces its way.
+        const Vec3 to = me_safe_normal_zyx(minus(w.get_vec(light, "Location"), at));
+        const Vec3 back = me_safe_normal_zyx({(d[0] - to.x) + d[0], (d[1] - to.y) + d[1], (d[2] - to.z) + d[2]});
+        facing = (back.z*eye.z + back.y*eye.y) + back.x*eye.x;
+        if (!(facing >= 0.f)) facing = 0.f;
+    }
+    const int cone = int(w.get_float(flare, "Cone"));
+    double power = 1, base = facing;
+    for (unsigned n = unsigned(std::abs(cone)); n; base *= base) {
+        if (n & 1) power *= base;
+        n >>= 1;
+    }
+    const float scale = float(cone < 0 ? 1 / power : power), size = w.get_float(flare, "MaxScale") * scale;
+    w.set_float(flare, "FlareScale", scale);
+    auto* component = w.get_object(flare, "ParticleSystemComponent");
+    if (component && w.get_float(component, "Scale") != size) w.set_float(component, "Scale", size);
+}
+
 void me_tick_hud(Vm& vm, Object* hud, float dt) {
     auto& w = *vm.world;
+    me_look_ahead(w, hud);
     if (w.get_bool(w.get_object(w.world_info(), "Game"), "TdPaused")) return;
     // PostRender gives the real time to the PC, one frame late.
     step_hud_fade(vm, hud, dt, w.get_float(w.world_info(), "SavedDeltaSeconds"));

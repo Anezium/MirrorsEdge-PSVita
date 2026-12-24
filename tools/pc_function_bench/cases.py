@@ -89,6 +89,8 @@ case('average_speed', 0x12BA620, 0x12BA829, 'src/core/me_parkour.cpp:774', {'sel
 SINES = 0x2028088
 # What 0x0116e630 leaves there: the case below compares it with ours.
 SINE_TABLE = struct.pack('<16384f', *(math.sin(i * 2. * math.pi / 16384) for i in range(16384)))
+# As the processor of the PC fills it: it keeps fewer digits of pi, seen in the sine of half a turn (0116E630).
+PC_SINES = SINE_TABLE[:4 * 8192] + struct.pack('<f', float.fromhex('0x1.1a6p-53')) + SINE_TABLE[4 * 8193:]
 case('sine_table', 0x116E630, 0x116E665, 'src/core/ue_math.h:23', {}, [], [(f'table+{4 * i}', 'f') for i in range(16384)],
      title='the sine table of the engine', this='table', blocks={'table': 65536}, rows=1)
 case('vector_to_rot', 0x116E670, 0x116E6CE, 'src/core/ue_math.h:51', {}, axes('v', -1, 1), [(f'rot+{4 * k}', 'i') for k in range(3)],
@@ -176,7 +178,7 @@ case('move_timer', 0x11F2CF0, 0x11F2D61, 'src/core/me_parkour.cpp:1756', {'self'
 case('swan_neck', 0x11B3A00, 0x11B3A57, 'src/core/me_player.cpp:606', {'self': 'TdSwanNeck'},
      [*axes('self.Translation', -40, 40), F('frame+0', 'i', -16384, 16384), F('frame+4', 'i', -40000, 40000), F('frame+8', 'i', -500, 500)],
      [(f'ret+{4 * k}', 'f') for k in range(3)], title='UTdSwanNeck::GetSwanNeckPos', args=['&ret', 'frame+0', 'frame+4', 'frame+8'],
-     blocks={'ret': 12}, host='native:GetSwanNeckPos', code=[(0x4A0D70, 0x4A0F10)], tables={SINES: SINE_TABLE})
+     blocks={'ret': 12}, host='native:GetSwanNeckPos', code=[(0x4A0D70, 0x4A0F10)], tables={SINES: PC_SINES})
 
 # The collision of the engine: the box branch of the check of one hull. All of it is in the space of the hull.
 HULLS = pathlib.Path(__file__).parents[2] / 'src/core/hull_check.h'

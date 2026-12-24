@@ -38,6 +38,10 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player);
 float me_death_amount(World& w, Object* hud);
 // ATdHUD::TickSpecial 0x012679d0, the parts that move the fade and the death.
 void me_tick_hud(Vm& vm, Object* hud, float dt);
+// 0x01267670: what is under the crosshair, for the aim help of a gun, the focus and the Runner Vision.
+void me_look_ahead(World& w, Object* hud);
+// ATdDirectionalFlareEmitter::TickSpecial 0x011b3270.
+void me_tick_flare(World& w, Object* flare, Object* camera);
 MeScreenFade me_screen_fade(World& w);
 // True when each SeqAct_TdFadeEffect ends with the fade of the HUD, and not after its own FadeTime.
 bool me_fade_nodes_follow_hud(World& w);
