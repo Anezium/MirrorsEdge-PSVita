@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "core/kismet.h"
 #include "core/me_campaign.h"
 #include "core/me_world.h"
 #include "core/player.h"
@@ -87,6 +88,7 @@ void add_me_menu_packages(Linker& linker, const std::string& data) {
 MeMenus::MeMenus(World& world, Vm& vm, LocalPlayer& player) : world_(world), vm_(vm), player_(player) {}
 
 MeMenus::~MeMenus() {
+    if (auto* kismet = world_.kismet()) kismet->interface_action = nullptr;
     if (runtime_) ui::forget_save(*runtime_);
 }
 
@@ -107,6 +109,8 @@ bool MeMenus::start(MeProfile* profile, const std::string& save_dir, std::string
         for (const auto& key : kKeys)
             if (down_ & key.bit) keys.push_back(names().make(key.key));
     };
+    // A level opens scenes too: the map of the menus has the one of the title in its own sequence.
+    if (auto* kismet = world_.kismet()) kismet->interface_action = [this](Object* op) { return ui::level_action(*runtime_, op); };
     // The client of the PC repeats a button that stays down (BaseEngine.ini, WinDrv.WindowsClient).
     const auto number = [&](const char* name, float& to) {
         if (const auto* line = ui::engine_setting(r, "WinDrv.WindowsClient", name)) to = float(std::atof(line->value.c_str()));

@@ -9,6 +9,7 @@
 #include "core/me_menus.h"
 #include "core/me_runtime.h"
 #include "core/me_world.h"
+#include "core/player.h"
 #include "core/world.h"
 
 namespace amr {
@@ -21,6 +22,9 @@ public:
     void start(MeProfile* profile, const std::string& save_dir);
     // One frame. The order is there once a menu starts a chapter or leaves the game.
     MeMenuOrder frame(const MeMenuPad& pad);
+
+    // The camera of the player, which the sequences of the map move behind the menus.
+    bool camera(PlayerCameraPOV& view) const { return player_ && player_->camera_pov(&view); }
 
     MeMenus& menus() { return *menus_; }
     World& world() { return *world_; }

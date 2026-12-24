@@ -149,6 +149,9 @@ public:
     // Originator is the actor. Returns the number of events fired.
     int notify_destroyed(Object* actor);
     bool activate_input(Object* op, int input_index);
+    // An operation of the interface in the sequence of a level (UIAction). The one who holds the scenes runs it and gives
+    // the outputs that it raised, one bit for each.
+    std::function<uint32_t(Object* op)> interface_action;
     void force_input(Object* op, int input_index);  // ForceActivateInput of the scripts
     bool ui_command(Object* movie, const std::string& command, const std::string& argument);
     // Restore a serialized DelayedActivatedOps entry without replaying its
@@ -479,6 +482,7 @@ private:
     Class* seq_var_object_class_ = nullptr;
     Class* seq_var_external_class_ = nullptr;
     Class* seq_action_class_ = nullptr;
+    Class* ui_action_class_ = nullptr;
     Class* latent_class_ = nullptr;
     bool deliver_event(Object* event, Object* originator, Object* instigator,
                        const std::vector<int>* output_indices, bool again = false);
