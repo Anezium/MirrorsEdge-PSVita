@@ -1587,9 +1587,10 @@ void Matinee::give_input(Object* op, Play& play, unsigned pulse) {
     play.active = play.given = true;
     const auto r = rules(play);
     if (first) {
+        play.no_scene = play.playing || !(pulse & (MatineeClock::Play | MatineeClock::Reverse | MatineeClock::ChangeDir));
         // 0x00e4f380. The actor stands where the action left it, so the key at that
         // position is the reference of a relative move, whichever way it now plays.
-        if (!play.playing && (pulse & (MatineeClock::Play | MatineeClock::Reverse | MatineeClock::ChangeDir))) {
+        if (!play.no_scene) {
             for (GroupInst& gi : play.groups)
                 for (TrackInst& ti : gi.tracks) {
                     if (!ti.saved) {
@@ -1624,7 +1625,7 @@ bool Matinee::step(Object* op, Play& play, float dt) {
         if (std::exchange(play.given, false)) return false;
         if (!std::exchange(play.active, false)) return true;
         play.finished = true;
-        if (const int output = play.output(play.length); output >= 0) {
+        if (const int output = play.no_scene ? -1 : play.output(play.length); output >= 0) {
             ++(output ? reversals_ : completions_);
             trace(std::string("matinee ") + (output ? "reversed " : "complete ") + label(op));
             fire_output(&play, output);
@@ -1633,7 +1634,7 @@ bool Matinee::step(Object* op, Play& play, float dt) {
         return true;
     }
     play.given = false;
-    if (play.paused) return false;
+    if (play.paused || play.no_scene) return false;
     const bool round = play.step(dt, rules(play), [&](MatineeClock::Act how, float to) { act(play, how, to, dt); });
     if (round) ++loops_;
     if (!play.playing) {
@@ -2299,7 +2300,7 @@ void Matinee::checkpoint_capture(Object* op, CheckpointWriter& w) const {
     const auto& p = it->second;
     w.real(p.position); w.real(p.prev_position);
     w.byte(p.playing | (p.paused << 1) | (p.reverse << 2) | (p.looping << 3) |
-           (p.finished << 4) | (p.include_initial_position << 5) | (p.ended << 6));
+           (p.finished << 4) | (p.include_initial_position << 5) | (p.ended << 6) | (p.no_scene << 7));
     uint32_t count = 0;
     for (const auto& group : p.groups) count += uint32_t(group.tracks.size());
     w.word(count);
@@ -2333,6 +2334,7 @@ void Matinee::checkpoint_restore(Object* op, CheckpointReader& r) {
         if (play->playing) start_director(*play);
         play->include_initial_position = flags & 32;
         play->ended = flags & 64;
+        play->no_scene = flags & 128;
         play->active = lk_.profile() == GameProfile::MirrorsEdge;  // only what is active is in the save
         if (play->active) store(*play);
         set_bool(op, "bIsPlaying", play->playing);

@@ -317,6 +317,9 @@ private:
         bool ended = false;   // reached its end, sends its output with the next update
         bool active = false;  // Mirror's Edge: from the first input until its last update
         bool given = false;   // Mirror's Edge: an input came since the last update
+        // Mirror's Edge: Stop or Pause woke the action. It has no scene until its end (0x00e520e0 passes over
+        // 0x00e4f380, which finds the InterpData): nothing moves and no output is sent.
+        bool no_scene = false;
         // Include the initial event position once when playback first advances.
         bool include_initial_position = false;
         std::vector<GroupInst> groups;
