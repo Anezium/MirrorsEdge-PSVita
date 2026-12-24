@@ -322,6 +322,10 @@ struct SocketSkeleton {
 };
 
 // What the build of a tree asks about each node and depends only on its class.
+// The settings of RootRules in a clip node.
+struct RootProps {
+    Property *from_first = nullptr, *no_turn = nullptr, *no_place = nullptr;
+};
 enum class Kind;
 struct NodeClass {
     // A reference that can lead to another node: at `offset` of the object, or at each of
@@ -333,6 +337,7 @@ struct NodeClass {
     SelectorKind selector{};
     Property *blend_times = nullptr, *blend_time = nullptr, *child2_weight = nullptr,
              *anim_seq_name = nullptr, *root_bone_option = nullptr, *root_rotation_option = nullptr;
+    RootProps root;
     std::shared_ptr<const void> tick;  // AnimTreeRuntime::Impl::TickProps
 };
 
@@ -1327,6 +1332,7 @@ struct AnimTreeRuntime::Impl {
         TickOffset<PropKind::Name> anim_seq_name;
         Property* root_bone_option = nullptr;
         Property* root_rotation_option = nullptr;
+        RootProps root;
         Property* leg_space = nullptr;
         Property* no_weapon_pose = nullptr;
         Property* camera_delta = nullptr;
@@ -1779,6 +1785,9 @@ const NodeClass& node_kinds(AnimCache& c, Object* node, const Class* control) {
     return row;
 }
 const NodeClass& node_fields(AnimCache& c, Object* node) {
+RootProps root_props(Object* node) {
+    return {prop(node, "bIgnoreRootOffset"), prop(node, "bZeroRootRotation"), prop(node, "bZeroRootTranslation")};
+}
     NodeClass& row = node_class(c, node);
     if (row.bound) return row;
     row.bound = true;
@@ -1789,6 +1798,7 @@ const NodeClass& node_fields(AnimCache& c, Object* node) {
     row.root_bone_option = prop(node, "RootBoneOption");
     row.root_rotation_option = prop(node, "RootRotationOption");
     return row;
+    row.root = root_props(node);
 }
 
 bool init_graph(AnimTreeRuntime::Impl* im) {
@@ -2418,6 +2428,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             named.root_rotation_option = prop(n, "RootRotationOption");
         }
         const NodeClass& row = nodes_slow || !n->cls ? named : node_fields(*im->anim_cache, n);
+            named.root = root_props(n);
         im->node_props[ni].blend_times = row.blend_times;
         im->node_props[ni].blend_time = row.blend_time;
         im->node_props[ni].child2_weight = row.child2_weight;
@@ -2426,6 +2437,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->node_props[ni].root_rotation_option = row.root_rotation_option;
         if (im->td_bot || (im->td_player && im->new_poses)) {
             if (im->kinds[ni] == Kind::Sequence) {
+        im->node_props[ni].root = row.root;
                 im->node_props[ni].no_weapon_pose = prop(n, "bForceNoWeaponPose");
                 im->node_props[ni].camera_delta = prop(n, "bDeltaCameraAnimation");
             }
@@ -5053,6 +5065,8 @@ ClipInputs clip_inputs(AnimTreeRuntime::Impl* im, int ni, const SeqBinding& entr
     pose.still |= im->training_root == node || in.turn;
     if (const auto* p = im->node_props[size_t(ni)].leg_space; p && get_bool(node, "bUseLegRotationHack2"))
         in.legs = reinterpret_cast<const float (*)[4]>(node->props + p->offset);
+    const auto& root = im->node_props[size_t(ni)].root;
+    pose.rules = {read_bool(node, root.from_first), read_bool(node, root.no_turn), read_bool(node, root.no_place)};
     return in;
 }
 
@@ -8444,7 +8458,6 @@ void animtree_world_tick(World& world, float dt, Object* only) {
     seen.clear();
     seen.swap(cache(world.linker()).seen_components);
 }
-
 
 size_t animtree_runtime_count(const World& world) { return world.animtree_runtimes_.size(); }
 const Linker* animtree_cache_linker(const Linker& lk) { return find_cache(lk) ? &lk : nullptr; }

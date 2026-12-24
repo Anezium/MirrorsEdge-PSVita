@@ -790,3 +790,34 @@ case('rest_bones', 0x12109D0, 0x1210D37, 'src/core/animtree.cpp:5682', {'self': 
      elements={'self.Children': CHILD}, blocks={'atoms': 12, 'out': 192, 'bones': 6 * 0x48, 'rest': 20}, lists={'atoms': ('out', 6), 'skin.RefSkeleton': ('bones', 6), 'self.BoneIndices': ('rest', 5)}, shape=rest_shape,
      stubs={0xCF7DF0: Stub('the pose kept from before', 3, lambda *a: 0), 0x1212590: Stub('the pose of the clip', 4, child_atoms)}, near={k: 2e-7 for k in REST_OUT}, note='ours makes each rotation a unit again',
      title='UTdAnimNodeIgnoreTransforms::GetBoneAtoms')
+
+
+# The first bone of a clip, and the settings of its node. The clip has two keys, at its start and at its end.
+def two_keys(m, this, args):
+    m.allow(args[0], 32)
+    key = 'bone' if args[1] else 'now' if m.log['values']['self.CurrentTime'] and args[2] else 'first'
+    m.uc.mem_write(args[0], struct.pack('<8I', *(m.log['values'][f'{key}+{4 * k}'] for k in range(7)), bits(1.)))
+
+
+def key_shape(v, r):
+    for name, at in (('first', 0), ('now', 0), ('bone', 0), ('rest', 0xC)):
+        v.update({f'{name}+{at + 4 * k}': bits(a) for k, a in enumerate([real(bits(a)) for a in any_turn(r)] + [r.uniform(-200, 200) for _ in range(3)])})
+    v.update({f'self.RootBoneOption[{k}]': v['self.RootBoneOption[0]'] for k in (1, 2)})
+    v.update({f'self.RootRotationOption[{k}]': v['self.RootRotationOption[0]'] for k in (1, 2)})
+
+
+OPTIONS = [F(f'self.{o}[{k}]', 'y', choices=[0, 1]) for o in ('RootBoneOption', 'RootRotationOption') for k in range(3)]
+case('clip_root', 0xD05080, 0xD05539, 'src/core/pose_plan.cpp:48', {'self': 'AnimNodeSequence', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'anim': 'AnimSequence', 'set': 'AnimSet', 'pawn': 'TdPlayerPawn'},
+     [F(f'{name}+{at + 4 * k}', 'f', choices=[0]) for name, at in (('first', 0), ('now', 0), ('bone', 0), ('rest', 0xC)) for k in range(7)] +
+     [F(f'self.{k}', 'b') for k in ('bIgnoreRootOffset', 'bZeroRootRotation', 'bZeroRootTranslation', 'bLooping')] + OPTIONS +
+     [F('self.bUseLegRotationHack2', 'b', choices=[0]), F('self.CurrentTime', 'f', choices=[bits(0.), bits(2.)]), F('anim.bIgnoreInitialRootOffset', 'b', choices=[0]), F('anim.bNoLoopingInterpolation', 'b', choices=[0]),
+      F('set.bAnimRotationOnly', 'b', choices=[0]), F('mesh.bUseRawData', 'b'), F('tracks+0', 'i', choices=[0, 0, 0, 0xFFFFFFFF])],
+     [(f'out+{32 * n + 4 * k}', 'f') for n in range(2) for k in range(8)], args=['&anim', '&index', '&atoms', '&needed', '&moved', '&moves'], host_args=[],
+     refs={'self.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin'}, blocks={'index': 4, 'atoms': 12, 'out': 64, 'needed': 12, 'bones': 4, 'links': 0x28, 'tracks': 8, 'rest': 0x48, 'moved': 32, 'moves': 4, 'turn': 64},
+     lists={'atoms': ('out', 2), 'needed': ('bones', 2), 'set.LinkupCache': ('links', 1), 'links+16': ('tracks', 2), 'skin.RefSkeleton': ('rest', 1)}, words={'index+0': 0, 'bones+0': 0x100, 'tracks+4': 1},
+     readable=['turn'], scratch={'moved': 32, 'moves': 4}, shape=key_shape, code=[(0xD03200, 0xD04460)],
+     stubs={0xD08250: Stub('the set of the clip', 0, lambda m, this, args: m.objects['set']), 0xD09400: Stub('a track of the clip', 5, two_keys),
+            0x4A0D70: Stub('the turn of the mesh', 1, lambda m, this, args: m.spans_by_label['turn']), 0x44A940: Stub('its inverse', 1, lambda *a: 0)},
+     globals={**{0x1F659E4 + 4 * k: bits(1.) if k in (3, 7) else 0 for k in range(8)}, **{0x1F73520 + 4 * k: bits(float(k == 3)) for k in range(4)}},
+     near={f'out+{32 * n + 4 * k}': 2e-7 for n in range(2) for k in range(4)},
+     title='UAnimNodeSequence::GetAnimationPose, with the root bone', note='the three axes of an option are alike, as the scripts set them; ours makes each rotation of a clip a unit again')
