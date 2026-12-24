@@ -18,6 +18,8 @@ We had only the premade menus, with positions computed by the converter for a fe
 `widget_text` does what these functions of the PC do: default size 0xCAC030, measure 0xCAC1F0, next word
 0x01049140, wrap 0xCAC9F0, clip 0xCAC530, format 0xCAD8A0 with its automatic scale 0xCA87E0 and 0xC59730,
 place 0xCAFEA0 and 0xCA8BB0, and glyph rectangles 0xC3D510.
+Then what the component of a widget does around them: the box of its text 0xC92B00 and 0xC8FB30, the width that the
+widget takes from its text 0xC931A0, and the origin of the drop shadow of Mirror's Edge 0x0127BAC0.
 Facts that a guess would have missed: the text height is the viewport width x 0.56249994, words
 break after `iswpunct` characters, and an empty line has the width of the end mark, not zero.
 The fonts have kerning pairs (933 to 6,362 each, none in Chinese, Japanese and Korean). The flag that turns them on
@@ -35,8 +37,11 @@ player's own localisation files, with the 17 fonts of the player, then with the 
 other languages. Results are compared bit for bit: 11,538 of 11,538 answers are the same (5,960 in the western
 languages, 5,578 in the others). 62 other texts end the PC program itself (a column narrower than one character, then
 two line breaks); ours goes on with the next word there.
+Box, width and shadow: 600 random cases each, 1,800 of 1,800 the same bit for bit. The styles, the scene and the faces of
+the widget are answered by the bench there; the applied width is not proven yet, only its value.
 Check of the check: without the pairs on our side, 43 of 300 texts differ.
 
 ## Limits and reuse
-The pieces of markup (names of keys, values of settings) and the shadow are not here: they come with the widgets.
+The pieces of markup (names of keys, values of settings) are not here: they come with the widgets.
+The component options that no scene of the game sets (height from the text, widest size, own padding) are not written.
 The table of punctuation above 0xFF holds only characters that a font of this game has.

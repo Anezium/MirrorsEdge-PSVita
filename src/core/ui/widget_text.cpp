@@ -275,18 +275,21 @@ TextMetrics metrics_of(const TextNode& node, float height) {
 
 float unit(float v) { return !(v >= 0.f) ? 0.f : 1.f >= v ? v : 1.f; }
 
+// 0xC59730
+float resolution_scale(const Font* font, const float* viewport) {
+    float tall = 768.f, wide = 1024.f;
+    if (font) {
+        tall = font->resolutions.empty() ? tall : font->resolutions[size_t(font->resolution(viewport[1]))];
+        wide = float(double(tall) * double(kWide));
+    }
+    const float x = viewport[0] / wide, y = viewport[1] / tall;
+    return y >= x ? x : y;
+}
+
 // 0xCA87E0
 void auto_scale(const TextRules& rules, float room_w, float room_h, float w, float h, float* scale) {
     if (rules.auto_scale == AutoScale::Resolution) {
-        // 0xC59730
-        float tall = 768.f, wide = 1024.f;
-        if (rules.font) {
-            const auto& font = *rules.font;
-            tall = font.resolutions.empty() ? tall : font.resolutions[size_t(font.resolution(rules.viewport[1]))];
-            wide = float(double(tall) * double(kWide));
-        }
-        const float x = rules.viewport[0] / wide, y = rules.viewport[1] / tall;
-        scale[0] = scale[1] = y >= x ? x : y;
+        scale[0] = scale[1] = resolution_scale(rules.font, rules.viewport);
         return;
     }
     if (rules.auto_scale == AutoScale::None) return;
@@ -523,6 +526,63 @@ void draw_text(const TextMetrics& m, float x, float y, std::u16string_view text,
         if (next && !blank(next)) advance = with_pair(font, block, text[i], next, sx, advance) + gap;
         pen = advance + pen;
     }
+}
+
+bool string_box(const StringPlace& p, TextBox& box) {
+    enum { Left, Top, Right, Bottom };
+    const auto resolved = [&](int face) { return (p.resolved >> face & 1) != 0; };
+    // The face that a text gives a size to is the one stored in pixels, else the second one.
+    const int side = p.pixels[Right] && !p.pixels[Left] ? Right : Left;
+    const int other = Right - side;
+    if (!resolved(Top) || !resolved(Bottom) || !resolved(side)) return false;
+    if ((!p.auto_width || (p.pixels[Left] && p.pixels[Right])) && !resolved(other)) return false;
+
+    const double scale = resolution_scale(p.font, p.viewport);
+    const float pad_x = float(double(p.padding[0]) * scale), pad_y = float(double(p.padding[1]) * scale);
+    const float left = p.edges[Left], top = p.edges[Top], tall = text_height(p.viewport[0]);
+    float w = p.edges[Right] - left, h = p.edges[Bottom] - top;
+    if (p.clamp != 0.f) {
+        const float end = top + h, room = end - top;
+        const float part = p.clamp * h;
+        const float size = part == 0.f || part > h ? h : part;
+        h = room >= size ? size : room;
+    }
+    box.x = float(double(pad_x) + double(left));
+    box.y = float(double(pad_y) + double(top));
+    if (p.auto_width) {
+        if (!p.pixels[Left] || !p.pixels[Right]) {
+            if (!p.pixels[Right]) {
+                w = p.viewport[0] - left;
+            } else {
+                box.x = 0.f;
+                w = p.edges[Right];
+            }
+        }
+        if (double(p.least_width) > kSlack && w < p.least_width) w = p.least_width;
+    }
+    box.w = w - (pad_x + pad_x);
+    box.h = box.y + (h - (pad_y + pad_y));
+    box.height = tall;
+    return true;
+}
+
+float string_width(const StringPlace& p, float text) {
+    // 0x01c4d41c: 9 / 16 of the width, over 768.
+    const float pad = float(double(p.viewport[0]) * double(0.00073242176f) * double(p.padding[0]));
+    const float w = float(double(pad) + double(pad) + double(text));
+    return double(p.least_width) > kSlack && w < p.least_width ? p.least_width : w;
+}
+
+void shadow_origin(const Font& font, float height, const float* parts, bool whole, float* x, float* y) {
+    const int block = font.block(height);
+    const float tall = font.find(u'A', block) || font.find(u'0', block) ? float(font.tallest[size_t(block / font.count)]) : 0.f;
+    const float line = tall * float(font.scale(height));
+    if (whole) {
+        *x = float(std::floor(double(*x) + .5));
+        *y = float(std::floor(double(*y)));  // not the nearest one, unlike x
+    }
+    *x += larger(parts[0] * line, 1.f);
+    *y += larger(parts[1] * line, 1.f);
 }
 
 }  // namespace amr::ui

@@ -136,4 +136,27 @@ struct Glyph {
 // bDisablePixelAligning is set.
 void draw_text(const TextMetrics& m, float x, float y, std::u16string_view text, bool whole, std::vector<Glyph>& out);
 
+// What UIComp_DrawString knows of its widget. No scene of the game sets a height from the text, a padding of the
+// component, a widest size, or a clamp region other than a part of the height: these are not here.
+struct StringPlace {
+    float edges[4] = {};          // left, top, right, bottom of the widget, in pixels
+    bool pixels[4] = {};          // whether the position of the face is stored in pixels
+    uint8_t resolved = 0;         // a bit for each face that the scene has resolved
+    float viewport[2] = {};
+    bool auto_width = false;      // AutoSizeParameters[0]
+    float least_width = 0.f;
+    float clamp = 0.f;            // the part of the height of ClampRegion[1], 0 when it is off
+    const Font* font = nullptr;   // of the style, for the scale of its padding
+    float padding[2] = {};        // TextPadding of the style
+};
+// 0xC92B00 and 0xC8FB30. False until the faces that it needs are resolved. Leaves the scale of the text alone.
+bool string_box(const StringPlace& place, TextBox& box);
+// 0xC931A0. The width that the widget takes for a text of this width.
+float string_width(const StringPlace& place, float text);
+
+// 0x0127BAC0, UIComp_TdDropShadowString: moves the origin of a text to the one of its shadow, which is drawn first, in
+// the colour of its own style and with no alignment to whole pixels. `parts` are HorizontalPctOffset and
+// VerticalPctOffset, `font` the one of the style of the shadow. `whole` is the alignment that the text itself has.
+void shadow_origin(const Font& font, float height, const float* parts, bool whole, float* x, float* y);
+
 }  // namespace amr::ui

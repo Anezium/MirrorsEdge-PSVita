@@ -11,7 +11,8 @@ from pc import Pc, f32, real, STRING, WRAPPED_NODE, TEXT_NODE
 
 LOCAL = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/Localization')
 WIDTHS = [960, 1280, 640, 1920, 1024, 480, 1366]
-NAMES = {'M': 'measure 0xCAC1F0', 'W': 'wrap 0xCAC9F0', 'C': 'clip 0xCAC530', 'T': 'format 0xCAD8A0, render 0xCAFEA0', 'D': 'draw 0xC3D510'}
+NAMES = {'M': 'measure 0xCAC1F0', 'W': 'wrap 0xCAC9F0', 'C': 'clip 0xCAC530', 'T': 'format 0xCAD8A0, render 0xCAFEA0', 'D': 'draw 0xC3D510',
+         'B': 'box of a widget 0xC92B00, 0xC8FB30', 'A': 'width from the text 0xC931A0', 'S': 'shadow 0x0127BAC0'}
 
 
 def text_height(width):
@@ -61,8 +62,117 @@ class Bench:
         pc.answer(0x1046BF0, 5, lambda a: 0, 20)
         # The text of one character, made with the formatting of the C library.
         pc.answer(0x5D0AB0, 3, self.one, 0)
+        self.widget_calls()
         self.log = []
         pc.mark()
+
+    # What a component asks of its widget and of its scene: answered from self.place, one row of the cases B and A.
+    def widget_calls(self):
+        pc = self.pc
+        self.answers = pc.alloc(64)  # floats that the functions below give back
+        for address, clean in ((0xC54C50, 0), (0xC54F40, 12)):
+            pc.uc.mem_write(address, b'\xd9\x05' + struct.pack('<I', self.answers + clean) + b'\xc2' + struct.pack('<H', clean))
+        scene = self.scene = pc.alloc(0x400)
+        pc.write(scene + 0x168, '<I', 1)
+        table = pc.alloc(0x300)
+        for slot, words, answer, clean in ((0x170, 0, lambda a: scene, 0), (0x178, 0, lambda a: scene, 0),
+                                           (0x1C4, 0, lambda a: bin(self.place[4]).count('1'), 0),
+                                           (0x1C8, 1, lambda a: self.place[4] >> (a[0] & 0xFF) & 1, 4)):
+            pc.write(table + slot, '<I', pc.thunk(words, answer, clean))
+        self.widget_table = table
+        self.component_table = pc.alloc(0x200)
+        pc.write(self.component_table + 0x128, '<I', 0xC8FB30)
+        pc.answer(0xC54C10, 1, self.on_size, 4)
+        pc.answer(0xC54BD0, 1, lambda a: 0, 4)
+        pc.answer(0xC8FD20, 1, self.on_style, 4)
+        pc.answer(0xC23F80, 5, self.on_position, 20)
+        # The value that the position had: never the new one.
+        pc.write(self.answers + 32, '<f', -1.)
+        pc.uc.mem_write(0xC23DE0, b'\xd9\x05' + struct.pack('<I', self.answers + 32) + b'\xc2\x10\x00')
+        pc.answer(0xB371B0, 1, lambda a: 0, 4)
+        # The styles of a shadow and of its text. The draw of the string is logged, for the cases S only.
+        for address, words, answer, clean in ((0xC5F0B0, 0, lambda a: 0, 0), (0xC59810, 1, lambda a: 1, 4), (0xC4B0B0, 2, lambda a: 1, 8), (0xC4FE80, 1, lambda a: 1, 4), (0x798830, 1, lambda a: 1, 0),
+                                              (0xC512C0, 1, lambda a: 0, 4), (0xC8D870, 1, self.on_shadow_style, 4), (0xCAF790, 1, lambda a: 1, 4)):
+            pc.answer(address, words, answer, clean)
+        self.whole_render = bytes(pc.uc.mem_read(0xCAFEA0, 5))
+        pc.answer(0xCAFEA0, 2, self.on_render, 8)
+        self.logged_render = bytes(pc.uc.mem_read(0xCAFEA0, 5))
+        self.render(self.whole_render)
+
+    def render(self, code):
+        self.pc.uc.mem_write(0xCAFEA0, code)
+        self.pc.uc.ctl_remove_cache(0xCAFEA0, 0xCAFEB0)
+
+    def on_shadow_style(self, a):
+        self.pc.write(a[0] + 0x30, '<I', self.at[self.place[0]])
+        return 0
+
+    def on_render(self, a):
+        x, y, flags = *self.pc.read(self.box, '<II'), self.pc.read(self.box + 0x44, '<I')
+        self.log.append((x, y, flags))
+        return 0
+
+    def run_shadow(self, c):
+        pc = self.pc
+        font, height, parts, whole, at = self.place = c
+        component = pc.alloc(0x200)
+        pc.write(component, '<I', self.component_table)
+        pc.write(component + 0x28, '<I', pc.alloc(0x400))
+        pc.write(component + 0x80, '<I', pc.alloc(0x100))
+        pc.write(component + 0x18C, '<ff', parts[1], parts[0])
+        self.box = pc.alloc(0x58)
+        pc.write(self.box, '<ff', *at)
+        pc.write(self.box + 0x40, '<fI', height, whole)
+        self.log = []
+        self.render(self.logged_render)
+        try:
+            pc.call(0x127BAC0, component, 0, self.box)
+        finally:
+            self.render(self.whole_render)
+        (x, y, shadow), (u, v, text) = self.log
+        if (shadow, text) != (2, whole):  # the shadow has its own colour and no alignment
+            return f'flags {shadow} {text}'
+        return '%08x %08x %08x %08x' % (x, y, u, v)
+
+    def on_size(self, a):
+        self.pc.write(a[0], '<ff', *self.place[1])
+        return 1
+
+    def on_style(self, a):
+        self.pc.write(a[0] + 0x20, '<ff', *self.place[8])
+        self.pc.write(a[0] + 0x30, '<I', self.at[self.place[0]])
+        return 1
+
+    def on_position(self, a):
+        self.log.append(a[1])
+        return 0
+
+    def run_place(self, kind, c):
+        pc = self.pc
+        font, view, edges, pixels, resolved, auto, least, clamp, padding, text = self.place = c
+        widget, component, value = pc.alloc(0x400), pc.alloc(0x200), pc.alloc(0x100)
+        pc.write(self.scene + 0x1F0, '<ff', *view)
+        pc.write(self.answers, '<ff', view[0], 0.)
+        pc.write(self.answers + 12, '<f', edges[3] - edges[1])
+        pc.write(widget, '<I', self.widget_table)
+        pc.write(widget + 0x5C, '<I', 2)
+        pc.write(widget + 0x1F4, '<4B', *(1 if p else 5 for p in pixels))
+        pc.write(widget + 0x200, '<4f', *edges)
+        pc.write(component, '<I', self.component_table)
+        pc.write(component + 0x28, '<I', widget)
+        pc.write(component + 0x80, '<I', value)
+        pc.write(component + 0x88, '<f', least)
+        pc.write(component + 0xA0, '<I', auto)
+        # ClampRegion[1]: a part of the widget, from its first edge.
+        pc.write(component + 0xD8, '<fBBxxfBBxxBxxxI', clamp, 1, 1, 0., 1, 1, 0, clamp != 0.)
+        pc.write(value + 0xD4, '<f', text)
+        self.log = []
+        if kind == 'A':
+            pc.call(0xC931A0, component, 0)
+            return '%08x' % self.log[0]
+        box = pc.alloc(0x58)
+        ok = pc.call(0xC92B00, component, 0, box)
+        return '%08x %08x %08x %08x %08x' % (*pc.read(box, '<4I'), pc.read(box + 0x40, '<I')) if ok else 'not yet'
 
     def one(self, a):
         self.pc.write(a[0], '<3I', *self.pc.string(chr(a[2] & 0xFFFF)))
@@ -86,6 +196,10 @@ class Bench:
         """The answer of the PC for one case, in the words of ours."""
         pc, kind, a = self.pc, c[0], c[1:]
         pc.reset()
+        if kind in 'BA':
+            return self.run_place(kind, a)
+        if kind == 'S':
+            return self.run_shadow(a)
         if kind in 'MWCD':
             font, width, sx, sy, gx, gy = a[:6]
             self.width = width
@@ -160,6 +274,12 @@ class Bench:
         return ' '.join(out)
 
     def line(self, c):
+        if c[0] == 'S':
+            _, font, height, parts, whole, at = c
+            return f'S {font} {h(height, *parts)} {whole} {h(*at)}'
+        if c[0] in 'BA':
+            _, font, view, edges, pixels, resolved, auto, least, clamp, padding, text = c
+            return f'{c[0]} {font} {h(*view, *edges)} {" ".join(map(str, pixels))} {resolved} {auto} {h(least, clamp, *padding, text)}'
         """The same case for ours."""
         kind, a = c[0], c[1:]
         if kind != 'T':
@@ -209,7 +329,20 @@ def cases(count, seed, only, fonts, language=None):
         kind = only[i % len(only)]
         width, font = r.choice(WIDTHS), r.randrange(len(fonts))
         head = (kind, font, width, f(scale()), f(scale()), f(gap()), f(gap()))
-        if kind == 'M': c = head + (text(),)
+        if kind == 'S':
+            c = (kind, font, text_height(width), (f(r.choice([.06, .035, .04, .045, r.uniform(0, .3)])), f(r.choice([.06, .1, .08, .04, r.uniform(0, .3)]))),
+                 r.randint(0, 1), (f(place(width)), f(place(500))))
+        elif kind in 'BA':
+            # The left and the right of the auto width: the bench of A reads the width that it stores, so not both in pixels.
+            tall = r.choice([width * 9 / 16, 544., 768.])
+            x, y = f(place(width)), f(place(500))
+            pixels = [r.randint(0, 1) for _ in range(4)]
+            if kind == 'A':
+                pixels[2] = 0
+            c = (kind, font, (float(width), f(tall)), (x, y, f(x + place(700)), f(y + place(300))), pixels,
+                 r.choice([15, 15, 15, r.randint(0, 15)]), 1 if kind == 'A' else r.randint(0, 1), f(r.choice([0., 50., place(400)])),
+                 f(r.choice([0., 0., 1., .7250691652297974, r.uniform(0, 1.2)])), (f(place(40)), f(r.uniform(-5, 30))), f(place(600)))
+        elif kind == 'M': c = head + (text(),)
         elif kind == 'W':
             left = f(place(width // 2)); right = f(left + r.choice([0., place(600), 5.]))
             c = head + (left, right, r.choice([left, left, f(left + place(300))]), text())
@@ -231,7 +364,7 @@ def main():
     ap.add_argument('packages')
     ap.add_argument('--rows', type=int, default=6000)
     ap.add_argument('--seed', type=int, default=20261224)
-    ap.add_argument('--only', default='MWCTD')
+    ap.add_argument('--only', default='MWCTDBAS')
     ap.add_argument('--language', help='CHS CHT CZE HUN JPN KOR POL RUS: these have fonts of their own')
     a = ap.parse_args()
     bench = Bench(pathlib.Path(a.packages), a.language)

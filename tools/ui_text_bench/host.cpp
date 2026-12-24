@@ -123,6 +123,38 @@ int main() {
             std::cout << out.str() << '\n';
             continue;
         }
+        if (kind == "B" || kind == "A") {
+            StringPlace place;
+            place.font = &fonts.at(size_t(whole(in)));
+            for (float& v : place.viewport) v = number(in);
+            for (float& v : place.edges) v = number(in);
+            for (bool& v : place.pixels) v = whole(in) != 0;
+            place.resolved = uint8_t(whole(in));
+            place.auto_width = whole(in) != 0;
+            place.least_width = number(in);
+            place.clamp = number(in);
+            for (float& v : place.padding) v = number(in);
+            const float text = number(in);
+            if (kind == "A") {
+                out << hex(string_width(place, text));
+            } else {
+                TextBox box;
+                if (!string_box(place, box)) out << "not yet";
+                else out << hex(box.x) << ' ' << hex(box.y) << ' ' << hex(box.w) << ' ' << hex(box.h) << ' ' << hex(box.height);
+            }
+            std::cout << out.str() << '\n';
+            continue;
+        }
+        if (kind == "S") {
+            const Font& font = fonts.at(size_t(whole(in)));
+            const float height = number(in), parts[2] = {number(in), number(in)};
+            const bool rounds = whole(in) != 0;
+            float x = number(in), y = number(in);
+            const float at[2] = {x, y};
+            shadow_origin(font, height, parts, rounds, &x, &y);
+            std::cout << hex(x) << ' ' << hex(y) << ' ' << hex(at[0]) << ' ' << hex(at[1]) << '\n';
+            continue;
+        }
         TextMetrics m;
         m.font = &fonts.at(size_t(whole(in)));
         m.height = number(in);
