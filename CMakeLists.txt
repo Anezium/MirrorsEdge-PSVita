@@ -468,6 +468,7 @@ else()
   file(GLOB PC_FUNCTION_HOST CONFIGURE_DEPENDS tools/pc_function_bench/*.cpp)
   add_executable(pc_function_host ${PC_FUNCTION_HOST})
   target_link_libraries(pc_function_host PRIVATE amr_core)
+  target_include_directories(pc_function_host PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_link_options(pc_function_host PRIVATE
     "LINKER:--wrap=_ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKvES9_"
     "LINKER:--wrap=_ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb")
