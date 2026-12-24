@@ -667,8 +667,8 @@ for name, primary, note in (('touch_pickup', 'mesh', 'the other is a weapon on t
           F('self.Physics', 'y', choices=[1, 2]), F('other.Physics', 'y', choices=[2, 0]), F('self.bStatic', 'b', choices=[0]), F('self.bCollideComplex', 'b', choices=[0]),
           F('self.Base', 'r:other', choices=[0, 0, 0, 1]), F('other.Base', 'r:self', choices=[0, 0, 0, 1]),
           F('other.Components[0]', 'r:ring', choices=[1]), F('other.Components[1]', 'r:mesh', choices=[1])] +
-         [F(f'{c}.Bounds+{4 * k}', 'f', 0, 1) for c in ('cyl',) for k in range(6)] + [F(f'ring.Bounds+{4 * k}', 'f', 0, 1) for k in range(3)] +
-         [F(f'{c}.LocalToWorld+{48 + 4 * k}', 'f', 0, 1) for c in ('cyl', 'ring') for k in range(3)],
+         [F(f'{c}.Bounds+{4 * k}', 'f', -4500, 4500) for c in ('cyl',) for k in range(6)] + [F(f'ring.Bounds+{4 * k}', 'f', -4500, 4500) for k in range(3)] +
+         [F(f'{c}.LocalToWorld+{48 + 4 * k}', 'f', -4500, 4500) for c in ('cyl', 'ring') for k in range(3)],
          [('ret', 'b')], title='AActor::IsOverlapping', args=['&other', 0, 0], host_args=[], ret='b', shape=reach, host='touch', note=note,
          refs={'self.CollisionComponent': 'cyl', 'other.CollisionComponent': primary, 'cyl.Owner': 'self', 'ring.Owner': 'other', 'mesh.Owner': 'other'},
          arrays={'other.Components': 2}, globals={0x1FFBCA4: 0x3000, 0x1FFBF34: 0, 0x1FFBF38: 0, 0x1FFBF3C: 0},
