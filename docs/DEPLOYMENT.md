@@ -86,11 +86,12 @@ are in `tools/deploy/recipes` of the commit that is built:
 | `guard` | command that must succeed before anything is written to the console |
 
 `needs.accepted` is a list of red items of the table of needs that a person took for ONE release. Each entry is
-`{commit, code, item, reason, repair, by, date}`: the full hash of the commit that is released, the reason code and the
-item as the gate prints them, why this release may go out with it, where it is repaired, who said yes and when. The
-gate prints these items apart as `NAMED accepted-by-name`, never as green, and the receipt holds them in full as
-`accepted_by_name`. An entry for another commit, without one of its fields, twice, or without its red item is red, and
-an item that nobody named stays red. Nothing else can be accepted this way: no case, no image, no other gate.
+`{commit, code, item, detail, reason, repair, by, date}`: the full hash of the commit that is released, the reason
+code, the item and its text as the gate prints them, why this release may go out with it, where it is repaired, who
+said yes and when. The gate prints these items apart as `NAMED accepted-by-name`, never as green, and the receipt
+holds them in full as `accepted_by_name`. An entry for another commit, with another text, without one of its fields,
+twice, or without its red item is red, and an item that nobody named stays red. Nothing else can be accepted this way:
+no case, no image, no other gate.
 
 ### Short Flight trials
 

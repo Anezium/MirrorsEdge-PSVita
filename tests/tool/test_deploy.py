@@ -160,12 +160,12 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             return unittest.mock.patch.multiple(release.needs_gate, check=lambda *a: found(*items), Data=lambda *a: None)
 
         head = subprocess.run(["git", "-C", self.config["repo"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-        entry = dict(commit=head, code="native-without-rule", item="Menu.Sound", reason="the menus are off", repair="me/menus",
-                     by="owner", date="2026-12-24")
+        entry = dict(commit=head, code="native-without-rule", item="Menu.Sound", detail="no row gives a reason",
+                     reason="the menus are off", repair="me/menus", by="owner", date="2026-12-24")
         self.config["needs"] = dict(data=str(self.root), accepted=[entry])
         with needs("Menu.Sound"):
             receipt = self.release()
-        self.assertEqual(receipt["accepted_by_name"], [entry | dict(detail="no row gives a reason")])
+        self.assertEqual(receipt["accepted_by_name"], [entry])
         self.assertEqual(json.loads((self.root / "work/receipt.json").read_text())["accepted_by_name"], receipt["accepted_by_name"])
         self.assertNotIn("Menu.Sound", json.dumps(receipt["grey"]))
         refused("^native-without-rule: 1$", "Menu.Sound", "Menu.Focus")

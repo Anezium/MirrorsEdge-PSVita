@@ -7,9 +7,14 @@ class Verdict:
 
     def __init__(self):
         self.reds, self.greys, self.greens, self.accepted = {}, {}, {}, []
+        self.said = {}  # {(code, item): every different detail of a red item}
 
     def red(self, code, item, detail=""):
-        self.reds.setdefault(code, {}).setdefault(str(item), detail)
+        """Two faults of one name, such as two functions of one name in a file, are one item with both details."""
+        said = self.said.setdefault((code, str(item)), [])
+        if detail and detail not in said:
+            said.append(detail)
+        self.reds.setdefault(code, {})[str(item)] = "; ".join(said)
 
     def grey(self, code, item, detail=""):
         self.greys.setdefault(code, {}).setdefault(str(item), detail)
@@ -18,10 +23,10 @@ class Verdict:
         self.greens[code] = self.greens.get(code, 0) + count
 
     def merge(self, other):
-        for mine, theirs in ((self.reds, other.reds), (self.greys, other.greys)):
+        for add, theirs in ((self.red, other.reds), (self.grey, other.greys)):
             for code, items in theirs.items():
                 for item, detail in items.items():
-                    mine.setdefault(code, {}).setdefault(item, detail)
+                    add(code, item, detail)
         for code, count in other.greens.items():
             self.green(code, count)
         self.accepted += other.accepted

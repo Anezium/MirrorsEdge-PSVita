@@ -312,21 +312,24 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
     return v
 
 
-NAMED = ("commit", "code", "item", "reason", "repair", "by", "date")
+NAMED = ("commit", "code", "item", "detail", "reason", "repair", "by", "date")
 
 
 def accept(v, entries, commit):
     """Takes red items that a person accepted by name out of the reds, for one commit and nothing else. An entry that is
-    not whole, that is for another commit or that meets no red item is red itself, and then its item stays red too."""
+    not whole, that is for another commit or that meets no red item is red itself, and then its item stays red too.
+    `detail` is the text of the gate: a second fault of the same name, or another one in its place, does not match it."""
     found, taken = {code: dict(items) for code, items in v.reds.items()}, set()
     for n, entry in enumerate(entries, 1):
         entry = entry if isinstance(entry, dict) else {}
         where = f"{n} {entry.get('code', '?')} {entry.get('item', '?')}"
         wrong = [k for k in NAMED if not isinstance(entry.get(k), str) or not entry[k].strip()] + sorted(set(entry) - set(NAMED))
         try:
-            datetime.date.fromisoformat(entry.get("date") or "")
+            day = datetime.datetime.strptime(entry.get("date") or "", "%Y-%m-%d").date()
+            if day.isoformat() != entry["date"] or day > datetime.date.today():
+                raise ValueError
         except (TypeError, ValueError):
-            wrong.append("date is not YYYY-MM-DD")
+            wrong.append("date is not a past YYYY-MM-DD")
         if not re.fullmatch(r"[0-9a-f]{40}", str(entry.get("commit"))):
             wrong.append("commit is not a full hash")
         if wrong:
@@ -337,9 +340,11 @@ def accept(v, entries, commit):
             v.red("acceptance-twice", where)
         elif entry["item"] not in found.get(entry["code"], {}):
             v.red("acceptance-unused", where, "no such red item, take the entry away")
+        elif entry["detail"] != found[entry["code"]][entry["item"]]:
+            v.red("acceptance-other-detail", where, "the gate says something else about this item than what was accepted")
         else:
             taken.add((entry["code"], entry["item"]))
-            v.accepted.append({k: entry[k] for k in NAMED} | {"detail": found[entry["code"]][entry["item"]]})
+            v.accepted.append({k: entry[k] for k in NAMED})
             del v.reds[entry["code"]][entry["item"]]
             if not v.reds[entry["code"]]:
                 del v.reds[entry["code"]]

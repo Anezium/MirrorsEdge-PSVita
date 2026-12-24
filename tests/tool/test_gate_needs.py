@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from gates import needs  # noqa: E402
+from gates.verdict import Verdict  # noqa: E402
 
 HIDDEN = """class\tpackage\troot\tslot\tname\tuse\taddress\tbytes\tbody\tquoted\tnamed
 Flyer\tGame\tActor\t0x01\tTickSpecial\tplay\t000000a1\t90\treal\t0\t2
@@ -169,7 +170,7 @@ class Needs(unittest.TestCase):
     # ---------------------------------------------------- red items that a person accepted by name
 
     def named(self, item="note/wheels are not drawn", **change):
-        return dict(commit=COMMIT, code="note-without-row", item=item, reason="off in this package", repair="me/wheels",
+        return dict(commit=COMMIT, code="note-without-row", item=item, detail="src/core/engine.cpp:2", reason="off in this package", repair="me/wheels",
                     by="owner", date="2026-12-24") | change
 
     def configured(self, *entries, faults=("wheels are not drawn",), commit=COMMIT):
@@ -210,12 +211,12 @@ class Needs(unittest.TestCase):
                 with self.subTest(key=key, value=value):
                     v = self.configured(self.named(**{key: value}))
                     self.assertEqual((set(v.reds), v.accepted), ({"acceptance-not-whole", "note-without-row"}, []))
-        for entry in (self.named(commit=COMMIT[:8]), self.named(date="24 Dec"), self.named(until="2027-01-01"), "note/wheels are not drawn"):
+        for entry in (self.named(commit=COMMIT[:8]), self.named(date="24 Dec"), self.named(date="20261224"), self.named(date="2999-01-01"), self.named(until="2027-01-01"), "note/wheels are not drawn"):
             self.assertEqual(set(self.configured(entry).reds), {"acceptance-not-whole", "note-without-row"})
 
     def test_one_fault_that_nobody_named_stays_red_beside_named_ones(self):
         faults = ("wheels are not drawn", "brakes are not heard", "doors stay open")
-        v = self.configured(self.named(), self.named("note/doors stay open"), faults=faults)
+        v = self.configured(self.named(), self.named("note/doors stay open", detail="src/core/engine.cpp:4"), faults=faults)
         self.assertEqual({c: set(i) for c, i in v.reds.items()}, {"note-without-row": {"note/brakes are not heard"}})
         self.assertEqual((v.code, len(v.accepted)), (1, 2))
 
@@ -224,6 +225,25 @@ class Needs(unittest.TestCase):
         self.assertEqual((set(v.reds), len(v.accepted)), ({"acceptance-unused"}, 1))
         self.assertEqual(set(self.configured(self.named(), faults=()).reds), {"acceptance-unused"})
         self.assertEqual(set(self.configured(self.named(), self.named()).reds), {"acceptance-twice"})
+
+    def test_an_acceptance_holds_only_for_what_the_gate_said(self):
+        v = self.configured(self.named(detail="src/core/engine.cpp:9"))
+        self.assertEqual((set(v.reds), v.accepted), ({"acceptance-other-detail", "note-without-row"}, []))
+
+    def test_a_second_fault_of_the_same_name_is_not_hidden(self):
+        """Two functions of one name in a file are one item: an entry for the first one must not take both."""
+        first, second = "line 2, hash a: the PC function does not use 7", "line 9, hash b: the PC function does not use 999"
+        entry = self.named("a.cpp:build", code="own-rule", detail=first)
+        for details, red in (((first,), set()), ((first, second), {"own-rule", "acceptance-other-detail"}), ((second,), {"own-rule", "acceptance-other-detail"})):
+            v = Verdict()
+            for detail in details:
+                v.red("own-rule", "a.cpp:build", detail)
+            needs.accept(v, [entry], COMMIT)
+            self.assertEqual((set(v.reds), len(v.accepted)), (red, 0 if red else 1))
+        both = Verdict()
+        for detail in (first, second, first):
+            both.red("own-rule", "a.cpp:build", detail)
+        self.assertEqual(both.reds, {"own-rule": {"a.cpp:build": first + "; " + second}})
 
     def test_a_bad_acceptance_cannot_be_accepted(self):
         v = self.configured(self.named(commit="b" * 40), self.named("1 note-without-row note/wheels are not drawn", code="acceptance-other-commit"))
