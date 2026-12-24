@@ -139,13 +139,14 @@ int main(int argc, char** argv) try {
     }
     if (argc < 7) throw std::runtime_error("story: too few words");
     const std::string stage = argv[4];
-    me_real_menus = true;
+    me_real_menus = !std::getenv("ME_NO_MENUS");  // the same level without them, to compare
     const auto levels = sp01::read_levels(stage + "/zone0.levels");
     MeRuntime rt;
     me_menu_folders = cut(argv[5]);
     sp01::boot(rt, data, stage + "/plain", levels, "FRA");
     sp01::Session session(rt);
     session.prepare(levels, stage);
+    if (std::getenv("ME_NO_MENUS")) return session.start().error.empty() ? 0 : 1;
     session.enable_menus(&profile, save, argv[6]);
     const auto game = session.start();
     if (!game.error.empty()) throw std::runtime_error(game.error);

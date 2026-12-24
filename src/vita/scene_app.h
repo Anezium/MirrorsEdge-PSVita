@@ -6,6 +6,7 @@
 #include <functional>
 #include <string>
 #include <utility>
+#include "core/me_menus.h"
 #include "core/me_post.h"
 #include "core/vita_paths.h"
 #include "vita/scene_lod.h"
