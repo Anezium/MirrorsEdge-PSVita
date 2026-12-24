@@ -3,6 +3,7 @@
 // VM errors and missing natives. The test is gated on ME_SP01_DATA/STAGE like
 // the other SP01 receipts; without retail data it passes vacuously.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <random>
@@ -4030,6 +4031,98 @@ TEST(me_sp01_kismet_ai_flight_street_receivers) {
                 k.tick(1.f / 30);
             }
         }
+    });
+}
+
+// The barge door (Interp 14206) hears a hit on each side: Play from one, Reverse from the other, and it has no flag
+// that rewinds it. A second hit from the same side leaves it where it stands (0x00e51d70). The game ships the output
+// of the other side disabled, so a hit there does nothing; its Reverse brings the door back from there (0x00e52308).
+TEST(me_flight_barge_door_goes_on_from_where_it_stands) {
+    flight_world(7, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto* interp = flight_export(w, "Escape_St1_Spt", 14206);
+        const auto doors = k.linked_object_values(interp, "Bargedoor");
+        CHECK_EQ(doors.size(), 1u);
+        if (doors.size() != 1 || !doors[0]) return;
+        const auto yaw = [&] { return w.get_rot(doors[0], "Rotation").yaw; };
+        const auto hit = [&] { CHECK(k.activate_output_link(flight_export(w, "Escape_St1_Spt", 14638), 0)); };
+        std::vector<int> turns;
+        const auto run = [&] {
+            turns.assign(1, yaw());
+            for (int i = 0; i < 20; ++i) {
+                k.tick(1.f / 30);
+                turns.push_back(yaw());
+            }
+        };
+        const int shut = yaw();
+        hit();
+        run();
+        const auto there = turns;
+        const int open = yaw();
+        std::printf("    door shut %d open %d\n", shut, open);
+        CHECK(std::abs(open - shut) > 8000);
+        CHECK(!w.get_bool(interp, "bActive"));
+        hit();
+        run();
+        for (int at : turns) CHECK(std::abs(at - open) <= 1);
+        CHECK(!w.get_bool(interp, "bActive"));
+        CHECK(!k.activate_output_link(flight_export(w, "Escape_St1_Spt", 14636), 0));
+        run();
+        for (int at : turns) CHECK(std::abs(at - open) <= 1);
+        CHECK(k.activate_input(interp, 1));
+        run();
+        // The way back passes the places of the way there, without a jump.
+        const auto widest = [](const std::vector<int>& at) {
+            int most = 0;
+            for (size_t i = 1; i < at.size(); ++i) most = std::max(most, std::abs(at[i] - at[i - 1]));
+            return most;
+        };
+        CHECK(widest(turns) <= widest(there) + 100);
+        CHECK(std::abs(yaw() - shut) <= 1);
+        CHECK_EQ(w.get_float(interp, "Position"), 0.f);
+        CHECK(!w.get_bool(interp, "bActive"));
+    });
+}
+
+// LevelReset sends Reverse to the doors of the lift (Interp 10578; its twin 10579 holds no door). Shut doors stay shut: the PC goes back
+// from the present place, it does not jump to the end first. Open ones shut in the time of the way back.
+TEST(me_flight_level_reset_leaves_shut_lift_doors_shut) {
+    flight_world(2, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        const auto spt = [&](int id) { return flight_export(w, "Escape_Off_Spt", id); };
+        const int id = 10578, reset = 11075, open = 11091;
+        std::vector<Object*> doors;
+        for (const char* group : {"lowerdoors", "lowerdoors2"})
+            for (auto* door : k.linked_object_values(spt(id), group)) doors.push_back(door);
+        CHECK(doors.size() >= 2);
+        std::vector<Vec3> shut;
+        for (auto* door : doors) shut.push_back(w.get_vec(door, "Location"));
+        const auto away = [&] {
+            float most = 0.f;
+            for (size_t i = 0; i < doors.size(); ++i) {
+                const auto at = w.get_vec(doors[i], "Location");
+                most = std::max(most, std::hypot(at.x - shut[i].x, at.y - shut[i].y, at.z - shut[i].z));
+            }
+            return most;
+        };
+        const auto farthest = [&] {
+            float most = 0.f;
+            for (int i = 0; i < 60; ++i) k.tick(1.f / 30), most = std::max(most, away());
+            return most;
+        };
+        CHECK(k.activate_output_link(spt(reset), 0));
+        CHECK(farthest() < .01f);
+        CHECK(!w.get_bool(spt(id), "bActive"));
+        CHECK(k.activate_output_link(spt(open), 0));
+        farthest();
+        const float gap = away();
+        std::printf("    doors %d open by %.2f\n", id, gap);
+        CHECK(gap > 20.f);
+        CHECK(k.activate_output_link(spt(reset), 0));
+        CHECK(farthest() <= gap + .01f);
+        CHECK(away() < .01f);
     });
 }
 

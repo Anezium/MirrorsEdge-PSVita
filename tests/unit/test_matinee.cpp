@@ -1102,6 +1102,134 @@ TEST(matinee_me_door_opens_on_a_moving_cabin_and_stays_open) {
     CHECK(near(place.x, 10.f, .01f) && near(place.y, 20.f, .01f) && near(place.z, 5.f, .01f));
 }
 
+// Play, Reverse, Stop, Pause and Change Dir of Mirror's Edge act from where the action is (0x00e52070, 0x00e522e0,
+// 0x00e51d70, 0x00e51dd0), and the place of the end chooses the output (0x00e44f80).
+TEST(matinee_me_inputs_go_on_from_the_present_position) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    Fixture f;
+    std::string err;
+    for (auto name : {"Core", "Engine"}) {
+        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+        if (!package) throw std::runtime_error(err);
+        f.lk.add_package(std::move(package));
+    }
+    if (!f.load({})) { CHECK(false); return; }
+    auto b = f.builder();
+    auto& w = *f.world;
+    auto& k = *f.kismet;
+    auto* door = b.make("Engine.InterpActor", nullptr, "Door");
+    CHECK(door);
+    if (!door) return;
+    w.adopt_streamed_level(nullptr, {door});
+    w.set_vec(door, "Location", {100, 0, 0});
+    auto rig = make_rig(f, "Actor");
+    bind_actor(f, rig, door);
+    Builder::set_byte(rig.track, "MoveFrame", 1);  // IMF_RelativeToInitial
+    Builder::vector_curve(rig.track, "PosTrack", {{0.f, {0, 0, 0}}, {1.f, {80, 0, 0}}});
+    CHECK(k.adopt_sequence(rig.seq, &err));
+    enum { Play, Reverse, Stop, Pause, Turn };
+    const auto* m = k.matinee();
+    const auto x = [&] { return w.get_vec(door, "Location").x - 100.f; };
+    const auto give = [&](int input, float dt) { CHECK(k.activate_input(rig.interp, input)); k.tick(dt); };
+    const auto on = [&] { return w.get_bool(rig.interp, "bActive"); };
+
+    give(Play, .25f);
+    CHECK(near(x(), 20.f));
+    give(Stop, .25f);  // the door stays, the action ends with the next update and sends nothing
+    CHECK(near(x(), 20.f) && on());
+    k.tick(.25f);
+    CHECK(near(x(), 20.f) && !on());
+    CHECK_EQ(m->completions() + m->reversals(), 0);
+    give(Play, .25f);  // no bRewindOnPlay: it goes on
+    CHECK(near(x(), 40.f));
+    give(Reverse, .125f);  // from here, not from the end
+    CHECK(near(x(), 30.f));
+    give(Play, .125f);  // a Play during a Reverse turns it forward
+    CHECK(near(x(), 40.f));
+    give(Pause, .25f);
+    k.tick(.25f);
+    CHECK(near(x(), 40.f) && on());
+    give(Pause, .125f);
+    CHECK(near(x(), 50.f));
+    give(Pause, .25f);
+    give(Turn, .125f);  // turns and clears the pause
+    CHECK(near(x(), 40.f));
+    give(Turn, .75f);
+    CHECK(near(x(), 80.f));
+    k.tick(.1f);
+    CHECK(!on());
+    CHECK_EQ(m->completions(), 1);
+    give(Play, .25f);  // already at the end
+    k.tick(.1f);
+    CHECK(near(x(), 80.f) && !on());
+    CHECK_EQ(m->completions(), 2);
+    give(Turn, .25f);  // on an action that sleeps the first update turns it once more: forward
+    k.tick(.1f);
+    CHECK(near(x(), 80.f) && !on());
+    CHECK_EQ(m->completions(), 3);
+    give(Reverse, .5f);
+    CHECK(near(x(), 40.f));
+    k.tick(.75f);
+    k.tick(.1f);
+    CHECK(near(x(), 0.f) && !on());
+    CHECK_EQ(m->reversals(), 1);
+    give(Pause, .1f);  // nothing to pause; it wakes up and ends at the start
+    k.tick(.1f);
+    CHECK(!on());
+    CHECK_EQ(m->reversals(), 2);
+
+    w.set_bool(rig.interp, "bRewindOnPlay", true);
+    give(Play, .5f);
+    give(Play, .125f);  // plays already: bRewindOnPlay alone does not count
+    CHECK(near(x(), 50.f));
+    w.set_bool(rig.interp, "bRewindIfAlreadyPlaying", true);
+    give(Play, .25f);
+    CHECK(near(x(), 20.f));
+    w.set_bool(rig.interp, "bNoResetOnRewind", true);
+    give(Play, .25f);  // from where the door stands
+    CHECK(near(x(), 40.f));
+    give(Stop, .1f);
+    k.tick(.1f);
+    CHECK(!on());
+    w.set_bool(rig.interp, "bForceStartPos", true);
+    w.set_float(rig.interp, "ForceStartPosition", .5f);
+    give(Play, 0.f);
+    CHECK_EQ(w.get_float(rig.interp, "Position"), 0.f);  // forced, then rewound by the second reading of the input
+    give(Stop, .1f);
+    k.tick(.1f);
+    w.set_bool(rig.interp, "bRewindIfAlreadyPlaying", false);
+    give(Play, .125f);
+    CHECK_EQ(w.get_float(rig.interp, "Position"), .625f);
+
+    // Reset leaves its Stop on the link: read by the next update, over with the one after.
+    Builder::input(rig.interp, Stop, "Stop");
+    const auto pin = apt::property(rig.interp, "InputLinks").element(Stop).field("bHasImpulse");
+    CHECK(pin.property && pin.data);
+    if (!pin.property || !pin.data) return;
+    bool_set(pin.property, const_cast<uint8_t*>(pin.data), true);
+    k.tick(.1f);
+    CHECK(on());
+    k.tick(.1f);
+    CHECK(!on());
+}
+
+// 0x00e41f70: a key on the new position waits for the next update, one at the very end does not.
+TEST(matinee_me_event_keys_fire_once_on_every_way) {
+    // key, last, now, length, reverse, jump, forwards, backwards, jumping
+    CHECK(matinee_event_due(0.f, 0.f, .1f, 1.f, false, false, true, false, false));
+    CHECK(!matinee_event_due(.1f, 0.f, .1f, 1.f, false, false, true, false, false));
+    CHECK(matinee_event_due(.1f, .1f, .2f, 1.f, false, false, true, false, false));
+    CHECK(matinee_event_due(1.f, .9f, 1.f, 1.f, false, false, true, false, false));
+    CHECK(!matinee_event_due(.5f, 0.f, .9f, 1.f, false, true, true, true, false));
+    CHECK(matinee_event_due(.5f, 0.f, .9f, 1.f, false, true, false, false, true));
+    CHECK(!matinee_event_due(0.f, 1.f, 0.f, 1.f, false, true, true, true, true));
+    CHECK(matinee_event_due(1.f, 1.f, .9f, 1.f, true, false, true, true, false));
+    CHECK(!matinee_event_due(.9f, 1.f, .9f, 1.f, true, false, true, true, false));
+    CHECK(matinee_event_due(0.f, .1f, 0.f, 1.f, true, false, false, true, false));
+    CHECK(!matinee_event_due(0.f, .1f, 0.f, 1.f, true, false, true, false, false));
+}
+
 TEST(matinee_completed_dispatches_set_physics_before_pawn_tick) {
     if (skip_if_no_data()) return;
     Fixture f;
