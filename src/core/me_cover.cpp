@@ -602,6 +602,12 @@ void suppressed(Vm& vm, Frame& f, Object* bot, uint8_t* r) {
     vm.finish(f);
     if (r) put_bool(r, 0.f > vm.world->get_float(bot, "Suppression"));
 }
+// AGameInfo::IsTdPaused (0x00eedee0): the clock of the world runs at the speed of the pause. Only the end of a cover asks.
+void td_paused(Vm& vm, Frame& f, Object* game, uint8_t* r) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    if (r) put_bool(r, w.get_float(w.world_info(), "TimeDilation") == w.get_float(game, "PauseGameSpeed"));
+}
 }  // namespace
 
 void register_me_cover_natives(Vm& vm) {
@@ -621,6 +627,7 @@ void register_me_cover_natives(Vm& vm) {
         {"TdGame.TdAIController.SetCoverAction", set_cover_action},
         {"TdGame.TdAIController.HaveAValidCoverPath", valid_cover_path},
         {"TdGame.TdAIController.WeAreSuppressed", suppressed},
+        {"Engine.GameInfo.IsTdPaused", td_paused},
     };
     for (const auto& entry : entries)
         if (!vm.register_native(entry.path, entry.fn))
