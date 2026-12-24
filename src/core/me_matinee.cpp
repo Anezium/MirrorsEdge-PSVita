@@ -401,13 +401,31 @@ float me_clip_time(float first, float last, float elapsed, bool reverse, bool& l
 
 void MeClipEvents::between(float now, float to, bool looping, std::vector<int>& out) const {
     to = std::min(std::max(to, 0.f), length + 1e-4f);
+    float left = to - now;
+    if (!(left > 0.f) || !(length > 0.f)) return;
+    // The nearest event ahead, then the others in their order. Of two that are as near, the first of the list.
+    size_t at = list.size();
+    float gap = 3.4e38f;
+    for (size_t i = 0; i < list.size(); ++i) {
+        float ahead = list[i].first - now;
+        if (ahead < 0.f) {
+            if (!looping) continue;
+            ahead += length;
+        }
+        if (ahead < gap) gap = ahead, at = i;
+    }
+    if (at == list.size()) return;
     // An event at the exact end of the step waits for the next one.
-    const auto reached = [&](float ahead) { return ahead >= 0.f && double(to - now - ahead) > 1e-8; };
-    for (size_t i = 0; i < list.size(); ++i)
-        if (reached(list[i].first - now)) out.push_back(int(i));
-    if (!looping) return;
-    for (size_t i = 0; i < list.size() && list[i].first < now; ++i)
-        if (reached(list[i].first - now + length)) out.push_back(int(i));
+    for (double rest; (rest = double(left) - gap) > 1e-8;) {
+        left = float(rest);
+        out.push_back(int(at));
+        const float here = list[at].first;
+        at = (at + 1) % list.size();
+        gap = list[at].first - here;
+        if (at) continue;
+        if (!looping) return;
+        gap += length;
+    }
 }
 
 void MeSceneClip::between(const MeClipEvents& events, float from, float to, std::vector<int>& out) const {
@@ -420,12 +438,16 @@ void MeSceneClip::between(const MeClipEvents& events, float from, float to, std:
         return;
     }
     const float span = std::max(end - first, .01f);
-    float now = detmath::fmod(played(from), span) + first;
-    for (int turns = int(std::floor((played(to) + first) / span)) - int(std::floor((played(from) + first) / span)); turns > 0; --turns) {
+    // In double, as on the PC: a step may begin or end at an event to the last digit.
+    const auto place = [&](float time) { return float(std::fmod((double(time) - start) * rate, double(span)) + first); };
+    const float per = 1.f / span;
+    const auto turn = [&](float time) { return int(std::floor((played(time) + first) * per)); };
+    float now = place(from);
+    for (int turns = turn(to) - turn(from); turns > 0; --turns) {
         events.between(now, end + 1e-4f, true, out);
         now = first;
     }
-    events.between(now, detmath::fmod(played(to), span) + first, true, out);
+    events.between(now, place(to), true, out);
 }
 
 // The nodes of an animation tree that a scene writes its clips in. An actor without a tree has a single clip.

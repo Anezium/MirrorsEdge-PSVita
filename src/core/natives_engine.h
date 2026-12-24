@@ -41,6 +41,7 @@ bool actor_test_spot(World& world, Object* actor, Vec3& destination);
 bool actor_is_player_owned(World& world, Object* actor);
 bool pawn_revert_slide_move(World& world, Object* pawn, Vec3 start);
 void pawn_set_slide_base(World& world, Object* pawn, Object* base, Vec3 floor);
+void pawn_find_base(World& world, Object* pawn);
 
 bool actor_set_physics(World& world, Object* actor, uint8_t physics);
 bool actor_set_physics(World& world, Object* actor, uint8_t physics, Object* floor_actor, Vec3 floor_normal);

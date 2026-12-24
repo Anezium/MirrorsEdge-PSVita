@@ -722,9 +722,14 @@ bool is_encroacher(Object* actor) {
             bool_prop(actor, CollideAsEncroacher));
 }
 
+// IgnoreBlockingBy: AActor (PC 0x00b91e70), APawn (0x00b91ea0), AProjectile (0x00b91ee0), APlayerController (0x00ba46e0).
+// The volumes answer without the rule of the plain actor: ABlockingVolume (0x00b8e730), ATdAIBlockingVolume (0x0122d290),
+// ATdAIPawnBlockingVolume (0x0122cd00).
 bool ignores_blocking(Object* actor, Object* other) {
+    if (class_contains(actor, TdAIBlocking)) return true;
+    if (class_contains(actor, TdAIPawnBlocking)) return false;
+    if (class_contains(actor, BlockingVolume)) return class_contains(other, Projectile);
     return (bool_prop(actor, IgnoreEncroachers) && is_encroacher(other)) ||
-           (class_contains(actor, BlockingVolume) && class_contains(other, Projectile)) ||
            (class_contains(actor, Pawn) && actor_physics(actor) == kPhysRigidBody &&
             bool_prop(other, IgnoreRigidBodyPawns)) ||
            (class_contains(actor, PlayerController) &&

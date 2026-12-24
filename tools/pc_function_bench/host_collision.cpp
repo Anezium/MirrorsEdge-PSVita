@@ -27,6 +27,14 @@ const pcbench::Register volume("volume_trace", [](pcbench::Bench& b) {
         b.loose("ret") = td_volume_allows_trace(collision_class(volume->cls), volume, source, b.loose("flags"));
     };
 });
+// Which actor stops which.
+const pcbench::Register blocked_by("blocked_by", [](pcbench::Bench& b) {
+    std::vector<Object*> who;
+    for (const auto* name : {"door", "crate", "she", "wall", "air", "mind", "shot", "fence", "gate", "car"}) who.push_back(b.object(name));
+    return [&b, who, part = b.object("part")] {
+        b.loose("ret") = blocks_source(who[b.loose("one")], who[b.loose("two")], b.loose("solid") ? part : nullptr);
+    };
+});
 // Which volumes stop a policeman.
 const pcbench::Register ai_volume("ai_volume", [](pcbench::Bench& b) {
     return [&b] {

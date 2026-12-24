@@ -1299,6 +1299,30 @@ const ParticleLife::TickProperties& ParticleLife::tick_properties(const Object* 
     return *entry.fields;
 }
 
+void pool_follow_bases(World& w, Object* pool) {
+    const Property* row = nullptr;
+    auto* list = array_of(pool, "RelativePSCs", &row);
+    if (!list || !list->num || !row) return;
+    const int stride = prop_element_stride(row);
+    const Property* deleted = w.prop("bDeleteMe");
+    for (int n = 0; n < list->num;) {
+        auto* at = static_cast<uint8_t*>(list->data) + size_t(n) * size_t(stride);
+        const apt::Value info{row, at};
+        auto* effect = info.field("PSC").as<Object*>(PropKind::Component);
+        auto* base = info.field("Base").as<Object*>(PropKind::Object);
+        if (!effect || !base || !deleted || bool_get(deleted, base->props + deleted->offset)) {
+            std::memmove(at, at + stride, size_t(list->num - n - 1) * size_t(stride));
+            array_resize(*list, list->num - 1, stride);
+            continue;
+        }
+        const auto from = w.get_vec(base, "Location"), way = info.field("RelativeLocation").as<Vec3>(PropKind::Struct);
+        const auto turned = w.get_rot(base, "Rotation"), turn = info.field("RelativeRotation").as<Rot3>(PropKind::Struct);
+        w.set_vec(effect, "Translation", {way.x + from.x, way.y + from.y, way.z + from.z});
+        w.set_rot(effect, "Rotation", {turned.pitch + turn.pitch, turned.yaw + turn.yaw, turned.roll + turn.roll});
+        ++n;
+    }
+}
+
 void ParticleLife::tick(float dt) {
     // Includes preparation of visual commands, but not render-owner simulation.
     perf::RootZone<perf::RootParticle> root;
@@ -1312,6 +1336,7 @@ void ParticleLife::tick(float dt) {
             visual_commands_.push_back(std::move(clock));
         }
     }
+    for (auto* pool : pools_) pool_follow_bases(world_, pool);
     ensure_tick_order();
     auto& order = tick_cache_->order.groups();
     // Eligibility is snapshotted before any component callback, as before.

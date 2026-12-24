@@ -259,6 +259,13 @@ struct AudioCueInfo {
     bool has_graph() const { return first_node >= 0; }
 };
 
+// USoundCue::CalculateMaxAudibleDistance (PC 0x00b76c80): the widest radius of the nodes. A cue that loops, or has no
+// radius, is heard everywhere.
+constexpr float kHeardEverywhere = 524288.f;
+float sound_reach(const AudioCueInfo& cue);
+// USoundCue::IsAudible (PC 0x00b76d90)
+bool sound_in_reach(float reach, const Vec3& from, const Vec3& listener);
+
 // One placed ambient sound actor.
 struct AudioAmbientInfo {
     std::string package;

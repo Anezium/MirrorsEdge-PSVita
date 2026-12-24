@@ -41,7 +41,7 @@ private:
         Object* addon = nullptr;
         Proximity proximity;
         float strength = 0;
-        bool no_delay = false, settled = false;
+        bool no_delay = false, settled = false, moves = false;
     };
     void refresh(World& w);
     Object* controller_ = nullptr;
@@ -51,6 +51,10 @@ private:
     uint64_t revision_ = 0;
     bool dirty_ = true;
 };
+
+// AKActor::TickSpecial, ASkeletalMeshActor::TickSpecial (PC 0x00ea0c10, 0x00d255d0): the help knows where its thing went.
+bool runner_vision_moves(const Object* actor);
+void runner_vision_follow(World& w, Object* actor);
 
 void register_me_runner_vision(Vm& vm);
 

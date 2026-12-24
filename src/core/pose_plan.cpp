@@ -515,6 +515,9 @@ void ask_steps(const PosePlan& plan, const BoneSet& bones, PoseWork& work) {
             work.wanted[size_t(step.a)] = from;
             break;
         }
+        case PosePlan::Do::Blend:
+            work.wanted[size_t(step.a)] = wanted;
+            break;
         // Between the two, what the branch gives to this bone is thrown away.
         case PosePlan::Do::Bind:
             result.clear(size_t(step.index));
@@ -558,6 +561,14 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
         case PosePlan::Do::Aim: {
             auto& from = *work.poses[size_t(step.a)];
             plan.aims[size_t(step.index)].apply(plan.aim_layout, *plan.reference, &work.wanted[size_t(step.a)], from, work.aim);
+            wanted.each([&](size_t b) {
+                const auto x = from.bone(b, reference[b].ref);
+                into.add_bone(b, x.pos, x.rot, step.weight);
+            });
+            break;
+        }
+        case PosePlan::Do::Blend: {
+            const auto& from = *work.poses[size_t(step.a)];
             wanted.each([&](size_t b) {
                 const auto x = from.bone(b, reference[b].ref);
                 into.add_bone(b, x.pos, x.rot, step.weight);

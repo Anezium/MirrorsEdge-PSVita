@@ -7643,23 +7643,11 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_a
     if (w.vm().me_state) me_note_physics_gap(w, actor, physics);
     if (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.pawn_class()) &&
         !w.get_bool(actor, "bLockBase")) {
-        // SetPhysics (0x00efa9e0) with no explicit floor. FindBase traces
-        // eight units from the collision centre, even for PHYS_None.
-        Object* base = floor_actor;
-        Vec3 normal = floor_normal;
-        if (!base && (physics == PHYS_None || physics == PHYS_Walking || physics == 5 || physics == 8)) {
-            Vec3 start = w.get_vec(actor, "Location");
-            if (auto* component = get_obj_ref(w, actor, "CollisionComponent"))
-                start = vec_add(start, w.get_vec(component, "Translation"));
-            float radius, height;
-            bounding_cylinder(w, actor, &radius, &height);
-            CollisionHit hit;
-            if (trace_geometry(&hit, start, vec_sub(start, {0, 0, 8}), {radius, radius, height})) {
-                base = hit.actor;
-                normal = hit.normal;
-            }
-        }
-        if (w.get_object(actor, "Base") != base) pawn_set_slide_base(w, actor, base, normal);
+        // SetPhysics (0x00efa9e0): a movement that stands on nothing leaves its base, whatever floor was given.
+        const bool stands = physics == PHYS_None || physics == PHYS_Walking || physics == 5 || physics == 8;
+        if (stands && !floor_actor) pawn_find_base(w, actor);
+        else if (w.get_object(actor, "Base") != (stands ? floor_actor : nullptr))
+            pawn_set_slide_base(w, actor, stands ? floor_actor : nullptr, stands ? floor_normal : Vec3{0, 0, 1});
     }
     if (physics == PHYS_Slide && w.get_object(actor, "Base")) {
         w.set_vec(actor, "Floor", {0.f, 0.f, 1.f});
