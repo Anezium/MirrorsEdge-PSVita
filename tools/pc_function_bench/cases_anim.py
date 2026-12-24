@@ -898,15 +898,15 @@ def shares(r, n):
     return [a / total for a in w] if total else [1.] + [0.] * (n - 1)
 
 
-def mix_shape(v, r):
-    for name, n in (('self', 3), ('inner', 2)):
+def mix_shape(v, r, blends=(('self', 3), ('inner', 2)), clips=4):
+    for name, n in blends:
         v.update({f'{name}.Children[{k}].Weight': bits(a) for k, a in enumerate(shares(r, n))})
-    for c in range(4):
+    for c in range(clips):
         v[f'clip{c}.RootBoneOption[1]'] = v[f'clip{c}.RootBoneOption[2]'] = v[f'clip{c}.RootBoneOption[0]']
     spread = r.choice([.1, .5, 1.2, 3.])  # how far the clips are from each other
     for b in range(MIXED):
         base = any_turn(r)
-        for c in range(4):
+        for c in range(clips):
             angle, axis = r.uniform(-spread, spread), any_turn(r)[:3]
             size = math.sqrt(sum(a * a for a in axis)) or 1.
             q = quat_product(base, [a / size * math.sin(angle / 2) for a in axis] + [math.cos(angle / 2)])
@@ -969,6 +969,37 @@ case('blend_pose', 0xCFD770, 0xCFE20F, 'src/core/animtree.cpp:5845', {'self': 'A
      setup=mix_memory, after=no_way, note='the place of the root is compared apart, and no bone of ours has a size; ours divides a place by the weights that were counted, which leaves out a child of 0.00001',
      near={**{f'out+{32 * n + 4 * k}': 1e-6 if k < 4 else 1e-3 for n in range(1, MIXED) for k in range(7)}, **{f'root+{16 + 4 * k}': 2e-6 for k in range(3)}},
      title='UAnimNodeBlendBase::GetBoneAtoms')
+
+
+# Two clips under a mask. Bone 0 is the root: its share decides which clip carries the body.
+def mask_shape(v, r):
+    mix_shape(v, r, (), 2)
+    child2 = r.choice([0., 1., 5e-6, 2e-5, .99998, .999995]) if r.random() < .5 else r.random()
+    v['self.Child2Weight'] = v['self.Children[1].Weight'] = bits(child2)
+    v['self.Children[0].Weight'] = bits(1. - real(bits(child2)))
+    for b in range(MIXED):
+        v[f'self.Child2PerBoneWeight[{b}]'] = bits(r.choice([0., 1.]) if r.random() < .7 else r.random())
+
+
+def mask_memory(m):
+    m.compare(m.spans_by_label['out'], 128), m.compare(m.spans_by_label['root'], 32), m.allow(m.spans_by_label['root'], 32)
+
+
+MASK_FREE = 0xCF9E94  # the space after the function, for the way back into the allocator
+case('mask_pose', 0xCF8D40, 0xCF9E94, 'src/core/animtree.cpp:root_shares', {'self': 'AnimNodeBlendPerBone', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'pawn': 'TdBotPawn', 'clip0': 'TdAnimNodeSequence', 'clip1': 'TdAnimNodeSequence', 'clip2': 'TdAnimNodeSequence', 'clip3': 'TdAnimNodeSequence'},
+     [F(f'pose+{128 * c + 32 * b + 4 * k}', 'f', choices=[0]) for c in range(2) for b in range(MIXED) for k in range(7)] + [F(f'clip{c}.RootBoneOption[{k}]', 'y', choices=[0, 2]) for c in range(2) for k in range(3)] +
+     [F(f'way+{4 * k}', 'f', -9, 9, far=False) for k in range(6)] + [F(f'self.Children[{c}].Anim', f'r:clip{c}', choices=[1]) for c in range(2)] + [F(f'self.Children[{c}].Weight', 'f', 0, 1) for c in range(2)] +
+     [F(f'self.Children[{c}].bMirrorSkeleton', 'b', choices=[0]) for c in range(2)] + [F('self.Child2Weight', 'f', 0, 1), F('self.bForceLocalSpaceBlend', 'b', choices=[1])] +
+     [F(f'self.Child2PerBoneWeight[{b}]', 'f', 0, 1) for b in range(MIXED)] + [F('need', 'i', choices=[0x03020100]), F('table+12', 'i', choices=[MASK_FREE])],
+     [(k, 'f') for k in MIX_OUT] + [('flag', 'i')] + [(f'root+{16 + 4 * k}', 'f') for k in range(3)], args=['&atoms', '&wanted', '&root', '&flag'], host_args=[], refs={'self.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin', 'allocator+0': 'table'},
+     arrays={'self.Children': 2, 'self.Child2PerBoneWeight': MIXED, 'self.LocalToCompReqBones': 0}, elements={'self.Children': CHILD}, shape=mask_shape, edges=False, turns=[f'out+{32 * n}' for n in range(1, MIXED)],
+     blocks={'atoms': 12, 'out': 128, 'wanted': 12, 'need': 4, 'root': 32, 'flag': 4, 'bones': MIXED * 0x48, 'space': 512, 'allocator': 4, 'table': 16, 'pose': 512, 'way': 48}, lists={'atoms': ('out', MIXED), 'wanted': ('need', MIXED), 'skin.RefSkeleton': ('bones', MIXED)},
+     read_after=['space'], globals={0x1F78AA0: 0x1234, 0x2018708: 0}, tables={0x1F659E4: struct.pack('<8f', 0, 0, 0, 1, 0, 0, 0, 1)}, same_estimate=True, code=[(0x695C40, 0x695D40)],
+     stubs={0xCF7DF0: Stub('the pose kept from before', 3, lambda *a: 0), 0xCF7E50: Stub('keep the pose', 3, lambda *a: 0), 0x40ADC0: Stub('make room', 3, mix_room), 0x1212590: Stub('the pose of the clip', 4, mix_clip),
+            MASK_FREE: Stub('free', 1, lambda *a: 0), 0x404320: Stub('the allocator', 0, lambda m, t, a: m.set_global(0x2018708, m.spans_by_label['allocator']))},
+     setup=mask_memory, after=no_way, note='the bones are mixed against their parent here, the edge in the space of the body has its unit case',
+     near={**{f'out+{32 * n + 4 * k}': 1e-6 if k < 4 else 1e-3 for n in range(1, MIXED) for k in range(7)}, **{f'root+{16 + 4 * k}': 2e-6 for k in range(3)}},
+     title='UAnimNodeBlendPerBone::GetBoneAtoms, with the movement of the root')
 
 
 # The first bone of a clip, and the settings of its node. The clip has two keys, at its start and at its end.

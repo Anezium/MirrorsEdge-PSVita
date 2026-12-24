@@ -3,13 +3,14 @@ title: A clip with root motion carries her, whatever the move
 kind: rule
 scope: engine
 status: host-proven
-commits: [05d6d5ee, 575bbc4d, 0284e234, 78319f78]
-files: [src/core/animtree.cpp, src/core/movement.cpp, src/core/me_parkour.cpp, tests/unit/test_me_sp01_vita.cpp]
+commits: [05d6d5ee, 575bbc4d, 0284e234, 78319f78, 4ba13a97]
+files: [src/core/animtree.cpp, src/core/movement.cpp, src/core/me_parkour.cpp, tests/unit/test_me_sp01_vita.cpp, tools/pc_function_bench/cases_anim.py]
 games: [Mirror's Edge]
 ---
 ## Problem
 On the PC, some clips move her: a grab at nothing, the kick on a policeman from above, the landing of an air barge, a death. In
-ours she stayed on the spot, or a list of moves gave the movement back one by one.
+ours she stayed on the spot, or a list of moves gave the movement back one by one. A policeman who strikes also stayed on the
+spot: his arms play a clip of their own, and his body lost the 75 units forward of `MeleeStart`.
 
 ## Cause
 Three rules of the PC were missing.
@@ -17,7 +18,8 @@ Three rules of the PC were missing.
 1. `AnimNodeBlendPerBone` gives the movement of its clips to its parent (0x00cf8d40). When only one child has a movement, it
    goes on whole. When both have one, the share of the second child in the root bone decides. Ours used the weight of the second
    child, and when both children forwarded the same pose with this weight at 1, it counted the movement with a weight of 0. That
-   is the usual state of the node `IgnoreRootTransformation` of her tree.
+   is the usual state of the node `IgnoreRootTransformation` of her tree. The second child is not asked at all when the first
+   one has the whole weight of the node (0x00cf8db7).
 2. `APawn::CalcVelocity` (0x00efc460) takes the movement of the clip in every physics, `PHYS_Flying` too. Ours only flew her in
    the moves that it knew.
 3. A clip node with `bIgnoreRootOffset` takes the place of the first frame off its pose (0x00d052d0). The movement
@@ -48,6 +50,10 @@ PC recordings of 24 Dec 2026 (30 Hz, same calls and same floor, `reports/body-mo
 | Landing of an air barge | 133.78 forward | equal at each tick, .1 | 0 |
 | Kick from above | 141.59 forward, 180.63 down (tick 50) | equal at each of 50 ticks, .2 (1.5 to the side) | 0 |
 
+- Bench case `mask_pose` (0x00cf8d40 with the root, 4,000 inputs, both children with and without movement): the same, but for
+  the last bits. With the old weight of the node 825 inputs differ.
+- `me_edge_a_policeman_lunges_at_her_as_on_the_pc`: from 135.4 units, his place equals the PC's within 0.1 for 20 ticks, and she
+  loses 40 health at tick 20. With the old weight he does not move and does not hit her.
 - A death still gives a new pawn on tick 91, as on the PC. Beside a door she stays on her side of it.
 - 222 cases of the player and of the policemen: 218 pass, 2 red and 2 skipped. All four are the same in the list of the merge
   lane for 0ab7bc97 (`me_fall_death_sp00_first_gap`, `me_walking_sp00_plank_edge_and_railings`).
@@ -55,6 +61,7 @@ PC recordings of 24 Dec 2026 (30 Hz, same calls and same floor, `reports/body-mo
   still none at 1500, so it asks for more than 4. Its question is the speed of a turn, not how many there are.
 
 ## Limits and reuse
+- After that blow he ends 0.8 further forward than on the PC: he moves once more in the tick in which she flies off. Cause not known.
 - Host only. Not played on the console.
 - The pose does not use `bIgnoreRootOffset` yet, only the movement. An axis that carries her is locked in the pose anyway.
 - A flight does not look for an edge, on the PC neither: a clip that goes past a roof takes her past it. READ in the code, not played.
