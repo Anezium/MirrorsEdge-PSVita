@@ -7,7 +7,14 @@ UI_IMAGE_HOST is the command of our side, ui_image_host. The calls to the canvas
 import argparse, os, random, subprocess, sys
 from pc import Pc, f32
 
-NAMES = {'I': 'picture 0xC250C0, 0xC1FA70, 0xC24A90, 0xC24510', 'F': 'fade 0xC8F4B0'}
+NAMES = {'I': 'picture 0xC250C0, 0xC1FA70, 0xC24A90, 0xC24510', 'F': 'fade 0xC8F4B0',
+         'T': 'own settings of a text 0xC8D870', 'P': 'own settings of a picture 0xC8D5C0'}
+# UICombinedStyleData and the two UIStyleOverride: offset, kind of value. f float, i 32 bits, b byte.
+STYLE = [(0, 'ffffffffffff'), (0x30, 'i'), (0x38, 'ffff'), (0x48, 'ibbbb'), (0x5C, 'bb'), (0x6C, 'bb'), (0x70, 'fb'), (0x78, 'ffff')]
+OWN = [(0, 'fffffffi')]
+TEXT = OWN + [(0x20, 'iibbbbfb'), (0x34, 'ffff'), (0x44, 'i')]
+PICTURE = OWN + [(0x20, 'ffff'), (0x3C, 'bb'), (0x4C, 'bb'), (0x50, 'i')]
+STEP = {'f': 4, 'i': 4, 'b': 1}
 
 
 def bits(v):
@@ -48,9 +55,29 @@ class Bench:
         self.done = 1
         return 0
 
+    def put(self, at, layout, values):
+        values = iter(values)
+        for offset, kinds in layout:
+            for k in kinds:
+                self.pc.write(at + offset, {'f': '<f', 'i': '<I', 'b': '<B'}[k], next(values))
+                offset += STEP[k]
+
+    def get(self, at, layout):
+        for offset, kinds in layout:
+            for k in kinds:
+                v = self.pc.read(at + offset, '<B' if k == 'b' else '<I')
+                yield '%08x' % v if k == 'f' else str(v)
+                offset += STEP[k]
+
     def run(self, c):
         pc = self.pc
         pc.reset()
+        if c[0] in 'TP':
+            at, style = pc.alloc(0x200), pc.alloc(0x90)
+            self.put(style, STYLE, c[1])
+            self.put(at + (0xF4 if c[0] == 'T' else 0x80), TEXT if c[0] == 'T' else PICTURE, c[2])
+            pc.call(0xC8D870 if c[0] == 'T' else 0xC8D5C0, at, style)
+            return ' '.join(self.get(style, STYLE))
         self.log, self.done = [], 0
         if c[0] == 'F':
             _, kind, (alpha, target, left, last, rate), clock, dilation = c
@@ -82,7 +109,15 @@ def cases(rows, seed):
     span = lambda a, b: r.choice([r.uniform(a, b), float(r.randint(int(a), int(b))), r.randint(int(a), int(b)) + .5])
     zero = [0., 0., 0., 0.]
     part = lambda s: r.choice([zero, zero, [span(-2, 64), span(-2, 64), span(1, s[0]), span(1, s[1])], [0., 0., -s[0], s[1]], [span(-1, 2), 0., 0., span(-64, 64)]])
+    fill = lambda layout: [r.uniform(-2, 90) if k == 'f' else r.randint(0, 4) if k == 'b' else r.choice([0, r.randint(1, 1 << 20)]) for _, kinds in layout for k in kinds]
     for i in range(rows):
+        if i % 5 == 3:
+            kind = r.choice('TP')
+            own = fill(TEXT if kind == 'T' else PICTURE)
+            own[7] = r.randint(0, 7)
+            own[-1] = r.randint(0, 255 if kind == 'T' else 3)
+            yield kind, fill(STYLE), own
+            continue
         if i % 5 == 4:
             kind = r.choice([0, 1, 1, 1, 2, 2, 2])
             left = r.choice([0., r.uniform(0, 1), r.uniform(0, .05)]) if kind < 2 else r.uniform(0, 60)
@@ -96,6 +131,9 @@ def cases(rows, seed):
 
 
 def line(c):
+    if c[0] in 'TP':
+        layouts = STYLE, TEXT if c[0] == 'T' else PICTURE
+        return ' '.join([c[0]] + [bits(v) if k == 'f' else str(v) for layout, values in zip(layouts, c[1:]) for k, v in zip(''.join(x for _, x in layout), values)])
     if c[0] == 'F':
         return ' '.join(['F', str(c[1]), *map(bits, c[2]), bits(c[3]), bits(c[4])])
     _, adjust, align, whole, own, size, padding, style, box, extent, coordinates = c

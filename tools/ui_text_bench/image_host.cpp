@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/ui/widget_image.h"
+#include "core/ui/widget_style.h"
 
 using namespace amr::ui;
 
@@ -46,6 +47,61 @@ int main() {
             image_tiles(size, own != 0, look, box, out);
             for (const Tile& t : out)
                 for (float v : {t.x, t.y, t.w, t.h, t.u, t.v, t.ul, t.vl}) put(v);
+        } else if (kind == "T" || kind == "P") {
+            StyleValue s;
+            unsigned long long object;
+            for (float& v : s.text_color) v = number();
+            for (float& v : s.image_color) v = number();
+            for (float* v : {&s.text_padding[0], &s.text_padding[1], &s.image_padding[0], &s.image_padding[1]}) *v = number();
+            std::cin >> object;
+            s.font = reinterpret_cast<amr::Object*>(object);
+            for (float& v : s.coordinates) v = number();
+            std::cin >> s.attributes;
+            const auto bytes = [&](std::initializer_list<uint8_t*> to) {
+                for (uint8_t* v : to) {
+                    std::cin >> n[0];
+                    *v = uint8_t(n[0]);
+                }
+            };
+            bytes({&s.align[0], &s.align[1], &s.clip, &s.clip_align});
+            for (int i = 0; i < 2; ++i) bytes({&s.image_adjust[i], &s.image_align[i]});
+            s.auto_scale_minimum = number();
+            bytes({&s.auto_scale});
+            for (float* v : {&s.text_scale[0], &s.text_scale[1], &s.text_spacing[0], &s.text_spacing[1]}) *v = number();
+            const auto common = [&](StyleOverride& o) {
+                for (float& v : o.color) v = number();
+                for (float* v : {&o.opacity, &o.padding[0], &o.padding[1]}) *v = number();
+                std::cin >> o.flags;
+            };
+            if (kind == "T") {
+                TextOverride o;
+                common(o);
+                std::cin >> object >> o.attributes;
+                o.font = reinterpret_cast<amr::Object*>(object);
+                bytes({&o.align[0], &o.align[1], &o.clip, &o.clip_align});
+                o.auto_scale_minimum = number();
+                bytes({&o.auto_scale});
+                for (float* v : {&o.scale[0], &o.scale[1], &o.spacing[0], &o.spacing[1]}) *v = number();
+                std::cin >> o.set;
+                customize(o, s);
+            } else {
+                ImageOverride o;
+                common(o);
+                for (float& v : o.coordinates) v = number();
+                for (auto& a : o.formatting) bytes({&a.type, &a.align});
+                std::cin >> o.set;
+                customize(o, s);
+            }
+            for (float v : s.text_color) put(v);
+            for (float v : s.image_color) put(v);
+            for (float v : {s.text_padding[0], s.text_padding[1], s.image_padding[0], s.image_padding[1]}) put(v);
+            std::printf("%llu ", reinterpret_cast<unsigned long long>(s.font));
+            for (float v : s.coordinates) put(v);
+            std::printf("%u %d %d %d %d ", s.attributes, s.align[0], s.align[1], s.clip, s.clip_align);
+            for (int i = 0; i < 2; ++i) std::printf("%d %d ", s.image_adjust[i], s.image_align[i]);
+            put(s.auto_scale_minimum);
+            std::printf("%d ", s.auto_scale);
+            for (float v : {s.text_scale[0], s.text_scale[1], s.text_spacing[0], s.text_spacing[1]}) put(v);
         } else {
             std::cin >> n[0];
             Fade s;
