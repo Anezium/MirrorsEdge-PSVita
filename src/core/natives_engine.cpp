@@ -53,6 +53,7 @@
 #include "movement.h"
 #include "npc_notifies.h"
 #include "package.h"
+#include "particle_source.h"
 #include "pc_matrix.h"
 #include "player.h"
 #include "ue_math.h"
@@ -623,6 +624,44 @@ static bool skeletal_base_frame(World& world, Object* base, Object* component,
     return tree && tree->bone_transform(bone, 0, &frame.pos, &frame.rot);
 }
 
+}  // namespace
+// 0x00d1d906 to 0x00d1db1e. bIgnoreBaseRotation is not asked there.
+bool me_place_on_bone(World& world, Object* child, const Object* component) {
+    auto* with = obj_ref(world, child, "BaseSkelComponent");
+    BoneXform bone;
+    if (!with || (component && with != component) ||
+        !skeletal_base_frame(world, with->outer, with, world.get_name(child, "BaseBoneName"), bone)) return false;
+    world.set_vec(child, "Location", xform_point(bone, world.get_vec(child, "RelativeLocation")));
+    const auto turn = rot_from_quat(quat_mul(bone.rot, quat_from_rot(world.get_rot(child, "RelativeRotation"))));
+    world.set_rot(child, "Rotation", turn);
+    if (!child->is_a(world.pawn_class())) return true;
+    // 0x00d1db08: her controller turns with her. PlayerTick then gives each of the two the turn of the other
+    // (TdPlayerController.UpdateRotation), so without this they are one tick apart for the whole scene.
+    auto* controller = world.get_object(child, "Controller");
+    if (world.is_live(controller) && apt::is_a(controller, "PlayerController") && world.get_bool(controller, "bCinematicMode"))
+        world.set_rot(controller, "Rotation", turn);
+    return true;
+}
+
+void me_place_attached(World& world, const ScriptArray& attached, const Object* component, int depth) {
+    if (depth > 8) return;
+    for (int32_t i = 0; i < attached.num; ++i) {
+        auto* child = object_array_at(attached, i);
+        if (!world.is_live(child) || !me_place_on_bone(world, child, component)) continue;
+        if (const auto* more = object_array(child, "Attached"); more && more->num) me_place_attached(world, *more, nullptr, depth + 1);
+    }
+}
+
+namespace {
+
+// USkeletalMesh::FindSocket 0x00d26f80.
+static Object* find_socket(World& world, Object* mesh, Name name) {
+    const auto* sockets = mesh ? object_array(mesh, "Sockets") : nullptr;
+    for (int32_t i = 0; sockets && i < sockets->num; ++i)
+        if (auto* socket = object_array_at(*sockets, i); socket && world.get_name(socket, "SocketName") == name) return socket;
+    return nullptr;
+}
+
 // Rotation of an actor in the frame of its base (0x00b91d10).
 static void set_relative_rotation(World& world, Object* actor, Object* base) {
     world.set_rot(actor, "RelativeRotation",
@@ -634,6 +673,16 @@ static void set_relative_rotation(World& world, Object* actor, Object* base) {
 // (0x012b2550) keeps nothing.
 static void set_pawn_floor(World& world, Object* pawn, const Vec3& floor) {
     if (!world.get_bool(pawn, "bLockBase")) world.set_vec(pawn, "Floor", floor);
+}
+
+// 0x00b943b6: a component that has this bone, and no other component that moves its bones.
+static bool has_bone(World& world, Object* component, Name bone) {
+    if (bone.none() || obj_ref(world, component, "ParentAnimComponent")) return false;
+    if (const auto* cast = world.vm().me_state ? world.vm().me_state->matinee_cast : nullptr)
+        if (const auto* rig = cast->find(component)) return rig->bone_index(bone) >= 0;
+    auto* tree = world.find_animtree_runtime(component);
+    int index = -1;
+    return tree && tree->find_bone_index(bone, &index) && index >= 0;
 }
 
 // AActor::SetBase (0x00b94230) of Mirror's Edge.
@@ -668,7 +717,14 @@ static void me_set_actor_base(World& world, Object* actor, Object* base, Object*
             world.set_vec(actor, "RelativeLocation", {at.x - from.x, at.y - from.y, at.z - from.z});
             set_relative_rotation(world, actor, base);
         }
-        if (component && !bone.none()) {
+        // 0x00b94381: a name is first the name of a socket, and then the actor starts at the place of that socket.
+        auto* socket = component ? find_socket(world, obj_ref(world, component, "SkeletalMesh"), bone) : nullptr;
+        if (socket) bone = world.get_name(socket, "BoneName");
+        if (socket && has_bone(world, component, bone)) {
+            store_skeleton(component, bone);
+            world.set_vec(actor, "RelativeLocation", world.get_vec(socket, "RelativeLocation"));
+            world.set_rot(actor, "RelativeRotation", world.get_rot(socket, "RelativeRotation"));
+        } else if (component && has_bone(world, component, bone)) {
             store_skeleton(component, bone);
             // Rebase the current world pose onto the NEW
             // bone before script applies the action's relative offset.
@@ -6849,12 +6905,16 @@ void n_SetPushesRigidBodies(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "no rigid bodies exist; bPushesRigidBodies is written and nothing is pushed");
 }
 
-// USkeletalMeshComponent::GetSocketByName: the mesh's socket object. Mesh
-// assets are not loaded, so None is returned (the engine's no-mesh case).
-void n_GetSocketByName(Vm& vm, Frame& f, Object*, uint8_t* r) {
+// USkeletalMeshComponent::GetSocketByName: the socket object of the mesh. The other game does not load its mesh assets, so
+// it gets None, as the engine answers without a mesh.
+void n_GetSocketByName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Name socket = vm.get_name(f);
     vm.finish(f);
-    (void)socket;
+    World& world = W(vm, f);
+    if (world.linker().profile() == GameProfile::MirrorsEdge) {
+        if (r) put_object(r, self ? find_socket(world, obj_ref(world, self, "SkeletalMesh"), socket) : nullptr);
+        return;
+    }
     log_once(vm, "Engine.SkeletalMeshComponent.GetSocketByName",
              "skeletal mesh assets are not loaded, so no socket objects exist; returning None");
     if (r) put_object(r, nullptr);

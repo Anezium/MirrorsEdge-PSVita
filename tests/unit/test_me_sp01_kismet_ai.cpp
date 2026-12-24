@@ -2081,6 +2081,14 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
 // controller must produce the distances/directions the scripts consume, and
 // the firing-state classification must follow the PC rules (combat range at
 // 800 units with the default combat weapon table).
+// The first tick of the chapter starts the intro, which hangs her on a helicopter (0x00d1d770 puts her on its bone). A test of
+// the roof plays without it.
+static void without_intro(World& w) {
+    for (auto* seq : w.kismet()->sequences())
+        for (auto* op : w.kismet()->sequence_objects(seq))
+            if (op && apt::is_a(op, "SeqEvent_RemoteEvent") && w.get_name(op, "EventName") == names().make("IntroCS")) w.set_bool(op, "bEnabled", false);
+}
+
 TEST(me_sp01_bot_combat_distances_and_firing_state) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -2096,6 +2104,7 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
     const auto game = session.start();
     CHECK(game.error.empty());
     auto& w = session.scene.world;
+    without_intro(w);
     auto& k = *w.kismet();
 
     stream_factory_floor(session);

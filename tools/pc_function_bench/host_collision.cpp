@@ -35,4 +35,18 @@ const pcbench::Register ai_volume("ai_volume", [](pcbench::Bench& b) {
         b.loose("ret") = !td_volume_allows_trace(cls, nullptr, b.object("pawn"), 0);
     };
 });
+// A volume with a box around his place, or far from it.
+const pcbench::Register around("volume_around", [](pcbench::Bench& b) {
+    auto* volume = b.object("self");
+    auto* source = b.objects.count("source") ? b.object("source") : nullptr;
+    return [&b, volume, source] {
+        ActorShape box;
+        box.kind = ActorShape::Kind::Box;
+        box.half_extent = {10, 10, 10};
+        if (source) box.location = b.world.get_vec(source, "Location");
+        if (!b.loose("say.inside")) box.location.x += 100;
+        g_volume_shapes[volume].shape = box;
+        b.loose("ret") = td_volume_allows_trace(collision_class(volume->cls), volume, source, b.loose("flags"));
+    };
+});
 }  // namespace

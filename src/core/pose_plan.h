@@ -183,6 +183,17 @@ struct PoseOffset {
     }
 };
 
+// Three settings of a clip node about the first bone, for a clip whose root is somewhere in the level
+// (UAnimNodeSequence::GetAnimationPose 0x00d05080).
+struct RootRules {
+    bool from_first = false;  // bIgnoreRootOffset: its place, less the place of the first frame
+    bool no_turn = false, no_place = false;  // bZeroRootRotation, bZeroRootTranslation
+    void finish(BoneXform& x) const {
+        if (no_turn) x.rot = {};
+        if (no_place) x.pos = {};
+    }
+};
+
 struct ClipPose {
     const SeqBinding* clip = nullptr;
     std::shared_ptr<const PoseOffset> offset;
@@ -193,6 +204,7 @@ struct ClipPose {
     bool looping = false;
     bool still = false;       // the root keeps its first rotation: it is discarded, or turns the actor
     uint8_t options[3]{};     // RootBoneOption
+    RootRules rules;
     Quat mesh_to_comp, comp_to_mesh;
 
     BoneXform root_at(float t) const;
@@ -356,7 +368,7 @@ struct HeadLook {
 // A plan can wait while a level leaves. animtree_remove_level reads it before that only if it points at
 // something that goes: a new pointer here has to be known to `names_departing` there.
 struct PosePlan {
-    enum class Do : uint8_t { Clip, Mask, Aim, Hide, Bind };
+    enum class Do : uint8_t { Clip, Rest, Mask, Aim, Hide, Bind };  // Rest: the reference pose
     struct Step {
         Do what;
         int16_t into = 0;         // accumulator that receives the result

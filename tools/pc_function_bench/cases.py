@@ -1565,6 +1565,10 @@ import cases_walls  # noqa: E402  the flight of a move against walls
 CASES += cases_walls.CASES
 import cases_pursuit  # noqa: E402  the moves of the pursuit cop
 CASES += cases_pursuit.CASES
+import cases_scene  # noqa: E402  Faith's own body in a scene
+CASES += cases_scene.CASES
+import cases_player  # noqa: E402  her controller around a scene and a load
+CASES += cases_player.CASES
 import cases_pawn  # noqa: E402  the functions of the pawn
 CASES += cases_pawn.CASES
 import cases_walk  # noqa: E402  how the pawns move
