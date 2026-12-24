@@ -137,6 +137,8 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
         camera.znear = session.near_clip();
     }
     camera_set_view(camera, view.location, view.rotation, view.fov, 960.f / 544.f);
+    if (const auto* me = (options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world).vm().me_state)
+        renderer.set_display(me->display_gamma, me->display_contrast);  // the video page of the options
     renderer.select_me_post(camera);
     return true;
 }
@@ -1030,6 +1032,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             hud->set_screen_fade(telemetry.fade);
             renderer.set_screen_fade(telemetry.fade);
             hud->set_enemy_targeted(telemetry.enemy_targeted);
+            if (telemetry.reticle >= 0)
+                hud->set_reticle(telemetry.reticle ? MeHudState::Reticle::Dot : MeHudState::Reticle::Off);
             bool log_audio = false;
             if (options.me_sp01 && !telemetry.active_checkpoint.empty() &&
                 telemetry.active_checkpoint != prev_sp01_checkpoint) {

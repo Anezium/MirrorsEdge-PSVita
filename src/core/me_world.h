@@ -84,6 +84,7 @@ struct MeHudLiveTelemetry {
     bool reaction_active = false;
     bool enemy_targeted = false;
     int32_t weapon_ammo = -1;
+    int8_t reticle = -1;  // 0 hidden, 1 shown, -1 while the menus of the PC are not in use: profile.sav decides
     MeScreenFade fade;
     std::string active_objective_id;
     std::string active_checkpoint;

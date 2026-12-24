@@ -796,6 +796,18 @@ bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {
     return false;
 }
 
+// TdSPHUD.DrawLivingHUD: when the centre of the screen has its mark. SetDrawCrosshairFlag brings the option.
+static bool shows_reticle(World& world, Object* controller, Object* pawn) {
+    auto* hud = world.get_object(controller, "myHUD");
+    if (!hud || object_int(pawn, "Health", 0) <= 0) return false;
+    const int option = world.get_byte(hud, "DrawReticuleFlag");
+    if (option == 0 || world.get_bool(controller, "bCinematicMode") || world.get_byte(controller, "bIgnoreButtonInput") > 0 ||
+        world.get_bool(hud, "bIsInZoomState") || world.get_bool(hud, "bDisableDrawCrossHair")) return false;
+    auto* weapon = world.get_object(pawn, "Weapon");
+    if (weapon && apt::is_a(weapon, "TdWeapon_Sniper_BarretM95")) return false;
+    return option == 2 || (option == 1 && weapon);
+}
+
 MeHudLiveTelemetry MeWorld::hud_telemetry() {
     MeHudLiveTelemetry out;
     LocalPlayer* lp = world.local_player();
@@ -825,6 +837,7 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     const float target_range = object_float(controller, "CloseCombatMaxRange", 300.f);
     out.enemy_targeted = me_melee_target(world, controller, target_range) != nullptr;
 
+    if (me_real_menus) out.reticle = shows_reticle(world, controller, pawn);
     Object* weapon = world.get_object(pawn, "Weapon");
     if (!weapon) weapon = world.get_object(pawn, "MyWeapon");
     if (weapon) {

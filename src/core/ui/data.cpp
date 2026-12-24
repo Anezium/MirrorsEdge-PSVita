@@ -48,9 +48,10 @@ Binding binding(Object* widget, const char* name) {
 // The options that change nothing on this console take the disabled state of the game, as the scene of the video
 // options does on the PC with those that the machine cannot do (TdUIScene_VideoSettingsPC.DisableVideoSettings).
 bool without_effect(const std::string& markup) {
-    for (const char* name : {"OnlinePlayerData:ProfileData.Brightness", "OnlinePlayerData:ProfileData.Contrast",
-                             "OnlinePlayerData:ProfileData.ControllerVibration",
-                             "OnlinePlayerData:ProfileData.ControllerTilt", "TdStringList:Antialiasing",
+    for (const char* name : {"OnlinePlayerData:ProfileData.ControllerVibration",
+                             "OnlinePlayerData:ProfileData.ControllerTilt",
+                             "OnlinePlayerData:ProfileData.MeasurementUnits",  // the races, which do not start here
+                             "TdStringList:Antialiasing",
                              "TdStringList:AudioDevices", "TdStringList:GraphicsQuality", "TdStringList:PhysXSupport",
                              "TdStringList:ScreenResolution", "TdStringList:TextureDetail", "TdStringList:VSync"})
         if (same_text(markup, "<" + std::string(name) + ">")) return true;
