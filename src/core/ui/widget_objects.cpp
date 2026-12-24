@@ -478,6 +478,16 @@ void forget_drawn(Runtime& r, Object* scene) {
     if (!apt::property(r.client, "ActiveScenes").array().num && !r.world.get_object(r.client, "DiskAccessScene")) all = {};
 }
 
+const Object* readable(const Linker& linker, const Object* object) {
+    if (!object || !object->package || !object->package->released()) return object;
+    const auto path = object->path();
+    for (const auto* other : linker.objects())
+        if (other && other->name == object->name && other->cls == object->cls && other->package && !other->package->released() &&
+            other->export_index >= 0 && other->path() == path)
+            return other;
+    return object;
+}
+
 // UFont. The tables of the characters are properties, the three that follow them are not: CharRemap, KerningPairs and
 // KerningPairPageStarts.
 const LoadedFont* load_font(Runtime& r, const Object* object) {
@@ -512,6 +522,7 @@ const LoadedFont* load_font(Runtime& r, const Object* object) {
 
     size_t at = 0;
     std::string error;
+    object = readable(r.world.linker(), object);
     if (!object->package || object->export_index < 0) return fail("a font of no package");
     if (!audio_native_tail_offset(*object->package, object->export_index, &at, &error)) return fail(error);
     const auto& entry = object->package->exports()[size_t(object->export_index)];

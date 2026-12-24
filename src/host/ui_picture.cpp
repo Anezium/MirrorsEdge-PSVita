@@ -25,7 +25,10 @@ struct Pixels {
     std::vector<Pixels> smaller;
 };
 
+const Linker* packages = nullptr;
+
 Pixels read(Object* object, TextureCacheSet& caches) {
+    if (packages) object = const_cast<Object*>(ui::readable(*packages, object));
     Pixels out;
     TextureData data;
     if (object->cls && std::string(object->cls->path()).find("Material") != std::string::npos) {
@@ -138,7 +141,9 @@ Pixels read(const vita::MeUiGxm& gxm, const vita::MeUiGxm::Loaded& at) {
 
 }  // namespace
 
-bool write_ui_picture(const ui::DrawList& list, float fade, int width, int height, const std::string& game, const std::string& file) {
+bool write_ui_picture(const ui::DrawList& list, float fade, int width, int height, const std::string& game, const std::string& file,
+                      const Linker* linker) {
+    packages = linker;
     TextureCacheSet caches(game + "/TdGame/CookedPC", TexturePlatform::GogPC);
     std::error_code ignored;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(game + "/TdGame/CookedPC/UI", ignored))
