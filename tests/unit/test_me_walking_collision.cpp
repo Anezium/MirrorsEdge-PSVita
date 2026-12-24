@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "core/actor_collision.h"
+#include "core/kismet.h"
 #include "core/me_sp01.h"
 #include "core/movement.h"
 #include "core/natives_engine.h"
@@ -188,6 +189,42 @@ TEST(me_walking_sp00_planks_ramp_and_open_edge) {
         CHECK_EQ(r.w.get_byte(r.game.pawn, "Physics"), PHYS_Falling);
         CHECK(r.velocity().z < 0);
     }, hz);
+}
+
+// The barge door that is kicked open in the tutorial, with her in the way of the leaf.
+TEST(me_walking_sp00_a_door_that_opens_pushes_her) {
+    on_sp00([](Walk& r) {
+        auto& w = r.w;
+        const std::string level = "Tutorial_p.TheWorld.PersistentLevel.";
+        auto* door = w.linker().find(level + "InterpActor_4");
+        auto* open = w.linker().find(level + "Main_Sequence.Prefabs.SPT_OnewayDoor_Seq.SeqAct_Interp_0");
+        if (!door || !open || !w.kismet()) throw std::runtime_error("missing SP00 door");
+        auto* part = w.get_object(door, "CollisionComponent");
+        auto& scene = *collision_world();
+        Vec3 low, high;
+        CHECK(scene.component_box(part, &low, &high));
+        const Vec3 hinge = w.get_vec(door, "Location");
+        const int shut = w.get_rot(door, "Rotation").yaw;
+        r.start({low.x - 37, (low.y + high.y) * .5f, low.z + 100}, 0);
+        const Vec3 before = r.pos();
+        const auto inside = [&] {
+            const auto shape = actor_shape(w, r.game.pawn);
+            return scene.overlaps_component(part, shape.location, shape.half_extent);
+        };
+        CHECK(!inside());
+        CHECK(w.kismet()->activate_input(open, 0));
+        for (int i = 0; i < 24; ++i) {
+            r.tick(128, 128);
+            CHECK(!inside());
+        }
+        // The leaf turned by more than a quarter and took her round the hinge.
+        CHECK(shut - w.get_rot(door, "Rotation").yaw > 16384);
+        CHECK(before.y < hinge.y - 40 && r.pos().y > hinge.y + 40);
+        CHECK_NEAR(r.pos().z, before.z, 4.f);
+        // It rests now, so a jump off it gets no speed.
+        const Vec3 speed = w.get_vec(door, "Velocity");
+        CHECK(speed.x == 0 && speed.y == 0 && speed.z == 0);
+    });
 }
 
 TEST(me_walking_sp00_checkpoint_entry_after_offset_slide) {

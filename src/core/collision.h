@@ -289,6 +289,9 @@ public:
     bool point_check(const Vec3& location, const Vec3& extent,
                      CollisionHit* out = nullptr, bool complex = false,
                      const CollisionActorFilter* filter = nullptr) const;
+    // One mover alone, in the place its actor has now: its box, and a point_check against nothing else.
+    bool component_box(const Object* component, Vec3* low, Vec3* high) const;
+    bool overlaps_component(const Object* component, const Vec3& location, const Vec3& extent) const;
 
     // The hulls and brushes that stop this query and whose instance meets the box lo..hi, in world space. For checks: a
     // mover has the place that the last sweep gave it.

@@ -28,6 +28,7 @@
 #include "kismet.h"
 #include "me_matinee.h"
 #include "me_world.h"
+#include "mover_push.h"
 #include "movement.h"
 #include "particle_source.h"
 #include "player.h"
@@ -363,6 +364,7 @@ void Matinee::ensure_actor_fields() {
     p_base_skel_ = bind("BaseSkelComponent", PropKind::Component);
     if (!p_base_skel_) p_base_skel_ = bind("BaseSkelComponent", PropKind::Object);
     p_physics_ = bind("Physics", PropKind::Byte);
+    p_velocity_ = bind("Velocity", PropKind::Struct);
     p_hard_attach_ = bind("bHardAttach", PropKind::Bool);
     p_block_actors_ = bind("bBlockActors", PropKind::Bool);
     p_rel_location_ = bind("RelativeLocation", PropKind::Struct);
@@ -556,26 +558,26 @@ Vec3 Matinee::adjust_rail_move(Object* actor, Vec3 base, Rot3 rotation, float dt
 
 // Matinee commits the track pose directly. Move its children from the old
 // transform once, even when both Base and Attached describe the same link.
-void Matinee::move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotation) {
-    actor_refresh_collision_components(base);
+bool Matinee::move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotation, bool push) {
     ensure_base_cache();
+    std::vector<Object*> visited{base};
+    std::vector<MovedChild> moved;
+    return move_children(base, old_location, old_rotation, push, visited, moved);
+}
 
-    auto attached_array = [&](Object* parent) -> const ScriptArray* {
-        if (!parent || !parent->props || !parent->cls) return nullptr;
-        if (actor_class_ && p_attached_ && p_attached_stride_ > 0 && parent->is_a(actor_class_))
-            return reinterpret_cast<const ScriptArray*>(parent->props + p_attached_->offset);
-        return nullptr;
-    };
+// The part of UWorld::MoveActor (PC 0x00c12050) after the mover has its new pose. A child takes its own children
+// along before the next one moves. False if the mover may not move: then all of them stand where they stood.
+bool Matinee::move_children(Object* parent, Vec3 old_location, Rot3 old_rotation, bool push,
+                            std::vector<Object*>& visited, std::vector<MovedChild>& moved) {
+    actor_refresh_collision_components(parent);
+    if (push && mover_check_encroachment(world_, parent, old_location, old_rotation)) {
+        place(parent, old_location, old_rotation);
+        return false;
+    }
 
-    const bool fast_attached = actor_class_ && p_attached_ && p_attached_stride_ > 0 &&
-                               base && base->props && base->is_a(actor_class_);
-    const ScriptArray* base_att = fast_attached ? attached_array(base) : nullptr;
-    const bool has_att = fast_attached ? (base_att && base_att->data && base_att->num > 0) : true;
-    const bool has_based = base_children_.find(base) != base_children_.end();
-    if (!has_att && !has_based) return;
-
+    auto is_actor = [&](Object* o) { return o && o->props && o->cls && actor_class_ && o->is_a(actor_class_); };
     auto read_obj = [&](Object* o, Property* cached, const char* name) -> Object* {
-        if (o && o->props && actor_class_ && cached && o->is_a(actor_class_)) {
+        if (cached && is_actor(o)) {
             Object* v = nullptr;
             std::memcpy(&v, o->props + cached->offset, sizeof v);
             return v;
@@ -583,75 +585,82 @@ void Matinee::move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotati
         return world_.get_object(o, name);
     };
     auto read_bool = [&](Object* o, Property* cached, const char* name) -> bool {
-        if (o && o->props && actor_class_ && cached && o->is_a(actor_class_))
-            return bool_get(cached, o->props + cached->offset);
-        return world_.get_bool(o, name);
+        return cached && is_actor(o) ? bool_get(cached, o->props + cached->offset) : world_.get_bool(o, name);
     };
     auto read_byte = [&](Object* o, Property* cached, const char* name) -> uint8_t {
-        if (o && o->props && actor_class_ && cached && o->is_a(actor_class_))
-            return o->props[cached->offset];
-        return world_.get_byte(o, name);
+        return cached && is_actor(o) ? o->props[cached->offset] : world_.get_byte(o, name);
     };
     auto read_vec = [&](Object* o, Property* cached, const char* name) -> Vec3 {
-        if (o && o->props && actor_class_ && cached && o->is_a(actor_class_)) {
-            Vec3 v{};
-            std::memcpy(&v, o->props + cached->offset, sizeof v);
-            return v;
-        }
-        return world_.get_vec(o, name);
+        if (!cached || !is_actor(o)) return world_.get_vec(o, name);
+        Vec3 v{};
+        std::memcpy(&v, o->props + cached->offset, sizeof v);
+        return v;
     };
     auto read_rot = [&](Object* o, Property* cached, const char* name) -> Rot3 {
-        if (o && o->props && actor_class_ && cached && o->is_a(actor_class_)) {
-            Rot3 v{};
-            std::memcpy(&v, o->props + cached->offset, sizeof v);
-            return v;
-        }
-        return world_.get_rot(o, name);
+        if (!cached || !is_actor(o)) return world_.get_rot(o, name);
+        Rot3 v{};
+        std::memcpy(&v, o->props + cached->offset, sizeof v);
+        return v;
     };
 
-    std::unordered_set<Object*> visited{base};
-    struct MovedBase { Object* actor; Vec3 location; Rot3 rotation; };
-    std::vector<MovedBase> pending{{base, old_location, old_rotation}};
-    while (!pending.empty()) {
-        const auto previous = pending.back();
-        Object* parent = previous.actor;
-        pending.pop_back();
-        const Vec3 origin = actor_loc(parent);
-        const Rot3 parent_rot = actor_rot(parent);
-        const MoveAxes axes(parent_rot);
-        auto move = [&](Object* child) {
-            if (!world_.is_live(child) || !child->cls || visited.count(child) ||
-                read_obj(child, p_base_skel_, "BaseSkelComponent")) return;
-            const auto physics = read_byte(child, p_physics_, "Physics");
-            const bool hard = read_bool(child, p_hard_attach_, "bHardAttach");
-            // 00C127BD..00C127CB: a hard attachment that blocks actors is swept as the others.
-            if (physics == PHYS_Walking && (!hard || read_bool(child, p_block_actors_, "bBlockActors")) &&
-                lk_.profile() == GameProfile::MirrorsEdge &&
-                child->is_a(world_.pawn_class()) && read_obj(child, p_base_, "Base") == parent) {
-                visited.insert(child);
-                const Vec3 pos = actor_loc(child);
-                Vec3 delta{origin.x - previous.location.x, origin.y - previous.location.y,
-                           origin.z - previous.location.z};
-                // PC MoveActor 00C127D1..00C12A54. RelativeLocation is a
-                // world offset. Only the change of basis rotates it.
-                if (!read_bool(child, p_ignore_base_rot_, "bIgnoreBaseRotation") &&
-                    !same_rotation(parent_rot, previous.rotation)) {
-                    const auto rel = read_vec(child, p_rel_location_, "RelativeLocation");
-                    const auto offset = axes.transform(MoveAxes(previous.rotation).inverse_transform(rel));
-                    delta.x += offset.x - rel.x;
-                    delta.y += offset.y - rel.y;
-                    delta.z += offset.z - rel.z;
-                }
-                const auto rot = actor_rot(child);
-                if (me_move_pawn(world_, child, delta, true)) {
-                    actor_refresh_collision_components(child);
-                    pending.push_back({child, pos, rot});
-                }
-                return;
+    // The scripts of a push can change both lists.
+    std::vector<Object*> children;
+    auto list = [&](Object* child) {
+        if (!child) return;
+        Object* declared_base = read_obj(child, p_base_, "Base");
+        if (!declared_base || declared_base == parent) children.push_back(child);
+    };
+    if (p_attached_ && p_attached_stride_ > 0 && is_actor(parent)) {
+        const auto* att = reinterpret_cast<const ScriptArray*>(parent->props + p_attached_->offset);
+        for (int32_t i = 0; att->data && i < att->num; ++i) {
+            Object* child = nullptr;
+            std::memcpy(&child, static_cast<const uint8_t*>(att->data) + size_t(i) * size_t(p_attached_stride_), sizeof child);
+            list(child);
+        }
+    } else {
+        for (Object* child : object_array(parent, "Attached")) list(child);
+    }
+    // A placed/scripted Base can be populated before Attached is rebuilt.
+    if (const auto it = base_children_.find(parent); it != base_children_.end())
+        children.insert(children.end(), it->second.begin(), it->second.end());
+    if (children.empty()) return true;
+
+    const size_t before = moved.size();
+    const Vec3 origin = actor_loc(parent);
+    const Rot3 parent_rot = actor_rot(parent);
+    const MoveAxes axes(parent_rot);
+    for (Object* child : children) {
+        if (!world_.is_live(child) || !child->cls ||
+            std::find(visited.begin(), visited.end(), child) != visited.end() ||
+            read_obj(child, p_base_skel_, "BaseSkelComponent")) continue;
+        const auto physics = read_byte(child, p_physics_, "Physics");
+        const bool hard = read_bool(child, p_hard_attach_, "bHardAttach");
+        const Vec3 pos = actor_loc(child);
+        const Rot3 rot = actor_rot(child);
+        bool stopped = false;
+        // 00C127BD..00C127CB: a hard attachment that blocks actors is swept as the others.
+        if (physics == PHYS_Walking && (!hard || read_bool(child, p_block_actors_, "bBlockActors")) &&
+            lk_.profile() == GameProfile::MirrorsEdge &&
+            child->is_a(world_.pawn_class()) && read_obj(child, p_base_, "Base") == parent) {
+            visited.push_back(child);
+            Vec3 delta{origin.x - old_location.x, origin.y - old_location.y, origin.z - old_location.z};
+            // PC MoveActor 00C127D1..00C12A54. RelativeLocation is a
+            // world offset. Only the change of basis rotates it.
+            if (!read_bool(child, p_ignore_base_rot_, "bIgnoreBaseRotation") &&
+                !same_rotation(parent_rot, old_rotation)) {
+                const auto rel = read_vec(child, p_rel_location_, "RelativeLocation");
+                const auto offset = axes.transform(MoveAxes(old_rotation).inverse_transform(rel));
+                delta.x += offset.x - rel.x;
+                delta.y += offset.y - rel.y;
+                delta.z += offset.z - rel.z;
             }
-            if (physics != kPhysInterpolating && (!hard || read_bool(child, p_block_actors_, "bBlockActors"))) return;
-            visited.insert(child);
-            const MovedBase before{child, actor_loc(child), actor_rot(child)};
+            if (me_move_pawn(world_, child, delta, true)) {
+                moved.push_back({child, pos, rot});
+                move_children(child, pos, rot, false, visited, moved);
+            }
+        } else {
+            if (physics != kPhysInterpolating && (!hard || read_bool(child, p_block_actors_, "bBlockActors"))) continue;
+            visited.push_back(child);
             const Vec3 local = axes.transform(read_vec(child, p_rel_location_, "RelativeLocation"));
             set_actor_loc(child, {origin.x + local.x, origin.y + local.y, origin.z + local.z});
             if (!read_bool(child, p_ignore_base_rot_, "bIgnoreBaseRotation")) {
@@ -660,39 +669,37 @@ void Matinee::move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotati
                 const Vec3 y = axes.transform(relative.axis(1));
                 const Vec3 z = axes.transform(relative.axis(2));
                 constexpr float units = 65536.f / (2.f * 3.1415926535897932f);
-                Rot3 rot{ue_round(detmath::atan2(x.z, detmath::sqrt(x.x * x.x + x.y * x.y)) * units),
-                         ue_round(detmath::atan2(x.y, x.x) * units), 0};
-                const Vec3 sy = MoveAxes(rot).axis(1);
+                Rot3 next{ue_round(detmath::atan2(x.z, detmath::sqrt(x.x * x.x + x.y * x.y)) * units),
+                          ue_round(detmath::atan2(x.y, x.x) * units), 0};
+                const Vec3 sy = MoveAxes(next).axis(1);
                 auto dot_sy = [&](Vec3 v) { return v.x * sy.x + v.y * sy.y + v.z * sy.z; };
-                rot.roll = ue_round(detmath::atan2(dot_sy(z), dot_sy(y)) * units);
-                set_actor_rot(child, rot);
+                next.roll = ue_round(detmath::atan2(dot_sy(z), dot_sy(y)) * units);
+                set_actor_rot(child, next);
             }
+            const Rot3 wanted = actor_rot(child);
             // MovingBrush samples the live pose on its next sweep. Invalidate
             // the actor volume cache as well so overlap queries see that pose.
-            actor_refresh_collision_components(child);
-            pending.push_back(before);
-        };
-        if (const ScriptArray* att = attached_array(parent)) {
-            for (int32_t i = 0; att->data && i < att->num; ++i) {
-                Object* child = nullptr;
-                std::memcpy(&child,
-                            static_cast<const uint8_t*>(att->data) + size_t(i) * size_t(p_attached_stride_),
-                            sizeof child);
-                if (!child) continue;
-                Object* declared_base = read_obj(child, p_base_, "Base");
-                if (!declared_base || declared_base == parent) move(child);
-            }
-        } else {
-            for (Object* child : object_array(parent, "Attached")) {
-                Object* declared_base = read_obj(child, p_base_, "Base");
-                if (!declared_base || declared_base == parent) move(child);
-            }
+            if (move_children(child, pos, rot, push, visited, moved)) moved.push_back({child, pos, rot});
+            // 0x00c12b46: a child that is stopped holds its base only if it had to turn.
+            else stopped = !same_rotation(wanted, rot);
         }
-        // A placed/scripted Base can be populated before Attached is rebuilt.
-        if (auto it = base_children_.find(parent); it != base_children_.end()) {
-            for (Object* child : it->second) move(child);
+        if (push && (stopped || mover_caught_child(world_, parent, child))) {
+            while (moved.size() > before) {
+                const auto back = moved.back();
+                moved.pop_back();
+                if (world_.is_live(back.actor)) place(back.actor, back.location, back.rotation);
+            }
+            place(parent, old_location, old_rotation);
+            return false;
         }
     }
+    return true;
+}
+
+void Matinee::place(Object* actor, const Vec3& location, const Rot3& rotation) {
+    set_actor_loc(actor, location);
+    set_actor_rot(actor, rotation);
+    actor_refresh_collision_components(actor);
 }
 
 // What a track moves from: a mover that is not a bone of a skeleton.
@@ -735,21 +742,62 @@ void Matinee::follow_base(const TrackInst& ti, Vec3& location, Rot3& rotation) {
     if (!same_rotation(turn, ti.saved_base_rot)) rotation = turned(rotation, from, to);
 }
 
-void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot) {
-    // Keep the legacy kinematic playback used by compatibility replays.
-    // The retail movement profile uses live based collision.
-    if (!retail_extent_enabled()) {
+void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot, bool push, float dt) {
+    const bool edge = lk_.profile() == GameProfile::MirrorsEdge;
+    // Keep the legacy kinematic playback used by compatibility replays of
+    // Alice. The start of a single level does not switch the retail profile on.
+    if (!edge && !retail_extent_enabled()) {
         if (loc) set_actor_loc(target, *loc);
         if (rot) set_actor_rot(target, *rot);
         return;
     }
     const Vec3 old = actor_loc(target);
     const Rot3 old_rot = actor_rot(target);
+    // The scripts of a push read the speed that the track asks for (0x00f044a4).
+    if (edge) set_mover_velocity(target, old, loc ? *loc : old, dt);
     if (loc) set_actor_loc(target, *loc);
     if (rot) set_actor_rot(target, *rot);
     if ((loc && (loc->x != old.x || loc->y != old.y || loc->z != old.z)) ||
         (rot && !same_rotation(*rot, old_rot)))
-        move_based_actors(target, old, old_rot);
+        move_based_actors(target, old, old_rot, push && edge);
+    if (edge && world_.is_live(target)) set_mover_velocity(target, old, actor_loc(target), dt);
+}
+
+// AActor::physInterpolating (PC 0x00ef9870 with 0x00f04130). The scripts that jump off a mover add its Velocity.
+void Matinee::set_mover_velocity(Object* actor, const Vec3& from, const Vec3& to, float dt) {
+    if (!p_velocity_ || !actor || !actor->props || !actor->is_a(actor_class_)) return;
+    const int frame = kismet_.frame();
+    auto here = [&](size_t at) { return at < movers_.size() && movers_[at].actor == actor; };
+    // The tracks run in the same order each tick.
+    if (!here(mover_at_) && !here(++mover_at_)) {
+        for (mover_at_ = 0; mover_at_ < movers_.size() && !here(mover_at_);) ++mover_at_;
+        if (mover_at_ == movers_.size()) movers_.push_back({actor, from, frame - 1});
+    }
+    auto& mover = movers_[mover_at_];
+    // A loop moves the actor twice in the tick in which it starts again.
+    if (mover.frame != frame) mover.from = from;
+    mover.frame = frame;
+    if (dt <= 0.f) return;
+    const float rate = 1.f / dt;
+    const Vec3 velocity{(to.x - mover.from.x) * rate, (to.y - mover.from.y) * rate, (to.z - mover.from.z) * rate};
+    std::memcpy(actor->props + p_velocity_->offset, &velocity, sizeof velocity);
+}
+
+void Matinee::rest_movers() {
+    const int frame = kismet_.frame();
+    size_t kept = 0;
+    for (const auto& mover : movers_) {
+        if (mover.frame == frame) {
+            movers_[kept++] = mover;
+            continue;
+        }
+        // 0x00ef98c5: no track moves it any more.
+        if (!world_.is_live(mover.actor) || !p_velocity_ || !p_physics_ ||
+            mover.actor->props[p_physics_->offset] != kPhysInterpolating) continue;
+        std::memset(mover.actor->props + p_velocity_->offset, 0, sizeof(Vec3));
+    }
+    movers_.resize(kept);
+    mover_at_ = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1714,7 +1762,7 @@ void Matinee::terminate(Play* play, bool restore) {
             if (!ti.actor) continue;
             if (restore && ti.saved) {
                 if (ti.kind == TrackMove) {
-                    set_move_pose(ti.actor, &ti.saved_loc, &ti.saved_rot);
+                    set_move_pose(ti.actor, &ti.saved_loc, &ti.saved_rot, false, 0.f);
                 } else {
                     world_.set_vec(ti.actor, "Location", ti.saved_loc);
                     world_.set_rot(ti.actor, "Rotation", ti.saved_rot);
@@ -1778,6 +1826,7 @@ void Matinee::abort_for(Object* actor) {
 }
 
 void Matinee::remove_actor(Object* actor) {
+    movers_.erase(std::remove_if(movers_.begin(), movers_.end(), [&](const Mover& m) { return m.actor == actor; }), movers_.end());
     anim_channels_.erase(actor);
     bases_may_change();
     for (auto& kv : plays_) {
@@ -1979,7 +2028,8 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             loc = adjust_rail_move(target, loc, has_rot ? rot : actor_rot(target),
                                    simulation_dt);
         set_move_pose(target, drives_location ? &loc : nullptr,
-                      has_rot || (rot_mode == 1 && has_pos) ? &rot : nullptr);
+                      has_rot || (rot_mode == 1 && has_pos) ? &rot : nullptr,
+                      play->playing && !jump && simulation_dt > 0.f, simulation_dt);
         save_relative_pose(target);
         if ((has_pos || has_rot) && target == actor) {
             // An inactive relative seek (including SeqAct_Interp.Reset) is
@@ -2250,6 +2300,9 @@ void Matinee::set_position(Object* op, float position, bool jump) {
     // as a jump so it cannot re-fire e.g. SP00's time-zero attachment.
     if (position < p.position && !(p.playing && p.reverse)) jump = true;
     update_tracks(&p, position, p.position, jump);
+    // A seek is no way that the mover went. The PC has no such case (0x00ef9870 divides the whole jump by one tick).
+    for (auto& mover : movers_)
+        if (mover.frame == kismet_.frame()) mover.from = actor_loc(mover.actor);
     p.include_initial_position = false;
     p.prev_position = p.position;
     p.position = position;
@@ -2325,6 +2378,7 @@ void Matinee::visit_objects(const std::function<void(Object*)>& visit) const {
 }
 
 void Matinee::remove_level(const ObjectSet& removed) {
+    movers_.erase(std::remove_if(movers_.begin(), movers_.end(), [&](const Mover& m) { return removed.count(m.actor); }), movers_.end());
     invalidate_base_cache();
     for (auto it = anim_channels_.begin(); it != anim_channels_.end();) {
         if (removed.count(it->first)) it = anim_channels_.erase(it);

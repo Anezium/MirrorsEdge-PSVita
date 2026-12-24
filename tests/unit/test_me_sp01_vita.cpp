@@ -4786,6 +4786,41 @@ static void lift_starts_again(int after, bool death) {
     });
 }
 
+// The speed of a mover is the way it went in the tick, and TdMove_Jump.StartMove adds that of the Base to a jump.
+// The lift of the game holds her while it rises, so the test lets her go first.
+TEST(me_flight_a_jump_in_the_second_lift_has_the_speed_of_the_lift) {
+    at_flight_lift([&](FlightLift& lift) {
+        lift.corridor();
+        lift.enter();
+        lift.ticks(3, MeCross);
+        auto& w = lift.w;
+        auto* cabin = w.get_object(lift.pawn(), "Base");
+        CHECK(cabin);
+        if (!cabin) return;
+        const auto height = [&] { return w.get_vec(cabin, "Location").z; };
+        float rise = 0;
+        const auto tick = [&](uint32_t buttons) {
+            const float before = height();
+            lift.ticks(1, buttons);
+            rise = (height() - before) * 30.f;
+            CHECK_NEAR(w.get_vec(cabin, "Velocity").z, rise, .1f);
+        };
+        for (int i = 0; i < 300 && rise < 100; ++i) tick(0);
+        // bForceStartPos: the track starts at 0.1 s, so the first tick goes that way too.
+        CHECK_NEAR(rise, 928.f / 5.f * 4.f, .3f);
+        tick(0);
+        CHECK_NEAR(rise, 928.f / 5.f, .1f);
+        w.set_bool(lift.pawn(), "bLockBase", false);
+        w.set_bool(lift.pawn(), "bAllowMoveChange", true);
+        for (int i = 0; i < 10 && lift.move() == 1; ++i) tick(MeL1);
+        const float jump = w.get_vec(lift.pawn(), "Velocity").z;
+        std::printf("    move %d leaves at %.1f, the lift rises at %.1f\n", lift.move(), double(jump), double(rise));
+        CHECK(lift.move() == 11 && jump > 700.f && jump < 630.f + rise + 1.f);
+        for (int i = 0; i < 200 && rise > 0; ++i) tick(0);
+        CHECK(rise == 0.f);
+    });
+}
+
 // A policeman follows the player into the lift and ends the game there, just
 // after the lift has given its checkpoint.
 TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) { lift_starts_again(26, true); }

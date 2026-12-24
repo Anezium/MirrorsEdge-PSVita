@@ -1,0 +1,71 @@
+---
+title: A mover pushes who stands in its way
+kind: rule
+scope: engine
+status: host-proven
+commits: [0000000]
+files: [src/core/mover_push.cpp, src/core/mover_push.h, src/core/matinee.cpp, src/core/matinee.h, src/core/movement.cpp, src/core/collision.cpp, src/core/level_collision.cpp, src/core/pc_matrix.h, tools/pc_function_bench/cases_movers.py, tests/unit/test_matinee.cpp, tests/unit/test_me_walking_collision.cpp, tests/unit/test_me_sp01_vita.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+A door that opened went through her, and a lift door closed on her without a word. A jump from a lift or a train that moves
+left the speed of the mover behind.
+
+## Cause
+A Matinee sets the pose of its actor. On the PC the same actor goes through `UWorld::MoveActor` (0x00c12050), which calls
+`CheckEncroachment` (0x00c12f50) before the new pose is final. Ours had only the part that carries the actors on the mover.
+
+`AActor::physInterpolating` (0x00ef9870, 0x00f04130) also writes `Velocity`, the way of the tick divided by its time, and 0
+when no track moves the actor any more. Ours never wrote it. `TdMove_Jump`, `DodgeJump`, `WallClimbDodgeJump`,
+`WallrunDodgeJump` and the spring board add `Base.Velocity` to a jump.
+
+A third fault hid the first two in the tutorial. The start of a single level does not switch the retail profile on, and
+without it `Matinee::set_move_pose` only wrote the pose. Nothing that stood on a mover went with it there.
+
+## Change
+`mover_check_encroachment` runs for a mover that collides, blocks actors and has no `bNoEncroachCheck`. For each pawn that
+the new pose reaches:
+
+1. The mover stops blocking for a moment, and the pawn goes the way of the mover with `MoveSmooth` (0x00efa280). A turn
+   counts one and a half times.
+2. If they still touch, a line from the pawn to the mover gives a normal, and the pawn goes out along it by its radius.
+3. If it is free, it goes back against the push, up to the contact.
+4. If it is not free, `EncroachingOn` of the mover decides. True puts the mover back to its old pose, with everything it
+   carried. Else the pawn hears `RanInto` or `EncroachedBy`.
+
+The children of a mover now move depth first, as on the PC. A child that is caught by its own base also stops it
+(0x00c12b8e), which is how a lift stops when the ceiling holds her.
+
+`Matinee::set_mover_velocity` and `rest_movers` write the speed. A Mirror's Edge level always takes the full path of
+`set_move_pose`.
+
+A player sees it: doors, shutters, police cars and lift doors move her.
+
+## Why it is safe
+A mover that touches no pawn costs one box test per pawn in each tick in which it moves, and changes nothing. MEASURED on
+the Mac with the door of the tutorial: 0.2 microseconds. Seeks, resets and a Matinee that is stopped do
+not push. Alice keeps its path, and so do its replays.
+
+## Proof
+Bench case `mover_push`: 4,000 inputs, same calls, same places bit for bit. Bench case `move_smooth`: about 5,000 inputs,
+bit for bit but the sign of a rest in a corner. Wrong programs that are red: another factor for the turn, another height of
+the normal, the way back turned round, the script asked too early, the mover that keeps blocking.
+
+Unit cases on boxes: a push, a squeeze with and without `bStopOnEncroach`, a lift under a ceiling, a seek of the track.
+
+Unit cases on the data of the game:
+
+- `me_walking_sp00_a_door_that_opens_pushes_her`: the barge door of the tutorial takes her round its hinge, and she is never
+  inside the leaf. It is red without the change of the profile. It is also red when the query for the mover stops at the
+  first hit, a fault that the boxes did not show.
+- `me_flight_a_jump_in_the_second_lift_has_the_speed_of_the_lift`: the speed of the lift is its way in each tick, and a jump
+  has it.
+
+## Limits and reuse
+- The hull of the mover is asked with the query of `point_check`. Until the collision work on that query is merged it
+  answers from triangles.
+- Only pawns are pushed. Projectiles and loose objects are not.
+- Pawns are taken in the order of the actor list. The PC takes them in the order of its hash, which shows only when two
+  pawns touch the same mover in the same tick.
+- After a seek the PC divides the whole jump by one tick. Ours leaves that way out, so no jump gets such a speed.
+- `AngularVelocity` is not written. No script of the game reads it.

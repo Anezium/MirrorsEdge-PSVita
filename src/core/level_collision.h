@@ -133,6 +133,8 @@ public:
                        const LineTraceQuery* query = nullptr) const;
     bool point_check(const Vec3&, const Vec3&, CollisionHit* = nullptr, bool complex = false,
                      const CollisionActorFilter* filter = nullptr) const override;
+    bool component_box(const Object*, Vec3*, Vec3*) const override;
+    bool overlaps_component(const Object*, const Vec3&, const Vec3&) const override;
     const CollisionStats& stats() const override { return stats_; }
     bool contains(const Vec3&, float) const override;
     bool triangle_vertices(size_t index, Vec3 out[3]) const;
