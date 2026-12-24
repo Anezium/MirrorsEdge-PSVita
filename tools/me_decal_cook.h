@@ -19,6 +19,7 @@
 #include "core/me_placement.h"
 #include "core/mesh.h"
 #include "core/props.h"
+#include "me_ad_material.h"
 #include "me_diffuse_material.h"
 #include "vita/scene_file.h"
 
@@ -114,6 +115,7 @@ struct LevelDecals {
     std::list<RenderMesh> meshes;
     std::ofstream list;
     bool drawing = false;  // the material is for a decal
+    std::map<Object*, int> limits;
     std::set<int> brightening;  // materials
     int draws = 0, left = 0;
     size_t triangles = 0;
@@ -166,6 +168,33 @@ struct LevelDecals {
         return mat;
     }
 
+    // The usual limit counts the long side. A line of letters, eight times as long as high, would keep 16 texels of
+    // height: its strokes are then one texel wide and fade away. Such a picture keeps 64 texels on its short side, and 512
+    // at most on the long one, but only when it loses by the usual size: a long stain does not.
+    int limit_of(Object* mat) {
+        const int usual = cook.max_diffuse;
+        auto [it, fresh] = limits.emplace(mat, usual);
+        if (!fresh) return it->second;
+        for (auto* layer : graph::Compiler(mat, graph::Settings{}).compile(cook.look_of(mat).blend).textures) {
+            const ads::Plane small(cook.source(layer, usual));
+            const int side = std::min(small.w, small.h);
+            if (side >= 64 || std::max(small.w, small.h) < usual) continue;
+            const int want = std::min(512, usual * 64 / side);
+            const ads::Plane large(cook.source(layer, want));
+            double sum = 0;
+            for (int y = 0; y < large.h; ++y) for (int x = 0; x < large.w; ++x) {
+                float most = 0;
+                for (int k = 0; k < 4; ++k)
+                    most = std::max(most, std::abs(large.at(x, y, k) - small.sample((x + .5f) / large.w, (y + .5f) / large.h, k)));
+                sum += most * most;
+            }
+            const double loss = std::sqrt(sum / (double(large.w) * large.h));
+            std::printf("decal picture %s %dx%d or %dx%d loss %.3f\n", layer->path().c_str(), small.w, small.h, large.w, large.h, loss);
+            if (loss > .1) it->second = std::max(it->second, want);
+        }
+        return it->second;
+    }
+
     // One draw for the pieces of a decal. `binding` is the moving thing they go with.
     void emit(const std::vector<const Decal*>& parts, uint32_t flags, int32_t binding) {
         auto& mesh = meshes.emplace_back();
@@ -209,7 +238,9 @@ struct LevelDecals {
         auto& scene = cook.scene;
         const auto first_vertex = scene.vertices.size();
         drawing = true;
+        const int usual = std::exchange(cook.max_diffuse, limit_of(parts.front()->material));
         cook.emit(level, mesh.vertices, mesh.indices, 0, count, parts.front()->material, nullptr, nullptr, 0, &mesh);
+        cook.max_diffuse = usual;
         drawing = false;
         auto& draw = scene.draws.back();
         draw.flags = vita::kSceneDecal | flags | (brightening.count(draw.material_index) ? vita::kSceneDecalBrightens : 0);
