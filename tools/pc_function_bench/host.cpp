@@ -96,6 +96,7 @@ struct Place {
     const Property* prop = nullptr;
     char kind = 0;
     Object* target = nullptr;
+    Object* second = nullptr;
     bool same = false;  // is it this object?
     uint32_t* word = nullptr;
 
@@ -103,7 +104,7 @@ struct Place {
         if (word) *word = v;
         else if (kind == 'b') bool_set(prop, at, v & 1);
         else if (kind == 'y') *at = uint8_t(v);
-        else if (kind == 'r') { Object* o = v ? target : nullptr; std::memcpy(at, &o, sizeof o); }
+        else if (kind == 'r') { Object* o = v == 2 && second ? second : v ? target : nullptr; std::memcpy(at, &o, sizeof o); }
         else std::memcpy(at, &v, 4);
     }
     uint32_t get() const {
@@ -174,6 +175,14 @@ bool inner_field(Bench& b, const std::string& path, int plus, Place& p) {
     return true;
 }
 
+// "r:a" is the object a or nothing, "r:a,b" is a, b or nothing.
+void aim(Bench& b, const std::string& kind, Place& p) {
+    if (p.kind != 'r' || kind.size() < 3) return;
+    const auto comma = kind.find(',');
+    p.target = b.object(kind.substr(2, comma == std::string::npos ? comma : comma - 2));
+    if (comma != std::string::npos) p.second = b.object(kind.substr(comma + 1));
+}
+
 Place place(Bench& b, const std::string& key, const std::string& kind) {
     if (const auto is = key.find('='); is != std::string::npos && key.compare(0, 4, "ret=")) {
         Place p = place(b, key.substr(0, is), "r");
@@ -192,7 +201,7 @@ Place place(Bench& b, const std::string& key, const std::string& kind) {
     if (inner_field(b, key.substr(0, plus), plus == std::string::npos ? 0 : std::stoi(key.substr(plus + 1)), p)) {
         if ((p.kind == 'b') != (p.prop->pk == PropKind::Bool) || (p.kind == 'y') != (p.prop->pk == PropKind::Byte))
             throw std::runtime_error("another kind of field: " + key);
-        if (p.kind == 'r' && kind.size() > 2) p.target = b.object(kind.substr(2));
+        aim(b, kind, p);
         return p;
     }
     auto* object = b.object(label);
@@ -218,7 +227,7 @@ Place place(Bench& b, const std::string& key, const std::string& kind) {
     }
     if ((p.kind == 'b') != (pk == PropKind::Bool) || (p.kind == 'y') != (pk == PropKind::Byte))
         throw std::runtime_error("another kind of field: " + key);
-    if (p.kind == 'r' && kind.size() > 2) p.target = b.object(kind.substr(2));
+    aim(b, kind, p);
     return p;
 }
 

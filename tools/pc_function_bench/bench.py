@@ -292,7 +292,7 @@ class PcSide:
                 word = struct.unpack('<I', uc.mem_read(at, 4))[0]
                 uc.mem_write(at, struct.pack('<I', word & ~(1 << bit) | (v & 1) << bit))
             elif kind[0] == 'r':
-                uc.mem_write(at, struct.pack('<I', m.objects[kind[2:]] if v else 0))
+                uc.mem_write(at, struct.pack('<I', m.objects[kind[2:].split(',')[v - 1]] if v else 0))  # 'r:a,b': 1 is a, 2 is b
             else:
                 uc.mem_write(at, v.to_bytes(4, 'little')[:size])
         before = {at: struct.unpack('<I', uc.mem_read(at, 4))[0] for at in self.noise}

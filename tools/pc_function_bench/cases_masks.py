@@ -1,18 +1,15 @@
 """Which bones a mask takes, the rotations in a clip, and other functions of the animation that had only been read."""
+import math
 import struct
-from bench import Case, F, bits
+from bench import Case, F, bits, real
 from pcfn import Stub
+from cases_anim import SINES, stack, vectors
 
 CASES = []
 
 
 def case(*a, **k):
     CASES.append(Case(*a, **k))
-
-
-def stack(m, n=0):
-    from unicorn import x86_const as ux
-    return struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 4 * n, 4))[0]
 
 
 # A mask is made from the names of its first bones. The names are answered with bones, the skeleton is drawn at random.
@@ -57,8 +54,10 @@ def mask_insert(m, this, args):
 def mask_start(m):
     s = m.objects['self']
     m.uc.mem_write(s + 0xF4, struct.pack('<Iii', 0, 0, 0))
-    m.allow(s + 0xE8, 24)
-    m.compare(m.spans_by_label['weights'], 4 * BONES), m.allow(m.spans_by_label['edges'], 64)
+    names = m.uc.mem_read(s + 0xDC, 4)
+    m.allow(struct.unpack('<I', names)[0], 8 * FIRST)  # the names are not looked at, see mask_name
+    for at, n in ((s + 0xE8, 24), (m.spans_by_label['weights'], 4 * BONES), (m.spans_by_label['edges'], 64), (m.spans_by_label['starts'], 4 * FIRST)):
+        m.allow(at, n), m.compare(at, n)
 
 
 def mask_edges(m):
@@ -80,7 +79,7 @@ case('mask_branches', 0xCF56F0, 0xCF59C4, 'src/core/pose_plan.cpp:BoneMask::set_
 
 
 # The five ways a rotation is packed in a clip. The key is as it stands in the memory of the PC.
-KEYS = {'fixed48': (0xD06E10, 0xD06EAB, 2), 'fixed32': (0xD06EB0, 0xD06F5C, 1), 'float96': (0xD06F60, 0xD06FD9, 3), 'interval': (0xD06FE0, 0xD070B2, 1), 'float32': (0xD070C0, 0xD071E4, 1)}
+KEYS = {'fixed48': (0xD06E10, 0xD06EA9, 2), 'fixed32': (0xD06EB0, 0xD06F5A, 1), 'float96': (0xD06F60, 0xD06FD7, 3), 'interval': (0xD06FE0, 0xD070B0, 1), 'float32': (0xD070C0, 0xD071E2, 1)}
 
 
 def a_key(way):
@@ -108,3 +107,51 @@ for _n, (_a, _z, _w) in KEYS.items():
          [(f'out+{4 * k}', 'f') for k in range(4)], args=['&out'] + (['&low', '&range'] if _n == 'interval' else []), host_args=[], this='key', edges=False,
          blocks={'key': 12, 'out': 16, 'low': 12, 'range': 12}, shape=a_key(_n), near={f'out+{4 * k}': 1e-4 for k in range(4)}, title='FQuat' + _n + 'NoW::ToQuat',
          note='ours makes the turn a unit, the PC leaves the rounding of the key in it')
+
+
+# A clip that carries the body: what its root moved and turned goes to the mesh, then to the pawn and his controller.
+def carry_shape(v, r):
+    yaw = v['pawn.Rotation+4'] = r.randrange(-32768, 32768, 4) & 0xFFFFFFFF
+    a = (yaw & 0xFFFF) * math.pi / 32768
+    v['turn'] = r.choice([0, r.randrange(-3000, 3000), r.randrange(-40, 40)]) & 0xFFFFFFFF
+    x, y, z = (real(v[f'pawn.Location+{n}']) for n in (0, 4, 8))
+    for name, a in (('LocalToWorld', a), ('LocalToLegRotatedWorld', a + r.uniform(-1.5, 1.5))):
+        rows = [math.cos(a), math.sin(a), 0, 0, -math.sin(a), math.cos(a), 0, 0, 0, 0, 1, 0, x, y, z, 1]
+        v.update({f'mesh.{name}+{4 * n}': bits(q) for n, q in enumerate(rows)})
+    if r.random() < .7:
+        v.update({f'mesh.RootMotionAccelScale+{4 * n}': bits(1.) for n in range(3)})
+
+
+def moved(m, this, args):
+    """UWorld::MoveActor, where nothing is in the way."""
+    at = m.objects['pawn'] + 0xE8
+    place, delta = (struct.unpack('<3f', m.uc.mem_read(a, 12)) for a in (at, args[1]))
+    m.uc.mem_write(at, struct.pack('<3f', *(a + b for a, b in zip(place, delta))) + bytes(m.uc.mem_read(args[2], 12)))
+    return 1
+
+
+def carried_atoms(m, this, args):
+    """The pose of the tree: only the movement of its root counts here."""
+    v = m.log['values']
+    half = struct.unpack('<i', struct.pack('<I', v['turn']))[0] * math.pi / 65536
+    m.uc.mem_write(args[2], struct.pack('<8f', 0, 0, math.sin(half), math.cos(half), *(real(v[f'motion+{n}']) for n in (0, 4, 8)), 1.))
+    m.uc.mem_write(args[3], struct.pack('<I', v['moves']))
+
+
+CARRIED = [(f'mesh.RootMotionDelta+{16 + n}', 'f') for n in (0, 4, 8)] + [(f'mesh.RootMotionVelocity+{n}', 'f') for n in (0, 4, 8)]
+CASES.append(Case('clip_carries', 0xD235C0, 0xD23FF0, 'src/core/animtree.cpp:process_root_motion', {'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'node': 'TdAnimNodeSequence', 'pawn': 'TdBotPawn', 'mind': 'TdAIController'},
+     [F('dt', 'f', .004, .1, far=False), F('zero', 'i', choices=[0]), F('moves', 'i', choices=[1, 1, 1, 0]), F('turn', 'i', choices=[0])] + vectors('motion', -30, 30) + vectors('pawn.Location', -20000, 20000) +
+     [F(f'mesh.RootMotionDelta+{16 + n}', 'f', -30, 30, far=False) for n in (0, 4, 8)] + vectors('mesh.RootMotionAccelScale', 0, 1.5) + [F(f'mesh.{k}+{4 * n}', 'f', choices=[0]) for k in ('LocalToWorld', 'LocalToLegRotatedWorld') for n in range(16)] +
+     [F('mesh.RootMotionMode', 'y', choices=[2, 3, 3]), F('mesh.PreviousRMM', 'y', choices=[2, 3]), F('mesh.PendingRMM', 'y', choices=[2]), F('mesh.OldPendingRMM', 'y', choices=[2]), F('mesh.RootMotionRotationMode', 'y', choices=[0, 1, 1]),
+      F('mesh.bUseLegRotationHack1', 'b'), F('mesh.bUpdateSkelWhenNotRendered', 'b', choices=[1]), F('mesh.bRequiredBonesUpToDate', 'i', choices=[1]), F('mesh.bIgnoreControllers', 'i', choices=[0]), F('mesh.CachedAtomsTag', 'i', choices=[0]), F('skin.FaceFXAsset', 'r:skin', choices=[0]), F('mesh.PhysicsAssetInstance', 'r:skin', choices=[0]), *[F(f'{k}+{n}', 'f', choices=[0]) for k, at in (('local', 16), ('bones', 28)) for n in (at, at + 4, at + 8)], *[F(f'mesh.{k}', 'b', choices=[0]) for k in ('bNotUpdatingKinematicDueToDistance', 'bSkipAllUpdateWhenPhysicsAsleep', 'bForceDiscardRootMotion', 'bHasHadPhysicsBlendedIn', 'bRootMotionModeChangeNotify', 'bRootMotionExtractedNotify')], F('mesh.bForceRefpose', 'i', choices=[0]), F('mesh.bRMMOneFrameDelay', 'i', choices=[0]), F('mesh.LastRenderTime', 'f', choices=[0]), F('mesh.MinDistFactorForKinematicUpdate', 'f', choices=[0]), F('mind.bForceDesiredRotation', 'b'), F('pawn.Physics', 'y', choices=[1]), F('pawn.MovementState', 'y', choices=[1])] +
+     [F(f'{k}+{n}', 'i', -32768, 32767, far=False) for k in ('pawn.Rotation', 'pawn.DesiredRotation', 'mind.Rotation', 'mind.DesiredRotation') for n in (4,)] +
+     [F(f'{k}+{n}', 'i', choices=[0]) for k in ('pawn.Rotation', 'pawn.DesiredRotation', 'mind.Rotation', 'mind.DesiredRotation') for n in (0, 8)] + [
+         F(f'{k}+{n}', 'f', choices=[bits(a)]) for k, a in (('pawn.DrawScale3D', 1.), ('mesh.Scale3D', 1.)) for n in (0, 4, 8)] + [F(k, 'f', choices=[bits(1.)]) for k in ('pawn.DrawScale', 'mesh.Scale')] + [F(f'mesh.Rotation+{n}', 'i', choices=[0]) for n in (0, 4, 8)],
+     CARRIED + [('mesh.PreviousRMM', 'y'), ('mesh.bUpdateSkelWhenNotRendered', 'b'), ('mesh.bHasHadPhysicsBlendedIn', 'b')] + [(f'{k}+{n}', 'i') for k in ('pawn.Rotation', 'pawn.DesiredRotation', 'mind.Rotation', 'mind.DesiredRotation') for n in (4, 0, 8)], args=['dt', 'zero'], host_args=[], this='mesh', shape=carry_shape,
+     refs={'mesh.SkeletalMesh': 'skin', 'mesh.Animations': 'node', 'mesh.Owner': 'pawn', 'pawn.Mesh': 'mesh', 'pawn.Controller': 'mind'}, blocks={'motion': 12, 'bases': 64, 'local': 32, 'bones': 0x48},
+     lists={'mesh.SpaceBases': ('bases', 1), 'mesh.LocalAtoms': ('local', 1), 'skin.RefSkeleton': ('bones', 1)}, classes={'pawn': 0x1FFE9B0},
+     code=[(0x545E50, 0x545E6C), (0xB516F0, 0xB5172E), (0xB51730, 0xB51755), (0x116F1C0, 0x116F3E0), (0x481E10, 0x481F8F), (0x695C40, 0x695D3B), (0x4814E0, 0x481621), (0x116F0A0, 0x116F1C0), (0x48DAB0, 0x48DB0D), (0x4A0D70, 0x4A0EF1), (0x84D560, 0x84D5B5)],
+     stubs={0xC12050: Stub('MoveActor', 5, moved), 0x1212590: Stub('the pose of the clip', 4, carried_atoms), 0xB83190: Stub('the time', 0, lambda *a: 0., 'd'), 0xD1F600: Stub('the root as the options want it', 0, lambda *a: 0), 0xD1E430: Stub('the matrices of the bones', 2, lambda *a: 0)},
+     globals={0x1FFBCA4: 0, 0x1F78AA0: 0x1234, **{0x1F73520 + 4 * k: bits(float(k == 3)) for k in range(4)}}, tables={**SINES, 0x1F659E4: struct.pack('<8f', 0, 0, 0, 1, 0, 0, 0, 1)},
+     ignored={'mesh.bIgnoreControllers': 'set during the call, then put back', 'mesh.CachedAtomsTag': 'a count of the poses of the PC', **{f'mesh.RootBoneTranslation+{n}': 'nobody of ours reads it' for n in (0, 4, 8)}, **{f'mesh.RootMotionDelta+{n}': 'our turn goes straight to the pawn' for n in (0, 4, 8, 12)}},
+     near={k: 2e-3 if 'Velocity' in k else 1e-5 for k, _ in CARRIED}, note='ours turns the movement by the rotation of the mesh and of the pawn, the PC by the matrix of the mesh', title='the root of a clip in USkeletalMeshComponent::UpdateSkelPose'))

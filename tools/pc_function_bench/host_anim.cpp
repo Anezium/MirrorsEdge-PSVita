@@ -305,6 +305,25 @@ const pcbench::Register synch("tick_synch", [](Bench& b) {
     };
 });
 
+// The movement of a clip on the mesh, its turn on the pawn and on his controller.
+const pcbench::Register carries("clip_carries", [](Bench& b) {
+    auto im = std::make_shared<AnimTreeRuntime::Impl>();
+    im->world = &b.world;
+    im->component = b.object("mesh");
+    im->owner = b.object("pawn");
+    im->td_bot = true;
+    im->mesh_to_comp = {0, 0, 0, 1};
+    im->root_motion_delta = prop(im->component, "RootMotionDelta");
+    im->root_motion_translation = prop_struct_type(im->root_motion_delta)->find_prop(names().make("Translation"));
+    return [&b, im] {
+        im->has_root_motion = b.loose("moves") != 0;
+        im->root_motion = {b.number("motion+0"), b.number("motion+4"), b.number("motion+8")};
+        im->playback_yaw = im->has_root_motion ? int32_t(b.loose("turn")) : 0;
+        process_root_motion(im.get(), b.number("dt"));
+        turn_with_clip(im.get(), b.number("dt"));
+    };
+});
+
 const pcbench::Register groups("group_tick", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);
     auto& im = tree->im;

@@ -329,7 +329,7 @@ def in_group(v, r):
 
 case('group_tick', 0xCF17F0, 0xCF1B57, 'src/core/animtree.cpp:me_tick_anim_groups',
      {'self': 'AnimTree', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn', **{k: 'TdAnimNodeSequence' for k in STEP}, **{f'clip{n}': 'AnimSequence' for n in range(3)}},
-     [F('dt', 'f', .001, .1, far=False), F(f'{ROW}.SynchMaster', 'r:seq0,seq1'), F(f'{ROW}.NotifyMaster', 'r:seq0,seq1'), F(f'{ROW}.RateScale', 'f', .5, 2, edges=[1.]), F(f'{ROW}.GroupName+0', 'i', choices=[1]), F(f'{ROW}.GroupName+4', 'i', choices=[0]),
+     [F('dt', 'f', .001, .1, far=False), F(f'{ROW}.SynchMaster', 'r:seq0,seq1', choices=[0, 1, 2]), F(f'{ROW}.NotifyMaster', 'r:seq0,seq1', choices=[0, 1, 2]), F(f'{ROW}.RateScale', 'f', .5, 2, edges=[1.]), F(f'{ROW}.GroupName+0', 'i', choices=[1]), F(f'{ROW}.GroupName+4', 'i', choices=[0]),
       F('mesh.GlobalAnimRateScale', 'f', .5, 2, edges=[1.]), F('mesh.bUseRawData', 'b', choices=[0]), F('pawn.Mesh', 'r:mesh')] +
      [f for n in range(3) for f in (F(f'seq{n}.NodeTotalWeight', 'f', 0, 1, edges=[0., .99999, 1.], far=False), F(f'seq{n}.CurrentTime', 'f', 0, 3, far=False), F(f'seq{n}.PreviousTime', 'f', 0, 3), F(f'seq{n}.Rate', 'f', -2, 2, edges=[1., 0.], far=False),
                                     F(f'seq{n}.SynchPosOffset', 'f', 0, 1, edges=[0., .5], far=False), F(f'seq{n}.bForceAlwaysSlave', 'b', choices=[0, 0, 1]), F(f'seq{n}.bForceAlwaysMaster', 'b', choices=[0, 0, 1]), F(f'seq{n}.bSynchronize', 'b', choices=[1, 1, 1, 0]), F(f'seq{n}.bRelevant', 'b', choices=[1, 1, 0]),
