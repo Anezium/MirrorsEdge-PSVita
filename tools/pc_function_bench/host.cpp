@@ -56,6 +56,7 @@ void Bench::event(const std::string& name) {
     auto it = loose_.find("event." + name);
     if (it == loose_.end()) fired.insert(name);
     else ++it->second;
+    if (on_event) on_event(name);
 }
 
 namespace {

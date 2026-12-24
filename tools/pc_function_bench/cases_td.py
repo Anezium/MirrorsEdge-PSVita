@@ -150,7 +150,7 @@ def notified(m, this, args):
 
 case('stop_all_animations', 0x12B2370, 0x12B2425, 'src/core/me_player.cpp:762',
      {'self': 'TdPlayerPawn', 'move': 'TdMove', **{n: 'TdAnimNodeSlot' for n in NODES}, **{s: 'AnimNodeSequence' for s in CLIPS.values()}},
-     [F('blend', 'f', 0, 1), *[F(f'self.{name}', f'r:{n}', choices=[0, 1, 1, 1]) for n, name in NODES.items()], F('self.MovementState', 'y', choices=[0]),
+     [F('blend', 'f', 0, 1), *[F(f'self.{name}', f'r:{n}', choices=[0, 1, 1, 1]) for n, name in NODES.items()], F('self.MovementState', 'y', choices=[0]), F('self.Base', 'r:brain', choices=[0]),
       F('move.CurrentCustomAnimName', 'i', 1, 3, far=False), F('move.CurrentCustomAnimName+4', 'i', choices=[0]),
       *[F(f'{s}.AnimSeqName', 'i', 1, 3, far=False) for s in CLIPS.values()], *[F(f'{s}.AnimSeqName+4', 'i', choices=[0]) for s in CLIPS.values()],
       *[F(f'{n}.bIsPlayingCustomAnim', 'b') for n in NODES], *[F(f'{n}.Children[{k}].Weight', 'f', 0, 1) for n in NODES for k in (0, 1)],
@@ -435,3 +435,143 @@ case('busy_melee', 0x120D1D0, 0x120D22A, 'src/core/me_sp01.cpp:208', {'self': 'T
      [('ret', 'b')], title='ATdAIAnimationController::IsBusyMelee', ret='b', host='busy_melee', host_args=[], refs={'self.AiPawn': 'pawn', 'pawn.Mesh1p': 'mesh1', 'pawn.Mesh3p': 'mesh3', 'upper1.Children[1].Anim': 'clip1', 'upper3.Children[1].Anim': 'clip3'},
      arrays={'upper1.Children': 2, 'upper3.Children': 2}, elements={'upper1.Children': CHILD, 'upper3.Children': CHILD}, code=[(0x12B1760, 0x12B18CA), (0xCF3270, 0xCF3293)],
      globals={0x2056188: 1, 0x205618C: 0, 0x2056190: 2, 0x2056194: 0}, stubs={0xCF0580: Stub('cast', 0, lambda m, this, args: stack(m))})
+
+
+# The physics of the run along a wall and of the climb. The world answers from the case, one collision after the other,
+# and every move and every trace that the function asks for is compared.
+FALLING, REACHED, BLOWS, LOOKS = 0x7100, 0x7200, 10, 4
+WALL = {'self': 'TdPlayerPawn', 'move': 'TdMove:TdMove_Walking', 'cylinder': 'CylinderComponent', 'brain': 'TdPlayerController'}
+
+
+def words(m, at, n=3):
+    return struct.unpack(f'<{n}f', m.uc.mem_read(at, 4 * n))
+
+
+def canned(m, key, hit, toward=None):
+    """FCheckResult: the actor at 4, the normal at 0x14, the time at 0x20."""
+    v = m.log['values']
+    m.uc.mem_write(hit + 4, bytes(4))
+    m.uc.mem_write(hit + 0x20, struct.pack('<f', 1.))
+    if not v.get(f'{key}.hit'):
+        return 1.
+    normal = [real(v[f'{key}.normal+{n}']) for n in XYZ]
+    if toward and sum(real(bits(a * b)) for a, b in zip(normal, toward)) > 0:
+        normal = [-x for x in normal]  # the contact of a trace faces the place where it starts
+    m.uc.mem_write(hit + 0x14, struct.pack('<3f', *normal))
+    m.uc.mem_write(hit + 0x20, struct.pack('<I', v[f'{key}.time']))
+    return real(v[f'{key}.time'])
+
+
+def kept(m, key, v):
+    for n, x in zip(XYZ, v):
+        m.log[f'{key}+{n}'] = bits(x)
+
+
+def moved(m, this, args):
+    """UWorld::MoveActor: the actor, the step, the rotation, the flags, the contact."""
+    actor, step = args[0], words(m, args[1])
+    m.uc.mem_write(actor + 0xF4, bytes(m.uc.mem_read(args[2], 12)))
+    if not any(step):
+        canned(m, '', args[4])
+        return 1
+    n = m.log['event.moves'] = m.log.get('event.moves', 0) + 1
+    if n <= BLOWS:
+        kept(m, f'm{n - 1}.delta', step)
+    time = canned(m, f'm{n - 1}', args[4])
+    at = words(m, actor + 0xE8)
+    m.uc.mem_write(actor + 0xE8, struct.pack('<3f', *(real(bits(a + real(bits(d * time)))) for a, d in zip(at, step))))
+    return 1
+
+
+def looked(m, this, args):
+    """UWorld::SingleLineCheck: the contact, the actor, the end, the start, the flags, the box."""
+    n = m.log['event.traces'] = m.log.get('event.traces', 0) + 1
+    end, start = words(m, args[2]), words(m, args[3])
+    if n <= LOOKS:
+        kept(m, f't{n - 1}.end', end), kept(m, f't{n - 1}.start', start), kept(m, f't{n - 1}.extent', words(m, args[5]))
+    canned(m, f't{n - 1}', args[0], [real(bits(a - b)) for a, b in zip(end, start)])
+    return 0
+
+
+def pushed(m, this, args):
+    """CalcVelocity has its own work: here the velocity takes the acceleration and nothing else."""
+    dt = real(args[1])
+    v, a = words(m, this + 0x100), words(m, this + 0x10C)
+    v = struct.pack('<3f', *(real(bits(x + real(bits(y * dt)))) for x, y in zip(v, a)))
+    m.uc.mem_write(this + 0x100, v)
+    m.uc.mem_write(this + 0x2CC, v)  # RMVelocity: CalcVelocity keeps it too
+
+
+def physics_set(m, this, args):
+    """0x012b0ca0: a pawn that leaves the wall is no more on it, and one that falls keeps its height."""
+    was, to = m.uc.mem_read(this + 0x68, 1)[0], args[0] & 255
+    if was != to:
+        if was in (12, 13):
+            m.uc.mem_write(this + 0x41C, struct.pack('<I', struct.unpack('<I', m.uc.mem_read(this + 0x41C, 4))[0] & ~0x400))
+        if to == 2:
+            m.uc.mem_write(this + 0x72C, bytes(m.uc.mem_read(this + 0xF0, 4)))
+    if to == 1:
+        top = struct.unpack('<f', m.uc.mem_read(this + 0xF0, 4))[0] - real(m.log['values']['cylinder.CollisionHeight'])
+        m.uc.mem_write(this + 0x5A4, struct.pack('<f', real(bits(real(bits(top)) - 2.))))
+    m.uc.mem_write(this + 0x68, bytes([to]))
+
+
+def told(name):
+    def hears(m, this, args):
+        m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+    return hears
+
+
+def wall_event(m, this, args):
+    name = {FALLING: 'FallingOffWall', REACHED: 'ReachedWall'}[args[0]]
+    m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+    if args[0] == FALLING:
+        physics_set(m, this, [0])
+
+
+def cylinder(m, this, args):
+    v = m.log['values']
+    m.uc.mem_write(args[0], struct.pack('<3I', *(v[f'cylinder.Collision{k}'] for k in ('Radius', 'Radius', 'Height'))))
+    return args[0]
+
+
+def along(climbs):
+    def shape(v, r):
+        turn = r.uniform(-math.pi, math.pi)
+        lean = r.uniform(-.15, .15)
+        flat = math.cos(lean)
+        floor = [flat * math.cos(turn), flat * math.sin(turn), math.sin(lean)] if r.random() < .97 else [0, 0, 0]
+        speed = r.uniform(-600, 600)
+        v.update({f'self.Floor+{n}': bits(x) for n, x in zip(XYZ, floor)})
+        v.update({f'self.Velocity+{n}': bits(x) for n, x in zip(XYZ, (-math.sin(turn) * speed, math.cos(turn) * speed, r.uniform(-100 if climbs else -300, 500)))})
+        on = v['self.bIsWallWalking']
+        for k in [f'm{i}' for i in range(BLOWS)] + [f't{i}' for i in range(LOOKS)]:
+            off = r.choice([0, .05, .3, 1., 2.]) * r.uniform(-1, 1)  # how far the next wall turns
+            up = r.uniform(-.65, .65) if r.random() < .4 or on else r.uniform(-1, 1) if r.random() < .5 else 0.
+            side = math.sqrt(1 - up * up)
+            v.update({f'{k}.normal+{n}': bits(x) for n, x in zip(XYZ, (side * math.cos(turn + off), side * math.sin(turn + off), up))})
+            v[f'{k}.time'] = bits(r.choice([0., r.random(), r.random()]))
+            v[f'{k}.hit'] = r.random() < (.4 if k[0] == 'm' else .85)
+    return shape
+
+
+CONTACT = [f for k in [f'm{i}' for i in range(BLOWS)] + [f't{i}' for i in range(LOOKS)] for f in (F(f'{k}.hit', 'b'), F(f'{k}.time', 'f', 0, 1, far=False), *axes(f'{k}.normal', -1, 1, far=False))]
+for name, pc, end, physics, title in (('wall_run', 0x12BBA30, 0x012bcbf1, 12, 'vf_484, the run along a wall'), ('wall_climb', 0x12BCC00, 0x012bd829, 13, 'vf_488, the climb')):
+    case(name, pc, end, 'src/core/movement.cpp:1948', WALL,
+         [F('dt', 'f', .004, .4, far=False), F('iteration', 'i', 0, 2, far=False), F('self.Physics', 'y', choices=[physics]), *axes('self.Location', -3000, 3000, far=False), *axes('self.Velocity', -600, 600, far=False),
+          *axes('self.Acceleration', -900, 900, far=False), *axes('self.Floor', -1, 1, far=False), *TURN, F('self.MaxWallStepHeight', 'f', 5, 40, far=False), F('self.MaxStepHeight', 'f', 20, 40, far=False),
+          F('self.WalkableFloorZ', 'f', .6, .8, far=False), F('self.GroundSpeed', 'f', choices=[bits(1e6)]), *axes('self.RMVelocity', -1, 1, far=False), F('self.EnterFallingHeight', 'f', 0, 1, far=False), F('self.NewFloorSmooth', 'f', 0, 1, far=False), F('self.bLockBase', 'b', choices=[1]), F('self.bIsWallWalking', 'b'), F('self.bJustTeleported', 'b'), F('self.bCollideWorld', 'b', choices=[1]), F('self.bDeleteMe', 'b', choices=[0]),
+          F('self.bForceMaxAccel', 'b', choices=[0]), F('self.bForceMaxAccelOneFrame', 'b', choices=[0]), F('brain.bPreciseDestination', 'b', choices=[0]), F('self.bForceRegularVelocity', 'b', choices=[1]),
+          F('move.bUsePreciseLocation', 'b', choices=[1]), F('move.MoveActiveTime', 'f', 0, .5, far=False), F('move.FrictionModifier', 'f', choices=[bits(1.)]), F('self.MovementState', 'y', choices=[0]), F('self.Base', 'r:brain', choices=[0]),
+          F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False), *CONTACT],
+         [*out3('self.Location'), *out3('self.Velocity'), *out3('self.Floor'), ('self.Rotation+4', 'i'), ('self.Physics', 'y'), ('self.bIsWallWalking', 'b'), ('self.bJustTeleported', 'b'),
+          ('event.FallingOffWall', 'i'), ('event.ReachedWall', 'i'), ('event.HitWall', 'i'), ('event.Landed', 'i'), *out3('self.RMVelocity'), ('self.EnterFallingHeight', 'f'), ('self.NewFloorSmooth', 'f'), ('event.moves', 'i'), ('event.traces', 'i')],
+         title='ATdPawn::' + title, args=['dt', 'iteration'], host_args=[], arrays={'self.Moves': 1}, shape=along(physics == 13),
+         refs={'self.Moves[0]': 'move', 'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'self.Controller': 'brain'},
+         code=[(0x12B3E50, 0x012b4544), (0x12B4550, 0x12B4870), (0x12B28E0, 0x012b290e), (0x11F36F0, 0x011f371e), (0x4250E0, 0x42519E)],
+         globals={0x1FFBCA4: 0x3000, 0x2055510: FALLING, 0x2055514: 0, 0x2055590: REACHED, 0x2055594: 0},
+         stubs={0xC12050: Stub('MoveActor', 5, moved), 0xC14910: Stub('SingleLineCheck', 7, looked), 0x12B3050: Stub('CalcVelocity', 7, pushed), 0xB93830: Stub('the box of the pawn', 1, cylinder),
+                0xF2DFE0: Stub('IsHumanControlled', 0, lambda m, this, args: 1), 0x11090D0: Stub('find the event', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, wall_event),
+                0x12B0CA0: Stub('SetPhysics', 5, physics_set), 0xEFE520: Stub('the blow', 5, told('HitWall')), 0xEF9960: Stub('processLanded', 4, told('Landed')), 0x12B0960: Stub('the fall', 2, lambda m, this, args: 0)},
+         near={**{k: 5e-4 for k, _ in out3('self.Location')}, **{k: 2e-3 for k, _ in out3('self.Velocity')}, 'self.EnterFallingHeight': 5e-4},
+         note='the world answers from the case. CalcVelocity is answered. The script that hears FallingOffWall stops the pawn. The search of a new base in SetPhysics is not part of it')

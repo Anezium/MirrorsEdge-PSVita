@@ -1959,6 +1959,7 @@ struct TdPhysics {
         const auto start = loc();
         w.set_bool(pawn, "bJustTeleported", false);
         float left = dt;
+        if (run) ++iteration;  // 012BBCEF: before the first step too, so a run has one step less than a climb
         while (left > 0 && iteration < 8 && slide_has_driver(w,pawn)) {
             ++iteration;
             const auto max_step = max_step_height(w,pawn);
@@ -1981,7 +1982,8 @@ struct TdPhysics {
                             move({0,0,wall_step});
                             const auto next = move(rest);
                             if (next.time < 1 && next.normal.z < walkable) h.normal = next.normal;
-                            move({0,0,-wall_step});
+                            // 012BC10E: what is left for the wall is counted from the way down.
+                            rest = vmul(delta, 1-move({0,0,-wall_step}).time);
                         }
                         if (h.normal.z < walkable) {
                             raised = true;
@@ -2021,7 +2023,7 @@ struct TdPhysics {
             }
             h = trace(origin, vadd(origin,toward), box);
             if (h.time >= 1 || (run && attached && vdot(floor(),h.normal)<.96f && vdot(h.normal,delta)>0)) {
-                if (!run || mode() == original) {
+                if (!run || h.time < 1 || mode() == original) {
                     leave_wall(original,!run);
                     return dispatch(dt,iteration);
                 }
