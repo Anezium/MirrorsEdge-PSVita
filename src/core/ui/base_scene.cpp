@@ -238,6 +238,7 @@ void activate_scene(Runtime& r, Object* scene) {  // client 194, 0x00c22ee0
     rebuild_navigation(r, scene);
     load_values(r, scene);
     event_call(r, scene, "SceneActivated", {true});
+    if (r.impl().scene_shown) r.impl().scene_shown(r, scene);
     r.sound(w.get_name(scene, "SceneOpenedCue"), 0);
     const auto& ops = r.ops(scene);
     for (int32_t player = 0; player < std::max(1, supported_players(r, scene)); ++player) {

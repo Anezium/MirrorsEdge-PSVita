@@ -101,6 +101,8 @@ bool setting_limits(const Object* profile, int32_t id, float& low, float& high);
 bool set_setting_number(Object* profile, int32_t id, float value);
 void copy_settings(const Object* from, Object* to);  // 011999f0
 void append_settings_version(Object* profile);
+// Settings of a part that this console does not have, a motor and a motion sensor, are off in this profile.
+void settings_of_console(Object* profile);
 // All of them as the content of settings.sav. put_settings keeps the value of what the content does not name.
 std::vector<uint8_t> take_settings(const Object* profile);
 bool put_settings(Object* profile, const std::vector<uint8_t>& content);

@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "core/core_operators.h"
+#include "core/ui/base.h"
 #include "core/ui/data.h"
 #include "core/world.h"
 
@@ -42,6 +43,30 @@ Binding binding(Object* widget, const char* name) {
     const Property* p = nullptr;
     auto* at = slot(widget, name, &p);
     return at && p->pk == PropKind::Struct ? Binding{at, prop_struct_type(p)} : Binding{};
+}
+
+// The options that change nothing on this console take the disabled state of the game, as the scene of the video
+// options does on the PC with those that the machine cannot do (TdUIScene_VideoSettingsPC.DisableVideoSettings).
+bool without_effect(const std::string& markup) {
+    for (const char* name : {"OnlinePlayerData:ProfileData.Brightness", "OnlinePlayerData:ProfileData.Contrast",
+                             "OnlinePlayerData:ProfileData.ControllerVibration",
+                             "OnlinePlayerData:ProfileData.ControllerTilt", "TdStringList:Antialiasing",
+                             "TdStringList:AudioDevices", "TdStringList:GraphicsQuality", "TdStringList:PhysXSupport",
+                             "TdStringList:ScreenResolution", "TdStringList:TextureDetail", "TdStringList:VSync"})
+        if (same_text(markup, "<" + std::string(name) + ">")) return true;
+    return false;
+}
+
+void disable_options(Runtime& rt, Object* widget) {
+    const auto children = apt::property(widget, "Children");
+    for (int32_t i = 0; i < children.array().num; ++i) {
+        auto* child = children.element(i).object();
+        if (!child) continue;
+        const auto bound = binding(child, "DataSource");
+        const auto* markup = bound.base ? bound.at<ScriptArray>("MarkupString") : nullptr;
+        if (markup && without_effect(str_get(*markup))) rt.ops(child).set_enabled(rt, child, false, 0);
+        disable_options(rt, child);
+    }
 }
 
 // ---- natives of the client ----
@@ -175,6 +200,7 @@ void add_data(Runtime& rt) {
     add_profile(rt);
     add_online(rt);
     add_styles(rt);
+    rt.impl().scene_shown = disable_options;
     StoreOps ops;
     ops.get = get;
     ops.set = set;

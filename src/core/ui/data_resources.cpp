@@ -187,7 +187,9 @@ class GameData : public Resources {
         out.push_back({"CheckpointsForMap", FieldType::Collection, {}});
     }
     bool get(Runtime& rt, Object* self, const std::string& field, int32_t index, FieldValue& out) const override {  // 01293e10
-        if (same_text(field, "CurrentMap")) out.text = map_text(self, get_int(self, "CurrentMap"), "MapName");
+        const auto* maps = rows_of(self, "TdMaps");
+        const int32_t map = get_int(self, "CurrentMap");
+        if (same_text(field, "CurrentMap") && maps && map >= 0 && size_t(map) < maps->size()) out.text = map_text(self, map, "MapName");
         else if (same_text(field, "CurrentMapForCheckpoints")) out.text = std::to_string(get_int(self, "CurrentMapForCheckpoints"));
         else if (same_text(field, "SkipTitleScreen")) out.text = std::to_string(get_int(self, "SkipTitleScreen"));
         else return Resources::get(rt, self, field, index, out);
@@ -197,7 +199,7 @@ class GameData : public Resources {
     }
     bool set(Runtime&, Object* self, const std::string& field, int32_t, const FieldValue& value) const override {  // 0128f980
         for (const char* name : {"CurrentMap", "CurrentMapForCheckpoints", "SkipTitleScreen"})
-            if (same_text(field, name)) {
+            if (same_text(field, name) && !value.text.empty()) {
                 set_int(self, name, int32_t(std::strtol(value.text.c_str(), nullptr, 10)));
                 return true;
             }
@@ -408,20 +410,13 @@ class MiniMenu : public Resources {
 #define GAME(name) void name(Vm& vm, Frame& f, Object* self, uint8_t* r)
 #define TEXT(value) do { const std::string text = (value); if (r) put_str(r, text); } while (0)
 
-// 00603400: a map is asked by its file, with or without the folder and the extension.
-std::string file_stem(const std::string& path) {
-    const auto cut = path.find_last_of("/\\");
-    auto name = cut == std::string::npos ? path : path.substr(cut + 1);
-    const auto dot = name.rfind('.');
-    return dot == std::string::npos ? name : name.substr(0, dot);
-}
 GAME(MapIndexFromFile) {  // 012948c0
-    const auto want = file_stem(vm.get_str(f));
+    const auto want = vm.get_str(f);
     vm.finish(f);
     int32_t found = -1;
     if (const auto* maps = rows_of(self, "TdMaps"))
         for (size_t i = 0; i < maps->size(); ++i)
-            if (same_text(file_stem(get_text(maps->at(i), "Filename")), want)) found = int32_t(i);
+            if (same_text(get_text(maps->at(i), "Filename"), want)) found = int32_t(i);
     if (r) put_int(r, found);
 }
 GAME(FileFromMap) {  // 01294c40

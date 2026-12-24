@@ -187,7 +187,7 @@ std::string own_button(Runtime& rt, const std::string& command) {
 
 Object* player_input(World& w) {  // 00cb3820, then down to the input of the only player
     const auto players = apt::property(w.game_engine(), "GamePlayers");
-    auto* player = players.array().num > 0 ? players.element(0).as<Object*>(PropKind::Object) : nullptr;
+    auto* player = players.array().num > 0 ? players.element(0).object() : nullptr;
     auto* controller = player ? w.get_object(player, "Actor") : nullptr;
     return controller ? w.get_object(controller, "PlayerInput") : nullptr;
 }

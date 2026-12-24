@@ -143,6 +143,7 @@ struct Service {
             profile_defaults(rt.world, profile);
         }
         from_file(rt.world, profile, *save().profile);
+        settings_of_console(profile);
         copy_settings(profile, cache());
         *slot(profile, "AsyncState") = Idle;
         done("OnReadProfileSettingsComplete", Success);  // the values of profile.sav are good in any case

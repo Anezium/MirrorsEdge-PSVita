@@ -702,6 +702,7 @@ class PlayerData : public Provider {
         if (provider && type) {
             auto* profile = rt.vm.new_object(type, provider, type->name);
             profile_defaults(rt.world, profile);  // the constructor of the PC does it
+            settings_of_console(profile);
             Profile::bind(rt, provider, profile);
             on_register(provider);  // 00cb0580: its script reads the file of the player
         }
@@ -805,6 +806,14 @@ bool set_setting_number(Object* profile, int32_t id, float value) {
     if (*held.type == Float) held.set_float(value);
     else held.set_int(int32_t(value));
     return true;
+}
+void settings_of_console(Object* profile) {
+    const auto list = apt::property(profile, "DefaultSettings");
+    for (const int32_t id : {250, 402}) {  // ControllerVibration, ControllerTilt
+        for (int32_t i = 0; i < list.array().num; ++i)
+            if (id_of(list.element(i)) == id) data_of(list.element(i)).set_int(0);
+        set_setting_number(profile, id, 0.f);
+    }
 }
 void append_settings_version(Object* profile) { Settings(profile).append_version(); }
 

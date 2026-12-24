@@ -306,6 +306,27 @@ int play_profile(ui::Runtime& rt, const char* path) {
             std::printf("{\"ran\":%d,\"rows\":[%s]}\n", good, list.c_str());
             continue;
         }
+        if (words[0] == "cells" && words.size() > 2) {  // every row that the list shows, with these columns
+            std::vector<int32_t> rows;
+            ui::provider(profile).rows(rt, profile, words[1], rows);
+            std::string list;
+            for (const int32_t row : rows)
+                for (size_t i = 2; i < words.size(); ++i) {
+                    ui::FieldValue cell;
+                    const bool good = ui::provider(profile).cell(rt, profile, words[1], row, names().make_split(words[i]), cell);
+                    list += (list.empty() ? "" : ",") + (good ? quoted(cell.text) : std::string("null"));
+                }
+            std::printf("{\"cells\":[%s]}\n", list.c_str());
+            continue;
+        }
+        if ((words[0] == "get" && words.size() == 2) || (words[0] == "set" && words.size() == 3)) {
+            ui::FieldValue value;
+            if (words[0] == "set") value.text = words[2];
+            const bool good = words[0] == "get" ? ui::provider(profile).get(rt, profile, words[1], -1, value)
+                                                : ui::provider(profile).set(rt, profile, words[1], 0, value);
+            std::printf("{\"ran\":%d,\"text\":%s}\n", good, quoted(good ? value.text : "").c_str());
+            continue;
+        }
         if (words[0] == "levels" && words.size() == 2) {
             auto* store = ui::find_store(rt.stores, "OnlinePlayerData");
             auto* shown = store ? rt.world.get_object(store, "ProfileProvider") : nullptr;
