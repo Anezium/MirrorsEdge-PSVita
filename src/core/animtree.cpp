@@ -840,6 +840,7 @@ enum class Kind {
     Directional,
     BlendList,
     PerBone,
+    Crossfade,
     IgnoreTransforms,
     Additive,
     ScaleRate,
@@ -861,6 +862,7 @@ Kind kind_of(Object* node) {
         return Kind::Directional;
     if (class_name_has(node, "BlendPerBone") || class_name_has(node, "BlendTwo"))
         return Kind::PerBone;
+    if (cn == "AnimNodeCrossfader") return Kind::Crossfade;
     if (cn == "TdAnimNodeIgnoreTransforms") return Kind::IgnoreTransforms;
     if (class_name_has(node, "AdditiveBlending")) return Kind::Additive;
     if (class_name_has(node, "ScaleRateBySpeed")) return Kind::ScaleRate;
@@ -877,6 +879,14 @@ Kind kind_of(Object* node) {
         return Kind::Sequence;
     if (class_is(node, "Engine.AnimTree")) return Kind::Tree;
     return Kind::Other;
+}
+
+// The two weights of a UAnimNodeBlend while no blend runs (0x00CEE0D0). The first is what the second leaves.
+void share_two(Object* node, AnimBlendState& blend) {
+    if (blend.child_count != 2) return;
+    const float second = get_float(node, "Child2Weight");
+    blend.target = second > 0.5f;
+    blend.weight = {1.0f - second, second};
 }
 
 const char* movement_name(int state) {
@@ -2660,7 +2670,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         size_t count = im->children[ni].size();
         if (count == 0) continue;
         if (k != Kind::Tree && k != Kind::BlendList && k != Kind::PerBone && k != Kind::Additive &&
-            k != Kind::ScaleRate && k != Kind::Random && k != Kind::Slot)
+            k != Kind::Crossfade && k != Kind::ScaleRate && k != Kind::Random && k != Kind::Slot)
             continue;
         AnimBlendState b;
         std::vector<float> targets = float_array(n, "TargetWeight");
@@ -2714,6 +2724,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                 }
             }
         }
+        if (k == Kind::Crossfade) share_two(n, im->blends[ni]);
         if (k == Kind::Additive) {
             const float w2 = std::max(0.0f, std::min(1.0f, get_float(n, "Child2Weight", 0.0f)));
             im->blends[ni].target = 0;
@@ -3432,6 +3443,7 @@ void visit_weights(AnimTreeRuntime::Impl* im, int ni, float weight, int depth) {
     const auto& ch = im->child_indices[size_t(ni)];
     if (ch.empty()) return;
     switch (k) {
+    case Kind::Crossfade:
     case Kind::Tree: {
         const bool has = im->has_blend[size_t(ni)] != 0;
         for (size_t i = 0; i < ch.size(); ++i) {
@@ -4888,6 +4900,7 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
         const Kind k = im->kinds[i];
         const auto& ch = im->child_indices[i];
         switch (k) {
+        case Kind::Crossfade:
         case Kind::Tree: {
             if (im->node_relevant[i]) {
                 const bool has = im->has_blend[i] != 0;
@@ -5241,6 +5254,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
     }
     if (ch.empty()) return;
     switch (k) {
+    case Kind::Crossfade:
     case Kind::Tree:
     case Kind::BlendList:
     case Kind::Random:
@@ -5408,6 +5422,7 @@ void reach_once(AnimTreeRuntime::Impl* im, int root, PoseReach& reach) {
                               weapon_stretch(weapon_pose_of(im, ni, *entry));
             break;
         }
+        case Kind::Crossfade:
         case Kind::Tree:
         case Kind::BlendList:
         case Kind::Random:
@@ -5850,6 +5865,7 @@ struct PlanWriter {
         }
         if (ch.empty()) return;
         switch (k) {
+        case Kind::Crossfade:
         case Kind::Tree:
         case Kind::BlendList:
         case Kind::Random:
