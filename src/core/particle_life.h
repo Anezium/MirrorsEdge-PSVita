@@ -48,6 +48,10 @@ extern bool particle_order_slow;
 // UEmitterPool::TickSpecial (PC 0x00b542b0): an effect that was given a base moves with it, and is let go with it.
 void pool_follow_bases(World& w, Object* pool);
 
+// Trial switch: no particle meets the world. Read with the templates, so only at the start:
+// ME_NO_PARTICLE_HITS=1 on the host, no_particle_hits.flag on the console.
+extern bool particle_hits_off;
+
 class ParticleLife {
 public:
     ParticleLife(World& world, Vm& vm, ParticleLifeConfig config = {});

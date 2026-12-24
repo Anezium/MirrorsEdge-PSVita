@@ -11,7 +11,9 @@ namespace {
 std::function<void()> help(pcbench::Bench& b) {
     return [&b] { runner_vision_follow(b.world, b.object("self")); };
 }
-const pcbench::Register crate("help_of_a_crate", help), person("help_of_a_person", help);
+const pcbench::Register crate("help_of_a_crate", help), person("help_of_a_person", help), lift("help_of_a_lift", [](pcbench::Bench& b) {
+    return [&b] { if (runner_vision_moves(b.object("self"))) runner_vision_follow(b.world, b.object("self")); };
+});
 
 const pcbench::Register smoke("smoke_follows", [](pcbench::Bench& b) {
     return [&b] {
