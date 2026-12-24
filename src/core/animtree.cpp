@@ -4614,6 +4614,33 @@ float aim_stretch(const AnimTreeRuntime::Impl* im, int ni) {
 }
 
 struct PoseReach { float distance; bool discard_root; };
+
+// UAnimNodeBlendBase::GetBoneAtoms (PC 0x00cfd770): a child from here on is the whole pose, one up to there is left out.
+constexpr float kWholeChild = 0.99999f, kFaintChild = 1e-5f;
+struct BlendShare {
+    int whole = -1, counted = 0;
+};
+BlendShare blend_share(const AnimBlendState& blend, size_t children) {
+    BlendShare share;
+    for (size_t i = 0; i < children && share.whole < 0; ++i) {
+        const float weight = blend.weight_of(int(i));
+        share.counted += weight > kFaintChild;
+        if (weight >= kWholeChild) share.whole = int(i);
+    }
+    return share;
+}
+
+// What a finished pose adds to another one: a whole bone, and the whole movement of its root however few clips have one.
+void add_pose(const AnimTreeRuntime::Impl* im, const PoseAcc& pose, float weight, PoseAcc* acc) {
+    for (size_t b = 0; b < pose.weight.size(); ++b) {
+        const auto bone = pose.bone(b, im->reference(b));
+        acc->add_bone(b, bone.pos, bone.rot, weight);
+    }
+    for (const auto& leaf : pose.leaves) acc->leaf(leaf.first) += leaf.second * weight;
+    if (!(pose.root_weight > 0.f)) return;
+    const float whole = 1.f / pose.root_weight;
+    acc->add_root({pose.root_delta.x * whole, pose.root_delta.y * whole, pose.root_delta.z * whole}, pose.root_yaw * whole, weight);
+}
 void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float weight, PoseAcc* acc, int depth,
                PoseReach* reach);
 
@@ -4644,18 +4671,7 @@ void eval_aim(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, int child
     auto& pose = scratch.acquire(im->mesh_entry->mesh.bones.size());
     eval_pose(im, scratch, child, 1.f, &pose, depth, nullptr);
     aim.apply(im->aim_layout, im->reference_mesh(), nullptr, pose, im->aim_bones);
-    for (size_t b = 0; b < pose.weight.size(); ++b) {
-        const auto bone = pose.bone(b, im->reference(b));
-        acc->add_bone(b, bone.pos, bone.rot, weight);
-    }
-    for (const auto& leaf : pose.leaves) acc->leaf(leaf.first) += leaf.second * weight;
-    if (pose.root_weight > 0.f) {
-        acc->root_delta.x += pose.root_delta.x * weight;
-        acc->root_delta.y += pose.root_delta.y * weight;
-        acc->root_delta.z += pose.root_delta.z * weight;
-        acc->root_yaw += pose.root_yaw * weight;
-        acc->root_weight += pose.root_weight * weight;
-    }
+    add_pose(im, pose, weight, acc);
 }
 
 // UAnimNodeSynch::TickAnim (PC 0x00cf2480) + UpdateMasterNodeForGroup (0x00cefa60)
@@ -5209,7 +5225,8 @@ float limb_stretch(const SeqBinding& binding, const SkelMesh& mesh, const AnimTr
 // sequence bindings. It needs neither interpolated rotations nor poses.
 void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float weight,
                PoseAcc* acc, int depth, PoseReach* reach = nullptr) {
-    if (ni < 0 || weight <= kEpsilon || depth > 64) return;
+    const float faint = im->is_me() ? kFaintChild * kFaintChild : kEpsilon;
+    if (ni < 0 || weight <= faint || depth > 64) return;
     Object* node = im->nodes[size_t(ni)];
     Kind k = im->kinds[size_t(ni)];
     const auto& ch = im->child_indices[size_t(ni)];
@@ -5248,6 +5265,18 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
             return;
         }
         const AnimBlendState& blend = im->blends[size_t(ni)];
+        if (im->is_me()) {
+            const auto share = blend_share(blend, ch.size());
+            if (share.whole >= 0) return eval_pose(im, scratch, ch[size_t(share.whole)], weight, acc, depth + 1, reach);
+            // Inside another blend, two children make a pose first. Its turns are units again before they count.
+            const bool apart = !reach && share.counted > 1 && weight != 1.f;
+            PoseAcc* into = apart ? &scratch.acquire(im->mesh_entry->mesh.bones.size()) : acc;
+            for (size_t i = 0; i < ch.size(); ++i)
+                if (const float part = blend.weight_of(int(i)); part > kFaintChild)
+                    eval_pose(im, scratch, ch[i], apart ? part : weight * part, into, depth + 1, reach);
+            if (apart) add_pose(im, *into, weight, acc);
+            break;
+        }
         for (size_t i = 0; i < ch.size(); ++i) {
             const float child_weight = weight * blend.weight_of(int(i));
             if (ch[i] < 0 || child_weight <= kEpsilon) continue;
@@ -5805,6 +5834,10 @@ struct PlanWriter {
         to.yaw += part.yaw * k;
         to.weight += part.weight * k;
     }
+    // A finished pose gives its movement whole, however few of its clips have one.
+    void pass_root(int into, int from, float weight) {
+        if (const float part = memory.sums[size_t(from)].weight; part > 0.f) add_root(into, from, weight / part);
+    }
 
     int input(int child, int depth) {
         child = forwarded_child(im, child, depth);
@@ -5819,7 +5852,7 @@ struct PlanWriter {
     }
 
     void visit(int ni, float weight, int into, int depth) {
-        if (ni < 0 || weight <= kEpsilon || depth > 64) return;
+        if (ni < 0 || weight <= kFaintChild * kFaintChild || depth > 64) return;
         const Kind k = im->kinds[size_t(ni)];
         const auto& ch = im->child_indices[size_t(ni)];
         if (k == Kind::Sequence || k == Kind::Directional) {
@@ -5853,7 +5886,17 @@ struct PlanWriter {
         case Kind::Slot: {
             if (!im->has_blend[size_t(ni)]) return visit(ch[0], weight, into, depth + 1);
             const auto& blend = im->blends[size_t(ni)];
-            for (size_t i = 0; i < ch.size(); ++i) visit(ch[i], weight * blend.weight_of(int(i)), into, depth + 1);
+            const auto share = blend_share(blend, ch.size());
+            if (share.whole >= 0) return visit(ch[size_t(share.whole)], weight, into, depth + 1);
+            // Inside another blend, two children make a pose first. Its turns are units again before they count.
+            const bool apart = share.counted > 1 && weight != 1.f;
+            const int pose = apart ? acquire() : into;
+            for (size_t i = 0; i < ch.size(); ++i)
+                if (const float part = blend.weight_of(int(i)); part > kFaintChild)
+                    visit(ch[i], apart ? part : weight * part, pose, depth + 1);
+            if (!apart) break;
+            step(PosePlan::Do::Blend, into, weight).a = int16_t(pose);
+            pass_root(into, pose, weight);
             break;
         }
         case Kind::PerBone: {
@@ -5900,7 +5943,7 @@ struct PlanWriter {
             point.a = int16_t(from);
             point.index = int16_t(plan.aims.size());
             plan.aims.push_back(std::move(aim));
-            add_root(into, from, weight);
+            pass_root(into, from, weight);
             break;
         }
         case Kind::ScaleRate:

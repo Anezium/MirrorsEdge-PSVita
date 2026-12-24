@@ -832,3 +832,88 @@ case('aim_pose', 0xCFA8B0, 0xCFC697, 'src/core/pose_plan.cpp:79', {'self': 'Anim
      code=[(0xCFEBC0, 0xCFEBE3), (0xCED670, 0xCED7BD), (0xCED630, 0xCED66C), (0x695C40, 0x695D3B), (0xCF05E0, 0xCF06E7), (0x545D60, 0x545D8A), (0x545E00, 0x545E37), (0x4814E0, 0x481621), (0x4465B0, 0x4466D0), (0x116F1C0, 0x116F400)],
      stubs={0xCF7DF0: Stub('the pose of this tick is known', 3, lambda *a: 0), 0xCEF3D0: Stub('the profile', 0, the_profile), 0xCEDCB0: Stub('the pose of the skeleton', 0, aim_children), 0xCF7E50: Stub('keep the pose', 3, lambda *a: 0), 0x40ADC0: Stub('make room', 3, lambda *a: 0), 0x44A940: Stub('inverse of a matrix', 1, inverse)},
      globals={0x2020740: 0, 0x1FFCE6C: 99}, pointers={0x1FFCE68: 'space'}, tables={0x1F659E4: bytes(32)}, same_estimate=True, turns=[f'atom+{32 * n}' for n in range(AIMED)], near={f'atom+{32 * n + 4 * k}': 3e-4 if k < 4 else 3e-3 for n in range(AIMED) for k in range(7)}, note='a turn so small that its w rounds to about 1 is lost or found again by that rounding: sin of half the angle is right to 3.5e-4, on the PC and here', title='UAnimNodeAimOffset::GetBoneAtoms')
+
+
+# A blend of three children, the second of them a blend of two: how a change of animation looks while it plays.
+# Bone 0 is the root of the clips, its movement goes apart. The pose is compared on the three others.
+MIXED = 4
+def shares(r, n):
+    """The weights of the children of one blend: one alone, some in play, or a change that has just begun or is nearly over."""
+    w = [r.random() if r.random() < .75 else 0. for _ in range(n)]
+    if r.random() < .15:
+        w = [1. if k == r.randrange(n) else r.choice([0., 2e-5, 5e-5, 3e-4]) for k in range(n)]
+    total = sum(w)
+    return [a / total for a in w] if total else [1.] + [0.] * (n - 1)
+
+
+def mix_shape(v, r):
+    for name, n in (('self', 3), ('inner', 2)):
+        v.update({f'{name}.Children[{k}].Weight': bits(a) for k, a in enumerate(shares(r, n))})
+    for c in range(4):
+        v[f'clip{c}.RootBoneOption[1]'] = v[f'clip{c}.RootBoneOption[2]'] = v[f'clip{c}.RootBoneOption[0]']
+    spread = r.choice([.1, .5, 1.2, 3.])  # how far the clips are from each other
+    for b in range(MIXED):
+        base = any_turn(r)
+        for c in range(4):
+            angle, axis = r.uniform(-spread, spread), any_turn(r)[:3]
+            size = math.sqrt(sum(a * a for a in axis)) or 1.
+            q = quat_product(base, [a / size * math.sin(angle / 2) for a in axis] + [math.cos(angle / 2)])
+            q = [-a for a in q] if r.random() < .3 else q
+            v.update({f'pose+{128 * c + 32 * b + 4 * k}': bits(a) for k, a in enumerate(q + [r.uniform(-60, 60) for _ in range(3)])})
+
+
+def quat_product(a, b):
+    return [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+            a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
+
+
+def mix_clip(m, this, args):
+    at = struct.unpack('<I', m.uc.mem_read(args[0], 4))[0]
+    c, v = [m.objects[f'clip{n}'] for n in range(4)].index(this), m.log['values']
+    m.allow(at, 128)
+    m.uc.mem_write(at, struct.pack('<32I', *(v.get(f'pose+{128 * c + 4 * k}', bits(1.)) for k in range(32))))
+    m.allow(args[2], 32), m.allow(args[3], 4)
+    moves = v[f'clip{c}.RootBoneOption[0]'] == 2
+    m.uc.mem_write(args[2], struct.pack('<4f3If', 0, 0, 0, 1, *(v[f'way+{12 * c + 4 * k}'] if moves else 0 for k in range(3)), 1))
+    m.uc.mem_write(args[3], struct.pack('<I', moves))
+
+
+def mix_room(m, this, args):
+    used = m.log.get('used', 0)
+    m.log['used'] = used + 128
+    m.compare(m.spans_by_label['space'], 512), m.allow(m.spans_by_label['space'], 512)
+    m.uc.mem_write(this, struct.pack('<Iii', m.spans_by_label['space'] + used, args[0], args[0]))
+    return 0
+
+
+def mix_memory(m):
+    """The pose, and what a node keeps of each child: whether it moves the root, and how."""
+    m.compare(m.spans_by_label['out'], 128), m.compare(m.spans_by_label['root'], 32), m.allow(m.spans_by_label['root'], 32)
+    for name, n in (('self', 3), ('inner', 2)):
+        at = struct.unpack('<I', m.uc.mem_read(m.objects[name] + 0xBC, 4))[0]
+        for k in range(n):
+            m.compare(at + 0x40 * k + 0x14, 0x24), m.allow(at + 0x40 * k + 0x14, 0x24)
+
+
+def no_way(m):
+    """Without a clip that moves the root, the PC leaves the place it was asked for as it was."""
+    if not struct.unpack('<I', m.uc.mem_read(m.spans_by_label['flag'], 4))[0]:
+        m.uc.mem_write(m.spans_by_label['root'], bytes(32))
+
+
+MIX_OUT = [f'out+{32 * n + 4 * k}' for n in range(1, MIXED) for k in range(7)]
+MIX_FREE = 0xCFE20F  # the space after the function, for the way back into the allocator
+case('blend_pose', 0xCFD770, 0xCFE20F, 'src/core/animtree.cpp:5845', {'self': 'AnimNodeBlendList', 'inner': 'AnimNodeBlendList', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'pawn': 'TdBotPawn', **{f'clip{n}': 'TdAnimNodeSequence' for n in range(4)}},
+     [F(f'pose+{128 * c + 32 * b + 4 * k}', 'f', choices=[0]) for c in range(4) for b in range(MIXED) for k in range(7)] + [F(f'clip{c}.RootBoneOption[{k}]', 'y', choices=[0, 2]) for c in range(4) for k in range(3)] +
+     [F(f'way+{4 * k}', 'f', -9, 9, far=False) for k in range(12)] + [F('self.Children[0].Anim', 'r:clip0', choices=[1]), F('self.Children[1].Anim', 'r:inner', choices=[1]), F('self.Children[2].Anim', 'r:clip1', choices=[1]),
+      F('inner.Children[0].Anim', 'r:clip2', choices=[1]), F('inner.Children[1].Anim', 'r:clip3', choices=[1])] + [F(f'{name}.Children[{k}].Weight', 'f', 0, 1) for name, n in (('self', 3), ('inner', 2)) for k in range(n)] +
+     [F(f'{name}.Children[{k}].bMirrorSkeleton', 'b', choices=[0]) for name, n in (('self', 3), ('inner', 2)) for k in range(n)] + [F('need', 'i', choices=[0x03020100]), F('table+12', 'i', choices=[MIX_FREE])],
+     [(k, 'f') for k in MIX_OUT] + [('flag', 'i')] + [(f'root+{16 + 4 * k}', 'f') for k in range(3)], args=['&atoms', '&wanted', '&root', '&flag'], host_args=[], refs={'self.SkelComponent': 'mesh', 'inner.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin', 'allocator+0': 'table'},
+     arrays={'self.Children': 3, 'inner.Children': 2}, elements={'self.Children': CHILD, 'inner.Children': CHILD}, shape=mix_shape, edges=False, turns=[f'out+{32 * n}' for n in range(1, MIXED)],
+     blocks={'atoms': 12, 'out': 128, 'wanted': 12, 'need': 4, 'root': 32, 'flag': 4, 'bones': MIXED * 0x48, 'space': 512, 'allocator': 4, 'table': 16, 'pose': 512, 'way': 48}, lists={'atoms': ('out', MIXED), 'wanted': ('need', MIXED), 'skin.RefSkeleton': ('bones', MIXED)},
+     read_after=['space'], globals={0x1F78AA0: 0x1234, 0x2018708: 0}, tables={0x1F659E4: struct.pack('<8f', 0, 0, 0, 1, 0, 0, 0, 1)}, same_estimate=True,
+     stubs={0xCF7DF0: Stub('the pose kept from before', 3, lambda *a: 0), 0xCF7E50: Stub('keep the pose', 3, lambda *a: 0), 0x40ADC0: Stub('make room', 3, mix_room), 0x1212590: Stub('the pose of the clip', 4, mix_clip),
+            MIX_FREE: Stub('free', 1, lambda *a: 0), 0x404320: Stub('the allocator', 0, lambda m, t, a: m.set_global(0x2018708, m.spans_by_label['allocator']))},
+     setup=mix_memory, after=no_way, note='the place of the root is compared apart, and no bone of ours has a size; ours divides a place by the weights that were counted, which leaves out a child of 0.00001',
+     near={**{f'out+{32 * n + 4 * k}': 1e-6 if k < 4 else 1e-3 for n in range(1, MIXED) for k in range(7)}, **{f'root+{16 + 4 * k}': 2e-6 for k in range(3)}},
+     title='UAnimNodeBlendBase::GetBoneAtoms')
