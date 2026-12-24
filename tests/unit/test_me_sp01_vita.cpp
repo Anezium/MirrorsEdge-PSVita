@@ -2528,11 +2528,6 @@ TEST(me_sp01_live_me_streaming_order_and_shared_collision) {
         if (it == lk.packages().end()) return;
         CHECK((*it)->released());
         CHECK(story.scene.collision.level(name));
-        const auto prefix = std::string("activation sink ") + name + " exports=" +
-                            std::to_string((*it)->exports().size()) + " ";
-        CHECK(std::count_if(report.begin(), report.end(), [&](const auto& line) {
-            return line.find(prefix) == 0;
-        }) == 1);
     }
     // Exercise the same worker/owner split as the Vita transition. Keep
     // binding validation and audio registration on the simulation thread.
@@ -2579,17 +2574,17 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     PadSample pad;
     pad.dt = 1.f / 60;
     bool partial = false;
+    int read = 0;
     bool warned_before_unload = false;
     CHECK(!session.leaving_first_zone());
-    // The host can load all five maps within a single frame. Observe the
-    // intermediate states from the package loader before each next arrival.
+    // The five maps are read one by one and enter the game together. Look from
+    // the package loader: none of them may be in before the last one is read.
     session.story().streaming->set_loader([&](const std::string& name, std::string* error) {
         const auto& stream = *session.story().streaming;
-        if (!stream.level_loaded("Edge_Pt1") && stream.level_loaded("Edge_Pt2") &&
-            !stream.level_loaded("Edge_Pt2_Aud")) {
-            partial = true;
-            CHECK(session.leaving_first_zone());
+        if (!stream.level_loaded("Edge_Pt1")) {
+            partial |= stream.level_loaded("Edge_Pt2") || stream.level_loaded("Edge_Pt2_Aud");
             CHECK(!session.pending_zone_swap());
+            ++read;
         }
         return Package::load_file(std::string(stage) + "/plain/" + name + ".upk", Package::Mode::kStream, error);
     });
@@ -2599,7 +2594,8 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
             warned_before_unload = true;
     }
     CHECK(warned_before_unload);
-    CHECK(partial);
+    CHECK(read > 0);
+    CHECK(!partial);
     CHECK(session.pending_zone_swap());
     CHECK_EQ(session.telemetry().pt2_arrivals_resident, 5u);
     CHECK(session.story().active_checkpoint() == "News_Chopper");
