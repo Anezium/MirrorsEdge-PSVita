@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -382,6 +383,188 @@ struct Graphs {
         (void)toggle;
     }
 
+    void say_order(const Kismet& k, float dt) {
+        std::fprintf(out, "tick\t%u\norder", bits(dt));
+        for (const auto& entry : k.trace_lines()) {
+            const auto& t = entry.second;
+            if (const auto h = t.find(" handler "); h != std::string::npos) {
+                for (size_t p = 0; p < pool.size(); ++p)
+                    if (const auto path = pool[p]->path(); t.size() > path.size() && !t.compare(t.size() - path.size() - 1, std::string::npos, " " + path)) {
+                        std::fprintf(out, "\t>%zu", p);
+                        break;
+                    }
+            } else if (t.find(" activate ") != std::string::npos) {
+                const auto g = t.find(" KG");
+                if (g == std::string::npos) continue;
+                std::fprintf(out, "\t%d", std::atoi(t.c_str() + t.find('_', g) + 1));
+            }
+        }
+        std::fprintf(out, "\n");
+    }
+    std::string state(size_t i) {
+        std::string s = "is\t" + std::to_string(i) + fields(ops[i], false);
+        if (ops[i].type.rfind("SeqVar", 0) != 0 && ops[i].type != "InterpData") s += "\tlinks=" + impulses(ops[i].o);
+        return s + "\n";
+    }
+
+    // A real sequence, `root`: the same actions, links, delays and numbers. An action that the bench does not have becomes a
+    // Toggle without targets, or a Delay of half a second when it is latent; both sides get the same one.
+    void real(Object* root) {
+        static const std::set<std::string> known{"Sequence", "SeqAct_Toggle", "SeqAct_Delay", "SeqAct_Switch", "SeqAct_Gate", "SeqCond_Increment", "SeqCond_CompareBool",
+            "SeqAct_FinishSequence", "SeqEvent_RemoteEvent", "SeqEvent_SequenceActivated", "SeqAct_DelaySwitch", "SeqCond_CompareFloat",
+            "SeqAct_RandomSwitch", "SeqAct_ActivateRemoteEvent", "SeqAct_Interp", "SeqVar_Bool", "SeqVar_Int", "SeqVar_Float", "SeqVar_RandomFloat"};
+        ++graph;
+        ops.clear();
+        std::fprintf(out, "graph\t%d\n", graph);
+        std::vector<Object*> from;
+        std::map<Object*, int> number;
+        std::map<std::string, int> instead;
+        const auto is = [&](Object* o, const char* type) { return o->is_a(rt.linker.find_class(type)); };
+        const std::function<void(Object*, int)> walk = [&](Object* seq, int parent) {
+            const int me = add("Engine.Sequence", parent);
+            from.push_back(seq), number[seq] = me;
+            const auto list = at(seq, "SequenceObjects");
+            for (int32_t i = 0; i < list.array().num; ++i) {
+                auto* o = list.element(i).object();
+                if (!o || !o->props || number.count(o)) continue;
+                if (is(o, "Engine.Sequence")) { walk(o, me); continue; }
+                std::string type = short_name(o->cls);
+                if (is(o, "Engine.InterpData")) type = "InterpData";
+                else if (!known.count(type)) {
+                    if (!is(o, "Engine.SequenceOp")) continue;
+                    ++instead[type];
+                    type = is(o, "Engine.SequenceEvent") ? "SeqEvent_RemoteEvent" : at(o, "bLatentExecution").flag() ? "SeqAct_Delay" : "SeqAct_Toggle";
+                }
+                number[o] = add(("Engine." + type).c_str(), me);
+                from.push_back(o);
+            }
+        };
+        walk(root, -1);
+        for (size_t i = 0; i < ops.size(); ++i) {
+            auto *o = ops[i].o, *old = from[i];
+            const std::string& type = ops[i].type;
+            const bool same = short_name(old->cls) == type, event = type.rfind("SeqEvent", 0) == 0;
+            const auto copy = [&](std::initializer_list<const char*> names) {
+                for (const char* name : names) {
+                    const auto a = at(old, name), b = at(o, name);
+                    if (!a.data || !b.data) continue;
+                    if (b.property->pk == PropKind::Bool) flag(b, a.flag());
+                    else if (b.property->pk == PropKind::Array) {
+                        resize(b, a.array().num);
+                        for (int32_t k = 0; k < a.array().num; ++k) put(b.element(k), a.element(k).as<int32_t>(PropKind::Int));
+                    } else std::memcpy(const_cast<uint8_t*>(b.data), a.data, size_t(b.property->elem_size));
+                }
+            };
+            if (type == "InterpData") { copy({"InterpLength"}); continue; }
+            if (type.rfind("SeqVar", 0) == 0) { copy({"bValue", "IntValue", "FloatValue", "Min", "Max"}); continue; }
+            if (event) {
+                copy({"bEnabled", "MaxTriggerCount"});
+                put(at(o, "ReTriggerDelay"), 0.f);
+                flag(at(o, "bPlayerOnly"), false), flag(at(o, "bClientSideOnly"), false);
+                if (type == "SeqEvent_RemoteEvent") put(at(o, "EventName"), same ? at(old, "EventName").as<Name>(PropKind::Name) : names().make("KGOther"));
+            } else if (type == "Sequence") {
+                flag(at(o, "bEnabled"), true);
+            } else if (same) {
+                copy({"Duration", "AutoCloseCount", "bOpen", "IncrementAmount", "ValueA", "ValueB", "EventName", "bLooping", "bAutoDisableLinks", "LinkCount", "Indices",
+                      "PlayRate", "ForceStartPosition", "bRewindOnPlay", "bNoResetOnRewind", "bRewindIfAlreadyPlaying", "bForceStartPos", "Position", "bReversePlayback"});
+            } else if (type == "SeqAct_Delay") put(at(o, "Duration"), .5f);
+            for (const char* list : {"InputLinks", "OutputLinks"}) {
+                const auto a = at(old, list), b = at(o, list);
+                const bool in = list[0] == 'I';
+                const int32_t least = event || type == "Sequence" ? 0 : in ? type == "SeqAct_Interp" ? 5 : 3 : type == "SeqAct_Interp" ? 2 : 0;
+                resize(b, in && event ? 0 : std::max(least, a.data ? a.array().num : 0));
+                for (int32_t k = 0; a.data && k < std::min(a.array().num, b.array().num); ++k) {
+                    const auto x = a.element(k), y = b.element(k);
+                    flag(y.field("bDisabled"), x.field("bDisabled").flag());
+                    put(y.field("ActivateDelay"), x.field("ActivateDelay").as<float>(PropKind::Float));
+                    if (const auto hook = number.find(x.field("LinkedOp").object()); type == "Sequence" && hook != number.end()) put(y.field("LinkedOp"), ops[size_t(hook->second)].o);
+                    const auto to = x.field("Links");
+                    if (in || !to.data) continue;
+                    std::vector<std::pair<Object*, int32_t>> keep;
+                    for (int32_t n = 0; n < to.array().num; ++n)
+                        if (const auto t = number.find(to.element(n).field("LinkedOp").object()); t != number.end())
+                            keep.push_back({t->first, to.element(n).field("InputLinkIdx").as<int32_t>(PropKind::Int)});
+                    resize(y.field("Links"), int32_t(keep.size()));
+                    for (size_t n = 0; n < keep.size(); ++n) {
+                        put(y.field("Links").element(int32_t(n)).field("LinkedOp"), ops[size_t(number[keep[n].first])].o);
+                        put(y.field("Links").element(int32_t(n)).field("InputLinkIdx"), keep[n].second);
+                    }
+                }
+            }
+            const auto wires = at(old, "VariableLinks");
+            const auto linked = [&](const char* word, std::initializer_list<const char*> types) {
+                std::vector<Object*> found;
+                for (int32_t k = 0; wires.data && k < wires.array().num; ++k) {
+                    if (word && str_get(*reinterpret_cast<const ScriptArray*>(wires.element(k).field("LinkDesc").data)) != word) continue;
+                    const auto list = wires.element(k).field("LinkedVariables");
+                    for (int32_t n = 0; n < list.array().num; ++n)
+                        if (const auto t = number.find(list.element(n).object()); t != number.end())
+                            for (const char* wanted : types)
+                                if (ops[size_t(t->second)].type == wanted) found.push_back(ops[size_t(t->second)].o);
+                }
+                return found;
+            };
+            const auto wire = [&](const apt::Value& link, const char* word, const std::vector<Object*>& to) {
+                text(link.field("LinkDesc"), word);
+                const auto list = resize(link.field("LinkedVariables"), int32_t(to.size()));
+                for (size_t k = 0; k < to.size(); ++k) put(list.element(int32_t(k)), to[k]);
+            };
+            resize(at(o, "VariableLinks"), 0);
+            resize(at(o, "EventLinks"), 0);
+            if (type == "SeqAct_Interp") {
+                flag(at(o, "bClientSideOnly"), false), flag(at(o, "bSkipUpdateIfNotVisible"), false);
+                const auto data = linked(nullptr, {"InterpData"});
+                if (data.empty()) throw std::runtime_error("a Matinee without InterpData: " + old->path());
+                world.set_object(o, "InterpData", data[0]);
+            } else if (type == "SeqAct_Toggle" || type == "SeqCond_CompareBool") {
+                wire(resize(at(o, "VariableLinks"), 1).element(0), "Bool", same ? linked("Bool", {"SeqVar_Bool"}) : std::vector<Object*>());
+            } else if (type == "SeqAct_DelaySwitch") {
+                const auto links = resize(at(o, "VariableLinks"), 2);
+                wire(links.element(0), "Delay", linked("Delay", {"SeqVar_Float", "SeqVar_RandomFloat"}));
+                wire(links.element(1), "Active Link", linked("Active Link", {"SeqVar_Int"}));
+            }
+            if (type == "SeqAct_Toggle") {
+                std::vector<Object*> events;
+                const auto rows = at(old, "EventLinks");
+                for (int32_t k = 0; same && rows.data && k < rows.array().num; ++k)
+                    for (int32_t n = 0; n < rows.element(k).field("LinkedEvents").array().num; ++n)
+                        if (const auto t = number.find(rows.element(k).field("LinkedEvents").element(n).object()); t != number.end()) events.push_back(ops[size_t(t->second)].o);
+                const auto list = resize(resize(at(o, "EventLinks"), 1).element(0).field("LinkedEvents"), int32_t(events.size()));
+                for (size_t k = 0; k < events.size(); ++k) put(list.element(int32_t(k)), events[k]);
+                resize(at(o, "Targets"), 0);
+            }
+        }
+        for (size_t i = 0; i < ops.size(); ++i) tell(int(i));
+        Kismet k(rt.linker, *rt.vm, world);
+        k.register_natives();
+        k.set_trace(true);
+        std::string why;
+        if (!k.adopt_sequence(ops[0].o, &why)) throw std::runtime_error(why);
+        core_natives_seed(uint32_t(graph));
+        std::vector<int> events;
+        for (size_t i = 0; i < ops.size(); ++i)
+            if (ops[i].type == "SeqEvent_RemoteEvent") events.push_back(int(i));
+        std::vector<std::string> said(ops.size());
+        const auto fire = [&](int e) { std::fprintf(out, "fire\t%d\t-1", e); std::fprintf(out, "\t%d\n", int(k.activate_event(ops[size_t(e)].o, nullptr, nullptr))); };
+        const auto run = [&](int ticks) {
+            for (int tick = 0; tick < ticks; ++tick) {
+                const_cast<std::vector<std::pair<int, std::string>>&>(k.trace_lines()).clear();
+                k.tick(1.f / 30.f);
+                say_order(k, 1.f / 30.f);
+                for (size_t i = 0; i < ops.size(); ++i)  // what changed; everything at the end of an event
+                    if (const auto now = state(i); now != said[i] || tick + 1 == ticks) std::fprintf(out, "%s", (said[i] = now).c_str());
+            }
+        };
+        for (int e : events) const_cast<std::vector<std::pair<int, std::string>>&>(k.trace_lines()).clear(), fire(e), run(45);
+        for (int e : events) fire(e);
+        run(90);
+        int other = 0;
+        for (const auto& [type, n] : instead) other += n;
+        std::printf("    %s: %zu actions, %zu events, %d of another kind:", root->path().c_str(), ops.size(), events.size(), other);
+        for (const auto& [type, n] : instead) std::printf(" %s %d", type.c_str(), n);
+        std::printf("\n");
+    }
+
     void one() {
         ++graph;
         ops.clear();
@@ -436,27 +619,8 @@ struct Graphs {
             }
             const float dt = float(1 + dice(6)) / 64.f;
             k.tick(dt);
-            std::fprintf(out, "tick\t%u\norder", bits(dt));
-            for (const auto& entry : k.trace_lines()) {
-                const auto& t = entry.second;
-                if (const auto h = t.find(" handler "); h != std::string::npos) {
-                    for (size_t p = 0; p < pool.size(); ++p)
-                        if (const auto path = pool[p]->path(); t.size() > path.size() && !t.compare(t.size() - path.size() - 1, std::string::npos, " " + path)) {
-                            std::fprintf(out, "\t>%zu", p);
-                            break;
-                        }
-                } else if (t.find(" activate ") != std::string::npos) {
-                    const auto g = t.find(" KG");
-                    if (g == std::string::npos) continue;
-                    std::fprintf(out, "\t%d", std::atoi(t.c_str() + t.find('_', g) + 1));
-                }
-            }
-            std::fprintf(out, "\n");
-            for (size_t i = 0; i < ops.size(); ++i) {
-                std::fprintf(out, "is\t%zu%s", i, fields(ops[i], false).c_str());
-                if (ops[i].type.rfind("SeqVar", 0) != 0 && ops[i].type != "InterpData") std::fprintf(out, "\tlinks=%s", impulses(ops[i].o).c_str());
-                std::fprintf(out, "\n");
-            }
+            say_order(k, dt);
+            for (size_t i = 0; i < ops.size(); ++i) std::fprintf(out, "%s", state(i).c_str());
         }
     }
 };
@@ -516,6 +680,25 @@ TEST(me_kismet_graphs_for_the_pc_bench) {
     Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once"), has("more"), has("chance"), has("scene")};
     graphs.actors();
     for (int n = std::atoi(words[2].c_str()); n-- > 0;) graphs.one();
+    std::fclose(out);
+}
+
+// The real sequences of a map for the same program. ME_KISMET_REAL=OUT, ME_KISMET_MAPS=the map.
+TEST(me_kismet_real_maps_for_the_pc_bench) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *file = std::getenv("ME_KISMET_REAL"), *name = std::getenv("ME_KISMET_MAPS");
+    if (!data || !plain || !file || !name) {
+        amrtest::skip("requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN, ME_KISMET_MAPS and ME_KISMET_REAL");
+        return;
+    }
+    Map map(name, data, plain);
+    std::vector<Object*> roots;
+    auto* sequence = map.rt.linker.find_class("Engine.Sequence");
+    for (auto* o : map.rt.linker.objects())
+        if (o && o->props && o->package && o->package->name() == name && o->is_a(sequence) && !map.world->get_object(o, "ParentSequence")) roots.push_back(o);
+    std::FILE* out = std::fopen(file, "w");
+    CHECK(out && !roots.empty());
+    Graphs graphs{out, map.rt, *map.world, 1, true, false, false, false, false, false};
+    for (auto* root : roots) graphs.real(root);
     std::fclose(out);
 }
 

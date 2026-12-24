@@ -29,9 +29,14 @@ The mark uses a free bit of the saved state: an old save reads as "has its scene
 ## Proof
 `tools/kismet_bench/graphs.py`, Matinees without tracks, 520 random sequences: no difference. In the first 120, 87 differed
 with the code before, 15 after the first commit, 2 after the second.
+The real sequences of the 94 maps with their InterpData, 1,048 sequences, 11,251,453 values: no difference to the original
+program. With the code before, 23 maps differ.
+A Play sent to a Matinee that stands at its end without bRewindOnPlay ends in the same update: in Escape_St1_Spt the old code
+played it again for its whole length, so what hangs on its end came late.
 `matinee_me_inputs_go_on_from_the_present_position` expected an output from a Pause on a sleeping action. The function
 bench behind that number had filled in the InterpData by hand; the expected value is corrected.
 
 ## Limits and reuse
-The tracks are not in these sequences. The rules are those of the engine and fit another game after its own check.
+The tracks and the keys that fire events are not in these sequences; an action that the bench does not have is replaced on
+both sides by one without an effect. The rules are those of the engine and fit another game after its own check.
 Cost: five more looks at the links for each input. Not measured on the console.
