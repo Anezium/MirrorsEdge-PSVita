@@ -1,5 +1,7 @@
 #pragma once
 
+#include "names.h"
+
 namespace amr {
 
 class Vm;
@@ -39,6 +41,13 @@ float me_death_amount(World& w, Object* hud);
 // ATdHUD::TickSpecial 0x012679d0, the parts that move the fade and the death.
 void me_tick_hud(Vm& vm, Object* hud, float dt);
 MeScreenFade me_screen_fade(World& w);
+void me_set_material_scalar(Object* instance, Name parameter, float value);
+// The TdHudEffect classes, me_hud_effects.cpp: a hit starts one, each tick moves the ones that run. `direction` is where
+// the blow or the fall came from, for the effects that have a DirectionName.
+void me_start_hud_effect(World& w, Object* effect, float strength, float direction);
+void me_step_hud_effect(World& w, Object* effect, float dt);
+void me_step_saturation_effect(World& w, Object* effect, float real);
+void me_step_hud_effects(World& w, Object* hud, float dt, float real);
 // True when a SeqAct_TdFadeEffect ends with the fade of the HUD, and not after its own FadeTime.
 bool me_fade_node_follows_hud(World& w, Object* node);
 // The fade of a HUD that starts, for a checkpoint that the PC enters through LoadMap.

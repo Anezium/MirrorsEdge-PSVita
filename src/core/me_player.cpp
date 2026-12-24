@@ -1713,11 +1713,17 @@ void register_me_player_natives(Vm& vm) {
             throw std::runtime_error(std::string("missing player declaration: ") + e.name);
 }
 
+void me_set_material_scalar(Object* instance, Name parameter, float value) {
+    set_material_scalar(instance, parameter, value);
+}
+
 void me_tick_hud(Vm& vm, Object* hud, float dt) {
     auto& w = *vm.world;
     if (w.get_bool(w.get_object(w.world_info(), "Game"), "TdPaused")) return;
     // PostRender gives the real time to the PC, one frame late.
-    step_hud_fade(vm, hud, dt, w.get_float(w.world_info(), "SavedDeltaSeconds"));
+    const float real = w.get_float(w.world_info(), "SavedDeltaSeconds");
+    step_hud_fade(vm, hud, dt, real);
     step_death_effect(w, hud, dt);
+    me_step_hud_effects(w, hud, dt, real);
 }
 }  // namespace amr
