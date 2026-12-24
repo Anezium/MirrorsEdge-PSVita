@@ -722,6 +722,14 @@ bool caption_over(Runtime& r, Object* op, float) {
     return over;
 }
 
+// 0x00c54330: where the scene client has the cursor. Nothing moves it without a mouse.
+bool cursor_position(Runtime& r, int32_t& x, int32_t& y) {
+    if (!r.client) return false;
+    const auto* place = reinterpret_cast<const int32_t*>(apt::property(r.client, "MousePosition").data);
+    x = place[0], y = place[1];
+    return true;
+}
+
 uint32_t level_action(Runtime& r, Object* op) {
     const auto& ops = action_ops(r, op);
     if (!ops.activated) return 0;

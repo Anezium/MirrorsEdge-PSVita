@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include "core/vm.h"
 #include "core/world.h"
@@ -26,6 +27,7 @@ struct Save {
     Runtime* runtime = nullptr;
     MeProfile* profile = nullptr;
     std::string dir;
+    bool story = false;       // the profile named a place to go on, when it was last read or written
     Object* files = nullptr;  // the Ts.TsSystem that the scripts chose (020553d0)
 };
 Save& save() {
@@ -58,17 +60,26 @@ float usual(const Object* profile, int32_t id) {
 }
 
 // The place of a checkpoint in the story: the chapter, then the row of the checkpoint. -1 when it is none.
-int32_t place_in_story(MeChapter chapter, const std::string& checkpoint) {
+// A chapter that was reached and not yet played has no checkpoint in profile.sav: its first one.
+int32_t place_in_story(MeChapter chapter, std::string& checkpoint) {
     const auto* spec = campaign::chapter_for_id(me_chapter_id(chapter));
+    if (spec && checkpoint.empty() && chapter != MeChapter::SP00) checkpoint = spec->default_checkpoint;
     const auto* at = spec ? spec->checkpoint(checkpoint) : nullptr;
     return at ? int32_t(chapter) * 1000 + int32_t(at - spec->checkpoints.data()) : -1;
 }
 // The one that "continue" of the PC starts from, TdCheckpointManager.LastSavedMap and LastSavedCheckpoint.
 int32_t place_in_story(const Object* profile, MeChapter& chapter, std::string& checkpoint) {
     std::string map;
-    if (!setting_text(profile, LastSavedMap, map) || !setting_text(profile, LastSavedCheckpoint, checkpoint)) return -1;
+    if (!setting_text(profile, LastSavedMap, map) || !setting_text(profile, LastSavedCheckpoint, checkpoint) ||
+        checkpoint.empty()) return -1;
     const auto* spec = campaign::chapter_for_map(map);
     return spec && me_chapter_for_id(spec->id, chapter) ? place_in_story(chapter, checkpoint) : -1;
+}
+
+bool names_a_place(const Object* profile) {
+    MeChapter chapter{};
+    std::string checkpoint;
+    return place_in_story(profile, chapter, checkpoint) >= 0;
 }
 
 // What profile.sav would say for this profile.
@@ -85,6 +96,7 @@ void to_file(World& world, const Object* profile, MeProfile& out) {
     MeChapter chapter{};
     std::string checkpoint;
     if (place_in_story(profile, chapter, checkpoint) >= 0) out.current_chapter = chapter, out.last_checkpoint_name = checkpoint;
+    else if (save().story) out.current_chapter = MeChapter::SP00, out.last_checkpoint_name.clear();  // TdCheckpointManager.ClearGameProgress
 }
 
 // profile.sav wins where it says something else than this profile: the other menus write only there.
@@ -110,9 +122,10 @@ void from_file(World& world, Object* profile, const MeProfile& file) {
     // Our other menus write each checkpoint that is played, those of the PC only the furthest one: the furthest wins.
     MeChapter chapter{};
     std::string checkpoint;
-    if (place_in_story(file.current_chapter, file.last_checkpoint_name) > place_in_story(profile, chapter, checkpoint)) {
+    std::string played_to = file.last_checkpoint_name;
+    if (place_in_story(file.current_chapter, played_to) > place_in_story(profile, chapter, checkpoint)) {
         set_setting_text(profile, LastSavedMap, campaign::chapter_for_id(me_chapter_id(file.current_chapter))->persistent);
-        set_setting_text(profile, LastSavedCheckpoint, file.last_checkpoint_name);
+        set_setting_text(profile, LastSavedCheckpoint, played_to);
     }
     // A chapter that was reached is open, and so are those before it: bit n is row n of the maps
     // (TdProfileSettings.UnlockLevel), the order of kMeChapterIds.
@@ -169,6 +182,7 @@ struct Service {
             profile_defaults(rt.world, profile);
         }
         from_file(rt.world, profile, *save().profile);
+        save().story = names_a_place(profile);
         settings_of_console(profile);
         copy_settings(profile, cache());
         *slot(profile, "AsyncState") = Idle;
@@ -182,6 +196,7 @@ struct Service {
             append_settings_version(profile);
             save_me_settings_later(save().dir, take_settings(profile));
             to_file(rt.world, profile, *save().profile);
+            save().story = names_a_place(profile);
             save_me_profile_later(save().dir, *save().profile);
             *slot(profile, "AsyncState") = Idle;
         }

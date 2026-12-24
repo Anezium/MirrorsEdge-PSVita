@@ -213,6 +213,11 @@ TEST(me_transfer_grade_order_primary_ramps_headroom_and_cache) {
     CHECK(lut.rebuild_me(p,2.2f));
     CHECK(lut.rebuild_me(p,2.4f));
     CHECK(!lut.rebuild_me(p,2.4f));
+    lut.contrast = 1.3f;  // the options: the slopes of the curve get the difference with 1
+    CHECK(lut.rebuild_me(p,2.4f));
+    CHECK(!lut.rebuild_me(p,2.4f));
+    lut.contrast = 1;
+    CHECK(lut.rebuild_me(p,2.4f));
 }
 
 TEST(me_transfer_directional_planes_vertex_atlas_and_emission) {

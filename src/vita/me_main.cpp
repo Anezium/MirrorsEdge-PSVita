@@ -666,7 +666,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         hud->set_chapter_id(prologue ? "SP01" : spec.id);
         hud->set_resume_only(false);
     }
-    session.audio().set_master_volume(profile.audio_volume / 100.0f);
+    // With the menus of the PC, their script sets the group Master of the sounds.
+    if (!amr::me_real_menus) session.audio().set_master_volume(profile.audio_volume / 100.0f);
     if (checkpoint_replay) {
         report(file, "SP01 replay checkpoint=" + checkpoint);
         resume = true;
@@ -815,7 +816,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                 profile.current_chapter = following;
                 profile.last_checkpoint_name = destination->checkpoint;
                 profile.saved_pawn_pos = {};
-                if (!amr::save_me_profile(profile_dir, profile, why)) {
+                // The scripts save at the first checkpoint of the next map, if this run may save.
+                if (!amr::me_real_menus && !amr::save_me_profile(profile_dir, profile, why)) {
                     report(file, next_spec->title + " handoff save failed: " + why);
                     save_error = why;
                 }
@@ -1003,7 +1005,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         show_save_error(*options.me_hud);
         options.me_hud->set_chapter_id("SP00");
         options.me_hud->set_resume_only(false);
-        audio.set_master_volume(profile.audio_volume / 100.0f);
+        if (!amr::me_real_menus) audio.set_master_volume(profile.audio_volume / 100.0f);
         report(file, "SP00 FRA audio bound to 48 kHz threaded SceAudio");
         report(file, "SP00 live adopted seven levels; package streams released");
         if (amr::me_real_menus) session->enable_menus(&profile, profile_dir, order.options);

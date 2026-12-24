@@ -18,6 +18,7 @@
 #include "core/player.h"
 #include "core/ui/base.h"
 #include "host/ui_picture.h"
+#include "me_settings_effects.h"
 
 namespace {
 using namespace amr;
@@ -175,7 +176,9 @@ void events(ui::Runtime& r, uint32_t seed, int count) {
     }
 }
 
-// Steps: a button, a number of frames to wait, camera, heap, made, room:<bytes>, picture:<file.ppm>, list:<word of a class name> or event:<game, pawn, player>:<name>.
+// Steps: a button, a number of frames to wait, camera, heap, made, room:<bytes>, picture:<file.ppm>, list:<word of a class
+// name>, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
+// where the pad rules, effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
@@ -197,12 +200,19 @@ int main(int argc, char** argv) try {
         profile.last_checkpoint_name = place.substr(at + 1);
     }
     MeMenuPad pad;
+    std::function<void()> effects, playable;
+    const auto goes_on = [&] {
+        MeProfile file = default_me_profile();
+        load_me_profile(save, file, error);
+        std::cout << "save\t" << me_chapter_id(file.current_chapter) << '\t' << file.last_checkpoint_name << '\n';
+    };
     int next = 0;  // the first step that nobody did yet
     const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& next_frame) {
         menus.runtime().resize(1280.f, 720.f);
         say(menus, w, "start");
         if (auto* audio = audio_instance())
             audio->on_group_volume = [](const std::string& group, float gain) { std::cout << "volume\t" << group << '\t' << gain << '\n'; };
+        size_t told = 0;
         while (next < argc) {
             const std::string step = argv[next++];
             if (step.rfind("picture:", 0) == 0) {
@@ -218,6 +228,36 @@ int main(int argc, char** argv) try {
                 if (auto* player = w.local_player(); player && player->camera_pov(&view))
                     std::cout << "camera\t" << view.location.x << ' ' << view.location.y << ' ' << view.location.z << ' ' << view.rotation.yaw << ' '
                               << view.rotation.pitch << ' ' << view.rotation.roll << ' ' << view.fov << '\n';
+                continue;
+            }
+            if (step == "save") {
+                goes_on();
+                continue;
+            }
+            if (step == "effects" && effects) {
+                effects();
+                continue;
+            }
+            if (step == "playable" && playable) {
+                playable();
+                say(menus, w, step);
+                continue;
+            }
+            if (step.rfind("to:", 0) == 0) {
+                const auto there = [&] {
+                    const auto scenes = apt::property(menus.runtime().client, "ActiveScenes").array();
+                    auto* top = scenes.num ? static_cast<Object**>(scenes.data)[scenes.num - 1] : nullptr;
+                    auto* focus = top ? menus.runtime().focused(top) : nullptr;
+                    return focus && names().str(focus->name) == step.substr(3);
+                };
+                for (int tries = 0; tries < 20 && !there(); ++tries) {
+                    pad.buttons = MeMenuPad::Down;
+                    frame();
+                    pad.buttons = 0;
+                    frame(), frame();
+                }
+                say(menus, w, step);
+                if (!there()) throw std::runtime_error("no focus on " + step.substr(3));
                 continue;
             }
             if (step.rfind("event:", 0) == 0) {
@@ -244,6 +284,14 @@ int main(int argc, char** argv) try {
                 static size_t room;
                 room = size_t(std::atoll(step.c_str() + 5));
                 me_menu_room = [] { return room; };
+                continue;
+            }
+            if (step == "kismet") {  // what the level's script did since the last time this was asked
+                auto* graph = w.kismet();
+                const auto& lines = graph->trace_lines();
+                for (size_t i = graph->trace_enabled() ? told : lines.size(); i < lines.size(); ++i) std::cout << "kismet\t" << lines[i].second << '\n';
+                told = lines.size();
+                graph->set_trace(true);
                 continue;
             }
             if (step == "levels") {  // the levels that somebody waits for
@@ -291,6 +339,7 @@ int main(int argc, char** argv) try {
             while (frames-- > 0 && !order) order = frame();
             say(menus, w, step);
             if (order) {
+                goes_on();
                 std::cout << "order\t" << go_name(order.go) << '\t' << me_chapter_id(order.chapter) << '\t'
                           << order.checkpoint << '\t' << order.options << '\n';
                 return order;
@@ -360,6 +409,10 @@ int main(int argc, char** argv) try {
         if (!checkpoint.empty() && (!session.advance_to_playable_start(error) || !session.resume_checkpoint(checkpoint, error)))
             throw std::runtime_error(error);
         auto& w = session.scene.world;
+        playable = [&] {
+            if (!session.advance_to_playable_start(error)) throw std::runtime_error("no playable start: " + error);
+        };
+        effects = [&] { print_settings_effects(session, profile, std::cout); };
         const auto order = play(*session.menus(), w, [&] {
             auto& menus = *session.menus();
             menus.keys(pad);
@@ -370,6 +423,7 @@ int main(int argc, char** argv) try {
             return menus.take_order();
         });
         faults += problems(rt, w);
+        effects = playable = nullptr;
         return order;
     };
     if (mode == "title") {

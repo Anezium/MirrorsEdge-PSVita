@@ -196,6 +196,11 @@ public:
     }
     void set_grade_mode(const std::string& mode) { grade_mode_ = mode; }
     void set_display_gamma(float gamma) { if (gamma >= 1.f && gamma <= 4.f) display_gamma_ = gamma; }
+    // Brightness and contrast of the options, 0 while no script has set them. With the previous frame joined.
+    void set_display(float gamma, float contrast) {
+        if (gamma > 0.f) set_display_gamma(gamma);
+        if (contrast > 0.f) post_lut_.contrast = contrast;
+    }
     // run.cfg `scene_mips`: upload every stored scene level and filter across
     // mips (the default), or keep the base levels and disable the mip filter.
     void set_scene_mips(bool on) { scene_mips_ = on; }

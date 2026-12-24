@@ -77,6 +77,7 @@ struct Runtime::Impl {
     std::vector<Object*> closed;  // copies of scenes that nobody shows any more, for MeMenus::give_back
     std::vector<std::pair<const char*, NativeFn>> before;  // natives of the game that this replaces, given back at the end
     Object* player = nullptr;      // the Engine.LocalPlayer that the menus belong to
+    bool player_logs_in = false;  // PlayerController.ReceivedPlayer makes the stores of the player, not start
     Class* widget_type = nullptr;  // Engine.UIObject
     Class* scene_type = nullptr;   // Engine.UIScene
     Fields fields;
@@ -188,6 +189,7 @@ void write_variables(Object* op);  // 150, 0x00e0e300: after it
 const ActionOps& action_ops(Runtime& r, const Object* op);
 void action_activated(Runtime& r, Object* op);  // what every operation of the interface does first
 void raise_output(Object* op, int32_t i);
+bool cursor_position(Runtime& r, int32_t& x, int32_t& y);  // UIRoot.GetCursorPosition
 uint32_t level_action(Runtime& r, Object* op);  // for Kismet::interface_action
 
 // ---- animations, base_animation.cpp ----

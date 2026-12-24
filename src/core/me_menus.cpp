@@ -117,6 +117,7 @@ bool MeMenus::start(MeProfile* profile, const std::string& save_dir, std::string
     auto& r = *runtime_;
     r.impl().player = object;
     r.films = &films_are_over;
+    r.impl().player_logs_in = true;
     ui::set_save(r, profile, save_dir);
     if (!r.start(&error)) return false;
     r.command = [this](const std::string& text) {

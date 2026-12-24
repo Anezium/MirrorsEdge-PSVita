@@ -31,7 +31,7 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "death": ("story", "", "60 event:pawn:Suicide 60 120 120 120 start 30 circle 30"),
     "last checkpoint": ("story", "", "60 event:game:RestartFromLastCheckpoint 60 120 120 start 30"),
     "end of chapter": ("story", "", "60 op:SeqAct_TdLevelCompleted 120 60"),
-    "stay in training": ("training", "", f"60 {END} 90 circle 60 60 start 30 circle 30"),
+    "stay in training": ("training", "", f"60 kismet {END} 90 kismet circle 60 60 kismet start 30 circle 30"),
     "leave training": ("training", "", f"60 {END} 90 cross 60 60"),
     "city": ("title", "", "150 camera cross 60 camera 300 camera"),
     "no network": ("title", "", "150 down 30 cross 90 right 60 cross 60 30 circle 60 60 cross 60 circle 60"),
@@ -85,7 +85,7 @@ class Menus(unittest.TestCase):
         return last[1:]
 
     def scenes(self, name):
-        return [(r[1], r[2], r[3]) for r in self.rows(name) if len(r) > 3 and r[0] not in ("op", "order", "volume")]
+        return [(r[1], r[2], r[3]) for r in self.rows(name) if len(r) > 3 and r[0] not in ("op", "order", "volume", "kismet")]
 
     def test_new_game_starts_the_training(self):
         self.assertIn(("tdstart>TdMainMenu", "NewGameButton", "runs"), self.scenes("new game"))
@@ -164,6 +164,14 @@ class Menus(unittest.TestCase):
         self.assertIn("TdMessageBox", [scene for scene, _, _ in seen])
         self.assertIn("TdTutorialPause", [scene for scene, _, _ in seen])
         self.assertEqual(seen[-1], ("", "-", "runs"))
+
+    def test_the_level_comes_back_only_when_the_player_has_chosen_to_stay(self):
+        rows = self.rows("stay in training")
+        chosen = next(i for i, r in enumerate(rows) if r[0] == "circle")
+        shown = [i for i, r in enumerate(rows) if r[0] == "kismet" and '"StayInTutorial" -> Engine.SeqAct_ToggleHidden' in r[1]]
+        self.assertEqual(len(shown), 1)
+        self.assertGreater(shown[0], chosen)
+        self.assertTrue(any(r[0] == "kismet" and "activate TdGame.SeqAct_TdTutorialCompleted" in r[1] for r in rows[:chosen]))
 
     def test_the_end_of_the_training_goes_to_the_main_menu(self):
         self.assertIn("TdMessageBox", [scene for scene, _, _ in self.scenes("leave training")])
