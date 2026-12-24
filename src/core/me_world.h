@@ -70,7 +70,6 @@ struct MeNativeState {
     Object* last_movement_trace_actor = nullptr;
     float near_clip = 10.f;
     double hit_flash_time = -1.0;
-    double view_jerk_time = -1.0;  // the last bullet or taser that moved the view
     float bot_turn_delay = 0.f;  // 020563F4: seconds before every bot turns at full speed again
     // Client+44 (SetGamma 011c2a80) and Client+48, zero until the profile is applied. The screen follows the gamma alone.
     float display_gamma = 0.f, display_contrast = 0.f;

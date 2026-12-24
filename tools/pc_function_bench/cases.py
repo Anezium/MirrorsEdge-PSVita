@@ -498,6 +498,16 @@ for name, place in (('pilot_sight', 0), ('sight_from_a_place', '&from')):
          stubs={0xC14910: Stub('ray', 7, sight_ray), 0xB938B0: Stub('box', 2, two_cylinders), 0xB976C0: Stub('nothing', 1, zero), 0xB92990: Stub('a collision component', 0, path_cast('', 'cylinder').answer)},
          note='the walls are inputs: which one a ray hits is not compared; the box of the body is that of its cylinders, without its mesh')
 
+def she_is_seen(m, this, args):
+    """TdAI_HeliController.SeePlayer, the script: Enemy = Seen."""
+    m.uc.mem_write(this + 0x2A0, struct.pack('<I', args[0]))
+
+
+case('pilot_tick', 0x12300D0, 0x1230151, 'src/core/me_ai.cpp:me_tick_pilot_sight', {'self': 'TdAI_HeliController', 'pawn': 'TdVehicle_Helicopter', 'player': 'TdPlayerPawn'},
+     [F('self.Player', 'r:player', choices=[0, 1, 1, 1, 1]), F('self.Enemy', 'r:player'), F('seen', 'i', choices=[0, 1]), *[F(f'{k}.bDeleteMe', 'b', choices=[0]) for k in ('player', 'pawn')]], [('self.Enemy', 'r')], title='ATdAI_HeliController::vf_350, the look of the pilot on every tick', args=[0], host_args=[],
+     refs={'self.Pawn': 'pawn'}, stubs={0xFA8A90: Stub('can he see her', 4, lambda m, this, args: m.log['values']['seen']), 0x446A20: Stub('is the event handled', 2, lambda m, this, args: 1),
+                                        0xFA4730: Stub('EnemyNotVisible, empty in the scripts', 0, zero), 0xFA47E0: Stub('SeePlayer', 1, she_is_seen)}, note='the look itself is pilot_sight. The script of SeePlayer is Enemy = Seen on both sides')
+
 case('sight', 0x11EBAA0, 0x11EC190, 'src/core/me_ai.cpp:201',
      {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'player': 'TdPlayerPawn', 'manager': 'TdAIManager', 'cylinder': 'CylinderComponent', 'wall': 'Actor'},
      [*axes('from', -5000, 5000, far=False), *axes('player.Location', -5000, 5000, far=False), *axes('manager.PlayerViewpointLocation', -5000, 5000, far=False),
@@ -1379,6 +1389,61 @@ case('helicopter_flight', 0x1230990, 0x1231784, 'src/core/me_helicopter.cpp:MeHe
          0xEEDBF0: Stub('move', 3, move_there), 0xEEF970: Stub('turn', 3, turn_there)}})
 
 
+def floor_below(m, this, args):
+    """The ray to the floor. UWorld::SingleLineCheck gives 1 for a free way."""
+    hit, source, end, start, flags, extent, light = args
+    if source != m.objects['self'] or light:
+        raise BenchFailure('the ray has another source')
+    for n, at in enumerate((start, end, extent)):
+        for k, v in enumerate(vector(m, at)):
+            m.log[f'ray+{12 * n + 4 * k}'] = v
+    given = m.log['values']
+    m.log['flags'] = flags
+    if given['hit']:
+        m.uc.mem_write(hit + 8, struct.pack('<7I', *(given[f'floor+{4 * k}'] for k in range(3)), 0, 0, bits(1.), given['time']))
+    return int(not given['hit'])
+
+
+def dust_name(m, this, args):
+    if bytes(m.uc.mem_read(args[0], 50)).decode('utf-16-le') != 'FX_HeliHeight_DustAmount\0':
+        raise BenchFailure('another name')
+    m.uc.mem_write(this, struct.pack('<II', 77, 0))
+    return this
+
+
+def dust_amount(m, this, args):
+    if this != m.objects['cloud'] or args[0] != 77:
+        raise BenchFailure('another parameter')
+    m.log['event.amount'], m.log['amount'] = m.log.get('event.amount', 0) + 1, args[2]
+
+
+def dust_lod(m, this, args):
+    m.log['lod'] = args[0]
+
+
+
+FLIGHT = next(c for c in CASES if c.name == 'helicopter_flight')
+
+
+def flies_low(v, r):
+    flies(v, r)
+    far = r.choice((300, 1000, 1500, 5000, 9000))
+    for k in range(3):
+        v[f'player.Location+{4 * k}'] = bits(real(v[f'floor+{4 * k}']) + r.uniform(-far, far))
+
+
+case('helicopter_tick', 0x122FB80, 0x122FE09, 'src/core/me_helicopter.cpp:fly', {'self': 'TdVehicle_Helicopter', 'bot': 'TdAI_HeliController', 'player': 'TdPlayerPawn', 'emitter': 'Emitter', 'cloud': 'ParticleSystemComponent'},
+     [F('dt', 'f', .001, .2, edges=[.05], far=False), *[f for f in FLIGHT.inputs if f.key != 'dt'], F('bot.Enemy', 'r:player', choices=[0, 1, 1, 1, 1, 1]), F('bot.Player', 'r:player', choices=[0, 1, 1, 1, 1, 1]), F('bot.MoveTimer', 'f', -1, 9, far=False),
+      F('self.bIsHeliDustEffectActive', 'b', choices=[0, 1, 1, 1]), F('hit', 'b', choices=[0, 1, 1, 1]), F('time', 'f', 0, 1, far=False), *axes('floor', -9000, 9000, far=False), *axes('player.Location', -9000, 9000, far=False), F('cloud.bSuppressSpawning', 'b'),
+      *axes('emitter.Location', -9000, 9000, far=False), F('self.Physics', 'y', choices=[0]), F('self.BreathTime', 'f', choices=[0]), F('self.Role', 'y', choices=[3]), *[F(f'{k}.bDeleteMe', 'b', choices=[0]) for k in ('self', 'bot', 'player', 'emitter')]],
+     [*FLIGHT.outputs, ('bot.MoveTimer', 'f'), ('cloud.bSuppressSpawning', 'b'), *[(f'emitter.Location+{4 * k}', 'f') for k in range(3)], *[(f'ray+{4 * k}', 'f') for k in range(9)], ('flags', 'i'), ('event.amount', 'i'), ('amount', 'f'), ('lod', 'i')],
+     near={**FLIGHT.near, **{f'ray+{4 * k}': .001 for k in range(6)}}, title='ATdVehicle_Helicopter::TickSpecial, with its flight (0x01230990) and the dust under the rotor', args=['dt'], host_args=[], shape=flies_low,
+     refs={'self.Controller': 'bot', 'self.myController': 'bot', 'self.HeliDustEffectEmitter': 'emitter', 'emitter.ParticleSystemComponent': 'cloud'},
+     code=[*HELI_MATH['code'], (0x1230990, 0x1231784), (0xB52D80, 0xB52DEB)], tables=HELI_MATH['tables'], globals={**HELI_MATH['globals'], 0x1FFBCA4: 0x3000},
+     stubs={**FLIGHT.stubs, 0xC14910: Stub('the floor', 7, floor_below), 0x1117920: Stub('a name', 3, dust_name), 0xD58B00: Stub('SetFloatParameter', 3, dust_amount), 0xD58930: Stub('SetLODLevel', 1, dust_lod)},
+     note='the picture of the particles is not compared')
+
+
 def along_the_way(v, r):
     a, b, t = ([real(v[f'{o}.Location+{4 * k}']) for k in range(3)] for o in ('node', 'goal', 'self'))
     if r.random() < .7:
@@ -1470,7 +1535,7 @@ def hud_case(name, pc, end, title, cls, kinds, host, extra=(), code=(), saturati
 
 
 DIRECTION = [F('self.DirectionName+0', 'i', choices=[0x1109]), F('self.DirectionName+4', 'i', choices=[0])]
-WAITS = 'the Vita draws none of these effects yet, the values only'
+WAITS = 'the Vita does not draw these effects yet, the values only'
 PLAIN_STEP = [(0x1262AB0, 0x1262C93)]
 for _n, _a, _z, _c, _k, _x, _code in (
         ('start', 0x1262A60, 0x1262AAA, 'TdHudEffect', ['plain'], [], []),
@@ -1493,6 +1558,7 @@ import guard_moves  # the moves of the policemen
 import bot_pawn  # the policemen themselves
 import cover_cases
 cover_cases.cases(case, {SINES: SINE_TABLE})
+import cases_head  # noqa: E402  the head and the eyelids of the policemen
 import cases_td  # noqa: E402  the Td* natives of the pawns, controllers, volumes and nodes
 CASES += cases_td.CASES
 import cases_walls  # noqa: E402  the flight of a move against walls
@@ -1517,6 +1583,93 @@ import cases_matinee  # the inputs of a Matinee
 CASES += cases_matinee.CASES
 import cases_joined  # two repairs at once
 CASES += cases_joined.CASES
+
+# A hit: which effect it starts, the blur, her wound, and the tick of the manager that moves them all.
+HITS = {'bullet': ('TdHudEffect_Bullet', 'BulletHitEffect', []), 'taser': ('TdHudEffect_Taser', 'TaserHitEffect', ['plain', 'shock']), 'shock': ('TdHudEffect_ElectricShock', 'ElectricShockHitEffect', ['plain', 'shock']),
+        'blast': ('TdHudEffect_ExplosionDamage', 'ExplosionDamageEffect', []), 'fall': ('TdHudEffect_FallDamage', 'FallDamageEffect', ['plain', 'distortion']), 'blow': ('TdHudEffect_Melee', 'MeleeHitEffect', ['plain']),
+        'flash': ('TdHudEffect_Flashbang', 'FlashbangEffect', ['plain', 'heavy'])}
+SHOWN = {k: v for k, v in HITS.items() if v[2]}
+WOUND = [f'self.PPHSS{k}' for k in ('FadeInTimer', 'PeakDurationTimer', 'FadeOutTimer', 'FadeInStart', 'TargetStrength', 'CurrentStrength')]
+BLUR = [f'self.HitEffect{k}' for k in ('BlurFadeInTimer', 'BlurTimer', 'BlurFadeOutTimer', 'BlurFadeInDuration', 'BlurFadeOutDuration', 'BlurFadeInStart', 'FocusDistance', 'FocusDistanceStart', 'MaxFarBlurAmount')]
+HIT_FLAGS = [F(f'self.bEnable{k}', 'b', choices=[1, 1, 1, 0]) for k in ('HitEffect', 'HitEffectPP', 'HitEffectBlur', 'FallDamageEffect', 'HealthEffect')]
+HEALTH_NAME = 0x1FFF
+
+
+def of(label, keys):
+    return [k.replace('self.', label + '.') for k in keys]
+
+
+def durations(key, first):
+    return [F(f'{key}+{k}', 'f', 0, 2, edges=[0, .5]) for k in range(first, first + 12, 4)]
+
+
+def one_runs(v, r, timers, lengths):
+    running = r.choice((0, 0, 1, 1, 2, 2, 3, None))
+    for k, (timer, length) in enumerate(zip(timers, lengths)):
+        if running is not None and r.random() < .9 and not (k == running and not real(v[length])):
+            v[timer] = bits(real(v[length]) * r.random() if k == running else 0. if k < running else real(v[length]))
+
+
+def view_jerks(m, this, args):
+    if this != m.objects['pawn']:
+        raise BenchFailure('another pawn')
+    m.log.update({'event.view': m.log.get('event.view', 0) + 1, 'view.side': args[0], 'view.taser': args[1]})
+
+
+SIDE_MATH = dict(code=[(0x4A0D70, 0x4A0F10), (0x4250E0, 0x42516C), (0x1172280, 0x11722BD), (0x11714A0, 0x117172D), (0x1171730, 0x11717F7)], tables={SINES: SINE_TABLE},
+                 stubs={0x1311908: Stub('acos', 0, arc, 'd', 1), 0x13118EA: Stub('asin', 0, lambda m, this, args: math.asin(max(-1., min(1., number_on_top(m)))), 'd', 1)})
+FROM = [*axes('dir', -1, 1), *[F(f'pawn.Rotation+{4 * k}', 'i', -70000, 70000) for k in range(3)]]
+case('hit_side', 0x1262930, 0x1262A5F, 'src/core/me_hud_effects.cpp:me_hit_side', {'self': 'TdHudEffectManager', 'pawn': 'TdPlayerPawn'}, FROM, [('ret', 'f')], title='UTdHudEffectManager::GetRelativeHitPos', args=[f'dir+{4 * k}' for k in range(3)], ret='f',
+     refs={'self.ThePlayerPawn': 'pawn'}, near={'ret': 1e-5}, note='the arc of a cosine near 1: at most 0.004 degrees', **SIDE_MATH)
+case('display_hit', 0x1264410, 0x126488B, 'src/core/me_hud_effects.cpp:me_start_hit', {'self': 'TdHudEffectManager', 'pawn': 'TdPlayerPawn', 'lens': 'DOFAndBloomEffect', 'material': 'MaterialInstanceConstant', 'cloud': 'ParticleSystem', **{k: v[0] for k, v in HITS.items()}},
+     [*FROM, F('damage', 'i', 0, 130, edges=[100, 99]), F('kind', 'y', 0, 8), *HIT_FLAGS, F('self.SpazzElapse', 'f', choices=[0, 0, 0, bits(.1), bits(-.01)]), F('self.SpazzThrottle', 'f', 0, .4), F('pawn.TaserDamageLevel', 'f', 0, 150), F('pawn.StunDamageLevel', 'f', 0, 150),
+      F('lens.MaxFarBlurAmount', 'f', 0, 1), F('lens.FocusDistance', 'f', 0, 2000), *durations('self.PPHealthSaturationSettings', 8), *[F(k, 'f', 0, 1) for k in WOUND + BLUR],
+      *[F(f'{k}.Blur+{n}', 'f', 0, 1 if n == 16 else 3) for k in HITS for n in range(0, 20, 4)], *[F(f'flash.BlurHeavy+{n}', 'f', 0, 1 if n == 16 else 3) for n in range(0, 20, 4)],
+      *[F(f'{k}.bEnablePPEffect', 'b', choices=[1, 1, 0]) for k in SHOWN], *[F(f'{k}.bIsActive', 'b') for k in SHOWN], F('flash.Type', 'y', 0, 2),
+      *[x for k, v in SHOWN.items() for e in v[2] for x in (*durations(f'{k}.{ENVELOPES[e][0]}', 8), *[F(y, 'f', 0, 1) for y in of(k, sum(envelope_fields(e), []))])],
+      F('fall.DirectionName+0', 'i', choices=[0x1109]), F('fall.DirectionName+4', 'i', choices=[0]), F('blow.DirectionName+0', 'i', choices=[0x110A]), F('blow.DirectionName+4', 'i', choices=[0]), *axes('bullet.ParticleOrigin', -50, 50), *axes('taser.ParticleOrigin', -50, 50)],
+     [('self.SpazzElapse', 'f'), *[(k, 'f') for k in WOUND + BLUR], *[(f'{k}.bIsActive', 'b') for k in SHOWN], ('flash.Type', 'y'), *dict.fromkeys((y, 'f') for k, v in SHOWN.items() for e in v[2] for y in of(k, sum(envelope_fields(e), []))),
+      ('event.scalars', 'i'), ('scalar0.name', 'i'), ('scalar0', 'f'), ('event.view', 'i'), ('view.side', 'f'), ('view.taser', 'i'), ('event.particles', 'i'), ('event.black', 'i')],
+     title='UTdHudEffectManager::DisplayHit', args=[*[f'dir+{4 * k}' for k in range(3)], 'damage', 'kind'], host_args=[], refs={'self.ThePlayerPawn': 'pawn', 'self.DOFAndBloomPP': 'lens', **{f'self.{v[1]}': k for k, v in HITS.items()},
+           'fall.MaterialInstance': 'material', 'blow.MaterialInstance': 'material', 'bullet.Particles': 'cloud', 'taser.Particles': 'cloud'}, tables=SIDE_MATH['tables'], near={'view.side': 1e-5, 'scalar0': 1e-5},
+     code=[*SIDE_MATH['code'], (0x1262930, 0x1262A5F), (0x12624E0, 0x126254A), (0x1261330, 0x12613B0), (0x1262F80, 0x1263016), (0x1263220, 0x12632E0), (0x12634B0, 0x1263524), (0x1263530, 0x12635E7), (0x1262A60, 0x1262AAA)],
+     stubs={**SIDE_MATH['stubs'], 0xE58650: Stub('write into the material', 3, set_scalar), 0x12B0D60: Stub('her view jerks', 2, view_jerks), 0x1262550: logged('particles', args=5), 0x12615E0: logged('black', args=6)},
+     note='each kind of hit. The cloud of particles before her eye is asked for, not made')
+
+
+def wound_and_effects(v, r):
+    one_runs(v, r, WOUND[:3], [f'self.PPHealthSaturationSettings+{k}' for k in (8, 12, 16)])
+    v['self.HitEffectBlurTimer'], hold = bits(r.random()), v['self.HitEffectBlurTimer']
+    one_runs(v, r, BLUR[:3], [BLUR[3], BLUR[1], BLUR[4]])
+    for label, (_, _, kinds) in SHOWN.items():
+        for kind in kinds:
+            one_runs(v, r, of(label, envelope_fields(kind)[0]), [f'{label}.{ENVELOPES[kind][0]}+{k}' for k in (8, 12, 16)])
+    one_runs(v, r, ['pale.PPFadeInTimer', 'pale.PPPeakDurationTimer', 'pale.PPFadeOutTimer'], [f'pale.PPStrength+{k}' for k in (8, 12, 16)])
+
+
+def name_of_text(m, this, args):
+    m.uc.mem_write(this, struct.pack('<2I', HEALTH_NAME, 0))
+    return this
+
+
+MOVED = {**{k: (v[0], v[2]) for k, v in SHOWN.items()}, 'pale': ('TdHudEffect_Saturation', ['plain'])}
+case('hud_manager', 0x1265490, 0x1265577, 'src/core/me_hud_effects.cpp:me_step_hud_effects', {'self': 'TdHudEffectManager', 'hud': 'TdHUD', 'pawn': 'TdPlayerPawn', 'lens': 'DOFAndBloomEffect', 'rest': 'DOFAndBloomEffect', 'material': 'MaterialInstanceConstant',
+     'wound': 'MaterialEffect', **{k: v[0] for k, v in MOVED.items()}, **{k + '_pp': 'MaterialEffect' for k in MOVED}},
+     [F('dt', 'f', 0, .07), F('real', 'f', 0, .07), *HIT_FLAGS, F('self.bEnableSaturationEffect', 'b', choices=[1, 1, 0]), F('self.bEnableDeathEffect', 'b', choices=[0]), F('self.bEnableHitEffectParticles', 'b', choices=[0]), F('self.bEnableReactionTimeEffect', 'b', choices=[0]),
+      F('self.ThePlayerPawn', 'r:pawn', choices=[1, 1, 1, 0]), F('pawn.Health', 'i', 0, 130, edges=[99, 100]), F('self.SpazzElapse', 'f', 0, .2, edges=[0]), F('lens.MaxFarBlurAmount', 'f', 0, 1), F('lens.FocusDistance', 'f', 0, 2000), F('rest.FocusDistance', 'f', 0, 2000),
+      F('self.PPHealthSaturationSettings+0', 'i', choices=[0x1201]), F('self.PPHealthSaturationSettings+4', 'i', choices=[0]), *durations('self.PPHealthSaturationSettings', 8), *[F(k, 'f', 0, 1, edges=[0]) for k in WOUND + BLUR], F('wound.bShowInGame', 'b'),
+      *[F(f'{k}.{b}', 'b', choices=[1, 1, 0]) for k in MOVED for b in ('bEnablePPEffect', 'bIsActive')], *[F(f'{k}_pp.bShowInGame', 'b') for k in MOVED],
+      *[x for i, (k, v) in enumerate(MOVED.items()) for n, e in enumerate(v[1]) for x in (F(f'{k}.{ENVELOPES[e][0]}+0', 'i', choices=[0x1101 + 16 * i + n]), F(f'{k}.{ENVELOPES[e][0]}+4', 'i', choices=[0]), *durations(f'{k}.{ENVELOPES[e][0]}', 8),
+        *[F(y, 'f', 0, 1) for y in of(k, sum(envelope_fields(e), []))])]],
+     [('self.SpazzElapse', 'f'), *[(k, 'f') for k in WOUND + BLUR], ('lens.MaxFarBlurAmount', 'f'), ('lens.FocusDistance', 'f'), ('wound.bShowInGame', 'b'), *[(f'{k}.bIsActive', 'b') for k in MOVED], *[(f'{k}_pp.bShowInGame', 'b') for k in MOVED],
+      *dict.fromkeys((y, 'f') for k, v in MOVED.items() for e in v[1] for y in of(k, sum(envelope_fields(e), []))), ('event.scalars', 'i'), *[x for n in range(12) for x in ((f'scalar{n}.name', 'i'), (f'scalar{n}', 'f'))]],
+     title='UTdHudEffectManager::Tick', args=['dt', 'real'], host_args=[], arrays={'self.HudImpactEffects': len(SHOWN)}, shape=wound_and_effects,
+     refs={'hud.EffectManager': 'self', 'self.DOFAndBloomPP': 'lens', 'self.HealthEffect': 'wound', 'self.HealthEffectMaterialInstance': 'material', 'self.SaturationEffect': 'pale', **{f'self.HudImpactEffects[{n}]': k for n, k in enumerate(SHOWN)},
+           **{f'{k}.Effect': k + '_pp' for k in MOVED}, **{f'{k}.MaterialInstance': 'material' for k in MOVED}},
+     code=[(0x1262030, 0x1262076), (0x1261E00, 0x126202C), (0x1261BE0, 0x1261DF7), (0xD0FD90, 0xD0FE26), *PLAIN_STEP, (0x1263020, 0x1263219), (0x12632E0, 0x12634B0), (0x12648B0, 0x1264938), (0x12635F0, 0x126375C), (0x1263760, 0x1263898)],
+     stubs={0xE58650: Stub('write into the material', 3, set_scalar), 0x1117920: Stub('a name from a text', 3, name_of_text), 0xADA210: Stub('the class of the lens', 0, lambda m, this, args: m.objects['rest']),
+            0x10FC960: Stub('its default object', 1, lambda m, this, args: this)}, note='with the blur 0x01261e00, the wound 0x01261be0 and the list 0x01262030. The death, the particles and the reaction time are not part of it')
+
 
 # The arms of Faith in first person, and what decides which one follows her view.
 MOVES = {'walk': 'TdMove:TdMove_Walking', 'jump': 'TdMove_Jump', 'ledge': 'TdMove_Grab', 'ladder': 'TdMove_Climb'}

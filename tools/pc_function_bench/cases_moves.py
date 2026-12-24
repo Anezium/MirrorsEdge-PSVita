@@ -386,6 +386,9 @@ AIM = dict(args=['check'], ret='y', host='native:GetAimMode', objects={'controll
 move('grab_aim', 0x11F2DD0, 0x11F2E82, 'src/core/me_parkour.cpp:825', 'TdMove_Grab', [*VIEW, F('self.StartTurningAngle', 'f', 0, 33000, edges=[8192]), F('self.GrabType', 'y', 0, 3), F('self.bSlopedLedge', 'b')],
      [('ret', 'y')], 'UTdMove_Grab::vf_114, GetAimMode', **also(AIM, dict(code=[(0x11F2E90, 0x11F2EA9)])))
 move('climb_aim', 0x11F30E0, 0x11F316D, 'src/core/me_parkour.cpp:825', 'TdMove_Climb', [*VIEW, F('self.StartTurningAngle', 'i', 0, 33000)], [('ret', 'y')], 'UTdMove_Climb::vf_114, GetAimMode', **AIM)
+# The answer without a look at the view: the field of the class, and always both arms in a jump.
+move('plain_aim', 0x11F2D70, 0x11F2D76, 'src/core/me_parkour.cpp:get_aim_mode', 'TdMove:TdMove_Walking', VIEW, [('ret', 'y')], 'UTdMove::vf_114, GetAimMode', **AIM)
+move('jump_aim', 0x11F3640, 0x11F3645, 'src/core/me_parkour.cpp:get_aim_mode', 'TdMove_Jump', VIEW, [('ret', 'y')], 'UTdMove_Jump::vf_114, GetAimMode', **AIM)
 
 # Down a ladder.
 GRAVITY = [F('volume.GravityZ', 'f', -1200, -200), F('pawn.GravityModifier', 'f', 0, 2, edges=[1])]

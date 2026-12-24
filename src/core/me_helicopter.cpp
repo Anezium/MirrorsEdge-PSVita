@@ -2,11 +2,13 @@
 // TickSpecial, because Initialize puts it in PHYS_None.
 #include "me_helicopter.h"
 #include "me_parkour.h"
+#include "me_trace.h"
 
 #include "actor_collision.h"
 #include "animtree.h"
 #include "natives_engine.h"
 #include "particle_image.h"
+#include "particle_life.h"
 #include "particle_source.h"
 #include "ue_math.h"
 
@@ -165,6 +167,37 @@ void store_flight(World& w, Object* heli, const MeHelicopterFlight& flight) {
     w.set_rot(heli, "HoveringNoiceDirection", flight.noise);
 }
 
+struct RotorDust {
+    bool found;
+    Vec3 floor;
+    float amount;
+    int lod;
+};
+
+// 0122FBE0: the wind of the rotor raises dust from a floor less than 2000 units below, more of it when the floor is near.
+RotorDust dust_below(World& w, Object* heli, Object* player) {
+    const Vec3 from = w.get_vec(heli, "Location");
+    SweepHit floor;
+    if (!me_trace::movement_hit(w, heli, from, {from.x, from.y, from.z - 2000.f}, {}, 0x2086, floor)) return {};
+    const double away = length(minus(floor.location, w.get_vec(player, "Location")));
+    return {true, floor.location, 1.f - floor.time, away < 1000. ? 0 : float(away) < 5000.f ? 1 : 2};
+}
+
+void raise_dust(World& w, Object* heli, Object* player) {
+    auto* emitter = w.get_object(heli, "HeliDustEffectEmitter");
+    if (!w.get_bool(heli, "bIsHeliDustEffectActive") || !w.is_live(player) || !w.is_live(emitter)) return;
+    auto* cloud = w.get_object(emitter, "ParticleSystemComponent");
+    if (!cloud || !collision_world()) return;
+    const auto dust = dust_below(w, heli, player);
+    w.set_bool(cloud, "bSuppressSpawning", !dust.found);
+    if (!dust.found) return;
+    static const Name amount = names().make("FX_HeliHeight_DustAmount");
+    auto* life = w.particle_life();
+    if (life) life->set_parameter(cloud, amount, 1, &dust.amount);
+    actor_checked_far_move(w, emitter, dust.floor);
+    if (life && life->owns(cloud)) life->set_lod(cloud, dust.lod);
+}
+
 void fly(World& w, Object* heli, float dt) {
     // APawn::TickSpecial counts the move timer of a pawn without physics.
     if (auto* bot = w.get_object(heli, "Controller"); bot && w.get_byte(heli, "Physics") == 0)
@@ -178,7 +211,9 @@ void fly(World& w, Object* heli, float dt) {
         actor_checked_far_move(w, heli, to);
         return w.get_vec(heli, "Location");
     });
-    if (w.is_live(heli)) store_flight(w, heli, flight);
+    if (!w.is_live(heli)) return;
+    store_flight(w, heli, flight);
+    raise_dust(w, heli, w.get_object(pilot, "Player"));
 }
 }  // namespace
 }  // namespace amr
