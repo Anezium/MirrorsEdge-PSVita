@@ -9,6 +9,7 @@
 #include <string>
 
 #include "core/audio_runtime.h"
+#include "core/me_parkour.h"
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "core/movement.h"
@@ -25,7 +26,8 @@ void require(bool ok, const std::string& message) {
 struct Options {
     unsigned seed = 0;
     int hz = 30;
-    bool jitter = false, restart = false, realtime = false, trace = false, stairs = false;
+    bool jitter = false, restart = false, realtime = false, trace = false, stairs = false, fall_frame = false;
+    float wobble = 0;  // milliseconds a frame may be longer or shorter
     float lane = 0, jump = -940, slide = 842, rail = 2790, shelf = -6410, lip = -5445;
     const char* output = nullptr;
     const char* input = nullptr;
@@ -141,7 +143,7 @@ struct Run {
     }
 
     void step(unsigned buttons = 0, int lx = 128, int ly = 128, int rx = 128, int ry = 128) {
-        const auto ticks = unsigned((60000 + (opt.jitter ? vary(7200) : 0)) / opt.hz);
+        const auto ticks = unsigned((60000 + (opt.jitter ? vary(7200) : 0)) / opt.hz + (opt.wobble > 0 ? vary(int(opt.wobble * 60)) : 0));
         require(tape.append(axis(lx), axis(ly), axis(rx), axis(ry), buttons, opt.realtime ? 0u : ticks),
                 "input duration or count out of range");
         Reading raw;
@@ -375,10 +377,13 @@ Options parse(int argc, char** argv) {
         else if (key == "--jitter") o.jitter = true;
         else if (key == "--realtime") o.realtime = true;
         else if (key == "--trace") o.trace = true;
+        else if (key == "--fall-frame") o.fall_frame = true;
+        else if (key == "--wobble") o.wobble = number(value());
         else throw std::runtime_error("unknown option " + key);
     }
     if (o.stairs && !custom_rail) o.rail = 2950.f;
     require(o.hz == 30 || o.hz == 40 || o.hz == 60, "expected --hz 30, 40 or 60");
+    require(o.wobble >= 0 && o.wobble <= 8, "expected --wobble 0 to 8 ms");
     const std::string goal = o.goal;
     require(goal == "intro" || goal == "fall" || goal == "gap" || goal == "slide" ||
             goal == "rail" || goal == "meet", "expected --goal intro|fall|gap|slide|rail|meet");
@@ -398,6 +403,8 @@ int main(int argc, char** argv) {
             options.asset_dir = std::string(audio) + "/FRA";
             audio_set_options(options);
         }
+        // The console steps her fall at 60 Hz whatever it draws. --fall-frame is the PC at --hz.
+        me_fall_step = opt.fall_frame ? 0.f : 1.f / 60;
         MeRuntime runtime;
         require(runtime.boot(pack, "FRA", [](const std::string&) {}, MeRuntime::Use::PrepareWorld), "SP00 boot");
         MeProfile profile = default_me_profile();
