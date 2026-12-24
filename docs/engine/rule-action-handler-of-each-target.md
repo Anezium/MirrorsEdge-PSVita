@@ -49,7 +49,6 @@ Three actions could not be shown on a map, because their targets are made while 
 `SeqAct_CauseDamageRadial`, `SeqAct_ForceGarbageCollection`, `SeqAct_ForceMaterialMipsResident`. The original runs its native
 part before the script function `Activated`, ours after it. No effect of this was looked for. The common way fits every UE3 game.
 
-## Cost
-Not measured on the console. Emitters that never ran now run. Computed from the files: one trigger near the office can start
+Cost: not measured on the console. Emitters that never ran now run. Computed from the files: one trigger near the office can start
 13 emitters at once, and the heaviest one asks for 17,563 particles. Our simulation stops at 1,024 sprites and 32 mesh
 pieces for each emitter.
