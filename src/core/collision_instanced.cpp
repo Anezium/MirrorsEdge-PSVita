@@ -360,7 +360,7 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
                     t = packed[t];
                 }
                 if (!hulls.add(hull)) { hulls_fit = false; return UINT32_MAX; }
-                ++mesh_hulls.back().count;
+                mesh_hulls.back().count = uint32_t(hulls.hulls.size()) - mesh_hulls.back().first;
             }
         }
         return result.first->second;

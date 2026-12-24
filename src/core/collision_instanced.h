@@ -139,8 +139,10 @@ struct LocalHull {
     std::vector<std::array<int32_t, 3>> sides;  // FaceTriData
     std::vector<uint32_t> triangles;            // of the mesh
     CollisionSource source;
+    bool flat = false;  // it has no planes
 };
-// Every ConvexElem in the aggregate `property` of a BodySetup or a BrushComponent. False when one cannot be read.
+// Every ConvexElem in the aggregate `property` of a BodySetup or a BrushComponent, then every BoxElem of a
+// mesh. False when one cannot be read.
 bool read_hulls(const Object* holder, const char* property, CollisionSource source, std::vector<LocalHull>* out);
 struct HullLists {
     std::vector<Hull> hulls;

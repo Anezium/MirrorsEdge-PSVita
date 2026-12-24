@@ -837,7 +837,14 @@ bool number_sides(const std::vector<alc3::LocalTriangle>& triangles, size_t firs
         if (t.source != hull.source || std::memcmp(corners, t.p, sizeof corners)) return false;
         hull.triangles.push_back(uint32_t(first++));
     }
-    return first == triangles.size() || triangles[first].source != CollisionSource::Convex;
+    for (auto& hull : *hulls) {
+        if (hull.source != CollisionSource::Box) continue;
+        for (int side = 0; side < 12; ++side, ++first) {
+            if (first >= triangles.size() || triangles[first].source != CollisionSource::Box) return false;
+            hull.triangles.push_back(uint32_t(first));
+        }
+    }
+    return first == triangles.size() || (triangles[first].source != CollisionSource::Convex && triangles[first].source != CollisionSource::Box);
 }
 
 // The triangles of a brush come from its polygons, its hulls from the package. A triangle belongs to the hull that has
@@ -1125,6 +1132,11 @@ bool alc3::read_hulls(const Object* holder, const char* property, CollisionSourc
         std::vector<Vec3>* lists[] = {&hull.points, &hull.faces, &hull.edges};
         for (int k = 0; k < 3; ++k) {
             const auto& from = array(k);
+            // Vertices without a normal are a hull that the PC never meets: it has no planes (Escape_R1, StaticMeshActor_263).
+            if (k && from.num <= 0) {
+                hull.flat |= k == 1;
+                continue;
+            }
             if (from.num <= 0 || !from.data) return false;
             const auto* first = reinterpret_cast<const Vec3*>(from.data);
             lists[k]->assign(first, first + from.num);
@@ -1137,6 +1149,30 @@ bool alc3::read_hulls(const Object* holder, const char* property, CollisionSourc
             hull.sides.push_back(side);
         }
         out->push_back(std::move(hull));
+    }
+    // Box elements come behind the hulls, like on the PC. Points: the three axes and the middle of TM. Faces: X Y Z.
+    const Property* boxes = member(aggregate, "BoxElems");
+    const Property* one = boxes && boxes->pk == PropKind::Array ? prop_inner(boxes) : nullptr;
+    const Property *tm = member(one, "TM"), *size[3] = {member(one, "X"), member(one, "Y"), member(one, "Z")};
+    if (source != CollisionSource::Convex || !tm || !size[0] || !size[1] || !size[2]) return true;
+    const auto& found = *reinterpret_cast<const ScriptArray*>(holder->props + aggregate->offset + boxes->offset);
+    for (int32_t i = 0; found.data && i < found.num; ++i) {
+        const auto* data = reinterpret_cast<const uint8_t*>(found.data) + size_t(i) * size_t(one->elem_size);
+        float m[16], length[3];
+        std::memcpy(m, data + tm->offset, sizeof m);
+        for (int k = 0; k < 3; ++k) std::memcpy(&length[k], data + size[k]->offset, 4);
+        LocalHull box;
+        box.source = CollisionSource::Box;
+        for (int row = 0; row < 4; ++row) box.points.push_back({m[row * 4], m[row * 4 + 1], m[row * 4 + 2]});
+        box.faces.push_back({length[0], length[1], length[2]});
+        Vec3 wide{0, 0, 0};
+        for (int k = 0; k < 3; ++k) {
+            const Vec3& a = box.points[size_t(k)];
+            const float half = std::fabs(length[k]) * .5f;
+            wide = add(wide, {std::fabs(a.x) * half, std::fabs(a.y) * half, std::fabs(a.z) * half});
+        }
+        box.box = {sub(box.points[3], wide), add(box.points[3], wide)};
+        out->push_back(std::move(box));
     }
     return true;
 }
@@ -2936,58 +2972,81 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
         }
         if (by_hull && (pc_body || pc_brush)) {
-            const auto source = pc_body ? CollisionSource::Convex : CollisionSource::Brush;
             const auto& set = view.mesh_hulls[in.mesh()];
-            const auto& group = level_groups_[in.groups[uint8_t(source)]];
-            const PcHullSpace space = (eligible & (1u << uint8_t(source))) && set.count ? hull_space(in, group) : PcHullSpace();
+            uint32_t listed = 0;
+            for (uint32_t h = set.first; h < set.first + set.count; ++h) listed |= 1u << view.hulls[h].source;
+            listed &= eligible;
+            const auto group_of = [&](uint8_t source) -> const Group& { return level_groups_[in.groups[source]]; };
+            const PcHullSpace space = listed ? hull_space(in, group_of(view.hulls[set.first].source)) : PcHullSpace();
             if (space.valid) {
-                eligible &= ~(1u << uint8_t(source));
-                const Vec3 from = space.local(start), to = space.local(add(start, motion));
+                eligible &= ~listed;
+                const Vec3 finish = add(start, motion), from = space.local(start), to = space.local(finish);
                 const Vec3 reach{std::fabs(space.axes[0].x) * extent.x + std::fabs(space.axes[1].x) * extent.y + std::fabs(space.axes[2].x) * extent.z + .1f,
                                  std::fabs(space.axes[0].y) * extent.x + std::fabs(space.axes[1].y) * extent.y + std::fabs(space.axes[2].y) * extent.z + .1f,
                                  std::fabs(space.axes[0].z) * extent.x + std::fabs(space.axes[1].z) * extent.y + std::fabs(space.axes[2].z) * extent.z + .1f};
-                HullAnswer first;
-                float depth = 3.4e38f;  // of a point check, with the normal in `first`
+                HullAnswer first;     // its normal in the world
+                float depth = 3.4e38f;  // of a point check
+                Vec3 aside = start;
                 const alc3::Hull* which = nullptr;
-                for (const auto* h = view.hulls + set.first; h != view.hulls + set.first + set.count; ++h) {
+                // Hulls first when the box moves, box elements first when it stands still: 0x00dd3a30 and 0x00dd4be0.
+                for (int pass = 0; pass < 2; ++pass) for (const auto* h = view.hulls + set.first; h != view.hulls + set.first + set.count; ++h) {
+                    const bool element = h->source == uint8_t(CollisionSource::Box);
+                    if (element != (pass == int(!point)) || !(listed & (1u << h->source))) continue;
                     // 0x00dd4071..0x00dd40d5
                     const Vec3 &lo = h->box.lo, &hi = h->box.hi;
-                    if (h->source != uint8_t(source) || lo.x > std::max(from.x, to.x) + reach.x || std::min(from.x, to.x) - reach.x > hi.x ||
+                    if ((element && !space.takes_elements()) || lo.x > std::max(from.x, to.x) + reach.x || std::min(from.x, to.x) - reach.x > hi.x ||
                         lo.y > std::max(from.y, to.y) + reach.y || std::min(from.y, to.y) - reach.y > hi.y ||
                         lo.z > std::max(from.z, to.z) + reach.z || std::min(from.z, to.z) - reach.z > hi.z) continue;
                     const Vec3 *points = view.hull_vectors + h->vectors, *faces = points + h->points, *edges = faces + h->faces;
-                    const HullView hull{points, h->points, faces, h->faces, edges, h->edges};
-                    if (point) {
-                        if (!box_hull_point(hull, space.axes, from, extent, &depth, &first.normal)) continue;
-                        if (any) { hit.hit = true; return true; }
-                        which = h;
-                        continue;
+                    if (element) {
+                        const BoxElement box = space.element(points, *faces);
+                        if (point) {
+                            if (!box_element_point(box, start, extent, &depth, &first.normal)) continue;
+                            aside = add(start, mul(first.normal, depth));
+                            which = h;
+                        } else {
+                            const auto contact = box_element_check(box, start, finish, extent);
+                            if (contact.kind == HullAnswer::Miss || !(contact.time < first.time)) continue;
+                            first = contact;
+                            which = h;
+                        }
+                    } else {
+                        const HullView hull{points, h->points, faces, h->faces, edges, h->edges};
+                        if (point) {
+                            if (!box_hull_point(hull, space.axes, from, extent, &depth, &first.normal)) continue;
+                            // A hull that shows no shorter way out keeps the normal of the last one, and turns it once more.
+                            const Vec3& n = first.normal;
+                            aside = space.world({n.x * depth + from.x, n.y * depth + from.y, n.z * depth + from.z});
+                            first.normal = space.world_normal(n);
+                            which = h;
+                        } else {
+                            const auto contact = box_hull_check(hull, space.axes, from, to, extent);
+                            if (contact.kind == HullAnswer::Miss || !(contact.time < first.time)) continue;
+                            first = contact;
+                            first.normal = space.world_normal(contact.normal);
+                            which = h;
+                        }
                     }
-                    const auto contact = box_hull_check(hull, space.axes, from, to, extent);
-                    if (contact.kind == HullAnswer::Miss || !(contact.time < first.time)) continue;
-                    first = contact;
-                    which = h;
+                    if (point && any) { hit.hit = true; return true; }
                 }
                 if (which) {
                     const auto facing = [&](uint32_t i) {
                         const auto* v = view.triangles[mesh.triangle + i].vertex;
-                        const Vec3 n = normalize(cross(sub(positions[v[1]], positions[v[0]]), sub(positions[v[2]], positions[v[0]])));
-                        return std::fabs(dot(n, first.normal));
+                        const Vec3 a = in.world(positions[v[0]]), b = in.world(positions[v[1]]), c = in.world(positions[v[2]]);
+                        return std::fabs(dot(normalize(cross(sub(b, a), sub(c, a))), first.normal));
                     };
+                    const auto& group = group_of(which->source);
                     const uint16_t* triangles = view.hull_triangles + which->triangle;
                     uint32_t side = which->triangles ? triangles[0] : 0;
                     for (uint32_t i = 1; i < which->triangles; ++i)
                         if (facing(triangles[i]) > facing(side) + 1e-4f) side = triangles[i];
                     const auto ordinal = view.triangles[mesh.triangle + side].ordinal;
                     const uint32_t rank = alc3::rank_at(view.rank, in.rank + side);
-                    CollisionHit contact{true, first.time, add(start, mul(dir, first.time)), space.world_normal(first.normal),
-                                         group.actor, group.component, source, int32_t(in.first_id + ordinal)};
+                    CollisionHit contact{true, point ? 0.f : first.time, point ? aside : add(start, mul(dir, first.time)), first.normal,
+                                         group.actor, group.component, CollisionSource(which->source), int32_t(in.first_id + ordinal)};
                     contact.mesh_triangle = int32_t(ordinal);
                     contact.start_penetrating = first.kind == HullAnswer::Inside;
                     if (point) {
-                        const Vec3& n = first.normal;
-                        contact.time = 0.f;
-                        contact.location = space.world({n.x * depth + from.x, n.y * depth + from.y, n.z * depth + from.z});
                         hit = contact;
                         return true;
                     }
@@ -4184,7 +4243,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
                     if (mask & 2) append(data->prim_verts, data->prims, false);
                     cook->hulls.resize(cook->meshes.size());
                     auto& hulls = cook->hulls.back();
-                    if ((mask & 2) && data->convex_hulls && mesh->package->summary().is_me() &&
+                    if ((mask & 2) && (data->convex_hulls || data->boxes) && mesh->package->summary().is_me() &&
                         (!alc3::read_hulls(data->body_setup, "AggGeom", CollisionSource::Convex, &hulls) ||
                          !number_sides(local, (mask & 1) ? data->tris.size() : 0, flip_convex, &hulls))) {
                         hulls.clear();

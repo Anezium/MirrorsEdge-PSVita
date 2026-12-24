@@ -10,6 +10,7 @@ bool key_wants_solids(const std::vector<uint8_t>& key) {
 }
 
 bool HullLists::add(const LocalHull& local) {
+    if (local.flat) return true;
     if (std::max({local.points.size(), local.faces.size(), local.edges.size(), local.triangles.size()}) > UINT16_MAX)
         return false;
     for (const uint32_t t : local.triangles) if (t > UINT16_MAX) return false;
@@ -80,9 +81,10 @@ bool prepare_solids(View& view, size_t& at, size_t end, const uint8_t* image, ui
         for (; hulls < set.first + set.count; ++hulls) {
             const auto& hull = view.hulls[hulls];
             const uint32_t count = uint32_t(hull.points) + hull.faces + hull.edges;
+            const bool box = hull.source == uint8_t(CollisionSource::Box) && hull.points == 4 && hull.faces == 1 && !hull.edges;
             if (!ordered(hull.box) || !hull.points || hull.vectors != vectors || count > n.vectors - vectors ||
                 hull.triangle != triangles || hull.triangles > n.triangles - triangles ||
-                (hull.source != uint8_t(CollisionSource::Convex) && hull.source != uint8_t(CollisionSource::Brush)))
+                (!box && hull.source != uint8_t(CollisionSource::Convex) && hull.source != uint8_t(CollisionSource::Brush)))
                 return fail("hull");
             for (uint32_t i = 0; i < hull.triangles; ++i) {
                 const uint32_t t = view.hull_triangles[triangles + i];

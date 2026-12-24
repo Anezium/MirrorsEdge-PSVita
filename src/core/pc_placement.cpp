@@ -141,7 +141,7 @@ PcMatrix pc_component_matrix(const PcMatrix& parent, const PcRelative& r) {
     return pc_product(pc_scale_rotation_translation(scale, r.rotation, r.translation), p);
 }
 
-PcHullSpace::PcHullSpace(const PcMatrix& component, const Vec3& scale) {
+PcHullSpace::PcHullSpace(const PcMatrix& component, const Vec3& scale) : scale(scale) {
     const float s[3] = {scale.x, scale.y, scale.z};
     PcMatrix whole = component;
     const bool nothing = std::fabs(s[0]) < 1.e-4f && std::fabs(s[1]) < 1.e-4f && std::fabs(s[2]) < 1.e-4f;
@@ -150,6 +150,7 @@ PcHullSpace::PcHullSpace(const PcMatrix& component, const Vec3& scale) {
         const float out = 1.f / s[i];
         for (int j = 0; j < 3; ++j) whole.m[i][j] *= out;
     }
+    for (int i = 0; i < 4; ++i) turned[i] = {whole.m[i][0], whole.m[i][1], whole.m[i][2]};
     whole = pc_product({{{s[0], 0, 0, 0}, {0, s[1], 0, 0}, {0, 0, s[2], 0}, {0, 0, 0, 1}}}, whole);
     PcMatrix back;
     if (!pc_inverse(whole, &back)) return;
@@ -183,6 +184,20 @@ Vec3 PcHullSpace::world_normal(const Vec3& n) const {
            ((n.z * normal[2].z + n.y * normal[1].z) + n.x * normal[0].z) + 0.f};
     if (mirrored) v = {-v.x, -v.y, -v.z};
     return unit(v, (v.x * v.x + v.y * v.y) + v.z * v.z);
+}
+
+BoxElement PcHullSpace::element(const Vec3* tm, const Vec3& size) const {  // 0x00dd4788..0x00dd492f
+    BoxElement out;
+    const auto& m = turned;
+    for (int i = 0; i < 4; ++i) {
+        const Vec3 a = i < 3 ? tm[i] : Vec3{tm[3].x * scale.x, tm[3].y * scale.y, tm[3].z * scale.z};
+        const float w = i < 3 ? 0.f : 1.f;
+        out.turn[i] = {((a.x * m[0].x + a.y * m[1].x) + a.z * m[2].x) + w * m[3].x, ((a.x * m[0].y + a.y * m[1].y) + a.z * m[2].y) + w * m[3].y,
+                       ((a.x * m[0].z + a.y * m[1].z) + a.z * m[2].z) + w * m[3].z};
+    }
+    const float by = scale.x * .5f;
+    out.half = {by * size.x, by * size.y, by * size.z};
+    return out;
 }
 
 }  // namespace amr

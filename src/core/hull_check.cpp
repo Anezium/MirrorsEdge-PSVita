@@ -162,4 +162,137 @@ bool box_hull_point(const HullView& hull, const Vec3 (&box)[3], const Vec3& at, 
     return true;
 }
 
+namespace {
+
+Vec3 across(const BoxElement& e, const Vec3& from) {  // into the space of the element
+    const Vec3 d{from.x - e.turn[3].x, from.y - e.turn[3].y, from.z - e.turn[3].z};
+    const auto along = [&](const Vec3& a) { return (a.y * d.y + a.z * d.z) + a.x * d.x; };
+    return {along(e.turn[0]), along(e.turn[1]), along(e.turn[2])};
+}
+// FVector::Normalize 0x004250e0.
+Vec3 normalized(const Vec3& v) {
+    const float q = (v.x * v.x + v.y * v.y) + v.z * v.z;
+    if (!(q > 1.e-8f)) return v;
+    const float rs = 1.f / std::sqrt(q);
+    const float by = (3.f - ((rs * q) * rs)) * (rs * .5f);
+    return {v.x * by, v.y * by, v.z * by};
+}
+
+}  // namespace
+
+HullAnswer box_element_check(const BoxElement& e, const Vec3& start, const Vec3& end, const Vec3& half) {
+    const auto& t = e.turn;
+    const Vec3 d{start.x - t[3].x, start.y - t[3].y, start.z - t[3].z};
+    const auto first = [&](const Vec3& a) { return (a.x * d.x + a.y * d.y) + a.z * d.z; };
+    const Vec3 from{first(t[0]), first(t[1]), first(t[2])}, to = across(e, end);
+    const Vec3 box[3] = {{t[0].x, t[1].x, t[2].x}, {t[0].y, t[1].y, t[2].y}, {t[0].z, t[1].z, t[2].z}};  // the world, seen from it
+    const Vec3 own[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    float enter = -3.4e38f, leave = 3.4e38f;
+    Vec3 enter_normal{0, 0, 0}, exit_normal{0, 0, 0}, close_normal{0, 0, 0};
+    bool close = false;
+    // 0x00dcf280
+    const auto axis = [&](const Vec3& n) {
+        const auto along = [&](const Vec3& a) {
+            return std::fabs((Extended(a.y) * n.y + Extended(a.z) * n.z) + Extended(a.x) * n.x);
+        };
+        const float reach = float((along(box[2]) * half.z + along(box[0]) * half.x) + along(box[1]) * half.y);
+        const float size = (std::fabs(n.x * e.half.x) + std::fabs(n.y * e.half.y)) + std::fabs(n.z * e.half.z);
+        const float low = -size - reach, high = size + reach;
+        const auto place = [&](const Vec3& p) { return (p.y * n.y + p.z * n.z) + p.x * n.x; };
+        const float s = place(from), speed = place(to) - s;
+        if (.01f > std::fabs(speed)) {
+            if (low > s && s > low - .01f) {
+                close = true;
+                close_normal = minus(n);
+            }
+            if (s > high && high + .01f > s) {
+                close = true;
+                close_normal = n;
+            }
+            if (1.e-8 > std::fabs(Extended(speed))) return !(low > s) && !(s > high);
+        }
+        const float by = 1.f / speed;
+        float in = (low - s) * by, out = (high - s) * by;
+        Vec3 side = minus(n);
+        if (!(speed > 0.f)) {
+            std::swap(in, out);
+            side = n;
+        }
+        if (in > enter) {
+            enter = in;
+            enter_normal = side;
+        }
+        if (leave > out) {
+            leave = out;
+            exit_normal = minus(side);
+        }
+        return !(enter > leave) && !(0.f > leave);
+    };
+    for (const Vec3& n : box) if (!axis(n)) return {};
+    for (const Vec3& n : own) if (!axis(n)) return {};
+    for (const Vec3& a : box)
+        for (const Vec3& b : own) {
+            const Vec3 n = cross(a, b);
+            if (!(1.e-5f > (n.x * n.x + n.z * n.z) + n.y * n.y) && !axis(n)) return {};
+        }
+    const Vec3 way = unit({to.x - from.x, to.y - from.y, to.z - from.z});
+    if (close && (!(enter > 1.f) || same(close_normal, enter_normal) || same(close_normal, minus(enter_normal)))) {
+        const Vec3& n = close_normal;
+        return {HullAnswer::Close, 0.f, unit({n.x - way.x * .05f, n.y - way.y * .05f, n.z - way.z * .05f})};
+    }
+    if (enter > 1.f) return {};
+    if (enter >= 0.f) {
+        const Vec3& n = enter_normal;
+        return {HullAnswer::Entry, enter,
+                normalized({((n.z * t[2].x + n.y * t[1].x) + n.x * t[0].x) + 0.f, ((n.z * t[2].y + n.x * t[0].y) + n.y * t[1].y) + 0.f,
+                            ((n.z * t[2].z + n.x * t[0].z) + n.y * t[1].z) + 0.f})};
+    }
+    if (-enter > leave) {
+        const Vec3 exit = unit(exit_normal);
+        if ((exit.z * way.z + exit.y * way.y) + exit.x * way.x > .9f) return {};
+    }
+    const Vec3 n = minus(way);
+    return {HullAnswer::Inside, 0.f,
+            normalized({((n.x * t[0].x + n.z * t[2].x) + n.y * t[1].x) + 0.f, ((n.z * t[2].y + n.x * t[0].y) + n.y * t[1].y) + 0.f,
+                        ((n.z * t[2].z + n.x * t[0].z) + n.y * t[1].z) + 0.f})};
+}
+
+bool box_element_point(const BoxElement& e, const Vec3& at, const Vec3& half, float* depth, Vec3* normal) {
+    float best = 3.4e38f;
+    Vec3 out{0, 0, 0};
+    // 0x00dd0a50, in the world
+    const auto overlaps = [&](const Vec3& n) {
+        if (1.e-4 > (Extended(n.z) * n.z + Extended(n.y) * n.y) + Extended(n.x * n.x)) return true;
+        const auto along = [&](const Vec3& a) {
+            return std::fabs((Extended(a.y) * n.y + Extended(a.z) * n.z) + Extended(a.x) * n.x);
+        };
+        const float middle = (e.turn[3].y * n.y + e.turn[3].z * n.z) + e.turn[3].x * n.x;
+        const Extended size = (along(e.turn[1]) * e.half.y + along(e.turn[2]) * e.half.z) + along(e.turn[0]) * e.half.x;
+        const Extended reach = (std::fabs(Extended(n.z)) * half.z + std::fabs(Extended(n.y)) * half.y) + std::fabs(Extended(n.x)) * half.x;
+        const float low = (middle - float(size)) - float(reach), high = float((size + middle) + reach);
+        const float place = (at.y * n.y + at.z * n.z) + at.x * n.x;
+        if (!(place >= low) || !(high >= place)) return false;
+        const float q = (n.y * n.y + n.z * n.z) + n.x * n.x, rs = 1.f / std::sqrt(q);
+        const float by = (3.f - ((rs * q) * rs)) * (rs * .5f);
+        const float now = best / by, below = place - low, above = high - place;
+        if (now > below) {
+            best = by * below;
+            out = {-n.x * by, -n.y * by, -n.z * by};
+        }
+        if (now > above) {
+            best = by * above;
+            out = {n.x * by, n.y * by, n.z * by};
+        }
+        return true;
+    };
+    const Vec3 world[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int i = 0; i < 3; ++i) if (!overlaps(e.turn[i])) return false;
+    for (const Vec3& n : world) if (!overlaps(n)) return false;
+    for (const Vec3& w : world)
+        for (int i = 0; i < 3; ++i) if (!overlaps(cross(e.turn[i], w))) return false;
+    *depth = best;
+    *normal = out;
+    return true;
+}
+
 }  // namespace amr
