@@ -3,7 +3,7 @@ title: Labels, buttons and images of the menus make what to draw
 kind: rule
 scope: engine
 status: host-proven
-commits: [b300ee0b]
+commits: [b300ee0b, 7ba16eba]
 files: [src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py]
 games: [Mirror's Edge]
 ---
