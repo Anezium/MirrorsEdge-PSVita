@@ -128,6 +128,8 @@ set(AMR_CORE_SOURCES
   src/core/natives_anim.cpp
   src/core/audio_data.cpp
   src/core/audio_runtime.cpp
+  src/core/scripted_sound.cpp
+  src/core/zone_ambience.cpp
   src/core/thread_layout.cpp
   src/core/audio_prefetch.cpp
   src/core/audio_stream.cpp

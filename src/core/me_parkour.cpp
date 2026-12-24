@@ -28,6 +28,7 @@
 #include "particle_source.h"
 #include "props.h"
 #include "ue_math.h"
+#include "zone_ambience.h"
 
 namespace amr {
 bool ledge_order_slow = std::getenv("ME_LEDGE_ORDER_SLOW") != nullptr;
@@ -2509,15 +2510,8 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
     if (apt::is_a(pawn, "TdBotPawn")) sp01::tick_bot_legs(w, pawn);
     if (w.prop_of(pawn, "ASPollSlots")) sample_speed(w, pawn, dt);
     if (!apt::is_a(pawn, "TdPlayerPawn")) return;
-    // 012C3E60 polls reverb only after sound groups have been initialized.
-    const float reverb = w.get_float(pawn,"ReverbVolumeTimer") + dt;
-    w.set_float(pawn,"ReverbVolumeTimer",reverb);
-    if (reverb > w.get_float(pawn,"ReverbVolumePollTime") &&
-        SpeedSamples::integer(w,pawn,"IndoorSoundGroupIndex") != -1) {
-        if (auto* p = w.prop_of(pawn,"OutdoorSoundGroupIndexes"); p && p->pk==PropKind::Array &&
-            reinterpret_cast<ScriptArray*>(pawn->props+p->offset)->num)
-            w.set_float(pawn,"ReverbVolumeTimer",0);
-    }
+    auto* audio = audio_instance(w.vm());
+    me_tick_zone(w, pawn, dt, audio && audio->ready() ? static_cast<ZoneSounds*>(audio) : nullptr);
     // ATdPlayerPawn 0x012c466f resets a timed modifier only below zero.
     const float left = w.get_float(pawn, "GravityModifierTimer");
     if (left > 0.f) {

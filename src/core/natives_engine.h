@@ -84,4 +84,7 @@ void tick_camera_anims(World& world, Object* camera, float dt);
 // World's constructor, so the two must be the same object.
 void register_engine_actor_natives(Vm& vm, World& world);
 
+// AActor::FastTrace: something of the world is between the two places.
+bool fast_trace_blocked(World& world, Object* self, Vec3 start, Vec3 end, Vec3 extent, bool bullet);
+
 }  // namespace amr

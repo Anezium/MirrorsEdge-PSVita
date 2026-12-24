@@ -202,6 +202,8 @@ struct AudioGroups {
     void load(const Object* device);
     uint8_t index(Name group) const;
     bool set_volume(Name group, float gain);
+    // Seen from a room or from the street: the sounds of the other side go down, 012C3E60.
+    void set_places(float indoor, float outdoor, double now, float seconds, const Gains& gains);
     void update(const Object* device, double now, Gains& gains);
     Gains volume{}, max_distance{};
 private:

@@ -26,7 +26,9 @@
 #include "audio_data.h"
 #include "audio_prefetch.h"
 #include "audio_stream.h"
+#include "scripted_sound.h"
 #include "vm.h"
+#include "zone_ambience.h"
 
 namespace amr {
 
@@ -536,7 +538,7 @@ bool me_notify_follows(World& world, Object* notify);
 // action from the player. `controllers` is WorldInfo.ControllerList: the newest first.
 Object* me_sound_speaker(World& world, Object* op, const std::vector<Object*>& controllers);
 
-class AudioRuntime {
+class AudioRuntime final : public ZoneSounds {
 public:
     AudioRuntime(Linker& lk, World& world, Vm& vm);
     ~AudioRuntime();
@@ -567,6 +569,12 @@ public:
     void component_fade_in(Object* component, float duration, float target);
     void component_fade_out(Object* component, float duration, float target);
     void component_adjust(Object* component, float duration, float target);
+    // The background sounds of the places.
+    Object* zone_at(Vec3 point) override;
+    Object* component(Object* zone) override;
+    void fade_in(Object* component, float seconds, float level) override;
+    void fade_out(Object* component, float seconds) override;
+    void levels(float indoor, float outdoor, float seconds) override;
     void set_wave_parameter(Object* component, Name name, Object* wave);
     void set_sound_mode(const std::string& mode);
     void set_group_volume(const std::string& group, float gain);
@@ -680,6 +688,11 @@ private:
         };
         std::vector<SpeedPath> speed_paths;
         bool ambient = false;
+        // Of a scripted sound: where it is, the walls, and the time it has played.
+        Vec3 location{};
+        SoundOcclusion occlusion;
+        float played = 0.f, max_audible_distance = 0.f;
+        int leaves = 0;
     };
     // Speech that nobody heard yet, for take_heard().
     struct Speech { std::string cue, speaker; };
@@ -698,6 +711,7 @@ private:
         uint32_t instance = 0;
         bool ambient_checked = false;
         bool ambient_pending = false;
+        bool leaving = false;  // the background of a place, on its way to silence
         float ambient_radius_sq = 0;
         std::vector<AmbientCycle> cycles;
         std::map<std::string, Object*> wave_parameters;

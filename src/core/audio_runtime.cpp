@@ -23,12 +23,14 @@
 #include <variant>
 #include <vector>
 
+#include "actor_collision.h"
 #include "animtree.h"
 #include "instance.h"
 #include "kismet.h"
 #include "linker.h"
 #include "me_matinee.h"
 #include "me_world.h"
+#include "natives_engine.h"
 #include "objects.h"
 #include "package.h"
 #include "particle_source.h"
@@ -2811,6 +2813,9 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     b.sound_class = entry->info.sound_class;
     b.spatial = spatial;
     b.ambient = ambient;
+    if (location) b.location = *location;
+    b.max_audible_distance = entry->info.max_audible_distance;
+    b.leaves = int(plan.leaves.size());
     for (size_t i = 0; i < plan.leaves.size(); ++i)
         if (!plan.leaves[i].velocity.empty())
             b.speed_paths.push_back({int(i), std::move(plan.leaves[i].velocity)});
@@ -3118,10 +3123,24 @@ void AudioRuntime::tick(float dt, bool paused) {
     }
     for (auto& item : bindings_) {
         auto& b = item.second;
-        if (!b.follow_owner && b.speed_paths.empty()) continue;
+        const bool walls = b.occlusion.interval > 0.f;
+        if (!b.follow_owner && b.speed_paths.empty() && !walls) continue;
         const bool live = world_.is_live(b.owner);
-        if (b.follow_owner && live)
-            mixer_.move_source(item.first, world_.get_vec(b.owner, "Location"));
+        if (b.follow_owner && live) {
+            b.location = world_.get_vec(b.owner, "Location");
+            mixer_.move_source(item.first, b.location);
+        }
+        float through = 1.f;
+        if (walls) {
+            auto& o = b.occlusion;
+            if (have_listener_ && o.due(float(world_.time()), b.max_audible_distance) &&
+                o.saw(fast_trace_blocked(world_, live ? b.owner : nullptr, b.location, listener_, {}, false)))
+                o.volume.adjust(b.played, o.fade, o.occluded ? o.level : 1.f);
+            through = o.volume.at(b.played);
+            b.played += dt;
+            if (b.speed_paths.empty())
+                for (int leaf = 0; leaf < b.leaves; ++leaf) mixer_.modulate(item.first, leaf, through, 1.f);
+        }
         if (b.speed_paths.empty()) continue;
         // 0xb42dbb..0xb42e19 -> 0xb687f0 copies Pawn.Velocity (or
         // zero) to FListener +34. 0x122beb9..0x122bf60 selects owner,
@@ -3143,7 +3162,7 @@ void AudioRuntime::tick(float dt, bool paused) {
                 }
                 node.apply(speed, dt, gain, pitch);
             }
-            mixer_.modulate(item.first, path.leaf, gain, pitch);
+            mixer_.modulate(item.first, path.leaf, gain * through, pitch);
         }
     }
     if (options_.level_trace) {
@@ -3759,6 +3778,53 @@ void AudioRuntime::component_adjust(Object* component, float duration, float tar
     mixer_.adjust_volume(it->second.instance, duration, target);
 }
 
+// 00C0F170. The list of the PC goes down in priority, and of two equal ones the first that came stays first (00FE10C0).
+Object* AudioRuntime::zone_at(Vec3 point) {
+    const auto* type = lk_.find_class("TdGame.TdReverbVolume");
+    Object* best = nullptr;
+    float highest = 0.f;
+    if (!type) return nullptr;
+    for (size_t next = 0; auto* zone = world_.next_actor_of_class(type, &next);) {
+        const float priority = obj_float(zone, "Priority", 0.f);
+        if ((best && priority <= highest) || !world_.is_live(zone) || !volume_contains_point(world_, zone, point)) continue;
+        best = zone;
+        highest = priority;
+    }
+    return best;
+}
+
+Object* AudioRuntime::component(Object* zone) {
+    auto* own = obj_object(zone, "AmbientSoundComponent");
+    if (own && own->outer == zone) return own;
+    // The class holds the only one until the place is first heard.
+    auto* made = create_component(zone, apt::property(zone, "StereoAmbient").field("AmbientSound").object(), false, false, nullptr);
+    if (!made) return nullptr;
+    world_.set_bool(made, "bAllowSpatialization", false);
+    world_.set_object(zone, "AmbientSoundComponent", made);
+    return made;
+}
+
+void AudioRuntime::fade_in(Object* component, float seconds, float level) {
+    auto it = components_.find(component);
+    if (it != components_.end() && it->second.instance && mixer_.playing(it->second.instance)) {
+        // Still heard: the PC turns another volume of the sound to this level, on top of the first, and lets a fade
+        // to silence go on. Who comes back within those two seconds hears no background until the next place.
+        if (!it->second.leaving) mixer_.fade(it->second.instance, seconds, level * level);
+        return;
+    }
+    component_fade_in(component, seconds, level);
+    components_[component].leaving = false;
+}
+
+void AudioRuntime::fade_out(Object* component, float seconds) {
+    component_fade_out(component, seconds, 0.f);
+    components_[component].leaving = true;
+}
+
+void AudioRuntime::levels(float indoor, float outdoor, float seconds) {
+    groups_.set_places(indoor, outdoor, world_.time(), seconds, mixer_.group_gains_);
+}
+
 void AudioRuntime::set_wave_parameter(Object* component, Name name, Object* wave) {
     ++stats_.native_calls;
     if (!component) return;
@@ -3839,23 +3905,39 @@ void AudioRuntime::kismet_play_sound(Object* op) {
             trace_line(line);
         }
     }
-    Object* target = targets.empty() ? nullptr : targets.front();
-    Vec3 loc{0, 0, 0};
-    const Vec3* src = nullptr;
-    if (target) {
-        loc = world_.get_vec(target, "Location");
-        src = &loc;
+    const bool me = lk_.profile() == GameProfile::MirrorsEdge;
+    if (me) {
+        // 01259910: the sound of a controller is on his pawn.
+        for (auto*& target : targets)
+            if (target && apt::is_a(target, "Controller")) target = obj_object(target, "Pawn");
+        const bool any = !targets.empty();
+        targets.erase(std::remove(targets.begin(), targets.end(), nullptr), targets.end());
+        if (any && targets.empty()) return;
     }
+    // Mirror's Edge plays the cue once on each target (0125C030).
+    if (targets.empty()) targets.push_back(nullptr);
+    else if (!me) targets.resize(1);
     // The exact Engine.SeqAct_PlaySound instances are swapped by the shim to a
     // class without SeqAct_Latent, so this runtime owns their Finished output.
     // A subclass (AliceGame.SeqAct_Speak) keeps the shared Kismet wait and must
     // still fire its own Finished; only the sound is started here.
     Class* latent = lk_.find_class("Engine.SeqAct_Latent");
     const bool own_finished = !(latent && op->is_a(latent));
-    const auto id = start_cue(cue, target, nullptr, own_finished ? op : nullptr, src, volume,
-                              pitch, src != nullptr, false, "SeqAct_PlaySound", op, false, 10000.f);
-    if (id && lk_.profile() == GameProfile::MirrorsEdge) {
-        bindings_.at(id).sound_action = op;
+    for (Object* target : targets) {
+        const Vec3 loc = target ? world_.get_vec(target, "Location") : Vec3{};
+        const auto id = start_cue(cue, target, nullptr, own_finished && target == targets.front() ? op : nullptr,
+                                  target ? &loc : nullptr, volume, pitch, target != nullptr, false,
+                                  "SeqAct_PlaySound", op, false, 10000.f);
+        if (!id || !me) continue;
+        auto& b = bindings_.at(id);
+        b.sound_action = op;
+        if (target) {
+            // The pooled component of the PC is attached to the target.
+            b.follow_owner = true;
+            b.occlusion.interval = obj_float(op, "OcclusionCheckInterval", 0.f);
+            b.occlusion.level = obj_float(op, "OcclusionVolumeDuckLevel", 1.f);
+            b.occlusion.fade = obj_float(op, "OcclusionFadeTime", 0.f);
+        }
         const float fade = obj_float(op, "FadeInTime", 0.f);
         if (fade > 0) mixer_.fade_in(id, fade, 1.f);
     }

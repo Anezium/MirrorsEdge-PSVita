@@ -719,7 +719,7 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     if (!game.pawn || !audio || !audio->ready() || !op || !random) return;
     std::string why;
     CHECK(story.advance_to_playable_start(why));
-    const auto duration = audio->cue_duration(w.get_object(op, "PlaySound"));
+    const auto duration = longest_wave(w.get_object(op, "PlaySound"));
     CHECK(duration > 0.f);
     w.set_float(op, "ExtraDelay", .5f);
     w.set_float(w.world_info(), "TimeDilation", .5f);
@@ -792,6 +792,65 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     CHECK(k->activate_input(random, 1));
     CHECK_EQ(audio->stats().stops, before.stops + 1);
 
+    // Any other action plays on each of its targets. A controller stands for his pawn.
+    {
+        auto* wheels = runtime.linker.find("Edge_Pt1-Pt2_Slc.TheWorld.PersistentLevel.Main_Sequence.Prefabs."
+                                           "SPT_OnewayDoor_Seq.SeqAct_PlaySound_0");
+        auto& on = *reinterpret_cast<ScriptArray*>(wheels->props + w.prop_of(wheels, "Targets")->offset);
+        auto& vars = *reinterpret_cast<ScriptArray*>(wheels->props + w.prop_of(wheels, "VariableLinks")->offset);
+        const auto kept = on;
+        const auto kept_vars = vars.num;
+        vars.num = 0;
+        on = {speakers, 2, 2};
+        const auto start = audio->stats().requests;
+        CHECK(k->activate_input(wheels, 0));
+        CHECK_EQ(audio->stats().requests, start + 2);
+        on = kept;
+        vars.num = kept_vars;
+        CHECK(k->activate_input(wheels, 1));
+    }
+    // Behind a wall the sound goes down to the level of the action in its fade time, and comes back.
+    {
+        list = {speakers, 1, 1};
+        variables.num = 0;
+        w.set_float(random, "FadeInTime", 0.f);
+        w.set_float(random, "OcclusionCheckInterval", .01f);
+        w.set_float(random, "OcclusionVolumeDuckLevel", .3f);
+        w.set_float(random, "OcclusionFadeTime", .1f);
+        const auto here = w.get_vec(pawn, "Location");
+        const auto heard = [&](Vec3 at) {
+            audio->set_listener(at, 0, 0);
+            CHECK(k->activate_input(random, 0));
+            audio->clear_trace();
+            for (int i = 0; i < 8; ++i) {
+                w.tick(1.f / 30);
+                audio->tick(1.f / 30);
+            }
+            audio->flush_output();
+            float gain = -1.f, own = 1.f;
+            unsigned long newest = 0;
+            for (const auto& line : audio->trace_lines()) {
+                if (line.find("level voice ") != 0 || line.find("|A_VO_") == line.npos) continue;
+                const auto number = [&](const char* key) { return line.c_str() + line.find(key) + std::strlen(key); };
+                const auto id = std::strtoul(number(" id="), nullptr, 10);
+                if (id < newest) continue;
+                // The cue draws its own volume at each play: compare with the first tick, before the ramp.
+                const float base = std::strtof(number(" base="), nullptr);
+                if (id > newest) own = base;
+                newest = id;
+                gain = base / own;
+            }
+            CHECK(k->activate_input(random, 1));
+            return gain;
+        };
+        const float open = heard({here.x, here.y, here.z + 20.f}), wall = heard({here.x, here.y, here.z - 400.f});
+        std::printf("    in the open %.3f, under the floor %.3f\n", open, wall);
+        CHECK_NEAR(open, 1.f, 1e-5f);
+        CHECK_NEAR(wall, .3f, 1e-5f);
+        list = original;
+        variables.num = variable_count;
+    }
+
     auto* vault = runtime.linker.find("AS_C1P_OneHanded_Common.AS_C1P_OneHanded_Common."
                                       "AnimSequence_163.AnimNotify_Sound_2");
     auto position = w.get_vec(pawn, "Location");
@@ -817,6 +876,97 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     }
     CHECK(fixed && following);
     CHECK_EQ(audio->stats().errors, 0);
+}
+
+// 012C3E60. Every place has its background; from a room the sounds of the street go down to 15 % in 0.6 s.
+TEST(me_audio_sp01_each_place_has_its_background) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("SP01 packages and stage unset");
+        return;
+    }
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "INT");
+    sp01::Session story(runtime);
+    const auto saved = audio_options();
+    AudioRuntimeOptions options;
+    options.asset_dir = root + "/audio/INT";
+    audio_set_options(options);
+    story.prepare(levels, root);
+    audio_set_options(saved);
+    auto* audio = audio_instance(*runtime.vm);
+    auto game = story.start();
+    auto& w = story.scene.world;
+    CHECK(game.pawn && audio && audio->ready());
+    if (!game.pawn || !audio || !audio->ready()) return;
+    std::string why;
+    CHECK(story.advance_to_playable_start(why));
+    auto* pawn = game.pawn;
+    const auto current = [&] { return w.get_object(pawn, "CurrentReverbVolume"); };
+    const auto sound = [&](Object* zone) { return zone ? w.get_object(zone, "AmbientSoundComponent") : nullptr; };
+    const auto run = [&](float seconds) {
+        for (float t = 0; t < seconds; t += 1.f / 30) {
+            me_tick_zone(w, pawn, 1.f / 30, audio);
+            audio->tick(1.f / 30);
+        }
+    };
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    for (int i = 0; i < 30; ++i) CHECK(story.tick(pad));
+    auto* street = current();
+    CHECK(street);  // the level gives this roof the type of a room
+    if (!street) return;
+    CHECK(sound(street) && sound(street)->outer == street && audio->component_is_playing(sound(street)));
+    CHECK(sound(street) != w.get_object(street->cls->cdo, "AmbientSoundComponent"));
+    const auto errors = audio->stats().errors;
+    // From here the player does not move by herself: her place is set and the rule runs alone.
+    std::vector<Object*> rooms;
+    for (size_t next = 0; auto* zone = w.next_actor_of_class(runtime.linker.find_class("TdGame.TdReverbVolume"), &next);)
+        if (zone != street && audio->zone_at(w.get_vec(zone, "Location")) == zone) rooms.push_back(zone);
+    CHECK(rooms.size() >= 5);
+    if (rooms.size() < 2) return;
+    const auto home = w.get_vec(pawn, "Location");
+    auto* before = street;
+    for (auto* room : rooms) {
+        w.set_vec(pawn, "Location", w.get_vec(room, "Location"));
+        run(.5f);
+        CHECK(current() == room && audio->component_is_playing(sound(room)));
+        run(2.2f);  // FadeOutTime 2
+        CHECK(!audio->component_is_playing(sound(before)));
+        before = room;
+    }
+    run(12.f);  // longer than any of these waves: they turn in a loop
+    CHECK(audio->component_is_playing(sound(before)));
+    std::printf("    %d places, most voices at once %d\n", int(rooms.size()), audio->mixer().stats().max_active);
+    // Nowhere, then back within the fade: the PC leaves that place silent.
+    w.set_vec(pawn, "Location", {home.x, home.y, home.z + 500000.f});
+    run(.5f);
+    CHECK(!current());
+    w.set_vec(pawn, "Location", w.get_vec(before, "Location"));
+    run(2.5f);
+    CHECK(current() == before && !audio->component_is_playing(sound(before)));
+    CHECK_EQ(audio->mixer().stats().voice_steals, 0);
+    CHECK_EQ(audio->stats().errors, errors);
+
+    AudioGroups groups;
+    auto* device = runtime.linker.find_class("Engine.AudioDevice")->cdo;
+    groups.load(device);
+    auto gains = groups.volume;
+    const auto gain = [&](const char* name) { return gains[groups.index(names().make(name))]; };
+    const float effects = gain("InGameSFX");
+    groups.set_places(1.f, .15f, 10., .6f, gains);
+    groups.update(device, 10.3, gains);
+    CHECK_NEAR(gain("OutdoorAmbient"), .575f, 1e-4);
+    groups.update(device, 10.7, gains);
+    for (const char* name : {"OutdoorAmbient", "OutdoorAmbientProps", "Helicopter"}) CHECK_NEAR(gain(name), .15f, 1e-5);
+    CHECK_NEAR(gain("IndoorAmbient"), 1.f, 1e-5);
+    CHECK_EQ(gain("InGameSFX"), effects);
+    groups.set_places(1.f, 1.f, 20., .6f, gains);
+    groups.update(device, 21., gains);
+    CHECK_NEAR(gain("OutdoorAmbientProps"), 1.f, 1e-5);
 }
 
 TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
