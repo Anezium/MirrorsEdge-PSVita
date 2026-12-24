@@ -4,14 +4,16 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "host_checks.h"
+
 namespace amr {
 
-#ifdef __vita__
-bool first_contact_slow = false;
-bool check_parts_slow = false;
-#else
+#if ME_HOST_CHECKS
 bool first_contact_slow = std::getenv("ME_FIRST_CONTACT_SLOW") != nullptr;
 bool check_parts_slow = std::getenv("ME_CHECK_PARTS_SLOW") != nullptr;
+#else
+bool first_contact_slow = false;
+bool check_parts_slow = false;
 #endif
 
 ComponentTimes::ComponentTimes(const Vec3& d, bool ray) {

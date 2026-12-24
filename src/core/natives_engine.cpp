@@ -55,6 +55,7 @@
 #include "npc_notifies.h"
 #include "package.h"
 #include "particle_source.h"
+#include "host_checks.h"
 #include "pc_matrix.h"
 #include "player.h"
 #include "ue_math.h"
@@ -62,10 +63,10 @@
 #include "world.h"
 
 namespace amr {
-#ifdef __vita__
-bool no_hit_materials = false;
-#else
+#if ME_HOST_CHECKS
 bool no_hit_materials = std::getenv("ME_NO_HIT_MATERIALS") != nullptr;
+#else
+bool no_hit_materials = false;
 #endif
 namespace {
 
