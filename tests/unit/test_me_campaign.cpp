@@ -19,6 +19,8 @@
 #include "core/me_sp01.h"
 #include "core/movement.h"
 #include "core/particle_source.h"
+#include "core/step_watch.h"
+#include "core/activation_timing.h"
 #include "synthetic_package.h"
 #include "test.h"
 #include "arrival_trace.h"
@@ -94,6 +96,20 @@ TEST(me_campaign_late_animation_survives_release_and_retry) {
     sp01::retain_story_animations(lk, {"Arrival"});
     CHECK(animtree_cached_sequence(lk, anim, why) == first);
     CHECK(take_native_export_errors().empty());
+}
+
+// A slice that goes over its time names the part that did it.
+TEST(streaming_names_the_longest_stretch_between_two_looks_at_the_clock) {
+    StepWatch watch;
+    watch.begin();
+    CHECK(std::string(watch.longest) == "-");
+    watch.mark("short");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(watch.mark("long") <= activation_clock());
+    watch.mark("after");
+    CHECK(std::string(watch.longest) == "long" && watch.longest_us >= 19000);
+    watch.begin();
+    CHECK(watch.longest_us == 0);
 }
 
 TEST(me_campaign_aitemplate_cross_package_arrival_and_shadowing) {
@@ -252,7 +268,7 @@ TEST(me_campaign_aitemplate_cross_package_arrival_and_shadowing) {
     // Each step ends at the first look at the clock, and nothing is missing at the end.
     sp01::StoryRetention work;
     unsigned steps = 1;
-    while (!sp01::retain_story_animations(lk, {"Arrival2"}, templates, work, [] { return true; })) ++steps;
+    while (!sp01::retain_story_animations(lk, {"Arrival2"}, templates, work, [](const char*) { return true; })) ++steps;
     CHECK(steps >= 3);
     CHECK(pkg2.retained_native_export_bytes(m2 - 1) > 0);
     CHECK(pkg2.retained_native_export_bytes(h2 - 1) > 0);
@@ -264,7 +280,7 @@ TEST(me_campaign_aitemplate_cross_package_arrival_and_shadowing) {
     const auto kept = [&](int32_t index) { return pkg3.retained_native_export_bytes(size_t(index - 1)) > 0; };
     std::string why;
     sp01::StoryRetention early;
-    const auto step = [&] { return sp01::retain_story_animations(lk, {"Arrival3"}, templates, early, [] { return true; }); };
+    const auto step = [&] { return sp01::retain_story_animations(lk, {"Arrival3"}, templates, early, [](const char*) { return true; }); };
     CHECK(!step());
     CHECK(!kept(m3) && !kept(s3) && !kept(f3) && !kept(g3) && !kept(p3));
     const auto* asked = animtree_cached_sequence(lk, lk.resolve(&pkg3, p3), why);

@@ -762,75 +762,84 @@ Program decode(const apt::Image& image, uint32_t template_id, bool visual) {
     return p;
 }
 
-Program decode(const Object* system, bool visual) {
-    Program p;
-    p.path = system ? system->path() : std::string();
-    template_fields(p, ObjectFields{system});
-    p.warmup = number(ObjectFields{system}, "WarmupTime");
+Decoder::Decoder(const Object* system, bool visual) : system_(system), visual_(visual) {
+    program_.path = system ? system->path() : std::string();
+    template_fields(program_, ObjectFields{system});
+    program_.warmup = number(ObjectFields{system}, "WarmupTime");
     Reflected{apt::property(system, "LODDistances")}.each([&](const Reflected& entry) {
-        p.distances.push_back(entry.as<float>(PropKind::Float));
+        program_.distances.push_back(entry.as<float>(PropKind::Float));
     });
-    bool full = false, unknown = false;
-    std::string why;
-    Reflected{apt::property(system, "Emitters")}.each([&](const Reflected& entry) {
-        const auto* emitter = entry.object();
-        auto& slot = p.slots.emplace_back();
-        if (!emitter || !emitter->props || flag(ObjectFields{emitter}, "bCookedOut")) return;
-        slot.present = true;
-        const Name name = apt::property(emitter, "EmitterName").as<Name>(PropKind::Name);
-        if (visual) slot.visual_name = NameTable::lower(names().str(name));
-        else slot.name = name;
-        Reflected{apt::property(emitter, "LODLevels")}.each([&](const Reflected& item) {
-            const auto* level = item.object();
-            auto& lod = slot.lods.emplace_back();
-            if (!level || !level->props) return;
-            lod.enabled = flag(ObjectFields{level}, "bEnabled", true);
-            if (visual) lod.visual = std::make_shared<VisualLod>();
-            required(lod, ObjectFields{apt::property(level, "RequiredModule").object()});
-            if (const Object* s = apt::property(level, "SpawnModule").object()) spawn(lod, ObjectFields{s});
-            const Object* type = apt::property(level, "TypeDataModule").object();
-            type_data(lod, apt::type_name(type));
-            if (apt::is_a(type, "ParticleModuleTypeDataTrail2")) {
-                ObjectFields t{type};
-                lod.trail.render_as_blade = flag(t, "RenderAsTrailOfBlade");
-                lod.trail.use_min_particle_distance = flag(t, "bUseMinParticleDistanceForTessellation");
-                lod.trail.loop_spawn = flag(t, visual ? "bUseLoopSpawn" : "bLoopSpawn");
-                if (visual) {
-                    auto point = apt::property(type, "LocalBasePoints");
-                    if (point.data && point.property->array_dim == 2) {
-                        for (auto& edge : lod.trail.local_base_points) {
-                            edge = {point.field("X").as<float>(PropKind::Float),
-                                    point.field("Y").as<float>(PropKind::Float),
-                                    point.field("Z").as<float>(PropKind::Float)};
-                            point.data += prop_element_stride(point.property);
-                        }
-                    }
-                }
-                lod.trail.min_particle_distance = number(t, "MinParticleDistance");
-                lod.trail.min_tessellation_distance = number(t, "MinTessellationDistance");
-                lod.trail.max_trails = uint32_t(integer(t, "MaxTrailCount", 1));
-                lod.trail.max_particles_per_trail = uint32_t(integer(t, "MaxParticleInTrailCount", 100));
-                full = true;
-            }
-            Reflected{apt::property(level, "Modules")}.each([&](const Reflected& m) {
-                const auto* object = m.object();
-                if (!visual || lod.visual->sprite || lod.mesh || lod.anim_trail || lod.trail.render_as_blade)
-                    module(lod, apt::type_name(object), ObjectFields{object}, visual);
-            });
-            if (lod.spatial()) full = true;
-            if (lod.enabled && lod.has_spawn && !lod.anim_trail && !lod.rate.valid()) {
-                unknown = true;
-                if (why.empty()) why = "slot " + std::to_string(p.slots.size() - 1) + " LOD " +
-                    std::to_string(slot.lods.size() - 1) + ": ParticleModuleSpawn.Rate";
-            }
-        });
-    });
+}
+
+bool Decoder::step() {
+    const Reflected emitters{apt::property(system_, "Emitters")};
+    if (next_ < emitters.array().num) emitter(emitters.element(next_++).object());
+    if (next_ < emitters.array().num) return false;
     // Without the cook, the object graph gives only the two distinctions the
     // interpreter acts on: spatial dependencies and an unresolved rate.
-    p.completion = full ? apt::Completion::FullScalar :
-        unknown ? apt::Completion::Unclassified : apt::Completion::LifetimeScalar;
-    p.diagnostic = why;
-    return p;
+    program_.completion = full_ ? apt::Completion::FullScalar :
+        unknown_ ? apt::Completion::Unclassified : apt::Completion::LifetimeScalar;
+    program_.diagnostic = why_;
+    return true;
+}
+
+void Decoder::emitter(const Object* emitter) {
+    auto& slot = program_.slots.emplace_back();
+    if (!emitter || !emitter->props || flag(ObjectFields{emitter}, "bCookedOut")) return;
+    slot.present = true;
+    const Name name = apt::property(emitter, "EmitterName").as<Name>(PropKind::Name);
+    if (visual_) slot.visual_name = NameTable::lower(names().str(name));
+    else slot.name = name;
+    Reflected{apt::property(emitter, "LODLevels")}.each([&](const Reflected& item) {
+        const auto* level = item.object();
+        auto& lod = slot.lods.emplace_back();
+        if (!level || !level->props) return;
+        lod.enabled = flag(ObjectFields{level}, "bEnabled", true);
+        if (visual_) lod.visual = std::make_shared<VisualLod>();
+        required(lod, ObjectFields{apt::property(level, "RequiredModule").object()});
+        if (const Object* s = apt::property(level, "SpawnModule").object()) spawn(lod, ObjectFields{s});
+        const Object* type = apt::property(level, "TypeDataModule").object();
+        type_data(lod, apt::type_name(type));
+        if (apt::is_a(type, "ParticleModuleTypeDataTrail2")) {
+            ObjectFields t{type};
+            lod.trail.render_as_blade = flag(t, "RenderAsTrailOfBlade");
+            lod.trail.use_min_particle_distance = flag(t, "bUseMinParticleDistanceForTessellation");
+            lod.trail.loop_spawn = flag(t, visual_ ? "bUseLoopSpawn" : "bLoopSpawn");
+            if (visual_) {
+                auto point = apt::property(type, "LocalBasePoints");
+                if (point.data && point.property->array_dim == 2) {
+                    for (auto& edge : lod.trail.local_base_points) {
+                        edge = {point.field("X").as<float>(PropKind::Float),
+                                point.field("Y").as<float>(PropKind::Float),
+                                point.field("Z").as<float>(PropKind::Float)};
+                        point.data += prop_element_stride(point.property);
+                    }
+                }
+            }
+            lod.trail.min_particle_distance = number(t, "MinParticleDistance");
+            lod.trail.min_tessellation_distance = number(t, "MinTessellationDistance");
+            lod.trail.max_trails = uint32_t(integer(t, "MaxTrailCount", 1));
+            lod.trail.max_particles_per_trail = uint32_t(integer(t, "MaxParticleInTrailCount", 100));
+            full_ = true;
+        }
+        Reflected{apt::property(level, "Modules")}.each([&](const Reflected& m) {
+            const auto* object = m.object();
+            if (!visual_ || lod.visual->sprite || lod.mesh || lod.anim_trail || lod.trail.render_as_blade)
+                module(lod, apt::type_name(object), ObjectFields{object}, visual_);
+        });
+        if (lod.spatial()) full_ = true;
+        if (lod.enabled && lod.has_spawn && !lod.anim_trail && !lod.rate.valid()) {
+            unknown_ = true;
+            if (why_.empty()) why_ = "slot " + std::to_string(program_.slots.size() - 1) + " LOD " +
+                std::to_string(slot.lods.size() - 1) + ": ParticleModuleSpawn.Rate";
+        }
+    });
+}
+
+Program decode(const Object* system, bool visual) {
+    Decoder decoder(system, visual);
+    while (!decoder.step()) {}
+    return decoder.take();
 }
 
 } // namespace amr::particles

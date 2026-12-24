@@ -9,6 +9,7 @@
 //
 // The classes come from the user's unpacked packages (kDataDir). The rewind
 // test also accepts the Mirror's Edge tutorial packages via ME_SIM_PERF_PACK.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -29,6 +30,8 @@
 #include "core/script.h"
 #include "core/vm.h"
 #include "core/world.h"
+#include "pkg_builder.h"
+#include "temp_dir.h"
 #include "test.h"
 #include "suite_fixture.h"
 #include "test_package_dir.h"
@@ -206,6 +209,83 @@ int ticks_until_finished(Fixture& f, Object* psc, int limit) {
 }  // namespace
 
 // --- TV-0002 -----------------------------------------------------------------
+
+// The particle components of a level lie side by side in its file, and each can bring a template to read. A look at the
+// clock after 16 objects lets all of them through at once, and one template alone is longer than a step may be.
+TEST(particle_life_looks_at_the_clock_after_each_emitter) {
+    amrtest::TempDir dir("amr-particles-XXXXXX");
+    const std::string path = dir.path + "/Engine.upk";
+    amrtest::PkgBuilder pkg;
+    pkg.add_export(0, 0, 0, "ParticleSystemComponent");
+    {
+        const auto bytes = pkg.build();
+        std::FILE* file = std::fopen(path.c_str(), "wb");
+        CHECK(file && std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size());
+        if (file) std::fclose(file);
+    }
+    Linker lk;
+    std::string why;
+    lk.add_package(Package::load_file(path, &why));
+    CHECK(lk.link());
+    Vm vm(lk);
+    World world(lk, vm);
+    ParticleLife life(world, vm);
+    Class* type = lk.find_class("Engine.ParticleSystemComponent");
+    CHECK(type);
+    if (!type) return;
+    Property link;
+    link.name = names().make("Template");
+    link.pk = PropKind::Object;
+    link.elem_size = sizeof(Object*);
+    type->own_props.push_back(&link);
+
+    Property item, emitters;
+    item.pk = PropKind::Object;
+    item.elem_size = sizeof(Object*);
+    emitters.name = names().make("Emitters");
+    emitters.pk = PropKind::Array;
+    emitters.ref = &item;
+    emitters.elem_size = sizeof(ScriptArray);
+    Class plain, system;
+    system.own_props.push_back(&emitters);
+    Object* none[3]{};
+    ScriptArray lists[3]{};  // the last template has three emitters
+    lists[2].data = reinterpret_cast<uint8_t*>(none);
+    lists[2].num = lists[2].max = 3;
+    Object systems[3], objects[40];
+    for (int i = 0; i < 3; ++i) {
+        systems[i].cls = &system;
+        systems[i].props = reinterpret_cast<uint8_t*>(&lists[i]);
+    }
+    Object* slots[40]{};
+    std::vector<Object*> list;
+    for (int i = 0; i < 40; ++i) {
+        objects[i].cls = &plain;
+        list.push_back(&objects[i]);
+    }
+    // Five side by side, two of them with a template that is known by then.
+    const int used[] = {0, 1, 0, 2, 1};
+    for (int i = 0; i < 5; ++i) {
+        slots[20 + i] = &systems[used[i]];
+        objects[20 + i].cls = type;
+        objects[20 + i].props = reinterpret_cast<uint8_t*>(&slots[20 + i]);
+    }
+    size_t cursor = 0, known = 0, most = 0;
+    std::vector<size_t> stops;
+    const auto over = [&] {
+        most = std::max(most, life.templates() - known);
+        known = life.templates();
+        stops.push_back(cursor);
+        return true;
+    };
+    while (!life.prepare(list, cursor, over) && stops.size() < 40) {}
+    CHECK_EQ(life.templates(), size_t(3));
+    CHECK_EQ(most, size_t(1));
+    CHECK((stops == std::vector<size_t>{16, 21, 22, 23, 23, 24, 32}));
+    for (auto& o : objects) o.props = nullptr;
+    for (auto& o : systems) o.props = nullptr;
+    type->own_props.pop_back();
+}
 
 TEST(particle_life_tv0002_set_active) {
     Fixture* f = fixture();
