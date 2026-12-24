@@ -3524,6 +3524,59 @@ TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
     check_no_script_gap(w);
 }
 
+// The clip of the roll moves her by her walk, as on the PC: she goes up a kerb of eight units in the middle of the roll,
+// and has the speed of the clip in every tick of it. A person rolled here on the PC, at 62 pictures a second.
+TEST(me_flight_a_roll_goes_over_a_kerb) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    auto& w = session.story().scene.world;
+    auto* pc = w.local_player()->controller();
+    for (int i = 0; i < 240; ++i) idle_tick(session, i);  // the opening lock of the checkpoint
+    auto* pawn = w.get_object(pc, "Pawn");
+    const Rot3 rot{0, 16895, 0};
+    for (auto* who : {pawn, pc}) w.set_rot(who, "Rotation", rot);
+    w.set_rot(pawn, "DesiredRotation", rot);
+    pawn_set_slide_base(w, pawn, nullptr, {0, 0, 1});
+    w.set_bool(pawn, "bJustTeleported", true);
+    w.set_vec(pawn, "Location", {14803.44f, -3729.688f, 11741.743f});
+    w.set_vec(pawn, "Acceleration", {});
+    w.set_byte(pawn, "Physics", 2);
+    w.event_parms(pawn, "SetMove", [](Function* fn, uint8_t* args) {
+        args[fn->find_prop(names().make("NewMove"))->offset] = 2;
+    });
+    w.set_vec(pawn, "Velocity", {-51.896f, 771.956f, -1124.843f});
+    w.set_float(pawn, "EnterFallingHeight", 12013.15f);
+    int first = -1, after = -1;
+    float slowest = 1e9f, kerb = 0;
+    for (int i = 0; i < 120 && after < 0; ++i) {
+        PadSample pad{};
+        pad.dt = .01612914f;
+        pad.ly = 0;
+        pad.buttons = i >= 5 && i < 21 ? MeL2 : 0;
+        if (!session.tick_pad(pad)) throw std::runtime_error("game stopped");
+        const auto at = w.get_vec(pawn, "Location"), v = w.get_vec(pawn, "Velocity");
+        if (w.get_byte(pawn, "MovementState") == 91) {
+            if (first < 0) first = i;
+            // The first tick of the roll stands still on the PC too.
+            else slowest = std::min(slowest, std::hypot(v.x, v.y));
+            kerb = std::max(kerb, at.z);
+        } else if (first >= 0) {
+            after = i;
+            std::printf("    roll of %d ticks: slowest %.1f, up to %.2f, then %.1f %.1f with speed %.1f\n", after - first,
+                        double(slowest), double(kerb), double(at.x), double(at.y), double(std::hypot(v.x, v.y)));
+            CHECK_NEAR(at.x, 14779.f, 1.f);  // PC
+            CHECK_NEAR(at.y, -3280.5f, 5.f);
+            CHECK_NEAR(std::hypot(v.x, v.y), 232.7f, 17.f);  // one tick of the run after it adds 16
+        }
+    }
+    CHECK_EQ(after - first, 78);
+    CHECK(kerb > 11522.f);
+    CHECK(slowest > 15.f);  // 22 on the PC, where she turns over; a wall gives 0
+}
+
 // The big jump of Flight, run up from the last vault as a player does: `run`
 // ticks of 1/30 s, then the jump. Fall steps are those of the console.
 struct BigJump {
