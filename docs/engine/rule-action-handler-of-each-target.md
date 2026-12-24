@@ -3,7 +3,7 @@ title: A sequence action calls the handler of each of its targets
 kind: rule
 scope: game
 status: host-proven
-commits: [c3956917, e137ad89]
+commits: [c3956917, e137ad89, 5aca4a58, a7ed5f1a]
 files: [src/core/kismet.cpp, src/core/kismet.h, src/core/natives_engine.cpp]
 games: [Mirror's Edge]
 ---
@@ -31,6 +31,10 @@ branch at all: they said "is not simulated" and skipped their targets.
 - A target that is skipped, as on the PC, leaves one line for each pair of action and class.
 - `LensFlareComponent.SetIsActive` keeps its state. Lens flares are still not drawn.
 
+- `SkeletalMeshComponent.PlayFaceFXAnim` exists and answers that nothing starts: no face moves in ours. The handler of the action asks for it
+  since the common way calls it, also in the training level, and the missing native ended a strict run there. 5aca4a58 and a7ed5f1a are the same
+  change on two branches. The PC function moves the face; this one does not copy it.
+
 ## Why it is safe
 The other game keeps its branch and its list. The conditions of the call are those of the original: the switch of the action
 for handlers, one parameter, and a parameter of the class of the action.
@@ -42,6 +46,8 @@ This changes the game, not only the picture: volumes, blocking actors, wind, fai
   ran more than 100,000 times with real actors of the maps as targets, and all agree.
 - `me_kismet_each_linked_target_runs_its_handler`: on every map of all chapters each linked target runs its handler. Before the
   change none of 1,815 did. `me_kismet_actions_on_the_player_run_their_handler`: the actions on the player.
+
+- `me_training_sp00_combat_from_checkpoint` ends again since `PlayFaceFXAnim` answers. The animation of the face itself: not done, not proven.
 
 ## Limits and reuse
 Three actions could not be shown on a map, because their targets are made while the game runs: `SetHeliSpeed`,

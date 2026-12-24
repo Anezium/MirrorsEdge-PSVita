@@ -3,7 +3,7 @@ title: A thrown grenade and a dropped weapon are moved by one rigid body
 kind: rule
 scope: engine
 status: host-proven
-commits: [3c6cb2e3, 7ceece6c, 4b395524, b9589a8a, 8dd1ddc8]
+commits: [3c6cb2e3, 7ceece6c, 4b395524, b9589a8a, 8dd1ddc8, d5c47809, 42a52a32, 423731ed, 9d0c57e8, b803766e, 213fbf4b]
 files: [src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, src/core/natives_engine.cpp, src/core/world.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -23,6 +23,14 @@ On the PC the physics library moves both (`PHYS_RigidBody`, number 10). `SetRBLi
    the one of the PC: the pawn asks, with the flags 0x22286, so a volume that stops other traces only does not hide her (`me_can_see_by_points`).
 5. `PrimitiveComponent.AddRadialImpulse` (0x00D45C80) and `StaticMeshComponent.DisableRBCollisionWithSMC` (0x00D437E0) exist. A blast
    that reached a prop stopped the script of the prop.
+
+6. A weapon whose physics asset is not on the console gets the box of its drawn mesh. A shape deeper in the ground than its skin (0.025 m) is
+   pushed out by a fifth of the rest at each step, but not in the step of a bounce (9d0c57e8, not read on the PC).
+7. A blast skips a component with `bIgnoreRadialImpulse`, and the length of its way is taken in double, as the PC does (213fbf4b).
+
+The same work was done on two branches, and both came into the game. d5c47809 is the first form of 3c6cb2e3, 9d0c57e8 of 4b395524, b803766e of
+b9589a8a, 213fbf4b of 8dd1ddc8. 42a52a32 and 423731ed are the sight of 7ceece6c: before it, `CanSeeByPoints` was one ray, and a man saw a point at
+any distance and behind his back.
 
 ## Why it is safe
 - `drives()` names the two classes that move: `TdProj_Grenade` and `TdPickup`. Any other actor stays as it was.

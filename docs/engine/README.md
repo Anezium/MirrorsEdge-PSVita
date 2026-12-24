@@ -167,7 +167,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 255)
+## Behaviour of the original engine (`rule`, 257)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -281,6 +281,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Blend the wire fence, and put its fade over distance into the mips](rule-fade-over-distance-in-mips.md) | engine-in-game-file | host-proven | The high wire fences (`M_TestFence_01`, `MI_TestFence_01`), like the one by the lift at the end of Flight, turned into dots from 450 units on and were gone at 700. |
 | [Can a bot walk to a point: four cases of the original that are missing](rule-bot-walk-test.md) | engine-in-game-file | proposed | `can_walk_to` answers for a bot if it can walk in a straight line to a point. |
 | [Check placement volumes without a source actor](rule-landing-volume-filter.md) | engine-in-game-file | host-proven | At the edge of the Office roof in Flight, a player who tucked her legs during the jump moved sideways on contact and fell into the vent. |
+| [Commits that move code for the bench or repair a merge, and leave the game as it was](rule-bench-hooks-and-merge-repairs.md) | engine-in-game-file | host-proven | Eleven commits of the merge of 24 December 2026 touch `src/core` and had no entry. |
 | [Compute beams of light per pixel and add them to the decoded frame](rule-light-beams.md) | engine-in-game-file | host-proven | In the corridors and the office of Flight, pale wedges with hard diagonal edges hung in the air beside the lamps and over the doors. |
 | [DelaySwitch, CompareFloat, ForceMaterialMipsResident and the sender of a remote event](rule-delay-switch-compare-float-remote-events.md) | engine-in-game-file | host-proven | Four actions of the level sequences had no rule of their own. |
 | [Draw a lit surface black when no light reached it](rule-surface-without-light.md) | engine-in-game-file | host-proven | The outer walls and roofs of level rooms showed as a bright grey checkerboard, the default texture of the engine. |
@@ -411,6 +412,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The second cylinder of a pawn stops other pawns](rule-second-cylinder-of-a-pawn.md) | game | host-proven | Faith could walk up to 60 units from the middle of a policeman. |
 | [The sequence actions of Mirror's Edge, compared with the PC program](rule-sequence-actions-against-the-pc.md) | game | host-proven | The actions that a level script calls were written one by one, each for the scene that needed it. |
 | [The size of a flare follows the angle of the view](rule-flare-size.md) | game | host-proven | A `TdDirectionalFlareEmitter` kept one size from every side. |
+| [The sound nodes of Mirror's Edge, and the high tones that a wall takes away](rule-sound-nodes.md) | game | host-proven | Slow motion did not change the pitch of a sound. |
 | [The speed of a step rounds its limit and its rate once](rule-speed-of-a-step-rounds-once.md) | game | host-proven | With the same acceleration, speed and friction, the speed that ours gave to a pawn was not the number of the PC. |
 | [The squad looks for her on the ground, not at a place in the air](rule-guards-last-seen-place.md) | game | host-proven | Policemen who noticed, heard or touched her while she jumped, climbed or crossed an obstacle ran to her place in the air. |
 | [The steps of a run along a wall](rule-steps-of-a-wall-run.md) | game | host-proven | In a long frame Faith ran along a wall for one step more than on the PC. |

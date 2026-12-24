@@ -3,7 +3,7 @@ title: Faith's arms follow her view, and her clips move her view
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [1caa0f68, d94828f9, 228dab40, b64efbaa]
+commits: [1caa0f68, d94828f9, 228dab40, b64efbaa, f2f4d6cf, a8e4328d]
 files: [src/core/animtree.cpp, src/core/pose_plan.cpp, src/core/pose_plan.h, src/core/me_parkour.cpp, tests/unit/test_me_sp01_kismet_ai.cpp, tests/unit/test_me_slide_pose.cpp]
 games: [Mirror's Edge]
 ---
@@ -24,6 +24,10 @@ games: [Mirror's Edge]
    The control turns the arm by the view and moves it by the reach of the neck.
 2. `play_custom_anim` sets the flag after a clip has started in one of these two slots. The scripts and the two readers do
    the rest.
+
+3. `arm_aim`: the turn (0x012220c0) and the reach of the neck (0x011b3a00) are one function for the game and the bench. The reach along the view is
+   taken from the sine table of the PC (`rot_to_vector`) and no longer from a quaternion, which changes last bits (f2f4d6cf). a8e4328d keeps
+   that version in the merge with the branch of the crossfader, which had one of its own.
 
 ## Why it is safe
 - The arms do not move the game: with and without them the hash of every tick is the same on the whole Flight (3 seeds) and on
@@ -51,6 +55,8 @@ Shots, five view angles from -46 to 46 degrees for the machine gun (15 aim lines
 
 Three pistol lines have no value: a policeman hit her on the PC 2 to 14 ticks before, which turns the view. The spread is random on
 both sides, 1.2 degrees at most, and not compared further.
+
+Function bench: `arm_aim` and `swan_neck` give the same bits as the PC on 4,000 inputs each, `arm_way` is near: only last bits differ.
 
 The recordings have 30 ticks a second. The value for 60 is not recorded: it is the recorded clip times the weight of its fade.
 Cost: none measured (1.990 against 1.991 million instructions a tick).
