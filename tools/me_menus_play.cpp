@@ -433,6 +433,24 @@ int main(int argc, char** argv) try {
                 std::cout << "sign\t'" << ui::text_of(r, w.get_object(label, "StringRenderComponent"), false) << '\n';
                 continue;
             }
+            if (step.rfind("reach:", 0) == 0) {  // reach:<checkpoint>: the operation of the level that says so gets its impulse
+                bool found = false;
+                for (auto* op : w.linker().objects())
+                    if (step == "reach:?" && op && op->cls && names().str(op->cls->name) == "SeqAct_TdCheckpoint" && op->path().find("Default__") == std::string::npos)
+                        for (auto* target : w.kismet()->linked_object_values(op, "Checkpoint"))
+                            std::cout << "point\t" << op->path() << '\t' << ui::get_text(target, "CheckpointName") << "\tskip " << w.get_bool(op, "skipSaveToDisk") << '\n';
+                if (step == "reach:?") continue;
+                for (auto* op : w.linker().objects()) {
+                    if (found || !op || !op->cls || names().str(op->cls->name) != "SeqAct_TdCheckpoint" || op->path().find("Default__") != std::string::npos) continue;
+                    for (auto* target : w.kismet()->linked_object_values(op, "Checkpoint"))
+                        if (target && ui::get_text(target, "CheckpointName") == step.substr(6)) found = true;
+                    if (!found) continue;
+                    std::cout << "reach\t" << op->path() << "\tskip " << w.get_bool(op, "skipSaveToDisk") << '\n';
+                    w.kismet()->activate_input(op, 0);
+                }
+                if (!found) throw std::runtime_error("no operation for " + step);
+                continue;
+            }
             // op:SeqAct_TdTutorialCompleted: the first operation of this class gets its impulse.
             // op:SeqAct_TdLevelCompleted:<map>:<checkpoint>: with another chapter to go to.
             if (step.rfind("op:", 0) == 0) {
