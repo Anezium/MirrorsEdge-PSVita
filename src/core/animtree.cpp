@@ -1557,7 +1557,7 @@ struct AnimTreeRuntime::Impl {
         TickOffset<PropKind::Struct> translation, rotation;
     };
     std::vector<ShiftControl> shift_controls;
-    struct ArmControl { Object* object; size_t bone; bool left; };
+    struct ArmControl { Object* object; size_t bone; bool right; };
     std::vector<ArmControl> arm_controls;
     // The head and the eyes of a policeman follow what he looks at.
     struct EyeControl {
@@ -2792,7 +2792,7 @@ T array_value(const ScriptArray* a, int i, T fallback) {
     return value;
 }
 
-// ATdPawn::GetAimMode (012ba920) for the view: which arms follow it. 0 the right one, 1 the left one, 2 both.
+// ATdPawn::GetAimMode (012ba920) for the view: which arms follow it. 0 the left one, 1 the right one, 2 both.
 int td_view_mode(AnimTreeRuntime::Impl* im) {
     Object* pawn = im->owner;
     auto* move = array_object(read_array(pawn, im->owner_moves), int(cached_byte(im, pawn, "MovementState")));
@@ -6165,7 +6165,7 @@ void AnimTreeRuntime::tick(float dt) {
             const int mode = td_view_mode(impl_);
             const auto move = cached_byte(impl_, impl_->owner, "MovementState");
             for (const auto& arm : impl_->arm_controls) {
-                const float follows = mode == 2 || mode == (arm.left ? 1 : 0) ? 1.f : 0.f;
+                const float follows = mode == 2 || mode == (arm.right ? 1 : 0) ? 1.f : 0.f;
                 if (read_float(arm.object, fields.strength) != follows)
                     me_set_control_strength(*impl_->world, arm.object, follows, move == 17 || move == 63 ? .1f : .5f);
                 tick_control(arm.object, fields.strength, fields.target, fields.left);
