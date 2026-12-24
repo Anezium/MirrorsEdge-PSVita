@@ -171,6 +171,8 @@ the same `ME_ROUTE_COST` table as without it. A run with `late=0` proves nothing
 
 Set `ME_ROUTE_PC_STICK=1` before any comparison with a recording of the PC. It cuts the stick as the PC does. Without it
 the same route walks another line and the guards get another target, so times, hits and deaths cannot be compared.
+She also has to start to run at the tick of the recording: change the first `wait`. `tools/pc_oracle/hit_share.py`
+checks both, then compares the hits of the policemen.
 
 Set `ME_ROUTE_TICKS=1` to write `TABLE.ticks.csv` beside the run table: place, velocity, view, field of view,
 movement state and pad of every tick. The columns shared with the PC recorder have its names, so
