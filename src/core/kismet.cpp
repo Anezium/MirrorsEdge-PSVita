@@ -1003,7 +1003,7 @@ void Kismet::register_event(Object* ev) {
         Name en = kname(ev, KEventName);
         if (!en.none()) remote_events_[names().str(en)].push_back(ev);
     }
-    trace("f" + std::to_string(frame_) + " register " + op_label(ev));
+    if (trace_on_) trace("f" + std::to_string(frame_) + " register " + op_label(ev));
 }
 
 void Kismet::init_sequence(Object* seq) {
@@ -1217,6 +1217,11 @@ bool Kismet::fire_output(Object* op, int index) {
     if (bool_at(n_.ol_disabled, e)) return false;
     bool_put(n_.ol_impulse, e, true);
     ++output_epoch_;
+    if (chained() && op != executing_) {
+        // A running action sends its outputs with its next update.
+        Object* seq = op->is_a(seq_class_) ? kobject(op, KParentSequence) : sequence_of(op);
+        if (seq && !running(seq, op)) queue_op(seq, op, -1, false);
+    }
     return true;
 }
 
@@ -1259,64 +1264,70 @@ void Kismet::process_impulses(SequenceObjects& entries) {
     // this vector. Scan the original entries without retaining an iterator.
     const auto& outputs = entries.outputs;
     const size_t count = outputs.size();
+    const std::function<void(Object*, int)> direct = [&](Object* op, int input) { activate_input(op, input); };
     for (size_t index = 0; index < count; ++index) {
         const auto output = outputs[index];
-        Object* op = output.op;
-        if (!op->props) continue;
+        if (!output.op->props) continue;
         if (perf::on) perf::bump(perf::kKismetScan);
-        const auto* arr = reinterpret_cast<const ScriptArray*>(op->props + output.offset);
-        const auto es = output.stride;
-        for (int32_t i = 0; arr->data && i < arr->num; ++i) {
-            uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
-            if (!bool_at(n_.ol_impulse, e)) continue;
-            bool_put(n_.ol_impulse, e, false);
-            const std::string desc = str_at(n_.ol_desc, e);
-            Property* linksp = n_.out_links_list;
-            std::vector<Object*> targets;
-            std::vector<int> input_idx;
-            if (linksp) {
-                auto* links = reinterpret_cast<ScriptArray*>(e + linksp->offset);
-                const int32_t les = stride_of(linksp);
-                for (int32_t k = 0; links->data && les > 0 && k < links->num; ++k) {
-                    uint8_t* le = static_cast<uint8_t*>(links->data) + size_t(k) * size_t(les);
-                    Object* t = object_at(n_.oi_op, le);
-                    if (!t) continue;
-                    targets.push_back(t);
-                    input_idx.push_back(int_at(n_.oi_input, le));
-                }
+        take_outputs(output.op, output.offset, output.stride, direct);
+    }
+}
+
+// The impulses that wait on the outputs of an action: delayed links join the
+// list of delays, the others go to `direct` in the order of the links.
+void Kismet::take_outputs(Object* op, int32_t offset, int32_t stride,
+                          const std::function<void(Object*, int)>& direct) {
+    const auto* arr = reinterpret_cast<const ScriptArray*>(op->props + offset);
+    for (int32_t i = 0; arr->data && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
+        if (!bool_at(n_.ol_impulse, e)) continue;
+        bool_put(n_.ol_impulse, e, false);
+        const std::string desc = str_at(n_.ol_desc, e);
+        Property* linksp = n_.out_links_list;
+        std::vector<Object*> targets;
+        std::vector<int> input_idx;
+        if (linksp) {
+            auto* links = reinterpret_cast<ScriptArray*>(e + linksp->offset);
+            const int32_t les = stride_of(linksp);
+            for (int32_t k = 0; links->data && les > 0 && k < links->num; ++k) {
+                uint8_t* le = static_cast<uint8_t*>(links->data) + size_t(k) * size_t(les);
+                Object* t = object_at(n_.oi_op, le);
+                if (!t) continue;
+                targets.push_back(t);
+                input_idx.push_back(int_at(n_.oi_input, le));
             }
-            const float output_delay = float_at(n_.ol_delay, e);
-            if (targets.empty()) {
-                if (trace_on_) trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
-                                      std::to_string(i) + "] \"" + desc + "\" (no linked op)");
-                stop(op, "output \"" + desc + "\" has no linked op");
-                continue;
-            }
-            for (size_t k = 0; k < targets.size(); ++k) {
-                if (trace_on_) trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
-                                      std::to_string(i) + "] \"" + desc + "\" -> " + op_label(targets[k]) +
-                                      " [" + std::to_string(input_idx[k]) + "]");
-                const int index = std::max(0, input_idx[k]);
-                uint8_t* input = input_link(targets[k], index);
-                // USequence::ExecuteActiveOps: the output and destination
-                // input delays are added as float32; a positive sum is queued
-                // (an existing record for the same destination/input gets the
-                // new timer), otherwise the destination runs now. The input's
-                // disable flag is checked when it is activated.
-                const float delay = output_delay + (input ? float_at(n_.il_delay, input) : 0.f);
-                if (delay > 0.f) {
-                    bool replaced = false;
-                    for (DelayedInput& d : delayed_inputs_)
-                        if (d.target == targets[k] && d.index == index) {
-                            d.source = op;
-                            d.remaining = delay;
-                            replaced = true;
-                            break;
-                        }
-                    if (!replaced) delayed_inputs_.push_back({op, targets[k], index, delay});
-                } else {
-                    activate_input(targets[k], index);
-                }
+        }
+        const float output_delay = float_at(n_.ol_delay, e);
+        if (targets.empty()) {
+            if (trace_on_) trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
+                  std::to_string(i) + "] \"" + desc + "\" (no linked op)");
+            stop(op, "output \"" + desc + "\" has no linked op");
+            continue;
+        }
+        for (size_t k = 0; k < targets.size(); ++k) {
+            if (trace_on_) trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
+                  std::to_string(i) + "] \"" + desc + "\" -> " + op_label(targets[k]) +
+                  " [" + std::to_string(input_idx[k]) + "]");
+            const int index = std::max(0, input_idx[k]);
+            uint8_t* input = input_link(targets[k], index);
+            // USequence::ExecuteActiveOps: the output and destination
+            // input delays are added as float32; a positive sum is queued
+            // (an existing record for the same destination/input gets the
+            // new timer), otherwise the destination runs now. The input's
+            // disable flag is checked when it is activated.
+            const float delay = output_delay + (input ? float_at(n_.il_delay, input) : 0.f);
+            if (delay > 0.f) {
+                bool replaced = false;
+                for (DelayedInput& d : delayed_inputs_)
+                    if (d.target == targets[k] && d.index == index) {
+                        d.source = op;
+                        d.remaining = delay;
+                        replaced = true;
+                        break;
+                    }
+                if (!replaced) delayed_inputs_.push_back({op, targets[k], index, delay});
+            } else {
+                direct(targets[k], index);
             }
         }
     }
@@ -1587,7 +1598,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
                 if (Property* action = fn->find_prop(names().make("Action")))
                     std::memcpy(parms + action->offset, &op, sizeof op);
             });
-        if (ok) trace("f" + std::to_string(frame_) + (enabled ? " cinematic on" : " cinematic off"));
+        if (ok && trace_on_) trace("f" + std::to_string(frame_) + (enabled ? " cinematic on" : " cinematic off"));
         else stop(op, "AlicePlayerController.SetCinematicMode failed");
     }
     // 01259da0 runs before the cooked Activated reads Moves[93].
@@ -1761,7 +1772,7 @@ void Kismet::dispatch_action_handlers(Object* op) {
             action->ref->kind != ObjKind::Class ||
             !op->is_a(static_cast<Class*>(action->ref))) continue;
         if (trace_on_)
-            trace("f" + std::to_string(frame_) + " handler " + handler_name + " " + receiver->path());
+            if (trace_on_) trace("f" + std::to_string(frame_) + " handler " + handler_name + " " + receiver->path());
         if (!world_.event_parms(receiver, handler_name.c_str(), [&](Function*, uint8_t* parms) {
                 std::memcpy(parms + action->offset, &op, sizeof op);
             })) {
@@ -1811,7 +1822,7 @@ bool Kismet::gfx_key_up(int code) {
     if (!gfx_modal_listening()) return false;
     if (code == 13 && modal_.page < modal_.pages) {
         ++modal_.page;
-        trace("f" + std::to_string(frame_) + " GFx page " + std::to_string(modal_.page) + " on " +
+        if (trace_on_) trace("f" + std::to_string(frame_) + " GFx page " + std::to_string(modal_.page) + " on " +
               modal_.movie->path() + " (out " + std::to_string(kGfxPageOut) + " s, in " +
               std::to_string(kGfxPageIn) + " s after " + std::to_string(kGfxPageInDelay) + " s)");
         return true;
@@ -1839,7 +1850,7 @@ bool Kismet::close_gfx_modal() {
         auto* player = world_.local_player();
         Object* controller = player ? player->controller() : nullptr;
         Object* pawn = world_.get_object(controller, "Pawn");
-        trace("f" + std::to_string(frame_) + " GFx onClose " + movie->path());
+        if (trace_on_) trace("f" + std::to_string(frame_) + " GFx onClose " + movie->path());
         return activate_event(event, controller, pawn);
     }
     if (modal_.action->package && modal_.action->package->name() == "Chapter1_W1_VoT_06_S" &&
@@ -1858,7 +1869,7 @@ void Kismet::tick_gfx() {
             ++i;
             continue;
         }
-        trace("f" + std::to_string(frame_) + " GFx close(1) " + gfx_closing_[i].first->path());
+        if (trace_on_) trace("f" + std::to_string(frame_) + " GFx close(1) " + gfx_closing_[i].first->path());
         gfx_closing_.erase(gfx_closing_.begin() + i);
     }
 }
@@ -2435,7 +2446,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         log_once("kismet-sound:" + cue_name,
                  "Kismet sound: " + cue_name + format_string(" (%.3f s); the action waits the "
                  "cooked cue duration, no subtitles are rendered (docs/AUDIO.md)", double(duration)));
-        trace("f" + std::to_string(frame_) + " sound " + op_label(op) + " cue " + cue_name +
+        if (trace_on_) trace("f" + std::to_string(frame_) + " sound " + op_label(op) + " cue " + cue_name +
               format_string(" %.3f s", double(duration)));
         fire_output(op, 0);
     };
@@ -2615,7 +2626,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (!world_.call_with_object(receiver, names().make(handler), op, handler))
                 stop(op, std::string(handler) + " missing on " + receiver->path());
             else if (cls == "Kynapse.SeqAct_SphinxNotifyKismetControl")
-                trace("f" + std::to_string(frame_) + " Sphinx Kismet control " + receiver->path() +
+                if (trace_on_) trace("f" + std::to_string(frame_) + " Sphinx Kismet control " + receiver->path() +
                       (world_.get_bool(op, "bSetKismetControl") ? " on" : " off"));
         }
     } else if (cls == "AliceGame.SeqAct_ToggleUI" && action_in_package(op, "Chapter1_W2_RR_02_S") &&
@@ -2624,7 +2635,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // admission, timing/effects or a guessed GFx presentation.
         const bool visible = input_impulse(0);
         world_.ui().set_kismet_tutorial(visible ? "Tut_Hysteria" : "");
-        trace("f" + std::to_string(frame_) + " tutorial Tut_Hysteria " + (visible ? "on" : "off"));
+        if (trace_on_) trace("f" + std::to_string(frame_) + " tutorial Tut_Hysteria " + (visible ? "on" : "off"));
     } else if (retail_extent_enabled() && cls == "AliceGame.SeqAct_ToggleUI") {
         const auto text = str_at(world_.prop_of(op, "UIText"), op->props);
         const auto type = world_.get_byte(op, "UIType");
@@ -2645,7 +2656,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         for (auto* receiver : receivers) {
             if (!world_.is_live(receiver)) continue;
             if (world_.call_with_object(receiver, handler, op, "OnChapterCompleted"))
-                trace("f" + std::to_string(frame_) + " OnChapterCompleted " + receiver->path());
+                if (trace_on_) trace("f" + std::to_string(frame_) + " OnChapterCompleted " + receiver->path());
         }
         if (receivers.empty()) stop(op, "chapter completion has no player target");
     } else if (cls == "Engine.SeqAct_ConsoleCommand") {
@@ -2683,7 +2694,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             });
             if (!handled) stop(op, "OnSetPhysics failed on " + target->path());
             else if (trace_on_)
-                trace("f" + std::to_string(frame_) + " OnSetPhysics " + target->path() +
+                if (trace_on_) trace("f" + std::to_string(frame_) + " OnSetPhysics " + target->path() +
                       " requested " + std::to_string(world_.get_byte(op, "newPhysics")));
         }
     } else if (cls == "Engine.SeqAct_Teleport") {
@@ -2721,7 +2732,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             });
             if (!handled) stop(op, "OnToggleHidden failed on " + receiver->path());
             else if (trace_on_)
-                trace("f" + std::to_string(frame_) + " OnToggleHidden " + receiver->path() + " input " +
+                if (trace_on_) trace("f" + std::to_string(frame_) + " OnToggleHidden " + receiver->path() + " input " +
                       std::to_string(input_index) + " hidden " + std::to_string(world_.get_bool(receiver, "bHidden")));
         }
     } else if (cls == "Engine.SeqAct_CameraFade") {
@@ -2968,7 +2979,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 if (uint8_t* a = kaddr(op, KCurrentCloseCount)) std::memcpy(a, &ccc, 4);
             }
         }
-        trace("f" + std::to_string(frame_) + " gate " + op_label(op) +
+        if (trace_on_) trace("f" + std::to_string(frame_) + " gate " + op_label(op) +
               (kbool(op, KbOpen) ? " open" : " closed") +
               (in_impulse ? " (In impulse)" : ""));
         if (kbool(op, KbOpen) && in_impulse) {
@@ -3042,7 +3053,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             return objects.empty() ? nullptr : objects.front();
         };
         const bool same = value("A") == value("B");
-        trace("f" + std::to_string(frame_) + " compare object " + op_label(op) +
+        if (trace_on_) trace("f" + std::to_string(frame_) + " compare object " + op_label(op) +
               (same ? " equal" : " different"));
         fire_output(op, same ? 0 : 1);
     } else if (cls == "Engine.SeqCond_CompareBool") {
@@ -3057,7 +3068,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         kset_bool(op, KbResult, result);
         for (Object* v : named_variables(op, "Result")) set_var_bool(v, result);
-        trace("f" + std::to_string(frame_) + " compare bool " + op_label(op) +
+        if (trace_on_) trace("f" + std::to_string(frame_) + " compare bool " + op_label(op) +
               (result ? " true" : " false"));
         fire_output(op, result ? 0 : 1);
     } else if (cls == "Engine.SeqCond_CompareInt" || cls == "Engine.SeqCond_Increment") {
@@ -3089,7 +3100,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (!va.empty()) set_var_int(va.front(), a);
         }
         if (uint8_t* p = kaddr(op, KValueB)) std::memcpy(p, &b, 4);
-        trace("f" + std::to_string(frame_) + " compare int " + op_label(op) +
+        if (trace_on_) trace("f" + std::to_string(frame_) + " compare int " + op_label(op) +
               format_string(" A=%d B=%d", a, b));
         if (a <= b) fire_output(op, 0);
         if (a > b) fire_output(op, 1);
@@ -3109,7 +3120,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             const bool next = input_index == 0 ? true : input_index == 1 ? false
                                                                : !kbool(controller, KbGodMode);
             kset_bool(controller, KbGodMode, next);
-            trace("f" + std::to_string(frame_) + " god mode " + op_label(op) + " " +
+            if (trace_on_) trace("f" + std::to_string(frame_) + " god mode " + op_label(op) + " " +
                   controller->path() + (next ? " on" : " off"));
             handled = true;
         }
@@ -3167,7 +3178,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 kset_bool(t, KbIgnoreEncroachers, kbool(op, KbIgnoreEncroachers));
             }
             if (trace_on_)
-                trace("f" + std::to_string(frame_) + " collision " + t->path() +
+                if (trace_on_) trace("f" + std::to_string(frame_) + " collision " + t->path() +
                       " type=" + std::to_string(collision) + " bCollideActors=" +
                       std::to_string(collided_before) + " -> " + std::to_string(kbool(t, KbCollideActors)));
             any = true;
@@ -3280,7 +3291,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                     }
                 }
                 ++made;
-                trace("f" + std::to_string(frame_) + " attach " + op_label(ev) + " -> " +
+                if (trace_on_) trace("f" + std::to_string(frame_) + " attach " + op_label(ev) + " -> " +
                       op_label(actor) + " as " + (dup->name.none() ? std::string("?")
                                                                   : names().str(dup->name)));
             }
@@ -3304,6 +3315,24 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
                     uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
                     if (object_at(n_.ol_linked_op, e) != op) continue;
+                    if (chained()) {
+                        // 0x00e12ca0: the first enabled output only, straight to the
+                        // inputs behind it, whatever delay the links have.
+                        if (bool_at(n_.ol_disabled, e)) continue;
+                        fired = true;
+                        if (trace_on_) trace("f" + std::to_string(frame_) + " finish sequence " + op_label(seq) +
+                              " output [" + std::to_string(i) + "] \"" + str_at(n_.ol_desc, e) + "\"");
+                        Object* parent = kobject(seq, KParentSequence);
+                        const auto* links = n_.out_links_list
+                            ? reinterpret_cast<const ScriptArray*>(e + n_.out_links_list->offset) : nullptr;
+                        const int32_t row = n_.out_links_list ? stride_of(n_.out_links_list) : 0;
+                        for (int32_t k = 0; parent && links->data && row > 0 && k < links->num; ++k) {
+                            auto* link = static_cast<uint8_t*>(links->data) + size_t(k) * size_t(row);
+                            if (Object* target = object_at(n_.oi_op, link))
+                                queue_op(parent, target, std::max(0, int_at(n_.oi_input, link)), true);
+                        }
+                        break;
+                    }
                     if (fire_output(seq, i)) {
                         fired = true;
                         if (trace_on_) trace("f" + std::to_string(frame_) + " finish sequence " + op_label(seq) +
@@ -3336,7 +3365,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                                                   : std::numeric_limits<double>::infinity();
         log_once("vorpal-gfx", "Vorpal GFx movies use a host stand-in with retail key-up rules and tween "
                                "timings and no rendering");
-        trace("f" + std::to_string(frame_) + " GFx open " + movie->path());
+        if (trace_on_) trace("f" + std::to_string(frame_) + " GFx open " + movie->path());
         fire_output(op, 0);
     } else if (standin && cls == "GFxUI.GFxAction_Invoke" &&
                ((vot05 && op->export_index == 70) || (vot06 && op->export_index == 87))) {
@@ -3369,7 +3398,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             invocation += "(\"" + weapon + "\")";
             modal_.listen_at = world_.time() + 0.5;
         }
-        trace("f" + std::to_string(frame_) + " GFx invoke " + invocation +
+        if (trace_on_) trace("f" + std::to_string(frame_) + " GFx invoke " + invocation +
               " on " + modal_.movie->path());
     } else if (cls == "AliceGame.SeqAct_AliceAbilityControl") {
         // The native captures the locally possessed Alice before recording the
@@ -3412,7 +3441,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                     return;
                 }
             }
-            trace("f" + std::to_string(frame_) + " ability " + (add ? "Add " : "Remove ") +
+            if (trace_on_) trace("f" + std::to_string(frame_) + " ability " + (add ? "Add " : "Remove ") +
                   std::to_string(ability));
         }
         fire_output(op, 0);
@@ -3476,6 +3505,8 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
             *finished = true;
             break;
         }
+        // 0x00e088e5: not in the tick that started it.
+        if (auto* a = chained() ? running(sequence_of(op), op) : nullptr; a && a->activated_frame == frame_) break;
         float left = kfloat(op, KRemainingTime) - dt;
         uint8_t* a = kaddr(op, KRemainingTime);
         if (a) std::memcpy(a, &left, 4);
@@ -3577,7 +3608,7 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
                     if (!streaming->state().wants_loaded(blocked)) streaming->request(blocked, true);
                 }
                 if (trace_on_)
-                    trace("f" + std::to_string(frame_) + " visibility wait " + blocked +
+                    if (trace_on_) trace("f" + std::to_string(frame_) + " visibility wait " + blocked +
                           " pending " + std::to_string(static_cast<int>(state)));
                 break;
             }
@@ -3835,6 +3866,7 @@ void Kismet::tick_sequences(float dt) {
         }), subtitles_.end());
     }
     ++frame_;
+    if (chained()) return tick_chains(dt);
     for (size_t i = 0; i < delayed_inputs_.size();) {
         auto& pending = delayed_inputs_[i];
         pending.remaining -= dt;
@@ -3856,7 +3888,7 @@ void Kismet::tick_sequences(float dt) {
             for (Object* seq : sequences_) {
                 for (Object* op : sequence_objects(seq)) {
                     if (op && op->path() == saved.path) {
-                        trace("f" + std::to_string(frame_) + " resume delayed " + saved.path);
+                        if (trace_on_) trace("f" + std::to_string(frame_) + " resume delayed " + saved.path);
                         activate_input(op, saved.input);
                         // Disabled destinations consume the saved impulse too.
                         activated = true;
@@ -3869,15 +3901,7 @@ void Kismet::tick_sequences(float dt) {
         if (activated) saved_activations_.erase(saved_activations_.begin() + long(i));
         else ++i;
     }
-    if (schedule_dirty_ || schedule_.size() != sequences_.size()) {
-        schedule_.clear();
-        schedule_.reserve(sequences_.size());
-        for (auto* seq : sequences_) {
-            auto it = active_ops_.find(seq);
-            schedule_.push_back({seq, &objects_of_[seq], it == active_ops_.end() ? nullptr : &it->second});
-        }
-        schedule_dirty_ = false;
-    }
+    rebuild_schedule();
     for (auto& work : schedule_) {
         if (work.seen_native == output_epoch_ && work.seen_script == vm_.output_links_epoch()) continue;
         Object* seq = work.seq;
@@ -3903,84 +3927,297 @@ void Kismet::tick_sequences(float dt) {
                 ++i;  // activated this frame: the first update is the next one
                 continue;
             }
-            if (a.delay > 0.f) {
-                a.delay -= dt;
-                if (a.delay > 0.f) {
-                    ++i;
-                    continue;
-                }
-            }
-            OpClock clock(*this, a.op, -1);
-            if (!a.started) {
-                a.started = true;
-                if (a.op->cls == delay_class_) {
-                    float d = kfloat(a.op, KDuration);
-                    uint8_t* rem = kaddr(a.op, KRemainingTime);
-                    if (rem) std::memcpy(rem, &d, 4);
-                    kset_bool(a.op, KbDelayActive, true);
-                }
-            }
-            if (td_used_class_ && a.op->cls == td_used_class_) {
-                // 01254e00: only the move script pulses links. StopMove clears bInteract.
-                if (world_.get_bool(a.op, "bInteract")) { ++i; continue; }
-                deactivate(a.op);
-                list.erase(list.begin() + long(i));
-                continue;
-            }
-            if (into_cutscene_class_ && a.op->cls == into_cutscene_class_) {
-                bool keep = false;
-                const bool aborted = world_.get_bool(a.op, "bAborted");
-                if (!aborted && call_update(a.op, dt, &keep) && keep) { ++i; continue; }
-                // 00e08420 selects one output unless an explicit callback already did.
-                if (!a.move_signalled) fire_output(a.op, aborted ? 1 : 0);
-                world_.set_bool(a.op, "bAborted", false);
-                deactivate(a.op);
-                list.erase(list.begin() + long(i));
-                continue;
-            }
-            if (a.op->cls == checkpoint_class_ && script_override(a.op, "Update")) {
-                // SeqAct_Latent.Update returns true to keep waiting;
-                // USeqAct_Latent::UpdateOp completes when it returns false.
-                bool keep = false;
-                call_update(a.op, dt, &keep);
-                if (world_.checkpoint_runtime) {
-                    const auto* latent = world_.prop_of(a.op, "LatentActors");
-                    const auto* actors = latent && latent->pk == PropKind::Array ?
-                        reinterpret_cast<const ScriptArray*>(a.op->props + latent->offset) : nullptr;
-                    keep |= !checkpoint_can_finish(
-                        world_.get_byte(world_.game_engine(), "PendingCheckpointAction"),
-                        kfloat(a.op, KActivationTime), float(world_.time()), actors ? actors->num : 0);
-                }
-                if (!keep || !kbool(a.op, KbActive)) {
-                    if (trace_on_) trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
-                    deactivate(a.op);
-                    list.erase(list.begin() + long(i));
-                    continue;
-                }
+            bool produced = false;
+            auto* op = a.op;
+            if (!step_active(a, dt, &produced)) {
                 ++i;
                 continue;
             }
-            bool finished = false, produced = false;
-            run_native_update(a.op, a.input, dt, &finished, &produced, a.grenade_targeted);
-            if (!finished && update_kind(a.op) == KindCrowd) a.input = 3; // no pending impulse
-            if (finished) {
-                if (trace_on_) trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
-                auto* completed = a.op;
-                deactivate(completed);
-                list.erase(list.begin() + long(i));
-                // A zero-delay successor can activate on the Finished visit.
-                // Only consume this op's impulses. Dispatch can grow list.
-                if (auto* stream = streaming_instance(); produced && stream && stream->sliced() &&
-                    update_kind(completed) == KindMultiLevelStreaming) {
-                    SequenceObjects finished_op;
-                    finished_op.append(completed);
-                    process_impulses(finished_op);
-                }
-                continue;
+            list.erase(list.begin() + long(i));
+            // A zero-delay successor can activate on the Finished visit.
+            // Only consume this op's impulses. Dispatch can grow list.
+            if (auto* stream = streaming_instance(); produced && stream && stream->sliced() &&
+                update_kind(op) == KindMultiLevelStreaming) {
+                SequenceObjects finished_op;
+                finished_op.append(op);
+                process_impulses(finished_op);
             }
-            (void)produced;
-            ++i;
         }
+    }
+}
+
+// One update of a running action. True when it ended; the caller drops it.
+bool Kismet::step_active(ActiveOp& a, float dt, bool* produced) {
+    if (a.delay > 0.f) {
+        a.delay -= dt;
+        if (a.delay > 0.f) return false;
+    }
+    OpClock clock(*this, a.op, -1);
+    if (!a.started) {
+        a.started = true;
+        if (a.op->cls == delay_class_) {
+            float d = kfloat(a.op, KDuration);
+            uint8_t* rem = kaddr(a.op, KRemainingTime);
+            if (rem) std::memcpy(rem, &d, 4);
+            kset_bool(a.op, KbDelayActive, true);
+        }
+    }
+    if (td_used_class_ && a.op->cls == td_used_class_) {
+        // 01254e00: only the move script pulses links. StopMove clears bInteract.
+        if (world_.get_bool(a.op, "bInteract")) return false;
+        deactivate(a.op);
+        return true;
+    }
+    if (into_cutscene_class_ && a.op->cls == into_cutscene_class_) {
+        bool keep = false;
+        const bool aborted = world_.get_bool(a.op, "bAborted");
+        if (!aborted && call_update(a.op, dt, &keep) && keep) return false;
+        // 00e08420 selects one output unless an explicit callback already did.
+        if (!a.move_signalled) fire_output(a.op, aborted ? 1 : 0);
+        world_.set_bool(a.op, "bAborted", false);
+        deactivate(a.op);
+        return true;
+    }
+    if (a.op->cls == checkpoint_class_ && script_override(a.op, "Update")) {
+        // SeqAct_Latent.Update returns true to keep waiting;
+        // USeqAct_Latent::UpdateOp completes when it returns false.
+        bool keep = false;
+        call_update(a.op, dt, &keep);
+        if (world_.checkpoint_runtime) {
+            const auto* latent = world_.prop_of(a.op, "LatentActors");
+            const auto* actors = latent && latent->pk == PropKind::Array ?
+                reinterpret_cast<const ScriptArray*>(a.op->props + latent->offset) : nullptr;
+            keep |= !checkpoint_can_finish(
+                world_.get_byte(world_.game_engine(), "PendingCheckpointAction"),
+                kfloat(a.op, KActivationTime), float(world_.time()), actors ? actors->num : 0);
+        }
+        if (!keep || !kbool(a.op, KbActive)) {
+            if (trace_on_) trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
+            deactivate(a.op);
+            return true;
+        }
+        return false;
+    }
+    bool finished = false;
+    run_native_update(a.op, a.input, dt, &finished, produced, a.grenade_targeted);
+    if (!finished && update_kind(a.op) == KindCrowd) a.input = 3; // no pending impulse
+    if (!finished) return false;
+    if (trace_on_) trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
+    deactivate(a.op);
+    return true;
+}
+
+bool Kismet::chained() const { return !scan_order_ && lk_.profile() == GameProfile::MirrorsEdge; }
+
+void Kismet::rebuild_schedule() {
+    if (!schedule_dirty_ && schedule_.size() == sequences_.size()) return;
+    schedule_.clear();
+    schedule_.reserve(sequences_.size());
+    std::unordered_set<Object*> listed;
+    const auto list = [&](Object* seq) {
+        if (!listed.insert(seq).second) return false;
+        auto it = active_ops_.find(seq);
+        schedule_.push_back({seq, &objects_of_[seq], it == active_ops_.end() ? nullptr : &it->second,
+                             chained() ? &chains_[seq] : nullptr});
+        return true;
+    };
+    if (chained()) {
+        // 0x00e12300: the actions of a sequence, then each sequence inside it.
+        // The levels that streamed in follow what the first level holds.
+        const std::function<void(Object*)> walk = [&](Object* seq) {
+            if (!list(seq)) return;
+            for (Object* op : sequence_objects(seq))
+                if (op->is_a(seq_class_) && objects_of_.count(op)) walk(op);
+        };
+        if (Object* game = game_sequence(world_.world_info()); game && objects_of_.count(game)) walk(game);
+        for (Object* root : roots_) walk(root);
+    }
+    for (auto* seq : sequences_) list(seq);
+    schedule_dirty_ = false;
+}
+
+bool Kismet::sequence_runs(Object* seq) const {
+    for (; seq; seq = kobject(seq, KParentSequence))
+        if (!seq->props || (kprop(seq, KbEnabled) && !kbool(seq, KbEnabled))) return false;
+    return true;
+}
+
+Kismet::ActiveOp* Kismet::running(Object* seq, Object* op) {
+    const auto it = active_ops_.find(seq);
+    if (it == active_ops_.end()) return nullptr;
+    for (auto& a : it->second)
+        if (a.op == op) return &a;
+    return nullptr;
+}
+
+// 0x00e0e530: the end of the list runs first. An action waits once; a second
+// impulse joins the first.
+bool Kismet::queue_op(Object* seq, Object* op, int input, bool top) {
+    if (!seq || !op || !op->props) return false;
+    uint8_t* link = input < 0 ? nullptr : input_link(op, input);
+    if (link && bool_at(n_.il_disabled, link)) return false;
+    auto& chain = chains_[seq];
+    auto it = std::find_if(chain.begin(), chain.end(), [&](const Queued& q) { return q.op == op; });
+    if (it == chain.end()) it = chain.insert(top ? chain.end() : chain.begin(), Queued{op, 0});
+    if (input >= 0) it->inputs |= uint64_t(1) << std::min(input, 63);
+    if (link) bool_put(n_.il_impulse, link, true);
+    return true;
+}
+
+void Kismet::force_input(Object* op, int input) {
+    Object* seq = !op ? nullptr : op->is_a(seq_class_) ? kobject(op, KParentSequence) : sequence_of(op);
+    if (chained() && seq) queue_op(seq, op, std::max(0, input), false);
+    else activate_input(op, input);
+}
+
+// After a load the links carry the impulses that waited at the save.
+void Kismet::queue_impulses() {
+    for (Object* seq : sequences_)
+        for (Object* op : sequence_objects(seq)) {
+            const auto flagged = [&](KFieldId field, Property* impulse, auto&& found) {
+                Property* p = kprop(op, field);
+                if (!p || p->pk != PropKind::Array) return;
+                const auto* links = reinterpret_cast<const ScriptArray*>(op->props + p->offset);
+                for (int32_t i = 0; links->data && i < links->num; ++i)
+                    if (bool_at(impulse, static_cast<uint8_t*>(links->data) + size_t(i) * size_t(stride_of(p))))
+                        found(i);
+            };
+            flagged(KInputLinks, n_.il_impulse, [&](int32_t i) { queue_op(seq, op, i, false); });
+            flagged(KOutputLinks, n_.ol_impulse, [&](int32_t) { queue_op(seq, op, -1, false); });
+        }
+}
+
+void Kismet::expire_delays(float dt) {
+    expired_.clear();
+    for (size_t i = 0; i < delayed_inputs_.size();) {
+        auto& pending = delayed_inputs_[i];
+        Object* seq = pending.target->is_a(seq_class_) ? kobject(pending.target, KParentSequence)
+                                                       : sequence_of(pending.target);
+        if (!sequence_runs(seq) || (pending.remaining -= dt) > 0.f) {
+            ++i;
+            continue;
+        }
+        expired_.push_back({seq, pending.target, pending.index});
+        delayed_inputs_.erase(delayed_inputs_.begin() + long(i));
+    }
+    for (size_t i = 0; i < saved_activations_.size();) {
+        auto& saved = saved_activations_[i];
+        saved.remaining -= dt;
+        bool found = false;
+        if (saved.remaining <= 0.f)
+            for (Object* seq : sequences_) {
+                for (Object* op : sequence_objects(seq)) {
+                    if (!op || op->path() != saved.path) continue;
+                    if (trace_on_) trace("f" + std::to_string(frame_) + " resume delayed " + saved.path);
+                    expired_.push_back({seq, op, saved.input});
+                    found = true;
+                    break;
+                }
+                if (found) break;
+            }
+        if (found) saved_activations_.erase(saved_activations_.begin() + long(i));
+        else ++i;
+    }
+}
+
+void Kismet::tick_chains(float dt) {
+    expire_delays(dt);
+    rebuild_schedule();
+    for (size_t at = 0; at < schedule_.size(); ++at) {
+        const auto work = schedule_[at];
+        // The running actions first, in the order they ran in the last tick;
+        // then the events since that tick; then the delays that expired.
+        for (const auto& late : expired_)
+            if (late.seq == work.seq) queue_op(late.seq, late.op, late.input, false);
+        auto& chain = *work.chain;
+        if ((chain.empty() && (!work.active || work.active->empty())) || !sequence_runs(work.seq)) continue;
+        if (work.active) {
+            auto& list = *work.active;
+            list.erase(std::remove_if(list.begin(), list.end(), [](const ActiveOp& a) { return !a.op; }), list.end());
+            for (size_t i = list.size(); i-- > 0;) {
+                Queued next{list[i].op, 0};
+                for (auto it = chain.begin(); it != chain.end(); ++it)
+                    if (it->op == next.op) {
+                        next.inputs = it->inputs;
+                        chain.erase(it);
+                        break;
+                    }
+                chain.push_back(next);
+            }
+        }
+        run_chain(work.seq, chain, dt);
+    }
+}
+
+void Kismet::run_chain(Object* seq, std::vector<Queued>& chain, float dt) {
+    for (int steps = 0; !chain.empty() && steps < 999; ++steps) {
+        const Queued next = chain.back();
+        chain.pop_back();
+        run_queued(seq, next, dt);
+    }
+}
+
+void Kismet::give_impulses(Object* op, uint64_t inputs) {
+    const auto clear = [&] {
+        for (int i = 0; i < 64; ++i)
+            if (inputs >> i & 1)
+                if (uint8_t* link = input_link(op, i)) bool_put(n_.il_impulse, link, false);
+    };
+    int first = 0;
+    while (!(inputs >> first & 1)) ++first;
+    const auto kind = update_kind(op);
+    // These take their inputs one by one here; the others look at the links in
+    // order and follow the first.
+    if (op->is_a(seq_class_) || kind == KindActorFactory || kind == KindCrowd || kind == KindDummyFire ||
+        kind == KindPlaySound || kind == KindPlayBink) {
+        clear();
+        for (int i = first; i < 64; ++i)
+            if (inputs >> i & 1) activate_input(op, i);
+        return;
+    }
+    if (interp_class_ && op->is_a(interp_class_)) clear();
+    activate_input(op, first);
+    clear();
+}
+
+void Kismet::run_queued(Object* seq, const Queued& next, float dt) {
+    Object* op = next.op;
+    if (!op->props) return;
+    struct Executing {
+        Object*& now;
+        Object* prior;
+        ~Executing() { now = prior; }
+    } executing{executing_, executing_};
+    executing_ = op;
+    if (next.inputs) give_impulses(op, next.inputs);
+    if (auto* a = running(seq, op)) {
+        bool produced = false;
+        const bool ended = step_active(*a, dt, &produced);
+        // The kept ones stay in the order they ran in.
+        auto& list = active_list(seq);
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (list[i].op != op) continue;
+            const ActiveOp kept = list[i];
+            list.erase(list.begin() + long(i));
+            if (!ended) list.push_back(kept);
+            break;
+        }
+    }
+    Property* links = kprop(op, KOutputLinks);
+    const int32_t stride = links && links->pk == PropKind::Array ? stride_of(links) : 0;
+    if (stride > 0) {
+        std::vector<std::pair<Object*, int>> follow;
+        take_outputs(op, links->offset, stride, [&](Object* to, int input) { follow.push_back({to, input}); });
+        for (size_t i = follow.size(); i-- > 0;) queue_op(seq, follow[i].first, follow[i].second, true);
+    }
+    for (size_t i = 0; i < queued_events_.size(); ++i) {
+        if (queued_events_[i].event != op) continue;
+        const QueuedEvent again = queued_events_[i];
+        queued_events_.erase(queued_events_.begin() + long(i));
+        executing_ = nullptr;
+        const bool all = again.outputs.size() == 1 && again.outputs[0] == -1;
+        deliver_event(op, again.originator, again.instigator, all ? nullptr : &again.outputs, true);
+        break;
     }
 }
 
@@ -5176,7 +5413,7 @@ void Kismet::ai_move_to_actor_activated(Object* op, int input_index) {
         object_array_add_unique(controller, "LatentActions", op);
         object_array_add_unique(op, "LatentActors", controller);
         ++started;
-        trace("f" + std::to_string(frame_) + " ai move " + op_label(op) + " controller " +
+        if (trace_on_) trace("f" + std::to_string(frame_) + " ai move " + op_label(op) + " controller " +
               controller->path());
         if (!world_.event_parms(controller, "OnAIMoveToActor", [&](Function* fn, uint8_t* parms) {
                 for (Property* p : fn->own_props) {
@@ -5343,17 +5580,26 @@ bool Kismet::check_activate(Object* ev, Object* originator, Object* instigator,
 }
 
 bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
-                           const std::vector<int>* output_indices) {
-    const int triggers = kint(ev, KTriggerCount);
+                           const std::vector<int>* output_indices, bool again) {
     kset_object(ev, KOriginator, originator);
     kset_object(ev, KInstigator, instigator);
-    if (uint8_t* a = kaddr(ev, KActivationTime)) {
-        float t = float(world_.time());
-        std::memcpy(a, &t, 4);
+    if (!again) {
+        const float t = float(world_.time());
+        if (uint8_t* a = kaddr(ev, KActivationTime)) std::memcpy(a, &t, 4);
+        const int32_t triggers = kint(ev, KTriggerCount) + 1;
+        if (uint8_t* a = kaddr(ev, KTriggerCount)) std::memcpy(a, &triggers, 4);
     }
-    if (uint8_t* t = kaddr(ev, KTriggerCount)) {
-        int32_t v = triggers + 1;
-        std::memcpy(t, &v, 4);
+    if (chained() && !(td_used_class_ && ev->cls == td_used_class_)) {
+        // 0x00e123d0: an event that still waits keeps a second activation for
+        // later, with the actors of that one.
+        const auto it = chains_.find(sequence_of(ev));
+        if (it != chains_.end() && std::any_of(it->second.begin(), it->second.end(),
+                                               [&](const Queued& q) { return q.op == ev; })) {
+            queued_events_.push_back({ev, originator, instigator, {}});
+            if (output_indices) queued_events_.back().outputs = *output_indices;
+            else queued_events_.back().outputs = {-1};
+            return true;
+        }
     }
     ++event_activations_;
     ++event_class_counts_[ev->cls ? ev->cls->path() : "?"];
@@ -5399,7 +5645,7 @@ bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
             if (arr->data && es > 0)
                 desc = str_at(n_.ol_desc, static_cast<uint8_t*>(arr->data) + size_t(idx) * size_t(es));
         }
-        trace("f" + std::to_string(frame_) + " event " + op_label(ev) + " [" + std::to_string(idx) +
+        if (trace_on_) trace("f" + std::to_string(frame_) + " event " + op_label(ev) + " [" + std::to_string(idx) +
               "] \"" + desc + "\"");
         if (trace_on_ && ev->cls && ev->cls->path() == "AliceGame.SeqEvent_AliceContext" &&
             world_.get_byte(ev, "ContextItem") == 20) {
@@ -5439,7 +5685,7 @@ bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, boo
             kint(instigator, KHealth) <= 0) return false;
     }
     if (!me && kbool(ev, KbPlayerOnly) && !actor_is_player_owned(world_, instigator)) {
-        trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
+        if (trace_on_) trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
               " rejected: instigator is not player-owned");
         return false;
     }
@@ -5449,7 +5695,7 @@ bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, boo
             float health = 0.f;
             std::memcpy(&health, instigator->props + hp->offset, 4);
             if (health <= 0.f) {
-                trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
+                if (trace_on_) trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
                       " rejected: dead pawn");
                 return false;
             }
@@ -5476,7 +5722,7 @@ bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, boo
             if (instigator && cls->kind == ObjKind::Class && instigator->is_a(static_cast<Class*>(cls)))
                 match = true;
         if (!match) {
-            trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
+            if (trace_on_) trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
                   " rejected: class proximity");
             return false;
         }
@@ -5543,7 +5789,7 @@ bool Kismet::used_check(Object* ev, Object* originator, Object* instigator, bool
         }
     };
     if (kbool(ev, KbPlayerOnly) && !actor_is_player_owned(world_, instigator)) {
-        trace("f" + std::to_string(frame_) + " used " + op_label(ev) +
+        if (trace_on_) trace("f" + std::to_string(frame_) + " used " + op_label(ev) +
               " rejected: instigator is not player-owned");
         return false;
     }
@@ -5568,7 +5814,7 @@ bool Kismet::used_check(Object* ev, Object* originator, Object* instigator, bool
         const float distance = detmath::sqrt(dx * dx + dy * dy + dz * dz);
         const float interact = kfloat(ev, KInteractDistance);
         if (interact > 0.f && distance > interact) {
-            trace("f" + std::to_string(frame_) + " used " + op_label(ev) + " rejected: distance " +
+            if (trace_on_) trace("f" + std::to_string(frame_) + " used " + op_label(ev) + " rejected: distance " +
                   format_string("%.1f > %.1f", double(distance), double(interact)));
             return false;
         }
@@ -5577,7 +5823,7 @@ bool Kismet::used_check(Object* ev, Object* originator, Object* instigator, bool
             const double yaw = double(r.yaw) * (6.28318530718 / 65536.0);
             const float fx = detmath::cos(float(yaw)), fy = detmath::sin(float(yaw));
             if (dx * fx + dy * fy < 0.f) {
-                trace("f" + std::to_string(frame_) + " used " + op_label(ev) +
+                if (trace_on_) trace("f" + std::to_string(frame_) + " used " + op_label(ev) +
                       " rejected: originator is behind the instigator");
                 return false;
             }
@@ -6213,9 +6459,10 @@ void Kismet::abort_for(Object* actor) {
         for (size_t i = 0; i < ops.size();) {
             Object* op = ops[i].op;
             if (op && kobject(op, KInstigator) == actor) {
-                trace("f" + std::to_string(frame_) + " abort " + op_label(op));
+                if (trace_on_) trace("f" + std::to_string(frame_) + " abort " + op_label(op));
                 deactivate(op);
                 ops.erase(ops.begin() + long(i));
+                if (chained()) queue_op(seq, op, -1, false);
                 continue;
             }
             ++i;
@@ -6310,7 +6557,7 @@ void n_ActivateNamedOutputLink(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_ForceActivateInput(Vm& vm, Frame& f, Object* self, uint8_t*) {
     int idx = vm.get_int(f);
     vm.finish(f);
-    K(vm, f).activate_input(self, idx);
+    K(vm, f).force_input(self, idx);
 }
 
 void n_HasLinkedOps(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -6921,6 +7168,8 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
     delayed_inputs_.clear();
     saved_activations_.clear();
     arrivals_ = {};
+    chains_.clear();
+    queued_events_.clear();
     for (auto path = r.text(); !path.empty(); path = r.text()) {
         auto* o = lk_.find(path);
         const auto type = r.text();
@@ -6969,6 +7218,7 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
     for (auto n = r.count(8192); n; --n)
         saved_activations_.push_back({r.text(), int(r.count(8192)), r.real()});
     r.end();
+    if (chained()) queue_impulses();
 }
 
 void Kismet::checkpoint_post_load() {
@@ -7179,6 +7429,12 @@ void Kismet::remove_level(const ObjectSet& removed) {
         [&](const DelayedInput& pending) {
             return removed.count(pending.source) || removed.count(pending.target);
         }), delayed_inputs_.end());
+    erase_keys(chains_, removed);
+    for (auto& [seq, chain] : chains_)
+        chain.erase(std::remove_if(chain.begin(), chain.end(),
+            [&](const Queued& q) { return removed.count(q.op); }), chain.end());
+    queued_events_.erase(std::remove_if(queued_events_.begin(), queued_events_.end(),
+        [&](const QueuedEvent& q) { return removed.count(q.event); }), queued_events_.end());
     for (auto it = touch_events_.begin(); it != touch_events_.end(); ) {
         if (removed.count(it->first)) it = touch_events_.erase(it);
         else { prune(it->second); ++it; }

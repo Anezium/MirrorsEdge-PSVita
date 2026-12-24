@@ -233,6 +233,7 @@ private:
         bool initialized = false;
         bool finished = false;
         bool halted = false;  // stopped by script, ends with the next update
+        bool ended = false;   // reached its end, sends its output with the next update
         // Include the initial event position once when playback first advances.
         bool include_initial_position = false;
         std::vector<GroupInst> groups;

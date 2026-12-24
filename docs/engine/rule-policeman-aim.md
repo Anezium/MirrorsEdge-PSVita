@@ -92,5 +92,7 @@ PC. Two other sets of 8 seeds there, before the stick was right, gave 6 of 172 a
 - **Which player for which record:** the recordings of a route (`of-s*`, `e6*`) are only compared with the same route,
   `ME_ROUTE_PC_STICK=1` and the same tick of start. `tools/pc_oracle/hit_share.py` checks both before it counts, and
   refuses the comparison otherwise. A route run without them is good for our build against our build, never for the PC.
+- At the lift, the shares and the medians above hid a second burst that the PC never fires. The cause was not the aim but
+  the way a policeman stops: [walks or runs](rule-policeman-walks-or-runs.md). Compare the tick of each round too.
 - When a policeman sees the player for the first time depends on the search for the nodes around them: 50 nodes per tick,
   19 ticks per round. Compare runs at the same phase of it.
