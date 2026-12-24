@@ -245,7 +245,7 @@ bool MeRuntime::boot(const std::string& root, const std::string& language, const
         if (!pkg->io_error().empty()) return fail(pkg->io_error());
         bytes += pkg->file_bytes_read();
         size += pkg->file_size();
-        if (use == Use::Runtime) pkg->release_bytes();
+        if (use == Use::Runtime && !me_menu_package(pkg->name())) pkg->release_bytes();
         else pkg->release_bodies();  // native decoders need the package file, not cached tags
     }
     const auto io = io_delta(io_start);

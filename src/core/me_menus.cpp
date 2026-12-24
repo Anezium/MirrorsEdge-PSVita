@@ -70,6 +70,12 @@ std::vector<std::string> me_menu_packages(bool title) {
     return names;
 }
 
+bool me_menu_package(const std::string& name) {
+    if (!me_real_menus) return false;
+    const auto names = me_menu_packages(false);
+    return std::find(names.begin(), names.end(), name) != names.end();
+}
+
 void add_me_menu_packages(Linker& linker, const std::string& data) {
     auto folders = me_menu_folders;
     folders.push_back(data + "/plain");

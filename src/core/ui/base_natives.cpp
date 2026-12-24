@@ -432,6 +432,12 @@ UI_NATIVE(ConditionalPropagateEnabledState) {  // 0x00c63370, 0x00c65340
     }
     if (out) put_bool(out, any);
 }
+// WorldInfo.ForceGarbageCollection 0x00b51af0: the next tick collects the objects that nobody holds. Here the levels are
+// given back when they leave, so a pause has nothing to wait for.
+UI_NATIVE(NothingToCollect) {
+    vm.get_bool(f);
+    vm.finish(f);
+}
 UI_NATIVE(NoError) {  // Ts.TsSystem.GetLastError 0x0119a550: nothing here fails behind the back of a scene
     vm.finish(f);
     if (out) *out = 0;
@@ -544,6 +550,7 @@ void add_natives(Runtime& r) {
             r.vm.register_native(native.path, native.run);
         }
     const struct { const char* path; NativeFn run; } natives[] = {
+        {"Engine.WorldInfo.ForceGarbageCollection", NothingToCollect},
         {"Engine.UIScreenObject.ActivateState", ActivateState},
         {"Engine.UIScreenObject.DeactivateState", DeactivateState},
         {"Engine.UIScreenObject.ActivateStateByClass", ChangeStateByClass<activate_class>},
