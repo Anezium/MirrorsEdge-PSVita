@@ -938,14 +938,20 @@ float relative_extent(float base, float x, float y) {
                            detmath::sqrt(std::max(0.f, 1.f - dominant * dominant)));
 }
 
+// 0x011f3c40: how much farther than `base` her cylinder counts from the wall she is at (MoveNormal), from its angle with the
+// axes. Without a wall: from the one behind her.
+float extent_excess(World& w, Object* pawn, float base) {
+    auto n = pc_flat_normal(w.get_vec(pawn, "MoveNormal"));
+    if (n.x * n.x + n.y * n.y < 1e-8f) n = pc_flat_normal(axis(w.get_rot(pawn, "Rotation")));
+    const float m = pc_max(std::fabs(n.x), std::fabs(n.y)), q = m * m;
+    return float(std::sqrt(1.L - (q >= 1.f ? 1.f : q)) * m * base * kDiagonal);
+}
+
 void calculate_relative_extent(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const float base = vm.get_float(f);
     vm.finish(f);
     auto& w = *vm.world;
-    auto n = w.get_vec(w.get_object(move, "PawnOwner"), "MoveNormal");
-    const float len = detmath::sqrt(n.x * n.x + n.y * n.y);
-    // 0x011f3f1a returns just the excess. IntoGrab adds CollisionRadius.
-    const float extent = len ? relative_extent(base, n.x / len, n.y / len) - base : 0.f;
+    const float extent = extent_excess(w, w.get_object(move, "PawnOwner"), base);
     if (result) std::memcpy(result, &extent, sizeof extent);
 }
 
@@ -1365,7 +1371,8 @@ void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
         if (rise < 1.f || rise > w.get_float(move, "AllowedZTransferDistance")) return;
     } else if (dot_zyx(lip.normal, w.get_vec(pawn, "MoveNormal")) > .99f) return;
     const auto n = pc_flat_normal(lip.normal);
-    const float distance = relative_extent(body.x, n.x, n.y);
+    // The angle is the one of the wall she leaves.
+    const float distance = extent_excess(w, pawn, body.x) + body.x;
     const Vec3 dest{lip.edge.x + distance * n.x, lip.edge.y + distance * n.y,
                     lip.edge.z - w.get_vec(grab, "GrabDesiredLedgeOffset").z};
     const Vec3 values[]{dest, n, lip.edge, lip.up};
