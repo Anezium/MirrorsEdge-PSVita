@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "core/me_hud.h"
+#include "core/me_menus.h"
 #include "core/me_parkour.h"
 #include "core/player.h"
 
@@ -94,7 +95,8 @@ struct MePad {
         sample.ly = pad.ly;
         sample.rx = pad.rx;
         sample.ry = pad.ry;
-        if (profile) shape_look_stick(sample.rx, sample.ry, profile->look_sensitivity, profile->invert_y);
+        // With the menus of the PC, TdPlayerInput.PlayerInput gets both options and does this itself.
+        if (profile && !me_real_menus) shape_look_stick(sample.rx, sample.ry, profile->look_sensitivity, profile->invert_y);
         const uint32_t buttons = input.gameplay(paused, was_paused);
         if (buttons & me_key::l) sample.buttons |= MeL1;
         if (buttons & me_key::r) sample.buttons |= MeL2;

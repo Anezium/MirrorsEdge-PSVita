@@ -413,6 +413,16 @@ bool LocalPlayer::create(Object* controller, std::string* why) {
 
     world_.set_local_player(this);
     live_blocked_mask_ |= world_.take_live_key_rearm() & kLivePadAllButtons;
+    // 00b93616: the last thing that SetPlayer does. Its script makes the stores of the player, which reads the profile,
+    // and OnProfileReadComplete then gives every option to the game. Without the services there is no profile to read.
+    if (world_.get_object(world_.game_engine(), "OnlineSubsystem")) {
+        world_.event(controller_, "ReceivedPlayer");
+        // The profile comes before the store of the buttons is there, and that store is what tells of new bindings.
+        if (auto* state = vm_.me_state; state && state->input) {
+            state->input->bind(input_);
+            if (state->hud) state->hud->set_shoulders_swapped(state->input->shoulders_swapped());
+        }
+    }
     return true;
 }
 
