@@ -109,11 +109,18 @@ void head_focus(World& w, Object* focus) {
         auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh3p"));
         auto* settings = w.get_object(bot, "myTemplate");
         const int chest = tree ? tree->head_chest() : -1;
-        int eye = -1;
-        if (chest < 0 || !settings || !tree->find_bone_index(names().make("EyeJoint"), &eye) || eye < 0) return;
-        const auto breast = tree->bone_matrix(chest);
+        static const Name eyes = names().make("EyeJoint"), hand = names().make("RightWeapon");
+        int eye = -1, weapon = -1;
+        if (chest < 0 || !settings || !tree->find_bone_index(eyes, &eye) || eye < 0) return;
+        // His aim asks for the weapon next. The three bones together cost little more than one.
+        AnimTreeRuntime::BoneMatrices bones;
+        if (!tree->bone_matrices(bones, true)) return;
+        if (tree->find_bone_index(hand, &weapon) && weapon >= 0) bones.prepare({chest, eye, weapon});
+        else bones.prepare({chest, eye});
+        Mat4 breast, sight;
+        if (!bones.get(chest, breast) || !bones.get(eye, sight)) return;
         const auto at = w.get_vec(pawn, "Location");
-        const float dir[] = {point.x - at.x, point.y - at.y, point.z - tree->bone_matrix(eye).m[14]};
+        const float dir[] = {point.x - at.x, point.y - at.y, point.z - sight.m[14]};
         int32_t aim[3], facing[3];
         vector_to_rot(dir, aim);
         vector_to_rot(&breast.m[8], facing);
