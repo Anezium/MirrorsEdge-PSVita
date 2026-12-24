@@ -65,6 +65,7 @@
 #include "vita/frame_probe.h"
 #include "automation/device_record.h"
 #include "vita/scene_app.h"
+#include "vita/me_title_city.h"
 #include "core/test_switch.h"
 #include "vita/scene_file.h"
 
@@ -81,6 +82,7 @@ const char* profile_dir = amr::kMeVitaSaveDir;
 #endif
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 constexpr const char* menu_pack = AMR_VITA_DATA_ROOT "/menus.meup";
+constexpr const char* title_city = AMR_VITA_DATA_ROOT "/menus/city/TdMainMenu";  // the map behind the menu
 FILE* scene_log = nullptr;
 bool log_inline = false;  // write the log on the thread that prints, as before
 bool log_wait = false;    // hunt for a crash: each line is on the card before the game goes on
@@ -341,18 +343,40 @@ void log_phase(FILE* file, const char* key, uint64_t start) {
 // An empty order leaves the program. False: they cannot start, the caller shows ours.
 bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame& loading, amr::MeMenuOrder& order) {
     scene_log = file;
-    amr::vita::Renderer renderer;
+    const bool french = profile.language == amr::MeHudLanguage::FRA;
+    std::unique_ptr<amr::vita::Renderer> renderer;
+    std::unique_ptr<amr::vita::TitleCity> city;
     amr::vita::MenuDraw draw(menu_pack);
     const auto leave = [&](const std::string& why) {
         if (!why.empty()) report(file, "Real title: " + why);
         scene_log = nullptr;
         return why.empty();
     };
+    const auto plain = [&] {  // without a scene behind the menu
+        renderer = std::make_unique<amr::vita::Renderer>();
+        renderer->set_presentation(true, 3, 1u);
+        return renderer->init(960, 544, render_log, &loading);
+    };
+    const auto city_memory = [&](const char* when) {
+        const auto heap = mallinfo();
+        report(file, std::string("play_heap title_city=") + when + " uordblks=" + std::to_string(heap.uordblks) +
+                     " arena=" + std::to_string(heap.arena));
+    };
+    // The plain ground takes the place of the city; the previous frame has retired.
+    const auto drop_city = [&](const std::string& why) {
+        draw.stage(nullptr, 0.f);  // forgets its refusal
+        draw.close(*renderer);
+        renderer->show_loading(loading, french);
+        renderer.reset();
+        city.reset();
+        city_memory(("off (" + why + ")").c_str());
+        return plain();
+    };
     if (!amr::vita::set_scene_sampling_mode(render_log)) return leave("sampling");
-    renderer.set_presentation(true, 3, 1u);
-    if (!renderer.init(960, 544, render_log)) return leave(renderer.error());
-    renderer.show_loading(loading, profile.language == amr::MeHudLanguage::FRA);
+    if (!plain()) return leave(renderer->error());
+    renderer->show_loading(loading, french);
     std::string why;
+    bool with_city = false;
     try {
         const auto begin = sceKernelGetProcessTimeWide();
         amr::MeTitle title(root, {std::string(root) + "/menus", std::string(root) + "/plain"},
@@ -362,6 +386,24 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
         log_phase(file, "real_title_ms", begin);
         const auto heap = mallinfo();
         report(file, "Real title heap=" + std::to_string(heap.uordblks));
+        SceIoStat st{};
+        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/no_city.flag", &st) == 0) report(file, "title city: switched off");
+        else {
+            const auto city_begin = sceKernelGetProcessTimeWide();
+            city_memory("before");
+            with_city = true;
+            city = std::make_unique<amr::vita::TitleCity>();
+            std::string reason;
+            if (!city->read(title_city, title, reason)) {
+                city.reset();
+                city_memory(("off (" + reason + ")").c_str());
+            } else {
+                renderer = std::make_unique<amr::vita::Renderer>();
+                if (city->open(*renderer, loading, render_log, reason)) city_memory("open");
+                else if (!drop_city(reason)) throw std::runtime_error(renderer->error());
+            }
+            log_phase(file, "title_city_ms", city_begin);
+        }
         amr::MeLivePad<SceCtrlData> input;
         uint64_t last = sceKernelGetProcessTimeWide();
         while (!order) {
@@ -376,9 +418,14 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             last = now;
             order = title.frame(pad);
             draw.stage(order ? nullptr : &title.menus().runtime(), float(now / 1000 % 3600000) / 1000.f);
-            renderer.wait_previous_frame();
-            if (!draw.flush(renderer)) throw std::runtime_error(draw.error());
-            renderer.present_me_hud_frame();
+            renderer->wait_previous_frame();
+            if (!draw.flush(*renderer)) {
+                if (!city) throw std::runtime_error(draw.error());
+                if (!drop_city(draw.error())) throw std::runtime_error(renderer->error());
+                continue;  // the next list goes to the new renderer
+            }
+            if (city) city->draw(*renderer, title);
+            else renderer->present_me_hud_frame();
         }
         report(file, "Real title order go=" + std::to_string(int(order.go)) + " chapter=" +
                      amr::me_chapter_id(order.chapter) + " checkpoint=" + order.checkpoint);
@@ -387,10 +434,12 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     } catch (const std::exception& error) {
         why = error.what();
     }
-    renderer.wait_previous_frame();
-    draw.close(renderer);
-    if (why.empty()) renderer.show_loading(loading, profile.language == amr::MeHudLanguage::FRA);
-    renderer.shutdown();
+    renderer->wait_previous_frame();
+    draw.close(*renderer);
+    if (why.empty()) renderer->show_loading(loading, french);
+    renderer.reset();
+    city.reset();
+    if (with_city) city_memory("released");
     return leave(why);
 }
 
