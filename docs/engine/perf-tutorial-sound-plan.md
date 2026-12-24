@@ -3,7 +3,7 @@ title: The sounds of the tutorial are read before they play, from the plan of th
 kind: perf
 scope: game
 status: host-proven
-commits: [COMMIT]
+commits: [e6ec51fb]
 files: [tools/me_cook_audio.cpp, tools/deploy/recipes/cook.sh, src/core/me_world.cpp, src/core/audio_runtime.cpp, tests/unit/test_me_audio.cpp, tests/test_me_zone_audio.py]
 games: [Mirror's Edge]
 ---
@@ -24,13 +24,17 @@ thread that reads sounds existed.
 The waves and what plays them are the same. A bank without a plan still plays, with late reads.
 
 ## Proof
-- `me_fall_death_sp00_first_gap`: green with the new bank. Red before.
+- `me_fall_death_sp00_first_gap`: green with the new bank. Red before, in the merge lane.
 - `me_audio_sp00_first_course_has_no_cold_wave_variants`: with the reader of the console no sound is late in 30 seconds of the
   first course, and no read is on the game thread. The 17 sounds of the course that the test names are all in the plan.
 
 ## Gain
-Sound memory of the tutorial: 8.7 MiB before (COMPUTED: 4.0 for the list, 4.7 for the score), 11.9 MiB now, FRA and INT.
-The limit of 16 MiB cuts nothing. Not measured on the console.
+Sound memory of the tutorial, FRA and INT. The limit of 16 MiB cuts nothing.
+
+| | Before | Now |
+| --- | --- | --- |
+| Host | 8.7 MiB, computed: 4.0 for the list and 4.7 for the score | 11.9 MiB |
+| Vita | not measured | not measured |
 
 ## Limits and reuse
 - Cook the two banks of the tutorial again: `me_cook_audio legacy/sp00 OUT --loc audio-plain --format vap`, 28 s for both on the
