@@ -38,6 +38,8 @@ void me_set_control_strength(World& w, Object* control, float strength, float bl
 void me_walk_off_ledge(World& w, Object* pawn);
 // TdHeadFocusHandler.Tick: the head and the eyes of a policeman.
 void me_tick_head_focus(World& w, Object* focus);
+// What ATdPawn::PostBeginPlay does after the script event.
+void me_pawn_begin(World& w, Object* pawn);
 float me_move_speed_scale(World& w, Object* pawn, Object* move);
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 velocity, Vec3 acceleration,
                       Vec3 floor, float ground_speed, float dt, bool bot);

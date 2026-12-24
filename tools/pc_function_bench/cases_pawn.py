@@ -290,3 +290,74 @@ case('physics_move', 0x1206DF0, 0x1206F58, 'src/core/me_parkour.cpp:1799',
      globals=SET_MOVE_NAME, stubs={**SET_MOVE, 0x11FCE10: Stub('tick of the class above', 1, count('base')), 0x11F9970: Stub('look for soft ground', 1, soft_ground),
                                    0x12069D0: Stub('is a TdMove_SoftLanding', 0, lambda m, this, args: stack(m))},
      note='the tick of TdMove and the look for soft ground are answered')
+
+
+# The start of a pawn: a full second of rest in the history of her speed, and the thrust that her speed curves give.
+def filled(m, this, args):
+    label = next(k for k in ('ASTimeData', 'ASDistanceData') if m.objects['self'] + m.layout.fields('TdPlayerPawn')[k][0] == this)
+    count_, size = args[1:3]
+    assert args[0] == 0 and size == 4 and count_ <= 16
+    m.log[label] = count_
+    m.compare(struct.unpack('<I', m.uc.mem_read(this, 4))[0], 64)
+    m.uc.mem_write(this + 4, struct.pack('<I', count_))
+    return 0
+
+
+def cleared(m, this, args):
+    m.uc.mem_write(stack(m), bytes(stack(m, 2)))
+    return 0
+
+
+HISTORY = ('ASTimeData', 'ASDistanceData')
+case('pawn_begin', 0x12C34E0, 0x12C35DA, 'src/core/me_player.cpp:1540', {'self': 'TdPlayerPawn'},
+     [F('self.ASFilterTime', 'f', 0, 3, edges=[1]), F('self.ASPollSlots', 'i', -2, 16, far=False, edges=[10])],
+     [('self.ASFilterTime', 'f'), ('self.ASPollInterval', 'f'), ('self.ASPollSlots', 'i'), *[(k, 'i') for k in HISTORY], *[(f'self.{k}[{n}]', 'f') for k in HISTORY for n in range(10)], ('event.curves', 'i')],
+     title='ATdPawn::PostBeginPlay', arrays={f'self.{k}': 16 for k in HISTORY},
+     stubs={0xF2DF50: Stub('APawn::PostBeginPlay', 0, lambda m, t, a: 0), 0x12C2DB0: Stub('the curves', 3, count('event.curves')), 0x40AD30: Stub('FArray::Insert', 4, filled),
+            0x1311002: Stub('memset', 0, cleared)})
+
+
+def insert(m, this, args):
+    """FArray::Insert for the points of a curve. The list of the inverse is on the stack and starts empty."""
+    index, more, size = args[:3]
+    data, num, room = struct.unpack('<Iii', m.uc.mem_read(this, 12))
+    if not data:
+        data = m.spans_by_label['pool']
+        m.compare(data, 0x14 * 128)
+    m.compare(data, 0x14 * (num + more))
+    tail = bytes(m.uc.mem_read(data + index * size, (num - index) * size))
+    m.uc.mem_write(data + index * size, bytes(more * size) + tail)
+    m.allow(data, 0x14 * (num + more))
+    m.uc.mem_write(this, struct.pack('<Iii', data, num + more, num + more))
+    return 0
+
+
+def curve(v, r):
+    """Later is faster, as in the game."""
+    n = v['speed+4']
+    t, s = (sorted(real(v[f'points+{20 * k + o}']) for k in range(6)) for o in (0, 4))
+    for k in range(6):
+        v[f'points+{20 * k}'], v[f'points+{20 * k + 4}'] = bits(t[k] + .01 * k), bits(s[k] + k)
+    if n:
+        v['points+0'] = r.choice([0, v['points+0']])
+
+
+HEAP = 0x2056160  # any global memory: an allocator that is its own table
+case('accel_curve', 0x12C2DB0, 0x12C334B, 'src/core/me_player.cpp:350', {'self': 'TdPlayerPawn'},
+     [F('speed+4', 'i', choices=[2, 3, 4, 5, 6]), F('speed+12', 'i', choices=[0]), *[F(f'points+{20 * k + o}', 'f', lo, hi, far=False) for k in range(6) for o, lo, hi in ((0, 0, 5), (4, 0, 800))],
+      *[F(f'points+{20 * k + 16}', 'i', choices=[0]) for k in range(6)]],
+     [('accel+4', 'i'), *[(f'out+{20 * k + o}', 'f') for k in range(11) for o in (0, 4)], *[(f'out+{20 * k + 16}', 'y') for k in range(11)]],
+     title='the thrust that a speed curve of ATdPawn gives', args=['&speed', '&accel', 10], host_args=[], shape=curve,
+     blocks={'speed': 16, 'points': 120, 'accel': 16, 'out': 220, 'pool': 0x14 * 128}, refs={'speed+0': 'points', 'accel+0': 'out'},
+     code=[(0xD4A1D0, 0xD4A368), (0xDE4980, 0xDE4A4A)], globals={0x2018708: HEAP, 0x1F78AA0: 0}, tables={HEAP: struct.pack('<4I', HEAP, 0, 0x404320, 0x404330)},
+     stubs={0x40AD30: Stub('FArray::Insert', 4, insert), 0x404320: Stub('FMalloc::Realloc', 3, lambda m, t, a: a[0]), 0x404330: Stub('FMalloc::Free', 1, lambda m, t, a: 0)})
+
+for cls, start in (('TdPawn', 0x12B3000), ('TdPlayerPawn', 0x12B4870)):
+    case('taser_' + cls.lower(), start, start + 0x44, 'src/core/me_player.cpp:225', {'self': cls}, [F('self.TaserDamageLevel', 'f', -20, 130, edges=[0, 100])], [('ret', 'f')], title=f'A{cls}::vf_420',
+         ret='f', host='native:GetMobilityMultiplier', host_args=[])
+
+# The pawn that a level script means by its local pawn: that of the first controller of a player.
+case('local_pawn', 0x1254F10, 0x1254F6A, 'src/core/kismet.cpp:5928', {'self': 'SeqVar_TdLocalPawn', 'man': 'TdAIController', 'player': 'TdPlayerController', 'pawn': 'TdPlayerPawn', 'guard': 'TdBotPawn'},
+     [F('man.Pawn', 'r:guard'), F('player.Pawn', 'r:pawn'), F('player.bIsPlayer', 'b', choices=[1]), F('player.bDeleteMe', 'b', choices=[0]), F('man.bDeleteMe', 'b', choices=[0])], [('self.ObjValue', 'r:pawn')], title='USeqVar_TdLocalPawn::vf_16C', args=[0], host_args=[], host='local_pawn',
+     refs={'man.NextController': 'player'}, empty=['player.NextController'], globals={0x1FFBCA4: 0x1000}, code=[(0xB97660, 0xB9766A), (0x11F0180, 0x11F0183)], rows=8,
+     stubs={0xB82C60: Stub('UWorld::GetFirstController', 0, lambda m, t, a: m.objects['man'])})
