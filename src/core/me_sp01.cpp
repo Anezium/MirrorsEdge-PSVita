@@ -1639,7 +1639,8 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 if (str_get(array(op, "NextLevelName", PropKind::Str)) != chapter_->completion.map ||
                     str_get(array(op, "NextCheckpointName", PropKind::Str)) != chapter_->completion.checkpoint)
                     throw std::runtime_error("unexpected story completion target");
-                completion_ = &chapter_->completion;
+                // With the menus of the PC, the scripts start the next chapter themselves.
+                if (!menus_) completion_ = &chapter_->completion;
             }
             if (op->cls->name == names().make("SeqAct_MultiLevelStreaming") ||
                 op->cls->name == names().make("SeqAct_DisableLoadFromLastCheckpoint") ||

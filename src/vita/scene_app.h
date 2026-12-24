@@ -81,6 +81,8 @@ struct SceneAppOptions {
     MeHud* me_hud = nullptr;
     class MeAudioBridge* me_audio = nullptr;
     MeHudAction* me_exit_action = nullptr;
+    MeMenuOrder* me_order = nullptr;  // what the menus of the PC start next
+    std::string me_menu_pack;         // their pictures, menus.meup
     bool* me_sp01_zone_swap = nullptr;
     bool* me_scene_ready = nullptr; // set once everything is loaded, before the first frame
     class SceneTextureStream* me_textures = nullptr;

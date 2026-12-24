@@ -32,6 +32,7 @@
 #include "vita/me_audio_bridge.h"
 #include "vita/me_characters.h"
 #include "vita/me_hud_gxm.h"
+#include "vita/me_menu_draw.h"
 #include "vita/me_pad_replay.h"
 #include "vita/me_scene_material.h"
 #include "vita/me_sp01_vita.h"
@@ -286,6 +287,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     MeHudGxm hud_stream;
     MeCharacters cast;
     auto* hud = options.me_hud;
+    auto* menus = options.me_sp01 ? options.me_sp01->story().menus() : options.me_world ? options.me_world->menus() : nullptr;
+    MenuDraw menu_draw(options.me_menu_pack);
     static_assert(me_key::l == SCE_CTRL_LTRIGGER && me_key::r == SCE_CTRL_RTRIGGER &&
                   me_key::start == SCE_CTRL_START && me_key::select == SCE_CTRL_SELECT &&
                   me_key::all == (SCE_CTRL_START | SCE_CTRL_SELECT | SCE_CTRL_UP | SCE_CTRL_RIGHT |
@@ -735,7 +738,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 clipped_ms += wall_ms - 50.;
             }
             const auto previous_menu = hud->state().menu;
-            const bool was_paused = previous_menu != MeHudMenu::None;
+            const bool was_paused = menus ? menus->paused() : previous_menu != MeHudMenu::None;
             auto menu_key = [&](MeHudKey key) {
                 const auto action = options.me_sp01 ? options.me_sp01->press_hud(key)
                                                     : options.me_world->press_hud(key);
@@ -747,12 +750,31 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     done = true;
                 }
             };
-            live_pad.menu(was_paused, menu_key);
+            if (menus) {
+                // An order of the last frame: every scene is closed, the world goes away.
+                if (const auto order = menus->take_order()) {
+                    log_line(log, "%s menu order go=%d chapter=%s checkpoint=%s", live_tag, int(order.go),
+                             me_chapter_id(order.chapter), order.checkpoint.c_str());
+                    if (options.me_order) *options.me_order = order;
+                    done = true;
+                } else {
+                    MeMenuPad pad;
+                    const auto& input = live_pad.input;
+                    pad.buttons = input.last.buttons | input.pressed;  // a short press counts too
+                    pad.lx = (int(input.last.lx) - 128) / 128.f;
+                    pad.ly = (128 - int(input.last.ly)) / 128.f;
+                    pad.dt = dt;
+                    menus->keys(pad);
+                    live_pad.input.menu_consumed |= menus->taken();
+                }
+            } else {
+                live_pad.menu(was_paused, menu_key);
+            }
             if (done) {
                 options.me_audio->set_paused(true);
                 break;
             }
-            const bool paused = hud->state().menu != MeHudMenu::None;
+            const bool paused = menus ? menus->paused() : hud->state().menu != MeHudMenu::None;
             if (paused != was_paused) {
                 options.me_audio->set_paused(paused);
                 log_line(log, "%s live pause=%d", live_tag, int(paused));
@@ -798,11 +820,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     options.me_world->tick_pad(sample);
                 }
             }
+            if (menus) menus->step(sample.dt);
             // A sequence may open the completion or objectives panel
             // during the world tick, after the pad menu has been processed.
             const auto menu = hud->state().menu;
-            if (options.me_audio->paused() != (menu != MeHudMenu::None))
-                options.me_audio->set_paused(menu != MeHudMenu::None);
+            const bool still = menus ? menus->paused() : menu != MeHudMenu::None;
+            if (options.me_audio->paused() != still) options.me_audio->set_paused(still);
             if (menu != previous_menu)
                 log_line(log, "%s live menu frame=%d sample=%u from=%d to=%d complete=%d",
                          live_tag, frames + 1, options.me_replay ? options.me_replay->cursor() : 0,
@@ -1055,6 +1078,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (log_audio) report_threads([&](const char* line) { snapshot_log("%s", line); });
             }
             hud_stream.stage(*hud);
+            if (menus) menu_draw.stage(menus->scene_open() ? &menus->runtime() : nullptr, float(simulated / 1000 % 3600000) / 1000.f);
             tick_us += simulated - tick;
             const auto staged = now_us();
             sync_us += staged - joined;
@@ -1158,7 +1182,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // The wait for the renderer is not work of this thread.
             if (stream_end) frame_room.sample(unsigned(staged - stream_end - joined_for));
             stream_end = 0;
-            render_owner.submit([cost, last_cost, device_frame, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
+            render_owner.submit([cost, last_cost, device_frame, &renderer, &rs, &cast, &hud_stream, &menu_draw, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, &sp01_skin_rows, &copy_rows,
                                  copy = options.skin_copy, serial_list = options.serial_list, camera, frames] {
@@ -1205,6 +1229,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
                 if (last_cost) gpu_cost(renderer, *last_cost);
                 if (!hud_stream.flush()) throw std::runtime_error("ME HUD update failed");
+                if (!menu_draw.flush(renderer)) throw std::runtime_error("menu: " + menu_draw.error());
                 const auto draw_start = now_us();
                 renderer.set_device_frame(device_frame);
                 renderer.draw_frame(camera, nullptr);
@@ -1402,6 +1427,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     const auto reports_end = now_us();
     renderer.me_hud = nullptr;
     hud_stream.shutdown();
+    menu_draw.close(renderer);
     const auto hud_end = now_us();
     if (options.me_textures && !options.me_next_textures.empty()) {
         const auto filled = options.me_textures->stop();
