@@ -85,7 +85,7 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None, lists=None, turns=(), classes=None, same_estimate=False):
+                 note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None, lists=None, turns=(), classes=None, same_estimate=False, empty=()):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -149,6 +149,8 @@ class PcSide:
             if va:
                 m.uc.mem_write(va, struct.pack('<I', at))
                 m.allow(va, 4)
+        for key in case.empty:  # 0, and only the PC has it
+            m.allow(self.address(key)[0], 4)
         for key in case.ignored:
             at, size, _ = self.address(key)
             m.compare(at, size)

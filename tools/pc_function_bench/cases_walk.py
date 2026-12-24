@@ -294,7 +294,7 @@ SURFACES = [f for n in ('wall', 'guard') for f in [*axes(f'{n}.Location', -600, 
 FRICTIONS = [F(f'self.{k}{way}FrictionScale', 'f', 0, 2, far=False) for k in ('Upward', 'Downward') for way in ('Walk', 'Slide')]
 case('walk', 0x12BEF70, 0x12C097C, 'src/core/movement.cpp:2210', {'self': 'TdPlayerPawn', 'body': 'CylinderComponent', 'move': 'TdMove', 'wall': 'StaticMeshActor', 'guard': 'TdBotPawn', 'mesh': 'TdSkeletalMeshComponent', 'below': 'TdSkeletalMeshComponent',
       'controller': 'TdPlayerController', 'volume': 'GravityVolume'},
-     [F('dt', 'f', .001, .2, far=False, edges=[.05, .1]), F('iteration', 'i', choices=[0, 0, 0, 1, 6]), *WORLD, *CYLINDER, *axes('self.Location', -600, 600, far=False), *axes('self.RelativeLocation', -600, 600), *SURFACES, *axes('self.Floor', -1, 1), *axes('self.Velocity', -700, 700),
+     [F('self.bMovable', 'b', choices=[1]), *off('self.bStatic'), F('dt', 'f', .001, .2, far=False, edges=[.05, .1]), F('iteration', 'i', choices=[0, 0, 0, 1, 6]), *WORLD, *CYLINDER, *axes('self.Location', -600, 600, far=False), *axes('self.RelativeLocation', -600, 600), *SURFACES, *axes('self.Floor', -1, 1), *axes('self.Velocity', -700, 700),
       *axes('self.Acceleration', -3000, 3000), F('self.GroundSpeed', 'f', 100, 720), F('volume.GroundFriction', 'f', 0, 12, choices=[bits(v) for v in (8, 8, 3.25, 3.3, 3.35, 3.5, 4, 1, .2)]), *axes('volume.ZoneVelocity', -10, 10, choices=[0, 0, 0, bits(3.)]), F('volume.GravityZ', 'f', choices=[bits(-950.)]),
       F('self.GravityModifier', 'f', choices=[bits(1.), bits(.7)]), F('self.Base', 'r:wall', choices=[0, 1, 1, 1]), F('self.Controller', 'r:controller', choices=[0, 1, 1, 1, 1, 1]), F('self.bRunPhysicsWithNoController', 'b'), F('self.bForceFloorCheck', 'b', choices=[0, 0, 0, 1]), F('controller.MoveTimer', 'f', choices=[0, 0, 0, bits(-1.)]),
       *FRICTIONS, F('self.MinWalkFrictionModify', 'f', 0, .9, far=False), F('self.MaxWalkFrictionModify', 'f', 1, 2, far=False), F('move.FrictionModifier', 'f', 0, 2, edges=[1]), F('self.MaxStepHeight', 'f', choices=[bits(35.), bits(24.)]), F('self.WalkableFloorZ', 'f', choices=[bits(.7), bits(.71)]),
@@ -312,6 +312,7 @@ case('walk', 0x12BEF70, 0x12C097C, 'src/core/movement.cpp:2210', {'self': 'TdPla
             0x446A20: Stub('IsProbing', 2, lambda m, this, args: 1), 0xEF9FD0: Stub('MayFall', 0, tell('MayFall', may_fall)), 0xEF99D0: Stub('Falling', 0, tell('Falling', falling)), 0xC15290: Stub('FarMoveActor', 5, back), 0xB822C0: Stub('GetWorldInfo', 0, lambda m, this, args: 0),
             0x11F3660: Stub('is she a guard', 0, lambda m, this, args: 0), 0x12BEB80: Stub('the material of a slide', 1, lambda m, this, args: 0), 'TdPlayerPawn+0x1ac': Stub('SetBase', 8, set_base), 'TdPlayerPawn+0x1e0': Stub('setPhysics', 5, set_physics), 'TdPlayerPawn+0x3e8': Stub('startNewPhysics', 2, goes_on),
             'TdPlayerController+0x3b4': Stub('PostPhysWalking', 1, tell('PostPhysWalking')), 0x11090D0: Stub('find a script function', 3, find), 0xB8E5D0: Stub('run a script function', 3, fire)},
+     near={f'event.move{n}+{4 * k}': 0. for n in range(1, 13) for k in range(3)},  # the sign of a zero in a move of no length
      tables={0x2028088: our_sines}, note='the world answers by the number of the question. She avoids no ledge and does not swim. The material of an uncontrolled slide, SetBase and setPhysics are answered')
 
 
@@ -352,3 +353,46 @@ case('walk_acceleration', 0x12B57F0, 0x12B5DED, 'src/core/me_player.cpp:421', {'
       F('self.SpeedEnergyDecelerationExponent', 'f', choices=[bits(.5), bits(4.), bits(1.)]), F('self.GroundSpeed', 'f', 100, 720), F('volume.GroundFriction', 'f', 0, 12), F('self.Physics', 'y', choices=[1, 1, 2])],
      [*triple('out'), ('self.SpeedSprintEnergy', 'f')], title='ATdPawn::GetWalkAcceleration', host='walk_acceleration', args=['&out', 'forward', 'strafe', 'turn', 'dt'], blocks={'out': 12}, refs={'self.PhysicsVolume': 'volume'}, code=[(0x4A0D70, 0x4A0F10)],
      tables={0x2028088: our_sines}, stubs={0x131172C: Stub('floor', 0, floor, 'd'), 0x1311720: Stub('pow', 0, power, '2')}, same_estimate=True)
+
+
+# What an actor stands on.
+def told(name, base):
+    """Attach and Detach go to the base. A script that hears one sees the base of this moment."""
+    def note(m, this, args):
+        m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+        m.log[f'event.{name}.base'] = struct.unpack('<I', m.uc.mem_read(m.objects['self'] + 0x74, 4))[0] == m.objects[base]
+        m.log[f'event.{name}.place'] = struct.unpack('<I', m.uc.mem_read(m.objects['self'] + 0x13C, 4))[0]
+        m.log[f'event.{name}.listed'] = m.log.get('event.listed', 0) > 0 if name == 'Attach' else not m.log.get('event.struck', 0)
+        assert args[0] == m.objects['self'] and this == m.objects[base], 'tells another actor'
+        return 0
+    return note
+
+
+def listed(m, this, args):
+    m.log['event.listed'] = m.log.get('event.listed', 0) + 1
+    data = struct.unpack('<I', m.uc.mem_read(this, 4))[0]
+    return -(data // 4) & 0xFFFFFFFF  # no place to write to
+
+
+def struck(m, this, args):
+    m.log['event.struck'] = m.log.get('event.struck', 0) + 1
+    return 1
+
+
+PLACE = lambda who: [F(f'{who}.Location+{4 * k}', 'f', -30000, 30000) for k in range(3)] + [F(f'{who}.Rotation+{4 * k}', 'i', -70000, 70000, choices=[0] if k else None) for k in range(3)]
+for name, old, cls in (('set_base', 'guard', 'TdPlayerPawn'), ('set_base_again', 'wall', 'TdPlayerPawn'), ('set_base_actor', 'guard', 'InterpActor'), ('set_base_floor', 'guard', 'TdBotPawn')):
+    man = cls != 'InterpActor'
+    case(name, {'TdPlayerPawn': 0x12B2550, 'TdBotPawn': 0xB94730}.get(cls, 0xB94230), {'TdPlayerPawn': 0x12B2593, 'TdBotPawn': 0xB94780}.get(cls, 0xB94729), 'src/core/natives_engine.cpp:636', {'self': cls, 'wall': 'InterpActor', 'guard': 'InterpActor'},
+         [*off('self.bDeleteMe'), F('new', 'b'), *axes('floor', -1, 1), *PLACE('self'), *PLACE('wall'), F('self.Base', 'r:' + old), F('wall.Base', 'r:self', choices=[0, 0, 0, 0, 0, 0, 0, 1]), F('guard.Base', 'r:self', choices=[0]),
+          F('self.bHardAttach', 'b'), F('self.Role', 'y', choices=[3, 3, 3, 1]), F('self.bStatic', 'b', choices=[0, 0, 0, 0, 1]), F('self.bMovable', 'b', choices=[1, 1, 1, 0]), F('wall.bStatic', 'b'), F('wall.bMovable', 'b'),
+          F('wall.bDeleteMe', 'b', choices=[0, 0, 0, 1]), F('wall.bWorldGeometry', 'b', choices=[0, 0, 0, 1]), F('guard.bWorldGeometry', 'b', choices=[0, 0, 0, 1]), F('self.BaseSkelComponent', 'i', choices=[0]), F('self.BaseBoneName+0', 'i', choices=[0]), F('self.BaseBoneName+4', 'i', choices=[0]),
+          *([F('self.bLockBase', 'b', choices=[0, 0, 0, 1])] if cls == 'TdPlayerPawn' else [])],
+         [('self.Base', 'r:' + old), ('self.BaseSkelComponent', 'i'), ('self.BaseBoneName+0', 'i'), ('self.BaseBoneName+4', 'i'), *triple('self.RelativeLocation'), *triple('self.RelativeRotation', 'i'), *(triple('self.Floor') if man else []), *[(f'event.{e}.{k}', t) for e in ('Attach', 'Detach') for k, t in (('base', 'i'), ('listed', 'i'), ('place', 'f'))],
+          *[(f'event.{e}', 'i') for e in ('Attach', 'Detach', 'BaseChange')], ('event.listed', 'i'), ('event.struck', 'i')],
+         title={'TdPlayerPawn': 'ATdPlayerPawn::SetBase with APawn::SetBase and AActor::SetBase', 'TdBotPawn': 'APawn::SetBase'}.get(cls, 'AActor::SetBase'), host='set_base', args=[('new', 'wall'), 'floor+0', 'floor+4', 'floor+8', 1, 0, 0, 0],
+         code=[(0xB94730, 0xB94780), (0xB94230, 0xB94729), (0xB91D10, 0xB91DAA), (0x4A0D70, 0x4A0F10), (0x4FCE80, 0x4FD007), (0x583920, 0x583B92), (0x4465B0, 0x446800), (0x116F0A0, 0x116F1BC), (0xB8E500, 0xB8E56D)], tables={0x2028088: our_sines},
+         globals={0x1FF8BD0: 0x1FF8BD0, 0x1FF8BD4: 0},
+         stubs={0x5EE270: Stub('strike off the list', 1, struck), 0x40ADC0: Stub('add to the list', 3, listed), 0xB8F460: Stub('Detach', 1, told('Detach', old)), 0xB8F4B0: Stub('Attach', 1, told('Attach', 'wall')),
+                0x11090D0: Stub('find a script function', 3, find), 0xB8E5D0: Stub('run a script function', 3, tell('BaseChange'))},
+         arrays={'wall.Attached': 2, 'guard.Attached': 2}, empty=['self.StateFrame'],
+         note='without a skeleton below, and outside a state of the script')

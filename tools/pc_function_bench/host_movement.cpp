@@ -143,4 +143,44 @@ const pcbench::Register walk_acceleration("walk_acceleration", [](Bench& b) {
         keep(b, "out", out);
     };
 });
+const pcbench::Register set_base("set_base", [](Bench& b) {
+    auto *self = b.object("self"), *wall = b.object("wall");
+    auto* fn = b.world.linker().find_function(self->cls, names().make("SetBase"));
+    const auto list = [&b](Object* base) -> std::vector<Object*> {
+        auto* p = b.world.prop_of(base, "Attached");
+        const auto& array = *reinterpret_cast<const ScriptArray*>(base->props + p->offset);
+        auto* const* items = static_cast<Object* const*>(array.data);
+        return {items, items + array.num};
+    };
+    b.seen = [&b, self, wall, list](const char* event) {
+        if (std::strcmp(event, "Attach") && std::strcmp(event, "Detach")) return;
+        const std::string name = std::string("event.") + event;
+        b.loose(name + ".base") = b.world.get_object(self, "Base") != nullptr;
+        b.number(name + ".place") = b.world.get_vec(self, "RelativeLocation").x;
+        b.loose(name + ".listed") = !list(event[0] == 'A' ? wall : b.object("guard")).empty();
+    };
+    return [&b, self, wall, fn, list] {
+        Object* old = b.world.get_object(self, "Base");
+        for (const char* label : {"wall", "guard"}) {
+            auto* p = b.world.prop_of(b.object(label), "Attached");
+            auto& array = *reinterpret_cast<ScriptArray*>(b.object(label)->props + p->offset);
+            array_resize(array, 0, sizeof(Object*));
+            if (old != b.object(label) || b.world.get_bool(old, "bWorldGeometry")) continue;
+            array_resize(array, 1, sizeof(Object*));
+            std::memcpy(array.data, &self, sizeof self);
+        }
+        const bool stood = old && !list(old).empty();
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        Object* to = b.loose("new") ? wall : nullptr;
+        const Vec3 floor = vector(b, "floor");
+        for (const Property* p : fn->own_props) {
+            if (p->name == names().make("NewBase")) std::memcpy(parms.data() + p->offset, &to, sizeof to);
+            if (p->name == names().make("NewFloor")) std::memcpy(parms.data() + p->offset, &floor, sizeof floor);
+        }
+        b.vm.call(self, fn, parms.data(), true);
+        Object* now = b.world.get_object(self, "Base");
+        b.loose("event.struck") = stood && now != old && list(old).empty();
+        b.loose("event.listed") = now != old && !list(wall).empty();
+    };
+});
 }  // namespace
