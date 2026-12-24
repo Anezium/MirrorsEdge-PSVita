@@ -85,8 +85,9 @@ def program(folder):
     return module
 
 
-def check(v, rows, sources, before, packages, deviations):
-    """before: the sources of the parent, or None. packages: those of this game's natives. deviations: see program()."""
+def check(v, rows, sources, before, packages, deviations, named=()):
+    """before: the sources of the parent, or None. packages: those of this game's natives. deviations: see program().
+    named: the red items that a person accepted in the parent. They are no stock, so each is asked again."""
     judged = {}
     for r in rows:
         if r["state"] not in STATES or r["read"] not in ("whole", "part"):
@@ -110,7 +111,7 @@ def check(v, rows, sources, before, packages, deviations):
     if before is None:
         return
 
-    parent = of(before)
+    parent = [f for f in of(before) if not any(e["item"] == f.id and f"hash {f.hash}:" in e["detail"] for e in named)]
     old, same = {f.hash for f in parent}, collections.defaultdict(list)
     for f in parent:
         same[f.id].append(f)
@@ -138,7 +139,7 @@ def check(v, rows, sources, before, packages, deviations):
         else:
             v.grey("pc-not-read-whole", f.id, place)
 
-    by_name, known = collections.defaultdict(list), natives(before)
+    by_name, known = collections.defaultdict(list), natives(before).keys() - {e["item"] for e in named if e["code"] == "native-without-rule"}
     for f in now:
         by_name[f.name].append(f)
     reasons = {r["id"] for r in judged.values() if r["state"] == "harmless"}

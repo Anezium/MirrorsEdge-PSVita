@@ -18,6 +18,7 @@ again from src each time, so a state falls when the code that earned it goes.
 """
 import csv
 import datetime
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -218,8 +219,10 @@ def parent_states(folder):
     return []
 
 
-def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
-    """folder: the private table. parent: the commit of the code that this one goes on top of, or None. repo: its git."""
+def check(folder, data, src, parent=None, scenes=(), out=None, repo=None, named=()):
+    """folder: the private table. parent: the commit of the code that this one goes on top of, or None. repo: its git.
+    named: the red items that a person accepted for the parent. What compares with the parent does not count them as
+    settled, so each is red again until it is repaired, also when nothing of it changed."""
     v, folder = Verdict(), Path(folder)
     if git(folder, "remote").stdout.strip():
         v.red("needs-remote", folder.name, "the private table must have no remote")
@@ -264,9 +267,19 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
         if r["state"] in ("accepted", "compared") and not proof:
             v.red("state-without-proof", r["id"], f"{r['name']}: {r['state']}")
 
+    for e in named:  # the table was committed since: its own last change no longer shows these
+        fell = re.search(r": ([\w-]+) to [\w-]+(?:,.*)?$", e["detail"])
+        if e["code"] == "id-gone" and e["item"] not in seen:
+            v.red("id-gone", e["item"], e["detail"])
+        elif e["code"] == "state-falls" and fell and e["item"] not in v.reds.get("state-falls", {}):
+            state = rows[e["item"]][0]["state"] if e["item"] in seen else "open"
+            if RANK[state] < RANK[fell[1]]:
+                v.red("state-falls", e["item"], f"{e['detail'][:fell.start()]}: {fell[1]} to {state}")
+
     counts = vita_conditionals(sources)
     old = tree(repo or src, parent) if parent else None
     before = vita_conditionals(old) if parent else {}
+    before |= {e["item"]: int(e["detail"].split()[0]) for e in named if e["code"] == "vita-conditionals"}
     if not parent:
         v.grey("no-parent", "vita-conditionals", "without the commit before this one, their number was not compared")
     for path, count in sorted(counts.items()) if parent else ():
@@ -280,7 +293,7 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
     if (folder / "own-rules.tsv").is_file():
         program = own_rules.program(folder)
         own_rules.check(v, read_table(folder / "own-rules.tsv"), sources, old, {n.split(".")[0] for n in data.natives},
-                        program and program.deviations)
+                        program and program.deviations, named)
 
     order = []
     for identity, (row, name, rate) in rows.items():
@@ -350,13 +363,34 @@ def accept(v, entries, commit):
                 del v.reds[entry["code"]]
 
 
+def named_in_parent(path, parent, repo):
+    """(the red items that a person accepted for the parent, None), or ((), why its receipt does not say so)."""
+    if not path:
+        return (), "no parent_receipt: nobody knows what was accepted by name in the parent"
+    full = git(repo, "rev-parse", "--verify", "--quiet", parent + "^{commit}").stdout.strip()
+    try:
+        receipt = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+        if not full or receipt["commit"] != full:
+            return (), f"{path} is of {receipt['commit'][:12]}, the parent is {full[:12] or 'unknown'}"
+        entries = receipt.get("accepted_by_name", [])
+        if any(not isinstance(e[k], str) for e in entries for k in NAMED):
+            raise TypeError("an accepted item is not whole")
+        return entries, None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return (), f"{path}: {type(e).__name__} {e}"
+
+
 def from_config(config, game, src, commit=None):
-    """The check that a release configuration asks for: "needs": {"data": MirrorsEdge-Data, "parent": REV}. Its list
-    "accepted" names red items of this check that a person took for one commit; see accept()."""
+    """The check that a release configuration asks for: "needs": {"data": MirrorsEdge-Data, "parent": REV,
+    "parent_receipt": its receipt.json}. Its list "accepted" names red items of this check that a person took for one
+    commit; see accept(). Those of the parent do not pass on. A release (it gives its commit) must have that receipt."""
     c = config["needs"]
     root, repo = Path(c["data"]).expanduser(), config.get("repo")
+    named, why = named_in_parent(c.get("parent_receipt"), c["parent"], Path(repo).expanduser() if repo else src) if c.get("parent") else ((), None)
     v = check(root / "needs", Data(root / "reports/difference-finder", root / "reports/campaign-scan"), src, c.get("parent"),
-              [s["name"] for s in game.get("night", {}).get("scenes", [])], root / "needs/joined.tsv", repo and Path(repo).expanduser())
+              [s["name"] for s in game.get("night", {}).get("scenes", [])], root / "needs/joined.tsv", repo and Path(repo).expanduser(), named)
+    if why:
+        (v.red if commit else v.grey)("parent-receipt", c["parent"], why)
     accept(v, c.get("accepted", []), commit)
     return v
 

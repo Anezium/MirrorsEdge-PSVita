@@ -58,7 +58,7 @@ def do_commit(a):
 
 
 def do_needs(a):
-    verdict = needs.from_config({"needs": {"data": a.data, "parent": a.parent}}, load(a.game), a.src)
+    verdict = needs.from_config({"needs": {"data": a.data, "parent": a.parent, "parent_receipt": a.parent_receipt}}, load(a.game), a.src)
     verdict.show(limit=a.limit)
     return verdict.code
 
@@ -110,6 +110,7 @@ def main(argv=None):
     p = mode.add_parser("needs")
     p.add_argument("--data", type=Path, required=True, help="the folder that holds needs/ and reports/")
     p.add_argument("--parent", help="the commit that this one goes on top of")
+    p.add_argument("--parent-receipt", help="receipt.json of the parent, when it is a release: what it accepted by name is asked again")
     p.add_argument("--src", type=Path, default=ROOT)
     p.add_argument("--limit", type=int, default=5, help="grey items to print of each kind; needs/joined.tsv holds all")
     p.set_defaults(run=do_needs)

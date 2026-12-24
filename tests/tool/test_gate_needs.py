@@ -1,4 +1,5 @@
 """The gate of the table of needs on small made-up tables: each fault is red for its own reason."""
+import json
 import shutil
 import subprocess
 import sys
@@ -181,7 +182,17 @@ class Needs(unittest.TestCase):
             shutil.copytree(self.table, data / "needs")
             for name in ("difference-finder", "campaign-scan"):
                 shutil.copytree(self.finder, data / "reports" / name)
-        return needs.from_config({"needs": {"data": str(data), "parent": "HEAD", "accepted": list(entries)}}, {}, self.src, commit)
+        return self.release(accepted=list(entries), commit=commit, **self.receipt())
+
+    def receipt(self, *entries, **change):
+        """What the configuration says of the parent, the last commit of the engine, that was released with `entries`."""
+        head = subprocess.run(["git", "-C", str(self.src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        path = self.dir / "receipt.json"
+        path.write_text(json.dumps(dict(commit=head, accepted_by_name=list(entries)) | change))
+        return dict(parent="HEAD", parent_receipt=str(path))
+
+    def release(self, commit=COMMIT, **needs_keys):
+        return needs.from_config({"needs": {"data": str(self.dir / "data"), **needs_keys}}, {}, self.src, commit)
 
     def test_an_item_accepted_by_name_is_shown_apart_and_never_green(self):
         without, v, said = self.configured(), self.configured(self.named()), []
@@ -244,6 +255,44 @@ class Needs(unittest.TestCase):
         for detail in (first, second, first):
             both.red("own-rule", "a.cpp:build", detail)
         self.assertEqual(both.reds, {"own-rule": {"a.cpp:build": first + "; " + second}})
+
+    def test_what_was_accepted_in_the_parent_is_red_again_until_it_is_repaired(self):
+        """Each of these compares with what was there before, so without the receipt of the parent it is seen once only."""
+        self.configured(faults=())
+        table = self.table = self.dir / "data/needs"
+        good = (table / "states.tsv").read_text()
+        self.engine("#ifdef __vita__\n#endif\n" + ENGINE)
+        self.rows["pc/000000a2"] = dict(id="pc/000000a2", name="Flyer.vf_008", state="named")
+        self.save()
+        self.commit(table)
+        self.rows["pc/000000a2"]["state"] = "part"
+        del self.rows["pc/000000a1"]
+        self.save()
+        first = self.release(**self.receipt())
+        self.assertEqual(set(first.reds), {"id-gone", "state-falls", "vita-conditionals"})
+        named = [self.named(item, code=code, detail=detail) for code, items in first.reds.items() for item, detail in items.items()]
+        self.assertEqual(self.release(accepted=named, **self.receipt()).reds, {})
+        self.commit(self.src)
+        for n in (1, 2):  # the gate looks at one change of the table only
+            (table / "states.tsv").write_text((table / "states.tsv").read_text() + f"case/{n}\tcase\topen\t\t\t\t\n")
+            self.commit(table)
+        self.assertEqual(self.release(**self.receipt()).reds, {}, "nothing changed, so the parent alone does not tell")
+        self.assertEqual(self.release(**self.receipt(*named)).reds, first.reds)
+        self.engine(ENGINE)
+        (table / "states.tsv").write_text(good + "pc/000000a2\tFlyer.vf_008\tnamed\t\t\t\t\n" + "".join(f"case/{n}\tcase\topen\t\t\t\t\n" for n in (1, 2)))
+        self.assertEqual(self.release(**self.receipt(*named)).reds, {})
+
+    def test_a_release_needs_the_receipt_of_its_parent(self):
+        self.configured(faults=())
+        whole = self.receipt()
+        broken = self.dir / "broken.json"
+        broken.write_text("{")
+        for change in (dict(parent_receipt=None), dict(parent_receipt=str(self.dir / "none.json")), dict(parent_receipt=str(broken))):
+            self.assertEqual(set(self.release(**whole | change).reds), {"parent-receipt"}, change)
+        self.assertEqual(set(self.release(**self.receipt(commit="b" * 40)).reds), {"parent-receipt"})
+        self.assertEqual(set(self.release(**self.receipt({"item": "a.cpp:build"})).reds), {"parent-receipt"}, "an item without its text")
+        v = self.release(commit=None, parent="HEAD")
+        self.assertEqual((v.reds, list(v.greys["parent-receipt"])), ({}, ["HEAD"]), "a check by hand between two packages")
 
     def test_a_bad_acceptance_cannot_be_accepted(self):
         v = self.configured(self.named(commit="b" * 40), self.named("1 note-without-row note/wheels are not drawn", code="acceptance-other-commit"))
