@@ -3,7 +3,7 @@ title: Particles that meet the world: shells and glass bounce, stop and are hear
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [8fcce64b]
 files: [src/core/particle_collision.cpp, src/core/particle_collision.h, src/core/particle_life.cpp, src/core/particle_life.h, src/core/particle_program.cpp, src/core/particle_program.h, src/core/actor_collision.cpp, src/core/actor_collision.h, tests/unit/test_me_sp01_vita.cpp, tools/pc_function_bench/cases_particles.py, tools/pc_function_bench/host_particles.cpp]
 games: [Mirror's Edge]
 ---

@@ -164,7 +164,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 176)
+## Behaviour of the original engine (`rule`, 178)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -174,6 +174,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A level leaves without a script call](rule-level-leaves-without-script.md) | engine | host-proven | A level that left called `Destroyed`, `LostChild`, `Detach` and `BaseChange` for each of its placed actors. |
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
+| [A particle born in a cylinder keeps no speed along its axis, in every space](rule-particle-born-in-a-cylinder.md) | engine | host-proven | The dust of a landing flew up or down as well as outwards. |
 | [A point check tests one shape of a static mesh](rule-point-check-one-shape.md) | engine | host-proven | In the canals of Jacknife the player grabbed a ledge and hung 90 units too low. |
 | [A ray that starts inside a volume or in solid BSP touches it at once](rule-ray-starts-in-solid.md) | engine | host-proven | In the vent of Flight, a jump at two walls left Faith hanging in the middle of the wall: z 12980.2 at x 3505.8 and 12995.7 at x 4097.3. |
 | [A running MoveToward answers to its number](rule-latent-action-numbers.md) | engine | host-proven | `Controller.InLatentExecution(503)` said false while the generic `MoveToward` moved the pawn, and `InLatentExecution(0)` said true, as if nothing ran. |
@@ -201,6 +202,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Normalise a blended normal before the shader can take it for none](rule-short-skin-normal.md) | engine | host-proven | A few vertices of a skinned character were lit from above, whatever the light of the room. |
 | [One call fills every table of a scene, for a whole zone and for streamed levels](rule-streamed-materials.md) | engine | host-proven | Flight, streamed build 462a0b34 on the Vita. |
 | [Particle systems must finish at the right tick because script waits for them](rule-particle-finish-and-pool.md) | engine | host-proven | Effects look like decoration, but gameplay stops if `OnSystemFinished` never comes or comes too early. |
+| [Particles that meet the world: shells and glass bounce, stop and are heard](rule-particles-meet-the-world.md) | engine | host-proven | A shell that leaves a weapon fell through the floor and made no sound. |
 | [Paths join the streamed parts of a level](rule-paths-between-level-parts.md) | engine | host-proven | No policeman could walk from one streamed part of a level to another. |
 | [Reverse the triangles of meshes placed with a negative scale](rule-mirrored-mesh-winding.md) | engine | host-proven | Some walls and props were seen from the inside, or disappeared, once hidden faces were removed. |
 | [SeqAct_ChangeCollision writes the flags of the mesh too](rule-change-collision-writes-the-mesh.md) | engine | host-proven | Resuming Jacknife at the checkpoint `construction` dropped the player through a girder, three times in a row. |
@@ -385,7 +387,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Show the first picture of a start after its two longest ticks](platform-first-picture.md) | engine | host-proven | The first tick after a load is the longest of a start: 146 ms at `Office_AfterCS` (MEASURED on the Vita, trial 12). |
 | [Split the 365 MiB of the Vita between heap, GPU and system](platform-memory-budget.md) | engine | host-proven | A UE3 level fits while it is played but not while it is loaded, and an allocation can fail with 80 MiB free. |
 
-## Tried or studied, not kept (`rejected`, 13)
+## Tried or studied, not kept (`rejected`, 14)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -394,6 +396,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A pose counter misses direct property writes](rejected-mover-pose-counter.md) | engine | rejected | Each independent sweep checks the live pose of candidate movers. |
 | [Build Alice's collision from the simple shapes only](rejected-cooked-flags-collision.md) | engine | rejected | The collision of Alice W1 takes 103,758,124 bytes with one tree per level. |
 | [GPU skinning, poses or scripts on other threads, lower update rates](rejected-gpu-skinning-and-lower-rates.md) | engine | rejected | Animation, script and skinning are the largest parts of a frame, and these are the usual answers. |
+| [Placed emitters that nobody sees go on ticking](rejected-sleep-of-unseen-emitters.md) | engine | rejected | The PC stops the tick of a placed emitter that was not drawn for one second, and goes on from there when it is seen again (UParticleSystemComponent::Tick, 0x00d5cb90, SecondsBeforeInactive). |
 | [Play walk and run clips at the speed of the pawn](rejected-speed-matched-locomotion.md) | engine | reverted | The feet of the player slide: the run clip covers 245 units per second and the pawn runs at 585. |
 | [Prepare streamed levels on a worker thread during play](rejected-async-level-loading.md) | engine | rejected | Loading a level during play stops the game while the package is read, linked and started. |
 | [Recompile the original executable for the Vita](rejected-static-recompilation.md) | engine | rejected | Translating the console executable looks faster than writing a runtime for its scripts. |
