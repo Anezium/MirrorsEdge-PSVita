@@ -196,6 +196,14 @@ NATIVE(WriteProfile) {
     if (profile) Service{*save().runtime, self}.write(profile);
     answer(result, true);
 }
+NATIVE(GetLastError) {  // 0119a550: what went wrong last, for the message of the first page. Ours never fails there
+    NEVER;
+    ScriptArray text;
+    auto* to = reinterpret_cast<ScriptArray*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&text)));
+    vm.finish(f);
+    str_set(*to, "");
+    if (result) *result = Success;
+}
 NATIVE(CopyProfile) {  // 011999f0
     NEVER;
     auto* from = take<Object*>(vm, f);
@@ -366,7 +374,7 @@ void add_online(Runtime& rt) {
         {"Ts.TsSystem.CopyProfileSettings", CopyProfile}, {"Ts.TsSystem.ClearCachedProfile", ClearCache},
         {"Ts.TsSystem.SetNoSaving", NoSaving}, {"Ts.TsSystem.InitializeToC", InitializeToC},
         {"Ts.TsSystem.CheckStorageDevice", CheckStorage}, {"Ts.TsSystem.ReadSaveData", ReadSaveData},
-        {"Ts.TsSystem.Initialize", Nothing}, {"Ts.TsSystem.DisableSystem", Nothing},
+        {"Ts.TsSystem.GetLastError", GetLastError}, {"Ts.TsSystem.Initialize", Nothing}, {"Ts.TsSystem.DisableSystem", Nothing},
         {"Ts.TsSystem.ProcessTick", TickNothing}, {"Ts.TsSystem.HasPendingSaveTasks", No},
         {"Ts.TsSystem.SetTsSystem", SetFiles}, {"Ts.TsSystem.GetTsSystem", GetFiles},
         {"Engine.GameEngine.GetOnlineSubsystem", Services}, {"Tp.TpSystemBase.Get", Services},
