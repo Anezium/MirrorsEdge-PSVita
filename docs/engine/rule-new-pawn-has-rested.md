@@ -3,7 +3,7 @@ title: A new pawn has a history of rest
 kind: rule
 scope: game
 status: host-proven
-commits: [pending]
+commits: [bf2bde46]
 files: [src/core/me_player.cpp, src/core/world.cpp, tools/pc_function_bench/cases_pawn.py, tests/unit/test_me_phase1_parity.cpp]
 games: [Mirror's Edge]
 ---
