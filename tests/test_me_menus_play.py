@@ -27,6 +27,7 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "end of chapter": ("story", "", "60 op:SeqAct_TdLevelCompleted 120 60"),
     "stay in training": ("training", "", f"60 {END} 90 circle 60 60 start 30 circle 30"),
     "leave training": ("training", "", f"60 {END} 90 cross 60 60"),
+    "city": ("title", "", "150 camera cross 60 camera 300 camera"),
     "no network": ("title", "", "150 down 30 cross 90 right 60 cross 60 30 circle 60 60 cross 60 circle 60"),
     # One program from the title to the level and back, as on the console.
     "whole new game": ("whole", "", "150 cross 90 cross 60 cross 60 60 start 60 up 20 cross 60 cross 60 cross 60 150"),
@@ -86,6 +87,14 @@ class Menus(unittest.TestCase):
     def test_continue_starts_at_the_saved_checkpoint(self):
         self.assertIn(("tdstart>TdMainMenu", "LoadGameButton", "runs"), self.scenes("continue"))
         self.assertEqual(self.order("continue")[:3], ["play", "SP01a", "News_Chopper"])
+
+    def test_the_map_holds_the_camera_behind_the_menu(self):
+        pawn, *seen = [[float(x) for x in r[1].split()] for r in self.rows("city") if r[0] == "camera"]
+        self.assertEqual(len(seen), 2)
+        self.assertNotEqual(pawn[6], seen[0][6])  # the lens of the director, not the one of the player who falls
+        self.assertEqual(seen[0][6], seen[1][6])
+        self.assertLess(abs(seen[0][2] - seen[1][2]), 1)
+        self.assertGreater(abs(seen[0][0] - seen[1][0]) + abs(seen[0][1] - seen[1][1]), 10)  # it goes round the city
 
     def test_pause_stops_the_game_and_resume_gives_it_back(self):
         seen = self.scenes("pause")

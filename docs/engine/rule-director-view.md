@@ -1,0 +1,34 @@
+---
+title: The director track of a Matinee moves the view of the player and gives it back
+kind: rule
+scope: engine
+status: host-proven
+commits: [d178e9d4]
+files: [src/core/matinee.cpp, src/core/matinee.h, src/core/me_title.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+Behind the main menu the camera followed a player who fell under the city for ever.
+
+## Cause
+Each of the 51 Matinees of `TdMainMenu` has a director track with one cut to a `CameraActor`. `Matinee` knew the cut, for the
+streaming of another game, but nothing gave it to the player.
+
+## Change
+`Matinee::direct_view`, after 0x00e42290: the cut that has begun last (0x00e3ce70) names a group. If its actor is not what the
+player looks at, the first cut keeps the old target and calls the event `NotifyDirectorControl(true)`, then
+`PlayerController.SetViewTarget` with the time of the transition. Without an actor the old target comes back.
+`Matinee::end_direct_view`, after 0x00e424a0: the end of the Matinee gives the old target back and calls `NotifyDirectorControl(false)`.
+
+## Why it is safe
+Only with `Matinee::directed_player`, which only `MeTitle` sets. In a chapter nothing changes.
+
+## Proof
+MEASURED on the host: 57 s after the menu opened, the city drawn from this camera has its shore, its towers and its horizon where a
+capture of the PC has them (looked at, not computed). `tests/test_me_menus_play.py`, walk "city": the lens is the one of the track, the height holds and the camera goes round.
+The two PC functions were read whole. They were not run beside ours.
+
+## Limits and reuse
+- A cut with a transition time stops the script: `SetViewTarget` has no timed blend yet. The menu has none.
+- The chapters of Mirror's Edge still leave the view alone; whether one of them needs it has to be compared with the PC first.
+- Any UE3 game: set `directed_player` once the controller exists.

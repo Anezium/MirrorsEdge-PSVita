@@ -5,6 +5,9 @@
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "core/kismet.h"
 #include "core/me_sp01.h"
@@ -100,11 +103,19 @@ void picture(MeMenus& menus, const std::string& file) {
         for (const auto& q : list.quads)
             std::cout << "quad\t" << (q.texture ? q.texture->path() : "") << '\t' << q.x[0] << ' ' << q.y[0] << ' ' << q.x[2] << ' ' << q.y[2]
                       << '\t' << q.color[0] << ' ' << q.color[1] << ' ' << q.color[2] << ' ' << q.color[3] << '\t' << q.column << '\n';
-    std::cout << "picture\t" << file << '\t' << list.quads.size() << " quads\n";
+    std::cout << "picture\t" << file << '\t' << list.quads.size() << " quads, pale " << ui::background_pale(r) << '\n';
     if (!write_ui_picture(list, ui::menu_fade(r), 1280, 720, game ? game : "", file, &r.world.linker())) std::cout << "no picture\n";
 }
 
-// Steps: a button, a number of frames to wait, camera, picture:<file.ppm>, list:<word of a class name> or event:<game, pawn, player>:<name>.
+// What the program holds now, on glibc.
+void heap() {
+#ifdef __GLIBC__
+    const auto m = mallinfo2();
+    std::cout << "heap\t" << m.uordblks + m.hblkhd << '\n';
+#endif
+}
+
+// Steps: a button, a number of frames to wait, camera, heap, picture:<file.ppm>, list:<word of a class name> or event:<game, pawn, player>:<name>.
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
@@ -151,6 +162,10 @@ int main(int argc, char** argv) try {
                 const auto at = step.find(':', 6);
                 call(w, step.substr(6, at - 6), step.substr(at + 1));
                 say(menus, w, step);
+                continue;
+            }
+            if (step == "heap") {
+                heap();
                 continue;
             }
             if (step == "levels") {  // the levels that somebody waits for
@@ -247,7 +262,10 @@ int main(int argc, char** argv) try {
         if (me_real_menus) session.enable_menus(&profile, save, options);
         const auto game = session.start();
         if (!game.error.empty()) throw std::runtime_error(game.error);
-        if (!me_real_menus) return MeMenuOrder{};
+        if (!me_real_menus) {
+            heap();
+            return MeMenuOrder{};
+        }
         if (!checkpoint.empty() && (!session.advance_to_playable_start(error) || !session.resume_checkpoint(checkpoint, error)))
             throw std::runtime_error(error);
         auto& w = session.scene.world;
