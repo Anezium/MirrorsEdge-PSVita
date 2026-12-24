@@ -33,7 +33,7 @@ The pose goes only to the drawing. It lies in a buffer of the capture that nothi
 
 ## Proof
 
-`ME_CHECK_PROP_CLIPS=1` poses every prop and looks whether a rejected one has a bone in view. Code of 3db521a5.
+`ME_CHECK_PROP_CLIPS=1` poses every prop and looks whether a rejected one has a bone in view. Code of 36044aef, on a stage with all nine zones.
 
 | Run | in view | passed over | posed for nothing | wrong |
 | --- | --- | --- | --- | --- |
@@ -42,18 +42,20 @@ The pose goes only to the drawing. It lies in a buffer of the capture that nothi
 | Flight seed 3 | 18,385 | 90,588 | 2,449 | 0 |
 | deaths | 12,794 | 63,688 | 1,155 | 0 |
 
-`ME_ROUTE_STATE_HASH=60` writes a hash of `LastRenderTime` of all actors after each tick and of every property of every object after each 60th. These files are the same, and so are the skinned vertices of every frame:
+`ME_ROUTE_STATE_HASH=60` writes a hash of `LastRenderTime` of all actors after each tick and of every property of every object, also of those that the game made, after each 60th. These files are the same, and so are the skinned vertices of every frame:
 
-| Run | ticks | this flag on and off | all four flags on and off |
+| Run | ticks | whole states | objects made in the game |
 | --- | --- | --- | --- |
-| Flight seed 1 | 18,103 | same | same |
-| Flight seed 2 | 17,968 | same | same |
-| Flight seed 3 | 18,111 | same | same |
-| deaths | 10,228 | same | same |
+| Flight seed 1 | 18,103 | 302 | 529 to 4,082 |
+| Flight seed 2 | 17,968 | 300 | 529 to 4,102 |
+| Flight seed 3 | 18,111 | 302 | 529 to 4,089 |
+| deaths | 10,228 | 171 | 529 to 3,847 |
 
-Seed 1 also ran with the hash of every property after each tick, on dfb5d365: 15,798 ticks, all the same.
+Two comparisons gave this table. This flag and the [search for the drawn actors](perf-npc-scan.md) on and off, on a stage without the collision of E1, which shifts the arrival of one level by 18 ticks. Then these two together with the flags of the [movers](perf-mover-bindings-kept.md) and the [mesh frame](perf-mesh-frame-from-kept-bytes.md) and the 50 older speed switches that keep the game the same, on the whole stage.
 
-Controls on seed 1. Two runs of one program give the same file. A program that rejects every looping prop gives another one from tick 334 on. The hash of `ME_ROUTE_COST`, places and physics only, is the same on all 18,103 ticks of that wrong program, so it proves nothing here. A program built with `ME_HOST_CHECKS=0` plays the same.
+A first version of the hash saw only the objects that came from packages: no guard, controller or weapon. Its results are not used here.
+
+Controls. A program that spoils one timer, one weapon or one enemy of a guard at tick 7075, or takes one tick from him, is red at exactly that tick (`ME_ROUTE_WRONG`). Two runs of one program give the same file. A program that rejects every looping prop gives another one from tick 334 on. The hash of `ME_ROUTE_COST`, places and physics only, is the same on all 18,103 ticks of that wrong program, so it proves nothing here. A program built with `ME_HOST_CHECKS=0` plays the same.
 
 Unit case `npc_clip_sphere_holds_every_pose`: 2,400 random poses of 40 random skeletons, with turns and uneven scales. Every bone sphere lies in the sphere of the clip, and the fullest one reaches more than 80 % of it. Three mutations each make it fail: the parent's reach left out, only the first key read, the bind place left out.
 

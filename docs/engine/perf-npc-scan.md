@@ -32,16 +32,16 @@ A mesh that took the address of a freed one has other names, so its text is buil
 
 ## Proof
 
-`ME_CHECK_NPC_SCAN=1` compares every kept answer, class or path, with a new one. Code of 3db521a5.
+`ME_CHECK_NPC_SCAN=1` compares every kept answer, class or path, with a new one. Code of 36044aef, on a stage with all nine zones.
 
 | Run | answers | wrong |
 | --- | --- | --- |
 | Flight seed 1 | 1,831,315 | 0 |
-| Flight seed 2 | 1,878,257 | 0 |
-| Flight seed 3 | 1,914,685 | 0 |
+| Flight seed 2 | 1,878,201 | 0 |
+| Flight seed 3 | 1,914,621 | 0 |
 | deaths | 674,188 | 0 |
 
-The game and the picture are the same with the flag on and off, together with the flags of the [movers](perf-mover-bindings-kept.md), the [mesh frame](perf-mesh-frame-from-kept-bytes.md) and the [looping props](perf-prop-clip-bounds.md). The table is in the last sheet.
+The game and the picture are the same with the flag on and off, alone with the [looping props](perf-prop-clip-bounds.md) and together with the 50 older speed switches that keep the game the same. The table is in that sheet.
 
 Unit case `npc_scan_keeps_paths_and_classes_only_while_they_hold`. Three mutations each make it fail: names not compared, a longer chain accepted, classes kept over a change of packages.
 
