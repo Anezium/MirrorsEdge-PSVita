@@ -994,8 +994,11 @@ TEST(kismet_names_the_slow_ops_of_a_tick) {
         k.slow_op_us = 0;
         k.tick(1.f / 30.f);
         const auto ops = k.take_slow_ops();
-        CHECK_EQ(int(ops.size()), 1);
-        if (ops.size() == 1) CHECK(ops[0].path == delay->path() && ops[0].input == input);
+        // In the order of the PC a delay is also updated in the tick that starts it.
+        const bool both = !input && lk.profile() == GameProfile::MirrorsEdge;
+        CHECK_EQ(int(ops.size()), both ? 2 : 1);
+        if (!ops.empty()) CHECK(ops[0].path == delay->path() && ops[0].input == input);
+        if (both && ops.size() == 2) CHECK(ops[1].path == delay->path() && ops[1].input == -1);
     }
     k.slow_op_us = 1000000;
     k.tick(1.f / 30.f);
@@ -1221,7 +1224,8 @@ TEST(kismet_chain_runs_depth_first_in_one_tick) {
             const auto& line = lines[seen].second;
             if (line.find(" activate ") == std::string::npos) continue;
             for (const char* name : {"SetA", "SetB", "SetC", "SetD", "SetE", "Finish", "Inside", "Wait", "Loop"})
-                if (line.find(name) != std::string::npos) (out += out.empty() ? "" : " ") += name;
+                // The class of the action has "SetB" in its name too.
+                if (line.find(" " + std::string(name) + " [") != std::string::npos) (out += out.empty() ? "" : " ") += name;
         }
         return out;
     };

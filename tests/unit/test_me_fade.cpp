@@ -259,8 +259,10 @@ TEST(me_fade_office_skip_cuts_through_white) {
     for (auto it = first; it != full; ++it) check_fade(*it, pc_fade_out(int(it - first) + 1, .2f), 1);
     CHECK_EQ(int(full - first), 5);
     CHECK(back - full <= 2);  // the last step can leave a rounding, and take one tick more
-    // The same play: OnTdFadeEffect 1.12 s after the checkpoint, long after the level is there (0.40 s).
-    CHECK_NEAR((first - seen.begin() - checkpoint) * kStep, 1.119f, 2 * kStep);
+    // The same play: OnTdFadeEffect 1.119 s after the checkpoint, so 0.500 s before the input. The script asks for a
+    // level to leave, then waits 1 s. The PC needs 0.1 s to let the level go, here it is gone in the next tick.
+    CHECK_NEAR((control - (first - seen.begin())) * kStep, 1.619f - 1.119f, 1.1f * kStep);
+    CHECK((first - seen.begin() - checkpoint) * kStep > 1.f && (first - seen.begin() - checkpoint) * kStep < 1.119f + kStep);
     for (auto it = back; it != seen.end(); ++it) check_fade(*it, pc_fade_in(int(it - back) + 1, .2f), 1);
     CHECK_EQ(seen.back().amount, 0.f);
 }

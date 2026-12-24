@@ -526,6 +526,8 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     CHECK(before && w.get_object(a, "Anchor") == before && w.get_object(before, "AnchoredPawn") == a);
     CHECK_EQ(read_int_prop(w, a, "LastAnchorNetworkId"), 131078);
     CHECK(spawn(8168, 8415) == a);
+    // At once: the scene has no floor there, and a man who falls can trip and leave the place.
+    CHECK(std::fabs(w.get_vec(a, "Location").x + 19568.f) < 1.f);
     for (int i = 0; i < 3; ++i) CHECK(session.tick(pad));
     auto* after = node(7656);
     CHECK(!w.get_object(before, "AnchoredPawn") && w.get_float(before, "LastAnchoredPawnTime") > 0.f);
@@ -553,7 +555,6 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     CHECK(new_team && new_team != team && new_team == w.get_object(node(8168), "Team"));
     CHECK(w.get_object(new_team, "Leader") == ctrl);
     CHECK_EQ(count(new_team, "Members"), 1);
-    CHECK(std::fabs(w.get_vec(a, "Location").x + 19568.f) < 1.f);
 
     // A scripted controller can release its point without losing the
     // last valid anchor. PreSuperTick must leave it alone until release.
@@ -2119,6 +2120,25 @@ bool impulse(Object* op, int pin) {
     return apt::property(op, "OutputLinks").element(pin).field("bHasImpulse").flag();
 }
 
+// The outputs sent since the last look. An output is sent in the tick of its
+// action, so its impulse is gone after that tick.
+struct SentOutputs {
+    explicit SentOutputs(Kismet& kismet) : k(kismet) { k.set_trace(true); next(); }
+    ~SentOutputs() { k.set_trace(false); }
+    void next() { from = k.trace_lines().size(); }
+    bool has(Object* op, int pin) const {
+        const std::string head = " out " + op->cls->path() + (op->name.none() ? "" : " " + names().str(op->name)) + " [";
+        const std::string tail = " [" + std::to_string(pin) + "] ";
+        const auto& lines = k.trace_lines();
+        for (size_t i = from; i < lines.size(); ++i)
+            if (lines[i].second.find(head) != std::string::npos && lines[i].second.find(tail) != std::string::npos)
+                return true;
+        return false;
+    }
+    Kismet& k;
+    size_t from = 0;
+};
+
 void flight_int(Object* obj, const char* field, int32_t value) {
     auto slot = apt::property(obj, field);
     if (!slot.property || slot.property->pk != PropKind::Int) throw std::runtime_error(field);
@@ -3164,9 +3184,13 @@ TEST(me_sp01_kismet_ai_edge_stationary_touch) {
     k.notify_touch(volume, game.pawn, true);
     CHECK(impulse(touch, 0));
     CHECK(apt::property(touch, "TouchedList").element(0).object() == game.pawn);
+    // The event still waits for its tick, so it keeps this one for the end of that.
     k.notify_touch(volume, game.pawn, false);
-    CHECK(impulse(touch, 1));
+    CHECK(!impulse(touch, 1));
     CHECK_EQ(apt::property(touch, "TouchedList").array().num, 0);
+    SentOutputs sent(k);
+    k.tick(1.f / 30);
+    CHECK(sent.has(touch, 0) && sent.has(touch, 1));
     CHECK(w.event_errors().empty());
     CHECK(rt.vm->missing_natives().empty());
 }
@@ -3282,9 +3306,12 @@ TEST(me_sp01_kismet_ai_flight_intro) {
         // literal "None" request (which would miss state_.find() and bump requests).
         CHECK_EQ(stream.stats().requests, requests);
         CHECK(audio->kismet_load);
-        k.tick(1.f / 30);
-        CHECK(w.get_bool(multi, "bStatusIsOk"));
-        CHECK(impulse(multi, 0));
+        {
+            SentOutputs sent(k);
+            k.tick(1.f / 30);
+            CHECK(w.get_bool(multi, "bStatusIsOk"));
+            CHECK(sent.has(multi, 0));
+        }
 
         // #2027 is a one-shot. Make it repeatable for the enter/leave pair.
         auto* touch = intro(2027);
@@ -3312,6 +3339,7 @@ TEST(me_sp01_kismet_ai_flight_intro) {
         CHECK_EQ(apt::property(touch, "TouchedList").array().num, 0);
         CHECK(k.touch_check(touch, trigger, projectile, true));
         CHECK(impulse(touch, 0));
+        k.tick(1.f / 30);  // an event that still waits keeps the next one for later
         CHECK(w.get_object(touch, "Originator") == trigger && w.get_object(touch, "Instigator") == pawn);
         CHECK(!k.touch_check(touch, trigger, pawn, true));
         const float activation = w.get_float(touch, "ActivationTime");
@@ -4203,11 +4231,12 @@ TEST(me_sp01_kismet_ai_flight_chase) {
         CHECK(w.event(dummy, "WeaponFired"));
         CHECK(impulse(fire, 1));
         CHECK_NEAR(w.get_float(dummy, "LifeSpan"), 1.f, .001f);
+        SentOutputs sent(k);
         k.tick(1.f / 30);
         CHECK(!w.get_bool(fire, "bActive"));
         CHECK_EQ(read_int_prop(w, fire, "ShotsFired"), 3);
         CHECK(!w.get_bool(bridge(5278), "bActive"));
-        CHECK(impulse(bridge(5278), 0));
+        CHECK(sent.has(bridge(5278), 0));
 
         CHECK(k.activate_input(fire, 0));
         CHECK(w.get_bool(fire, "bActive"));
@@ -4223,15 +4252,17 @@ TEST(me_sp01_kismet_ai_flight_chase) {
         CHECK(k.activate_input(grenade, 0));
         CHECK_EQ(apt::property(grenade, "Targets").array().num, 0);
         CHECK(w.get_object(grenade, "GrenadeTargetArea") == bridge(5924));
+        sent.next();
         k.tick(1.f / 30);
         CHECK(!w.get_bool(grenade, "bActive"));
-        CHECK(impulse(grenade, 0) && !impulse(grenade, 1));
+        CHECK(sent.has(grenade, 0) && !sent.has(grenade, 1));
         w.set_object(bridge(5524), "ObjValue", bot);
         CHECK(k.activate_input(grenade, 0));
         flight_int(bot, "Health", 0);
+        sent.next();
         k.tick(1.f / 30);
         CHECK(!w.get_bool(grenade, "bActive"));
-        CHECK(!impulse(grenade, 0) && impulse(grenade, 1));
+        CHECK(!sent.has(grenade, 0) && sent.has(grenade, 1));
 
         const auto saved = k.checkpoint_capture();
         for (bool restore : {true, false}) {

@@ -6842,8 +6842,9 @@ TEST(me_flight_arrival_in_parts_ends_as_on_the_pc) {
                 });
                 return n - int(ArrivalWave::bots(w).size());
             };
-            // In tick 12 all have appeared: without them the squads ask for the next.
-            const int last = std::string(event) == "respawn beside the level" ? 11 : 12;
+            // Without its men a squad asks for the next in tick 30, and he hides for eleven ticks. The look
+            // comes 20 ticks after the end of the first ones.
+            const int last = std::string(event) == "respawn beside the level" ? 9 : 12;
             for (int at = 1; at <= last; ++at) {
                 ArrivalWave wave(game, 4);
                 CHECK_EQ(wave.ops.size(), 4);

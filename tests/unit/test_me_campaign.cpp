@@ -1912,8 +1912,8 @@ TEST(me_matinee_shares_a_mesh_of_a_closed_package) {
     std::printf("    %zu rigs on %zu shared meshes\n", rigs.size(), meshes.size());
 }
 // The Matinee of an arriving level moves policemen whose mesh stands in a startup package, closed since the start.
-// Four ticks: on the sixth a volume asks for Stormdrain_StdP_Bac, and this harness cooks the walls of the zones only.
-TEST(me_campaign_resume_gate) { live("Stormdrain_p", "Gate1", 60, 4, Restore::Resume); }
+// Two ticks: on the next a volume asks for Stormdrain_StdP_Bac, and this harness cooks the walls of the zones only.
+TEST(me_campaign_resume_gate) { live("Stormdrain_p", "Gate1", 60, 2, Restore::Resume); }
 TEST(me_campaign_resume_container) { live("Stormdrain_p", "Container", 60, 60, Restore::Resume); }
 TEST(me_campaign_resume_blocked_unload) { live("Stormdrain_p", "Container", 60, 0, Restore::Blocked); }
 TEST(me_campaign_jacknife_canals_30) { live("Stormdrain_p", "Canals", 30, 120); }
