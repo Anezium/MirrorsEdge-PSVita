@@ -62,7 +62,7 @@ void to_file(World& world, const Object* profile, MeProfile& out) {
     if (setting_number(profile, InvertY, value)) out.invert_y = value == 1.f;
     if (setting_number(profile, Subtitles, value)) out.subtitles_enabled = value != 0.f;
     if (setting_number(profile, Reticule, value)) out.reticle = value != 0.f ? MeReticle::Dot : MeReticle::Off;
-    if (setting_number(profile, MasterVolume, value)) out.audio_volume = uint8_t(std::lround(value) * 10);
+    if (setting_number(profile, MasterVolume, value)) out.audio_volume = uint8_t(std::min(10L, std::max(0L, std::lround(value))) * 10);
     if (setting_number(profile, Sensitivity, value)) {
         const float look = look_of(world, value, usual(profile, Sensitivity));
         out.look_sensitivity = std::min(2.f, std::max(.5f, std::round(look * 10.f) / 10.f));  // its steps
@@ -94,7 +94,11 @@ void from_file(World& world, Object* profile, const MeProfile& file) {
     float open = 0.f;
     setting_number(profile, LevelsOpen, open);
     int32_t bits = int32_t(open);
-    for (int32_t i = 0; i <= int32_t(file.current_chapter); ++i) bits |= 1 << i;
+    // A save that never played opens nothing, as a fresh profile of the PC: New game opens the first map.
+    const bool played = file.current_chapter != MeChapter::SP00 || !file.last_checkpoint_name.empty() ||
+                        file.sp00_completed || file.total_play_seconds != 0;
+    if (played)
+        for (int32_t i = 0; i <= int32_t(file.current_chapter); ++i) bits |= 1 << i;
     if (file.sp00_completed) bits |= 1 << int32_t(MeChapter::SP01);
     if (bits != int32_t(open)) set_setting_number(profile, LevelsOpen, float(bits));
 }
@@ -331,8 +335,8 @@ bool start_online(Runtime& rt, std::string* error) {
         rt.world.set_object(service, property, one);
         auto pass = [&](Object* to, const char* function, Object* value) {
             rt.world.event_parms(to, function, [&](Function* fn, uint8_t* parms) {
-                if (!fn->all_props.empty() && fn->all_props[0]->pk == PropKind::Object)
-                    std::memcpy(parms + fn->all_props[0]->offset, &value, sizeof value);
+                if (!fn->own_props.empty() && fn->own_props[0]->pk == PropKind::Object)
+                    std::memcpy(parms + fn->own_props[0]->offset, &value, sizeof value);
             });
         };
         pass(one, "Initialize", service);

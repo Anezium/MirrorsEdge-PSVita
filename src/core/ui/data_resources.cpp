@@ -146,7 +146,7 @@ public:
         bool off = false;
         rt.world.event_parms(list->at(size_t(row)), "IsProviderDisabled", [](Function*, uint8_t*) {},
                              [&](Function* fn, const uint8_t* parms) {
-            for (const auto* p : fn->all_props)
+            for (const auto* p : fn->own_props)
                 if (p->pk == PropKind::Bool && (p->prop_flags & CPF_ReturnParm) != 0) off = bool_get(p, parms + p->offset);
         });
         return !off;
@@ -242,13 +242,13 @@ class GameData : public Resources {
         const Name name = names().make(field);
         bool yes = false;
         rt.world.event_parms(self, "IsElementEnabled", [&](Function* fn, uint8_t* parms) {
-            for (const auto* p : fn->all_props) {
+            for (const auto* p : fn->own_props) {
                 if ((p->prop_flags & CPF_Parm) == 0 || (p->prop_flags & CPF_ReturnParm) != 0) continue;
                 if (p->pk == PropKind::Name) std::memcpy(parms + p->offset, &name, sizeof name);
                 if (p->pk == PropKind::Int) std::memcpy(parms + p->offset, &row, sizeof row);
             }
         }, [&](Function* fn, const uint8_t* parms) {
-            for (const auto* p : fn->all_props)
+            for (const auto* p : fn->own_props)
                 if (p->pk == PropKind::Bool && (p->prop_flags & CPF_ReturnParm) != 0) yes = bool_get(p, parms + p->offset);
         });
         return yes;

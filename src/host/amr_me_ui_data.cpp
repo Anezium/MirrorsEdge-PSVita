@@ -209,6 +209,51 @@ void styles(ui::Runtime& rt) {
     }
 }
 
+// Gives each setting of the profile another value through the store, as a menu does, and saves with the script.
+bool change_settings(ui::Runtime& runtime, const std::string& save) {
+    auto* store = ui::find_store(runtime.stores, "OnlinePlayerData");
+    auto* shown = store ? runtime.world.get_object(store, "ProfileProvider") : nullptr;
+    if (!shown) return false;
+    std::vector<ui::Field> fields;
+    ui::provider(shown).fields(runtime, shown, fields);
+    for (const auto& field : fields) {
+        const std::string markup = "<OnlinePlayerData:ProfileData." + field.name + ">";
+        ui::FieldValue value, after;
+        if (!runtime.read(markup, nullptr, value)) continue;
+        const std::string before = value.text;
+        const float number = value.current;
+        if (value.type == ui::FieldType::RangeProperty) {
+            const float step = value.nudge > 0.f ? value.nudge : 1.f;
+            value.current += value.current + step <= value.maximum ? step : -step;
+        } else {
+            std::vector<int32_t> rows;
+            std::string name;
+            auto* owner = runtime.store(markup, nullptr, &name);
+            auto* list = owner ? ui::provider(owner).resolve_list(runtime, owner, name) : nullptr;
+            if (list) ui::provider(list).rows(runtime, list, name, rows);
+            std::vector<Name> tags;
+            if (list) ui::provider(list).tags(runtime, list, name, tags);
+            for (const int32_t row : rows) {
+                ui::FieldValue cell;
+                if (!tags.empty() && ui::provider(list).cell(runtime, list, name, row, tags[0], cell) && cell.text != before) {
+                    value.text = cell.text;
+                    value.rows = {row};
+                    break;
+                }
+            }
+            if (rows.empty() && !before.empty() && before.find_first_not_of("0123456789") == std::string::npos)
+                value.text = field.name == "Level Unlocked Mask" ? "2047" : std::to_string(std::stol(before) + 1);
+        }
+        const bool wrote = runtime.write(markup, nullptr, value);
+        runtime.read(markup, nullptr, after);
+        std::fprintf(stderr, "change %s: %d, \"%s\" %g -> \"%s\" %g\n", field.name.c_str(), wrote, before.c_str(),
+                     double(number), after.text.c_str(), double(after.current));
+    }
+    runtime.world.event_parms(store, "SaveProfileData", nullptr, nullptr);
+    std::fprintf(stderr, "saved in %s: %d\n", save.c_str(), finish_me_profile_saves(kMeSaveLimitMs));
+    return true;
+}
+
 int menus(const std::string& folder, const std::string& game, const std::string& language,
           const std::string& save, bool only_styles) {
     Linker linker;
@@ -264,6 +309,7 @@ int menus(const std::string& folder, const std::string& game, const std::string&
     array_resize(*held, 1, sizeof player);
     std::memcpy(held->data, &player, sizeof player);
     MeProfile profile = default_me_profile();
+    if (!save.empty() && !load_me_profile(save, profile, &error)) std::fprintf(stderr, "profile.sav: %s\n", error.c_str());
     ui::set_save(runtime, &profile, save);
     if (!ui::start_data(runtime, player, &error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
     if (auto* store = ui::find_store(runtime.stores, "OnlinePlayerData")) world.set_object(controller, "OnlinePlayerData", store);
@@ -283,6 +329,13 @@ int menus(const std::string& folder, const std::string& game, const std::string&
         for (const auto& field : fields)
             std::fprintf(stderr, "  %s %d, %zu providers\n", field.name.c_str(), int(field.type), field.providers.size());
     }
+    if (auto* store = ui::find_store(runtime.stores, "OnlinePlayerData"))
+        if (auto* shown = world.get_object(store, "ProfileProvider")) {
+            std::vector<ui::Field> fields;
+            ui::provider(shown).fields(runtime, shown, fields);
+            for (const auto& field : fields) all.emplace("<OnlinePlayerData:ProfileData." + field.name + ">", "");
+        }
+    if (std::getenv("CHANGE") && !change_settings(runtime, save)) return 1;
     for (const auto& [markup, widget] : all) {
         ui::FieldValue value;
         std::string field;
@@ -311,6 +364,8 @@ int menus(const std::string& folder, const std::string& game, const std::string&
         }
         std::printf("]}\n");
     }
+    for (const auto& [what, times] : world.event_errors())
+        std::fprintf(stderr, "script error, %llu times: %s\n", static_cast<unsigned long long>(times), what.c_str());
     return 0;
 }
 

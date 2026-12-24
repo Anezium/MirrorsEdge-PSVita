@@ -625,7 +625,7 @@ class Profile : public Provider {
         if (changed) {
             const Name name = names().make(names().str(apt::property(self, "ProviderName").as<Name>(PropKind::Name)) + "." + field);
             rt.world.event_parms(self, "NotifyPropertyChanged", [&](Function* fn, uint8_t* parms) {
-                if (!fn->all_props.empty()) std::memcpy(parms + fn->all_props[0]->offset, &name, sizeof name);
+                if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &name, sizeof name);
             }, nullptr);
         }
         return done;
@@ -688,15 +688,21 @@ class PlayerData : public Provider {
             rt.world.set_object(self, "ProfileProvider", make(rt, "Engine.UIDataProvider_OnlineProfileSettings", self));
     }
     void registered(Runtime& rt, Object* self, Object* player) const override {  // 00cb3960
+        // The four providers before this one are the online ones: friends, messages, players, clan.
         auto* provider = rt.world.get_object(self, "ProfileProvider");
         auto* type = static_cast<Class*>(apt::property(self, "ProfileSettingsClass").object());
-        if (provider && type && !rt.world.get_object(provider, "Profile")) {
+        auto on_register = [&](Object* to) {
+            rt.world.event_parms(to, "OnRegister", [&](Function* fn, uint8_t* parms) {
+                if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &player, sizeof player);
+            }, nullptr);
+        };
+        if (provider && type) {
             auto* profile = rt.vm.new_object(type, provider, type->name);
-            // The PC reads the file of the player here. Ours comes from the save: profile_load.
-            profile_defaults(rt.world, profile);
+            profile_defaults(rt.world, profile);  // the constructor of the PC does it
             Profile::bind(rt, provider, profile);
+            on_register(provider);  // 00cb0580: its script reads the file of the player
         }
-        Provider::registered(rt, self, player);
+        on_register(self);
     }
 };
 

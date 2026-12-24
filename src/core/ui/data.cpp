@@ -26,7 +26,7 @@ bool one_markup(const std::string& text, std::string& tag, std::string& field) {
 void tell(Runtime& rt, Object* store, const char* event, Object* widget) {
     if (!store) return;
     rt.world.event_parms(store, event, [&](Function* fn, uint8_t* parms) {
-        if (!fn->all_props.empty()) std::memcpy(parms + fn->all_props[0]->offset, &widget, sizeof widget);
+        if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &widget, sizeof widget);
     }, nullptr);
 }
 

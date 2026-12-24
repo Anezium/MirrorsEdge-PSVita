@@ -131,7 +131,7 @@ protected:
     void registered(Runtime& rt, Object* self, Object* player) const override {  // 00cd66f0
         if (player) set_int(self, "PlayerIndex", 0);
         rt.world.event_parms(self, "Registered", [&](Function* fn, uint8_t* parms) {
-            if (!fn->all_props.empty()) std::memcpy(parms + fn->all_props[0]->offset, &player, sizeof player);
+            if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &player, sizeof player);
         }, nullptr);
     }
 };
@@ -349,12 +349,12 @@ bool Provider::writable(Runtime&, Object* self) const {
 }
 void Provider::registered(Runtime& rt, Object* self, Object* player) const {  // 00cb11f0
     rt.world.event_parms(self, "Registered", [&](Function* fn, uint8_t* parms) {
-        if (!fn->all_props.empty()) std::memcpy(parms + fn->all_props[0]->offset, &player, sizeof player);
+        if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &player, sizeof player);
     }, nullptr);
 }
 void Provider::unregistered(Runtime& rt, Object* self, Object* player) const {  // 00cb1230
     rt.world.event_parms(self, "Unregistered", [&](Function* fn, uint8_t* parms) {
-        if (!fn->all_props.empty()) std::memcpy(parms + fn->all_props[0]->offset, &player, sizeof player);
+        if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &player, sizeof player);
     }, nullptr);
 }
 
