@@ -27,4 +27,6 @@ int ui_path_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int cou
 int ui_draw_bench(Linker& linker, uint32_t seed, int count);
 // What the interface asks about the player and the level, for tools/ui_tree_bench/game.py. ui_game_bench.cpp
 int ui_game_bench(Linker& linker, uint32_t seed, int count);
+// The cuts of a director track and the view of the player, for tools/ui_tree_bench/director.py. director_bench.cpp
+int director_bench(Linker& linker, uint32_t seed, int count);
 }  // namespace amr

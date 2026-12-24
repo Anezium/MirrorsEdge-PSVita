@@ -31,6 +31,10 @@ struct Above {
     }
     static void resolve(ui::Runtime&, Object* o, ui::Face face) { say(o, "above resolve " + std::to_string(face)); }
     static void resolution(ui::Runtime&, Object* o, const float*, const float*) { say(o, "above resolution"); }
+    static void names(ui::Runtime&, Object* o, std::vector<Name>& out) {
+        say(o, "above names"), out.push_back(names_of_above());
+    }
+    static Name names_of_above() { return amr::names().make("FromAbove"); }
     static bool key(ui::Runtime&, Object* o, const ui::InputEvent&) { return say(o, "above key"), true; }
 };
 
@@ -51,6 +55,7 @@ int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
     above.add_docking_node = Above::docking;
     above.resolve_face = Above::resolve;
     above.resolution_changed = Above::resolution;
+    above.action_names = Above::names;
     for (const char* path : {"Engine.UIObject", "Engine.UILabelButton"}) ui::widget_class(runtime, path, above);
     ui::WidgetOps key;
     key.input_key = Above::key;
@@ -171,7 +176,19 @@ int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
                     std::printf("bounds\t%s\t%u\t%u\t%u\t%u\n", name[o].c_str(), bits(at[0]), bits(at[1]), bits(at[2]), bits(at[3]));
                 }
         } else if (what == 7 || what == 8) {
-            continue;  // the way of the focus: the bench of the tree, amr_me_ui drive
+            // The way of the focus is in the bench of the tree, amr_me_ui drive.
+            if (what == 7) {
+                run("start"), ops.initialize(runtime, control, scene, dice(2) ? scene : nullptr);
+            } else {
+                std::vector<Name> held;
+                std::string first;
+                for (uint32_t i = dice(3); i--;) held.push_back(names().make("Held" + std::to_string(i))), first += names().str(held.back()) + std::string(" ");
+                run("names", int(held.size()), 0, first), ops.action_names(runtime, control, held);
+                quiet = true;
+                std::printf("names");
+                for (const auto& one : held) std::printf("\t%s", names().str(one).c_str());
+                std::printf("\n");
+            }
         } else if (what == 9) {
             const bool own_kind = dice(2) != 0;
             auto* one = made(own_kind ? "TdGame.TdUITabButton" : "Engine.UITabButton", "One");
