@@ -67,7 +67,7 @@ struct AsyncPackageLoader::Impl {
     bool blobs;
     BundleConfig bundles=bundle_config();
     struct ReadContext {
-        NameTable names{false};
+        NameTable names{false, !names_apart};
         PackageLoadContext load{names, false};
     };
     std::unique_ptr<ReadContext> context;

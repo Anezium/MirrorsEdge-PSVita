@@ -27,6 +27,8 @@ constexpr int kTagScanLimit = 100000;
 
 bool literals_slow = std::getenv("ME_LITERALS_SLOW") != nullptr;
 
+bool names_apart = std::getenv("ME_NAMES_APART") != nullptr;
+
 NameTable& names() {
     static NameTable table;
     return table;
@@ -374,11 +376,28 @@ Package::MapStatus Package::parse_maps(Reader& r, uint64_t base, int32_t limit,
 
     seek_table(s.name_offset);
     names_.reserve(size_t(s.name_count));
-    for (int32_t i = 0; i < s.name_count; ++i) {
+    auto& table = name_table();
+    if (table.in_block()) {
+        // The text is at most what the map takes in the file.
+        Reader ahead = r;
+        const size_t from = ahead.pos();
+        for (int32_t i = 0; i < s.name_count && ahead.ok(); ++i) {
+            const int64_t n = ahead.i32();
+            ahead.skip(size_t(n < 0 ? -n * 2 : n) + 8);
+        }
+        if (ahead.ok()) table.reserve(size_t(s.name_count), ahead.pos() - from - size_t(s.name_count) * 12);
+        std::string wide;
+        for (int32_t i = 0; i < s.name_count; ++i) {
+            const std::string_view t = r.fstring_view(wide);
+            r.skip(8);  // name flags
+            if (!r.ok()) break;
+            names_.push_back(Name{table.intern(t, wide), 0});
+        }
+    } else for (int32_t i = 0; i < s.name_count; ++i) {
         std::string t = r.fstring();
         r.skip(8);  // name flags
         if (!r.ok()) break;
-        names_.push_back(Name{name_table().intern(t), 0});
+        names_.push_back(Name{table.intern(t), 0});
     }
     if (!r.ok()) { *err = "truncated name map"; return MapStatus::kTruncated; }
 
@@ -698,7 +717,7 @@ bool Package::export_is_field(size_t e) const {
     if (!index) return true;
     const Name name = index_name(index);
     if (name.number) return false;  // No numbered spelling is a field meta-class.
-    const std::string& c = name_table().text(name.index);
+    const std::string_view c = name_table().view(name.index);
     static const char* const kField[] = {
         "Class", "Function", "State", "ScriptStruct", "Struct", "Enum", "Const", "Package",
         "Field", "Property", "ByteProperty", "IntProperty", "BoolProperty", "FloatProperty",
@@ -1409,7 +1428,9 @@ bool Package::transfer_names(NameTransfer& transfer, unsigned& units) {
     while (units && transfer.next < end) {
         const auto i = transfer.next++;
         --units;
-        if (i < local.size()) transfer.ids.push_back(owner.names.intern(local.text(uint32_t(i))));
+        if (i < local.size())
+            transfer.ids.push_back(local.in_block() ? owner.names.intern(local.view(uint32_t(i)), transfer.key)
+                                                    : owner.names.intern(local.text(uint32_t(i))));
         else if (i < names_end) fix(names_[i - local.size()]);
         else if (i < imports_end) {
             auto& im = imports_[i - names_end];
@@ -1431,7 +1452,8 @@ void Package::adopt_prepared() {
     auto& owner = owner_package_context();
     const NameTable& source = name_table();
     std::vector<uint32_t> relocation(source.size());
-    for (size_t i = 0; i < source.size(); ++i) relocation[i] = owner.names.intern(source.text(uint32_t(i)));
+    std::string key;
+    for (size_t i = 0; i < source.size(); ++i) relocation[i] = owner.names.intern(source.view(uint32_t(i)), key);
     auto fix = [&](Name& n) { n.index = relocation.at(n.index); };
     fix(fname_);
     for (auto& n : names_) fix(n);
