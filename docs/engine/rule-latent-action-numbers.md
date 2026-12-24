@@ -3,7 +3,7 @@ title: A running MoveToward answers to its number
 kind: rule
 scope: engine
 status: host-proven
-commits: [68910d9e]
+commits: [68910d9e, a4749338]
 files: [src/core/natives_engine.cpp, tests/unit/test_enemy_natives.cpp]
 games: [Mirror's Edge]
 ---

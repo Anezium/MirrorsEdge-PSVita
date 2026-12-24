@@ -3,7 +3,7 @@ title: Prepare the next levels only in the room that a frame has left
 kind: perf
 scope: engine
 status: proposed
-commits: [2e448f31]
+commits: [2e448f31, 151c413f]
 files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, tools/me_console_stream.h, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp]
 games: [Mirror's Edge]
 ---

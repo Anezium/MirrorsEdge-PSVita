@@ -3,7 +3,7 @@ title: Read the particle templates of a level before its actors start
 kind: perf
 scope: engine
 status: host-proven
-commits: [131a1f58]
+commits: [131a1f58, a5c1fa40]
 files: [src/core/particle_life.cpp, src/core/particle_life.h, src/core/me_sp01.cpp, src/vita/me_main.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---

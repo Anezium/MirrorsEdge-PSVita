@@ -3,7 +3,7 @@ title: Read an array of plain numbers in one go
 kind: perf
 scope: engine
 status: host-proven
-commits: [5175969f]
+commits: [5175969f, 603cc273, 312e301a]
 files: [src/core/instance.cpp, src/core/instance.h, src/vita/me_main.cpp, tests/unit/test_props.cpp]
 games: [Mirror's Edge]
 ---

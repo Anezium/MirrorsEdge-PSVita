@@ -3,7 +3,7 @@ title: Decode a script once into a copy at the same offsets
 kind: perf
 scope: engine
 status: vita-measured
-commits: [bae35281]
+commits: [bae35281, c90972c8]
 files: [src/core/vm_decoded.cpp, src/core/vm_decoded.h, src/core/vm_inline.h, src/core/vm_trace.cpp, src/core/vm.cpp, src/core/vm.h, src/core/objects.h, src/core/linker.cpp, src/vita/me_main.cpp, tools/vm_compare.py]
 games: [Mirror's Edge]
 ---

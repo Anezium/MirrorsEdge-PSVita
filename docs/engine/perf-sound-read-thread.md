@@ -3,7 +3,7 @@ title: Play a sound without reading it on the game thread
 kind: perf
 scope: engine
 status: host-proven
-commits: [11cefd6f, 0ee77bd7, 798fbb9f, 12d9697b]
+commits: [11cefd6f, 0ee77bd7, 798fbb9f, 12d9697b, 2636e746, e0ea643c]
 files: [src/core/audio_stream.cpp, src/core/audio_stream.h, src/core/native_thread.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_prefetch.cpp, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/me_auto_player.cpp]
 games: [Mirror's Edge]
 ---
@@ -34,6 +34,8 @@ weapons and the steps of level packages near its end, so they never fitted.
 - Order of the list: the waves that stream, since only their first chunk is read, then the sounds of up to two chunks
   (shots, steps, hits), the longer ones, and the ambience last. Within each, the order of the cook. A wave that the game
   let go is read ahead again.
+- The preload of a checkpoint follows the same rule when the thread runs: it counts, reserves and reads a payload once for
+  all its names, and leaves out a payload that the game already holds. A wave stays while one of its names is wanted.
 - The mixer thread holds a voice whose data is missing and plays it from its first sample when the data comes.
 
 ## Why it is safe

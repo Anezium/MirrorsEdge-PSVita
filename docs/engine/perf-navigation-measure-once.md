@@ -3,7 +3,7 @@ title: Measure each navigation point once when its level enters the octree
 kind: perf
 scope: engine
 status: host-proven
-commits: [1a7c009c]
+commits: [1a7c009c, a6d7df46]
 files: [src/core/me_navigation.cpp, src/core/me_nav_octree.h, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
