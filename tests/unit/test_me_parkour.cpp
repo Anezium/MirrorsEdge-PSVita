@@ -615,12 +615,19 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     // pawn (00DBB00E). Keep the 30 Hz approach just outside the 80-unit
     // eligibility sphere at Z=5762 (011F9C30).
     if (drop == LedgeDrop::TooLate) start.x = hz == 30 ? -438.75f : -434.f;
-    // Isolate the last approach to the lower trim, where a fall past
-    // the upper lip puts the pawn at about (-377.2, -7893, 5359.4).
-    if (drop == LedgeDrop::LowerTrim) start = {-377.25f, -7893.f, 5359.f};
+    // Isolate the last approach to the lower trim. The hulls of the PC hold the box at X = -383
+    // (StaticMeshActor_328); -377.25 was inside them.
+    if (drop == LedgeDrop::LowerTrim) start = {-383.f, -7893.f, 5359.f};
     // At this upper scaffold joint both hand rays hit real tops and the
     // first full-cylinder alignment clips StaticMeshActor_556 at both rates.
+    // Only its triangles do: the box of the PC meets its hull and goes free. This case is about the
+    // script that tries again, so it keeps the triangles.
     if (drop == LedgeDrop::BlockedRetry) start = {-404.05f, -7868.f, 5780.f};
+    struct Triangles {
+        bool before = hull_triangles;
+        explicit Triangles(bool on) { hull_triangles |= on; }
+        ~Triangles() { hull_triangles = before; }
+    } triangles(drop == LedgeDrop::BlockedRetry);
     w.set_vec(pawn, "Location", start);
     w.set_rot(pawn, "Rotation", {});
     w.set_rot(pawn, "DesiredRotation", {});
@@ -1026,7 +1033,8 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
     };
     SweepHit support{};
     CHECK(duct_hit(old_line, support));
-    CHECK_EQ(support.triangle, 194044);
+    CHECK(support.actor && support.actor->path() == "Tutorial_p.TheWorld.PersistentLevel.StaticMeshActor_422");
+    CHECK_NEAR(support.location.x, 1027.123f, .001f);  // the PC's 1026.123, before its unit of distance
     CHECK(!duct_hit(pos.y, support));
     const auto rot = w.get_rot(vent, "Rotation");
     w.set_vec(pawn, "Location", pos);
@@ -1531,7 +1539,8 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
             CHECK(std::fabs(next.z - pos.z) < 40);
             if (w.get_byte(game.pawn, "Physics") == PHYS_Walking) {
                 landed = i;
-                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, hz == 30 ? 340.1473f : 323.6479f, .01f);
+                // The time of this contact, .73799092 at 30 Hz, is the PC's to the last bit.
+                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, hz == 30 ? 340.15805f : 323.6384f, .001f);
             }
         }
         pos = next;
@@ -1914,7 +1923,7 @@ TEST(me_parkour_after_balance_off_center_brush_seam) {
     CHECK(seam.actor && seam.actor->path() == "Edge_Pt1.TheWorld.PersistentLevel.BlockingVolume_8");
     CHECK_NEAR(seam.normal.x, .164399f, .001f);
     CHECK_NEAR(seam.normal.z, .986394f, .001f);
-    CHECK_NEAR(seam.location.z, 6214.f, .01f);
+    CHECK_NEAR(seam.location.z, 6214.0117f, .001f);  // the PC's 6215.0117, before its unit of distance
     auto previous = w.get_vec(pawn, "Location");
     for (int i = 0; i <= 118; ++i) {
         PadSample pad{};
