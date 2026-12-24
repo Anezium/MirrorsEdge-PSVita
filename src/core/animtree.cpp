@@ -3057,8 +3057,11 @@ void update_td_slope(AnimTreeRuntime::Impl* im, size_t ni) {
     const auto vec = [&](Property* p) { return TickOffset<PropKind::Struct>(p).read(im->owner, Vec3{}); };
     const auto wall = vec(im->wall_normal.resolve(im->owner, "MoveNormal"));
     const auto ledge = vec(im->ledge_normal.resolve(im->owner, "MoveLedgeNormal"));
-    const float lean = wall.x * ledge.y - wall.y * ledge.x;
-    const float share = std::min(std::asin(std::min(std::abs(lean), 1.f)) * 1.2732395f, 1.f);
+    // Along the wall. The angle comes from the long sum, the side from the short one.
+    const Vec3 way{wall.z * 0.f - wall.y, wall.x - wall.z * 0.f, wall.y * 0.f - wall.x * 0.f};
+    const float size = float(std::abs(double(ledge.z) * way.z + double(ledge.y) * way.y + double(ledge.x) * way.x));
+    const float share = std::min(float(std::asin(double(std::min(size, 1.f))) * double(1.2732395f)), 1.f);
+    const float lean = ledge.z * way.z + ledge.y * way.y + ledge.x * way.x;
     w[2] = lean > 0.f ? share : 0.f;
     w[1] = lean > 0.f ? 0.f : share;
     w[0] = 1.f - w[1] - w[2];
@@ -3075,6 +3078,13 @@ void update_td_swing(AnimTreeRuntime::Impl* im, size_t ni) {
     w[1] = std::max(1.f - w[0] - w[2], 0.f);
 }
 
+// UTdAnimNodeBlendList::TickAnim, 012117E0: some blends last longer for a slow pawn.
+float blend_step(const AnimTreeRuntime::Impl* im, Object* node, const AnimTreeRuntime::Impl::TickProps& fields, float left, float dt) {
+    if (!(left > 0.f) || !im->new_poses || !read_bool(node, fields.speed_blend) || !read_int(node, fields.active_child)) return dt;
+    const auto v = get_vec(im->owner, "Velocity");
+    return dt * std::clamp(float(std::sqrt(double(v.x) * v.x + double(v.y) * v.y)) * .01f, .1f, 1.f);
+}
+
 // UTdAnimNodeCustomBlend::TickAnim, 01214090. Its Activate writes the weights to reach, the time to reach them and how
 // long they last in the node: the weights are not one child whole, so the common blend cannot take them.
 void tick_custom_blend(AnimTreeRuntime::Impl* im, size_t ni, float dt) {
@@ -3088,7 +3098,7 @@ void tick_custom_blend(AnimTreeRuntime::Impl* im, size_t ni, float dt) {
             const float target = i ? 0.f : 1.f;
             std::memcpy(static_cast<uint8_t*>(targets->data) + size_t(i) * sizeof target, &target, sizeof target);
         }
-        if (seconds <= 0.f) blend.reset(blend.child_count, 0);
+        if (seconds == 0.f) blend.reset(blend.child_count, 0);
         write_float(node, fields.blend_left, seconds);
         write_int(node, fields.active_child, 0);
     };
@@ -3100,6 +3110,7 @@ void tick_custom_blend(AnimTreeRuntime::Impl* im, size_t ni, float dt) {
         write_float(node, fields.duration, duration);
     }
     const float left = read_float(node, fields.blend_left);
+    dt = blend_step(im, node, fields, left, dt);
     if (left > 0.f)
         for (int i = 0; i < blend.child_count; ++i) {
             auto& weight = blend.weight[size_t(i)];
@@ -3108,7 +3119,8 @@ void tick_custom_blend(AnimTreeRuntime::Impl* im, size_t ni, float dt) {
         }
     blend.blend_left = 0.f;
     sync_td_slot_weights(node, blend, &fields);
-    write_float(node, fields.blend_left, std::max(left - dt, 0.f));
+    if (left > 0.f) write_float(node, fields.blend_left, std::max(left - dt, 0.f));
+    else write_float(node, fields.blend_left, left);
 }
 
 void update_td_selector(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
@@ -4823,14 +4835,7 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
                     update_td_selector(im, i, !im->node_just_became_relevant[i]);
                 if (im->node_relevant[i] && !im->turns.empty()) tick_turn(im, ni, dt, w);
                 if (im->selector_kinds[i] == SelectorKind::TdCustomBlend) tick_custom_blend(im, i, dt);
-                float step = dt;
-                // 012117e0: some blends last longer for a slow pawn.
-                if (blend.blend_left > 0.f && im->new_poses && read_bool(node, fields.speed_blend) && read_int(node, fields.active_child)) {
-                    const auto v = get_vec(im->owner, "Velocity");
-                    const float speed = float(std::sqrt(double(v.x) * v.x + double(v.y) * v.y));
-                    step *= std::clamp(speed * .01f, .1f, 1.f);
-                }
-                me_step_linear_blend(node, blend, step, fields);
+                me_step_linear_blend(node, blend, blend_step(im, node, fields, blend.blend_left, dt), fields);
                 if (im->node_relevant[i]) {
                     for (size_t c = 0; c < ch.size(); ++c)
                         if (ch[c] >= 0) im->give_weight(ch[c], blend.weight_of(int(c)) * w);

@@ -110,6 +110,7 @@ const pcbench::Register tick("tick_node", [](Bench& b) {
         write_float(node, f.weight, weight);
         write_int(node, f.tag, tag);
         write_int(mesh, im.tick_tag, tick);
+        if (im.selector_kinds[0] == SelectorKind::TdCustomBlend) return;  // it keeps all of it in the node
         me_sync_blend_targets(node, blend, f.targets);
         sync_td_slot_weights(node, blend, &f);  // ours writes the node only while a blend runs
     };

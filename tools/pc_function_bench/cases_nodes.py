@@ -69,3 +69,58 @@ def ended_clip(v, r):
 case('random_clip_over', 0x1212210, 0x121229A, 'src/core/animtree.cpp:end_random_clip', KIND, RANDOM + [F('ended', 'i', 0, 2, far=False)], PICKED,
      code=[(0x12122A0, 0x1212533), *RANDOM_CODE], stubs={**IS_CLIP, **ROOM, **CHANCE['stubs'], 0xCEDFE0: Stub('tell the parents', 3, lambda *a: 0)},
      title='UTdAnimNodeRandom::OnChildAnimEnd', shape=ended_clip, args=[lambda m: m.objects[f'clip{m.log["values"]["ended"]}'], 0, 0], **RANDOMS)
+case('random_start', 0x1214370, 0x1214394, 'src/core/animtree.cpp:choose_next_clip', KIND, RANDOM + [F('ended', 'i', choices=[0xFFFFFFFF])], PICKED,
+     code=[(0x12122A0, 0x1212533), *RANDOM_CODE], stubs={**IS_CLIP, **ROOM, **CHANCE['stubs'], 0x12142C0: Stub('InitAnim of the base class', 2, lambda *a: 0)}, args=['&mesh', 0],
+     title='UTdAnimNodeRandom::InitAnim', shape=one_child, **RANDOMS)
+
+# The nodes of a hang, a ledge and a swing, for one whole tick.
+TURN = dict(edges=[0, 16384, -16384, 32768, -32768])
+SET_MOVE = (0x1210020, 0x12100AA)
+OURS = 'src/core/animtree.cpp:me_tick_anim_nodes'
+
+
+def hang(name, pc, end, cls, move, at, inputs, children, caster, title, code=(), objects=None, stubs=None, **k):
+    anim.whole(name, pc, end, cls, [SET_MOVE, *code], {**({'move': move} if move else {}), **(objects or {})}, inputs, {f'pawn.Moves[{at}]': 'move'} if move else {}, children=children,
+               stubs={**({caster: cast()} if caster else {}), **(stubs or {})}, title=title, ignored={}, arrays={'pawn.Moves': at + 1} if move else {}, enums=False, ours=OURS, **k)
+
+
+hang('ledge_walk', 0x1213350, 0x12133CF, 'TdAnimNodeLedgeWalk', 'TdMove_LedgeWalk', 30, [F('move.StrafeFactor', 'f', -1, 1)], 2, 0x120E870, 'UTdAnimNodeLedgeWalk::TickAnim')
+hang('grab_transfer', 0x1211B60, 0x1211BDD, 'TdAnimNodeGrabTransfer', 'TdMove_GrabTransfer', 31, [F('move.TransferHint', 'y', 0, 3)], 3, 0x120E750, 'UTdAnimNodeGrabTransfer::TickAnim')
+hang('swing', 0x1213950, 0x1213A43, 'TdAnimNodeSwing', 'TdMove_Swing', 60, [F('move.SwingAngle', 'f', -2, 2)], 3, 0x120E8D0, 'UTdAnimNodeSwing::TickAnim')
+SIDES = [x for k in ('MoveNormal', 'MoveLedgeNormal') for x in [F(f'pawn.{k}+{4 * n}', 'f', -1, 1, far=False) for n in range(3)]]
+
+
+def unit(v, r):
+    for k in ('MoveNormal', 'MoveLedgeNormal'):
+        way = [r.gauss(0, 1), r.gauss(0, 1), 0. if k == 'MoveNormal' else r.gauss(0, 1)]
+        size = sum(x * x for x in way) ** .5
+        v.update({f'pawn.{k}+{4 * n}': bits(x / size) for n, x in enumerate(way)})
+
+
+def asin(m, this, args):
+    import math
+    x = m.x87(0)
+    return math.asin(x) if abs(x) <= 1 else math.nan
+
+
+hang('grab_slope', 0x1213EA0, 0x1213ECA, 'TdAnimNodeGrabSlope', None, 0, SIDES, 3, None, 'UTdAnimNodeGrabSlope::TickAnim with UpdateWeights', code=[(0x1213ED0, 0x1214085)],
+     stubs={0x13118EA: Stub('asin', 0, asin, '1')}, extra=unit)
+hang('grabbing', 0x12118A0, 0x1211B44, 'TdAnimNodeGrabbing', 'TdMove_Grab', 3,
+     [F('pawn.Controller', 'r:pc'), F('pc.Rotation+4', 'i', -40000, 40000, **TURN), F('pawn.Rotation+4', 'i', -40000, 40000, **TURN), F('pawn.RemoteViewYaw', 'i', -40000, 40000, **TURN),
+      F('pawn.CurrentGrabTurnType', 'y', 0, 4), F('move.GrabType', 'y', 0, 2), F('move.PreviousGrabType', 'y', 0, 2), F('move.bSlopedLedge', 'b'), F('move.StartTurningAngle', 'f', 0, 16384, far=False)],
+     6, 0x1206A90, 'UTdAnimNodeGrabbing::TickAnim', code=[(0x11F2E90, 0x11F2EA9)], objects={'pc': 'TdPlayerController'},
+     more_outputs=[('self.CurrentDeltaYaw', 'i')] + [(f'self.BlendWeight[{n}]', 'f') for n in range(2)])
+
+
+def activated(v, r):
+    """Its Activate gives any weights to reach."""
+    if real(v['self.BlendTimeToGo']) > 0:
+        for n in range(3):
+            v[f'self.TargetWeight[{n}]'] = bits(r.random())
+
+
+hang('custom_blend', 0x1214090, 0x12140F4, 'TdAnimNodeCustomBlend', None, 0, [F('self.Duration', 'f', 0, .3), F('self.BlendOutTime', 'f', 0, .5)], 3, None, 'UTdAnimNodeCustomBlend::TickAnim',
+     extra=activated, more_outputs=[('self.Duration', 'f')])
+case('slot_blend_out', 0x120DEB0, 0x120DEC1, 'src/core/me_parkour.cpp:set_slot_blend_out_time', {'self': 'TdAnimNodeSlot'}, [F('seconds', 'f', 0, 2)], [('self.PendingBlendOutTime', 'f')],
+     args=['seconds'], host='native:SetBlendOutTime', title='UTdAnimNodeSlot::SetBlendOutTime')
+CASES += [c for c in anim.CASES if c.name in ('ledge_walk', 'grab_transfer', 'swing', 'grab_slope', 'grabbing', 'custom_blend')]
