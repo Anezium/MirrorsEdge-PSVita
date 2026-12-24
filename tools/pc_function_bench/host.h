@@ -25,6 +25,7 @@ struct Bench {
 private:
     std::map<std::string, uint32_t> loose_;
 };
+extern Bench* current;
 // Called once for a case, gives the function to call for each row.
 using Maker = std::function<std::function<void()>(Bench&)>;
 struct Register { Register(const char* name, Maker make); };

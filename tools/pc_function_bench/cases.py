@@ -523,3 +523,43 @@ case('proximity_shots', 0x1232FE0, 0x12331FA, 'src/core/me_ai.cpp:442',
      shape=past_him, refs={'bot.Player': 'player', 'bot.myEnemy': 'player', 'bot.AIManager': 'manager', 'self.WorldInfo': 'info'}, globals={0x1FFBCA4: 0},
      stubs={0xB83190: Stub('time', 0, zero, 'f'), 0x421670: Stub('random', 0, lambda m, this, args: .5, 'f'), 0xEF81A0: Stub('play', 7, flyby)},
      note='the random draw is one half on both sides; the sound itself is not compared')
+
+
+# The nodes under a guard.
+case('update_anchor', 0x11E7EC0, 0x11E7EFD, 'src/core/me_sp01.cpp:328', {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'node': 'NavigationPoint'},
+     [F('self.scriptingActivated', 'b', choices=[0, 0, 0, 1]), F('pawn.Anchor', 'r:node', choices=[0, 0, 1]), F('pawn.MovementState', 'y', 0, 90, choices=[1, 1, 0, 2, 20])],
+     [('event.SetBestAnchor', 'i'), ('event.NoReachableAnchor', 'i')], title='ATdAIController::UpdateAnchor', host='native:UpdateAnchor',
+     refs={'self.Pawn': 'pawn', 'self.myPawn': 'pawn'}, stubs={0x11E7F00: logged('SetBestAnchor'), 0x11E7890: logged('NoReachableAnchor')})
+
+
+def wide_search(m, this, args):
+    m.log['event.search'] = m.log.get('event.search', 0) + 1
+    m.log['width'], = struct.unpack('<I', m.uc.mem_read(m.objects['cylinder'] + 0x1C0, 4))
+
+
+def resize(m, this, args):
+    m.uc.mem_write(m.objects['cylinder'] + 0x1BC, struct.pack('<2I', args[1], args[0]))
+    return 0
+
+
+case('riot_anchor', 0x11E8040, 0x11E80C6, 'src/core/me_sp01.cpp:334', {'self': 'TdAI_Riot', 'pawn': 'TdBotPawn', 'cylinder': 'CylinderComponent', 'client': 'TdAI_Riot'},
+     [F('self.IAmShieldMaster', 'b', choices=[1, 1, 1, 0]), F('self.FormationCollisionRadius', 'f', 30, 300), F('cylinder.CollisionRadius', 'f', 10, 60), F('cylinder.CollisionHeight', 'f', 40, 100),
+      *[F(f'self.Clients[{n}]', 'r:client') for n in range(5)]], [('event.search', 'i'), ('width', 'f'), ('cylinder.CollisionRadius', 'f')], title='ATdAI_Riot::SetBestAnchor',
+     host='native:SetBestAnchor', arrays={'self.Clients': 5}, refs={'self.Pawn': 'pawn', 'self.myPawn': 'pawn', 'pawn.CollisionComponent': 'cylinder', 'pawn.CylinderComponent': 'cylinder'}, code=[(0x11EAF30, 0x11EAF4B)],
+     stubs={0x11E7F00: Stub('search', 0, wide_search), 0xB9ADA0: Stub('set the size', 2, resize)}, note='the search of the node itself is not compared')
+NODES = {'near': 'PathNode', 'far': 'NavigationPoint', 'jump': 'TdMoveNode', 'start': 'TdPlaceableCheckpoint'}
+IN_ROW = [*NODES, None]
+
+
+def scattered(v, r):
+    for name in ('pawn', *NODES):
+        if r.random() < .3: v[f'{name}.Location+8'] = bits(0.)
+
+
+case('nearest_anchor', 0x11EAC10, 0x11EACFF, 'src/core/me_navigation.cpp:581', {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'level': 'WorldInfo', **NODES},
+     [*[x for n in ('pawn', *NODES) for x in axes(f'{n}.Location', -5000, 5000)], F('pawn.LastAnchorNetworkId', 'i', 0, 7, choices=[0, 0, 1, 2, 5]), F('self.PathNetworkMask', 'i', choices=[0xFFFFFFFF, 0xFFFFFFFF, 0, 1, 3]),
+      F('pawn.bCanFly', 'b'), F('jump.bIsSkippable', 'b'), *[F(f'{n}.{f}', x) for n in NODES for f, x in (('bBlocked', 'b'), ('bFlyingPreferred', 'b'))],
+      *[F(f'{n}.NetworkID', 'i', 0, 7) for n in NODES], F('start.nextNavigationPoint', 'r:near', choices=[0])],
+     [(f'ret=' + n, 'b') for n in NODES], title='ATdAIController::GetNearestAnchor', ret='i', host='native:GetNearestAnchor', code=[(0xEAEC30, 0xEAEC99), (0x1239F60, 0x1239F6F), (0x11BDB30, 0x11BDB40)], shape=scattered,
+     refs={'self.Pawn': 'pawn', 'self.myPawn': 'pawn', 'level.NavigationPointList': 'near', **{f'{a}.nextNavigationPoint': b for a, b in zip(IN_ROW, IN_ROW[1:]) if b}},
+     globals={0x1FFBE5C: 1, 0x1FFBCA4: 0}, stubs={0xB822C0: Stub('the level', 0, lambda m, this, args: m.objects['level']), 0x408930: Stub('is a vehicle', 1, zero)})

@@ -32,9 +32,18 @@
 
 using namespace amr;
 
+// The object labelled "level" of a case is the WorldInfo our code finds: its clock, its list of nodes.
+template<auto Member> struct OpenWorld {
+    friend amr::Object*& level_of(amr::World& w) { return w.*Member; }
+};
+amr::Object*& level_of(amr::World& w);
+template struct OpenWorld<&amr::World::world_info_>;
+
 namespace pcbench {
 namespace {
+}  // namespace
 Bench* current = nullptr;
+namespace {
 std::set<std::string> fired;  // events that the case does not name
 }
 
@@ -284,6 +293,7 @@ int main() try {
             if (!cls) cls = world.linker().find_class("Engine." + c);
             if (!cls) throw std::runtime_error("no class " + c);
             b.objects[a] = world.new_subobject(cls, nullptr);
+            if (a == "level") level_of(world) = b.objects[a];
         } else if (word == "arr") {
             const auto dot = a.find('.');
             auto* object = b.object(a.substr(0, dot));
