@@ -68,6 +68,12 @@ gives the speed and the step up. The separate path of the roll (`apply_skill_rol
   shot) and green with it.
 - Of e4dd7550 alone: the 377 cases gave the same results as before, five prologue tapes and the Flight route with
   deaths, three seeds each, are the same tick by tick. None of these six routes shows the change; only "Cops" does.
+- With the round of the scheduler, the states and the clock (me/gameplay-1), against the release before it: the whole
+  Flight and the route with deaths pass on three seeds each. Mean cost of a tick 1.96 to 1.99 million instructions, the
+  highest tick the same.
+- Same round, the Office with the stick of the PC, 17 seeds: 13.2 % of 1,019 rounds hit (PC 13.8 % of 384), first hit
+  432 ticks after the first round (PC 441), death after 532 (PC 508, 7 plays: p 0.03). She stays
+  within 54 units of the line of the PC up to the first hit, 1,031 before; at the lift 97, before 268. Lift: 39.1 % of 184 rounds (PC 29.9 % of 127, p 0.12).
 
 ## Limits and reuse
 
