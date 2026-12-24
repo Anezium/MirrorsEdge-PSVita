@@ -6,6 +6,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "core/kismet.h"
 #include "core/me_sp01.h"
 #include "core/me_title.h"
 #include "core/player.h"
@@ -106,7 +107,8 @@ void picture(MeMenus& menus, const std::string& file) {
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
-                     "       me_menus_play story <data> <save> <stage> <folder:folder...> <options> [step...]\n";
+                     "       me_menus_play story <data> <save> <stage> <folder:folder...> <options> [step...]\n"
+                     "       me_menus_play training <data> <save> <collision> <folder:folder...> <options> [step...]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -141,6 +143,15 @@ int main(int argc, char** argv) try {
                 say(menus, w, step);
                 continue;
             }
+            if (step.rfind("op:", 0) == 0) {  // op:SeqAct_TdTutorialCompleted: the first operation of this class gets its impulse
+                for (auto* op : w.linker().objects())
+                    if (op && op->cls && names().str(op->cls->name) == step.substr(3) && op->path().find("Default__") == std::string::npos) {
+                        std::cout << "op\t" << op->path() << '\n';
+                        w.kismet()->activate_input(op, 0);
+                        break;
+                    }
+                continue;
+            }
             int frames = std::atoi(step.c_str());
             MeMenuOrder order;
             for (const auto& button : kButtons)
@@ -173,6 +184,27 @@ int main(int argc, char** argv) try {
         return problems(title.runtime(), title.world()) ? 1 : 0;
     }
     if (argc < 7) throw std::runtime_error("story: too few words");
+    if (mode == "training") {  // <stage> holds the collision of the seven levels
+        me_real_menus = true;
+        me_menu_folders = cut(argv[5]);
+        MeRuntime rt;
+        if (!rt.boot(data, "FRA", [](const std::string& line) { std::cerr << line << '\n'; }, MeRuntime::Use::PrepareWorld)) return 1;
+        MeWorld session(rt);
+        if (!session.prepare(argv[4], error)) throw std::runtime_error(error);
+        session.enable_menus(&profile, save, argv[6]);
+        const auto game = session.start();
+        if (!game.error.empty()) throw std::runtime_error(game.error);
+        play(*session.menus(), session.world, 7, [&] {
+            auto& menus = *session.menus();
+            menus.keys(pad);
+            PadSample sample;
+            sample.dt = pad.dt;
+            if (!menus.paused()) session.tick_pad(sample);
+            menus.step(pad.dt);
+            return menus.take_order();
+        });
+        return problems(rt, session.world) ? 1 : 0;
+    }
     const std::string stage = argv[4];
     me_real_menus = !std::getenv("ME_NO_MENUS");  // the same level without them, to compare
     const auto levels = sp01::read_levels(stage + "/zone0.levels");
