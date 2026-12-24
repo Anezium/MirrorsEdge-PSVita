@@ -2611,21 +2611,23 @@ Vec3 me_check_ledge(World& w, Object* pawn, Vec3 delta, uint64_t* batch) {
     auto square_xy = [](Vec3 v) { return v.x*v.x+v.y*v.y; };
     Vec3 actual{}, adjusted = delta;
     if (positive && negative) {
-        bool blocked = false;
-        for (bool second : {false,true}) {
-            const auto h = diameter(second ? plus_side : minus_side);
-            if (!valid(h)) continue;
+        // An edge that no ray finds counts as near. One edge near and the other far: along the near one. Both near: she stops.
+        Vec3 along[2]{};
+        bool found[2]{}, near[2]{true,true};
+        for (int i : {0,1}) {
+            const auto h = diameter(i ? plus_side : minus_side);
+            if (!(found[i] = valid(h))) continue;
             actual = plus(h.location,{0,0,8});
             const auto n = pc_flat_normal(h.normal);
-            const auto projected = minus(delta,times(h.normal,dot3(delta,second ? h.normal : n)));
+            along[i] = minus(delta,times(h.normal,dot3(delta,h.normal)));
             const auto offset = times(n,dot3(minus(h.location,center),n)/dot3(n,n));
-            if (square_xy(minus(offset,projected))<=probe*probe) {
-                adjusted = blocked ? Vec3{} : projected;
-                blocked = true;
-            }
+            near[i] = square_xy(minus(offset,along[i]))<=probe*probe;
         }
+        for (int i : {1,0})
+            if (found[i] && near[i]) adjusted = near[1-i] ? Vec3{} : along[i];
     } else {
-        const auto h = diameter(pc_flat_normal(middle ? dir : negative ? minus_side : plus_side));
+        // The direction of a shoulder is not made unit: that ray is 1.41 times longer.
+        const auto h = diameter(middle ? dir : negative ? minus_side : plus_side);
         if (valid(h)) {
             actual = plus(h.location,{0,0,8});
             const auto n = pc_flat_normal(h.normal);
