@@ -138,16 +138,17 @@ AIM = [F('bot.Enemy', 'r:enemy'), F('bot.EnemyVisible', 'b'), F('bot.Suppression
     [F(f'self.ImprovementRate_{k}', 'f', 0, 500) for k in ('Far', 'Medium', 'Near')] + \
     [F(f'self.Move{k}Multiplier', 'f', 0, 2) for k in ('Sideways', 'Away', 'Toward')] + \
     [F('self.ImprovementRate', 'f', 0, 500), F('self.OverriddenImprovementRate', 'f', choices=[0, bits(-1.), bits(50.), bits(.5)])]
-case('update_dispersion', 0x12537F0, 0x1253992, 'src/core/me_ai.cpp:396',
-     {'self': 'TdAimBot', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'enemy': 'TdPlayerPawn', 'template': 'AITemplate', **MOVES},
-     [F('dt', 'f', .001, .1)] + AIM + [F(f'self.{k}', 'f', a, b) for k, a, b in (
-         ('BaseDispersion', 0, 500), ('MinDispersion', 0, 50), ('MaxDispersion', 50, 500), ('BaseOffset', 0, 500), ('MinOffset', 0, 50),
-         ('BaseYOffset', 0, 500), ('MinYOffset', 0, 50), ('MaxYOffset', 50, 500))] + axes('template.HorizontalOffset_Max', 50, 500),
-     [(f'self.{k}', 'f') for k in ('BaseDispersion', 'BaseOffset', 'BaseYOffset')],
-     ignored={'self.ImprovementRate': 'compared in improvement_rate; with a rate of Kismet the PC keeps a product there that nothing reads'}, title='UTdAimBot::UpdateDispersion', args=['dt'], host='native:UpdateDispersion', outer={'self': 'bot'},
-     refs={'bot.myPawn': 'pawn', 'bot.Pawn': 'pawn', 'bot.myEnemy': 'enemy', 'bot.myTemplate': 'template',
-           **{f'enemy.Moves[{n}]': f'move{n}' for n in range(3)}}, arrays={'enemy.Moves': 3},
-     code=[(0x1252610, 0x1252977), (0x12BA8B0, 0x12BA8C4), (0x12BA8D0, 0x12BA8F1), (0x1233480, 0x1233487), (0x11E7F90, 0x11E7FA5)])
+for name, pc, end, title, more in (('update_dispersion', 0x12537F0, 0x1253992, 'UTdAimBot::UpdateDispersion', []), ('aim_tick', 0x1252040, 0x1252055, 'UTdAimBot::vf_118, the tick of his aim', [(0x12537F0, 0x1253992)])):
+    case(name, pc, end, 'src/core/me_ai.cpp:396',
+         {'self': 'TdAimBot', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'enemy': 'TdPlayerPawn', 'template': 'AITemplate', **MOVES},
+         [F('dt', 'f', .001, .1)] + AIM + [F(f'self.{k}', 'f', a, b) for k, a, b in (
+             ('BaseDispersion', 0, 500), ('MinDispersion', 0, 50), ('MaxDispersion', 50, 500), ('BaseOffset', 0, 500), ('MinOffset', 0, 50),
+             ('BaseYOffset', 0, 500), ('MinYOffset', 0, 50), ('MaxYOffset', 50, 500))] + axes('template.HorizontalOffset_Max', 50, 500),
+         [(f'self.{k}', 'f') for k in ('BaseDispersion', 'BaseOffset', 'BaseYOffset')],
+         ignored={'self.ImprovementRate': 'compared in improvement_rate; with a rate of Kismet the PC keeps a product there that nothing reads'}, title=title, args=['dt'], host='native:UpdateDispersion', outer={'self': 'bot'},
+         refs={'bot.myPawn': 'pawn', 'bot.Pawn': 'pawn', 'bot.myEnemy': 'enemy', 'bot.myTemplate': 'template',
+               **{f'enemy.Moves[{n}]': f'move{n}' for n in range(3)}}, arrays={'enemy.Moves': 3},
+         code=more + [(0x1252610, 0x1252977), (0x12BA8B0, 0x12BA8C4), (0x12BA8D0, 0x12BA8F1), (0x1233480, 0x1233487), (0x11E7F90, 0x11E7FA5)])
 case('improvement_rate', 0x1252610, 0x1252977, 'src/core/me_ai.cpp:371',
      {'self': 'TdAimBot', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'enemy': 'TdPlayerPawn', **MOVES}, [F('bot.Enemy', 'r:enemy', choices=[1])] + AIM[1:],
      [('ret', 'f'), ('self.ImprovementRate', 'f')], title='UTdAimBot::GetImprovementRate', ret='f', host='native:GetImprovementRate', outer={'self': 'bot'},
@@ -465,6 +466,37 @@ for name, me, other in (('blocking_pawn', 'TdAIController', 'TdAIController'), (
                'pawn.Weapon': 'weapon', 'bot0.myPawn': 'pawn0', 'bot1.myPawn': 'pawn1'},
          code=[(0x409400, 0x409426)], stubs={0x1117920: Stub('a name', 3, zero), 0x119D1B0: Stub('the class', 0, zero), 0x119D360: Stub('the class', 0, zero),
                                               0x408930: Stub('is a riot policeman', 1, lambda m, this, args, riot=(me, other): int(m.objects['self'] == this and 'Riot' in riot[0] or m.objects['bot0'] == this and 'Riot' in riot[1]))})
+
+def two_cylinders(m, this, args):
+    """The box of the two cylinders of a body, of which one may not collide; around the origin, as ours counts it."""
+    v = m.log['values']
+    on = [c for c in ('cylinder', 'outer') if v[f'{c}.CollideActors']]
+    ends = [[f32(real(v[f'{c}.Translation+{4 * k}']) + side * real(v[f'{c}.' + ('CollisionHeight' if k == 2 else 'CollisionRadius')])) for c in on] for side in (-1, 1) for k in range(3)]
+    m.uc.mem_write(args[0], struct.pack('<6f', *map(min, ends[:3]), *map(max, ends[3:])))
+    return args[0]
+
+
+def looked_at(v, r):
+    d = r.choice((30, 60, 300, 1500, 3000, 6000, 9000))
+    for k in range(3):
+        at = real(v[f'player.Location+{4 * k}']) + r.uniform(-d, d) / 1.6
+        v[f'from+{4 * k}'] = bits(at)
+        v[f'pawn.Location+{4 * k}'] = bits(at)
+
+
+for name, place in (('pilot_sight', 0), ('sight_from_a_place', '&from')):
+    case(name, 0xFA8A90, 0xFA9199, 'src/core/me_ai.cpp:me_line_of_sight',
+         {'self': 'TdAI_HeliController', 'pawn': 'TdVehicle_Helicopter', 'player': 'TdPlayerPawn', 'cylinder': 'CylinderComponent', 'outer': 'CylinderComponent', 'wall': 'Actor'},
+         [*axes('from', -5000, 5000, far=False), *axes('player.Location', -5000, 5000, far=False), *axes('pawn.Location', -5000, 5000, far=False), F('self.Enemy', 'r:player'), F('self.bIsPlayer', 'b'),
+          F('pawn.BaseEyeHeight', 'f', -100, 100, far=False), F('player.BaseEyeHeight', 'f', -100, 100, far=False), F('outer.CollideActors', 'b'), F('cylinder.CollideActors', 'b', choices=[1]), *[F(f'{c}.Translation+{4 * k}', 'f', choices=xs) for c, xs in (('cylinder', [0]), ('outer', [0, 0, bits(-7.25)])) for k in range(3)],
+          *[F(f'{c}.{f}', 'f', choices=[bits(x) for x in xs]) for c, f, xs in (('cylinder', 'CollisionRadius', (30., 28.7)), ('cylinder', 'CollisionHeight', (90., 48.3)), ('outer', 'CollisionRadius', (45.,)), ('outer', 'CollisionHeight', (90., 48.3)))],
+          *[F(f'wall{n}', 'i', choices=[0, 1, 1, 1]) for n in range(4)]],
+         [('ret', 'b'), ('rays', 'i'), ('flags', 'i')] + [(f'ray{n}+{4 * k}', 'f') for n in range(4) for k in range(6)], title='AController::LineOfSightTo, ' + ('from a given place' if place else 'the look of the pilot of the helicopter'),
+         args=['&player', 0, place, 0], ret='b', host_args=[], blocks={'from': 12}, readable=['from'], shape=looked_at, arrays={'player.Components': 2},
+         code=[(0xB8EC40, 0xB8EC61), (0xB99640, 0xB99643), (0xFA3C20, 0xFA3C2D), (0xF36D80, 0xF36DD7), (0xB965E0, 0xB96655)],
+         refs={'self.Pawn': 'pawn', 'player.CollisionComponent': 'cylinder', 'player.CylinderComponent': 'cylinder', 'player.Components[0]': 'cylinder', 'player.Components[1]': 'outer'}, globals={0x1FFBCA4: 0},
+         stubs={0xC14910: Stub('ray', 7, sight_ray), 0xB938B0: Stub('box', 2, two_cylinders), 0xB976C0: Stub('nothing', 1, zero), 0xB92990: Stub('a collision component', 0, path_cast('', 'cylinder').answer)},
+         note='the walls are inputs: which one a ray hits is not compared; the box of the body is that of its cylinders, without its mesh')
 
 case('sight', 0x11EBAA0, 0x11EC190, 'src/core/me_ai.cpp:201',
      {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'player': 'TdPlayerPawn', 'manager': 'TdAIManager', 'cylinder': 'CylinderComponent', 'wall': 'Actor'},
@@ -1080,9 +1112,17 @@ def on_the_map(v, r):
             v[f'self.Location+{4 * k}'] = v[f'at+{4 * k}']
 
 
+MAPS = {}
+
+
+def on_a_map(*a, **k):
+    MAPS[a[0]] = a, k
+    case(*a, **k)
+
+
 for name, goal, sense in (('start_node', None, 1), ('goal_node_pawn', 'TdPlayerPawn', 0), ('goal_node_place', None, 0)):
     who = dict(WALKER, **{'goal': 'TdPlayerPawn', 'player': 'TdPlayerController', 'level': 'WorldInfo', 'air': 'PhysicsVolume'}, **{n: 'PathNode' for n in NODES}, **{'c' + n: 'CylinderComponent' for n in NODES}, **{s: 'ReachSpec' for s in LINKS})
-    case(name, 0xFB2340, 0xFB37C8, 'src/core/me_navigation.cpp:me_nearby_node', who,
+    on_a_map(name, 0xFB2340, 0xFB37C8, 'src/core/me_navigation.cpp:me_nearby_node', who,
          [F('start', 'b', choices=[sense]), F('aimed', 'b', choices=[int(bool(goal))]), F('look', 'b', choices=[0]), *axes('at', -800, 800, far=False), *axes('point', -800, 800, far=False), *axes('goal.Location', -800, 800, far=False), *axes('self.Location', -800, 800, far=False),
           *[f for f in WALKER_SIZE if not f.key.startswith('goal.')], *GROUND, *[f for a in (0, 4) for f in [F(f'self.Velocity+{a}', 'f', choices=[bits(0.), bits(0.), bits(300.)])]], F('goal.Physics', 'y', choices=[1, 1, 4]), F('goal.PhysicsVolume', 'r:n0', choices=[0]), F('goal.bDeleteMe', 'b', choices=[0]), F('air.bWaterVolume', 'b', choices=[0]),
           F('self.CMaxPathDistSq', 'f', choices=[bits(1440000.)]), F('self.BaseEyeHeight', 'f', choices=[bits(60.)]), F('self.MeleeRange', 'f', choices=[0, bits(40.)]), F('self.MaxJumpHeight', 'f', choices=[bits(60.)]), F('self.MaxFallSpeed', 'f', choices=[bits(1200.)]), F('self.AIMaxFallSpeedFactor', 'f', choices=[bits(1.)]),
@@ -1104,6 +1144,41 @@ for name, goal, sense in (('start_node', None, 1), ('goal_node_pawn', 'TdPlayerP
          stubs={**WALK_STUBS, 0xF9FAF0: Stub('cost of a link', 1, cost_of_link), **OCTREE_STUBS, 0xC15290: Stub('move him', 5, stand_there), 0x408930: Stub('is a', 1, zero), 0xAE3F60: Stub('a class', 0, zero),
                 0x1112BB0: Stub('a class', 0, zero), 0xC156A0: Stub('make an anchor', 11, spawned), 0xFB1EA0: Stub('join the anchor', 4, zero), 0xEB00E0: cast_of(), 0x5960A0: cast_of(*NODES), 0xEB0320: cast_of(), 0xB938B0: Stub('his box', 2, corner_box), 0xF36D80: Stub('his size', 2, size_of_goal),
                 0x1232810: Stub('take the anchor', 1, zero), 0xB83190: Stub('time', 0, zero, 'f')}, note='four nodes and three links on a ground of eight strips. Where the PC makes an anchor on a link, the nearer end is compared')
+
+
+# Can he walk to an actor: his own question, with the anchor, the ray of his eyes and what falls.
+def toward_goal(v, r):
+    on_the_map(v, r)
+    there = [real(v[f'n0.Location+{4 * k}']) + (r.uniform(-20, 20) if k < 2 else 40.) for k in range(3)] if r.random() < .5 else [real(v[f'point+{4 * k}']) for k in range(3)]
+    for k in range(3):
+        v[f'self.Location+{4 * k}'] = v[f'at+{4 * k}'] = bits(there[k])
+    if r.random() < .15:
+        for k in range(2):
+            v[f'n1.Location+{4 * k}'] = bits(there[k] + r.uniform(-60, 60))
+    if v['goal.Physics'] == 2:
+        v['goal.Location+8'] = bits(real(v['goal.Location+8']) + r.uniform(0, 450))
+
+
+def on_the_ground_or_under(m, this, args):
+    a, b = (list(vector(m, at)) for at in (args[3], args[2]))
+    if args[4] != 0x2086 or a[:2] != b[:2] or any(vector(m, args[5])):
+        return on_the_ground(m, this, args)
+    a, b = [real(x) for x in a], [real(x) for x in b]  # what is under a goal that falls: the exact height
+    hit = Ground(m.log['values']).sweep(a, b, 0.)
+    t, at, slope = hit or (1., b, 0.)
+    m.uc.mem_write(args[0] + 4, struct.pack('<I7f', m.objects['wall'] if hit else 0, *at, 0., 0., slope, t))
+    return int(not hit)
+
+
+_a, _k = MAPS['goal_node_pawn']
+for name, who in (('reach_pawn', 'goal'), ('reach_node', 'n1')):
+    case(name, 0x1237D70, 0x12385B8, 'src/core/me_navigation.cpp:me_bot_actor_reachable', _a[4],
+         [f for f in _a[5] if f.key not in ('goal.Physics', 'self.Anchor')] + [F('goal.Physics', 'y', choices=[1, 1, 2, 4]), F('self.Anchor', 'r:n0'), *[f for n in NODES for f in (F(f'{n}.NetworkID', 'i', -1, 9), F(n + '.AnchoredPawn', 'r:self'))]],
+         [('ret', 'b'), *[(f'self.{k}', 'r:n0') for k in ('Anchor', 'LastAnchor')], ('self.LastAnchorNetworkId', 'i'), ('self.LastValidAnchorTime', 'f'),
+          *[x for n in NODES for x in ((n + '.AnchoredPawn', 'r:self'), (n + '.LastAnchoredPawnTime', 'f'))]],
+         **{**_k, 'title': 'ATdBotPawn::actorReachable, can he walk to ' + ('the player' if who == 'goal' else 'a node'), 'args': ['&' + who, 0, 0], 'host': name, 'shape': toward_goal, 'near': {},
+            'code': _k['code'] + [(0x1232810, 0x123282D), (0xF2E0D0, 0xF2E159), (0xB5F780, 0xB5F783)], 'stubs': {**{a: s for a, s in _k['stubs'].items() if a != 0x1232810}, 0xC14910: Stub('the ground', 7, on_the_ground_or_under)},
+            'note': 'four nodes and three links on a ground of eight strips; water, ladders and flight are left out, the cost of a link says only if its end is blocked'})
 
 
 # The orders at the start of the walk of a guard: he stands up, he has landed, he lets nodes go.
@@ -1198,12 +1273,220 @@ case('move_orders', 0x1238760, 0x1238DD5, 'src/core/me_path.cpp:walk_toward', GU
      title='ATdBotPawn::moveToward, the orders before the walk', args=['&point', '&node0'], ret='b', blocks={'point': 12}, readable=['point'], host_args=[], shape=along_route,
      globals={0x20558B4: 0x1002, 0x20558B8: 0}, classes={'self': 0}, note='he does not walk yet (Physics 0 or 2): each step of the walk has its own case. He is never on his way down or up',
      **{**ON_ROUTE, 'refs': {**ON_ROUTE['refs'], 'self.myAnimationController': 'animation', 'animation.AiPawn': 'self'}})
+SHE_LOOKS = 0x1003  # the names of three script functions, as the case gives them
+
+
+def script_call(m, this, args):
+    what, flag = args[0], m.uc.mem_read(args[1], 1)[0]
+    if this != m.objects['self'] or (what, flag) not in ((SHE_LOOKS + 1, 1), (SHE_LOOKS + 2, 0)):
+        raise BenchFailure(f'event {what:x} with {flag}')
+    name = 'event.' + ('SetMove', 'SetWalking')[what - SHE_LOOKS - 1]
+    m.log[name] = m.log.get(name, 0) + 1
+
+
+def her_view(m, this, args):
+    v = m.log['values']
+    if this != m.objects['she']:
+        raise BenchFailure('the view of another player')
+    for at, k in zip(args, ('eye', 'look')):
+        m.uc.mem_write(at, struct.pack('<3I', *[v[f'{k}+{4 * n}'] for n in range(3)]))
+
+
+def test_place(m, this, args):
+    """FarMoveActor as a test: finds a place near the wanted one, and does move him there."""
+    actor, to, test, unchecked, attached = args
+    v = m.log['values']
+    if (actor, test, unchecked, attached) != (m.objects['self'], 1, 0, 0):
+        raise BenchFailure('another kind of move')
+    if v['fits']:
+        x, y, z = struct.unpack('<3f', m.uc.mem_read(to, 12))
+        m.uc.mem_write(actor + 0xE8, struct.pack('<3f', x, y, f32(z + real(v['lift']))))
+    return v['fits']
+
+
+def behind_her(v, r):
+    along_route(v, r)
+    a = r.uniform(-math.pi, math.pi)
+    d = r.choice((0., r.uniform(0, 300), r.uniform(300, 3000)))
+    for k, x in enumerate((d * math.cos(a), d * math.sin(a), r.uniform(-200, 200))):
+        v[f'eye+{4 * k}'] = bits(real(v[f'node0.Location+{4 * k}']) + x)
+    if r.random() < .8:
+        v['look+4'] = int((a + r.uniform(-1.5, 1.5)) * 32768 / math.pi) & 0xFFFFFFFF
+    if r.random() < .5:
+        d = r.uniform(50, 700)
+        for n, m in (('node1', 'node0'), ('node2', 'node1')):
+            b = r.uniform(-.8, .8)
+            for k, x in enumerate((d * math.cos(b), d * math.sin(b), r.uniform(-60, 60))):
+                v[f'{n}.Location+{4 * k}'] = bits(real(v[f'{m}.Location+{4 * k}']) + x)
+
+
+case('runs_unseen', 0x1237090, 0x12375FB, 'src/core/me_path.cpp:runs_unseen', {**GUARD, 'she': 'TdPlayerController'},
+     [F('count', 'i', choices=[3, 3, 3, 3, 3, 2, 1, 0]), *[f for f in ROUTE_IN if f.key not in ('count', 'self.MovementState')], *[f for f in DROP_IN if f.key != 'node1.bIsSpecialMove' and 'UsageCount' not in f.key], *[f for f in LAND_IN if 'clear' not in f.key],
+      F('bot.TimeSincePlayerLookedAtMe', 'f', choices=[bits(x) for x in (1.01, 1.5, 4., 30., 9., 1., .4)]), few('node1.bIsSpecialMove', 1, 1, 1, 1, 0), few('old.bIsSpecialMove', 0, 0, 0, 0, 0, 1), F('self.Anchor', 'r:old', choices=[1, 1, 1, 1, 1, 0]),
+      *[F(f'{n}.UsageCount', 'i', choices=[1] * 9 + [0, 2]) for n in STEPS], *axes('eye', -3000, 3000, far=False), F('look+0', 'i', choices=[0, 3000, 0xFFFFEC78, 60000]), F('look+4', 'i', -70000, 70000), F('look+8', 'i', choices=[0]),
+      F('fits', 'i', choices=[1, 1, 1, 1, 1, 1, 0]), F('lift', 'f', choices=[0, 0, bits(12.5)]), few('node2.bNeedsVelocityToTrigger', 1, 1, 0), few('node2.bForceWalkToStartNode', 0, 0, 1), F('self.CurrentWalkingState', 'y', choices=[0, 2, 4]),
+      F('self.AnimationRunSpeed', 'f', choices=[bits(511.3), bits(600.)]), F('self.AnimationWalkSpeed', 'f', choices=[bits(97.2), bits(170.)]), *axes('self.Acceleration', -2048, 2048, far=False), *axes('self.Velocity', -600, 600, far=False),
+      few('bot.bIsWalkingToNode'), few('bot.bWaitForRotation'), few('bot.bMoveJustFinished', 0, 1), F('self.CurrentRotationSpeed', 'i', -20000, 20000), *axes('self.DirectionOfMovement', -1, 1, far=False)],
+     [('ret', 'b'), ('event.SetMove', 'i'), ('event.SetWalking', 'i'), *DROP_OUT, *[(f'self.{k}+{4 * n}', 'f') for k in ('Location', 'Acceleration', 'Velocity', 'DirectionOfMovement') for n in range(3)], *[(f'self.Rotation+{4 * n}', 'i') for n in range(3)],
+      ('self.CurrentRotationSpeed', 'i'), *[('bot.' + k, 'b') for k in ('bIsWalkingToNode', 'bWaitForRotation', 'bMoveJustFinished')]],
+     title='ATdBotPawn (our name: RunsUnseen), a runner whom she does not see stands at his next node at once', ret='b', host_args=[], shape=behind_her, blocks={'eye': 12, 'look': 12},
+     globals={0x1FFBCA4: 0, 0x20555D0: SHE_LOOKS + 1, 0x20555D4: 0, 0x1FF9250: SHE_LOOKS + 2, 0x1FF9254: 0},
+     note='which of the two speeds he gets is asked of the PC function 0x011ed320, for the second node; no node of the case is a grab and heave',
+     **{**ON_ROUTE, 'refs': {**ON_ROUTE['refs'], 'bot.PlayerController': 'she'},
+        'code': ON_ROUTE['code'] + [(0xEAA4A0, 0xEAA4A7), (0x116E670, 0x116E6CE), (0x1232EE0, 0x1232F3F), (0x11ED320, 0x11ED909), (0x11E7C00, 0x11E7C9B), (0x11E7E40, 0x11E7E55), (0x11EE270, 0x11EE3D3)],
+        'stubs': {**ON_ROUTE['stubs'], 0x5D94F0: Stub('where she looks from', 2, her_view), 0xC15290: Stub('a place for him', 5, test_place), 0x11EB960: Stub('is a grab and heave', 0, zero), 0xB8E5D0: Stub('run it', 3, script_call),
+                  0xEEF970: Stub('turn', 3, lambda m, this, args: m.uc.mem_write(this + 0xF4, struct.pack('<3I', *args)) or 1)}})
 case('under_the_place', 0x1234660, 0x12347B5, 'src/core/me_path.cpp:out_of_reach', {'self': 'TdBotPawn', 'bot': 'TdAIController', 'cylinder': 'CylinderComponent', 'goal': 'NavigationPoint'},
      [F('aimed', 'b'), *[F(f'delta+{k}', 'f', -60, 60, edges=[34]) for k in (0, 4)], F('delta+8', 'f', choices=[0]), *axes('point', -3000, 3000, far=False), F('cylinder.CollisionRadius', 'f', choices=[bits(34.), bits(20.)]),
       F('cylinder.CollisionHeight', 'f', choices=[bits(90.)]), F('self.MaxStepHeight', 'f', choices=[bits(35.)]), F('self.Physics', 'y', choices=[1])], [('ret', 'b')],
      title='ATdBotPawn (our name: UnderThePlace), can he get to the point on foot', args=['&point', ('aimed', 'goal'), '&delta'], ret='b', blocks={'point': 12, 'delta': 12}, readable=['point', 'delta'],
      host_args=[], refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'self.Controller': 'bot'},
      stubs={0xF2E5B0: Stub('the event MoveUnreachable, empty in the scripts', 4, zero)}, note='the way is flat, as moveToward gives it: the ray to a goal high above him is then never reached')
+
+# The helicopter.
+def number_on_top(m, below=0):
+    n = ((m.uc.reg_read(ux.UC_X86_REG_FPSW) >> 11) + below) & 7
+    mantissa, power = m.uc.reg_read(getattr(ux, f'UC_X86_REG_FP{n}'))
+    return math.ldexp(mantissa, (power & 0x7FFF) - 16383 - 63) * (-1 if power & 0x8000 else 1)
+
+
+def move_there(m, this, args):
+    m.uc.mem_write(this + 0xE8, struct.pack('<3I', *args))
+    return 1
+
+
+def turn_there(m, this, args):
+    m.uc.mem_write(this + 0xF4, struct.pack('<3I', *args))
+
+
+def flies(v, r):
+    near = r.choice((60, 300, 3000))
+    for k in range(3):
+        for key in ('WantedPosition', 'AimAtPoint'):
+            v[f'self.{key}+{4 * k}'] = bits(real(v[f'self.Location+{4 * k}']) + r.uniform(-near, near))
+
+
+HELI_MATH = dict(code=[(0x1172060, 0x1172130), (0x4A0D70, 0x4A0F10), (0x4250E0, 0x42516C), (0x116E670, 0x116E6CE), (0x1311630, 0x131164C)], tables={SINES: SINE_TABLE}, globals={0x2079ED4: 1})
+case('helicopter_flight', 0x1230990, 0x1231784, 'src/core/me_helicopter.cpp:MeHelicopterFlight', {'self': 'TdVehicle_Helicopter'},
+     [F('dt', 'f', .001, .05, far=False), *axes('self.Location', -9000, 9000, far=False), *axes('self.WantedPosition', -9000, 9000, far=False), *axes('self.AimAtPoint', -9000, 9000, far=False), *axes('self.Velocity', -1500, 1500, far=False),
+      *axes('self.Acceleration', -900, 900, far=False), F('self.bHovering', 'b'), F('self.MaxAcceleration', 'f', choices=[bits(1000.), bits(600.)]), F('self.Force', 'f', choices=[bits(500.), bits(1500.)]), F('self.MaxVelocity', 'f', choices=[bits(2000.), bits(800.)]),
+      F('self.AimWithThisSide', 'y', 0, 4), F('self.Rotation+0', 'i', choices=[0, 900, 0xFFFFF000]), F('self.Rotation+4', 'i', -70000, 70000), F('self.Rotation+8', 'i', choices=[0, 1500, 0xFFFFF900]),
+      *[F(f'self.RotationVelocity+{4 * k}', 'i', choices=[0, 0, 150, 4000, 0xFFFFF448, 0xFFFFFFFD]) for k in range(3)], F('self.HoveringNoiceDirection+0', 'i', 0, 65535), F('self.HoveringNoiceDirection+4', 'i', choices=[0]), F('self.HoveringNoiceDirection+8', 'i', 0, 65535)],
+     [(f'self.{k}+{4 * a}', t) for k, t in (('Location', 'f'), ('Velocity', 'f'), ('Acceleration', 'f'), ('Rotation', 'i'), ('RotationVelocity', 'i'), ('HoveringNoiceDirection', 'i')) for a in range(3)],
+     near={**{f'self.{k}+{4 * a}': .001 for k in ('Velocity', 'Acceleration', 'Location') for a in range(3)}, **{f'self.{k}+{4 * a}': 1 for k in ('RotationVelocity', 'Rotation') for a in range(3)}},
+     title='ATdVehicle_Helicopter::vf_454, one step of its flight', args=['dt'], host_args=[], shape=flies, note='nothing is in its way', **{**HELI_MATH, 'stubs': {
+         0x1311720: Stub('pow', 0, lambda m, this, args: math.pow(number_on_top(m, 1), number_on_top(m)), 'd', 2), 0x13118EA: Stub('asin', 0, lambda m, this, args: math.asin(number_on_top(m)), 'd', 1),
+         0xEEDBF0: Stub('move', 3, move_there), 0xEEF970: Stub('turn', 3, turn_there)}})
+
+
+def along_the_way(v, r):
+    a, b, t = ([real(v[f'{o}.Location+{4 * k}']) for k in range(3)] for o in ('node', 'goal', 'self'))
+    if r.random() < .7:
+        s = r.uniform(-.2, 1.1)
+        for k in range(3):
+            v[f'self.Location+{4 * k}'] = bits(a[k] + (b[k] - a[k]) * s + r.uniform(-200, 200))
+
+
+def skip_event(m, this, args):
+    if args and args[0] != 0x1003:
+        raise BenchFailure(f'event {args[0]:x}')
+    m.log['event.SkipPathNode'] = m.log.get('event.SkipPathNode', 0) + 1
+
+
+case('helicopter_way', 0x122F8A0, 0x122FB80, 'src/core/me_helicopter_route.cpp:aim_along', {'self': 'TdVehicle_Helicopter', 'bot': 'TdAI_HeliController', 'node': 'NavigationPoint', 'goal': 'NavigationPoint', 'cylinder': 'CylinderComponent'},
+     [*[x for o in ('self', 'node', 'goal') for x in axes(o + '.Location', -9000, 9000, far=False)], *axes('self.Velocity', -1500, 1500, far=False), F('self.Anchor', 'r:node', choices=[1, 1, 1, 0]), F('bot.ScriptedMoveTarget', 'r:goal', choices=[0, 0, 0, 1])],
+     [('ret', 'b'), ('event.SkipPathNode', 'i'), *[(f'self.WantedPosition+{4 * k}', 'f') for k in range(3)]], title='ATdVehicle_Helicopter::moveToward', args=[0, '&goal'], ret='b', host_args=[], shape=along_the_way,
+     refs={'self.myController': 'bot', 'self.Controller': 'bot', 'bot.Pawn': 'self', 'self.CylinderComponent': 'cylinder'}, globals={0x1F75D40: bits(700.), 0x2055A34: 0x1003, 0x2055A38: 0},
+     stubs={0x122F020: Stub('skip the node', 0, skip_event), 0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, skip_event)})
+
+
+def heard(m, args, number, name):
+    if args[0] != number:
+        raise BenchFailure(f'event {args[0]:x}')
+    m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+
+
+# The wall of shields: the node of the player among the ends of the wide links.
+def wall(v, r):
+    on_the_map(v, r)
+    for k in range(3):
+        v[f'manager.LastSeenLocation+{4 * k}'] = v[f'at+{4 * k}']
+
+
+case('shield_node', 0x1247ED0, 0x12480B3, 'src/core/me_navigation.cpp:me_update_shield_node', {**_a[4], 'team': 'AITeam', 'master': 'TdAI_Riot'},
+     _a[5] + [*axes('manager.LastSeenLocation', -800, 800, far=False), F('master.FormationCollisionRadius', 'f', choices=[0, bits(30.), bits(40.), bits(60.)]), F('manager.PlayerNavigationPointForShieldWall', 'r:n0')],
+     [('manager.PlayerNavigationPointForShieldWall', 'r:n0'), ('event.NotifyNewPlayerNavigationPointForShieldWall', 'i')],
+     **{**_k, 'title': 'ATdAIManager::UpdatePlayerNavigationPointForShieldWall', 'this': 'manager', 'args': ['&team'], 'ret': None, 'host': 'shield_node', 'shape': wall, 'near': {}, 'refs': {**_k['refs'], 'team.ShieldFormationMaster': 'master'},
+        'globals': {**_k['globals'], 0x2055994: 0x1004, 0x2055998: 0}, 'code': _k['code'] + [(0x1247ED0, 0x12480B3)],
+        'stubs': {**_k['stubs'], 0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, lambda m, this, args: heard(m, args, 0x1004, 'NotifyNewPlayerNavigationPointForShieldWall'))},
+        'note': 'four nodes and three links'})
+
+
+# What the screen shows when she is hit. A write into the material is recorded: how many, which parameter, which value.
+def set_scalar(m, this, args):
+    if this != m.objects['material'] or args[1]:
+        raise BenchFailure('another material or a numbered name')
+    n = m.log.get('event.scalars', 0)
+    m.log.update({'event.scalars': n + 1, f'scalar{n}.name': args[0], f'scalar{n}': args[2]})
+
+
+ENVELOPES = {'plain': ('PPStrength', 'PP', ''), 'shock': ('PPInstantShock', 'PPI', ''), 'distortion': ('PPDistortion', 'PPD', ''), 'heavy': ('PPStrengthHeavy', 'PP', 'Heavy'), 'charged': ('PPStrengthCharged', 'PP', 'Charged')}
+
+
+def envelope_fields(kind):
+    _, a, z = ENVELOPES[kind]
+    timers = [f'self.{a}{k}{z}' for k in ('FadeInTimer', 'PeakDurationTimer', 'FadeOutTimer')]
+    return timers, ([] if kind == 'charged' else [f'self.{a}FadeInStart{z}']) + [f'self.{a}{k}{z}' for k in ('TargetStrength', 'CurrentStrength')]
+
+
+def hud_case(name, pc, end, title, cls, kinds, host, extra=(), code=(), saturation=False, note=''):
+    starts = host == 'hud_start'
+    inputs, outputs, near = [F('strength', 'f', 0, 1.2), F('second', 'f', -1, 1)] if starts else [F('dt', 'f', 0, .07)], [('self.bIsActive', 'b')], {}
+    for n, kind in enumerate(kinds):
+        block, (timers, strengths) = ENVELOPES[kind][0], envelope_fields(kind)
+        inputs += [F(f'self.{block}+0', 'i', choices=[0x1101 + n]), F(f'self.{block}+4', 'i', choices=[0]), *[F(f'self.{block}+{k}', 'f', 0, 2, edges=[0, .5]) for k in (8, 12, 16)]]
+        inputs += [] if starts else [F(k, 'f', 0, 2, edges=[0, .01]) for k in timers]
+        inputs += [F(k, 'f', 0, 1, edges=[0, 1]) for k in strengths if not starts or 'Current' in k]
+        outputs += [(k, 'f') for k in timers + strengths]
+    if not starts:
+        inputs += [F('effect.bShowInGame', 'b')]
+        outputs += [('effect.bShowInGame', 'b')]
+    inputs += [F('self.bIsActive', 'b')]
+    calls = 0 if starts and not any('DirectionName' in f.key for f in extra) else len(kinds)
+    outputs += [('event.scalars', 'i')] + [x for n in range(calls) for x in ((f'scalar{n}.name', 'i'), (f'scalar{n}', 'f'))]
+
+    def shape(v, r):
+        """A timer is seldom longer than the time it counts, and often only one of the three runs."""
+        for kind in kinds:
+            running = r.choice((0, 0, 1, 1, 2, 2, 3, None))
+            for k, timer in enumerate(envelope_fields(kind)[0]):
+                length = real(v[f'self.{ENVELOPES[kind][0]}+{8 + 4 * k}'])
+                if running is not None and timer in v and r.random() < .9:
+                    v[timer] = bits(length * r.random() if k == running else 0. if k < running else length)
+
+    case(name, pc, end, 'src/core/me_hud_effects.cpp', {'self': cls, 'effect': 'MaterialEffect', 'material': 'MaterialInstanceConstant'}, inputs + list(extra), outputs, title=title, host=host, host_args=[],
+         args=['strength', 'second'] if starts else ['dt'], refs={'self.Effect': 'effect', 'self.MaterialInstance': 'material'}, shape=None if starts else shape,
+         code=[*code] + ([] if starts else [(0xD0FD90, 0xD0FE26)]), stubs={0xE58650: Stub('write into the material', 3, set_scalar)}, note=note)
+
+
+DIRECTION = [F('self.DirectionName+0', 'i', choices=[0x1109]), F('self.DirectionName+4', 'i', choices=[0])]
+WAITS = 'the Vita draws none of these effects yet, the values only'
+PLAIN_STEP = [(0x1262AB0, 0x1262C93)]
+for _n, _a, _z, _c, _k, _x, _code in (
+        ('start', 0x1262A60, 0x1262AAA, 'TdHudEffect', ['plain'], [], []),
+        ('start_taser', 0x1262F80, 0x1263016, 'TdHudEffect_Taser', ['plain', 'shock'], [], []),
+        ('start_fall', 0x1263220, 0x12632E0, 'TdHudEffect_FallDamage', ['plain', 'distortion'], DIRECTION, []),
+        ('start_blow', 0x12634B0, 0x1263524, 'TdHudEffect_Melee', ['plain'], DIRECTION, []),
+        ('start_grenade', 0x1263530, 0x12635E7, 'TdHudEffect_Flashbang', ['plain', 'heavy'], [F('self.Type', 'y', choices=[0, 0, 1, 1, 2])], [])):
+    hud_case('hud_' + _n, _a, _z, f'U{_c}::Activate', _c, _k, 'hud_start', _x, _code, note=WAITS)
+for _n, _a, _z, _c, _k, _code in (
+        ('step', 0x1262AB0, 0x1262C93, 'TdHudEffect', ['plain'], []),
+        ('step_taser', 0x1263020, 0x1263219, 'TdHudEffect_Taser', ['plain', 'shock'], PLAIN_STEP),
+        ('step_fall', 0x12632E0, 0x12634B0, 'TdHudEffect_FallDamage', ['plain', 'distortion'], PLAIN_STEP),
+        ('step_grenade', 0x12648B0, 0x1264938, 'TdHudEffect_Flashbang', ['plain', 'heavy'], [*PLAIN_STEP, (0x12635F0, 0x126375C)]),
+        ('step_charge', 0x1262DB0, 0x1262F7E, 'TdHudEffect_ReactionTime', ['charged'], [])):
+    hud_case('hud_' + _n, _a, _z, f'U{_c}::Tick', _c, _k, 'hud_step', [], _code, note=WAITS)
+hud_case('hud_step_saturation', 0x1263760, 0x1263898, 'UTdHudEffect_Saturation::Tick', 'TdHudEffect_Saturation', ['plain'], 'hud_saturation', note=WAITS)
 
 import cases_ledges
 import guard_moves  # the moves of the policemen
