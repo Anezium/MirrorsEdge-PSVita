@@ -20,6 +20,7 @@
 
 #include "perf.h"
 #include "props.h"
+#include "test_switch.h"
 
 namespace amr {
 
@@ -276,6 +277,9 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
         const bool binary = is_binary(script);
         // UStructProperty::SerializeItem (PC 0x01154cb0) has no reset: the saved members are read over the value of the
         // class or the archetype, and a member that is not saved keeps it.
+#ifdef AMR_TEST_SWITCHES
+        if (test_switch::structs_lose_inherited) struct_reset(ss, dst);
+#endif
         if (binary) {
             // Decode these named rows here before the generic immutable
             // reader projects the Plane layout into host fields.

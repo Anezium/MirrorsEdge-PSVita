@@ -16,13 +16,16 @@ inline bool streamed_zone_without_looks = false;
 inline bool fade_not_drawn = false;
 // audio_runtime.cpp: speech starts and its gain is zero.
 inline bool silent_voices = false;
+// instance.cpp: a struct that is read loses the members that its class or its archetype gave.
+inline bool structs_lose_inherited = false;
 
 // False: there is no switch of this name.
 inline bool set(std::string_view name) {
     for (const auto& [known, on] : {std::pair<std::string_view, bool*>{"exit_per_triangle", &exit_per_triangle},
                                     {"streamed_zone_without_looks", &streamed_zone_without_looks},
                                     {"fade_not_drawn", &fade_not_drawn},
-                                    {"silent_voices", &silent_voices}})
+                                    {"silent_voices", &silent_voices},
+                                    {"structs_lose_inherited", &structs_lose_inherited}})
         if (name == known) return *on = true;
     return false;
 }

@@ -1,13 +1,22 @@
 // A struct that a package saves in part keeps the other members of its class: UStructProperty::SerializeItem of the PC
 // (0x01154cb0) reads over the inherited value. The values below are those of the player's own packages, resolved that way
 // by a second reader (inherit.py), not by our loader.
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
 #include <string>
+#include <vector>
 
 #include "core/instance.h"
 #include "core/linker.h"
+#include "core/props.h"
 #include "core/particle_source.h"
+#include "core/test_switch.h"
 #include "test.h"
 
 using namespace amr;
@@ -23,7 +32,103 @@ double number(apt::Value v) {
 
 struct Expected { const char *object, *structure, *member; double value; };
 
+// The value of a member as text; the members of a struct are compared one by one.
+std::string text(apt::Value v) {
+    std::ostringstream out;
+    switch (v.property->pk) {
+    case PropKind::Int: out << v.as<int32_t>(PropKind::Int); break;
+    case PropKind::Byte: case PropKind::Bool: case PropKind::Float: out << number(v); break;
+    case PropKind::Name: { Name n{}; std::memcpy(&n, v.data, sizeof n); out << names().str(n); break; }
+    case PropKind::Str: out << '"' << str_get(*reinterpret_cast<const ScriptArray*>(v.data)) << '"'; break;
+    case PropKind::Object: case PropKind::Class: case PropKind::Component:
+        { const Object* o = nullptr; std::memcpy(&o, v.data, sizeof o); out << (o ? o->path() : "None"); break; }
+    case PropKind::Array: {
+        const auto& a = *reinterpret_cast<const ScriptArray*>(v.data);
+        out << a.num << '[';
+        const Property* inner = prop_inner(v.property);
+        for (int32_t i = 0; inner && inner->pk != PropKind::Struct && i < a.num; ++i)
+            out << (i ? "," : "") << text({inner, static_cast<const uint8_t*>(a.data) + size_t(i) * size_t(prop_element_stride(inner))});
+        out << ']';
+        break;
+    }
+    default: out << '?';
+    }
+    return out.str();
+}
+
+struct Change { size_t objects = 0; std::string example, before, after; };
+using Changes = std::map<std::string, Change>;
+
+void compare(const std::string& key, const std::string& where, const Property* p, const uint8_t* was, const uint8_t* is, Changes& out);
+
+void compare_members(const std::string& key, const std::string& where, const Struct* s, const uint8_t* was, const uint8_t* is, Changes& out) {
+    for (const Property* p : s->all_props)
+        if (p) compare(key + "." + names().str(p->name), where, p, was + p->offset, is + p->offset, out);
+}
+
+void compare(const std::string& key, const std::string& where, const Property* p, const uint8_t* was, const uint8_t* is, Changes& out) {
+    const size_t stride = size_t(prop_element_stride(p));
+    for (int32_t i = 0; i < std::max(1, int(p->array_dim)); ++i, was += stride, is += stride) {
+        if (p->pk == PropKind::Struct) {
+            if (const Struct* s = prop_struct_type(p)) compare_members(key, where, s, was, is, out);
+            continue;
+        }
+        if (const auto a = text({p, was}), b = text({p, is}); a != b) {
+            auto& c = out[key + "\t" + a.substr(0, 60) + "\t" + b.substr(0, 60)];
+            if (!c.objects++) c.example = where;
+        }
+        const Property* inner = p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+        if (!inner || inner->pk != PropKind::Struct) continue;
+        const auto &a = *reinterpret_cast<const ScriptArray*>(was), &b = *reinterpret_cast<const ScriptArray*>(is);
+        const size_t step = size_t(prop_element_stride(inner));
+        for (int32_t k = 0; k < std::min(a.num, b.num); ++k)
+            compare(key + "[]", where, inner, static_cast<const uint8_t*>(a.data) + size_t(k) * step,
+                    static_cast<const uint8_t*>(b.data) + size_t(k) * step, out);
+    }
+}
+
 }  // namespace
+
+#ifdef AMR_TEST_SWITCHES
+// Writes every value that the loader changed, class by class: ME_STRUCT_DUMP names the file, ME_STRUCT_LEVELS the
+// beginnings of the names of the levels to load ("tutorial edge_ escape").
+TEST(me_inherited_structs_dump) {
+    const char *plain = std::getenv("ME_PLAZA_PLAIN"), *to = std::getenv("ME_STRUCT_DUMP"), *levels = std::getenv("ME_STRUCT_LEVELS");
+    if (!plain || !to) return amrtest::skip("set ME_PLAZA_PLAIN and ME_STRUCT_DUMP");
+    std::vector<std::string> packages{"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "TdSharedContent", "TdSpContent"};
+    std::istringstream starts(levels ? levels : "");
+    for (std::string start; starts >> start;)
+        for (const auto& f : std::filesystem::directory_iterator(plain))
+            if (NameTable::lower(f.path().filename().string()).rfind(start, 0) == 0) packages.push_back(f.path().stem().string());
+    std::sort(packages.begin() + 8, packages.end());
+    Linker sides[2];
+    for (int i = 0; i < 2; ++i) {
+        for (const auto& name : packages) {
+            auto pkg = Package::load_file(std::string(plain) + "/" + name + ".upk", nullptr);
+            CHECK(pkg);
+            if (pkg) sides[i].add_package(std::move(pkg));
+        }
+        CHECK(sides[i].link());
+        test_switch::structs_lose_inherited = i == 0;
+        CHECK(instantiate_all(sides[i], nullptr));
+        test_switch::structs_lose_inherited = false;
+    }
+    const auto &was = sides[0].objects(), &is = sides[1].objects();
+    CHECK_EQ(was.size(), is.size());
+    Changes out;
+    size_t objects = 0;
+    for (size_t i = 0; i < std::min(was.size(), is.size()); ++i) {
+        const Object *a = was[i], *b = is[i];
+        if (!a || !b || !a->props || !b->props || !a->cls || !b->cls) continue;
+        CHECK(a->name == b->name);
+        ++objects;
+        compare_members(names().str(b->cls->name), b->path(), b->cls, a->props, b->props, out);
+    }
+    std::ofstream file(to);
+    for (const auto& [key, c] : out) file << key << '\t' << c.objects << '\t' << c.example << '\n';
+    std::printf("    %zu packages, %zu objects, %zu changed values\n", packages.size(), objects, out.size());
+}
+#endif
 
 TEST(me_inherited_struct_members_of_the_game_packages) {
     const char* plain = std::getenv("ME_PLAZA_PLAIN");
