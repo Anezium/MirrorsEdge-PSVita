@@ -381,8 +381,8 @@ struct Around {
     path::Rows<path::SpecFields> specs{me_path_slow};
     std::vector<NavOctree::Entry> found;
 
-    Around(World& world, Object* who, Vec3 loc)
-        : w(world), pawn(who), at(loc), half(actor_shape(world, who).half_extent) {
+    Around(World& world, Object* who, Vec3 loc) : Around(world, who, loc, actor_shape(world, who).half_extent) {}
+    Around(World& world, Object* who, Vec3 loc, Vec3 size) : w(world), pawn(who), at(loc), half(size) {
         auto* state = w.vm().me_state;
         NavOctree own;  // a world without a session
         auto& tree = state ? state->navigation : own;
@@ -700,6 +700,30 @@ bool goal_on_anchor(World& w, Object* pawn, Vec3 at, Object* goal, Vec3 loc) {
     return on;
 }
 }  // namespace
+
+// ATdAIManager::UpdatePlayerNavigationPointForShieldWall (01247ED0). The node nearest to the player, on the ground plan,
+// among the ends of the links wide enough for the wall. The formation hears about a new one.
+void me_update_shield_node(World& w, Object* manager, Object* team) {
+    auto* master = team ? w.get_object(team, "ShieldFormationMaster") : nullptr;
+    if (!master) return;
+    const Vec3 at = w.get_vec(manager, "LastSeenLocation");
+    const float wide = w.get_float(master, "FormationCollisionRadius");
+    Object* nearest = nullptr;
+    float best = 0.f;
+    Around tree(w, nullptr, at, {300.f, 300.f, 200.f});
+    tree.links([&](const Near& from, Object* spec, const path::SpecFields& edge, Object* to, Vec3 end, Vec3) {
+        if (wide > float(edge.radius.number(w, spec))) return false;
+        for (const auto& [node, place] : {std::pair{from.node, from.at}, std::pair{to, end}})
+            if (const float d = planar_sq(at, place); !nearest || best > d) {
+                nearest = node;
+                best = d;
+            }
+        return false;
+    });
+    if (!nearest || nearest == w.get_object(manager, "PlayerNavigationPointForShieldWall")) return;
+    w.set_object(manager, "PlayerNavigationPointForShieldWall", nearest);
+    w.event(master, "NotifyNewPlayerNavigationPointForShieldWall");
+}
 
 // ATdBotPawn::actorReachable (01237D70), for a goal he does not know in sight.
 bool me_bot_actor_reachable(World& w, Object* pawn, Object* goal) {

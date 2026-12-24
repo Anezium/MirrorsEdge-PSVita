@@ -2,6 +2,7 @@
 #include "me_world.h"
 #include "me_ai.h"
 #include "me_matinee.h"
+#include "me_navigation.h"
 #include "me_trace.h"
 #include "me_training.h"
 
@@ -494,8 +495,11 @@ void update_arms(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
 void update_player_navigation(Vm& vm, Frame& f, Object* manager, uint8_t*) {
     vm.finish(f);
     auto& w = *vm.world;
-    if (read_int(manager, "ShieldFormations") > 0)
-        vm.fail(&f, "team navigation requires formation updates");
+    if (read_int(manager, "ShieldFormations") > 0) {
+        Array teams(manager, "Teams", PropKind::Object);
+        for (int i = 0; i < teams.values.num; ++i)
+            me_update_shield_node(w, manager, static_cast<Object**>(teams.values.data)[i]);
+    }
     auto* current = w.get_object(manager, "PlayerNavigationPoint");
     auto* cursor = w.get_object(manager, "CurrentNavPointToCheck");
     auto* head = w.get_object(w.world_info(), "NavigationPointList");
