@@ -318,6 +318,67 @@ const pcbench::Register clip_pose("clip_pose", [](Bench& b) {
     };
 });
 
+// A tree of two nodes: the one that keeps bones at their rest, above a clip with one key for each of six bones.
+const pcbench::Register rest_bones("rest_bones", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto mesh = std::make_shared<MeshEntry>();
+    auto sequence = std::make_shared<AnimSequence>();
+    auto clip = std::make_shared<SeqBinding>(*sequence);
+    auto& im = tree->im;
+    auto* leaf = b.object("clip");
+    mesh->mesh.bones.resize(6);
+    sequence->tracks.resize(6);
+    clip->bone_track_offsets = {0};
+    for (int n = 0; n < 6; ++n) {
+        sequence->tracks[size_t(n)].pos.resize(1);
+        sequence->tracks[size_t(n)].rot.resize(1);
+        clip->tracks_of_bone.push_back({n});
+        clip->bone_tracks.push_back(n);
+        clip->bone_track_offsets.push_back(n + 1);
+    }
+    im.mesh_entry = mesh.get();
+    im.nodes = {b.object("self"), leaf};
+    im.kinds = {Kind::IgnoreTransforms, Kind::Sequence};
+    im.child_indices = {{1}, {}};
+    im.node_props.resize(2);
+    im.node_props[1].anim_seq_name = prop(leaf, "AnimSeqName");
+    im.has_sequence = {0, 1};
+    im.node_sequences = {nullptr, leaf};
+    im.node_sequence_name = {Name{}, read_name(leaf, im.node_props[1].anim_seq_name)};
+    im.sequence_entries = {nullptr, clip.get()};
+    im.seq_states.resize(2);
+    return [&b, tree, mesh, sequence, clip, &im] {
+        const auto place = [&](const std::string& name, int at, Quat& q, Vec3& p) {
+            float* parts[] = {&q.x, &q.y, &q.z, &q.w, &p.x, &p.y, &p.z};
+            for (int k = 0; k < 7; ++k) *parts[k] = b.number(name + "+" + std::to_string(at + 4 * k));
+        };
+        for (int n = 0; n < 6; ++n) {
+            auto& track = sequence->tracks[size_t(n)];
+            auto& ref = mesh->mesh.bones[size_t(n)].ref;
+            place("pose", 32 * n, track.rot[0], track.pos[0]);
+            auto& q = track.rot[0];  // a clip keeps the opposite turn, sample_track gives it back
+            q = {-q.x, -q.y, -q.z, q.w};
+            place("bones", 0x48 * n + 0xC, ref.rot, ref.pos);
+        }
+        im.ignored.clear();
+        for (int n = 0; n < 5; ++n) im.ignored.push_back({0, size_t(b.loose("rest+" + std::to_string(4 * n)))});
+        decltype(AnimCache::planning) memory;
+        memory.masks.assign(2, PoseScratch::unused);
+        PosePlan plan;
+        plan.mesh = plan.reference = &mesh->mesh;
+        PlanWriter writer{&im, false, plan, memory};
+        writer.visit(0, 1.f, writer.acquire(), 0);
+        PoseWork work;
+        BoneXform out[6];
+        evaluate_pose(plan, BoneSet::first(6), work, out);
+        for (int n = 0; n < 6; ++n) {
+            const auto& x = out[n];
+            const float parts[] = {x.rot.x, x.rot.y, x.rot.z, x.rot.w, x.pos.x, x.pos.y, x.pos.z, 1.f};  // no bone of ours has a size
+            for (int k = 0; k < 8; ++k) b.number("out+" + std::to_string(32 * n + 4 * k)) = parts[k];
+        }
+    };
+});
+
 // What the pawn sets on a clip after its slot has started it. A length of 0 is a clip that did not start.
 const pcbench::Register clip_options("clip_options", [](Bench& b) {
     return [&b] {

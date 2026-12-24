@@ -766,3 +766,27 @@ case('clip_pose', 0x1212590, 0x12126B6, 'src/core/animtree.cpp:4929', {'self': '
      stubs={0xD06290: Stub('the pose of the clip', 4, clip_atoms), 0xD19D90: Stub('the bone of a name', 2, lambda m, this, args: int(args[0] == 0x1B)), 0xD08250: Stub('the set of the clip', 0, lambda m, this, args: m.objects['set']),
             0x1211350: cast(), 0x12104E0: Stub('the change by the weapon', 2, weapon_atoms)},
      globals={0x2056294: 0x1A, 0x2056298: 0, 0x205629C: 0x1B, 0x20562A0: 0}, near={f'out+{32 * n + 4 * k}': 2e-7 for n in (1, 2) for k in range(4)}, note='ours makes the rotation a unit again after the change by the weapon, the stand-in for the PC function does not', title='UTdAnimNodeSequence::GetBoneAtoms')
+
+
+# Five of six bones stay as the skeleton has them, whatever the clip says.
+def rest_shape(v, r):
+    for n in range(6):
+        for name, at in (('pose', 32 * n), ('bones', 0x48 * n + 0xC)):
+            v.update({f'{name}+{at + 4 * k}': bits(a) for k, a in enumerate([real(bits(a)) for a in any_turn(r)] + [r.uniform(-60, 60) for _ in range(3)])})
+    v.update({f'rest+{4 * k}': n for k, n in enumerate(r.sample(range(6), 5))})
+
+
+def child_atoms(m, this, args):
+    at = struct.unpack('<I', m.uc.mem_read(args[0], 4))[0]
+    m.allow(at, 192)
+    m.uc.mem_write(at, struct.pack('<48I', *(m.log['values'].get(f'pose+{4 * k}', bits(1.)) for k in range(48))))
+
+
+REST_OUT = [f'out+{32 * n + 4 * k}' for n in range(6) for k in range(8)]
+case('rest_bones', 0x12109D0, 0x1210D37, 'src/core/animtree.cpp:5682', {'self': 'TdAnimNodeIgnoreTransforms', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'clip': 'TdAnimNodeSequence', 'pawn': 'TdBotPawn'},
+     [F(f'{name}+{at + 4 * k}', 'f', choices=[0]) for n in range(6) for name, at in (('pose', 32 * n), ('bones', 0x48 * n + 0xC)) for k in range(7)] +
+     [F(f'rest+{4 * k}', 'i', choices=[0]) for k in range(5)] + [F('self.Children[0].Anim', 'r:clip', choices=[1]), F('zero', 'i', choices=[0])],
+     [(k, 'f') for k in REST_OUT], args=['&atoms', 'zero', 'zero', 'zero'], host_args=[], refs={'self.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin'}, arrays={'self.Children': 1},
+     elements={'self.Children': CHILD}, blocks={'atoms': 12, 'out': 192, 'bones': 6 * 0x48, 'rest': 20}, lists={'atoms': ('out', 6), 'skin.RefSkeleton': ('bones', 6), 'self.BoneIndices': ('rest', 5)}, shape=rest_shape,
+     stubs={0xCF7DF0: Stub('the pose kept from before', 3, lambda *a: 0), 0x1212590: Stub('the pose of the clip', 4, child_atoms)}, near={k: 2e-7 for k in REST_OUT}, note='ours makes each rotation a unit again',
+     title='UTdAnimNodeIgnoreTransforms::GetBoneAtoms')
