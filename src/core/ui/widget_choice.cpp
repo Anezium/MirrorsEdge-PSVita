@@ -56,7 +56,8 @@ bool row_enabled(Runtime& r, const Choice& c, int32_t row) {
     const auto& ops = r.store_ops(c.store);
     return !ops.enabled || ops.enabled(r, c.store, c.field, row);
 }
-std::vector<int32_t> elements(Runtime& r, Object* o, const Choice& c) {  // 0x0126aa10
+// 0x0126aa10
+std::vector<int32_t> elements(Runtime& r, Object* o, const Choice& c) {
     std::vector<int32_t> rows;
     if (!rows_of(r, c, rows)) return {};
     option_rows(rows, r.world.get_bool(o, "bIncludeDisabledItems"), [&](int32_t row) { return row_enabled(r, c, row); });
@@ -75,7 +76,8 @@ bool element_text(Runtime& r, Object* o, const Choice& c, const std::vector<int3
     out = value.text;
     return true;
 }
-bool element_text(Runtime& r, Object* o, int32_t index, std::string& out) {  // 0x01270290
+// 0x01270290
+bool element_text(Runtime& r, Object* o, int32_t index, std::string& out) {
     const auto c = choice_of(r, o);
     return element_text(r, o, c, elements(r, o, c), index, out);
 }
@@ -103,7 +105,8 @@ void find_choice(Runtime& r, Object* o) {
     for (int32_t i = 0; i < int32_t(rows.size()); ++i)
         if (text.clear(), element_text(r, o, c, rows, i, text) && same_text(text, value.text)) return set_number(o, "CurrentIndex", i);
 }
-void show_choice(Runtime& r, Object* o) {  // 0x01270480
+// 0x01270480
+void show_choice(Runtime& r, Object* o) {
     std::string text;
     auto* string = part(r, o, "StringRenderComponent");
     if (string && element_text(r, o, current_of(o), text)) set_text(r, string, text);
@@ -127,15 +130,18 @@ void arrow_state(Runtime& r, Object* o, bool right, const Class* state = nullptr
         if (const auto& ops = r.ops(arrow); ops.set_enabled) ops.set_enabled(r, arrow, true, 0);
     activate_class(r, arrow, state, 0);
 }
-void arrow_states(Runtime& r, Object* o) {  // 0x0126c110
+// 0x0126c110
+void arrow_states(Runtime& r, Object* o) {
     arrow_state(r, o, false);
     arrow_state(r, o, true);
 }
 
-int32_t first_player(Runtime& r, Object* o) {  // 0x00c5efd0: the only one that the widget listens to, else the first
+// 0x00c5efd0: the only one that the widget listens to, else the first
+int32_t first_player(Runtime& r, Object* o) {
     return only_player(r.world.get_byte(o, "PlayerInputMask"));
 }
-void set_choice(Runtime& r, Object* o, int32_t index) {  // 0x01273210, 0x01273020
+// 0x01273210, 0x01273020
+void set_choice(Runtime& r, Object* o, int32_t index) {
     if (!option_takes(index, count_of(r, o))) return;
     set_number(o, "CurrentIndex", index);
     const int32_t player = first_player(r, o);
@@ -164,7 +170,8 @@ void make_arrow(Runtime& r, Object* o, const char* property, const char* name, c
     if (auto* to = back ? place_of<uint8_t>(back, "ImageStyle") : nullptr; to && from.data)
         std::memcpy(to, from.data, size_t(from.property->elem_size));
 }
-void option_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {  // 0x01273e70
+// 0x01273e70
+void option_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {
     if (auto* text = part(r, o, "StringRenderComponent"))
         if (auto region = apt::property(text, "ClampRegion"); region.data) {
             region.data += region.property->elem_size;  // [1]: down
@@ -181,7 +188,8 @@ void option_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {  /
     arrow_state(r, o, true);
     arrow_state(r, o, false);
 }
-void option_pre_render(Runtime& r, Object* o) {  // 0x0126a7b0, 0x012681c0: an arrow is a square beside the widget
+// 0x0126a7b0, 0x012681c0: an arrow is a square beside the widget
+void option_pre_render(Runtime& r, Object* o) {
     const float tall = get_extent(r, o, true, Scale::PixelViewport);
     ArrowDock docks[2][4];
     option_arrows(tall, docks[0], docks[1]);
@@ -190,7 +198,8 @@ void option_pre_render(Runtime& r, Object* o) {  // 0x0126a7b0, 0x012681c0: an a
             for (const auto& d : docks[side]) set_dock_parameters(r, arrow, Face(d.face), o, Face(d.target), d.padding);
     if (const auto up = above(r, &WidgetOps::pre_render, true)) up(r, o);
 }
-void option_render(Runtime& r, Object* o, DrawList& out) {  // 0x0126a7f0
+// 0x0126a7f0
+void option_render(Runtime& r, Object* o, DrawList& out) {
     const float* edges = bounds_of(r, o);
     auto* arrow = part(r, o, "ArrowLeftButton");
     const auto place = option_place(edges, arrow ? get_position(r, arrow, Left, Scale::PixelViewport) : edges[Left]);
@@ -212,10 +221,12 @@ void option_render(Runtime& r, Object* o, DrawList& out) {  // 0x0126a7f0
         for (float& y : out.quads[i].y) y += place.down;
 }
 
-void option_names(Runtime&, Object*, std::vector<Name>& out) {  // 0x0126bda0
+// 0x0126bda0
+void option_names(Runtime&, Object*, std::vector<Name>& out) {
     for (const char* name : {"MoveSelectionRight", "MoveSelectionLeft", "Clicked"}) out.push_back(key_name(name));
 }
-bool option_input(Runtime& r, Object* o, const InputEvent& input) {  // 0x0126e060
+// 0x0126e060
+bool option_input(Runtime& r, Object* o, const InputEvent& input) {
     arrow_states(r, o);
     static const Name kClicked = key_name("Clicked"), kLeft = key_name("MoveSelectionLeft"), kRight = key_name("MoveSelectionRight");
     const auto key = input.alias == kLeft      ? OptionKey::Left
@@ -240,28 +251,32 @@ bool option_input(Runtime& r, Object* o, const InputEvent& input) {  // 0x0126e0
     const auto up = above(r, &WidgetOps::input_key, true);
     return up && up(r, o, input);
 }
-bool option_gain(Runtime& r, Object* o, Object* sender, int32_t player, bool to_child) {  // 0x0126c130
+// 0x0126c130
+bool option_gain(Runtime& r, Object* o, Object* sender, int32_t player, bool to_child) {
     const auto up = above(r, &WidgetOps::gain_focus, true);
     const bool done = up && up(r, o, sender, player, to_child);
     arrow_state(r, o, true);
     arrow_state(r, o, false);
     return done;
 }
-bool option_lose(Runtime& r, Object* o, Object* sender, int32_t player) {  // 0x0126c170
+// 0x0126c170
+bool option_lose(Runtime& r, Object* o, Object* sender, int32_t player) {
     const auto up = above(r, &WidgetOps::lose_focus, true);
     const bool done = up && up(r, o, sender, player);
     arrow_state(r, o, true);
     arrow_state(r, o, false);
     return done;
 }
-bool option_refresh(Runtime& r, Object* o, int32_t) {  // 0x01273140
+// 0x01273140
+bool option_refresh(Runtime& r, Object* o, int32_t) {
     find_choice(r, o);
     show_choice(r, o);
     arrow_state(r, o, true);
     arrow_state(r, o, false);
     return true;
 }
-bool option_save(Runtime& r, Object* o, int32_t) {  // 0x01270530
+// 0x01270530
+bool option_save(Runtime& r, Object* o, int32_t) {
     FieldValue value;
     value.set = true;
     return element_text(r, o, current_of(o), value.text) && r.write(source_of(o), scene_of(r, o), value);
@@ -273,19 +288,23 @@ Object* own_text(Runtime& r, Object* o) {
     const char* name = apt::find_property(o->cls, "StringRenderComponent") ? "StringRenderComponent" : "CaptionRenderComponent";
     return part(r, o, name);
 }
-void invalidate(Runtime& r, Object* o, Face face) {  // 0x01268170, 0x00c5c450
+// 0x01268170, 0x00c5c450
+void invalidate(Runtime& r, Object* o, Face face) {
     if (const auto up = above(r, &WidgetOps::invalidate_position, false)) up(r, o, face);
     auto* text = own_text(r, o);
     if (text && !(face & 1) && !drawn(r).strings[text].waiting) relayout_text(r, text);
 }
-void formatting(Runtime& r, Object* o) {  // 0x0126a7c0
+// 0x0126a7c0
+void formatting(Runtime& r, Object* o) {
     if (auto* text = own_text(r, o)) relayout_text(r, text);
 }
-void resolve(Runtime& r, Object* o, Face face) {  // 0x01268140, 0x00c57250
+// 0x01268140, 0x00c57250
+void resolve(Runtime& r, Object* o, Face face) {
     if (const auto up = above(r, &WidgetOps::resolve_face, false)) up(r, o, face);
     if (auto* text = own_text(r, o)) resolve_text(r, text);
 }
-bool docking_node(Runtime& r, Object* o, std::vector<DockingNode>& stack, Face face) {  // 0x01268120
+// 0x01268120
+bool docking_node(Runtime& r, Object* o, std::vector<DockingNode>& stack, Face face) {
     if (auto* text = own_text(r, o)) return text_docking(r, text, stack, face);
     const auto up = above(r, &WidgetOps::add_docking_node, false);
     return up && up(r, o, stack, face);
@@ -305,13 +324,15 @@ void give_range(Object* o, const Range& range) {
         if (const auto to = v.field(name); to.data) std::memcpy(const_cast<uint8_t*>(to.data), &value, sizeof value);
     if (const auto to = v.field("bIntRange"); to.data) bool_set(to.property, const_cast<uint8_t*>(to.data), range.whole);
 }
-bool slider_value(Object* o, float value, bool part_of_range) {  // 0x00c5c3b0
+// 0x00c5c3b0
+bool slider_value(Object* o, float value, bool part_of_range) {
     Range range = range_of(o);
     const bool moved = slider_set(range, value, part_of_range);
     give_range(o, range);
     return moved;
 }
-void slider_changed(Runtime& r, Object* o, int32_t player, int32_t) {  // 0x00c68520, 0x00c5fa50
+// 0x00c68520, 0x00c5fa50
+void slider_changed(Runtime& r, Object* o, int32_t player, int32_t) {
     if (player == -1) player = best_player(r, o);
     delegate_call(r, o, "OnValueChanged", {o, player});
     r.fire(o, "Engine.UIEvent_SliderValueChanged", player, o);
@@ -328,10 +349,12 @@ void slider_changed(Runtime& r, Object* o, int32_t player, int32_t) {  // 0x00c6
         }
     }
 }
-void slider_names(Runtime&, Object*, std::vector<Name>& out) {  // 0x00c6dc20. The mouse has DragSlider: not here
+// 0x00c6dc20. The mouse has DragSlider: not here
+void slider_names(Runtime&, Object*, std::vector<Name>& out) {
     for (const char* name : {"Clicked", "IncrementSliderValue", "DecrementSliderValue"}) out.push_back(key_name(name));
 }
-bool slider_input(Runtime& r, Object* o, const InputEvent& input) {  // 0x00c849e0
+// 0x00c849e0
+bool slider_input(Runtime& r, Object* o, const InputEvent& input) {
     static const Name kUp = key_name("IncrementSliderValue"), kDown = key_name("DecrementSliderValue");
     const bool more = input.alias == kUp;
     if (more || input.alias == kDown) {
@@ -347,7 +370,8 @@ bool slider_input(Runtime& r, Object* o, const InputEvent& input) {  // 0x00c849
     const auto up = above(r, &WidgetOps::input_key, false);
     return up && up(r, o, input);
 }
-void slider_render(Runtime& r, Object* o, DrawList& out) {  // 0x00c5c480
+// 0x00c5c480
+void slider_render(Runtime& r, Object* o, DrawList& out) {
     SliderPlace place;
     std::copy_n(bounds_of(r, o), 4, place.edges);
     place.vertical = r.world.get_byte(o, "SliderOrientation") != 0;
@@ -362,7 +386,8 @@ void slider_render(Runtime& r, Object* o, DrawList& out) {  // 0x00c5c480
     auto* text = part(r, o, "CaptionRenderComponent");
     if (text && r.world.get_bool(o, "bRenderCaption")) draw_string(r, text, out.alpha, out);
 }
-bool slider_refresh(Runtime& r, Object* o, int32_t binding) {  // 0x00c6da80
+// 0x00c6da80
+bool slider_refresh(Runtime& r, Object* o, int32_t binding) {
     bool handled = false;
     if (delegate_call(r, o, "OnRefreshSubscriberValue", {o, binding}, &handled) && handled) return true;
     if (binding > 99) return false;
@@ -378,7 +403,8 @@ bool slider_refresh(Runtime& r, Object* o, int32_t binding) {  // 0x00c6da80
     slider_value(o, float(std::atof(value.text.c_str())), false);
     return true;
 }
-bool slider_save(Runtime& r, Object* o, int32_t) {  // 0x00c688a0
+// 0x00c688a0
+bool slider_save(Runtime& r, Object* o, int32_t) {
     const Range range = range_of(o);
     FieldValue value;
     value.type = FieldType::RangeProperty;
@@ -393,50 +419,61 @@ bool slider_save(Runtime& r, Object* o, int32_t) {  // 0x00c688a0
 }
 
 // ---- the functions of the scripts ----
-void HasPrevValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x0126c1f0
+// 0x0126c1f0
+void HasPrevValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_bool(out, option_has_previous(current_of(self), count_of(*running, self), running->world.get_bool(self, "bWrapOptions")));
 }
-void HasNextValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x0126c220
+// 0x0126c220
+void HasNextValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_bool(out, option_has_next(current_of(self), count_of(*running, self), running->world.get_bool(self, "bWrapOptions")));
 }
-void SetPrevValue(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x0126c260
+// 0x0126c260
+void SetPrevValue(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     const int32_t to = option_previous(current_of(self), count_of(*running, self), running->world.get_bool(self, "bWrapOptions"));
     if (to >= 0) set_choice(*running, self, to);
 }
-void SetNextValue(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x0126c2c0
+// 0x0126c2c0
+void SetNextValue(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     const int32_t to = option_next(current_of(self), count_of(*running, self), running->world.get_bool(self, "bWrapOptions"));
     if (to >= 0) set_choice(*running, self, to);
 }
+// 0x0126c110
 void UpdateArrowStates(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     arrow_states(*running, self);
 }
+// 0x01268310
 void GetCurrentIndex(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_int(out, current_of(self));
 }
+// 0x01273210
 void SetCurrentIndex(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const int32_t index = vm.get_int(f);
     vm.finish(f);
     set_choice(*running, self, index);
 }
-int32_t current_value(Runtime& r, Object* o) {  // 0x0126c330: the row in the store, over all of them
+// 0x0126c330: the row in the store, over all of them
+int32_t current_value(Runtime& r, Object* o) {
     std::vector<int32_t> rows;
     return rows_of(r, choice_of(r, o), rows) ? option_value(rows, current_of(o)) : -1;
 }
+// 0x0126c330
 void GetCurrentValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_int(out, current_value(*running, self));
 }
-void IsCurrentElementEnabled(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x0126ab70
+// 0x0126ab70
+void IsCurrentElementEnabled(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     const auto c = choice_of(*running, self);
     if (out) put_bool(out, !c.store || row_enabled(*running, c, current_value(*running, self)));
 }
+// 0x00c5c3b0
 void SliderSetValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const float value = vm.get_float(f);
     bool part_of_range = vm.get_bool(f);
@@ -445,7 +482,8 @@ void SliderSetValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const bool moved = slider_value(self, value, part_of_range);
     if (out) put_bool(out, moved);
 }
-void SliderGetValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00c57100
+// 0x00c57100
+void SliderGetValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     bool part_of_range = vm.get_bool(f);
     if (!vm.last_parm_given()) part_of_range = false;
     vm.finish(f);

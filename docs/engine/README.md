@@ -164,14 +164,16 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 193)
+## Behaviour of the original engine (`rule`, 197)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A BSP triangle may only move by whole repeats of its own texture](rule-bsp-texture-phase.md) | engine | host-proven | In the last corridor of Flight the red band at the foot of the walls was on top, and moved from wall to wall. |
 | [A destroyed actor is freed at the next collection](rule-collect-destroyed-actors.md) | engine | host-proven | A story played from its start to the Avenue lift stopped with `std::bad_alloc`. |
+| [A font of the menus is read from a package that is still open](rule-interface-pictures-of-open-packages.md) | engine | host-proven | In a chapter the texts of the pause had no letters: "short read" for every page of the fonts. |
 | [A hard-attached pawn that blocks actors moves as any other rider](rule-hard-attached-pawn-swept.md) | engine | host-proven | After a film that attaches the player to a mover (`bHardAttach`), a walking player who later stood on another moving floor was no longer carried by it as the PC carries her. |
 | [A level leaves without a script call](rule-level-leaves-without-script.md) | engine | host-proven | A level that left called `Destroyed`, `LostChild`, `Detach` and `BaseChange` for each of its placed actors. |
+| [A level opens and closes the scenes of the menus, and starts and ends with them](rule-interface-in-a-level.md) | engine | host-proven | The scenes ran beside the game. |
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
 | [A point check tests one shape of a static mesh](rule-point-check-one-shape.md) | engine | host-proven | In the canals of Jacknife the player grabbed a ledge and hung 90 units too low. |
@@ -304,6 +306,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A sniper aims with a point that searches, comes back and calibrates](rule-aim-point-of-a-sniper.md) | game | host-proven | The aim of a sniper did nothing. |
 | [A wall jump checks headroom on the free side of the wall](rule-wall-jump-clearance.md) | game | host-proven | A jump off a wall run can lose all upward speed beside a thin wall in Flight. |
 | [Before he walks, a policeman stands up and lets go the nodes he has passed](rule-guard-orders-before-the-walk.md) | game | host-proven | A crouched policeman with a move order slid along in his crouch. |
+| [Continue and the chapters of the menus read the furthest checkpoint of the save](rule-interface-place-in-the-story.md) | game | host-proven | With a save in chapter 1 the main menu offered no Continue. |
 | [Each place has its background sound, and the sounds of the other side go down](rule-background-sound-of-a-place.md) | game | host-proven | The city, the rooms, the corridors and the air ducts had no sound of their own. |
 | [Faith's body follows her aim, her turns, her landings and her moves](rule-faith-pose-nodes.md) | game | host-proven | In a turn on the spot Faith's hips and feet turned with the view: her feet slid on the ground. |
 | [Faith's hands reach the weapon, the wall, the ledge and the place of the script](rule-hand-controls.md) | game | host-proven | Faith's left hand floated up to 7 units beside her rifle, and a policeman held his with one hand. |
@@ -332,6 +335,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The closest point of a movement volume starts from where the move is](rule-closest-sample-of-a-spline.md) | game | host-proven | On 2601 of 4000 inputs `FindClosestPointOnDSpline` gave another point than the PC, up to 3565 units away, and `GetSlopeOnSpline` differed on 3073. |
 | [The controller of a policeman stops with him, cuts his corners and remembers his route as on the PC](rule-guard-controller.md) | game | host-proven | The functions of `TdAIController` and `TdAIAnimationController` that the PC calls in chapters 0 and 1 had no comparison with the PC. |
 | [The credits read their names a few blocks at a time and move them with the clock](rule-interface-credits.md) | game | host-proven | The scene of the credits opened with its logo and its line, without a name. |
+| [The end of the training waits for the answer of the player](rule-training-end-waits.md) | game | host-proven | The question at the end of the training, stay or go to the main menu, had no effect: the action ended at once, without an output. |
 | [The fades of the HUD are drawn in the final colour pass, and a respawn opens from white](rule-hud-fades-in-the-colour-pass.md) | game | host-proven | The PC opens a respawn, a chapter and many cuts from white. |
 | [The four controller types of the options and the weapon zoom, on a pad with two shoulders](rule-controller-types.md) | game | host-proven | The option "controller type" changed nothing: the pad used a fixed table. |
 | [The functions of the pawn, compared with the PC program](rule-pawn-functions-against-the-pc.md) | game | host-proven | TdPawn and TdPlayerPawn have a native half on the PC. |

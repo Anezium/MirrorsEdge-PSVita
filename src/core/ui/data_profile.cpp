@@ -31,7 +31,8 @@ struct Data {
     int32_t* second = nullptr;
     explicit operator bool() const { return type != nullptr; }
 
-    void clear() {  // 00b4d430
+    // 00b4d430
+    void clear() {
         if ((*type == String || *type == Blob) && *second > 0 && size_t(*second) <= texts().size())
             texts()[size_t(*second) - 1].clear();
         *type = Empty;
@@ -39,7 +40,8 @@ struct Data {
     }
     void set_int(int32_t value) { clear(); *type = Int32; *first = value; }                               // 00b4da80
     void set_float(float value) { clear(); *type = Float; std::memcpy(first, &value, sizeof value); }     // 00b4db20
-    void set_bytes(DataType kind, const std::string& value) {                                             // 00b4d990, 00b4db70
+    // 00b4d990, 00b4db70
+    void set_bytes(DataType kind, const std::string& value) {
         clear();
         *type = kind;
         *first = int32_t(value.size());
@@ -51,16 +53,19 @@ struct Data {
         *second = int32_t(free - list.begin()) + 1;
     }
     int32_t whole() const { return *type == Int32 ? *first : 0; }                                         // 00b4cf20
-    float real() const {                                                                                  // 00b4cf70
+    // 00b4cf70
+    float real() const {
         float value = 0.f;
         if (*type == Float) std::memcpy(&value, first, sizeof value);
         return value;
     }
-    std::string bytes() const {                                                                           // 00b4d390, 00b4d3c0
+    // 00b4d390, 00b4d3c0
+    std::string bytes() const {
         const bool has = (*type == String || *type == Blob) && *second > 0 && size_t(*second) <= texts().size();
         return has ? texts()[size_t(*second) - 1] : std::string();
     }
-    std::string text() const {                                                                            // 00b4f2f0
+    // 00b4f2f0
+    std::string text() const {
         char out[64] = "";
         double wide;
         int64_t large;
@@ -81,7 +86,8 @@ struct Data {
         default: return {};
         }
     }
-    bool set_text(const std::string& value) {                                                             // 00b4dd30
+    // 00b4dd30
+    bool set_text(const std::string& value) {
         switch (*type) {
         case Int32: set_int(int32_t(std::strtol(value.c_str(), nullptr, 10))); return true;
         case Float: set_float(float(std::atof(value.c_str()))); return true;
@@ -95,7 +101,8 @@ struct Data {
         default: return false;
         }
     }
-    void copy(const Data& from) {                                                                         // 00b4eaa0
+    // 00b4eaa0
+    void copy(const Data& from) {
         const auto value = from.bytes();
         const auto kind = DataType(*from.type);
         const int32_t a = *from.first, b = *from.second;
@@ -142,7 +149,8 @@ public:
     }
     static uint8_t type(const apt::Value& mapping) { return mapping.data ? *mapping.field("MappingType").data : 0xff; }
 
-    bool id(Name name, int32_t& out) const {  // 01018190
+    // 01018190
+    bool id(Name name, int32_t& out) const {
         const auto list = apt::property(self_, "ProfileMappings");
         for (int32_t i = 0; i < list.array().num; ++i)
             if (name_key(list.element(i).field("Name").as<Name>(PropKind::Name)) == name_key(name)) {
@@ -152,10 +160,12 @@ public:
         return false;
     }
     Name name(int32_t id) const { return mapping(id).field("Name").as<Name>(PropKind::Name); }              // 010181e0
-    std::string header(int32_t id) const {                                                                  // 01018c20
+    // 01018c20
+    std::string header(int32_t id) const {
         return str_get(mapping(id).field("ColumnHeaderText").as<ScriptArray>(PropKind::Str));
     }
-    bool value(int32_t id, std::string& out) const {  // 01018cb0
+    // 01018cb0
+    bool value(int32_t id, std::string& out) const {
         const auto map = mapping(id);
         const auto held = data(id);
         if (!map.data || !held) return false;
@@ -171,7 +181,8 @@ public:
             }
         return false;
     }
-    Name value_name(int32_t id) const {  // 01018270
+    // 01018270
+    Name value_name(int32_t id) const {
         const auto map = mapping(id);
         const auto held = data(id);
         if (!map.data || !held || type(map) != IdMapped) return {};
@@ -180,7 +191,8 @@ public:
             if (id_of(list.element(i)) == held.whole()) return list.element(i).field("Name").as<Name>(PropKind::Name);
         return {};
     }
-    bool values(int32_t id, std::vector<Name>& out) const {  // 01018e10
+    // 01018e10
+    bool values(int32_t id, std::vector<Name>& out) const {
         const auto map = mapping(id);
         if (type(map) != IdMapped) return false;
         const auto list = map.field("ValueMappings");
@@ -188,7 +200,8 @@ public:
             out.push_back(list.element(i).field("Name").as<Name>(PropKind::Name));
         return true;
     }
-    bool set_value(int32_t id, const std::string& text) const {  // 01018690
+    // 01018690
+    bool set_value(int32_t id, const std::string& text) const {
         const auto map = mapping(id);
         auto held = data(id);
         if (!map.data || !held) return false;
@@ -204,7 +217,8 @@ public:
             }
         return false;
     }
-    bool range(int32_t id, float& low, float& high, float& step, bool& whole) const {  // 01018950
+    // 01018950
+    bool range(int32_t id, float& low, float& high, float& step, bool& whole) const {
         const auto map = mapping(id);
         const auto held = data(id);
         if (type(map) != Ranged || !held) return false;
@@ -214,7 +228,8 @@ public:
         whole = *held.type == Int32;
         return true;
     }
-    bool set_ranged(int32_t id, float value) const {  // 010189f0
+    // 010189f0
+    bool set_ranged(int32_t id, float value) const {
         float low, high, step;
         bool whole;
         if (!range(id, low, high, step, whole)) return false;
@@ -226,7 +241,8 @@ public:
         else return false;
         return true;
     }
-    bool ranged(int32_t id, float& out) const {  // 01018ae0
+    // 01018ae0
+    bool ranged(int32_t id, float& out) const {
         const auto held = data(id);
         if (!held) return false;
         if (*held.type == Int32) out = float(held.whole());
@@ -244,10 +260,12 @@ public:
         std::memcpy(const_cast<uint8_t*>(entry.field("ProfileSetting").field("PropertyId").data), &id, sizeof id);
         return data_of(entry);
     }
-    void append_version() const {  // 01019080
+    // 01019080
+    void append_version() const {
         if (!data(kVersion)) append(2, kVersion).set_int(get_int(self_, "VersionNumber"));
     }
-    void defaults(World& world) const {  // 01018f00
+    // 01018f00
+    void defaults(World& world) const {
         const Property* p = nullptr;
         auto* list = reinterpret_cast<ScriptArray*>(slot(self_, "ProfileSettings", &p));
         const auto old = apt::property(self_, "ProfileSettings");
@@ -271,7 +289,6 @@ private:
 // ---- the script natives ----
 
 // The natives of a class take their arguments in the order of the script, then an "out" by its address.
-#define SETTING(name) void name(Vm& vm, Frame& f, Object* self, uint8_t* r)
 #define OUT(type, name)            \
     alignas(8) uint8_t name##_[16] = {}; \
     auto* name = reinterpret_cast<type*>(vm.get_ref(f, name##_))
@@ -281,28 +298,30 @@ private:
         if (r) put_bool(r, good);     \
     } while (0)
 
-SETTING(GetId) {
+void GetId(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name name = vm.get_name(f);
     OUT(int32_t, id);
     vm.finish(f);
     ANSWER(Settings(self).id(name, *id));
 }
-SETTING(GetName) {
+void GetName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     vm.finish(f);
     if (r) put_name(r, Settings(self).name(id));
 }
-SETTING(GetHeader) {
+void GetHeader(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     vm.finish(f);
     if (r) put_str(r, Settings(self).header(id));
 }
-SETTING(IsIdMapped) {  // 01018230
+// 01018230
+void IsIdMapped(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     vm.finish(f);
     ANSWER(Settings::type(Settings(self).mapping(id)) == IdMapped);
 }
-SETTING(GetValue) {
+// 0x00aff1f0
+void GetValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     OUT(ScriptArray, value);
     vm.finish(f);
@@ -311,12 +330,12 @@ SETTING(GetValue) {
     if (found) str_set(*value, text);
     ANSWER(found);
 }
-SETTING(GetValueName) {
+void GetValueName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     vm.finish(f);
     if (r) put_name(r, Settings(self).value_name(id));
 }
-SETTING(GetValues) {
+void GetValues(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     OUT(ScriptArray, list);
     vm.finish(f);
@@ -328,7 +347,8 @@ SETTING(GetValues) {
     }
     ANSWER(found);
 }
-SETTING(GetValueByName) {  // 01017f20
+// 01017f20
+void GetValueByName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name name = vm.get_name(f);
     OUT(ScriptArray, value);
     vm.finish(f);
@@ -338,14 +358,16 @@ SETTING(GetValueByName) {  // 01017f20
     if (found) str_set(*value, text);
     ANSWER(found);
 }
-SETTING(SetValueByName) {  // 01017f70
+// 01017f70
+void SetValueByName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name name = vm.get_name(f);
     OUT(ScriptArray, value);
     vm.finish(f);
     int32_t id;
     ANSWER(Settings(self).id(name, id) && Settings(self).set_value(id, str_get(*value)));
 }
-SETTING(SetValue) {
+// 0x00c99b90
+void SetValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     OUT(ScriptArray, value);
     vm.finish(f);
@@ -357,7 +379,8 @@ Data held(Object* self, int32_t id, Mapping want) {
     const Settings all(self);
     return Settings::type(all.mapping(id)) == want ? all.data(id) : Data{};
 }
-SETTING(GetValueId) {  // 01018350
+// 01018350
+void GetValueId(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     OUT(int32_t, value);
     vm.finish(f);
@@ -365,7 +388,8 @@ SETTING(GetValueId) {  // 01018350
     if (data) *value = data.whole();
     ANSWER(bool(data));
 }
-SETTING(GetValueInt) {  // 010183c0
+// 010183c0
+void GetValueInt(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     OUT(int32_t, value);
     vm.finish(f);
@@ -373,7 +397,8 @@ SETTING(GetValueInt) {  // 010183c0
     if (data) *value = data.whole();
     ANSWER(bool(data));
 }
-SETTING(GetValueFloat) {  // 01018430
+// 01018430
+void GetValueFloat(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     OUT(float, value);
     vm.finish(f);
@@ -381,21 +406,24 @@ SETTING(GetValueFloat) {  // 01018430
     if (data) *value = data.real();
     ANSWER(bool(data));
 }
-SETTING(SetValueId) {  // 010184a0
+// 010184a0
+void SetValueId(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f), value = vm.get_int(f);
     vm.finish(f);
     auto data = held(self, id, IdMapped);
     if (data) data.set_int(value);
     ANSWER(bool(data));
 }
-SETTING(SetValueInt) {  // 010187a0
+// 010187a0
+void SetValueInt(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f), value = vm.get_int(f);
     vm.finish(f);
     auto data = held(self, id, Raw);
     if (data) data.set_int(value);
     ANSWER(bool(data));
 }
-SETTING(SetValueFloat) {  // 01018810
+// 01018810
+void SetValueFloat(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     const float value = vm.get_float(f);
     vm.finish(f);
@@ -404,16 +432,18 @@ SETTING(SetValueFloat) {  // 01018810
     ANSWER(bool(data));
 }
 
-SETTING(SetToDefaults) {
+void SetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     Settings(self).defaults(*vm.world);
 }
 // 011b9780: the game shows subtitles from the start to who plays in French.
-SETTING(GameSetToDefaults) {
+// 0x011b9780
+void GameSetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     profile_defaults(*vm.world, self);
 }
-SETTING(AppendVersionToReadIds) {  // 01018880
+// 01018880
+void AppendVersionToReadIds(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     const auto ids = apt::property(self, "ProfileSettingIds");
     for (int32_t i = 0; i < ids.array().num; ++i)
@@ -422,20 +452,23 @@ SETTING(AppendVersionToReadIds) {  // 01018880
     array_resize(*list, list->num + 1, sizeof kVersion);
     std::memcpy(static_cast<uint8_t*>(list->data) + size_t(list->num - 1) * sizeof kVersion, &kVersion, sizeof kVersion);
 }
-SETTING(AppendVersionToSettings) {
+void AppendVersionToSettings(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     Settings(self).append_version();
 }
-SETTING(GetVersion) {  // 01018510
+// 01018510
+void GetVersion(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     const auto data = Settings(self).data(kVersion);
     if (r) put_int(r, data ? data.whole() : -1);
 }
-SETTING(SetDefaultVersion) {  // 01018550
+// 01018550
+void SetDefaultVersion(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     if (auto data = Settings(self).data(kVersion)) data.set_int(get_int(self, "VersionNumber"));
 }
-SETTING(GetMappingType) {  // 01018910
+// 01018910
+void GetMappingType(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     OUT(uint8_t, type);
     vm.finish(f);
@@ -443,7 +476,7 @@ SETTING(GetMappingType) {  // 01018910
     if (map.data) *type = Settings::type(map);
     ANSWER(map.data != nullptr);
 }
-SETTING(GetRange) {
+void GetRange(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     OUT(float, low);
     OUT(float, high);
@@ -455,13 +488,13 @@ SETTING(GetRange) {
     if (found) *whole = as_int;
     ANSWER(found);
 }
-SETTING(SetRanged) {
+void SetRanged(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     const float value = vm.get_float(f);
     vm.finish(f);
     ANSWER(Settings(self).set_ranged(id, value));
 }
-SETTING(GetRanged) {
+void GetRanged(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     OUT(float, value);
     vm.finish(f);
@@ -474,7 +507,8 @@ SETTING(GetRanged) {
 class ProfileList : public Provider {
     static Settings settings(Runtime& rt, Object* self) { return Settings(rt.world.get_object(self, "ProfileSettings")); }
     static Name tag(const Object* self) { return apt::property(self, "ProfileSettingsName").as<Name>(PropKind::Name); }
-    static bool mine(const Object* self, const std::string& field) {  // 00cc4240
+    // 00cc4240
+    static bool mine(const Object* self, const std::string& field) {
         std::string rest = field, first;  // "GameDifficulty", or "ProfileData.GameDifficulty"
         return same_text(names().str(tag(self)), cut_provider(rest, first) ? rest : first);
     }
@@ -485,10 +519,12 @@ class ProfileList : public Provider {
         return -1;
     }
 
-    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {  // 00cb6950
+    // 00cb6950
+    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {
         out.push_back({names().str(tag(self)), FieldType::Collection, {}});
     }
-    bool get(Runtime& rt, Object* self, const std::string& field, int32_t, FieldValue& out) const override {  // 00cc4360
+    // 00cc4360
+    bool get(Runtime& rt, Object* self, const std::string& field, int32_t, FieldValue& out) const override {
         if (!mine(self, field)) return false;
         const Name value = settings(rt, self).value_name(get_int(self, "ProfileSettingId"));
         if (value.index == 0) return false;
@@ -499,7 +535,8 @@ class ProfileList : public Provider {
             std::find(out.rows.begin(), out.rows.end(), row) == out.rows.end()) out.rows.push_back(row);
         return true;
     }
-    bool set(Runtime& rt, Object* self, const std::string& field, int32_t, const FieldValue& value) const override {  // 00cc4460
+    // 00cc4460
+    bool set(Runtime& rt, Object* self, const std::string& field, int32_t, const FieldValue& value) const override {
         if (!mine(self, field)) return false;
         std::string text = value.text;
         const auto list = apt::property(self, "Values");
@@ -511,19 +548,22 @@ class ProfileList : public Provider {
         const auto all = settings(rt, self);
         return all.id(tag(self), id) && all.set_value(id, text);
     }
-    Object* resolve_list(Runtime&, Object* self, const std::string& field) const override {  // 00cc4590
+    // 00cc4590
+    Object* resolve_list(Runtime&, Object* self, const std::string& field) const override {
         return mine(self, field) ? self : nullptr;
     }
     void tags(Runtime&, Object* self, const std::string& field, std::vector<Name>& out) const override {
         if (mine(self, field)) out.push_back(tag(self));
     }
-    bool rows(Runtime&, Object* self, const std::string& field, std::vector<int32_t>& out) const override {  // 00cc4900
+    // 00cc4900
+    bool rows(Runtime&, Object* self, const std::string& field, std::vector<int32_t>& out) const override {
         if (!mine(self, field)) return false;
         const int32_t count = apt::property(self, "Values").array().num;
         for (int32_t i = 0; i < count; ++i) out.push_back(i);
         return true;
     }
-    bool cell(Runtime&, Object* self, const std::string& field, int32_t row, Name, FieldValue& out) const override {  // 00cc46b0
+    // 00cc46b0
+    bool cell(Runtime&, Object* self, const std::string& field, int32_t row, Name, FieldValue& out) const override {
         const auto value = apt::property(self, "Values").element(row);
         if (!mine(self, field) || !value.data) return false;
         out.type = FieldType::Property;
@@ -571,14 +611,16 @@ class Profile : public Provider {
         return nullptr;
     }
 
-    Object* resolve_list(Runtime&, Object* self, const std::string& field) const override {  // 00cbc6a0
+    // 00cbc6a0
+    Object* resolve_list(Runtime&, Object* self, const std::string& field) const override {
         const auto list = apt::property(self, "ProfileSettingsArrayProviders");
         for (int32_t i = 0; i < list.array().num; ++i)
             if (same_text(names().str(list.element(i).field("ProfileSettingsName").as<Name>(PropKind::Name)), field))
                 return list.element(i).field("Provider").object();
         return nullptr;
     }
-    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {  // 00cb6610
+    // 00cb6610
+    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {
         const auto maps = apt::property(rt.world.get_object(self, "Profile"), "ProfileMappings");
         for (int32_t i = 0; i < maps.array().num; ++i) {
             const auto map = maps.element(i);
@@ -588,7 +630,8 @@ class Profile : public Provider {
                            : list_of(self, id_of(map)) ? FieldType::Collection : FieldType::Property, {}});
         }
     }
-    bool get(Runtime& rt, Object* self, const std::string& field, int32_t index, FieldValue& out) const override {  // 00cb63f0
+    // 00cb63f0
+    bool get(Runtime& rt, Object* self, const std::string& field, int32_t index, FieldValue& out) const override {
         const Settings all(rt.world.get_object(self, "Profile"));
         int32_t id;
         if (!all.id(names().make_split(field), id)) return false;
@@ -605,7 +648,8 @@ class Profile : public Provider {
         if (auto* list = list_of(self, id)) provider(list).get(rt, list, field, index, out);
         return true;
     }
-    bool set(Runtime& rt, Object* self, const std::string& field, int32_t index, const FieldValue& value) const override {  // 00cc3d10
+    // 00cc3d10
+    bool set(Runtime& rt, Object* self, const std::string& field, int32_t index, const FieldValue& value) const override {
         const Settings all(rt.world.get_object(self, "Profile"));
         int32_t id;
         if (!all.id(names().make_split(field), id)) return false;
@@ -635,7 +679,8 @@ class Profile : public Provider {
     }
 
 public:
-    static void bind(Runtime& rt, Object* self, Object* profile) {  // 00ccb7f0
+    // 00ccb7f0
+    static void bind(Runtime& rt, Object* self, Object* profile) {
         rt.world.set_object(self, "Profile", profile);
         const Property* p = nullptr;
         auto* list = reinterpret_cast<ScriptArray*>(slot(self, "ProfileSettingsArrayProviders", &p));
@@ -659,7 +704,8 @@ public:
 
 // The store. Friends, players, clans and messages are online: they do not exist here.
 class PlayerData : public Provider {
-    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {  // 00ccfa40
+    // 00ccfa40
+    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {
         out.push_back({"PlayerNickName", FieldType::Property, {}});
         out.push_back({"NumNewDownloadsAvailable", FieldType::Property, {}});
         out.push_back({"TotalDownloadsAvailable", FieldType::Property, {}});
@@ -667,7 +713,8 @@ class PlayerData : public Provider {
             out.push_back({names().str(apt::property(profile, "ProviderName").as<Name>(PropKind::Name)),
                            FieldType::Provider, {profile}});
     }
-    bool get(Runtime&, Object* self, const std::string& field, int32_t, FieldValue& out) const override {  // 00cbc400
+    // 00cbc400
+    bool get(Runtime&, Object* self, const std::string& field, int32_t, FieldValue& out) const override {
         if (same_text(field, "PlayerNickName")) out.text = get_text(self, "PlayerNick");
         else if (same_text(field, "NumNewDownloadsAvailable")) out.text = std::to_string(get_int(self, "NumNewDownloads"));
         else if (same_text(field, "TotalDownloadsAvailable")) out.text = std::to_string(get_int(self, "NumTotalDownloads"));
@@ -676,21 +723,24 @@ class PlayerData : public Provider {
         out.set = true;
         return true;
     }
-    Object* resolve_list(Runtime& rt, Object* self, const std::string& field) const override {  // 00cc3b30
+    // 00cc3b30
+    Object* resolve_list(Runtime& rt, Object* self, const std::string& field) const override {
         std::string rest = field, first;
         auto* profile = rt.world.get_object(self, "ProfileProvider");
         if (!cut_provider(rest, first) || !profile ||
             !same_text(first, names().str(apt::property(profile, "ProviderName").as<Name>(PropKind::Name)))) return nullptr;
         return provider(profile).resolve_list(rt, profile, rest);
     }
-    void initialize(Runtime& rt, Object* self) const override {  // 00cd2b00, 00cce470
+    // 00cd2b00, 00cce470
+    void initialize(Runtime& rt, Object* self) const override {
         if (!apt::property(self, "ProfileSettingsClass").object())
             if (Object* type = rt.world.linker().find_class(get_text(self, "ProfileSettingsClassName")))
                 std::memcpy(slot(self, "ProfileSettingsClass"), &type, sizeof type);
         if (!rt.world.get_object(self, "ProfileProvider"))
             rt.world.set_object(self, "ProfileProvider", make(rt, "Engine.UIDataProvider_OnlineProfileSettings", self));
     }
-    void registered(Runtime& rt, Object* self, Object* player) const override {  // 00cb3960
+    // 00cb3960
+    void registered(Runtime& rt, Object* self, Object* player) const override {
         // The four providers before this one are the online ones: friends, messages, players, clan.
         auto* provider = rt.world.get_object(self, "ProfileProvider");
         auto* type = static_cast<Class*>(apt::property(self, "ProfileSettingsClass").object());
@@ -712,7 +762,6 @@ class PlayerData : public Provider {
 
 #undef ANSWER
 #undef OUT
-#undef SETTING
 
 }  // namespace
 
@@ -722,7 +771,8 @@ static bool raw_setting(Object* self, int32_t id) {
     const auto map = Settings(self).mapping(id);
     return map.data && Settings::type(map) == Raw && Settings(self).data(id);
 }
-static void SetStretch(Vm& vm, Frame& f, Object* self, uint8_t* r) {  // 011b9930
+// 0x011b8bd0, 011b9930
+static void SetStretch(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     const float total = vm.get_float(f);
     alignas(8) uint8_t room[16] = {};
@@ -736,7 +786,8 @@ static void SetStretch(Vm& vm, Frame& f, Object* self, uint8_t* r) {  // 011b993
     if (done) Settings(self).data(id).set_bytes(Blob, block);
     if (r) std::memcpy(r, &done, sizeof done);
 }
-static void GetStretch(Vm& vm, Frame& f, Object* self, uint8_t* r) {  // 011b9b10
+// 0x011b8d90, 011b9b10
+static void GetStretch(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     alignas(8) uint8_t room[4][16] = {};
     auto* total = vm.get_ref(f, room[0]);
@@ -757,7 +808,8 @@ static void GetStretch(Vm& vm, Frame& f, Object* self, uint8_t* r) {  // 011b9b1
     }
     if (r) std::memcpy(r, &done, sizeof done);
 }
-static void GetStretchTotal(Vm& vm, Frame& f, Object* self, uint8_t* r) {  // 011b37b0
+// 0x011aa080, 011b37b0
+static void GetStretchTotal(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     alignas(8) uint8_t room[16] = {};
     auto* total = vm.get_ref(f, room);
@@ -816,6 +868,18 @@ bool set_setting_number(Object* profile, int32_t id, float value) {
     if (!held) return false;
     if (*held.type == Float) held.set_float(value);
     else held.set_int(int32_t(value));
+    return true;
+}
+bool setting_text(const Object* profile, int32_t id, std::string& out) {
+    const auto held = Settings(const_cast<Object*>(profile)).data(id);
+    if (!held || *held.type != String) return false;
+    out = held.text();
+    return true;
+}
+bool set_setting_text(Object* profile, int32_t id, const std::string& value) {
+    auto held = Settings(profile).data(id);
+    if (!held) return false;
+    held.set_bytes(String, value);
     return true;
 }
 void settings_of_console(Object* profile) {

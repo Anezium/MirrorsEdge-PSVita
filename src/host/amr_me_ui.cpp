@@ -1223,7 +1223,7 @@ int stack(Linker& linker, uint32_t seed, int count) {
     runtime.impl().probe = [&](Object* o, const std::string& what, bool* result) {
         if (result) *result = true;
         if (what.rfind("On", 0) != 0 && what.rfind("Scene", 0) != 0 && what.rfind("sound", 0) != 0 &&
-            what != "ActivateBGSaturation" && what != "ConditionalPause" && what != "PreventClose") return true;
+            what != "ActivateBGSaturation" && what != "ConditionalPause" && what != "PreventClose" && what.rfind("Provider", 0) != 0) return true;
         std::string given;
         if (what.rfind("sound", 0) != 0)
             for (const auto& arg : *runtime.impl().given)
@@ -1308,19 +1308,57 @@ int stack(Linker& linker, uint32_t seed, int count) {
                 std::printf("\n");
             }
         };
+        // A provider that follows one object: any, or one of a class.
+        auto* provider = vm.new_object(linker.find_class("Engine.UIDynamicDataProvider"), nullptr, names().make("Provider"));
+        static const char* const kTypes[] = {nullptr, "TdGame.TdUIScene", "TdGame.TdUIScene_LoadIndicator", "Engine.LocalPlayer"};
+        const uint32_t type = dice(4);
+        if (kTypes[type]) {
+            Object* const wanted = const_cast<Class*>(linker.find_class(kTypes[type]));
+            std::memcpy(const_cast<uint8_t*>(apt::property(provider, "DataClass").data), &wanted, sizeof wanted);
+        }
+        std::printf("provider\t%u\n", type);
+        for (int i = 0; i < 6; ++i) {
+            const int source = int(dice(12)) - 4;  // below 0 the end, or no object
+            std::printf("bind\t%d\n", source);
+            bool done = true;
+            if (source < -1) ui::unbind_provider(runtime, provider);
+            else done = ui::bind_provider(runtime, provider, source < 0 ? nullptr : scenes[size_t(source)]);
+            std::printf("bound\t%d\t%d\n", int(done), who(world.get_object(provider, "DataSource")));
+        }
         for (int step = 0; step < 14; ++step) {
             if (step == 13) start();
             auto* scene = scenes[dice(6)];
-            uint32_t what = dice(8);
+            uint32_t what = dice(11);
             // The game opens a copy, never a scene that is open: then the PC reads behind the end of its list.
-            if (what < 3 && ui::scene_active(runtime, scene)) what = 3;
-            static const char* const kOrders[] = {"open", "open", "open", "close", "tick", "tick", "disk", "undisk"};
+            if ((what < 3 || what == 9) && ui::scene_active(runtime, scene)) what = 3;
+            static const char* const kOrders[] = {"open", "open", "open", "close", "tick", "tick", "disk", "undisk", "all", "open_by", "close_by"};
             // The sign of the disk is a scene of its own, which the stack does not hold.
             if (what == 6) scene = scenes[6 + dice(2)];
             const bool passes = (what == 4 || what == 5) && step % 2 == 0;
-            if (!passes) std::printf("%s\t%d\n", kOrders[what], who(scene));
+            // An action opens or closes the scene it names, or closes the scene that holds it.
+            const bool named = dice(3) != 0, held = dice(2) != 0;
+            if (what >= 9) std::printf("%s\t%d\t%d\t%d\n", kOrders[what], who(scene), int(named), int(held));
+            else if (!passes) std::printf("%s\t%d\n", kOrders[what], who(scene));
             bool done = true;
-            if (what < 3) {
+            if (what >= 9) {
+                auto* sequence = vm.new_object(linker.find_class("Engine.UISequence"), scene, names().make("Sequence"));
+                auto* op = vm.new_object(linker.find_class(what == 9 ? "Engine.UIAction_OpenScene" : "Engine.UIAction_CloseScene"),
+                                         sequence, names().make("Order"));
+                world.set_object(op, "ParentSequence", sequence);
+                const auto outputs = apt::property(op, "OutputLinks");
+                array_resize(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(outputs.data)), 2,
+                             prop_element_stride(prop_inner(outputs.property)));
+                world.set_bool(op, "bAutoTargetOwner", held);
+                world.set_bool(op, "bCallHandler", false);
+                if (named) world.set_object(op, "Scene", scene);
+                ui::action_ops(runtime, op).activated(runtime, op);
+                std::printf("by\t%d", what == 9 ? who(world.get_object(op, "OpenedScene")) : -1);
+                for (int32_t k = 0; k < 2; ++k)
+                    std::printf("\t%d", int(apt::property(op, "OutputLinks").element(k).field("bHasImpulse").flag()));
+                std::printf("\t%d\n", apt::property(op, "Targets").array().num);
+            } else if (what == 8) {
+                ui::close_all_scenes(runtime);
+            } else if (what < 3) {
                 Object* made = nullptr;
                 runtime.open(scene, 0, &made);
                 done = made != nullptr;

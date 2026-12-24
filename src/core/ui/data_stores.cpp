@@ -47,7 +47,8 @@ Name tag_of(const Object* store) {  // 158 GetDataStoreID, the default value of 
 }
 
 // The scene of a widget, or the scene itself.
-Object* scene_data(Runtime& rt, Object* scene) {  // 00c5a580
+// 00c5a580
+Object* scene_data(Runtime& rt, Object* scene) {
     if (!scene) return nullptr;
     if (auto* data = rt.world.get_object(scene, "SceneData")) return data;
     auto* data = make(rt, "Engine.SceneDataStore", scene);
@@ -70,7 +71,8 @@ class Strings : public Provider {
         out.set = true;
         return out.text.compare(0, 2, "<?") != 0;
     }
-    bool parse(Runtime&, Object* self, const std::string& markup, Target& out) const override {  // 00cb9eb0
+    // 00cb9eb0
+    bool parse(Runtime&, Object* self, const std::string& markup, Target& out) const override {
         out = {self, markup, -1};
         return true;
     }
@@ -102,7 +104,8 @@ class Images : public Provider {
 // Engine.UIDataStore_StringAliasMap and the two of the game: the picture of a button by its meaning.
 class AliasMap : public Provider {
 protected:
-    static int32_t find(const Object* self, const std::string& wanted, const char* set) {  // 00cc2450
+    // 00cc2450
+    static int32_t find(const Object* self, const std::string& wanted, const char* set) {
         const std::string field = wanted.empty() ? "None" : wanted;
         const auto list = apt::property(self, "MenuInputMapArray");
         int32_t found = -1;
@@ -118,22 +121,26 @@ protected:
         const auto entry = apt::property(self, "MenuInputMapArray").element(index);
         return entry.data ? str_get(entry.field("MappedText").as<ScriptArray>(PropKind::Str)) : std::string();
     }
-    virtual std::string alias(Runtime&, Object* self, const std::string& field) const {  // 00cc2510
+    // 00cc2510
+    virtual std::string alias(Runtime&, Object* self, const std::string& field) const {
         return text(self, find(self, field, "None"));
     }
 
-    bool get(Runtime& rt, Object* self, const std::string& field, int32_t, FieldValue& out) const override {  // 00cb37b0
+    // 00cb37b0
+    bool get(Runtime& rt, Object* self, const std::string& field, int32_t, FieldValue& out) const override {
         out.type = FieldType::Property;
         out.text = alias(rt, self, field);
         out.set = true;
         return true;
     }
-    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {  // 00ccb0b0
+    // 00ccb0b0
+    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {
         const auto list = apt::property(self, "MenuInputMapArray");
         for (int32_t i = 0; i < list.array().num; ++i)
             out.push_back({names().str(list.element(i).field("FieldName").as<Name>(PropKind::Name)), FieldType::Property, {}});
     }
-    void registered(Runtime& rt, Object* self, Object* player) const override {  // 00cd66f0
+    // 00cd66f0
+    void registered(Runtime& rt, Object* self, Object* player) const override {
         if (player) set_int(self, "PlayerIndex", 0);
         rt.world.event_parms(self, "Registered", [&](Function* fn, uint8_t* parms) {
             if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &player, sizeof player);
@@ -185,7 +192,8 @@ std::string own_button(Runtime& rt, const std::string& command, bool swapped) {
     return {};
 }
 
-Object* player_input(World& w) {  // 00cb3820, then down to the input of the only player
+// 00cb3820, then down to the input of the only player
+Object* player_input(World& w) {
     const auto players = apt::property(w.game_engine(), "GamePlayers");
     auto* player = players.array().num > 0 ? players.element(0).object() : nullptr;
     auto* controller = player ? w.get_object(player, "Actor") : nullptr;
@@ -208,6 +216,7 @@ class BindingsMap : public AliasMap {
 };
 
 // Controller types of the options: the scripts call this when they have written the bindings.
+// 0x01298c10
 void BindingsChanged(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
     auto* state = vm.me_state;
@@ -424,12 +433,14 @@ bool Provider::writable(Runtime&, Object* self) const {
     const auto access = apt::property(self, "WriteAccessType");
     return access.data && *access.data != 0;
 }
-void Provider::registered(Runtime& rt, Object* self, Object* player) const {  // 00cb11f0
+// 00cb11f0
+void Provider::registered(Runtime& rt, Object* self, Object* player) const {
     rt.world.event_parms(self, "Registered", [&](Function* fn, uint8_t* parms) {
         if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &player, sizeof player);
     }, nullptr);
 }
-void Provider::unregistered(Runtime& rt, Object* self, Object* player) const {  // 00cb1230
+// 00cb1230
+void Provider::unregistered(Runtime& rt, Object* self, Object* player) const {
     rt.world.event_parms(self, "Unregistered", [&](Function* fn, uint8_t* parms) {
         if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &player, sizeof player);
     }, nullptr);
@@ -484,7 +495,8 @@ void add_stores(Runtime& rt) {
 }
 
 // 00ccd750: the stores of the configuration, in its order. The players' ones wait for a player.
-void start_stores(Runtime& rt, Object* client, Object* player) {  // 00ccd750
+// 00ccd750
+void start_stores(Runtime& rt, Object* client, Object* player) {
     auto make_all = [&](const char* list, Object* owner) {
         const auto names_of = apt::property(client, list);
         std::vector<std::string> types;

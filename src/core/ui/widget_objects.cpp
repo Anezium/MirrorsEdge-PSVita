@@ -191,7 +191,8 @@ struct Parser {
     Modifier style;
     bool plain;
 
-    void add(std::u16string text, Object* picture = nullptr) {  // 0x00cbaf60
+    // 0x00cbaf60
+    void add(std::u16string text, Object* picture = nullptr) {
         TextNode node;
         node.text = std::move(text);
         node.source = int(state.source.size());
@@ -209,7 +210,8 @@ struct Parser {
         state.looks.push_back(look);
         state.pictures.push_back(picture);
     }
-    void parse(std::u16string_view text, int depth = 0) {  // 0x00cae8c0
+    // 0x00cae8c0
+    void parse(std::u16string_view text, int depth = 0) {
         for (const auto& chunk : chunks(text, plain)) {
             if (!chunk.markup) {
                 add(chunk.source);
@@ -407,7 +409,8 @@ void draw_line(Runtime& r, const Object* font, const std::string& text, float x,
     draw_glyphs(*loaded, m, x, y, widen(text), whole, color, alpha, out);
 }
 
-bool TextLook::open_style(const StyleValue& style) {  // 0x00ca9ae0
+// 0x00ca9ae0
+bool TextLook::open_style(const StyleValue& style) {
     if (!style.data) return false;
     for (size_t i = 1; i < groups.size(); ++i)  // the first is the look of the text itself
         if (groups[i].style.data == style.data) return false;  // a style that is open already is not opened again
@@ -415,7 +418,8 @@ bool TextLook::open_style(const StyleValue& style) {  // 0x00ca9ae0
     now = style;
     return true;
 }
-bool TextLook::style_markup(const std::string& field, const std::function<bool(const std::string&, StyleValue&)>& find) {  // 0x00c50ea0
+// 0x00c50ea0
+bool TextLook::style_markup(const std::string& field, const std::function<bool(const std::string&, StyleValue&)>& find) {
     if (field.empty()) return false;
     if (field == "/") return close_style(), true;
     StyleValue style;
@@ -423,33 +427,38 @@ bool TextLook::style_markup(const std::string& field, const std::function<bool(c
     open_style(style);
     return true;  // also when it was open
 }
-bool TextLook::font_markup(const std::string& field, const std::function<Object*(const std::string&)>& find) {  // 0x00cb5b40
+// 0x00cb5b40
+bool TextLook::font_markup(const std::string& field, const std::function<Object*(const std::string&)>& find) {
     if (field.empty()) return false;
     if (field == "/") return close_font(), true;
     auto* font = find(field);
     if (font) open_font(font);
     return font != nullptr;
 }
-void TextLook::close_style() {  // 0x00cabc30
+// 0x00cabc30
+void TextLook::close_style() {
     if (groups.size() < 2) return;
     groups.pop_back();
     now = groups.back().style;
     if (!groups.back().fonts.empty()) now.font = groups.back().fonts.back();
 }
-void TextLook::open_font(Object* font) {  // 0x00caa8d0
+// 0x00caa8d0
+void TextLook::open_font(Object* font) {
     auto& stack = groups.back().fonts;
     if (std::find(stack.begin(), stack.end(), font) != stack.end()) return;
     stack.push_back(font);
     now.font = font;
 }
-void TextLook::close_font() {  // 0x00caa940
+// 0x00caa940
+void TextLook::close_font() {
     auto& stack = groups.back().fonts;
     if (stack.empty()) return;
     stack.pop_back();
     if (stack.empty()) now = groups.back().style;
     else now.font = stack.back();
 }
-bool TextLook::color(const std::string& field) {  // 0x00cb33c0
+// 0x00cb33c0
+bool TextLook::color(const std::string& field) {
     static const char* const kParts[] = {"R=", "G=", "B=", "A="};
     for (int i = 0; i < 4; ++i) number_after(field, kParts[i], now.text_color[i]);
     return true;

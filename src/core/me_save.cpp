@@ -536,23 +536,28 @@ LateSaves& late_saves() {
     return saves;
 }
 
+// The console does not fall asleep during a save.
+struct CardAwake {
+#ifdef __vita__
+    CardAwake() { sceKernelPowerLock(SCE_KERNEL_POWER_TICK_DEFAULT); }
+    ~CardAwake() { sceKernelPowerUnlock(SCE_KERNEL_POWER_TICK_DEFAULT); }
+#else
+    CardAwake() {}
+#endif
+};
+
 MeProfileReceipt write_request(const LateSaves::Request& request) {
     MeProfileReceipt receipt;
     receipt.checkpoint = request.checkpoint;
     receipt.replaced = request.replaced;
     const auto begin = engine_clock_us();
-#ifdef __vita__
-    sceKernelPowerLock(SCE_KERNEL_POWER_TICK_DEFAULT);
-#endif
+    const CardAwake awake;
     // A console that slept in the middle can refuse the open file: ask once more.
     for (receipt.tries = 1; ; ++receipt.tries) {
         receipt.error.clear();
         receipt.ok = replace_profile(request.dir, request.bytes, receipt.error);
         if (receipt.ok || receipt.tries == 2) break;
     }
-#ifdef __vita__
-    sceKernelPowerUnlock(SCE_KERNEL_POWER_TICK_DEFAULT);
-#endif
     receipt.card_us = unsigned(engine_clock_us() - begin);
     return receipt;
 }
@@ -626,9 +631,7 @@ void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& 
     auto write = [dir, bytes = std::move(bytes)] {
         MeProfileReceipt receipt;
         receipt.checkpoint = kMeSettingsFilename;
-#ifdef __vita__
-        sceKernelPowerLock(SCE_KERNEL_POWER_TICK_DEFAULT);
-#endif
+        const CardAwake awake;
         for (receipt.tries = 1; receipt.tries <= 2 && !receipt.ok; ++receipt.tries) {
             receipt.error.clear();
             receipt.ok = replace_file(dir, settings_path(dir), bytes, [](const std::string& path) {
@@ -637,9 +640,6 @@ void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& 
                 return read_settings(path, previous, ignored);
             }, receipt.error);
         }
-#ifdef __vita__
-        sceKernelPowerUnlock(SCE_KERNEL_POWER_TICK_DEFAULT);
-#endif
         if (!receipt.ok) report_save(std::move(receipt));
     };
     if (me_save_inline) return write();

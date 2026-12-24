@@ -25,7 +25,8 @@ std::unordered_map<const Object*, std::vector<Rows>>& resources() {
     static std::unordered_map<const Object*, std::vector<Rows>> all;
     return all;
 }
-const std::vector<Object*>* rows_of(const Object* store, const std::string& field) {  // 00cd46c0
+// 00cd46c0
+const std::vector<Object*>* rows_of(const Object* store, const std::string& field) {
     const auto it = resources().find(store);
     if (it == resources().end()) return nullptr;
     for (const auto& rows : it->second)
@@ -64,7 +65,8 @@ public:
         return p->pk != PropKind::Struct && p->pk != PropKind::Map && p->pk != PropKind::Array && p->pk != PropKind::Delegate;
     }
 
-    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {  // 00ccdde0
+    // 00ccdde0
+    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {
         // The properties of the class itself, then those of the classes above it, down to UIResourceDataProvider.
         for (auto* type = self->cls; type; type = type->super_class()) {
             for (const auto* p : type->own_props)
@@ -72,7 +74,8 @@ public:
             if (same_text(names().str(type->name), "UIResourceDataProvider")) break;
         }
     }
-    bool get(Runtime& rt, Object* self, const std::string& field, int32_t, FieldValue& out) const override {  // 00cb36b0
+    // 00cb36b0
+    bool get(Runtime& rt, Object* self, const std::string& field, int32_t, FieldValue& out) const override {
         return !field.empty() && !same_text(field, "None") && cell(rt, self, field, 0, names().make_split(field), out);
     }
     void tags(Runtime& rt, Object* self, const std::string&, std::vector<Name>& out) const override {
@@ -80,7 +83,8 @@ public:
         fields(rt, self, all);
         for (const auto& field : all) out.push_back(names().make_split(field.name));
     }
-    bool cell(Runtime&, Object* self, const std::string&, int32_t, Name tag, FieldValue& out) const override {  // 00ccd9b0
+    // 00ccd9b0
+    bool cell(Runtime&, Object* self, const std::string&, int32_t, Name tag, FieldValue& out) const override {
         const auto value = apt::property(self, names().str(tag).c_str());
         if (!value.data || !shown(value.property)) return false;
         out.type = FieldType::Property;
@@ -98,7 +102,8 @@ public:
 
 class Resources : public Provider {
 public:
-    void initialize(Runtime& rt, Object* self) const override {  // 00ccf8b0, then 00cd13d0
+    // 00ccf8b0, then 00cd13d0
+    void initialize(Runtime& rt, Object* self) const override {
         auto& all = resources()[self];
         all.clear();
         const auto* db = rt.world.game_config();
@@ -127,26 +132,30 @@ public:
             all.push_back(std::move(rows));
         }
     }
-    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {  // 00cd1b80
+    // 00cd1b80
+    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {
         const auto it = resources().find(self);
         if (it == resources().end()) return;
         for (const auto& rows : it->second)
             out.push_back({names().str(rows.tag), FieldType::ProviderCollection, rows.list});
     }
-    Object* resolve_list(Runtime&, Object* self, const std::string& field) const override {  // 00cd50e0
+    // 00cd50e0
+    Object* resolve_list(Runtime&, Object* self, const std::string& field) const override {
         return rows_of(self, field) ? self : nullptr;
     }
     void tags(Runtime& rt, Object* self, const std::string& field, std::vector<Name>& out) const override {
         if (const auto* list = rows_of(self, field); list && !list->empty())
             provider(list->front()).tags(rt, list->front(), field, out);
     }
-    bool rows(Runtime&, Object* self, const std::string& field, std::vector<int32_t>& out) const override {  // 00cd1890
+    // 00cd1890
+    bool rows(Runtime&, Object* self, const std::string& field, std::vector<int32_t>& out) const override {
         const auto* list = rows_of(self, field);
         if (!list) return false;
         for (size_t i = 0; i < list->size(); ++i) out.push_back(int32_t(i));
         return true;
     }
-    bool enabled(Runtime& rt, Object* self, const std::string& field, int32_t row) const override {  // 00cd19e0
+    // 00cd19e0
+    bool enabled(Runtime& rt, Object* self, const std::string& field, int32_t row) const override {
         const auto* list = rows_of(self, field);
         if (!list || row < 0 || size_t(row) >= list->size()) return false;
         bool off = false;
@@ -263,7 +272,8 @@ public:
         const auto* rows = rows_of(self, names().str(tag));
         return rows && index >= 0 && size_t(index) < rows->size() ? rows->at(size_t(index)) : nullptr;
     }
-    static int32_t id_of(const Object* self, Name stretch) {  // 01286340
+    // 01286340
+    static int32_t id_of(const Object* self, Name stretch) {
         const auto all = apt::property(self, "StretchIdMapping");
         for (int32_t i = 0; i < all.array().num; ++i)
             if (all.element(i).as<Name>(PropKind::Name) == stretch) return i;
@@ -357,14 +367,16 @@ namespace {
 class GameData : public Resources {
     static bool points(const std::string& field) { return same_text(field, "CheckpointsForMap"); }
 
-    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {  // 01286d70
+    // 01286d70
+    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {
         Resources::fields(rt, self, out);
         out.push_back({"CurrentMap", FieldType::Property, {}});
         out.push_back({"SkipTitleScreen", FieldType::Property, {}});
         out.push_back({"CurrentMapForCheckpoints", FieldType::Collection, {}});  // a number, and still said to be a list
         out.push_back({"CheckpointsForMap", FieldType::Collection, {}});
     }
-    bool get(Runtime& rt, Object* self, const std::string& field, int32_t index, FieldValue& out) const override {  // 01293e10
+    // 01293e10
+    bool get(Runtime& rt, Object* self, const std::string& field, int32_t index, FieldValue& out) const override {
         const auto* maps = rows_of(self, "TdMaps");
         const int32_t map = get_int(self, "CurrentMap");
         if (same_text(field, "CurrentMap") && maps && map >= 0 && size_t(map) < maps->size()) out.text = map_text(self, map, "MapName");
@@ -375,7 +387,8 @@ class GameData : public Resources {
         out.set = true;
         return true;
     }
-    bool set(Runtime&, Object* self, const std::string& field, int32_t, const FieldValue& value) const override {  // 0128f980
+    // 0128f980
+    bool set(Runtime&, Object* self, const std::string& field, int32_t, const FieldValue& value) const override {
         for (const char* name : {"CurrentMap", "CurrentMapForCheckpoints", "SkipTitleScreen"})
             if (same_text(field, name) && !value.text.empty()) {
                 set_int(self, name, int32_t(std::strtol(value.text.c_str(), nullptr, 10)));
@@ -391,7 +404,8 @@ class GameData : public Resources {
         out.push_back(names().make("CheckpointFriendlyName"));
         out.push_back(names().make("CheckpointImageMarkup"));
     }
-    bool rows(Runtime& rt, Object* self, const std::string& field, std::vector<int32_t>& out) const override {  // 01294280
+    // 01294280
+    bool rows(Runtime& rt, Object* self, const std::string& field, std::vector<int32_t>& out) const override {
         if (points(field)) {
             const int32_t count = checkpoint_count(self, get_int(self, "CurrentMapForCheckpoints"));
             for (int32_t i = 0; i < count; ++i) out.push_back(i);
@@ -403,10 +417,12 @@ class GameData : public Resources {
             if (!same_text(field, "TdMaps") || open(rt, self, field, row)) out.push_back(row);
         return true;
     }
-    bool enabled(Runtime& rt, Object* self, const std::string& field, int32_t row) const override {  // 0129ab60
+    // 0129ab60
+    bool enabled(Runtime& rt, Object* self, const std::string& field, int32_t row) const override {
         return points(field) || open(rt, self, field, row);
     }
-    bool cell(Runtime& rt, Object* self, const std::string& field, int32_t row, Name tag, FieldValue& out) const override {  // 01294610
+    // 01294610
+    bool cell(Runtime& rt, Object* self, const std::string& field, int32_t row, Name tag, FieldValue& out) const override {
         if (!points(field)) return Resources::cell(rt, self, field, row, tag, out);
         const auto point = checkpoint(self, get_int(self, "CurrentMapForCheckpoints"), row);
         const auto name = names().str(tag);
@@ -483,11 +499,13 @@ class Unlocks : public Renamed {
                : same_text(field, "UnlockedVideos") ? "TdVideoUnlocks"
                : same_text(field, "UnlockedMusic")  ? "TdMusicUnlocks" : nullptr;
     }
-    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {  // 01288780
+    // 01288780
+    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {
         Resources::fields(rt, self, out);
         for (const char* name : {"UnlockedArtwork", "UnlockedVideos", "UnlockedMusic"}) out.push_back({name, FieldType::Collection, {}});
     }
-    bool rows(Runtime& rt, Object* self, const std::string& field, std::vector<int32_t>& out) const override {  // 01299c80
+    // 01299c80
+    bool rows(Runtime& rt, Object* self, const std::string& field, std::vector<int32_t>& out) const override {
         const int32_t open = open_levels(rt);  // by either name, only the open ones
         if (const auto* list = rows_of(self, source(field) ? source(field) : field))
             for (size_t i = 0; i < list->size(); ++i)
@@ -496,7 +514,8 @@ class Unlocks : public Renamed {
     }
 };
 
-const Object* current_objective(const Object* self, const std::string& field) {  // 01299540
+// 01299540
+const Object* current_objective(const Object* self, const std::string& field) {
     const auto* list = rows_of(self, field);
     const int32_t current = get_int(self, "CurrentObjectiveIndex");
     if (!list || current < 0 || size_t(current) >= list->size()) return nullptr;
@@ -507,14 +526,16 @@ class Objectives : public Renamed {
     const char* source(const std::string& field) const override {
         return same_text(field, "FinishedObjectives") ? "Objectives" : same_text(field, "FinishedChallenges") ? "Challenges" : nullptr;
     }
-    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {  // 012881e0
+    // 012881e0
+    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {
         Resources::fields(rt, self, out);
         for (const char* name : {"CurrentObjectiveFriendlyName", "CurrentObjectiveDescription", "CurrentObjectiveImage",
                                  "CurrentChallengeFriendlyName", "CurrentChallengeDescription", "CurrentChallengeImage"})
             out.push_back({name, FieldType::Property, {}});
         for (const char* name : {"FinishedObjectives", "FinishedChallenges"}) out.push_back({name, FieldType::Collection, {}});
     }
-    bool get(Runtime& rt, Object* self, const std::string& field, int32_t, FieldValue& out) const override {  // 012883e0
+    // 012883e0
+    bool get(Runtime& rt, Object* self, const std::string& field, int32_t, FieldValue& out) const override {
         for (const bool challenge : {false, true}) {
             const std::string start = challenge ? "CurrentChallenge" : "CurrentObjective";
             if (!same_text(field.substr(0, start.size()), start)) continue;
@@ -533,11 +554,13 @@ class Objectives : public Renamed {
         return false;
     }
     // The number of challenges is the last one reached, even past the end: objectives move the same counter.
-    int32_t count(Runtime& rt, Object* self, const std::string& field) const override {  // 01299070
+    // 01299070
+    int32_t count(Runtime& rt, Object* self, const std::string& field) const override {
         if (same_text(field, "FinishedChallenges") && !(open_levels(rt) & 1)) return get_int(self, "LastReachedChallengeIndex");
         return Renamed::count(rt, self, field);
     }
-    bool rows(Runtime& rt, Object* self, const std::string& field, std::vector<int32_t>& out) const override {  // 0129a4f0
+    // 0129a4f0
+    bool rows(Runtime& rt, Object* self, const std::string& field, std::vector<int32_t>& out) const override {
         if (!source(field)) return Resources::rows(rt, self, field, out);
         const auto* list = rows_of(self, source(field));
         const int32_t all = list ? int32_t(list->size()) : 0;
@@ -559,20 +582,24 @@ class MiniMenu : public Resources {
         const auto* scene = rt.world.get_object(const_cast<Object*>(self), "MenuScene");
         return scene ? apt::property(scene, "Options") : apt::Value{};
     }
-    void fields(Runtime&, Object*, std::vector<Field>& out) const override {  // 01287000
+    // 01287000
+    void fields(Runtime&, Object*, std::vector<Field>& out) const override {
         out.push_back({"PlayerMenu", FieldType::Collection, {}});
     }
     Object* resolve_list(Runtime&, Object* self, const std::string&) const override { return self; }  // 01289d60
-    void tags(Runtime&, Object*, const std::string&, std::vector<Name>& out) const override {  // 01289cc0
+    // 01289cc0
+    void tags(Runtime&, Object*, const std::string&, std::vector<Name>& out) const override {
         out.push_back(names().make("PlayerMenu"));
     }
-    bool rows(Runtime& rt, Object* self, const std::string&, std::vector<int32_t>& out) const override {  // 01287050
+    // 01287050
+    bool rows(Runtime& rt, Object* self, const std::string&, std::vector<int32_t>& out) const override {
         const auto list = options(rt, self);
         for (int32_t i = 0; list.data && i < list.array().num; ++i) out.push_back(i);
         return true;
     }
     bool enabled(Runtime&, Object*, const std::string&, int32_t) const override { return true; }  // 012846f0
-    bool cell(Runtime& rt, Object* self, const std::string&, int32_t row, Name, FieldValue& out) const override {  // 01287120
+    // 01287120
+    bool cell(Runtime& rt, Object* self, const std::string&, int32_t row, Name, FieldValue& out) const override {
         const auto one = options(rt, self).element(row);
         const auto* db = rt.world.game_config();
         if (!one.data || !db) return false;
@@ -585,10 +612,10 @@ class MiniMenu : public Resources {
 
 // ---- the script natives of the maps ----
 
-#define GAME(name) void name(Vm& vm, Frame& f, Object* self, uint8_t* r)
 #define TEXT(value) do { const std::string text = (value); if (r) put_str(r, text); } while (0)
 
-GAME(MapIndexFromFile) {  // 012948c0
+// 012948c0
+void MapIndexFromFile(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const auto want = vm.get_str(f);
     vm.finish(f);
     int32_t found = -1;
@@ -597,32 +624,38 @@ GAME(MapIndexFromFile) {  // 012948c0
             if (same_text(get_text(maps->at(i), "Filename"), want)) found = int32_t(i);
     if (r) put_int(r, found);
 }
-GAME(FileFromMap) {  // 01294c40
+// 01294c40
+void FileFromMap(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t map = vm.get_int(f);
     vm.finish(f);
     TEXT(map_text(self, map, "Filename"));
 }
-GAME(NameFromMap) {  // 01294d30
+// 01294d30
+void NameFromMap(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t map = vm.get_int(f);
     vm.finish(f);
     TEXT(map_text(self, map, "MapName"));
 }
-GAME(MapCheckpoints) {  // 01295730
+// 01295730
+void MapCheckpoints(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t map = vm.get_int(f);
     vm.finish(f);
     if (r) put_int(r, checkpoint_count(self, map));
 }
-GAME(CheckpointName) {  // 01295a20
+// 01295a20
+void CheckpointName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t index = vm.get_int(f);
     vm.finish(f);
     TEXT(text_of(checkpoint(self, get_int(self, "CurrentMapForCheckpoints"), index).field("CheckpointName")));
 }
-GAME(CheckpointNameOfMap) {  // 01295b30
+// 01295b30
+void CheckpointNameOfMap(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t map = vm.get_int(f), index = vm.get_int(f);
     vm.finish(f);
     TEXT(text_of(checkpoint(self, map, index).field("CheckpointName")));
 }
-GAME(CheckpointImage) {  // 01295c40
+// 01295c40
+void CheckpointImage(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t index = vm.get_int(f);
     vm.finish(f);
     TEXT(text_of(checkpoint(self, get_int(self, "CurrentMapForCheckpoints"), index).field("CheckpointImageMarkup")));
@@ -632,13 +665,15 @@ GAME(CheckpointImage) {  // 01295c40
 
 class StringList : public Provider {
 public:
-    static int32_t find(const Object* self, const std::string& field) {  // 01286520
+    // 01286520
+    static int32_t find(const Object* self, const std::string& field) {
         const auto list = apt::property(self, "StringData");
         for (int32_t i = 0; i < list.array().num; ++i)
             if (same_text(names().str(list.element(i).field("Tag").as<Name>(PropKind::Name)), field)) return i;
         return -1;
     }
-    static int32_t find_text(const Object* self, const std::string& field, const std::string& text) {  // 012880e0
+    // 012880e0
+    static int32_t find_text(const Object* self, const std::string& field, const std::string& text) {
         const auto list = apt::property(self, "StringData").element(find(self, field)).field("Strings");
         for (int32_t i = 0; i < list.array().num; ++i)
             if (same_text(text_of(list.element(i)), text)) return i;
@@ -649,12 +684,14 @@ private:
     static apt::Value entry(const Object* self, const std::string& field) {
         return apt::property(self, "StringData").element(find(self, field));
     }
-    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {  // 01288010
+    // 01288010
+    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {
         const auto list = apt::property(self, "StringData");
         for (int32_t i = 0; i < list.array().num; ++i)
             out.push_back({text_of(list.element(i).field("Tag")), FieldType::Collection, {}});
     }
-    bool get(Runtime&, Object* self, const std::string& field, int32_t, FieldValue& out) const override {  // 0128b430
+    // 0128b430
+    bool get(Runtime&, Object* self, const std::string& field, int32_t, FieldValue& out) const override {
         const auto one = entry(self, field);
         if (!one.data) return false;
         out.type = FieldType::Property;
@@ -664,7 +701,8 @@ private:
             if (const int32_t row = find_text(self, field, out.text); row >= 0) out.rows.push_back(row);
         return true;
     }
-    bool set(Runtime&, Object* self, const std::string& field, int32_t, const FieldValue& value) const override {  // 0128b530
+    // 0128b530
+    bool set(Runtime&, Object* self, const std::string& field, int32_t, const FieldValue& value) const override {
         const auto one = entry(self, field);
         if (!one.data) return false;
         std::string text = value.text;
@@ -679,12 +717,14 @@ private:
         return true;
     }
     Object* resolve_list(Runtime&, Object* self, const std::string&) const override { return self; }  // 0128b400
-    bool rows(Runtime&, Object* self, const std::string& field, std::vector<int32_t>& out) const override {  // 0128b390
+    // 0128b390
+    bool rows(Runtime&, Object* self, const std::string& field, std::vector<int32_t>& out) const override {
         const auto one = entry(self, field);
         for (int32_t i = 0; i < one.field("Strings").array().num; ++i) out.push_back(i);
         return one.data != nullptr;
     }
-    bool cell(Runtime&, Object* self, const std::string&, int32_t row, Name tag, FieldValue& out) const override {  // 012865b0
+    // 012865b0
+    bool cell(Runtime&, Object* self, const std::string&, int32_t row, Name tag, FieldValue& out) const override {
         const auto text = entry(self, names().str(tag)).field("Strings").element(row);
         if (!text.data) return false;
         out.type = FieldType::Property;
@@ -693,13 +733,13 @@ private:
         return true;
     }
 };
-GAME(FindText) {
+void FindText(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     const auto text = vm.get_str(f);
     vm.finish(f);
     if (r) put_int(r, StringList::find_text(self, names().str(field), text));
 }
-GAME(FieldIndex) {
+void FieldIndex(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     vm.finish(f);
     if (r) put_int(r, StringList::find(self, names().str(field)));
@@ -707,7 +747,8 @@ GAME(FieldIndex) {
 
 // ---- the script natives of the lists ----
 
-GAME(ProviderCount) {  // 012845d0
+// 012845d0
+void ProviderCount(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     const bool all = vm.get_bool(f);
     vm.finish(f);
@@ -719,7 +760,8 @@ GAME(ProviderCount) {  // 012845d0
     }
     if (r) put_int(r, count);
 }
-GAME(ProviderText) {  // 0128d460
+// 0128d460
+void ProviderText(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f), tag = vm.get_name(f);
     const int32_t row = vm.get_int(f);
     alignas(8) uint8_t room[16] = {};
@@ -731,7 +773,8 @@ GAME(ProviderText) {  // 0128d460
     if (r) std::memcpy(r, &found, sizeof found);
 }
 
-GAME(ProviderValue) {  // 01286060
+// 01286060
+void ProviderValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f), tag = vm.get_name(f);
     const int32_t row = vm.get_int(f);
     alignas(8) uint8_t room[256] = {};
@@ -743,7 +786,8 @@ GAME(ProviderValue) {  // 01286060
     if (r) std::memcpy(r, &found, sizeof found);
 }
 
-GAME(KeyBindingsData) {  // 0129f220, a function of the page of the pad: every key binding, behind what the list holds
+// 0129f220, a function of the page of the pad: every key binding, behind what the list holds
+void KeyBindingsData(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     ScriptArray room{};
     auto* out = reinterpret_cast<ScriptArray*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&room)));
     vm.finish(f);
@@ -761,7 +805,8 @@ GAME(KeyBindingsData) {  // 0129f220, a function of the page of the pad: every k
 
 // ---- the objectives ----
 
-GAME(FinishedCount) {  // 01284a90
+// 01284a90
+void FinishedCount(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     vm.finish(f);
     if (r) put_int(r, data_runtime() ? provider(self).count(*data_runtime(), self, names().str(field)) : 0);
@@ -789,12 +834,13 @@ void update_objectives(World& world, Object* self, const std::string& field) {
         }
     }, nullptr);
 }
-GAME(UpdateObjectives) {
+void UpdateObjectives(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     vm.finish(f);
     update_objectives(*vm.world, self, names().str(field));
 }
-GAME(SubObjectives) {  // 01291cd0
+// 01291cd0
+void SubObjectives(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     alignas(8) uint8_t room[16] = {};
     auto* out = reinterpret_cast<ScriptArray*>(vm.get_ref(f, room));
@@ -822,7 +868,8 @@ GAME(SubObjectives) {  // 01291cd0
     const uint32_t found = one != nullptr;
     if (r) std::memcpy(r, &found, sizeof found);
 }
-GAME(ActiveSubObjective) {  // 0128de20
+// 0128de20
+void ActiveSubObjective(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     alignas(8) uint8_t room[64] = {};
     auto* out = vm.get_ref(f, room);
@@ -833,7 +880,8 @@ GAME(ActiveSubObjective) {  // 0128de20
     const uint32_t found = step.data != nullptr;
     if (r) std::memcpy(r, &found, sizeof found);
 }
-GAME(SetActiveSubObjective) {  // 012997b0
+// 012997b0
+void SetActiveSubObjective(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f), step = vm.get_name(f);
     const bool only_higher = vm.get_bool(f);
     vm.finish(f);
@@ -855,19 +903,22 @@ GAME(SetActiveSubObjective) {  // 012997b0
 }
 
 // The races: a row, the number of a race over both lists, and its map.
-GAME(StretchId) {  // 01298650
+// 01298650
+void StretchId(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t index = vm.get_int(f);
     const Name tag = vm.get_name(f);
     vm.finish(f);
     const auto* row = TimeTrials::row(self, tag, index);
     if (r) put_int(r, row ? TimeTrials::id_of(self, TimeTrials::name_of(row)) : -1);
 }
-GAME(StretchIdOfName) {  // 01286340
+// 01286340
+void StretchIdOfName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name name = vm.get_name(f);
     vm.finish(f);
     if (r) put_int(r, TimeTrials::id_of(self, name));
 }
-GAME(StretchRow) {  // 01298730
+// 01298730
+void StretchRow(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     const Name tag = vm.get_name(f);
     vm.finish(f);
@@ -880,7 +931,8 @@ GAME(StretchRow) {  // 01298730
     }
     if (r) put_int(r, found);
 }
-GAME(StretchMap) {  // 01298570
+// 01298570
+void StretchMap(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t index = vm.get_int(f);
     const Name tag = vm.get_name(f);
     vm.finish(f);
@@ -889,7 +941,6 @@ GAME(StretchMap) {  // 01298570
 }
 
 #undef TEXT
-#undef GAME
 
 }  // namespace
 

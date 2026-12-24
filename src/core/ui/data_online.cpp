@@ -9,6 +9,7 @@
 
 #include "core/vm.h"
 #include "core/world.h"
+#include "core/me_campaign.h"
 #include "core/me_save.h"
 #include "core/me_world.h"
 #include "core/ui/data.h"
@@ -56,6 +57,20 @@ float usual(const Object* profile, int32_t id) {
     return value;
 }
 
+// The place of a checkpoint in the story: the chapter, then the row of the checkpoint. -1 when it is none.
+int32_t place_in_story(MeChapter chapter, const std::string& checkpoint) {
+    const auto* spec = campaign::chapter_for_id(me_chapter_id(chapter));
+    const auto* at = spec ? spec->checkpoint(checkpoint) : nullptr;
+    return at ? int32_t(chapter) * 1000 + int32_t(at - spec->checkpoints.data()) : -1;
+}
+// The one that "continue" of the PC starts from, TdCheckpointManager.LastSavedMap and LastSavedCheckpoint.
+int32_t place_in_story(const Object* profile, MeChapter& chapter, std::string& checkpoint) {
+    std::string map;
+    if (!setting_text(profile, LastSavedMap, map) || !setting_text(profile, LastSavedCheckpoint, checkpoint)) return -1;
+    const auto* spec = campaign::chapter_for_map(map);
+    return spec && me_chapter_for_id(spec->id, chapter) ? place_in_story(chapter, checkpoint) : -1;
+}
+
 // What profile.sav would say for this profile.
 void to_file(World& world, const Object* profile, MeProfile& out) {
     float value = 0.f;
@@ -67,6 +82,9 @@ void to_file(World& world, const Object* profile, MeProfile& out) {
         const float look = look_of(world, value, usual(profile, Sensitivity));
         out.look_sensitivity = std::min(2.f, std::max(.5f, std::round(look * 10.f) / 10.f));  // its steps
     }
+    MeChapter chapter{};
+    std::string checkpoint;
+    if (place_in_story(profile, chapter, checkpoint) >= 0) out.current_chapter = chapter, out.last_checkpoint_name = checkpoint;
 }
 
 // profile.sav wins where it says something else than this profile: the other menus write only there.
@@ -88,6 +106,13 @@ void from_file(World& world, Object* profile, const MeProfile& file) {
                     std::fabs(look_of(world, best, middle) - file.look_sensitivity)) best = v;
             set_setting_number(profile, Sensitivity, best);
         }
+    }
+    // Our other menus write each checkpoint that is played, those of the PC only the furthest one: the furthest wins.
+    MeChapter chapter{};
+    std::string checkpoint;
+    if (place_in_story(file.current_chapter, file.last_checkpoint_name) > place_in_story(profile, chapter, checkpoint)) {
+        set_setting_text(profile, LastSavedMap, campaign::chapter_for_id(me_chapter_id(file.current_chapter))->persistent);
+        set_setting_text(profile, LastSavedCheckpoint, file.last_checkpoint_name);
     }
     // A chapter that was reached is open, and so are those before it: bit n is row n of the maps
     // (TdProfileSettings.UnlockLevel), the order of kMeChapterIds.
@@ -119,7 +144,8 @@ struct Service {
         std::memcpy(slot(self, property.c_str()), &none, sizeof none);
     }
 
-    void read(uint8_t player, Object* profile) const {  // 01199fe0
+    // 01199fe0
+    void read(uint8_t player, Object* profile) const {
         if (!cache() || *slot(self, "CachedProfileUserNum") != player) {
             auto* fresh = rt.vm.new_object(profile->cls, self, profile->cls->name);
             rt.world.set_object(self, "CachedProfile", fresh);
@@ -149,7 +175,8 @@ struct Service {
         done("OnReadProfileSettingsComplete", Success);  // the values of profile.sav are good in any case
     }
 
-    void write(Object* profile) const {  // 0119a2b0
+    // 0119a2b0
+    void write(Object* profile) const {
         if (ready() && save().profile) {
             *slot(profile, "AsyncState") = Writing;
             append_settings_version(profile);
@@ -163,7 +190,6 @@ struct Service {
     }
 };
 
-#define NATIVE(name) void name(Vm& vm, Frame& f, Object* self, uint8_t* result)
 #define NEVER                 \
     (void)self;               \
     (void)result;             \
@@ -180,7 +206,8 @@ void answer(uint8_t* result, bool yes) {
     if (result) std::memcpy(result, &value, sizeof value);
 }
 
-NATIVE(ReadProfile) {
+// 0x01198c50
+void ReadProfile(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     const auto player = take<uint8_t>(vm, f);
     auto* profile = take<Object*>(vm, f);
@@ -188,7 +215,8 @@ NATIVE(ReadProfile) {
     if (profile) Service{*save().runtime, self}.read(player, profile);
     answer(result, profile != nullptr);
 }
-NATIVE(WriteProfile) {
+// 0x01198b80
+void WriteProfile(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     auto* profile = take<Object*>(vm, f);
@@ -196,7 +224,8 @@ NATIVE(WriteProfile) {
     if (profile) Service{*save().runtime, self}.write(profile);
     answer(result, true);
 }
-NATIVE(GetLastError) {  // 0119a550: what went wrong last, for the message of the first page. Ours never fails there
+// 0119a550: what went wrong last, for the message of the first page. Ours never fails there
+void GetLastError(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     ScriptArray text;
     auto* to = reinterpret_cast<ScriptArray*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&text)));
@@ -204,26 +233,30 @@ NATIVE(GetLastError) {  // 0119a550: what went wrong last, for the message of th
     str_set(*to, "");
     if (result) *result = Success;
 }
-NATIVE(CopyProfile) {  // 011999f0
+// 0x01198d20, 011999f0
+void CopyProfile(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     auto* from = take<Object*>(vm, f);
     auto* to = take<Object*>(vm, f);
     vm.finish(f);
     if (from && to) copy_settings(from, to);
 }
-NATIVE(ClearCache) {  // 011985b0
+// 0x011987f0, 011985b0
+void ClearCache(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
     vm.world->set_object(self, "CachedProfile", nullptr);
 }
-NATIVE(NoSaving) {  // 01199650
+// 0x01198830, 01199650
+void NoSaving(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.get_bool(f);
     vm.finish(f);
     vm.world->set_bool(self, "bNoSaving", true);
 }
 // 0119b580. The card is there from the start, and each file is checked when it is read.
-NATIVE(InitializeToC) {
+// 0x01198930
+void InitializeToC(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     const auto player = take<uint8_t>(vm, f);
     vm.get_bool(f);
@@ -235,13 +268,15 @@ NATIVE(InitializeToC) {
     vm.world->set_bool(self, "SystemReady", true);  // 011995c0
     Service{*save().runtime, self}.done("OnInitializeComplete", Success);
 }
-NATIVE(CheckStorage) {
+// 0x011988f0
+void CheckStorage(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
     answer(result, true);
 }
 // Only the ghosts of the time trials go this way.
-NATIVE(ReadSaveData) {
+// 0x01198a10
+void ReadSaveData(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     vm.get_int(f);
@@ -251,13 +286,15 @@ NATIVE(ReadSaveData) {
     Service{*save().runtime, self}.done("OnReadDataComplete", Failure);
 }
 
-NATIVE(SetFiles) {  // 01198690
+// 01198690
+void SetFiles(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     save().files = vm.get_object(f);
     vm.finish(f);
     if (vm.me_state) vm.me_state->ts_system = save().files;
 }
-NATIVE(GetFiles) {  // 01198700
+// 01198700
+void GetFiles(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
     if (result) std::memcpy(result, &save().files, sizeof(Object*));
@@ -265,55 +302,59 @@ NATIVE(GetFiles) {  // 01198700
 
 // ---- Tp ----
 
-NATIVE(Services) {
+void Services(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
     auto* service = vm.world->get_object(vm.world->game_engine(), "OnlineSubsystem");
     if (result) std::memcpy(result, &service, sizeof service);
 }
 
-NATIVE(Nothing) {
+// 0x00adb4c0, 0x01198740, 0x011988b0
+void Nothing(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
 }
-NATIVE(No) {
+// 0x01199730
+void No(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
     answer(result, false);
 }
-NATIVE(NoForPlayer) {
+void NoForPlayer(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     vm.finish(f);
     answer(result, false);
 }
-NATIVE(SignedIn) {  // 0x011cdb10: every pad has the profile of this machine, with an account or without
+// 0x011cdb10: every pad has the profile of this machine, with an account or without
+void SignedIn(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     vm.finish(f);
     answer(result, true);
 }
-NATIVE(TickNothing) {
+// 0x01199590
+void TickNothing(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.get_float(f);
     vm.finish(f);
 }
-NATIVE(ForgetInt) {
+void ForgetInt(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.get_int(f);
     vm.finish(f);
 }
-NATIVE(ForgetByte) {
+void ForgetByte(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     vm.finish(f);
 }
-NATIVE(ForgetReference) {
+void ForgetReference(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     vm.finish(f);
 }
-NATIVE(NoLogin) {
+void NoLogin(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.get_bool(f);
     vm.finish(f);
