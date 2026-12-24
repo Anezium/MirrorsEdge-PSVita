@@ -348,12 +348,9 @@ std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Pic
         lens = lens.blurred(0, 1.f / lens.height, !exact);
         if (!exact) lens.bytes();
     }
-    static const HitTable maker;
-    std::vector<uint32_t> table(size_t(HitTable::columns) * HitTable::rows);
-    maker.build(lut, table.data());
-    const HitMix terms(hit, gain);
+    const HitMix terms(hit);
     std::vector<HitGrid::Vertex> grid(HitGrid::points);
-    HitGrid::fill(hit, nullptr, grid.data());
+    HitGrid::fill(hit, grid.data());
     for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
         const size_t i = size_t(y) * kWidth + x;
         const float a = (x + .5f) / kWidth, b = (y + .5f) / kHeight;
@@ -362,20 +359,21 @@ std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Pic
         if (exact) {
             const float own = 1 - LensTerms::share(hit, scene.depth[i]);
             for (int k = 0; k < 3; ++k) c[k] = (from[i * 3 + k] * own + lens.read(a, b, k)) / std::max(.001f, own + around);
-            HitMaterials::apply(hit, a, b, c);
             Finish::graded(s, c, v.exposure, v.gamma, &out[i * 3]);
+            HitMaterials::apply(hit, a, b, &out[i * 3]);
+            for (int k = 0; k < 3; ++k) out[i * 3 + k] = std::clamp(out[i * 3 + k], 0.f, 1.f);
             continue;
         }
         for (int k = 0; k < 3; ++k) c[k] = from[i * 3 + k] * (1 - around) + lens.read(a, b, k);
+        lut.apply(c, c);
         const float pale = c[0] * terms.grey[0] + c[1] * terms.grey[1] + c[2] * terms.grey[2] + terms.mix[1];
         const float gx = a * HitGrid::columns, gy = b * HitGrid::rows, fx = gx - int(gx), fy = gy - int(gy);
         const auto* corner = &grid[size_t(gy) * (HitGrid::columns + 1) + size_t(gx)];
         for (int k = 0; k < 3; ++k) {
             // The two triangles of HitGrid::indices.
-            const float p0 = corner[0].row[k], p1 = corner[1].row[k], p2 = corner[HitGrid::columns + 1].row[k], p3 = corner[HitGrid::columns + 2].row[k];
-            const float root = (fy > fx ? p0 + (p2 - p0) * fy + (p3 - p2) * fx : p0 + (p1 - p0) * fx + (p3 - p1) * fy) / 4 / HitGrid::last;
-            const float place = std::min(c[k] * terms.mix[0] + pale, terms.mix[2]);
-            out[i * 3 + k] = LightTable::read(table.data(), (place * HitTable::columns - .5f) / (HitTable::columns - 1), root, k);
+            const float p0 = corner[0].part[k], p1 = corner[1].part[k], p2 = corner[HitGrid::columns + 1].part[k], p3 = corner[HitGrid::columns + 2].part[k];
+            const float part = (fy > fx ? p0 + (p2 - p0) * fy + (p3 - p2) * fx : p0 + (p1 - p0) * fx + (p3 - p1) * fy) / 255;
+            out[i * 3 + k] = std::clamp((c[k] * terms.mix[0] + pale) * part, 0.f, 1.f);
         }
     }
     return out;

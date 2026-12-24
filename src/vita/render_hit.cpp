@@ -18,14 +18,12 @@ bool Renderer::create_hit_pass(LogFn log) {
         }
         constexpr size_t picture = size_t(kLightWidth) * kLightHeight * 4, black = 8 * 8 * 4;
         constexpr size_t grid = HitGrid::points * sizeof(HitGrid::Vertex);
-        if (!alloc_block(&hit_.memory, picture * 2 + HitTable::bytes + black, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+        if (!alloc_block(&hit_.memory, picture * 2 + black, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "me_hit_picture", log) ||
             !alloc_block(&hit_.mesh, grid * 2 + HitGrid::corners * sizeof(uint16_t), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                          SCE_GXM_MEMORY_ATTRIB_READ, "me_hit_grid", log)) return false;
         std::memset(hit_.memory.base, 0, hit_.memory.size);
         auto* at = static_cast<uint8_t*>(hit_.memory.base);
-        hit_.table_pixels = reinterpret_cast<uint32_t*>(at + picture * 2);
-        hit_.table = std::make_unique<HitTable>();
         auto* mesh = static_cast<uint8_t*>(hit_.mesh.base);
         for (int i = 0; i < 2; ++i) hit_.vertices[i] = reinterpret_cast<HitGrid::Vertex*>(mesh + grid * i);
         hit_.indices = reinterpret_cast<uint16_t*>(mesh + grid * 2);
@@ -51,8 +49,7 @@ bool Renderer::create_hit_pass(LogFn log) {
                 SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
                 kLightWidth, kLightHeight, kLightWidth, at + picture * i) >= 0;
         }
-        texture(hit_.table_texture, hit_.table_pixels, HitTable::columns, HitTable::rows);
-        texture(hit_.black, at + picture * 2 + HitTable::bytes, 8, 8);
+        texture(hit_.black, at + picture * 2, 8, 8);
         good = good && sceGxmTextureInitTiled(&hit_.depth, scene_depth_mem_.base, SCE_GXM_TEXTURE_FORMAT_X8U24_SD,
                                               unsigned(scene_width_), unsigned(scene_height_), 1) >= 0;
         if (!good) {
@@ -64,17 +61,16 @@ bool Renderer::create_hit_pass(LogFn log) {
 
         const auto find = [](const Program& p, const char* name) { return sceGxmProgramFindParameterByName(p.gxm, name); };
         if (!load_program("hit_v", "app0:shaders", true, &hit_.vertex, log)) return false;
-        const auto *place = find(hit_.vertex, "aPosition"), *rows = find(hit_.vertex, "aRow");
-        hit_.row = find(hit_.vertex, "uRow");
-        if (!place || !rows || !hit_.row) return false;
+        const auto *place = find(hit_.vertex, "aPosition"), *part = find(hit_.vertex, "aPart");
+        if (!place || !part) return false;
         SceGxmVertexAttribute inputs[2]{};
         inputs[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
         inputs[0].componentCount = 2;
         inputs[0].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(place));
-        inputs[1].offset = offsetof(HitGrid::Vertex, row);
+        inputs[1].offset = offsetof(HitGrid::Vertex, part);
         inputs[1].format = SCE_GXM_ATTRIBUTE_FORMAT_U8N;
         inputs[1].componentCount = 4;
-        inputs[1].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(rows));
+        inputs[1].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(part));
         SceGxmVertexStream stream{};
         stream.stride = sizeof(HitGrid::Vertex);
         stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
@@ -91,7 +87,7 @@ bool Renderer::create_hit_pass(LogFn log) {
             {"grade_hit_death_f", graded | 1u << Pass::kDeath | 1u << Pass::kDepthTerms, seen | 1u << Pass::kDepth}};
         static const char* const constants[Pass::kConstants] = {"uDepth", "uAmount", "uStep", "uMix", "uGrey", "uFade",
                                                                 "uFadeGain", "uDeath"};
-        static const char* const textures[Pass::kTextures] = {"tex", "table", "lens", "depth", "scene", "light"};
+        static const char* const textures[Pass::kTextures] = {"tex", "postLut", "lens", "depth", "scene", "light"};
         for (int i = 0; i < Pass::kPrograms; ++i) {
             auto& p = hit_.programs[i];
             if (!load_program(programs[i].name, "app0:shaders", false, &p.fragment, log)) return false;
@@ -142,18 +138,10 @@ bool Renderer::set_hit_picture(const MeHitPicture& hit) {
 }
 
 // After prepare_light, which decides if the frame has added light.
-void Renderer::prepare_hit(const Camera& camera, bool new_colours) {
-    if (!hit_.target) return;
-    hit_.stale = hit_.stale || new_colours;
-    const bool was_seen = hit_.seen;
-    hit_.seen = hit_.now.shown();
+void Renderer::prepare_hit(const Camera& camera) {
+    hit_.seen = hit_.target && hit_.now.shown();
     if (!hit_.seen) return;
     hit_.lens = LensTerms(hit_.now, camera.znear, camera.zfar, scene_width_, scene_height_);
-    if (!hit_.stale) return;
-    // The frame before may still read the table.
-    if (was_seen) sceGxmFinish(context_);
-    hit_.table->build(post_lut_, hit_.table_pixels);
-    hit_.stale = false;
 }
 
 void Renderer::draw_hit_lens() {
@@ -201,35 +189,35 @@ void Renderer::draw_hit_step(HitPass::Which which) {
 
 // After draw_upscale_quad has set the states.
 void Renderer::draw_hit_grade(bool fades) {
-    const bool dies = !fades && death_.shows(screen_fade_), deep = dies && death_.depth_terms;
-    float terms[3];
-    screen_fade_.death_terms(terms);
+    const bool dies = !fades && death_.shows(screen_fade_);
     // Two copies: the frame before may still read its own.
     auto* vertices = hit_.vertices[hit_.frame ^= 1];
-    HitGrid::fill(hit_.now, dies ? terms : nullptr, vertices);
-    const auto& p = hit_.programs[fades ? HitPass::kGradeFade : deep ? HitPass::kGradeDeath : HitPass::kGrade];
+    HitGrid::fill(hit_.now, vertices);
+    const auto& p = hit_.programs[fades ? HitPass::kGradeFade : dies ? HitPass::kGradeDeath : HitPass::kGrade];
     sceGxmSetVertexProgram(context_, hit_.vs);
     sceGxmSetFragmentProgram(context_, p.fs);
     void* uniforms = nullptr;
-    sceGxmReserveVertexDefaultUniformBuffer(context_, &uniforms);
-    const float row[2] = {HitTable::row_scale, deep ? 0.f : .5f / HitTable::rows};
-    sceGxmSetUniformDataF(uniforms, hit_.row, 0, 2, row);
     sceGxmReserveFragmentDefaultUniformBuffer(context_, &uniforms);
-    const HitMix mix(hit_.now, exposure_);
-    sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kMix], 0, 3, mix.mix);
+    const HitMix mix(hit_.now);
+    sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kMix], 0, 2, mix.mix);
     sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kGrey], 0, 3, mix.grey);
     if (fades) {
         const auto& c = screen_fade_.color;
         const float color[4] = {c[0], c[1], c[2], screen_fade_.power()}, gain = screen_fade_.gain();
         sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kFade], 0, 4, color);
         sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kFadeGain], 0, 1, &gain);
-    } else if (deep) {
-        sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kDeath], 0, 1, terms);
-        sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kDepthTerms], 0, 2, death_.depth_values);
+    } else if (dies) {
+        float terms[3];
+        screen_fade_.death_terms(terms);
+        // death_flat.flag stores no depth: near is as light as far, whatever the texture holds.
+        const float flat[2] = {2, 0};
+        if (!death_.depth_terms) terms[0] = 1;
+        sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kDeath], 0, 3, terms);
+        sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kDepthTerms], 0, 2, death_.depth_terms ? death_.depth_values : flat);
         sceGxmSetFragmentTexture(context_, p.unit[HitPass::kDepth], &hit_.depth);
     }
     sceGxmSetFragmentTexture(context_, p.unit[HitPass::kScene], &scene_texture_);
-    sceGxmSetFragmentTexture(context_, p.unit[HitPass::kTable], &hit_.table_texture);
+    sceGxmSetFragmentTexture(context_, p.unit[HitPass::kTable], &post_lut_texture_);
     sceGxmSetFragmentTexture(context_, p.unit[HitPass::kLens], hit_.now.lens() || light_.seen ? &hit_.picture[0] : &hit_.black);
     sceGxmSetVertexStream(context_, 0, vertices);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, hit_.indices, HitGrid::corners);
