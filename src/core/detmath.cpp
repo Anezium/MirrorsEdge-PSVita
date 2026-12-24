@@ -339,6 +339,7 @@ float acos(float x) {
 }
 float exp(float x) { return float(exp_d(double(x))); }
 float log(float x) { return float(log_d(double(x))); }
+double pow_double(double x, double y) { return pow_d(x, y); }
 float pow(float x, float y) { return float(pow_d(double(x), double(y))); }
 float fmod(float x, float y) { return float(fmod_d(double(x), double(y))); }
 

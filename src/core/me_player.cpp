@@ -421,44 +421,49 @@ Vec3 player_acceleration(World& w, Object* pawn, float forward, float strafe, in
                          float dt, bool sprint) {
     const auto rot = w.get_rot(pawn, "Rotation");
     float x[3], y[3], z[3];
-    rot_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
+    matrix_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
     Vec3 direction{forward*x[0] + strafe*y[0], forward*x[1] + strafe*y[1], forward*x[2] + strafe*y[2]};
-    const float size2 = length_squared(direction);
-    Vec3 acc{};
-    if (size2 < 1.e-8f) {
+    direction = me_safe_normal_zyx(direction);
+    const auto nothing = [](float v) { return std::fabs(v) < 1.e-4f; };
+    if (nothing(direction.x) && nothing(direction.y) && nothing(direction.z)) {
         w.set_float(pawn, "SpeedSprintEnergy", 0.f);
-    } else {
-        const float scale = 1.f / detmath::sqrt(size2);
-        direction = {direction.x*scale, direction.y*scale, direction.z*scale};
-        const Vec3 v = w.get_vec(pawn, "Velocity");
-        if (sprint) return sprint_acceleration(w, pawn, direction, turn, dt);
-        auto dot = [](const float* axis, Vec3 v) { return axis[0]*v.x + axis[1]*v.y + axis[2]*v.z; };
-        const float along = dot(x, direction);
-        const float base = w.get_float(pawn, "SpeedMaxBaseVelocity");
-        const float minimum = w.get_float(pawn, "SpeedMinBaseVelocity");
-        float energy = w.get_float(pawn, "SpeedSprintEnergy");
-        if (energy > 0.f) {
-            const auto decay = w.get_float(pawn, "SpeedEnergyDecelerationTime");
-            if (!(decay > 0.f)) throw VmError{"invalid sprint deceleration time"};
-            const float alignment = std::clamp(along, 0.f, .9f);
-            const float loss = 1.f - detmath::pow(alignment, w.get_float(pawn, "SpeedEnergyDecelerationExponent"));
-            energy = std::max(0.f, energy - (w.get_float(pawn, "GroundSpeed") - base) * loss / decay * dt);
-            w.set_float(pawn, "SpeedSprintEnergy", energy);
-        }
-        // Keep the minimum speed in the normalized direction; scale only
-        // the remaining speed by stick deflection. Ground drag is absent in air.
-        const float extra = base - minimum + energy;
-        const float ax = (along*minimum + forward*extra - dot(x, v)) *
-                         w.get_float(pawn, "SpeedWalkVelocityAccelerationFactor");
-        const float ay = (dot(y, direction)*minimum + strafe*extra - dot(y, v)) *
-                         w.get_float(pawn, "SpeedStrafeVelocityAccelerationFactor");
-        const float drag = w.get_byte(pawn, "Physics") == PHYS_Falling ? 0.f : .1f * ground_friction(w, pawn);
-        auto axis = [&](int i, float speed) {
-            return quantize(ax*x[i] + ay*y[i] + drag*speed);
-        };
-        acc = {axis(0, v.x), axis(1, v.y), axis(2, v.z)};
+        return {};
     }
-    return acc;
+    if (sprint) return sprint_acceleration(w, pawn, direction, turn, dt);
+    // 0x012b57f0. The order of the sums and the double of the energy are those of the PC.
+    const Vec3 v = w.get_vec(pawn, "Velocity");
+    auto dot = [](const float* axis, Vec3 v) { return (v.z*axis[2] + v.y*axis[1]) + v.x*axis[0]; };
+    const float along = dot(x, direction);
+    const float base = w.get_float(pawn, "SpeedMaxBaseVelocity");
+    const float minimum = w.get_float(pawn, "SpeedMinBaseVelocity");
+    float energy = w.get_float(pawn, "SpeedSprintEnergy");
+    if (energy > 0.f) {
+        const float alignment = std::clamp(along, 0.f, .9f);
+        const double kept = detmath::pow_double(alignment, w.get_float(pawn, "SpeedEnergyDecelerationExponent"));
+        energy = float(energy - (1. - kept) * (double(w.get_float(pawn, "GroundSpeed")) - base) /
+                                    w.get_float(pawn, "SpeedEnergyDecelerationTime") * dt);
+        if (!(energy >= 0.f)) energy = 0.f;
+        w.set_float(pawn, "SpeedSprintEnergy", energy);
+    }
+    // Keep the minimum speed in the normalized direction; scale only
+    // the remaining speed by stick deflection. Ground drag is absent in air.
+    const float extra = (base - minimum) + energy;
+    const float ax = along*minimum + extra*forward, ay = dot(y, direction)*minimum + extra*strafe;
+    const float vx = dot(x, v), vy = dot(y, v);
+    const float walk = w.get_float(pawn, "SpeedWalkVelocityAccelerationFactor");
+    const float side = w.get_float(pawn, "SpeedStrafeVelocityAccelerationFactor");
+    const bool falls = w.get_byte(pawn, "Physics") == PHYS_Falling;
+    const float friction = falls ? 0.f : ground_friction(w, pawn);
+    const float speed[] = {v.x, v.y, v.z};
+    float acc[3];
+    for (int i = 0; i < 3; ++i) {
+        acc[i] = (y[i]*ay - y[i]*vy)*side + (x[i]*ax - x[i]*vx)*walk;
+        if (!falls) acc[i] += speed[i]*friction*.1f;
+        // The PC rounds the tenths to a float for y and z only.
+        const double tenths = i ? double(acc[i]*10.f) : double(acc[i])*10.;
+        acc[i] = float(std::floor(tenths + .5)) * .1f;
+    }
+    return {acc[0], acc[1], acc[2]};
 }
 
 template<bool sprint>

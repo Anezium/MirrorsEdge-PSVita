@@ -128,4 +128,19 @@ const pcbench::Register perform_physics("perform_physics", [](Bench& b) {
     auto* pawn = b.object("self");
     return [&b, pawn] { me_tick_player_move(b.world, pawn, b.number("dt")); };
 });
+const pcbench::Register walk_acceleration("walk_acceleration", [](Bench& b) {
+    auto* pawn = b.object("self");
+    auto* fn = b.world.linker().find_function(pawn->cls, names().make("GetWalkAcceleration"));
+    return [&b, pawn, fn] {
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        const char* given[] = {"forward", "strafe", "turn", "dt"};
+        size_t n = 0;
+        for (const Property* p : fn->own_props)
+            if (p->prop_flags & CPF_Parm && !(p->prop_flags & CPF_ReturnParm) && n < 4) std::memcpy(parms.data() + p->offset, &b.loose(given[n++]), 4);
+        b.vm.call(pawn, fn, parms.data(), true);
+        Vec3 out;
+        std::memcpy(&out, parms.data() + fn->return_prop->offset, sizeof out);
+        keep(b, "out", out);
+    };
+});
 }  // namespace

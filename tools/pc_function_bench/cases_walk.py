@@ -2,6 +2,7 @@
 import math
 import struct
 import numpy as np
+import unicorn.x86_const as ux
 from bench import Case, F, bits, our_sines, real
 from pcfn import Stub, our_estimate
 from cases_moves import find, fire, fired
@@ -333,3 +334,21 @@ case('perform_physics', 0x12B2D50, 0x12B2E13, 'src/core/me_parkour.cpp:3195', {'
      [('self.SlideEffectUpdateTimer', 'f'), ('event.UpdateSlideEffect', 'i')], title='ATdPawn::performPhysics', host='perform_physics', args=['dt'], arrays={'self.Moves': 0},
      globals={0x20555F8: 0x20555F8, 0x20555FC: 0}, stubs={0xEFAD60: ELSEWHERE('APawn::performPhysics', 1), 0x11090D0: Stub('find a script function', 3, find), 0xB8E5D0: Stub('run a script function', 3, tell('UpdateSlideEffect'))},
      note='she is in no move: the two calls of a move are other cases, and so is the movement below')
+
+
+# The acceleration that the stick asks for.
+def power(m, this, args):
+    return math.pow(m.x87(1), m.x87(0))
+
+
+def floor(m, this, args):
+    return math.floor(struct.unpack('<d', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 4, 8))[0])  # the caller cleans up
+
+
+SLOPES = [*[F(f'self.Rotation+{4 * k}', 'i', -70000, 70000) for k in range(3)]]
+case('walk_acceleration', 0x12B57F0, 0x12B5DED, 'src/core/me_player.cpp:421', {'self': 'TdPlayerPawn', 'volume': 'PhysicsVolume'},
+     [F('forward', 'f', -1, 1, choices=[0, 0, bits(1.), bits(-1.), bits(.5), bits(.03), bits(.71)]), F('strafe', 'f', -1, 1), F('turn', 'i', -3000, 3000), F('dt', 'f', .001, .1, far=False), *SLOPES, *axes('self.Velocity', -700, 700), F('self.SpeedSprintEnergy', 'f', 0, 320),
+      F('self.SpeedMaxBaseVelocity', 'f', 200, 400), F('self.SpeedMinBaseVelocity', 'f', 0, 10), F('self.SpeedStrafeVelocityAccelerationFactor', 'f', 5, 10), F('self.SpeedWalkVelocityAccelerationFactor', 'f', 5, 10), F('self.SpeedEnergyDecelerationTime', 'f', 1, 3, far=False),
+      F('self.SpeedEnergyDecelerationExponent', 'f', choices=[bits(.5), bits(4.), bits(1.)]), F('self.GroundSpeed', 'f', 100, 720), F('volume.GroundFriction', 'f', 0, 12), F('self.Physics', 'y', choices=[1, 1, 2])],
+     [*triple('out'), ('self.SpeedSprintEnergy', 'f')], title='ATdPawn::GetWalkAcceleration', host='walk_acceleration', args=['&out', 'forward', 'strafe', 'turn', 'dt'], blocks={'out': 12}, refs={'self.PhysicsVolume': 'volume'}, code=[(0x4A0D70, 0x4A0F10)],
+     tables={0x2028088: our_sines}, stubs={0x131172C: Stub('floor', 0, floor, 'd'), 0x1311720: Stub('pow', 0, power, '2')}, same_estimate=True)

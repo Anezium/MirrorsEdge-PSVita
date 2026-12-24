@@ -68,4 +68,15 @@ inline void rot_axes(int32_t pitch, int32_t yaw, int32_t roll, float x[3], float
     z[0] = -(cr * sp * cy + sr * sy); z[1] = cy * sr - cr * sp * sy; z[2] = cr * cp;
 }
 
+// The same axes with the products in the order of the PC function 0x004a0d70. With a roll the last bits differ from
+// rot_axes. For a caller whose PC function builds this matrix.
+inline void matrix_axes(int32_t pitch, int32_t yaw, int32_t roll, float x[3], float y[3], float z[3]) {
+    const UeMath& m = UeMath::get();
+    const float sr = m.sin_u(roll), sp = m.sin_u(pitch), sy = m.sin_u(yaw);
+    const float cr = m.cos_u(roll), cp = m.cos_u(pitch), cy = m.cos_u(yaw);
+    x[0] = cy * cp;                 x[1] = cp * sy;                 x[2] = sp;
+    y[0] = cy * sp * sr - cr * sy;  y[1] = sy * sp * sr + cy * cr;  y[2] = -(cp * sr);
+    z[0] = -(cy * cr * sp + sy * sr); z[1] = cy * sr - cr * sy * sp; z[2] = cp * cr;
+}
+
 }  // namespace amr

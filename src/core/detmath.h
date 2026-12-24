@@ -46,6 +46,7 @@ inline double atan2(double y, double x) { return std::atan2(y, x); }
 inline float exp(float x) { return std::exp(x); }
 inline float log(float x) { return std::log(x); }
 inline float pow(float x, float y) { return std::pow(x, y); }
+inline double pow_double(double x, double y) { return std::pow(x, y); }
 inline float fmod(float x, float y) { return std::fmod(x, y); }
 inline uint64_t configure_fp() { return 0; }
 inline uint64_t fp_control() { return 0; }
@@ -71,6 +72,7 @@ double atan2(double y, double x);
 float exp(float x);
 float log(float x);
 float pow(float x, float y);
+double pow_double(double x, double y);
 float fmod(float x, float y);
 
 // Returns the FP control register after forcing FZ=0, DN=0 and round-to-
