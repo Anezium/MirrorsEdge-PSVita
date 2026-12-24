@@ -27,6 +27,7 @@ CONTROLLER, SCENE = 'ATdPlayerController', 'UTdUIScene_LoadIndicator'
 FORMATTING, FACES_DONE, FACE_DONE = 0x194, 0x1C4, 0x1C8  # slots
 TAKE_FOR_WIDGET, TAKE_FOR_SCENE, NAME_TEXT, FIND_NAME = 0x129D680, 0x129F5A0, 0x42E730, 0x1117920
 WIDGET_CLASS = 0x1FFC8C8  # where the program keeps UIObject
+MAP_NAME, FILE_OF_LEVEL, FIND_TEXT = 0xB8B680, 0xB8B540, 0x1A8B834
 EVENT_CLASS, OWN_EVENTS = 0x1FFD7D0, 0xE6A4F0
 REFRESH, REFRESH_SCENE, GET_CHILDREN, NO_SCENES = 0x1DC, 0xC64870, 0xC62FB0, 0x11E6700
 FLAGS = ('bShouldBeLoaded', 'bHasLoadRequestPending', 'bHasUnloadRequestPending', 'bIsVisible')
@@ -124,6 +125,23 @@ def compare(path):
         if row[0] == 'kept':  # what a package leaves apart, the start puts below
             checked += 1
             apart += int(row[4])
+    if any(row[0] == 'map' for row in rows):
+        named = [r[1:] for r in rows if r[0] == 'map']
+        pc.answer(FILE_OF_LEVEL, 1, lambda a: pc.write(a[0], '<III', *pc.string(file[1:])) or a[0], 4)
+
+        def dash(a):
+            at = pc.text(a[0]).find(pc.text(a[1]))
+            return a[0] + 2 * at if at >= 0 else 0
+        pc.write(FIND_TEXT, '<I', pc.thunk(2, dash, 0))
+        for file, title, prefix, ours in named:
+            pc.put(info, 'AWorldInfo', 'Title', '<III', *pc.string(title[1:]))
+            answer = pc.alloc(16)
+            pc.call(MAP_NAME, info, answer, int(prefix))
+            data, count = pc.read(answer, '<II')
+            checked += 1
+            if "'" + (pc.text(data) if count else '') != ours:
+                wrong += 1
+                print('  map', file, title, prefix, 'ours', ours, 'PC', pc.text(data) if count else '')
     more = chains(pc)
     checked, wrong = checked + more[0], wrong + more[1]
     signed = [pc.call(SIGNED_IN, 0, pad) for pad in range(4)]
