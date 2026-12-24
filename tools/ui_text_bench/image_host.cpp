@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/ui/widget_image.h"
+#include "core/ui/widget_markup.h"
 #include "core/ui/widget_style.h"
 
 using namespace amr::ui;
@@ -18,6 +19,18 @@ float number() {
     float v;
     std::memcpy(&v, &bits, 4);
     return v;
+}
+std::u16string text() {
+    std::string word;
+    std::cin >> word;
+    std::u16string out;
+    for (size_t i = 1; i + 4 <= word.size(); i += 4) out.push_back(char16_t(std::stoul(word.substr(i, 4), nullptr, 16)));
+    return out;
+}
+void put(const std::u16string& s) {
+    std::printf("x");
+    for (char16_t c : s) std::printf("%04x", unsigned(c));
+    std::printf(" ");
 }
 void put(float v) {
     uint32_t bits;
@@ -47,6 +60,17 @@ int main() {
             image_tiles(size, own != 0, look, box, out);
             for (const Tile& t : out)
                 for (float v : {t.x, t.y, t.w, t.h, t.u, t.v, t.ul, t.vl}) put(v);
+        } else if (kind == "K") {
+            std::cin >> n[0];
+            const auto s = text();
+            std::printf("%d ", has_markup(s, n[0] != 0));
+            for (const Chunk& c : chunks(s, n[0] != 0)) {
+                put(c.source);
+                if (!c.markup) continue;
+                put(c.store);
+                put(c.field);
+                std::printf("%d ", c.usable());
+            }
         } else if (kind == "T" || kind == "P") {
             StyleValue s;
             unsigned long long object;

@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [a0b371c0]
-files: [src/core/ui/widget_text.h, src/core/ui/widget_text.cpp, tools/ui_text_bench/bench.py]
+files: [src/core/ui/widget_text.h, src/core/ui/widget_text.cpp, src/core/ui/widget_markup.h, src/core/ui/widget_markup.cpp, tools/ui_text_bench/bench.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -20,6 +20,8 @@ We had only the premade menus, with positions computed by the converter for a fe
 place 0xCAFEA0 and 0xCA8BB0, and glyph rectangles 0xC3D510.
 Then what the component of a widget does around them: the box of its text 0xC92B00 and 0xC8FB30, the width that the
 widget takes from its text 0xC931A0, and the origin of the drop shadow of Mirror's Edge 0x0127BAC0.
+`widget_markup` cuts a text into plain pieces and `<Store:Field>` markups: 0xCAAF90, 0xCAAEE0, 0xCA92B0, 0xCA94D0, 0xCA93E0,
+0xCA9560, 0xC87350. A backslash hides the next character, and a markup without its end drops the rest of the text.
 Facts that a guess would have missed: the text height is the viewport width x 0.56249994, words
 break after `iswpunct` characters, and an empty line has the width of the end mark, not zero.
 The fonts have kerning pairs (933 to 6,362 each, none in Chinese, Japanese and Korean). The flag that turns them on
@@ -39,9 +41,10 @@ languages, 5,578 in the others). 62 other texts end the PC program itself (a col
 two line breaks); ours goes on with the next word there.
 Box, width and shadow: 600 random cases each, 1,800 of 1,800 the same bit for bit. The styles, the scene and the faces of
 the widget are answered by the bench there; the applied width is not proven yet, only its value.
+Markups: 800 of 800 texts are cut the same (`tools/ui_text_bench/image.py`), half of them from the player's own files.
 Check of the check: without the pairs on our side, 43 of 300 texts differ.
 
 ## Limits and reuse
-The pieces of markup (names of keys, values of settings) are not here: they come with the widgets.
+The values behind the markups (names of keys, settings) are not here: they come with the widgets.
 The component options that no scene of the game sets (height from the text, widest size, own padding) are not written.
 The table of punctuation above 0xFF holds only characters that a font of this game has.
