@@ -1,8 +1,12 @@
 """Which actor stops which. Addresses, field names and thresholds only."""
+import math
 import struct
 from bench import Case, F, bits, real
 from pcfn import Stub
+from cases import PC_SINES, SINES
 from cases_anim import fmod
+from cases_moves import find
+from cases_walk import PLACE, listed, struck, tell, told, triple
 
 ACTORS = {'door': 'InterpActor', 'crate': 'KAsset', 'she': 'TdPlayerPawn', 'wall': 'BlockingVolume', 'air': 'PhysicsVolume', 'mind': 'TdPlayerController',
           'shot': 'Projectile', 'fence': 'TdAIBlockingVolume', 'gate': 'TdAIPawnBlockingVolume', 'car': 'Vehicle'}
@@ -93,10 +97,13 @@ CASES.append(Case('scene_clip', 0xE50E20, 0xE516D2, 'src/core/me_matinee.cpp:413
 
 
 # What goes with a thing that moves: the red help of the runner, and the smoke of a shot.
-for name, pc, end, cls in (('help_of_a_crate', 0xEA0C10, 0xEA0C54, 'KActor'), ('help_of_a_person', 0xD255D0, 0xD25614, 'SkeletalMeshActor')):
+for name, pc, end, cls in (('help_of_a_crate', 0xEA0C10, 0xEA0C54, 'KActor'), ('help_of_a_person', 0xD255D0, 0xD25614, 'SkeletalMeshActor'),
+                           ('help_of_a_lift', 0xE3C010, 0xE3C212, 'InterpActor')):
     CASES.append(Case(name, pc, end, 'src/core/me_runner_vision.cpp:runner_vision_follow', {'self': cls, 'help': 'TdLOIAddOnObject'},
-                      [F('self.bLOIObject', 'b', choices=[1, 1, 0]), F('self.TdLOIAddOn', 'r:help', choices=[1, 1, 1, 0]), *[F(f'self.Location+{4 * k}', 'f', -30000, 30000) for k in range(3)]],
-                      [(f'help.CachedLocation+{4 * k}', 'f') for k in range(3)], args=[0], host_args=[], code=[(0xB51800, 0xB51803)], title=f'A{cls}::TickSpecial'))
+                      [F('self.bLOIObject', 'b', choices=[1, 1, 0]), F('self.TdLOIAddOn', 'r:help', choices=[1, 1, 1, 0]), *([F('self.bMonitorMover', 'b', choices=[0])] if cls == 'InterpActor' else []), *[F(f'self.Location+{4 * k}', 'f', -30000, 30000) for k in range(3)]],
+                      [(f'help.CachedLocation+{4 * k}', 'f') for k in range(3)], args=[0], host_args=[], code=[(0xB51800, 0xB51803)], title=f'A{cls}::TickSpecial',
+                      ignored={'self.MaxZVelocity': 'only for someone who waits for the mover'} if cls == 'InterpActor' else {},
+                      note='nobody waits for a mover: no map has a LiftCenter, and no script of the game calls WaitForMover' if cls == 'InterpActor' else ''))
 
 SMOKES = 3
 
@@ -129,3 +136,58 @@ CASES.append(Case('smoke_follows', 0xB542B0, 0xB544F0, 'src/core/particle_life.c
     [(f'smoke{n}.{k}+{4 * a}', t) for n in range(SMOKES) for k, t in (('Translation', 'f'), ('Rotation', 'i')) for a in range(3)] + [('event.kept', 'i')], args=[0], host_args=[], title='UEmitterPool::TickSpecial',
     arrays={'self.RelativePSCs': (SMOKES, 'Engine.EmitterPool.EmitterBaseInfo')}, setup=full_list, after=kept, stubs={0xC16A00: Stub('the component has moved', 0, lambda *a: 0), 0x10DE6C0: Stub('take rows out', 4, take_out)},
     note='the count of spare meshes and materials of the pool is not compared, ours keeps none'))
+
+# The sweep of a box against a cylinder that stands: Faith and the policemen against each other.
+def across_the_cylinder(v, r):
+    at = lambda k: real(v[k])
+    wide, tall = at('self.CollisionRadius') + at('box+0'), at('self.CollisionHeight') + at('box+8')
+    a, turn = r.uniform(0, 2 * math.pi), r.choice([0, r.uniform(-1.6, 1.6)])
+    far = [r.choice([0, .5, .999, 1, 1.001, r.uniform(0, 3)]) * wide for _ in range(2)]
+    high = [r.choice([0, 1, -1, r.uniform(-2, 2), r.uniform(-1, 1)]) * tall for _ in range(2)]
+    if r.random() < .5:
+        high[1] = high[0]
+    if r.random() < .1:
+        far[1], turn = far[0], 0
+    v['box+4'] = v['box+0'] if r.random() < .9 else v['box+4']
+    for n, name in enumerate(('from', 'to')):
+        way = (far[n] * math.cos(a + n * (math.pi + turn)), far[n] * math.sin(a + n * (math.pi + turn)), high[n])
+        v.update({f'{name}+{4 * k}': bits(at(f'self.LocalToWorld+{48 + 4 * k}') + way[k]) for k in range(3)})
+
+
+def only_a_hit(m):
+    if struct.unpack('<f', m.uc.mem_read(m.spans_by_label['hit'] + 0x20, 4))[0] == 1. and not struct.unpack('<I', m.uc.mem_read(m.spans_by_label['hit'] + 0x30, 4))[0]:
+        m.uc.mem_write(m.spans_by_label['hit'], bytes(0x40))
+
+
+CASES.append(Case('cylinder_sweep', 0xD33630, 0xD33DEC, 'src/core/actor_collision.cpp:4413', {'self': 'CylinderComponent', 'her': 'TdPlayerPawn'},
+    [F('self.CollisionRadius', 'f', choices=[bits(a) for a in (30., 34., 40., 48., 60.)]), F('self.CollisionHeight', 'f', choices=[bits(a) for a in (45., 78., 88., 90.)]), *[F(f'self.LocalToWorld+{48 + 4 * k}', 'f', -20000, 20000, far=False) for k in range(3)],
+     F('box+0', 'f', choices=[bits(a) for a in (0., 30., 34., 40.)]), F('box+4', 'f', choices=[bits(a) for a in (0., 34.)]), F('box+8', 'f', choices=[bits(a) for a in (0., 45., 78., 90.)]),
+     *[F(f'{n}+{4 * k}', 'f', 0, 1, far=False) for n in ('from', 'to') for k in range(3)]],
+    [('ret', 'b'), *[(f'hit+{k}', 'f') for k in (8, 12, 16, 20, 24, 28, 32)]], title='UCylinderComponent::LineCheck', args=['&hit', '&to', '&from', '&box', 0], host_args=[], ret='i', shape=across_the_cylinder, edges=False, refs={'self.Owner': 'her'}, near={f'hit+{k}': 5e-5 for k in (20, 24, 28)},
+    blocks={'hit': 0x40, 'from': 12, 'to': 12, 'box': 12}, setup=lambda m: m.compare(m.spans_by_label['hit'], 0x40) or m.uc.mem_write(m.spans_by_label['hit'], bytes(0x40)), after=only_a_hit,
+    code=[(0x409400, 0x409426), (0x409430, 0x409456), (0x4250E0, 0x42519E)], same_estimate=True))
+
+# Where an actor stands in the world: its size, its turn, its place and its pivot.
+CASES.append(Case('actor_place', 0xB5F1F0, 0xB5F57A, 'src/core/collision.cpp:actor_transform', {'self': 'StaticMeshActor'},
+    [F('self.DrawScale', 'f', choices=[bits(a) for a in (1., 1., .5, 2.35)]), *[F(f'self.DrawScale3D+{4 * k}', 'f', choices=[bits(a) for a in (1., 1., 1., -1., .75, 3.2)]) for k in range(3)], *[F(f'self.Rotation+{4 * k}', 'i', -70000, 70000) for k in range(3)],
+     *[F(f'self.Location+{4 * k}', 'f', -30000, 30000, far=False) for k in range(3)], *[F(f'self.PrePivot+{4 * k}', 'f', choices=[0, 0, bits(12.5), bits(-160.)]) for k in range(3)]],
+    [(f'place+{4 * k}', 'f') for k in range(16)], title='AActor::LocalToWorld', args=['&place'], host_args=[], blocks={'place': 64}, tables={SINES: PC_SINES}, edges=False,
+    near={f'place+{4 * k}': 4e-3 if k in (12, 13, 14) else 1e-6 for k in range(16)}, note='ours keeps the size apart from the turn: the products are rounded in another order'))
+
+# The pull of the world, kept after the first question.
+CASES.append(Case('world_gravity', 0xEF9070, 0xEF90BD, 'src/core/natives_engine.cpp:actor_gravity_z', {'level': 'WorldInfo', 'who': 'TdPlayerPawn'},
+    [F('level.WorldGravityZ', 'f', choices=[0, 0, bits(-1100.), bits(-520.)]), F('level.GlobalGravityZ', 'f', choices=[0, 0, bits(-300.), bits(250.)]), F('level.DefaultGravityZ', 'f', -2000, 100), F('who.Physics', 'y', choices=[1])],
+    [('ret', 'f'), ('level.WorldGravityZ', 'f')], this='level', title='AWorldInfo::GetGravityZ', ret='f', host_args=[]))
+
+# A rider that is tied to his base, or let go: he leaves it and comes back, and nobody hears of it.
+for name, pc, end, cls in (('hard_attach', 0xB8E9E0, 0xB8EB0A, 'InterpActor'), ('hard_attach_pawn', 0xB8EB10, 0xB8EC3B, 'TdBotPawn')):
+    man = cls == 'TdBotPawn'
+    CASES.append(Case(name, pc, end, 'src/core/natives_engine.cpp:n_SetHardAttach', {'self': cls, 'guard': 'InterpActor'},
+        [F('tie', 'b'), F('self.bHardAttach', 'b'), F('self.Base', 'r:guard', choices=[1, 1, 1, 0]), *PLACE('self'), *PLACE('guard'), *([F(f'self.Floor+{4 * k}', 'f', -1, 1) for k in range(3)] if man else []), *[F(f'self.RelativeLocation+{4 * k}', 'f', -900, 900) for k in range(3)],
+         *[F(f'{n}.{f}', t, choices=[v]) for n, f, t, v in (('self', 'bDeleteMe', 'b', 0), ('guard', 'bDeleteMe', 'b', 0), ('guard', 'Base', 'r:self', 0), ('self', 'Role', 'y', 3), ('self', 'bStatic', 'b', 0), ('self', 'bMovable', 'b', 1), ('guard', 'bStatic', 'b', 0), ('guard', 'bMovable', 'b', 1),
+                                                            ('self', 'BaseSkelComponent', 'i', 0), ('self', 'BaseBoneName+0', 'i', 0), ('self', 'BaseBoneName+4', 'i', 0))], F('guard.bWorldGeometry', 'b', choices=[0, 0, 1])],
+        [('self.bHardAttach', 'b'), ('self.Base', 'r:guard'), ('self.BaseSkelComponent', 'i'), ('self.BaseBoneName+0', 'i'), ('self.BaseBoneName+4', 'i'), *triple('self.RelativeLocation'), *triple('self.RelativeRotation', 'i'), *(triple('self.Floor') if man else []), *[(f'event.{e}', 'i') for e in ('Attach', 'Detach', 'BaseChange')]],
+        title=f"A{'Pawn' if man else 'Actor'}::SetHardAttach with SetBase", args=['tie'], host_args=[], code=[(0xB94730, 0xB94780), (0xB94230, 0xB94729), (0xB91D10, 0xB91DAA), (0x4A0D70, 0x4A0F10), (0x4FCE80, 0x4FD007), (0x583920, 0x583B92), (0x4465B0, 0x446800), (0x116F0A0, 0x116F1BC), (0xB8E500, 0xB8E56D)],
+        tables={SINES: PC_SINES}, globals={0x1FF8BD0: 0x1FF8BD0, 0x1FF8BD4: 0}, arrays={'guard.Attached': 2}, empty=['self.StateFrame'],
+        stubs={0x5EE270: Stub('strike off the list', 1, struck), 0x40ADC0: Stub('add to the list', 3, listed), 0xB8F460: Stub('Detach', 1, told('Detach', 'guard')), 0xB8F4B0: Stub('Attach', 1, told('Attach', 'guard')),
+               0x11090D0: Stub('find a script function', 3, find), 0xB8E5D0: Stub('run a script function', 3, tell('BaseChange'))}, note='without a skeleton below'))
