@@ -206,6 +206,10 @@ def cases(case, tables):
     case('cover_suppressed', 0x11E7F90, 0x11E7FA5, src, {'self': 'TdAIController'}, [F('self.Suppression', 'f', -2, 2, edges=[0])], [('ret', 'b')], ret='b',
          host='native:WeAreSuppressed', title='ATdAIController::WeAreSuppressed')
 
+    case('cover_paused', 0xEEDEE0, 0xEEDF04, src, {'self': 'GameInfo', 'level': 'WorldInfo'}, [F('level.TimeDilation', 'f', choices=[bits(x) for x in (1., .0001, .5, 0., -0., math.nan)]),
+         F('self.PauseGameSpeed', 'f', choices=[bits(x) for x in (1., .0001, .5, 0., -0., math.nan)])], [('ret', 'b')], ret='b', host='native:IsTdPaused', refs={'self.WorldInfo': 'level'},
+         title='AGameInfo::IsTdPaused', rows=1000)
+
     def latent(pc):
         pc.m.log['latent'] = struct.unpack('<I', pc.m.uc.mem_read(pc.memory['frame'] + 0x28, 4))[0]
 
