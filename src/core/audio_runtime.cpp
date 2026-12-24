@@ -27,6 +27,8 @@
 #include "instance.h"
 #include "kismet.h"
 #include "linker.h"
+#include "me_matinee.h"
+#include "me_world.h"
 #include "objects.h"
 #include "package.h"
 #include "particle_source.h"
@@ -3516,8 +3518,12 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
     // No local-player exception at 0xd083f6/0x121280f (+6c bits 11/12).
     const bool follow = bone.none() && world.get_bool(notify, "bFollowActor");
     if (!bone.none()) {
-        auto* tree = animtree_runtime(world, component);
-        if (tree && obj_object(component, "ParentAnimComponent")) {
+        const auto* cast = world.vm().me_state ? world.vm().me_state->matinee_cast : nullptr;
+        const auto* rig = cast ? cast->find(component) : nullptr;
+        auto* tree = rig ? nullptr : animtree_runtime(world, component);
+        if (BoneXform place; rig && rig->bone_transform(world, bone, 0, place)) {
+            location = place.pos;
+        } else if (tree && obj_object(component, "ParentAnimComponent")) {
             int index = -1;
             if (tree->find_bone_index(bone, &index)) {
                 const auto matrix = tree->bone_matrix(index); // respects ParentBoneMap
