@@ -5044,6 +5044,9 @@ TEST(me_edge_a_policeman_strikes_again_as_on_the_pc) {
     game.put({float(his.x + 85 * std::cos(way)), float(his.y + 85 * std::sin(way)), his.z + 2}, turned + 32768);
     int first = -1, second = -1, walks = 0, before = 0;
     float from = 0, strikes_from = 0;
+    const auto ammo = [&] { return apt::property(w.get_object(cop, "Weapon"), "AmmoCount").as<int>(PropKind::Int); };
+    int loaded = 0;
+    bool held = true;
     for (int i = 0; i < 120 && second < 0; ++i) {
         const Vec3 c = w.get_vec(cop, "Location"), h = w.get_vec(game.pawn(), "Location");
         w.set_rot(game.pc, "Rotation", {0, int(std::atan2(c.y - h.y, c.x - h.x) / 3.14159265358979 * 32768), 0});
@@ -5054,7 +5057,8 @@ TEST(me_edge_a_policeman_strikes_again_as_on_the_pc) {
             if (first < 0) first = i;
             else second = i, strikes_from = apart;
         }
-        if (move == 42 && first >= 0 && !walks++) from = apart;
+        if (move == 42 && first >= 0 && !walks++) from = apart, loaded = ammo();
+        if (move == 42 && first >= 0) held &= !w.get_bool(w.get_object(cop, "Controller"), "bIsOkToFire") && ammo() == loaded;
         before = move;
     }
     std::printf("    blows in ticks %d and %d, he walks from %.1f for %d ticks and strikes from %.1f\n", first, second, double(from), walks, double(strikes_from));
@@ -5062,6 +5066,7 @@ TEST(me_edge_a_policeman_strikes_again_as_on_the_pc) {
     CHECK(second - first >= 75);
     CHECK(second - first <= 78);
     CHECK_EQ(walks, 22);
+    CHECK(held);  // on his way back he may not fire: he runs, so TdBotPawn.Tick clears bCanFire
     CHECK_NEAR(from, 207.24f, 3.f);
     CHECK_NEAR(strikes_from, 135.44f, 14.f);  // two ticks of his walk
 }
