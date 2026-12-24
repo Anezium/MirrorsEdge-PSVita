@@ -237,7 +237,7 @@ const Register x_sign("sign_subtitle", [](Bench& b) {
 });
 const Register x_sound("play_sound", [](Bench& b) {
     auto a = std::make_shared<Action>(b);
-    return [a] { a->kismet.td_play_sound_activated(a->op, 0); };
+    return [a] { a->kismet.td_play_sound_activated(a->op, 0, true); };
 });
 const Register x14("animation_starts", [](Bench& b) {
     auto a = std::make_shared<Action>(b);

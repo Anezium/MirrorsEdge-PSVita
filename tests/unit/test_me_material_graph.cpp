@@ -52,6 +52,61 @@ struct Expression : Object {
     void pin(const char* key, Object* value) { field(key,PropKind::Struct,value); }
 };
 
+TEST(me_material_graph_only_the_outdoor_reflection_is_blue) {
+    for (const char* cube : {"M_GenericCubemaps.Indoors.CM_GenericIndoors","M_GenericCubemaps.Materials.CM_Chrome_01",""})
+        for (int k=0;k<3;++k) CHECK_NEAR(reflected_light(cube)[k],.18f,1e-6f);
+    const auto sky=reflected_light("M_GenericCubemaps.Outdoors.CM_GenericOutdoors");
+    CHECK(sky[0]>.18f && sky[2]>sky[1] && sky[1]>sky[0]);
+}
+
+// A screen shows its pictures in turn, by the sign of a wave of the time. The cook takes the one of the time 0.
+TEST(me_material_graph_screen_is_baked_at_the_time_zero) {
+    Expression time("MaterialExpressionTime"), speed("MaterialExpressionScalarParameter"), clock("MaterialExpressionMultiply");
+    speed.field("DefaultValue",PropKind::Float,3.f);
+    speed.field("ParameterName",PropKind::Name,names().make("SpeedMultiplier"));
+    clock.pin("A",&time);
+    clock.pin("B",&speed);
+    Expression first("MaterialExpressionConstant"), second("MaterialExpressionConstant"), zero("MaterialExpressionConstant");
+    first.field("R",PropKind::Float,.7f);
+    second.field("R",PropKind::Float,.2f);
+    for (const bool cosine : {true,false}) {
+        Expression wave(cosine ? "MaterialExpressionCosine" : "MaterialExpressionSine"), choice("MaterialExpressionIf");
+        wave.pin("Input",&clock);
+        wave.field("Period",PropKind::Float,20.f);
+        choice.pin("A",&wave);
+        choice.pin("B",&zero);
+        choice.pin("AGreaterThanB",&first);
+        choice.pin("AEqualsB",&first);
+        choice.pin("ALessThanB",&second);
+        Expression base("Material");
+        base.pin("EmissiveColor",&choice);
+        Object* all[]={&time,&wave};
+        Property one;
+        one.kind=ObjKind::Property;
+        one.pk=PropKind::Object;
+        one.elem_size=sizeof(Object*);
+        base.field("Expressions",PropKind::Array,ScriptArray{all,2,2});
+        base.fields.back().ref=&one;
+        const auto p=Compiler(&base).compile(MaterialBlend::Opaque);
+        // Only a graph with a Cosine is a screen: a lamp that blinks by a Sine stays refused.
+        CHECK_EQ(p.complete(),cosine);
+        if (!cosine) { CHECK(p.error.find("unsupported")!=std::string::npos); continue; }
+        const auto out=bake(p,[](Object*) { return TextureData{}; },4);
+        CHECK(out.valid);
+        CHECK_NEAR(out.solid[0],.7f,1e-5f);
+
+        // A wave over the surface is not one picture.
+        Expression place("MaterialExpressionTextureCoordinate");
+        Expression ripple("MaterialExpressionCosine"), sea("Material");
+        ripple.pin("Input",&place);
+        sea.pin("EmissiveColor",&ripple);
+        all[1]=&ripple;
+        sea.field("Expressions",PropKind::Array,ScriptArray{all,2,2});
+        sea.fields.back().ref=&one;
+        CHECK(!Compiler(&sea).compile(MaterialBlend::Opaque).complete());
+    }
+}
+
 TEST(me_material_graph_atomic_pins_cycles_and_limits) {
     Expression literal("MaterialExpressionConstant"), cycle("MaterialExpressionOneMinus");
     cycle.pin("Input",&cycle);
@@ -584,6 +639,55 @@ TEST(me_material_graph_runner_vision_keeps_the_authored_paint) {
     CHECK(out.valid);
     CHECK_NEAR(out.solid[0],0,1e-6);
     CHECK_NEAR(out.solid[1],.25,1e-6);
+}
+
+// The red of a gun that she can take: the emission of every weapon of the game has this graph.
+TEST(me_material_loi_glow_reads_the_red_of_a_weapon) {
+    Class texture_type;
+    texture_type.name=names().make("Texture2D");
+    Object paint, shine;
+    paint.cls=shine.cls=&texture_type;
+    Expression uv("MaterialExpressionTextureCoordinate"), other("MaterialExpressionTextureCoordinate");
+    uv.field("CoordinateIndex",PropKind::Int,2);
+    Expression d("MaterialExpressionTextureSample"), s("MaterialExpressionTextureSample");
+    d.field("Texture",PropKind::Object,&paint); d.pin("Coordinates",&uv);
+    s.field("Texture",PropKind::Object,&shine); s.pin("Coordinates",&uv);
+    Expression five("MaterialExpressionConstant"), red("MaterialExpressionConstant3Vector");
+    five.field("R",PropKind::Float,5.f);
+    red.field("R",PropKind::Float,1.f);
+    Expression strength("MaterialExpressionScalarParameter"), clamp("MaterialExpressionConstantClamp");
+    strength.field("ParameterName",PropKind::Name,names().make("LOI_Strength"));
+    clamp.pin("Input",&strength);
+    Expression bright("MaterialExpressionMultiply"), tinted("MaterialExpressionMultiply");
+    Expression half("MaterialExpressionMultiply"), glow("MaterialExpressionAdd"), material("Material");
+    bright.pin("A",&s); bright.pin("B",&five);
+    tinted.pin("A",&bright); tinted.pin("B",&red);
+    half.pin("A",&tinted); half.pin("B",&clamp);
+    glow.pin("A",&half); glow.pin("B",&half);
+    material.pin("DiffuseColor",&d);
+    material.pin("EmissiveColor",&glow);
+    MaterialInfo info;
+    info.material=&material;
+    info.texture=&paint;
+    CHECK(!me_loi_glow(info).texture);  // no strength parameter, no light
+    info.has_loi_strength=true;
+    auto light=me_loi_glow(info);
+    CHECK(light.texture==&shine);
+    CHECK_EQ(light.colour[0],10.f);
+    CHECK_EQ(light.colour[1],0.f);
+    CHECK_EQ(light.colour[2],0.f);
+    // A vertex keeps one coordinate pair, the one of the paint.
+    Expression moved("MaterialExpressionTextureSample"), once("MaterialExpressionMultiply"), elsewhere("Material");
+    moved.field("Texture",PropKind::Object,&shine); moved.pin("Coordinates",&other);
+    once.pin("A",&moved); once.pin("B",&clamp);
+    elsewhere.pin("DiffuseColor",&d); elsewhere.pin("EmissiveColor",&once);
+    info.material=&elsewhere;
+    CHECK(!me_loi_glow(info).texture);
+    // A light that is always on is not this one.
+    Expression lamp("Material");
+    lamp.pin("DiffuseColor",&d); lamp.pin("EmissiveColor",&bright);
+    info.material=&lamp;
+    CHECK(!me_loi_glow(info).texture);
 }
 
 // The lamps of the Flight office are switched off by an instance colour that has no parameter name.
