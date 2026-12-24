@@ -3,7 +3,7 @@ title: Animations of the interface change opacity and colour as on the PC
 kind: rule
 scope: engine
 status: host-proven
-commits: [fc02c8bd]
+commits: [d8d70925]
 files: [src/core/ui/base_animation.cpp, tools/ui_tree_bench/anim.py]
 games: [Mirror's Edge]
 ---
