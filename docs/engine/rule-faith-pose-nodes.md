@@ -3,7 +3,7 @@ title: Faith's body follows her aim, her turns, her landings and her moves
 kind: rule
 scope: game
 status: host-proven
-commits: [6fd7af10]
+commits: [6fd7af10, 7302dad5]
 files: [src/core/animtree.cpp, src/core/animtree.h, src/core/pose_plan.cpp, src/core/pose_plan.h, src/vita/me_main.cpp, tests/unit/test_me_sp01_kismet_ai.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -23,6 +23,7 @@ Each node follows the machine code of the PC (GOG addresses).
 |---|---|
 | `TdAnimNodeDirBone` 0x01212E30, `TdAnimNodeAimOffset` 0x01212040, 0x01211E50 | legs against body, view against body |
 | `TdAnimNodeTurn` 0x01214B80, 0x012134E0, 0x01213540 | past `ExtendedRegionLimit` she steps with a clip of a quarter turn, and her legs follow at its pace |
+| the same node, 0x012133D0, 0x01213540 to 0x01210020 | the clip of the step comes in and goes out over the longer of `BlendWeight` of the new child and `BlendOutWeight` of the old one, 0.2 s when the node gives none |
 | clips of that step, 0x00D03200 from 0x00D05080 | `RootRotationOption`: the root keeps the turn of its first frame, because the legs already turn |
 | `TdAnimNodeLandOffset` 0x01213A50 | `Landed`: down in `LandInto`, back in `LandOut`, a little too far, then at rest |
 | `TdAnimNodeAimState` 0x01210E80 with `ATdPawn::GetAimMode` 0x012BA920 | how the arms aim in this move |
@@ -64,11 +65,15 @@ A second recording, in the Office with a rifle. Her legs have the angle of the P
 | | before | now |
 |---|---|---|
 | first person, step: hips | 61.3 / 71.7 | 0.1 / 0.1 |
-| first person, step: left foot | 94.7 / 97.7 | 3.1 / 5.6 |
+| first person, step: left foot | 94.7 / 97.7 | 0.0 / 0.1 |
 | first person, turn: right hand | 3.9 / 13.2 | 0.0 / 0.0 |
 | outer body, stands: hips | 16.4 | 0.0 |
-| outer body, step: hips | 58.3 / 77.4 | 1.4 / 2.6 |
-| outer body, step: chest (`Spine1`) | 31.5 / 42.1 | 5.5 / 18.1 |
+| outer body, step: hips | 58.3 / 77.4 | 0.1 / 0.1 |
+| outer body, step: chest (`Spine1`) | 31.5 / 42.1 | 0.1 / 0.1 |
+
+The first version changed to the clip of the step in one tick. The chest was then 18 degrees off when the armed step began
+and 23 when it ended, and came right in six ticks. The PC gives the clip a sixth of its weight in each of six ticks, at both
+ends (`me_flight_armed_step_fades_in_and_out`, red with the first version).
 
 The start of the Chase: the level puts her legs 86 degrees from her view, and one step brings them to 26608, the value of
 the PC (`me_flight_chase_starts_with_a_step_of_her_legs`; the legs stayed at 10922 before).
@@ -93,8 +98,6 @@ The whole tick moves by more than the poses cost, because a fight goes another w
 ## Limits and reuse
 - The poses of the ledges and of the bar are read from the machine code and tested against its formulas. No recording
   holds them.
-- With a weapon, the chest of the outer body is up to 23 degrees off when a step begins and when it ends, and comes back in
-  6 ticks. It is right in every other tick. The cause is not found.
 - The poses drive the game in a few places: a shot at Faith aims at a bone of her outer body, and so do the hits of a
   punch, the sound and the dust of a slide and of her steps. A fight can go another way than before.
 - `TdAnimNodeWeaponPoseOffset` still leaves the pose alone. The hands have their own sheet, `rule-hand-controls.md`.
