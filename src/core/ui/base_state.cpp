@@ -246,9 +246,9 @@ bool widget_change(Runtime& r, Object* o, Object* state, int32_t player) {  // 0
     return changed;
 }
 
-void screen_enable(Runtime& r, Object* o, bool on, int32_t player) {  // 0x00c59fd0
+bool screen_enable(Runtime& r, Object* o, bool on, int32_t player) {  // 0x00c59fd0
     const auto& t = r.impl().types;
-    activate_class(r, o, on ? t.enabled : t.disabled, player);
+    return activate_class(r, o, on ? t.enabled : t.disabled, player);
 }
 
 // ---- focus ----

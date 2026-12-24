@@ -1,6 +1,8 @@
 // What the files of the base share. Widgets may use the geometry too.
 #pragma once
 
+#include <cstring>
+
 #include "core/ui/ui.h"
 #include "core/vm.h"
 #include "core/world.h"
@@ -50,6 +52,8 @@ struct Runtime::Impl {
     std::unordered_map<std::string, ActionOps> action_tables;
     std::unordered_map<const Class*, std::unique_ptr<ActionOps>> actions;
     void (*restyle)(Runtime&, Object* widget) = nullptr;  // 0x00c81910, given by the data part
+    void (*play)(Runtime&, Object* cue, int32_t player) = nullptr;
+    Object* player = nullptr;      // the Engine.LocalPlayer that the menus belong to
     Class* widget_type = nullptr;  // Engine.UIObject
     Class* scene_type = nullptr;   // Engine.UIScene
     Fields fields;
@@ -75,6 +79,10 @@ inline ScriptArray& children_of(Runtime& r, Object* o) {
 }
 inline Object* child_of(Runtime& r, Object* o, int32_t i) {
     return static_cast<Object**>(children_of(r, o).data)[i];
+}
+inline void set_number(Object* o, const char* name, int32_t value) {
+    if (const auto to = apt::property(o, name); to.data && to.property->pk == PropKind::Int)
+        std::memcpy(const_cast<uint8_t*>(to.data), &value, sizeof value);
 }
 Object* scene_of(Runtime& r, Object* o);   // 178: the scene of a widget, a scene itself
 Object* parent_of(Runtime& r, Object* o);  // 170: the owner, else the scene, null for a scene
@@ -132,13 +140,30 @@ void add_states(Runtime& r);
 // UIScreenObject.ActivateEventByClass 0x00c634b0. The operations behind the event run before it returns.
 void fire(Runtime& r, Object* o, int32_t player, const Class* event, Object* activator = nullptr);
 bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Object* activator);
+// The events of a widget and of its present states, or of one state only.
+std::vector<Object*> events_of(Runtime& r, Object* o, const Class* type, Object* state = nullptr);
 void tick_sequence(Runtime& r, Object* sequence, float dt);
 void make_events(Runtime& r, Object* o);  // 0x00c9f3f0
 void action_class(Runtime& r, const char* path, const ActionOps& ops);
 Object* owner_of_sequence(Runtime& r, Object* op);  // UIAction.GetOwner
 void add_actions(Runtime& r);
 
+// ---- navigation, base_navigation.cpp ----
+void rebuild_navigation(Runtime& r, Object* o);
+void add_navigation(Runtime& r);
+
 // ---- scenes, base_scene.cpp ----
+int32_t player_count(Runtime& r);              // 0x00c2f990
+void track_players(Runtime& r, Object* o);     // the lists with one entry per player
+int32_t best_player(Runtime& r, Object* o);    // UIScreenObject.GetBestPlayerIndex
+Object* find_child(Runtime& r, Object* o, Name tag, bool deep);
+Object* copy_scene(Runtime& r, Object* source);  // runtime.cpp
+Object* scene_by_tag(Runtime& r, Name tag, Object* player);
+Object* initialize_scene(Runtime& r, Object* source, Object* player);
+void activate_scene(Runtime& r, Object* scene);
+bool deactivate_scene(Runtime& r, Object* scene);
+void add_scenes(Runtime& r);
+void add_natives(Runtime& r);
 bool scene_active(Runtime& r, Object* scene);
 inline void restyle(Runtime& r, Object* widget) {
     if (r.impl().restyle) r.impl().restyle(r, widget);

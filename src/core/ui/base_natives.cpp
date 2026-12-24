@@ -1,0 +1,416 @@
+// The native functions of the scripts that belong to scenes, states, focus, events and positions.
+#include "core/ui/base.h"
+
+namespace amr::ui {
+namespace {
+
+Runtime* running = nullptr;
+
+#define UI_NATIVE(name) void name(Vm& vm, Frame& f, Object* self, uint8_t* out)
+
+int32_t player_or_best(Vm& vm, Frame& f, Object* self) {
+    const int32_t player = vm.get_int(f);
+    return vm.last_parm_given() ? player : best_player(*running, self);
+}
+bool flag_or(Vm& vm, Frame& f, bool otherwise) {
+    const bool on = vm.get_bool(f);
+    return vm.last_parm_given() ? on : otherwise;
+}
+Object** object_out(Vm& vm, Frame& f, Object** spare) {
+    auto* at = vm.get_ref(f, reinterpret_cast<uint8_t*>(spare));
+    return at ? reinterpret_cast<Object**>(at) : spare;
+}
+
+// ---- Engine.UIScreenObject ----
+
+UI_NATIVE(ActivateState) {
+    auto* state = vm.get_object(f);
+    const int32_t player = vm.get_int(f);
+    vm.finish(f);
+    const bool done = running->ops(self).activate_state(*running, self, state, player);
+    if (out) put_bool(out, done);
+}
+UI_NATIVE(DeactivateState) {
+    auto* state = vm.get_object(f);
+    const int32_t player = vm.get_int(f);
+    vm.finish(f);
+    const bool done = running->ops(self).deactivate_state(*running, self, state, player);
+    if (out) put_bool(out, done);
+}
+template<bool (*Change)(Runtime&, Object*, const Class*, int32_t, Object**)>
+UI_NATIVE(ChangeStateByClass) {
+    auto* type = static_cast<Class*>(vm.get_object(f));
+    const int32_t player = vm.get_int(f);
+    Object* spare = nullptr;
+    auto** which = object_out(vm, f, &spare);
+    vm.finish(f);
+    Object* found = nullptr;
+    const bool done = Change(*running, self, type, player, &found);
+    if (done) *which = found;
+    if (out) put_bool(out, done);
+}
+UI_NATIVE(HasActiveStateOfClass) {  // 0x00c598f0
+    auto* type = static_cast<Class*>(vm.get_object(f));
+    const int32_t player = vm.get_int(f);
+    int32_t spare = 0;
+    auto* index = reinterpret_cast<int32_t*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&spare)));
+    vm.finish(f);
+    auto* state = active_state(self, type, player);
+    if (state && index) {
+        const auto stack = apt::property(self, "StateStack").array();
+        for (int32_t i = 0; i < stack.num; ++i)
+            if (static_cast<Object**>(stack.data)[i] == state) *index = i;
+    }
+    if (out) put_bool(out, state != nullptr);
+}
+UI_NATIVE(IsEnabled) {  // 0x00c63650
+    const int32_t player = player_or_best(vm, f, self);
+    const bool owners = flag_or(vm, f, false);
+    vm.finish(f);
+    if (out) put_bool(out, enabled(*running, self, player, owners));
+}
+UI_NATIVE(IsFocused) {  // 0x00c63770
+    const int32_t player = player_or_best(vm, f, self);
+    vm.finish(f);
+    if (out) put_bool(out, active_state(self, running->impl().types.focused, player) != nullptr);
+}
+UI_NATIVE(SetEnabled) {
+    const bool on = vm.get_bool(f);
+    const int32_t player = player_or_best(vm, f, self);
+    vm.finish(f);
+    const bool done = running->ops(self).set_enabled(*running, self, on, player);
+    if (out) put_bool(out, done);
+}
+UI_NATIVE(CanAcceptFocus) {
+    const int32_t player = player_or_best(vm, f, self);
+    vm.finish(f);
+    if (out) put_bool(out, running->ops(self).can_accept_focus(*running, self, player));
+}
+UI_NATIVE(SetFocus) {
+    auto* sender = vm.get_object(f);
+    const int32_t player = player_or_best(vm, f, self);
+    vm.finish(f);
+    const bool done = running->ops(self).set_focus(*running, self, sender, player);
+    if (out) put_bool(out, done);
+}
+UI_NATIVE(SetFocusToChild) {
+    auto* child = vm.get_object(f);
+    const int32_t player = player_or_best(vm, f, self);
+    vm.finish(f);
+    const bool done = running->ops(self).set_focus_to_child(*running, self, child, player);
+    if (out) put_bool(out, done);
+}
+UI_NATIVE(KillFocus) {
+    auto* sender = vm.get_object(f);
+    const int32_t player = player_or_best(vm, f, self);
+    vm.finish(f);
+    const bool done = running->ops(self).kill_focus(*running, self, sender, player);
+    if (out) put_bool(out, done);
+}
+UI_NATIVE(GetFocusedControl) {
+    const bool deep = vm.get_bool(f);
+    const int32_t player = player_or_best(vm, f, self);
+    vm.finish(f);
+    if (out) put_object(out, focused_control(self, deep, player));
+}
+UI_NATIVE(FindChild) {
+    const Name tag = vm.get_name(f);
+    const bool deep = vm.get_bool(f);
+    vm.finish(f);
+    if (out) put_object(out, find_child(*running, self, tag, deep));
+}
+bool child_of_class(Object* o, const Class* type, bool deep) {  // UIScreenObject.ContainsChildOfClass
+    for (int32_t i = 0; i < children_of(*running, o).num; ++i) {
+        auto* child = child_of(*running, o, i);
+        if (child && (child->is_a(type) || (deep && child_of_class(child, type, true)))) return true;
+    }
+    return false;
+}
+UI_NATIVE(ContainsChildOfClass) {
+    auto* type = static_cast<Class*>(vm.get_object(f));
+    const bool deep = flag_or(vm, f, true);
+    vm.finish(f);
+    if (out) put_bool(out, type && child_of_class(self, type, deep));
+}
+UI_NATIVE(FindEventsOfClass) {
+    auto* type = static_cast<Class*>(vm.get_object(f));
+    ScriptArray spare{};
+    auto* list = reinterpret_cast<ScriptArray*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&spare)));
+    auto* state = vm.get_object(f);
+    const bool exact = vm.get_bool(f);
+    vm.finish(f);
+    if (!type || !list) return;
+    for (auto* event : events_of(*running, self, type, state)) {
+        if (exact && event->cls != type) continue;
+        array_resize(*list, list->num + 1, sizeof(Object*));
+        static_cast<Object**>(list->data)[list->num - 1] = event;
+    }
+    if (list == &spare) array_resize(spare, 0, sizeof(Object*));
+}
+UI_NATIVE(ActivateEventByClass) {  // 0x00c6c750
+    const int32_t player = vm.get_int(f);
+    auto* type = static_cast<Class*>(vm.get_object(f));
+    auto* activator = vm.get_object(f);
+    vm.get_bool(f);  // at once: nothing else is done here
+    ScriptArray outputs{}, events{};
+    vm.get_ref(f, reinterpret_cast<uint8_t*>(&outputs));
+    vm.get_ref(f, reinterpret_cast<uint8_t*>(&events));
+    vm.finish(f);
+    if (type) fire(*running, self, player, type, activator);
+}
+UI_NATIVE(GetActivePlayerCount) {
+    vm.finish(f);
+    if (out) put_int(out, player_count(*running));
+}
+UI_NATIVE(GetBestPlayerIndex) {
+    vm.finish(f);
+    if (out) put_int(out, best_player(*running, self));
+}
+UI_NATIVE(GetPlayerOwner) {  // 0x00c58f90
+    const int32_t player = vm.get_int(f);
+    vm.finish(f);
+    auto* owner = running->impl().player;
+    if (player > 0) owner = nullptr;
+    if (out) put_object(out, owner);
+}
+UI_NATIVE(GetPosition) {
+    const auto face = Face(vm.get_byte(f));
+    auto scale = Scale(vm.get_byte(f));
+    if (!vm.last_parm_given()) scale = Scale::None;
+    const bool zero_origin = vm.get_bool(f);
+    const bool no_padding = vm.get_bool(f);
+    vm.finish(f);
+    if (out) put_float(out, face < FaceCount ? get_position(*running, self, face, scale, zero_origin, no_padding) : 0.f);
+}
+UI_NATIVE(InitializeObject) {
+    auto* scene = vm.get_object(f);
+    auto* owner = vm.get_object(f);
+    vm.finish(f);
+    running->ops(self).initialize(*running, self, scene, owner);
+}
+UI_NATIVE(PlaySceneSound) {
+    const Name cue = vm.get_name(f);
+    const int32_t player = vm.get_int(f);
+    vm.finish(f);
+    running->sound(cue, player);
+    if (out) put_bool(out, !cue.none());
+}
+UI_NATIVE(RequestSceneUpdate) {
+    uint32_t what = 0;
+    for (const uint32_t flag : {uint32_t(Runtime::Docking), uint32_t(Runtime::Positions), uint32_t(Runtime::Navigation),
+                                uint32_t(Runtime::Styles)})
+        if (vm.get_bool(f)) what |= flag;
+    vm.finish(f);
+    running->request(self, what);
+}
+
+// ---- scenes and their client ----
+
+UI_NATIVE(IsSceneActive) {
+    const bool top = vm.get_bool(f);
+    vm.finish(f);
+    const auto list = apt::property(running->client, "ActiveScenes").array();
+    const bool on = top ? list.num && static_cast<Object**>(list.data)[list.num - 1] == self : scene_active(*running, self);
+    if (out) put_bool(out, on);
+}
+UI_NATIVE(GetPreviousScene) {  // 0x00c5f630
+    const bool same_player = flag_or(vm, f, true);
+    vm.finish(f);
+    const auto list = apt::property(running->client, "ActiveScenes").array();
+    auto** scenes = static_cast<Object**>(list.data);
+    int32_t at = 0;
+    while (at < list.num && scenes[at] != self) ++at;
+    Object* found = nullptr;
+    while (!found && --at >= 0)
+        if (scenes[at] && (!same_player || running->world.get_object(scenes[at], "PlayerOwner") ==
+                                               running->world.get_object(self, "PlayerOwner"))) found = scenes[at];
+    if (out) put_object(out, found);
+}
+UI_NATIVE(WorldOfInterface) {
+    vm.finish(f);
+    if (out) put_object(out, running->world.world_info());
+}
+UI_NATIVE(OpenScene) {
+    auto* scene = vm.get_object(f);
+    vm.get_object(f);  // the player: there is one
+    Object* spare = nullptr;
+    auto** opened = object_out(vm, f, &spare);
+    vm.finish(f);
+    Object* made = nullptr;
+    const bool done = running->open(scene, 0, &made);
+    *opened = made;
+    if (out) put_bool(out, done);
+}
+UI_NATIVE(InitializeScene) {
+    auto* scene = vm.get_object(f);
+    auto* player = vm.get_object(f);
+    Object* spare = nullptr;
+    auto** opened = object_out(vm, f, &spare);
+    vm.finish(f);
+    auto* made = initialize_scene(*running, scene, player);
+    if (made) *opened = made;
+    if (out) put_bool(out, made != nullptr);
+}
+UI_NATIVE(CloseScene) {
+    auto* scene = vm.get_object(f);
+    vm.finish(f);
+    const bool done = running->close(scene);
+    if (out) put_bool(out, done);
+}
+UI_NATIVE(FindSceneByTag) {
+    const Name tag = vm.get_name(f);
+    auto* player = vm.get_object(f);
+    vm.finish(f);
+    if (out) put_object(out, scene_by_tag(*running, tag, player));
+}
+
+bool interface_active(uint32_t flags) {  // 0x00c237a0
+    auto& w = running->world;
+    const auto list = apt::property(running->client, "ActiveScenes").array();
+    if (flags & 0x20u) return list.num > 0;
+    for (int32_t i = 0; i < list.num; ++i) {
+        auto* scene = static_cast<Object**>(list.data)[i];
+        if (!scene) continue;
+        if (flags & 1u && w.get_name(scene, "SceneTag") == names().make("Transient")) return true;
+        if (flags & 2u && w.get_byte(scene, "SceneInputMode")) return true;
+        if (flags & 4u && w.get_bool(scene, "bPauseGameWhileActive")) return true;
+        if (flags & 8u && w.get_bool(scene, "bDisplayCursor")) return true;
+        if (flags & 0x10u && w.get_bool(scene, "bEnableScenePostProcessing") && !w.get_bool(scene, "bHidden") &&
+            w.get_float(scene, "Opacity") > 0.f) return true;
+    }
+    return false;
+}
+UI_NATIVE(IsUIActive) {
+    const int32_t flags = vm.get_int(f);  // none given: 0, and the answer is no
+    vm.finish(f);
+    if (out) put_bool(out, interface_active(uint32_t(flags)));
+}
+UI_NATIVE(CanUnpauseInternalUI) {  // 0x00c1edb0
+    vm.finish(f);
+    if (out) put_bool(out, !interface_active(4));
+}
+// The mouse cursor and the input flags of the PC follow the scenes; here the runtime asks the scenes each time.
+UI_NATIVE(Nothing) { vm.finish(f); }
+
+UI_NATIVE(GetSceneClient) {
+    vm.finish(f);
+    if (out) put_object(out, running->client);
+}
+UI_NATIVE(GetCurrentUIController) {
+    vm.finish(f);
+    if (out) put_object(out, running->interaction);
+}
+UI_NATIVE(PlayerIndexOfPad) {  // 0x00c30a90, and 0x00c30b30 the other way: one player with the first pad
+    const int32_t value = vm.get_int(f);
+    vm.finish(f);
+    if (out) put_int(out, value == 0 && running->impl().player ? 0 : -1);
+}
+
+// ---- events ----
+
+UI_NATIVE(GetOwnerScene) {
+    vm.finish(f);
+    auto* owner = owner_of_sequence(*running, self);
+    if (out) put_object(out, owner ? scene_of(*running, owner) : nullptr);
+}
+UI_NATIVE(ConditionalActivateUIEvent) {
+    const int32_t player = vm.get_int(f);
+    auto* owner = vm.get_object(f);
+    auto* activator = vm.get_object(f);
+    vm.get_bool(f);
+    ScriptArray outputs{};
+    vm.get_ref(f, reinterpret_cast<uint8_t*>(&outputs));
+    vm.finish(f);
+    const bool done = activate_event(*running, self, player, owner, activator);
+    if (out) put_bool(out, done);
+}
+
+// ---- TdGame ----
+
+UI_NATIVE(GetTdPlayerController) {  // 0x0129d590, 0x0129ee40
+    const int32_t player = vm.get_int(f);
+    const bool given = vm.last_parm_given();
+    vm.finish(f);
+    auto* owner = !given || player <= 0 ? running->impl().player : nullptr;
+    if (out) put_object(out, owner ? running->world.get_object(owner, "Actor") : nullptr);
+}
+UI_NATIVE(IsGame) {  // 0x0129dff0
+    vm.finish(f);
+    if (out) put_bool(out, true);
+}
+UI_NATIVE(IsPlayingMovie) {  // 0x0129e1a0
+    vm.finish(f);
+    if (out) put_bool(out, running->world.get_bool(self, "bCurrentlyPlayingMovie"));
+}
+UI_NATIVE(StopMovie) {  // 0x0129efe0
+    vm.finish(f);
+    auto& w = running->world;
+    if (w.get_bool(self, "bIsBlockingInputDuringMovie") && running->impl().player)
+        event_call(*running, w.get_object(running->impl().player, "Actor"), "BlockUIInput", {false});
+    w.set_bool(self, "bCurrentlyPlayingMovie", false);
+    w.set_bool(self, "bIsBlockingInputDuringMovie", false);
+}
+
+#undef UI_NATIVE
+
+}  // namespace
+
+void add_natives(Runtime& r) {
+    running = &r;
+    const struct { const char* path; NativeFn run; } natives[] = {
+        {"Engine.UIScreenObject.ActivateState", ActivateState},
+        {"Engine.UIScreenObject.DeactivateState", DeactivateState},
+        {"Engine.UIScreenObject.ActivateStateByClass", ChangeStateByClass<activate_class>},
+        {"Engine.UIScreenObject.DeactivateStateByClass", ChangeStateByClass<deactivate_class>},
+        {"Engine.UIScreenObject.HasActiveStateOfClass", HasActiveStateOfClass},
+        {"Engine.UIScreenObject.IsEnabled", IsEnabled},
+        {"Engine.UIScreenObject.IsFocused", IsFocused},
+        {"Engine.UIScreenObject.SetEnabled", SetEnabled},
+        {"Engine.UIScreenObject.CanAcceptFocus", CanAcceptFocus},
+        {"Engine.UIObject.CanAcceptFocus", CanAcceptFocus},
+        {"TdGame.TdUIButtonBar.CanAcceptFocus", CanAcceptFocus},
+        {"TdGame.TdUIButtonBarButton.CanAcceptFocus", CanAcceptFocus},
+        {"Engine.UIScreenObject.SetFocus", SetFocus},
+        {"Engine.UIScreenObject.SetFocusToChild", SetFocusToChild},
+        {"Engine.UIScreenObject.KillFocus", KillFocus},
+        {"Engine.UIScreenObject.GetFocusedControl", GetFocusedControl},
+        {"Engine.UIScreenObject.FindChild", FindChild},
+        {"Engine.UIScreenObject.ContainsChildOfClass", ContainsChildOfClass},
+        {"Engine.UIScreenObject.FindEventsOfClass", FindEventsOfClass},
+        {"Engine.UIScreenObject.ActivateEventByClass", ActivateEventByClass},
+        {"Engine.UIScreenObject.GetActivePlayerCount", GetActivePlayerCount},
+        {"Engine.UIScreenObject.GetBestPlayerIndex", GetBestPlayerIndex},
+        {"Engine.UIScreenObject.GetPlayerOwner", GetPlayerOwner},
+        {"Engine.UIScreenObject.GetPosition", GetPosition},
+        {"Engine.UIScreenObject.Initialize", InitializeObject},
+        {"Engine.UIScreenObject.PlayUISound", PlaySceneSound},
+        {"Engine.UIInteraction.PlayUISound", PlaySceneSound},
+        {"Engine.UIScreenObject.RequestSceneUpdate", RequestSceneUpdate},
+        {"Engine.UIScene.IsSceneActive", IsSceneActive},
+        {"Engine.UIScene.GetPreviousScene", GetPreviousScene},
+        {"Engine.UIScene.GetWorldInfo", WorldOfInterface},
+        {"TdGame.TdUIObject.GetWorldInfo", WorldOfInterface},
+        {"Engine.SequenceObject.GetWorldInfo", WorldOfInterface},
+        {"Engine.UISceneClient.OpenScene", OpenScene},
+        {"Engine.UISceneClient.InitializeScene", InitializeScene},
+        {"Engine.UISceneClient.CloseScene", CloseScene},
+        {"Engine.UISceneClient.IsUIActive", IsUIActive},
+        {"Engine.GameUISceneClient.FindSceneByTag", FindSceneByTag},
+        {"Engine.GameUISceneClient.CanUnpauseInternalUI", CanUnpauseInternalUI},
+        {"Engine.GameUISceneClient.RequestCursorRenderUpdate", Nothing},
+        {"Engine.GameUISceneClient.RequestInputProcessingUpdate", Nothing},
+        {"Engine.UIRoot.GetSceneClient", GetSceneClient},
+        {"Engine.UIRoot.GetCurrentUIController", GetCurrentUIController},
+        {"Engine.UIInteraction.GetPlayerIndex", PlayerIndexOfPad},
+        {"Engine.UIInteraction.GetPlayerControllerId", PlayerIndexOfPad},
+        {"Engine.UIEvent.GetOwnerScene", GetOwnerScene},
+        {"Engine.UIEvent.ConditionalActivateUIEvent", ConditionalActivateUIEvent},
+        {"TdGame.TdUIScene.GetTdPlayerController", GetTdPlayerController},
+        {"TdGame.TdUIObject.GetTdPlayerController", GetTdPlayerController},
+        {"TdGame.TdUIScene.IsGame", IsGame},
+        {"TdGame.TdUIScene.IsPlayingMovie", IsPlayingMovie},
+        {"TdGame.TdUIScene.StopMovie", StopMovie}};
+    for (const auto& native : natives) r.vm.register_native(native.path, native.run);
+}
+
+}  // namespace amr::ui

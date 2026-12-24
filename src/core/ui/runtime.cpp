@@ -148,8 +148,6 @@ bool Runtime::delegate(Object* object, const char* name, const std::vector<uint8
         });
 }
 
-namespace {
-
 // 0x00c22c40: the scene of a package stays as it is, and the client works on a copy with all it holds.
 Object* copy_scene(Runtime& r, Object* source) {
     auto& vm = r.vm;
@@ -188,6 +186,8 @@ Object* copy_scene(Runtime& r, Object* source) {
     }
     return copies[source];
 }
+
+namespace {
 
 // UIObject 120, the part that has nothing to do with states and styles.
 void link_children(Runtime& r, Object* parent, Object* scene, Object* owner) {

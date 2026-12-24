@@ -5,6 +5,9 @@
 //   amr_me_ui <dir> places <width> <height> <Package.Scene>...
 // resolves the position of every widget. At 1280 720 it compares them with the
 // ones that the editor of the PC game left in the packages.
+//   amr_me_ui <dir> open <width> <height> <Package.Scene>...
+// opens the scenes one above the other, runs their scripts, and lists the states,
+// the focus, the native functions that are missing and the script errors.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -172,13 +175,60 @@ int places(Linker& linker, float width, float height, const std::vector<std::str
     return wrong ? 1 : 0;
 }
 
+void describe(ui::Runtime& r, Object* o, int depth) {
+    for (int32_t i = 0; i < ui::children_of(r, o).num; ++i) {
+        auto* child = ui::child_of(r, o, i);
+        if (!child) continue;
+        std::string states;
+        const auto stack = apt::property(child, "StateStack");
+        for (int32_t k = 0; k < stack.array().num; ++k) states += " " + apt::type_name(stack.element(k).object()).substr(8);
+        const float* edge = r.edges(child);
+        std::printf("%*s%s\t%s\t%s%s\t%g %g %g %g\n", depth * 2, "", names().str(child->name).c_str(),
+                    apt::type_name(child).c_str(), r.world.get_bool(child, "bHidden") ? "hidden" : "", states.c_str(),
+                    edge[0], edge[1], edge[2], edge[3]);
+        describe(r, child, depth + 1);
+    }
+}
+
+int open(Linker& linker, const ConfigDb& config, float width, float height, const std::vector<std::string>& scenes) {
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    world.set_game_config(config);
+    ui::Runtime runtime(world, vm);
+    auto made = [&](const char* path) { return vm.new_object(linker.find_class(path), nullptr, names().make(path)); };
+    auto* player = made("Engine.LocalPlayer");
+    auto* controller = made("TdGame.TdPlayerController");
+    world.set_object(player, "Actor", controller);
+    world.set_object(controller, "Player", player);
+    runtime.impl().player = player;
+    runtime.resize(width, height);
+    std::string error;
+    if (!runtime.start(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    for (const auto& path : scenes) {
+        auto* source = linker.find(path);
+        Object* scene = nullptr;
+        if (!source || !runtime.open(source, 0, &scene)) {
+            std::fprintf(stderr, "%s did not open\n", path.c_str());
+            continue;
+        }
+        runtime.tick(1.f / 30.f);
+        std::printf("scene\t%s\n", path.c_str());
+        describe(runtime, scene, 1);
+        if (auto* focus = runtime.focused(scene)) std::printf("focus\t%s\n", names().str(focus->name).c_str());
+    }
+    for (const auto& name : vm.missing_natives()) std::printf("missing\t%s\n", name.c_str());
+    for (const auto& item : world.event_errors()) std::printf("error\t%s\t%d\n", item.first.c_str(), int(item.second));
+    return vm.missing_natives().empty() && world.event_errors().empty() ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
-    if (command != "reach" && !(command == "places" && argc > 5)) {
+    if (command != "reach" && !((command == "places" || command == "open") && argc > 5)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
-                             "       %s <dir> places <width> <height> <Package.Scene>...\n", argv[0], argv[0]);
+                             "       %s <dir> places|open <width> <height> <Package.Scene>...\n", argv[0], argv[0]);
         return 2;
     }
     Linker linker;
@@ -215,6 +265,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s\n", instances.errors.empty() ? "instances" : instances.errors.front().c_str());
         return 1;
     }
+    if (command == "open")
+        return open(linker, config, std::strtof(argv[3], nullptr), std::strtof(argv[4], nullptr),
+                    std::vector<std::string>(argv + 5, argv + argc));
     return places(linker, std::strtof(argv[3], nullptr), std::strtof(argv[4], nullptr),
                   std::vector<std::string>(argv + 5, argv + argc));
 }

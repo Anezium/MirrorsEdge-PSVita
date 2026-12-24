@@ -115,7 +115,7 @@ struct DrawList {
 
 // UIScreenObject, UIObject and UIScene. `self` is always the widget or the scene.
 struct WidgetOps {
-    void (*set_enabled)(Runtime&, Object* self, bool on, int32_t player) = nullptr;                      // 12C
+    bool (*set_enabled)(Runtime&, Object* self, bool on, int32_t player) = nullptr;                      // 12C
     bool (*activate_state)(Runtime&, Object* self, Object* state, int32_t player) = nullptr;             // 130
     bool (*deactivate_state)(Runtime&, Object* self, Object* state, int32_t player) = nullptr;           // 134
     bool (*can_accept_focus)(Runtime&, Object* self, int32_t player) = nullptr;                          // 15C
@@ -146,6 +146,7 @@ struct WidgetOps {
     bool (*refresh_value)(Runtime&, Object* self, int32_t binding) = nullptr;
     bool (*save_value)(Runtime&, Object* self, int32_t binding) = nullptr;
     void (*bound_stores)(Runtime&, Object* self, std::vector<Object*>& out) = nullptr;
+    void (*clear_stores)(Runtime&, Object* self) = nullptr;
     // The keys that the class understands, for the lookup of the input aliases. Names of the DefaultUI and
     // BaseUI configuration: Clicked, NextControl, NavFocusUp... Each class adds its own after the super's: 1B0
     void (*action_names)(Runtime&, Object* self, std::vector<Name>& out) = nullptr;

@@ -347,18 +347,23 @@ void collect_events(Runtime& r, Object* container, const Class* type, std::vecto
             out.push_back(o);
 }
 
-std::vector<Object*> events_of(Runtime& r, Object* o, const Class* type) {
+}  // namespace
+
+// UIScreenObject.FindEventsOfClass 0x00c59e90
+std::vector<Object*> events_of(Runtime& r, Object* o, const Class* type, Object* state) {
     std::vector<Object*> out;
-    if (auto* provider = apt::property(o, "EventProvider").object())
-        if (auto* container = apt::property(provider, "EventContainer").object()) collect_events(r, container, type, out);
+    if (!state)
+        if (auto* provider = apt::property(o, "EventProvider").object())
+            if (auto* container = apt::property(provider, "EventContainer").object())
+                collect_events(r, container, type, out);
     const auto stack = apt::property(o, "StateStack").array();
-    for (int32_t i = 0; i < stack.num; ++i)
-        if (auto* sequence = apt::property(static_cast<Object**>(stack.data)[i], "StateSequence").object())
-            collect_events(r, sequence, type, out);
+    for (int32_t i = 0; i < stack.num; ++i) {
+        auto* active = static_cast<Object**>(stack.data)[i];
+        if (state && state != active) continue;
+        if (auto* sequence = apt::property(active, "StateSequence").object()) collect_events(r, sequence, type, out);
+    }
     return out;
 }
-
-}  // namespace
 
 void write_args(const Function* fn, uint8_t* parms, const std::vector<Arg>& args) {
     size_t i = 0;
