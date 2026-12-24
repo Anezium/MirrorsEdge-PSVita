@@ -9975,3 +9975,69 @@ TEST(me_flight_a_grenade_flies_as_on_the_pc) {
         CHECK(blast == 24);
     }
 }
+
+// A flashbang hurts whom it can see. The PC finds its victims without a sight test (CollidingActors, 321), then the
+// script asks the controller of each: CanSeeByPoints, else LineOfSightTo. Behind a wall both say no.
+TEST(me_flight_a_flash_does_not_pass_a_wall) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(30);
+    auto* pawn = game.pawn();
+        auto* kind = w.linker().find_class("TdGame.TdProj_FlashbangGrenade");
+    const Vec3 her = w.get_vec(pawn, "Location");
+    // Around her at the height of her eyes: the nearest place she sees, and one just behind a wall.
+    const Vec3 eyes{her.x, her.y, her.z + w.get_float(pawn, "BaseEyeHeight")};
+    std::optional<Vec3> open, hidden;
+    float yaw_open = 0, yaw_hidden = 0;
+    for (int k = 0; k < 32; ++k) {
+        const float a = float(k) * 6.2831853f / 32;
+        const Vec3 way{std::cos(a), std::sin(a), 0};
+        SweepHit hit{};
+        const bool wall = me_trace::world_ray(pawn, eyes, {eyes.x + 300 * way.x, eyes.y + 300 * way.y, eyes.z}, 0x2086, hit);
+        const float far = wall ? std::hypot(hit.location.x - eyes.x, hit.location.y - eyes.y) : 1e9f;
+        if (!wall && !open) { open = Vec3{eyes.x + 200 * way.x, eyes.y + 200 * way.y, eyes.z}; yaw_open = a; }
+        if (wall && far < 200 && !hidden) { hidden = Vec3{eyes.x + (far + 80) * way.x, eyes.y + (far + 80) * way.y, eyes.z}; yaw_hidden = a; }
+    }
+    CHECK(open && hidden);
+    if (!open || !hidden) return;
+    const auto* last = w.prop_of(pawn, "LastDamageTaken");
+    const auto taken = [&] {
+        int number = 0;
+        std::memcpy(&number, pawn->props + last->offset, 4);
+        float real = 0;
+        std::memcpy(&real, pawn->props + last->offset, 4);
+        return last->pk == PropKind::Float ? real : float(number);
+    };
+    const auto stun = [&](Vec3 at, float yaw) {
+        const Rot3 look{0, int(yaw * 10430.378f), 0};
+        w.set_rot(game.pc, "Rotation", look);
+        w.set_rot(pawn, "Rotation", look);
+        std::memset(pawn->props + last->offset, 0, 4);
+        std::string why;
+        auto* grenade = w.spawn(kind, nullptr, Name{}, at, {}, nullptr, &why, pawn);
+        CHECK(grenade != nullptr);
+        if (!grenade) return -1.f;
+        const float damage = 50, radius = 1000;
+        auto* type = w.get_object(grenade, "MyDamageType");
+        CHECK(w.event_parms(grenade, "HurtRadius", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) {
+                const auto name = names().str(p->name);
+                if (name == "BaseDamage") std::memcpy(args + p->offset, &damage, 4);
+                if (name == "InDamageRadius") std::memcpy(args + p->offset, &radius, 4);
+                if (name == "DamageType") std::memcpy(args + p->offset, &type, sizeof type);
+                if (name == "HurtOrigin") std::memcpy(args + p->offset, &at, sizeof at);
+            }
+        }));
+        return taken();
+    };
+    const float seen = stun(*open, yaw_open), away = stun(*open, yaw_open + 3.14159f), walled = stun(*hidden, yaw_hidden);
+    std::printf("    damage: %.2f in view, %.2f with her back to it, %.2f behind a wall\n", double(seen), double(away), double(walled));
+    CHECK(seen > 0);
+    CHECK(away > 0 && away < seen);
+    CHECK(walled == 0);
+    check_no_script_gap(w);
+}
