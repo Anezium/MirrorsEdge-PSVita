@@ -5,6 +5,7 @@
 #include "me_host_audio.h"
 #include "me_host_display.h"
 #include "host/world_state_hash.h"
+#include "world_dump.h"
 #include "core/me_fade.h"
 #include "core/test_switch.h"
 #include "hull_watch.h"
@@ -503,6 +504,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
         if (ticked) wrong.after(w,frame);
         if (ticked) states.row(w,frame);
+        if (ticked) WorldDump::after(w,table_path,frame);
         if (sounds) {
             most = std::max(most, sounds->mixer().encoded_bytes());
             for (const auto& waves = sounds->cold_waves(); cold < waves.size(); ++cold)
