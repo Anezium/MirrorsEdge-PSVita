@@ -113,6 +113,8 @@ constexpr struct Binding {
     {MeTriangle, "PressedSwitchWeapon", nullptr},
     {MeCircle, "LookAtPress", "LookAtRelease"},
     {MeStart, nullptr, "PauseGame"},
+    // GBA_ZoomWeapon has a press only. The right stick has no click here (owner's choice, 24 Dec 2026).
+    {MeUp, "ZoomWeapon", nullptr},
 };
 
 // TestHit builds TraceHitInfo from the target's third-person mesh. A
@@ -3568,6 +3570,32 @@ void MeParkourInput::update(uint32_t buttons, const Send& send) {
     }
 }
 
+uint32_t MeParkourInput::actions(uint32_t buttons) const {
+    if (!shoulders_swapped_) return buttons;
+    return (buttons & ~uint32_t(MeL1 | MeL2)) | (buttons & MeL1 ? MeL2 : 0) | (buttons & MeL2 ? MeL1 : 0);
+}
+
+void MeParkourInput::bind(const Object* player_input) {
+    const auto list = apt::property(player_input, "Bindings");
+    if (!list.data) return;
+    bind([&](const char* key, std::string& command) {  // Engine.Input.GetBind: the last one counts
+        const Name name = names().make(key);
+        for (int32_t i = list.array().num; i-- > 0;) {
+            const auto bound = list.element(i);
+            if (!(bound.field("Name").as<Name>(PropKind::Name) == name)) continue;
+            command = str_get(bound.field("Command").as<ScriptArray>(PropKind::Str));
+            return true;
+        }
+        return false;
+    });
+}
+
+void MeParkourInput::bind(const std::function<bool(const char*, std::string&)>& command) {
+    std::string wanted;
+    if (command("XboxTypeS_LeftShoulder", wanted)) shoulders_swapped_ = wanted == "GBA_LookBehind";
+    if (command("XboxTypeS_LeftX", wanted)) sticks_swapped_ = wanted == "GBA_Turn_Gamepad";
+}
+
 static MeParkourInput::Send commands(World& w, Object* controller) {
     return [&w, controller](const char* command) {
         if (!player_script_exec(w, controller, command))
@@ -3577,7 +3605,9 @@ static MeParkourInput::Send commands(World& w, Object* controller) {
 
 void MeParkourInput::flush(World& w, Object* controller) { release(~0u, commands(w, controller)); }
 
-bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
+bool MeParkourInput::tick(MeWorld& session, const PadSample& pad) {
+    PadSample sample = pad;
+    sample.buttons = actions(pad.buttons);
     auto& w = session.world;
     auto* player = w.local_player();
     if (!player || !player->player_input()) throw std::logic_error("no active ME player");

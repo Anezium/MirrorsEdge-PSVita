@@ -152,6 +152,8 @@ TEST(me_hud_gog_fra_int_labels_aliases_and_active_cues) {
     CHECK(hud.prompt("MCDesc[0]") && state.prompt.find("[CROSS]") == 0);
     check_prompts();
     CHECK(MeHud::button("SpaceBar", state.language) == MeHud::button("XboxTypeS_LeftShoulder", state.language));
+    CHECK(MeHud::button("GBA_Jump", state.language, true) == "[R]" && MeHud::button("GBA_Jump", state.language) == "[L]");
+    CHECK(MeHud::button("GBA_Crouch", state.language, true) == "[L]" && MeHud::button("GBA_Crouch", state.language) == "[R]");
 }
 
 TEST(me_hud_bitmap_reticle_accents_and_wrapping) {

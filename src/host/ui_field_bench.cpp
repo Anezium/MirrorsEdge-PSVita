@@ -1,0 +1,493 @@
+#include <cstdio>
+#include <cstring>
+#include <iterator>
+#include <memory>
+#include <unordered_map>
+
+#include "core/config.h"
+#include "core/linker.h"
+#include "core/ui/base.h"
+#include "core/ui/data.h"
+#include "core/ui/widget_objects.h"
+#include "core/world.h"
+#include "host/ui_widget_bench.h"
+
+namespace amr {
+namespace {
+
+ScriptArray& array_at(const uint8_t* at) { return *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(at)); }
+std::string line_of(const ui::FieldValue& v) {
+    std::string out = std::to_string(int(v.type)) + "\t'" + v.text + "\t";
+    for (const int32_t row : v.rows) out += " " + std::to_string(row);
+    for (const float part : {v.current, v.minimum, v.maximum, v.nudge}) {
+        uint32_t n;
+        std::memcpy(&n, &part, sizeof n);
+        out += "\t" + std::to_string(n);
+    }
+    return out + "\t" + std::to_string(int(v.whole_numbers));
+}
+
+// A tree of providers for the bench, where each one says what it is asked.
+struct Asked : ui::Provider {
+    struct One {
+        std::vector<ui::Field> fields;
+        int number = 0;
+    };
+    mutable std::unordered_map<const Object*, One> all;
+    void fields(ui::Runtime&, Object* self, std::vector<ui::Field>& out) const override { out = all[self].fields; }
+    bool get(ui::Runtime&, Object* self, const std::string& field, int32_t index, ui::FieldValue&) const override { return tell("get", self, field, index); }
+    bool set(ui::Runtime&, Object* self, const std::string& field, int32_t index, const ui::FieldValue&) const override { return tell("set", self, field, index); }
+    bool tell(const char* what, Object* self, const std::string& field, int32_t index) const {
+        std::printf("asked\t%s\t%d\t'%s\t%d\n", what, all[self].number, field.c_str(), index);
+        return field.size() % 3 != 0;
+    }
+};
+
+}  // namespace
+
+// The stores of texts and of pictures, and what a markup changes for the rest of a text.
+int ui_text_store_bench(Linker& linker, uint32_t seed, int count) {
+    ConfigDb config;
+    config.language = "INT";
+    for (const char* package : {"Menu", "Other"}) {
+        ConfigFile file;
+        file.stem = package, file.name = file.stem + ".int";
+        for (const char* section : {"Titles", "Go"}) {
+            ConfigSection one;
+            one.name = section;
+            for (const char* key : {"Go", "Back", "None"}) {
+                ConfigKey text;
+                text.key = key;
+                text.value = std::string(key) == "None" ? "<?nothing" : file.stem + ">" + section + ">" + key;
+                std::printf("text\t%s\t%s\t%s\t%s\n", package, section, key, text.value.c_str());
+                one.keys.push_back(text);
+            }
+            file.sections.push_back(one);
+        }
+        config.files.push_back(file);
+    }
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    world.set_game_config(config);
+    ui::Runtime runtime(world, vm);
+    std::string error;
+    if (!runtime.bind_layout(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    ui::add_data(runtime);
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    const auto pick = [&](const auto& list) { return std::string(list[dice(uint32_t(std::size(list)))]); };
+    const auto bits = [](float value) {
+        uint32_t n;
+        std::memcpy(&n, &value, sizeof n);
+        return n;
+    };
+    auto* strings = vm.new_object(linker.find_class("Engine.UIDataStore_Strings"), nullptr, names().make("Texts"));
+    auto* images = vm.new_object(linker.find_class("Engine.UIDataStore_Images"), nullptr, names().make("Pictures"));
+    static const char* const kWords[] = {"Menu", "Other", "Titles", "Go", "Back", "None", "go", "TITLES", "", "menu"};
+    static const char* const kPictures[] = {"EngineResources.DefaultTexture", "EngineResources.Black", "engineresources.black", "EngineResources.Nothing", "Engine.Texture2D", ""};
+    static const char* const kPieces[] = {"XL=", "YL=", "xl=", "R=", "G=", "B=", "A=", "r=", "a=", "12", "-3.5", ".25", "1e1", " ", ";", ",", "x", "Z", "9"};
+    for (const char* name : kPictures) {
+        auto* there = linker.find(name);
+        if (there && apt::is_a(there, "Surface")) std::printf("picture\t%s\n", name);
+    }
+    const auto pieces = [&](uint32_t most) {
+        std::string out;
+        for (uint32_t n = dice(most); n; --n) out += pick(kPieces);
+        return out;
+    };
+    for (int n = 0; n < count; ++n) {
+        for (int step = 0; step < 20; ++step) {
+            std::string field = dice(3) ? "Menu.Titles." + pick(kWords) : pick(kWords);
+            for (uint32_t more = dice(4); more; --more) field += "." + pick(kWords);
+            ui::FieldValue value;
+            const bool done = ui::provider(strings).get(runtime, strings, field, -1, value);
+            std::printf("string\t'%s\t%d\t'%s\n", field.c_str(), int(done), value.text.c_str());
+            field = pick(kPictures) + (dice(4) ? ";" : "") + pieces(7);
+            value = {};
+            const bool shown = ui::provider(images).get(runtime, images, field, -1, value);
+            std::printf("image\t'%s\t%d\t%u\t%u\n", field.c_str(), int(shown), bits(value.current), bits(value.maximum));
+        }
+        // The lists of the options, TdStringList.
+        auto* options = vm.new_object(linker.find_class("TdGame.UIDataStore_TdStringList"), nullptr, names().make("Options"));
+        const auto data = apt::property(options, "StringData");
+        auto& all = array_at(data.data);
+        const int32_t lists = int32_t(dice(5));
+        array_resize(all, lists, prop_element_stride(prop_inner(data.property)));
+        std::printf("options\n");
+        for (int32_t i = 0; i < lists; ++i) {
+            const auto one = data.element(i);
+            const Name tag = names().make(kWords[dice(4)]);
+            std::memcpy(const_cast<uint8_t*>(one.field("Tag").data), &tag, sizeof tag);
+            const std::string now = pick(kWords);
+            str_set(array_at(one.field("CurrentValue").data), now);
+            auto& held = array_at(one.field("Strings").data);
+            array_resize(held, int32_t(dice(5)), sizeof(ScriptArray));
+            std::printf("option\t%s\t'%s", names().str(tag).c_str(), now.c_str());
+            for (int32_t k = 0; k < held.num; ++k) {
+                const std::string text = pick(kWords);
+                str_set(static_cast<ScriptArray*>(held.data)[k], text);
+                std::printf("\t'%s", text.c_str());
+            }
+            std::printf("\n");
+        }
+        std::vector<ui::Field> fields;
+        ui::provider(options).fields(runtime, options, fields);
+        std::printf("listed");
+        for (const auto& one : fields) std::printf("\t%s:%d", one.name.c_str(), int(one.type));
+        std::printf("\n");
+        for (int step = 0; step < 20; ++step) {
+            const std::string field = kWords[dice(5)], text = pick(kWords);
+            const bool write = dice(2);
+            ui::FieldValue value;
+            if (write) {
+                value.text = text;
+                for (uint32_t k = dice(3); k; --k) value.rows.push_back(int32_t(dice(6)) - 1);
+                std::printf("choose\t%s\t'%s\t", field.c_str(), text.c_str());
+                for (const int32_t row : value.rows) std::printf(" %d", row);
+                std::printf("\t%d", int(ui::provider(options).set(runtime, options, field, -1, value)));
+                for (int32_t i = 0; i < lists; ++i) std::printf("\t'%s", str_get(array_at(data.element(i).field("CurrentValue").data)).c_str());
+                std::printf("\n");
+                continue;
+            }
+            const bool done = ui::provider(options).get(runtime, options, field, -1, value);
+            std::printf("chosen\t%s\t%d\t%d\t'%s\t", field.c_str(), int(done), int(value.type), value.text.c_str());
+            for (const int32_t row : value.rows) std::printf(" %d", row);
+            std::printf("\n");
+            int32_t found = 0;
+            world.event_parms(options, "FindStr", [&](Function* fn, uint8_t* parms) {
+                const Name tag = names().make(field);
+                std::memcpy(parms + fn->own_props[0]->offset, &tag, sizeof tag);
+                str_set(array_at(parms + fn->own_props[1]->offset), text);
+            }, [&](Function* fn, const uint8_t* parms) { std::memcpy(&found, parms + fn->return_prop->offset, sizeof found); });
+            std::printf("find\t%s\t'%s\t%d\n", field.c_str(), text.c_str(), found);
+        }
+        // The pictures of the buttons by their meaning.
+        for (const char* type : {"Engine.UIDataStore_StringAliasMap", "TdGame.UIDataStore_TdStringAliasMap"}) {
+            static const char* const kSets[] = {"360", "PS3", "PC", "None", "None"};
+            auto* aliases = vm.new_object(linker.find_class(type), nullptr, names().make("Aliases"));
+            const auto map = apt::property(aliases, "MenuInputMapArray");
+            array_resize(array_at(map.data), int32_t(dice(9)), prop_element_stride(prop_inner(map.property)));
+            int32_t fake = 0;
+            if (const auto platform = apt::property(aliases, "FakePlatform"); platform.data) {
+                fake = 1 + int32_t(dice(2));
+                std::memcpy(const_cast<uint8_t*>(platform.data), &fake, sizeof fake);
+            }
+            std::printf("aliases\t%d\n", fake);
+            for (int32_t i = 0; i < map.array().num; ++i) {
+                const auto one = map.element(i);
+                const Name field = names().make(kWords[dice(6)]), set = names().make(kSets[dice(5)]);
+                std::memcpy(const_cast<uint8_t*>(one.field("FieldName").data), &field, sizeof field);
+                std::memcpy(const_cast<uint8_t*>(one.field("Set").data), &set, sizeof set);
+                const std::string text = pieces(3);
+                str_set(array_at(one.field("MappedText").data), text);
+                std::printf("alias\t%s\t%s\t'%s\n", names().str(field).c_str(), names().str(set).c_str(), text.c_str());
+            }
+            fields.clear();
+            ui::provider(aliases).fields(runtime, aliases, fields);
+            std::printf("meant");
+            for (const auto& one : fields) std::printf("\t%s:%d", one.name.c_str(), int(one.type));
+            std::printf("\n");
+            for (const char* word : kWords) {
+                ui::FieldValue value;
+                const bool done = ui::provider(aliases).get(runtime, aliases, word, -1, value);
+                std::printf("meaning\t%s\t%d\t%d\t'%s\n", word, int(done), int(value.type), value.text.c_str());
+            }
+        }
+        // Styles and fonts are numbers here: the look of style 3 has the colour 3 and the font 103.
+        static uint8_t things[200];
+        const auto style = [&](uint32_t number) {
+            ui::StyleValue one;
+            for (float& part : one.text_color) part = float(number);
+            one.font = reinterpret_cast<Object*>(things + 100 + number);
+            one.data = number ? reinterpret_cast<const Object*>(things + number) : nullptr;
+            return one;
+        };
+        ui::TextLook look(style(0));
+        std::printf("look\n");
+        for (int step = 0; step < 40; ++step) {
+            const uint32_t what = dice(7), number = 1 + dice(5);
+            std::string field;
+            if (what < 2) look.open_style(style(number));
+            else if (what == 2) look.close_style();
+            else if (what < 5) look.open_font(reinterpret_cast<Object*>(things + 110 + number));
+            else if (what == 5) look.close_font();
+            else look.color(field = pieces(8));
+            std::printf("change\t%u\t%u\t'%s", what, number, field.c_str());
+            for (const float part : look.now.text_color) std::printf("\t%u", bits(part));
+            std::printf("\t%d\n", int(reinterpret_cast<uint8_t*>(look.now.font) - things));
+        }
+    }
+    return 0;
+}
+
+// The rows of the stores: each class of the game that is one, with random values in its properties.
+int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count) {
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    world.set_game_config(config);
+    ui::Runtime runtime(world, vm);
+    std::string error;
+    if (!runtime.bind_layout(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    ui::add_data(runtime);
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    const auto* top = linker.find_class("Engine.UIResourceDataProvider");
+    Object* picture = linker.find("EngineResources.DefaultTexture");
+    std::vector<Class*> types;
+    for (Object* o : linker.objects())
+        for (auto* c = o && o->kind == ObjKind::Class ? static_cast<Class*>(o) : nullptr; c; c = c->super_class())
+            if (names().str(c->name) == "UIDataProvider_TdLevelRaceStretch" || names().str(c->name) == "UIDataProvider_TdTimeTrialStretch") break;  // functions of their own
+            else if (c == top) types.push_back(static_cast<Class*>(o));
+    if (types.empty() || !picture) return std::fprintf(stderr, "no rows\n"), 1;
+    static const char* const kTexts[] = {"", "edge", "a b", "Zed", "12"};
+    for (int n = 0; n < count; ++n) {
+        auto* type = types[size_t(n) % types.size()];
+        auto* o = vm.new_object(type, nullptr, names().make("Row"));
+        if (!o) continue;
+        std::printf("row\t%s\n", names().str(type->name).c_str());
+        std::vector<std::string> tags;
+        for (auto* c = type; c; c = c->super_class()) {
+            for (const auto* p : c->own_props) {
+                const std::string name = names().str(p->name);
+                bool surface = false;
+                std::string value = "-", list;
+                auto* at = o->props + p->offset;
+                if (p->pk == PropKind::Int) {
+                    const int32_t number = int32_t(dice(2000)) - 1000;
+                    std::memcpy(at, &number, 4), value = std::to_string(number);
+                } else if (p->pk == PropKind::Float) {
+                    const float number = float(int32_t(dice(4000)) - 2000) / 7.f;
+                    uint32_t raw;
+                    std::memcpy(at, &number, 4), std::memcpy(&raw, &number, 4), value = std::to_string(raw);
+                } else if (p->pk == PropKind::Bool) {
+                    const bool on = dice(2);
+                    bool_set(p, at, on), value = std::to_string(int(on));
+                } else if (p->pk == PropKind::Byte) {
+                    *at = uint8_t(dice(9)), value = std::to_string(int(*at));
+                    if (p->ref && p->ref->kind == ObjKind::Enum)
+                        for (const auto one : static_cast<const Enum*>(p->ref)->values) list += (list.empty() ? "" : ",") + names().str(one);
+                } else if (p->pk == PropKind::Str) {
+                    value = kTexts[dice(5)];
+                    str_set(array_at(at), value);
+                } else if (p->pk == PropKind::Name) {
+                    value = dice(4) ? kTexts[1 + dice(4)] : "None";
+                    const Name one = names().make(value);
+                    std::memcpy(at, &one, sizeof one);
+                } else if (p->pk == PropKind::Object) {
+                    for (const auto* t = p->ref && p->ref->kind == ObjKind::Class ? static_cast<const Class*>(p->ref) : nullptr; t; t = t->super_class())
+                        surface |= names().str(t->name) == "Surface";
+                    Object* one = surface && dice(2) ? picture : nullptr;
+                    std::memcpy(at, &one, sizeof one), value = one ? "1" : "0";
+                }
+                std::printf("property\t%s\t%d\t%s\t%d\t%s\t'%s\n", name.c_str(), int(p->pk), names().str(p->cls ? p->cls->name : Name{}).c_str(), int(surface), list.c_str(), value.c_str());
+                tags.push_back(name);
+            }
+            if (c == top) break;
+        }
+        std::vector<ui::Field> fields;
+        ui::provider(o).fields(runtime, o, fields);
+        std::printf("fields");
+        for (const auto& one : fields) std::printf("\t%s:%d", one.name.c_str(), int(one.type));
+        std::printf("\n");
+        tags.push_back("Nothing");
+        for (const auto& tag : tags) {
+            ui::FieldValue value;
+            const bool done = ui::provider(o).get(runtime, o, tag, -1, value);
+            std::printf("cell\t%s\t%d\t%d\t%d\t'%s\n", tag.c_str(), int(done), int(value.type), int(value.image != nullptr), value.text.c_str());
+        }
+    }
+    return 0;
+}
+
+// The way of a field through a tree of providers, "Alpha;2.Beta:Gamma;1".
+int ui_path_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count) {
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    world.set_game_config(config);
+    ui::Runtime runtime(world, vm);
+    std::string error;
+    if (!runtime.bind_layout(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    ui::add_data(runtime);
+    auto made = std::make_unique<Asked>();
+    auto& asked = *made;
+    ui::provider_class("UIDataProvider", std::move(made));
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    static const char* const kNames[] = {"Alpha", "beta", "Gamma", "Alpha_2", "Alpha_02"};
+    static const char* const kParts[] = {"Alpha", "ALPHA", "Beta", "Gamma", "Alpha_2", "Alpha_02", "", "Other"};
+    static const char* const kTails[] = {"", "", "", "", ";0", ";1", ";2", ";-1", ";-2", ";", ";x", ";1x", "; 1", ";1;2"};
+    for (int n = 0; n < count; ++n) {
+        std::printf("round\n");
+        std::vector<Object*> tree;
+        for (int i = 0; i < 7; ++i) {
+            auto* o = vm.new_object(linker.find_class("Engine.UIDataProvider"), nullptr, names().make("P" + std::to_string(i)));
+            asked.all[o].number = i;
+            tree.push_back(o);
+        }
+        for (int i = 6; i >= 0; --i) {
+            const uint8_t access = uint8_t(dice(3));
+            const Property* p = nullptr;
+            auto* at = ui::slot(tree[size_t(i)], "WriteAccessType", &p);
+            if (!at) return std::fprintf(stderr, "no access\n"), 1;
+            *at = access;
+            std::printf("provider\t%d\t%d", i, int(access));
+            for (uint32_t k = dice(5); k; --k) {
+                ui::Field field{kNames[dice(5)], dice(4) ? dice(2) ? ui::FieldType::Provider : ui::FieldType::ProviderCollection : ui::FieldType(dice(5)), {}};
+                std::printf("\t%s,%d,", field.name.c_str(), int(field.type));
+                for (uint32_t c = dice(4); c && i < 6; --c) {
+                    const uint32_t to = uint32_t(i) + 1 + dice(uint32_t(6 - i));
+                    field.providers.push_back(tree[to]);
+                    std::printf(" %u", to);
+                }
+                asked.all[tree[size_t(i)]].fields.push_back(field);
+            }
+            std::printf("\n");
+        }
+        for (int step = 0; step < 60; ++step) {
+            std::string path;
+            for (uint32_t parts = 1 + dice(5); parts; --parts) {
+                path += std::string(kParts[dice(dice(3) ? 6 : 8)]) + kTails[dice(sizeof kTails / sizeof *kTails)];
+                if (parts > 1) path += dice(4) ? "." : ":";
+            }
+            const bool write = dice(2);
+            std::printf("run\t%s\t'%s\n", write ? "set" : "get", path.c_str());
+            ui::FieldValue value;
+            const auto& ops = runtime.store_ops(tree[0]);
+            const bool done = write ? ops.set(runtime, tree[0], path, value) : ops.get(runtime, tree[0], path, value);
+            std::printf("answer\t%d\n", int(done));
+        }
+    }
+    return 0;
+}
+
+int ui_field_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count) {
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    world.set_game_config(config);
+    ui::Runtime runtime(world, vm);
+    std::string error;
+    if (!runtime.bind_layout(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    ui::add_data(runtime);
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    static const char* const kNames[] = {"None", "Alpha", "Beta", "Gamma", "Delta"};
+    static const char* const kTexts[] = {"", "edge", "EDGE", "a.b", "Zed", "12"};
+    static const char* const kCalls[] = {"AddField", "AddField", "RemoveField", "FindFieldIndex", "ClearFields", "GetCollectionValueSchema",
+                                         "GetCollectionValueArray", "GetCollectionValueArray", "SetCollectionValueArray", "InsertCollectionValue",
+                                         "InsertCollectionValue", "InsertCollectionValue", "InsertCollectionValue", "RemoveCollectionValue",
+                                         "RemoveCollectionValueByIndex", "ReplaceCollectionValue", "ReplaceCollectionValueByIndex",
+                                         "ClearCollectionValueArray", "GetCollectionValue", "FindCollectionValueIndex", "get", "set", "set",
+                                         "InitializeRuntimeFields"};
+    for (int n = 0; n < count; ++n) {
+        std::printf("round\n");
+        auto* store = vm.new_object(linker.find_class("Engine.UIDataStore_Registry"), nullptr, names().make("Store"));
+        ui::provider(store).initialize(runtime, store);
+        auto* o = world.get_object(store, "RegistryDataProvider");
+        auto* scene = vm.new_object(linker.find_class("Engine.SceneDataStore"), nullptr, names().make("Scene"));
+        if (!o || !scene) return std::fprintf(stderr, "no provider\n"), 1;
+        world.set_object(scene, "SceneDataProvider", o);
+        for (int step = 0; step < 50; ++step) {
+            const std::string call = kCalls[dice(sizeof kCalls / sizeof *kCalls)];
+            if (call == "get" || call == "set") {
+                const std::string field = kNames[1 + dice(4)];
+                ui::FieldValue value;
+                if (call == "set") {
+                    value.type = ui::FieldType(dice(4)), value.text = kTexts[dice(6)];
+                    for (uint32_t i = dice(4); i; --i) value.rows.push_back(int32_t(dice(9)));
+                    value.current = float(dice(90)) / 8.f, value.minimum = float(dice(9)), value.maximum = float(dice(99)), value.nudge = .5f;
+                    value.whole_numbers = dice(2);
+                }
+                // The provider itself, or one of the two stores that stand before it.
+                Object* const doors[] = {o, store, scene};
+                const uint32_t door = dice(3);
+                auto* asked = doors[door];
+                std::printf("run\t%s%s\t%s\t%s\n", call.c_str(), door == 0 ? "" : door == 1 ? " registry" : " scene", field.c_str(), line_of(value).c_str());
+                const bool done = call == "get" ? ui::provider(asked).get(runtime, asked, field, -1, value) : ui::provider(asked).set(runtime, asked, field, -1, value);
+                std::printf("answer\t%d\n", int(done));
+                if (done && call == "get") std::printf("value\t%s\n", line_of(value).c_str());
+                continue;
+            }
+            std::string line, out;
+            const auto fill = [&](Function* fn, uint8_t* parms) {
+                for (const auto* p : fn->own_props) {
+                    if (!(p->prop_flags & CPF_Parm) || p == fn->return_prop) continue;
+                    auto* at = parms + p->offset;
+                    const std::string name = names().str(p->name);
+                    if (p->pk == PropKind::Name) {
+                        const uint32_t pick = dice(12);  // few fields and cells, so that the calls meet
+                        const Name one = names().make(name == "FieldName" ? kNames[pick ? 1 + pick % 3 : 0] : kNames[pick % 4]);
+                        std::memcpy(at, &one, sizeof one);
+                        line += "\t" + names().str(one);
+                    } else if (p->pk == PropKind::Bool) {
+                        const bool on = dice(3) == 0;
+                        bool_set(p, at, on);
+                        line += "\t" + std::to_string(int(on));
+                    } else if (p->pk == PropKind::Byte) {
+                        *at = uint8_t(dice(4));
+                        line += "\t" + std::to_string(int(*at));
+                    } else if (p->pk == PropKind::Int) {
+                        const int32_t number = call == "InsertCollectionValue" ? int32_t(dice(2)) - 1 : int32_t(dice(5)) - 1;
+                        std::memcpy(at, &number, sizeof number);
+                        line += "\t" + std::to_string(number);
+                    } else if (p->pk == PropKind::Str) {
+                        const std::string text = kTexts[dice(6)];
+                        str_set(array_at(at), text);
+                        line += "\t'" + text;
+                    } else if (p->pk == PropKind::Array) {
+                        const bool texts = prop_inner(p)->pk == PropKind::Str;
+                        const uint32_t size = dice(4);
+                        array_resize(array_at(at), int32_t(size), prop_element_stride(prop_inner(p)));
+                        line += "\t";
+                        for (uint32_t i = 0; i < size; ++i) {
+                            const std::string text = texts ? kTexts[dice(6)] : kNames[1 + dice(4)];
+                            if (texts) str_set(static_cast<ScriptArray*>(array_at(at).data)[i], text);
+                            else static_cast<Name*>(array_at(at).data)[i] = names().make(text);
+                            line += (i ? "|" : "") + text;
+                        }
+                        line += "/" + std::to_string(size);
+                    }
+                }
+                std::printf("run\t%s%s\n", call.c_str(), line.c_str());
+            };
+            const auto read = [&](Function* fn, const uint8_t* parms) {
+                if (const auto* p = fn->return_prop) {
+                    int32_t value;
+                    std::memcpy(&value, parms + p->offset, sizeof value);
+                    std::printf("answer\t%d\n", p->pk == PropKind::Bool ? int(bool_get(p, parms + p->offset)) : value);
+                }
+                for (const auto* p : fn->own_props) {
+                    if (!(p->prop_flags & CPF_OutParm) || p == fn->return_prop) continue;
+                    const auto* at = parms + p->offset;
+                    std::string text;
+                    if (p->pk == PropKind::Int) text = std::to_string(*reinterpret_cast<const int32_t*>(at));
+                    if (p->pk == PropKind::Str) text = str_get(array_at(at));
+                    if (p->pk == PropKind::Array)
+                        for (int32_t i = 0; i < array_at(at).num; ++i)
+                            text += (i ? "|" : "") + (prop_inner(p)->pk == PropKind::Str ? str_get(static_cast<ScriptArray*>(array_at(at).data)[i])
+                                                                                       : names().str(static_cast<Name*>(array_at(at).data)[i]));
+                    std::printf("out\t'%s\n", text.c_str());
+                }
+            };
+            if (!world.event_parms(o, call.c_str(), fill, read)) return std::fprintf(stderr, "%s: no such function\n", call.c_str()), 1;
+            std::vector<ui::Field> fields;
+            ui::provider(o).fields(runtime, o, fields);
+            for (const auto& one : fields) out += "\t" + one.name + ":" + std::to_string(int(one.type));
+            std::printf("fields%s\n", out.c_str());
+        }
+    }
+    return 0;
+}
+
+}  // namespace amr

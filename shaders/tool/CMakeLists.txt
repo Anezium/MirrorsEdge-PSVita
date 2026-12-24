@@ -54,4 +54,6 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_beam_noise_f.cg shaders/tex_beam_noise_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_beam_slow_f.cg shaders/tex_beam_slow_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_beam_noise_slow_f.cg shaders/tex_beam_noise_slow_f.cg
-  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_add_f.cg shaders/tex_add_f.cg)
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_add_f.cg shaders/tex_add_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../ui_column_f.cg shaders/ui_column_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../ui_veil_f.cg shaders/ui_veil_f.cg)
