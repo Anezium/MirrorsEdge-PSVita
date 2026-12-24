@@ -2,7 +2,10 @@
 #include <limits>
 #include "test.h"
 #include "core/me_sp01.h"
+#include "vita/added_light.h"
+#include "vita/hit_picture.h"
 #include "vita/post_lut.h"
+#include "vita/speed_mesh.h"
 #include "../../tools/me_lightmaps.h"
 #include "../../tools/me_mover_light.h"
 
@@ -434,4 +437,173 @@ TEST(me_transfer_retail_world_and_camera) {
         }
     }
 }
+
+TEST(me_transfer_added_light_matches_the_formula_of_the_haze) {
+    MeHaze haze;
+    haze.on = true;
+    haze.sun[0] = 200000, haze.sun[1] = 30000, haze.sun[2] = 90000;
+    haze.color[0] = 1, haze.color[1] = .8f, haze.color[2] = .5f;
+    haze.angle_curve = 3, haze.angle_start = .2f, haze.angle_high = .9f;
+    haze.distance_curve = .6f, haze.distance_divider = 20000;
+    haze.close_high = .5f, haze.far_high = 2, haze.far_distance = 60000, haze.multiplier = .3f;
+    Camera camera{100, -200, 300, .15f, .4f};
+    camera.fov_y = 1;
+    camera.zfar = 1000000;
+    const float aspect = 960.f / 544, gain = .7f;
+    const SunHazeTerms terms(haze, camera, aspect, gain);
+    CHECK(terms.seen);
+    const float eye[3] = {camera.x, camera.y, camera.z};
+    float sun[3];
+    haze.toward_sun(eye, sun);
+    const auto axes = camera_axes(camera);
+    for (float u : {.02f, .5f, .9f}) for (float v : {.1f, .6f}) for (float along : {50.f, 9000.f, 1000000.f}) {
+        const float x = (2 * u - 1) * std::tan(.5f) * aspect, y = (1 - 2 * v) * std::tan(.5f), length = std::sqrt(x*x + y*y + 1);
+        const float ray[3] = {axes.forward.x + axes.right.x * x + axes.up.x * y, axes.forward.y + axes.right.y * x + axes.up.y * y,
+                              axes.forward.z + axes.right.z * x + axes.up.z * y};
+        float want[3], got[3];
+        haze.light((ray[0] * sun[0] + ray[1] * sun[1] + ray[2] * sun[2]) / length, along * length, want);
+        terms.pixel(u, v, along, got);
+        for (int k = 0; k < 3; ++k) CHECK_NEAR(got[k] * got[k], std::clamp(want[k] * gain, 0.f, 1.f), .0005f);
+        // The shader finds the depth again from the buffer value of the scene.
+        const float z = terms.depth[0] - terms.depth[1] / along;
+        CHECK(z <= 1.f);
+    }
+    // Nothing is seen with the sun behind, or without the switch of the level.
+    camera.yaw += 3.14159f;
+    camera.pitch = -.4f;
+    CHECK(!SunHazeTerms(haze, camera, aspect, gain).seen);
+    haze.on = false;
+    CHECK(!SunHazeTerms(haze, camera, aspect, gain).seen);
+}
+
+TEST(me_transfer_added_light_table_and_exposure) {
+    PostLut lut;
+    CHECK(lut.rebuild_me(edge(), 2.f));
+    std::vector<uint32_t> table(size_t(LightTable::columns) * LightTable::rows);
+    LightTable().build(lut, table.data());
+    for (int i = 0; i < 256; ++i) {
+        const float stored = i / 255.f, in[3] = {stored, stored, stored};
+        float plain[3], sum[3];
+        lut.apply(in, plain);
+        CHECK_NEAR(LightTable::read(table.data(), stored, 0, 1), plain[1], 1.f / 255);  // no light: the same colour
+        const float more = xbox_linear_to_gamma_fast(xbox_gamma_to_linear_fast(stored) + .25f * .25f);
+        const float lit[3] = {more, more, more};
+        lut.apply(lit, sum);
+        CHECK_NEAR(LightTable::read(table.data(), stored, .25f, 1), sum[1], 2.f / 255);
+    }
+    std::vector<uint32_t> scene(32 * 18, 0xff000000u), light(8 * 4, 0xff808080u);
+    const float added = (128 / 255.f) * (128 / 255.f);
+    CHECK_NEAR((PostLut::SceneSample{scene.data(), 32, 18, light.data(), 8, 4}.luminance(1)), added, .0001f);
+}
+
+TEST(me_transfer_mesh_of_the_speed_blur_covers_the_screen_once) {
+    const SpeedMesh mesh;
+    double area = 0;
+    for (size_t i = 0; i < mesh.indices.size(); i += 3) {
+        const auto &a = mesh.points[mesh.indices[i]], &b = mesh.points[mesh.indices[i + 1]], &c = mesh.points[mesh.indices[i + 2]];
+        const double one = ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+        CHECK(one > 0);
+        area += one;
+    }
+    CHECK_NEAR(float(area), 4.f, 1.e-5f);
+    for (const auto& p : mesh.points) {
+        CHECK_EQ(PostLut::unhalf(PostLut::half(p.u)), p.u);
+        CHECK_EQ(PostLut::unhalf(PostLut::half(p.v)), p.v);
+        CHECK(std::abs(p.line) <= .07f);
+    }
+    CHECK_EQ(SpeedMesh::line(.3f, .4f), 0.f);  // still in the middle
+    CHECK_NEAR(SpeedMesh::line(0, 1), .05f, 1.e-6f);
+    CHECK_NEAR(SpeedMesh::line(1, -1), -.07f * .70711f, 1.e-5f);
+}
+
+TEST(me_transfer_room_above_white_for_the_glare) {
+    PostLut plain, roomy;
+    float gain = 0, more = 0, vertex = 0;
+    auto post = edge();
+    post.manual = 1;
+    roomy.room = kGlareRoom;
+    plain.build_me(post, 2.f, gain, vertex);
+    roomy.build_me(post, 2.f, more, vertex);
+    const float exposure = roomy.camera.exposure();
+    CHECK_NEAR(gain, exposure, 1.e-6f);
+    CHECK(more * kGlareRoom <= 1.0001f);  // the stored scene goes past white before the exposure
+    CHECK(GlareTerms(more, 1, 100000).edge[2] < 1);
+    // The picture is the same colour, only stored lower.
+    for (float linear : {.02f, .2f, .5f, .9f}) {
+        float in[3], a[3], b[3];
+        std::fill_n(in, 3, xbox_linear_to_gamma_fast(linear * gain));
+        plain.apply(in, a);
+        std::fill_n(in, 3, xbox_linear_to_gamma_fast(linear * more));
+        roomy.apply(in, b);
+        CHECK_NEAR(a[1], b[1], .006f);
+    }
+}
 } // namespace
+
+TEST(me_transfer_hit_pictures_match_the_materials_of_the_pc) {
+    MePost post;
+    PostLut lut;
+    lut.build_me(post, 2.f);
+    static const HitTable maker;
+    std::vector<uint32_t> table(size_t(HitTable::columns) * HitTable::rows);
+    maker.build(lut, table.data());
+    const float gain = 1 / lut.peak;
+    // One corner of the grid through the numbers of grade_hit_f.
+    const auto shown = [&](const MeHitPicture& hit, int column, int row, const float light[3], float out[3]) {
+        const HitMix mix(hit, gain);
+        std::vector<HitGrid::Vertex> grid(HitGrid::points);
+        HitGrid::fill(hit, nullptr, grid.data());
+        float c[3];
+        for (int k = 0; k < 3; ++k) c[k] = xbox_linear_to_gamma_fast(light[k] * gain);
+        const float pale = c[0] * mix.grey[0] + c[1] * mix.grey[1] + c[2] * mix.grey[2] + mix.mix[1];
+        for (int k = 0; k < 3; ++k) {
+            const float place = std::min(c[k] * mix.mix[0] + pale, mix.mix[2]);
+            out[k] = LightTable::read(table.data(), (place * HitTable::columns - .5f) / (HitTable::columns - 1),
+                                      grid[size_t(row) * (HitGrid::columns + 1) + column].row[k] / 4.f / HitGrid::last, k);
+        }
+    };
+    MeHitPicture none, wound, deep, blow, fall, flash;
+    CHECK(!none.shown() && !none.lens());
+    wound.health = .7f, deep.health = .2f, deep.beat = .8f, blow.melee = .6f, blow.melee_side = .25f, fall.fall = .5f, flash.flash = 1;
+    float worst = 0;
+    for (const auto* hit : {&none, &wound, &deep, &blow, &fall, &flash}) {
+        for (int row = 0; row <= HitGrid::rows; ++row) for (int column = 0; column <= HitGrid::columns; ++column)
+            for (float grey : {.002f, .02f, .1f, .3f, .7f}) {
+                const float light[3] = {grey * 1.1f, grey, grey * .9f};
+                float ours[3], pc[3];
+                shown(*hit, column, row, light, ours);
+                std::copy_n(light, 3, pc);
+                HitMaterials::apply(*hit, float(column) / HitGrid::columns, float(row) / HitGrid::rows, pc);
+                float stored[3];
+                for (int k = 0; k < 3; ++k) stored[k] = xbox_linear_to_gamma_fast(std::min(1.f, pc[k] * gain));
+                lut.apply(stored, pc);
+                for (int k = 0; k < 3; ++k) worst = std::max(worst, std::abs(ours[k] - pc[k]) * (hit == &none ? 4 : 1));
+            }
+    }
+    CHECK(worst < 12.f / 255);
+    // The side of the blow: from the right, the right of the picture loses its green.
+    float left[3], right[3];
+    HitMaterials::left(blow, .1f, .5f, left);
+    HitMaterials::left(blow, .9f, .5f, right);
+    CHECK(right[1] < left[1] - .1f);
+    CHECK_EQ(right[0], 1.f);
+    // The lens: sharp at its focus, the most of the blur from 400 units behind it, nothing before it without near blur.
+    MeHitPicture lens;
+    lens.blur = .75f;
+    CHECK(lens.lens() && lens.shown());
+    CHECK_EQ(LensTerms::share(lens, 1600), 0.f);
+    CHECK_NEAR(LensTerms::share(lens, 1800), .25f, 1.e-6f);
+    CHECK_EQ(LensTerms::share(lens, 5000), .75f);
+    CHECK_EQ(LensTerms::share(lens, 100), 0.f);
+    // The grid covers the screen once.
+    std::vector<uint16_t> corners(HitGrid::corners);
+    HitGrid::indices(corners.data());
+    std::vector<HitGrid::Vertex> grid(HitGrid::points);
+    HitGrid::fill(none, nullptr, grid.data());
+    double area = 0;
+    for (size_t i = 0; i < corners.size(); i += 3) {
+        const auto &a = grid[corners[i]], &b = grid[corners[i + 1]], &c = grid[corners[i + 2]];
+        area += std::abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+    }
+    CHECK_NEAR(float(area), 4.f, 1.e-5f);
+}

@@ -95,6 +95,9 @@ private:
 };
 
 // 0x012d42a0, the values without the drawing. One step per picture.
+// speed_blur.flag: draw the blur of a fast run. Off, its values are not even computed.
+inline bool speed_blur = false;
+
 struct MeSpeedBlur {
     float last[3]{};     // where the eye was
     float heading[3]{};  // the blur flees the point there, a direction from the eye

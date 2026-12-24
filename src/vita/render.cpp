@@ -777,6 +777,9 @@ bool Renderer::create_pipelines(LogFn log) {
         if (rc < 0) { error_ = "post fragment patch failed"; return false; }
 #ifdef ME_VITA
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
+        if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
+        if (independent && table && (sun_haze || bloom)) create_light_pass(log);
+        if (independent && table && hit_pictures) create_hit_pass(log);
 #endif
     }
     const SceGxmProgramParameter* lit_pos =
@@ -3580,6 +3583,21 @@ void Renderer::draw_upscale_quad() {
 #ifdef AMR_TEST_SWITCHES
     fades = fades && !test_switch::fade_not_drawn;
 #endif
+    if (hit_.seen) {
+        draw_hit_grade(fades);
+        return;
+    }
+    if (speed_.shows() && !fades && !death_.shows(screen_fade_)) {
+        draw_speed_grade();
+        return;
+    }
+    if (light_.seen) {
+        bind_light_grade(fades);
+        sceGxmSetVertexStream(context_, 0, upscale_vertices_);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
+        ++draw_calls_;
+        return;
+    }
     if (fades) {
         scene_unit = fade_.scene;
         table_unit = fade_.table;
@@ -3825,14 +3843,23 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                           const ContactFrame* contact) {
     if (!context_ || !render_target_) return;
     if (fragment_post_ && post_impl_ == "lut") {
-        if (post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(),
-                display_gamma_, exposure_, vertex_exposure_, {finished_frames_ == frame_index_ ? scene_color_mem_.base :
-                nullptr, scene_width_, scene_height_}) : post_lut_.rebuild(display_gamma_, post_volume_)) {
+        PostLut::SceneSample before{finished_frames_ == frame_index_ ? scene_color_mem_.base : nullptr, scene_width_,
+                                    scene_height_};
+#ifdef ME_VITA
+        if (light_.seen) before.light = light_.memory.base, before.light_width = kLightWidth, before.light_height = kLightHeight;
+#endif
+        const bool new_colours = post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(), display_gamma_,
+            exposure_, vertex_exposure_, before) : post_lut_.rebuild(display_gamma_, post_volume_);
+        if (new_colours) {
             // set_display_gamma is called between frames. Drain all reads before
             // replacing a table still referenced by asynchronous GPU work.
             sceGxmFinish(context_);
             std::memcpy(post_lut_mem_.base,post_lut_.data.data(),sizeof(post_lut_.data));
         }
+#ifdef ME_VITA
+        prepare_light(camera, new_colours);
+        prepare_hit(camera, new_colours);
+#endif
     }
     draw_calls_ = 0;
     // Att14 established CW as the static scene back-face rejection convention.
@@ -3902,8 +3929,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // upscale quad and the overlay then draw on the display target.
     const bool scaled = scene_target_ != nullptr;
 #ifdef ME_VITA
-    // The depth leaves the tiles only for the picture of a death, which reads it.
-    const bool keeps_depth = death_.depth_terms && death_.shows(screen_fade_);
+    // The depth leaves the tiles only for the picture of a death and the light of the air, which read it.
+    const bool keeps_depth = keep_depth || light_.seen || (hit_.seen && hit_.now.lens()) || (death_.depth_terms && death_.shows(screen_fade_));
     if (scaled) sceGxmDepthStencilSurfaceSetForceStoreMode(
         &scene_depth_, keeps_depth ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
                                    : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
@@ -4516,6 +4543,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         sceGxmMidSceneFlush(context_, SCE_GXM_MEMORY_ATTRIB_READ, nullptr, nullptr);
         sceGxmEndScene(context_, particle_probe ? gpu_timing_.vertex() : nullptr,
                        particle_probe ? gpu_timing_.fragment() : nullptr);
+#ifdef ME_VITA
+        if (light_.seen) draw_light_picture();
+        if (hit_.seen) draw_hit_lens();
+#endif
         sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr, display_sync_[current],
                          &color_surface_[current], nullptr);
         sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
@@ -4609,6 +4640,9 @@ void Renderer::shutdown() {
         if (fade_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fade_.fragment.id);
         if (death_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, death_.fs);
         if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
+        release_light_pass();
+        release_hit_pass();
+        release_speed_blur();
         if (haze_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, haze_.fs);
         if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);
         for (auto* program : {&haze_.vertex, &haze_.fragment})

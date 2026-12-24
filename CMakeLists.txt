@@ -294,7 +294,7 @@ if(AMR_VITA)
   endif()
   set(vita_scene_sources src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/npc_light.cpp src/vita/npc_cull.cpp
-    src/vita/skin_ring.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp)
+    src/vita/skin_ring.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_hit.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
     add_executable(me_vita src/vita/me_main.cpp ${vita_scene_sources})
@@ -400,7 +400,10 @@ if(AMR_VITA)
   if(ME_VITA)
     foreach(shader tex_air_v tex_air_f tex_glass_f tex_eye_shadow_f tex_haze_v tex_haze_f
             tex_beam_v tex_beam_f tex_beam_noise_v tex_beam_noise_f tex_beam_slow_f tex_beam_noise_slow_f tex_add_f grade_w1_lut_fade_f
-            grade_w1_lut_death_f grade_w1_lut_death_flat_f)
+            grade_w1_lut_death_f grade_w1_lut_death_flat_f
+            glare_gather_f glare_across_f glare_down_f speed_v grade_speed_f grade_light_speed_f
+            sun_haze_f grade_light_f grade_light_fade_f grade_light_death_f
+            hit_v grade_hit_f grade_hit_fade_f grade_hit_death_f lens_gather_f lens_across_f lens_down_f)
       list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()
   endif()

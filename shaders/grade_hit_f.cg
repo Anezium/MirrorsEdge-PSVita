@@ -1,0 +1,10 @@
+// The picture of a hit: vita/hit_picture.h. `lens`: the blurred scene times its share, the added light, and in alpha the
+// share. uMix: scale, offset and limit of the stored colour, in columns of the table.
+half4 main(float2 uv : TEXCOORD0, half3 vRow : TEXCOORD1, uniform sampler2D tex, uniform sampler2D table,
+           uniform sampler2D lens, uniform half3 uMix, uniform half3 uGrey) {
+    half4 b = tex2D(lens, uv);
+    half3 c = half3(tex2D(tex, uv).rgb) * (half(1.0) - b.a) + b.rgb;
+    c = min(c * uMix.x + (dot(c, uGrey) + uMix.y), uMix.z);
+    return half4(tex2D(table, float2(c.r, vRow.r)).r, tex2D(table, float2(c.g, vRow.g)).g,
+                 tex2D(table, float2(c.b, vRow.b)).b, 1.0);
+}

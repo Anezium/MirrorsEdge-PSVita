@@ -12,6 +12,7 @@
 #include "me_hud.h"
 #include "me_nav_octree.h"
 #include "me_parkour.h"
+#include "me_post.h"
 #include "me_fade.h"
 #include "me_material_params.h"
 #include "me_runner_vision.h"
@@ -83,6 +84,8 @@ struct MeHudLiveTelemetry {
     bool enemy_targeted = false;
     int32_t weapon_ammo = -1;
     MeScreenFade fade;
+    MeHitPicture hit;
+    float speed_blur = 0.f;  // what MeSpeedBlur gives to the shader
     float display_gamma = 0.f;  // 0: the profile has not spoken, the renderer keeps its own
     std::string active_objective_id;
     std::string active_checkpoint;
@@ -114,6 +117,7 @@ public:
 private:
     MeRuntime& runtime_;
     MeNativeState state_;
+    MeSpeedBlur speed_blur_;
     std::vector<std::string> levels_;
     std::unique_ptr<LocalPlayer> player_;
     MeParkourInput input_;
