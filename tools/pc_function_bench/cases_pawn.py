@@ -251,3 +251,42 @@ for name, cls, end, where in (('should_trace', 'TdPlayerPawn', 0x12C383C, 0x12C3
          title=('ATdPawn' if cls == 'TdPlayerPawn' else 'ATdBotPawn') + '::ShouldTrace, APawn::ShouldTrace',
          stubs={0x11C3390: cast('is a TdPawn', 3), 0x1211470: cast('is a TdPlayerPawn', 5)},
          note='ours asks for the second cylinder where the trace needs it; the flags of the component are on')
+
+# The moves that follow the physics. Each looks for the move that comes after it.
+def found_name(m, this, args):
+    if args[0] != 0x1100 or args[1]:
+        raise BenchFailure(f'looks for the script function {args[0]:x}, {args[1]}')
+    return args[0]
+
+
+def asked_move(m, this, args):
+    if args[0] != 0x1100:
+        raise BenchFailure('another script function than SetMove')
+    m.log['event.SetMove'] = m.log.get('event.SetMove', 0) + 1
+    m.log['asked'] = m.uc.mem_read(args[1], 1)[0]
+
+
+SET_MOVE = {0x11090D0: Stub('find a script function', 3, found_name), 0xB8E5D0: Stub('run a script function', 3, asked_move)}
+SET_MOVE_NAME = {0x20555D0: 0x1100, 0x20555D4: 0}
+
+
+def soft_ground(m, this, args):
+    v = m.log['values']
+    if v['hit']:
+        m.uc.mem_write(args[0], struct.pack('<3I', 0, 0, v['hit_z']))
+    return v['hit']
+
+
+case('physics_move', 0x1206DF0, 0x1206F58, 'src/core/me_parkour.cpp:1799',
+     {'self': 'TdPhysicsMove:TdMove_Falling', 'pawn': 'TdPlayerPawn', 'cylinder': 'CylinderComponent', 'soft': 'TdMove_SoftLanding', 'ground': 'PhysicalMaterial',
+      'property': 'TdPhysicalMaterialProperty'},
+     [F('dt', 'f', .001, .1, far=False), F('hit', 'i', choices=[0, 1, 1, 1]), F('hit_z', 'f', -900, 900), F('pawn.Location+8', 'f', -900, 900), F('pawn.Velocity+8', 'f', -2000, 200),
+      F('cylinder.CollisionHeight', 'f', 40, 100), *[F(f'self.{k}', 'b') for k in ('bCheckForSoftLanding', 'bCheckExitToFalling', 'bCheckExitToUncontrolledFalling')],
+      F('self.SoftLandingZSpeedThreshold', 'f', -1500, 0), F('self.ExitToFallingZSpeed', 'f', -1500, 0), F('pawn.EnterFallingHeight', 'f', -900, 2000),
+      F('pawn.FallingUncontrolledHeight', 'f', 0, 1500), F('pawn.bIsUsingRootRotation', 'b', choices=[0, 0, 0, 1]), F('pawn.Moves[78]', 'r:soft', choices=[0, 1, 1, 1]),
+      F('property.bEnableSoftLanding', 'b', choices=[1]), F('pawn.bCollideWorld', 'b')],
+     [('event.SetMove', 'i'), ('asked', 'i')], title='UTdPhysicsMove::TickMove', args=['dt'], host='physics_move', host_args=['dt', 'hit', 'hit_z'],
+     refs={'self.PawnOwner': 'pawn', 'pawn.CylinderComponent': 'cylinder', 'ground.PhysicalMaterialProperty': 'property'}, arrays={'pawn.Moves': 79},
+     globals=SET_MOVE_NAME, stubs={**SET_MOVE, 0x11FCE10: Stub('tick of the class above', 1, count('base')), 0x11F9970: Stub('look for soft ground', 1, soft_ground),
+                                   0x12069D0: Stub('is a TdMove_SoftLanding', 0, lambda m, this, args: stack(m))},
+     note='the tick of TdMove and the look for soft ground are answered')
