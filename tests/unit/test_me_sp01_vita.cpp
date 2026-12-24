@@ -1893,6 +1893,8 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_EQ(session.audio().stats().output.frames_submitted, 800u);
         CHECK(audio->stats().requests > 0);
         CHECK_EQ(audio->stats().errors, 0);
+        // The plan of the cook holds every sound of the zone.
+        CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
         const auto planned = [&] { return audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes; };
         const auto resident = planned();
         const auto known = audio->cold_waves().size();
@@ -1938,12 +1940,10 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_NEAR(location().y, start.y, 1.f);
         CHECK(story.active_checkpoint() == name);
         CHECK(!session.pending_zone_swap());
-        // Every sound of the checkpoint stays as it was. Only the waves of her
-        // steps are drawn at random and may come in late, 5 to 20 KB each.
         const auto& late = audio->cold_waves();
-        size_t steps = 0;
-        for (size_t i = known; i < late.size(); ++i) steps += late[i].rfind("TdGame|A_Material_Footstep.", 0) == 0;
-        CHECK(planned() >= resident && planned() - resident <= steps * 20000);
+        if (late.size() != known) throw std::runtime_error(std::string(name) + ": read late: " + late.back());
+        // The rest of a long wave that plays takes the room of the last sounds of the plan.
+        CHECK(planned() <= resident);
         CHECK_EQ(audio->stats().errors, 0);
     }
 }
@@ -2339,22 +2339,14 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     auto* audio = audio_instance(*session.runtime().vm);
     CHECK(audio && audio->ready());
     if (!audio || !audio->ready()) return;
-    const auto resident = audio->mixer().encoded_bytes();
     CHECK(audio->cold_waves().empty());
-    CHECK(resident > 0);
     CHECK_EQ(audio->stats().requests, 0);
     // A planned wave still on its way counts as read late on a busy machine.
     CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
+    const auto resident = audio->mixer().encoded_bytes();
+    CHECK(resident > 0);
     if (!session.finish_pt2_probe(why)) throw std::runtime_error(why);
-    // Only the waves of a step may be read late, all in the tick of the step. Her idle animation makes
-    // three before the restart is there.
-    // The music, the ambience and every other sound were warm.
-    int late_ticks = 0;
-    auto play_tick = [&] {
-        const auto known = audio->cold_waves().size();
-        CHECK(session.tick_pad(pad));
-        late_ticks += audio->cold_waves().size() != known;
-    };
+    auto play_tick = [&] { CHECK(session.tick_pad(pad)); };
     for (int i = 0; i < 120; ++i) play_tick();
     if (!session.load_characters(why) || !session.capture_characters(why)) throw std::runtime_error(why);
     const auto characters = std::filesystem::path(stage) / "scene" / "characters";
@@ -2386,7 +2378,6 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
         pawn = w.get_object(pc, "Pawn");
     }
     CHECK(w.is_live(pawn) && pawn != before);
-    const int late_before = late_ticks;
     const auto at = w.get_vec(sp01::checkpoint(w, "News_Chopper"), "Location");
     const auto pos = w.get_vec(pawn, "Location");
     CHECK(std::abs(pos.x - at.x) < 1.f && std::abs(pos.y - at.y) < 1.f);
@@ -2396,16 +2387,9 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     audio->flush_output();
     CHECK(audio->stats().requests > 0);
     CHECK_EQ(audio->stats().errors, 0);
-    const auto& late = audio->cold_waves();
-    CHECK_EQ(late_ticks, late_before);
-    CHECK(late_ticks <= 3);
-    CHECK(late.size() <= 2 * size_t(late_ticks));
-    for (const auto& key : late) {
-        if (key.rfind("TdGame|A_Material_Footstep.", 0) != 0) throw std::runtime_error("read late: " + key);
-    }
-    // Nothing else came in: a wave of a step is under 8 KB.
-    const auto grown = audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes - resident;
-    CHECK(late.empty() ? grown == 0 : grown > 0 && grown < late.size() * 8 * 1024);
+    // The music, the places, the machines, the policemen and her steps were warm, and nothing else came in.
+    for (const auto& key : audio->cold_waves()) throw std::runtime_error("read late: " + key);
+    CHECK(audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes <= resident);
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
     CHECK(w.event_errors().empty());
