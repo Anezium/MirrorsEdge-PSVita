@@ -255,7 +255,7 @@ struct Play {
     void run(int count) { while (count-- > 0) tick(); }
     // From the blow to the next life. Returns the ticks in between.
     int respawn(Object* victim, const std::function<void(int)>& each = {}) {
-        for (int i = 1; i <= 600; ++i) {
+        for (int i = 1; i <= 900; ++i) {  // the gunner of a helicopter can need 18 s for her
             const auto before = package_disk_bytes();
             tick();
             if (each) each(i);

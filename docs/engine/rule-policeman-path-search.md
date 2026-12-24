@@ -35,6 +35,10 @@ The function of the PC against ours (`tools/pc_function_bench` of `me/bot-pawn-b
 inputs each, same, bit for bit: `bot_path` (to a pawn, 228 of 458 branches), `bot_path_node`, `bot_path_place`. Each
 search is compared by its end, its length, the nodes it goes through, who holds which node and the times noted.
 
+Older test changed: `me_sp01_bot_directed_routes_and_usage` expected that a failed search clears `RouteGoal` and `RouteDist`.
+On the PC only 0x011ef6a0 writes them, for a route that was found; 0x012359c0 and 0x00fa93b0 do not. Proven by the functions,
+not by a recording.
+
 ## Limits and reuse
 Bench only: no whole level, no console. The nearest node, the sight of a node and the cutting of the route (0x011ef6a0)
 are answered in the bench. While the goal falls, the PC tells its search of the nearest node so (0x00f35820); ours
