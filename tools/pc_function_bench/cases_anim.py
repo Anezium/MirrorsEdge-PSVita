@@ -308,7 +308,7 @@ case('lean_tick', 0x12100B0, 0x121014A, 'src/core/animtree.cpp:4301', {'self': '
      [F('dt', 'f', .001, .1), F('self.InterpolatedCurveSteepness', 'f', -1, 1), F('pawn.CurveSteepness', 'f', -1, 1), F('pawn.InterpolatedSlope', 'f', -45, 45),
       F('self.CurrentProfileIndex', 'i', choices=[0])], [('self.Aim+0', 'f'), ('self.Aim+4', 'f'), ('self.InterpolatedCurveSteepness', 'f')], host='tick_aim',
      args=['dt', 'dt'], host_args=['dt'], refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'}, stubs={**CASTS, 0xCEDEF0: Stub('give weight to the children', 2, lambda *a: 0)},
-     code=[(0x1171A70, 0x1171B07)], globals={0x1F75D2C: bits(7.)}, thresholds=(.01,), title='UTdAnimNodeLean::TickAnim')
+     code=[(0x1171A70, 0x1171B07), (0x120DF80, 0x120DF98)], then=[(0x120DF80, ('&self.Aim+0',))], globals={0x1F75D2C: bits(7.)}, thresholds=(.01,), title='UTdAnimNodeLean::TickAnim')
 
 
 def aim_case(name, pc, end, cls, inputs, outputs, title, code=(), refs=None, objects=None, stubs=None, **k):

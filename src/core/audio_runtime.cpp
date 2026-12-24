@@ -3456,6 +3456,27 @@ Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* l
     return nullptr;  // AActor::PlaySound returns nothing in this cook
 }
 
+bool me_notify_follows(World& world, Object* notify) {
+    return world.get_name(notify, "BoneName").none() && world.get_bool(notify, "bFollowActor");
+}
+
+Object* me_character_cue(World& world, Object* owner, Object* notify) {
+    if (!world.is_live(owner) || !apt::is_a(owner, "TdPawn") ||
+        !apt::is_a(world.get_object(owner, "Controller"), "PlayerController") ||
+        world.get_bool(owner, "bDisableCharacterSounds")) return nullptr;
+    const int trigger = world.get_byte(notify, "TriggerType");
+    const int pairs = world.get_byte(owner, "NoOfBreathingSounds");
+    int index = trigger + pairs;
+    if (trigger < pairs) {
+        // Her own flag. bAlternateSound belongs to the steps and falls of the scripts.
+        const bool in = world.get_bool(owner, "bCharacterInhaling");
+        index = 2 * trigger + !in;
+        world.set_bool(owner, "bCharacterInhaling", !in);
+    }
+    const auto cues = apt::property(owner, "CharacterSoundCues");
+    return index < cues.array().num ? cues.element(index).object() : nullptr;
+}
+
 bool audio_anim_notify(World& world, Object* owner, Object* component, Object* notify, Object* node, int key) {
     if (!notify || !notify->cls || world.linker().profile() != GameProfile::MirrorsEdge) return false;
     const bool footstep = apt::is_a(notify, "AnimNotify_Footstep");
@@ -3487,26 +3508,8 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
         return true;
     }
 
-    Object* cue = nullptr;
-    if (character) {
-        // PC 0x12126c0 -> TdPawn vtable +0x48c (0x12b5e30). Breathing
-        // triggers use paired in/out entries. The remaining slots are single.
-        if (!world.is_live(owner) || !apt::is_a(owner, "TdPawn") ||
-            !apt::is_a(world.get_object(owner, "Controller"), "PlayerController") ||
-            world.get_bool(owner, "bDisableCharacterSounds")) return true;
-        const int trigger = world.get_byte(notify, "TriggerType");
-        const int pairs = world.get_byte(owner, "NoOfBreathingSounds");
-        int index = trigger + pairs;
-        if (trigger < pairs) {
-            const bool alternate = world.get_bool(owner, "bAlternateSound");
-            index = 2 * trigger + !alternate;
-            world.set_bool(owner, "bAlternateSound", !alternate);
-        }
-        cue = apt::property(owner, "CharacterSoundCues").element(index).object();
-    } else {
-        if (!world.is_live(owner)) return true;
-        cue = obj_object(notify, "SoundCue");
-    }
+    if (!character && !world.is_live(owner)) return true;
+    Object* cue = character ? me_character_cue(world, owner, notify) : obj_object(notify, "SoundCue");
     if (!audio || !cue) return true;
     if (!component) component = obj_object(node, "SkelComponent");
     const Name bone = world.get_name(notify, "BoneName");
@@ -3516,7 +3519,7 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
     // 0xd1a9d0 -> 0xd19c70 composes SpaceBases with LocalToWorld
     // (+70), returning W (+30). Missing bone returns zero (0xd1aa00).
     // No local-player exception at 0xd083f6/0x121280f (+6c bits 11/12).
-    const bool follow = bone.none() && world.get_bool(notify, "bFollowActor");
+    const bool follow = me_notify_follows(world, notify);
     if (!bone.none()) {
         const auto* cast = world.vm().me_state ? world.vm().me_state->matinee_cast : nullptr;
         const auto* rig = cast ? cast->find(component) : nullptr;

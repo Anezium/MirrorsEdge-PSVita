@@ -120,6 +120,10 @@ action('camera_shake', 0x1259EE0, 0x125A0FE, 'SeqAct_TdCameraShake', 'USeqAct_Td
 action('hair', 0x125AEF0, 0x125B002, 'SeqAct_TdHairPhysicsControl', 'USeqAct_TdHairPhysicsControl::Activated', {'Target': [PLAYER + [0], NONE]}, ['pawn', 'pc', 'other'],
        [F('pc.myPawn', 'r:pawn', choices=[1, 1, 1, 0])], [], {0x20554F8: ('EnableHairRagdoll', [], 0), 0x20554E0: ('DisableHairRagdoll', [], 0)},
        code=[(0x12552D0, 0x12552FE), (0x12552A0, 0x12552CE)])
+action('blur_time', 0x1258D20, 0x1258D96, 'SeqAct_TdSetTdTimeDilation', 'USeqAct_TdSetTdTimeDilation::Activated', {}, [],
+       [F('self.DesiredTimeDilation', 'f', -5, 1200, edges=[0, .1, 1, 1000]), F('info.TdTimeDilation', 'f', 0, 1), F('self.OutputLinks[0].bDisabled', 'b', choices=[0, 0, 0, 1]),
+        F('self.OutputLinks[0].bHasImpulse', 'b', choices=[0])], [('info.TdTimeDilation', 'f')], pins=1, more={'info': 'WorldInfo'}, arrays={'self.OutputLinks': 1}, host='blur_time',
+       globals={0x1FFBCA4: 0}, stubs={0xB822C0: Stub('GetWorldInfo', 0, lambda m, *a: m.objects['info'])}, ignored={'self.OutputLinks[0].bHasImpulse': 'the common end of an action gives it in ours'})
 action('ropeburn', 0x125B010, 0x125B108, 'SeqAct_TdDisarmRopeburn', 'USeqAct_TdDisarmRopeburn::DeActivated', {'PlayerPawn': [PLAYER + [0], NONE]}, ['pawn', 'pc', 'other'],
        [F('pawn.Controller', 'r:pc', choices=[1, 1, 1, 0]), F('pc.bRopeburnDisarmSucceeded', 'b'), F('self.bAutoActivateOutputLinks', 'b', choices=[1])], outs=2, pins=1, code=[(0xE053B0, 0xE053D3)])
 

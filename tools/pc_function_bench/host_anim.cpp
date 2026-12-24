@@ -387,7 +387,7 @@ const pcbench::Register rest_bones("rest_bones", [](Bench& b) {
     }
     im.mesh_entry = mesh.get();
     im.nodes = {b.object("self"), leaf};
-    im.kinds = {Kind::IgnoreTransforms, Kind::Sequence};
+    im.kinds = {kind_of(b.object("self")), Kind::Sequence};
     im.child_indices = {{1}, {}};
     im.node_props.resize(2);
     im.node_props[1].anim_seq_name = prop(leaf, "AnimSeqName");
@@ -410,7 +410,8 @@ const pcbench::Register rest_bones("rest_bones", [](Bench& b) {
             place("bones", 0x48 * n + 0xC, ref.rot, ref.pos);
         }
         im.ignored.clear();
-        for (int n = 0; n < 5; ++n) im.ignored.push_back({0, size_t(b.loose("rest+" + std::to_string(4 * n)))});
+        for (int n = 0; n < 5 && b.given("rest+0"); ++n) im.ignored.push_back({0, size_t(b.loose("rest+" + std::to_string(4 * n)))});
+        if (b.given("fed")) im.child_indices[0][0] = b.loose("fed") ? 1 : -1;
         decltype(AnimCache::planning) memory;
         memory.masks.assign(2, PoseScratch::unused);
         PosePlan plan;
@@ -425,6 +426,31 @@ const pcbench::Register rest_bones("rest_bones", [](Bench& b) {
             const float parts[] = {x.rot.x, x.rot.y, x.rot.z, x.rot.w, x.pos.x, x.pos.y, x.pos.z, 1.f};  // no bone of ours has a size
             for (int k = 0; k < 8; ++k) b.number("out+" + std::to_string(32 * n + 4 * k)) = parts[k];
         }
+    };
+});
+
+// The bones that keep their rest, found by name when the tree starts. Names 100 to 105 are the bones 0 to 5.
+const pcbench::Register rest_names("rest_names", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto mesh = std::make_shared<MeshEntry>();
+    tree->im.mesh_entry = mesh.get();
+    tree->im.kinds = {kind_of(b.object("self"))};
+    for (int n = 0; n < 6; ++n) mesh->bone_by_name["Bone" + std::to_string(100 + n)] = n;
+    return [&b, tree, mesh] {
+        Name wanted[3];
+        for (int n = 0; n < 3; ++n) wanted[n] = names().make("Bone" + std::to_string(b.loose("names+" + std::to_string(8 * n))));
+        auto* node = b.object("self");
+        auto* list = reinterpret_cast<ScriptArray*>(node->props + prop(node, "BoneNames")->offset);
+        const ScriptArray before = *list;
+        list->data = wanted;
+        list->num = list->max = 3;
+        bind_ignored_transforms(&tree->im);
+        *list = before;
+        std::vector<uint32_t> found;
+        for (const auto& bone : tree->im.ignored) found.push_back(uint32_t(bone.bone));
+        std::sort(found.begin(), found.end());  // the order means nothing to ours
+        b.loose("count") = uint32_t(found.size());
+        for (size_t n = 0; n < 3; ++n) b.loose("bone" + std::to_string(n)) = n < found.size() ? found[n] : 0;
     };
 });
 

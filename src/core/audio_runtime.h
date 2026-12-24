@@ -526,6 +526,12 @@ enum class SoundTie : uint8_t {
     Loose,    // nobody's: the sound goes on without the actor
 };
 
+// The cue of TdAnimNotify_CharacterSound (012126c0, 012b5e30), or nothing for a pawn that no player controls. A breath has two
+// cues, in and out, which take turns. The other sounds have one.
+Object* me_character_cue(World& world, Object* owner, Object* notify);
+// The sound of a clip moves with the actor, and does not stay where it began.
+bool me_notify_follows(World& world, Object* notify);
+
 // Who speaks for SeqAct_TdPlaySoundOnRandomAI (01259a60): the first guard that stands between the two distances of the
 // action from the player. `controllers` is WorldInfo.ControllerList: the newest first.
 Object* me_sound_speaker(World& world, Object* op, const std::vector<Object*>& controllers);

@@ -2167,6 +2167,10 @@ void Kismet::trigger_subtitle(Object* op) {
 
 // GOG 0125ad60. Each linked agent selects a spawner. Keep repeated links
 // and list order because the shared random stream advances for each member.
+void td_set_blur_time(World& w, Object* info, Object* op) {
+    if (info) w.set_float(info, "TdTimeDilation", std::clamp(w.get_float(op, "DesiredTimeDilation"), 0.f, 1000.f));
+}
+
 // 01258df0.
 int td_language_output(const std::string& language) { return language == "int" ? 0 : language == "fra" ? 1 : 2; }
 
@@ -2260,6 +2264,10 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         auto* controller = world_.get_object(pawn, "Controller");
         if (has_class(controller, lk_.find_class("TdGame.TdPlayerController")))
             fire_output(op, world_.get_bool(controller, "bRopeburnDisarmSucceeded") ? 0 : 1);
+        return;
+    }
+    if (cls == "TdGame.SeqAct_TdSetTdTimeDilation") {
+        td_set_blur_time(world_, world_.world_info(), op);
         return;
     }
     if (cls == "TdGame.SeqAct_TdHairPhysicsControl") {

@@ -48,6 +48,10 @@ public:
     virtual void stop() = 0;
 };
 
+// SeqAct_TdSetTdTimeDilation, 01258d20. Only the speed blur reads WorldInfo.TdTimeDilation (012d4424). The clock of the game
+// is TimeDilation.
+void td_set_blur_time(World& world, Object* info, Object* op);
+
 // The output of SeqCond_TdCaseLanguage for the extension of the language of the game: int, fra...
 int td_language_output(const std::string& language);
 

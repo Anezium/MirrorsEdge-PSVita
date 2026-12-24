@@ -4,7 +4,7 @@ import struct
 import cases_anim as anim
 from bench import Case, F, bits, real
 from cases_anim import CHILD, IS_CLIP, RAND, RAND_IMPORT, cast
-from pcfn import Stub
+from pcfn import BenchFailure, Stub
 
 CASES = []
 
@@ -179,3 +179,85 @@ case('clip_owner', 0x12143A0, 0x1214404, 'src/core/animtree.cpp:me_resolve_td_pa
      stubs={**OWNERS, 0xD02350: Stub('InitAnim of the base class', 2, lambda *a: 0)},
      globals={0x2020740: mesh_owner}, after=pawn_found, ignored={'self.TdPawnOwner': 'compared as `found`'}, title='UTdAnimNodeSequence::InitAnim')
 CASES += [c for c in anim.CASES if c.name in ('dir_bone_turned', 'fists')]
+
+
+# The breath and the clothes of a clip. The controller of the player is asked for a component: which cue, and at a place or on her.
+def component(m, this, args):
+    m.log['cue'] = next((n + 1 for n in range(6) if m.objects[f'cue{n}'] == args[0]), 0)
+    m.log['placed'] = args[3]
+    if m.log['cue'] and args[1] != m.objects['pawn']:
+        raise BenchFailure('the sound is not of the pawn')
+    return 0
+
+
+def pawn_of_mesh(m):
+    m.uc.mem_write(m.objects['mesh'] + 0x4C, struct.pack('<I', m.objects['pawn'] if m.log['values']['owned'] else 0))
+    m.allow(m.objects['mesh'] + 0x4C, 4)
+    return 1
+
+
+def bone_place(m, this, args):
+    m.allow(m.spans_by_label['place'], 12)
+    return m.spans_by_label['place']
+
+
+case('character_sound', 0x12126C0, 0x1212851, 'src/core/audio_runtime.cpp:me_character_cue',
+     {'self': 'TdAnimNotify_CharacterSound', 'node': 'TdAnimNodeSequence', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn', 'player': 'TdPlayerController', **{f'cue{n}': 'SoundCue' for n in range(6)}},
+     [F('owned', 'i', choices=[1, 1, 1, 0]), F('pawn.Controller', 'r:player'), F('self.TriggerType', 'y', 0, 8), F('pawn.NoOfBreathingSounds', 'y', 0, 4), F('pawn.bDisableCharacterSounds', 'b', choices=[0, 0, 0, 1]),
+      F('pawn.bCharacterInhaling', 'b'), F('pawn.bDeleteMe', 'b', choices=[0]), F('self.BoneName+0', 'i', choices=[0, 0, 5]), F('self.BoneName+4', 'i', choices=[0]), F('self.bFollowActor', 'b'),
+      *[F(f'mesh.LocalToWorld+{n}', 'f', choices=[0]) for n in (48, 52, 56)]],
+     [('cue', 'i'), ('placed', 'i'), ('pawn.bCharacterInhaling', 'b')], args=['&node'], host_args=[], refs={'node.SkelComponent': 'mesh', **{f'pawn.CharacterSoundCues[{n}]': f'cue{n}' for n in range(6)}},
+     arrays={'pawn.CharacterSoundCues': 6}, blocks={'place': 12}, code=[(0x12B5E30, 0x12B5EA5), (0xB99630, 0xB99640), (0x41E0B0, 0x41E0CF)],
+     stubs={0x11C3390: cast(), 0x5D95A0: cast(), 0xD1A9D0: Stub('the place of a bone', 4, bone_place), 0xEF68F0: Stub('a component of the player', 7, component)},
+     globals={0x2027FD8: pawn_of_mesh}, readable=['place'], title='UTdAnimNotify_CharacterSound::Notify', note='the place itself is not compared')
+
+
+# The node of the weapon's grip hands on the pose of its child, or the pose of the skeleton when it has none.
+def every_bone(m):
+    m.uc.mem_write(m.spans_by_label['order'], bytes(range(6)))
+    m.allow(0x1F659E4, 32)
+    return 0
+
+
+def through_shape(v, r):
+    v['self.Children[0].Anim'] = v['fed']
+    anim.rest_shape(v, r)
+    for n in range(5):
+        v.pop(f'rest+{4 * n}')
+
+
+case('pose_through', 0x1210460, 0x12104DD, 'src/core/animtree.cpp:PlanWriter', {'self': 'TdAnimNodeWeaponPoseOffset', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'clip': 'TdAnimNodeSequence', 'pawn': 'TdBotPawn'},
+     [F(f'{name}+{at + 4 * k}', 'f', choices=[0]) for n in range(6) for name, at in (('pose', 32 * n), ('bones', 0x48 * n + 0xC)) for k in range(7)] +
+     [F('fed', 'i', choices=[1, 1, 1, 0]), F('self.Children[0].Anim', 'r:clip'), F('has', 'i', choices=[0])], [(k, 'f') for k in anim.REST_OUT], args=['&atoms', '&wanted', '&motion', '&flag'], host_args=[], host='rest_bones',
+     refs={'self.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin'}, arrays={'self.Children': 1}, elements={'self.Children': CHILD},
+     blocks={'atoms': 12, 'out': 192, 'bones': 6 * 0x48, 'wanted': 12, 'order': 8, 'motion': 32, 'flag': 4}, readable=['order'],
+     lists={'atoms': ('out', 6), 'skin.RefSkeleton': ('bones', 6), 'wanted': ('order', 6)}, shape=through_shape, scratch={'motion': 32, 'flag': 4}, code=[(0xCEDCB0, 0xCEDD21)],
+     globals={0x1F659E4: every_bone}, stubs={0xCF7DF0: Stub('the pose kept from before', 3, lambda *a: 0), 0x1212590: Stub('the pose of the clip', 4, anim.child_atoms)}, near={k: 2e-7 for k in anim.REST_OUT},
+     note='ours makes each rotation a unit again', title='UTdAnimNodePoseOffset::GetBoneAtoms')
+
+
+# The names of the bones that keep their rest become numbers, in order. Names 100 to 105 are bones, others are not.
+def sort_numbers(m, this, args):
+    raw = m.uc.mem_read(args[0], 4 * args[1])
+    m.uc.mem_write(args[0], struct.pack(f'<{args[1]}i', *sorted(struct.unpack(f'<{args[1]}i', raw))))
+
+
+def found_bones(m):
+    data, count, _ = struct.unpack('<3i', m.uc.mem_read(m.objects['self'] + 0xDC, 12))
+    m.log['count'] = count
+    m.log.update({f'bone{n}': 0 for n in range(3)})
+    m.log.update({f'bone{n}': v for n, v in enumerate(struct.unpack(f'<{count}i', m.uc.mem_read(data, 4 * count)) if count else ())})
+
+
+def other_names(v, r):
+    v.update({f'names+{8 * n}': k for n, k in enumerate(r.sample(range(100, 109), 3))})
+
+
+case('rest_names', 0x12178E0, 0x1217917, 'src/core/animtree.cpp:bind_ignored_transforms', {'self': 'TdAnimNodeIgnoreTransforms', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'pawn': 'TdBotPawn'},
+     [F(f'names+{8 * n}', 'i', choices=[100 + n]) for n in range(3)] + [F(f'names+{8 * n + 4}', 'i', choices=[0]) for n in range(3)] + [F('self.bHierarchicalInclusion', 'b', choices=[0]), F('zero', 'i', choices=[0])],
+     [('count', 'i')] + [(f'bone{n}', 'i') for n in range(3)], args=['&mesh', 'zero'], host_args=[], refs={'mesh.SkeletalMesh': 'skin'}, blocks={'names': 24, 'numbers': 64}, lists={'self.BoneNames': ('names', 3), 'self.BoneIndices': ('numbers', 0)},
+     shape=other_names, scratch={'numbers': 64}, code=[(0x1214CC0, 0x1214E0F)], after=found_bones, tables=ALLOCATOR['tables'], globals=ALLOCATOR['globals'], ignored={f'self.BoneIndices+{n}': 'compared as numbers in order' for n in (0, 4, 8)},
+     stubs={0xCF51A0: Stub('InitAnim of the base class', 2, lambda *a: 0), 0xD2D970: Stub('the bone of a name', 2, lambda m, this, args: args[0] - 100 if args[0] < 106 else 0xFFFFFFFF), 0x10DC290: Stub('room for an array', 1, lambda *a: 8),
+            0x404330: Stub('more room', 3, lambda m, *a: m.spans_by_label['numbers']), 0x10F2DA0: Stub('sort', 0, lambda m, this, args: sort_numbers(m, this, [anim.stack(m, n) for n in range(2)]))},
+     title='UTdAnimNodeIgnoreTransforms::InitAnim', note='bHierarchicalInclusion is false in every object of the packages')
+CASES += [c for c in anim.CASES if c.name == 'lean_tick']

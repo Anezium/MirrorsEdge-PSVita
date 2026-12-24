@@ -115,6 +115,9 @@ const Register x1("action", [](Bench& b) {
         a->kismet.run_native_activated(a->op, a->input());
     };
 });
+const Register x_blur("blur_time", [](Bench& b) {
+    return [&b] { td_set_blur_time(b.world, b.object("info"), b.object("self")); };
+});
 // UpdateOp of an action that lasts.
 const Register x2("action_update", [](Bench& b) {
     auto a = std::make_shared<Action>(b);
