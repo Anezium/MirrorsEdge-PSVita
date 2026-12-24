@@ -28,6 +28,7 @@
 #include "audio_stream.h"
 #include "scripted_sound.h"
 #include "vm.h"
+#include "zone_ambience.h"
 
 namespace amr {
 
@@ -527,7 +528,7 @@ enum class SoundTie : uint8_t {
     Loose,    // nobody's: the sound goes on without the actor
 };
 
-class AudioRuntime {
+class AudioRuntime final : public ZoneSounds {
 public:
     AudioRuntime(Linker& lk, World& world, Vm& vm);
     ~AudioRuntime();
@@ -558,6 +559,12 @@ public:
     void component_fade_in(Object* component, float duration, float target);
     void component_fade_out(Object* component, float duration, float target);
     void component_adjust(Object* component, float duration, float target);
+    // The background sounds of the places.
+    Object* zone_at(Vec3 point) override;
+    Object* component(Object* zone) override;
+    void fade_in(Object* component, float seconds, float level) override;
+    void fade_out(Object* component, float seconds) override;
+    void levels(float indoor, float outdoor, float seconds) override;
     void set_wave_parameter(Object* component, Name name, Object* wave);
     void set_sound_mode(const std::string& mode);
     void set_group_volume(const std::string& group, float gain);
@@ -694,6 +701,7 @@ private:
         uint32_t instance = 0;
         bool ambient_checked = false;
         bool ambient_pending = false;
+        bool leaving = false;  // the background of a place, on its way to silence
         float ambient_radius_sq = 0;
         std::vector<AmbientCycle> cycles;
         std::map<std::string, Object*> wave_parameters;
