@@ -2256,13 +2256,8 @@ bool Linker::preflight_field_detach(const std::string& name, FieldDetach& split,
 void trust_source_dates(bool on) { g_source_dates = on; }
 bool source_dates_trusted() { return g_source_dates; }
 
-#ifdef __vita__
-bool natives_reread = false;
-bool restore_slow = false;
-#else
 bool natives_reread = std::getenv("ME_NATIVES_REREAD") != nullptr;
 bool restore_slow = std::getenv("ME_RESTORE_SLOW") != nullptr;
-#endif
 
 Linker::HoldNatives::~HoldNatives() {
     for (const auto& pkg : lk_.packages_) decltype(pkg->held_natives_)().swap(pkg->held_natives_);
