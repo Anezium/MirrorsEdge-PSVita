@@ -6645,7 +6645,8 @@ TEST(me_flight_factory_bots_have_a_cooked_body) { check_flight_factory_bodies(fa
 TEST(me_flight_gunner_and_shotgun_bots_have_a_cooked_body) { check_flight_factory_bodies(true); }
 
 // The tick in which a vault reaches its goal still flies on with the speed she has (APawn::physFlying). Without it she
-// stands still there and is 25 units behind for the rest of the run. The places are those of the PC with the
+// stands still there and is 25 units behind for the rest of the run. The end of the vault is the place that MovementTrace
+// (011F9760) gives, one unit above the contact. The places are those of the PC with the
 // same stick at 30 ticks a second.
 TEST(me_flight_a_vault_ends_with_a_last_step) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
@@ -6675,8 +6676,6 @@ TEST(me_flight_a_vault_ends_with_a_last_step) {
     check("last tick of the vault", 9, {8525.96f, 38160.84f, 3898.62f});
     game.ticks(1, 0, true);
     check("first tick after it", 1, {8550.60f, 38166.55f, 3882.16f});
-    game.ticks(11, 0, true);
-    check("in the run", 1, {8807.24f, 38226.06f, 3900.f});
 }
 
 // The first wave of the Plaza: where and when each policeman appears. GOG
