@@ -24,6 +24,7 @@
 // query code never touches packages.
 #include "collision.h"
 #include "hull_check.h"
+#include "pc_placement.h"
 #include "collision_instanced.h"
 #include "collision_solids.h"
 #include "pose_blocks.h"
@@ -1324,7 +1325,7 @@ void CollisionGeometry::clear() {
     mover_batches_.clear();
     instanced_mover_mask_.clear();
     instanced_.reset();
-    hull_sets_.clear();
+    hull_spaces_.reset();
     level_relocations_ = 0;
     level_block_.reset();
     level_vertices_ = nullptr; level_triangles_ = nullptr; level_order_ = nullptr;
@@ -2174,129 +2175,6 @@ struct SolidHull {
     }
 };
 
-// The hulls of one mesh as box_hull_check() reads them. The lists of directions are those of the package
-// (FaceNormalDirections, EdgeDirections), in its order: the last direction close to the box decides a normal. A direction
-// within a cosine of .9997 of an earlier one is left out, and so is the seam between two triangles of one side.
-struct PieceList {
-    struct Hull {
-        Vec3 lo, hi;
-        uint32_t points, points_end, faces, faces_end, edges, edges_end, triangle, triangle_end;
-    };
-    std::vector<Vec3> points, directions;
-    std::vector<uint32_t> triangles;  // of the mesh
-    std::vector<Hull> hulls;
-    static constexpr float kSame = .9997f;
-    bool whole = true;  // false: a brush that is bent or open, no hull of the PC
-
-    void add_direction(size_t from, const Vec3& v) {
-        if (dot(v, v) < 1e-10f) return;
-        const Vec3 n = normalize(v);
-        for (size_t i = from; i < directions.size(); ++i)
-            if (std::fabs(dot(directions[i], n)) > kSame) return;
-        directions.push_back(n);
-    }
-    void add(const alc3::Triangle* all, const Vec3* positions, const std::vector<uint32_t>& run) {
-        Hull h{};
-        h.triangle = uint32_t(triangles.size());
-        triangles.insert(triangles.end(), run.begin(), run.end());
-        h.triangle_end = uint32_t(triangles.size());
-        std::vector<uint16_t> corners;
-        for (uint32_t i : run) corners.insert(corners.end(), all[i].vertex, all[i].vertex + 3);
-        std::sort(corners.begin(), corners.end());
-        corners.erase(std::unique(corners.begin(), corners.end()), corners.end());
-        h.points = uint32_t(points.size());
-        h.lo = h.hi = positions[corners[0]];
-        for (uint16_t c : corners) {
-            const Vec3& p = positions[c];
-            points.push_back(p);
-            h.lo = {std::min(h.lo.x, p.x), std::min(h.lo.y, p.y), std::min(h.lo.z, p.z)};
-            h.hi = {std::max(h.hi.x, p.x), std::max(h.hi.y, p.y), std::max(h.hi.z, p.z)};
-        }
-        h.points_end = uint32_t(points.size());
-        h.faces = uint32_t(directions.size());
-        std::vector<Vec3> normals;
-        for (uint32_t i : run) {
-            const Vec3 &a = positions[all[i].vertex[0]], &b = positions[all[i].vertex[1]], &c = positions[all[i].vertex[2]];
-            const Vec3 n = normalize(cross(sub(b, a), sub(c, a)));
-            float low = 0.f, high = 0.f;
-            for (uint32_t k = h.points; k < h.points_end; ++k) {
-                const float at = dot(n, sub(points[k], a));
-                low = std::min(low, at);
-                high = std::max(high, at);
-            }
-            if (std::min(-low, high) > .25f) whole = false;
-            add_direction(h.faces, n);
-            normals.push_back(n);
-        }
-        h.faces_end = h.edges = uint32_t(directions.size());
-        const auto seam = [&](size_t t, uint16_t a, uint16_t b) {
-            for (size_t o = 0; o < run.size(); ++o) {
-                const auto* v = all[run[o]].vertex;
-                const bool shares = (v[0] == a || v[1] == a || v[2] == a) && (v[0] == b || v[1] == b || v[2] == b);
-                if (o != t && shares) return dot(normals[o], normals[t]) > kSame;
-            }
-            return false;
-        };
-        for (size_t t = 0; t < run.size(); ++t)
-            for (int k = 0; k < 3; ++k) {
-                const uint16_t a = all[run[t]].vertex[k], b = all[run[t]].vertex[(k + 1) % 3];
-                if (!seam(t, a, b)) add_direction(h.edges, sub(positions[b], positions[a]));
-            }
-        h.edges_end = uint32_t(directions.size());
-        hulls.push_back(h);
-    }
-    void build(const alc3::Triangle* all, uint32_t count, const Vec3* positions, uint8_t source) {
-        std::vector<uint32_t> at(count, UINT32_MAX), run;
-        uint32_t wanted = 0;
-        for (uint32_t i = 0; i < count; ++i)
-            if (all[i].source == source && all[i].ordinal < count) { at[all[i].ordinal] = i; ++wanted; }
-        // The cook writes one hull after the other. A hull ends when each edge has two faces.
-        std::vector<std::array<uint16_t, 2>> open;
-        for (uint32_t i = 0; i < count; ++i) {
-            if (at[i] == UINT32_MAX) continue;
-            run.push_back(at[i]);
-            const auto* corner = all[at[i]].vertex;
-            for (int k = 0; k < 3; ++k) {
-                const std::array<uint16_t, 2> edge{std::min(corner[k], corner[(k + 1) % 3]),
-                                                   std::max(corner[k], corner[(k + 1) % 3])};
-                const auto other = std::find(open.begin(), open.end(), edge);
-                if (other == open.end()) open.push_back(edge);
-                else { *other = open.back(); open.pop_back(); }
-            }
-            if (!open.empty()) continue;
-            add(all, positions, run);
-            run.clear();
-        }
-        whole = whole && run.empty() && triangles.size() == wanted;
-        points.shrink_to_fit(), directions.shrink_to_fit(), triangles.shrink_to_fit(), hulls.shrink_to_fit();
-    }
-};
-
-// The way back from the world into the space of a mesh, scale included.
-struct MeshSpace {
-    Vec3 axes[3];  // of the world, in that space
-    Vec3 origin{0, 0, 0};
-    explicit MeshSpace(const alc3::Instance& in) : axes{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}} {
-        if (in.identity()) return;
-        const auto* m = in.matrix;
-        const Vec3 x{m[0] * in.scale.x, m[1] * in.scale.x, m[2] * in.scale.x},
-                   y{m[3] * in.scale.y, m[4] * in.scale.y, m[5] * in.scale.y},
-                   z{m[6] * in.scale.z, m[7] * in.scale.z, m[8] * in.scale.z};
-        const Vec3 yz = cross(y, z), zx = cross(z, x), xy = cross(x, y);
-        const float by = 1.f / dot(x, yz);
-        axes[0] = {yz.x * by, zx.x * by, xy.x * by};
-        axes[1] = {yz.y * by, zx.y * by, xy.y * by};
-        axes[2] = {yz.z * by, zx.z * by, xy.z * by};
-        origin = {m[9], m[10], m[11]};
-    }
-    Vec3 local(const Vec3& world) const {
-        const Vec3 p = sub(world, origin);
-        return {(p.x * axes[0].x + p.z * axes[2].x) + p.y * axes[1].x, (p.x * axes[0].y + p.z * axes[2].y) + p.y * axes[1].y,
-                (p.x * axes[0].z + p.z * axes[2].z) + p.y * axes[1].z};
-    }
-    Vec3 world_normal(const Vec3& n) const { return normalize({dot(n, axes[0]), dot(n, axes[1]), dot(n, axes[2])}); }
-};
-
 // FKConvexElem::LineCheck (GOG 0xdd2c84..0xdd2f3c): a box that starts inside a
 // hull, past its middle, passes when it moves to the nearer side. The PC
 // decides this once for the hull. One triangle of it cannot tell: it would
@@ -2814,15 +2692,42 @@ const alc3::ProjectionCache::Face& alc3::ProjectionCache::project(
     return slot;
 }
 
-struct CollisionGeometry::HullSet : PieceList {};
-const CollisionGeometry::HullSet& CollisionGeometry::hull_set(uint32_t mesh, CollisionSource source) const {
-    auto& slot = hull_sets_[mesh * 2 + (source == CollisionSource::Brush)];
-    if (!slot) {
-        slot = std::make_unique<HullSet>();
-        const auto& m = instanced_->meshes[mesh];
-        slot->build(instanced_->triangles + m.triangle, m.triangles, instanced_->vertices + m.vertex, uint8_t(source));
+struct CollisionGeometry::HullSpaces : std::unordered_map<const alc3::Instance*, PcHullSpace> {};
+
+// Where the hulls of an instance stand, as the PC works it out from the numbers of its actor and component.
+PcHullSpace CollisionGeometry::hull_space(const alc3::Instance& in, const Group& group) const {
+    const bool fixed = &in >= instanced_->instances && &in < instanced_->instances + instanced_->instance_count;
+    if (fixed && !hull_spaces_) hull_spaces_ = std::make_unique<HullSpaces>();
+    if (fixed)
+        if (const auto known = hull_spaces_->find(&in); known != hull_spaces_->end()) return known->second;
+    const float* m = in.matrix;
+    PcMatrix placed{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}};
+    Vec3 scale{1, 1, 1};
+    if (!in.identity()) {
+        scale = in.scale;
+        placed = {{{m[0] * scale.x, m[1] * scale.x, m[2] * scale.x, 0}, {m[3] * scale.y, m[4] * scale.y, m[5] * scale.y, 0},
+                   {m[6] * scale.z, m[7] * scale.z, m[8] * scale.z, 0}, {m[9], m[10], m[11], 1}}};
     }
-    return *slot;
+    if (group.actor && group.component) {
+        Object *a = group.actor, *c = group.component;
+        const float draw = prop_float(a, "DrawScale", 1.f), own = prop_float(c, "Scale", 1.f);
+        const Vec3 draw3 = prop_vec(a, "DrawScale3D", {1, 1, 1}), own3 = prop_vec(c, "Scale3D", {1, 1, 1});
+        const PcMatrix pc = pc_component_matrix(
+            pc_actor_matrix(prop_vec(a, "Location", {}), prop_rot(a, "Rotation"), draw, draw3, prop_vec(a, "PrePivot", {})),
+            {prop_vec(c, "Translation", {}), prop_rot(c, "Rotation"), own, own3,
+             {prop_bool(c, "AbsoluteTranslation", false), prop_bool(c, "AbsoluteRotation", false), prop_bool(c, "AbsoluteScale", false)}});
+        // A thing that something else carries has another parent. Its placement is then the one that we keep.
+        bool agrees = true;
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 3; ++j) agrees = agrees && std::fabs(pc.m[i][j] - placed.m[i][j]) < (i < 3 ? 1e-4f + 1e-5f * std::fabs(placed.m[i][j]) : .05f);
+        if (agrees) {
+            placed = pc;
+            scale = {own3.x * own * (draw3.x * draw), draw3.y * draw * (own3.y * own), draw3.z * draw * (own3.z * own)};
+        }
+    }
+    const PcHullSpace space(placed, scale);
+    if (fixed) hull_spaces_->emplace(&in, space);
+    return space;
 }
 
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
@@ -2848,7 +2753,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     const bool filter_normal = cull || min_z > -2.0f;
     const SlabDirection slabs(dir);
     // The box of a pawn meets a hull as a whole, like on the PC (box_hull_check), which grows its boxes by .1.
-    bool by_hull = !hull_triangles && pawn_sweep && contact == SweepContact::Blocking && !ray && !collect && min_z <= -2.f;
+    bool by_hull = view.solids && !hull_triangles && pawn_sweep && contact == SweepContact::Blocking && !ray && !collect && min_z <= -2.f;
 #ifdef AMR_TEST_SWITCHES
     if (test_switch::exit_per_triangle) by_hull = false;  // that fault is one of the triangles
 #endif
@@ -3032,28 +2937,28 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         }
         if (by_hull && (pc_body || pc_brush)) {
             const auto source = pc_body ? CollisionSource::Convex : CollisionSource::Brush;
-            const auto& set = hull_set(in.mesh(), source);
-            if ((eligible & (1u << uint8_t(source))) && set.whole) {
+            const auto& set = view.mesh_hulls[in.mesh()];
+            const auto& group = level_groups_[in.groups[uint8_t(source)]];
+            const PcHullSpace space = (eligible & (1u << uint8_t(source))) && set.count ? hull_space(in, group) : PcHullSpace();
+            if (space.valid) {
                 eligible &= ~(1u << uint8_t(source));
-                const MeshSpace space(in);
                 const Vec3 from = space.local(start), to = space.local(add(start, motion));
                 const Vec3 reach{std::fabs(space.axes[0].x) * extent.x + std::fabs(space.axes[1].x) * extent.y + std::fabs(space.axes[2].x) * extent.z + .1f,
                                  std::fabs(space.axes[0].y) * extent.x + std::fabs(space.axes[1].y) * extent.y + std::fabs(space.axes[2].y) * extent.z + .1f,
                                  std::fabs(space.axes[0].z) * extent.x + std::fabs(space.axes[1].z) * extent.y + std::fabs(space.axes[2].z) * extent.z + .1f};
                 HullAnswer first;
-                const PieceList::Hull* which = nullptr;
-                for (const auto& h : set.hulls) {
+                const alc3::Hull* which = nullptr;
+                for (const auto* h = view.hulls + set.first; h != view.hulls + set.first + set.count; ++h) {
                     // 0x00dd4071..0x00dd40d5
-                    if (h.lo.x > std::max(from.x, to.x) + reach.x || std::min(from.x, to.x) - reach.x > h.hi.x ||
-                        h.lo.y > std::max(from.y, to.y) + reach.y || std::min(from.y, to.y) - reach.y > h.hi.y ||
-                        h.lo.z > std::max(from.z, to.z) + reach.z || std::min(from.z, to.z) - reach.z > h.hi.z) continue;
-                    const auto contact = box_hull_check({set.points.data() + h.points, h.points_end - h.points,
-                                                         set.directions.data() + h.faces, h.faces_end - h.faces,
-                                                         set.directions.data() + h.edges, h.edges_end - h.edges},
-                                                        space.axes, from, to, extent);
+                    const Vec3 &lo = h->box.lo, &hi = h->box.hi;
+                    if (h->source != uint8_t(source) || lo.x > std::max(from.x, to.x) + reach.x || std::min(from.x, to.x) - reach.x > hi.x ||
+                        lo.y > std::max(from.y, to.y) + reach.y || std::min(from.y, to.y) - reach.y > hi.y ||
+                        lo.z > std::max(from.z, to.z) + reach.z || std::min(from.z, to.z) - reach.z > hi.z) continue;
+                    const Vec3 *points = view.hull_vectors + h->vectors, *faces = points + h->points, *edges = faces + h->faces;
+                    const auto contact = box_hull_check({points, h->points, faces, h->faces, edges, h->edges}, space.axes, from, to, extent);
                     if (contact.kind == HullAnswer::Miss || !(contact.time < first.time)) continue;
                     first = contact;
-                    which = &h;
+                    which = h;
                 }
                 if (which) {
                     const auto facing = [&](uint32_t i) {
@@ -3061,10 +2966,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                         const Vec3 n = normalize(cross(sub(positions[v[1]], positions[v[0]]), sub(positions[v[2]], positions[v[0]])));
                         return std::fabs(dot(n, first.normal));
                     };
-                    uint32_t side = set.triangles[which->triangle];
-                    for (uint32_t i = which->triangle + 1; i < which->triangle_end; ++i)
-                        if (facing(set.triangles[i]) > facing(side) + 1e-4f) side = set.triangles[i];
-                    const auto& group = level_groups_[in.groups[uint8_t(source)]];
+                    const uint16_t* triangles = view.hull_triangles + which->triangle;
+                    uint32_t side = which->triangles ? triangles[0] : 0;
+                    for (uint32_t i = 1; i < which->triangles; ++i)
+                        if (facing(triangles[i]) > facing(side) + 1e-4f) side = triangles[i];
                     const auto ordinal = view.triangles[mesh.triangle + side].ordinal;
                     const uint32_t rank = alc3::rank_at(view.rank, in.rank + side);
                     if (first.time < best || (first.time == best && rank < best_rank)) {

@@ -20,7 +20,6 @@
 #include <functional>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "objects.h"
@@ -40,6 +39,7 @@ extern bool hull_triangles;
 extern bool bsp_triangles;  // A/B control: boxes meet the faces of the level BSP, as before, not its solids
 
 class Linker;
+struct PcHullSpace;
 namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; }
 using CollisionActorFilter = std::function<bool(const Object*)>;
 
@@ -459,9 +459,9 @@ private:
     void clear_sweep_cache();
     struct SweepCache;
     mutable std::unique_ptr<SweepCache> sweep_cache_;
-    struct HullSet;
-    const HullSet& hull_set(uint32_t mesh, CollisionSource source) const;
-    mutable std::unordered_map<uint32_t, std::unique_ptr<HullSet>> hull_sets_;  // of the meshes that a pawn came near
+    struct HullSpaces;  // of the fixed things that a pawn came near
+    PcHullSpace hull_space(const alc3::Instance& in, const Group& group) const;
+    mutable std::unique_ptr<HullSpaces> hull_spaces_;
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);

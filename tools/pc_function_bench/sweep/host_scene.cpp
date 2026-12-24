@@ -170,6 +170,7 @@ struct Levels {
         query.accept = [](const void* bsp, Object* actor, Object*, CollisionSource source) {
             return *static_cast<const bool*>(bsp) ? source == CollisionSource::Bsp : !actor || !class_named(actor, "TdAIPawnBlockingVolume");
         };
+        query.past_end = true;  // component_contact() follows, as in the game
         const bool bsp = row.component == -2;
         query.context = &bsp;
         CollisionHit best;
