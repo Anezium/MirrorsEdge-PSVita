@@ -72,6 +72,8 @@ public:
     MeHud(const ConfigDb& db, MeHudLanguage language);
     void load_catalog(const ConfigDb& db, MeHudLanguage language);
     const MeHudState& state() const { return state_; }
+    // Those that the row of our options goes through: what is on the card.
+    void set_languages(std::vector<MeHudLanguage> on_card) { languages_ = std::move(on_card); }
     void set_reticle(MeHudState::Reticle mode) { state_.reticle = mode; }
     void set_progress(const std::string& objective, const std::string& checkpoint);
     // TdTutorialMessages key or TdTuContent MCDesc[n]. Zero holds until cleared.
@@ -153,7 +155,8 @@ private:
     };
     struct Cue { uint32_t at; std::string text; };
     MeHudState state_;
-    Catalog catalogs_[2];
+    Catalog catalogs_[kMeLanguages];
+    std::vector<MeHudLanguage> languages_{MeHudLanguage::FRA, MeHudLanguage::INT};
     std::string prompt_key_, subtitle_key_;
     bool sp01_ = false, caption_ = false;
     std::vector<MeChapter> chapters_;
@@ -175,6 +178,7 @@ private:
     std::vector<MeHudAction> menu_actions_;
     const Catalog& catalog() const { return catalogs_[int(state_.language)]; }
     void refresh_menu();
+    MeHudLanguage next_language(bool forward) const;
     bool refresh_prompt();
     bool refresh_subtitles();
     void retire_cues();

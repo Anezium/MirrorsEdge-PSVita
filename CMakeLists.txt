@@ -209,7 +209,7 @@ target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp sr
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
   src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/me_ragdoll.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
-  src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_menus.cpp src/core/me_title.cpp src/core/me_save.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
+  src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_menus.cpp src/core/me_title.cpp src/core/me_save.cpp src/core/me_language.cpp src/core/me_texts.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
 # The interface of the PC game: base_*, data_* and widget_* files.
 file(GLOB AMR_UI_SOURCES CONFIGURE_DEPENDS "src/core/ui/*.cpp")
@@ -324,7 +324,7 @@ if(AMR_VITA)
     SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
     SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub
     SceAudio_stub ScePower_stub m)
-  target_link_libraries(${vita_app} amr_skin ScePerf_stub)
+  target_link_libraries(${vita_app} amr_skin ScePerf_stub SceAppUtil_stub)
   # Native sceKernel threads still need GCC's emulated TLS. Weak pthread
   # references alone resolve to zero and silently share every thread_local.
   # Keep every formerly weak gthread reference strong; audit the final ELF.
@@ -597,7 +597,7 @@ else()
   target_link_libraries(ui_data_tests PRIVATE amr_core)
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
-    tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_ui_data.cpp
+    tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_ui_data.cpp tests/unit/test_me_language.cpp
     tests/unit/test_ui_draw_batches.cpp tests/unit/test_game.cpp
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
     tests/unit/test_checkpoint.cpp

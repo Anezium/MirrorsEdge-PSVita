@@ -7,12 +7,12 @@
 #include <vector>
 
 #include "core/host_checks.h"
+#include "core/me_language.h"
 
 namespace amr {
 
 // Mirror's Edge profile format v1. The enum storage values are part of the
 // on-disk format; never reorder them.
-enum class MeHudLanguage : uint8_t { FRA = 0, INT = 1 };
 enum class MePerfMode : uint8_t { Performance60 = 0, Quality30 = 1 };
 enum class MeReticle : uint8_t { Off = 0, Dot = 1 };
 enum class MeChapter : uint8_t { SP00 = 0, SP01, SP01b, SP02, SP03, SP04, SP05, SP06, SP07, SP08, SP09 };
@@ -53,7 +53,8 @@ struct MeSavedPawnPos {
 
 struct MeProfile {
     MePerfMode perf_mode = MePerfMode::Quality30;
-    MeHudLanguage language = MeHudLanguage::FRA;
+    MeHudLanguage language = MeHudLanguage::FRA;  // of the running game; the file has a byte for French and English
+    std::string chosen_language;  // the code that the player chose, in settings.sav; empty: of the console
     float look_sensitivity = 1.0f;  // 0.5..2.0 in steps of 0.1
     bool invert_y = false;
     MeReticle reticle = MeReticle::Dot;
@@ -111,6 +112,10 @@ enum class MeSettingsFile : uint8_t { None, Good, Bad };
 constexpr const char* kMeSettingsFilename = "settings.sav";
 void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& content);
 MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& content, std::string& error);
+
+// MeProfile::chosen_language of this folder, and a new one beside the settings that are there.
+std::string load_me_language(const std::string& dir);
+void save_me_language(const std::string& dir, const std::string& code);
 
 #if ME_HOST_CHECKS
 // Called before each step on the card. False fails the step. A test can also end the process.
