@@ -159,6 +159,7 @@ int run(int argc, char** argv) {
     const auto views = read_views(arg["--cameras"]);
     vita::decals = !arg.count("--decals") || arg["--decals"] != "0";
     if (arg.count("--decal-pull")) decal_pull = std::stof(arg["--decal-pull"]);
+    decals_exact = arg.count("--decals-exact") && arg["--decals-exact"] != "0";
     const int threads = arg.count("--threads") ? std::stoi(arg["--threads"]) : 6;
     const fs::path root = arg["--scenes"], pictures = arg["--pictures"], captures = arg["--captures"];
     if (!pictures.empty()) fs::create_directories(pictures);

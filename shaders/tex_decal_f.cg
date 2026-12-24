@@ -1,18 +1,9 @@
-// A decal that multiplies what is under it. The PC multiplies the light of the scene. The frame holds that
-// light on a curve, which is straight in the dark: read it, multiply, write it back. The picture holds the root of the factor.
-half3 decodeFrame(half3 code)
-{
-    return max(max(code * half(1.0/1023.0), code * half(1.0/511.5) - half(32.0/511.5)),
-               max(code * half(1.0/255.75) - half(64.0/255.75), code * half(1.0/127.875) - half(128.0/127.875)));
-}
-half3 encodeCode(half3 x)
-{
-    return min(min(x * half(1023.0), x * half(511.5) + half(32.0)), min(x * half(255.75) + half(64.0), x * half(127.875) + half(128.0)));
-}
+// A decal that darkens what is under it: darken_frame in src/vita/decal.h. The picture holds the root of the factor.
 __nativecolor __regformat unsigned char4 main(float2 vTexcoord : TEXCOORD0,
                                               __regformat unsigned char4 frame : FRAGCOLOR, uniform sampler2D tex)
 {
     half3 root = tex2D(tex, vTexcoord).rgb;
-    half3 light = encodeCode(decodeFrame(half3(frame.rgb)) * (root * root)) + half(0.5);
-    return unsigned char4(unsigned char3(min(light, half(255.0))), frame.a);
+    half3 code = half3(frame.rgb) * root;
+    code *= min(max(root, code * half(4.0/255.0)), half(1.0));
+    return unsigned char4(unsigned char3(code + half(0.5)), frame.a);
 }

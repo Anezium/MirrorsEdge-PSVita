@@ -49,6 +49,8 @@ using BeamSeen = std::function<void(const BeamFragment&)>;
 
 // Times the pull of the console. A larger one shows the pixels where a decal loses against its own wall.
 inline float decal_pull = 1;
+// Multiply the light itself, as the PC does, in place of the short form of the console.
+inline bool decals_exact = false;
 
 // All levels, as stored: the console filters the stored values and decodes sRGB after it.
 struct Chain {
@@ -166,7 +168,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
     }
 
     struct Hit { int draw = -1; uint32_t corner[3]{}; };
-    // 'o' opaque, 'a' alpha, '*' multiply, 'm' multiply the light, '+' linear light, 'd' the old additive at a fixed dim strength.
+    // 'o' opaque, 'a' alpha, '*' multiply, 'm' darken and 'b' brighten by a decal, '+' linear light, 'd' the old additive at a fixed dim strength.
     struct Layer { float depth, rgb[3], alpha; char blend; };
     std::vector<Hit> hits(pixels);
     std::vector<std::vector<Layer>> layers(pixels);
@@ -280,11 +282,8 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             *blend = '*';
             // shaders/tex_decal_f: the picture holds the root of the factor.
             if (multiplies_frame(m, d)) {
-                *blend = 'm';
-                for (int k = 0; k < 3; ++k) {
-                    const float root = encoded[k] + (d.flags & kSceneDecalBrightens ? base[3] : 0.f);
-                    rgb[k] = root * root;
-                }
+                *blend = d.flags & kSceneDecalBrightens ? 'b' : 'm';
+                for (int k = 0; k < 3; ++k) rgb[k] = encoded[k] + (d.flags & kSceneDecalBrightens ? base[3] : 0.f);
             }
         }
         else if (m.flags & kMaterialTranslucent) {
@@ -376,7 +375,10 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             case '+': frame = me::beam::add(frame, s.rgb[k] * view.exposure); break;
             case 'd': frame = std::min(1.f, frame + encode(.12f * s.rgb[k])); break;
             case '*': frame = std::min(1.f, frame * s.rgb[k]); break;
-            case 'm': frame = std::min(1.f, encode(me::beam::decode(frame) * s.rgb[k])); break;
+            case 'm': case 'b':
+                frame = decals_exact ? std::min(1.f, encode(me::beam::decode(frame) * s.rgb[k] * s.rgb[k])) :
+                    s.blend == 'm' ? darken_frame(frame, s.rgb[k]) : brighten_frame(frame, s.rgb[k]);
+                break;
             default: frame = encode(s.rgb[k] * view.exposure) * s.alpha + frame * (1 - s.alpha);
             }
             rgb[k] = me::beam::decode(frame) / view.exposure;

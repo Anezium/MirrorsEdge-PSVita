@@ -1,5 +1,6 @@
 // How a decal is drawn over the surface that it was cut from.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -25,9 +26,17 @@ inline float decal_distance(float distance, float times = 1) {
 }
 
 // The picture of a decal that multiplies the frame is the square root of its factor. The exposure is in the frame already.
-// shaders/tex_decal_f takes the light out of the curve of the frame, multiplies it, and puts it back. Without that
-// program the blend unit multiplies the frame by the root: right on a light wall, too weak on a dark one, where the
-// curve of the frame is straight.
+// The PC multiplies the light. The curve of the frame is close to a root above a quarter, and straight below: so a
+// light wall takes the root, a dark one the factor itself. The two functions are shaders/tex_decal_f and tex_decal_bright_f,
+// on a frame of 0 to 1. A root of one changes nothing. Without the programs the blend unit does only the first line.
+inline float darken_frame(float frame, float root) {
+    const float light = frame * root;
+    return light * std::min(1.f, std::max(root, 4 * light));
+}
+inline float brighten_frame(float frame, float root) {
+    const float light = frame * root, dark = light * root;
+    return std::min(1.f, std::max(light, std::min(dark, dark / 3 + 1 / 6.f)));
+}
 inline bool multiplies_frame(const SceneMaterial& m, const SceneDraw& d) {
     return (d.flags & kSceneDecal) && (m.flags & kMaterialModulate) && m.texture_index >= 0;
 }
