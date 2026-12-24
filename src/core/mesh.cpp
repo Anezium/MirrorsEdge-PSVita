@@ -772,6 +772,7 @@ bool read_me_decal(Linker& lk, Object* component, std::vector<MeDecalPiece>* pie
     };
     const auto count = r.u32();
     if (!r.ok() || count > 65536) return fail("decal receiver count");
+    const auto base = pkg.exports()[component->export_index].serial_offset;
     std::vector<MeDecalPiece> result(count);
     for (auto& piece : result) {
         piece.receiver = lk.resolve(&pkg, r.i32());
@@ -794,11 +795,22 @@ bool read_me_decal(Linker& lk, Object* component, std::vector<MeDecalPiece>* pie
         // Only a lit decal reads its light map. Step over it.
         MeLightMap light;
         const auto type = r.u32();
-        if (!r.ok() || type > 2 || type == 1) return fail("decal light map type");
+        if (!r.ok() || type > 2) return fail("decal light map type");
         if (!type) continue;
         light.type = MeLightMap::Type(type);
         if (!skip_me_array(r, 16)) return fail("decal light GUIDs");
+        // One light for each corner: three directions, then the simple one after the scales.
+        const auto step_over = [&](uint32_t size) {
+            const auto flags = r.u32(), n = r.u32(), bytes = r.u32(), offset = r.u32();
+            if (!r.ok() || flags || (n && n != points) || bytes != n * size || offset != uint64_t(base) + r.pos() ||
+                bytes > r.remaining()) return false;
+            for (uint32_t i = 0; i < bytes / 4; ++i) r.u32();
+            return true;
+        };
+        if (type == 1 && (r.i32(), !step_over(12)))  // The owner is not always this component.
+            return fail("decal vertex light map");
         if (const char* why = read_me_coefficients(lk, pkg, r, light)) return fail(why);
+        if (type == 1 && !step_over(4)) return fail("decal simple vertex light map");
     }
     if (!r.ok() || r.remaining()) return fail("decal extent");
     *pieces = std::move(result);
