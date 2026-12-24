@@ -6919,7 +6919,9 @@ TEST(me_flight_policemen_clips_restart_when_they_come_back) {
     CHECK(w.kismet()->activate_input(op, 0));
     std::map<Object*, bool> before;
     int plain = 0, stride = 0, late = 0, out_of_phase = 0;
+    std::map<Object*, float> given;
     for (int tick = 0; tick < 220; ++tick) {
+        for (auto* bot : game.policemen()) given[bot] = w.get_float(bot, "OverrideSynchPosOffset");
         game.ticks(1);
         for (auto* bot : game.policemen()) {
             auto* tree = animtree_runtime(w, w.get_object(bot, "Mesh"));
@@ -6940,6 +6942,8 @@ TEST(me_flight_policemen_clips_restart_when_they_come_back) {
                     // At most the tick in which it came back has been played.
                     late += at > w.get_float(node, "NormalizedStartPosition") * length + 2.f / 30.f * std::max(rate, 1.f) + .001f;
                 } else if (const float phase = w.get_float(bot, "OverrideSynchPosOffset"); phase != -1.f) {
+                    // In the tick of the order itself, a stride can come back before the move has given the phase.
+                    if (given[bot] != phase) continue;
                     ++stride;
                     const float gap = std::remainder(at - phase * length, length);
                     out_of_phase += std::fabs(gap) > 2.f / 30.f * std::max(rate, 1.f) + .001f;
