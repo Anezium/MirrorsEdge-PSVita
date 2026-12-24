@@ -3,7 +3,7 @@ title: Faith's arms follow her view, and her clips move her view
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [1caa0f68, d94828f9, 228dab40]
+commits: [1caa0f68, d94828f9, 228dab40, b64efbaa]
 files: [src/core/animtree.cpp, src/core/pose_plan.cpp, src/core/pose_plan.h, src/core/me_parkour.cpp, tests/unit/test_me_sp01_kismet_ai.cpp, tests/unit/test_me_slide_pose.cpp]
 games: [Mirror's Edge]
 ---
@@ -33,12 +33,19 @@ games: [Mirror's Edge]
   sides; only the turn was zero.
 
 ## Proof
-WORK IN PROGRESS, paused on 24 Dec 2026: the table is not written yet and the whole case set has not run.
-- Roll and pitch per tick against the PC recordings: standing up over 18 ticks has no gap (it was the full 1.39 degrees), and
-  every pistol shot is equal to 0.01 degrees.
-- `me_slide_pose_sp00_30hz`, `_60hz` and `_full_entry` are RED with this change. They expect a roll of 1.39 / -1.17 taken from
-  another scene; we measure 1.59 / -1.07 at 30 Hz and 1.59 / -0.90 at 60 Hz. Not settled which side is wrong.
+| What | PC | Before | Now |
+|---|---|---|---|
+| Roll of the view while she stands up, 18 ticks, twice (level roof, slope) | 1.39 / -1.17 degrees | 0 / 0 | the same, 0.00 off in every tick |
+| Pitch and roll of the view, every shot of the pistol | up to 0.57 | 0 | 0.01 off at most |
+| `me_slide_pose_sp00_30hz`, `_60hz`, `_full_entry` | 1.39 / -1.17 | red, 0 / 0 | green, 1.39 / -1.17 (60 ticks a second: 1.39 / -0.99) |
+| `me_her_arms_follow_the_view_up_and_down` | - | red | green |
+
+The recordings have 30 ticks a second. The value for 60 is not recorded: it is the recorded clip times the weight of its fade.
+Cost: none measured (1.990 against 1.991 million instructions a tick).
 
 ## Limits and reuse
-- The turn of the view when she is hit is another change (branch me/hit-turns-view).
-- `rule-hand-controls.md` still says that no recording of the PC shows a pistol or a ledge. That line is out of date.
+- Her view when she is hit is another change (branch me/hit-turns-view).
+- On the recording of the slope the view differs from tick 376 on. That is not the view: she catches a ledge on the PC, and
+  falls in ours, because of a contact with a wall three ticks before.
+- A test must compare the bone of the eye and the bone of the camera in the space of the mesh. They have different parents;
+  in the space of the parents the roll is wrong by 0.1 to 0.5 degrees.
