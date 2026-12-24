@@ -1023,15 +1023,20 @@ TEST(me_material_graph_retail_selected_permutations) {
     CHECK(compile("Escape_Intro",3689).alpha<0);
     auto facade=compile("Escape_Intro",3599);
     CHECK(facade.fresnel && facade.reflection && streams(facade,2)==2);
-    CHECK_NEAR(sample(facade)[0],128./255*(1+.725*1.25*(.09+std::pow(.18,6))),1e-5);
+    // Half the light of the sky, plus its sixth power with .55 of the colour taken out, and a tint on both.
+    const auto sky=reflected_light("M_GenericCubemaps.Outdoors.CM_GenericOutdoors");
+    const double paint[]={128./255,64./255,192./255}, tint[]={1.25,1.3,1.4};
+    const double grey=.3*std::pow(sky[0],6)+.59*std::pow(sky[1],6)+.11*std::pow(sky[2],6);
+    for (int k=0;k<3;++k)
+        CHECK_NEAR(sample(facade)[k],paint[k]*(1+.725*tint[k]*(.5*sky[k]+.45*std::pow(sky[k],6)+.55*grey)),1e-5);
     auto edge=compile("Edge_Pt1",2898);
-    CHECK_NEAR(sample(edge)[0],128./255*(1+4*64./255+1.7*.18),1e-5);
+    CHECK_NEAR(sample(edge)[0],128./255*(1+4*64./255+1.7*sky[0]),1e-5);
     auto disconnected=compile("Escape_Off_Bac",716);
     CHECK(disconnected.masked && disconnected.alpha<0 && disconnected.control_only(disconnected.textures.at(0)));
-    for (auto p : {compile("Escape_Off_Bac",715),disconnected,compile("Escape_Intro_Bac",4681)}) {
+    // The strength of the reflection is a parameter of the material: 1, 1 and .8 in the packages.
+    for (const auto& [p,strength] : {std::pair{compile("Escape_Off_Bac",715),1.},{disconnected,1.},{compile("Escape_Intro_Bac",4681),.8}}) {
         auto c=sample(p);
-        CHECK_EQ(c[0],c[2]);
-        CHECK_NEAR(c[0],96./255+.18*192./255*(p.trace.find("Multiplier")==std::string::npos ? 1 : .8),.05);
+        for (int k=0;k<3;++k) CHECK_NEAR(c[k],96./255+sky[k]*strength*192./255,1e-5);
     }
     for (auto p : {compile("Escape_Off",3352),compile("Edge_Pt1",2932),compile("Escape_R1",2779)}) {
         CHECK_EQ(streams(p,2),2u);
@@ -1105,9 +1110,13 @@ TEST(me_material_graph_flight_readback_and_budget) {
                 m.name=="B_BD_Commercial.BD_Commercial_02.M_BD_16_04" ||
                 m.name.find("B_BD_Residential.BD_Residential_01.M_BDR01_0")==0) {
                 auto rgba=pixels(TextureFormat::DXT1);
-                double delta=0;
-                for (size_t i=0;i<rgba.size();i+=4) delta+=int(rgba[i])-rgba[i+2];
-                CHECK(std::abs(delta)*4/rgba.size()<8);
+                double mean[3]{};
+                for (size_t i=0;i<rgba.size();++i) if (i%4<3) mean[i%4]+=rgba[i]*4./rgba.size();
+                // The paint is grey. Two facades reflect enough of the sky to turn blue, the others do not.
+                const double blue=mean[2]-mean[0];
+                if (m.name=="B_C_06.M_C_06_02" || m.name=="B_BD_Residential.BD_Residential_01.M_BDR01_02")
+                    CHECK(blue>8 && blue<16 && mean[1]>mean[0] && mean[1]<mean[2]);
+                else CHECK(std::abs(blue)<1 && std::abs(mean[1]-mean[0])<1);
                 seen.insert("facade");
             }
         }

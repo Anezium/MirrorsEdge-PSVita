@@ -45,6 +45,8 @@ same line over itself stops it.
 - Bench: `cue_limit` (0x00B7DA60) and `cue_sound_ends` (0x00B7DB80), the same on 4000 states each, slots and free slots included.
 - `me_audio_sp00_first_course_has_no_cold_wave_variants`: four winds of the tutorial stop, the first one and then three new ones.
 - `me_audio_limit_of_one_sound`: the case of a cry without game data.
+- `me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback` made its sound cue without the three fields, so its limit was 0.
+  It now has the defaults of the class that 0x00B7DA60 reads: 16, 20 and 0.5 s.
 
 ## Limits and reuse
 - Cost: a walk over at most 40 slots when a sound starts. Not measured on the console.
