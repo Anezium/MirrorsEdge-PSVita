@@ -10007,6 +10007,8 @@ TEST(me_edge_a_blow_from_the_front_hits_as_on_the_pc) {
             w.set_vec(who, "Velocity", {});
             w.set_rot(who, "Rotation", {0, yaw, 0});
             w.set_rot(who, "DesiredRotation", {0, yaw, 0});
+            // The script measures the angle of a blow from the view of the controller.
+            w.set_rot(w.get_object(who, "myController"), "Rotation", {0, yaw, 0});
         };
         const auto* health = apt::find_property(game.pawn()->cls, "Health");
         const auto life = [&] { int32_t v; std::memcpy(&v, game.pawn()->props + health->offset, 4); return v; };
@@ -10028,8 +10030,10 @@ TEST(me_edge_a_blow_from_the_front_hits_as_on_the_pc) {
             else ++blows;
             const int before = life();
             since = -1;
+            int seen = 17;
             for (int i = 1; i <= 60 && since < 0; ++i) {
                 game.ticks(1);
+                if (const int now = w.get_byte(cop, "MovementState"); now != seen) std::printf("    tick %d: his move %d\n", i, seen = now);
                 if (life() < before) since = i;
             }
             const auto a = w.get_vec(cop, "Location"), b = w.get_vec(game.pawn(), "Location");
