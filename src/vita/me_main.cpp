@@ -1238,7 +1238,21 @@ int main() {
     auto chapter = amr::MeChapter::SP00;
     for (const auto installed : chapters)
         if (amr::vita::chapter_live_flag_present(root, amr::me_chapter_id(installed))) chapter = installed;
-    if (route_boot) chapter = amr::MeChapter::SP01b;
+#ifdef ME_AUTO_PLAYER
+    if (route_boot) {
+        std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
+        route::Window window;
+        try {
+            route::read(input, &window);
+            if (!amr::me_chapter_for_id(window.chapter, chapter)) throw std::runtime_error("unknown route chapter");
+        } catch (const std::exception& e) {
+            log(std::string("Flight route refused: ") + e.what());
+            std::fclose(file);
+            return 1;
+        }
+        log("route chapter: " + window.chapter);
+    }
+#endif
     const bool direct_story = chapter != amr::MeChapter::SP00;
     const bool direct_sp00 = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &st) == 0;
     const bool direct_qual = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/qual.flag", &st) == 0;

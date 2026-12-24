@@ -18,6 +18,53 @@ TEST(route_faces_interaction_without_leaving_the_use_radius) {
     CHECK(pad.rx == 128 && pad.key == route::Key::Use);
 }
 
+TEST(route_names_its_chapter) {
+    const std::string path = "check A 1\nwait 30\ncheck B 2\n";
+    route::Window window;
+    std::istringstream plain(path), named("chapter SP01a\nwindow B 60\n" + path);
+    route::read(plain, &window);
+    CHECK(window.chapter == "SP01b");
+    route::read(named, &window);
+    CHECK(window.chapter == "SP01a" && window.start == "B");
+    for (const std::string wrong : {"chapter\n", "chapter SP01a extra\n", "chapter TOOLONGNAME\n", "check A 1\nchapter SP01a\n"}) {
+        std::istringstream input(wrong + path);
+        bool refused = false;
+        try { route::read(input, &window); }
+        catch (const std::runtime_error&) { refused = true; }
+        CHECK(refused);
+    }
+}
+
+TEST(route_ends_with_the_chapter) {
+    std::istringstream file("check A 1\nevent complete 2\n");
+    route::Player player(route::read(file),30,"A");
+    route::View view{0,0,0,0,1,false,"A"};
+    player.tick(view);
+    CHECK(!player.done());
+    view.complete = true;
+    player.tick(view);
+    CHECK(player.done() && player.failure.empty());
+    std::istringstream open("check A 1\nevent ground 2\n");
+    bool refused = false;
+    try { route::read(open); } catch (const std::runtime_error&) { refused = true; }
+    CHECK(refused);
+}
+
+// The stick to the left takes from a positive lean.
+TEST(route_corrects_the_lean_on_a_beam) {
+    std::istringstream file("check A 1\nrun 1000 0 0 50 10\ncheck B 1\n");
+    route::Player player(route::read(file),30,"A");
+    route::View view{0,0,0,0,29,false,"A"};
+    CHECK_EQ(player.tick(view).lx, 128);
+    view.lean = .5f;
+    CHECK(player.tick(view).lx < 56);
+    view.lean = -.5f;
+    auto pad = player.tick(view);
+    CHECK(pad.lx > 200 && pad.ly < 10);
+    view.move = 1;
+    CHECK_EQ(player.tick(view).lx, 128);
+}
+
 TEST(route_timed_window_validates_checkpoint_and_duration) {
     const std::string path = "check A 1\nwait 30\ncheck B 2\ncheck C 2\n";
     for (const std::string prefix : {"window X 5", "window B -1", "window B 0", "window B 2.5",

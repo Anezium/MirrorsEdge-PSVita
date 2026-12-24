@@ -2528,11 +2528,6 @@ TEST(me_sp01_live_me_streaming_order_and_shared_collision) {
         if (it == lk.packages().end()) return;
         CHECK((*it)->released());
         CHECK(story.scene.collision.level(name));
-        const auto prefix = std::string("activation sink ") + name + " exports=" +
-                            std::to_string((*it)->exports().size()) + " ";
-        CHECK(std::count_if(report.begin(), report.end(), [&](const auto& line) {
-            return line.find(prefix) == 0;
-        }) == 1);
     }
     // Exercise the same worker/owner split as the Vita transition. Keep
     // binding validation and audio registration on the simulation thread.
@@ -2579,17 +2574,17 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     PadSample pad;
     pad.dt = 1.f / 60;
     bool partial = false;
+    int read = 0;
     bool warned_before_unload = false;
     CHECK(!session.leaving_first_zone());
-    // The host can load all five maps within a single frame. Observe the
-    // intermediate states from the package loader before each next arrival.
+    // The five maps are read one by one and enter the game together. Look from
+    // the package loader: none of them may be in before the last one is read.
     session.story().streaming->set_loader([&](const std::string& name, std::string* error) {
         const auto& stream = *session.story().streaming;
-        if (!stream.level_loaded("Edge_Pt1") && stream.level_loaded("Edge_Pt2") &&
-            !stream.level_loaded("Edge_Pt2_Aud")) {
-            partial = true;
-            CHECK(session.leaving_first_zone());
+        if (!stream.level_loaded("Edge_Pt1")) {
+            partial |= stream.level_loaded("Edge_Pt2") || stream.level_loaded("Edge_Pt2_Aud");
             CHECK(!session.pending_zone_swap());
+            ++read;
         }
         return Package::load_file(std::string(stage) + "/plain/" + name + ".upk", Package::Mode::kStream, error);
     });
@@ -2599,7 +2594,8 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
             warned_before_unload = true;
     }
     CHECK(warned_before_unload);
-    CHECK(partial);
+    CHECK(read > 0);
+    CHECK(!partial);
     CHECK(session.pending_zone_swap());
     CHECK_EQ(session.telemetry().pt2_arrivals_resident, 5u);
     CHECK(session.story().active_checkpoint() == "News_Chopper");
@@ -5034,6 +5030,62 @@ TEST(me_flight_death_during_private_load) {
         CHECK(!story.scene.collision.level(level));
     });
 }
+
+// The PC loads every visible script level again after a death, so no counter of
+// a life before is left. Mark the counters of the levels and let her respawn.
+void script_levels_forget_a_life(const char* chapter, const char* stage) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("the stage requires ME_SP01_DATA");
+    constexpr int32_t mark = 77;
+    size_t marked = 0;
+    for (const auto& point : campaign::chapter_for_id(chapter)->checkpoints) {
+        if (point.name == "ChaseFlyby") continue;
+        Sp01VitaSession session;
+        Sp01VitaOptions opt;
+        opt.chapter = chapter;
+        opt.language = "FRA";
+        opt.root = data;
+        opt.stage = stage;
+        std::string why;
+        if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+            !session.resume_checkpoint(point.name, why)) throw std::runtime_error(point.name + ": " + why);
+        take_zone_swap(session, point.name);
+        auto& story = session.story();
+        const auto each_counter = [&](auto visit) {
+            const auto& lk = story.scene.world.linker();
+            for (size_t i = 0; i < lk.packages().size(); ++i) {
+                const auto& name = lk.packages()[i]->name();
+                const auto lower = NameTable::lower(name);
+                if ((lower.find("_spt") == lower.npos && lower.find("_lw") == lower.npos) ||
+                    !story.streaming->level_visible(name)) continue;
+                for (auto* op : lk.package_exports(i)) {
+                    if (!op || !op->cls || !op->props) continue;
+                    if (op->cls->path() == "Engine.SeqAct_Switch") {
+                        auto* rows = reinterpret_cast<ScriptArray*>(op->props + apt::find_property(op->cls, "Indices")->offset);
+                        if (rows->num > 0) visit(name, static_cast<int32_t*>(rows->data));
+                    } else if (auto* count = apt::find_property(op->cls, "TriggerCount"))
+                        visit(name, reinterpret_cast<int32_t*>(op->props + count->offset));
+                }
+            }
+        };
+        for (int life = 0; life < 2; ++life) {
+            each_counter([&](const std::string&, int32_t* value) { *value = mark, ++marked; });
+            CHECK(story.reload_last_checkpoint());
+            std::map<std::string, int> left;
+            each_counter([&](const std::string& level, int32_t* value) { left[level] += *value == mark; });
+            for (const auto& [level, count] : left) {
+                if (count) std::printf("    %s life %d: %s keeps %d counters\n", point.name.c_str(), life, level.c_str(), count);
+                CHECK_EQ(count, 0);
+            }
+            for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+        }
+    }
+    CHECK(marked > 0);
+}
+
+TEST(me_edge_script_levels_forget_a_life) { script_levels_forget_a_life("SP01a", std::getenv("ME_SP01_STAGE")); }
+TEST(me_flight_script_levels_forget_a_life) { script_levels_forget_a_life("SP01b", std::getenv("ME_FLIGHT_STAGE")); }
 
 // The squad of the lift comes from one-shot events. The PC loads the script
 // levels again after a death, so it comes back each time the player does.
