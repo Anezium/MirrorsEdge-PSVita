@@ -1,0 +1,105 @@
+// Light that the air and the lens add to the finished scene: the haze toward the sun. A small picture holds it, and the
+// colour table of the last pass has a second side for it, so the sum is made in linear light. No GXM here: the host tools
+// use the same numbers.
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+
+#include "core/me_post.h"
+#include "vita/camera.h"
+#include "vita/lightmap_math.h"
+#include "vita/post_lut.h"
+
+namespace amr { namespace vita {
+// sun_haze.flag: draw the haze toward the sun. Off, nothing of this file runs and no memory is taken.
+inline bool sun_haze = false;
+
+// The picture stores the square root of the light, in the units of the stored scene: 1 is as far as the table goes.
+constexpr int kLightWidth = 240, kLightHeight = 136;
+
+// What shaders/sun_haze_f.cg takes. `ray` makes the ray of a pixel from its place on the screen, 1 along the view.
+struct SunHazeTerms {
+    float ray[4], sun[3], depth[2], distance[2], angle[4], limits[4], color[4];
+    bool seen = false;
+
+    // `gain`: from linear light to the stored scene. `aspect`: width over height.
+    SunHazeTerms(const MeHaze& haze, const Camera& camera, float aspect, float gain) {
+        if (!haze.shown()) return;
+        const float ty = std::tan(camera.fov_y * .5f), tx = ty * aspect;
+        const float eye[3] = {camera.x, camera.y, camera.z};
+        float to[3];
+        haze.toward_sun(eye, to);
+        const auto axes = camera_axes(camera);
+        const auto along = [&](const Vec3& axis) { return to[0] * axis.x + to[1] * axis.y + to[2] * axis.z; };
+        sun[0] = along(axes.right), sun[1] = along(axes.up), sun[2] = along(axes.forward);
+        // The nearest that a pixel comes to the sun, by the cone around the picture: is anything to be seen there?
+        const float cone = std::atan(std::sqrt(tx * tx + ty * ty));
+        const float off = std::max(0.f, std::acos(std::clamp(sun[2], -1.f, 1.f)) - cone);
+        float most[3];
+        haze.light(std::cos(off), 65535.f, most);
+        seen = std::max({most[0], most[1], most[2]}) * gain > 1.f / 2046;  // half of a step of the darkest colours
+        ray[0] = 2 * tx, ray[1] = -2 * ty, ray[2] = -tx, ray[3] = ty;
+        depth[0] = camera.zfar / (camera.zfar - camera.znear);
+        depth[1] = depth[0] * camera.znear;
+        distance[0] = 1 / haze.distance_divider, distance[1] = haze.distance_curve;
+        angle[0] = 1 / (1 + haze.angle_start), angle[1] = haze.angle_start * angle[0];
+        angle[2] = haze.angle_high, angle[3] = haze.angle_curve;
+        limits[0] = haze.low, limits[1] = haze.close_high, limits[2] = haze.far_high, limits[3] = haze.far_distance;
+        std::copy_n(haze.color, 3, color);
+        color[3] = haze.multiplier * gain;
+    }
+
+    // The shader, for the host. `u`, `v`: the place on the screen. `along`: how deep the surface lies, along the view.
+    void pixel(float u, float v, float along, float out[3]) const {
+        const float x = u * ray[0] + ray[2], y = v * ray[1] + ray[3], length = std::sqrt(x * x + y * y + 1);
+        const float facing = (x * sun[0] + y * sun[1] + sun[2]) / length, far = std::min(65535.f, along * length);
+        const float thick = std::clamp(std::pow(far * distance[0], distance[1]), 0.f, 500.f) *
+                            std::pow(std::clamp(facing * angle[0] + angle[1], 0.f, angle[2]), angle[3]);
+        const float high = far > limits[3] ? limits[2] : limits[1];
+        for (int k = 0; k < 3; ++k) {
+            const float light = std::min(std::max(thick * color[k], limits[0]), high) * color[3];
+            out[k] = std::sqrt(std::clamp(light, 0.f, 1.f));
+        }
+    }
+};
+
+// The colour table of the last pass with the added light as its second side.
+class LightTable {
+public:
+    static constexpr int columns = 256, rows = 64;
+    static constexpr size_t bytes = size_t(columns) * rows * 4;
+
+    LightTable() : place_(std::make_unique<std::array<uint16_t, size_t(columns) * rows>>()) {
+        for (int y = 0; y < rows; ++y) for (int x = 0; x < columns; ++x) {
+            const float root = float(y) / (rows - 1);
+            const float sum = xbox_gamma_to_linear_fast(float(x) / (columns - 1)) + root * root;
+            (*place_)[size_t(y) * columns + x] = uint16_t(xbox_linear_to_gamma_fast(sum) * (PostLut::size - 1) + .5f);
+        }
+    }
+    // A8B8G8R8, red in the lowest byte.
+    void build(const PostLut& lut, uint32_t* out) const {
+        std::array<uint32_t, PostLut::size> colour;
+        for (unsigned i = 0; i < PostLut::size; ++i) {
+            uint32_t word = 0xff000000u;
+            for (int k = 0; k < 3; ++k)
+                word |= uint32_t(std::clamp(PostLut::unhalf(lut.data[i][k]), 0.f, 1.f) * 255 + .5f) << (8 * k);
+            colour[i] = word;
+        }
+        for (size_t i = 0; i < place_->size(); ++i) out[i] = colour[(*place_)[i]];
+    }
+    // One bilinear read, for the host.
+    static float read(const uint32_t* table, float stored, float light, int channel) {
+        const float x = std::clamp(stored, 0.f, 1.f) * (columns - 1), y = std::clamp(light, 0.f, 1.f) * (rows - 1);
+        const int x0 = std::min(int(x), columns - 2), y0 = std::min(int(y), rows - 2);
+        const auto at = [&](int i, int j) { return float(table[j * columns + i] >> (8 * channel) & 255) / 255; };
+        const float fx = x - x0, fy = y - y0;
+        return (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+    }
+
+private:
+    std::unique_ptr<std::array<uint16_t, size_t(columns) * rows>> place_;
+};
+}}  // namespace amr::vita

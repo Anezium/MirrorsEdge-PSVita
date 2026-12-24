@@ -23,6 +23,7 @@
 #include "core/me_sp01.h"
 #include "core/world.h"
 #include "me_path_view.h"
+#include "vita/added_light.h"
 #include "vita/post_lut.h"
 
 namespace fs = std::filesystem;
@@ -159,6 +160,43 @@ void add_haze(const MeHaze& haze, const View& v, Picture& p) {
         haze.light(facing, p.vertex[i] < 0 ? 65535.f : p.depth[i] * length, more);
         for (int k = 0; k < 3; ++k) p.rgb[i * 3 + k] += more[k];
     }
+}
+
+// The haze as the console makes it: 8-bit scene, small picture of light, colour table with two sides.
+std::vector<float> console_picture(const MePostSettings& s, const View& v, const Picture& scene) {
+    using namespace vita;
+    static const LightTable maker;
+    PostLut lut;
+    lut.rebuild_me(s, v.gamma);
+    std::vector<uint32_t> table(size_t(LightTable::columns) * LightTable::rows);
+    maker.build(lut, table.data());
+    Camera camera{v.eye[0], v.eye[1], v.eye[2], v.yaw, v.pitch};
+    camera.fov_y = 2 * std::atan(std::tan(v.fov * 3.14159265f / 360) * kHeight / kWidth);
+    camera.zfar = 1000000;
+    const float gain = v.exposure / PostLut::range(s);
+    const SunHazeTerms haze(s.haze, camera, float(kWidth) / kHeight, gain);
+    std::vector<float> light(size_t(kLightWidth) * kLightHeight * 3), out(scene.rgb.size());
+    if (haze.seen) for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) {
+        const float a = (x + .5f) / kLightWidth, b = (y + .5f) / kLightHeight;
+        const size_t i = size_t(b * kHeight) * kWidth + size_t(a * kWidth);
+        float* to = &light[(size_t(y) * kLightWidth + x) * 3];
+        haze.pixel(a, b, std::min(scene.depth[i], camera.zfar), to);
+        for (int k = 0; k < 3; ++k) to[k] = std::round(to[k] * 255) / 255;
+    }
+    for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
+        const float fx = std::clamp((x + .5f) / kWidth * kLightWidth - .5f, 0.f, kLightWidth - 1.001f);
+        const float fy = std::clamp((y + .5f) / kHeight * kLightHeight - .5f, 0.f, kLightHeight - 1.001f);
+        const int x0 = int(fx), y0 = int(fy);
+        const size_t i = size_t(y) * kWidth + x;
+        for (int k = 0; k < 3; ++k) {
+            const auto at = [&](int a, int b) { return light[(size_t(b) * kLightWidth + a) * 3 + k]; };
+            const float up = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * (fx - x0);
+            const float low = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * (fx - x0);
+            const float stored = std::round(xbox_linear_to_gamma_fast(std::max(0.f, scene.rgb[i * 3 + k]) * gain) * 255) / 255;
+            out[i * 3 + k] = LightTable::read(table.data(), stored, up + (low - up) * (fy - y0), k);
+        }
+    }
+    return out;
 }
 
 struct Sum {
@@ -345,6 +383,10 @@ int run(int argc, char** argv) {
                              << ((m.flags & vita::kMaterialVertexLight) ? "vertices" : source.lightmap_index < 0 ? "none"
                                  : scene.lightmaps[source.lightmap_index].name) << '\t' << b << '\n';
                     }
+                }
+                if (!pictures.empty() && hazy && !grade.empty()) {
+                    const auto shown = console_picture(grade[job.view - first], v, draw(scene, job.geometry, texture, v, kWidth, kHeight));
+                    write_ppm(pictures / (v.name + ".console.ppm"), [&](size_t i, int k) { return shown[i * 3 + k]; });
                 }
                 if (!pictures.empty()) {
                     write_ppm(pictures / (v.name + ".ours.ppm"), [&](size_t i, int k) { return seen[i * 3 + k]; });
