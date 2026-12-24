@@ -93,8 +93,9 @@ The whole tick moves by more than the poses cost, because a fight goes another w
 ## Limits and reuse
 - The poses of the ledges and of the bar are read from the machine code and tested against its formulas. No recording
   holds them.
-- In an armed step the chest of the outer body is still 5 degrees off (95 %: 18). The cause is not found.
+- With a weapon, the chest of the outer body is up to 23 degrees off when a step begins and when it ends, and comes back in
+  6 ticks. It is right in every other tick. The cause is not found.
 - The poses drive the game in a few places: a shot at Faith aims at a bone of her outer body, and so do the hits of a
   punch, the sound and the dust of a slide and of her steps. A fight can go another way than before.
-- `TdAnimNodeWeaponPoseOffset` and `TdAnimNodeIKEffectorController` still leave the pose alone.
+- `TdAnimNodeWeaponPoseOffset` still leaves the pose alone. The hands have their own sheet, `rule-hand-controls.md`.
 - For another UE3 game: `AnimNodeAimOffset` and `AnimNodeBlendList` are the engine's, the rest belongs to this game.
