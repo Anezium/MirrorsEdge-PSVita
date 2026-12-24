@@ -55,8 +55,9 @@ void move(Runtime& r, Object* o, float value, Face face, Scale scale) {
     change_face(r, o, value, face, scale);
 }
 
+Class* targeted_state(Runtime& r) { return r.vm.linker().find_class("Engine.UIState_TargetedTab"); }
 Object* targeted_tab(Runtime& r, Object* o, int32_t player) {  // 0x00e99da0
-    const auto* targeted = r.vm.linker().find_class("Engine.UIState_TargetedTab");
+    const auto* targeted = targeted_state(r);
     for (int32_t i = 0; i < page_count(o); ++i)
         if (auto* button = button_of(r, page_at(o, i)); button && active_state(button, targeted, player)) return button;
     return nullptr;
@@ -182,7 +183,7 @@ bool control_focus_first(Runtime& r, Object* o, Object* sender, int32_t player, 
         const auto up = above(r, &WidgetOps::focus_first);
         return up && up(r, o, sender, player, first);
     }
-    if (tab != focused_control(o, false, player)) return show_page(r, o, tab, player), true;
+    if (tab != last_focused(o, player)) return show_page(r, o, tab, player), true;
     deactivate_class(r, tab, targeted_state(r), player);
     return focus_first(r, tab, o, player, first);
 }
@@ -208,7 +209,7 @@ bool control_set_focus(Runtime& r, Object* o, Object* sender, int32_t player) { 
     auto* tab = targeted_tab(r, o, player);
     if (previews(r, o) && tab && !r.world.get_bool(o, "bHidden") && r.ops(o).can_accept_focus(r, o, player) &&
         (!sender || sender == parent_of(r, o))) {
-        if (tab == focused_control(o, false, player)) return focus_first(r, tab, o, player, true);
+        if (tab == last_focused(o, player)) return focus_first(r, tab, o, player, true);
         return show_page(r, o, tab, player), true;
     }
     const auto up = above(r, &WidgetOps::set_focus);
@@ -232,7 +233,7 @@ bool control_key(Runtime& r, Object* o, const InputEvent& event) {  // 200, 0x00
     return true;
 }
 bool button_input(Runtime& r, Object* o, const InputEvent& input) {  // 0x00e9dcd0: only the control opens a page
-    if (is_control(parent_of(r, o)) && names().str(input.alias) == "Clicked") return false;
+    if (auto* control = parent_of(r, o); is_control(control) && !previews(r, control) && names().str(input.alias) == "Clicked") return false;
     const auto& tables = r.impl().widget_tables;
     const auto up = tables.find("Engine.UIButton");
     return up != tables.end() && up->second.input_key && up->second.input_key(r, o, input);

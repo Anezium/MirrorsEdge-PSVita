@@ -170,7 +170,7 @@ void state_left(Runtime& r, Object* state, Object* o, int32_t player, bool poppe
 bool enter_state(Runtime& r, Object* state, Object* o, int32_t player) {
     const auto held = [&] { return stack_of(o); };
     if (index_in(held(), state) >= 0 && active_for(state, player)) {
-        set_priority(r, state, own_priority(state), player, true);
+        set_priority(r, state, own_priority(state), player, false);
         return true;
     }
     for (int32_t i = 0; i < held().num; ++i) {
@@ -425,6 +425,11 @@ Object* focused_control(Object* o, bool deep, int32_t player) {  // 0x00c5a2d0
     if (child && deep)
         if (auto* below = focused_control(child, true, player)) return below;
     return child;
+}
+
+Object* last_focused(Object* o, int32_t player) {  // 0x00c5a320, of this widget alone
+    const auto* entry = focus_of(o, player);
+    return entry ? entry->last : nullptr;
 }
 
 // 0x00c62b20 and 0x00c78140: one object for each default state. Then 0x00c5ed10 makes it.

@@ -170,19 +170,8 @@ int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
                     const float* at = ui::bounds_of(runtime, o);
                     std::printf("bounds\t%s\t%u\t%u\t%u\t%u\n", name[o].c_str(), bits(at[0]), bits(at[1]), bits(at[2]), bits(at[3]));
                 }
-        } else if (what == 7) {
-            auto* active = pages && dice(3) ? page[dice(pages)] : nullptr;
-            world.set_object(control, "ActivePage", active);
-            const bool first = dice(2);
-            run("focus", first, 0, id(active)), ops.focus_end(runtime, control, 0, first);
-        } else if (what == 8) {
-            auto* stranger = made("TdGame.TdUITabButton", "Stranger");
-            own(stranger, scene);
-            Object* from[] = {nullptr, control, stranger, pages ? button[0] : nullptr, pages ? page[0] : nullptr};
-            auto* sender = from[dice(5)];
-            run("sender", int(dice(3)), 0, id(sender));
-            quiet = true;
-            std::printf("from\t%s\n", id(ops.focus_sender(runtime, control, sender)).c_str());
+        } else if (what == 7 || what == 8) {
+            continue;  // the way of the focus: the bench of the tree, amr_me_ui drive
         } else if (what == 9) {
             auto* one = made("TdGame.TdUITabButton", "One");
             const uint32_t owner = dice(3), key = dice(3);

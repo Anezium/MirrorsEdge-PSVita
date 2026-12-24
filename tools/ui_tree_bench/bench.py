@@ -25,14 +25,19 @@ ACTIVATED = 0x15C  # a slot of an operation
 IS_GAME, ENGINE, IDENTITY = 0x2027FD8, 0x1FF8B20, 0x1F734E0
 ONES = [float(i % 5 == 0) for i in range(16)]  # the matrix that turns nothing
 ANSWER_AT = {'IsStateAllowed': 12, 'ActivateState': 8, 'DeactivateState': 8}
-DELEGATE_ANSWER_AT = {'OnRawInputKey': 32, 'OnProcessInputKey': 40, 'OnClicked': 8}
+DELEGATE_ANSWER_AT = {'OnRawInputKey': 32, 'OnProcessInputKey': 40, 'OnClicked': 8, 'IsActivationAllowed': 8}
 SCENE_KEY, HANDLE_KEY, HANDLE_AXIS = 0x23C, 0x200, 0x204  # slots
 PRESS, AXIS, UPDATE_INPUT = 0x11C, 0x120, 0xC2DDC0  # two slots of the interaction, and a function of the client
 KEY_DOWN, BUILD_AXES, SECONDS_PER_TICK = (0xB71E40, 0xB71DF0, 0xB71E90), 0xC368E0, 0x2020738
 MODIFIERS, SOUND, BUILD_ALIASES = (0xC55770, 0xC557B0, 0xC557F0), 0xC553D0, 0xC369F0
 # Their own key functions belong to another part of the port: here they get the one of UIObject.
 OTHERS = ('UUISlider', 'UUITdOptionButton', 'UUIList', 'UUIEditBox', 'UUICheckbox', 'UUIScrollbar', 'UUIScrollFrame',
-          'UUIOptionListBase', 'UTdUITabButton', 'UUIComboBox')
+          'UUIOptionListBase', 'UUIComboBox')
+TAB = {'first': 0x148, 'last': 0x14C, 'next': 0x150, 'previous': 0x154, 'way': 0x158, 'from': 0x160}  # slots
+# What scripts ask of tabs. IsTargeted is only there as the program's own entry for scripts.
+ASK = {'GetPageCount': 0xE987D0, 'GetPageAtIndex': 0xE99D80, 'FindTargetedTab': 0xE99DA0, 'GetOwnerTabControl': 0xE9DD20,
+       'CanActivateButton': 0xE98990, 'IsTargeted': 0xE98A40}
+OPCODES, REFERENCE, SCRIPT_ARGUMENTS = 0x20504E0, 0x2018724, {'ActivatePage': '<IiI', 'ActivateNextPage': '<iII', 'ActivatePreviousPage': '<iII'}
 
 
 class Tree(Pc):
@@ -155,6 +160,11 @@ class Tree(Pc):
             self.write(a[1] + ANSWER_AT[name], '<I', self.yes())
         if name == 'PlayInputKeyNotification':
             name += self.event_text(a[1], 0)
+        if name in SCRIPT_ARGUMENTS:
+            given = list(self.read(a[1], SCRIPT_ARGUMENTS[name]))
+            if name == 'ActivatePage':
+                given[0] = self.id(given[0])
+            name += ''.join(' %d' % v for v in given)
         if name != 'CanShowToolTips':  # tool tips are left out of ours: the question changes nothing
             self.tell(name)
         return 0
@@ -331,6 +341,32 @@ class Tree(Pc):
         self.call(self.read(self.read(op, '<I') + ACTIVATED, '<I'), op)
         return self.read(links + 0x2C + 0x18, '<I') & 1
 
+    def tabs(self, control, previews, shown, *pairs):
+        node = lambda i: self.nodes[int(i)] if int(i) >= 0 else 0
+        at = node(control)
+        self.put(at, 'UUITabControl', 'bAllowPagePreviews', '<I', int(previews))
+        self.put(at, 'UUITabControl', 'ActivePage', '<I', node(shown))
+        self.array(at, 'UUITabControl', 'Pages', [node(p) for p in pairs[::2]])
+        for page, button in zip(pairs[::2], pairs[1::2]):
+            self.put(node(page), 'UUITabPage', 'TabButton', '<I', node(button))
+            self.put(node(button), 'UUITabButton', 'TabPage', '<I', node(page))
+
+    def ask(self, at, name, given):
+        """The answer to a script, or the number of the widget that is the answer."""
+        if name == 'IsTargeted':  # a script of two arguments, a number and a place for a state, and its end
+            spare, out, code = self.new('<I', 0), self.new('<I', 0), self.new('<4B', 1, 2, 0x16, 0x16)
+            if not hasattr(self, 'opcodes'):
+                self.opcodes = True
+                self.write(OPCODES + 4, '<2I', self.thunk(2, lambda a: self.write(a[1], '<i', 0) or 0, 8),
+                           self.thunk(2, lambda a: self.write(REFERENCE, '<I', self.spare) or 0, 8))
+            self.spare = spare
+            frame = self.new('<8I', 0, 0, at, code, 0, 0, 0, 0)
+            self.call(ASK[name], at, frame, out)
+            self.found = self.read(spare, '<I')
+            return self.read(out, '<I')
+        answer = self.call(ASK[name], at, *([] if name in ('GetPageCount', 'GetOwnerTabControl') else [given]))
+        return int(answer != 0) if name == 'CanActivateButton' else answer if name == 'GetPageCount' else self.id(answer)
+
     def order(self, row):
         at = self.nodes[int(row[1])]
         slot = lambda n: self.read(self.read(at, '<I') + n, '<I')
@@ -351,6 +387,12 @@ class Tree(Pc):
             return self.call(slot(SCENE_KEY), at, 0, self.name(row[2]), 0, int(row[3]), 0, 0)
         if row[0] == 'act':
             return self.act(*row[2:])
+        if row[0] == 'tab':
+            sender = self.nodes[int(row[3])] if int(row[3]) >= 0 else 0
+            return self.call(slot(TAB[row[2]]), at, sender, *([int(row[4])] if row[2] == 'way' else []), 0)
+        if row[0] == 'ask':
+            self.found = 0
+            return self.ask(at, row[2], int(row[3]))
         if row[0] == 'first':
             return self.call(FIRST_STATE, at, 0)
         if row[0] == 'make':
@@ -380,6 +422,11 @@ def compare(path):
     for row in rows:
         if row[0] == 'default':
             pc.defaults(int(row[1]), *row[2:])
+        elif row[0] == 'off':
+            provider = pc.read(pc.nodes[int(row[1])] + pc.offset('UUIScreenObject', 'EventProvider'), '<I')
+            pc.array(provider, 'UUIComp_Event', 'DisabledEventAliases', [v for name in row[2:] for v in (pc.name(name), 0)], 8)
+        elif row[0] == 'tabs':
+            pc.tabs(*row[1:])
         elif row[0] == 'forced':
             at = pc.nodes[int(row[1])] + pc.offset('UUIObject', 'NavigationTargets')
             pc.write(at + 16, '<4I4B', *(pc.nodes[int(v)] if int(v) >= 0 else 0 for v in row[2::2]), *map(int, row[3::2]))
@@ -404,10 +451,12 @@ def compare(path):
             mine = ['call', *(pc.calls.pop(0) if pc.calls else ('-', 'nothing'))]
         elif kind == 'answer':
             mine = ['answer', str(int(answer != 0))]
+        elif kind == 'told':
+            mine = ['told', str(answer), str(pc.found)]
         elif kind == 'heard':
             mine = [kind, row[1], *heard.pop(row[1].lower(), ['nobody'])]
         elif kind == 'quiet':  # and no other key has a widget behind it
-            mine = [kind, *heard]
+            mine = [kind, *('%s %s' % h for h in heard.items())]
         elif kind == 'made':
             mine = [kind, row[1], *(pc.kinds[pc.read(at + 0x34, '<I')][1:] for at in pc.items(pc.nodes[int(row[1])], 'InactiveStates'))]
         elif kind in ('is', 'links'):

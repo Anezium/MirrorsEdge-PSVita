@@ -156,6 +156,7 @@ bool activate_class(Runtime& r, Object* o, const Class* type, int32_t player, Ob
 bool deactivate_class(Runtime& r, Object* o, const Class* type, int32_t player, Object** which = nullptr);
 bool enabled(Runtime& r, Object* o, int32_t player, bool owners);
 Object* focused_control(Object* o, bool deep, int32_t player);
+Object* last_focused(Object* o, int32_t player);
 void make_states(Runtime& r, Object* o);
 void enter_first_state(Runtime& r, Object* o, int32_t player);
 void add_states(Runtime& r);

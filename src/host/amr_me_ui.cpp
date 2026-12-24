@@ -17,6 +17,7 @@
 // ME_BATCHES draws the picture from the list of draws of the console and gives the difference,
 // ME_TIME the clock of the renderer in seconds, ME_FRAMES the number of updates before the keys, and again before the drawing.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +36,7 @@
 #include "core/natives_engine.h"
 #include "core/script.h"
 #include "core/ui/base.h"
+#include "core/ui/widget_objects.h"
 #include "core/ui/data.h"
 #include "core/vm.h"
 #include "core/world.h"
@@ -176,6 +178,7 @@ int places(Linker& linker, float width, float height, const std::vector<std::str
         return 1;
     }
     ui::add_positions(runtime);
+    ui::add_tabs(runtime);
     runtime.client = vm.new_object(linker.find_class("TdGame.TdGameUISceneClient"), nullptr, names().make("Client"));
     const bool reference = width == 1280.f && height == 720.f;
     int widgets = 0, faces = 0, wrong = 0;
@@ -185,7 +188,38 @@ int places(Linker& linker, float width, float height, const std::vector<std::str
             std::fprintf(stderr, "no scene %s\n", path.c_str());
             return 1;
         }
+        // The ties of a page of tabs are the work of its control: without the saved ones it must make them again.
+        std::vector<std::pair<uint8_t*, std::array<float, 4>>> saved;  // what the result is compared with
+        const auto untie = [&](Object* o) {
+            const auto docks = apt::property(o, "DockTargets");
+            Object* none[4] = {};
+            const uint8_t nowhere[4] = {4, 4, 4, 4};
+            std::memcpy(const_cast<uint8_t*>(docks.field("TargetWidget").data), none, sizeof none);
+            std::memcpy(const_cast<uint8_t*>(docks.field("TargetFace").data), nowhere, sizeof nowhere);
+            const float lost[4] = {3.f, 5.f, 7.f, 11.f};
+            auto* at = const_cast<uint8_t*>(apt::property(o, "Position").field("Value").data);
+            saved.push_back({at, {}});
+            std::memcpy(saved.back().second.data(), at, sizeof lost);
+            std::memcpy(at, lost, sizeof lost);
+        };
+        int tabs = 0;
+        std::function<void(Object*)> loosen = [&](Object* o) {
+            if (apt::is_a(o, "UITabControl")) {
+                world.set_bool(o, "bUpdateLayout", true);
+                const auto pages = apt::property(o, "Pages");
+                for (int32_t i = 0; i < pages.array().num; ++i, ++tabs) {
+                    auto* page = pages.element(i).object();
+                    untie(page);
+                    untie(apt::property(page, "TabButton").object());
+                }
+            }
+            for (int32_t i = 0; i < ui::children_of(runtime, o).num; ++i)
+                if (auto* child = ui::child_of(runtime, o, i)) loosen(child);
+        };
+        loosen(source);
+        if (tabs) std::printf("tabs\t%d\n", tabs);
         auto* scene = runtime.place(source, width, height);
+        for (const auto& was : saved) std::memcpy(was.first, was.second.data(), sizeof was.second);
         const int before = widgets, bad = wrong;
         compare(runtime, source, scene, reference, widgets, faces, wrong);
         std::printf("scene\t%s\t%d widgets\t%d different\n", path.c_str(), widgets - before, wrong - bad);
@@ -317,6 +351,8 @@ struct Drive {
         for (auto* o : list)
             for (auto* type : objects(o, "DefaultStates"))
                 if (type) kinds.insert(static_cast<const Class*>(type));
+        for (auto* o : list)
+            if (apt::is_a(o, "UITabButton")) kinds.insert(r.vm.linker().find_class("Engine.UIState_TargetedTab"));
         for (const auto* type : kinds)
             std::printf("state\t%s\t%s\t%d\n", names().str(type->name).c_str(), names().str(type->super_class()->name).c_str(),
                         r.world.get_byte(type->cdo, "StackPriority"));
@@ -344,6 +380,17 @@ struct Drive {
                 const auto* refused = links.field("bNullOverride").data;
                 std::printf("forced\t%d", id(o));
                 for (int face = 0; face < 4; ++face) std::printf("\t%d\t%d", id(forced[face]), refused[face]);
+                std::printf("\n");
+            }
+            if (auto* provider = apt::property(o, "EventProvider").object()) {
+                const auto off = apt::property(provider, "DisabledEventAliases");
+                if (off.array().num) std::printf("off\t%d", id(o));
+                for (int32_t i = 0; i < off.array().num; ++i)
+                    std::printf("\t%s%s", names().str(off.element(i).as<Name>(PropKind::Name)).c_str(), i + 1 == off.array().num ? "\n" : "");
+            }
+            if (apt::is_a(o, "UITabControl")) {
+                std::printf("tabs\t%d\t%d\t%d", id(o), r.world.get_bool(o, "bAllowPagePreviews"), id(apt::property(o, "ActivePage").object()));
+                for (auto* page : objects(o, "Pages")) std::printf("\t%d\t%d", id(page), id(apt::property(page, "TabButton").object()));
                 std::printf("\n");
             }
             std::printf("cues\t%d", id(o));
@@ -429,6 +476,7 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
     auto* source = linker.find(path);
     if (!source || !runtime.bind_layout(&error)) return std::fprintf(stderr, "%s %s\n", path.c_str(), error.c_str()), 1;
     ui::add_base(runtime);
+    ui::add_tabs(runtime);
     runtime.client = vm.new_object(linker.find_class("TdGame.TdGameUISceneClient"), nullptr, names().make("Client"));
     runtime.impl().player = vm.new_object(linker.find_class("Engine.LocalPlayer"), nullptr, names().make("Player"));
     runtime.interaction = vm.new_object(linker.find_class("Engine.UIInteraction"), nullptr, names().make("Interaction"));
@@ -437,11 +485,34 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
     runtime.impl().probe = [&](Object* o, const std::string& what, bool* result) {
         // One answer in eleven is no: the way back must be the same too.
         if (result) *result = ++d.answers * 2654435761u % 11 != 0;
-        if (telling) std::printf("call\t%s\t%s\n", d.who(o).c_str(), what.c_str());
+        std::string given;
+        if (what.compare(0, 8, "Activate") == 0 && what.size() > 8 && what.compare(what.size() - 4, 4, "Page") == 0)
+            for (const auto& arg : *runtime.impl().given)
+                given += " " + std::to_string(arg.kind == ui::Arg::Reference ? d.id(arg.object) : int(arg.number));
+        if (telling) std::printf("call\t%s\t%s%s\n", d.who(o).c_str(), what.c_str(), given.c_str());
         return true;
     };
     auto* scene = runtime.place(source, 1280.f, 720.f);
+    // The bars beside a list work on their own parts: they have a bench of their own.
+    std::function<void(Object*)> unbar = [&](Object* o) {
+        auto& children = ui::children_of(runtime, o);
+        auto** at = static_cast<Object**>(children.data);
+        children.num = int32_t(std::remove_if(at, at + children.num, [](Object* c) { return apt::is_a(c, "UIScrollbar"); }) - at);
+        for (int32_t i = 0; i < children.num; ++i)
+            if (at[i]) unbar(at[i]);
+    };
+    unbar(scene);
     d.collect(scene);
+    std::vector<Object*> tabs;  // the controls, then their pages and buttons
+    for (auto* o : d.list)
+        if (apt::is_a(o, "UITabControl")) {
+            tabs.push_back(o);
+            const auto pages = d.objects(o, "Pages");
+            for (auto* page : pages) tabs.push_back(page), tabs.push_back(apt::property(page, "TabButton").object());
+            world.set_bool(o, "bAllowPagePreviews", seed % 3 != 0);  // the game has it off everywhere
+            const size_t shown = seed / 3 % (pages.size() + 1);
+            world.set_object(o, "ActivePage", shown < pages.size() ? pages[shown] : nullptr);
+        }
     // The scenes of the game are saved with all their states: with an even seed some widgets lose them first.
     for (auto* o : d.list)
         if (seed % 2 == 0 && d.id(o) % 3 != 0)
@@ -449,7 +520,7 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
                          d.id(o) % 3 - 1, sizeof(Object*));
     // The scripts bind these when a page opens. Here chance does, for the functions that no script needs too.
     const char* const calls[] = {"OnRawInputKey", "OnProcessInputKey", "OnPressed", "OnPressRepeat", "OnPressRelease",
-                                 "OnClicked", "OnDoubleClick", "OnClickNotification"};
+                                 "OnClicked", "OnDoubleClick", "OnClickNotification", "IsActivationAllowed"};
     for (auto* o : d.list)
         for (const char* call : calls) {
             const auto field = apt::property(o, (std::string("__") + call + "__Delegate").c_str());
@@ -508,8 +579,52 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
     for (int i = 0; i < count; ++i) {
         auto* o = d.list[next(uint32_t(d.list.size()))];
         const auto& ops = runtime.ops(o);
-        const uint32_t what = next(27);
-        if (what < 6) {
+        const uint32_t what = next(tabs.empty() ? 27 : 39);
+        if (what >= 27) {
+            auto* tab = tabs[next(uint32_t(tabs.size()))];
+            const auto& own = runtime.ops(tab);
+            const uint32_t order = next(12);
+            const char* const orders[] = {"first", "last", "next", "previous", "way", "from"};
+            if (order < 6) {
+                auto* near = ui::parent_of(runtime, tab);
+                Object* const senders[] = {nullptr, near, tabs[next(uint32_t(tabs.size()))], tabs[next(uint32_t(tabs.size()))], o};
+                auto* sender = senders[next(5)];
+                const auto face = ui::Face(next(4));
+                std::printf("do\ttab\t%d\t%s\t%d\t%d\n", d.id(tab), orders[order], d.id(sender), int(face));
+                const bool done = order < 2   ? own.focus_first(runtime, tab, sender, 0, order == 0)
+                                  : order < 4 ? own.next_control(runtime, tab, sender, 0, order == 2)
+                                  : order < 5 ? own.navigate(runtime, tab, sender, face, 0)
+                                              : own.set_focus(runtime, tab, sender, 0);
+                std::printf("answer\t%d\n", done);
+            } else if (order < 9) {
+                while (!apt::is_a(tab, "UITabButton")) tab = tabs[next(uint32_t(tabs.size()))];
+                auto* type = linker.find_class("Engine.UIState_TargetedTab");
+                std::printf("do\t%s\t%d\tUIState_TargetedTab\n", order < 8 ? "activate" : "deactivate", d.id(tab));
+                const bool done = order < 8 ? ui::activate_class(runtime, tab, type, 0) : ui::deactivate_class(runtime, tab, type, 0);
+                std::printf("answer\t%d\n", done);
+            } else {
+                // What the scripts ask, through the natives themselves.
+                const char* ask = apt::is_a(tab, "UITabControl") ? (order == 9 ? "GetPageCount" : order == 10 ? "GetPageAtIndex" : "FindTargetedTab")
+                                  : apt::is_a(tab, "UITabPage")  ? "GetOwnerTabControl"
+                                  : order == 9                   ? "IsTargeted" : "CanActivateButton";
+                const int32_t given = std::strcmp(ask, "GetPageAtIndex") ? 0 : int32_t(next(6)) - 1;
+                std::printf("do\task\t%d\t%s\t%d\n", d.id(tab), ask, given);
+                int32_t number = 0;
+                Object* object = nullptr;
+                bool is_object = false;
+                int32_t place = 0;
+                world.event_parms(tab, ask, [&](Function* fn, uint8_t* parms) { ui::write_args(fn, parms, {given}); },
+                    [&](Function* fn, const uint8_t* parms) {
+                        const auto* at = parms + fn->return_prop->offset;
+                        is_object = fn->return_prop->pk == PropKind::Object;
+                        if (is_object) std::memcpy(&object, at, sizeof object);
+                        else if (fn->return_prop->pk == PropKind::Bool) number = bool_get(fn->return_prop, at);
+                        else std::memcpy(&number, at, sizeof number);
+                        if (!std::strcmp(ask, "IsTargeted")) std::memcpy(&place, parms + 4, sizeof place);  // its second argument
+                    });
+                std::printf("told\t%d\t%d\n", is_object ? d.id(object) : number, place);
+            }
+        } else if (what < 6) {
             auto* type = kinds[next(5)];
             std::printf("do\t%s\t%d\t%s\n", what < 4 ? "activate" : "deactivate", d.id(o), names().str(type->name).c_str());
             const bool done = what < 4 ? ui::activate_class(runtime, o, type, 0) : ui::deactivate_class(runtime, o, type, 0);
@@ -570,7 +685,7 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
                 static float amount = 0.f;
                 if (!next(4)) axis = sticks[next(uint32_t(sticks.size()))];
                 if (!next(2)) amount = amounts[next(6)];
-                const float passed = float(next(20)) * 0.01f;
+                const float passed = float(next(20)) * 0.01f + 0.003f;  // never just the delay of a repeat
                 ui::pass_time(runtime, passed);
                 std::printf("do\tstick\t0\t%s\t%.9g\t%d\t%.9g\n", names().str(axis).c_str(), amount, mode, passed);
                 std::printf("answer\t%d\n", runtime.key(axis, ui::KeyEvent::Axis, amount, passed));
