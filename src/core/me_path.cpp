@@ -279,19 +279,24 @@ struct Travel {
 Object* standing_shape(World& w, Class* cls) { return w.get_object(cls ? cls->cdo : nullptr, "CylinderComponent"); }
 
 // APawn::vf_294 (00F316F0). A pawn as the goal: near enough to hit it, and under or over it.
+// ANavigationPoint::vf_294 (00EAE760). A node: one step higher or lower.
 struct Margins { float up = 0.f, down = 0.f, side = 0.f; };
 Margins margins_of(World& w, Object* pawn, Object* goal) {
-    if (!goal || !apt::is_a(goal, "Pawn")) return {};
+    const bool node = goal && apt::is_a(goal, "NavigationPoint");
+    if (!node && (!goal || !apt::is_a(goal, "Pawn"))) return {};
     const auto mine = actor_shape(w, pawn).half_extent, its = actor_shape(w, goal).half_extent;
     const float height = std::max(mine.z, w.get_float(standing_shape(w, pawn->cls), "CollisionHeight"));
+    if (node) {
+        const float step = w.get_float(pawn, "MaxStepHeight");
+        return {std::max(0.f, its.z - height + step + 2.f), std::max(0.f, step + 2.f - its.z), 0.f};
+    }
     float up = std::max(0.f, its.z - height);
     if (w.get_byte(goal, "Physics") == 2) up += 2.f * w.get_float(pawn, "MaxJumpHeight");
     return {up, std::max(0.f, its.z - mine.z), its.x + std::min(w.get_float(pawn, "MeleeRange"), 1.5f * mine.x)};
 }
 
 // ATdBotPawn::vf_3A4 (012368F0).
-bool reached(World& w, Object* pawn, Vec3 point, Object* goal) {
-    const auto at = w.get_vec(pawn, "Location");
+bool reached(World& w, Object* pawn, Vec3 at, Vec3 point, Object* goal) {
     const auto size = actor_shape(w, pawn).half_extent;
     const auto margin = margins_of(w, pawn, goal);
     const float tolerance = size.x + margin.side + (goal ? w.get_float(pawn, "DestinationOffset") : 0.f);
@@ -318,6 +323,10 @@ bool reached(World& w, Object* pawn, Vec3 point, Object* goal) {
     const float wide = goal ? actor_shape(w, goal).half_extent.x :
         w.get_float(standing_shape(w, w.linker().find_class("Engine.NavigationPoint")), "CollisionRadius");
     return wide > size.x && height + rise * (wide + 15.f - size.x) > z;
+}
+
+bool reached(World& w, Object* pawn, Vec3 point, Object* goal) {
+    return reached(w, pawn, w.get_vec(pawn, "Location"), point, goal);
 }
 
 void td_reached_point(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
@@ -384,7 +393,7 @@ float cosine(Vec3 a, Vec3 b, Vec3 c) {
 
 // ATdBotPawn::ValidAnchor (01233200). A search starts at the node he stands
 // on or the one a move holds for him, never at one he has left.
-bool valid_anchor(World& w, Object* pawn) {
+bool valid_anchor(World& w, Object* pawn, Vec3 at) {
     auto* node = w.get_object(pawn, "Anchor");
     if (!node || !w.is_live(node)) return false;
     if (!w.get_bool(pawn, "bForceKeepAnchor")) {
@@ -394,12 +403,13 @@ bool valid_anchor(World& w, Object* pawn) {
         if (w.get_bool(node, "bBlocked") ||
             room.field("Radius").as<float>(PropKind::Float) < (crouch ? w.get_float(pawn, "CrouchRadius") : size.x) ||
             room.field("Height").as<float>(PropKind::Float) < (crouch ? w.get_float(pawn, "CrouchHeight") : size.z) ||
-            !reached(w, pawn, w.get_vec(node, "Location"), node)) return false;
+            !reached(w, pawn, at, w.get_vec(node, "Location"), node)) return false;
     }
     w.set_float(pawn, "LastValidAnchorTime", w.get_float(w.world_info(), "TimeSeconds"));
     w.set_object(pawn, "LastAnchor", node);
     return true;
 }
+bool valid_anchor(World& w, Object* pawn) { return valid_anchor(w, pawn, w.get_vec(pawn, "Location")); }
 
 // 011ECF30. The route starts at the anchor unless he can go straight to the
 // node after it: moving that way, or standing on a link that leads there.
@@ -497,7 +507,7 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
               : apt::is_a(actor, "Pawn") && valid_anchor(w, actor) ? w.get_object(actor, "Anchor") : nullptr;
     const bool given = end && w.is_live(end);
     if (given) end_away = distance(w.get_vec(end, "Location"), finish);
-    else end = me_nearby_node(w, pawn, finish, false, &end_away, &rays);
+    else end = me_nearby_node(w, pawn, finish, false, &end_away, &rays, actor);
     if (!end) return nullptr;
     // Both ends at one node: he stays, or goes to the node first.
     if (end == start && !(kept && given)) {
@@ -1216,6 +1226,14 @@ void me_tick_bot_gait(World& w, Object* pawn, Object* move, float dt) {
         w.set_rot(pawn, "Rotation", turned);
     }
 }
+
+// APawn::vf_334 (00F2E3C0). While he steps aside the goal is only a place.
+bool me_bot_reached(World& w, Object* pawn, Vec3 at, Vec3 point, Object* goal) {
+    auto* bot = goal ? w.get_object(pawn, "Controller") : nullptr;
+    return reached(w, pawn, at, point, bot && w.get_bool(bot, "bAdjusting") ? nullptr : goal);
+}
+
+bool me_bot_anchor_valid(World& w, Object* pawn, Vec3 at) { return valid_anchor(w, pawn, at); }
 
 bool me_bot_reached_destination(World& w, Object* pawn, Object* goal) {
     if (!w.is_live(goal)) return false;

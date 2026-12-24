@@ -32,8 +32,9 @@ void me_find_bot_anchor(World& w, Object* controller);
 bool me_can_be_anchor(World& w, Object* controller, Object* node);
 bool me_place_taken(World& w, Object* controller, Vec3 place);
 Object* me_nearest_anchor(World& w, Object* controller);
+// `goal`: who stands at the point, when it is the end of a route.
 Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start, float* away = nullptr,
-                       RouteRays* rays = nullptr);
+                       RouteRays* rays = nullptr, Object* goal = nullptr);
 Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& route);
 bool me_bot_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays = nullptr);
 bool me_inside_path_limits(World& w, Object* limits, Vec3 pos);
@@ -43,5 +44,8 @@ void me_start_move_toward(Vm& vm, Object* controller, Object* pawn, Object* goal
 // One tick of a start (42, 43) or a stop (41), before the physics.
 void me_tick_bot_gait(World& w, Object* pawn, Object* move, float dt);
 bool me_bot_reached_destination(World& w, Object* pawn, Object* actor);
+// The same two questions for a policeman who would stand at `at`.
+bool me_bot_reached(World& w, Object* pawn, Vec3 at, Vec3 point, Object* goal);
+bool me_bot_anchor_valid(World& w, Object* pawn, Vec3 at);
 bool me_bot_point_reachable(World& w, Object* controller, Vec3 destination);
 }  // namespace amr
