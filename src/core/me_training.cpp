@@ -58,6 +58,46 @@ void get_bounding_cylinder(Vm& vm, Frame& frame, Object* self, uint8_t*) {
     if (height) std::memcpy(height, &size.height, sizeof size.height);
 }
 
+// ACrowdAgent::PlayDeath (0x00fbca90). One of the death animations of his spawner, blended in over its ActionBlendTime.
+// He takes no other action afterwards, and stays where he is: the script then takes his collision away.
+void play_crowd_death(Vm& vm, Frame& frame, Object* agent, uint8_t*) {
+    vm.finish(frame);
+    auto& w = *vm.world;
+    auto* spawner = w.get_object(agent, "Spawner");
+    auto* sequence = w.get_object(agent, "ActionSeqNode");
+    auto* blend = w.get_object(agent, "ActionBlendNode");
+    const auto names_of_death = apt::property(spawner, "DeathAnimNames");
+    w.set_byte(agent, "AgentState", 1);
+    if (const int count = names_of_death.array().num; count > 0 && sequence && blend) {
+        const auto name = names_of_death.element(int(core_natives_crt_rand()) % count).as<Name>(PropKind::Name);
+        const float one = 1, none = 0, time = w.get_float(spawner, "ActionBlendTime");
+        const auto arg = [](Function* fn, uint8_t* parms, const char* field, const auto& value) {
+            std::memcpy(parms + fn->find_prop(names().make(field))->offset, &value, sizeof value);
+        };
+        w.event_parms(sequence, "SetAnim", [&](Function* fn, uint8_t* p) { arg(fn, p, "Sequence", name); });
+        w.event_parms(sequence, "PlayAnim", [&](Function* fn, uint8_t* p) { arg(fn, p, "InRate", one), arg(fn, p, "StartTime", none); });
+        w.event_parms(blend, "SetBlendTarget", [&](Function* fn, uint8_t* p) { arg(fn, p, "BlendTarget", one), arg(fn, p, "BlendTime", time); });
+    }
+    w.set_float(agent, "EndActionTime", 3.4e38f);
+    w.set_bool(agent, "bRotateToTargetRot", false);
+}
+
+// UTextureMovie::Play (0x00f3e060), Pause (0x00f3e140) and Stop (0x00f3e200). The film itself is not decoded here: the
+// screens of the levels show no picture. The state is the one of the PC.
+void movie_play(Vm& vm, Frame& frame, Object* movie, uint8_t*) {
+    vm.finish(frame);
+    vm.world->set_bool(movie, "Paused", false);
+    vm.world->set_bool(movie, "Stopped", false);
+}
+void movie_pause(Vm& vm, Frame& frame, Object* movie, uint8_t*) {
+    vm.finish(frame);
+    vm.world->set_bool(movie, "Paused", true);
+}
+void movie_stop(Vm& vm, Frame& frame, Object* movie, uint8_t*) {
+    vm.finish(frame);
+    vm.world->set_bool(movie, "Stopped", true);
+}
+
 void set_lighting_channels(Vm& vm, Frame& frame, Object* component, uint8_t*) {
     auto* channels = vm.world->prop_of(component, "LightingChannels");
     uint32_t mask = 0;
@@ -582,6 +622,10 @@ void register_me_gameplay_natives(Vm& vm) {
         !vm.register_native("Engine.MaterialInterface.GetPhysicalMaterial", get_physical_material) ||
         !vm.register_native("Engine.Actor.GetBoundingCylinder", get_bounding_cylinder) ||
         !vm.register_native("Engine.Pawn.GetBoundingCylinder", get_bounding_cylinder) ||
+        !vm.register_native("Engine.CrowdAgent.PlayDeath", play_crowd_death) ||
+        !vm.register_native("Engine.TextureMovie.Play", movie_play) ||
+        !vm.register_native("Engine.TextureMovie.Pause", movie_pause) ||
+        !vm.register_native("Engine.TextureMovie.Stop", movie_stop) ||
         !vm.register_native("Engine.PrimitiveComponent.SetLightingChannels", set_lighting_channels) ||
         !vm.register_native("TdGame.TdSkeletalMeshComponent.IsChildBoneOf", is_child_bone_of) ||
         !vm.register_native("TdGame.TdHeadFocusHandler.Tick", tick_head_focus))

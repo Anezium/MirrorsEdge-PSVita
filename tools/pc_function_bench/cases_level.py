@@ -50,3 +50,37 @@ for name, pc, end, kind, title in (('size_of_a_node', 0xEAA0E0, 0xEAA115, 'Navig
          *([F('self.CollisionComponent', 'r:own')] if kind == 'TdBotPawn' else [])],
         [('radius', 'f'), ('height', 'f')], title=title, blocks={'radius': 4, 'height': 4}, args=['&radius', '&height'], host_args=['radius', 'height'], host='native:GetBoundingCylinder',
         words={'self.ObjectFlags': 0, 'self.Outer': 0} if kind == 'TdBotPawn' else {}, arrays={'self.Components': 2}, refs={'self.Components[0]': 'own', 'self.Components[1]': 'other'}, code=[(0xB965E0, 0xB96655)], stubs={0xB938B0: Stub('the box of what collides', 2, box)}))
+
+
+def rand(m, this, args):
+    seed = m.log['rand'] = (m.log.get('rand', m.log['values']['seed']) * 214013 + 2531011) & 0xFFFFFFFF
+    return seed >> 16 & 32767
+
+
+def told(name, *fields):
+    """A call of the native `name` on the tree of the agent: counted, with its arguments."""
+    def call(m, this, args):
+        m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+        for n, f in enumerate(fields):
+            m.log[f'event.{name}.{f}'] = args[n]
+        return 0
+    return call
+
+
+DEATHS = {'SetAnim': ('Sequence', 'Sequence+4'), 'PlayAnim': ('bLoop', 'InRate', 'StartTime'), 'SetBlendTarget': ('BlendTarget', 'BlendTime')}
+CASES.append(Case('crowd_death', 0xFBCA90, 0xFBCB55, 'src/core/me_training.cpp:play_crowd_death',
+    {'self': 'CrowdAgent', 'spawner': 'SeqAct_CrowdSpawner', 'clip': 'AnimNodeSequence', 'mix': 'AnimNodeBlend'},
+    [F('seed', 'i', 0, 2000000000), F('self.Spawner', 'r:spawner', choices=[1]), F('self.ActionSeqNode', 'r:clip', choices=[0, 1, 1, 1]), F('self.ActionBlendNode', 'r:mix', choices=[0, 1, 1, 1]),
+     F('spawner.ActionBlendTime', 'f', 0, 2), F('self.AgentState', 'y', 0, 3), F('self.bRotateToTargetRot', 'b'), F('self.EndActionTime', 'f', 0, 100),
+     *[F(f'spawner.DeathAnimNames[{n}]' + plus, 'i', choices=[k]) for n, x in enumerate((1, 2, 3)) for plus, k in (('', x), ('+4', 0))]],
+    [('self.AgentState', 'y'), ('self.EndActionTime', 'f'), ('self.bRotateToTargetRot', 'b'),
+     *[(f'event.{n}', 'i') for n in DEATHS], *[(f'event.{n}.{f}', 'f' if f in ('InRate', 'StartTime', 'BlendTarget', 'BlendTime') else 'i') for n, x in DEATHS.items() for f in x]],
+    title='ACrowdAgent::PlayDeath', arrays={'spawner.DeathAnimNames': 3}, elements={'spawner.DeathAnimNames': 'Core.Object.Vector2D'}, host='native:PlayDeath', host_args=[], globals={0x1A8B7C8: 0x131173E},
+    stubs={0x131173E: Stub('rand', 0, rand), 0xCEE1B0: Stub('UAnimNodeBlend::SetBlendTarget', 2, told('SetBlendTarget', *DEATHS['SetBlendTarget'])),
+           0xD04450: Stub('UAnimNodeSequence::SetAnim', 2, told('SetAnim', *DEATHS['SetAnim'])), 0xD02C10: Stub('UAnimNodeSequence::PlayAnim', 3, told('PlayAnim', *DEATHS['PlayAnim']))}))
+
+for name, pc, end, slots in (('Play', 0xF3E060, 0xF3E132, {0xF39950: 2}), ('Pause', 0xF3E140, 0xF3E1F2, {0xF39960: 1}), ('Stop', 0xF3E200, 0xF3E2C0, {0xF39970: 0, 0xF39920: 0})):
+    CASES.append(Case('movie_' + name.lower(), pc, end, 'src/core/me_training.cpp:movie_' + name.lower(), {'self': 'TextureMovie', 'film': 'CodecMovie'},
+        [F('self.Paused', 'b'), F('self.Stopped', 'b'), F('self.Looping', 'b')], [('self.Paused', 'b'), ('self.Stopped', 'b')], title='UTextureMovie::' + name, refs={'self.Decoder': 'film'},
+        host='native:' + name, host_args=[], globals={0x1F78AA0: 0, 0x1FFA628: 0}, stubs={at: Stub('the decoder', n, lambda *a: 0) for at, n in slots.items()},
+        note='the state only: ours has no decoder of films'))
