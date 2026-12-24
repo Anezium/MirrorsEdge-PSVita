@@ -1079,6 +1079,8 @@ int main() {
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
         amr::vita::levels::bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/bind_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bind_slow=%d\n", amr::vita::levels::bind_slow);
+        amr::vita::display_apart = sceIoGetstat(AMR_VITA_DATA_ROOT "/display_apart.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME display_apart=%d\n", amr::vita::display_apart);
         amr::names_apart = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_apart.flag", &mode_stat) == 0;
         std::fprintf(file, "ME names_apart=%d\n", amr::names_apart);
         amr::me_save_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/save_inline.flag", &mode_stat) == 0;

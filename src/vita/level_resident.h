@@ -66,6 +66,21 @@ private:
     std::map<uint32_t, uint32_t> occupied_[PoolCount];
 };
 
+// The texts of a level in one block: name and runner actor of each material, then actor, component and level
+// of each binding. Empty with display_apart, whose texts are in the scene.
+struct LevelTexts {
+    std::vector<char> bytes;
+    std::vector<uint32_t> ends;
+    void add(const uint8_t* text, size_t n) {
+        bytes.insert(bytes.end(), text, text + n);
+        ends.push_back(uint32_t(bytes.size()));
+    }
+    void copy(size_t i, std::string& to) const {
+        const auto at = i ? ends[i - 1] : 0;
+        to.assign(bytes.data() + at, ends[i] - at);
+    }
+};
+
 // Where the tables of a level start in the scene on screen.
 struct LevelTables {
     int material = 0, binding = 0, light = 0;
@@ -76,11 +91,14 @@ struct LevelTables {
     }
 };
 // Adds the tables of `level` to `scene`. image(i) gives the image i of the level as an image of the scene.
-LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image);
+// Its texts are in `texts`, or in `level` itself.
+LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image,
+                       const LevelTexts* texts = nullptr);
 extern bool bind_slow;  // name the images of the scene and copy its texts at each change, as before
 
 struct Chunk : LevelTables {
     SceneData scene;
+    LevelTexts texts;
     SceneLodStream stream;
     uint32_t level = 0;
     Span vertices, indices, lod;  // Actual claims. The on-disk directory keeps the preferred ranges.

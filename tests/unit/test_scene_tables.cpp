@@ -272,6 +272,88 @@ TEST(scene_tables_of_a_pack_are_the_same_without_the_texts) {
     CHECK(compared > 0);
 }
 
+// display_apart: the levels read with one block of texts and one list of clusters, and as before. The same
+// scene, and for a walk through each zone the same draws and the same bytes of indices.
+TEST(scene_levels_read_in_blocks_are_the_same) {
+    const char* pack = std::getenv("ME_LEVEL_PACK");
+    if (!pack) {
+        amrtest::skip("set ME_LEVEL_PACK to compare its levels read both ways");
+        return;
+    }
+    struct Restore { bool prior = display_apart; ~Restore() { display_apart = prior; } } restore;
+    struct Side {
+        Memory memory;
+        levels::Resident display{memory};
+        SceneData scene;
+        std::vector<unsigned> images;
+        std::vector<SceneDraw> draws;
+        std::vector<float> centers;
+    } old, now;
+    SceneLodOptions options;
+    options.enabled = options.index16 = options.index_cdram = options.merge = true;
+    options.cull_pixels = 14;
+    std::string why;
+    size_t texts = 0, draws = 0, bytes = 0;
+    for (const auto& zone : amr::campaign::chapter_for_id("SP01b")->zones) {
+        for (Side* s : {&old, &now}) {
+            display_apart = s == &old;
+            if (s->display.directory().levels.empty() && !s->display.open(pack, 80 * levels::MiB, true, options, nullptr, why))
+                throw std::runtime_error(why);
+            if (!s->display.update({zone.begin(), zone.end()}, {}, [] {}, why)) throw std::runtime_error(why);
+            s->display.assemble(s->scene, s->images);
+        }
+        CHECK(old.images == now.images);
+        const auto &a = old.scene, &b = now.scene;
+        CHECK(a.materials.size() == b.materials.size() && a.bindings.size() == b.bindings.size() &&
+              a.lightmaps.size() == b.lightmaps.size());
+        for (size_t i = 0; i < std::min(a.materials.size(), b.materials.size()); ++i) {
+            const auto &m = a.materials[i], &n = b.materials[i];
+            CHECK(m.name == n.name && m.runner_actor == n.runner_actor && m.flags == n.flags &&
+                  m.texture_index == n.texture_index && !std::memcmp(m.loi_color, n.loi_color, sizeof m.loi_color));
+            texts += m.name.size() + m.runner_actor.size();
+        }
+        for (size_t i = 0; i < std::min(a.bindings.size(), b.bindings.size()); ++i) {
+            const auto &m = a.bindings[i], &n = b.bindings[i];
+            CHECK(m.actor == n.actor && m.component == n.component && m.level == n.level &&
+                  !std::memcmp(m.baked_actor, n.baked_actor, sizeof m.baked_actor));
+            texts += m.actor.size() + m.component.size() + m.level.size();
+        }
+        CHECK(old.display.visible().size() == now.display.visible().size());
+        Camera camera;
+        camera.fov_y = 1.2f;
+        for (int step = 0; step < 24; ++step) {
+            display_apart = false;
+            if (step) {
+                const auto& groups = old.centers;  // Stand near one thing that the zone draws, then near another.
+                const size_t at = groups.empty() ? 0 : (size_t(step) * 7919 % (groups.size() / 3)) * 3;
+                if (!groups.empty()) { camera.x = groups[at]; camera.y = groups[at + 1]; camera.z = groups[at + 2] + 100; }
+                camera.yaw = float(step);
+            }
+            for (Side* s : {&old, &now}) {
+                display_apart = s == &old;
+                if (step) s->display.select(camera, 960, 16.f / 9, 0);
+                s->display.upload(s->draws, s->centers);
+            }
+            CHECK(old.centers == now.centers);
+            CHECK(old.draws.size() == now.draws.size() &&
+                  !std::memcmp(old.draws.data(), now.draws.data(), std::min(old.draws.size(), now.draws.size()) * sizeof(SceneDraw)));
+            draws += now.draws.size();
+        }
+        for (size_t c = 0; c < std::min(old.display.visible().size(), now.display.visible().size()); ++c) {
+            const auto *x = old.display.visible()[c], *y = now.display.visible()[c];
+            CHECK(x->texts.ends.empty() && y->texts.ends.size() == y->scene.materials.size()*2 + y->scene.bindings.size()*3);
+            for (const auto& m : y->scene.materials) CHECK(m.name.empty() && m.runner_actor.empty());
+            CHECK(x->stream.applied() == y->stream.applied() && x->stream.pending() == y->stream.pending());
+            const size_t n = x->indices.bytes;
+            CHECK(n == y->indices.bytes && !std::memcmp(old.display.pools().address(levels::Index, x->indices),
+                                                        now.display.pools().address(levels::Index, y->indices), n));
+            bytes += n;
+        }
+    }
+    std::printf("    %zu bytes of text, %zu draws, %zu bytes of indices\n", texts, draws, bytes);
+    CHECK(texts > 0 && draws > 0 && bytes > 0);
+}
+
 TEST(scene_tables_of_the_flight_levels_show_what_the_zones_show) {
     const char* pack = std::getenv("ME_LEVEL_PACK");
     const char* stage = std::getenv("ME_FLIGHT_STAGE");
