@@ -169,8 +169,16 @@ const Body& body_of(World& w, Object* agent, const AgentRow& a) {
     return body;
 }
 
-// ActorRadiusCheck (0x0102d620, 0x0102c540): the box of a component comes within the radius. The PC asks the octree of
-// all actors and keeps the members of a crowd, whoever their spawner is. We hold those in the lists of the spawners.
+// ActorRadiusCheck (0x0102d620, 0x0102c540): the box of a component comes within the radius, here its square.
+bool crowd_touches(World& w, Object* other, Vec3 at, float most) {
+    const auto& row = rows().agent(other);
+    if (!on(row.collides, other)) return false;
+    const Body& body = body_of(w, other, row);
+    const auto beyond = [](float lo, float x, float hi) { return lo > x ? x - lo : x > hi ? x - hi : 0.f; };
+    return most >= square({beyond(body.lo.x, at.x, body.hi.x), beyond(body.lo.y, at.y, body.hi.y), beyond(body.lo.z, at.z, body.hi.z)});
+}
+// The PC asks the octree of all actors and keeps the members of a crowd, whoever their spawner is. We hold those in the
+// lists of the spawners.
 void crowd_near(World& w, Object* agent, Vec3 at, float radius, std::vector<Object*>& found) {
     auto* kismet = w.kismet();
     if (!kismet) return;
@@ -180,12 +188,7 @@ void crowd_near(World& w, Object* agent, Vec3 at, float radius, std::vector<Obje
         for (int i = 0; i < list.num; ++i) {
             auto* other = static_cast<Object**>(list.data)[i];
             if (!other || other == agent || !w.is_live(other)) continue;
-            const auto& row = rows().agent(other);
-            if (!on(row.collides, other)) continue;
-            const Body& body = body_of(w, other, row);
-            const auto beyond = [](float lo, float x, float hi) { return lo > x ? x - lo : x > hi ? x - hi : 0.f; };
-            if (most >= square({beyond(body.lo.x, at.x, body.hi.x), beyond(body.lo.y, at.y, body.hi.y), beyond(body.lo.z, at.z, body.hi.z)}))
-                found.push_back(other);
+            if (crowd_touches(w, other, at, most)) found.push_back(other);
         }
     }
 }

@@ -26,6 +26,18 @@ struct CrowdTree {
 };
 inline CrowdTree* crowd_tree(World&, Object*) { static CrowdTree tree; return &tree; }
 inline Object* crowd_path(World&, Vec3, float, Class*) { return current->loose("found") ? current->object("path") : nullptr; }
+// The box of a mesh, for the case of the neighbours: the component already holds it, in the axes of the world.
+inline const MeshBox* crowd_box(const Linker&, Object* mesh) {
+    static MeshBox box;
+    for (const char* label : {"m0", "m1", "m2"}) {
+        auto* component = current->object(label);
+        if (current->world.get_object(component, "SkeletalMesh") != mesh) continue;
+        std::memcpy(&box, component->props + current->world.prop_of(component, "Bounds")->offset, sizeof(Vec3) * 2);
+        return &box;
+    }
+    return nullptr;
+}
+inline bool crowd_placed(World&, Object*, Object*, Vec3*, bool = false) { return true; }
 inline void keep(const std::string& key, Vec3 v) { for (int k = 0; k < 3; ++k) current->number(key + "+" + std::to_string(4 * k)) = (&v.x)[k]; }
 }
 namespace amr {
@@ -49,11 +61,15 @@ inline bool crowd_ray(Object*, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit
 }
 #define animtree_runtime_for_object pcbench::crowd_tree
 #define actor_trace_hits crowd_hits
+#define animtree_mesh_box pcbench::crowd_box
+#define animtree_component_to_world pcbench::crowd_placed
 #define world_ray crowd_ray
 #define me_crowd_path pcbench::crowd_path
 #include "core/crowd.cpp"
 #undef me_crowd_path
 #undef world_ray
+#undef animtree_component_to_world
+#undef animtree_mesh_box
 #undef actor_trace_hits
 #undef animtree_runtime_for_object
 
@@ -77,6 +93,20 @@ const pcbench::Register step_of("crowd_step", [](Bench& b) {
         array_resize(near, 0, sizeof(Object*));
         near = given;
         b.loose("rand") = core_natives_crt_state();
+    };
+});
+const pcbench::Register near_of("crowd_near", [](Bench& b) {
+    return [&b] {
+        static int row = 0;
+        const Vec3 at{b.number("at+0"), b.number("at+4"), b.number("at+8")};
+        const float radius = b.number("radius");
+        for (const char* n : {"0", "1", "2"}) {
+            auto* other = b.object(std::string("a") + n);
+            const Rot3 before = b.world.get_rot(other, "Rotation");
+            b.world.set_rot(other, "Rotation", {++row, 0, 0});  // he turned: his box is not the one of the last row
+            b.loose(std::string("found.a") + n) = crowd_touches(b.world, other, at, radius * radius);
+            b.world.set_rot(other, "Rotation", before);
+        }
     };
 });
 }

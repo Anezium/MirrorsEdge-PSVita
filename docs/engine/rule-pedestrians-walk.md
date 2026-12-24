@@ -32,7 +32,8 @@ Only actors of the class CrowdAgent run it. A pedestrian blocks nobody and is st
 bBlockActors and bCollideWorld are off. Shots hit him (bProjTarget).
 
 ## Proof
-Function bench: crowd_step, crowd_step_ground, crowd_step_plain, share_order, share_tick, plain_speed_tick, the same bits as the PC.
+Function bench: crowd_step, crowd_step_ground, crowd_step_plain, crowd_near (0x0102d620), crowd_path (0x00fbd450),
+share_order, share_tick, plain_speed_tick, the same bits as the PC.
 Unit test me_sp01_kismet_ai_flight_station_crowd_walks: 32 people at once in the station, 31 walked, 30 looked where they went.
 Without the switch no spawner makes anybody (me_sp01_kismet_ai_flight_no_crowd_by_default).
 Cost on the host: about 2 microseconds for each pedestrian and tick, 60 for the station.
@@ -41,7 +42,7 @@ Cost on the host: about 2 microseconds for each pedestrian and tick, 60 for the 
 NOT DRAWN: the console draws guards, helicopters and the cast of the cutscenes. It has no picture of a pedestrian, and it
 keeps no mesh and no clip of them in memory, so their tree does not run yet. It starts when they are kept and seen.
 The search of the neighbours asks the lists of the spawners and not an octree of all actors. The order of the
-neighbours can differ, so the last bit of their sum too. No bench case covers that search or the nearest path.
+neighbours can differ, so the last bit of their sum too. The bench compares who is found, not the order.
 A pedestrian who moves does not touch trigger volumes. The spawners of the game do not ask for the line to the ground.
 Tutorial_ and Edge_ maps still have no pedestrians: a rule in update_kind of kismet.cpp, older than this change.
 Not played on the Vita.

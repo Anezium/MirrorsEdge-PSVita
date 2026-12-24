@@ -98,7 +98,8 @@ class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
                  note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None, lists=None, turns=(), classes=None, same_estimate=False,
-                 setup=None, sample=0, finish=None, read_after=(), edges=True, words=None, pointers=None, then=(), after=None, empty=(), missing='', once=None):
+                 setup=None, sample=0, finish=None, read_after=(), edges=True, words=None, pointers=None, then=(), after=None, empty=(), missing='', once=None, eax=None):
+        self.eax = eax  # the block that a function takes in EAX
         self.missing = missing  # what the case needs and this machine does not have: it cannot run, and is red
         self.sample = sample  # a slow case: this many of its inputs, drawn at random
         self.setup = setup  # called before each run of the PC with the machine: writes what the inputs cannot say, an octree
@@ -307,7 +308,7 @@ class PcSide:
         # ('flag', 'label'): the object when the flag is set, else None.
         args = [a(m) if callable(a) else (m.objects[a[1]] if values[a[0]] else 0) if isinstance(a, tuple) else values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
                 for a in case.args]
-        ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and (case.ret if case.ret in ('f', 'xmm0') else 'i'))
+        ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and (case.ret if case.ret in ('f', 'xmm0') else 'i'), eax=self.memory.get(case.eax, 0xDEAD0001))
         for at in case.then if ret or not case.ret else ():  # what the engine calls on the same object when the answer is yes
             at, given = at if isinstance(at, tuple) else (at, ())
             m.run(m.objects[case.this], [self.where[a[1:]][0] for a in given], None, at)

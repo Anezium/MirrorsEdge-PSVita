@@ -2,6 +2,7 @@
 import math, struct
 from unicorn.x86_const import UC_X86_REG_ESP as ESP
 from bench import Case, F, bits, real
+from cases import OCTREE_CODE, OCTREE_STUBS, one_cell
 from cases_kismet import rand
 from cases_nodes import ALLOCATOR
 from pcfn import BenchFailure, Stub
@@ -167,3 +168,76 @@ CASES = []
 crowd('crowd_step', 'USeqAct_CrowdSpawner::UpdateAgent', [0], True, 'without the line to the ground, as all the spawners of the game')
 crowd('crowd_step_ground', 'USeqAct_CrowdSpawner::UpdateAgent, on the ground', [1], True)
 crowd('crowd_step_plain', 'USeqAct_CrowdSpawner::UpdateAgent, without clips for the places', [0], False)
+
+
+# Who is near. The octree of all actors with one cell: three members, and the one who asks.
+MEMBERS = {'a0': 'm0', 'a1': 'm1', 'a2': 'm2', 'agent': 'm3'}
+MARKS = [c + '.Tag' for c in MEMBERS.values()] + [a + '.OverlapTag' for a in MEMBERS]
+
+
+def cell_of_actors(m):
+    at, held = m.spans_by_label['hash'], m.spans_by_label['cell']
+    m.uc.mem_write(at + 4, struct.pack('<I', held))
+    m.uc.mem_write(held, struct.pack('<4I', held + 0x20, len(MEMBERS), len(MEMBERS), 0))
+    m.uc.mem_write(held + 0x20, struct.pack('<4I', *(m.objects[x] for x in MEMBERS.values())))
+
+
+def result_room(m, this, args):
+    n = m.log['entries'] = m.log.get('entries', 0) + 1
+    return m.spans_by_label['results'] + 0x4C * (n - 1)
+
+
+def found_members(m):
+    for x in MEMBERS:
+        m.log['found.' + x] = 0
+    at = word(m, m.spans_by_label['hash'] + 0xC)
+    while at:
+        m.log['found.' + label(m, word(m, at + 4))] += 1
+        at = word(m, at)
+
+
+def around_him(v, r):
+    reach = real(v['radius'])
+    for x in OTHERS:
+        for k in range(3):
+            half = real(v[f'm{x[1]}.Bounds.BoxExtent+{4 * k}'])
+            v[f'm{x[1]}.Bounds.Origin+{4 * k}'] = bits(real(v[f'at+{4 * k}']) + r.choice((-1, 1)) * (half + r.uniform(-1, 1.2) * reach * r.choice((.6, 1))))
+
+
+CASES.append(Case('crowd_near', 0x102D620, 0x102D729, SRC + ':crowd_touches', {**{a: 'CrowdAgent' for a in MEMBERS}, **{c: 'SkeletalMeshComponent' for c in MEMBERS.values()}, **{f'k{n}': 'SkeletalMesh' for n in range(3)}},
+    [*axes('at', -20000, 20000, far=False), F('radius', 'f', **some(25, 25, 80, 400)), *[f for x in OTHERS for f in (F(x + '.bCollideActors', 'b', choices=[1, 1, 1, 0]), F(f'm{x[1]}.CollideActors', 'b', choices=[1]),
+     *axes(f'm{x[1]}.Bounds.Origin', -20000, 20000, far=False), *axes(f'm{x[1]}.Bounds.BoxExtent', 0, 200, far=False))], *[F(x, 'i', choices=[0]) for x in MARKS]], [('found.' + x, 'i') for x in OTHERS],
+    title='FPrimitiveOctree::ActorRadiusCheck (our name)', this='hash', args=['&results', '&agent', '&at', 'radius'], host_args=[], shape=around_him, setup=cell_of_actors, after=found_members,
+    refs={**{f'{c}.Owner': a for a, c in MEMBERS.items()}, **{f'{x}.SkeletalMeshComponent': f'm{x[1]}' for x in OTHERS}, **{f'm{n}.SkeletalMesh': f'k{n}' for n in range(3)}},
+    blocks={'at': 12, 'hash': 0x90, 'cell': 0x40, 'results': 0x140}, readable=['at', 'cell', 'hash', 'results'], scratch={'hash': 0x90, 'results': 0x140, 0x1F65EA0: 4}, globals={0x1F65EA0: 100}, code=[(0x102C540, 0x102C7AE)],
+    ignored={x: 'the mark of a search' for x in MARKS},
+    stubs={0x8069E0: Stub('room for a result', 0, result_room), 0x843280: Stub('an empty result', 0, lambda m, this, args: this)},
+    note='one cell of the octree. The order of the answers is the one of our lists, not of the octree'))
+
+
+# The link of the crowd that is nearest to him.
+WAY_NODES = ['n0', 'n1', 'n2', 'n3', 'n4']
+WAY_LINKS = {'s0': ('n0', 'n1'), 's1': ('n1', 'n2'), 's2': ('n2', 'n3'), 's3': ('n3', 'n4')}
+WAY_HELD = ['n0', 's0', 'n1', 's1', 'n2', 's2', 'n3', 's3', 'n4']
+
+
+def crowd_cell(m):
+    one_cell(m, WAY_HELD, WAY_NODES, WAY_LINKS)
+
+
+def ways(v, r):
+    for n in WAY_NODES:
+        for k in range(3):
+            v[f'{n}.Location+{4 * k}'] = bits(real(v[f'at+{4 * k}']) + r.uniform(-900, 900) * (.1 if k == 2 else 1))
+
+
+CASES.append(Case('crowd_path', 0xFBD450, 0xFBD5EC, 'src/core/me_navigation.cpp:me_crowd_path', {'level': 'WorldInfo', **{n: 'PathNode' if n == 'n3' else 'TdCrowdPathNode' for n in WAY_NODES}, **{'c' + n: 'CylinderComponent' for n in WAY_NODES}, **{s: 'ReachSpec' for s in WAY_LINKS}},
+    [*axes('at', -9000, 9000, far=False), F('distance', 'f', **some(55, 300, 300)), F('n4.nextNavigationPoint', 'r:n0', choices=[0]),
+     *[f for n in WAY_NODES for f in (*axes(n + '.Location', -9000, 9000, far=False), F(n + '.bDeleteMe', 'b', choices=[0]), F(f'c{n}.CollisionRadius', 'f', **some(50)), F(f'c{n}.CollisionHeight', 'f', **some(50)))],
+     *[f for s in WAY_LINKS for f in (F(s + '.CollisionRadius', 'i', choices=[40, 40, 100]), F(s + '.CollisionHeight', 'i', choices=[100]), F(s + '.bAddToNavigationOctree', 'b', choices=[1]))]],
+    [('ret=' + s, 'i') for s in WAY_LINKS], title='the nearest link of the crowd (our name)', eax='at', args=['distance', lambda m: word(m, m.objects['n0'] + 0x34)], ret='r', host_args=[], shape=ways, setup=crowd_cell,
+    blocks={'at': 12, 'octree': 0x140, 'gworld': 0x130, **{'held_' + h: 0x40 for h in WAY_HELD}}, readable=['at', 'octree', 'gworld', *['held_' + h for h in WAY_HELD]], arrays={n + '.PathList': 0 if n == 'n4' else 1 for n in WAY_NODES},
+    classes={**{n: 0x1FFD9B8 for n in WAY_NODES if n != 'n3'}, 'n3': 0}, refs={'level.NavigationPointList': 'n0', **{f'n{k}.nextNavigationPoint': f'n{k + 1}' for k in range(4)}, **{f'{n}.{c}': 'c' + n for n in WAY_NODES for c in ('CylinderComponent', 'CollisionComponent')},
+        **{f'{s}.{k}': e for s, ends in WAY_LINKS.items() for k, e in zip(('Start', 'End'), ends)}, **{f'n{k}.PathList[0]': f's{k}' for k in range(4)}},
+    globals={WORLD: 'gworld', 0x2000D20: 1, 0x2000D14: 0, 0x2000D18: 0, 0x2000D1C: 0, 0x2018708: 0, 0x1F78AA0: 0}, scratch={0: 4, 0x2000D14: 12}, code=[*OCTREE_CODE, (0xFBC500, 0xFBC603)], stubs=OCTREE_STUBS,
+    note='five nodes and four links, one of them from a node of another kind'))

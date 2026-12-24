@@ -37,6 +37,7 @@
 #include "me_opening_locks.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
+#include "suite_fixture.h"
 
 using namespace amr;
 
