@@ -596,6 +596,7 @@ public:
     }
     bool to(Vec3 point) {
         perf::FrameTimer timer(&perf::FrameTimers::walk);
+        perf::Zone zone(perf::kReachWalk);
         if (size.x <= 0.f || size.z <= 0.f || step <= 0.f) return false;
         sweep({0.f, 0.f, -(.5f * size.z + step + 4.f)});
         float stride = size.x;
@@ -692,6 +693,7 @@ bool goal_on_anchor(World& w, Object* pawn, Vec3 at, Object* goal, Vec3 loc) {
 // which, or to which, he can walk. When the goal is a pawn and no node will do, the
 // nearest one in sight. Acquisition changes only the anchor, never the pawn transform.
 Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away, RouteRays* rays, Object* goal) {
+    perf::Zone zone(perf::kNodeSearch);
     Around tree(w, pawn, loc);
     const auto v = w.get_vec(pawn, "Velocity");
     if (away) *away = 0.f;
@@ -767,7 +769,7 @@ Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away
         const float height = actor_shape(w, n.node).half_extent.z;
         if (!start && apt::is_a(n.node, "CoverSlotMarker")) continue;
         if (!clear_to_node(pawn, loc, n.at, tall, height, rays)) continue;
-        if (look) return found(n.node, n.distance_sq);
+        if (look || node_walk_off) return found(n.node, n.distance_sq);
         // He would stand with his feet at the feet of the node.
         const Vec3 at{n.at.x, n.at.y, n.at.z + tree.half.z - height};
         if (start ? me_bot_reached(w, pawn, loc, n.at, n.node) || walks_to(w, pawn, loc, n.node)
@@ -775,7 +777,7 @@ Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away
                    : point_reachable(w, pawn, at, loc, true)) return found(n.node, n.distance_sq);
         if (near_enough && !seen) seen = &n;
     }
-    if (seen || look) return seen ? found(seen->node, seen->distance_sq) : nullptr;
+    if (seen || look || node_walk_off) return seen ? found(seen->node, seen->distance_sq) : nullptr;
     // The links near the place, when it lies between their two ends.
     for (const auto& e : around) {
         if (!e.path) continue;
