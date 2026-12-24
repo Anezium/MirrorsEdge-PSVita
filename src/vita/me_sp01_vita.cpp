@@ -1570,6 +1570,7 @@ void Sp01VitaSession::prepare_chapter_content() {
             std::string trigger, target, mode;
             if (!(row >> trigger >> target)) continue;
             if (row >> mode && mode != "paced") continue;
+            if (std::string mark; row >> mark && (mark != "trial" || ahead_trial_off)) continue;
             stream.prepare_after(trigger, target, mode == "paced");
         }
     }
