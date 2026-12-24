@@ -2,6 +2,7 @@
 # The order of the level sequences, one command: all.sh AMR_UNIT_TESTS WORK_FOLDER [PYTHON]
 # 1. 980 random graphs in eleven kinds: ours writes them, the PC program runs them, graphs.py compares.
 # 2. The radial damage in three maps with few actors: radial.py compares it the same way.
+#    Then the music of two maps: random orders to their actions, and the volume of every track in each tick (music.py).
 # 3. The real sequences of the maps of chapters 0 and 1, run by both: the links, delays, numbers and Matinee lengths of the
 #    packages. Actions that the bench does not have are replaced on both sides (Graphs::real says how).
 # 4. The same maps with all their own actions, in ours only: each event alone, then all at once. The order of the actions is compared with
@@ -40,6 +41,12 @@ for map in Tutorial_p Edge_Pt2_Spt Escape_Off-R1_Spt; do
     file=$work/graphs/radial.$map.txt
     ME_KISMET_MAPS=$map ME_RADIAL="$file,1,400" "$bin" --no-skip me_radial_damage_for_the_pc_bench > "$file.log" 2>&1 &&
         "$python" -B "$here/radial.py" "$file" || red=1
+done
+
+for seed in 1 2 3; do
+    file=$work/graphs/music.$seed.txt
+    ME_MUSIC="$file,$seed,3000" "$bin" --no-skip me_music_tracks_for_the_pc_bench > "$file.log" 2>&1 &&
+        "$python" -B "$here/music.py" "$file" || red=1
 done
 
 maps() { ls "$ME_CAMPAIGN_PLAIN" | sed 's/\.upk$//' | grep -E '^(Tutorial|Edge|Escape)_' | sort -u | awk "NR % 2 == $1"; }

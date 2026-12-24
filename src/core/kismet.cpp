@@ -2039,10 +2039,71 @@ void Kismet::td_play_sound_activated(Object* op, int input_index) {
     fire_output(op, 0);
 }
 
+// The track of an action: the one linked to CustomMusicTrack, or the one of this type in its bank.
+const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*& type) {
+    if (custom) {
+        for (Object* variable : named_variables(op, "CustomMusicTrack")) {
+            if (Object* named = resolve_named(variable)) variable = named;
+            if (!variable || !variable->props) continue;
+            Property* p = world_.prop_of(variable, "MusicTrack");
+            if (!p || p->pk != PropKind::Struct) continue;
+            type = prop_struct_type(p);
+            return variable->props + p->offset;
+        }
+        return nullptr;
+    }
+    Object* bank = nullptr;
+    Property* bank_prop = nullptr;
+    auto accept_bank = [&](Object* candidate) {
+        if (!candidate || !candidate->props) return false;
+        Property* p = world_.prop_of(candidate, "MusicTrackBank");
+        if (!p || p->pk != PropKind::Array) return false;
+        bank = candidate;
+        bank_prop = p;
+        return true;
+    };
+    for (Object* variable : named_variables(op, "MusicTrackBank"))
+        if (!bank && accept_bank(variable)) break;
+    const Name wanted_bank = world_.get_name(op, "TrackBankName");
+    if (!bank && !wanted_bank.none()) {
+        perf::FrameTimer timer(&perf::FrameTimers::music);
+        bank = music_banks_.find(lk_.objects(), lk_.binding_revision(), lk_.freed_slots(), wanted_bank);
+        if (bank) bank_prop = world_.prop_of(bank, "MusicTrackBank");
+#ifndef __vita__
+        if (std::getenv("ME_CHECK_MUSIC")) {
+            Object* expected = nullptr;
+            for (auto* candidate : lk_.objects()) {
+                if (!candidate || !candidate->props || !candidate->cls) continue;
+                auto* tracks = world_.prop_of(candidate, "MusicTrackBank");
+                if (!tracks || tracks->pk != PropKind::Array) continue;
+                auto* name = world_.prop_of(candidate, "VarName");
+                if (!name || name->pk != PropKind::Name) continue;
+                Name value;
+                std::memcpy(&value, candidate->props + name->offset, sizeof value);
+                if (value == wanted_bank) {
+                    expected = candidate;
+                    break;
+                }
+            }
+            if (bank != expected) throw VmError{"music bank mismatch"};
+        }
+#endif
+    }
+    if (!bank || !bank_prop || wanted.none()) return nullptr;
+    Property* inner = prop_inner(bank_prop);
+    type = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+    const int32_t stride = inner ? prop_element_stride(inner) : 0;
+    const auto* arr = reinterpret_cast<const ScriptArray*>(bank->props + bank_prop->offset);
+    for (int32_t i = 0; type && arr->data && stride > 0 && i < arr->num; ++i) {
+        const uint8_t* track = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(stride);
+        if (music_track_type(track, type) == wanted) return track;
+    }
+    return nullptr;
+}
+
 void Kismet::crossfade_music_activated(Object* op, int input_index) {
     if (!op || !op->props) return;
     AudioRuntime* audio = audio_instance(vm_);
-    const auto music_group = names().make(lk_.profile() == GameProfile::MirrorsEdge ? "Music" : "GameMusic");
     Property* next_prop = world_.prop_of(op, "NextTrackToPlay");
     Struct* next_type = next_prop && next_prop->pk == PropKind::Struct ? prop_struct_type(next_prop) : nullptr;
     uint8_t* next = next_prop ? op->props + next_prop->offset : nullptr;
@@ -2067,6 +2128,45 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
         return std::string();
     };
 
+    const auto wanted_type = [&] {
+        const auto text = linked_string("TrackTypeToFadeTo");
+        return text.empty() ? Name{} : names().make_split(text);
+    };
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        // 0x00fbb200. The action has its own track and leaves every other sound alone. What it starts here
+        // begins in crossfade_music_update, not before the next tick.
+        Struct* type = nullptr;
+        if (input_index <= 1) {
+            const uint8_t* track = music_track(op, input_index == 1, input_index == 1 ? Name{} : wanted_type(), type);
+            if (!track) {
+                log_once("kismet-musictrack:" + op->path(), "Kismet CrossFadeMusicTracks found no matching music track");
+                return;
+            }
+            if (audio && audio->music_plays(op, music_track_cue(track, type))) return;
+            if (!copy_music_track(next_prop, next, track, type)) return;
+            remember_references(op);
+            float at = float(world_.time());
+            if (audio && audio->music_has_track(op)) at += music_param(next, next_type, "DelayBetweenOldAndNewTrack", 0.f);
+            world_.set_float(op, "NextTrackToPlayAt", at);
+            if (audio) audio->music_queued(op);
+        } else if (input_index == 2) {
+            // 0x00fbb0d0, then the script ClientFadeOutMusicTrack.
+            const uint8_t* track = music_track(op, false, world_.get_name(op, "CurrTrackType"), type);
+            if (!track || !audio || !audio->music_has_track(op)) return;
+            audio->music_fade_out(op, music_param(track, type, "FadeOutTime", 0.f),
+                                  music_param(track, type, "FadeOutVolumeLevel", 0.f));
+            world_.set_name(op, "CurrTrackType", Name{});
+        } else {
+            // ClientAdjustMusicTrackVolume. Both values are 0 without a variable (0x00fbb572, 0x00fbb5c2).
+            const float duration = linked_float("AdjustVolumeDuration", 0.f), level = linked_float("AdjustVolumeLevel", 0.f);
+            world_.set_float(op, "AdjustVolumeDuration", duration);
+            world_.set_float(op, "AdjustVolumeLevel", level);
+            if (audio) audio->music_adjust(op, duration, level);
+        }
+        return;
+    }
+    const Name music_group = names().make("GameMusic");
+
     if (input_index == 3) {
         const float duration = linked_float("AdjustVolumeDuration", world_.get_float(op, "AdjustVolumeDuration"));
         const float level = linked_float("AdjustVolumeLevel", world_.get_float(op, "AdjustVolumeLevel"));
@@ -2089,70 +2189,9 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
         return;
     }
 
-    bool copied = false;
-    if (input_index == 1) {
-        for (Object* variable : named_variables(op, "CustomMusicTrack")) {
-            if (Object* named = resolve_named(variable)) variable = named;
-            if (!variable || !variable->props) continue;
-            Property* custom_prop = world_.prop_of(variable, "MusicTrack");
-            if (!custom_prop || custom_prop->pk != PropKind::Struct) continue;
-            copied = copy_music_track(next_prop, next, variable->props + custom_prop->offset,
-                                      prop_struct_type(custom_prop));
-            if (copied) break;
-        }
-    } else {
-        Object* bank = nullptr;
-        Property* bank_prop = nullptr;
-        auto accept_bank = [&](Object* candidate) {
-            if (!candidate || !candidate->props) return false;
-            Property* p = world_.prop_of(candidate, "MusicTrackBank");
-            if (!p || p->pk != PropKind::Array) return false;
-            bank = candidate;
-            bank_prop = p;
-            return true;
-        };
-        for (Object* variable : named_variables(op, "MusicTrackBank"))
-            if (!bank && accept_bank(variable)) break;
-        const Name wanted_bank = world_.get_name(op, "TrackBankName");
-        if (!bank && !wanted_bank.none()) {
-            perf::FrameTimer timer(&perf::FrameTimers::music);
-            bank = music_banks_.find(lk_.objects(), lk_.binding_revision(), lk_.freed_slots(), wanted_bank);
-            if (bank) bank_prop = world_.prop_of(bank, "MusicTrackBank");
-#ifndef __vita__
-            if (std::getenv("ME_CHECK_MUSIC")) {
-                Object* expected = nullptr;
-                for (auto* candidate : lk_.objects()) {
-                    if (!candidate || !candidate->props || !candidate->cls) continue;
-                    auto* tracks = world_.prop_of(candidate, "MusicTrackBank");
-                    if (!tracks || tracks->pk != PropKind::Array) continue;
-                    auto* name = world_.prop_of(candidate, "VarName");
-                    if (!name || name->pk != PropKind::Name) continue;
-                    Name value;
-                    std::memcpy(&value, candidate->props + name->offset, sizeof value);
-                    if (value == wanted_bank) {
-                        expected = candidate;
-                        break;
-                    }
-                }
-                if (bank != expected) throw VmError{"music bank mismatch"};
-            }
-#endif
-        }
-        const std::string wanted_type = linked_string("TrackTypeToFadeTo");
-        if (bank && bank_prop && !wanted_type.empty()) {
-            Property* inner = prop_inner(bank_prop);
-            Struct* track_type = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
-            const int32_t stride = inner ? prop_element_stride(inner) : 0;
-            const auto* arr = reinterpret_cast<const ScriptArray*>(bank->props + bank_prop->offset);
-            for (int32_t i = 0; arr && arr->data && stride > 0 && i < arr->num; ++i) {
-                const uint8_t* track = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(stride);
-                if (!track_type || names().str(music_track_type(track, track_type)) != wanted_type) continue;
-                copied = copy_music_track(next_prop, next, track, track_type);
-                break;
-            }
-        }
-    }
-
+    Struct* found_type = nullptr;
+    const uint8_t* found = music_track(op, input_index == 1, input_index == 1 ? Name{} : wanted_type(), found_type);
+    const bool copied = found && copy_music_track(next_prop, next, found, found_type);
     if (copied) remember_references(op);
     Object* cue = next && next_type ? music_track_cue(next, next_type) : nullptr;
     if (!cue) {
@@ -2180,6 +2219,20 @@ bool Kismet::crossfade_music_update(Object* op, bool* produced_output) {
     Struct* next_type = next_prop && next_prop->pk == PropKind::Struct ? prop_struct_type(next_prop) : nullptr;
     uint8_t* next = next_prop ? op->props + next_prop->offset : nullptr;
     Object* cue = next && next_type ? music_track_cue(next, next_type) : nullptr;
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        // 0x00fba0d0, in every tick of the action, that of its activation included. It asks for the track of
+        // NextTrackToPlay each time; the one that the action has already does not start again.
+        if (float(world_.time()) <= play_at) return false;
+        AudioRuntime* audio = audio_instance(vm_);
+        if (cue && audio)
+            audio->music_start(op, cue, {music_param(next, next_type, "FadeInTime", 0.f),
+                                         music_param(next, next_type, "FadeInVolumeLevel", 0.f),
+                                         music_param(next, next_type, "FadeOutTime", 0.f),
+                                         music_param(next, next_type, "FadeOutVolumeLevel", 0.f)});
+        if (next && next_type) world_.set_name(op, "CurrTrackType", music_track_type(next, next_type));  // 0x00fba980
+        if (fire_output(op, 0)) *produced_output = true;
+        return true;
+    }
     if (play_at >= 0.f && cue && world_.time() + 0.0001 < double(play_at)) return false;
 
     if (play_at >= 0.f && cue) {

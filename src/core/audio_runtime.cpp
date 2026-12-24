@@ -3158,6 +3158,7 @@ void AudioRuntime::tick(float dt, bool paused) {
             trace_line(line);
         }
     }
+    update_music(dt);
     mixer_.tick(dt);
     if (caption_observer_) caption_observer_(mixer_, world_.kismet());
     stats_.frames = mixer_.stats().frames;
@@ -3212,13 +3213,14 @@ bool AudioRuntime::preload_cue(Object* cue) {
 // A zone swap replaces the mixer while the music sequence survives. Both
 // warming and playback must use the selected track, which can differ from
 // the default for a direct start at the same checkpoint.
-static Object* resumed_music_track(Linker& lk, World& world) {
+static Object* resumed_music_track(Linker& lk, World& world, Object** action = nullptr) {
     auto* info = world.world_info();
     if (world.frame() <= 1 || !info || !info->package || info->package->name() != "Edge_p")
         return nullptr;
     auto* op = lk.find("Edge_SB01_Mus_.TheWorld.PersistentLevel.Main_Sequence.SeqAct_CrossFadeMusicTracks_2");
-    if (!op || !op->props || world.get_float(op, "NextTrackToPlayAt") >= 0.f ||
+    if (!op || !op->props || float(world.time()) <= world.get_float(op, "NextTrackToPlayAt") ||
         world.get_name(op, "CurrTrackType").none()) return nullptr;
+    if (action) *action = op;
     auto* track = prop_of(op, "NextTrackToPlay");
     auto* type = track && track->pk == PropKind::Struct ? prop_struct_type(track) : nullptr;
     auto* field = type ? type->find_prop(names().make("TheSoundCue")) : nullptr;
@@ -3872,8 +3874,13 @@ void AudioRuntime::start_level_music() {
         // Keep the training prompts clear over the fallback score.
         mixer_.fade_in(id, 5.f, .5f);
         ++stats_.requests;
-    } else if (auto* cue = resumed_music_track(lk_, world_)) {
-        restore_checkpoint_music(cue);
+    } else {
+        Object* action = nullptr;
+        auto* cue = resumed_music_track(lk_, world_, &action);
+        if (!cue) return;
+        // The action believes that its track plays, and later fades it.
+        collect_music();
+        music_start(action, cue, {0.f, 1.f, 0.f, 0.f});
     }
 }
 
@@ -4221,6 +4228,7 @@ void AudioRuntime::remove_level(const ObjectSet& removed) {
             stop_cycles(state);
             return true;
         }), ranged_ambients_.end());
+    music_level_leaves(removed);
     std::vector<uint32_t> stop;
     for (auto& kv : bindings_) {
         auto& b = kv.second;
