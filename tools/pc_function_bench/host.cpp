@@ -108,6 +108,14 @@ Place place(Bench& b, const std::string& key, const std::string& kind) {
             if (n >= a.num) throw std::runtime_error("short array " + key);
             pk = prop_inner(p.prop)->pk;
             p.at = static_cast<uint8_t*>(a.data) + n * prop_element_stride(prop_inner(p.prop));
+            // A field of a structure in the array: self.Children[2].Weight
+            if (const auto member = key.find("].", bracket); member != std::string::npos) {
+                auto* type = prop_struct_type(prop_inner(p.prop));
+                p.prop = type ? type->find_prop(names().make(key.substr(member + 2).c_str())) : nullptr;
+                if (!p.prop) throw std::runtime_error("no such member " + key);
+                p.at += p.prop->offset;
+                pk = p.prop->pk;
+            }
         } else p.at += n * p.prop->elem_size;
     }
     if (plus != std::string::npos) p.at += std::stoi(key.substr(plus + 1));
@@ -219,13 +227,18 @@ uint32_t preset(const std::string& key, char kind) {
 }  // namespace pcbench
 
 // The scripts of the events do not run here: on both sides the case compares which events were fired.
-extern "C" bool __wrap__ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKvES9_(
-    World*, Object*, const char* name, void (*)(Function*, uint8_t*, const void*), const void*) {
+#ifdef __APPLE__  // no --wrap there: host_world.cpp holds the rest of the world and leaves these two to us
+#define PC_BENCH_EVENT bool World::event(
+#define PC_BENCH_EVENT_PARMS bool World::event_parms(
+#else
+#define PC_BENCH_EVENT extern "C" bool __wrap__ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKvES9_(World*,
+#define PC_BENCH_EVENT_PARMS extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(World*,
+#endif
+PC_BENCH_EVENT Object*, const char* name, void (*)(Function*, uint8_t*, const void*), const void*) {
     pcbench::current->event(name);
     return true;
 }
-extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(
-    World*, Object*, const char* name, const std::function<void(Function*, uint8_t*)>&,
+PC_BENCH_EVENT_PARMS Object*, const char* name, const std::function<void(Function*, uint8_t*)>&,
     const std::function<void(Function*, const uint8_t*)>&, bool) {
     pcbench::current->event(name);
     return true;
@@ -234,8 +247,10 @@ extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIF
 int main() try {
     using namespace pcbench;
     // `long double` keeps 53 bits on the console, and the game sets the same on the PC.
-    const uint16_t control = 0x027F;
+    [[maybe_unused]] const uint16_t control = 0x027F;
+#ifdef __x86_64__
     asm volatile("fldcw %0" : : "m"(control));
+#endif
     const char* data = std::getenv("PC_BENCH_DATA");
     MeRuntime runtime;
     if (!runtime.boot(data ? data : "/home/gates/wave1-bundle-stage/legacy/sp00", "INT", [](const auto&) {}))
@@ -378,10 +393,27 @@ int main() try {
         waitpid(child, &status, 0);
         return !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     };
+    // An object that ends the program when it is made says nothing about our function.
+    const auto cannot_be_made = [&](const Leaf* leaf) {
+        const pid_t child = fork();
+        if (!child) {
+            std::fclose(stderr);
+            try { disturb(world, *leaf); } catch (...) { std::_Exit(4); }
+            std::_Exit(0);
+        }
+        int status = 0;
+        waitpid(child, &status, 0);
+        return !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    };
     for (const bool references : {false, true}) {
         std::vector<const Leaf*> which;
         for (const auto& leaf : all) if (leaf.is_reference() == references && !written.count(leaf.name)) which.push_back(&leaf);
-        if (!changes(which, 0, rows)) continue;
+        bool changed = changes(which, 0, rows);
+        if (changed && references && shared->row == rows) {  // it ended before the first row
+            which.erase(std::remove_if(which.begin(), which.end(), cannot_be_made), which.end());
+            changed = changes(which, 0, rows);
+        }
+        if (!changed) continue;
         const size_t row = std::min(shared->row, rows - 1);  // past the end: an object could not even be put in its place
         std::string seen;
         // Halve the list until single fields are left.

@@ -25,6 +25,10 @@ The executable is read, never launched and never changed. This folder holds addr
     VENV/Scripts/python bench.py trace_for_blocking --expect red
 
 `PC_BENCH_DATA` names the packages of the game for the host program. The field offsets come from UE3-RE.
+`PC_BENCH_EXE` and `PC_BENCH_CLASSES` name the program and the class list when they are not at their usual place.
+
+On a Mac the host program builds with the same target. The estimate library is needed only by a function that uses
+`rcpss` or `rsqrtss`, and those cases must run on the reference processor. `cases_anim.py` has the animation nodes.
 
 ## What stops a run
 
