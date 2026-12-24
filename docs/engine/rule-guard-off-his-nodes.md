@@ -3,8 +3,8 @@ title: A policeman off his nodes goes back to the nearest one while she looks aw
 kind: rule
 scope: game
 status: host-proven
-commits: [82af6c91, cdcc24bd]
-files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/core/me_sp01.cpp]
+commits: [82af6c91, cdcc24bd, 4f3baf51]
+files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/core/me_sp01.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -25,7 +25,9 @@ It runs only for a policeman without a node. The walk over all nodes happens onc
 
 ## Proof
 PC function bench. `update_anchor`: the event was absent on 801 of 4000 inputs before, none after. `nearest_anchor` and
-`riot_anchor`: the natives were absent, now the same bit for bit.
+`riot_anchor`: the natives were absent, now the same bit for bit. The case
+`me_sp01_bot_lost_far_from_the_nodes_comes_back` (4f3baf51): he returns when nobody looks, and stays when the player faces him
+or when he is not on the ground.
 
 ## Limits and reuse
 Not seen in a whole game yet: the scripts of `NoAnchor` have never run in this engine before. The search of a node in reach

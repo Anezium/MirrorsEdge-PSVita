@@ -256,33 +256,6 @@ void td_bot_ignores_move_input(Vm& vm, Frame& f, Object* self, uint8_t* result) 
     if (result) put_bool(result, vm.world->get_bool(self, "bAIIgnoreMoveInput"));
 }
 
-// 0x011eaf30: a wall of shields is wide when it has a man on either side of the first one.
-bool riot_is_wide(World& w, Object* self) {
-    auto* p = w.prop_of(self, "Clients");
-    if (!p || p->pk != PropKind::Array) throw VmError{"unexpected PC array field: Clients"};
-    const auto& clients = *reinterpret_cast<const ScriptArray*>(self->props + p->offset);
-    const auto* at = static_cast<Object* const*>(clients.data);
-    return (clients.num > 3 && at[3]) || (clients.num > 4 && at[4]);
-}
-
-void td_riot_is_wide(Vm& vm, Frame& f, Object* self, uint8_t* result) {
-    vm.finish(f);
-    if (result) put_bool(result, riot_is_wide(*vm.world, self));
-}
-
-// 0x011e8040: the first man of a wide wall looks for a node where the whole wall has room.
-void td_riot_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    vm.finish(f);
-    auto& w = *vm.world;
-    auto* pawn = w.get_object(self, "myPawn");
-    auto* cylinder = pawn ? w.get_object(pawn, "CylinderComponent") : nullptr;
-    if (!cylinder || !w.get_bool(self, "IAmShieldMaster") || !riot_is_wide(w, self)) return me_find_bot_anchor(w, self);
-    const float radius = w.get_float(cylinder, "CollisionRadius");
-    w.set_float(cylinder, "CollisionRadius", w.get_float(self, "FormationCollisionRadius"));
-    me_find_bot_anchor(w, self);
-    w.set_float(cylinder, "CollisionRadius", radius);
-}
-
 float average_speed(World& w, Object* pawn, float duration) {
     const int32_t count = read_int(w, pawn, "ASPollSlots");
     const int32_t cursor = read_int(w, pawn, "ASSlotPointer");
@@ -890,7 +863,6 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAIController.SetBestAnchor", td_ai_set_best_anchor},
         {"TdGame.TdAI_Riot.SetBestAnchor", td_riot_set_best_anchor},
         {"TdGame.TdAI_Riot.IsWide", td_riot_is_wide},
-        {"TdGame.TdAI_Tutorial.SetBestAnchor", empty_no_parm_native},
         {"TdGame.TdAIController.GetNearestAnchor", td_ai_get_nearest_anchor},
         {"TdGame.TdAIController.CanBeAnchor", td_ai_can_be_anchor},
         {"TdGame.TdAIController.UpdateAnchor", td_ai_update_anchor},
@@ -928,8 +900,6 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAIAnimationController.IsInMeleeState", td_ai_anim_in_melee_state},
         {"TdGame.TdAIController.IsMoving", td_ai_is_moving},
         {"TdGame.TdBotPawn.GetIgnoreMoveInput", td_bot_ignores_move_input},
-        {"TdGame.TdAI_Riot.IsWide", td_riot_is_wide},
-        {"TdGame.TdAI_Riot.SetBestAnchor", td_riot_best_anchor},
         {"TdGame.TdBotPawn.UpdateHitReaction", td_bot_update_hit_reaction},
         {"Engine.PhysicsAssetInstance.SetAllBodiesFixed", no_bodies<'b'>},
         {"Engine.PhysicsAssetInstance.SetAngularDriveScale", no_bodies<'f', 'f', 'f'>},

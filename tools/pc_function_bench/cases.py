@@ -1222,3 +1222,5 @@ import cases_nodes  # noqa: E402  nodes, bone controls, sequence actions, sounds
 CASES += cases_nodes.CASES
 import cases_kismet
 CASES += cases_kismet.CASES
+import cases_writer  # noqa: E402  the weapon, the flinch, the scripted sounds, how far a guard fights
+CASES += cases_writer.CASES
