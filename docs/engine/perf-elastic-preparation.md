@@ -99,12 +99,29 @@ old time and the room (as many late ticks as the old rule), half the old time as
 It becomes the default when the Vita shows every level no later than the old rule and fewer late frames, each beyond the
 spread of identical launches.
 
+### On the Vita, trial 12: fewer late frames, three levels later, so it stays off
+24 December, `Office_AfterCS` to the plaza, 10,260 ticks, three launches of each rule, alternated.
+
+| Per launch | Old rule | This rule | Change | Spread |
+|---|---|---|---|---|
+| Late frames | 1031, 1040, 1040 | 928, 931, 941 | -104 | 13 |
+| 90th percentile of the interval, ms | 34.35, 34.38, 34.38 | 34.01, 33.99, 34.10 | -0.34 | 0.11 |
+| Frames over 55 ms | 96, 95, 95 | 97, 95, 93 | not proven | 4 |
+| Frames over 55 ms, ticks 1,680 to 2,000 | 16, 16, 16 | 18, 18, 18 | +2 | 0 |
+| Mean FPS | 29.77, 29.76, 29.77 | 29.77 in each | none | 0.01 |
+
+Every level up to tick 7,209 appears at the same tick, the seven of `Escape_R1` included. `Escape_Plaza_LW`, `_Bac` and
+`_Lgts` appear about 10 ticks later after their request in all three launches, against a spread of 1. On the host `_Bac` is in
+view as soon as it appears, so a player can see it. The rule is not met and the old one stays the default.
+
+Cause: the visit that transfers `Escape_Plaza_LW` uses up its time before the bind has begun, and the bind waits for the
+next visit, 11 ticks later. The old rule begins it in the same visit. To try next: a requested level always begins its bind
+in the visit that transferred it.
+
 ## Gain
 | Part | Host | Vita |
 | --- | --- | --- |
-| Late frames of the trial, 880 | does not apply | not measured, about 230 fewer computed. Trial 9b says nothing about it, see above |
-
-190 of the 230 are in the preparation of `Escape_R1`, which would end about 400 ticks before its request.
+| Late frames, Office to plaza | does not apply | 1,037 -> 933, trial 12; not in use, see above |
 
 ## Limits and reuse
 The binding of
