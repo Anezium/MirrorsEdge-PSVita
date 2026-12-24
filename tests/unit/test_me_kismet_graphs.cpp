@@ -472,6 +472,114 @@ TEST(me_kismet_graphs_for_the_pc_bench) {
     std::fclose(out);
 }
 
+// Radial damage around random places of a map, for tools/kismet_bench/radial.py. ME_RADIAL=OUT,SEED,COUNT.
+// The file has every live actor with a shape that is not world geometry: its place, its box, whether it collides.
+TEST(me_radial_damage_for_the_pc_bench) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *wish = std::getenv("ME_RADIAL");
+    if (!data || !plain || !wish) {
+        amrtest::skip("requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN and ME_RADIAL");
+        return;
+    }
+    char path[512];
+    unsigned seed = 0;
+    int count = 0;
+    CHECK(std::sscanf(wish, "%511[^,],%u,%d", path, &seed, &count) == 3);
+    const char* maps = std::getenv("ME_KISMET_MAPS");
+    Map map(maps ? maps : "Escape_Off-R1_Spt", data, plain);
+    World& w = *map.world;
+    std::FILE* out = std::fopen(path, "w");
+    CHECK(out);
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    const auto row = [&](const Vec3& v) { std::fprintf(out, "\t%u\t%u\t%u", bits(v.x), bits(v.y), bits(v.z)); };
+    std::map<const Object*, int> number;
+    std::vector<Object*> pool;
+    for (auto* o : overlapping_actors(w, w.world_info(), nullptr, 1.e9f, nullptr, false)) {
+        const auto shape = actor_shape(w, o);
+        number[o] = int(pool.size());
+        pool.push_back(o);
+        std::fprintf(out, "actor\t%zu", pool.size() - 1);
+        row(w.get_vec(o, "Location"));
+        row(shape.location);
+        row(shape.half_extent);
+        std::fprintf(out, "\n");
+    }
+    CHECK(pool.size() > 20);
+    auto* centre = map.rt.vm->new_object(map.rt.linker.find_class("Engine.Trigger"), w.world_info()->outer, names().make("RadialCentre"));
+    const auto place = apt::property(centre, "Location");
+    size_t hurt = 0;
+    for (int n = 0; n < count; ++n) {
+        // Every fifth centre is an actor of the map itself, which must not be hurt.
+        Object* self = dice(5) ? centre : pool[dice(uint32_t(pool.size()))];
+        Vec3 at = w.get_vec(self == centre ? pool[dice(uint32_t(pool.size()))] : self, "Location");
+        if (self == centre && dice(6)) at = {at.x + float(dice(1200)) - 600.f, at.y + float(dice(1200)) - 600.f, at.z + float(dice(600)) - 300.f};
+        if (self == centre) std::memcpy(const_cast<uint8_t*>(place.data), &at, sizeof at);
+        const float radius = float(32 << dice(7)) + float(dice(100)) / 8.f, amount = float(dice(800)) / 4.f, push = float(dice(4)) * 333.25f;
+        const bool falloff = dice(3) == 0;
+        std::fprintf(out, "case\t%d", self == centre ? -1 : number[self]);
+        row(at);
+        std::fprintf(out, "\t%u\t%u\t%u\t%d\n", bits(radius), bits(amount), bits(push), int(falloff));
+        for (const auto& hit : radial_hits(w, self, radius, amount, push, falloff)) {
+            std::fprintf(out, "hit\t%d\t%d", number.at(hit.actor), hit.damage);
+            row(hit.momentum);
+            std::fprintf(out, "\n");
+            ++hurt;
+        }
+    }
+    std::fclose(out);
+    CHECK(hurt > size_t(count));
+}
+
+// The action itself: an event of a level hurts the actors around the linked target, and their scripts get the call.
+TEST(me_radial_damage_reaches_the_actors) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        return;
+    }
+    Map map("Escape_Off-R1_Spt", data, plain);
+    World& w = *map.world;
+    std::FILE* none = std::tmpfile();
+    Graphs graph{none, map.rt, w, 1, false, false, false, false};
+    const int seq = graph.add("Engine.Sequence", -1), event = graph.add("Engine.SeqEvent_RemoteEvent", seq),
+              action = graph.add("Engine.SeqAct_CauseDamageRadial", seq), target = graph.add("Engine.SeqVar_Object", seq);
+    const auto o = [&](int i) { return graph.ops[size_t(i)].o; };
+    auto* centre = map.rt.vm->new_object(map.rt.linker.find_class("Engine.Trigger"), w.world_info()->outer, names().make("RadialCentre"));
+    const auto near = overlapping_actors(w, w.world_info(), nullptr, 1.e9f, nullptr, false);
+    CHECK(!near.empty());
+    const Vec3 at = w.get_vec(near.front(), "Location");
+    std::memcpy(const_cast<uint8_t*>(apt::property(centre, "Location").data), &at, sizeof at);
+    w.set_object(o(target), "ObjValue", centre);
+    w.set_bool(o(event), "bEnabled", true);
+    w.set_bool(o(seq), "bEnabled", true);
+    w.set_float(o(action), "DamageRadius", 256.f);
+    w.set_float(o(action), "DamageAmount", 50.f);
+    graph.resize(apt::property(o(event), "OutputLinks"), 1);
+    const auto to = graph.resize(apt::property(o(event), "OutputLinks").element(0).field("Links"), 1).element(0);
+    graph.put(to.field("LinkedOp"), o(action));
+    const auto links = graph.resize(apt::property(o(action), "VariableLinks"), 1);
+    graph.text(links.element(0).field("LinkDesc"), "Target");
+    graph.put(graph.resize(links.element(0).field("LinkedVariables"), 1).element(0), o(target));
+    Kismet k(map.rt.linker, *map.rt.vm, w);
+    k.register_natives();
+    k.set_trace(true);
+    std::string why;
+    CHECK(k.adopt_sequence(o(seq), &why));
+    const size_t expected = radial_hits(w, centre, 256.f, 50.f, 0.f, false).size();
+    CHECK(expected > 0);
+    k.activate_event(o(event), nullptr, nullptr);
+    k.tick(1.f / 30.f);
+    size_t hurt = 0;
+    for (const auto& [frame, text] : k.trace_lines()) {
+        (void)frame;
+        hurt += text.find(" radial damage 50 ") != std::string::npos;
+    }
+    CHECK(hurt == expected);
+    std::fclose(none);
+}
+
 // The order of the actions of real maps, to compare two builds: each event alone, then all of them in one tick.
 // ME_KISMET_ORDER names the folder that receives one file for each map of ME_KISMET_MAPS.
 TEST(me_kismet_order_of_real_maps) {
