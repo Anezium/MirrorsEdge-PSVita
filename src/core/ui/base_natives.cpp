@@ -408,6 +408,32 @@ UI_NATIVE(RequestFormattingUpdate) {  // 0x00c62650, 0x00c55ee0, 0x00c7c340
     vm.finish(f);
     running->request(self, Runtime::Formatting);
 }
+// 0x00c62e30: the children, then what is below each of them.
+void all_below(Runtime& r, Object* o, std::vector<Object*>& out) {
+    const int32_t count = children_of(r, o).num;
+    for (int32_t i = 0; i < count; ++i) out.push_back(child_of(r, o, i));
+    for (int32_t i = 0; i < count; ++i)
+        if (auto* child = child_of(r, o, i)) all_below(r, child, out);
+}
+// Every widget below takes the state of this one: always when it is wanted, else for a widget that says so.
+UI_NATIVE(ConditionalPropagateEnabledState) {  // 0x00c63370, 0x00c65340
+    const int32_t player = vm.get_int(f);
+    bool force = vm.get_bool(f);
+    if (!vm.last_parm_given()) force = false;
+    vm.finish(f);
+    auto& r = *running;
+    bool any = false;
+    constexpr uint32_t kPropagate = 0x400;  // PrivateFlags
+    if (force || (is_widget(r, self) && (uint32_t(apt::property(self, "PrivateFlags").as<int32_t>(PropKind::Int)) & kPropagate))) {
+        std::vector<Object*> widgets;
+        all_below(r, self, widgets);
+        any = widgets.empty();
+        const bool on = active_state(self, r.impl().types.enabled, player) != nullptr;
+        for (auto* widget : widgets)
+            if (widget && r.world.get_bool(widget, "bInitialized") && r.ops(widget).set_enabled(r, widget, on, player)) any = true;
+    }
+    if (out) put_bool(out, any);
+}
 UI_NATIVE(NoError) {  // Ts.TsSystem.GetLastError 0x0119a550: nothing here fails behind the back of a scene
     vm.finish(f);
     if (out) *out = 0;
@@ -562,6 +588,7 @@ void add_natives(Runtime& r) {
         {"TdGame.TdUtils.FormatFloatTime", FormatFloatTime},
         {"TdGame.TdUtils.FormatTime", FormatTime},
         {"TdGame.TdUIScene.TextureFullyStreamed", TextureFullyStreamed},
+        {"Engine.UIScreenObject.ConditionalPropagateEnabledState", ConditionalPropagateEnabledState},
         {"Engine.UIScreenObject.RequestFormattingUpdate", RequestFormattingUpdate},
         {"Ts.TsSystem.GetLastError", NoError}};
     for (const auto& native : natives) r.vm.register_native(native.path, native.run);

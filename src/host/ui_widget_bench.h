@@ -23,4 +23,6 @@ int ui_text_store_bench(Linker& linker, uint32_t seed, int count);
 int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
 // Random paths through random trees of providers, for tools/ui_tree_bench/paths.py. ui_field_bench.cpp
 int ui_path_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
+// The order in which the widgets of the open scenes are drawn, for tools/ui_tree_bench/draw.py. ui_draw_bench.cpp
+int ui_draw_bench(Linker& linker, uint32_t seed, int count);
 }  // namespace amr

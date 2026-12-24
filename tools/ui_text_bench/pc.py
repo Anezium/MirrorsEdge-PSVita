@@ -4,7 +4,7 @@ The other bench (tools/pc_function_bench) runs one function on named fields. A t
 that the PC allocates itself, so whole groups of functions run here, with the C library answered by us.
 The executable is only read. Nothing here holds its code: addresses, offsets and constants only.
 """
-import ctypes, pathlib, struct
+import ctypes, math, pathlib, struct
 import unicorn
 from unicorn import x86_const as ux
 
@@ -58,7 +58,7 @@ class Pc:
                                 ('_wcsicmp', 2, lambda a: (lambda x, y: (x > y) - (x < y))(self.text(a[0]).lower(), self.text(a[1]).lower())),
                                 ('wcsstr', 2, self.wcsstr), ('wcsncpy_s', 4, self.copy),
                                 ('memcpy', 3, self.memcpy), ('memmove', 3, self.memcpy), ('memset', 3, self.memset),
-                                ('floor', 2, self.floor_of)):
+                                ('floor', 2, self.floor_of), ('ceil', 2, self.ceil_of)):
             if name in self.imports:
                 self.write(self.imports[name], '<I', self.thunk(n, answer, 0))
         table = self.alloc(64)
@@ -152,9 +152,11 @@ class Pc:
         return a[0]
 
     def floor_of(self, a):
-        import math
-        x = struct.unpack('<d', struct.pack('<II', *a))[0]
-        self.write(THUNKS + 0xF000, '<d', math.floor(x))
+        self.write(THUNKS + 0xF000, '<d', math.floor(struct.unpack('<d', struct.pack('<II', *a))[0]))
+        return None
+
+    def ceil_of(self, a):
+        self.write(THUNKS + 0xF000, '<d', math.ceil(struct.unpack('<d', struct.pack('<II', *a))[0]))
         return None
 
     # A call that we answer. `clean` is what the callee removes from the stack.
@@ -162,7 +164,7 @@ class Pc:
         at = THUNKS + 32 * len(self.thunks)
         # An answer of None is a double on the x87 stack.
         code = b'\xa1' + struct.pack('<I', at + 28) + b'\xc2' + struct.pack('<H', clean)
-        if answer == self.floor_of:
+        if answer in (self.floor_of, self.ceil_of):
             code = b'\xdd\x05' + struct.pack('<I', THUNKS + 0xF000) + b'\xc3'
         self.uc.mem_write(at, code)
         self.thunks[at] = words, answer

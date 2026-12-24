@@ -546,7 +546,7 @@ float get_padding(Runtime& r, Object* widget, Face face, PadScale scale) {
 void set_padding(Runtime& r, Object* widget, Face face, float value, PadScale scale) {
     auto& dock = dock_of(r, widget);
     const PadScale stored = dock.padding_scale[face];
-    if (scale != stored || !dock.target[face]) {
+    if (scale != stored || !dock.owner) {
         value *= padding_unit(r, widget, face, scale);
         if (stored != PadScale::Pixels) value /= padding_unit(r, widget, face, stored);
     }

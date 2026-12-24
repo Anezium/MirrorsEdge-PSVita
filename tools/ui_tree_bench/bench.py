@@ -27,6 +27,7 @@ ONES = [float(i % 5 == 0) for i in range(16)]  # the matrix that turns nothing
 ANSWER_AT = {'IsStateAllowed': 12, 'ActivateState': 8, 'DeactivateState': 8}
 DELEGATE_ANSWER_AT = {'OnRawInputKey': 32, 'OnProcessInputKey': 40, 'OnClicked': 8, 'IsActivationAllowed': 8}
 SCENE_KEY, HANDLE_KEY, HANDLE_AXIS = 0x23C, 0x200, 0x204  # slots
+ENABLE_BELOW, PADDING, TIE, CLOSE = 0x138, 0x220, 0xC74CA0, 0x114  # slots, but for the third; the last one is of the client
 PRESS, AXIS, UPDATE_INPUT = 0x11C, 0x120, 0xC2DDC0  # two slots of the interaction, and a function of the client
 KEY_DOWN, BUILD_AXES, SECONDS_PER_TICK = (0xB71E40, 0xB71DF0, 0xB71E90), 0xC368E0, 0x2020738
 MODIFIERS, SOUND, BUILD_ALIASES = (0xC55770, 0xC557B0, 0xC557F0), 0xC553D0, 0xC369F0
@@ -385,6 +386,17 @@ class Tree(Pc):
         if row[0] == 'key':
             self.modifiers = int(row[5])
             return self.call(slot(SCENE_KEY), at, 0, self.name(row[2]), 0, int(row[3]), 0, 0)
+        if row[0] == 'below':
+            return self.call(slot(ENABLE_BELOW), at, 0, int(row[2]))
+        if row[0] == 'meaning':
+            key, meaning = self.name('XboxTypeS_A'), self.name(row[2])
+            return self.call(slot(HANDLE_KEY), at, self.new('<IIIIIffIII', 0, 0, key, 0, int(row[3]), 0.0, 0.0, 0, meaning, 0))
+        if row[0] == 'tie':
+            face, to, target_face, padding, scale, change = int(row[2]), int(row[3]), int(row[4]), float(row[5]), int(row[6]), int(row[7])
+            flags = self.nodes[0] + self.offset('UUIScene', 'bUpdateDockingStack')
+            self.write(flags, '<I', self.read(flags, '<I') & ~3)
+            return self.call(TIE, at, face, self.nodes[to] if to >= 0 else 0, target_face) and \
+                self.call(slot(PADDING), at, face, f32(padding), scale, change)
         if row[0] == 'act':
             return self.act(*row[2:])
         if row[0] == 'tab':
@@ -406,6 +418,33 @@ class Tree(Pc):
         if row[0] == 'enable':
             return self.call(slot(ENABLE), at, int(row[2]), 0)
         return self.call(slot(REBUILD), at)
+
+    def ready(self, width, height):
+        """For the last part: the size of the screen, a closing that is only heard, and widgets that are not made yet."""
+        scene, client = self.nodes[0], self.read(self.interaction + self.offset('UUIInteraction', 'SceneClient'), '<I')
+        self.put(scene, 'UUIScene', 'CurrentViewportSize', '<ff', width, height)
+        self.put(scene, 'UUIScene', 'Position', '<4f4B4B', 0, 0, width, height, 1, 1, 1, 1, 0, 0, 0, 0)
+        self.closed = 0
+        self.answer(self.read(self.read(client, '<I') + CLOSE, '<I'), 2, self.close, 4)
+        for i, at in enumerate(self.nodes):
+            flags = at + self.offset('UUIScreenObject', 'bHidden')
+            self.write(flags, '<I', self.read(flags, '<I') & ~2 | 2 * (i % 5 != 1))
+
+    def close(self, a):
+        self.closed += a[0] == self.nodes[0]
+        return 1
+
+    def ties(self, number, *faces):
+        """The ties of a widget: written with the ones of ours, or read."""
+        own = self.nodes[number]
+        at = own + self.offset('UUIObject', 'DockTargets')
+        if faces:
+            to, face, padding, scale = zip(*(v.split() for v in faces))
+            self.write(at + 4, '<4I', *(own if v == '0' else self.nodes[int(v)] if int(v) > 0 else 0 for v in to))
+            self.write(at + 0x14, '<4f4B', *map(float, padding), *map(int, scale))
+            self.write(at + 0x2C, '<4B', *map(int, face))
+        to, padding, scale, face = (self.read(at + n, form) for n, form in ((4, '<4I'), (0x14, '<4f'), (0x24, '<4B'), (0x2C, '<4B')))
+        return ['%s %d %.9g %d' % ('0' if t == own else self.id(t), f, p, s) for t, f, p, s in zip(to, face, padding, scale)]
 
 
 def compare(path):
@@ -439,6 +478,10 @@ def compare(path):
     checked, wrong, order = {}, 0, None
     for row in rows:
         kind = row[0]
+        if kind == 'viewport':
+            pc.ready(float(row[1]), float(row[2]))
+        elif kind == 'tied':
+            pc.ties(int(row[1]), *row[2:])
         if kind == 'do':
             if pc.calls:
                 wrong += 1
@@ -451,6 +494,13 @@ def compare(path):
             mine = ['call', *(pc.calls.pop(0) if pc.calls else ('-', 'nothing'))]
         elif kind == 'answer':
             mine = ['answer', str(int(answer != 0))]
+        elif kind == 'ties':
+            mine = [kind, row[1], *pc.ties(int(row[1]))]
+        elif kind == 'asked':
+            flags = pc.read(pc.nodes[0] + pc.offset('UUIScene', 'bUpdateDockingStack'), '<I')
+            mine = [kind, str(flags & 1), str(flags >> 1 & 1)]
+        elif kind == 'closed':
+            mine = [kind, str(pc.closed)]
         elif kind == 'told':
             mine = ['told', str(answer), str(pc.found)]
         elif kind == 'heard':

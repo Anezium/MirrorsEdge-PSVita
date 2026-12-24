@@ -651,28 +651,6 @@ void EnableColumnHeaderRendering(Vm& vm, Frame& f, Object* self, uint8_t*) {
     running->world.set_bool(self, "bDisplayColumnHeaders", on);
 }
 
-// 0x00c65340: every widget below takes the state of this one.
-void below(Runtime& r, Object* o, std::vector<Object*>& out) {
-    for (int32_t i = 0; i < children_of(r, o).num; ++i)
-        if (auto* child = child_of(r, o, i)) out.push_back(child), below(r, child, out);
-}
-void ConditionalPropagateEnabledState(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    const int32_t player = vm.get_int(f);
-    bool force = vm.get_bool(f);
-    if (!vm.last_parm_given()) force = false;
-    vm.finish(f);
-    auto& r = *running;
-    bool any = false;
-    if (force || (is_widget(r, self) && (number(self, "PrivateFlags") & 0x400))) {
-        std::vector<Object*> widgets;
-        below(r, self, widgets);
-        any = widgets.empty();
-        const bool on = active_state(self, r.impl().types.enabled, player) != nullptr;
-        for (auto* widget : widgets)
-            if (r.world.get_bool(widget, "bInitialized") && r.ops(widget).set_enabled(r, widget, on, player)) any = true;
-    }
-    if (out) put_bool(out, any);
-}
 void SetActiveCursorUpdate(Vm& vm, Frame& f, Object*, uint8_t*) {  // the element under the mouse: there is none
     vm.get_bool(f);
     vm.finish(f);
@@ -707,7 +685,6 @@ void add_lists(Runtime& r) {
     list.clear_stores = clear;
     widget_class(r, "Engine.UIList", list);
     const struct { const char* path; void (*run)(Vm&, Frame&, Object*, uint8_t*); } natives[] = {
-        {"Engine.UIScreenObject.ConditionalPropagateEnabledState", ConditionalPropagateEnabledState},
         {"Engine.UIObject.SetActiveCursorUpdate", SetActiveCursorUpdate},
         {"Engine.UIList.GetItemCount", GetItemCount},
         {"Engine.UIList.GetCurrentItem", GetCurrentItem},

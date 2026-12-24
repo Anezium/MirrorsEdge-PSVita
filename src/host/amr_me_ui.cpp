@@ -482,6 +482,18 @@ struct Drive {
             std::printf("\tfocus:%d:%d\n", id(focus[0]), id(focus[1]));
         }
     }
+    // Which edge of which widget each edge follows, how far from it, and in what unit.
+    void ties(const std::vector<Object*>& widgets, const char* tag) {
+        for (auto* o : widgets) {
+            const auto& dock = ui::dock_of(r, o);
+            std::printf("%s\t%d", tag, id(o));
+            for (int face = 0; face < 4; ++face) {
+                const auto* to = dock.target[face];
+                std::printf("\t%d %d %.9g %d", to == o ? 0 : id(to), dock.target_face[face], dock.padding[face], int(dock.padding_scale[face]));
+            }
+            std::printf("\n");
+        }
+    }
     // The player's table of what a key means, as it stands in the configuration.
     std::vector<Name> aliases(Linker& linker) {
         std::vector<Name> keys;
@@ -764,6 +776,77 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
             d.links();
         }
     }
+    // What the ties of the widgets become, the state handed down to the children, and the meanings of keys that a scene has.
+    const auto widgets = [&] {
+        std::vector<Object*> out;
+        for (auto* o : d.list)
+            if (ui::is_widget(runtime, o)) out.push_back(o);
+        return out;
+    }();
+    std::printf("viewport\t%.9g\t%.9g\n", runtime.viewport()[0], runtime.viewport()[1]);
+    for (auto* o : d.list) world.set_bool(o, "bInitialized", d.id(o) % 5 != 1);
+    // A tie goes to a widget that was made before, so that no ring of ties can form: the PC never ends in one.
+    for (auto* o : widgets)
+        for (int face = 0; face < 4; ++face) {
+            auto& dock = ui::dock_of(runtime, o);
+            dock.target[face] = nullptr;
+            dock.target_face[face] = 4;
+            dock.padding[face] = float(int(next(401)) - 200) / 8.f;
+            dock.padding_scale[face] = ui::PadScale(next(5));
+        }
+    d.ties(widgets, "tied");
+    for (int i = 0; !widgets.empty() && i < count; ++i) {
+        const uint32_t what = next(8);
+        for (const char* flag : {"bUpdateDockingStack", "bUpdateScenePositions"}) world.set_bool(scene, flag, false);
+        if (what < 2) {
+            auto* o = d.list[next(uint32_t(d.list.size()))];
+            const bool force = next(3) != 0;
+            std::printf("do\tbelow\t%d\t%d\n", d.id(o), force);
+            bool any = false;
+            world.event_parms(o, "ConditionalPropagateEnabledState",
+                              [&](Function* fn, uint8_t* parms) { ui::write_args(fn, parms, {0, force}); },
+                              [&](Function* fn, const uint8_t* parms) { any = bool_get(fn->return_prop, parms + fn->return_prop->offset); });
+            std::printf("answer\t%d\n", any);
+            d.show();
+        } else if (what == 2) {
+            ui::InputEvent event;
+            event.key = names().make("XboxTypeS_A");
+            const char* const meanings[] = {"Clicked", "Consume", "NavFocusUp", "NavFocusDown", "NextControl"};
+            event.alias = names().make(meanings[next(5)]);
+            event.event = ui::KeyEvent(next(4));
+            std::printf("do\tmeaning\t0\t%s\t%d\n", names().str(event.alias).c_str(), int(event.event));
+            std::printf("answer\t%d\n", runtime.ops(scene).input_key(runtime, scene, event));
+            d.show();
+        } else {
+            auto* o = widgets[next(uint32_t(widgets.size()))];
+            auto* target = next(6) ? d.list[next(uint32_t(d.id(o)) + 1)] : nullptr;
+            int face = int(next(4)), target_face = int(next(5));
+            if (next(6) == 0) {  // back to one that follows this very edge: refused
+                for (auto* other : widgets)
+                    for (int side = 0; side < 4; ++side)
+                        if (const auto& dock = ui::dock_of(runtime, other); dock.target[side] == o && dock.target_face[side] < 4 && other != o)
+                            target = other, target_face = side, face = dock.target_face[side];
+            }
+            const int scale = int(next(5));
+            const float padding = float(int(next(4001)) - 2000) / 64.f;
+            const bool change = next(2) != 0;
+            std::printf("do\ttie\t%d\t%d\t%d\t%d\t%.9g\t%d\t%d\n", d.id(o), face, d.id(target), target_face, padding, scale, change);
+            bool done = false;
+            world.event_parms(o, "SetDockParameters",
+                              [&](Function* fn, uint8_t* parms) { ui::write_args(fn, parms, {face, target, target_face, padding, scale, change}); },
+                              [&](Function* fn, const uint8_t* parms) { done = bool_get(fn->return_prop, parms + fn->return_prop->offset); });
+            std::printf("answer\t%d\n", done);
+            std::printf("asked\t%d\t%d\n", world.get_bool(scene, "bUpdateDockingStack"), world.get_bool(scene, "bUpdateScenePositions"));
+            d.ties({o}, "ties");
+        }
+    }
+    telling = false;
+    ui::InputEvent out;
+    out.alias = names().make("CloseScene");
+    out.event = ui::KeyEvent::Released;
+    std::printf("do\tmeaning\t0\tCloseScene\t%d\n", int(out.event));
+    runtime.ops(scene).input_key(runtime, scene, out);
+    std::printf("closed\t%d\n", apt::property(runtime.client, "ActiveScenes").array().num == 0);
     return 0;
 }
 
@@ -1211,7 +1294,7 @@ int wires(Linker& linker, const std::vector<std::string>& types) {
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
     if (command != "reach" && command != "wires" && command != "fields" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race" || command == "paths" || command == "texts" || command == "rows") &&
+        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race" || command == "paths" || command == "texts" || command == "rows" || command == "draw") &&
           argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
@@ -1268,6 +1351,7 @@ int main(int argc, char** argv) {
         return ui_tab_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "race")
         return ui_race_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
+    if (command == "draw") return ui_draw_bench(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "lists")
         return ui_list_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "texts")
