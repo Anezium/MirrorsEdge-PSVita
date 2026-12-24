@@ -164,7 +164,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 175)
+## Behaviour of the original engine (`rule`, 176)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -227,6 +227,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A sound played at the place of its actor goes with him](rule-sound-at-its-actor-follows.md) | engine-in-game-file | host-proven | A policeman runs at 5 m/s while he speaks. |
 | [A trace without the Pawns flag does not see pawns](rule-trace-pawns-flag.md) | engine-in-game-file | host-proven | Flight, the lift button. |
 | [Bake a material graph over the period of its slowest layer](rule-bake-material-graph.md) | engine-in-game-file | host-proven | Walls lost their paint, floors showed stretched blocks, black pipes were white and blue statues were grey. |
+| [Bake a wall screen as it is at the time 0](rule-screens-baked-at-one-moment.md) | engine-in-game-file | host-proven | Every TV, lift and lobby screen was plain grey. |
 | [Bake each look that a material can take in the game](rule-material-looks.md) | engine-in-game-file | host-proven | Flight, the first lift. |
 | [Bind and load a weapon that only one zone exports](rule-weapon-of-one-zone.md) | engine-in-game-file | host-proven | The officers of Flight E7 held an invisible shotgun, and nothing said so. |
 | [Blend the wire fence, and put its fade over distance into the mips](rule-fade-over-distance-in-mips.md) | engine-in-game-file | host-proven | The high wire fences (`M_TestFence_01`, `MI_TestFence_01`), like the one by the lift at the end of Flight, turned into dots from 450 units on and were gone at 700. |

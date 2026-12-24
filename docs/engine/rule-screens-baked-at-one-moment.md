@@ -3,7 +3,7 @@ title: Bake a wall screen as it is at the time 0
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: []
+commits: [aea57a31]
 files: [tools/me_diffuse_material.h]
 games: [Mirror's Edge]
 ---
