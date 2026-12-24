@@ -22,7 +22,8 @@ inline void given_scalar(Object* instance, Name parameter, float value) {
     } else if (instance != b.object("material")) {
         throw std::runtime_error("another material");
     }
-    b.loose(call + ".name") = uint32_t(parameter.index);
+    // The PC makes this name from a text, the case gives it a number.
+    b.loose(call + ".name") = parameter == names().make("Health") ? 0x1FFFu : uint32_t(parameter.index);
     b.number(call) = value;
 }
 inline float given_amount(World&, Object* instance, const char*) {
@@ -47,6 +48,30 @@ const pcbench::Register tick("hud_step", [](Bench& b) {
 });
 const pcbench::Register saturation("hud_saturation", [](Bench& b) {
     return [&b] { me_step_saturation_effect(b.world, b.object("self"), b.number("dt")); };
+});
+Vec3 way(Bench& b) { return {b.number("dir+0"), b.number("dir+4"), b.number("dir+8")}; }
+const pcbench::Register from("hit_side", [](Bench& b) {
+    return [&b] { b.number("ret") = me_hit_side(b.world, b.object("pawn"), way(b)); };
+});
+const pcbench::Register hit("display_hit", [](Bench& b) {
+    return [&b] {
+        const float side = me_hit_side(b.world, b.object("pawn"), way(b));
+        const auto order = me_start_hit(b.world, b.object("self"), int(b.loose("damage")), uint8_t(b.loose("kind")), side);
+        if (order.view) {
+            b.event("view");
+            b.number("view.side") = order.taser ? .5f : side;
+            b.loose("view.taser") = order.taser;
+        }
+        if (order.particles) b.event("particles");
+        if (order.black) b.event("black");
+    };
+});
+const pcbench::Register manager("hud_manager", [](Bench& b) {
+    return [&b] {
+        auto& w = b.world;
+        w.set_float(b.object("lens")->cls->cdo, "FocusDistance", w.get_float(b.object("rest"), "FocusDistance"));
+        me_step_hud_effects(w, b.object("hud"), b.number("dt"), b.number("real"));
+    };
 });
 }  // namespace
 
