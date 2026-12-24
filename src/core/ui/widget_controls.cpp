@@ -127,7 +127,7 @@ void SetAlignment(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     align_text(self, down, align);
 }
-// 0x00ae0b50, 0x00ae39d0, 0x00c56a60, 0x00c568f0: 4 leaves a direction as it is
+// 0x00ae0b50, 0x00ae39d0, 0x00c56a60, 0x00c568a0: 4 leaves a direction as it is
 void SetTextAlignment(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const uint8_t align[2] = {vm.get_byte(f), vm.get_byte(f)};
     vm.finish(f);
