@@ -1049,7 +1049,7 @@ else()
     src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01_vita.cpp src/vita/me_sp01_vita.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fall_death_1to1.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fade.cpp tests/unit/test_me_voice.cpp
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fade.cpp tests/unit/test_me_glass.cpp tests/unit/test_me_voice.cpp
     tests/unit/test_me_kismet_handlers.cpp tests/unit/test_me_kismet_graphs.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_respawn_reload.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_training.cpp)
