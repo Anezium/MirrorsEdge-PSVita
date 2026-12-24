@@ -4,7 +4,7 @@
 
 Get, set and publish a value 0x00e6dc00, 0x00e6d9f0, 0x00e6d580 with the choice of the scene 0x00e617a0 and the save of
 a whole scene 0x00c63f50, the data of a checkpoint and of a map 0x0127fc60, 0x0127fdd0 with the functions of the store
-behind them, and the option button 0x012800b0, 0x01280c80. What they write, ask and raise must be the same.
+behind them, and the option button 0x012800b0, 0x01280c80. The variables that feed them, 0x00e0e240 and 0x00e0e300. What they write, ask and raise must be the same.
 Left out: the cut of the markup 0x00caaf90 and the markup of a cell, which no package of the game uses.
 """
 import pathlib, sys
@@ -12,6 +12,7 @@ import pathlib, sys
 from bench import Tree
 
 PARSE, SCENE_CLIENT_STORES, FIND_STORE, ROWS_OF, FIND_NAME = 0xCAAF90, 0xC365B0, 0xCB56C0, 0xCCFF40, 0x1117920
+FIND_PROPERTY = 0xE0C430
 INTERFACE, FIND_FUNCTION_OR_NONE, FREE_CHUNKS = 0x110E500, 0x1109010, 0xCA9030
 OUT = 0x2C
 
@@ -19,7 +20,7 @@ OUT = 0x2C
 def compare(path):
     rows = [line.split('\t') for line in pathlib.Path(path).read_text(encoding='utf-8').splitlines()]
     pc = Tree()
-    maps, checked, wrong, order, done = [], 0, 0, None, set()
+    maps, checked, wrong, order, done, store = [], 0, 0, None, set(), 0
     now = {}
 
     def cut(at):
@@ -156,6 +157,8 @@ def compare(path):
             pc.write(at_of(field), '<I', things.get(int(v[0]), 0))
         elif form == 'range':
             pc.write(at_of(field), '<5I', *map(int, v))
+        elif form == 'objects':
+            pc.array(op, kind, field, [things.get(int(x), 0) for x in v])
         elif form == 'rows':
             pc.write(at_of(field), '<III', pc.new('<%di' % len(v), *map(int, v)) if v else 0, len(v), len(v))
         else:
@@ -172,12 +175,31 @@ def compare(path):
         if form == 'range':
             *parts, whole = pc.read(at_of(field), '<5I')
             return [*parts, whole & 1]
+        if form == 'name':
+            return [pc.names.get(pc.read(at_of(field), '<I'), 'None')]
         data, count = pc.read(at_of(field), '<II')
         out = [pc.read(data + 4 * i, '<i') for i in range(count)]
         return [who(x & 0xFFFFFFFF) for x in out] if form == 'objects' else out
 
     for slot, at in ((0x2D0, 0), (0x2DC, 1)):
         pc.answer(pc.read(pc.native['UUITdOptionButton']['vtable'] + slot, '<I'), 0, lambda a, at=at: now['choice'][at], 0)
+    # The property that a link names: the program looks at its kind, its place and, for objects, their class.
+    def described(a):
+        name, made = pc.names.get(a[1]), {}
+        form, of = {'CheckpointIndex': ('Int', 0), 'CheckpointName': ('Str', 0), 'EventName': ('Name', 0),
+                    'TargetState': ('Object', 'UUIState'), 'Targets': ('Array', 'UObject')}[name]
+
+        def one(form, of):
+            at = pc.alloc(0x100)
+            pc.write(at + 0x34, '<I', pc.type('U%sProperty' % form))
+            pc.write(at + 0x48, '<I', 4)
+            pc.write(at + 0x64, '<I', pc.offset(kind, name))
+            pc.write(at + 0x84, '<I', one('Object', of) if form == 'Array' else pc.type(of) if of else 0)
+            return at
+        return one(form, of)
+    pc.answer(FIND_PROPERTY, 3, described, 0)
+    VALUE = {'Int': ('IntValue', 'int'), 'String': ('StrValue', 'text'), 'Name': ('NameValue', 'name'), 'Object': ('ObjValue', 'object')}
+
     things, op, kind = {}, 0, ''
     for number, row in enumerate(rows):
         what, v = row[0], row[1:]
@@ -191,8 +213,38 @@ def compare(path):
             points.append(sum((pc.string(t[1:]) for t in v), ()))
             flat = sum(points, ())
             pc.put(at, 'UUIDataProvider_TdMaps', 'Checkpoints', '<III', pc.new('<%dI' % len(flat), *flat), len(points), len(points))
+        elif what == 'tied':
+            kind = 'U' + v[0]
+            op, things, wires, variables = pc.object(kind), {}, [], []
+            for i, name in enumerate(('UUIState_Focused', 'UUIState_Enabled', 'UUILabel')):
+                things[i + 1] = pc.object(name)
+        elif what == 'link':
+            mine = []
+            for x in v[3:]:
+                mine.append(pc.object('USeqVar_' + x) if x != '-' else 0)
+                if mine[-1]:
+                    variables.append((mine[-1], x))
+            wires.append((v[0], v[1], v[2], mine))
+        elif what == 'variables':
+            data = pc.alloc(0x40 * len(wires))
+            for i, (text, name, expected, mine) in enumerate(wires):
+                at = data + 0x40 * i
+                pc.write(at, '<I', pc.type('USeqVar_' + expected))
+                pc.write(at + 4, '<III', pc.new('<%dI' % len(mine), *mine) if mine else 0, len(mine), len(mine))
+                pc.write(at + 0x10, '<III', *pc.string(text))
+                pc.write(at + 0x24, '<II', 0 if name == 'None' else pc.name(name), 0)
+            pc.put(op, 'USequenceOp', 'VariableLinks', '<III', data, len(wires), len(wires))
+            whole = op, kind
+            for (at, x), text in zip(variables, v):
+                op, kind = at, 'USeqVar_' + x
+                write(*VALUE[x], [text])
+            op, kind = whole
+        elif what in ('read', 'write'):
+            order, pc.calls = (number + 1, what, kind), []
+            pc.call(pc.read(pc.read(op, '<I') + (0x154 if what == 'read' else 0x150), '<I'), op)
+            done.add('variables')
         elif what == 'round':
-            if not things:
+            if not store:
                 store, other = pc.object('UUIDataStore_TdGameData'), pc.object('UUIDataStore_OnlineStats')
             things, kids = {100: 0}, {}
             savers.clear()
@@ -256,6 +308,12 @@ def compare(path):
                 mine = pc.calls.pop(0) if pc.calls else ['nothing']
             elif what == 'done':
                 mine = sum(pc.calls, [])
+            elif what == 'now':
+                mine, whole = [], (op, kind)
+                for at, x in variables:
+                    op, kind = at, 'USeqVar_' + x
+                    mine += read(*VALUE[x])
+                op, kind = whole
             elif what == 'impulses':
                 mine = [pc.read(links + OUT * i + 0x18, '<I') & 1 for i in range(5)]
             else:

@@ -929,7 +929,11 @@ int wires(Linker& linker, const std::vector<std::string>& types) {
         const auto variables = apt::property(op, "VariableLinks");
         for (int32_t i = 0; i < variables.array().num; ++i)
             if (const int32_t n = variables.element(i).field("LinkedVariables").array().num)
-                std::printf("\t%s:%d", names().str(variables.element(i).field("PropertyName").as<Name>(PropKind::Name)).c_str(), n);
+            {
+                const auto* expected = variables.element(i).field("ExpectedType").object();
+                std::printf("\t%s:%d %s", names().str(variables.element(i).field("PropertyName").as<Name>(PropKind::Name)).c_str(), n,
+                            expected ? names().str(expected->name).c_str() : "nothing");
+            }
         const auto outputs = apt::property(op, "OutputLinks");
         for (int32_t i = 0; i < outputs.array().num; ++i)
             if (const int32_t n = outputs.element(i).field("Links").array().num) std::printf("\tout %d:%d", i, n);

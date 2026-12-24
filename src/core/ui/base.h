@@ -171,6 +171,8 @@ void action_class(Runtime& r, const char* path, const ActionOps& ops);
 Object* owner_of_sequence(Runtime& r, Object* op);  // UIAction.GetOwner
 void add_actions(Runtime& r);
 void add_data_actions(Runtime& r);  // base_actions.cpp
+void read_variables(Object* op);   // USequenceOp 154, 0x00e0e240: before an operation runs
+void write_variables(Object* op);  // 150, 0x00e0e300: after it
 const ActionOps& action_ops(Runtime& r, const Object* op);
 void action_activated(Runtime& r, Object* op);  // what every operation of the interface does first
 void raise_output(Object* op, int32_t i);

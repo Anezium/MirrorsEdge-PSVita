@@ -71,11 +71,16 @@ apt::Value slot(const Object* variable, PropKind kind) {
 }
 
 // USequenceOp.GetObjectVars and the like: all the variables of the links with this description.
+// 0x00e1bca0 and its sisters. Only the links that expect this very class count, 0x00e1ba20.
 std::vector<apt::Value> slots(const Object* op, const std::string* text, PropKind kind) {
     std::vector<apt::Value> out;
+    const char* wanted = kind == PropKind::Object ? "SeqVar_Object" : kind == PropKind::Int ? "SeqVar_Int"
+                       : kind == PropKind::Str ? "SeqVar_String" : kind == PropKind::Name ? "SeqVar_Name" : "SeqVar_Float";
     const auto links = apt::property(op, "VariableLinks");
     for (int32_t i = 0; i < links.array().num; ++i) {
         const auto link = links.element(i);
+        const auto* expected = link.field("ExpectedType").object();
+        if (!expected || names().str(expected->name) != wanted) continue;
         if (text && text_of(link.field("LinkDesc")) != *text) continue;
         const auto variables = link.field("LinkedVariables").array();
         for (int32_t k = 0; k < variables.num; ++k)
@@ -91,32 +96,39 @@ void put_all(const Object* op, const char* text, PropKind kind, T value) {
     for (const auto& to : slots(op, &wanted, kind)) std::memcpy(writable(to), &value, sizeof value);
 }
 
-bool has_variable(const apt::Value& link) {
+// The first variable of a link does the copy, so a property of another kind than its own stays as it is.
+bool carries(const apt::Value& link, PropKind kind) {
     const auto variables = link.field("LinkedVariables").array();
     for (int32_t k = 0; k < variables.num; ++k)
-        if (static_cast<Object**>(variables.data)[k]) return true;
+        if (auto* variable = static_cast<Object**>(variables.data)[k]) return slot(variable, kind).data != nullptr;
     return false;
 }
+
+}  // namespace
 
 void read_variables(Object* op) {  // USequenceOp 154, 0x00e0e240
     const auto links = apt::property(op, "VariableLinks");
     for (int32_t i = 0; i < links.array().num; ++i) {
         const auto link = links.element(i);
         const auto name = link.field("PropertyName").as<Name>(PropKind::Name);
-        if (name.none() || !has_variable(link)) continue;
+        if (name.none()) continue;
         const auto to = apt::property(op, names().str(name).c_str());
         if (!to.data) continue;
         const std::string text = text_of(link.field("LinkDesc"));
         const bool list = to.property->pk == PropKind::Array;
         const auto* kind_of = list ? prop_inner(to.property) : to.property;
+        if (!carries(link, kind_of->pk)) continue;
         const auto from = slots(op, &text, kind_of->pk);
         if (list) {
             auto& array = *reinterpret_cast<ScriptArray*>(writable(to));
             const int32_t stride = prop_element_stride(kind_of);
-            if (kind_of->pk == PropKind::Str) continue;  // no operation of the interface has a list of texts
+            if (kind_of->pk != PropKind::Int && kind_of->pk != PropKind::Object && kind_of->pk != PropKind::Float) continue;
+            array_resize(array, 0, stride);
             array_resize(array, int32_t(from.size()), stride);
             for (size_t k = 0; k < from.size(); ++k)
-                std::memcpy(static_cast<uint8_t*>(array.data) + k * size_t(stride), from[k].data, size_t(stride));
+                if (kind_of->pk != PropKind::Object || !kind_of->ref ||
+                    (from[k].object() && from[k].object()->is_a(static_cast<Class*>(kind_of->ref))))
+                    std::memcpy(static_cast<uint8_t*>(array.data) + k * size_t(stride), from[k].data, size_t(stride));
         } else if (to.property->pk == PropKind::Object) {  // 0x00e264a0: the first object of the right class
             for (const auto& value : from) {
                 auto* object = value.object();
@@ -136,8 +148,9 @@ void read_variables(Object* op) {  // USequenceOp 154, 0x00e0e240
             std::string all;
             for (const auto& value : from) all += text_of(value);
             str_set(*reinterpret_cast<ScriptArray*>(writable(to)), all);
-        } else if (to.property->pk == PropKind::Name && !from.empty()) {
-            std::memcpy(writable(to), from.back().data, sizeof(Name));
+        } else if (to.property->pk == PropKind::Name) {  // 0x00e1d660: the last one
+            const Name last = from.empty() ? Name{} : from.back().as<Name>(PropKind::Name);
+            std::memcpy(writable(to), &last, sizeof last);
         }
     }
 }
@@ -147,18 +160,21 @@ void write_variables(Object* op) {  // USequenceOp 150, 0x00e0e300
     for (int32_t i = 0; i < links.array().num; ++i) {
         const auto link = links.element(i);
         const auto name = link.field("PropertyName").as<Name>(PropKind::Name);
-        if (name.none() || !has_variable(link)) continue;
+        if (name.none()) continue;
         const auto from = apt::property(op, names().str(name).c_str());
         if (!from.data) continue;
         const std::string text = text_of(link.field("LinkDesc"));
         const bool list = from.property->pk == PropKind::Array;
         const auto* inner = list ? prop_inner(from.property) : from.property;
+        if (!carries(link, inner->pk) || (list && (inner->pk == PropKind::Str || inner->pk == PropKind::Name))) continue;
         const auto to = slots(op, &text, inner->pk);
         const int32_t count = list ? std::min<int32_t>(from.array().num, int32_t(to.size())) : int32_t(to.size());
         for (int32_t k = 0; k < count; ++k)
             prop_copy_elem(to[size_t(k)].property, writable(to[size_t(k)]), list ? from.element(k).data : from.data);
     }
 }
+
+namespace {
 
 // ---- operations ----
 
