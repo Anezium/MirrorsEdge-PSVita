@@ -158,15 +158,22 @@ def whole(name, pc, end, cls, code, objects, inputs, refs=None, children=4, stat
     enum = [F('self.CurrentUsedEnum', 'i', 0, states - 1, far=False), F('self.PreviousUsedEnum', 'i', 0, states - 1, far=False)] if enums else []
     maps = [F(f'self.StateMapping[{c}]', 'i', 0, states - 1, far=False) for c in range(children - 1)] if enums else []
     lengths = [F(f'self.{t}[{c}]', 'f', 0, .8, far=False) for t in times for c in range(children - 1)]
-    speed = [F('self.bScaleBlendTimeBySpeed', 'b'), F('pawn.Velocity+0', 'f', -700, 700), F('pawn.Velocity+4', 'f', -700, 700)]
+    speed = [F('pawn.Velocity+0', 'f', -700, 700), F('pawn.Velocity+4', 'f', -700, 700)]
+    tables, owner = ('BlendWeight', 'BlendOutWeight'), {}
+    if k.pop('scaled', True):  # a class of Td, with its own times and the pawn
+        speed.append(F('self.bScaleBlendTimeBySpeed', 'b'))
+        owner = {'self.TdPawnOwner': 'pawn'}
+    else:
+        tables = ()
     outputs = [('self.BlendTimeToGo', 'f'), ('self.ActiveChildIndex', 'i')] + [(f'self.Children[{c}].Weight', 'f') for c in kids]
     outputs += [(f'self.TargetWeight[{c}]', 'f') for c in kids] + ([('self.CurrentUsedEnum', 'i'), ('self.PreviousUsedEnum', 'i')] if enums and not ignored else [])
-    sizes = {'self.Children': children, 'self.TargetWeight': children, **{f'self.{t}': children - 1 for t in ('BlendWeight', 'BlendOutWeight')}}
+    outputs += k.pop('more_outputs', [])
+    sizes = {'self.Children': children, 'self.TargetWeight': children, **{f'self.{t}': children - 1 for t in tables}}
     if enums:
         sizes['self.StateMapping'] = children - 1
     case(name, pc, end, k.pop('ours', 'src/core/animtree.cpp:3099'), {'self': cls, 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn', **objects},
          [F('dt', 'f', .001, .1, far=False)] + blend + fixed + enum + maps + lengths + speed + list(inputs), outputs, host='tick_node', title=title,
-         args=['dt', 'dt'], host_args=['dt'], refs={'self.TdPawnOwner': 'pawn', 'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', **(refs or {})},
+         args=['dt', 'dt'], host_args=['dt'], refs={**owner, 'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', **(refs or {})},
          arrays={**sizes, **(arrays or {})}, elements={'self.Children': CHILD}, code=[*BLEND, *code], stubs={**CASTS, 0x1211470: PAWN, **(stubs or {})},
          globals={0x2020740: 0, **k.pop('more_globals', {})}, ignored=ignored if ignored is not None else {'self.SavedEnum': 'only the choice of the same tick reads it'},
          shape=blend_shape(states if enums else 0, children, extra), **k)
@@ -236,3 +243,88 @@ case('sequence_tick', 0x1220550, 0x122069F, 'src/core/animtree.cpp:3959',
      code=[*RATE, (0xD02850, 0xD028CF), (0x12101B0, 0x12101F8), (0xD02FB0, 0xD031FB), (0xD02990, 0xD02C03), (0x41E0B0, 0x41E0CF), (0x120E040, 0x120E07C), (0xD028D0, 0xD0298D)],
      stubs={0x1311738: Stub('fmod', 0, fmod, '2'), 0x131172C: Stub('floor', 0, floor, 'd')}, globals={0x1F75D30: 0x3D088889}, shape=sequence_shape,
      title='UTdAnimNodeSequence::TickAnim with AdvanceBy, ScalePlayRate and OnAnimEnd', ignored={'self.CachedBoneAtoms+4': 'the pose of the last frame, ours keeps none in the node'})
+
+
+# Blends that write the weights themselves.
+def rand(m, this, args):
+    seed = (m.log['values']['seed'] * 214013 + 2531011) & 0xFFFFFFFF
+    return seed >> 16 & 32767
+
+
+RAND, RAND_IMPORT = 0x131173E, 0x1A8B7C8  # the import of rand() leads to a jump of another import, answered here
+whole('balance_tick', 0x12135C0, 0x121374E, 'TdAnimNodeBalanceBlend', [], {'balance': 'TdMove_Balance'},
+      [F('seed', 'i', 0, 2000000000), F('self.RandomLeanTarget', 'f', -1, 1), F('self.RandomLean', 'f', -.5, .5), F('self.BalanceFactor', 'f', -1, 1),
+       F('balance.BalanceFactor', 'f', -1, 1)], {'pawn.Moves[29]': 'balance'}, children=3, enums=False, arrays={'pawn.Moves': 30},
+      stubs={0x120E810: cast(), RAND: Stub('rand', 0, rand)}, more_globals={RAND_IMPORT: RAND}, ignored={}, ours='src/core/animtree.cpp:2952',
+      extra=lambda v, r: v.update({'self.BlendTimeToGo': 0}), more_outputs=[(f'self.{k}', 'f') for k in ('RandomLeanTarget', 'RandomLean', 'BalanceFactor')],
+      title='UTdAnimNodeBalanceBlend::TickAnim')
+
+
+def speed_shape(v, r):
+    v['self.LastChannel'] = v['self.ActiveChildIndex']
+    for n, x in enumerate(sorted(r.uniform(0, 800) for _ in range(5))):
+        v[f'self.Constraints[{n}]'] = bits(x)
+    if r.random() < .3:
+        v['pawn.AverageSpeed'] = v[f'self.Constraints[{r.randrange(5)}]']
+
+
+whole('speed_tick', 0xCEEA50, 0xCEEB83, 'TdAnimNodeBlendBySpeed', [(0x1213CE0, 0x1213D24), (0xCEEB90, 0xCEEBF8)], {},
+      [F('self.LastChannel', 'i', 0, 3, far=False), F('self.BlendUpTime', 'f', 0, .5, far=False), F('self.BlendDownTime', 'f', 0, .5, far=False),
+       F('self.BlendDownPerc', 'f', 0, .5, far=False), F('self.bUseAverageSpeed', 'b'), F('self.bUseAcceleration', 'b', choices=[0]), F('pawn.AverageSpeed', 'f', 0, 800),
+       F('pawn.Velocity+8', 'f', -900, 400)] + [F(f'self.Constraints[{n}]', 'f', 0, 800) for n in range(5)], enums=False, children=4, times=(), extra=speed_shape,
+      arrays={'self.Constraints': 5}, ignored={'self.Speed': 'nothing else reads it', 'self.LastChannel': 'ours asks the active child'}, scaled=False,
+      title='UAnimNodeBlendBySpeed::TickAnim with UTdAnimNodeBlendBySpeed::CalcSpeed')
+
+case('lean_tick', 0x12100B0, 0x121014A, 'src/core/animtree.cpp:4301', {'self': 'TdAnimNodeLean', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn'},
+     [F('dt', 'f', .001, .1), F('self.InterpolatedCurveSteepness', 'f', -1, 1), F('pawn.CurveSteepness', 'f', -1, 1), F('pawn.InterpolatedSlope', 'f', -45, 45),
+      F('self.CurrentProfileIndex', 'i', choices=[0])], [('self.Aim+0', 'f'), ('self.Aim+4', 'f'), ('self.InterpolatedCurveSteepness', 'f')], host='tick_aim',
+     args=['dt', 'dt'], host_args=['dt'], refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'}, stubs={**CASTS, 0xCEDEF0: Stub('give weight to the children', 2, lambda *a: 0)},
+     code=[(0x1171A70, 0x1171B07)], globals={0x1F75D2C: bits(7.)}, thresholds=(.01,), title='UTdAnimNodeLean::TickAnim')
+
+
+def aim_case(name, pc, end, cls, inputs, outputs, title, code=(), refs=None, objects=None, stubs=None, **k):
+    case(name, pc, end, k.pop('ours', 'src/core/animtree.cpp:4281'), {'self': cls, 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn', **(objects or {})},
+         [F('dt', 'f', .001, .1, far=False), F('self.CurrentProfileIndex', 'i', choices=[0])] + inputs, outputs, host='tick_aim', host_args=['dt'], args=k.pop('args', ['dt', 'dt']),
+         refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', **(refs or {})}, code=list(code), title=title,
+         stubs={**CASTS, 0xCEDEF0: Stub('give weight to the children', 2, lambda *a: 0), **(stubs or {})}, **k)
+
+
+AIM = [('self.Aim+0', 'f'), ('self.Aim+4', 'f')]
+ANGLE = dict(edges=[0, 16384, -16384, 32768, -32768])
+
+
+def controller(m, this, args):
+    """Cast to a class of controller: the one of the policeman is of TdAIController, the one of the player is not."""
+    return stack(m) if stack(m) == m.objects['ai'] else 0
+
+
+CONTROLLED = {0x11F1CE0: Stub('cast', 0, controller), 0xE09AC0: cast()}
+LOOK = [F('pawn.Controller', 'r:ai'), F('pawn.Rotation+0', 'i', -2000, 2000), F('pawn.Rotation+4', 'i', -70000, 70000, **ANGLE), F('pawn.RemoteViewPitch', 'y', 0, 255),
+        F('ai.AimingRotation+0', 'i', -16384, 16384, **ANGLE), F('ai.AimingRotation+4', 'i', -70000, 70000, **ANGLE)]
+LEGS = [F('pawn.LegRotation', 'i', -70000, 70000, **ANGLE), F('pawn.GoBackLegAngleLimitMin', 'i', -16384, 0), F('pawn.GoBackLegAngleLimitMax', 'i', 0, 16384),
+        F('pawn.MovementState', 'y', 0, 20)]
+DIR = (0x1212E30, 0x1212FAC)
+aim_case('dir_bone', *DIR, 'TdAnimNodeDirBone', LOOK + LEGS + [F('self.bUsePitch', 'b'), F('self.bInvertXAxis', 'b', choices=[0])], AIM, 'UTdAnimNodeDirBone::TickAnim, a policeman',
+         objects={'ai': 'TdAIController'}, stubs=CONTROLLED)
+aim_case('dir_bone_player', *DIR, 'TdAnimNodeDirBone', [F('pawn.Controller', 'r:pc'), F('pc.Rotation+0', 'i', -16384, 16384, **ANGLE)] + LOOK[1:4] + LEGS + [
+         F('self.bUsePitch', 'b'), F('self.bInvertXAxis', 'b', choices=[0])], AIM, 'UTdAnimNodeDirBone::TickAnim, the player',
+         objects={'pc': 'TdPlayerController'}, stubs={0x11F1CE0: cast(lambda m: 0)})
+ROLLS = [F('pawn.Rotation+8', 'i', choices=[0]), F('ai.AimingRotation+8', 'i', choices=[0])]
+STATE_OF_AIM = [F('ai.Rotation+0', 'i', -16384, 16384), F('ai.Rotation+4', 'i', -70000, 70000), F('pawn.myAnimationController', 'r:anim'), F('anim.AimState', 'y', 0, 2), F('ai.CurrentCover', 'r:cover')] + [
+    F(f'cover.Direction+{4 * n}', 'f', -1, 1) for n in range(3)]
+ROTATIONS = [(0x116E670, 0x116E6CE), (0x5FC880, 0x5FC8A5), (0x120CF70, 0x120CF77)]
+UNIT = {'near': {k: 7e-5 for k in ('self.Aim+0', 'self.Aim+4', 'self.InterpolationValue')},
+        'note': 'the direction of the cover can differ by one unit of angle, see vector_to_rot'}
+WHO = {'ai': 'TdAIController', 'anim': 'TdAIAnimationController', 'cover': 'TdCover'}
+aim_case('aim_angles', 0x1211E50, 0x121203B, 'TdAnimNodeAimOffset', LOOK + STATE_OF_AIM + ROLLS + [
+         F('self.bManualAim', 'b', choices=[0]), F('self.bInterpolateHorizontalAiming', 'b', choices=[0])],
+         AIM, 'UTdAnimNodeAimOffset::GetAim, not smoothed', code=ROTATIONS, objects=WHO, stubs=CONTROLLED, args=['&ret'], blocks={'ret': 8},
+         ignored={f'ret+{n}': 'the same two numbers' for n in (0, 4)}, ours='src/core/animtree.cpp:4375', **UNIT)
+aim_case('aim_follow', 0x1212040, 0x12121ED, 'TdAnimNodeAimOffset', LOOK + STATE_OF_AIM + [F('self.bInterpolateHorizontalAiming', 'b', choices=[1]), F('self.bAimSourceIsLegRotation', 'b'),
+         F('pawn.LegRotation', 'i', -70000, 70000, **ANGLE), F('self.bManualAim', 'b', choices=[0]), F('only_wanted', 'i', choices=[1])] + ROLLS,
+         [('self.WantedAiming+0', 'f')], 'UTdAnimNodeAimOffset::TickAnim, the wanted angle', code=ROTATIONS, objects=WHO, stubs=CONTROLLED,
+         ignored={'self.DeltaTime': 'ours moves the angle in the same call'}, ours='src/core/animtree.cpp:4348', near={'self.WantedAiming+0': 7e-5}, note=UNIT['note'])
+LAND = [F('self.Landed', 'f', 0, 1, far=False), F('self.IsLanding', 'b'), F('self.LandTimer', 'f', 0, 1.3, far=False)] + [
+    F(f'self.{k}', 'f', choices=[bits(a), bits(b)]) for k, a, b in (('LandInto', .1, .3), ('LandOut', .4, .5), ('LandOverlap', .6, .3), ('OverlapSize', .12, .2))]
+aim_case('land', 0x1213A50, 0x1213BBF, 'TdAnimNodeLandOffset', LAND, [('self.Aim+4', 'f'), ('self.Landed', 'f'), ('self.IsLanding', 'b'), ('self.LandTimer', 'f')],
+         'UTdAnimNodeLandOffset::TickAnim', near={'self.Aim+4': 3e-7}, note='ours takes the sine of a float', ours='src/core/animtree.cpp:4360')

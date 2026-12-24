@@ -100,6 +100,8 @@ const pcbench::Register tick("tick_node", [](Bench& b) {
         im.node_relevant = {1};
         tree->read_owner();
         im.component = mesh;
+        im.tick_dt = b.number("dt");
+        core_natives_seed(b.loose("seed"));
         // The walk writes these on the PC too, around the function that is compared.
         const float weight = read_float(node, f.weight);
         const int tag = read_int(node, f.tag), tick = read_int(mesh, im.tick_tag);
@@ -108,6 +110,7 @@ const pcbench::Register tick("tick_node", [](Bench& b) {
         write_int(node, f.tag, tag);
         write_int(mesh, im.tick_tag, tick);
         me_sync_blend_targets(node, blend, f.targets);
+        sync_td_slot_weights(node, blend, &f);  // ours writes the node only while a blend runs
     };
 });
 
@@ -137,6 +140,42 @@ const pcbench::Register sequence("tick_sequence", [](Bench& b) {
         im.node_relevant = {uint8_t(read_bool(node, tree->fields.relevant))};
         im.tick_weights[0] = read_float(node, tree->fields.weight);
         me_tick_sequence(&im, 0, b.number("dt"), b.number("weight"));
+    };
+});
+
+// The aim of an UAnimNodeAimOffset. Ours keeps it beside the node, here it goes back into the fields of the PC.
+const pcbench::Register aim("tick_aim", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] {
+        using Aim = AnimTreeRuntime::Impl::AimNode;
+        auto& im = tree->im;
+        auto* n = b.object("self");
+        const auto source = class_is(n, "TdAnimNodeDirBone") ? Aim::Source::Legs
+            : class_is(n, "TdAnimNodeLean") ? Aim::Source::Run
+            : class_is(n, "TdAnimNodeLandOffset") ? Aim::Source::Land
+            : get_bool(n, "bManualAim") ? Aim::Source::Script
+            : get_bool(n, "bInterpolateHorizontalAiming") ? Aim::Source::Follow : Aim::Source::Angles;
+        Aim one{0, source, get_bool(n, "bUsePitch"), get_bool(n, "bInvertXAxis")};
+        one.profile = read_int(n, prop(n, "CurrentProfileIndex"));
+        one.from_legs = get_bool(n, "bAimSourceIsLegRotation");
+        one.speed = get_float(n, "HorizontalInterpolationSpeed");
+        one.steepness = get_float(n, "InterpolatedCurveSteepness");
+        one.value = source == Aim::Source::Land ? get_float(n, "LandTimer") : get_float(n, "InterpolationValue");
+        one.landing = get_bool(n, "IsLanding");
+        auto* at = reinterpret_cast<float*>(n->props + prop(n, "Aim")->offset);
+        one.x = at[0], one.y = at[1];
+        if (Property* wanted = prop(n, "WantedAiming")) std::memcpy(&one.wanted, n->props + wanted->offset, 4);
+        im.aims = {one};
+        im.node_relevant = {1};
+        tick_aim(&im, 0, b.number("dt"));
+        const auto& out = im.aims[0];
+        if (Property* wanted = prop(n, "WantedAiming")) std::memcpy(n->props + wanted->offset, &out.wanted, 4);
+        if (b.loose("only_wanted")) return;  // the PC moves the angle in another function
+        at[0] = out.x, at[1] = out.y;
+        write_float(n, prop(n, "InterpolatedCurveSteepness"), out.steepness);
+        write_float(n, prop(n, "InterpolationValue"), out.value);
+        write_float(n, prop(n, "LandTimer"), out.value);
+        write_bool(n, prop(n, "IsLanding"), out.landing);
     };
 });
 
