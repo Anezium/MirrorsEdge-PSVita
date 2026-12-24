@@ -72,7 +72,7 @@ struct MeNativeState {
     double hit_flash_time = -1.0;
     double view_jerk_time = -1.0;  // the last bullet or taser that moved the view
     float bot_turn_delay = 0.f;  // 020563F4: seconds before every bot turns at full speed again
-    // Client+44 and Client+48, zero until the profile is applied. The screen does not follow them yet.
+    // Client+44 (SetGamma 011c2a80) and Client+48, zero until the profile is applied. The screen follows the gamma alone.
     float display_gamma = 0.f, display_contrast = 0.f;
 };
 
@@ -84,6 +84,7 @@ struct MeHudLiveTelemetry {
     bool enemy_targeted = false;
     int32_t weapon_ammo = -1;
     MeScreenFade fade;
+    float display_gamma = 0.f;  // 0: the profile has not spoken, the renderer keeps its own
     std::string active_objective_id;
     std::string active_checkpoint;
 };

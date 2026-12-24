@@ -780,6 +780,7 @@ bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {
 
 MeHudLiveTelemetry MeWorld::hud_telemetry() {
     MeHudLiveTelemetry out;
+    out.display_gamma = (runtime_.vm && runtime_.vm->me_state ? *runtime_.vm->me_state : state_).display_gamma;
     LocalPlayer* lp = world.local_player();
     if (!lp) return out;
     out.fade = me_screen_fade(world);
