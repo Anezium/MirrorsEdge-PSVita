@@ -295,6 +295,8 @@ public:
     using OutputSink = std::function<void(const int16_t*, size_t)>;
     // Call before playback. Inline and threaded output use the same commands.
     bool configure_output(bool threaded, OutputSink sink);
+    // The output keeps the ticks and mixes nothing until it is let go. flush_output lets go too.
+    void hold_output(bool on);
     void flush_output();
     void shutdown_output();
     using OutputReserve = std::function<uint32_t(uint32_t)>;
@@ -609,6 +611,7 @@ public:
     // Capture (host WAV): the mixed blocks of the run.
     void set_capture(bool on);
     bool write_wav(const std::string& path);
+    void hold_output(bool on);
     void flush_output();
     void shutdown_output();
 

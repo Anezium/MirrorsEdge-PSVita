@@ -366,7 +366,9 @@ TEST(me_sp01_vita_first_submission_waits_once_and_drains_short_replays) {
             SceneFramePipeline pipeline(threaded, true);
             int snapshot = 0;
             for (int i = 1; i <= frames; ++i) {
+                CHECK_EQ(pipeline.holds_first(), i <= 2);
                 pipeline.wait();
+                CHECK_EQ(pipeline.holds_first(), i == 1);  // the sound is let go with the first draw
                 snapshot = i;
                 pipeline.submit([&] { draws.push_back(snapshot); });
                 if (i == 1) CHECK(draws.empty());

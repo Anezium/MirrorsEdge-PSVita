@@ -622,7 +622,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     bool done = false;
 #ifdef ME_VITA
     // Destroy the owner first on every exit, including an exception from the VM.
-    SceneFramePipeline render_owner(live_me && !options.serial_lanes, options.me_sp01 &&
+    SceneFramePipeline render_owner(live_me && !options.serial_lanes, options.hold_first ? live_me : options.me_sp01 &&
         options.me_sp01->story().active_checkpoint() == "Rooftop_Action", options.snapshot_serial);
     auto record_interval = [&](double ms) {
         if (frame_ms.size() < 4096) frame_ms.push_back(ms);
@@ -632,6 +632,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     log_line(log, "characters_ms=%.3f total_boot_ms=%.3f", characters_ms, (now_us() - boot_start) / 1000.);
 #ifdef ME_VITA
     if (live_me && !options.me_audio->start_live_output()) return 1;
+    bool sound_held = options.hold_first && live_me;
+    if (sound_held) options.me_audio->hold_output(true);
     if (live_me && options.me_textures && !options.me_next_textures.empty() &&
         options.me_textures->start(options.me_next_textures))
         log_line(log, "render: prefetching next zone textures");
@@ -818,6 +820,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // N+1 may simulate during N's skin and submission. Do not mutate
             // any render-owned snapshot or read renderer stats until it joins.
             render_owner.wait();
+            if (sound_held && !render_owner.holds_first()) {
+                options.me_audio->hold_output(false);
+                sound_held = false;
+            }
             const auto joined = now_us();
             joined_for = joined - simulated;
             join_us += joined_for;

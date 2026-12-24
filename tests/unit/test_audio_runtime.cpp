@@ -1020,6 +1020,35 @@ TEST(audio_runtime_mono_ima_equal_power_pan_exact_samples) {
     }
 }
 
+TEST(audio_runtime_held_output_keeps_its_ticks_and_loses_none) {
+    // How the held output is let go: by the game, by a flush, or because nobody did for half a queue.
+    for (const int way : {0, 1, 2}) {
+        std::atomic<uint32_t> heard{0}, asked{0};
+        AudioMixer mixer;
+        CHECK(mixer.configure_output(true, {}));
+        mixer.set_output_sink([&](const int16_t*, size_t frames) { heard += uint32_t(frames); },
+                              [&](uint32_t frames) { return frames ? 0u : (++asked, 0u); });
+        mixer.hold_output(true);
+        mixer.tick(1.f/30);
+        mixer.tick(1.f/30);
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        CHECK_EQ(heard.load(), 0u);
+        CHECK_EQ(asked.load(), 0u);  // nor does it fill the silence by itself
+        int ticks = 2;
+        if (way == 0) mixer.hold_output(false);
+        if (way == 1) mixer.flush_output();
+        if (way == 2) for (; ticks < 40; ++ticks) mixer.tick(1.f/30);
+        const auto start = std::chrono::steady_clock::now();
+        const uint32_t least = way == 2 ? 1600 : 3200;
+        while (heard < least && std::chrono::steady_clock::now() - start < std::chrono::seconds(20))
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(heard >= least);
+        mixer.flush_output();
+        CHECK_EQ(heard.load(), uint32_t(ticks) * 1600);
+        mixer.shutdown_output();
+    }
+}
+
 TEST(audio_runtime_live_reserve_repeated_50ms_frames) {
     // Replay advances at 30 Hz even if every other presentation takes 50 ms.
     for (bool compensate : {false, true}) {

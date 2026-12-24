@@ -715,7 +715,7 @@ struct AudioMixer::Output {
         ++count;
         allow_idle = bool(reserve);
         high_water = std::max(high_water, count);
-        if (count == 1) sync.signal();
+        if (count == 1 || held) sync.signal();
         sync.unlock();
     }
 
@@ -725,8 +725,18 @@ struct AudioMixer::Output {
         // The caller may inspect renderer state or replace the sink after
         // this barrier. Resume autonomous rendering on the next submission.
         allow_idle = false;
+        if (std::exchange(held, false)) sync.signal();
         while (count || busy) sync.wait_releasing(true);
         sync.unlock();
+    }
+
+    // While held, the ticks wait in their slots and nothing is mixed. Then they follow each other.
+    void hold(bool on) {
+        if (!threaded) return;
+        sync.lock();
+        held = on;
+        sync.unlock();
+        if (!on) sync.signal();
     }
 
     bool rests() {
@@ -806,8 +816,9 @@ struct AudioMixer::Output {
     void run() {
         for (;;) {
             sync.lock();
-            while (!count && !closing) {
-                if (sync.wait_releasing(false, allow_idle) && allow_idle) break;
+            // A game that never lets go is heard again once half the slots are full.
+            while ((!count || (held && count < slots.size() / 2)) && !closing) {
+                if (sync.wait_releasing(false, allow_idle) && allow_idle && !held) break;
             }
             if (!count && closing) {
                 sync.unlock();
@@ -873,6 +884,7 @@ struct AudioMixer::Output {
     size_t high_water = 0;
     uint64_t run_clocks = 0;
     bool allow_idle = false;    // protected by sync
+    bool held = false;          // protected by sync
     bool last_paused = false;   // worker only
     bool used_thread = false;
     bool busy = false;
@@ -924,6 +936,10 @@ void AudioMixer::set_output_sink(OutputSink sink, OutputReserve reserve) {
     output_->flush();
     output_->sink = std::move(sink);
     output_->reserve = output_->sink ? std::move(reserve) : OutputReserve{};
+}
+
+void AudioMixer::hold_output(bool on) {
+    if (output_) output_->hold(on);
 }
 
 void AudioMixer::flush_output() {
@@ -3144,6 +3160,8 @@ void AudioRuntime::tick(float dt, bool paused) {
     if (caption_observer_) caption_observer_(mixer_, world_.kismet());
     stats_.frames = mixer_.stats().frames;
 }
+
+void AudioRuntime::hold_output(bool on) { mixer_.hold_output(on); }
 
 void AudioRuntime::flush_output() {
     mixer_.flush_output();

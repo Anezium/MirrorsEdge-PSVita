@@ -56,6 +56,8 @@ public:
     // Fewest frames the port had left when the mixer woke, since the last call.
     // -1 when it did not wake.
     int take_lowest_queue() { return int(lowest_queue_.exchange(kFullQueue, std::memory_order_relaxed)); }
+    // The sound of the first ticks waits for their picture.
+    void hold_output(bool on) { if (bound()) runtime_->hold_output(on); }
     void set_paused(bool paused) { paused_ = paused; }
     bool paused() const { return paused_; }
     void set_master_volume(float gain);

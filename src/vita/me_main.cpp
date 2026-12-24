@@ -88,7 +88,7 @@ struct Experiments {
     bool edge_evade;
     bool scene_blocks;
     bool gc_full, gc_check;
-    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list, stream_fixed, stream_wait_flat, audio_low, full_meshes, cores;
+    bool tick_all, skin_copy, prop_full, serial_lanes, hold_first_slow, snapshot_serial, split_skin, serial_list, stream_fixed, stream_wait_flat, audio_low, full_meshes, cores;
     bool arm_333;
     int pmu;
 } experiments{};
@@ -583,6 +583,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     const auto video = amr::me_perf_video_mode(profile.perf_mode);
     amr::vita::SceneAppOptions options;
     options.serial_lanes = experiments.serial_lanes;
+    options.hold_first = !experiments.hold_first_slow;
     options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
     options.serial_list = experiments.serial_list;
@@ -794,6 +795,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     }
     amr::vita::SceneAppOptions options;
     options.serial_lanes = experiments.serial_lanes;
+    options.hold_first = !experiments.hold_first_slow;
     options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
     options.serial_list = experiments.serial_list;
@@ -1136,6 +1138,8 @@ int main() {
         experiments.skin_copy = sceIoGetstat(AMR_VITA_DATA_ROOT "/skin_copy.flag", &mode_stat) == 0;
         experiments.prop_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/prop_full.flag", &mode_stat) == 0;
         experiments.serial_lanes = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_lanes.flag", &mode_stat) == 0;
+        experiments.hold_first_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/hold_first_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME hold_first_slow=%d\n", experiments.hold_first_slow);
         experiments.snapshot_serial = sceIoGetstat(AMR_VITA_DATA_ROOT "/snapshot_serial.flag", &mode_stat) == 0;
         experiments.split_skin = sceIoGetstat(AMR_VITA_DATA_ROOT "/split_skin.flag", &mode_stat) == 0;
         experiments.serial_list = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_list.flag", &mode_stat) == 0;

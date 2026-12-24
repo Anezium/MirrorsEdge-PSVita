@@ -26,9 +26,9 @@ using LogFn = void (*)(const char*);
 
 bool set_scene_sampling_mode(LogFn log);
 
-// Keep the loading image up for a restored checkpoint's second simulation
-// tick when it constructs the patrol. A join always drains the saved frame,
-// including at the end of a one-sample replay, before snapshot reuse.
+// Keep the loading image up for the second simulation tick: the first two are the
+// longest of a start. A join always drains the saved frame, including at the end
+// of a one-sample replay, before snapshot reuse.
 class SceneFramePipeline {
     FramePipeline owner_;
     FramePipeline inline_{false};
@@ -38,6 +38,8 @@ class SceneFramePipeline {
 public:
     SceneFramePipeline(bool threaded, bool hold_first, bool snapshot_serial = false)
         : owner_(threaded), snapshot_serial_(snapshot_serial), hold_first_(hold_first) {}
+    // Until the first draw has been handed over.
+    bool holds_first() const { return hold_first_ || pending_; }
     // Snapshot work must not consume the delayed first draw.
     FramePipeline& snapshot_lane() { return snapshot_serial_ ? inline_ : owner_; }
     void submit(std::function<void()> draw) {
@@ -70,6 +72,7 @@ struct SceneAppOptions {
     std::string frame_probe_path;
     class Sp01VitaSession* me_sp01 = nullptr;
     bool serial_lanes = false;
+    bool hold_first = true;    // the loading image and the silence last one tick longer. Off: only for Rooftop_Action
     bool snapshot_serial = false;
     bool skin_copy = false;
     bool serial_list = false;  // build the scenery list after the skin
