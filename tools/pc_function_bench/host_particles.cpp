@@ -181,4 +181,21 @@ const pcbench::Register piece("particle_piece_tick", [](Bench& b) {
         put(b, "data", 0x88, p.mesh_rotation[0]), put(b, "data", 0x94, p.mesh_rotation_rate[0]);
     };
 });
+const pcbench::Register locked("particle_locked_axis", [](Bench& b) {
+    return [&b] {
+        const bool local = b.loose("dyn+56") != 0;
+        const SpriteAxes axes = locked_axes(uint8_t(b.loose("dyn+64")), [&](Vec3 v) {
+            return local ? three(b, "proxy", 32 + (v.x ? 0 : v.y ? 16 : 32)) : v;
+        });
+        put(b, "left", 0, {-axes.right.x, -axes.right.y, -axes.right.z}), put(b, "down", 0, {-axes.up.x, -axes.up.y, -axes.up.z});
+    };
+});
+// The PC counts in degrees, ours in turns.
+Vec3 degrees_along(Bench& b) { return mul(turn_along(three(b, "data", 0x30)), 360); }
+const pcbench::Register along("particle_piece_along", [](Bench& b) {
+    return [&b] { put(b, "data", 0x88, degrees_along(b)), put(b, "data", 0x94, three(b, "data", 0xA0)); };
+});
+const pcbench::Register along_birth("particle_piece_along_birth", [](Bench& b) {
+    return [&b] { put(b, "data", 0x88, add(three(b, "data", 0x88), degrees_along(b))); };
+});
 }  // namespace

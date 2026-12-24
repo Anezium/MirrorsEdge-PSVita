@@ -2,7 +2,7 @@
 import math
 import struct
 import numpy as np
-from bench import Case, F, bits, real
+from bench import Case, F, bits, our_sines, real
 from cases_moves import as_a
 from pcfn import Stub
 
@@ -288,3 +288,42 @@ CASES.append(Case('particle_piece_tick', 0x1096B30, 0x1096D11, 'src/core/particl
     refs={'emit+8': 'comp', 'emit+16': 'templ', 'emit+48': 'data', 'emit+52': 'index', 'templ+72': 'required'},
     words={'emit': PIECE, 'emit+192': 0x100, 'emit+196': 1, 'emit+320': 1, 'emit+324': PIECE_SPIN, f'data+{FLAGS}': 0, 'required+88': 0, 'index': 0}, globals={0x2027FD8: 1},
     stubs={0x10949F0: Stub('the common tick', 2, common_tick)}, note='the common tick is a multiplier of the rate'))
+
+
+# A sprite on an axis, and a piece that points along its speed.
+
+CASES.append(Case('particle_locked_axis', 0xD8A0B0, 0xD8A292, 'src/core/particle_turn.h:locked_axes', {}, [F('dyn+56', 'i', choices=[0, 1]), F('dyn+64', 'i', choices=[1, 2, 3, 4, 5, 6]), *[F(f'proxy+{32 + 4 * k}', 'f', -2, 2) for k in range(16)]],
+    [(f'{n}+{4 * k}', 'f') for n in ('left', 'down') for k in range(3)], title='FParticleSystemSceneProxy::GetAxisLockValues', this='proxy', args=['&dyn', '&left', '&down'], host_args=[],
+    blocks={'dyn': 0x50, 'proxy': 0x60, 'left': 12, 'down': 12}, tables={0x1F734E0: struct.pack('<16f', *(float(k % 5 == 0) for k in range(16))),
+                                                          0xD8A294: struct.pack('<6I', 0xD8A0DC, 0xD8A0FB, 0xD8A16A, 0xD8A1B1, 0xD8A1CD, 0xD8A21F)}))
+ALONG = [(0x4250E0, 0x42519E), (0x116F460, 0x116F6FD), (0x116E730, 0x116E96F), (0x116F3E0, 0x116F454), (0x4814E0, 0x481621), (0x116F0A0, 0x116F1BC), (0x4A0D70, 0x4A0F10)]
+
+
+def flights(v, r):
+    """Any way, an axis, almost straight on or back, or no speed."""
+    k = r.randint(0, 5)
+    x, y, z = [real(v[f'data+{SPEED + 4 * n}']) for n in range(3)]
+    if k == 1:
+        x, y, z = r.choice([(300., 0., 0.), (-300., 0., 0.), (0., 300., 0.), (0., -300., 0.), (0., 0., 300.), (0., 0., -300.), (0., 0., 0.)])
+    elif k == 2:
+        x, y, z = r.choice([-400., 400.]), y * 1e-4, z * 1e-4
+    elif k == 3:
+        x, y, z = x * 1e-7, y * 1e-7, z * 1e-7
+    for n, a in enumerate((x, y, z)):
+        v[f'data+{SPEED + 4 * n}'] = bits(a)
+
+
+def along_case(name, first, end, title, stubs, outputs, **more):
+    return Case(name, first, end, 'src/core/particle_turn.h:turn_along', {'comp': 'ParticleSystemComponent'},
+                [F('dt', 'f', .004, .1, far=False), *three(SPEED, -900, 900, far=False), *three(PIECE_SPIN, -360, 360, far=False)], outputs, title=title, this='emit', host_args=['dt'],
+                blocks={'emit': 0x200, 'templ': 0x80, 'required': 0x80, 'data': 0x100, 'index': 4}, readable=['emit', 'templ', 'data', 'index', 'required'],
+                refs={'emit+8': 'comp', 'emit+16': 'templ', 'emit+48': 'data', 'emit+52': 'index', 'templ+72': 'required'},
+                words={'emit': PIECE, 'emit+192': 0x100, 'emit+196': 1, 'emit+320': 1, 'emit+324': PIECE_SPIN, f'data+{FLAGS}': 0, 'required+88': 2, 'index': 0, **{f'data+{at + 4 * k}': 0 for at in (PIECE_RATE, PIECE_BASE) for k in range(3)}},
+                globals={0x2027FD8: 1, 0x1F73520: 0, 0x1F73524: 0, 0x1F73528: 0, 0x1F7352C: bits(1.)}, code=ALONG, tables={0x2028088: our_sines}, shape=flights, same_estimate=True,
+                stubs={0x13118EA: Stub('asin', 0, lambda m, this, args: math.asin(m.x87(0)), '1'), **stubs}, **more)
+
+
+CASES += [
+    along_case('particle_piece_along', 0x1096B30, 0x1096D11, 'FParticleMeshEmitterInstance::Tick, along the speed', {0x10949F0: Stub('the common tick', 2, lambda *a: 0)}, [*values(PIECE_SPIN), *values(PIECE_RATE)], args=['dt', 0], host='particle_piece_along'),
+    along_case('particle_piece_along_birth', 0x1093B10, 0x1093BFE, 'FParticleMeshEmitterInstance::PostSpawn', {0x1093280: Stub('the common birth', 3, lambda *a: 0)}, values(PIECE_SPIN), args=['&data', 0, 0], host='particle_piece_along_birth'),
+]

@@ -351,6 +351,10 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
 
 template<class V> void module(Lod& lod, const std::string& type, const V& fields, bool visual) {
     if (!flag(fields, "bEnabled", true)) return;
+    if (type == "ParticleModuleOrientationAxisLock") {
+        if (visual) lod.visual->lock_axis = byte(fields, "LockAxisFlags");
+        return;
+    }
     Module m;
     auto raw = [&](const char* name) { return distribution(fields.field(name), visual); };
     // The clock side follows the particles that meet the world. The length of their ray is their size.
@@ -508,6 +512,7 @@ template<class V> void required(Lod& lod, const V& r) {
         auto& v = *lod.visual;
         v.subuv = byte(r, "InterpolationMethod");
         v.alignment = byte(r, "ScreenAlignment");
+        v.render_mode = byte(r, "EmitterRenderMode");
         v.columns = uint16_t(std::clamp(integer(r, "SubImages_Horizontal", 1), 1, 256));
         v.rows = uint16_t(std::clamp(integer(r, "SubImages_Vertical", 1), 1, 256 / v.columns));
         v.random_changes = integer(r, "RandomImageChanges");

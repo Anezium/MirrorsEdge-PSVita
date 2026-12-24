@@ -140,6 +140,8 @@ struct VisualMeshVertex {
 struct VisualLod {
     bool sprite = true;
     uint8_t subuv = 0, alignment = 0;
+    uint8_t render_mode = 0;  // EmitterRenderMode: only 0 draws a sprite, 3 is a helper for the others
+    uint8_t lock_axis = 0;    // ParticleModuleOrientationAxisLock: 0 faces the camera, 1 to 6 lie on X, Y, Z, -X, -Y, -Z
     uint16_t columns = 1, rows = 1;
     int32_t random_changes = 0;
     VisualMaterial material;

@@ -1,5 +1,6 @@
 #include "particle_cylinder.h"
 #include "particle_kill_box.h"
+#include "particle_turn.h"
 #include "particle_visual.h"
 #include "ue_math.h"
 
@@ -754,6 +755,8 @@ void simulate(Component& c, Emitter& e, size_t births) {
     const size_t old_count = p.count();
     // PC 0x01096b30: before the births, so the first tick of a piece multiplies its rate twice.
     if (l.mesh) p.mesh_rotation_rate = p.base_mesh_rotation_rate;
+    const bool along = l.mesh && l.visual->alignment == 2;  // a piece points where it flew in the last tick
+    for (size_t i = 0; along && i < old_count; ++i) p.mesh_rotation[i] = turn_along(p.velocity.get(i));
     if (births) e.resize(old_count+births);
     for (size_t n = 0; n < births; ++n) {
         const size_t i = old_count+n;
@@ -771,6 +774,7 @@ void simulate(Component& c, Emitter& e, size_t births) {
             p.position.set(i,add(p.position.get(i),mul(travel,interpolation)));
         }
         p.position.set(i,add(p.position.get(i),mul(p.velocity.get(i),age)));
+        if (along) p.mesh_rotation[i] = add(p.mesh_rotation[i],turn_along(p.velocity.get(i)));  // PC 0x01093b10
     }
     e.old_origin = c.pose.origin;
     for (size_t i = 0; i < p.count(); ++i) {
@@ -1222,9 +1226,12 @@ uint8_t color_exponent(Vec3 rgb) {
     return exponent;
 }
 
+Vec3 corner(const Quad& q, unsigned k) {
+    return add(q.center,add(mul(q.right,k&1?1.f:-1.f),mul(q.up,k&2?-1.f:1.f)));
+}
 void append_quad(const Quad& q, VisualFrame& frame) {
     for (unsigned k = 0; k < 4; ++k) {
-        const Vec3 p = add(q.center,add(mul(q.right,k&1?1.f:-1.f),mul(q.up,k&2?-1.f:1.f)));
+        const Vec3 p = corner(q,k);
         frame.vertices.push_back({p,{q.rgba[0],q.rgba[1],q.rgba[2],q.rgba[3]},
                                   q.first,q.second,uint8_t(k | (q.exponent << 2)),q.blend});
     }
@@ -1439,6 +1446,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             if (!e.live.count()) continue;
             const auto& m = e.level->visual->material;
             if (m.distortion || m.texture.empty()) continue;
+            if (e.level->visual->render_mode && !e.level->mesh) continue;  // PC 0x00d9b820
             Vec3 center{};
             Vec3 orbit{};
             for (size_t i = 0; i < e.live.count(); ++i) {
@@ -1482,30 +1490,33 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         const float warp = tangent > 0 ? (v.tan_half_vertical*v.aspect)/tangent : 1;
         auto fov_vector = [&](Vec3 at) { return add(at,mul(sub(at,mul(forward,dot(at,forward))),warp-1)); };
         const uint32_t first = uint32_t(frame.vertices.size()/4);
+        const bool locked = info.lock_axis >= 1 && info.lock_axis <= 6;
+        const SpriteAxes screen = locked ? locked_axes(info.lock_axis,[&](Vec3 axis) { return l.local ? normal(c.pose,axis) : axis; }) :
+                                           SpriteAxes{right,up};
         for (size_t i = 0; i < p.count(); ++i) {
             if (!(p.alpha[i] > 0)) continue;
             const Vec3 at = p.position.get(i);
             Vec3 center = add(l.local ? point(c.pose,at) : at,normal(c.pose,p.orbit.get(i)));
             if (warp != 1) center = add(v.camera.origin,fov_vector(sub(center,v.camera.origin)));
             const float depth = dot(sub(center,v.camera.origin),forward);
-            if (!(depth >= v.near && depth <= v.far)) continue;
+            if (!locked && !(depth >= v.near && depth <= v.far)) continue;
             const Vec3 size = mul(p.size.get(i),c.pose.scale);
             const float x = .5f*size.x, y = .5f*(info.alignment==0?size.x:size.y);
             if (!(std::fabs(x) > 0 && std::fabs(y) > 0)) continue;
-            Vec3 r = right, u = up;
-            if (info.alignment == 2) {
+            Vec3 r = screen.right, u = screen.up;
+            if (info.alignment == 2 && !locked) {
                 Vec3 velocity = p.velocity.get(i);
                 if (l.local) velocity = normal(c.pose,velocity);
                 const Vec3 planar = sub(velocity,mul(forward,dot(velocity,forward)));
                 if (dot(planar,planar) > .0001f) { u = unit(planar); r = cross(u,forward); }
             } else {
                 const float sn = std::sin(p.rotation[i]), cs = std::cos(p.rotation[i]);
-                r = add(mul(right,cs),mul(up,sn));
-                u = sub(mul(up,cs),mul(right,sn));
+                r = add(mul(screen.right,cs),mul(screen.up,sn));
+                u = sub(mul(screen.up,cs),mul(screen.right,sn));
             }
             Quad q{center,mul(r,x),mul(u,y),{},p.first[i],p.second[i],byte(p.blend[i])};
             if (warp != 1) { q.right = fov_vector(q.right); q.up = fov_vector(q.up); }
-            const float pixels = covered_pixels(q,v,depth);
+            const float pixels = locked ? geometry_pixels(4,[&](size_t k) { return corner(q,unsigned(k)); },v) : covered_pixels(q,v,depth);
             if (!(pixels > 0)) continue;
             frame.pixels += pixels;
             const Vec3 color = p.color.get(i);

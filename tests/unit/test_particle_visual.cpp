@@ -669,3 +669,66 @@ TEST(particle_visual_scaled_socket_attachment) {
     CHECK_NEAR(absolute.axes[0].x,1,1e-5);
     CHECK_NEAR(absolute.scale.z,2,1e-5);
 }
+
+// EmitterRenderMode None: the emitter lives for the others, and nothing of it is drawn.
+TEST(particle_visual_a_helper_is_not_drawn) {
+    for (const uint8_t mode : {0,3}) {
+        auto p = effect();
+        p->slots[0].lods[0].visual->render_mode = mode;
+        VisualSimulator s;
+        s.advance({start(p),step()});
+        VisualFrame frame;
+        s.build({},frame);
+        CHECK_EQ(s.stats().live,1u);
+        CHECK_EQ(frame.vertices.size(),mode ? 0u : 4u);
+    }
+}
+// A sprite of 4 by 8 on an axis, whatever the camera does. First corner: u 0, v 0. Last: u 1, v 1.
+TEST(particle_visual_a_sprite_lies_on_its_axis) {
+    const auto corners = [](uint8_t axis, bool local) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.local = local;
+        l.visual->lock_axis = axis;
+        l.visual->alignment = 1;
+        auto place = step();
+        place.pose.axes[0] = {0,1,0};
+        place.pose.axes[1] = {-1,0,0};
+        VisualSimulator s;
+        s.advance({start(p),place});
+        VisualFrame frame;
+        VisualView above;  // seen from its edge, it is not drawn
+        above.camera.origin = {0,1,20};
+        s.build(above,frame);
+        CHECK_EQ(frame.vertices.size(),4u);
+        frame.vertices.resize(4);
+        return frame;
+    };
+    const auto is = [](Vec3 a, Vec3 b) { CHECK_NEAR(a.x,b.x,1e-5); CHECK_NEAR(a.y,b.y,1e-5); CHECK_NEAR(a.z,b.z,1e-5); };
+    const auto flat = corners(3,false);   // left is X, down is -Y
+    is(flat.vertices[0].position,{42,4,0});
+    is(flat.vertices[3].position,{38,-4,0});
+    const auto turned = corners(3,true);  // the X of the effect is the Y of the world
+    is(turned.vertices[0].position,{36,2,0});
+    is(turned.vertices[3].position,{44,-2,0});
+    const auto wall = corners(1,false);   // left is Z, down is Y
+    is(wall.vertices[0].position,{40,-4,2});
+    is(wall.vertices[3].position,{40,4,-2});
+}
+// PC 0x01093b10 and 0x01096b30: the direction is added to the first turn, then it takes its place.
+TEST(particle_visual_a_piece_points_along_its_speed) {
+    auto p = effect();
+    auto& l = p->slots[0].lods[0];
+    l.mesh = true;
+    l.visual->alignment = 2;
+    l.visual->mesh_triangles.resize(3);
+    l.modules.push_back(op(Kind::Velocity,vector(0,8,0),scalar(0)));
+    l.modules.push_back(op(Kind::MeshRotation,vector(.125f,0,0)));
+    VisualSimulator s;
+    s.advance({start(p),step()});
+    CHECK_NEAR(sample(s).mesh_rotation.x,.125f,1e-5);
+    CHECK_NEAR(sample(s).mesh_rotation.z,.25f,1e-5);
+    s.advance({step()});
+    CHECK_NEAR(sample(s).mesh_rotation.x,0,1e-5);
+    CHECK_NEAR(sample(s).mesh_rotation.z,.25f,1e-5);
+}
