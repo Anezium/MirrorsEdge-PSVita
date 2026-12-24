@@ -4109,7 +4109,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const SceneDraw& draw = scene_draws[entry.second];
             const auto [material, slot, lm_slot] = tables_.picture(draw);
             const uint32_t flags = material ? material->flags : 0;
-            const bool two_sided = (flags & kMaterialTwoSided) != 0;
+            const bool dark_behind = (draw.flags & kSceneDarkBehind) && !beam_backs;
+            const bool two_sided = (flags & kMaterialTwoSided) && !dark_behind;
             const SceGxmCullMode cull = two_sided ? SCE_GXM_CULL_NONE : front_cull;
             if (int(cull) != cur_cull) {
                 sceGxmSetCullMode(context_, cull);

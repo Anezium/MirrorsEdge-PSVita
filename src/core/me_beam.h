@@ -163,6 +163,61 @@ float shade(const Light& l, const Pixel& p, Sample sample, const std::array<floa
                       sample(1,p.u*.2f+moved[2],p.v*.01f+moved[3]),0.f,1.f);
 }
 
+// True when a shaft or a card adds no light at any pixel of this triangle, for every eye behind it.
+// `side` is the side that the triangle shows: its corners turn clockwise around it.
+//
+// `shade` gives light only where the eye is less than 60 degrees from the normal. The programs move each corner's
+// ray to the frame of that corner (T, B, N) and blend the results. With D from the eye to the pixel, that sum is
+//     mean(frame)*D + sum over the edges of wi*wj*(frame i - frame j)*(corner i - corner j).
+// Behind the triangle D follows `side`, so a normal that leans by `lean` (a sine) gives at most lean*|D| towards the
+// eye; the edges add `rise` when the normals close up, and take `lost` from what the other two axes see. All of it
+// counts most for a near eye, and nothing is lit before the near plane. Mesh and world must have the same scale.
+// Any doubt gives false, and then both sides are drawn.
+inline float most_of_edges(std::array<float,3> x) {  // largest sum of wi*wj*x over the edges, wi + wj + wk = 1
+    std::sort(x.begin(),x.end());
+    return x[2] > 0 ? x[2]*x[2]/(4*x[2]-std::max(x[0],0.f)) : 0;
+}
+inline bool dark_behind(const V3 (&at)[3], const Corner (&c)[3]) {
+    const V3 e{at[1][0]-at[0][0],at[1][1]-at[0][1],at[1][2]-at[0][2]};
+    const V3 f{at[2][0]-at[0][0],at[2][1]-at[0][1],at[2][2]-at[0][2]};
+    const V3 h{f[0]-e[0],f[1]-e[1],f[2]-e[2]};
+    const V3 side{e[2]*f[1]-e[1]*f[2],e[0]*f[2]-e[2]*f[0],e[1]*f[0]-e[0]*f[1]};
+    const float ee = dot(e,e), ff = dot(f,f), hh = dot(h,h), area = std::sqrt(dot(side,side));
+    if (ee == 0 || ff == 0 || hh == 0) return true;  // no pixel
+    if (!(area > .1f*std::sqrt(std::max({ee,ff,hh})))) return false;  // too thin to know its side
+
+    V3 axis[3][3];  // T, B, N
+    float lean = 0, skew = 0;
+    for (int j=0;j<3;++j) {
+        const auto &n = c[j].normal, &t = c[j].tangent;
+        axis[j][0] = t;
+        axis[j][1] = {n[1]*t[2]-n[2]*t[1],n[2]*t[0]-n[0]*t[2],n[0]*t[1]-n[1]*t[0]};
+        axis[j][2] = n;
+        const float up = dot(n,side)/area;
+        if (!(up > 0)) return false;
+        skew = std::max(skew,std::abs(dot(n,t)));
+        lean = std::max(lean,std::sqrt(std::max(1-up*up,0.f)));
+    }
+    float same = 1;
+    std::array<float,3> rise, lost;
+    const V3* edges[3] = {&e,&f,&h};
+    constexpr int ends[3][2] = {{0,1},{0,2},{1,2}};
+    for (int i=0;i<3;++i) {
+        const auto &a = axis[ends[i][0]], &b = axis[ends[i][1]];
+        float on[3], trace = 0;
+        for (int k=0;k<3;++k) {
+            on[k] = dot(b[k],*edges[i])-dot(a[k],*edges[i]);
+            trace += dot(a[k],b[k]);
+        }
+        same = std::min(same,(trace-1)/2);  // cosine of the turn between the two frames
+        rise[i] = -on[2];
+        lost[i] = std::sqrt(on[0]*on[0]+on[1]*on[1]);
+    }
+    same -= 4*skew;  // the packed axes are not quite square to each other
+    const float up = lean*near_plane+most_of_edges(rise), whole = same*near_plane;
+    return whole > up && std::sqrt(whole*whole-up*up)-most_of_edges(lost) > 1.74f*up;  // tan 60 is 1.732
+}
+
 // Curve of the 8-bit frame. The PC adds linear light, so the programs decode the frame, add, and encode.
 // `decode` is the exact inverse: where a beam adds nothing, the frame must keep its value.
 inline float encode(float x) {

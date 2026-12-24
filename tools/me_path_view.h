@@ -16,6 +16,7 @@
 #include "core/me_beam.h"
 #include "core/mesh.h"
 #include "core/texture.h"
+#include "vita/beam_sides.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_file.h"
 #include "vita/scene_lod_stream.h"
@@ -28,6 +29,7 @@ struct View {
     float fov = 85.424f;                 // horizontal, degrees
     float exposure = 1, gamma = 2;
     bool true_depth = false;  // beams of light fade before the surface behind them, not before the measured room
+    bool beam_backs = false;  // draws beams from behind too where they are dark, as beam_backs.flag does
 };
 
 // All levels, as stored: the console filters the stored values and decodes sRGB after it.
@@ -302,7 +304,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 ray(x + .5f, y + .5f, r);
                 if (!p.at(r[0], r[1], w, &depth, &facing)) continue;
                 // The converter normalises winding: a front face is negative.
-                if (!(m.flags & kMaterialTwoSided) && facing > 0) continue;
+                if (facing > 0 && (!(m.flags & kMaterialTwoSided) || ((d.flags & kSceneDarkBehind) && !view.beam_backs))) continue;
                 if (w[0] < 0 || w[1] < 0 || w[2] < 0 || depth < 10) continue;
                 const size_t i = size_t(y) * width + x;
                 if (depth > out.depth[i]) continue;
@@ -374,6 +376,11 @@ public:
     bool open(vita::SceneData input, vita::SceneLods sidecar, std::string* why) {
         if (!vita::batch_irradiance_scene(std::move(input), &scene, why, true)) return false;
         lods = std::move(sidecar);
+        vita::BeamSides sides(scene.draws, scene.materials, scene.vertices.data());
+        for (const auto& c : lods.clusters) for (int k = 0; k < 3; ++k) sides.add(c.draw, c.count[k], [&](uint32_t p) {
+            return lods.relative.empty() ? lods.indices[c.first[k] + p] - scene.draws[c.draw].first_vertex : lods.relative[c.first[k] + p];
+        });
+        sides.mark(scene.draws);
         full.draws = scene.draws;
         full.indices.assign(scene.indices.begin(), scene.indices.end());
         owner.assign(scene.vertices.size(), -1);

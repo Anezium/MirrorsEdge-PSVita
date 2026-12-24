@@ -47,6 +47,9 @@ namespace vita {
 
 using LogFn = void (*)(const char*);
 
+// beam_backs.flag: draws both sides of every beam of light, also where the back is dark (vita/beam_sides.h).
+inline bool beam_backs = false;
+
 // The displayed loading buffer outlives GXM during a level change. The
 // next renderer adopts it as its front buffer without a second allocation.
 class LoadingFrame {
