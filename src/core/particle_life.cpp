@@ -23,6 +23,7 @@
 #include "natives_engine.h"
 #include "package.h"
 #include "particle_collision.h"
+#include "particle_cylinder.h"
 #include "particle_program.h"
 #include "particle_source.h"
 #include "ue_math.h"
@@ -1619,15 +1620,14 @@ void ParticleLife::birth(Record& r, size_t slot, float spawn_time, float interpo
                     p.base_velocity = add(p.base_velocity, w);
                 }
             } else {
-                const float height = m.third.scalar(e.time, rng, params);
-                float* d = &dir.x;
-                const unsigned k = std::min<unsigned>(m.mode, 2);
-                const float axial = d[k] * height * .5f;
-                d[k] = 0;
-                if (m.flag1 || dot(dir, dir) > 1.f) dir = safe_normal(dir);
-                dir = mul(dir, radius);
-                (&dir.x)[k] = axial;
-                offset = add(center, dir);
+                const CylinderRules rules{std::min<unsigned>(m.mode, 2), m.flag1, m.flag3};
+                offset = cylinder_offset(dir, center, radius, m.third.scalar(e.time, rng, params), rules);
+                if (m.flag2 && m.visual) {
+                    const Vec3 v = mul(cylinder_speed(lod.local ? offset : r.pose.normal(offset), center, rules),
+                                       m.visual->cylinder_velocity.scalar(e.time, rng, params));
+                    p.velocity = add(p.velocity, v);
+                    p.base_velocity = add(p.base_velocity, v);
+                }
             }
             p.location = add(p.location, lod.local ? offset : r.pose.normal(offset));
             break;

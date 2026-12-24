@@ -431,7 +431,7 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
         static constexpr const char* axis[] = {"Positive_X", "Negative_X", "Positive_Y",
                                                "Negative_Y", "Positive_Z", "Negative_Z"};
         for (unsigned i = 0; i < 6; ++i) if (flag(fields, axis[i], true)) m.axes |= uint8_t(1u << i);
-        if (!sphere && visual) {
+        if (!sphere) {
             m.visual = std::make_shared<VisualModule>();
             m.visual->cylinder_velocity = raw("VelocityScale");
         }

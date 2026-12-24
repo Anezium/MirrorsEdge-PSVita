@@ -128,3 +128,42 @@ CASES.append(Case('particle_sound', 0x12CA640, 0x12CA74B, 'src/core/particle_col
     code=[(0x12CB6D0, 0x12CB710), (0x12CA750, 0x12CA791)], globals={0x1FFBCA4: 0x3000}, tables={0x12CA794: struct.pack('<6I', 0x12CA768, 0x12CA76E, 0x12CA774, 0x12CA77A, 0x12CA780, 0x12CA786)},
     stubs={0x11F9620: Stub('is it a material of the game', 0, as_a('kind0', 'kind1', 'kind2')), 0xB822C0: Stub('the WorldInfo', 0, lambda m, this, args: m.objects['world']), 0xEF81A0: Stub('PlaySound', 7, played)},
     note='a hit that gives a mesh and no physical material (0x140 of its material) is left to its own cases'))
+
+
+# Where a particle is born in a cylinder, and its speed.
+def as_given(name):
+    """A distribution that gives the three numbers of the case."""
+    def give(m, this, args):
+        m.uc.mem_write(args[0], struct.pack('<3I', *[m.log['values'][f'{name}+{4 * k}'] for k in range(3)]))
+        return args[0]
+    return give
+
+
+def number(m, this, args):
+    fields = m.layout.fields('ParticleModuleLocationPrimitiveCylinder')
+    return real(m.log['values'][next(k for k in ('VelocityScale', 'StartRadius', 'StartHeight') if m.objects['self'] + fields[k][0] == this)])
+
+
+def directed(m, this, args):
+    m.uc.mem_write(args[1], struct.pack('<3I', *[m.log['values'][f'unit+{4 * k}'] for k in range(3)]))
+    return 0
+
+
+def in_place(v, r):
+    unit = [r.choice([0., 1., -1., r.uniform(-1, 1)]) for _ in range(3)]
+    v.update({f'unit+{4 * k}': bits(x) for k, x in enumerate(unit)})
+    space = dict(v)
+    frame(space, r)
+    v.update({k: space[k] for k in space if k.startswith('comp.LocalToWorld')})
+
+
+CASES.append(Case('particle_cylinder', 0xD72370, 0xD72C41, 'src/core/particle_cylinder.h:18', {'self': 'ParticleModuleLocationPrimitiveCylinder', 'comp': 'ParticleSystemComponent'},
+    [F('self.HeightAxis', 'y', 0, 2), *[F(f'self.{k}', 'b') for k in ('SurfaceOnly', 'Velocity', 'RadialVelocity')], F('VelocityScale', 'f', -5, 5), F('StartRadius', 'f', 0, 200), F('StartHeight', 'f', 0, 200),
+     *[F(f'centre+{4 * k}', 'f', -100, 100) for k in range(3)], *[F(f'unit+{4 * k}', 'f', -1, 1, far=False) for k in range(3)], F('required+92', 'i', choices=[0, 1]),
+     *[F(f'comp.LocalToWorld+{4 * k}', 'f', -1, 1, far=False) for k in range(16)], *three(SPOT, -20000, 20000), *three(BASE, -600, 600), *three(SPEED, -600, 600)],
+    [(f'data+{at + 4 * k}', 'f') for at in (SPOT, BASE, SPEED) for k in range(3)], title='UParticleModuleLocationPrimitiveCylinder::Spawn', args=['&emit', PAYLOAD, 0], host='particle_cylinder', shape=in_place, same_estimate=True,
+    blocks={'emit': 0x200, 'templ': 0x80, 'required': 0x80, 'data': 0x100, 'index': 4}, readable=['emit', 'templ', 'data', 'index'],
+    refs={'emit+8': 'comp', 'emit+16': 'templ', 'emit+48': 'data', 'emit+52': 'index', 'templ+72': 'required'}, words={'emit+192': 0x100, 'emit+196': 0, 'emit+212': 0, 'index': 0},
+    globals={0x2027FD8: 1}, code=[(0x4250E0, 0x42519E), (0x52D720, 0x52D7D2)],
+    stubs={0x116A380: Stub('StartLocation', 4, as_given('centre')), 0x1169EB0: Stub('a number', 2, number, 'f'), 'ParticleModuleLocationPrimitiveCylinder+0x168': Stub('DetermineUnitDirection', 2, directed)},
+    note='the direction and the numbers of the distributions come from the case'))

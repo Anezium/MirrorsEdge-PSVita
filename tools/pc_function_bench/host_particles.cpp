@@ -1,5 +1,6 @@
 // Particles that meet the world (core/particle_collision.cpp).
 #include "core/particle_collision.h"
+#include "core/particle_cylinder.h"
 #include "core/world.h"
 #include "host.h"
 
@@ -67,6 +68,32 @@ const pcbench::Register sounds("particle_sound", [](Bench& b) {
         for (int i = 0; i < 12; ++i)
             if (b.object("cue" + std::to_string(i)) == cue) b.loose("cue") = uint32_t(i + 1);
         put(b, "place", 0, three(b, "hit", 8));
+    };
+});
+// As the birth of both particle runtimes: the pose is a matrix here, the sum of a row vector is the PC's.
+const pcbench::Register cylinder("particle_cylinder", [](Bench& b) {
+    return [&b] {
+        auto& w = b.world;
+        auto *self = b.object("self"), *comp = b.object("comp");
+        const CylinderRules rules{w.get_byte(self, "HeightAxis"), w.get_bool(self, "SurfaceOnly"), w.get_bool(self, "RadialVelocity")};
+        const Vec3 centre = three(b, "centre");
+        Vec3 offset = cylinder_offset(three(b, "unit"), centre, b.number("StartRadius"), b.number("StartHeight"), rules);
+        if (!(b.loose("required+92") & 1)) {
+            float m[4][4];
+            std::memcpy(m, comp->props + w.prop_of(comp, "LocalToWorld")->offset, sizeof m);
+            const Vec3 v = offset;
+            offset = {(v.z * m[2][0] + v.y * m[1][0]) + v.x * m[0][0], (v.x * m[0][1] + v.z * m[2][1]) + v.y * m[1][1],
+                      (v.x * m[0][2] + v.z * m[2][2]) + v.y * m[1][2]};
+        }
+        const auto plus = [&](int at, Vec3 v) {
+            const Vec3 old = three(b, "data", at);
+            put(b, "data", at, {old.x + v.x, old.y + v.y, old.z + v.z});
+        };
+        plus(0x10, offset);
+        if (!w.get_bool(self, "Velocity")) return;
+        const Vec3 v = cylinder_speed(offset, centre, rules);
+        const float s = b.number("VelocityScale");
+        plus(0x20, {v.x * s, v.y * s, v.z * s}), plus(0x30, {v.x * s, v.y * s, v.z * s});
     };
 });
 }  // namespace
