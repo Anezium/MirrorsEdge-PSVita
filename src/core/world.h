@@ -138,6 +138,12 @@ public:
     // *why on refusal.
     Object* spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
                   Object* actor_template, std::string* why, Object* instigator = nullptr);
+    // The two halves of spawn(). Nothing lists the actor in between: no tick,
+    // no search and no script finds him. His maker enters or discards him.
+    Object* make_actor(Class* cls, Object* owner, Name tag, Object* actor_template, std::string* why);
+    Object* enter_actor(Object* actor, Object* owner, const Vec3& loc, const Rot3& rot, std::string* why,
+                        Object* instigator = nullptr);
+    void discard_actor(Object* actor);
     // UWorld::DestroyActor. Returns false for bStatic/bNoDelete actors.
     bool destroy(Object* actor);
     ObjectSet detach_level_objects(const ObjectSet& exports,
@@ -312,6 +318,9 @@ public:
                      const std::function<void(Function*, const uint8_t*)>& read = {},
                      bool native_buffer = false);
 
+    // One tick of the timers of an actor.
+    void update_timers(Object* actor, float dt);
+
 private:
     uint32_t generation_;
     friend AnimTreeRuntime* animtree_runtime(World&, Object*);
@@ -343,7 +352,6 @@ private:
     std::unique_ptr<sphinx::WorldService> sphinx_;
     void native_begin(Object* actor);
     bool lifecycle_probe(Object* actor, unsigned bit) const;
-    void update_timers(Object* actor, float dt);
     void set_world_time(float dt);
     uint8_t* field(Object* o, const char* name, PropKind kind);
 

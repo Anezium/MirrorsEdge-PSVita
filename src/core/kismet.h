@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "ai_arrival.h"
 #include "vm.h"
 #include "checkpoint_reflection.h"
 
@@ -167,6 +168,13 @@ public:
     void clean_up_level(Object* level);
     void level_shown(Object* level);
     void remove_level(const ObjectSet& removed);
+    // A respawn took every man away, the ones that a factory had not made yet too.
+    void end_arrivals();
+    // Completes the men who are not, now.
+    void finish_arrivals();
+    // A checkpoint that stores actors must not see such a man.
+    void checkpoint_comes();
+    const std::vector<Arrival>& arrivals() const { return arrivals_.men(); }
     // What a running action, Matinee or subtitle uses, beyond its properties.
     void visit_objects(const std::function<void(Object*)>& visit) const;
     // A level that is loaded again after a death starts with fresh triggers.
@@ -323,6 +331,11 @@ private:
     float subtitle_time_ = 0.f;
     std::vector<Object*> crowds_; // first activation order
     std::vector<Object*> left_levels_;  // cleaned up, not unloaded yet
+    ArrivalQueue arrivals_;
+    bool has_man_to_recycle(Object* op);
+    bool arrival_tick(Object* op, Object* factory);
+    void drop_arrival(const Object* op);
+    void release_man(const Arrival& man);
     void actor_factory_activated(Object* op, int input_index);
     bool actor_factory_update(Object* op, float dt, bool* produced_output);
     bool actor_factory_publish(Object* op, Object* factory, Object* spawned, int32_t index, bool recycled,
@@ -336,7 +349,7 @@ private:
     Object* td_factory_team(Object* op);
     Object* take_recycle_bot(Object* op, Class*& template_class);
     Object* factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
-                                 bool& recycled);
+                                 bool& recycled, Arrival* man = nullptr);
     void td_spawn_published(Object* op, Object* pawn, bool recycled);
     void ai_move_to_actor_activated(Object* op, int input_index);
     bool ai_move_to_actor_update(Object* op, float dt, bool* produced_output);

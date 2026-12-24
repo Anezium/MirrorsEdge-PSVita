@@ -1,6 +1,7 @@
 #include "automation/me_route.h"
 #include "me_census.h"
 #include "me_route_events.h"
+#include "me_route_men.h"
 #include "me_host_audio.h"
 #include "me_host_display.h"
 #include "me_route_heap.h"
@@ -248,6 +249,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     std::unique_ptr<Census> census;
     if (const char* path = std::getenv("ME_CENSUS")) census = std::make_unique<Census>(path,5,20000.f);
     RouteEvents events;
+    RouteMen men;
     bool skipping = false;
     for (int frame = 0; ; ++frame) {
         if (census) {
@@ -303,6 +305,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         cost.begin(frame);
         const bool ticked = game.tick_pad(pad);
         events.after(w,frame);
+        men.after(w,frame);
         if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
         if (sounds) {
             most = std::max(most, sounds->mixer().encoded_bytes());

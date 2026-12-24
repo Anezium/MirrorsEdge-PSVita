@@ -532,6 +532,68 @@ void me_tick_bot_aim(World& w, Object* bot, float dt) {
         update_aim_dispersion(w, aim, dt);
 }
 
+namespace {
+// The two lists of the manager that have one row for each guard.
+struct GuardRows {
+    ScriptArray* rows;
+    int stride, link;  // `link`: where a row names the guard
+    Object* at(int i) const {
+        Object* o;
+        std::memcpy(&o, static_cast<const uint8_t*>(rows->data) + i * stride + link, sizeof o);
+        return o;
+    }
+    void remove(int i) const {
+        auto* data = static_cast<uint8_t*>(rows->data);
+        std::memmove(data + i * stride, data + (i + 1) * stride, size_t(rows->num - 1 - i) * size_t(stride));
+        array_resize(*rows, rows->num - 1, stride);
+    }
+    void take(int i) const {
+        auto* data = static_cast<uint8_t*>(rows->data);
+        std::memcpy(data + i * stride, data + (rows->num - 1) * stride, size_t(stride));
+        array_resize(*rows, rows->num - 1, stride);
+    }
+};
+
+std::vector<GuardRows> guard_rows(World& w) {
+    std::vector<GuardRows> out;
+    size_t index = 0;
+    auto* cls = w.linker().find_class("TdGame.TdAIManager");
+    auto* manager = cls ? w.next_actor_of_class(cls, &index) : nullptr;
+    if (!manager) return out;
+    for (const char* name : {"AIControllers", "PathfindingData"}) {
+        const auto* p = w.prop_of(manager, name);
+        const auto* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+        if (!inner) return {};
+        int link = 0;
+        if (const auto* row = prop_struct_type(inner))
+            for (const auto* q : row->all_props) if (names().str(q->name) == "C") link = q->offset;
+        out.push_back({reinterpret_cast<ScriptArray*>(manager->props + p->offset), prop_element_stride(inner), link});
+    }
+    return out;
+}
+}  // namespace
+
+void me_keep_guard_places(World& w, int count) {
+    for (const auto& list : guard_rows(w)) {
+        int empty = 0;
+        for (int i = 0; i < list.rows->num; ++i) empty += !list.at(i);
+        for (int i = list.rows->num; empty > count && i-- > 0;) if (!list.at(i)) list.remove(i), --empty;
+        if (empty < count) array_resize(*list.rows, list.rows->num + count - empty, list.stride);
+    }
+}
+
+void me_take_guard_place(World& w, Object* controller, int before) {
+    for (const auto& list : guard_rows(w)) {
+        if (!controller || !list.rows->num || list.at(list.rows->num - 1) != controller) continue;
+        int skip = before;
+        for (int i = 0; i + 1 < list.rows->num; ++i) {
+            if (list.at(i) || skip-- > 0) continue;
+            list.take(i);
+            break;
+        }
+    }
+}
+
 void me_tick_bot_sight(World& w, Object* bot) {
     // TdAIController (011EAB60) and TdAIManager (012474B0). The script
     // advances the shared index once per tick, including after a recycle.
