@@ -3,7 +3,7 @@ title: Prepare the next levels only in the room that a frame has left
 kind: perf
 scope: engine
 status: proposed
-commits: [2e448f31]
+commits: [2e448f31, 151c413f, 253f06fc, 24c8a0fa, 1ebb7fca, 64b81471]
 files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, tools/me_console_stream.h, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp]
 games: [Mirror's Edge]
 ---
@@ -29,6 +29,9 @@ what the game thread still did after the streaming in the frames before.
 
 The clock is read before each object. The navigation of a level is one long step. It waits for a tick whose room is
 larger than the time that the level before needed for as many objects.
+
+The log says when each expected level is ready and when it appears, whether anybody had asked for a late one, and the room
+of the first frames. `tools/trial_spread.py` refuses a trial in which that room never changes.
 
 ## Why it is safe
 Only the time at which private work happens changes. The visits, the publications and their order come from the game.

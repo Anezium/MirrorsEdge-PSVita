@@ -3,7 +3,7 @@ title: Keep the animations of an arriving level in steps
 kind: perf
 scope: engine
 status: host-proven
-commits: [398194b6]
+commits: [398194b6, 7b86380f]
 files: [src/core/me_sp01.cpp, src/core/me_sp01.h, src/vita/me_main.cpp, tests/unit/test_me_campaign.cpp]
 games: [Mirror's Edge]
 ---

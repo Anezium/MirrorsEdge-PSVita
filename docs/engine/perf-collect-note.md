@@ -3,7 +3,7 @@ title: Collect destroyed actors from a note, not from a search
 kind: perf
 scope: engine
 status: vita-measured
-commits: [057a8b6d]
+commits: [057a8b6d, 1c9c9641]
 files: [src/core/dead_actors.cpp, src/core/world.cpp, src/core/world.h, src/core/vm.h, src/vita/me_main.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---

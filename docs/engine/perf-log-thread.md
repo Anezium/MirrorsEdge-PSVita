@@ -3,7 +3,7 @@ title: Write the log on another thread
 kind: perf
 scope: engine
 status: vita-measured
-commits: [af3d4643]
+commits: [af3d4643, 2e98745d, a72d86fe, 29bb735c]
 files: [src/core/card_writer.cpp, src/core/card_writer.h, src/vita/me_main.cpp, tests/unit/test_me_save_hud.cpp]
 games: [Mirror's Edge]
 ---
@@ -20,6 +20,9 @@ at some lines. In 1687 the line `SP01 live checkpoint` emptied it.
 
 A line that may be the last one waits for the card: those with "failed", up to one second, and those of `report`, which
 are printed between stages and when an error ends the program. `fclose` waits for everything.
+
+An exception that nobody catches and an abort write the last lines before the program ends (`keep_last_lines`). A fault of
+the processor ends it without a word.
 
 ## Why it is safe
 Lines keep their order: one lock orders the prints, one thread writes. If the card stops, the game waits once 1 MB is

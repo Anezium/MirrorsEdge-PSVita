@@ -3,7 +3,7 @@ title: Play a sound without reading it on the game thread
 kind: perf
 scope: engine
 status: host-proven
-commits: [11cefd6f, 0ee77bd7, 798fbb9f, 12d9697b]
+commits: [11cefd6f, 0ee77bd7, 798fbb9f, 12d9697b, 2636e746, e0ea643c]
 files: [src/core/audio_stream.cpp, src/core/audio_stream.h, src/core/native_thread.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_prefetch.cpp, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/me_auto_player.cpp]
 games: [Mirror's Edge]
 ---
