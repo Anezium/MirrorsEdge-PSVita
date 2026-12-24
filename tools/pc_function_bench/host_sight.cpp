@@ -6,7 +6,7 @@
 #include "core/world.h"
 
 namespace amr::me_trace {
-bool answered_ray(Object*, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object* target = nullptr);
+bool answered_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object* target = nullptr);
 }
 namespace amr { inline uint32_t half_draw() { return 0x80000000u; } }
 #define core_natives_random_draw half_draw
@@ -25,6 +25,7 @@ using pcbench::Bench;
 
 namespace {
 Bench* bench = nullptr;
+Object* asked_by = nullptr;
 
 const pcbench::Register sight("sight", [](Bench& b) {
     bench = &b;
@@ -58,6 +59,54 @@ const pcbench::Register line("line_of_sight", [](Bench& b) {
         b.loose("rays") = 0;
         const Vec3 from{b.number("from+0"), b.number("from+4"), b.number("from+8")};
         b.loose("ret") = me_line_of_sight(b.world, b.object("self"), b.object("other"), b.loose("given") ? &from : nullptr);
+    };
+});
+const pcbench::Register points("see_by_points", [](Bench& b) {
+    bench = &b;
+    return [&b] {
+        b.loose("rays") = 0;
+        asked_by = nullptr;
+        b.loose("ret") = me_can_see_by_points(b.world, b.object("self"), {b.number("from+0"), b.number("from+4"), b.number("from+8")},
+                                              {b.number("to+0"), b.number("to+4"), b.number("to+8")},
+                                              {int(b.loose("look+0")), int(b.loose("look+4")), int(b.loose("look+8"))});
+        b.loose("by_pawn") = asked_by == b.object("pawn");
+    };
+});
+// A level that is one volume, always in the way. It stops the rays that its query accepts.
+struct OneVolume final : CollisionWorld {
+    Object* volume = nullptr;
+    CollisionStats none;
+    bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*, const Vec3*, const LineTraceQuery*) override { return false; }
+    bool line_trace(const Vec3& start, const Vec3&, const Vec3&, SweepHit* hit, const Object*, float, bool, SweepContact, const LineTraceQuery* query) override {
+        if (query && !query->accepts(volume, nullptr, CollisionSource::Brush)) return false;
+        if (hit) hit->actor = volume, hit->location = start;
+        return true;
+    }
+    const CollisionStats& stats() const override { return none; }
+};
+// The native of the script, with that level.
+const pcbench::Register past("see_past_a_volume", [](Bench& b) {
+    auto level = std::make_shared<OneVolume>();
+    level->volume = b.object("volume");
+    auto* self = b.object("self");
+    auto* ask = b.world.linker().find_function(self->cls, names().make("CanSeeByPoints"));
+    if (!ask) throw std::runtime_error("no script function CanSeeByPoints");
+    return [&b, level, self, ask] {
+        std::vector<uint8_t> parms(size_t(ask->props_size), 0);
+        const char* given[] = {"from", "to", "look"};
+        int n = 0;
+        const Property* ret = nullptr;
+        for (const auto* p : ask->own_props) {
+            if (p->prop_flags & CPF_ReturnParm) { ret = p; continue; }
+            if (!(p->prop_flags & CPF_Parm) || n == 3) continue;
+            for (int k = 0; k < 12; k += 4) std::memcpy(parms.data() + p->offset + k, &b.loose(given[n] + std::string("+") + std::to_string(k)), 4);
+            ++n;
+        }
+        auto* before = collision_world();
+        set_collision_world(level.get());
+        b.vm.call(self, ask, parms.data(), true);
+        set_collision_world(before);
+        b.loose("seen") = bool_get(ret, parms.data() + ret->offset);
     };
 });
 const pcbench::Register tick("bot_sight", [](Bench& b) {
@@ -97,7 +146,9 @@ const pcbench::Register manager("manager_tick", [](Bench& b) {
 });
 }  // namespace
 
-bool amr::me_trace::answered_ray(Object*, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object*) {
+bool amr::me_trace::answered_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object*) {
+    if (!bench) return world_ray(source, from, to, flags, hit);  // a native of a script, in the level that is there
+    asked_by = source;
     const auto n = std::to_string(bench->loose("rays")++);
     const float at[] = {from.x, from.y, from.z, to.x, to.y, to.z};
     for (int k = 0; k < 6; ++k) bench->number("ray" + n + "+" + std::to_string(4 * k)) = at[k];

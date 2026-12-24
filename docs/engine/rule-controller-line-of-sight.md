@@ -27,7 +27,8 @@ targets of the player, one per tick.
 PC function run beside ours, 4000 drawn inputs from his eyes and 4000 from a given place: the same bit for bit. The old rule fires other
 rays or gives another answer on 1533 of 2000, of which about half are the enemy he already has, which the old code never asked. No level was played.
 Function bench, cases `line_of_sight_pilot`, `line_of_sight_player` and `line_of_sight_thing`: the same answer and the same rays on 4,000 inputs each. They came
-with 0f6a398d, whose rule for `CanSeeByPoints` was taken out again in 1390e3f3: branch me/flash-sight has that one.
+with 0f6a398d. Its rule for `CanSeeByPoints` left in 1390e3f3 for the one of me/flash-sight and came back with the merge of both, because its ray
+has the flags and the asker of the PC: cases `see_by_points`, `see_past_a_volume_for_walks`, `see_past_a_volume_for_policemen`. The played test is the one of me/flash-sight.
 
 ## Limits and reuse
 The PC also counts the bounds of the third-person mesh in the box of a body; they are not kept here, so the corners lie a little nearer.

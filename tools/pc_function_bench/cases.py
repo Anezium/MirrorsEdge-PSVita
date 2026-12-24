@@ -124,7 +124,7 @@ case('vector_to_rot', 0x116E670, 0x116E6CE, 'src/core/ue_math.h:51', {}, axes('v
      title='FVector::Rotation', this='v', blocks={'v': 12, 'rot': 12}, readable=['v'], args=['&rot'], host_args=[])
 
 # Whether a controller sees a point. No level here: the trace of the PC (true: nothing in the way) is answered by hand.
-case('can_see_by_points', 0xFA52A0, 0xFA54CE, 'src/core/natives_engine.cpp:6536', {'self': 'TdAIController', 'pawn': 'TdBotPawn'},
+case('can_see_by_points', 0xFA52A0, 0xFA54CE, 'src/core/me_ai.cpp:me_can_see_by_points', {'self': 'TdAIController', 'pawn': 'TdBotPawn'},
      [*axes('from', -3000, 3000), *axes('to', -3000, 3000), F('look+0', 'i', -16384, 16384), F('look+4', 'i', -65536, 65536),
       F('look+8', 'i', choices=[0]), F('pawn.SightRadius', 'f', 0, 8000), F('pawn.PeripheralVision', 'f', -1, 1),
       F('self.Pawn', 'r:pawn')],

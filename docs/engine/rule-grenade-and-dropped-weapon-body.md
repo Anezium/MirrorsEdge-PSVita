@@ -19,7 +19,8 @@ On the PC the physics library moves both (`PHYS_RigidBody`, number 10). `SetRBLi
    the actors, in steps of at most 0.02 s. The body meets the level through two rays of our own collision: down, and along its speed.
 2. A pickup shows the place of the frame before, a grenade that of the frame: they tick before and after the scene on the PC.
 3. `RigidBodyIsAwake` answers no when the body rests, which lets the script of the pickup go on.
-4. `Controller.CanSeeByPoints` (0x00FA52A0) asks the sight radius and the field of view. The flashbang uses it to know who looks at it.
+4. `Controller.CanSeeByPoints` (0x00FA52A0) asks the sight radius and the field of view. The flashbang uses it to know who looks at it. Its ray is
+   the one of the PC: the pawn asks, with the flags 0x22286, so a volume that stops other traces only does not hide her (`me_can_see_by_points`).
 5. `PrimitiveComponent.AddRadialImpulse` (0x00D45C80) and `StaticMeshComponent.DisableRBCollisionWithSMC` (0x00D437E0) exist. A blast
    that reached a prop stopped the script of the prop.
 
@@ -35,6 +36,8 @@ On the PC the physics library moves both (`PHYS_RigidBody`, number 10). `SetRBLi
 | Life left at the blast (PC, two recordings: 9.2333 s) | 9.233 s | 9.233 s |
 | A blast on the prop of chapter 1 | the script stops | it ends |
 | 0x00FA52A0, 4,000 inputs | not compared | same bits |
+| 0x00FA52A0 past a `TdAIBlockingVolume`, whose own rule 0x0122CCB0 runs on the PC, 4,000 inputs | 2,772 other answers | same bits |
+| the same past a `TdAIPawnBlockingVolume` (0x0122D1B0) | 1,684 other answers | same bits |
 | 0x00D45C80, 4,000 inputs | missing | same bits |
 
 - Two grenades recorded on the PC. The first is within 0.001 unit for its 21 ticks, bounce included. The second is within 0.001 until its
