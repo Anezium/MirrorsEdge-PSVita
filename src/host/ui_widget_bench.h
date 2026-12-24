@@ -25,4 +25,6 @@ int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
 int ui_path_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
 // The order in which the widgets of the open scenes are drawn, for tools/ui_tree_bench/draw.py. ui_draw_bench.cpp
 int ui_draw_bench(Linker& linker, uint32_t seed, int count);
+// What the interface asks about the player and the level, for tools/ui_tree_bench/game.py. ui_game_bench.cpp
+int ui_game_bench(Linker& linker, uint32_t seed, int count);
 }  // namespace amr
