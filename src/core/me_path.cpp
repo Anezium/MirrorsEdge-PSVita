@@ -725,6 +725,14 @@ void set_move(World& w, Object* pawn, uint8_t move) {
     });
 }
 
+void set_walking(World& w, Object* pawn, bool walk) {
+    w.event_parms(pawn, "SetWalking", [&](Function* fn, uint8_t* args) {
+        for (auto* p : fn->own_props)
+            if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) && p->pk == PropKind::Bool)
+                bool_set(p, args + p->offset, walk);
+    });
+}
+
 void aim_move(World& w, Object* pawn, int move, const char* event, Vec3 point) {
     const auto moves = apt::property(pawn, "Moves");
     if (moves.array().num <= move) return;
@@ -878,28 +886,16 @@ int leg_radius(World& w, Object* bot) {
     return path ? integer(w, path, "CollisionRadius") : 0;
 }
 
-// 012349E0. The place he steers to, ahead of him on the current leg.
-// Special reaches and precise adjustments have their own steering.
-Vec3 path_aim(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, Object* goal) {
-    const auto state = w.get_byte(pawn, "MovementState");
-    if (!goal || !apt::is_a(goal, "PathNode") || (state != 1 && state != 42 && state != 43) ||
-        w.get_bool(bot, "bWaitForRotation") || w.get_bool(bot, "bIsWalkingToNode") ||
-        (!w.get_object(pawn, "Anchor") && !w.get_bool(bot, "bFirstMoveTowards"))) return point;
+// 012349E0. The place he steers to, ahead of him on the current leg, whatever he walks to.
+Vec3 path_aim(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, float away) {
+    if (!w.get_object(pawn, "Anchor") && !w.get_bool(bot, "bFirstMoveTowards")) return point;
     Vec3 from = leg_start(w, bot, pawn);
     if (from.x == point.x && from.y == point.y && from.z == point.z) from = at;
-    const int radius = leg_radius(w, bot), look = integer(w, pawn, "MaxLookAhead");
-    const float speed = w.get_float(pawn, "VelocityMagnitude2D"), run = w.get_float(pawn, "AnimationRunSpeed");
-    auto aim = me_bot_path_aim(at, from, point, radius, look, speed, run);
     auto* head = route_node(w, bot, 0);
-    if (aim.x == point.x && aim.y == point.y &&
-        (w.get_bool(pawn, "bRunPastNode") ||
-         (head && !w.get_bool(head, "bIsSkippable") && w.get_bool(head, "bNeedsVelocityToTrigger")))) {
-        // He runs through this node: the aim stays as far ahead, beyond it.
-        const Vec3 u = direction({from.x, from.y, 0}, {point.x, point.y, 0});
-        const float past = me_bot_look_ahead(radius, look, speed, run) - distance(at, point);
-        aim = {point.x + past * u.x, point.y + past * u.y, point.z};
-    }
-    return aim;
+    const bool through = w.get_bool(pawn, "bRunPastNode") ||
+        (head && !w.get_bool(head, "bIsSkippable") && w.get_bool(head, "bNeedsVelocityToTrigger"));
+    return me_bot_path_aim(at, from, point, leg_radius(w, bot), integer(w, pawn, "MaxLookAhead"),
+                           w.get_float(pawn, "VelocityMagnitude2D"), w.get_float(pawn, "AnimationRunSpeed"), through, away);
 }
 
 // 011EE920. The last point of an order is never skipped.
@@ -989,7 +985,7 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
     const float away = distance(at, point);
     if (away < .0001f) return true;
     const bool adjusting = w.get_bool(bot, "bAdjusting");
-    const auto aim = adjusting ? point : path_aim(w, bot, pawn, at, point, goal);
+    const auto aim = path_aim(w, bot, pawn, at, point, away);
     w.set_vec(pawn, "aimPos", aim);
     if (start_moving(w, bot, pawn, delta, away)) return false;
     if (stop_moving(w, bot, pawn, delta, away)) return true;
@@ -1076,11 +1072,7 @@ void td_move_to(Vm& vm, Frame& f, Object* bot, uint8_t*) {
     auto* pawn = w.get_object(bot, "Pawn");
     if (!w.is_live(pawn)) return;
     if (supplied && walk != w.get_bool(pawn, "bIsWalking"))
-        w.event_parms(pawn, "SetWalking", [&](Function* fn, uint8_t* args) {
-            for (auto* p : fn->own_props)
-                if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) && p->pk == PropKind::Bool)
-                    bool_set(p, args + p->offset, walk);
-        });
+        set_walking(w, pawn, walk);
     start_move<false>(vm, bot, pawn, nullptr, dest, focus, 0.f, false);
 }
 
