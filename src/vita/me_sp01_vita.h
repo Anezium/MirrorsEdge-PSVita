@@ -237,6 +237,14 @@ public:
     int base_mesh(int mesh) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
     const Object* prop_component(size_t slot) const;
+    // What the renderer last took from a row. The light of a row is sampled once, for the man, the
+    // weapon or the prop in it: take_row says when there is another one, and keeps the light when only
+    // the level of detail changes.
+    struct TakenRow {
+        int mesh = -1;
+        const Object* component = nullptr;
+    };
+    bool take_row(size_t slot, TakenRow& taken, bool* keep_light) const;
     // Null when the vertices of this row are already in their place.
     const Mat4* draw_carry(size_t slot) const;
     // Bots and cinematic actors with a mesh that this pack cannot draw, one line each.
@@ -447,6 +455,7 @@ private:
                                       size_t rows) const;
     RowClaim claim_row(World& w, Sp01LiveNpc& guard, bool holds) const;
     void share_guard_rows(World& w);
+    const Object* draw_component(size_t slot) const;
     int npc_rescan_frames_ = 0;
     void bind_npcs(World& world, bool force = false);
 };

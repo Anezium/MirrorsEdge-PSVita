@@ -1093,6 +1093,21 @@ const Object* Sp01VitaCharacters::prop_component(size_t slot) const {
     return slot >= kFirstProp && slot < kMaxDraws ? prop_draws_[slot - kFirstProp].component : nullptr;
 }
 
+const Object* Sp01VitaCharacters::draw_component(size_t slot) const {
+    if (slot < live_npcs_.size() && slot < kMaxLiveNpcs) return live_npcs_[slot].component;
+    if (slot < kPlayerWeapon) return nullptr;
+    return slot < kFirstProp ? weapons_[slot - kPlayerWeapon].pose ? weapons_[slot - kPlayerWeapon].pose->component() : nullptr
+                             : prop_component(slot);
+}
+
+bool Sp01VitaCharacters::take_row(size_t slot, TakenRow& taken, bool* keep_light) const {
+    const TakenRow now{draw_mesh(slot), draw_component(slot)};
+    if (now.mesh == taken.mesh && now.component == taken.component) return false;
+    *keep_light = taken.mesh >= 0 && now.component == taken.component && base_mesh(taken.mesh) == base_mesh(now.mesh);
+    taken = now;
+    return true;
+}
+
 bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     drawn_.settle();  // the last picture may never have been skinned
     auto mark = cost ? capture_clock() : 0;

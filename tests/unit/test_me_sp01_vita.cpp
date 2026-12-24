@@ -5734,6 +5734,10 @@ struct GuardPictures {
     std::vector<AliceDrawVertex> arms, legs;
     std::vector<std::vector<AliceDrawVertex>> buffers;
     std::vector<AliceDrawVertex*> outputs;
+    // The renderer samples the light of a row for the man in it.
+    std::array<Sp01VitaCharacters::TakenRow, Sp01VitaCharacters::kMaxLiveNpcs> taken;
+    std::array<const Object*, Sp01VitaCharacters::kMaxLiveNpcs> lit{};
+    int other_light = 0;
 
     explicit GuardPictures(Sp01VitaSession& s) : session(s), w(s.story().scene.world), cast(s.characters()) {
         std::string why;
@@ -5789,6 +5793,12 @@ struct GuardPictures {
         std::string why;
         if (!session.capture_characters(why)) throw std::runtime_error(why);
         CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size()));
+        for (size_t i = 0; i < cast.live_npc_count(); ++i) {
+            if (cast.draw_mesh(i) < 0) continue;
+            bool keep_light = false;
+            if (cast.take_row(i, taken[i], &keep_light) && !keep_light) lit[i] = cast.live_npc(i).actor;
+            other_light += lit[i] != cast.live_npc(i).actor;
+        }
     }
     // The budget skins three bodies per picture.
     void pictures() { for (int i = 0; i < 5; ++i) picture(); }
@@ -5836,6 +5846,32 @@ TEST(me_flight_a_guard_in_the_picture_always_has_a_row) {
     }
     scene.w.set_vec(scene.pawn, "Location", home);
     CHECK_EQ(changes, 0);
+}
+
+// A row that passed from one guard to another with the same mesh kept the light of the first.
+TEST(me_flight_a_guard_has_his_own_light) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    GuardPictures scene(session);
+    int passed = 0;
+    for (const auto& [from, to] : {std::pair{0, 4}, {4, 8}, {8, 12}, {0, 8}}) {
+        std::vector<std::pair<const Object*, int>> before;
+        for (size_t i = 0; i < scene.cast.live_npc_count(); ++i)
+            before.push_back({scene.cast.live_npc(i).actor, scene.cast.live_npc(i).mesh});
+        scene.place(size_t(from), size_t(to));
+        scene.pictures();
+        for (size_t i = 0; i < std::min(before.size(), scene.cast.live_npc_count()); ++i)
+            passed += before[i].first != scene.cast.live_npc(i).actor && before[i].second == scene.cast.live_npc(i).mesh;
+    }
+    std::printf("    %d rows passed to another guard with the same mesh, %d pictures with the light of the first\n",
+                passed, scene.other_light);
+    CHECK(passed > 0);
+    CHECK_EQ(scene.other_light, 0);
 }
 
 TEST(me_rows_go_to_the_guards_in_the_picture) {
