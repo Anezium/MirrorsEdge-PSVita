@@ -46,4 +46,7 @@ at most, both axes within 0.02. `me_scene_fades_into_her_body_and_out_of_it` fin
 Not played yet. The table above was read, not run.
 
 ## Limits and reuse
+The intro of the first chapter now takes her along from its first tick, also in a test that has no scene mode. The three tests
+of the first roof switch the intro off (`without_intro`). The real start has the same ticks as before: control at 1896 of 30 Hz.
+
 The PC moves the actor with a sweep, ours writes its place. `SetBase` with a skeleton has no bench case.
