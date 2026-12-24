@@ -124,7 +124,9 @@ def summary(name, runs):
     first = [r[2][0][0] - r[0] for r in runs if r[2]]
     death = [r[3] - r[0] for r in runs if r[3]]
     spread = lambda v: f"{statistics.median(v):g} ({min(v)}-{max(v)})" if v else "never"
-    print(f"{name}: {len(runs)} runs, {hit} hits of {fired} rounds = {100 * hit / max(fired, 1):.1f} %; first round at tick "
+    points = [lost for r in runs for _, lost in r[2]]
+    print(f"{name}: {len(runs)} runs, {hit} hits of {fired} rounds = {100 * hit / max(fired, 1):.1f} %, points of a hit {spread(points)}, "
+          f"{sum(points) / len(runs):.0f} a life; first round at tick "
           f"{spread([r[0] for r in runs])}; from it to the first hit {spread(first)}, to her death {spread(death)}; "
           f"death at tick {spread([r[3] for r in runs if r[3]])}")
     return fired, hit, first, death

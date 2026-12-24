@@ -59,6 +59,15 @@ class HitShare(unittest.TestCase):
         code, said = self.run_it([self.ours(s, range(401 + s, 481 + s, 10)) for s in range(6)])
         self.assertEqual(code, 0, said)
         self.assertIn("48 hits", said)
+        self.assertEqual(said.count("points of a hit 14 (14-14), 112 a life"), 2, said)
+
+    def test_a_run_without_a_round_is_refused(self):
+        silent = self.ours(1, [])
+        census = Path(silent.removesuffix(".tsv") + ".census.tsv")
+        census.write_text("\n".join(row for row in census.read_text(encoding="utf-8").split("\n") if row[0] != "S"), encoding="utf-8")
+        code, said = self.run_it([self.ours(0, [400]), silent])
+        self.assertEqual(code, 2)
+        self.assertIn("no round fired in " + silent, said)
 
     def test_a_fight_that_kills_sooner_is_outside(self):
         code, said = self.run_it([self.ours(s, range(300 + s, 340 + s, 5)) for s in range(6)])
