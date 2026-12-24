@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -1380,6 +1381,45 @@ TEST(me_parkour_flush_inside_a_command_leaves_no_key_behind) {
     input.update(MeL1 | MeL2, send);
     input.update(0, send);
     CHECK(events == std::vector<std::string>({"Jump", "StopJump", "Crouch", "StopCrouch"}));
+}
+
+TEST(me_parkour_controller_types_follow_the_bindings) {
+    std::map<std::string, std::string> file{
+        {"XboxTypeS_A", "GBA_Use"}, {"XboxTypeS_B", "GBA_LookAt"}, {"XboxTypeS_X", "GBA_ReactionTime"},
+        {"XboxTypeS_Y", "GBA_SwitchWeapon"}, {"XboxTypeS_Start", "GBA_Pause"},
+        {"XboxTypeS_LeftShoulder", "GBA_Jump"}, {"XboxTypeS_LeftTrigger", "GBA_Crouch"},
+        {"XboxTypeS_RightShoulder", "GBA_LookBehind"}, {"XboxTypeS_RightTrigger", "GBA_Fire"},
+        {"XboxTypeS_LeftX", "GBA_Strafe_Gamepad"}, {"XboxTypeS_RightX", "GBA_Turn_Gamepad"}};
+    auto command = [&](const char* key, std::string& out) {
+        const auto at = file.find(key);
+        if (at == file.end()) return false;
+        out = at->second;
+        return true;
+    };
+    MeParkourInput input;
+    auto same = [&] {
+        for (uint32_t buttons = 0; buttons < 512; ++buttons)
+            if (input.actions(buttons) != buttons) return false;
+        return true;
+    };
+    CHECK(same() && !input.sticks_swapped());
+    input.bind(command);  // type A, the files as they are: every set of buttons does what it did
+    CHECK(same() && !input.sticks_swapped());
+    std::swap(file["XboxTypeS_LeftX"], file["XboxTypeS_RightX"]);  // type B
+    input.bind(command);
+    CHECK(same() && input.sticks_swapped());
+    std::swap(file["XboxTypeS_LeftShoulder"], file["XboxTypeS_RightShoulder"]);  // type D
+    std::swap(file["XboxTypeS_LeftTrigger"], file["XboxTypeS_RightTrigger"]);
+    input.bind(command);
+    CHECK_EQ(input.actions(MeL1 | MeCross), uint32_t(MeR1 | MeCross));
+    CHECK_EQ(input.actions(MeL2), uint32_t(MeSquare));
+    CHECK_EQ(input.actions(MeR1 | MeSquare), uint32_t(MeL1 | MeL2));
+    MeParkourInput next;
+    next.take_keys(input);
+    CHECK(next.sticks_swapped() && next.actions(MeL1) == MeR1);
+    file.clear();  // a bindings list without the pad leaves the last choice of the buttons
+    input.bind(command);
+    CHECK_EQ(input.actions(MeL1), uint32_t(MeR1));
 }
 
 TEST(me_parkour_combat_edges_use_exported_commands) {

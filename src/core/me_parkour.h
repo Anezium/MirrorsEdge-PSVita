@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -64,7 +66,16 @@ public:
     void flush(const Send& send) { release(~0u, send); }
     void flush(World& w, Object* controller);
     // Continue the presses of another input without sending them again.
-    void take_keys(const MeParkourInput& other) { held_ = other.held_; down_ = other.down_; }
+    void take_keys(const MeParkourInput& other) {
+        held_ = other.held_; down_ = other.down_;
+        actions_ = other.actions_; sticks_swapped_ = other.sticks_swapped_;
+    }
+    // Follow the Bindings of a PlayerInput: the controller types of the options write them. Until then, and
+    // with the bindings of the game's own files, every button does what the table in me_parkour.cpp says.
+    void bind(const Object* player_input);
+    void bind(const std::function<bool(const char* key, std::string& command)>& command);
+    uint32_t actions(uint32_t buttons) const;  // the buttons of that table that do the same
+    bool sticks_swapped() const { return sticks_swapped_; }
     bool tick(MeWorld& session, const PadSample& sample);
     // The pawn whose checkpoint touches the next tick may still undo.
     Object* checkpoint_pawn() const { return checkpoint_pawn_; }
@@ -92,6 +103,8 @@ private:
     float last_time_ = 0;
     uint32_t down_ = 0;  // buttons of the last sample
     uint32_t held_ = 0;  // those whose press was sent and whose release was not
+    std::array<uint16_t, 9> actions_{MeCross, MeSquare, MeCircle, MeTriangle, MeL1, MeR1, MeL2, MeR2, MeStart};
+    bool sticks_swapped_ = false;
 };
 
 void register_me_parkour_natives(World& world, Vm& vm);
