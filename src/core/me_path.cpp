@@ -731,25 +731,31 @@ void td_update_distance(Vm& vm, Frame& f, Object* bot, uint8_t*) {
     me_update_route_distance(*vm.world, bot);
 }
 
-// 011EE920 and 011EF480: release just the node we have reached. The
+// 011EF480. Releases the first node of the route, the last one too. The
 // caller in SubAction_MoveToGoal consumes bSkipPathFind on its next pass.
-void advance_route(World& w, Object* bot, Object* pawn) {
+void drop_node(World& w, Object* bot, Object* pawn) {
     auto& route = object_array(w, bot, "RouteCache");
-    if (route.num < 1 || (route.num == 1 && w.get_object(bot, "MoveGoal")) ||
-        w.get_byte(pawn, "MovementState") == 16) return;
+    if (route.num < 1) return;
     auto** nodes = static_cast<Object**>(route.data);
     auto* head = nodes[0];
-    if (!head || !w.is_live(head)) return;
     me_set_bot_anchor(w, pawn, head);
     w.set_bool(bot, "bSkipPathFind", true);
     w.set_bool(pawn, "bForceKeepAnchor", true);
-    path_usage(w, head, bot, false);
+    if (head) path_usage(w, head, bot, false);
+    if (head && w.get_bool(head, "bIsSpecialMove") && apt::is_a(head, "TdMoveNode") && w.get_bool(head, "bForceNewPath"))
+        set_int(w, bot, "UpdatePathInFrames", 2);
     std::memmove(nodes, nodes + 1, (route.num - 1) * sizeof(Object*));
     array_resize(route, route.num - 1, sizeof(Object*));
     w.set_bool(pawn, "bRunPastNode", false);
     if (auto* previous = w.get_object(bot, "MoveTarget"))
         w.set_object(bot, "OldMoveTarget", previous);
     w.set_object(bot, "MoveTarget", route.num ? static_cast<Object**>(route.data)[0] : nullptr);
+}
+
+// 011EE920 with 0, then 011EF480: the last node before a goal stays.
+void advance_route(World& w, Object* bot, Object* pawn) {
+    if (object_array(w, bot, "RouteCache").num == 1 && w.get_object(bot, "MoveGoal")) return;
+    if (w.get_byte(pawn, "MovementState") != 16) drop_node(w, bot, pawn);
 }
 
 float move_timeout(World& w, Object* bot, Object* pawn, Vec3 point) {
@@ -1116,18 +1122,52 @@ bool facing_wanted(World& w, Object* pawn) {
     return off < allowed || off > 0xffff - allowed;
 }
 
+// 011EFCA0. He has landed: the nodes behind him or within two metres are done, as long as the way to them is clear.
+void drop_landed_nodes(World& w, Object* bot, Object* pawn) {
+    const Vec3 at = w.get_vec(pawn, "Location");
+    const auto rotation = w.get_rot(pawn, "Rotation");
+    float f[3];
+    rot_to_vector(rotation.pitch, rotation.yaw, f);
+    while (can_skip_node(w, bot, pawn, true)) {
+        const Vec3 node = w.get_vec(route_node(w, bot, 0), "Location"), to = minus(node, at);
+        const bool behind = (f[2]*to.z + f[1]*to.y) + f[0]*to.x < 0.f;
+        if (!behind && !((to.z*to.z + to.y*to.y) + to.x*to.x < 40000.f)) return;
+        if (!me_bot_clear_way(w, pawn, node, nullptr)) return;
+        drop_node(w, bot, pawn);
+    }
+}
+
+// 01234660. He stands under or over a place and cannot get to it on foot. Its other half, a goal high above him, is never
+// true for a man who walks: 01233F10 has made the way flat before.
+bool out_of_reach(World& w, Object* pawn, Vec3 delta, const Object* goal) {
+    return !goal && actor_shape(w, pawn).half_extent.x > exact_length({delta.x, delta.y, 0});
+}
+
 // Ordinary walking path through ATdBotPawn::moveToward (01238760).
 bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) {
     const float dt = w.get_float(pawn, "ThisTick");
-    if (dt < 1.e-6f || !w.get_object(pawn, "Controller") || w.get_bool(pawn, "bAIIgnoreMoveInput")) return false;
+    if (dt < 1.e-6f || me_bot_busy_crouching(w, pawn)) return false;
+    if (me_bot_crouches(w, pawn)) {
+        w.event(bot, "Crouch"); // the flag of the event is false: he stands up first
+        return false;
+    }
+    if (!w.get_object(pawn, "Controller") || w.get_bool(pawn, "bAIIgnoreMoveInput")) return false;
     if (w.get_bool(bot, "bForceMoveTowardToReturn")) {
         w.set_bool(bot, "bForceMoveTowardToReturn", false);
         return true;
     }
     if (w.get_bool(bot, "bMoveJustFinished")) {
         w.set_bool(bot, "bMoveJustFinished", false);
-        advance_route(w, bot, pawn);
+        if (object_array(w, bot, "RouteCache").num) drop_node(w, bot, pawn);
+        else if (auto* reached = w.get_object(bot, "MoveTarget"))
+            me_set_bot_anchor(w, pawn, apt::is_a(reached, "NavigationPoint") ? reached : nullptr);
         return true;
+    }
+    if (w.get_bool(bot, "bLandingDone")) {
+        w.set_bool(bot, "bLandingDone", false);
+        const int count = object_array(w, bot, "RouteCache").num;
+        drop_landed_nodes(w, bot, pawn);
+        if (object_array(w, bot, "RouteCache").num != count) return true;
     }
     if (w.get_bool(bot, "bWaitForRotation")) {
         if (!facing_wanted(w, pawn)) {
@@ -1135,7 +1175,7 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
             return false;
         }
         w.set_bool(bot, "bWaitForRotation", false);
-        advance_route(w, bot, pawn);
+        drop_node(w, bot, pawn);
         return true;
     }
     if (w.get_bool(pawn, "bHasStoppedAtFinalGoal")) {
@@ -1151,7 +1191,7 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
     }
     if (w.get_byte(pawn, "Physics") != 1) return false;
     const auto at = w.get_vec(pawn, "Location");
-    const Vec3 delta{point.x - at.x, point.y - at.y, point.z - at.z};
+    const Vec3 delta{point.x - at.x, point.y - at.y, 0.f}; // 01233F10 makes the way of a walk flat
     const float away = distance(at, point);
     if (away < .0001f) return true;
     const bool adjusting = w.get_bool(bot, "bAdjusting");
@@ -1165,7 +1205,7 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
     const bool lining_up = w.get_bool(bot, "bIsWalkingToNode"); // 011E7E40
     if (auto* next = route_node(w, bot, 1); !lining_up && next && goal && apt::is_a(goal, "TdMoveNode") &&
         w.get_bool(goal, "bIsSpecialMove") && passed_move_node(w, pawn, goal, w.get_vec(next, "Location"))) {
-        advance_route(w, bot, pawn);
+        drop_node(w, bot, pawn);
         return true;
     }
     if (!lining_up && !w.get_bool(pawn, "bRunPastNode") && state == 1 &&
@@ -1175,6 +1215,7 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
         return true;
     }
     if (!lining_up && turn_running(w, bot, pawn, point, away)) return false;
+    if (!lining_up && out_of_reach(w, pawn, delta, goal)) return true;
     if (!lining_up && state == 1 && !adjusting && goal && pass_node(w, bot, pawn, at, point, away)) return true;
     steer(w, bot, pawn, direction(at, aim), dt);
     if (adjusting || !goal || !apt::is_a(goal, "Pawn")) return false;

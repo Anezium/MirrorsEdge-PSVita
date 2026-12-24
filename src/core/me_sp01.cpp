@@ -2315,6 +2315,8 @@ bool Session::player_view(PlayerCameraPOV& view, std::string& error) const {
 }
 }  // namespace amr::sp01
 
+bool amr::me_bot_busy_crouching(World& w, Object* pawn) { return sp01::busy_crouching(w, pawn) != 0; }
+
 // 01232F80: the state script keeps in the animation controller, or either
 // direction of the crouch transition.
 bool amr::me_bot_crouches(World& w, Object* pawn) {
