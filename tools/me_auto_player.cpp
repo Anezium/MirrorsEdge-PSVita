@@ -5,6 +5,7 @@
 #include "me_host_audio.h"
 #include "me_host_display.h"
 #include "host/world_state_hash.h"
+#include "route_stage.h"
 #include "world_dump.h"
 #include "core/me_fade.h"
 #include "core/test_switch.h"
@@ -334,6 +335,12 @@ public:
 // Keep independent sessions in one process for Continue, as the title screen does.
 static int run(const std::string& chapter, const char* root, const char* stage, const std::vector<route::Step>& steps,
                const std::string& table_path, const std::string& start, bool resume, int frames = 0) {
+    // ME_ROUTE_PART_STAGE=1 plays such a stage all the same.
+    const auto* spec = campaign::chapter_for_id(chapter);
+    if (const auto gap = spec ? stage_gap(*spec,stage) : std::string(); !gap.empty()) {
+        if (!std::getenv("ME_ROUTE_PART_STAGE")) throw std::runtime_error("the stage is not complete: " + gap);
+        std::fprintf(stderr,"part of a stage: %s\n",gap.c_str());
+    }
     route::Player player(steps,30,start);
     std::unique_ptr<FILE,decltype(&std::fclose)> table(std::fopen(table_path.c_str(),"w"),std::fclose);
     if (!table) throw std::runtime_error("cannot open table");
@@ -428,6 +435,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     auto* sounds = std::getenv("ME_ROUTE_SOUNDS") || late_sounds ? audio_instance(*game.runtime().vm) : nullptr;
     size_t cold = 0, most = 0;
     int line = -1, move = -1, health = 0;
+    std::vector<int> zones;
     bool timed = false;
     // ME_CENSUS=file: every actor near the player, for tools/difference_finder/compare.py.
     std::unique_ptr<Census> census;
@@ -482,6 +490,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         limit.sample(frame,game.active_zone_index(),v.checkpoint,-1,player.done());
         timed = frames && report.frame >= frames;
         record(report,game,v,player,timed);
+        if (zones.empty() || zones.back() != report.zone) zones.push_back(report.zone);
         ticks.row(game,frame,player.line(),pad);
         if (std::getenv("ME_ROUTE_AI_TRACE")) trace_hit(report,game,health);
         if (frame%15 == 0 || player.line()!=line || move!=v.move || player.done()) {
@@ -542,7 +551,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     streams.join();
     if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
     draws.finish();
-    return !player.failure.empty() ? 2 : report.failed(player,timed) ? 1 : 0;
+    const auto gap = spec && !timed ? zone_gap(*spec,steps,start,zones) : std::string();
+    if (!gap.empty()) std::fprintf(stderr,"%s\n",gap.c_str());
+    return !player.failure.empty() ? 2 : report.failed(player,timed) || !gap.empty() ? 1 : 0;
 }
 
 // What a finished session left open in this process.

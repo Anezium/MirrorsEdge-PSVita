@@ -315,8 +315,17 @@ physics. It needs an Apple Silicon host. The touch index then runs as on the con
 `tools/route_cost.py table` prints median, p95 and mean per section, `same` compares two runs tick by tick.
 
 The hash in that table covers only the place, the speed and the physics of the actors. `ME_ROUTE_STATE_HASH=N` writes
-`TABLE.state.tsv`: a hash of `LastRenderTime` of all actors after each tick, and of every property of every object after
-each Nth. The second takes 0.2 s, so use 60 for a whole route.
+`TABLE.state.tsv`: a hash of `LastRenderTime` of all actors after each tick, and of every property of every object, also
+of those that the game made, after each Nth. `N:FROM:TO` also hashes each tick from FROM to TO. One hash takes 0.2 s, so
+use 60 for a whole route. Give both runs the same measuring switches, and `ME_SKIN_HASH=1`: the time when a guard was last
+drawn depends on his skinning, and without a capture nobody is ever drawn.
+
+`ME_ROUTE_WRONG=timer:7075` spoils one thing of one guard at that tick, on purpose: `timer`, `weapon`, `enemy`, or `skip`
+for a tick that he misses. A check that stays green on such a run proves nothing.
+
+`me_auto_player` refuses a stage where a zone of the chapter has no collision, or an `alc3.sources` that is absent or of
+another core. `ME_ROUTE_PART_STAGE=1` plays it all the same. A run ends with exit 1 when the zones that it entered are not
+those of its checkpoints.
 
 `ME_ROUTE_DUMP=1441,2000` writes the whole world after these ticks to `TABLE.1441.dump`, 125 MB each.
 Take the ticks around the first difference and delete the files after that.

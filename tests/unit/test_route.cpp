@@ -1,5 +1,7 @@
 #include "automation/report.h"
+#include "../../tools/route_stage.h"
 #include "test.h"
+#include <filesystem>
 #include <fstream>
 
 TEST(route_faces_interaction_without_leaving_the_use_radius) {
@@ -421,4 +423,57 @@ TEST(route_flight_releases_jump_after_the_avenue_rail) {
     CHECK(sample(11128, 47439, 3677, 1).key == route::Key::None);
     CHECK(sample(11143, 47384, 3677, 1).key == route::Key::None);
     CHECK(!player.done());
+}
+
+// A lane compared its programs for days on a Flight without the collision of one zone. Another had no folder for it.
+TEST(route_refuses_a_stage_that_lacks_the_collision_of_a_zone) {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "amr-route-stage";
+    fs::remove_all(root);
+    amr::campaign::ChapterSpec chapter;
+    chapter.id = "SP01b";
+    chapter.zones = {{"A_p"}, {"A_p", "A_Art"}};
+    const auto source = (root / "source").string();
+    fs::create_directories(root);
+    std::ofstream(source) << "levels";
+    amr::Sha256Digest full{};
+    for (size_t i = 0; i < 2; ++i) {
+        const auto zone = root / ("E" + std::to_string(i));
+        fs::create_directories(zone / "collision");
+        for (const auto& level : chapter.zones[i]) std::ofstream(zone / "collision" / (level + ".alc")) << "x";
+        CHECK(amr::LevelCollisionSourceHashes::append_sample((zone / "alc3.sources").string(), source, full));
+    }
+    const auto gap = [&] { return amr::stage_gap(chapter, root.string()); };
+    CHECK(gap().empty());
+    fs::rename(root / "E1/alc3.sources", root / "kept");
+    CHECK(gap().find("alc3.sources") != std::string::npos);
+    std::ofstream(root / "E1/alc3.sources") << '@' << std::string(64, '0') << '\n';  // of another core
+    CHECK(gap().find("stale") != std::string::npos);
+    fs::rename(root / "kept", root / "E1/alc3.sources");
+    CHECK(gap().empty());
+    fs::remove(root / "E1/collision/A_Art.alc");
+    CHECK(gap().find("A_Art") != std::string::npos);
+    fs::remove_all(root / "E1/collision");
+    CHECK(gap().find("A_p in ") != std::string::npos);
+    fs::remove_all(root / "E1");
+    CHECK(gap().find("E1") != std::string::npos);
+    fs::remove_all(root);
+}
+
+TEST(route_compares_the_zones_entered_with_those_of_its_checkpoints) {
+    amr::campaign::ChapterSpec chapter;
+    chapter.id = "SP01b";
+    chapter.checkpoints = {{"A", 0, 0}, {"Flyby", 1, 1}, {"B", 2, 2}, {"C", 2, 3}, {"D", 3, 4}};
+    std::istringstream file("check A 1\ncheck B 1\ncheck C 1\ncheck D 1\n");
+    const auto steps = route::read(file);
+    const auto gap = [&](const char* start, const std::vector<int>& entered) {
+        return amr::zone_gap(chapter, steps, start, entered);
+    };
+    CHECK(gap("A", {0, 2, 3}).empty());
+    CHECK(gap("B", {2, 3}).empty());
+    CHECK(gap("A", {0, 2, 0, 2, 3}).empty());  // a death takes her back
+    CHECK(!gap("A", {0, 3}).empty());
+    CHECK(!gap("A", {0, 2}).empty());
+    CHECK(!gap("A", {0, 3, 2}).empty());
+    CHECK(gap("A", {0, 2, 1, 3}) == "entered the zones 0 2 1 3, the checkpoints lie in 0 2 3");
 }
