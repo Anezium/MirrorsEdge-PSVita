@@ -30,16 +30,10 @@ bool enabled(const Object* object) { return object && property(object, "bEnabled
 std::optional<float> max_scalar(Value raw) {
     const auto table = raw.field("LookupTable");
     const int32_t count = table.array().num;
-    auto stride = raw.field("LookupTableChunkSize").as<uint8_t>(PropKind::Byte);
+    const auto stride = raw.field("LookupTableChunkSize").as<uint8_t>(PropKind::Byte);
     const auto op = raw.field("Op").as<uint8_t>(PropKind::Byte);
-    // Retail constants can omit both stride bytes. Their two samples are
-    // identical, and there is no clock-dependent lookup.
-    if (!stride && op == 0 && count == 4 &&
-        table.element(2).as<float>(PropKind::Float, NAN) ==
-        table.element(3).as<float>(PropKind::Float, NAN))
-        stride = 1;
     if (raw.field("Distribution").object()) return {};
-    if (!stride || stride > 2 || op > 3 || count < 2 + stride || (count - 2) % stride)
+    if (!stride || stride > 2 || !op || op > 3 || count < 2 + stride || (count - 2) % stride)
         return {};
     float maximum = 0;
     for (int32_t i = 2; i < count; ++i) {

@@ -201,10 +201,7 @@ template<class V> void source(Distribution& d, const std::string& type, const V&
 void finish_table(Distribution& d) {
     if (d.source != Distribution::Source::Missing || d.lookup.size() < 3) return;
     const uint8_t dimension = d.vector ? 3 : 1;
-    // Op 0 tables are baked constants whose chunk bytes were left at zero:
-    // two identical samples after the header, read as Op None.
-    if (d.op == 0) d.chunk = dimension;
-    if (!d.chunk || d.lookup.size() < size_t(2 + d.chunk)) return;
+    if (!d.op || !d.chunk || d.lookup.size() < size_t(2 + d.chunk)) return;
     if (d.op >= 2 && d.chunk < 2 * dimension) return;
     if (d.op > 3) return;
     d.source = Distribution::Source::Table;
@@ -227,6 +224,12 @@ Distribution distribution(const Cooked& field, bool visual) {
     d.chunk = r.u8();
     d.time_scale = r.f32();
     d.start_time = r.f32();
+    // Packs of the other game that were cooked while the loader lost the inherited members: a baked table without its
+    // operation and chunk size. Its first sample stood for the whole table.
+    if (!d.op && d.lookup.size() >= 3) {
+        d.op = 1;
+        d.chunk = d.vector ? 3 : 1;
+    }
     const auto type = field.image->string(r.u32());
     if (visual) {
         d.visual_table = true;
