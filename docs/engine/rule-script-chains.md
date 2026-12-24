@@ -57,10 +57,10 @@ One program, both orders, against the PC recordings of the starts at a checkpoin
 
 ## Limits and reuse
 - The start `01bPlaza_Tunnels` is 4 ticks early, 3 before. Its touch events come about 4 ticks later on the PC, whatever
-  the order. The cause is not known.
+  the order. The cause is not known: no PC recording shows the first 30 ticks of a start.
 - The helicopter of the Chase was not on the test disc: not compared.
 - The tutorial starts and runs here, but there is no PC recording of its script to compare with.
-- The absolute times of the prologue are not proven: the tool skips the intro, and the PC table starts one second after
-  the world.
+- In the prologue the clock of the tool is 32 ticks ahead, for it plays the intro first. Without them the cars appear
+  within 6 ticks of the PC in both orders. The PC was read every 6 ticks, so one tick more or less is not decided there.
 - Policemen can now arrive where they did not. A case that lets her stand still there sees her die.
 - Do not count a late script by adding a constant: the delay grew with the number of links.
