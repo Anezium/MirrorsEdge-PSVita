@@ -174,6 +174,68 @@ TEST(level_collision_identity_ignores_unrelated_residency_and_slot_ids) {
  auto bytes=first.read();bytes.back()^=1;first.write(bytes);
  CHECK(level_collision_identity(a,ap->name(),config.path,&y,&err));CHECK(x.digest!=y.digest);
 }
+// Every level that arrives asks which of the other packages are levels too. Their tables never change.
+TEST(level_collision_identity_reads_a_package_once_to_know_a_level) {
+    const auto build = [](bool level, int objects) {
+        amrtest::PkgBuilder pkg;
+        const auto core = pkg.import("Core", "Package", 0, "Core");
+        const auto cls = pkg.import("Core", "Class", core, "Object");
+        pkg.add_export(0, 0, 0, "Script");  // a class of its own
+        for (int i = 0; i < objects; ++i) pkg.add_export(cls, 0, 0, "Object" + std::to_string(i));
+        if (level) {
+            const auto engine = pkg.import("Core", "Package", 0, "Engine");
+            pkg.add_export(pkg.import("Core", "Class", engine, "World"), 0, 0, "TheWorld");
+        }
+        return pkg.build();
+    };
+    File target, code, sibling;
+    target.write(build(true, 3));
+    code.write(build(false, 200));
+    sibling.write(build(true, 40));
+    std::string why;
+    const auto load = [&](Linker& lk) {
+        for (const auto* file : {&target, &code, &sibling}) lk.add_package(Package::load_file(file->path, &why));
+        CHECK(lk.link());
+        for (const auto& package : lk.packages()) {
+            auto& summary = const_cast<PackageSummary&>(package->summary());
+            summary.version = 536;
+            summary.licensee = 43;
+        }
+    };
+    Linker lk;
+    load(lk);
+    const auto name = [&](size_t i) { return lk.packages()[i]->name(); };
+    CHECK(lk.package_has_fields(1) && lk.package_has_fields(2));
+    LevelCollisionSourceHashes hashes;
+    LevelCollisionIdentity first, again, other;
+    CHECK(level_collision_identity(lk, name(0), "", &first, &why, &hashes, 3));
+    std::vector<std::string> want{name(0), name(1)};
+    std::sort(want.begin(), want.end());
+    CHECK(first.sources == want);
+    // The code package names no class World: 2 imports. The level: 4 imports, and its world is export 42.
+    CHECK_EQ(first.cost.source_rows, 2u + 4u + 42u);
+    CHECK(level_collision_identity(lk, name(0), "", &again, &why, &hashes, 3));
+    CHECK_EQ(again.cost.source_rows, 0u);
+    CHECK(again.key == first.key && again.digest == first.digest);
+    // For another level only the package that nobody asked about is read.
+    CHECK(level_collision_identity(lk, name(2), "", &other, &why, &hashes, 3));
+    CHECK_EQ(other.cost.source_rows, 4u + 5u);
+
+    // With no time left it stops after each package that it had to read, and comes to the same answer.
+    Linker slow;
+    load(slow);
+    LevelCollisionIdentity stepped;
+    LevelCollisionWalk walk;
+    int steps = 0, reads = 0;
+    while (walk.phase != LevelCollisionWalk::Done && ++steps < 50) {
+        const auto rows = stepped.cost.source_rows;
+        CHECK(level_collision_identity(slow, name(0), "", &stepped, &why, &hashes, 3, false, nullptr, &walk, 1));
+        reads += stepped.cost.source_rows != rows;
+    }
+    CHECK_EQ(reads, 2);
+    CHECK_EQ(stepped.cost.source_rows, first.cost.source_rows);
+    CHECK(stepped.sources == first.sources && stepped.key == first.key);
+}
 TEST(level_collision_graph_reuses_class_bindings_but_not_live_references) {
     amrtest::PkgBuilder builder;
     const auto core = builder.import("Core", "Package", 0, "Core");

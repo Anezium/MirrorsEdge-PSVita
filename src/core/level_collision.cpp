@@ -94,14 +94,8 @@ bool level_has_terrain(const Linker& lk, const std::string& level) {
 }
 // A sublevel's own classes are its level script. They cannot change what
 // another level collides with, unless that level refers to them.
-bool sibling_level(const Linker& lk, const Package& package, const std::string& level) {
-    if (lk.profile() != GameProfile::MirrorsEdge || package.name() == level) return false;
-    const Name world = names().make("World");
-    return std::any_of(package.exports().begin(), package.exports().end(), [&](const ExportEntry& entry) {
-        const uint32_t import = uint32_t(~entry.class_index);
-        return entry.class_index < 0 && import < package.imports().size() &&
-               package.imports()[import].name == world;
-    });
+bool sibling_level(const Linker& lk, const Package& package, const std::string& level, LevelCollisionIdentity::Cost& cost) {
+    return lk.profile() == GameProfile::MirrorsEdge && package.name() != level && package.holds_level(&cost.source_rows);
 }
 void sweep_hit(const CollisionHit& h,SweepHit* out) { if(out && h.hit) *out=h; }
 #define COUNTERS(X) X(levels) X(bsp_models) X(bsp_triangles) X(brush_models) X(brush_triangles) \
@@ -455,14 +449,26 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     if (!hashes) hashes=&local;
     auto fail=[&](const std::string& why) {if(error)*error=why;return false;};
     if (w.phase == LevelCollisionWalk::Start) {
+        const auto before = out->cost.source_rows;
         *out = {};
+        out->cost.source_rows = before;
+        exports = nullptr;
+        // A package that was read once answers at once: after a pause the search starts over, and it comes further.
+        auto rows = before;
+        auto looked = [&] {
+            const bool read = !sources_slow && rows != out->cost.source_rows;
+            rows = out->cost.source_rows;
+            return read && expired("sources");
+        };
         if (level.empty() || level.find_first_of("/\\:")!=std::string::npos || level.find("..")!=std::string::npos)
             return fail("unsafe level name");
         sources.insert(level);
         for (size_t i = 0; i < lk.packages().size(); ++i) {
             const auto& name = lk.packages()[i]->name();
-            if (!providers && lk.package_has_fields(i) && !sibling_level(lk, *lk.packages()[i], level))
-                sources.insert(name);
+            if (!providers && lk.package_has_fields(i)) {
+                if (!sibling_level(lk, *lk.packages()[i], level, out->cost)) sources.insert(name);
+                if (looked()) return true;
+            }
             if (name == level) {
                 if (exports) return fail("ambiguous collision level: " + level);
                 exports = &lk.package_exports(i);
@@ -477,7 +483,8 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
                 while (i < lk.packages().size() && lk.packages()[i]->name() != provider) ++i;
                 if (i == lk.packages().size() || !lk.package_has_fields(i))
                     return fail("invalid collision field provider: " + provider);
-                if (!sibling_level(lk, *lk.packages()[i], level)) sources.insert(provider);
+                if (!sibling_level(lk, *lk.packages()[i], level, out->cost)) sources.insert(provider);
+                if (looked()) return true;
             }
         }
         w.cursor = exports ? exports->size() : 0;

@@ -1518,4 +1518,27 @@ bool Package::prepare_tags(std::string* error, size_t budget) {
     }
     return true;
 }
+
+bool sources_slow = std::getenv("ME_SOURCES_SLOW") != nullptr;
+
+bool Package::holds_level(uint64_t* rows) const {
+    if (holds_level_ && !sources_slow) return *holds_level_;
+    const Name world = name_table().make("World");
+    const auto is_world = [&](const ImportEntry& entry) { return entry.name == world; };
+    uint64_t read = 0;
+    // Most packages without a level do not name the class either. Their many exports need no look.
+    bool found = sources_slow;
+    if (!found) {
+        found = std::any_of(imports_.begin(), imports_.end(), is_world);
+        read += imports_.size();
+    }
+    if (found) found = std::any_of(exports_.begin(), exports_.end(), [&](const ExportEntry& entry) {
+        const uint32_t import = uint32_t(~entry.class_index);
+        ++read;
+        return entry.class_index < 0 && import < imports_.size() && is_world(imports_[import]);
+    });
+    if (rows) *rows += read;
+    holds_level_ = found;
+    return found;
+}
 } // namespace amr

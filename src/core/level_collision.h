@@ -23,6 +23,7 @@ struct LevelCollisionIdentity {
         uint64_t sample_bytes=0, sample_hits=0;
         uint64_t receipt_hits=0, traversal_us=0, key_us=0;
         uint64_t graph_objects=0, graph_classes=0;
+        uint64_t source_rows=0;  // imports and exports read to tell the levels from the other packages
     } cost;
     std::vector<uint8_t> key;
     std::vector<std::string> sources;
