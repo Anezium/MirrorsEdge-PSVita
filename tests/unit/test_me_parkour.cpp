@@ -325,8 +325,12 @@ static void check_coil_boost(const char* data, const char* alc, int hz, bool cei
         GeometryCollisionWorld barrier;
         const auto start = pos();
         const float gap = 2.f;
+        Object* owner = nullptr;
+        for (auto* a : w.actors())
+            if (!owner && a && w.get_bool(a, "bWorldGeometry") && w.get_bool(a, "bCollideActors") && !w.get_bool(a, "bDeleteMe")) owner = a;
+        CHECK(owner);
         barrier.geometry.add_box({start.x, start.y, start.z + actor_shape(w, pawn).half_extent.z + gap + 5},
-                                 {90, 90, 5});
+                                 {90, 90, 5}, owner, nullptr, CollisionSource::Box);
         barrier.geometry.finalize();
         struct Restore {
             CollisionWorld* prev = collision_world();
@@ -335,7 +339,9 @@ static void check_coil_boost(const char* data, const char* alc, int hz, bool cei
         set_collision_world(&barrier);
         const float vz = w.get_vec(pawn, "Velocity").z;
         me_tick_player_move(w, pawn, pad.dt);
-        CHECK(pos().z > start.z && pos().z <= start.z + gap + .001f);
+        // MoveActor (00C12050) stops a tenth of the step before the simple body of a mesh (00DBB00E).
+        std::printf("    ceiling, %d ticks a second: rose %.3f\n", hz, double(pos().z - start.z));
+        CHECK_NEAR(pos().z - start.z, gap - rise * .1f, .002f);
         CHECK_NEAR(w.get_float(move, "HeightBoostLeft"), 60.f - rise * 2, .001f);
         CHECK_NEAR(w.get_vec(pawn, "Velocity").z, vz, .001f);
         return;
