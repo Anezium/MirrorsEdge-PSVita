@@ -1789,6 +1789,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             if (v.loops_left == 0 || v.loops_left > 1) {
                 if (v.loops_left > 1) --v.loops_left;
                 v.cursor -= double(loop_len);
+                if (v.cursor >= loop_end_d) v.cursor = v.loop_begin;  // a loop shorter than one step
                 if (vorbis_codec) {
                     v.vorbis->prefetch->rewind();
                     v.vstart = 0.0;
