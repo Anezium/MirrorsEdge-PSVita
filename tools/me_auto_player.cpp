@@ -2,6 +2,7 @@
 #include "automation/me_route.h"
 #include "me_census.h"
 #include "me_route_events.h"
+#include "me_tutorial_run.h"
 #include "me_route_jitter.h"
 #include "me_route_men.h"
 #include "me_host_audio.h"
@@ -649,6 +650,10 @@ int main(int argc, char** argv) try {
     route::Window window;
     const auto steps = route::read(file, &window);
     if (chapter.empty()) chapter = window.chapter;
+    if (chapter == "SP00") {
+        if (window.frames || argc == 8) throw std::runtime_error("the training has no window and no Continue");
+        return run_tutorial(argv[1],argv[2],steps,argv[4],argc == 6 ? argv[5] : steps.front().name);
+    }
     if (window.frames) {
         if (argc != 5) throw std::runtime_error("window already specifies a checkpoint");
         report_left_open();
