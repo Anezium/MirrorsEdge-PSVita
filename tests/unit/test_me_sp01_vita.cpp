@@ -7200,6 +7200,53 @@ TEST(me_flight_chase_starts_with_a_step_of_her_legs) {
     CHECK_EQ(legs(), 26608);
 }
 
+// 012133D0, 01213540, 01210020. Faith stands with a rifle and looks away: her legs step after her. In the recording of the
+// PC the clip of the step comes in and goes out over 0.2 s, a sixth of its weight in each tick.
+TEST(me_flight_armed_step_fades_in_and_out) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(66);
+    auto* gun = w.linker().find_class("TdSharedContent.TdWeapon_AssaultRifle_FNSCARL");
+    w.event_parms(game.pawn(), "CreateInventory", [gun](Function* fn, uint8_t* parms) {
+        for (Property* p : fn->own_props)
+            if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) && names().str(p->name) == "NewInvClass")
+                std::memcpy(parms + p->offset, &gun, sizeof gun);
+    });
+    game.ticks(60);
+    auto look = w.get_rot(game.pc, "Rotation");
+    look.yaw -= 16384;
+    std::vector<float> weights;
+    for (int tick = 0; tick < 50; ++tick) {
+        w.set_rot(game.pc, "Rotation", look);
+        game.ticks(1);
+        auto* tree = animtree_runtime(w, w.get_object(game.pawn(), "Mesh3p"));
+        float weight = 0.f;
+        for (auto* node : tree->nodes())
+            if (apt::is_a(node, "AnimNodeSequence") && names().str(w.get_name(node, "AnimSeqName")) == "StandTurn90Left")
+                weight = std::max(weight, tree->node_weight(node));
+        weights.push_back(weight);
+    }
+    std::printf("    step");
+    for (float v : weights) std::printf(" %.3f", double(v));
+    std::printf("\n");
+    const auto in = std::find_if(weights.begin(), weights.end(), [](float v) { return v > 0.f; });
+    const auto out = std::find_if(in, weights.end(), [](float v) { return v > .999f; });
+    const auto down = std::find_if(out, weights.end(), [](float v) { return v < .999f; });
+    CHECK(weights.end() - in > 6 && weights.end() - down > 6);
+    if (weights.end() - in <= 6 || weights.end() - down <= 6) return;
+    for (int i = 0; i < 6; ++i) {
+        CHECK(std::fabs(in[i] - float(i + 1) / 6.f) < .002f);
+        CHECK(std::fabs(down[i] - float(5 - i) / 6.f) < .002f);
+    }
+}
+
 // 012B4F10. A recording of the PC: Faith runs at a wall. Before it stand a BlockingVolume that is not for her and a mesh
 // that stops no move. Her hands come up when they can reach the wall.
 TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {

@@ -4226,12 +4226,8 @@ void tick_aim(AnimTreeRuntime::Impl* im, int ni, float dt) {
 }
 
 void turn_to_child(AnimTreeRuntime::Impl* im, int ni, int child) {
-    auto& blend = im->blends[size_t(ni)];
-    const auto& fields = *im->node_props[size_t(ni)].tick;
-    Object* node = im->nodes[size_t(ni)];
-    blend.reset(blend.child_count, child);
-    me_sync_blend_targets(node, blend, fields.targets);
-    write_int(node, fields.active_child, child);
+    set_td_active(im, size_t(ni), child);
+    me_sync_blend_targets(im->nodes[size_t(ni)], im->blends[size_t(ni)], im->node_props[size_t(ni)].tick->targets);
 }
 
 // 01214B80: Faith stands and looks away. Past the outer limit she steps with a clip of 45 or 90 degrees, and her
