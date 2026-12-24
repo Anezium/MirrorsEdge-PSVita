@@ -824,23 +824,26 @@ int signed_yaw(int yaw) {
     return wrapped >= 32768 ? wrapped - 65536 : wrapped;
 }
 
+bool is_hanging_free(World& w, Object* grab);
+
 void get_aim_mode(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const bool check_view = vm.get_bool(f);
     vm.finish(f);
     auto& w = *vm.world;
-    // UTdMove (0x011f2d70) normally returns the configured AimMode.
-    // UTdMove_Climb (0x011f30e0) also checks for looking over a shoulder.
+    // UTdMove (0x011f2d70) returns the configured AimMode. UTdMove_Climb (0x011f30e0) and
+    // UTdMove_Grab (0x011f2dd0) free one arm when she looks over that shoulder. A grip
+    // without a wall for the feet keeps both hands.
     auto mode = w.get_byte(move, "AimMode");
-    if (check_view && move->is_a(w.linker().find_class("TdGame.TdMove_Climb"))) {
+    const bool grab = apt::is_a(move, "TdMove_Grab");
+    if (check_view && (grab ? !is_hanging_free(w, move) : apt::is_a(move, "TdMove_Climb"))) {
         auto* pawn = w.get_object(move, "PawnOwner");
         if (auto* controller = w.get_object(pawn, "Controller")) {
-            const int yaw = signed_yaw(w.get_rot(controller, "Rotation").yaw - w.get_rot(pawn, "Rotation").yaw);
-            auto* p = w.prop_of(move, "StartTurningAngle");
-            if (!p || p->pk != PropKind::Int) vm.fail(&f, "missing TdMove_Climb.StartTurningAngle");
-            int32_t turn;
-            std::memcpy(&turn, move->props + p->offset, sizeof turn);
-            if (yaw > turn) mode = 1;
-            if (yaw < -turn) mode = 0;
+            const int yaw = signed_yaw(wrap_sub(w.get_rot(controller, "Rotation").yaw, w.get_rot(pawn, "Rotation").yaw));
+            // A float in the class of the ledge, a whole number in the one of the ladder.
+            const float turn = grab ? w.get_float(move, "StartTurningAngle")
+                                    : float(apt::property(move, "StartTurningAngle").as<int32_t>(PropKind::Int));
+            if (float(yaw) > turn) mode = 1;
+            else if (-0.f - turn > float(yaw)) mode = 0;
         }
     }
     if (result) *result = mode;
@@ -1682,7 +1685,7 @@ void aim_precise(World& w, Object* pawn, Object* move, float dt) {
                 extent = {r, r, w.get_float(c, "CollisionHeight")};
             }
             if (!me_movement_trace_for_blocking(w, move, pawn, end, pos, extent, nullptr, false)) {
-                v.z = float(Extended(v.z)-Extended(me_pawn_gravity_z(w, pawn))*dt);
+                v.z = float(Extended(v.z)-Extended(me_pawn_gravity_wide(w, pawn))*dt);
                 w.set_vec(pawn, "Velocity", v);
                 return;
             }
@@ -1693,7 +1696,7 @@ void aim_precise(World& w, Object* pawn, Object* move, float dt) {
         w.event(move, "FailedToReachPreciseLocation");
         return;
     }
-    const Extended gravity = std::fabs(Extended(me_pawn_gravity_z(w, pawn)));
+    const Extended gravity = std::fabs(Extended(me_pawn_gravity_wide(w, pawn)));
     const float g = float(gravity);
     if (mode == 2) {
         if (h >= 0) {
@@ -2125,7 +2128,7 @@ void wall_pre_move(World& w, Object* pawn, Object* move, float dt, bool climb) {
     if (w.get_bool(move, "bHasReachedWall")) {
         const float speed = float(distance_xy(v, {}));
         const auto n = w.get_vec(pawn, "Floor");
-        const auto tangent = pc_flat_normal({n.y,-n.x,0});
+        const auto tangent = pc_flat_normal({n.y - n.z*0.f, n.z*0.f - n.x, n.x*0.f - n.y*0.f});
         const float sign = state == 5 ? 1.f : -1.f;
         w.set_vec(pawn, "Velocity", {sign*(tangent.x*speed), sign*(tangent.y*speed), v.z});
         w.set_float(move, "FrictionModifier", w.get_float(move, "WallRunningHorisontalFriction"));
@@ -2670,11 +2673,13 @@ void me_walk_off_ledge(World& w, Object* pawn) {
     set_move(w, pawn, 2, true);
 }
 
-float me_pawn_gravity_z(World& w, Object* pawn) {
+long double me_pawn_gravity_wide(World& w, Object* pawn) {
     // ATdPawn::GetGravityZ (GOG 0x012b0e90) multiplies the actor/volume
-    // gravity by TdPawn.GravityModifier (+0x4e8, default 1).
-    return actor_gravity_z(w, pawn) * w.get_float(pawn, "GravityModifier");
+    // gravity by TdPawn.GravityModifier (+0x4e8, default 1). Its answer stays on
+    // the x87 stack, so a caller that goes on there does not round it first.
+    return (long double)(actor_gravity_z(w, pawn)) * w.get_float(pawn, "GravityModifier");
 }
+float me_pawn_gravity_z(World& w, Object* pawn) { return float(me_pawn_gravity_wide(w, pawn)); }
 
 float me_slide_friction(World& w, Object* pawn) {
     auto* move = active_move(w, pawn);

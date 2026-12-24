@@ -78,7 +78,14 @@ struct Place {
         if (word) return *word;
         if (kind == 'b') return bool_get(prop, at);
         if (kind == 'y') return *at;
-        if (kind == 'r') { Object* o; std::memcpy(&o, at, sizeof o); return o != nullptr; }
+        if (kind == 'r') {  // which object of the case, in the order of their names
+            Object* o;
+            std::memcpy(&o, at, sizeof o);
+            if (!o) return 0;
+            uint32_t n = 0;
+            for (auto& [label, object] : current->objects) if (++n; object == o) return n;
+            return 0xFFFFFFFFu;
+        }
         std::memcpy(&v, at, 4);
         return v;
     }
@@ -220,7 +227,7 @@ std::function<void()> native(Bench& b, const std::string& name, const std::vecto
 }
 
 uint32_t preset(const std::string& key, char kind) {
-    if (key.compare(0, 6, "event.") == 0) return 0;
+    if (key.compare(0, 6, "event.") == 0 || key == "traces" || key == "sweeps") return 0;
     return kind == 'f' ? 0x42F68000u : kind == 'i' ? 0x5A5A5A5Au : kind == 'y' ? 0x5Au : 0u;
 }
 }  // namespace

@@ -305,6 +305,11 @@ float sin(float x) {
     sin_cos_d(double(x), &s, &c);
     return float(s);
 }
+double sin_double(double x) {
+    double s, c;
+    sin_cos_d(x, &s, &c);
+    return s;
+}
 float cos(float x) {
     double s, c;
     sin_cos_d(double(x), &s, &c);

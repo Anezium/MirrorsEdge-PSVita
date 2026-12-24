@@ -4,13 +4,14 @@ from pcfn import BenchFailure, Stub
 import hulls
 import math, struct
 import unicorn.x86_const as ux
+import cases_moves
 
 
 def vector(m, at):
     return struct.unpack('<3I', m.uc.mem_read(at, 12))
 
 
-CASES = []
+CASES = [*cases_moves.CASES]
 OWNER_OF_HIT = 0x12B0E90
 
 
