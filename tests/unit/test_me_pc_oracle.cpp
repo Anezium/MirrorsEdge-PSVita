@@ -28,10 +28,15 @@ constexpr float kSpeed = .5f;
 // Held against a step too high to climb, the PC pawn bounces back .21 units on
 // one tick and shows 6.3 units/s where ours stays still.
 constexpr float kPushSpeed = 7.f;
+// The turn on a bar adds the rotation of its clip tick by tick. At the end of the clip ours is 33 of 65536 away, 0.18
+// degrees, and exact again when the clip has left.
+constexpr int kYaw = 40;
 
 struct PcTick {
     Vec3 loc, vel;
     int physics = 0, move_state = 0;
+    int yaw = 0;  // only in the trace of a turn
+    bool has_yaw = false;
 };
 using PcTrace = std::map<std::pair<std::string, int>, PcTick>;
 
@@ -47,8 +52,10 @@ PcTrace read_pc_trace(const std::string& path) {
         std::string label;
         int tick = 0;
         PcTick t;
-        if (text >> label >> tick >> t.loc.x >> t.loc.y >> t.loc.z >> t.vel.x >> t.vel.y >> t.vel.z >> t.physics >> t.move_state)
+        if (text >> label >> tick >> t.loc.x >> t.loc.y >> t.loc.z >> t.vel.x >> t.vel.y >> t.vel.z >> t.physics >> t.move_state) {
+            t.has_yaw = bool(text >> t.yaw);
             trace[{label, tick}] = t;
+        }
     }
     return trace;
 }
@@ -78,6 +85,7 @@ void compare_with_pc(const std::string& tape, const std::set<std::string>& pushi
 
     size_t compared = 0;
     float distance = 0, speed = 0;
+    int angle = 0;
     std::map<std::string, bool> diverged;
     replay.sample = [&](const char* label, int index, float, float, Vec3) {
         const auto found = pc.find({label, index});
@@ -85,30 +93,34 @@ void compare_with_pc(const std::string& tape, const std::set<std::string>& pushi
         const Vec3 loc = replay.vec("Location"), vel = replay.vec("Velocity");
         const int physics = session.world.get_byte(replay.game.pawn, "Physics");
         const int state = session.world.get_byte(replay.game.pawn, "MovementState");
+        const int yaw = session.world.get_rot(replay.game.pawn, "Rotation").yaw;
+        const int turned = found != pc.end() && found->second.has_yaw ? std::abs(int(int16_t(yaw - found->second.yaw))) : 0;
         const float allowed = pushing.count(label) ? kPushSpeed : kSpeed;
         const bool same = found != pc.end() && gap(loc, found->second.loc) <= kDistance && gap(vel, found->second.vel) <= allowed &&
-            physics == found->second.physics && state == found->second.move_state;
+            physics == found->second.physics && state == found->second.move_state &&
+            turned <= kYaw;
         CHECK(same);
         ++compared;
         if (same) {
             distance = std::max(distance, gap(loc, found->second.loc));
             speed = std::max(speed, gap(vel, found->second.vel));
+            angle = std::max(angle, turned);
             return;
         }
         diverged[label] = true;  // later ticks only repeat the first divergence
         if (found == pc.end()) return void(std::printf("%s %s: the PC segment ended before tick %d\n", tape.c_str(), label, index));
         const PcTick& t = found->second;
-        std::printf("%s %s tick %d\n  PC   (%.3f %.3f %.3f) velocity (%.2f %.2f %.2f) physics %d move %d\n"
-                    "  ours (%.3f %.3f %.3f) velocity (%.2f %.2f %.2f) physics %d move %d\n", tape.c_str(), label, index,
-                    double(t.loc.x), double(t.loc.y), double(t.loc.z), double(t.vel.x), double(t.vel.y), double(t.vel.z), t.physics, t.move_state,
-                    double(loc.x), double(loc.y), double(loc.z), double(vel.x), double(vel.y), double(vel.z), physics, state);
+        std::printf("%s %s tick %d\n  PC   (%.3f %.3f %.3f) velocity (%.2f %.2f %.2f) physics %d move %d yaw %d\n"
+                    "  ours (%.3f %.3f %.3f) velocity (%.2f %.2f %.2f) physics %d move %d yaw %d\n", tape.c_str(), label, index,
+                    double(t.loc.x), double(t.loc.y), double(t.loc.z), double(t.vel.x), double(t.vel.y), double(t.vel.z), t.physics, t.move_state, t.yaw,
+                    double(loc.x), double(loc.y), double(loc.z), double(vel.x), double(vel.y), double(vel.z), physics, state, yaw);
     };
     for (const auto& step : read_tape(root + "/tools/pc_oracle/tapes/" + tape + ".tape")) replay.run(step);
     bool any = false;
     for (const auto& [label, bad] : diverged) any |= bad;
     if (!any) CHECK_EQ(compared, pc.size());
-    std::printf("%s: %zu of %zu PC ticks, largest gap %.3f units, %.3f units/s\n", tape.c_str(), compared, pc.size(),
-                double(distance), double(speed));
+    std::printf("%s: %zu of %zu PC ticks, largest gap %.3f units, %.3f units/s, yaw %d\n", tape.c_str(), compared, pc.size(),
+                double(distance), double(speed), angle);
 }
 }  // namespace
 
@@ -117,3 +129,4 @@ TEST(me_pc_oracle_sp00_stairs) { compare_with_pc("sp00_stairs"); }
 TEST(me_pc_oracle_sp00_natural) { compare_with_pc("sp00_natural"); }
 TEST(me_pc_oracle_sp00_buttons) { compare_with_pc("sp00_buttons"); }
 TEST(me_pc_oracle_sp00_box_natural) { compare_with_pc("sp00_box_natural", {"step42_rest", "low25_rest"}); }
+TEST(me_pc_oracle_sp00_bar_turn) { compare_with_pc("sp00_bar_turn"); }
