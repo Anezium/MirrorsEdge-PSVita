@@ -25,8 +25,18 @@ Two rules of the original were missing.
   Script walks that array, so `Sequence.Reset` of a respawn also reaches the levels that are not
   loaded again (`_Slc`, art). `Kismet::list_streamed_root` does this, for Mirror's Edge.
 
-A level that the linker cannot give back, because others use its classes, stays and only gets the
-script reset. In Edge (SP01a) this concerns `Edge_Pt2_Spt`. The boot log names it: `script levels kept`.
+### The first chapter kept its last roof
+The levels of Edge (SP01a) came through the older loader, which cannot let go of a package with classes. So
+`Edge_Pt2_Spt`, the script of the last roof, stayed through every death (boot log: `script levels kept`) and only got the
+script reset. That reset does not touch the counters of a `SeqAct_Switch`. `SeqAct_Switch_16` gives the controls back after
+the film of the bag, on its first count only. After the second death on that roof the film played again and the player could
+never move again.
+
+Edge now takes the arrivals and departures of the other chapters. All its script levels are new after a death. Its levels still
+come in one tick, not in slices, because its display changes a whole zone at once.
+
+A level that the linker cannot give back would still stay, and the boot log would name it. No checkpoint of chapters 0 and 1
+has one.
 
 The reload is left out when the chapter starts and on Continue: these levels have just arrived.
 Continue also leaves them out of the script reset, because the PC opens a new map there and resets
@@ -71,8 +81,16 @@ the added entries are not ticked twice.
 - `me_flight_restart_does_not_bring_back_a_departing_script_level`: `Escape_R1_Spt` and `Escape_R1_LW`
   released, then a restart from the menu or a death. Before the change both stay loaded, in both cases.
 
+- `me_edge_script_levels_forget_a_life` and `me_flight_script_levels_forget_a_life`: at every checkpoint, two lives, every trigger
+  count and switch of the visible script levels is marked, then she comes back. Before the change `Edge_Pt2_Spt` kept 22 of them at
+  each of the nine checkpoints of Edge. Now none is left. Flight had none before either.
+- `tools/routes/edge-last-roof-deaths.route`: three deaths on the last roof, then the end of the chapter. Before the change it
+  stops at the second film. Now it ends, and the controls come back after each film.
+- A whole Edge without a death: the same at the tick 4,500, 87,438 objects compared, but for the clocks of 45 particles and
+  timers, one tick ahead: the levels of the second half show in the tick that loads them, not in the next one.
+- The exchange in the middle of Edge takes as long as before on the host: 311 to 356 ms, now 319 to 326.
+
 ## Limits and reuse
-A kept level is a difference from the PC: its actors are reset, not made again.
 A level that is not of the checkpoint can appear after the respawn, where the PC has it at once.
 We do not disable the menu entry during an exchange: it would stay off much longer than on the PC.
 The time of the reload on the console is not measured. The boot log gives it: `script levels
