@@ -166,7 +166,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 252)
+## Behaviour of the original engine (`rule`, 253)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -302,6 +302,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Step the player's fall at 60 Hz when the console draws at 30](rule-fall-steps-60hz.md) | engine-in-game-file | host-proven | At the big jump of Flight, Faith fell along the parapet without grabbing it. |
 | [The body of a pawn ticks right after the pawn, and the step of a clip moves her one tick later](rule-pawn-body-before-next-actor.md) | engine-in-game-file | host-proven | - The third shot of a burst pointed 0.26 to 0.29 degrees away from the PC. |
 | [The camera shake, from its action to the eye bone, and the streaming zone action](rule-camera-shake-action.md) | engine-in-game-file | host-proven | A run of Jacknife from its first checkpoint to its end counted two actions that nothing handles: `SeqAct_StreamingZone` at a checkpoint and `SeqAct_TdCameraShake` in a chute. |
+| [The cars of the traffic get the body that Kismet gives them](rule-kismet-gives-cars-their-body.md) | engine-in-game-file | host-proven | The same few cars drove round and round below the roofs. |
 | [The clip of a missed disarm carries her](rule-missed-disarm-carries-her.md) | engine-in-game-file | host-proven | She grabbed at nothing and stayed on the spot. |
 | [The damage around the target of a CauseDamageRadial](rule-radial-damage-action.md) | engine-in-game-file | host-proven | The action did nothing. |
 | [The death of a crowd member, and the state of a film on a screen](rule-crowd-member-death.md) | engine-in-game-file | proposed | `CrowdAgent.TakeDamage` calls `PlayDeath` when the health is gone, and takes the collision away after it. |
