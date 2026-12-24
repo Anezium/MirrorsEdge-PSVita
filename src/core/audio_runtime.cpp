@@ -23,6 +23,7 @@
 #include <variant>
 #include <vector>
 
+#include "actor_collision.h"
 #include "animtree.h"
 #include "instance.h"
 #include "kismet.h"
@@ -3772,6 +3773,53 @@ void AudioRuntime::component_adjust(Object* component, float duration, float tar
     auto it = components_.find(component);
     if (it == components_.end() || it->second.instance == 0) return;
     mixer_.adjust_volume(it->second.instance, duration, target);
+}
+
+// 00C0F170. The list of the PC goes down in priority, and of two equal ones the first that came stays first (00FE10C0).
+Object* AudioRuntime::zone_at(Vec3 point) {
+    const auto* type = lk_.find_class("TdGame.TdReverbVolume");
+    Object* best = nullptr;
+    float highest = 0.f;
+    if (!type) return nullptr;
+    for (size_t next = 0; auto* zone = world_.next_actor_of_class(type, &next);) {
+        const float priority = obj_float(zone, "Priority", 0.f);
+        if ((best && priority <= highest) || !world_.is_live(zone) || !volume_contains_point(world_, zone, point)) continue;
+        best = zone;
+        highest = priority;
+    }
+    return best;
+}
+
+Object* AudioRuntime::component(Object* zone) {
+    auto* own = obj_object(zone, "AmbientSoundComponent");
+    if (own && own->outer == zone) return own;
+    // The class holds the only one until the place is first heard.
+    auto* made = create_component(zone, apt::property(zone, "StereoAmbient").field("AmbientSound").object(), false, false, nullptr);
+    if (!made) return nullptr;
+    world_.set_bool(made, "bAllowSpatialization", false);
+    world_.set_object(zone, "AmbientSoundComponent", made);
+    return made;
+}
+
+void AudioRuntime::fade_in(Object* component, float seconds, float level) {
+    auto it = components_.find(component);
+    if (it != components_.end() && it->second.instance && mixer_.playing(it->second.instance)) {
+        // Still heard: the PC turns another volume of the sound to this level, on top of the first, and lets a fade
+        // to silence go on. Who comes back within those two seconds hears no background until the next place.
+        if (!it->second.leaving) mixer_.fade(it->second.instance, seconds, level * level);
+        return;
+    }
+    component_fade_in(component, seconds, level);
+    components_[component].leaving = false;
+}
+
+void AudioRuntime::fade_out(Object* component, float seconds) {
+    component_fade_out(component, seconds, 0.f);
+    components_[component].leaving = true;
+}
+
+void AudioRuntime::levels(float indoor, float outdoor, float seconds) {
+    groups_.set_places(indoor, outdoor, world_.time(), seconds, mixer_.group_gains_);
 }
 
 void AudioRuntime::set_wave_parameter(Object* component, Name name, Object* wave) {
