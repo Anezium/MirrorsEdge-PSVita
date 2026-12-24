@@ -1,6 +1,6 @@
 """Our sweeps against those of the PC, on the levels of the game.
 
-  sweep.py --host PC_SWEEP_HOST --packages DIR --work DIR --levels A,B [--rows N] [--mode move|trace|any|ray|point|spot] [--complex] [--near X,Y,Z,R]
+  sweep.py --host PC_SWEEP_HOST --packages DIR --work DIR --levels A,B [--rows N] [--mode move|trace|any|ray|surface|point|spot] [--complex] [--near X,Y,Z,R]
            [--only NAME] [--show N] [--expect red|green]
   sweep.py --host ... --packages ... --work ... --levels A --rounds N     N rows against upright cylinders
   sweep.py --host ... --packages ... --work ... --levels A,B --rays FILE --rows N     N of the lines that a run of the game asked
@@ -14,14 +14,15 @@ import numpy as np
 from pc_sweep import Pc, MOVE, f32, bits
 
 ROW = np.dtype([('component', '<i4'), ('mode', '<u4'), ('start', '<f4', 3), ('end', '<f4', 3), ('extent', '<f4', 3)])
-ANSWER = np.dtype([('hit', '<i4'), ('raw', '<f4'), ('time', '<f4'), ('location', '<f4', 3), ('normal', '<f4', 3), ('inside', '<i4'), ('component', '<i4'), ('source', '<i4')])
+ANSWER = np.dtype([('hit', '<i4'), ('raw', '<f4'), ('time', '<f4'), ('location', '<f4', 3), ('normal', '<f4', 3), ('inside', '<i4'), ('component', '<i4'), ('source', '<i4'), ('material', '<i4'), ('physical', '<i4')])
 ROUND = np.dtype([('center', '<f4', 3), ('radius', '<f4'), ('half', '<f4'), ('point', '<i4'), ('start', '<f4', 3), ('end', '<f4', 3), ('extent', '<f4', 3)])
 RAY = np.dtype([('start', '<f4', 3), ('end', '<f4', 3), ('kind', '<i4'), ('purpose', '<i4'), ('complex', '<i4'), ('simple', '<i4'), ('material', '<i4')])
 CONTACT = np.dtype([('hit', '<i4'), ('time', '<f4'), ('location', '<f4', 3), ('normal', '<f4', 3)])
 TRACE = 0x24CE  # UTdMove's own check 0x011f3f40, when the script asks for the closest
 ANY = 0x26CE  # the same when it does not: the first hull that is met, then the first thing (0x200)
 POINT = 0x22C6  # UWorld::SinglePointCheck 0x00c13b00
-MODES = {'point': (0, 0), 'spot': (0, 0), 'move': (0, MOVE), 'trace': (TRACE, TRACE), 'any': (ANY, ANY), 'ray': (TRACE, TRACE)}
+MODES = {'point': (0, 0), 'spot': (0, 0), 'move': (0, MOVE), 'trace': (TRACE, TRACE), 'any': (ANY, ANY), 'ray': (TRACE, TRACE),
+         'surface': (TRACE | 0x800, TRACE | 0x800)}  # a line that wants the material: TRACE_Material
 # Boxes at places where a recording of the PC and our game parted.
 PLACES = {
     'after a vault, deep in the roof': ('Escape_R1', 'move', (8550.6, 38166.55, 3882.16), (24.6, 5.8, 0), (30, 30, 90)),
@@ -131,7 +132,7 @@ def one(scene, ids, r, mode, near):
     spot = (t[0] + a * (t[1] - t[0]) + b * (t[2] - t[0])).astype(float)
     if near:
         spot = near[:3] + np.array([r.uniform(-near[3], near[3]) for _ in range(3)])
-    extent = np.zeros(3) if mode == 'ray' else np.array(r.choice(BOXES), float)
+    extent = np.zeros(3) if mode in ('ray', 'surface') else np.array(r.choice(BOXES), float)
     reach = float(np.abs(normal) @ extent)
     k = r.random()
     gap = r.uniform(-.05, .15) if k < .45 else r.choice((0., .01, -.01, .0625, .1, .1, 1.)) if k < .6 else r.uniform(-3, 3) if k < .7 else -r.uniform(0, 40) if k < .8 else r.uniform(0, 60)
@@ -167,6 +168,13 @@ def compare(pc, ours, length):
     if abs(pc.time - float(ours['time'])) * length < .001:
         return 'near' if np.abs(np.array(pc.normal) - ours['normal']).max() < .001 else 'another normal'
     return 'later' if float(ours['time']) > pc.time else 'sooner'
+
+
+def wears(pc, ours):
+    """What the hit says of the material: the element of the mesh, the body, or the reference of a surface of the BSP."""
+    if pc.material == ours['material'] and pc.physical == ours['physical']:
+        return 'nothing named' if not (pc.material or pc.physical) else 'same body' if pc.physical else 'same element' if pc.material >> 24 == 0x50 else 'same surface'
+    return 'PC alone names it' if not (ours['material'] or ours['physical']) else 'ours alone names it' if not (pc.material or pc.physical) else 'ANOTHER material'
 
 
 def compare_place(pc, ours):
@@ -369,7 +377,7 @@ def main():
     if a.mode in ('point', 'spot'):
         red = (places_checked if a.mode == 'point' else spots)(host, pc, scene, ids, a, near)
         sys.exit(0 if not a.expect or (red > 0) == (a.expect == 'red') else 1)
-    ours_mode, flags = MODES[a.mode]
+    ours_mode, flags = (f | (0x20000 if a.complex else 0) for f in MODES[a.mode])
     rows, wants = [], []
     for _ in range(a.rows):
         n, start, end, extent = one(scene, ids, r, a.mode, near)
@@ -384,7 +392,7 @@ def main():
     got = host.ask(rows)
     red = 0
     for name in sorted(set(kinds)):
-        count, shown, ties = collections.Counter(), collections.Counter(), 0
+        count, shown, ties, worn = collections.Counter(), collections.Counter(), 0, collections.Counter()
         mine = np.flatnonzero(kinds == name)
         for k in mine:
             want, equal = wants[k]
@@ -395,14 +403,23 @@ def main():
                 if say == 'another normal':
                     say = 'another of equal times'  # the PC has several at the same time
             count[say] += 1
+            if a.mode != 'move' and want and say in ('same', 'near') and want.component == got[k]['component']:
+                dress = wears(want, got[k])
+                worn[dress] += 1
+                if (dress.startswith('ANOTHER') or 'alone' in dress) and shown[dress] < a.show:
+                    shown[dress] += 1
+                    print(f"  {dress}: row {k} {thing(scene, want.component)} start {rows[k]['start'].tolist()} move {(rows[k]['end'] - rows[k]['start']).tolist()} PC {want.material:x} {want.physical:x} ours {got[k]['material']:x} {got[k]['physical']:x}")
             if say not in ('same', 'near') and shown[say] < a.show:
                 shown[say] += 1
                 print(f"  {say}: row {k} {thing(scene, rows[k]['component']) if rows[k]['component'] >= 0 else ''} start {rows[k]['start'].tolist()} move {(rows[k]['end'] - rows[k]['start']).tolist()} box {rows[k]['extent'].tolist()}")
                 told(scene, want, got[k])
         total = sum(count.values())
         differ = total - count['same'] - count['near']
-        red += differ
+        astray = sum(v for k, v in worn.items() if 'alone' in k or k.startswith('ANOTHER'))
+        red += differ + astray
         hits = sum(1 for k in mine if wants[k][0])
+        if worn:
+            print(f'{a.mode}, {name}: materials WRONG {astray}: ' + ', '.join(f'{v} {k}' for k, v in worn.most_common()))
         print(f'{a.mode}, {name}: {total} rows, the PC hits {hits}, {ties} ties; same bits {count["same"]}, near {count["near"]}, DIFFERENT {differ}: ' +
               ', '.join(f'{v} {k}' for k, v in count.most_common() if k not in ('same', 'near')))
     host.child.stdin.close()

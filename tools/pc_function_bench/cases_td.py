@@ -1082,3 +1082,41 @@ case('find_base', 0x12B0CA0, 0x12B0D56, 'src/core/movement.cpp:pawn_find_base', 
      refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder'}, code=[(0xEFA9E0, 0xEFABAA), (0xEFA860, 0xEFA9DD)], globals={0x1FFBCA4: 0x3000, 0x20567F4: 0x7400, 0x20567F8: 0},
      stubs={0xC14910: Stub('SingleLineCheck', 7, looked_at_crate), 0xB93830: Stub('the box of the pawn', 1, cylinder), 0x12B2550: Stub('SetBase', 8, stands_on), 0xEF02E0: Stub('ClearTimer', 3, lambda m, this, args: 0)},
      note='what SetBase does with the old and the new base has its own case')
+
+
+# Which physical material a trace of the scripts names: that of the component, of the body, of the material, or the first of the mesh.
+def elements(m):
+    lods = m.spans_by_label['lods']
+    at = m.objects['mesh'] + 0x3C
+    m.uc.mem_write(at, struct.pack('<I', lods))
+    m.uc.mem_write(lods, struct.pack('<I', m.spans_by_label['lod']))
+    m.allow(at, 4)
+
+
+def label_of(m, at):
+    return next(k for k, v in m.objects.items() if v == at)
+
+
+def surface_of(m, this, args):
+    """GetPhysicalMaterial: its own, else that of the material that it is an instance of."""
+    label, given = label_of(m, this), m.log['values']
+    if given[f'{label}.PhysMaterial']:
+        return m.objects[OWN[label]]
+    base = PARENT.get(label)
+    return m.objects[OWN[base]] if base and given[f'{base}.PhysMaterial'] else 0
+
+
+OWN = {'worn': 'skin', **{f'slot{i}': f'own{i}' for i in range(3)}, **{f'base{i}': f'deep{i}' for i in range(3)}}
+PARENT = {f'slot{i}': f'base{i}' for i in range(3)}
+case('trace_material', 0xEF6FF0, 0xEF7056, 'src/core/natives_engine.cpp:me_trace_physical_material',
+     {'comp': 'StaticMeshComponent', 'mesh': 'StaticMesh', 'actor': 'StaticMeshActor', 'other': 'KActor', 'cover': 'PhysicalMaterial', 'touch': 'PhysicalMaterial', 'worn': 'MaterialInstanceConstant',
+      **{k: 'MaterialInstanceConstant' if k[0] == 's' else 'Material' for k in OWN if k != 'worn'}, **{v: 'PhysicalMaterial' for v in OWN.values()}},
+     [F('still', 'b', choices=[0, 1, 1, 1]), F('hit+4', 'r:actor', choices=[1]), F('hit+48', 'r:comp', choices=[1]), F('hit+44', 'r:touch', choices=[0, 0, 0, 1]), F('hit+40', 'r:worn', choices=[0, 0, 1]),
+      F('comp.PhysMaterialOverride', 'r:cover', choices=[0, 0, 0, 0, 1]), F('lod+216', 'i', choices=[0, 1, 2, 3, 3]), *[F(f'comp.Materials[{i}]', 'r:slot' + str(i), choices=[0, 1, 1]) for i in range(3)],
+      F('worn.PhysMaterial', 'r:skin'), *[F(f'{k}.PhysMaterial', f'r:{v}', choices=[0, 0, 1]) for k, v in OWN.items() if k != 'worn']],
+     [('info+4', 'r')], title='DetermineCorrectPhysicalMaterial', this=None, blocks={'hit': 0x4C, 'info': 0x20, 'lods': 4, 'lod': 0x100}, readable=['hit', 'lods', 'lod'], args=['&hit', '&info'], host_args=[], setup=elements,
+     refs={'comp.StaticMesh': 'mesh', 'actor.StaticMeshComponent': 'comp', 'other.StaticMeshComponent': 'comp', **{f'{k}.Parent': v for k, v in PARENT.items()}}, arrays={'comp.Materials': 3},
+     code=[(0xEF6510, 0xEF65F5)], globals={0x1FFA334: 0x4000},
+     stubs={0x42DAE0: Stub('is it a StaticMeshActor', 0, lambda m, this, args: first_word(m, this, args) if m.log['values']['still'] else 0),
+            'StaticMeshComponent+0x210': Stub('GetMaterial', 1, lambda m, this, args: m.objects[f'slot{args[0]}'] if m.log['values'][f'comp.Materials[{args[0]}]'] else 0),
+            'MaterialInstanceConstant+0x140': Stub('GetPhysicalMaterial', 0, surface_of), 'MaterialInstanceConstant+0x134': Stub('GetMaterial', 1, lambda m, this, args: m.objects.get(PARENT.get(label_of(m, this)), 0))})

@@ -26,10 +26,10 @@ namespace {
 
 constexpr uint32_t kNoShape = 1u << 31, kBlocked = 1u << 30;  // of a recorded ray: asked with neither shape bit; yes or no
 struct Row { int32_t component; uint32_t mode; Vec3 start, end, extent; };
-struct Answer { int32_t hit; float raw, time; Vec3 location, normal; int32_t inside, component, source; };
+struct Answer { int32_t hit; float raw, time; Vec3 location, normal; int32_t inside, component, source, material, physical; };
 struct Round { UprightCylinder cylinder; int32_t point; Vec3 start, end, extent; };
 struct Contact { int32_t hit; CylinderAnswer answer; };
-static_assert(sizeof(Row) == 44 && sizeof(Answer) == 48 && sizeof(Round) == 60 && sizeof(Contact) == 32);
+static_assert(sizeof(Row) == 44 && sizeof(Answer) == 56 && sizeof(Round) == 60 && sizeof(Contact) == 32);
 
 template <class In, class Ask>
 size_t answer(const std::string& from, const std::string& to, Ask ask) {
@@ -119,7 +119,7 @@ std::string mesh_row(Linker& lk, Object* mesh) {
            ",\"nodes\":" + blob(tags.data + nodes.data, size_t(nodes.count) * 32, size_t(nodes.count)) +
            ",\"triangles\":" + blob(tags.data + triangles.data, size_t(triangles.count) * 8, size_t(triangles.count)) +
            ",\"vertices\":" + blob(data.verts.data(), data.verts.size() * 12, data.verts.size()) +
-           ",\"body\":" + (data.body_setup ? "1" : "0") + ",\"convex\":" + (data.body_setup ? aggregate(data.body_setup, "AggGeom") : "[]") + "}";
+           ",\"body\":" + (data.body_setup ? std::to_string(data.body_setup->export_index + 1) : "0") + ",\"convex\":" + (data.body_setup ? aggregate(data.body_setup, "AggGeom") : "[]") + "}";
 }
 
 // The actors of a level in the order of ULevel::Actors, the order in which their components enter the octree.
@@ -155,12 +155,15 @@ std::string bsp_row(Object* model) {
         at = b.end;
         return b;
     };
-    bulk(12), bulk(12);
+    bulk(12);
+    const Bulk points = bulk(12);
     const Bulk nodes = bulk(64);
     word();
     const uint32_t surfaces = word();
+    const size_t surface_at = at;
     at += size_t(surfaces) * 56;
-    bulk(24), word();
+    const Bulk corners = bulk(24);
+    word();
     const uint32_t zones = word();
     at += size_t(zones) * 24;
     word();
@@ -172,6 +175,9 @@ std::string bsp_row(Object* model) {
     if (outside > 1) throw std::runtime_error("another layout " + model->path());
     return "{\"level\":" + quoted(model->package->name()) + ",\"outside\":" + std::to_string(outside) +
            ",\"nodes\":" + blob(tags.data + nodes.data, size_t(nodes.count) * 64, size_t(nodes.count)) +
+           ",\"points\":" + blob(tags.data + points.data, size_t(points.count) * 12, size_t(points.count)) +
+           ",\"surfaces\":" + blob(tags.data + surface_at, size_t(surfaces) * 56, size_t(surfaces)) +
+           ",\"corners\":" + blob(tags.data + corners.data, size_t(corners.count) * 24, size_t(corners.count)) +
            ",\"hulls\":" + blob(tags.data + hulls.data, size_t(hulls.count) * 4, size_t(hulls.count)) + "}";
 }
 
@@ -197,6 +203,7 @@ struct Levels {
         if (move) query.retail_move_extent = query.td_move_extent = true;  // trace_move() for TdPhysics
         else {  // me_trace::movement_hit() for a trace of a move
             query.material = true;
+            query.bsp_material = (row.mode & 0x800u) != 0;
             query.simple_box = query.simple_line = !(row.mode & (0x20100u | kNoShape));
             query.complex = (row.mode & 0x20000u) != 0;
         }
@@ -227,6 +234,10 @@ struct Levels {
         out.normal = best.normal;
         out.inside = best.start_penetrating;
         out.source = int(best.source);
+        // In the words of pc_sweep.py: the element of the mesh, the body, or the reference that a surface of the BSP holds.
+        if (best.materials && best.source == CollisionSource::StaticMesh) out.material = best.section < 0 ? 0 : 0x50000000 | best.section;
+        else if (best.materials && best.source != CollisionSource::Bsp) out.physical = 0x51000000 | best.materials->body;
+        else if (best.materials && best.section >= 0) out.material = best.materials->list()[best.section];
         const auto at = std::find(components.begin(), components.end(), best.component);
         if (best.component && at != components.end()) out.component = int32_t(at - components.begin());
         return out;

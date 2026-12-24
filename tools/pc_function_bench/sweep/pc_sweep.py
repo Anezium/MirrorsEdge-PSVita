@@ -10,6 +10,7 @@ STACK, HEAP, HEAP_SIZE, SMALL = 0x20000000, 0x30000000, 0x8000000, 0x0E000000
 RETURN, HIT = SMALL + 0x100, SMALL + 0x800
 MOVE = 0x2086  # flags of a check that stands for a move; 0x200 (any hit) and 0x20100 (triangles) are the ones the shapes read
 HIT_WORDS = 0x4C
+ELEMENT, BODY = 0x50000000, 0x51000000  # what stands for a material of a mesh and for the physical material of a body
 
 
 def f32(*v):
@@ -85,6 +86,8 @@ class Pc:
         uc.mem_write(RETURN, b'\xf4')
         uc.mem_write(SMALL + 0x110, b'\x31\xc0\xc2\x04\x00')  # GetMaterial: none
         uc.mem_write(SMALL + 0x1000, words(*[SMALL + 0x110] * 0x100))  # a table of functions that holds only this one
+        uc.mem_write(SMALL + 0x180, b'\x8b\x44\x24\x04\x0d\x00\x00\x00\x50\xc2\x04\x00')  # GetMaterial of a mesh: ELEMENT and the number asked for
+        uc.mem_write(SMALL + 0x1000 + 0x210, words(SMALL + 0x180))
         self.at = HEAP
         # Static data that the game fills when it starts: the axes, the table of sines (0x0116e630).
         uc.mem_write(0x1F69338, f32(1, 0, 0, 0, 1, 0, 0, 0, 1))
@@ -188,6 +191,7 @@ class Pc:
             if m['body']:
                 self.uc.mem_write(at + 0x8C, words(body))
                 self.uc.mem_write(body + 0x48, self.aggregate(m['convex']))
+                self.uc.mem_write(body + 0x8C, words(BODY | m['body']))
             self.meshes[n] = at
         return self.meshes[n]
 
@@ -253,6 +257,9 @@ class Pc:
             row = self.scene['bsp'][n]
             at = self.models[n] = self.room(0x580)
             self.uc.mem_write(at + 0x40, self.array(row['nodes']))
+            self.uc.mem_write(at + 0x50, self.array(row['corners']))
+            self.uc.mem_write(at + 0x70, self.array(row['points']))
+            self.uc.mem_write(at + 0x80, self.array(row['surfaces']))
             self.uc.mem_write(at + 0x90, self.array(row['hulls']))
             self.uc.mem_write(at + 0x578, words(row['outside']))
         return self.models[n]
@@ -354,6 +361,7 @@ class Pc:
         uc.mem_write(SMALL + 0x3000 + 0x19C, words(SMALL + 0x150))
         for at, check in ((0x4000, 0xDB9D40), (0x5000, 0xF0DBD0)):  # a mesh asks 0x00dbaef0 through its table
             uc.mem_write(SMALL + at, words(*[SMALL + 0x110] * 0x100))
+            uc.mem_write(SMALL + at + 0x210, words(SMALL + 0x180))
             uc.mem_write(SMALL + at + 0x21C, words(0xDBAEF0))
             uc.mem_write(SMALL + at + 0x178, words(check))
             uc.mem_write(SMALL + at + 0x174, words(0xDBB710 if at == 0x4000 else 0xF0DD30))
@@ -462,5 +470,5 @@ class Hit:
     def __init__(self, raw, component):
         self.raw, self.component = raw, component
         self.location, self.normal = struct.unpack_from('<3f', raw, 8), struct.unpack_from('<3f', raw, 0x14)
-        self.time, = struct.unpack_from('<f', raw, 0x20)
+        self.time, self.item, self.material, self.physical = struct.unpack_from('<f3i', raw, 0x20)
         self.inside, self.close = struct.unpack_from('<2I', raw, 0x44)
