@@ -1362,7 +1362,7 @@ struct AnimTreeRuntime::Impl {
     struct TurnNode {
         int node;
         float extended;  // degrees
-        bool playing = false;
+        TickBool playing;  // kept in the node: its script ends the step when the node loses its weight
         float legs_per_second = 0.f;
     };
     std::vector<TurnNode> turns;
@@ -4400,17 +4400,18 @@ void tick_turn(AnimTreeRuntime::Impl* im, int ni, float dt, float weight) {
     Object* pawn = im->owner;
     const Property* field = prop(pawn, "LegRotation");
     int legs = read_int(pawn, field);
-    if (turn.playing && weight > .1f && get_object(pawn, "Mesh") == im->component)  // 012134E0
+    const bool playing = read_bool(im->nodes[size_t(ni)], turn.playing);
+    if (playing && weight > .1f && get_object(pawn, "Mesh") == im->component)  // 012134E0
         write_int(pawn, field, legs = int16_t(legs + ue_trunc(turn.legs_per_second * dt)));
     const float angle = float(int16_t(w.get_rot(pawn, "Rotation").yaw - legs)) * (360.f / 65536.f);
-    if (turn.playing || std::fabs(angle) <= turn.extended) return;
+    if (playing || std::fabs(angle) <= turn.extended) return;
     // 012133D0
     const int child = angle < 0.f ? 2 : 4;
     const int clip = im->child_indices[size_t(ni)][size_t(child)];
     Object* sequence = clip >= 0 && im->has_sequence[size_t(clip)] ? sequence_for_node(im, clip) : nullptr;
     const float length = sequence ? me_seq_length(im, clip, sequence) : 0.f;
     if (length <= 0.f) return;
-    turn.playing = true;
+    write_bool(im->nodes[size_t(ni)], turn.playing, true);
     turn.legs_per_second = (angle < 0.f ? -16384.f : 16384.f) / length;
     turn_to_child(im, ni, child);
     Object* node = im->nodes[size_t(clip)];
@@ -4431,7 +4432,7 @@ void end_turn(AnimTreeRuntime::Impl* im, int clip) {
     for (auto& turn : im->turns) {
         const int active = im->blends[size_t(turn.node)].target;
         if (!active || im->child_indices[size_t(turn.node)][size_t(active)] != clip) continue;
-        turn.playing = false;
+        write_bool(im->nodes[size_t(turn.node)], turn.playing, false);
         turn_to_child(im, turn.node, 0);
     }
 }
