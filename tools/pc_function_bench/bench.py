@@ -15,11 +15,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 WORK = pathlib.Path(os.environ.get('PC_BENCH_WORK', HERE.parents[2] / 'pc-function-bench-work'))
 HOST = os.environ.get('PC_BENCH_HOST', 'wsl -d alice-gates -- /home/gates/pc-function-bench/build/pc_function_host')
 SEED = 20261224
+PRESET = {'f': 0x42F68000, 'i': 0x5A5A5A5A, 'y': 0x5A, 'b': 0, 'r': 0}  # what an output holds before the call
+
+
 def preset(key, kind):
     return 0 if key.startswith('event.') else PRESET[kind[0]]
-
-
-PRESET = {'f': 0x42F68000, 'i': 0x5A5A5A5A, 'y': 0x5A, 'b': 0, 'r': 0}  # what an output holds before the call
 
 
 def bits(x):
@@ -85,7 +85,7 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note=''):
+                 note='', outer=None, ignored=None, tables=None, rows=None):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -93,6 +93,9 @@ class Case:
         self.host_objects = {k: v.split(':')[-1] for k, v in objects.items()}
         self.blocks, self.stubs, self.globals = blocks or {}, stubs or {}, globals or {}
         self.scratch = scratch or {}  # global memory that the function may write, not compared
+        self.outer, self.tables = outer or {}, tables or {}  # who owns an object; bytes of a table that the game fills
+        self.ignored = ignored or {}  # field that the PC writes and ours leaves on purpose: the reason, shown in the table
+        self.note = '. '.join([x for x in [note] if x] + [f'not compared: {k} ({v})' for k, v in self.ignored.items()])
 
 
 class PcSide:
@@ -118,6 +121,16 @@ class PcSide:
             at, _, _ = self.address(key)
             m.uc.mem_write(at, struct.pack('<I', m.objects[label]))
             m.allow(at, 4)
+        for a, b in case.outer.items():
+            at, _, _ = self.address(a + '.Outer')
+            m.uc.mem_write(at, struct.pack('<I', m.objects[b]))
+            m.allow(at, 4)
+        for key in case.ignored:
+            at, size, _ = self.address(key)
+            m.compare(at, size)
+        for va, data in case.tables.items():
+            m.uc.mem_write(va, data)
+            m.allow(va, len(data))
         for va in case.globals:
             m.allow(va, 4)
         for va, size in case.scratch.items():
@@ -190,7 +203,7 @@ class PcSide:
         m.log = self.log
         args = [values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
                 for a in case.args]
-        ret = m.run(m.objects.get(case.this, 0), args, case.ret and ('f' if case.ret == 'f' else 'i'))
+        ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and ('f' if case.ret == 'f' else 'i'))
         for at, mask in self.noise.items():
             now = struct.unpack('<I', uc.mem_read(at, 4))[0]
             if (now ^ before[at]) & ~mask:
@@ -227,6 +240,7 @@ def make_rows(case, pc, count):
                 row = [g.draw(r) for g in case.inputs]
                 row[n] = e
                 rows.append(row)
+    count = case.rows or count
     while len(rows) < count:
         share = .15 if len(rows) % 2 else 0.  # every other row stays inside the range of the game
         row = [r.choice(f.edges) if r.random() < share else f.draw(r) for f in case.inputs]
@@ -250,7 +264,8 @@ def run_host(case, pc, rows):
     lines += [f'obj {a} {b}' for a, b in case.host_objects.items()]
     lines += [f'arr {a} {n}' for a, n in case.arrays.items()]
     lines += [f'ref {a} {b}' for a, b in case.refs.items()]
-    for a in case.host_args if case.host_args is not None else [a for a in case.args if a != '&ret']:
+    lines += [f'outer {a} {b}' for a, b in case.outer.items()]
+    for a in case.host_args if case.host_args is not None else [a for a in case.args if a != '&ret' and not isinstance(a, int)]:
         lines.append(f'arg {a}')
     lines += [f'in {k} {t}' for k, t in pc.columns]
     lines += [f'out {k} {t}' for k, t in case.outputs]
@@ -322,21 +337,34 @@ def report(r):
         print(f'  never reached: {a:08x} -> {b:08x}')
     if r.library:
         print(f'  x87 library instructions, computed by the emulator and not by a processor: {" ".join(r.library)}')
+    if c.note:
+        print(f'  {c.note}')
     for n in r.notes:
         print(f'  RED: {n}')
     if not r.bad:
         print('  SAME, bit for bit' if not r.notes else '  same results on the inputs of the case')
         return
     print(f'  DIFFERS on {r.bad} inputs, {r.natural_bad} inside the range of the game')
-    for key, (n, size, gap, natural) in r.worst.items():
+    for key, (n, size, gap, natural) in largest(r):
         print(f'    {key}: {n} inputs ({natural} in range), largest {size if size < 1 << 32 else "not comparable"} ulp, {gap:.6g}')
+    if len(r.worst) > LISTED:
+        print(f'    {len(r.worst)} of {len(c.outputs)} values differ, the {LISTED} largest are listed')
     print('  first: ' + first_text(r))
+
+
+LISTED = 12
+
+
+def largest(r):
+    if len(r.worst) <= LISTED:
+        return r.worst.items()
+    return sorted(r.worst.items(), key=lambda x: -x[1][2])[:LISTED]
 
 
 def first_text(r):
     _, row, differs = r.first
     given = ' '.join(f'{f.key}={show(f.kind, v)}' for f, v in zip(r.case.inputs, row))
-    return f'{given} => ' + ', '.join(f'{k}: PC {show(t, a)} ours {show(t, b)}' for k, t, a, b in differs)
+    return f'{given} => ' + ', '.join(f'{k}: PC {show(t, a)} ours {show(t, b)}' for k, t, a, b in differs[:LISTED])
 
 
 COLUMNS = 'address name ours inputs branches verdict largest_difference first_failing_input note'.split()
@@ -344,7 +372,7 @@ COLUMNS = 'address name ours inputs branches verdict largest_difference first_fa
 
 def table_row(r):
     c = r.case
-    worst = '; '.join(f'{k} {w[1] if w[1] < 1 << 32 else "-"} ulp {w[2]:.6g} on {w[0]} ({w[3]} in range)' for k, w in r.worst.items())
+    worst = '; '.join(f'{k} {w[1] if w[1] < 1 << 32 else "-"} ulp {w[2]:.6g} on {w[0]} ({w[3]} in range)' for k, w in largest(r))
     return [f'0x{c.pc:08x}', c.title, c.ours, str(r.rows), f'{len(r.reached)}/{len(r.edges)}',
             'differs' if r.bad else 'hidden input' if r.notes else 'same',
             worst or '0', first_text(r) if r.first else '', '. '.join(x for x in [c.note, *r.notes] if x)]

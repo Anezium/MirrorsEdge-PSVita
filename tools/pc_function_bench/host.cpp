@@ -21,6 +21,12 @@
 #include <stdexcept>
 #include <vector>
 
+#include "core/animtree.h"
+#include "core/audio_runtime.h"
+#include "core/kismet.h"
+#include "core/me_parkour.h"
+#include "core/me_training.h"
+#include "core/natives_engine.h"
 #include "core/vm.h"
 #include "host.h"
 
@@ -234,6 +240,15 @@ int main() try {
         throw std::runtime_error("cannot read the scripts of the game");
     World world(runtime.linker, *runtime.vm);
     runtime.vm->world = &world;
+    // As MeWorld does it, without the level and the sound.
+    register_kismet_natives(*runtime.vm, world);
+    world.register_natives();
+    register_engine_actor_natives(*runtime.vm, world);
+    register_anim_natives(*runtime.vm, world);
+    register_me_pc_startup_natives(*runtime.vm);
+    register_me_gameplay_natives(*runtime.vm);
+    register_me_player_natives(*runtime.vm);
+    register_me_parkour_natives(world, *runtime.vm);
     Bench b{world, *runtime.vm};
     current = &b;
     std::string line, word, fn;

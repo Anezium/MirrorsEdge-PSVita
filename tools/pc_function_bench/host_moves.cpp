@@ -2,6 +2,7 @@
 #include "core/me_parkour.cpp"
 
 #include "core/actor_collision.h"
+#include "core/ue_math.h"
 #include "host.h"
 
 using namespace amr;
@@ -62,5 +63,24 @@ const pcbench::Register plain("trace_for_blocking_plain", [](Bench& b) { return 
 
 const pcbench::Register speed("average_speed", [](Bench& b) {
     return [&b] { b.number("ret") = SpeedSamples(b.world, b.object("self")).average(b.number("duration")); };
+});
+
+const pcbench::Register timer("move_timer", [](Bench& b) {
+    return [&b] { tick_move_timer(b.world, b.object("self"), b.number("dt")); };
+});
+
+// The arithmetic of the engine (ue_math.h).
+const pcbench::Register sines("sine_table", [](Bench& b) {
+    std::vector<float*> out;
+    for (int i = 0; i < UeMath::kAngles; ++i) out.push_back(&b.number("table+" + std::to_string(4 * i)));
+    return [out] { for (int i = 0; i < UeMath::kAngles; ++i) *out[size_t(i)] = UeMath::get().sin_tab[i]; };
+});
+const pcbench::Register angles("vector_to_rot", [](Bench& b) {
+    return [&b] {
+        const Vec3 v = vector(b, "v");
+        int32_t rot[3];
+        vector_to_rot(&v.x, rot);
+        for (int k = 0; k < 3; ++k) b.loose("rot+" + std::to_string(4 * k)) = uint32_t(rot[k]);
+    };
 });
 }  // namespace
