@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <set>
 #include <unordered_set>
 #include <utility>
 
@@ -200,26 +199,18 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
     return true;
 }
 
-std::vector<Object*> MeMatineeCast::clips(World& w, const std::string& name) {
-    std::map<Object*, std::vector<Object*>> channels;
-    for (const auto& target : w.kismet()->matinee()->skeletal_targets(name))
-        if (!target.movement) channels[target.actor].push_back(target.track);
-    std::set<Object*> found;
-    for (const auto& [actor, tracks] : channels) {
-        if (!actor->package || actor->package->name() != name) continue;
-        auto* component = apt::property(actor, "SkeletalMeshComponent").object();
-        const auto* mesh = component ? me_cast_mesh(component) : nullptr;
-        // An unseen rig is only a place to hold on to. Its clips are not read.
-        const auto materials = size_t(std::max(0, apt::property(component, "Materials").array().num));
-        if (!mesh || (me_transparent_rig(component, materials) && !me_first_person_rig(mesh))) continue;
-        for (auto* track : tracks) {
-            const auto keys = apt::property(track, "AnimSeqs");
-            for (int i = 0; i < keys.array().num; ++i)
-                if (auto* clip = track_clip(track, keys.element(i).field("AnimSeqName").as<Name>(PropKind::Name), mesh, tracks))
-                    found.insert(clip);
-        }
-    }
-    return {found.begin(), found.end()};
+std::vector<Object*> MeMatineeCast::clips(Object* actor, Object* track, const std::vector<Object*>& tracks) {
+    std::vector<Object*> found;
+    auto* component = apt::property(actor, "SkeletalMeshComponent").object();
+    const auto* mesh = component ? me_cast_mesh(component) : nullptr;
+    // An unseen rig is only a place to hold on to. Its clips are not read.
+    const auto materials = size_t(std::max(0, apt::property(component, "Materials").array().num));
+    if (!mesh || (me_transparent_rig(component, materials) && !me_first_person_rig(mesh))) return found;
+    const auto keys = apt::property(track, "AnimSeqs");
+    for (int i = 0; i < keys.array().num; ++i)
+        if (auto* clip = track_clip(track, keys.element(i).field("AnimSeqName").as<Name>(PropKind::Name), mesh, tracks))
+            found.push_back(clip);
+    return found;
 }
 
 void MeMatineeCast::drop(const std::string& name) {

@@ -382,6 +382,7 @@ public:
     struct KeptExport {
         std::shared_ptr<const std::vector<uint8_t>> bytes;
         size_t size = 0, omitted_prefix = 0;
+        size_t native_start = 0;  // where the native data of a mesh begins, 0 if nobody looked
     };
     KeptExport share_native_export(size_t index) const;
     // The export is in use now, decoded from shared bytes. This ends its retention, as a full read does.
@@ -474,8 +475,10 @@ private:
         explicit RetainedNativeExport(std::vector<uint8_t> stored, size_t omitted = 0)
             : bytes(std::make_shared<std::vector<uint8_t>>(std::move(stored))), omitted_prefix(omitted) {}
         std::shared_ptr<std::vector<uint8_t>> bytes;
-        size_t omitted_prefix = 0;
+        size_t omitted_prefix = 0, native_start = 0;
     };
+    // Reads the tagged properties of a whole body. 0 if they have no end.
+    size_t native_start(size_t index, const std::vector<uint8_t>& body) const;
     mutable std::unordered_map<size_t, RetainedNativeExport> retained_native_exports_;
     struct StagedAssets {
         std::unordered_map<size_t, RetainedNativeExport> candidates;

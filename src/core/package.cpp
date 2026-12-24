@@ -1308,8 +1308,10 @@ bool Package::retain_native_export(size_t index, std::string* error, NativeExpor
 
     // The animation/mesh decoder still receives the original cooked export.
     // Keep a smaller lossless copy when the native payload compresses.
+    const bool mesh = index_name(exports_[index].class_index) == name_table().make("SkeletalMesh");
+    const size_t start = mesh ? native_start(index, cooked) : 0;
     if (encoder) encoder->compress_if_smaller(cooked, summary_.is_me() ? 1 : 3);
-    retained_native_exports_.emplace(index, RetainedNativeExport{std::move(cooked), 0});
+    retained_native_exports_.emplace(index, RetainedNativeExport{std::move(cooked), 0}).first->second.native_start = start;
     return true;
 }
 
@@ -1371,7 +1373,7 @@ Package::KeptExport Package::share_native_export(size_t index) const {
     const auto it = retained_native_exports_.find(index);
     if (it == retained_native_exports_.end()) return {};
     const auto omitted = it->second.omitted_prefix;
-    return {it->second.bytes, size_t(exports_[index].serial_size) - omitted, omitted};
+    return {it->second.bytes, size_t(exports_[index].serial_size) - omitted, omitted, it->second.native_start};
 }
 
 void Package::drop_native_export(size_t index) const { retained_native_exports_.erase(index); }

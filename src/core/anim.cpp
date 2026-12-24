@@ -149,6 +149,8 @@ int32_t key_size(int32_t format, bool quat) {
 }  // namespace
 
 // --- generic cooked body ----------------------------------------------------
+static bool find_tail(const Package& pkg, const ExportEntry& ex, NameTable& table, CookedBody* out);
+
 // Without a limit the read uses up the kept bytes of the export.
 static bool read_body(const Package& pkg, size_t export_index, CookedBody* out, NameTable& table,
                       std::optional<size_t> limit = {}) {
@@ -190,7 +192,13 @@ static bool read_body(const Package& pkg, size_t export_index, CookedBody* out, 
         out->ok = true;
         return true;
     }
+    return find_tail(pkg, ex, table, out);
+}
 
+// The end of the tagged properties in the bytes of `out`.
+static bool find_tail(const Package& pkg, const ExportEntry& ex, NameTable& table, CookedBody* out) {
+    const uint8_t* d = out->data;
+    const size_t n = out->size;
     size_t base = 0;
     const auto& profile = pkg.summary();
     if (profile.has_state_frame(ex.object_flags)) {
@@ -273,6 +281,13 @@ bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t lim
     return read_body(pkg, export_index, out, names(), limit);
 }
 
+size_t Package::native_start(size_t index, const std::vector<uint8_t>& body) const {
+    CookedBody view;
+    view.data = body.data();
+    view.size = body.size();
+    return find_tail(*this, exports_[index], name_table(), &view) ? view.tail : 0;
+}
+
 size_t Package::stage_native_assets(size_t budget) {
     if (released_ || staged_assets_) return 0;
     auto staged = std::make_unique<StagedAssets>();
@@ -312,7 +327,9 @@ size_t Package::stage_native_assets(size_t budget) {
                 tail = body.tail;
         } else if (!read_native_export(i, body.owned)) continue;
         if (body.owned.size() != size) continue;
+        size_t start = 0;
         if (type == mesh) {
+            start = native_start(i, body.owned);
             // Matinee reads the skeleton prefix without consuming the retained mesh.
             const auto prefix = std::min<size_t>(size, 16*1024);
             staged->ranges.emplace(ex.serial_offset,
@@ -322,7 +339,7 @@ size_t Package::stage_native_assets(size_t budget) {
         if (tail) body.owned = std::vector<uint8_t>(body.owned.begin() + tail, body.owned.end());
         encoder.compress_if_smaller(body.owned, 1);
         used += body.owned.capacity() + 128;
-        staged->candidates.emplace(i, RetainedNativeExport{std::move(body.owned), tail});
+        staged->candidates.emplace(i, RetainedNativeExport{std::move(body.owned), tail}).first->second.native_start = start;
     }
     staged_assets_ = std::move(staged);
     return used;

@@ -967,9 +967,9 @@ struct Streaming::Slice {
     unsigned pass = 0;
     bool started = false, progress = false, synthesized = false;
     bool visible = false, rebound = false, binding = false;
-    // See ArrivalHooks::ready. ask: the other thread knows nothing yet. held_up: the last visit stopped there.
+    // See ArrivalHooks::ask. ask: the other thread does not know all of it yet. held_up: the last visit stopped there.
     bool ask = false, ready = true, held_up = false;
-    uint64_t asked = 0;                  // when it was asked, on the clock of the streaming
+    uint64_t asked = 0;  // when it knew all, on the clock of the streaming
     uint64_t revision = 0, waiting = 0;
     LevelStreamGate::Ticket gate = 0;
     size_t pending_clear = size_t(-1);
@@ -1649,11 +1649,11 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     if (!slice_ || !slice_->held_up) visits_.consume();
 }
 
-void Streaming::ask_ready(Slice& job, const ArrivalHooks::Levels& levels) {
+void Streaming::ask_ahead(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline) {
     const auto after = wall_us();
-    job.ask = false;
+    job.ask = !arrivals_.ask(levels, deadline);
     job.asked = clock();
-    job.ready = arrivals_.ready(levels, true, false);
+    job.ready = false;
     log_slice("ask", levels.front(), 0, after);
 }
 
@@ -1663,13 +1663,13 @@ bool Streaming::startup_ready(Slice& job, const ArrivalHooks::Levels& levels, ui
     constexpr uint64_t kPatienceUs = 2'000'000;
     job.held_up = false;
     if (job.ask) {
-        ask_ready(job, levels);
+        ask_ahead(job, levels, deadline);
         job.held_up = true;  // the start is a visit, and this may be a tick between two of them
         return false;
     }
     if (job.ready) return true;
     // Without a deadline the arrival is one step, and the tick is the same whatever the speed of the thread.
-    job.ready = arrivals_.ready(levels, false, !deadline || model_) || !deadline || model_ ||
+    job.ready = arrivals_.ready(!deadline || model_) || !deadline || model_ ||
                 clock() - job.asked > kPatienceUs;
     job.held_up = !job.ready;
     return job.ready;
@@ -2013,10 +2013,10 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             log_slice("collision", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
             if (deadline && !visits_.eligible() && !player_held_) remaining = 0;
-            if (arrivals_.ready) {
-                // The bind has used the time of this tick, so the next one asks. A visit with time left goes on there.
+            if (arrivals_.ask) {
+                // The bind has used the time of this tick, so the next ones ask. A visit with time left goes on there.
                 job.ask = deadline && !model_;
-                if (!job.ask) ask_ready(job, levels);
+                if (!job.ask) ask_ahead(job, levels, 0);
                 else if (remaining) {
                     job.held_up = true;
                     remaining = 0;

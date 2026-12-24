@@ -713,16 +713,17 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         constexpr int visit = 11;
         constexpr unsigned kVisitUs = 200000;
         // The bind takes the whole time of its visit, or leaves some for the start.
+        constexpr int kSteps = 3;  // the time of a tick ends the questions twice
         struct Arrival { std::string name; int needs; bool room; };
         for (const auto& [name, needs, room] : std::vector<Arrival>{{first, 3, false}, {last, visit, false},
-                 {"Escape_Off_Aud", visit + 1, false}, {"Escape_Off_Lgts", visit + 7, false}, {"Escape_Off-R1_Aud", 3, true}}) {
+                 {"Escape_Off_Aud", visit + 1, false}, {"Escape_Off_Lgts", visit + 7, false}, {"Escape_Off-R1_Aud", kSteps + 1, true}}) {
             if (never && name != first) break;
             stream.set_stock_kismet_actions(true);
             // No level is cut by its size, but for one that has no time limit: its bind ends a visit.
             const bool cut = at_once && name == last;
             stream.set_slice_units(cut ? 16 : 1u << 20);
             stream.set_slice_time(at_once ? 0 : room ? 60 * kVisitUs : kVisitUs);
-            int frame = int(stream.stats().loaded) * 1000 + 1, bound = 0, started = 0, asked = 0;
+            int frame = int(stream.stats().loaded) * 1000 + 1, bound = 0, started = 0, asks = 0;
             const auto wall = std::chrono::steady_clock::now();
             stream.set_arrival_hooks({
                 [&](const Levels&) { bound = frame; },
@@ -733,12 +734,17 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
                     if (!room) std::this_thread::sleep_for(std::chrono::microseconds(kVisitUs));
                     return true;
                 },
-                [&, name = name, needs = needs](const Levels& batch, bool begin, bool wait) {
+                [&, name = name](const Levels& batch, uint64_t deadline) {
                     CHECK(batch == Levels{name} && !started);
-                    CHECK_EQ(begin, !asked);
-                    if (begin) CHECK_EQ(frame, bound + !at_once);  // the bind has used the time of its tick
-                    CHECK_EQ(wait, at_once && !begin);
-                    ++asked;
+                    CHECK_EQ(deadline == 0, at_once);
+                    ++asks;
+                    CHECK_EQ(frame, at_once ? bound : bound + asks);  // the bind has used the time of its tick
+                    return at_once || asks == kSteps;
+                },
+                [&, needs = needs](bool wait) {
+                    CHECK(!started);
+                    CHECK_EQ(asks, at_once ? 1 : kSteps);
+                    CHECK_EQ(wait, at_once);
                     return !never && !at_once && frame >= bound + needs;
                 }
             });

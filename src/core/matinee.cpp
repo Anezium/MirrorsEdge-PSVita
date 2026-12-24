@@ -1050,10 +1050,27 @@ void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
     }
 }
 
+void Matinee::skeletal_targets(Object* op, std::vector<SkeletalTarget>& targets) const {
+    auto* skeletal = lk_.find_class("Engine.SkeletalMeshActor");
+    auto* data = skeletal ? resolve_data(op) : nullptr;
+    if (!data) return;
+    Play binding;
+    bind_group_actors(op, data, &binding);
+    for (const auto& group : binding.groups) {
+        if (!group.actor || !group.actor->is_a(skeletal)) continue;
+        for (auto* track : object_array(group.group, "InterpTracks")) {
+            if (!track->cls || get_bool(track, "bDisableTrack")) continue;
+            const auto cls = track->cls->path();
+            const bool move = cls == "Engine.InterpTrackMove";
+            if (move || (cls == "Engine.InterpTrackAnimControl" && array_count(track, "AnimSeqs")))
+                targets.push_back({op, group.group, group.actor, track, move});
+        }
+    }
+}
+
 std::vector<Matinee::SkeletalTarget> Matinee::skeletal_targets(const std::string& level) const {
     std::vector<SkeletalTarget> targets;
-    auto* skeletal = lk_.find_class("Engine.SkeletalMeshActor");
-    if (!interp_class_ || !skeletal) return targets;
+    if (!interp_class_) return targets;
     for (size_t i = 0; i < lk_.packages().size(); ++i) {
         const auto& package = *lk_.packages()[i];
         if (package.name() != level) continue;
@@ -1069,21 +1086,7 @@ std::vector<Matinee::SkeletalTarget> Matinee::skeletal_targets(const std::string
             if (!op || (known && *known == No)) continue;
             const bool action = op->is_a(interp_class_);
             if (known && op->cls) *known = action ? Yes : No;
-            if (!action || !op->props) continue;
-            auto* data = resolve_data(op);
-            if (!data) continue;
-            Play binding;
-            bind_group_actors(op, data, &binding);
-            for (const auto& group : binding.groups) {
-                if (!group.actor || !group.actor->is_a(skeletal)) continue;
-                for (auto* track : object_array(group.group, "InterpTracks")) {
-                    if (!track->cls || get_bool(track, "bDisableTrack")) continue;
-                    const auto cls = track->cls->path();
-                    const bool move = cls == "Engine.InterpTrackMove";
-                    if (move || (cls == "Engine.InterpTrackAnimControl" && array_count(track, "AnimSeqs")))
-                        targets.push_back({op, group.group, group.actor, track, move});
-                }
-            }
+            if (action && op->props) skeletal_targets(op, targets);
         }
     }
     return targets;

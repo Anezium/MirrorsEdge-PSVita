@@ -12,8 +12,10 @@
 
 #include "core/animtree.h"
 #include "core/decode_ahead.h"
+#include "core/kismet.h"
 #include "core/me_campaign.h"
 #include "core/me_matinee.h"
+#include "core/me_placement.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/object_set.h"
@@ -78,12 +80,16 @@ void take_all(Linker& lk, const Assets& assets, bool late) {
     CHECK_EQ(after.waiting_bytes, 0u);
 }
 
+std::string packages_with(const std::string& map) {
+    for (const char* name : {"ME_CAMPAIGN_PLAIN", "ME_PLAZA_PLAIN", "ME_MATERIAL_PLAIN"})
+        if (const char* folder = std::getenv(name); folder &&
+            std::filesystem::exists(std::filesystem::path(folder) / (map + ".upk"))) return folder;
+    return {};
+}
+
 void every_asset(const char* map) {
     const char* data = std::getenv("ME_SP01_DATA");
-    std::string plain;
-    for (const char* name : {"ME_CAMPAIGN_PLAIN", "ME_PLAZA_PLAIN", "ME_MATERIAL_PLAIN"})
-        if (const char* folder = std::getenv(name); folder && plain.empty() &&
-            std::filesystem::exists(std::filesystem::path(folder) / (std::string(map) + ".upk"))) plain = folder;
+    const auto plain = packages_with(map);
     if (!data || plain.empty()) {
         amrtest::skip("set ME_SP01_DATA to the staged data and ME_CAMPAIGN_PLAIN or ME_PLAZA_PLAIN to the packages");
         return;
@@ -134,14 +140,10 @@ TEST(decode_ahead_every_asset_of_the_tutorial) {
     for (auto* mesh : some) leaving.insert(mesh);
     animtree_decode_ahead(rt.linker, some, false);
     animtree_decode_ahead(rt.linker, some, false);
-    CHECK_EQ(animtree_ahead_work(rt.linker).asked, 0u);
-    for (int tick = 0; tick < 3; ++tick) animtree_next_ahead(rt.linker);  // the fourth has not been handed over
+    CHECK_EQ(animtree_ahead_work(rt.linker).asked, 4u);
     animtree_decode_ahead(rt.linker, {assets.clips.front()}, true);
-    CHECK_EQ(animtree_ahead_work(rt.linker).asked, 4u);
     animtree_remove_level(world, leaving);
-    animtree_next_ahead(rt.linker);
-    CHECK_EQ(animtree_ahead_work(rt.linker).asked, 4u);
-    CHECK_EQ(animtree_ahead_work(rt.linker).dropped, 3u);
+    CHECK_EQ(animtree_ahead_work(rt.linker).dropped, 4u);
     std::string error;
     CHECK(animtree_decoded_ahead(rt.linker, true));
     CHECK(animtree_ahead_work(rt.linker).waiting_bytes > 0);
@@ -157,6 +159,49 @@ TEST(decode_ahead_every_asset_of_the_tutorial) {
         take_all(rt.linker, first, true);
     }
     take_all(rt.linker, second, false);
+}
+
+// A bind that leaves no time: the questions about the level come in steps, one scene, track or mesh each, and in the
+// end the thread knows as much as when they come at once.
+TEST(decode_ahead_asks_about_a_level_in_steps) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const std::string name = "Escape_St1_Spt";
+    const auto plain = packages_with(name);
+    if (!data || plain.empty()) {
+        amrtest::skip("set ME_SP01_DATA to the staged data and ME_CAMPAIGN_PLAIN or ME_PLAZA_PLAIN to the packages");
+        return;
+    }
+    Set slow(decode_ahead_slow, false);
+    const auto& zones = campaign::chapter_for_map("Escape_p")->zones;
+    const auto zone = std::find_if(zones.begin(), zones.end(), [&](const auto& levels) {
+        return std::find(levels.begin(), levels.end(), name) != levels.end();
+    });
+    CHECK(zone != zones.end());
+    size_t asked[2] = {}, steps[2] = {}, least = 0;
+    for (const bool hurry : {false, true}) {
+        MeRuntime rt;
+        sp01::boot(rt, data, plain, *zone, "INT");
+        World world(rt.linker, *rt.vm);
+        instance_me_meshes(world);
+        register_kismet_natives(*rt.vm, world);
+        std::string why;
+        CHECK(world.adopt_levels(*zone, &why));
+        sp01::StoryTemplates templates;
+        sp01::retain_story_animations(rt.linker, {}, &templates);
+        for (const auto& package : rt.linker.packages()) package->release_bytes();
+        auto& ahead = templates.ahead;
+        least = ahead.scenes.size() + ahead.meshes.size();
+        CHECK(!ahead.scenes.empty() && !ahead.meshes.empty());
+        do ++steps[hurry];
+        while (!sp01::ask_ahead(world, ahead, [&] { return hurry; }));
+        CHECK(ahead.scenes.empty() && ahead.cast.empty() && ahead.meshes.empty());
+        asked[hurry] = animtree_ahead_work(rt.linker).asked;
+    }
+    std::printf("    %zu clips and meshes in %zu steps\n", asked[1], steps[1]);
+    CHECK_EQ(steps[0], size_t(1));
+    CHECK(steps[1] > least);
+    CHECK(asked[0] > 0);
+    CHECK_EQ(asked[1], asked[0]);
 }
 
 TEST(decode_ahead_comparison_sees_one_bit) {

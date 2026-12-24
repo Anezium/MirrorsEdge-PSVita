@@ -273,9 +273,11 @@ public:
         using Levels = std::vector<std::string>;
         std::function<void(const Levels&)> prepare, finish, discard;
         std::function<bool(const Levels&, uint64_t)> prepare_step;
-        // Optional. Between `prepare` and `finish`: what `finish` will need from another thread. The first call
-        // asks for it, each one says whether it is there. `wait`: it comes back only then, if it can.
-        std::function<bool(const Levels&, bool first, bool wait)> ready;
+        // Optional. Between `prepare` and `finish`: asks another thread for what `finish` will need. False when the
+        // time was over before the last of it, then the next tick goes on.
+        std::function<bool(const Levels&, uint64_t deadline)> ask;
+        // Is all of it there? `wait`: comes back only then, if it can.
+        std::function<bool(bool wait)> ready;
     };
     void set_arrival_hooks(ArrivalHooks hooks) { arrivals_ = std::move(hooks); }
     // Zero retains the synchronous story transaction, including checkpoint setup.
@@ -472,7 +474,7 @@ private:
     void settle_paths();
     void track_transfer(bool layouts_changed);
     void publish_slice(unsigned remaining, uint64_t deadline = 0);
-    void ask_ready(Slice& job, const ArrivalHooks::Levels& levels);
+    void ask_ahead(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline);
     bool startup_ready(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline);
     void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
     void note_step(const char* work, const std::string& name);

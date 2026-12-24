@@ -1,6 +1,5 @@
 #include "decode_ahead.h"
 
-#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -120,11 +119,9 @@ std::optional<DecodeInput> decode_input(Object* asset) {
         if (!input.kept.omitted_prefix || !describe_anim_sequence(asset, &input.clip, nullptr)) return {};
         return input;
     }
-    if (type != names().make("SkeletalMesh") || input.kept.omitted_prefix) return {};
-    CookedBody start;
-    if (!read_cooked_body_prefix(package, index, 16 * 1024, &start)) return {};
+    if (type != names().make("SkeletalMesh") || !input.kept.native_start) return {};
     input.mesh = true;
-    input.mesh_tail = start.tail;
+    input.mesh_tail = input.kept.native_start;
     input.platform = package.summary().is_me() ? SkelPlatform::GogPC : SkelPlatform::Xenon;
     return input;
 }
@@ -145,29 +142,12 @@ bool DecodeReader::start() {
 }
 
 void DecodeReader::ask(Object* asset, bool soon) {
+    free_orphans();
     if (decode_ahead_slow) return;
     if (const auto known = requests_.find(asset); known != requests_.end()) {
         known->second->soon |= soon;
         return;
     }
-    const auto waits = std::find(later_.begin(), later_.end(), asset);
-    if (!soon) {
-        if (waits == later_.end()) later_.push_back(asset);
-        return;
-    }
-    if (waits != later_.end()) later_.erase(waits);
-    hand_over(asset, true);
-}
-
-void DecodeReader::next() {
-    if (later_.empty()) return;
-    auto* asset = later_.front();
-    later_.pop_front();
-    hand_over(asset, false);
-}
-
-void DecodeReader::hand_over(Object* asset, bool soon) {
-    free_orphans();
     auto input = decode_input(asset);
     if (!input || !start()) return;
     auto request = std::make_unique<Request>();
@@ -185,7 +165,6 @@ void DecodeReader::hand_over(Object* asset, bool soon) {
 
 std::optional<DecodeOutput> DecodeReader::take(const Object* asset) {
     free_orphans();
-    if (const auto waits = std::find(later_.begin(), later_.end(), asset); waits != later_.end()) later_.erase(waits);
     const auto found = requests_.find(asset);
     if (found == requests_.end()) return {};
     auto request = std::move(found->second);
@@ -240,8 +219,6 @@ bool DecodeReader::settled(bool wait) {
 
 void DecodeReader::drop(const ObjectSet& leaving) {
     free_orphans();
-    later_.erase(std::remove_if(later_.begin(), later_.end(), [&](Object* asset) { return leaving.count(asset) != 0; }),
-                 later_.end());
     for (auto it = requests_.begin(); it != requests_.end();) {
         if (!leaving.count(const_cast<Object*>(it->first))) {
             ++it;

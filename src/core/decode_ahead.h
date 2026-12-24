@@ -56,11 +56,8 @@ public:
     DecodeReader(const DecodeReader&) = delete;
     DecodeReader& operator=(const DecodeReader&) = delete;
 
-    // `soon`: a level waits for it, so the thread takes it first. Else the game thread hands it over in a later
-    // call of `next`, because what it reads of a mesh itself costs milliseconds on the console.
+    // `soon`: before the requests that are not.
     void ask(Object* asset, bool soon);
-    // One tick has begun: hands over one of the assets that can wait.
-    void next();
     // The result if it is there. In any case the request is over.
     std::optional<DecodeOutput> take(const Object* asset);
     // No request that was made with `soon` is left to do. `wait`: come back only then.
@@ -78,12 +75,10 @@ private:
         size_t bytes = 0;
     };
     bool start();
-    void hand_over(Object* asset, bool soon);
     void withdraw(std::unique_ptr<Request> request);
     void free_orphans();
 
     // Of the game thread.
-    std::deque<Object*> later_;
     std::map<const Object*, std::unique_ptr<Request>> requests_;
     std::vector<std::unique_ptr<Request>> orphans_;  // the thread may still be at the first of them
     AheadWork work_;  // the requests only
