@@ -33,7 +33,7 @@ One difference stays: for a point on a link the PC makes a temporary node that l
 Someone who stands on a node or on a link, the most common case, gets it before any walk.
 
 ## Proof
-PC function bench, 4000 inputs each, on a ground of eight strips with steps, holes and slopes, none differs now. Before, on 2000 inputs in the
+PC function bench, 3000 to 4000 inputs each, on a ground of eight strips with steps, holes and slopes, none differs now. Before, on 2000 inputs in the
 range of the game: `start_node` 601, `goal_node_place` 698, `goal_node_pawn` 344, `walk` 1260 (113 with another answer),
 `point_reachable` 75, `reached_node` 34. The octree is the code of the PC, with one cell.
 
