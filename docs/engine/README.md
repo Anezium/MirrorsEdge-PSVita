@@ -163,7 +163,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 119)
+## Behaviour of the original engine (`rule`, 120)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -259,6 +259,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A policeman looks at what he follows, and he blinks](rule-policeman-look.md) | game | host-proven | The policemen kept the head and the eyes of their clip. |
 | [A policeman turns toward her while he strikes, and prepares his landing](rule-policeman-blow-and-fall.md) | game | host-proven | A policeman struck in the direction he had at the start of the blow: she could step aside. |
 | [A policeman walks or runs by his own rule, not by the speeds of the player](rule-policeman-walks-or-runs.md) | game | host-proven | At the first lift the policeman in front fired a second burst 50 ticks after the first, in 7 games of 10. |
+| [A policeman walks to the foot of a jump or a vault that he would reach at a bad angle](rule-policeman-line-up.md) | game | host-proven | On the PC a policeman who comes to a jump or a vault from the side slows to a walk, stops at the node before it and turns to face it. |
 | [A policeman who is about to stop goes on along his speed](rule-policeman-stop-direction.md) | game | host-proven | Between the order to stop and the first step of the clip, a policeman was pushed along the way he wanted to go. |
 | [A policeman who must go back turns round in his run](rule-policeman-turn-running.md) | game | host-proven | A policeman in full run whose next point was behind him curved round to it. |
 | [A policeman who walks into a wall tells his controller](rule-policeman-wall.md) | game | host-proven | A policeman who backed away from her and met a wall kept pushing against it until his order timed out. |
