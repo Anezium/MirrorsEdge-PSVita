@@ -2,7 +2,8 @@
 
     amr_me_ui <dir> sequences <seed> <count> > file ; python sequences.py file [...]
 
-Events 0x00e61070 and 0x00e6ca60, the run 0x00e11ae0 with its delays, the queue 0x00e0e530, and the operations of
+Events 0x00e61070 and 0x00e6ca60, the update 0x00e12300 of a sequence that may be off or have one off above it, the
+run 0x00e11ae0 with its delays, the queue 0x00e0e530, the one of a state 0x00e5e560, and the operations of
 the classes that the file names. The order of the calls to script, every flag, count and player, and what still waits
 must be the same. Links to variables are left out.
 """
@@ -10,7 +11,7 @@ import pathlib, sys
 
 from bench import Tree
 
-ASK, FIRE, RUN = 0x190, 0x198, 0xE11AE0  # two slots of an event, and a function of the sequence
+ASK, FIRE, UPDATE = 0x190, 0x198, 0x158  # two slots of an event, and one of the sequence
 FIND_FUNCTION_OR_NONE = 0x1109010
 IN, OUT = 0x20, 0x2C  # sizes of a link
 
@@ -58,15 +59,19 @@ def compare(path):
         if kind == 'sequence':
             ops, links, owner, sequence = [], {}, pc.object('UUIObject'), pc.object('UUISequence')
             pc.ids = {}
-            pc.write(sequence + 0x28, '<I', owner)
+            above, inside = pc.object('UUISequence'), pc.object('UUIStateSequence')
+            for at, parent in ((above, 0), (sequence, above), (inside, sequence)):
+                pc.write(at + 0x28, '<I', owner)
+                pc.write(at + 0x44, '<I', parent)
+            pc.array(sequence, 'UUISequence', 'NestedSequences', [0, inside])
         elif kind == 'op':
             name = next(p + v[0] for p in ('U', 'A') if p + v[0] in pc.native)
             at = pc.object(name)
             pc.ids[at] = len(ops)
             ops.append((at, name))
-            latent, auto, call, target, done, most, a, b, player, pad = map(int, v[1:])
-            pc.write(at + 0x28, '<I', sequence)
-            pc.write(at + 0x44, '<I', sequence)
+            latent, auto, call, target, done, most, a, b, player, pad, inner = map(int, v[1:])
+            pc.write(at + 0x28, '<I', inside if inner else sequence)
+            pc.write(at + 0x44, '<I', inside if inner else sequence)
             pc.write(at + 0x84, '<I', latent << 1 | auto << 2)
             pc.write(at + 0xB8, '<i', player)
             if name == 'UUIEvent':
@@ -82,6 +87,9 @@ def compare(path):
             links.setdefault((int(v[0]), v[1]), []).append((int(v[2]), int(v[3]), list(map(int, v[4:]))))
         elif kind == 'done':
             pc.write(ops[int(v[0])][0] + 0xE8, '<I', int(v[1]))
+        elif kind == 'enabled':
+            for at, on in zip((above, sequence, inside), v):
+                pc.write(at + 0x104, '<I', int(on))
         elif kind in ('fire', 'tick'):
             if links:
                 join()
@@ -93,7 +101,7 @@ def compare(path):
                 if pc.call(pc.read(table + ASK, '<I'), event, 0, owner, owner, int(v[1]), 0):
                     ran = int(pc.call(pc.read(table + FIRE, '<I'), event, 0, owner, owner, int(v[1]), 0) != 0)
             else:
-                pc.call(RUN, sequence, int(v[0]), 0)
+                pc.call(pc.read(pc.read(sequence, '<I') + UPDATE, '<I'), sequence, int(v[0]))
         else:
             if kind == 'call':
                 mine = [str(x) for x in (pc.calls.pop(0) if pc.calls else ('-', 'nothing'))]

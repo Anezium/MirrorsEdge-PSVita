@@ -21,6 +21,7 @@ PROCESS_EVENT, PROCESS_DELEGATE = 0xF4, 0xF8  # slots
 ACTIVATE, DEACTIVATE, FIRST_STATE = 0xC59A40, 0xC59D10, 0xC5EDA0
 CLASS_DEFAULT, CONSTRUCT, HELP_BINDINGS = 0x10FC960, 0x1110DD0, 0xC74950
 MAKE, REBUILD, ENABLE, SET_FOCUS, FOCUS_CHILD, KILL_FOCUS = 0x1B4, 0x128, 0x12C, 0x160, 0x164, 0x168
+ACTIVATED = 0x15C  # a slot of an operation
 IS_GAME, ENGINE, IDENTITY = 0x2027FD8, 0x1FF8B20, 0x1F734E0
 ONES = [float(i % 5 == 0) for i in range(16)]  # the matrix that turns nothing
 ANSWER_AT = {'IsStateAllowed': 12, 'ActivateState': 8, 'DeactivateState': 8}
@@ -315,6 +316,21 @@ class Tree(Pc):
         return ['links', str(i), str(tab), ' '.join(str(self.id(v)) for v in self.read(data, '<4I')),
                 ' '.join(str(self.id(v)) for v in near)]
 
+    def act(self, kind, type, state, *targets):
+        """An operation of a sequence on widgets: did it raise its second output?"""
+        kind = 'U' + kind
+        op, links = self.object(kind), self.alloc(2 * 0x2C)
+        self.put(op, 'USequenceOp', 'OutputLinks', '<III', links, 2, 2)
+        self.array(op, 'USequenceAction', 'Targets', [self.nodes[int(t)] if int(t) >= 0 else 0 for t in targets])
+        if kind == 'UUIAction_ActivateState':
+            self.put(op, kind, 'StateType', '<I', self.type('U' + type))
+            if state != '-':
+                at = self.nodes[int(state.split('.')[0])]
+                self.put(op, kind, 'TargetState', '<I', next(
+                    s for s in self.items(at, 'StateStack') + self.items(at, 'InactiveStates') if self.ids[s] == state))
+        self.call(self.read(self.read(op, '<I') + ACTIVATED, '<I'), op)
+        return self.read(links + 0x2C + 0x18, '<I') & 1
+
     def order(self, row):
         at = self.nodes[int(row[1])]
         slot = lambda n: self.read(self.read(at, '<I') + n, '<I')
@@ -333,6 +349,8 @@ class Tree(Pc):
         if row[0] == 'key':
             self.modifiers = int(row[5])
             return self.call(slot(SCENE_KEY), at, 0, self.name(row[2]), 0, int(row[3]), 0, 0)
+        if row[0] == 'act':
+            return self.act(*row[2:])
         if row[0] == 'first':
             return self.call(FIRST_STATE, at, 0)
         if row[0] == 'make':

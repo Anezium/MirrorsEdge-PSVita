@@ -501,7 +501,7 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
     for (int i = 0; i < count; ++i) {
         auto* o = d.list[next(uint32_t(d.list.size()))];
         const auto& ops = runtime.ops(o);
-        const uint32_t what = next(24);
+        const uint32_t what = next(27);
         if (what < 6) {
             auto* type = kinds[next(5)];
             std::printf("do\t%s\t%d\t%s\n", what < 4 ? "activate" : "deactivate", d.id(o), names().str(type->name).c_str());
@@ -518,6 +518,31 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
         } else if (what < 14) {
             std::printf("do\tkill_focus\t%d\n", d.id(o));
             std::printf("answer\t%d\n", ops.kill_focus(runtime, o, nullptr, 0));
+        } else if (what >= 24) {  // the same through an operation of a sequence, with targets of any kind
+            const char* const path = what == 24 ? "Engine.UIAction_SetFocus" : "Engine.UIAction_ActivateState";
+            auto* op = vm.new_object(linker.find_class(path), scene, names().make(path));
+            auto& targets = *reinterpret_cast<ScriptArray*>(op->props + apt::find_property(op->cls, "Targets")->offset);
+            array_resize(targets, int32_t(1 + next(3)), sizeof(Object*));
+            for (int32_t k = 0; k < targets.num; ++k)
+                static_cast<Object**>(targets.data)[k] =
+                    !next(8) ? nullptr : k == 0 ? o : next(6) ? d.list[next(uint32_t(d.list.size()))] : scene;
+            world.set_bool(op, "bAutoTargetOwner", false);
+            world.set_bool(op, "bCallHandler", false);
+            const int32_t player = 0;
+            std::memcpy(op->props + apt::find_property(op->cls, "PlayerIndex")->offset, &player, sizeof player);
+            Object* state = nullptr;
+            const auto own = d.objects(o, next(2) ? "StateStack" : "InactiveStates");
+            if (what == 26 && !own.empty()) state = own[next(uint32_t(own.size()))];
+            auto* type = kinds[next(5)];
+            if (what > 24) {
+                std::memcpy(op->props + apt::find_property(op->cls, "StateType")->offset, &type, sizeof type);
+                world.set_object(op, "TargetState", state);
+            }
+            std::printf("do\tact\t0\t%s\t%s\t%s", path + 7, names().str(type->name).c_str(), state ? d.who(state).c_str() : "-");
+            for (int32_t k = 0; k < targets.num; ++k) std::printf("\t%d", d.id(static_cast<Object**>(targets.data)[k]));
+            std::printf("\n");
+            ui::action_ops(runtime, op).activated(runtime, op);
+            std::printf("answer\t%d\n", what > 24 && apt::property(op, "OutputLinks").element(1).field("bHasImpulse").flag());
         } else if (what >= 16) {
             ui::InputEvent event;
             event.key = next(3) ? keys[next(uint32_t(keys.size()))] : names().make("XboxTypeS_A");
@@ -705,16 +730,22 @@ int sequences(Linker& linker, uint32_t seed, int count) {
         number.clear();
         runtime.impl().delayed.clear();
         auto* owner = made("Engine.UIObject");
+        // A sequence, the one above it, and the one of a state inside it: what waits in that one waits in the sequence.
+        auto* above = made("Engine.UISequence", owner);
         auto* sequence = made("Engine.UISequence", owner);
+        auto* inside = made("Engine.UIStateSequence", owner);
+        world.set_object(sequence, "ParentSequence", above);
+        world.set_object(inside, "ParentSequence", sequence);
         std::printf("sequence\n");
         std::vector<Object*> ops;
         const int size = 3 + int(dice(7));
         for (int i = 0; i < size; ++i) {
             const int type = i == 0 ? 0 : int(dice(5));
-            auto* op = made(types[type], sequence);
+            auto* its = dice(3) ? sequence : inside;
+            auto* op = made(types[type], its);
             number[op] = i;
             ops.push_back(op);
-            world.set_object(op, "ParentSequence", sequence);
+            world.set_object(op, "ParentSequence", its);
             for (const char* name : {"bLatentExecution", "bAutoActivateOutputLinks", "bCallHandler", "bAutoTargetOwner", "bIsDone"})
                 if (const auto at = apt::property(op, name); at.data) flag(at, dice(3) != 0);
             // Without the handler the state action asks the widget for a state, and here it has none to give.
@@ -729,10 +760,10 @@ int sequences(Linker& linker, uint32_t seed, int count) {
                 put(apt::property(op, "ValueB"), int32_t(dice(3)));
             }
             const auto on = [&](const char* name) { return int(apt::property(op, name).flag()); };
-            std::printf("op\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", names().str(op->cls->name).c_str(),
+            std::printf("op\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", names().str(op->cls->name).c_str(),
                         on("bLatentExecution"), on("bAutoActivateOutputLinks"), on("bCallHandler"), on("bAutoTargetOwner"),
                         on("bIsDone"), integer(op, "MaxTriggerCount"), integer(op, "ValueA"), integer(op, "ValueB"),
-                        integer(op, "PlayerIndex"), integer(op, "GamepadID"));
+                        integer(op, "PlayerIndex"), integer(op, "GamepadID"), int(its == inside));
         }
         for (auto* op : ops) {
             for (const char* list : {"InputLinks", "OutputLinks"}) {
@@ -765,6 +796,12 @@ int sequences(Linker& linker, uint32_t seed, int count) {
                         flag(done, dice(2) != 0);
                         std::printf("done\t%d\t%d\n", who(op), int(done.flag()));
                     }
+            std::printf("enabled");
+            for (auto* o : {above, sequence, inside}) {
+                world.set_bool(o, "bEnabled", dice(6) != 0);
+                std::printf("\t%d", int(world.get_bool(o, "bEnabled")));
+            }
+            std::printf("\n");
             if (step % 2 == 0) {
                 Object* event = ops[0];
                 for (auto* op : ops)
