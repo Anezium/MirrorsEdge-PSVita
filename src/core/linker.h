@@ -23,6 +23,9 @@
 namespace amr {
 
 enum class GameProfile { Alice, MirrorsEdge };
+// Does a checkpoint store actors? The engine does. Mirror's Edge writes the
+// name of the checkpoint only, and the level makes its men again.
+constexpr bool checkpoint_stores_actors(GameProfile game) { return game != GameProfile::MirrorsEdge; }
 
 // Case-insensitive dotted-path to objects index. The linker's own table, not a
 // gameplay map: keys are pooled once in lower-case and the table is

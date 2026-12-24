@@ -1,3 +1,4 @@
+#include "core/ai_arrival.h"
 #include "core/template_copy.h"
 #include "tree_text.h"
 #include "core/perf.h"
@@ -6492,6 +6493,412 @@ TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
         if (!life) game.die();
     }
     check_no_script_gap(w);
+}
+
+// Several factories fire in one tick. ai_arrival makes their men one per tick,
+// and each of them appears at the place and in the tick of the PC.
+namespace {
+struct ArrivalWave {
+    struct Man {
+        Object* pawn;
+        std::string place, type;
+        int made, seen;
+    };
+    FlightLift& game;
+    World& w = game.w;
+    std::vector<Object*> ops;
+    std::vector<Man> men;
+    std::set<Object*> known;
+
+    // Of every class, not only the assault policemen.
+    static std::vector<Object*> bots(World& w) {
+        std::vector<Object*> out;
+        for (auto* a : w.actors())
+            if (w.is_live(a) && a->is_a(w.linker().find_class("TdGame.TdBotPawn"))) out.push_back(a);
+        return out;
+    }
+    ArrivalWave(FlightLift& lift, size_t count) : game(lift) {
+        for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+                 w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true)) {
+            int points = 0;
+            const auto links = apt::property(o, "VariableLinks");
+            for (int i = 0; i < links.array().num; ++i)
+                if (str_get(links.element(i).field("LinkDesc").as<ScriptArray>(PropKind::Str)) == "Spawn Point")
+                    points += links.element(i).field("LinkedVariables").array().num;
+            if (ops.size() < count && !w.get_bool(o, "bActive") && w.get_bool(o, "bEnabled") && points &&
+                apt::property(o, "Factory").object() &&
+                apt::property(o, "SpawnedCount").as<int32_t>(PropKind::Int) == 0) ops.push_back(o);
+        }
+        for (auto* bot : bots(w)) known.insert(bot);
+    }
+    void start() {
+        for (auto* op : ops) CHECK(w.kismet()->activate_input(op, 0));
+    }
+    void ticks(int count) {
+        for (int i = 0; i < count; ++i) {
+            game.ticks(1);
+            for (auto* a : bots(w)) {
+                if (!known.insert(a).second) continue;
+                const auto at = w.get_vec(a, "Location");
+                char place[80];
+                std::snprintf(place, sizeof place, "%.2f %.2f %.2f %d", double(at.x), double(at.y), double(at.z),
+                              w.get_rot(a, "Rotation").yaw);
+                men.push_back({a, place, a->cls->path(), game.now, 0});
+            }
+            for (auto& man : men)
+                if (!man.seen && w.is_live(man.pawn) && !w.get_bool(man.pawn, "bHidden")) man.seen = game.now;
+        }
+    }
+    int hidden() const {
+        int n = 0;
+        for (auto* a : bots(w)) n += w.get_bool(a, "bHidden");
+        return n;
+    }
+};
+// The value of a field with all that is in it. An object counts as its class.
+void field_text(std::string& out, const Property* p, const uint8_t* data) {
+    char text[64];
+    if (p->pk == PropKind::Bool) std::snprintf(text, sizeof text, "%d ", int(bool_get(p, data)));
+    else if (p->pk == PropKind::Byte) std::snprintf(text, sizeof text, "%d ", int(*data));
+    else if (p->pk == PropKind::Int) {
+        int32_t value;
+        std::memcpy(&value, data, sizeof value);
+        std::snprintf(text, sizeof text, "%d ", value);
+    } else if (p->pk == PropKind::Float) {
+        float value;
+        std::memcpy(&value, data, sizeof value);
+        std::snprintf(text, sizeof text, "%.9g ", double(value));
+    } else if (p->pk == PropKind::Name) {
+        Name value;
+        std::memcpy(&value, data, sizeof value);
+        out += names().str(value) + " ";
+        return;
+    } else if (p->pk == PropKind::Object || p->pk == PropKind::Component) {
+        Object* value;
+        std::memcpy(&value, data, sizeof value);
+        out += (!value ? "none" : value->cls ? names().str(value->cls->name) : "class") + " ";
+        return;
+    } else if (p->pk == PropKind::Struct) {
+        for (const auto* q : static_cast<const Struct*>(p->ref)->all_props)
+            for (int i = 0; i < q->array_dim; ++i) field_text(out, q, data + q->offset + i * q->elem_size);
+        return;
+    } else if (p->pk == PropKind::Array) {
+        const auto* list = reinterpret_cast<const ScriptArray*>(data);
+        const auto* inner = static_cast<const Property*>(p->ref);
+        out += std::to_string(list->num) + ": ";
+        for (int i = 0; inner && i < list->num; ++i)
+            field_text(out, inner, static_cast<const uint8_t*>(list->data) + i * prop_element_stride(inner));
+        return;
+    } else return;
+    out += text;
+}
+// Every field of a man, his controller and his weapon.
+std::map<std::string, std::string> arrival_state(World& w, Object* pawn) {
+    std::map<std::string, std::string> out;
+    auto* controller = w.get_object(pawn, "Controller");
+    const std::pair<const char*, Object*> parts[] = {
+        {"pawn", pawn}, {"controller", controller}, {"weapon", w.get_object(pawn, "Weapon")},
+        {"mesh", w.get_object(pawn, "Mesh")}, {"inventory", w.get_object(pawn, "InvManager")}};
+    for (const auto& [name, o] : parts) {
+        out[std::string(name) + " class"] = o ? o->cls->path() : "none";
+        if (!o) continue;
+        for (const auto* p : o->cls->all_props) {
+            auto& all = out[std::string(name) + "." + names().str(p->name)];
+            for (int i = 0; i < p->array_dim; ++i) field_text(all, p, o->props + p->offset + i * p->elem_size);
+            // BeginAdvance and StartTestingCombatTransitions draw these rates: a + a * FRand(). One outside of that stays.
+            for (const auto& [timer, low] : {std::pair<std::string, float>{"TestAdvanceMovement ", .1f},
+                                             {"TestCombatTransitions ", .1f}, {"TestLastKnownLocationVisible ", .2f}}) {
+                size_t at = all.find(timer);
+                if (at == std::string::npos) continue;
+                at += timer.size();
+                const float rate = std::strtof(all.c_str() + at, nullptr);
+                if (rate >= low && rate <= 2 * low) all.replace(at, all.find(' ', at) - at, "random");
+            }
+        }
+    }
+    if (auto* mesh = w.get_object(pawn, "Mesh")) {
+        auto* tree = w.get_object(mesh, "Animations");
+        std::string all = tree ? test_support::tree_text(tree) : "none";
+        const std::string own = names().str(pawn->name);  // the number of a name counts the actors made before
+        for (size_t at; (at = all.find(own)) != std::string::npos;) all.replace(at, own.size(), "PAWN");
+        out["tree"] = all;
+    }
+    return out;
+}
+struct ArrivalSetting {
+    AiArrival before = ai_arrival;
+    explicit ArrivalSetting(AiArrival value) { ai_arrival = value; }
+    ~ArrivalSetting() { ai_arrival = before; }
+};
+}  // namespace
+
+TEST(me_flight_men_of_one_tick_are_made_apart_and_appear_together) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    // What a man has from the tick he was made in and from the random numbers,
+    // which come in another order.
+    const auto apart = [](const std::string& key) {
+        for (const char* end : {".CreationTime", ".SpawnTime", ".noise1time", ".NetUpdateTime", ".MeleePredictionTime",
+                                ".SightCounter", ".ActualFireIntervalNoise", "GoodFiringPosition", ".PathfindingGoalPos", ".RouteCache", ".RouteDist",
+                                ".fCurrentRouteDistance", ".DirectionOfMovement"}) {
+            const std::string tail = end;
+            if (key.size() >= tail.size() && key.compare(key.size() - tail.size(), tail.size(), tail) == 0) return true;
+        }
+        return false;
+    };
+    // One man, a few, then more than the queue takes: the fifth comes with the
+    // fourth. Not every factory of the map makes a man in this state.
+    for (const size_t count : {size_t(1), size_t(4), size_t(8)}) {
+        std::vector<int> turns;
+        std::map<std::string, std::array<int, 2>> pc;
+        std::map<std::string, std::map<std::string, std::string>> state;
+        int differ = 0;
+        int most = 0;
+        for (const auto way : {AiArrival::Together, AiArrival::OnePerTick, AiArrival::Stages}) {
+            const ArrivalSetting setting(way);
+            Sp01VitaSession session;
+            flight_at(session, data, stage, "01bPlaza_Tunnels");
+            FlightLift game{session};
+            game.ticks(5);
+            ArrivalWave wave(game, count);
+            CHECK_EQ(wave.ops.size(), count);
+            const int start = game.now;
+            // Who looks for the player in each tick, and the guards that the
+            // manager counts: a man from the tick in which the PC makes him.
+            auto* managers = game.w.linker().find_class("TdGame.TdAIManager");
+            Object* manager = nullptr;
+            for (auto* a : game.w.actors()) if (a && a->is_a(managers)) manager = a;
+            CHECK(manager);
+            std::vector<int> here;
+            wave.start();
+            for (int tick = 0; tick < 12; ++tick) {
+                wave.ticks(1);
+                const auto* p = game.w.prop_of(manager, "UpdateVisibilityIndex");
+                int32_t turn = -1;
+                std::memcpy(&turn, manager->props + p->offset, sizeof turn);
+                here.push_back(turn);
+                // Its scripts share the path searches by the number of guards.
+                for (const char* list : {"AIControllers", "PathfindingData"})
+                    here.push_back(reinterpret_cast<const ScriptArray*>(
+                        manager->props + game.w.prop_of(manager, list)->offset)->num);
+            }
+            if (way == AiArrival::Together) turns = here;
+            if (here != turns) {
+                std::printf("    way %d, %zu factories, turns and guards on the PC and here:", int(way), count);
+                for (size_t i = 0; i < here.size(); ++i) std::printf(" %d/%d", turns[i], here[i]);
+                std::printf("\n");
+            }
+            CHECK(here == turns);
+            if (way == AiArrival::Together) most = int(wave.men.size());
+            CHECK(most >= (count == 1 ? 1 : count == 4 ? 4 : 6));
+            CHECK_EQ(int(wave.men.size()), most);
+            std::map<int, int> per_tick;
+            for (const auto& man : wave.men) {
+                ++per_tick[man.made];
+                std::printf("    way %d, %zu factories: %s at %s made %d seen %d\n", int(way), count, man.type.c_str(),
+                            man.place.c_str(), man.made - start, man.seen - start);
+                if (way == AiArrival::Together) pc[man.place] = {man.made - start, man.seen - start};
+                else CHECK(pc.count(man.place) && pc[man.place][1] == man.seen - start);
+                CHECK(man.seen);
+                const auto now = arrival_state(game.w, man.pawn);
+                auto& then = state[man.place];
+                if (way == AiArrival::Together) then = now;
+                for (const auto& [key, value] : now)
+                    if (then[key] != value && !apart(key)) {
+                        ++differ;
+                        size_t at = 0;
+                        while (at < value.size() && at < then[key].size() && value[at] == then[key][at]) ++at;
+                        at = at > 60 ? value.rfind(' ', at - 40) + 1 : 0;
+                        std::printf("    way %d %s: PC %s, here %s\n", int(way), key.c_str(), then[key].substr(at, 120).c_str(),
+                                    value.substr(at, 120).c_str());
+                    }
+            }
+            if (way != AiArrival::Stages) CHECK_EQ(int(per_tick.size()), way == AiArrival::Together ? 1 : std::min(most, 4));
+            for (const auto& [tick, made] : per_tick)
+                if (way == AiArrival::OnePerTick) CHECK_EQ(made, tick - start == 4 ? most - 3 : 1);
+                else if (way == AiArrival::Stages) CHECK(made <= (most <= 5 ? 1 : 2));
+        }
+        CHECK_EQ(differ, 0);
+    }
+}
+
+// The two lists of the manager agree on who has which place, also when an
+// earlier guard is still to come.
+TEST(me_flight_a_late_guard_takes_his_place_in_both_lists) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    const ArrivalSetting setting(AiArrival::Together);
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    ArrivalWave wave(game, 4);
+    wave.start();
+    wave.ticks(12);
+    CHECK(wave.men.size() >= 2);
+    size_t index = 0;
+    auto* manager = w.next_actor_of_class(w.linker().find_class("TdGame.TdAIManager"), &index);
+    auto* guard = w.get_object(wave.men.back().pawn, "Controller");
+    CHECK(manager && guard);
+    const auto places = [&](const char* list) {
+        std::vector<int> out;  // 0: empty, 1: another guard, 2: this one
+        const auto rows = apt::property(manager, list);
+        for (int i = 0; i < rows.array().num; ++i) {
+            auto* o = std::string(list) == "AIControllers" ? rows.element(i).object() : rows.element(i).field("C").object();
+            out.push_back(!o ? 0 : o == guard ? 2 : 1);
+        }
+        return out;
+    };
+    const int others = apt::property(manager, "AIControllers").array().num - 1;
+    CHECK(w.call_with_object(manager, names().make("RemoveBot"), guard, "RemoveBot"));
+    for (const int before : {0, 1, 2}) {
+        me_keep_guard_places(w, 3);
+        CHECK(w.call_with_object(manager, names().make("Add"), guard, "Add"));
+        me_take_guard_place(w, guard, before);
+        std::vector<int> wanted(size_t(others), 1);
+        for (int i = 0; i < 3; ++i) wanted.push_back(i == before ? 2 : 0);
+        CHECK(places("AIControllers") == wanted);
+        CHECK(places("PathfindingData") == wanted);
+        CHECK(w.call_with_object(manager, names().make("RemoveBot"), guard, "RemoveBot"));
+        me_keep_guard_places(w, 0);
+        CHECK_EQ(int(places("AIControllers").size()), others);
+        CHECK_EQ(int(places("PathfindingData").size()), others);
+    }
+}
+
+TEST(ai_arrival_plan_keeps_the_order_and_the_worst_tick_low) {
+    const ArrivalSetting setting(AiArrival::Stages);
+    const int worst[] = {100, 100, 100, 140, 200, 200, 240, 270};
+    for (int men = 1; men <= 8; ++men) {
+        ArrivalQueue queue;
+        const char keys[8] = {};
+        int load[20] = {}, last = 0;
+        // Their factories ask one after the other in the first tick.
+        for (int i = 0; i < men; ++i) {
+            auto& man = queue.man_of(reinterpret_cast<const Object*>(&keys[i]), 100);
+            if (i == 0) man.part = Arrival::Enter;  // the first is made at once
+        }
+        for (const auto& man : queue.men()) {
+            CHECK(man.make >= 100 && man.make <= man.build && man.build <= man.enter);
+            CHECK(man.enter > 100 && man.enter >= last && man.enter <= 100 + ArrivalQueue::kHidden - 3);
+            last = man.enter;
+            load[man.make - 100] += 46, load[man.build - 100] += 35;
+            load[man.enter - 100] += 100, load[man.enter - 99] += 35, load[man.enter - 98] += 95;
+        }
+        CHECK(*std::max_element(load, load + 20) <= worst[men - 1]);
+        std::printf("    %d men, worst tick %d\n", men, *std::max_element(load, load + 20));
+    }
+}
+
+// What can end a wave, at each tick of its arrival. Nobody stays hidden, and
+// nobody comes afterwards who would not come on the PC.
+TEST(me_flight_arrival_in_parts_ends_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    for (const char* event : {"death", "respawn beside the level", "level leaves", "disabled", "checkpoint", "collection"}) {
+        std::vector<std::string> pc;
+        size_t men = 0;
+        for (const auto way : {AiArrival::Together, AiArrival::OnePerTick, AiArrival::Stages}) {
+            const ArrivalSetting setting(way);
+            Sp01VitaSession session;
+            flight_at(session, data, stage, "01bPlaza_Tunnels");
+            FlightLift game{session};
+            auto& w = game.w;
+            game.ticks(5);
+            // Pawns of the level that no list of the world knows.
+            const auto unlisted = [&] {
+                int n = 0;
+                session.runtime().vm->for_each_created([&](Object& o) {
+                    n += o.outer == w.world_info()->outer && o.is_a(w.linker().find_class("TdGame.TdBotPawn")) &&
+                         w.is_live(&o);
+                });
+                return n - int(ArrivalWave::bots(w).size());
+            };
+            // In tick 12 all have appeared: without them the squads ask for the next.
+            const int last = std::string(event) == "respawn beside the level" ? 11 : 12;
+            for (int at = 1; at <= last; ++at) {
+                ArrivalWave wave(game, 4);
+                CHECK_EQ(wave.ops.size(), 4);
+                wave.start();
+                wave.ticks(at);
+                const std::string what = event;
+                std::set<Object*> levels;
+                if (what == "death") {
+                    CHECK(session.story().reload_last_checkpoint());
+                } else if (what == "level leaves") {
+                    for (auto* op : wave.ops) {
+                        auto* level = op->outer;
+                        while (level && level->cls->name != names().make("Level")) level = level->outer;
+                        CHECK(level);
+                        levels.insert(level);
+                    }
+                    for (auto* level : levels) w.kismet()->clean_up_level(level);
+                    // At once, not in the next tick of its actions.
+                    CHECK_EQ(unlisted(), 0);
+                    CHECK_EQ(wave.hidden(), 0);
+                } else if (what == "respawn beside the level") {
+                    // The level is not loaded again and keeps its factories.
+                    for (auto* a : ArrivalWave::bots(w)) w.destroy(a);
+                    w.kismet()->end_arrivals();
+                    CHECK_EQ(unlisted(), 0);
+                } else if (what == "checkpoint") {
+                    // A checkpoint of this game holds no actor: the men go on
+                    // in parts. One that does sees complete men only.
+                    const auto parts = [&] {
+                        std::vector<int> all;
+                        for (const auto& man : w.kismet()->arrivals()) all.push_back(man.part);
+                        return all;
+                    };
+                    const auto before = parts();
+                    w.kismet()->checkpoint_comes();
+                    CHECK(parts() == before);
+                    w.kismet()->finish_arrivals();
+                    for (const auto& man : w.kismet()->arrivals()) CHECK(way != AiArrival::Stages || man.part == Arrival::Setup);
+                    if (way == AiArrival::Together) men = ArrivalWave::bots(w).size();
+                    CHECK_EQ(way == AiArrival::OnePerTick ? men : ArrivalWave::bots(w).size(), men);
+                } else if (what == "disabled") {
+                    for (auto* op : wave.ops) CHECK(w.kismet()->activate_input(op, 2));
+                }
+                if (what == "collection") {
+                    const int before = unlisted();
+                    (void)w.collect_dead_actors();
+                    CHECK_EQ(unlisted(), before);
+                }
+                // Without an end the squads make their next men in tick 29.
+                game.ticks(what == "checkpoint" || what == "collection" ? 26 - at : 20);
+                int seen = 0;
+                for (auto* a : ArrivalWave::bots(w)) seen += !w.get_bool(a, "bHidden");
+                const std::string line = what + " after " + std::to_string(at) + ": seen " + std::to_string(seen) +
+                                         ", unlisted " + std::to_string(unlisted());
+                if (way == AiArrival::Together) pc.push_back(line);
+                else {
+                    if (pc[size_t(at - 1)] != line) std::printf("    PC %s, here %s\n", pc[size_t(at - 1)].c_str(), line.c_str());
+                    CHECK(pc[size_t(at - 1)] == line);
+                }
+                if (what != "disabled" && wave.hidden())
+                    std::printf("    way %d %s after %d: %d hidden\n", int(way), event, at, wave.hidden());
+                if (what != "disabled") CHECK_EQ(wave.hidden(), 0);
+                for (auto* level : levels) w.kismet()->level_shown(level);
+                // The next round starts without men.
+                CHECK(session.story().reload_last_checkpoint());
+                game.ticks(2);
+            }
+            // The scene ends with men who are not complete.
+            ArrivalWave wave(game, 4);
+            wave.start();
+            wave.ticks(4);
+        }
+    }
 }
 
 // The trees of a squad, of the player and of the weapons, copied by the lists of

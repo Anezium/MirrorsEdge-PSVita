@@ -1755,6 +1755,7 @@ void Session::select_checkpoint(Object* start) {
     auto& w = scene.world;
     if (!start || !start->is_a(w.linker().find_class("TdGame.TdCheckpoint")) ||
         start->package != w.world_info()->package) throw std::runtime_error("invalid story checkpoint");
+    if (auto* graph = w.kismet()) graph->checkpoint_comes();
     auto set = [&](const char* name, const std::string& value) {
         auto* p = w.prop_of(state_.manager, name);
         if (!p || p->pk != PropKind::Str) throw std::runtime_error(name);
@@ -2029,6 +2030,7 @@ bool Session::finish_checkpoint_reload(bool wait) {
         return false;
     }
     auto* game = w.get_object(info, "Game");
+    w.kismet()->end_arrivals();
     if (!w.event(game, "OnScriptLevelsReloaded")) return false;
     // Resetting a live controller calls PawnDied, which schedules another
     // ResetLevel. The replacement pawn has already been possessed here.

@@ -16,6 +16,7 @@
 #include <psp2/power.h>
 
 #include "core/cache_hash.h"
+#include "core/ai_arrival.h"
 #include "core/actor_collision.h"
 #include "core/pose_blocks.h"
 #include "core/matinee.h"
@@ -1070,6 +1071,9 @@ int main() {
         std::fprintf(file, "ME window_slow=%d\n", amr::window_slow);
         amr::vita::zone_commit_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/zone_commit_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME zone_commit_slow=%d\n", amr::vita::zone_commit_slow);
+        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/ai_arrival_1.flag", &mode_stat) == 0) amr::ai_arrival = amr::AiArrival::OnePerTick;
+        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/ai_arrival_2.flag", &mode_stat) == 0) amr::ai_arrival = amr::AiArrival::Stages;
+        std::fprintf(file, "ME ai_arrival=%d\n", int(amr::ai_arrival));
         amr::unload_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/unload_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME unload_slow=%d\n", amr::unload_slow);
         amr::parse_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/parse_slow.flag", &mode_stat) == 0;

@@ -21,9 +21,11 @@
 #include <tuple>
 
 #include "actor_collision.h"
+#include "animtree.h"
 #include "audio_runtime.h"
 #include "config.h"
 #include "matinee.h"
+#include "me_ai.h"
 #include "me_fade.h"
 #include "me_training.h"
 #include "me_world.h"
@@ -4048,6 +4050,7 @@ void Kismet::actor_factory_activated(Object* op, int input_index) {
     // transient counters; otherwise CheckToggle (inputs 1/2/3: Enable,
     // Disable, Toggle).
     if (input_index == 0 && object_ref(world_, op, "Factory")) {
+        drop_arrival(op);
         world_.set_bool(op, "bIsSpawning", true);
         world_.set_float(op, "RemainingDelay", 0.f);
         set_int_field(world_, op, "SpawnedCount", 0);
@@ -4074,6 +4077,7 @@ void Kismet::actor_factory_activated(Object* op, int input_index) {
 
 // 0x00e06ba0, and 0x01254e10 for the counters.
 void Kismet::actor_factory_ended(Object* op) {
+    drop_arrival(op);
     if (lk_.profile() != GameProfile::MirrorsEdge) return;
     world_.set_bool(op, "bIsSpawning", false);
     if (!has_class(op, lk_.find_class("TdGame.SeqAct_TdActorFactory"))) return;
@@ -4084,7 +4088,7 @@ void Kismet::actor_factory_ended(Object* op) {
 bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     if (!left_levels_.empty() && std::find(left_levels_.begin(), left_levels_.end(),
                                            graph_owner(sequence_of(op))) != left_levels_.end()) return true;
-    if (!kbool(op, KbEnabled) || !world_.get_bool(op, "bIsSpawning")) return true;
+    if (!kbool(op, KbEnabled) || !world_.get_bool(op, "bIsSpawning") || arrivals_.ended(op)) return true;
     // 0x0125b92c: the action that makes policemen lasts until as many have died
     // as it makes. Until then the same wave does not come again.
     const bool policemen = lk_.profile() == GameProfile::MirrorsEdge &&
@@ -4117,7 +4121,24 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
             td_defer_forget(op);
             return true;
         }
-        if (!td_defer_step(op, factory)) return false;
+        // His weapon lives on its own while he is hidden: one that comes late
+        // is given the time that it had on the PC.
+        const auto weapon = [&] {
+            auto* pawn = object_ref(world_, op, "DeferPawn");
+            return pawn && world_.is_live(pawn) ? world_.get_object(pawn, "Weapon") : nullptr;
+        };
+        const auto next = [&] {
+            const auto* before = weapon();
+            const bool done = td_defer_step(op, factory);
+            if (auto* made = weapon(); made && made != before)
+                for (int late = arrivals_.late(op); late > 0 && world_.is_live(made); --late) world_.update_timers(made, dt);
+            return done;
+        };
+        bool ready = next();
+        for (int step = 1; !ready && world_.is_live(object_ref(world_, op, "DeferPawn")) &&
+                           arrivals_.catches_up(op, frame_, step, int_field(world_, op, "DeferState") <= 1); ++step)
+            ready = next();
+        if (!ready) return false;
         auto* pawn = object_ref(world_, op, "DeferPawn");
         const int32_t index = int_field(world_, op, "DeferIndex");
         td_defer_forget(op);
@@ -4128,6 +4149,16 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     if (remaining > 0.f) {
         world_.set_float(op, "RemainingDelay", remaining - dt);
         return int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
+    }
+    if (policemen && ai_arrival != AiArrival::Together && !has_man_to_recycle(op)) {
+        if (ai_arrival == AiArrival::Stages) {
+            const bool busy = arrival_tick(op, factory);
+            me_keep_guard_places(world_, arrivals_.to_come());
+            if (busy) return false;
+        } else if (arrivals_.waits(op, frame_)) {
+            me_keep_guard_places(world_, arrivals_.to_come());
+            return false;
+        }
     }
     if (points.size() > 1) {
         const uint8_t selection = world_.get_byte(op, "PointSelection");
@@ -4160,15 +4191,35 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         set_int_field(world_, op, "CurrentSpawnIdx", idx);
         const Vec3 loc = world_.get_vec(point, "Location");
         const Rot3 rot = world_.get_rot(point, "Rotation");
-        spawned = factory_create_actor(factory, loc, rot, op, recycled);
+        auto* man = arrivals_.find(op);
+        if (man && man->part != Arrival::Enter) man = nullptr;
+        spawned = factory_create_actor(factory, loc, rot, op, recycled, man);
         if (!spawned) {
             if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " failed to spawn at " +
                                   names().str(point->name));
+            if (man) {
+                man = arrivals_.find(op);
+                if (!man) return true;
+                // His own scripts took him away: the next point gets another.
+                if (man->listed) man->listed = false, man->pawn = nullptr;
+            }
             stop(op, "the factory created no actor at the spawn point");
             continue;
         }
         world_.set_bool(spawned, "bKillDuringLevelTransition", true);
+        if (man) {
+            man = arrivals_.find(op);  // the scripts of his start can have ended the wave
+            if (!man) return true;
+            man->part = Arrival::Control;
+            man->point = idx;
+            return false;
+        }
         if (int_field(world_, op, "DeferState")) {
+            arrivals_.made(frame_);
+            if (ai_arrival != AiArrival::Together) {
+                me_take_guard_place(world_, world_.get_object(spawned, "Controller"), arrivals_.to_come(op));
+                me_keep_guard_places(world_, arrivals_.to_come());
+            }
             set_int_field(world_, op, "DeferIndex", idx);
             world_.set_float(op, "RemainingDelay", world_.get_float(op, "SpawnDelay"));
             return false;
@@ -4177,8 +4228,108 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         return actor_factory_publish(op, factory, spawned, idx, recycled, produced_output) &&
                (!policemen || reached("DeathCount"));
     }
+    drop_arrival(op);  // no place for him
     world_.set_float(op, "RemainingDelay", world_.get_float(op, "SpawnDelay"));
     return int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
+}
+
+namespace {
+// What td_defer_setup changes to take a man out of the game.
+constexpr const char* kSetAside[] = {"bCollideWorld", "bHidden", "bStasis", "bInitializing"};
+}
+
+// The parts of a man for this tick. False: he enters the world now, by the
+// caller, who looks for the place. His controller comes one tick later.
+bool Kismet::arrival_tick(Object* op, Object* factory) {
+    auto* man = &arrivals_.man_of(op, frame_);
+    bool unused = false;
+    if (man->part == Arrival::Make) {
+        if (!arrivals_.due(*man, frame_)) return true;
+        auto* pawn = factory_create_actor(factory, {}, {}, op, unused, man);
+        man = arrivals_.find(op);
+        if (!man) return true;
+        man->pawn = pawn;
+        man->part = pawn ? Arrival::Build : Arrival::Enter;  // the usual way reports what is missing
+    }
+    if (man->part == Arrival::Build) {
+        if (!arrivals_.due(*man, frame_)) return true;
+        perf::SpawnWhole cost(frame_);
+        cost.made(man->pawn->name, false);
+        auto* mesh = world_.get_object(man->pawn, "Mesh");
+        if (mesh && world_.get_object(mesh, "AnimTreeTemplate"))
+            if (auto* tree = animtree_runtime(world_, mesh)) (void)tree->valid();
+        man->part = Arrival::Enter;
+    }
+    if (man->part == Arrival::Enter) return !arrivals_.due(*man, frame_);
+    if (frame_ <= man->enter) return true;
+    if (!world_.is_live(man->pawn)) {  // taken before his setup, as KillBots does during it
+        arrivals_.end(op);
+        return true;
+    }
+    for (int i = 0; i < 4; ++i) world_.set_bool(man->pawn, kSetAside[i], man->flags[i]);
+    const int point = man->point, late = frame_ - man->start;
+    auto* pawn = factory_create_actor(factory, man->at, world_.get_rot(man->pawn, "Rotation"), op, unused, man);
+    man = arrivals_.find(op);
+    if (!man) return true;
+    if (!pawn || !int_field(world_, op, "DeferState")) {
+        arrivals_.end(op);
+        return true;
+    }
+    man->part = Arrival::Setup;
+    man->late = late;
+    me_take_guard_place(world_, world_.get_object(pawn, "Controller"), arrivals_.to_come(op));
+    set_int_field(world_, op, "DeferIndex", point);
+    world_.set_float(op, "RemainingDelay", world_.get_float(op, "SpawnDelay"));
+    return true;
+}
+
+void Kismet::checkpoint_comes() {
+    if (checkpoint_stores_actors(lk_.profile())) finish_arrivals();
+}
+
+void Kismet::finish_arrivals() {
+    if (ai_arrival != AiArrival::Stages) return;
+    std::vector<const Object*> ops;
+    for (const auto& man : arrivals_.men()) if (man.part != Arrival::Setup && !man.ended) ops.push_back(man.op);
+    for (const auto* known : ops) {
+        auto* op = const_cast<Object*>(known);
+        // Two updates at most: he enters, then his controller comes.
+        for (int i = 0; i < 2; ++i) {
+            auto* man = arrivals_.find(op);
+            if (!man || man->part == Arrival::Setup || man->ended) break;
+            man->enter = std::min(man->enter, man->part == Arrival::Control ? frame_ - 1 : frame_);
+            man->make = man->build = man->enter;
+            (void)actor_factory_update(op, 0.f, nullptr);
+        }
+    }
+}
+
+// The wave of `op` ends before its man is complete.
+void Kismet::drop_arrival(const Object* op) {
+    if (const auto* man = arrivals_.find(op)) {
+        const auto was = *man;
+        arrivals_.forget(op);
+        release_man(was);
+        me_keep_guard_places(world_, arrivals_.to_come());
+    }
+}
+
+void Kismet::end_arrivals() {
+    const auto men = arrivals_.men();
+    arrivals_.end_all();
+    for (const auto& man : men) {
+        if (man.part == Arrival::Setup) continue;
+        arrivals_.end(man.op);
+        release_man(man);
+    }
+    if (!men.empty()) me_keep_guard_places(world_, arrivals_.to_come());
+}
+
+void Kismet::release_man(const Arrival& man) {
+    // From the setup on he belongs to the action, through DeferPawn.
+    if (man.part == Arrival::Setup || !world_.is_live(man.pawn)) return;
+    if (man.listed) world_.destroy(man.pawn);
+    else world_.discard_actor(man.pawn);
 }
 
 // The new actor joins the script: its count, its variable, the output links.
@@ -4246,6 +4397,12 @@ Class* td_factory_template(Linker& lk, Object* op, Object* factory) {
     auto* type = apt::property(factory, "Template").object();
     if (!type) type = apt::property(op, "BotTemplate").object();
     return td_bot_template(lk, type && type->kind == ObjKind::Class ? static_cast<Class*>(type) : nullptr);
+}
+
+// He is there already and appears at once: nothing to wait for.
+bool Kismet::has_man_to_recycle(Object* op) {
+    const auto desc = "RecycleBot " + std::to_string(int_field(world_, op, "SpawnedCount") + 1);
+    return !named_variables(op, desc.c_str()).empty();
 }
 
 // PC 0125B82D. A recycle link is a single-use input, including a rejected
@@ -4437,7 +4594,7 @@ bool Kismet::td_defer_step(Object* op, Object* factory) {
 }
 
 Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
-                                     bool& recycled) {
+                                     bool& recycled, Arrival* man) {
     perf::FrameTimer timer(&perf::FrameTimers::factory);
     perf::SpawnWhole cost(frame_);
     const std::string fcls = factory->cls ? factory->cls->path() : std::string("?");
@@ -4557,23 +4714,50 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 return nullptr;
             }
             std::string why;
+            if (man && man->part == Arrival::Make) {
+                pawn = world_.make_actor(actor_cls, nullptr, Name{}, nullptr, &why);
+                auto* mesh = world_.get_object(pawn, "Mesh");
+                if (mesh && world_.get_object(mesh, "AnimTreeTemplate"))
+                    if (auto* tree = animtree_runtime(world_, mesh)) (void)tree->graph_ready();
+                if (pawn) cost.made(pawn->name, false);
+                return pawn;
+            }
             // UWorld::SpawnActor 00c15774 fits the new actor in the world. A
             // path node is at the height of the scout, not of a policeman.
             Vec3 at = loc;
-            if (!td_ai || actor_test_spot(world_, actor_cls->cdo, at))
-                pawn = world_.spawn(actor_cls, nullptr, Name{}, at, rot, nullptr, &why);
-            else
+            const bool entered = man && man->part == Arrival::Control;
+            if (entered) pawn = man->pawn;
+            else if (!td_ai || actor_test_spot(world_, actor_cls->cdo, at)) {
+                if (man && man->pawn) man->listed = true;
+                pawn = man && man->pawn ? world_.enter_actor(man->pawn, nullptr, at, rot, &why)
+                                        : world_.spawn(actor_cls, nullptr, Name{}, at, rot, nullptr, &why);
+            } else {
                 why = "no room at the spawn point";
+            }
             if (!pawn) {
                 stop(op, "Td actor spawn refused: " + why);
                 log_once("factory-spawn:" + actor_cls->path(), "Kismet actor factory: spawning " +
                                                                   actor_cls->path() + " was refused (" + why + ")");
                 return nullptr;
             }
-            if (trace_on_) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
+            if (trace_on_ && !entered) trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
                                   " class " + pawn->cls->path() +
                                   format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
                                                 double(loc.z), int(rot.yaw)));
+            if (man && !entered) {
+                // The scripts of his start can have moved the rows.
+                if (auto* row = arrivals_.find(op)) {
+                    row->pawn = pawn;
+                    row->listed = true;
+                    row->at = at;
+                    for (int i = 0; i < 4; ++i) {
+                        row->flags[i] = world_.get_bool(pawn, kSetAside[i]);
+                        world_.set_bool(pawn, kSetAside[i], i != 0);
+                    }
+                }
+                cost.made(pawn->name, false);
+                return placed(pawn);
+            }
             spawned_.push_back({pawn, nullptr});
 
             if (ctrl_cls) ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, at, rot, nullptr, &why);
@@ -6736,6 +6920,7 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
     active_ops_.clear();
     delayed_inputs_.clear();
     saved_activations_.clear();
+    arrivals_ = {};
     for (auto path = r.text(); !path.empty(); path = r.text()) {
         auto* o = lk_.find(path);
         const auto type = r.text();
@@ -6830,6 +7015,7 @@ void Kismet::print_summary() const {
 void Kismet::visit_objects(const std::function<void(Object*)>& visit) const {
     for (const auto& cue : subtitles_) visit(cue.source);
     for (const auto& pending : delayed_inputs_) { visit(pending.source); visit(pending.target); }
+    for (const auto& man : arrivals_.men()) visit(man.pawn);
     visit(modal_.movie);
     visit(modal_.action);
     for (const auto& entry : gfx_closing_) visit(entry.first);
@@ -6867,6 +7053,7 @@ void Kismet::clean_up_level(Object* level) {
             continue;
         }
         // The man being set up joins the team at the end only.
+        if (op->is_a(factory)) drop_arrival(op);
         if (op->is_a(factory) && int_field(world_, op, "DeferState")) {
             auto* pawn = object_ref(world_, op, "DeferPawn");
             td_defer_forget(op);
@@ -6890,6 +7077,15 @@ void Kismet::level_shown(Object* level) {
 }
 
 void Kismet::remove_level(const ObjectSet& removed) {
+    // The object of a factory that leaves is gone with its man. A man whose
+    // factory stays loses his own only when his class leaves.
+    std::vector<const Object*> gone;
+    for (const auto& man : arrivals_.men())
+        if (removed.count(const_cast<Object*>(man.op)) || removed.count(man.pawn)) gone.push_back(man.op);
+    for (const auto* op : gone) {
+        if (auto* man = arrivals_.find(op); removed.count(man->pawn)) man->pawn = nullptr;
+        drop_arrival(op);
+    }
     left_levels_.erase(std::remove_if(left_levels_.begin(), left_levels_.end(),
         [&](Object* level) { return removed.count(level); }), left_levels_.end());
     subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {

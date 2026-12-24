@@ -171,6 +171,7 @@ std::array<int32_t, 4> persisted_weapon_levels(World& w, Object* controller, Obj
 }
 
 CheckpointSnapshot capture(World& w, Streaming* stream, const Vec3& location, int64_t utc_seconds) {
+    if (auto* graph = w.kismet()) graph->checkpoint_comes();
     CheckpointSnapshot s;
     auto* wi = w.world_info();
     auto* game = w.get_object(wi, "Game");

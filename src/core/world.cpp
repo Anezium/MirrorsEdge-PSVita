@@ -1048,6 +1048,11 @@ Object* World::game_engine() {
 
 Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
                      Object* tmpl, std::string* why, Object* instigator) {
+    Object* a = make_actor(cls, owner, tag, tmpl, why);
+    return a ? enter_actor(a, owner, loc, rot, why, instigator) : nullptr;
+}
+
+Object* World::make_actor(Class* cls, Object* owner, Name tag, Object* tmpl, std::string* why) {
     auto refuse = [&](const char* m) -> Object* {
         if (why) *why = m;
         return nullptr;
@@ -1092,6 +1097,20 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     }
     if (get_name(a, "Tag").none()) set_name(a, "Tag", tag.none() ? cls->name : tag);
     if (!tag.none()) set_name(a, "Tag", tag);
+    return a;
+}
+
+void World::discard_actor(Object* a) {
+    // The collection of destroyed actors takes him with his parts.
+    if (is_live(a)) set_bool(a, "bDeleteMe", true);
+}
+
+Object* World::enter_actor(Object* a, Object* owner, const Vec3& loc, const Rot3& rot, std::string* why,
+                           Object* instigator) {
+    auto refuse = [&](const char* m) -> Object* {
+        if (why) *why = m;
+        return nullptr;
+    };
     set_float(a, "CreationTime", float(time_));
     if (instigator) set_object(a, "Instigator", instigator);
     set_object(a, "WorldInfo", world_info_);
