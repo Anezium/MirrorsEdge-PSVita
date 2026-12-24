@@ -23,14 +23,19 @@ struct MoveWorld final : CollisionWorld {
         for (const Vec3* at : {&start, &end, &extent})
             for (float v : {at->x, at->y, at->z}) mix(word(&v, PropKind::Float));
         mix(flags);
-        if (std::getenv("TRACE")) std::fprintf(stderr, "ours asks %.9g %.9g %.9g  %.9g %.9g %.9g  %.9g %.9g %.9g %x\n", start.x, start.y, start.z, end.x, end.y, end.z, extent.x, extent.y, extent.z, flags); // DEBUG
-        if (draw() % 8 >= b.loose("oracle.often")) return false;
+        const bool odd = b.loose("oracle.odd") != 0;
+        if (draw() % 8 >= b.loose("oracle.often") || (!odd && start.x == end.x && start.y == end.y && start.z < end.z)) return false;
         double t = draw() % 64 / 64.;
-        if (draw() % 4) t = b.loose("oracle.time") / 64.;
-        const uint32_t kind = draw() % 8;
+        if (draw() % 4 || !odd) t = b.loose("oracle.time") / 64.;
+        const uint32_t kind = odd ? draw() % 8 : 0;
+        if (!odd && (start.x != end.x || start.y != end.y)) {
+            const Vec3 wall = vector(b, "oracle.wall");
+            const double gone = double(wall.x) * (double(end.x) - start.x) + double(wall.y) * (double(end.y) - start.y);
+            t = gone < 0. ? (double(b.number("oracle.place")) - (double(wall.x) * start.x + double(wall.y) * start.y)) / gone : -1.;
+            if (!(t >= 0. && t <= 1.)) return false;
+        }
         float other[3];
         for (float& v : other) v = float(draw() % 257 / 128. - 1.);
-        if (std::getenv("TRACE")) std::fprintf(stderr, "ours %.9g %.9g %.9g  %.9g %.9g %.9g  %.9g %.9g %.9g %x t %g kind %u\n", start.x, start.y, start.z, end.x, end.y, end.z, extent.x, extent.y, extent.z, flags, t, kind); // DEBUG
         if (!hit) return true;
         *hit = {};
         const auto at = [&](float x, float y) { return float(double(x) + (double(y) - double(x)) * t); };

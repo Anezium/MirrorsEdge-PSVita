@@ -72,13 +72,19 @@ def oracle(given, start, end, extent, flags):
         nonlocal h
         h = (h * 0x0019660D + 0x3C6EF35F) & 0xFFFFFFFF
         return h >> 16
-    if draw() % 8 >= given['oracle.often']:
-        return None
+    odd, a, b = given['oracle.odd'], *([real(v) for v in at] for at in (start, end))
+    if draw() % 8 >= given['oracle.often'] or not odd and a[:2] == b[:2] and a[2] < b[2]:
+        return None  # in a tidy world the room above her is free
     t = draw() % 64 / 64.
-    if draw() % 4:
+    if draw() % 4 or not odd:
         t = given['oracle.time'] / 64.  # mostly one distance for all the questions of a row
-    a, b = ([real(v) for v in at] for at in (start, end))
-    kind = draw() % 8
+    kind = draw() % 8 if odd else 0
+    if not odd and a[:2] != b[:2]:  # a tidy world: one wall, at one place
+        wall, place = [real(given[f'oracle.wall+{4 * k}']) for k in (0, 1)], real(given['oracle.place'])
+        gone = wall[0] * (b[0] - a[0]) + wall[1] * (b[1] - a[1])
+        t = (place - (wall[0] * a[0] + wall[1] * a[1])) / gone if gone < 0. else -1.
+        if not 0. <= t <= 1.:
+            return None
     other = [draw() % 257 / 128. - 1. for _ in range(3)]
     flat = [real(given[f'oracle.wall+{4 * k}']) for k in range(3)]
     normal = other if kind == 7 else [0., 0., 1.] if a[0] == b[0] and a[1] == b[1] else flat
@@ -153,8 +159,51 @@ def hits(*numbers, place=5000, **k):
 
 def walls(often=(3, 6, 7, 8)):
     """A world that answers each question by its content. Most of its walls look the same way."""
-    return [F('oracle', 'i', 1, 0x7FFFFFFF), F('oracle.often', 'i', choices=list(often)), F('oracle.time', 'i', 0, 64), F('oracle.wall+0', 'f', -1, 1, far=False), F('oracle.wall+4', 'f', -1, 1, far=False),
+    return [F('oracle.odd', 'i', choices=[0, 1]), F('oracle', 'i', 1, 0x7FFFFFFF), F('oracle.often', 'i', choices=list(often)), F('oracle.time', 'i', 0, 64), F('oracle.place', 'f', -5000, 5000, far=False), F('oracle.wall+0', 'f', -1, 1, far=False), F('oracle.wall+4', 'f', -1, 1, far=False),
             F('oracle.wall+8', 'f', choices=[0, 0, 0, bits(.1), bits(.3)])]
+
+
+def scene(values, r):
+    """Half of the rows are a tidy place: a wall that she faces and nears, with a ledge at the height of her hands. The rest stays as drawn."""
+    if r.random() < .5:
+        return
+    yaw = r.uniform(0, 2 * math.pi)
+    put = lambda key, v: values.__setitem__(key, bits(v)) if key in values else None
+    near = lambda v, by: v + r.uniform(-by, by)
+    face = [math.cos(yaw), math.sin(yaw)]
+    for key, turn in (('pawn.Rotation', r.choice([0, 0, 0, .3, -.3, .9, -.9])), ('controller.Rotation', r.choice([0, 0, .5, -.5]))):
+        if key + '+4' in values:
+            values[key + '+0'], values[key + '+8'] = r.choice([0, 0, 1500, 64000]), 0
+            values[key + '+4'] = int((yaw + turn) * 32768 / math.pi) & 0xFFFF
+    for key in ('oracle.wall', 'pawn.MoveNormal'):
+        for k in (0, 1):
+            put(f'{key}+{4 * k}', -face[k])
+        put(f'{key}+8', 0.)
+    if 'oracle.odd' in values:
+        values['oracle.odd'], values['oracle.often'] = 0, 8
+        values['oracle.time'] = r.randint(8, 56)
+        at = 'pawn.Location' if 'pawn.Location+0' in values else 'pawn.MoveLedgeLocation'
+        here = [real(values[f'{at}+{4 * k}']) for k in (0, 1)]
+        values['oracle.place'] = bits(-face[0] * here[0] - face[1] * here[1] - r.uniform(5, 70))
+    speed = r.uniform(100, 700)
+    for k in (0, 1):
+        put(f'pawn.Velocity+{4 * k}', near(face[k] * speed, 60))
+    put('pawn.Velocity+8', r.uniform(-300, 300))
+    put('pawn.bIllegalLedgeTimer', 0.)
+    put('pawn.EvadeTimer', 0.)
+    if 'pawn.Location+0' in values and 'pawn.MoveLedgeLocation+0' in values:
+        gap = r.uniform(5, 120)
+        for k in (0, 1):
+            put(f'pawn.MoveLedgeLocation+{4 * k}', real(values[f'pawn.Location+{4 * k}']) + face[k] * gap)
+        put('pawn.MoveLedgeLocation+8', real(values['pawn.Location+8']) + r.uniform(0, 160))
+    put('pawn.MoveLedgeNormal+0', 0.)
+    put('pawn.MoveLedgeNormal+4', 0.)
+    put('pawn.MoveLedgeNormal+8', 1.)
+    put('self.GrabDesiredLedgeOffset+8', r.uniform(40, 100))
+    put('self.IntoGrabMinInitialAlignSpeed', r.uniform(-100, 150))
+    for key in ('trace1.normal',):
+        for k in (0, 1):
+            put(f'{key}+{4 * k}', -face[k])
 
 
 def asked(*numbers):
@@ -292,7 +341,7 @@ PLANT = also(UNCROUCH, dict(tables=SINES, classes={'pawn': 0}, code=[(0x12053A0,
 move('hand_plant', 0x12062C0, 0x12063E9, 'src/core/me_parkour.cpp:1186', 'TdMove_WallClimb',
      [*SEARCH, *STANDING, *axes('pawn.MoveLedgeLocation', -600, 600), *axes('pawn.MoveNormal', -1, 1, far=False), F('body.CollisionRadius', 'f', 10, 40, far=False)],
      [('ret', 'b'), ('pawn.MoveLedgeResult', 'i'), *[(f'self.PossibleEdgeDestination+{4 * k}', 'f') for k in range(3)], *FOUND], 'UTdMove_WallClimb::DetectPossibleHandPlant', args=(), ret='b',
-     host='native_in_world:DetectPossibleHandPlant', **also(PLANT, BODY))
+     shape=scene, host='native_in_world:DetectPossibleHandPlant', **also(PLANT, BODY))
 
 
 def moved(m, this, args):
@@ -366,7 +415,7 @@ move('wall_climb_tick', 0x12071F0, 0x12073B8, 'src/core/me_parkour.cpp:2091', 'T
       *[f for f in EDGE if not f.key.startswith('self.PossibleEdge')], *axes('self.PossibleEdgeDestination', -600, 600), F('self.bHasReachedWall', 'b'), F('self.WallClimbingVerticalFriction', 'f', 0, 3), *FLOOR,
       *QUIET_PHYSICS],
      [*WALL, ('pawn.MoveLedgeResult', 'i'), *[(f'self.PossibleEdgeDestination+{4 * k}', 'f') for k in range(3)], ('self.bPerformedDoubleJump', 'b'), *FOUND,
-      *fired('SetMove', 'FoundPossibleHandPlant', 'PerformDoubleJump')], 'UTdMove_WallClimb::TickMove', events=['SetMove', 'FoundPossibleHandPlant', 'PerformDoubleJump'], host='pre_move',
+      *fired('SetMove', 'FoundPossibleHandPlant', 'PerformDoubleJump')], 'UTdMove_WallClimb::TickMove', events=['SetMove', 'FoundPossibleHandPlant', 'PerformDoubleJump'], shape=scene, host='pre_move',
      **also(also(PLANT, BODY), dict(code=[(0x12062C0, 0x12063E9), (0x11F5820, 0x11F5A01)], stubs=ABOVE, note=ABOVE_NOTE)))
 
 
@@ -388,7 +437,7 @@ move('can_wall_climb', 0x11F5000, 0x11F5820, 'src/core/me_parkour.cpp:1438', 'Td
       F('self.WallClimbingMaxDistance2D', 'f', 50, 400), F('pawn.MoveLedgeResult', 'i', choices=[2, 2, 1, 0]), F('self.MinWallHeight', 'f', -100, 150), *AIR, *angles('pawn.Rotation'),
       *axes('pawn.MoveNormal', -1, 1), F('pawn.bCollideWorld', 'b'), F('trace1.hit', 'b', choices=[0, 1, 1, 1, 1]), *SPEED, F('self.WallClimbingVelocityStartLimit', 'f', 0, 700), *angles('controller.Rotation'),
       F('self.WallClimbingVerticalStartAngle', 'f', 20, 100)],
-     [('ret', 'b'), ('pawn.bCollideWorld', 'b'), *asked(1)], 'UTdMove_WallClimb::vf_128', args=(), ret='b', host='can_wall_climb', world=True,
+     [('ret', 'b'), ('pawn.bCollideWorld', 'b'), *asked(1)], 'UTdMove_WallClimb::vf_128', args=(), ret='b', shape=scene, host='can_wall_climb', world=True,
      **also(BODY, dict(objects={'controller': 'TdPlayerController'}, tables=SINES, code=[LOCAL_TRACE, (0x1172060, 0x117208E), UNIT_AXES, (0x409430, 0x409456), (0x48DAB0, 0x48DB0D)])))
 REACH = [F('pawn.EvadeTimer', 'f', choices=[0, 0, 0, 0, 0, 0, bits(1.), bits(-1.)]), *axes('pawn.MoveLedgeLocation', -100, 100), *axes('self.GrabDesiredLedgeOffset', -20, 100), F('self.IntoGrabMaxDistance', 'f', 50, 600),
          F('pawn.MovementState', 'y', choices=[6, 6, 2]), F('self.GrabMinGrabableZNormal', 'f', 0, 1), *axes('pawn.MoveLedgeNormal', -1, 1, choices=[bits(.1), bits(.95), bits(1.)]), F('self.IntoGrabMaxAngle', 'f', 60, 180),
@@ -396,13 +445,37 @@ REACH = [F('pawn.EvadeTimer', 'f', choices=[0, 0, 0, 0, 0, 0, bits(1.), bits(-1.
 NO_VOLUME = {0x11F9BA0: Stub('the volume at a point', 0, lambda m, this, args: 0), 0x11A75B0: Stub('the class APhysicsVolume', 0, lambda m, this, args: 0)}
 AHEAD = dict(code=[(0x1172060, 0x117208E), UNIT_AXES], tables=SINES, stubs=NO_VOLUME)
 move('can_reach_grab', 0x11F9C30, 0x11F9FBA, 'src/core/me_parkour.cpp:1469', 'TdMove_IntoGrab',
-     [*REACH, *axes('pawn.Location', -100, 100), *AIR, *SPEED, *axes('pawn.MoveNormal', -1, 1), *angles('pawn.Rotation')], [('ret', 'b')], 'UTdMove_IntoGrab::vf_128', args=(), ret='b', host='can_reach_grab',
+     [*REACH, *axes('pawn.Location', -100, 100), *AIR, *SPEED, *axes('pawn.MoveNormal', -1, 1), *angles('pawn.Rotation')], [('ret', 'b')], 'UTdMove_IntoGrab::vf_128', args=(), ret='b', shape=scene, host='can_reach_grab',
      note='no volume at the ledge', **also(BODY, AHEAD))
 move('adjust_grab', 0x12063F0, 0x120676A, 'src/core/me_parkour.cpp:1501', 'TdMove_IntoGrab',
      [*SEARCH, *STANDING, *REACH, *axes('pawn.Location', -100, 100), *AIR, *axes('pawn.MoveNormal', -1, 1), F('pawn.OldMovementState', 'y', choices=[2, 2, 2, 31]), *axes('pawn.MoveLocation', -100, 100),
       F('self.MinGrabLedgeAdjustDistance', 'f', 0, 50), *axes('self.PreciseLocation', -100, 100)],
      [('pawn.MoveLedgeResult', 'i'), *[(f'{n}+{4 * k}', 'f') for n in ('pawn.MoveLedgeLocation', 'pawn.MoveLedgeNormal', 'pawn.MoveNormal', 'pawn.MoveLocation', 'self.PreciseLocation') for k in range(3)], *FOUND],
-     'UTdMove_IntoGrab::vf_124', args=(), host='adjust_grab', note='no volume at the ledge', **also(also(PLANT, BODY), also(AHEAD, dict(code=[(0x11F9C30, 0x11F9FBA), (0x11F3C40, 0x11F3F35)]))))
+     'UTdMove_IntoGrab::vf_124', args=(), shape=scene, host='adjust_grab', note='no volume at the ledge', **also(also(PLANT, BODY), also(AHEAD, dict(code=[(0x11F9C30, 0x11F9FBA), (0x11F3C40, 0x11F3F35)]))))
+
+def turned(values, by):
+    """She runs along the wall, `by` away from facing it."""
+    if values['oracle.odd']:
+        return
+    values['pawn.Rotation+4'] = values['pawn.Rotation+4'] + int(by * 32768 / math.pi) & 0xFFFF
+    yaw = values['pawn.Rotation+4'] * math.pi / 32768
+    for k, v in enumerate((math.cos(yaw), math.sin(yaw))):
+        values[f'pawn.Velocity+{4 * k}'] = bits(v * 600.)
+
+
+def side_on(values, r):
+    scene(values, r)
+    if not values['oracle.odd']:
+        values['pawn.Rotation+0'] = 0
+        turned(values, (-1 if values['side'] == 4 else 1) * r.uniform(1.0, 1.7))
+
+
+def slanted(values, r):
+    scene(values, r)
+    if not values['oracle.odd']:
+        values['pawn.Rotation+0'] = 0
+        turned(values, r.choice([1, -1]) * r.uniform(.3, 1.3))
+
 
 # The walls of a wall run. The world answers by the content of the question.
 INFO = [(f'info+{4 * k}', 'f') for k in range(9)] + [('info+36', 'i'), ('info+40', 'i'), ('ret', 'i'), ('pawn.bCollideWorld', 'b')]
@@ -413,19 +486,19 @@ SEEK = dict(world=True, tables=SINES, blocks={'info': 44}, readable=['info'], co
 move('wall_side', 0x11F5A10, 0x11F67A2, 'src/core/me_parkour.cpp:1076', 'TdMove_WallRun',
      [*RUN, F('side', 'y', choices=[4, 5]), F('self.WallRunningStrafeCheckDistance', 'f', 30, 200, far=False), F('self.WallRunningStrafeStartAngle', 'f', 20, 100), F('body.CollisionRadius', 'f', 10, 40, far=False),
       F('self.WallRunningHorisontalAlignSpeed', 'f', 0, 400), F('self.WallRunningVelocityStartLimit', 'f', 0, 600)],
-     INFO, 'UTdMove_WallRun::vf_130, FindWallSide', args=['side', '&info'], ret='b', host='wall_side', **SEEK)
+     INFO, 'UTdMove_WallRun::vf_130, FindWallSide', args=['side', '&info'], ret='b', shape=side_on, host='wall_side', **SEEK)
 move('wall_forward', 0x11F67B0, 0x11F7750, 'src/core/me_parkour.cpp:1076', 'TdMove_WallRun',
      [*RUN, F('self.WallRunningForwardCheckDistance', 'f', 30, 200, far=False), F('pawn.SpeedMaxBaseVelocity', 'f', 300, 500, far=False), F('self.ContextMoveDistanceMultiplier', 'f', 1, 3),
       F('pawn.GroundSpeed', 'f', 600, 800, far=False), F('self.WallRunningForwardMinStartAngle', 'f', 0, 40), F('self.WallRunningForwardMaxStartAngle', 'f', 40, 100),
       F('self.WallRunningMoveToIntoPositionDegreeThreshold', 'f', 0, 100), F('body.CollisionRadius', 'f', choices=[bits(30.)])],
-     [*INFO[:-2], ('ret', 'y'), INFO[-1]], 'UTdMove_WallRun::FindWallForward', args=['&info'], ret='y', host='wall_forward', scratch={0x2056160: 16}, globals={0x205616C: 0}, **SEEK)
+     [*INFO[:-2], ('ret', 'y'), INFO[-1]], 'UTdMove_WallRun::FindWallForward', args=['&info'], ret='y', shape=slanted, host='wall_forward', scratch={0x2056160: 16}, globals={0x205616C: 0}, **SEEK)
 
 # Along a ledge.
 LEGS = [F('self.HangFreeZDistanceCheck', 'f', 0, 120, far=False), F('self.DistanceToWallFromFeet', 'f', 0, 100)]
 FEET = dict(code=[(0x1172060, 0x117208E), UNIT_AXES, LOCAL_TRACE, (0x409430, 0x409456)], tables=SINES)
 move('leg_placement', 0x11F7F40, 0x11F8598, 'src/core/me_parkour.cpp:976', 'TdMove_Grab',
      [*LEGS, *walls(), F('self.HandPlantExtentCheckWidth', 'f', 4, 30, far=False), *PLACE, *angles('pawn.Rotation'), *axes('pawn.MoveNormal', -1, 1), F('pawn.bCollideWorld', 'b'), *AIR],
-     [('ret', 'y'), ('self.DistanceToWallFromFeet', 'f'), ('pawn.bCollideWorld', 'b')], 'UTdMove_Grab::CheckWallLegPlacement', args=(), ret='y', host='leg_placement', world=True, **also(FEET, BODY))
+     [('ret', 'y'), ('self.DistanceToWallFromFeet', 'f'), ('pawn.bCollideWorld', 'b')], 'UTdMove_Grab::CheckWallLegPlacement', args=(), ret='y', shape=scene, host='leg_placement', world=True, **also(FEET, BODY))
 SHIMMY = ['AbortShimmy', 'StartShimmyAroundCorner', 'CanShimmyAroundCorner', 'UpdateGrabType']
 move('grab_tick', 0x1207A70, 0x120805E, 'src/core/me_parkour.cpp:1569', 'TdMove_Grab',
      [DT, *LEGS, *SEARCH, *STANDING, F('self.CurrentShimmyMove', 'y', choices=[0, 1, 0, 1, 0, 2]), F('self.ShimmyVelocity', 'f', -100, 100, edges=[0]), F('self.ShimmyTime', 'f', -.1, 1), F('self.GrabType', 'y', 0, 1),
@@ -434,6 +507,6 @@ move('grab_tick', 0x1207A70, 0x120805E, 'src/core/me_parkour.cpp:1569', 'TdMove_
       F('node.NodeTotalWeight', 'f', 0, 1), *QUIET_PHYSICS],
      [('self.ShimmyVelocity', 'f'), ('self.ShimmyTime', 'f'), ('self.GrabType', 'y'), ('self.PreviousGrabType', 'y'), ('self.DistanceToWallFromFeet', 'f'),
       *[(f'{n}+{4 * k}', 'f') for n in ('pawn.Velocity', 'pawn.MoveNormal', 'pawn.MoveLedgeLocation', 'pawn.MoveLedgeNormal', 'self.TargetLocation') for k in range(3)], *FOUND, *fired(*SHIMMY)],
-     'UTdMove_Grab::TickMove', events=SHIMMY, host='pre_move',
+     'UTdMove_Grab::TickMove', events=SHIMMY, shape=scene, host='pre_move',
      **also(also(PLANT, BODY), also(FEET, dict(objects={'node': 'TdAnimNodeSlot'}, refs={'self.CustomAnimNode': 'node'}, code=[(0x11F7F40, 0x11F8598), (0x11F7D60, 0x11F7F37), (0xEEDC30, 0xEEDC93)],
                                               stubs=ABOVE, note=ABOVE_NOTE))))
