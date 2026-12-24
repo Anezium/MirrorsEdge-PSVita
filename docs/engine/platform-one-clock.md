@@ -29,6 +29,9 @@ With the old streaming budget, the default, no moment of the display loop reache
 ## Proof
 `tests/test_one_clock.py` refuses a second clock in `src`. It names six files on the code before this change.
 
+Code that only the console runs: the include of `psp2/kernel/processmgr.h`, and `sceKernelGetProcessTimeWide` in
+`engine_clock_us`, where the host reads `steady_clock`. Both ran in all of trial 12 (30 launches, the whole Flight twice).
+
 ## Gain
 | Part | Host | Vita |
 | --- | --- | --- |

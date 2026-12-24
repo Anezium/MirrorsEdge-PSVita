@@ -3,8 +3,8 @@ title: Give the checks of the host one name, and prove that the game is the same
 kind: platform
 scope: engine
 status: host-proven
-commits: [cd7b1ab5, df674bf6, 98f94fd0]
-files: [src/core/host_checks.h, src/core/native_thread.h, src/core/world.cpp, src/core/actor_collision.cpp, src/core/collision.cpp, src/core/animtree.cpp, src/core/props.cpp, src/core/matinee.cpp, src/core/linker.cpp, src/core/drawn_poses.cpp, src/core/drawn_poses.h, src/vita/level_resident.cpp, tools/gates/needs.py]
+commits: [cd7b1ab5, df674bf6, 98f94fd0, a687d96b]
+files: [src/core/host_checks.h, src/core/native_thread.h, src/core/world.cpp, src/core/actor_collision.cpp, src/core/collision.cpp, src/core/animtree.cpp, src/core/props.cpp, src/core/matinee.cpp, src/core/linker.cpp, src/core/drawn_poses.cpp, src/core/drawn_poses.h, src/vita/level_resident.cpp, src/core/ai_arrival.cpp, src/core/template_copy.cpp, src/core/spawn_cost.h, src/core/me_save.cpp, src/core/me_save.h, tools/gates/needs.py]
 games: [Mirror's Edge, Alice]
 ---
 ## Problem
@@ -25,6 +25,9 @@ One condition served two purposes: "this is only a check" and "the console does 
 
 The gate (`vita-conditionals`) still refuses a new `__vita__` in a file. It also refuses a file that uses the name
 without its header: an unknown name counts as 0 there, and the check would be gone without a word.
+
+On 24 December four more things of the host went under the name: `ME_AI_ARRIVAL`, `ME_TEMPLATE_LIST_SLOW` with its check, the
+clock that a test puts in place of the one of `spawn_cost.h`, and `me_save_step`, which lets a test stop a save at any step.
 
 ## Why it is safe
 Code under the name may read and report, never write the state of the game. The hashes below prove it for the routes

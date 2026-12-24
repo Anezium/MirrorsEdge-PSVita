@@ -67,6 +67,23 @@ The tick pays 0.27 ms in the median for the two changes. The time on screen does
 handed over line by line and `CardLog::write` empties its buffer to the card each time, where the old way wrote 16 KB at a
 time. To be tested alone, with its own arm.
 
+### Code that only the console runs
+Every branch for the console that this change and the log thread added, read once more on 24 December. No comparison with
+the PC runs them. "Ran" means trial 12: 30 launches and the whole Flight twice, no crash, every save `tries=1`.
+
+| File | Branch | Trial 12 |
+| --- | --- | --- |
+| me_save.cpp | `sceKernelPowerLock` before a save: the console does not go to sleep by itself | ran, its answer is not read |
+| me_save.cpp | `sceKernelPowerUnlock` after it, on every way out | ran, its answer is not read |
+| card_writer.cpp | `_GNU_SOURCE`, for `funopen` | compiles only |
+| card_writer.cpp | the end: wait for the thread, delete it, where the host joins | not known: the program may leave first |
+| card_writer.cpp | `entry`, the first function of the thread | ran |
+| card_writer.cpp | `start`: make the thread and start it. When either fails, the job runs on the caller | ran, a failure did not happen |
+| card_writer.cpp | `funopen`, where glibc has `fopencookie`: the log is handed over in `print` | ran |
+| card_writer.h | the number of the thread and `entry`, where the host has a `std::thread` | ran |
+
+The two steps on the card that a test can stop (`me_save_step`) are under `ME_HOST_CHECKS`: the console has no trace of them.
+
 ## Limits and reuse
 `save_inline.flag` brings back the save in the frame. The panel comes later than before by the time the card takes.
 On the Vita the pause menu still saves on the game thread, where nothing moves.

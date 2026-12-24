@@ -54,6 +54,14 @@ The marks change no state of the game. A lock taken by the first try is the lock
 every refusal goes on to the real call with the arguments of the caller. The numbers of a reader are written before the flag
 that says it has ended, and the game reads them after it.
 
+Code that only the console runs in `thread_layout.cpp`, read once more on 24 December. No comparison with the PC runs it.
+
+| Branch | Trial 12 (30 launches, the whole Flight twice) |
+| --- | --- |
+| `ThreadMark::now`: run time, moves and core of the calling thread. A refusal gives zeros | ran, in the lines `tick_run` and `stream_reader` |
+| `thread_name`: the name of a known thread number, for `lock_wait` | ran: `amr_render`, `amr_audio_mix`, `amr_ima_read`, `level_display`, `amr_package` and `amr_card` are named |
+| `pin_threads`: also moves the card thread, which the log has started before | did not run: only with `cores.flag` |
+
 ## Proof
 - `level_resident_guesses_can_wait_after_a_show` and `me_flight_package_ahead_can_wait_after_a_show` run with the switch off and
   on, and count the reads and the ticks.
