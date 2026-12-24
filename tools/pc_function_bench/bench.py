@@ -19,7 +19,7 @@ PRESET = {'f': 0x42F68000, 'i': 0x5A5A5A5A, 'y': 0x5A, 'b': 0, 'r': 0}  # what a
 
 
 def preset(key, kind):
-    return 0 if key.startswith('event.') else PRESET[kind[0]]
+    return 0 if key.startswith('event.') or key in ('traces', 'sweeps') else PRESET[kind[0]]
 
 
 def bits(x):
@@ -85,7 +85,7 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None, lists=None, turns=()):
+                 note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None, lists=None, turns=(), same_estimate=False):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -106,6 +106,7 @@ class PcSide:
     def __init__(self, case, layout, image):
         self.case = case
         m = self.m = Machine(layout, image, WORK / 'estimate.dll')
+        m.same_estimate = case.same_estimate
         m.load(case.pc, case.end, case.code, case.stubs)
         self.memory, self.arrays = {}, {}
         for label, cls in case.objects.items():
@@ -185,7 +186,7 @@ class PcSide:
             n = int(index.rstrip(']'))
             if member:
                 for off, size, _, _, name in self.m.layout.structs[self.case.elements[path]]['fields']:
-                    if name == member:
+                    if name.partition(':')[0] == member:
                         return self.arrays[path] + self.stride(path) * n + off, size, 0
                 raise BenchFailure(f'{self.case.elements[path]} has no field {member}')
             if kind == 'FScriptArray':
@@ -333,7 +334,9 @@ def run_case(case, layout, image, count):
     ours = ours.tolist()
     out.rows, out.worst, out.first, out.bad, out.natural_bad, out.natural = len(rows), {}, None, 0, 0, 0
     out.near = {}
-    out.guessed = pc.m.guessed
+    out.guessed = GUESSED if pc.m.guessed else ''
+    if case.same_estimate and any(c.estimates for c in pc.m.codes):
+        out.guessed = SAME_ESTIMATE
     for x, p, o in zip(rows, pc_rows, ours):
         nearer_sign(case, p, o)
         natural = all(f.natural(v) for f, v in zip(case.inputs, x))
@@ -370,7 +373,7 @@ def report(r):
     if r.library:
         print(f'  x87 library instructions, computed by the emulator and not by a processor: {" ".join(r.library)}')
     if r.guessed:
-        print('  ' + GUESSED)
+        print('  ' + r.guessed)
     if c.note:
         print(f'  {c.note}')
     for n in r.notes:
@@ -394,6 +397,7 @@ def near_text(r):
 
 
 LISTED = 12
+SAME_ESTIMATE = 'rcpss and rsqrtss give both sides our own rounded root: their real last bits are not compared'
 GUESSED = 'rcpss and rsqrtss computed with 12 bits, not asked of the reference processor'
 
 
@@ -417,7 +421,7 @@ def table_row(r):
     worst = '; '.join(f'{k} {w[1] if w[1] < 1 << 32 else "-"} ulp {w[2]:.6g} on {w[0]} ({w[3]} in range)' for k, w in largest(r))
     return [f'0x{c.pc:08x}', c.title, c.ours, str(r.rows), f'{len(r.reached)}/{len(r.edges)}',
             'differs' if r.bad else 'hidden input' if r.notes else 'near' if r.near else 'same',
-            worst or '0', first_text(r) if r.first else '', '. '.join(x for x in [c.note, GUESSED * r.guessed, *r.notes, *near_text(r)] if x)]
+            worst or '0', first_text(r) if r.first else '', '. '.join(x for x in [c.note, r.guessed, *r.notes, *near_text(r)] if x)]
 
 
 def main():

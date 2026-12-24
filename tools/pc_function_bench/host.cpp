@@ -220,7 +220,7 @@ std::function<void()> native(Bench& b, const std::string& name, const std::vecto
 }
 
 uint32_t preset(const std::string& key, char kind) {
-    if (key.compare(0, 6, "event.") == 0) return 0;
+    if (key.compare(0, 6, "event.") == 0 || key == "traces" || key == "sweeps") return 0;
     return kind == 'f' ? 0x42F68000u : kind == 'i' ? 0x5A5A5A5Au : kind == 'y' ? 0x5Au : 0u;
 }
 }  // namespace
@@ -238,9 +238,10 @@ PC_BENCH_EVENT Object*, const char* name, void (*)(Function*, uint8_t*, const vo
     pcbench::current->event(name);
     return true;
 }
-PC_BENCH_EVENT_PARMS Object*, const char* name, const std::function<void(Function*, uint8_t*)>&,
-    const std::function<void(Function*, const uint8_t*)>&, bool) {
+PC_BENCH_EVENT_PARMS Object* object, const char* name, const std::function<void(Function*, uint8_t*)>& write,
+    const std::function<void(Function*, const uint8_t*)>& read, bool) {
     pcbench::current->event(name);
+    if (pcbench::current->answer) pcbench::current->answer(object, name, write, read);
     return true;
 }
 

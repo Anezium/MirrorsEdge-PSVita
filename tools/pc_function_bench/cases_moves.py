@@ -1,0 +1,224 @@
+"""The moves of Faith and of the policemen (TdMove and below). Addresses, field names and thresholds only."""
+import math
+import struct
+from bench import Case, F, bits, real
+from pcfn import BenchFailure, Stub
+
+CASES = []
+SINES = {0x2028088: struct.pack('<16384f', *(math.sin(i * 2. * math.pi / 16384) for i in range(16384)))}  # as in cases.py
+
+# A script function that a move calls: where the program keeps its name, and the small function that makes the call.
+EVENTS = {
+    'OnMoveTimer': (0x2055704, 0x11F1F30, 0x11F1F5E), 'FailedToReachPreciseLocation': (0x20556C4, 0x11F1FD0, 0x11F1FFE),
+    'ReachedPreciseLocationAndRotation': (0x2055734, 0x11F1FA0, 0x11F1FCE), 'ReachedPreciseLocation': (0x205572C, 0x11F2000, 0x11F202E),
+    'ReachedPreciseRotation': (0x205573C, 0x11F2030, 0x11F205E), 'AbortMove': (0x2055694, 0x11F20C0, 0x11F20EE),
+    'CloseToGround': (0x20556BC, 0x11F2550, 0x11F257E), 'Falloff': (0x20556D4, 0x11F2310, 0x11F233E), 'AbortBarge': (0x205568C, 0x11F2350, 0x11F237E),
+    'StopClimbDownFast': (0x2055784, 0x11F24E0, 0x11F250E), 'AbortShimmy': (0x205569C, 0x11F25E0, 0x11F2620),
+    'StartShimmyAroundCorner': (0x205577C, 0x11F2620, 0x11F265B), 'CanShimmyAroundCorner': (0x20556B4, 0x11F2660, 0x11F26AD),
+    'UpdateGrabType': (0x20557C4, 0x11F26B0, 0x11F26F0), 'TriggerDamage': (0x20557AC, 0x11F2760, 0x11F279B),
+    'SetPawnRotation': (0x2055754, 0x11F2810, 0x11F2850), 'PerformDoubleJump': (0x205570C, 0x11F2870, 0x11F289E),
+    'FoundPossibleHandPlant': (0x20556DC, 0x11F28A0, 0x11F28CE), 'PrepareForForwardImpact': (0x205571C, 0x11F2910, 0x11F293E),
+    'PlayForwardImpact': (0x2055714, 0x11F2940, 0x11F296E), 'SetMove': (0x20555D0, 0, 0),
+}
+# The arguments that a case compares, and where a script function finds them.
+ARGUMENTS = {'SetMove': {'NewMove': (0, 'y'), 'bCheckCanDo': (8, 'b')}, 'AbortShimmy': {'bForceVelStop': (0, 'b')}, 'SetPawnRotation': {'RadAngle': (0, 'f')},
+             'StartShimmyAroundCorner': {'ShimmyAction': (0, 'y')}, 'CanShimmyAroundCorner': {'ShimmyAction': (0, 'y')}, 'UpdateGrabType': {'bMovingLeft': (0, 'b')}}
+ANSWERS = {'CanShimmyAroundCorner': 4}
+BASE, PHYSICS_BASE = 0x11FCE10, 0x1206DF0  # UTdMove::TickMove and UTdPhysicsMove::TickMove
+LOCAL_TRACE, BLOCKING_TRACE, CAN_UNCROUCH = (0x11F3F40, 0x11F4047), (0x11F97E0, 0x11F9857), (0x11FA8D0, 0x11FA9CF)
+ROTATION, UNIT_AXES = (0x116E670, 0x116E6CE), (0x4A0D70, 0x4A0F10)
+
+
+def vector(m, at):
+    return struct.unpack('<3I', m.uc.mem_read(at, 12))
+
+
+def axes(key, lo, hi, **k):
+    return [F(f'{key}+{4 * n}', 'f', lo, hi, **k) for n in range(3)]
+
+
+def angles(key, lo=-70000, hi=70000, **k):
+    return [F(f'{key}+{4 * n}', 'i', lo, hi, **k) for n in range(3)]
+
+
+def off(*keys, kind='b'):
+    """Fields that both sides read and that stay 0 here."""
+    return [F(k, kind, choices=[0]) for k in keys]
+
+
+def find(m, this, args):
+    if args[1]:
+        raise BenchFailure(f'looks for the script function {args[0]:x}, {args[1]}')
+    return args[0]
+
+
+def fire(m, this, args):
+    name = next((k for k, v in EVENTS.items() if v[0] == args[0]), None)
+    key = f'event.{name}'
+    m.log[key] = m.log.get(key, 0) + 1
+    for argument, (at, kind) in ARGUMENTS.get(name, {}).items():
+        v = struct.unpack('<I', m.uc.mem_read(args[1] + at, 4))[0]
+        m.log[f'{key}.{argument}'] = v & 0xFF if kind == 'y' else v & 1 if kind == 'b' else v
+    if name in ANSWERS:
+        m.uc.mem_write(args[1] + ANSWERS[name], struct.pack('<I', m.log['values'][f'answer.{name}']))
+
+
+def traced(m, end, start, extent, flags):
+    """One question to the world. Gives the number of the question, or 0 for no hit."""
+    n = m.log['traces'] = m.log.get('traces', 0) + 1
+    for name, at in (('end', end), ('start', start), ('extent', extent)):
+        for k, v in enumerate(vector(m, at)):
+            m.log[f'trace{n}.{name}+{4 * k}'] = v
+    m.log[f'trace{n}.flags'] = flags
+    if f'trace{n}.hit' not in m.log['values']:
+        raise BenchFailure(f'asks the world a question of number {n}')
+    return n if m.log['values'][f'trace{n}.hit'] else 0
+
+
+def write_hit(m, n, at):
+    given = m.log['values']
+    for key, to in (('location', 8), ('normal', 0x14)):
+        m.uc.mem_write(at + to, struct.pack('<3I', *(given.get(f'trace{n}.{key}+{4 * k}', 0) for k in range(3))))
+    m.uc.mem_write(at + 0x20, struct.pack('<I', given.get(f'trace{n}.time', bits(.5))))
+
+
+def many(m, this, args):
+    """UWorld::MultiLineCheck: a record in the temporary memory for a hit."""
+    _, end, start, extent, flags, source, light = args
+    n = traced(m, end, start, extent, flags)
+    if not n:
+        return 0
+    at = m.spans_by_label['record']
+    write_hit(m, n, at)
+    return at
+
+
+def one(m, this, args):
+    """UWorld::SingleLineCheck: gives 1 for a free way."""
+    hit, source, end, start, flags, extent, light = args
+    n = traced(m, end, start, extent, flags)
+    if n:
+        write_hit(m, n, hit)
+    return int(not n)
+
+
+def count(key, answer=0):
+    def note(m, this, args):
+        m.log[key] = m.log.get(key, 0) + 1
+        return answer
+    return note
+
+
+def hits(*numbers, place=5000, **k):
+    """What the world answers."""
+    out = []
+    for n in numbers:
+        out += [F(f'trace{n}.hit', 'b'), F(f'trace{n}.time', 'f', 0, 1, far=False), *axes(f'trace{n}.location', -place, place), *axes(f'trace{n}.normal', -1, 1, far=False)]
+    return out
+
+
+def asked(*numbers):
+    return [('traces', 'i')] + [(f'trace{n}.{k}+{4 * i}', 'f') for n in numbers for k in ('start', 'end', 'extent') for i in range(3)] + [(f'trace{n}.flags', 'i') for n in numbers]
+
+
+def fired(*names):
+    return [(f'event.{n}', 'i') for n in names] + [(f'event.{n}.{a}', kind) for n in names for a, (_, kind) in ARGUMENTS.get(n, {}).items()]
+
+
+WORLD = dict(stubs={0xC10F70: Stub('MultiLineCheck', 7, many), 0xC14910: Stub('SingleLineCheck', 7, one), 0x11731B0: Stub('free the chunks', 1, lambda m, this, args: 0)},
+             globals={0x20186E0: 0x1000, 0x20186EC: 0x2000, 0x1FFBCA4: 0x3000, 0x1FFA334: 0x4000}, scratch={0x20186E0: 4, 0x1F75CE0: 0x4C})
+
+
+def move(name, pc, end, ours, cls, inputs, outputs, title, events=(), world=False, code=(), stubs=None, objects=None, refs=None, globals=None, scratch=None,
+         blocks=None, readable=(), args=('dt',), pawn='TdPlayerPawn', **k):
+    """A function of a move, with its pawn. `events` are the script functions that it may call."""
+    given = {EVENTS[e][0] + 4 * i: v for e in events for i, v in enumerate((EVENTS[e][0], 0))}
+    calls = {0x11090D0: Stub('find a script function', 3, find), 0x114AB80: Stub('run a script function', 3, fire), 0xB8E5D0: Stub('run a script function', 3, fire)} if events else {}
+    code = [*code, *[EVENTS[e][1:] for e in events if EVENTS[e][1] and EVENTS[e][1] != pc]]
+    if world:
+        given.update(WORLD['globals'])
+        calls.update(WORLD['stubs'])
+        scratch = {**WORLD['scratch'], **(scratch or {})}
+        blocks, readable = {**(blocks or {}), 'record': 0x4C}, [*readable, 'record']
+    given.update(globals or {})
+    calls.update(stubs or {})
+    CASES.append(Case(name, pc, end, ours, {'self': cls, 'pawn': pawn, **(objects or {})}, inputs, outputs, title=title, args=list(args), code=code,
+                      stubs=calls, globals=given, scratch=scratch, blocks=blocks, readable=readable, refs={'self.PawnOwner': 'pawn', **(refs or {})}, same_estimate=True, **k))
+
+
+DT = F('dt', 'f', .001, .1)
+# The tick of the class above is answered on the side of the PC. In ours these switches make it do nothing.
+QUIET = off('self.bUsePreciseLocation', 'self.bUsePreciseRotation', 'self.bReachedPreciseLocation', 'self.bReachedPreciseRotation')
+QUIET_PHYSICS = QUIET + off('self.bCheckForSoftLanding', 'self.bCheckExitToFalling', 'self.bCheckExitToUncontrolledFalling')
+ABOVE = {BASE: Stub('tick of the class above', 1, count('base')), PHYSICS_BASE: Stub('tick of the class above', 1, count('base'))}
+ABOVE_NOTE = 'the tick of the class above is answered'
+PRE = dict(host='pre_move', stubs=ABOVE, note=ABOVE_NOTE)
+
+move('fall_tick', 0x12077B0, 0x12077F5, 'src/core/me_parkour.cpp:2168', 'TdMove_Falling',
+     [DT, F('self.AirTime', 'f', 0, 5), F('self.StickyAimAfterAirTime', 'f', 0, 5), F('self.bStickyAim', 'b'), *QUIET_PHYSICS],
+     [('self.AirTime', 'f'), ('self.bStickyAim', 'b')], 'UTdMove_Falling::TickMove', **PRE)
+move('barge_tick', 0x12090D0, 0x1209109, 'src/core/me_parkour.cpp:2180', 'TdMove_Barge',
+     [DT, F('pawn.MoveActionHint', 'y', 0, 6), F('self.bHasDealtDamage', 'b'), F('self.bBargeWithHands', 'b'), *QUIET_PHYSICS],
+     fired('AbortBarge'), 'UTdMove_Barge::TickMove', events=['AbortBarge'], **PRE)
+move('turn_in_air_tick', 0x120C120, 0x120C1A0, 'src/core/me_parkour.cpp:2186', 'TdMove_180TurnInAir',
+     [DT, F('self.MoveActiveTime', 'f', 0, 1, edges=[.3]), F('pawn.VelocityMagnitude', 'f', 0, 1, edges=[.1]), F('pawn.MovementState', 'y', choices=[27]), *QUIET_PHYSICS],
+     fired('SetMove'), 'UTdMove_180TurnInAir::TickMove', events=['SetMove'], **PRE)
+move('cover_tick', 0x11FE0D0, 0x11FE15F, 'src/core/me_parkour.cpp:1927', 'TdMove_EnterCover',
+     [DT, F('self.bPerformedPhysics', 'b'), F('self.bCheckFailCondition', 'b'), F('self.PreciseLocationSpeed', 'f', 0, 600), *axes('self.PreviousLocation', -30, 30),
+      *axes('pawn.Location', -30, 30), *QUIET],
+     [('self.bPerformedPhysics', 'b'), *[(f'self.PreviousLocation+{4 * k}', 'f') for k in range(3)], *fired('FailedToReachPreciseLocation')],
+     'UTdMove_EnterCover::TickMove', events=['FailedToReachPreciseLocation'], **PRE)
+
+
+# The height and the radius that the class of the pawn stands with, wherever he is. The scripts give them.
+def standing(m, this, args):
+    return m.objects['standing']
+
+
+def on_stack(m, this, args):
+    """A cast: it leaves its argument on the stack and gives it back."""
+    from unicorn import x86_const as ux
+    return struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 4, 4))[0]
+
+
+STANDING = [F('stand.CollisionHeight', 'f', choices=[bits(90.)]), F('stand.CollisionRadius', 'f', choices=[bits(30.)])]
+UNCROUCH = dict(world=True, objects={'standing': 'TdPawn', 'stand': 'CylinderComponent'}, refs={'standing.CylinderComponent': 'stand'}, globals={0x205678C: 0x5000},
+                stubs={0x10FC960: Stub('GetDefaultObject', 1, standing), 0x11C3390: Stub('cast', 0, on_stack)}, code=[BLOCKING_TRACE, LOCAL_TRACE])
+PLACE = axes('pawn.Location', -5000, 5000)
+AIR = [F('body.CollisionHeight', 'f', 20, 100, far=False), F('body.CollisionRadius', 'f', 10, 40, far=False)]
+BODY = dict(objects={'body': 'CylinderComponent'}, refs={'pawn.CylinderComponent': 'body', 'pawn.CollisionComponent': 'body'})
+
+
+def also(a, b):
+    """Two sets of options in one."""
+    out = dict(a)
+    for k, v in b.items():
+        out[k] = {**out[k], **v} if isinstance(out.get(k), dict) else [*out[k], *v] if isinstance(out.get(k), list) else v
+    return out
+
+
+move('can_uncrouch', 0x11FA8D0, 0x11FA9CF, 'src/core/me_parkour.cpp:457', 'TdMove_Crouch', [*PLACE, F('pawn.bCollideWorld', 'b'), *STANDING, *hits(1)],
+     [('ret', 'b'), ('pawn.bCollideWorld', 'b'), *asked(1)], 'UTdMove::TestCanUnCrouch', args=(), ret='b', host='can_uncrouch', **UNCROUCH)
+move('crouch_tick', 0x11FE160, 0x11FE180, 'src/core/me_parkour.cpp:2158', 'TdMove_Crouch', [DT, F('pawn.bCanUnCrouch', 'b'), *PLACE, F('pawn.bCollideWorld', 'b'), *STANDING, *hits(1)],
+     [('pawn.bCanUnCrouch', 'b'), ('pawn.bCollideWorld', 'b'), *asked(1)], 'UTdMove_Crouch::TickMove', host='pre_move', **also(UNCROUCH, dict(code=[CAN_UNCROUCH])))
+move('too_steep', 0x11F30A0, 0x11F30D8, 'src/core/me_parkour.cpp:501', 'TdMove_Slide', axes('pawn.Floor', -1, 1, edges=[.72]), [('ret', 'b')],
+     'UTdMove_Slide::FloorDeclineTooSteep', args=(), ret='b', host='native:FloorDeclineTooSteep')
+move('hanging_free', 0x11F2E90, 0x11F2EA9, 'src/core/me_parkour.cpp:1005', 'TdMove_Grab', [F('self.GrabType', 'y', 0, 3), F('self.bSlopedLedge', 'b')], [('ret', 'b')],
+     'UTdMove_Grab::IsHangingFree', args=(), ret='b', host='native:IsHangingFree')
+TIMER = [F('self.Timer', 'f', -.1, 2), F('self.MoveActiveTime', 'f', 0, 60)]
+TIMER_OUT = [('self.Timer', 'f'), ('self.MoveActiveTime', 'f'), ('event.OnMoveTimer', 'i')]
+SPEED = axes('pawn.Velocity', -900, 900)
+move('fall_after', 0x11F7750, 0x11F7968, 'src/core/me_parkour.cpp:2398', 'TdMove_Falling',
+     [DT, *TIMER, F('self.bCloseToGround', 'b'), *off('pawn.bDeleteMe'), *axes('pawn.Velocity', -900, 900, edges=[10]), *PLACE, *AIR, *hits(1)],
+     [*TIMER_OUT, ('self.bCloseToGround', 'b'), *fired('CloseToGround'), *asked(1)], 'UTdMove_Falling::vf_11C, after the physics', events=['OnMoveTimer', 'CloseToGround'],
+     world=True, host='post_move', **BODY)
+move('rump_after', 0x11FA1C0, 0x11FA36E, 'src/core/me_parkour.cpp:2424', 'TdMove_RumpSlide',
+     [DT, *TIMER, F('pawn.bUncontrolledSlide', 'b'), F('self.TimeFalling', 'f', 0, .3, edges=[.1]), *off('pawn.bDeleteMe'), *PLACE, F('pawn.bCollideWorld', 'b'), F('pawn.MovementState', 'y', choices=[38]), *hits(1)],
+     [*TIMER_OUT, ('self.TimeFalling', 'f'), ('pawn.bCollideWorld', 'b'), *fired('SetMove'), *asked(1)], 'UTdMove_RumpSlide::vf_11C, after the physics', events=['OnMoveTimer', 'SetMove'],
+     world=True, host='post_move', code=[BLOCKING_TRACE, LOCAL_TRACE])
+move('rump_tick', 0x1208D70, 0x12090C7, 'src/core/me_parkour.cpp:1889', 'TdMove_RumpSlide',
+     [DT, F('pawn.bUncontrolledSlide', 'b', choices=[0, 1, 1, 1]), F('pawn.MoveActionHint', 'y', 0, 6), *SPEED, *axes('pawn.UncontrolledSlideNormal', -1, 1), F('self.SideControl', 'f', 0, 2000),
+      F('self.MaxSlideSpeed', 'f', 0, 2000), F('self.bTouchedFallHeightVolume', 'b'), F('pawn.Location+8', 'f', -5000, 5000), F('pawn.EnterFallingHeight', 'f', -5000, 5000),
+      F('pawn.Controller', 'r:controller'), F('controller.ActualAccelX', 'f', -1, 1), *QUIET_PHYSICS],
+     [*[(f'pawn.Velocity+{4 * k}', 'f') for k in range(3)], ('pawn.EnterFallingHeight', 'f')], 'UTdMove_RumpSlide::TickMove', host='pre_move', objects={'controller': 'TdPlayerController'},
+     stubs={**ABOVE, 0x410D50: Stub('cast', 0, on_stack)}, note=ABOVE_NOTE)

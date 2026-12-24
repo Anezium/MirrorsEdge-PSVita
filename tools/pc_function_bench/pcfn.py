@@ -8,6 +8,7 @@ Silence is a failure. The run stops, with the address, when the function
 """
 import math, bisect, ctypes, json, os, pathlib, re, struct
 import capstone, unicorn
+import numpy as np
 from capstone import x86 as cx
 from unicorn import x86_const as ux
 
@@ -165,8 +166,16 @@ def exact_estimate(value, root):
     return struct.unpack('<I', struct.pack('<f', x ** -.5 if root else 1 / x))[0] & 0xFFFFF800
 
 
+def our_estimate(value, root):
+    """The number that our own code puts in the place of the estimate (pc_inv_sqrt), rounded at each step."""
+    x = np.uint32(value).view(np.float32)
+    with np.errstate(all='ignore'):
+        return int((np.float32(1) / (np.sqrt(x) if root else x)).view(np.uint32))
+
+
 class Machine:
     guessed = False
+    same_estimate = False  # both sides get the same root: the rest of the arithmetic is compared bit for bit
 
     def __init__(self, layout, image, estimate_dll):
         self.layout, self.image = layout, image
@@ -206,7 +215,9 @@ class Machine:
         self.range_starts = [a for a, _ in self.ranges]
         if any(c.estimates for c in self.codes):  # only then the reference processor is needed
             self.guessed = not self.estimate_dll.exists()
-            if self.guessed:  # good enough where a rounded angle follows, and the table says it
+            if self.same_estimate:
+                self.guessed, self.estimate = False, our_estimate
+            elif self.guessed:  # good enough where a rounded angle follows, and the table says it
                 self.estimate = lambda v, root: exact_estimate(v, root)
             else:
                 self.estimate = ctypes.CDLL(str(self.estimate_dll)).estimate
