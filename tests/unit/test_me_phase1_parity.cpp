@@ -2586,6 +2586,37 @@ TEST(me_parkour_phase3a_dispatch_and_wall_support) {
     CHECK(!w.is_timer_active(p,names().make("SlideOffLedge"),p));
 }
 
+// ATdPawn::PostBeginPlay (012C34E0): until a second has passed, the average counts the time before she existed as rest.
+TEST(me_parkour_phase3a_speed_history_starts_full) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    std::string why;
+    auto* pawn = w.spawn(game.pawn->cls,nullptr,{},{0,0,30000},{},nullptr,&why);
+    if (!pawn) throw std::runtime_error("no pawn: "+why);
+    const auto& times = *reinterpret_cast<ScriptArray*>(pawn->props+w.prop_of(pawn,"ASTimeData")->offset);
+    const auto& way = *reinterpret_cast<ScriptArray*>(pawn->props+w.prop_of(pawn,"ASDistanceData")->offset);
+    int32_t slots = 0;
+    std::memcpy(&slots,pawn->props+w.prop_of(pawn,"ASPollSlots")->offset,4);
+    CHECK(slots >= 10);
+    CHECK_EQ(times.num,slots);
+    CHECK_EQ(way.num,slots);
+    if (times.num != slots || way.num != slots) return;
+    const float interval = w.get_float(pawn,"ASPollInterval");
+    CHECK_EQ(interval,w.get_float(pawn,"ASFilterTime")/float(slots));
+    for (int i=0;i<slots;++i) {
+        CHECK_EQ(static_cast<float*>(times.data)[i],interval);
+        CHECK_EQ(static_cast<float*>(way.data)[i],0.f);
+    }
+    w.set_vec(pawn,"Velocity",{600,0,0});
+    w.set_bool(pawn,"bGoingForward",true);
+    for (int i=0;i<4;++i) me_tick_pawn_special(w,pawn,interval*.3f);
+    // One slot of 600 units a second among slots of rest.
+    CHECK_NEAR(w.get_float(pawn,"AverageSpeed"),600.f*1.2f/(float(slots)-1+1.2f),.5f);
+}
+
 TEST(me_parkour_phase3a_leg_before_speed) {
     MeRuntime runtime;
     std::unique_ptr<MeWorld> session;
@@ -2597,6 +2628,8 @@ TEST(me_parkour_phase3a_leg_before_speed) {
     w.set_byte(p,"Physics",1);
     w.set_rot(p,"Rotation",{});
     w.set_bool(p,"bGoingForward",true);
+    int32_t slots = 0;
+    std::memcpy(&slots,p->props+w.prop_of(p,"ASPollSlots")->offset,4);
     w.set_float(p,"ASPollInterval",.1f);
     w.set_float(p,"ASPollTimer",0);
     w.set_float(p,"ASDistanceAccum",0);
@@ -2618,7 +2651,8 @@ TEST(me_parkour_phase3a_leg_before_speed) {
     me_tick_pawn_special(w,p,.1f);
     CHECK(w.get_bool(p,"bGoingForward"));
     CHECK_EQ(w.get_float(p,"ASPollTimer"),0.f);
-    CHECK_NEAR(w.get_float(p,"AverageSpeed"),100.f,.001f);
+    // 20 units in this slot of .2 s, and rest in all the others.
+    CHECK_NEAR(w.get_float(p,"AverageSpeed"),20.f/(w.get_float(p,"ASFilterTime")*(1-1/float(slots))+.2f),.01f);
     CHECK_EQ(w.get_float(p,"GravityModifier"),1.f);
 }
 

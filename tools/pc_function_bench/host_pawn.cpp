@@ -9,6 +9,7 @@
 #include "core/vm.h"
 #include "host.h"
 #include "host_slots.h"
+#include <array>
 #include <cstring>
 
 using namespace amr;
@@ -147,5 +148,58 @@ const pcbench::Register gait("bot_gait", [](Bench& b) {
         }
     };
     return [&b] { me_tick_bot_gait(b.world, b.object("pawn"), b.object("self"), b.number("dt")); };
+});
+// The start of a pawn.
+ScriptArray& points_of(Bench& b, const char* curve) {
+    auto* pawn = b.object("self");
+    auto* p = b.world.prop_of(pawn, curve);
+    for (auto* f : prop_struct_type(p)->own_props)
+        if (f->name == names().make("Points")) return *reinterpret_cast<ScriptArray*>(pawn->props + p->offset + f->offset);
+    throw std::runtime_error("no curve");
+}
+const pcbench::Register begin("pawn_begin", [](Bench& b) {
+    auto* pawn = b.object("self");
+    auto& times = *reinterpret_cast<ScriptArray*>(pawn->props + b.world.prop_of(pawn, "ASTimeData")->offset);
+    auto& way = *reinterpret_cast<ScriptArray*>(pawn->props + b.world.prop_of(pawn, "ASDistanceData")->offset);
+    return [&b, pawn, &times, &way] {
+        me_pawn_begin(b.world, pawn);
+        b.loose("ASTimeData") = uint32_t(times.num);
+        b.loose("ASDistanceData") = uint32_t(way.num);
+        b.loose("event.curves") = (points_of(b, "AccelCurve_LightWeapon").num == 11) + (points_of(b, "AccelCurve_HeavyWeapon").num == 11);
+    };
+});
+const pcbench::Register thrust("accel_curve", [](Bench& b) {
+    auto &speed = points_of(b, "SpeedCurve_HeavyWeapon"), &accel = points_of(b, "AccelCurve_HeavyWeapon");
+    return [&b, &speed, &accel] {
+        array_resize(speed, 0, 20);
+        array_resize(speed, int(b.loose("speed+4")), 20);
+        for (int k = 0; k < speed.num * 5; ++k) static_cast<uint32_t*>(speed.data)[k] = b.loose("points+" + std::to_string(4 * k));
+        auto* pawn = b.object("self");
+        std::array<uint32_t, 3> kept;
+        const char* others[] = {"ASPollInterval", "ASFilterTime", "ASPollSlots"};  // the other case has them
+        for (int k = 0; k < 3; ++k) std::memcpy(&kept[k], pawn->props + b.world.prop_of(pawn, others[k])->offset, 4);
+        me_pawn_begin(b.world, pawn);
+        for (int k = 0; k < 3; ++k) std::memcpy(pawn->props + b.world.prop_of(pawn, others[k])->offset, &kept[k], 4);
+        b.loose("accel+4") = uint32_t(accel.num);
+        for (int k = 0; k < accel.num * 5; ++k) b.loose("out+" + std::to_string(4 * k)) = static_cast<uint32_t*>(accel.data)[k];
+    };
+});
+const pcbench::Register local("local_pawn", [](Bench& b) {
+    static Object* info;  // The bench has no level. The script asks this object for its world.
+    info = b.world.new_subobject(b.world.linker().find_class("Engine.WorldInfo"), nullptr);
+    b.vm.register_native("Engine.SequenceObject.GetWorldInfo", [](Vm& vm, Frame& f, Object*, uint8_t* result) {
+        vm.finish(f);
+        if (result) std::memcpy(result, &info, sizeof info);
+    });
+    b.world.adopt_streamed_level(nullptr, {b.object("man"), b.object("player")});
+    return [&b] {
+        auto* var = b.object("self");
+        auto* fn = script(b, "GetObjectValue");
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 8, 0);
+        b.vm.call(var, fn, parms.data(), true);
+        Object* pawn = nullptr;
+        std::memcpy(&pawn, parms.data() + fn->return_prop->offset, sizeof pawn);
+        b.world.set_object(var, "ObjValue", pawn);  // the PC keeps it there
+    };
 });
 }  // namespace

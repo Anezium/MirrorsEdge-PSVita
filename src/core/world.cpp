@@ -839,6 +839,7 @@ void World::native_begin(Object* a) {
     if (host_trace) std::fprintf(stderr,"DW_NATIVE\tBegin\t%s\n",a->path().c_str());
     sphinx_begin(a);
     if (lifecycle_probe(a, 57)) event(a, "PostBeginPlay");
+    if (lk_.profile() == GameProfile::MirrorsEdge && a->is_a(lk_.find_class("TdGame.TdPawn"))) me_pawn_begin(*this, a);
     if (is_live(a)) event(a, "SetInitialState");
 }
 

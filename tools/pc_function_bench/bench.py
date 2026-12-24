@@ -323,6 +323,8 @@ class PcSide:
                 v = int.from_bytes(uc.mem_read(at, size), 'little')
                 if kind == 'b':
                     v = v >> bit & 1
+                elif kind == 'y':
+                    v &= 0xFF
                 elif kind[0] == 'r':
                     v = self.numbers.get(v, 0xFFFFFFFF)  # which object of the case
             out.append(v & 0xFFFFFFFF)
