@@ -1,6 +1,4 @@
 #pragma once
-// Functions of the policemen that this branch does not have yet. Their cases are red, "no function". Drop a line when the
-// branch that holds the functions is merged.
 #include <functional>
 #include <map>
 #include <string>
