@@ -3899,6 +3899,12 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     }
     case KindOther:
     default:
+        if (op->cls->name == names().make("SeqAct_TdTutorialCompleted")) {
+            // 0125eb50: it waits for OnStayInTutorial. 00e07f60 then sends the output that shows the level again.
+            *finished = world_.get_bool(op, "bFinished");
+            if (*finished) *produced_output = fire_output(op, 0);
+            break;
+        }
         if (latent(op)) {
             const std::string cls = op->cls->path();
             stop(op, "latent action needs a system this runtime does not have");
