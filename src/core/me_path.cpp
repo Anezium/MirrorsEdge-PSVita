@@ -278,17 +278,28 @@ struct Travel {
 // 012368F0 only adds DestinationOffset when a goal actor is present.
 Object* standing_shape(World& w, Class* cls) { return w.get_object(cls ? cls->cdo : nullptr, "CylinderComponent"); }
 
-// ATdBotPawn::vf_3A4 (012368F0), without the margins, which only the search uses.
+// APawn::vf_294 (00F316F0). A pawn as the goal: near enough to hit it, and under or over it.
+struct Margins { float up = 0.f, down = 0.f, side = 0.f; };
+Margins margins_of(World& w, Object* pawn, Object* goal) {
+    if (!goal || !apt::is_a(goal, "Pawn")) return {};
+    const auto mine = actor_shape(w, pawn).half_extent, its = actor_shape(w, goal).half_extent;
+    const float height = std::max(mine.z, w.get_float(standing_shape(w, pawn->cls), "CollisionHeight"));
+    float up = std::max(0.f, its.z - height);
+    if (w.get_byte(goal, "Physics") == 2) up += 2.f * w.get_float(pawn, "MaxJumpHeight");
+    return {up, std::max(0.f, its.z - mine.z), its.x + std::min(w.get_float(pawn, "MeleeRange"), 1.5f * mine.x)};
+}
+
+// ATdBotPawn::vf_3A4 (012368F0).
 bool reached(World& w, Object* pawn, Vec3 point, Object* goal) {
     const auto at = w.get_vec(pawn, "Location");
     const auto size = actor_shape(w, pawn).half_extent;
-    const auto target = goal && apt::is_a(goal, "Pawn") ? actor_shape(w, goal).half_extent : Vec3{};
-    const float tolerance = size.x + target.x + (goal ? w.get_float(pawn, "DestinationOffset") : 0.f);
+    const auto margin = margins_of(w, pawn, goal);
+    const float tolerance = size.x + margin.side + (goal ? w.get_float(pawn, "DestinationOffset") : 0.f);
     const float x = point.x - at.x, y = point.y - at.y, xy = x*x + y*y;
     if (!(xy < 100.f * 100.f && me_place_taken(w, w.get_object(pawn, "Controller"), point)) && xy > tolerance * tolerance)
         return false;
     const float height = std::max(size.z, w.get_float(standing_shape(w, pawn->cls), "CollisionHeight"));
-    const float up = 2.f*height + target.z - size.z, down = size.z + target.z;
+    const float up = 2.f*height + margin.up - size.z, down = size.z + margin.down;
     float z = point.z - at.z;
     if (z > 0.f ? !(z > up) : !(-z > down)) return true;
     if (z > 0.f ? z > 2.f*up : -z > 2.f*down) return false;

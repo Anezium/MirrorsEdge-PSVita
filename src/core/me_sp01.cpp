@@ -307,13 +307,24 @@ void td_ai_set_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     me_find_bot_anchor(*vm.world, self);
 }
 
+// 011EAF30. Somebody holds the fourth or the fifth place of the wall.
+bool wide_wall(Object* master) {
+    const auto clients = apt::property(master, "Clients");
+    for (int i = 3; i < std::min(clients.array().num, 5); ++i)
+        if (clients.element(i).object()) return true;
+    return false;
+}
+
+void td_riot_is_wide(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, wide_wall(self));
+}
+
 // 011E8040. The master of a wide shield wall looks for a node with the width of the wall.
 void td_riot_set_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     auto& w = *vm.world;
-    const auto clients = apt::property(self, "Clients");
-    const bool wide = w.get_bool(self, "IAmShieldMaster") && clients.array().num > 4 &&
-                      (clients.element(3).object() || clients.element(4).object());
+    const bool wide = w.get_bool(self, "IAmShieldMaster") && wide_wall(self);
     Object* body = wide ? w.get_object(w.get_object(self, "myPawn"), "CylinderComponent") : nullptr;
     const float radius = body ? w.get_float(body, "CollisionRadius") : 0.f;
     if (body) w.set_float(body, "CollisionRadius", w.get_float(self, "FormationCollisionRadius"));
@@ -764,6 +775,7 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAIController.RemoveFromTimeline", empty_no_parm_native},
         {"TdGame.TdAIController.SetBestAnchor", td_ai_set_best_anchor},
         {"TdGame.TdAI_Riot.SetBestAnchor", td_riot_set_best_anchor},
+        {"TdGame.TdAI_Riot.IsWide", td_riot_is_wide},
         {"TdGame.TdAI_Tutorial.SetBestAnchor", empty_no_parm_native},
         {"TdGame.TdAIController.GetNearestAnchor", td_ai_get_nearest_anchor},
         {"TdGame.TdAIController.CanBeAnchor", td_ai_can_be_anchor},
