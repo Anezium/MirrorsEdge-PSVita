@@ -762,3 +762,59 @@ move('swing_target', 0x1206770, 0x12069C9, 'src/core/me_swing.cpp:125', 'TdMove_
      [*axes('unused', -1, 1), *axes('place', -5000, 5000), F('self.MaxSwingVelocity', 'f', 1, 6), F('self.SwingVelocity', 'f', -6, 6), *axes('volume.Location', -5000, 5000), *SHAFT[:3], F('way0', 'i', choices=[0, 1, 1, 2, 3]), F('way1', 'i', choices=[0, 1, 2, 3]), F('way2', 'i', choices=[0, 1, 2, 3]), F('pawn.bCollideWorld', 'b'), *LIVE],
      [('ret', 'r'), ('pawn.bCollideWorld', 'b'), *[(f'trace{n}.{k}+{4 * i}', 'f') for n in (1, 2, 11) for k in ('start', 'end', 'extent') for i in range(3)]], 'UTdMove_Swing::CheckForTargetVolume', args=[f'unused+{4 * k}' for k in range(3)], ret='i', world=True, host='swing_target',
      code=[LOCAL_TRACE], objects={'volume': 'TdSwingVolume', 'other': 'TdSwingVolume', 'ladder': 'TdLadderVolume'}, refs={'self.Volume': 'volume'}, stubs={0xC10F70: Stub('MultiLineCheck', 7, on_the_line), 0x1204140: Stub('cast', 0, as_a('volume', 'other'))}, note='the volumes on the way are answered')
+
+
+# Along the curve of a volume: the beam, the ledge walk and the zip line.
+def slope(m, this, args):
+    """ATdMovementVolume::GetSlopeOnSpline with the arithmetic of ours. Its own case, spline_slope, compares the two."""
+    import numpy as np
+    given, one = m.log['values'], np.float32(1)
+    t = np.clip(np.float32(real(args[1])), np.float32(0), one)
+    a, b, c = ([np.float32(real(given[f'volume.{k}+{4 * i}'])) for i in range(3)] for k in ('Start', 'Middle', 'End'))
+    d = [(one - t) * (q - p) + t * (r - q) for p, q, r in zip(a, b, c)]
+    long = np.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+    m.uc.mem_write(args[0], struct.pack('<3f', *(float(v / long) if long > 0 else 0. for v in d)))
+    return args[0]
+
+
+def on_the_curve(values, r):
+    """The samples of a real curve, and a pawn near one of them."""
+    p = [[real(values[f'volume.{k}+{4 * i}']) for i in range(3)] for k in ('Start', 'Middle', 'End')]
+    for i in range(9):
+        t = i / 8
+        for k in range(3):
+            values[f'volume.SplineLocations[{i}]+{4 * k}'] = bits((1 - t) ** 2 * p[0][k] + 2 * t * (1 - t) * p[1][k] + t * t * p[2][k])
+    n = r.randrange(9)
+    for k in range(3):
+        values[f'pawn.Location+{4 * k}'] = bits(real(values[f'volume.SplineLocations[{n}]+{4 * k}']) + r.uniform(-60, 60))
+    values['self.CurrentParamOnCurve'] = bits(min(max(n + r.uniform(-1.5, 1.5), 0.), 8.))
+
+
+CURVE = [*axes('volume.Start', -1500, 1500, far=False), *axes('volume.Middle', -1500, 1500, far=False), *axes('volume.End', -1500, 1500, far=False), F('volume.NumSplineSegments', 'i', choices=[8]),
+         *[f for i in range(9) for f in axes(f'volume.SplineLocations[{i}]', -1500, 1500, far=False)], F('self.CurrentParamOnCurve', 'f', 0, 8, far=False), *LIVE]
+ALONG = dict(arrays={'volume.SplineLocations': 9}, elements={'volume.SplineLocations': 'Core.Object.Vector'}, tables=SINES, globals={0x1FFBCA4: 0x3000}, shape=on_the_curve,
+             stubs={**ABOVE, 0x12A9580: Stub('ATdMovementVolume::GetSlopeOnSpline', 2, slope), **FREE, 0x410D50: Stub('cast', 0, on_stack)}, code=[(0x12A9740, 0x12A9F0B), ROTATION, (0x4250E0, 0x42519E)])
+WHERE = [('self.CurrentParamOnCurve', 'f'), *[(f'pawn.Location+{4 * k}', 'f') for k in range(3)]]
+TURNED = [(f'pawn.Rotation+{4 * k}', 'i') for k in range(3)]
+PUSHED = [(f'pawn.{n}+{4 * k}', 'f') for n in ('Velocity', 'Acceleration') for k in range(3)]
+move('balance_tick', 0x120A280, 0x120A527, 'src/core/me_parkour.cpp:3047', 'TdMove_Balance',
+     [DT, F('pawn.Controller', 'r:controller', choices=[0, 1, 1, 1, 1]), F('self.bHasFallen', 'b', choices=[0, 0, 0, 1]), F('self.bIsInDangerMode', 'b'), *angles('pawn.Rotation'), *angles('controller.Rotation'),
+      *axes('pawn.Acceleration', -1, 1), *SPEED, F('self.BalanceFactor', 'f', -1, 1), F('self.CounterTimer', 'f', 0, 2), F('self.TimeToCounter', 'f', 0, 2),
+      *[F(f'self.{k}', 'f', -3, 3) for k in ('SpeedInfluence', 'CameraInfluence', 'GravityInfluence', 'ControlInfluence', 'ExternalForce')]],
+     [('self.BalanceFactor', 'f'), ('self.CounterTimer', 'f'), ('self.bIsInDangerMode', 'b'), *fired('Falloff')], 'UTdMove_Balance::TickMove', events=['Falloff'], host='balance_tick', stubs=ABOVE, note=ABOVE_NOTE,
+     objects={'controller': 'TdPlayerController'}, tables=SINES, code=[(0x1172060, 0x117208E), UNIT_AXES, (0xEEDC30, 0xEEDC93)])
+move('balance_after', 0x11FA570, 0x11FA870, 'src/core/me_parkour.cpp:3085', 'TdMove_Balance',
+     [DT, *TIMER, F('pawn.MovementState', 'y', choices=[29]), F('pawn.Controller', 'r:controller', choices=[0, 1, 1, 1, 1]), F('self.bHasFallen', 'b', choices=[0, 0, 0, 1]), F('self.bIsFacingForward', 'b'), *SPEED, *PLACE, *angles('pawn.Rotation'), *CURVE, *SHAPE],
+     [*TIMER_OUT, *WHERE, *TURNED], 'UTdMove_Balance::vf_11C', events=['OnMoveTimer'], host='post_move', note=FREE_NOTE,
+     **also(BODY, dict(ALONG, objects={'volume': 'TdBalanceWalkVolume', 'controller': 'TdPlayerController'}, refs={'self.Volume': 'volume'})))
+move('ledge_walk_tick', 0x120A530, 0x120ABD7, 'src/core/me_parkour.cpp:3021', 'TdMove_LedgeWalk',
+     [DT, F('self.StrafeSpeed', 'f', -200, 200, edges=[0]), F('self.bUsePreciseRotation', 'b'), *axes('volume.FloorNormal', -1, 1, far=False), *axes('volume.WallNormal', -1, 1, far=False), *PLACE, *angles('pawn.Rotation'), *CURVE, *SHAPE],
+     [*WHERE, *TURNED, *PUSHED, ('self.StrafeFactor', 'f')], 'UTdMove_LedgeWalk::TickMove', host='ledge_walk_tick', note=FREE_NOTE,
+     **also(BODY, dict(ALONG, code=[*ALONG['code'], (0xEEF970, 0xEEFA11)], objects={'volume': 'TdLedgeWalkVolume'}, refs={'self.Volume': 'volume'})))
+move('zip_line_tick', 0x1209400, 0x120A274, 'src/core/me_parkour.cpp:3115', 'TdMove_ZipLine',
+     [F('dt', 'f', .001, .1, far=False), F('pawn.Role', 'y', choices=[3]), *axes('pawn.Velocity', -900, 900, far=False), F('self.MinZipVelocity', 'f', 100, 600, far=False), F('self.MinZipAcceleration', 'f', 0, 800), *axes('self.HangOffset', -100, 100, far=False), F('self.ZipLineStatus', 'y', 0, 3), F('air.GravityZ', 'f', -1200, -200, far=False), F('pawn.GravityModifier', 'f', 0, 2, edges=[1], far=False), *hits(1), *PLACE,
+      F('pawn.bCollideWorld', 'b'), *CURVE, *AIR, *off('pawn.bCollideActors', 'pawn.bDeleteMe')],
+     [('self.CurrentParamOnCurve', 'f'), *PUSHED, ('self.ZipLineStatus', 'y'), *[(f'self.CurrentLookAtPoint+{4 * k}', 'f') for k in range(3)], ('pawn.bCollideWorld', 'b'), *asked(1), *fired('SetMove', 'PrepareForForwardImpact', 'PlayForwardImpact')],
+     'UTdMove_ZipLine::TickMove', events=['SetMove', 'PrepareForForwardImpact', 'PlayForwardImpact'], host='zip_line_tick', world=True, note='the world is answered. No speed that is not a number: the PC then reads before the first sample',
+     **also(BODY, dict(arrays=ALONG['arrays'], elements=ALONG['elements'], shape=on_the_curve, objects={'volume': 'TdZiplineVolume', 'air': 'GravityVolume'}, refs={'self.ZipLine': 'volume', 'pawn.PhysicsVolume': 'air'},
+                       stubs={0xEF90F0: Stub('AActor::GetGravityZ', 0, lambda m, this, args: real(m.log['values']['air.GravityZ']), 'f'), 0xB92990: Stub('cast', 0, on_stack)}, code=[*PULL['code'], (0x12A9740, 0x12A9F0B), BLOCKING_TRACE, LOCAL_TRACE, (0xB93830, 0xB93870)])))

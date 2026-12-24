@@ -311,4 +311,8 @@ const pcbench::Register bar_next("swing_target", in_world([](Bench& b, Object* m
     b.loose("traces") = asked;
     b.loose("ret") = number(b, &target);
 }));
+// The moves along the curve of a volume.
+const pcbench::Register balance("balance_tick", in_world([](Bench& b, Object* move, Object* pawn) { update_balance(b.world, pawn, move, b.number("dt")); }));
+const pcbench::Register ledge_walk("ledge_walk_tick", in_world([](Bench& b, Object* move, Object* pawn) { advance_ledgewalk(b.world, pawn, move, b.object("volume"), b.number("dt")); }));
+const pcbench::Register zip("zip_line_tick", in_world([](Bench& b, Object* move, Object* pawn) { me_tick_zipline(b.world, pawn, move, b.number("dt")); }));
 }  // namespace
