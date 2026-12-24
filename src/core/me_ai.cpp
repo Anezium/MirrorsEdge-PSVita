@@ -4,6 +4,7 @@
 #include "bound_reads.h"
 #include "audio_runtime.h"
 #include "linker.h"
+#include "me_cover.h"
 #include "me_navigation.h"
 #include "me_trace.h"
 #include "me_world.h"
@@ -730,18 +731,6 @@ void ask_for_grenade(World& w, Object* manager, Object* area) {
     }
 }
 
-// FindClosestUsableCover(out Link, out SlotId) (0x012d9440). Taking cover is
-// not implemented: no slot is ever usable, and FindNewCover answers false.
-void td_closest_cover(Vm& vm, Frame& f, Object*, uint8_t*) {
-    alignas(16) uint8_t spare[16]{};
-    auto* link = vm.get_ref(f, spare);
-    if (link) std::memset(link, 0, sizeof(Object*));
-    auto* slot = vm.get_ref(f, spare);
-    const int32_t none = -1;
-    if (slot) std::memcpy(slot, &none, sizeof none);
-    vm.finish(f);
-}
-
 }  // namespace
 
 // ATdAIManager::Tick 01248110, before the actor's own tick. Without it the bots
@@ -791,6 +780,7 @@ void me_tick_ai_manager(World& w, Object* manager, float dt) {
 
 void register_me_ai_natives(Vm& vm) {
     register_me_path_natives(vm);
+    register_me_cover_natives(vm);
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"Engine.Controller.PointReachable", td_point_reachable},
         {"TdGame.TdGrenadeTargetArea.IsPawnInArea", td_in_grenade_area},
@@ -808,7 +798,6 @@ void register_me_ai_natives(Vm& vm) {
         {"TdGame.TdBotPawn.CheckForProximityShots", td_proximity_shots},
         {"TdGame.TdAnimNodeSequence.UpdateBaseSpeed", td_update_base_speed},
         {"TdGame.TdPathLimits.Contains", td_path_limits_contains},
-        {"TdGame.TdCover.FindClosestUsableCover", td_closest_cover},
         {"TdGame.TdAIController.ClosestFriend", td_closest_friend},
         {"TdGame.TdAIController.ThrowGrenade", td_throw_grenade},
         {"TdGame.TdAIController.OkToLaySuppressionFire", td_suppression},

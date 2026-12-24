@@ -2537,6 +2537,8 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
 }
 
 Object* me_current_move(World& w, Object* pawn) { return active_move(w, pawn); }
+Vec3 me_normal(Vec3 v, float square) { return pc_normal(v, square); }
+float me_inv_sqrt(float square) { return pc_inv_sqrt(square); }
 Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
 
 // 012BE0F0 / 012B8A30. Test the center and both shoulders before
