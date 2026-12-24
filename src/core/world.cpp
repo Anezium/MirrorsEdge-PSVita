@@ -1670,6 +1670,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         if (kynapse && get_bool(a, "bPauseTick")) continue;
         if (iterating_me_actors_ && (roles & (TickPawn | TickTdAI)) &&
             bot_in_setup(roles & TickPawn ? a : get_object(a, "Pawn"))) continue;
+        if ((roles & TickTdAI) && !me_bot_ticks(*this, a)) continue;
         // TdPlayerController dispatches PlayerTick during its actor tick
         // (PC 0x00b5724c). The following pawn consumes this frame's input
         // in pre-physics, including takeoff and wall transitions.

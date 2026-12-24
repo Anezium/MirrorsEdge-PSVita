@@ -1,6 +1,8 @@
 #pragma once
+#include <functional>
 
 namespace amr {
+struct Vec3;
 class Vm;
 class World;
 struct Object;
@@ -18,6 +20,12 @@ void me_check_bot_fire(World& world, Object* controller);
 // ATdBotPawn::IsCrouching: down, or on his way down or up.
 bool me_bot_crouches(World& world, Object* pawn);
 void me_tick_bot_aim(World& world, Object* controller, float dt);
+// AController::CanHear (00FA67E0) and the one of the policemen (011E86C0): theirs hears nothing while he has an enemy, and
+// leaves his alertness out. `clear`: no wall of the level between his eyes and the noise.
+bool me_hears_noise(World& w, Object* controller, Object* listener, Vec3 noise, float loudness,
+                    const std::function<bool(Vec3 eyes)>& clear);
+// ATdAIController::Tick (011E7B30). Without a living pawn the controller does nothing at all: no state, no timer.
+bool me_bot_ticks(World& w, Object* bot);
 void me_tick_bot_sight(World& world, Object* controller);
 void me_tick_pilot_sight(World& world, Object* controller);
 // EnemyDistance, EnemyDir and EnemyDot for the training partner, who has no Team.
