@@ -299,3 +299,64 @@ case('path_cost', 0x123CFF0, 0x123D566, 'src/core/me_path.cpp:188',
      arrays={'from.Users': 2, 'to.CanSeeMePoints': 1, 'bot.OldPath': 0},
      code=[(0x1242770, 0x1242AB5), (0xF9F910, 0xF9FAED), (0xEAA4A0, 0xEAA4A7), (0xEB9DB0, 0xEB9DE6)],
      stubs={**ROUTE_CASTS, 0x1172060: Stub('facing', 1, facing)}, shape=orders)
+
+# The weapon. The gun is a plain block here, because its list of impacts holds records.
+WEAPON_TABLE, IMPACT = 30379728, 0x4C
+WEAPON_EVENTS = {0x1000: 'PlayImpactEffects', 0x1001: 'InitLOIMtrlInstances'}
+
+
+def find_weapon_event(m, this, args):
+    # With parameters: the name, a zero, where they are, a zero. The PC leaves the last three for the call that follows.
+    if args[0] not in WEAPON_EVENTS or args[1]:
+        raise BenchFailure(f'looks for the script function {args[0]:x}, {args[1]}')
+    return args[0]
+
+
+def fire_weapon_event(m, this, args):
+    name = WEAPON_EVENTS[args[0]]
+    m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+    if name == 'PlayImpactEffects':
+        m.log['order'] = m.log.get('order', 0) * 8 + struct.unpack('<I', m.uc.mem_read(args[1] + 0x44, 4))[0]
+
+
+def remove_impact(m, this, args):
+    n, count, size, _ = args
+    data, num = struct.unpack('<Ii', m.uc.mem_read(this, 8))
+    if count != 1 or size != IMPACT or not 0 <= n < num:
+        raise BenchFailure(f'removes {count} records of {size} bytes at {n} of {num}')
+    rest = bytes(m.uc.mem_read(data + (n + 1) * size, (3 - n - 1) * size))
+    m.uc.mem_write(data + n * size, rest + bytes(size))
+    m.uc.mem_write(this + 4, struct.pack('<i', num - 1))
+
+
+def set_scalar(m, this, args):
+    if this != m.objects['mat'] or args[:2] != (0x2222, 0):
+        raise BenchFailure('sets another parameter')
+    m.log['red'] = args[2]
+    m.log['event.SetScalarParameterValue'] = m.log.get('event.SetScalarParameterValue', 0) + 1
+
+
+def full_list(v, r):
+    for n in range(v.get('gun+1384', 0), 3):
+        v[f'list+{n * IMPACT}'] = v[f'list+{n * IMPACT + 0x48}'] = 0
+
+
+def weapon(name, pc, end, first, title, code=(), impacts=()):
+    fields = [F('gun+0', 'i', choices=[WEAPON_TABLE]), F('gun+1448', 'i', choices=[0x2222]), F('gun+1452', 'i', choices=[0]),
+              F('gun+1432', 'i', choices=[0, 1, 2]), F('gun+1444', 'f', -.1, 2, edges=[0]), F('gun+1440', 'f', 0, 1, edges=[0, 1]),
+              F('gun+1456', 'f', .3, 2), F('self.bDeleteMe', 'b', choices=[0])]
+    case(name, pc, end, 'src/core/me_weapon_tick.cpp', {'self': 'TdWeapon', 'mat': 'MaterialInstanceConstant'}, [first, *fields, *impacts],
+         [('gun+1444', 'f'), ('gun+1440', 'f'), ('red', 'f'), ('event.SetScalarParameterValue', 'i'), ('event.InitLOIMtrlInstances', 'i')] +
+         ([('order', 'i'), ('event.PlayImpactEffects', 'i'), ('gun+1384', 'i')] + [(f.key, f.kind) for f in impacts[1:]] if impacts else []),
+         title=title, this='gun', args=[first.key], blocks={'gun': 0x5B8, 'mats': 8, 'list': 3 * IMPACT}, readable=['mats', 'list'],
+         refs={'gun+1428': 'mats', 'gun+1380': 'list', 'mats+0': 'mat', 'mats+4': 'mat'}, code=code, shape=full_list,
+         stubs={0x11090D0: Stub('find a script function', 3, find_weapon_event),
+                0xB8E5D0: Stub('run a script function', 3, fire_weapon_event), 0xE58650: Stub('set a parameter', 3, set_scalar),
+                0x10DE6C0: Stub('remove a record', 4, remove_impact), 0x1311720: Stub('pow', 0, lambda x, y: math.pow(x, y), 'x87')},
+         globals={0x20557FC: 0x1000, 0x2055800: 0, 0x20557F4: 0x1001, 0x20557F8: 0})
+
+
+weapon('weapon_red', 0x120C630, 0x120C6EA, F('on', 'b'), 'ATdWeapon::LOINotify')
+weapon('weapon_tick', 0x120C990, 0x120CA80, F('dt', 'f', .001, .1), 'ATdWeapon::TickSpecial', code=[(0x120C770, 0x120C827), (0x120C630, 0x120C6EA)],
+       impacts=[F('gun+1384', 'i', choices=[0, 1, 2, 3])] +
+       [x for n in range(3) for x in (F(f'list+{n * IMPACT}', 'f', -.02, .15, edges=[0]), F(f'list+{n * IMPACT + 0x48}', 'i', choices=[n + 1]))])

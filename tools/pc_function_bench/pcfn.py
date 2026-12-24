@@ -150,7 +150,8 @@ class Code:
 
 
 class Stub:
-    """An answer to a call: `args` is the number of stack words that the callee removes."""
+    """An answer to a call: `args` is the number of stack words that the callee removes. Kind 'x87': a function of the
+    two numbers on the x87 stack, the last one on top."""
     def __init__(self, name, args, answer, kind='i'):
         self.name, self.args, self.answer, self.kind = name, args, answer, kind
 
@@ -184,6 +185,15 @@ class Machine:
         self.stubs = {}
         for n, (address, stub) in enumerate((stubs or {}).items()):
             thunk, answer = THUNKS + n * 32, THUNKS + 0x8000 + n * 8
+            if stub.kind == 'x87':  # two doubles from the x87 stack, one back
+                x, y = THUNKS + 0xC000 + n * 24, THUNKS + 0xC008 + n * 24
+                code = b'\xdd\x1d' + struct.pack('<I', y) + b'\xdd\x1d' + struct.pack('<I', x)
+                uc.mem_write(thunk, code + b'\xdd\x05' + struct.pack('<I', x) + b'\xc3')
+                uc.mem_write(address, b'\xe9' + struct.pack('<i', thunk - address - 5))
+                self.ranges.append((address, address + 5))
+                uc.hook_add(unicorn.UC_HOOK_CODE, lambda uc, at, size, _, f=stub.answer, x=x: uc.mem_write(
+                    x, struct.pack('<d', f(*struct.unpack('<2d', uc.mem_read(x, 16))))), begin=thunk + 12, end=thunk + 12)
+                continue
             load = b'\xd9\x05' if stub.kind == 'f' else b'\xa1'
             uc.mem_write(thunk, load + struct.pack('<I', answer) + b'\xc2' + struct.pack('<H', stub.args * 4))
             uc.mem_write(address, b'\xe9' + struct.pack('<i', thunk - address - 5))

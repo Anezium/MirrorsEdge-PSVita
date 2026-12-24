@@ -223,8 +223,9 @@ extern "C" bool __wrap__ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKv
     return true;
 }
 extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(
-    World*, Object*, const char* name, const std::function<void(Function*, uint8_t*)>&,
+    World*, Object* self, const char* name, const std::function<void(Function*, uint8_t*)>& fill,
     const std::function<void(Function*, const uint8_t*)>&, bool) {
+    if (pcbench::current->heard) pcbench::current->heard(name, self, fill);
     pcbench::current->event(name);
     return true;
 }

@@ -19,6 +19,8 @@ struct Bench {
     // An argument, a return value or the record of a call. The reference stays valid.
     uint32_t& loose(const std::string& key);
     void event(const std::string& name);
+    // Optional: sees the parameters of an event. The bench counts it all the same.
+    std::function<void(const std::string& name, amr::Object* self, const std::function<void(amr::Function*, uint8_t*)>& fill)> heard;
     float& number(const std::string& key) { return reinterpret_cast<float&>(loose(key)); }
 
 private:
