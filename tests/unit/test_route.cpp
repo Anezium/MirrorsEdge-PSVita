@@ -475,5 +475,9 @@ TEST(route_compares_the_zones_entered_with_those_of_its_checkpoints) {
     CHECK(!gap("A", {0, 3}).empty());
     CHECK(!gap("A", {0, 2}).empty());
     CHECK(!gap("A", {0, 3, 2}).empty());
+    std::istringstream part("check A 1\ncheck B 1\n");  // ends at a checkpoint before its levels have come
+    const auto inside = route::read(part);
+    CHECK(amr::zone_gap(chapter, inside, "A", {0}).empty());
+    CHECK(!amr::zone_gap(chapter, inside, "A", {0, 1}).empty());
     CHECK(gap("A", {0, 2, 1, 3}) == "entered the zones 0 2 1 3, the checkpoints lie in 0 2 3");
 }

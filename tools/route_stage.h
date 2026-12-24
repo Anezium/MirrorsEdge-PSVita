@@ -37,16 +37,20 @@ inline std::string stage_gap(const campaign::ChapterSpec& chapter, const std::st
 }
 
 // The zones that a run entered against those of the checkpoints on its route: each of these in this order, and no other.
-// Empty when they agree. The prologue has checkpoints in zones that it never draws alone, so it is not judged.
+// Empty when they agree. A checkpoint can come before the exchange of the levels, so a run that ends inside the chapter
+// may lack its last zone. The prologue has checkpoints in zones that it never draws alone, so it is not judged.
 inline std::string zone_gap(const campaign::ChapterSpec& chapter, const std::vector<::route::Step>& steps,
                             const std::string& start, const std::vector<int>& entered) {
     if (chapter.id == "SP01a") return {};
     std::vector<int> asked;
-    bool begun = false;
+    bool begun = false, whole = false;
     for (const auto& step : steps) {
         begun |= step.op == "check" && step.name == start;
         const auto* at = begun && step.op == "check" ? chapter.checkpoint(step.name) : nullptr;
-        if (at && (asked.empty() || asked.back() != int(at->zone))) asked.push_back(int(at->zone));
+        if (!at) continue;
+        if (asked.empty() || asked.back() != int(at->zone)) asked.push_back(int(at->zone));
+        whole = std::none_of(chapter.checkpoints.begin(), chapter.checkpoints.end(),
+                             [&](const auto& other) { return other.order > at->order; });
     }
     size_t found = 0;
     bool other = false;
@@ -54,7 +58,7 @@ inline std::string zone_gap(const campaign::ChapterSpec& chapter, const std::vec
         if (found < asked.size() && asked[found] == zone) ++found;
         other |= std::find(asked.begin(), asked.end(), zone) == asked.end();
     }
-    if (found == asked.size() && !other) return {};
+    if (!other && (found == asked.size() || (!whole && found > 0 && found + 1 == asked.size()))) return {};
     const auto text = [](const std::vector<int>& zones) {
         std::string out;
         for (const int zone : zones) out += ' ' + std::to_string(zone);
