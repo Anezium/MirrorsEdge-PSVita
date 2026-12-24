@@ -262,7 +262,11 @@ bool suppression(World& w, Object* bot, const FireReads* fields) {
     const auto last = fields->last_actually_seen_location(w, bot);
     if (distance_sq(last, {}) == 0.f) return false;
     const float age = w.get_float(w.world_info(), "TimeSeconds") - fields->enemy_not_visible_time_stamp(w, bot);
-    return age > .6f && age < w.get_float(fields->my_template(w, bot), "SuppressionTime");
+    if (!(age > .6f && age < w.get_float(fields->my_template(w, bot), "SuppressionTime"))) return false;
+    // On his way (MoveTo 501, MoveToward 503, 0 for one that an unload marked) he does it at a walk only.
+    const auto* state = w.vm().current_state_frame(bot);
+    const bool moving = state && state->latent && (!state->latent_id || state->latent_id == 501 || state->latent_id == 503);
+    return !moving || w.get_byte(fields->my_pawn(w, bot), "CurrentWalkingState") == 2;
 }
 
 void td_suppression(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -288,11 +292,15 @@ Object* blocking_pawn(World& w, Object* manager, Object* bot, bool crouch, bool 
     const float margin = float(int_field(bot, "MaxDistFromLineToBlock"));
     for (int i = 0; i < count; ++i) {
         auto* other = peers.element(i).object();
-        if (!other || other == bot) continue;
+        if (!other || other == bot || !w.get_object(other, "Pawn")) continue;
         auto* ally = w.get_object(other, "myPawn");
         if (!ally || int_field(ally, "Health") <= 0) continue;
+        // He fires past a riot policeman at his side.
+        if (apt::is_a(other, "TdAI_Riot") &&
+            distance_sq(w.get_vec(ally, "Location"), w.get_vec(pawn, "Location")) < 200.f*200.f) continue;
         const auto head = w.get_vec(ally, "ViewPointLocation");
         Vec3 offset{head.x - eye.x, head.y - eye.y, head.z - eye.z};
+        Vec3 height{};  // the last one that is in his way
         float gap = std::numeric_limits<float>::max();
         for (int j = 0; j < 2; ++j, offset.z -= 50.f) {
             const float d2 = distance_sq(offset, {});
@@ -301,10 +309,11 @@ Object* blocking_pawn(World& w, Object* manager, Object* bot, bool crouch, bool 
             const Vec3 lateral{offset.x - projection*ray.x, offset.y - projection*ray.y,
                                offset.z - projection*ray.z};
             gap = std::min(gap, std::sqrt(distance_sq(lateral, {})));
+            height = offset;
         }
         if (gap < margin + std::min(1.f, gap/3000.f)*w.get_float(bot, "CurrentAimDispersion")) {
             if (update_dir && !w.get_byte(bot, "LineOfFireMoveDir")) {
-                const float side = -ray.y*offset.x + ray.x*offset.y + ray.z*(offset.z + 100.f);
+                const float side = -ray.y*height.x + ray.x*height.y + ray.z*height.z;
                 w.set_byte(bot, "LineOfFireMoveDir", side >= 0.f ? 1 : 2);
             }
             return ally;
