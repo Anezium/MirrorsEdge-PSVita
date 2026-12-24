@@ -1,5 +1,6 @@
 // The physics of the run and the climb along a wall. The file is included, not linked, to reach its local functions.
 #include "core/movement.cpp"
+#include "core/me_parkour.h"
 
 #include "host.h"
 
@@ -70,6 +71,28 @@ std::function<void()> wall(Bench& b, uint8_t physics) {
 }
 const pcbench::Register run("wall_run", [](Bench& b) { return wall(b, 12); });
 const pcbench::Register climb("wall_climb", [](Bench& b) { return wall(b, 13); });
+const pcbench::Register ledge("ledge", [](Bench& b) {
+    auto world = std::make_shared<CannedWorld>(b);
+    set_collision_world(world.get());
+    auto* pawn = b.object("self");
+    // The script that changes the move.
+    b.on_event = [&b, pawn](const std::string& name) {
+        if (name == "SetMove") b.world.set_byte(pawn, "MovementState", b.world.get_byte(pawn, "MovementState") == 47 ? 1 : 47);
+    };
+    return [&b, world, pawn] {
+        const Name slide = names().make("SlideOffLedge");
+        world->moves = world->traces = 0;
+        const bool runs = b.loose("runs") != 0;
+        b.world.clear_timer(pawn, slide, pawn);
+        if (runs) b.world.set_timer(pawn, .1f, false, slide, pawn);
+        const auto left = me_check_ledge(b.world, pawn, {b.number("delta+0"), b.number("delta+4"), b.number("delta+8")}, nullptr);
+        b.number("ret+0") = left.x;
+        b.number("ret+4") = left.y;
+        b.number("ret+8") = left.z;
+        b.loose("event.traces") = uint32_t(world->traces);
+        b.loose("event.timer") = !runs && b.world.is_timer_active(pawn, slide, pawn);
+    };
+});
 const pcbench::Register floor("valid_floor", [](Bench& b) {
     auto world = std::make_shared<CannedWorld>(b);
     set_collision_world(world.get());

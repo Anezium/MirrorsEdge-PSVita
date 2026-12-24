@@ -2631,21 +2631,27 @@ Vec3 me_check_ledge(World& w, Object* pawn, Vec3 delta, uint64_t* batch) {
     auto square_xy = [](Vec3 v) { return v.x*v.x+v.y*v.y; };
     Vec3 actual{}, adjusted = delta;
     if (positive && negative) {
-        bool blocked = false;
-        for (bool second : {false,true}) {
-            const auto h = diameter(second ? plus_side : minus_side);
-            if (!valid(h)) continue;
+        // 012B9960..012B9B4B. A line that finds no edge counts as one at no distance: with the other one near she stops.
+        bool found[2], near_edge[2];
+        Vec3 along[2];
+        for (int i : {0,1}) {
+            const auto h = diameter(i ? plus_side : minus_side);
+            near_edge[i] = true;
+            if (!(found[i] = valid(h))) continue;
             actual = plus(h.location,{0,0,8});
             const auto n = pc_flat_normal(h.normal);
-            const auto projected = minus(delta,times(h.normal,dot3(delta,second ? h.normal : n)));
+            along[i] = minus(delta,times(h.normal,dot3(delta,h.normal)));
             const auto offset = times(n,dot3(minus(h.location,center),n)/dot3(n,n));
-            if (square_xy(minus(offset,projected))<=probe*probe) {
-                adjusted = blocked ? Vec3{} : projected;
-                blocked = true;
-            }
+            near_edge[i] = square_xy(minus(offset,along[i]))<=probe*probe;
+        }
+        if (near_edge[0] && near_edge[1]) {
+            if (found[0] || found[1]) adjusted = {};
+        } else if (near_edge[0] || near_edge[1]) {
+            const int one = near_edge[0] ? 0 : 1;
+            if (found[one]) adjusted = along[one];
         }
     } else {
-        const auto h = diameter(pc_flat_normal(middle ? dir : negative ? minus_side : plus_side));
+        const auto h = diameter(middle ? dir : negative ? minus_side : plus_side)  /* a side has the length of a diagonal */;
         if (valid(h)) {
             actual = plus(h.location,{0,0,8});
             const auto n = pc_flat_normal(h.normal);

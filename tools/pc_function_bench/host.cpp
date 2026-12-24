@@ -254,11 +254,19 @@ PC_BENCH_EVENT_PARMS Object* self, const char* name, const std::function<void(Fu
     const std::function<void(Function*, const uint8_t*)>& out, bool) {
     auto& b = *pcbench::current;
     const std::string answer = std::string("say.") + name + "+";
+    const std::string yes = std::string("say.") + name;  // or one that returns a flag
     if (!b.has(answer + "0")) {
         b.event(name);
-        return true;
+        if (!b.has(yes)) return true;
     }
     auto* fn = self ? b.world.linker().find_function(self->cls, names().make(name)) : nullptr;
+    if (b.has(yes)) {
+        if (!fn || !fn->return_prop || fn->return_prop->pk != PropKind::Bool) throw std::runtime_error(std::string("no flag from ") + name);
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        bool_set(fn->return_prop, parms.data() + fn->return_prop->offset, b.loose(yes) != 0);
+        if (out) out(fn, parms.data());
+        return true;
+    }
     if (!fn || !fn->return_prop || fn->return_prop->size() != 12) throw std::runtime_error(std::string("no vector from ") + name);
     std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
     if (in) in(fn, parms.data());

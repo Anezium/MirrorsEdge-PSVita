@@ -439,7 +439,7 @@ case('busy_melee', 0x120D1D0, 0x120D22A, 'src/core/me_sp01.cpp:208', {'self': 'T
 
 # The physics of the run along a wall and of the climb. The world answers from the case, one collision after the other,
 # and every move and every trace that the function asks for is compared.
-FALLING, REACHED, BLOWS, LOOKS = 0x7100, 0x7200, 10, 4
+FALLING, REACHED, BLOWS, LOOKS = 0x7100, 0x7200, 10, 6
 WALL = {'self': 'TdPlayerPawn', 'move': 'TdMove:TdMove_Walking', 'cylinder': 'CylinderComponent', 'brain': 'TdPlayerController'}
 
 
@@ -643,8 +643,62 @@ case('valid_floor', 0x12B6AC0, 0x12B74DB, 'src/core/movement.cpp:3405', {'self':
      [*axes('direction', -600, 600, far=False), *axes('normal', -1, 1, far=False), F('slide', 'b', choices=[0, 1, 1]), *axes('self.Location', -3000, 3000, far=False), F('self.Rotation', 'i', -9000, 9000), F('self.Rotation+4', 'i', -32768, 32767),
       F('self.Rotation+8', 'i', choices=[0]), F('self.MaxStepHeight', 'f', 20, 40, far=False), F('self.WalkableFloorZ', 'f', .6, .8, far=False), F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False),
       F('self.bCollideWorld', 'b', choices=[1]), F('self.bDeleteMe', 'b', choices=[0]), F('self.EvadeTimer', 'f', choices=[0]), *[f for k in ('t0', 't1', 't2', 't3', 't4', 'm0', 'm1') for f in contact(k)]],
-     [('ret', 'b'), *out3('self.Location'), ('self.EvadeTimer', 'f'), ('event.moves', 'i'), ('event.traces', 'i')],
+     [('ret', 'b'), *out3('self.Location'), ('self.EvadeTimer', 'f'), ('event.moves', 'i'), ('event.traces', 'i'), *[o for i in range(LOOKS) for side in ('start', 'end') for o in out3(f't{i}.{side}')]],
      title='ATdPlayerPawn::vf_494, the floor at an edge', args=[*[f'direction+{n}' for n in XYZ], *[f'normal+{n}' for n in XYZ], 'slide'], host_args=[], ret='b', shape=edge,
      refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder'}, code=[(0x12B5EB0, 0x12B6ABB), TURNED, MATRIX, (0x4250E0, 0x42519E)], tables=SINES, globals={0x1FFBCA4: 0x3000},
      stubs={0xC12050: Stub('MoveActor', 5, moved), 0xC14910: Stub('SingleLineCheck', 7, looked), 0xB93830: Stub('the box of the pawn', 1, cylinder), 0x12BA050: Stub('OffsetMeshXY', 4, lambda m, this, args: 0)},
-     near={k: 5e-4 for k, _ in out3('self.Location')}, note='the world answers from the case. OffsetMeshXY has its own case')
+     near={k: 2e-2 for key in ('self.Location', *[f't{i}.{side}' for i in range(LOOKS) for side in ('start', 'end')]) for k, _ in out3(key)}, note='the world answers from the case. OffsetMeshXY has its own case')
+
+
+# The edge of a roof under the next step: three probes down, one or two lines under the feet, and the look over it.
+VERTIGO = 47
+
+
+def roof(v, r):
+    turn, size = r.uniform(-math.pi, math.pi), r.choice([r.uniform(.5, 12), r.uniform(.5, 12), 1.])
+    v.update({f'delta+{n}': bits(x) for n, x in zip(XYZ, (size * math.cos(turn), size * math.sin(turn), r.choice([0, 0, r.uniform(-2, 2)])))})
+    speed = r.choice([r.uniform(0, 200), r.uniform(0, 700)])
+    v.update({f'self.Velocity+{n}': bits(x) for n, x in zip(XYZ, (speed * math.cos(turn), speed * math.sin(turn), 0))})
+    v['self.Rotation+4'] = int((turn + r.choice([0, r.uniform(-1, 1), math.pi])) * 32768 / math.pi) & 0xFFFF
+    for i in range(6):
+        flat = i < 3 or i == 5
+        up = r.choice([1., r.uniform(.5, 1)]) if flat else r.choice([0., r.uniform(-.3, .3), r.uniform(-1, 1)])
+        way, side = turn + r.choice([0, r.uniform(-1, 1), r.uniform(-3, 3)]), math.sqrt(1 - up * up)
+        v.update({f't{i}.normal+{n}': bits(x) for n, x in zip(XYZ, (side * math.cos(way), side * math.sin(way), up))})
+        v[f't{i}.time'] = bits(r.choice([0., r.uniform(.5, 1), r.random(), r.random()]))
+        v[f't{i}.hit'] = r.random() < (.5 if i < 3 else .85 if i < 5 else .1)
+    if r.random() < .3:
+        for n in XYZ:
+            v[f'high.LastActualVertigoEdgePosition+{n}'] = bits(real(v[f'self.Location+{n}']) + r.uniform(-40, 40))
+
+
+def new_move(m, this, args):
+    m.log['event.SetMove'] = m.log.get('event.SetMove', 0) + 1
+    state = m.uc.mem_read(this + 0x4FE, 1)[0]
+    m.uc.mem_write(this + 0x4FE, bytes([1 if state == VERTIGO else VERTIGO]))
+
+
+def timer(m, this, args):
+    m.log['event.timer'] = 1
+
+
+def runs(m, this, args):
+    return m.log['values']['runs'] or m.log.get('event.timer', 0)
+
+
+SEEN = [f't{i}.{side}' for i in range(6) for side in ('start', 'end')]
+case('ledge', 0x12BE0F0, 0x12BE6CB, 'src/core/me_parkour.cpp:2568', {'self': 'TdPlayerPawn', 'move': 'TdMove', 'high': 'TdMove_Vertigo', 'cylinder': 'CylinderComponent'},
+     [*axes('delta', -12, 12, far=False), F('runs', 'b', choices=[0, 0, 1]), F('say.CanDoMove', 'b', choices=[0, 1, 1]), F('self.bAvoidLedges', 'b', choices=[1, 1, 1, 1, 0]), F('move.bAvoidLedges', 'b', choices=[1, 1, 1, 1, 0]),
+      F('high.bAvoidLedges', 'b', choices=[1]), F('self.MovementState', 'y', choices=[1, 1, 1, 2, 15, VERTIGO]), F('self.CurrentWalkingState', 'y', choices=[0, 1, 2, 3, 3, 4, 5]), F('self.MoveActionHint', 'y', choices=[0, 0, 0, 1, 2, 3, 4]),
+      *axes('self.Location', -3000, 3000, far=False), *axes('cylinder.Translation', -5, 5, far=False), *axes('self.Velocity', -700, 700, far=False), F('self.Rotation', 'i', choices=[0]), F('self.Rotation+4', 'i', -32768, 32767, far=False),
+      F('self.Rotation+8', 'i', choices=[0]), F('self.MaxStepHeight', 'f', 20, 40, far=False), F('self.WalkableFloorZ', 'f', .6, .8, far=False), F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False),
+      F('self.bCollideWorld', 'b', choices=[1]), F('self.bDeleteMe', 'b', choices=[0]), F('self.bStatic', 'b', choices=[0]), F('self.VertigoEdgeProbingHeight', 'f', 100, 600, far=False), F('self.VertigoEdgeProbingDistance', 'f', 10, 60, far=False), F('self.VertigoEffectThreshold', 'f', 0, 1, far=False),
+      F('self.EdgeCheckMaxSpeed', 'f', 50, 400, far=False), F('self.EdgeCheckDistance', 'f', 2, 30, far=False), F('self.EdgeStopMinHeight', 'f', 40, 200, far=False), *axes('high.LastActualVertigoEdgePosition', -3000, 3000, far=False),
+      *[f for i in range(6) for f in contact(f't{i}')]],
+     [*out3('ret'), *out3('high.LastVertigoEdgePosition'), *out3('high.LastActualVertigoEdgePosition'), ('self.MovementState', 'y'), ('event.SetMove', 'i'), ('event.CanDoMove', 'i'), ('event.timer', 'b'), ('event.traces', 'i'), *[o for k in SEEN for o in out3(k)]],
+     title='ATdPlayerPawn::vf_3E4, the edge of a roof', blocks={'ret': 12}, args=['&ret', 0, 0, 0, 'delta+0', 'delta+4', 'delta+8', 0, 0, 0, 0, 0], host_args=[], ret=None, arrays={'self.Moves': 48}, shape=roof,
+     refs={**{f'self.Moves[{i}]': 'high' if i == VERTIGO else 'move' for i in range(48)}, 'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder'},
+     code=[(0x12B8A30, 0x12B9F71), (0x48DAB0, 0x48DB0D), TURNED, MATRIX, (0x4250E0, 0x42519E)], tables=SINES, globals={0x1FFBCA4: 0x3000, 0x20567F4: 0x7400, 0x20567F8: 0, 0x20555D0: 0x7500, 0x20555D4: 0},
+     stubs={0xC14910: Stub('SingleLineCheck', 7, looked), 0xEF0330: Stub('IsTimerActive', 3, runs), 0xEF36F0: Stub('SetTimer', 5, timer), 0x12B2780: Stub('the move of vertigo', 0, lambda m, this, args: struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 4, 4))[0]),
+            0x12337C0: Stub('CanDoMove', 1, lambda m, this, args: m.log.update({'event.CanDoMove': 1}) or m.log['values']['say.CanDoMove']), 0x11090D0: Stub('find the event', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, new_move)},
+     near={k: 1e-2 for key in ('ret', 'high.LastVertigoEdgePosition', 'high.LastActualVertigoEdgePosition', *SEEN) for k, _ in out3(key)}, note='the world answers from the case, and the scripts CanDoMove and SetMove')
