@@ -3229,11 +3229,15 @@ MeParkourInput::MeParkourInput(Linker& linker) {
     animtree_retain_native_assets(linker, weapon_clips, "TdMove_Disarm", true);
 }
 
-void MeParkourInput::move_by_clip(World& w, Object* pawn, float dt) {
+bool MeParkourInput::move_by_clip(World& w, Object* pawn, float dt) {
     const auto step = std::exchange(step_, {});
+    const bool carried = std::exchange(carried_, false);
     auto* mesh = component(w, pawn, "Mesh");
-    if ((!step.x && !step.y && !step.z) || !(dt > 0) || !mesh || w.get_byte(mesh, "RootMotionMode") != 3 ||
-        w.get_byte(pawn, "MovementState") != step_state_) return;
+    if (!(dt > 0) || !mesh || w.get_byte(pawn, "MovementState") != step_state_) return false;
+    // The clip lost its weight in the last tick of her mesh and its event took the root motion away. The move ends one
+    // tick later: until then she flies on with the speed of the clip (00EFC460, no root motion in mode 2).
+    if (carried && w.get_byte(mesh, "RootMotionMode") == 2) return carried_ = true;
+    if ((!step.x && !step.y && !step.z) || w.get_byte(mesh, "RootMotionMode") != 3) return false;
     const auto pos = w.get_vec(pawn, "Location");
     Vec3 end{pos.x + step.x, pos.y + step.y, pos.z + step.z};
     if (w.get_bool(pawn, "bCollideWorld")) {
@@ -3248,6 +3252,8 @@ void MeParkourInput::move_by_clip(World& w, Object* pawn, float dt) {
     w.set_vec(pawn, "Location", end);
     // She keeps this speed when the clip ends.
     w.set_vec(pawn, "Velocity", {(end.x - pos.x) / dt, (end.y - pos.y) / dt, (end.z - pos.z) / dt});
+    carried_ = true;
+    return false;
 }
 
 void MeParkourInput::take_root_motion(World& w, Object* pawn) {
@@ -3597,13 +3603,14 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
             w.event(pawn, "UpdateSlideEffect");
         }
     }
-    if (auto* q = ParkourTick::current; q && q->pawn == pawn && w.is_live(pawn)) q->input.move_by_clip(w, pawn, dt);
+    bool clip_ended = false;
+    if (auto* q = ParkourTick::current; q && q->pawn == pawn && w.is_live(pawn)) clip_ended = q->input.move_by_clip(w, pawn, dt);
     // tick_pawn skips PHYS_Flying. Integrate once after both move slots
     // and the slide timer, never from UpdateShimmy or BasePre.
     if (!(dt > 0) || !w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Flying) return;
     auto* current = active_move(w, pawn);
     // A cable that she has just caught flies this tick too: its own tick starts at the next one (0x012b2d9b).
-    if ((current && w.get_bool(current, "bUsePreciseLocation")) || (mounting && w.get_byte(pawn, "MovementState") == 28) ||
+    if (clip_ended || (current && w.get_bool(current, "bUsePreciseLocation")) || (mounting && w.get_byte(pawn, "MovementState") == 28) ||
         (apt::is_a(current, "TdMove_Grab") && w.get_byte(current, "CurrentShimmyMove") != 2))
         me_fly(w, pawn, dt);
     // The goal of this tick was reached before the physics, which then fly on once with the speed she has.

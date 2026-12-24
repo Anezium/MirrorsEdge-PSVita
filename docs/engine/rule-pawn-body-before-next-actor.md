@@ -23,6 +23,9 @@ games: [Mirror's Edge]
 1. `animtree_ticks_with_actor` is true for the player as it was for a policeman. The exceptions for a roll and a stumble are gone: the
    common order now does the same.
 2. `take_root_motion` keeps the step of a clip, `move_by_clip` moves her by it in her next tick and stores the speed she made.
+3. Every clip tells the move that it has lost its weight (PC 0x012BAA50). In a sideways jump from a ledge that event ends the root
+   motion one tick before the move ends. The PC then flies her on with the speed of the clip. `move_by_clip` says so, and `me_fly`
+   moves her for that tick.
 
 ## Why it is safe
 - The player's input still comes before all actors. The first two shots stay at 0.000 degrees.
