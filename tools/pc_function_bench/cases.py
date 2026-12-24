@@ -3,6 +3,7 @@ from bench import Case, F, bits, real
 from pcfn import BenchFailure, Stub
 import hulls
 import math, struct
+import unicorn.x86_const as ux
 
 
 def vector(m, at):
@@ -186,3 +187,115 @@ case('box_hull', 0xDD2000, 0xDD2F50, 'src/core/hull_check.cpp:box_hull_check', {
      code=[(0xDD1BD0, 0xDD1EBB), (0xDD1EC0, 0xDD1FF4), (0xB516F0, 0xB5172E)], scratch={0x1FFD1C8: 16},
      near={**{f'hit+{k}': 1e-6 for k in (20, 24, 28)}, 'hit+32': 0.},
      note='the branch of a box; an extent of zero is another check. A unit normal has other last bits: the PC starts it from rsqrtss')
+
+# The functions that call nothing, or nearly.
+case('walking_state', 0x12B1660, 0x12B1729, 'src/core/me_player.cpp:842', {'self': 'TdPlayerPawn', 'weapon': 'TdWeapon'},
+     [F('self.OverrideWalkingState', 'y', 0, 6, choices=[0, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6]), *axes('self.Velocity', -600, 600),
+      F('self.MyWeapon', 'r:weapon'), F('weapon.WeaponType', 'y', 0, 2),
+      *[F(f'self.{k}Velocity', 'f', a, b) for k, a, b in (('Sneak', 5, 5), ('Walk', 50, 50), ('Jog', 200, 260), ('Run', 400, 400), ('Sprint', 500, 700))]],
+     [('self.CurrentWalkingState', 'y')], title='ATdPawn::UpdateWalkingState', host='native:UpdateWalkingState')
+case('bot_walking_state', 0x1236450, 0x12364CB, 'src/core/me_sp01.cpp:115', {'self': 'TdBotPawn', 'weapon': 'TdWeapon'},
+     [F('self.OverrideWalkingState', 'y', 0, 6, choices=[0, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6]), F('self.VelocityMagnitude', 'f', 0, 700, edges=[.1]),
+      F('self.AnimationWalkSpeed', 'f', 100, 300), F('self.bIsAccelerating', 'b'), F('self.bIsWalking', 'b')],
+     [('self.CurrentWalkingState', 'y')], title='ATdBotPawn::UpdateWalkingState', host='native:UpdateWalkingState')
+case('is_in_move', 0x12B1730, 0x12B1742, 'src/core/me_player.cpp:109', {'self': 'TdPlayerPawn'},
+     [F('move', 'y', 0, 8), F('self.MovementState', 'y', 0, 8)], [('ret', 'b')], title='ATdPawn::IsInMove', args=['move'], ret='b',
+     host='native:IsInMove')
+FOCUS = [F('self.CurrentFocus', 'y', 0, 5)]
+case('has_focus', 0x1239820, 0x1239838, 'src/core/me_sp01.cpp:464', {'self': 'TdFocusHandler'}, FOCUS, [('ret', 'b')],
+     title='UTdFocusHandler::HasFocus', ret='b', host='native:HasFocus')
+case('focus_location', 0x1239A40, 0x1239ADD, 'src/core/me_sp01.cpp:469',
+     {'self': 'TdFocusHandler', 'actor': 'TdPlayerPawn', 'bot': 'TdAIController', 'player': 'TdPlayerPawn'},
+     FOCUS + axes('self.FocusPoint', -9000, 9000) + [F('self.FocusedActor', 'r:actor'), F('self.myOwner', 'r:bot'), F('bot.Player', 'r:player')] +
+     axes('actor.Location', -9000, 9000) + axes('player.FocusLocation', -9000, 9000),
+     [(f'ret+{4 * k}', 'f') for k in range(3)], title='UTdFocusHandler::GetFocusLocation', args=['&ret'], blocks={'ret': 12}, host_args=[],
+     host='native:GetFocusLocation')
+case('aim_penalty', 0x12BA8B0, 0x12BA8C4, 'src/core/me_ai.cpp:342', {'self': 'TdPlayerPawn', **MOVES},
+     [F('self.MovementState', 'y', 0, 2)] + [F(f'move{n}.AiAimPenalty', 'f', 0, 300) for n in range(3)], [('ret', 'f')],
+     title='ATdPawn::GetAIAimingPenalty', ret='f', host='native:GetAIAimingPenalty', arrays={'self.Moves': 3},
+     refs={f'self.Moves[{n}]': f'move{n}' for n in range(3)})
+case('target_mesh_z', 0x12B1610, 0x12B1654, 'src/core/me_parkour.cpp:249',
+     {'self': 'TdPlayerPawn', 'first': 'TdSkeletalMeshComponent', 'third': 'TdSkeletalMeshComponent'},
+     [F('z', 'f', -100, 100), F('force', 'b'), F('self.Mesh1p', 'r:first', choices=[1]), F('self.Mesh3p', 'r:third'),
+      F('first.Translation+8', 'f', -120, 120), F('third.Translation+8', 'f', -120, 120)],
+     [('self.TargetMeshTranslationZ', 'f'), ('first.Translation+8', 'f'), ('third.Translation+8', 'f')],
+     title='ATdPawn::SetTargetMeshZ', args=['z', 'force'], host='native:SetTargetMeshZ', code=[(0x12BA240, 0x12BA2D2)])
+NODES = {f'node{n}': 'NavigationPoint' for n in range(3)}
+for count in (0, 3):
+    case(f'route_distance_{count}', 0x11E9550, 0x11E970B, 'src/core/me_path.cpp:648',
+         {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'goal': 'NavigationPoint', **(NODES if count else {})},
+         axes('pawn.Location', -5000, 5000) + axes('goal.Location', -5000, 5000) + [F('self.MoveGoal', 'r:goal')] +
+         [F(f'self.MovePoint+{4 * k}', 'f', choices=[0, 0, bits(1.), bits(-731.25), bits(2212.5)]) for k in range(3)] +
+         [x for n in range(count) for x in axes(f'node{n}.Location', -5000, 5000) + [F(f'node{n}.bIsSpecialMove', 'b')]],
+         [('ret', 'f'), ('self.bCurrentRouteContainsMoves', 'b')], title='ATdAIController::CurrentRouteDist', ret='f', host='route_distance',
+         arrays={'self.RouteCache': count}, refs={'self.Pawn': 'pawn', **{f'self.RouteCache[{n}]': f'node{n}' for n in range(count)}})
+case('move_flags', 0x1232680, 0x12326B5, 'src/core/me_path_fields.h:217', {'self': 'TdBotPawn'},
+     [F(f'self.{k}', 'b') for k in ('bCanWalk', 'bCanFly', 'bCanSwim', 'bCanDoTakedownMoves')], [('ret', 'i')], title='ATdBotPawn::calcMoveFlags', ret='i')
+
+
+# The cost of a link for a guard: with the terms of the class alone, then with the terms of his orders.
+def ways(v, r):
+    """Heights around the limit of 200, a pawn and a goal on the floors of the link."""
+    for a in ('from', 'to', 'before', 'pawn'):
+        for k in (0, 4):
+            v[f'{a}.Location+{k}'] = bits(r.uniform(-3000, 3000))
+    floors = [0., 0., 150., 199., 200., 201., 420., -300., r.uniform(-600, 600)]
+    for key in ('from.Location+8', 'to.Location+8', 'pawn.Location+8', 'bot.PathfindingGoalPos+8'):
+        v[key] = bits(r.choice(floors))
+    if r.random() < .7:
+        v['from.Location+8'] = v['pawn.Location+8']
+
+
+def path_cast(name, *labels):
+    """The engine asks if an object is of a class: yes for the objects of these labels."""
+    def answer(m, this, args):
+        at, = struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 4, 4))
+        return at if at in [m.objects[x] for x in labels] else 0
+    return Stub(f'is a {name}', 0, answer)
+
+
+def facing(m, this, args):
+    pitch, yaw = struct.unpack('<2i', m.uc.mem_read(this, 8))
+    a, b = pitch * math.pi / 32768, yaw * math.pi / 32768
+    m.uc.mem_write(args[0], struct.pack('<3f', math.cos(a) * math.cos(b), math.cos(a) * math.sin(b), math.sin(a)))
+    return args[0]
+
+
+def orders(v, r):
+    ways(v, r)
+    for k in (0, 4):
+        v[f'manager.LastSeenLocation+{k}'] = bits(real(v[f'to.Location+{k}']) + r.uniform(-1100, 1100))
+    v['pawn.VelocityMagnitude2D'] = v['pawn.Velocity+0']
+
+
+ROUTE = {'spec': 'TdReachSpec', 'from': 'NavigationPoint', 'to': 'TdMoveNode', 'before': 'NavigationPoint', 'pawn': 'TdBotPawn',
+         'bot': 'TdAIController'}
+ROUTE_CASTS = {0x11EB900: path_cast('TdMoveNode', 'to'), 0xEBB600: path_cast('CoverSlotMarker'), 0x11F3660: path_cast('TdBotPawn', 'pawn'),
+               0x11F1CE0: path_cast('TdAIController', 'bot', 'peer0', 'peer1')}
+# Fields that decide if the link is open at all: open here, and closed by the flag of the node alone.
+OPEN = [F('spec.CollisionRadius', 'i', choices=[200]), F('spec.CollisionHeight', 'i', choices=[300]), F('spec.MaxLandingVelocity', 'i', choices=[0]),
+        F('to.bBlocked', 'b', choices=[0] * 9 + [1]), F('to.bBlockedForVehicles', 'b', choices=[0]), F('pawn.bCanDoTakedownMoves', 'b', choices=[1]),
+        F('spec.BlockedBy', 'r:pawn', choices=[0])]
+OWN_COST = [F('spec.Distance', 'i', 50, 3000), F('spec.CostFor90DegTurn', 'i', choices=[0, 500, 1000]), F('spec.CostForHeightDiff', 'i', choices=[2000]),
+            F('spec.CostForJumpSpecs', 'i', choices=[1000]), F('spec.reachFlags', 'i', choices=[0, 8]), F('to.Cost', 'i', 0, 900),
+            F('to.SpecialMoveCost', 'i', 0, 700), F('from.previousPath', 'r:before'), *axes('bot.PathfindingGoalPos', -3000, 3000),
+            *[x for a in ('from', 'to', 'before', 'pawn') for x in axes(f'{a}.Location', -3000, 3000)]]
+ROUTE_REFS = {'spec.Start': 'from', 'spec.End': 'to', 'pawn.Controller': 'bot', 'pawn.myController': 'bot'}
+case('path_cost_own', 0x1242770, 0x1242AB5, 'src/core/me_path.cpp:188', ROUTE, OPEN + OWN_COST, [('ret', 'i')], title='UTdReachSpec::GetDefaultCostFor',
+     host='path_cost', this='spec', args=['&pawn'], host_args=[], ret='i', refs=ROUTE_REFS, code=[(0xF9F910, 0xF9FAED)], stubs=ROUTE_CASTS, shape=ways)
+case('path_cost', 0x123CFF0, 0x123D566, 'src/core/me_path.cpp:188',
+     {**ROUTE, 'peer0': 'TdAIController', 'peer1': 'TdAIController', 'enemy': 'TdPlayerPawn', 'manager': 'TdAIManager', 'player': 'NavigationPoint'},
+     OPEN + OWN_COST +
+     [F('spec.CostForDirectionSwitch', 'i', choices=[800]), F('spec.UsageCost', 'f', choices=[bits(.5), bits(2.)]), F('spec.ExposureDistanceLimit', 'f', 1000, 3000),
+      F('pawn.Anchor', 'r:from'), F('pawn.AnimationWalkSpeed', 'f', 100, 200), F('pawn.VelocityMagnitude2D', 'f', 0, 500), F('pawn.Velocity+0', 'f', 0, 500),
+      F('pawn.Rotation', 'i', choices=[0]), F('pawn.Rotation+4', 'i', 0, 65535),
+      F('bot.bUseSaferPaths', 'b'), F('bot.bAvoidPopulatedPaths', 'b'), F('bot.Enemy', 'r:enemy'), F('bot.EnemyDistance', 'f', 0, 3000, edges=[800]),
+      F('bot.EnemyDistance2d', 'f', 0, 3000, edges=[800]), F('bot.PopulatedPathsCost', 'f', choices=[0, bits(.5), bits(3.)]),
+      F('bot.PathLimits', 'r:pawn', choices=[0]), F('bot.MoveGoal', 'r:to'), F('from.UsageCount', 'i', choices=[2]),
+      F('peer0.EnemyDistance2d', 'f', 0, 3000), F('peer1.EnemyDistance2d', 'f', 0, 3000),
+      *axes('manager.LastSeenLocation', -3000, 3000), F('manager.PlayerNavigationPoint', 'r:player')],
+     [('ret', 'i')], title='UTdReachSpec::CostFor', this='spec', args=['&pawn'], host_args=[], ret='i',
+     refs={**ROUTE_REFS, 'bot.AIManager': 'manager', 'from.Users[0]': 'peer0', 'from.Users[1]': 'peer1', 'to.CanSeeMePoints[0]': 'player'},
+     arrays={'from.Users': 2, 'to.CanSeeMePoints': 1, 'bot.OldPath': 0},
+     code=[(0x1242770, 0x1242AB5), (0xF9F910, 0xF9FAED), (0xEAA4A0, 0xEAA4A7), (0xEB9DB0, 0xEB9DE6)],
+     stubs={**ROUTE_CASTS, 0x1172060: Stub('facing', 1, facing)}, shape=orders)
