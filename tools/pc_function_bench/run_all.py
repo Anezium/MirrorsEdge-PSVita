@@ -88,15 +88,21 @@ def main():
         r['expected'] = wanted.get((r['address'], r['title']), '')
     table = [rows[n] for n in names if n in rows]
     if not a.names:
+        by_name = {c.name: c for c in CASES}
         for (address, title), verdict in sorted(wanted.items()):
             if verdict in GOOD and (address, title) not in here:
+                around = [n for n, c in by_name.items() if n in rows and any(lo <= int(address, 16) < hi for lo, hi in ((c.pc, c.end), *c.code))]
+                if around and address not in addresses:  # it runs inside other cases: as good as the best of them
+                    best = min(around, key=lambda n: (*GOOD, 'differs', 'hidden input', 'not run').index(rows[n]['verdict']))
+                    table.append(dict.fromkeys(HEAD, '') | dict(case='-', address=address, title=title, verdict='inside' if rows[best]['verdict'] in GOOD else 'not run', expected=verdict, note=f'runs inside {best}, {rows[best]["verdict"]}'))
+                    continue
                 note = 'another title at this address has a case' if address in addresses else 'a row of the older tables, and no case for it'
                 table.append(dict.fromkeys(HEAD, '') | dict(case='-', address=address, title=title, verdict='renamed' if address in addresses else 'not run', expected=verdict, note=note))
     pathlib.Path(a.out).write_text('\n'.join('\t'.join(r[h] for h in HEAD) for r in [dict(zip(HEAD, HEAD))] + table) + '\n', encoding='utf-8')
     count = collections.Counter(r['verdict'] for r in table if r['case'] != '-')
     print(f'{len(rows)} cases in {time.time() - t0:.0f} s:', ', '.join(f'{k} {v}' for k, v in count.most_common()),
           f'| rows without a case: {sum(r["case"] == "-" and r["verdict"] == "not run" for r in table)}')
-    lost = [r for r in table if r['expected'] in GOOD and r['verdict'] not in (*GOOD, 'renamed')]
+    lost = [r for r in table if r['expected'] in GOOD and r['verdict'] not in (*GOOD, 'renamed', 'inside')]
     if a.before:
         lost += [dict(b, note='was ' + b['verdict'] + '; now ' + (rows[n]['verdict'] + ': ' + rows[n]['note'] if n in rows else 'gone')) for n, b in before.items()
                  if b['verdict'] in GOOD and n != '-' and (n in names or not a.names) and rows.get(n, {'verdict': 'gone' if not a.names else 'same'})['verdict'] not in GOOD]

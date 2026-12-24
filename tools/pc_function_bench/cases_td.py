@@ -412,7 +412,7 @@ def squad(v, r):
 
 for gone in CREW:
     case(f'team_remove_{gone}', 0x122C5A0, 0x122C60D, 'src/core/me_sp01.cpp:396', {'self': 'AITeam', **{k: 'TdAIController' for k in CREW}},
-         [F(f'self.Members[{i}]', f'r:{k}') for i, k in enumerate(CREW)] + [F('self.Leader', f'r:{gone}')], [('count', 'i'), ('member0', 'i'), ('member1', 'i'), *[(f'self.Leader', f'r:{k}') for k in CREW]],
+         [F(f'self.Members[{i}]', f'r:{k}') for i, k in enumerate(CREW)] + [F('self.Leader', f'r:{gone}')], [('count', 'i'), ('member0', 'i'), ('member1', 'i'), *[(f'self.Leader', f'r:{k}') for k in CREW], ('event.OnMemberRemoved', 'i')],
          title='AAITeam::RemoveMember', args=[f'&{gone}'], host=f'team_remove_{gone}', host_args=[], arrays={'self.Members': 3}, shape=squad, rows=4, note='the event OnMemberRemoved is fired on both sides, READ', code=[(0x122C500, 0x122C541)],
          stubs={0x10DE6C0: Stub('remove from the array', 4, taken_out), 0x11090D0: Stub('find the event', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, left)},
          globals={0x20559B4: LEFT, 0x20559B8: 0})
