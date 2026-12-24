@@ -1,9 +1,9 @@
 ---
-title: Draw the pictures of a hit in the last pass, with one grid and one table
+title: Draw the pictures of a hit in the last pass, after the grade, with one grid
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [08e2a661]
+commits: [08e2a661, 1fcf0137]
 files: [src/vita/hit_picture.h, src/vita/render_hit.cpp, src/core/me_fade.cpp, src/core/me_fade.h, shaders/grade_hit_f.cg, shaders/lens_gather_f.cg, tools/me_path_view.cpp]
 games: [Mirror's Edge]
 ---
