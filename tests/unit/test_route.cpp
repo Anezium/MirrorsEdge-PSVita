@@ -23,7 +23,7 @@ TEST(route_names_its_chapter) {
     route::Window window;
     std::istringstream plain(path), named("chapter SP01a\nwindow B 60\n" + path);
     route::read(plain, &window);
-    CHECK_EQ(window.chapter, std::string("SP01b"));
+    CHECK(window.chapter == "SP01b");
     route::read(named, &window);
     CHECK(window.chapter == "SP01a" && window.start == "B");
     for (const std::string wrong : {"chapter\n", "chapter SP01a extra\n", "chapter TOOLONGNAME\n", "check A 1\nchapter SP01a\n"}) {
