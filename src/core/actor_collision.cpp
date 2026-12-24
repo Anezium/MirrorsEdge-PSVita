@@ -850,6 +850,10 @@ void adjust_retail_trace_hit(CollisionHit& hit, Vec3 start, Vec3 end) {
     const float distance = detmath::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
     if (distance <= 0.f) return;
     hit.time = retail_trace_time(hit.time, distance, false, !simple);
+    // The triangles of a mesh and of its hull are stored with their corners in the order opposite to that of the PC, so a
+    // ray through the front of one gets a normal that points on along the ray.
+    const Vec3 n = hit.normal;
+    if (n.x * delta.x + n.y * delta.y + n.z * delta.z > 0.f) hit.normal = {-n.x, -n.y, -n.z};
     hit.location = {start.x + delta.x * hit.time, start.y + delta.y * hit.time, start.z + delta.z * hit.time};
 }
 
