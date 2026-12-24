@@ -459,3 +459,39 @@ case('longest_wave', 0x125BE60, 0x125C025, 'src/core/scripted_sound.cpp', SOUNDS
                                          0x404320: Stub('the allocator', 0, lambda m, t, a: m.set_global(0x2018708, m.spans_by_label['allocator'])),
                                          0x4DF380: path_cast('SoundNodeWave', 'wave0', 'wave1', 'wave2'), 0x40ADC0: Stub('add', 3, list_add),
                                          0x10DE6C0: Stub('cut', 4, list_cut)})
+
+# The node where a guard starts again when none is near.
+ANCHORS = {'node0': 'PathNode', 'node1': 'TdMoveNode', 'node2': 'PathNode', 'node3': 'CoverLink', 'node4': 'PathNode'}
+
+
+def same_place(v, r):
+    if r.random() < .2:
+        for k in (0, 4, 8):
+            v[f'node2.Location+{k}'] = v[f'node0.Location+{k}']
+
+
+case('nearest_anchor', 0x11EAC10, 0x11EAD00, 'src/core/me_navigation.cpp', {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'world': 'WorldInfo', **ANCHORS},
+     [F('world.NavigationPointList', 'r:node0', choices=[1, 1, 1, 0]), F('self.PathNetworkMask', 'i', choices=[0xFF, 0xF0, 0, 0xFFFFFFFF]),
+      F('pawn.LastAnchorNetworkId', 'i', choices=[0, 1, 2, 0x12]), F('pawn.bCanFly', 'b'), *axes('pawn.Location', -9000, 9000)] +
+     [x for n, c in ANCHORS.items() for x in (*axes(f'{n}.Location', -9000, 9000), F(f'{n}.NetworkID', 'i', choices=[1, 1, 2, 0x12]),
+      F(f'{n}.bBlocked', 'b', choices=[0, 0, 1]), F(f'{n}.bFlyingPreferred', 'b', choices=[0, 0, 1]), F(f'{n}.bIsSkippable', 'b'),
+      F(f'{n}.bBlockedForVehicles', 'b'))] + [F(f'node{n}.nextNavigationPoint', f'r:node{n + 1}', choices=[1, 1, 1, 0]) for n in range(4)] +
+     [F('node4.nextNavigationPoint', 'r:node0', choices=[0])],
+     [(f'ret={n}', 'b') for n in ANCHORS], title='ATdAIController::GetNearestAnchor', ret='i', shape=same_place,
+     refs={'self.Pawn': 'pawn', 'self.myPawn': 'pawn'},
+     code=[(0xEAEC30, 0xEAEC99), (0x1239F60, 0x1239F6F), (0xEBADF0, 0xEBADF5)], globals={0x1FFBCA4: 0x3000, 0x1FFBE5C: 0x3000},
+     stubs={0xB822C0: Stub('the world', 0, lambda m, t, a: m.objects['world']), 0x408930: Stub('is a vehicle', 1, lambda m, t, a: 0)})
+
+
+def count_event(name):
+    def answer(m, this, args):
+        m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+    return Stub(name, 0, answer)
+
+
+case('update_anchor', 0x11E7EC0, 0x11E7EFE, 'src/core/me_navigation.cpp', {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'node': 'PathNode'},
+     [F('self.scriptingActivated', 'b'), F('pawn.Anchor', 'r:node'), F('pawn.MovementState', 'y', 0, 8)],
+     [('event.SetBestAnchor', 'i'), ('event.NoReachableAnchor', 'i')], title='ATdAIController::UpdateAnchor', host='native:UpdateAnchor',
+     refs={'self.Pawn': 'pawn', 'self.myPawn': 'pawn'}, stubs={0x11E7F00: count_event('SetBestAnchor'), 0x11E7890: count_event('NoReachableAnchor')})
+case('wall_is_wide', 0x11EAF30, 0x11EAF4B, 'src/core/me_navigation.cpp', {'self': 'TdAI_Riot', 'other': 'TdAI_Riot'},
+     [F(f'self.Clients[{n}]', 'r:other') for n in range(5)], [('ret', 'b')], title='ATdAI_Riot::IsWide', ret='b', host='native:IsWide', arrays={'self.Clients': 5})
