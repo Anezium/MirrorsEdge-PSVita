@@ -1478,6 +1478,10 @@ static double mix_block(const int16_t* pcm, uint32_t first, double cursor, doubl
     constexpr size_t kBatch = 32;
     int16_t pair[kBatch * 2 * kChannels];  // the frame at the cursor and the next one
     float part[kBatch];
+#ifdef __ARM_NEON
+    const float32x4_t left = vdupq_n_f32(gl), right = vdupq_n_f32(gr), envelope = vdupq_n_f32(env);
+    const auto wide = [](int16x4_t x) { return vcvtq_n_f32_s32(vmovl_s16(x), 15); };  // / 32768, exact
+#endif
     while (n) {
         const size_t count = std::min(n, kBatch);
         for (size_t i = 0; i < count; ++i) {
@@ -1488,7 +1492,6 @@ static double mix_block(const int16_t* pcm, uint32_t first, double cursor, doubl
         }
         size_t i = 0;
 #ifdef __ARM_NEON
-        const auto wide = [](int16x4_t x) { return vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(x)), 1.f / 32768.f); };
         for (; i + 4 <= count; i += 4) {
             const float32x4_t frac = vld1q_f32(part + i);
             float32x4_t l, r;
@@ -1502,8 +1505,8 @@ static double mix_block(const int16_t* pcm, uint32_t first, double cursor, doubl
                 l = vaddq_f32(x, vmulq_f32(vsubq_f32(wide(at.val[2]), x), frac));
                 r = vaddq_f32(y, vmulq_f32(vsubq_f32(wide(at.val[3]), y), frac));
             }
-            vst1q_f32(out_l + i, vaddq_f32(vld1q_f32(out_l + i), vmulq_n_f32(vmulq_n_f32(l, gl), env)));
-            vst1q_f32(out_r + i, vaddq_f32(vld1q_f32(out_r + i), vmulq_n_f32(vmulq_n_f32(r, gr), env)));
+            vst1q_f32(out_l + i, vaddq_f32(vld1q_f32(out_l + i), vmulq_f32(vmulq_f32(l, left), envelope)));
+            vst1q_f32(out_r + i, vaddq_f32(vld1q_f32(out_r + i), vmulq_f32(vmulq_f32(r, right), envelope)));
         }
 #endif
         for (; i < count; ++i) {
