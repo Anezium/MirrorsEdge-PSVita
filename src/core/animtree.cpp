@@ -4401,7 +4401,7 @@ void tick_turn(AnimTreeRuntime::Impl* im, int ni, float dt, float weight) {
     const Property* field = prop(pawn, "LegRotation");
     int legs = read_int(pawn, field);
     if (turn.playing && weight > .1f && get_object(pawn, "Mesh") == im->component)  // 012134E0
-        write_int(pawn, field, legs += ue_trunc(turn.legs_per_second * dt));
+        write_int(pawn, field, legs = int16_t(legs + ue_trunc(turn.legs_per_second * dt)));
     const float angle = float(int16_t(w.get_rot(pawn, "Rotation").yaw - legs)) * (360.f / 65536.f);
     if (turn.playing || std::fabs(angle) <= turn.extended) return;
     // 012133D0
@@ -4423,6 +4423,7 @@ void tick_turn(AnimTreeRuntime::Impl* im, int ni, float dt, float weight) {
     write_bool(node, fields.looping, false);
     write_float(node, fields.rate, state.rate = 1.f);
     write_float(node, fields.time, 0.f);
+    write_float(node, fields.previous, 0.f);
 }
 
 // 01213540: the step is over, she stands again.
