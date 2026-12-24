@@ -1318,9 +1318,8 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
         stream_factory_floor(s);
         // Use the factories and linked variables in Edge_Pt2_Spt. Both outputs
         // feed the patrol switch. Only Finished feeds the roof switch.
-        // Wait hz + 2 ticks so pc3's post-spawn StandTurn45Left (L = 0.5s exact)
-        // settles at 30 Hz under PC strict raw > len (0x00D02FB0: 15*(1/30) == 0.5).
-        for (int id : {8169, 8157, 8172, 8171, 8164}) CHECK(k.activate_input(pt2(w, id), 0));
+        // The four men of the roof first. Their clips are asked by hand below.
+        CHECK(k.activate_input(pt2(w, 8164), 0));
         ticks(hz + 2 + 4 * kSetup);
         auto* stairs = pt2(w, 8145);
         auto* roof = pt2(w, 8132);
@@ -1337,16 +1336,30 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
             if (!w.is_live(p)) throw std::runtime_error("missing SP01 animation target " + std::to_string(variable));
             return p;
         };
+        // The script gives each man of the patrol his clip in the tick he appears in. On the PC the checkpoint "Cops" finds
+        // all four at the places of their clips, away from the places they appear at.
+        for (int id : {8169, 8157, 8172, 8171}) CHECK(k.activate_input(pt2(w, id), 0));
+        auto cast_plays = [&] {
+            for (int i = 0; i < 4; ++i) {
+                auto* pawn = w.get_object(pt2(w, takes[i].variable), "ObjValue");
+                if (!w.is_live(pawn) || w.get_byte(pawn, "MovementState") != 74) return false;
+            }
+            return true;
+        };
+        for (int i = 0; i < hz && !cast_plays(); ++i) ticks(1);
+        CHECK(cast_plays());
         for (const auto& take : takes) {
             auto* op = pt2(w, take.action);
             auto* pawn = actor(take.variable);
-            CHECK(k.activate_input(op, 0));
+            const bool patrol = &take < takes + 4;
+            if (!patrol) CHECK(k.activate_input(op, 0));
             const auto start = w.get_vec(op, "PawnLocation");
             const auto pos = w.get_vec(pawn, "Location");
-            CHECK_NEAR(pos.x, start.x, .01f);
-            CHECK_NEAR(pos.y, start.y, .01f);
+            // The clips of the patrol have played for one tick.
+            CHECK_NEAR(pos.x, start.x, patrol ? 1.f : .01f);
+            CHECK_NEAR(pos.y, start.y, patrol ? 1.f : .01f);
             CHECK_NEAR(pos.z, start.z, .01f);
-            CHECK_EQ(w.get_rot(pawn, "Rotation").yaw, w.get_rot(op, "PawnRotation").yaw);
+            if (!patrol) CHECK_EQ(w.get_rot(pawn, "Rotation").yaw, w.get_rot(op, "PawnRotation").yaw);
         }
         ticks(hz);
         for (const auto& take : takes) {
