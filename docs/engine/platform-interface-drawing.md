@@ -4,7 +4,7 @@ kind: platform
 scope: engine
 status: host-proven
 commits: [66d1d0fd, 4bf29d89, 93bdbc0c, 68e9d831]
-files: [src/core/ui/picture_pack.h, src/core/ui/picture_pack.cpp, src/vita/me_ui_gxm.h, src/vita/me_ui_gxm.cpp, src/vita/render.cpp, src/vita/render.h, src/core/ui/widget_column.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_objects.cpp, tools/me_cook_menus.cpp, shaders/ui_column_f.cg, shaders/ui_veil_f.cg, src/host/ui_picture.cpp, tests/unit/test_me_ui_gxm.cpp]
+files: [src/core/ui/picture_pack.h, src/core/ui/picture_pack.cpp, src/vita/me_ui_gxm.h, src/vita/me_ui_gxm.cpp, src/vita/me_menu_draw.h, src/vita/me_menu_draw.cpp, src/vita/render.cpp, src/vita/render.h, src/core/ui/widget_column.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_objects.cpp, tools/me_cook_menus.cpp, shaders/ui_column_f.cg, shaders/ui_veil_f.cg, src/host/ui_picture.cpp, tests/unit/test_me_ui_gxm.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -25,6 +25,8 @@ fonts that change with the scene, the moving columns, and the pale game behind t
   are new and copies the vertices, `draw_frame` draws. Pictures live in pieces of 256 KB, the smallest that the system gives in video
   memory. A piece without a picture of the present page goes when room lacks; when the wanted ones are spread out they are read
   again one against the other; only what is still too much goes to main memory. `close` gives everything back.
+- `MenuDraw`: what the loops of the title and of a chapter hold. It gets the open menu or null; the first menu takes the memory, the
+  last one gives it back, and a menu that cannot be drawn is said to the caller, which then shows our present one.
 - `Renderer`: `me_ui`, null today. The programs are `tex_vc_v` and `tex_f`, mixed with the frame, over a stream of 20 bytes. They are
   made when the first menu asks for them.
 - The column (M_MainMenuStick_01) and the veil (SaturationFilter) have a small program each. The veil reads the pixel of the frame, so
