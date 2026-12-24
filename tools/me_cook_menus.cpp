@@ -12,8 +12,48 @@
 #include "core/linker.h"
 #include "core/texture.h"
 #include "core/ui/picture_pack.h"
+#include "host/bc1_encode.h"
 
 using namespace amr;
+
+// Pictures much larger than the place where a scene shows them, with that place at 960x544. All others are drawn with 1.1 to
+// 1.6 texels for a pixel: half of that would be seen.
+struct Shown {
+    const char* folder;
+    int width, height;
+};
+constexpr Shown kShown[] = {{"TdUIResources_FrontEnd.Images.", 960, 542}, {"TdUIResources_FrontEnd.VideoImages.", 314, 158}};
+
+// Halves a side as long as it keeps about one texel for each pixel, and encodes the first level again.
+bool shrink(TextureData& texture, int width, int height, std::string* error) {
+    auto& mip = texture.mips.front();
+    int across = 1, down = 1;
+    while (mip.width / (across * 2) >= width * 15 / 16) across *= 2;
+    while (mip.height / (down * 2) >= height * 15 / 16) down *= 2;
+    if (across * down == 1) return true;
+    if (texture.format != TextureFormat::DXT1) return *error = "only DXT1 is encoded here", false;
+    std::vector<uint8_t> from;
+    if (!decode_texture_mip(mip, texture.format, &from, error)) return false;
+    const int w = mip.width / across, h = mip.height / down;
+    TextureMip out = mip;
+    out.width = w, out.height = h;
+    out.data.assign(size_t(w / 4) * size_t(h / 4) * 8, 0);
+    for (int by = 0; by < h / 4; ++by)
+        for (int bx = 0; bx < w / 4; ++bx) {
+            uint8_t block[16][3];
+            for (int i = 0; i < 16; ++i)
+                for (int c = 0; c < 3; ++c) {
+                    int sum = 0;
+                    for (int y = 0; y < down; ++y)
+                        for (int x = 0; x < across; ++x)
+                            sum += from[(size_t((by * 4 + i / 4) * down + y) * size_t(mip.width) + size_t((bx * 4 + i % 4) * across + x)) * 4 + size_t(c)];
+                    block[i][c] = uint8_t((sum + across * down / 2) / (across * down));
+                }
+            encode_bc1_block(block, out.data.data() + (size_t(by) * size_t(w / 4) + size_t(bx)) * 8);
+        }
+    texture.mips.assign(1, std::move(out));
+    return true;
+}
 
 int main(int argc, char** argv) {
     if (argc != 4) {
@@ -84,6 +124,9 @@ int main(int argc, char** argv) {
         if (!known.insert(texture.path).second) continue;  // the same object, packed again beside what uses it
         while (texture.mips.size() > 1 && std::max(texture.mips.front().width, texture.mips.front().height) > kLargest)
             texture.mips.erase(texture.mips.begin());
+        for (const auto& one : kShown)
+            if (read && texture.path.rfind(one.folder, 0) == 0 && !shrink(texture, one.width, one.height, &error))
+                return std::fprintf(stderr, "%s: %s\n", texture.path.c_str(), error.c_str()), 1;
         const bool mask = masks.count(o) && texture.format == TextureFormat::G8;
         if (!read || !ui::make_picture(texture, mask, uint8_t(at("AddressX") | at("AddressY") << 1), &picture, &error)) {
             std::fprintf(stderr, "left out\t%s\t%s\n", o->path().c_str(), error.c_str());

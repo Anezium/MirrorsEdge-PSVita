@@ -12,7 +12,8 @@ from pc import Pc, f32, real, STRING, WRAPPED_NODE, TEXT_NODE
 LOCAL = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/Localization')
 WIDTHS = [960, 1280, 640, 1920, 1024, 480, 1366]
 NAMES = {'M': 'measure 0xCAC1F0', 'W': 'wrap 0xCAC9F0', 'C': 'clip 0xCAC530', 'T': 'format 0xCAD8A0, render 0xCAFEA0', 'D': 'draw 0xC3D510',
-         'B': 'box of a widget 0xC92B00, 0xC8FB30', 'A': 'size from the text 0xC931A0', 'K': 'order of the faces 0xC92790', 'S': 'shadow 0x0127BAC0',
+         'B': 'box of a widget 0xC92B00, 0xC8FB30', 'A': 'size from the text 0xC931A0', 'K': 'order of the faces 0xC92790',
+         'P': 'point of a widget with a ZDepth 0xC39E20, within 0.01 pixel', 'S': 'shadow 0x0127BAC0',
          'O': 'place of a text in its widget 0xC93600'}
 
 
@@ -188,6 +189,15 @@ class Bench:
         ok = pc.call(0xC92B00, component, 0, box)
         return '%08x %08x %08x %08x %08x' % (*pc.read(box, '<4I'), pc.read(box + 0x40, '<I')) if ok else 'not yet'
 
+    def run_point(self, width, height, x, y, away):
+        pc = self.pc
+        out = pc.alloc(0x50) + 15 & ~15
+        pc.call(0xC39E20, 0, out, width, height, f32(90.), pc.read(0x1F723DC, '<I'))
+        m = pc.read(out, '<16f')
+        x, y, _, w = (x * m[i] + y * m[4 + i] + away * m[8 + i] + m[12 + i] for i in range(4))
+        # From the clip space to pixels, counted from the edge of the first pixel and not from its middle.
+        return h((x / w + 1) * width / 2 + .5, (1 - y / w) * height / 2 + .5)
+
     def run_faces(self, docked, auto, face):
         pc = self.pc
         widget, component, stack = pc.alloc(0x400), pc.alloc(0x200), pc.alloc(12)
@@ -228,6 +238,8 @@ class Bench:
             return self.run_place(kind, a[:-1])
         if kind == 'K':
             return self.run_faces(*a)
+        if kind == 'P':
+            return self.run_point(*a)
         if kind in 'BA':
             return self.run_place(kind, a)
         if kind == 'S':
@@ -314,6 +326,8 @@ class Bench:
             _, font, view, edges, pixels, resolved, auto, least, clamp, padding, text = c[:11]
             more = f' {c[11][0]} {c[11][1]}' if c[0] == 'O' else ''
             return f'{c[0]} {font} {h(*view, *edges)} {" ".join(map(str, pixels))} {resolved} {auto} {h(*least, clamp, *padding, *text)}' + more
+        if c[0] == 'P':
+            return 'P ' + h(*c[1:])
         if c[0] == 'K':
             return f'K {" ".join(map(str, c[1]))} {c[2]} {c[3]}'
         """The same case for ours."""
@@ -382,6 +396,8 @@ def cases(count, seed, only, fonts, language=None):
                 c += (r.randint(0, 3), r.randint(0, 3)),
         elif kind == 'K':
             c = kind, tuple(r.randint(0, 1) for _ in range(4)), r.randint(0, 3), r.randint(0, 3)
+        elif kind == 'P':
+            c = kind, width, width * 9 // 16, f(place(width)), f(place(width * 9 // 16)), f(r.choice([0., 1., 2., 3., r.uniform(0, 40)]))
         elif kind == 'M': c = head + (text(),)
         elif kind == 'W':
             left = f(place(width // 2)); right = f(left + r.choice([0., place(600), 5.]))
@@ -404,7 +420,7 @@ def main():
     ap.add_argument('packages')
     ap.add_argument('--rows', type=int, default=6000)
     ap.add_argument('--seed', type=int, default=20261224)
-    ap.add_argument('--only', default='MWCTDBASOK')
+    ap.add_argument('--only', default='MWCTDBASOKP')
     ap.add_argument('--language', help='CHS CHT CZE HUN JPN KOR POL RUS: these have fonts of their own')
     a = ap.parse_args()
     bench = Bench(pathlib.Path(a.packages), a.language)
@@ -432,6 +448,8 @@ def main():
                     continue
                 failed += 1
                 first = first or (c, f'the PC function stopped: {e}', o)
+                continue
+            if kind == 'P' and all(abs(real(int(a, 16)) - real(int(b, 16))) < .01 for a, b in zip(p.split(), o.split())):
                 continue
             if p != o:
                 wrong += 1
