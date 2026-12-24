@@ -1748,20 +1748,23 @@ TEST(me_sp01_vita_rooftop_zipline) {
     // From the second jump on they come one more tick earlier: the hard landing
     // at 273 ends in the tick in which its clip has no weight left (PC 0x00cf32f0
     // and 0x00d1dcac), one tick before the end of the clip.
+    // The last leg of the vault at 802 is 1.9 times as long since hulls answer: its box begins 16 inside the roof
+    // StaticMeshActor_1279 and goes on to the parapet, time .6647229 like the PC function 0x00dd3a30. Triangles stopped it at once.
+    // She is 16 ticks further on from there, and so are the keys after it.
     constexpr int start[] = {10, 31, 47, 60, 70, 77};
     constexpr int turn[] = {1, 1, 1, 24, 41, 55, 64, 72, 76, 128, 77, 128, 77};
     constexpr int end[] = {255, 255, 255, 200, 189, 180};
     int grabbed = -1, riding = 0, entered = -1;
     auto* climb = apt::property(pawn, "Moves").element(6).object();
     const float reach = w.get_float(climb, "WallClimbingMaxDistance2D");
-    for (int i = 0; i < 1116; ++i) {
+    for (int i = 0; i < 1100; ++i) {
         PadSample pad;
         pad.dt = 1.f / 60;
         pad.ly = 0;
         if (i < 6) pad.rx = start[i];
         if (i >= 798 && i < 811) pad.rx = turn[i - 798];
-        if (i >= 1040 && i < 1046) pad.rx = end[i - 1040];
-        for (int jump : {188, 542, 634, 798, 1022})
+        if (i >= 1024 && i < 1030) pad.rx = end[i - 1024];
+        for (int jump : {188, 542, 634, 798, 1006})
             if (i >= jump && i < jump + 18) pad.buttons = MeL1;
         const auto before = w.get_vec(pawn, "Location");
         CHECK(session.tick_pad(pad));
@@ -1795,11 +1798,11 @@ TEST(me_sp01_vita_rooftop_zipline) {
         if (move == 28) ++riding;
     }
     // The yaw at wall attachment puts the pawn inside the brush at
-    // 1029. TdMovementVolume #5773 arms it, TdPawn.Tick #6241@130
+    // 1014. TdMovementVolume #5773 arms it, TdPawn.Tick #6241@130
     // invokes #24877 on the next tick, and #13966 permits the jump.
-    CHECK_EQ(entered, 1029);
+    CHECK_EQ(entered, 1014);
     CHECK_EQ(grabbed, entered + 1);
-    CHECK_EQ(riding, 70);  // Move 28 samples through frame 1115, still riding below.
+    CHECK_EQ(riding, 69);  // Move 28 samples through frame 1099, still riding below.
     // PawnUpdate consumes ActiveMovementVolume as soon as the approach
     // starts. Riding continues on the move's cable outside the brush.
     auto* ride = apt::property(pawn, "Moves").element(28).object();
