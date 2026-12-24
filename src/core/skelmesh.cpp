@@ -1118,4 +1118,18 @@ bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::strin
     return load_mesh_data(lk,mesh,out,error,true,SkelPlatform::Xenon);
 }
 
+bool name_skeletal_mesh(Linker& lk, Object* object, SkelMesh* mesh) {
+    SkelMesh bones;
+    if (!load_skeletal_bind_pose(lk, object, &bones, nullptr) || bones.bones.size() != mesh->bones.size() ||
+        bones.materials.size() != mesh->materials.size()) return false;
+    mesh->name = std::move(bones.name);
+    mesh->bones = std::move(bones.bones);
+    mesh->materials = std::move(bones.materials);
+    mesh->root_motion_bone = bones.root_motion_bone;
+    for (auto& section : mesh->sections)
+        if (section.material_index >= 0 && size_t(section.material_index) < mesh->materials.size())
+            section.material = mesh->materials[size_t(section.material_index)];
+    return true;
+}
+
 }  // namespace amr

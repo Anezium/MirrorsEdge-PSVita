@@ -1185,8 +1185,8 @@ Package::Memory Package::memory() const {
     m.body_slots = bodies_.capacity() * sizeof(BodyRef) + body_blocks_.capacity() * sizeof(void*);
     m.scratch = scratch_.capacity();
     if (blob_) m.blob = blob_->resident();
-    for (const auto& entry : retained_native_exports_) m.retained_native += entry.second.bytes.capacity();
-    for (const auto& entry : held_natives_) m.retained_native += entry.second.bytes.capacity();
+    for (const auto& entry : retained_native_exports_) m.retained_native += entry.second.bytes->capacity();
+    for (const auto& entry : held_natives_) m.retained_native += entry.second.bytes->capacity();
     return m;
 }
 
@@ -1330,7 +1330,7 @@ bool Package::retain_native_tail(size_t index, std::vector<uint8_t> cooked, size
 
 size_t Package::retained_native_export_bytes(size_t index) const {
     const auto it = retained_native_exports_.find(index);
-    return it == retained_native_exports_.end() ? 0 : it->second.bytes.capacity();
+    return it == retained_native_exports_.end() ? 0 : it->second.bytes->capacity();
 }
 
 bool Package::peek_native_export(size_t index, size_t size, std::vector<uint8_t>& bytes) const {
@@ -1346,7 +1346,7 @@ bool Package::peek_native_export(size_t index, size_t size, std::vector<uint8_t>
 #endif
     if (retained == retained_native_exports_.end() || retained->second.omitted_prefix ||
         size > size_t(exports_[index].serial_size)) return false;
-    const auto& stored = retained->second.bytes;
+    const auto& stored = *retained->second.bytes;
     if (stored.size() == size_t(exports_[index].serial_size)) {
         bytes.assign(stored.begin(), stored.begin() + std::ptrdiff_t(size));
         return true;
@@ -1366,6 +1366,15 @@ bool Package::peek_native_export(size_t index, size_t size, std::vector<uint8_t>
     bytes.clear();
     return false;
 }
+
+Package::KeptExport Package::share_native_export(size_t index) const {
+    const auto it = retained_native_exports_.find(index);
+    if (it == retained_native_exports_.end()) return {};
+    const auto omitted = it->second.omitted_prefix;
+    return {it->second.bytes, size_t(exports_[index].serial_size) - omitted, omitted};
+}
+
+void Package::drop_native_export(size_t index) const { retained_native_exports_.erase(index); }
 
 bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
                                  std::string* error, size_t* omitted_prefix) const {
@@ -1391,7 +1400,7 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
         const auto prefix = retained->second.omitted_prefix;
         if (prefix && !omitted_prefix) return fail("only the native tail was retained");
         if (omitted_prefix) *omitted_prefix = prefix;
-        auto stored = std::move(retained->second.bytes);
+        const auto held = std::move(retained->second.bytes);
         retained_native_exports_.erase(retained);
 #ifdef AMR_TEST_SWITCHES
         {
@@ -1399,8 +1408,11 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
             used_exports().all.emplace(this, index);
         }
 #endif
+        auto& stored = *held;
         if (stored.size() == size - prefix) {
-            bytes = std::move(stored);
+            // A decode on another thread may still read them.
+            if (held.use_count() == 1) bytes = std::move(stored);
+            else bytes = stored;
             return true;
         }
         bytes.resize(size - prefix);

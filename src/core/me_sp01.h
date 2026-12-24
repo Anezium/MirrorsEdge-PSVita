@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <functional>
 #include <iosfwd>
 #include <map>
@@ -157,6 +158,9 @@ private:
     struct ArrivalWork;
     std::shared_ptr<ArrivalWork> arrival_;
     bool prepare_arrivals(const Levels& levels, uint64_t deadline = 0);
+    // The levels whose guards were not looked at yet, see decode_bot_meshes.
+    std::deque<std::string> arrived_;
+    void decode_bot_meshes();
     void select_checkpoint(Object* start);
 };
 }  // namespace amr::sp01

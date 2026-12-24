@@ -18,6 +18,7 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "body_blob.h"
+#include "decode_ahead.h"
 #include "exit_step.h"
 #include "kismet.h"
 #include "me_placement.h"
@@ -1580,7 +1581,14 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 cast_attempts_ = 0;
                 arrival_.reset();
             },
-            [this](const Levels& batch, uint64_t deadline) { return prepare_arrivals(batch, deadline); }
+            [this](const Levels& batch, uint64_t deadline) { return prepare_arrivals(batch, deadline); },
+            [this](const Levels& batch, bool first, bool wait) {
+                auto& world = scene.world;
+                if (first)
+                    for (const auto& name : batch)
+                        animtree_decode_ahead(world.linker(), MeMatineeCast::clips(world, name), true);
+                return animtree_decoded_ahead(world.linker(), wait);
+            }
         });
     }
     for (const auto& pkg : lk.packages()) pkg->release_bytes();
@@ -1648,8 +1656,48 @@ void Session::stream_changed(const StreamingEvent& change) {
         matinee_cast_->drop(name);
         return;
     }
+    if (std::find(arrived_.begin(), arrived_.end(), name) == arrived_.end()) arrived_.push_back(name);
     if (scene.collision.level(name)) return;  // visibility change
     throw std::logic_error("unprepared story arrival " + name);
+}
+
+// The meshes of the guards that a new level can make, and of what they hold. A guard and his weapon need them in
+// one tick each, far too late to begin. One level per tick, after the one in which it starts.
+void Session::decode_bot_meshes() {
+    if (arrived_.empty()) return;
+    const auto name = std::move(arrived_.front());
+    arrived_.pop_front();
+    auto& lk = scene.world.linker();
+    auto* k = scene.world.kismet();
+    const auto* action = lk.find_class("Engine.SeqAct_ActorFactory");
+    const auto* maker = lk.find_class("TdGame.TdActorFactoryAI");
+    if (!k || !action || !maker) return;
+    std::set<const Class*> guards;
+    for (auto* sequence : k->sequences()) {
+        if (!sequence->package || sequence->package->name() != name) continue;
+        for (auto* op : k->sequence_objects(sequence)) {
+            if (!op || !op->is_a(action)) continue;
+            auto* factory = apt::property(op, "Factory").object();
+            if (!factory || !factory->is_a(maker)) continue;
+            if (const auto* guard = td_factory_template(lk, op, factory)) guards.insert(guard);
+        }
+    }
+    std::set<Object*> meshes;
+    for (const auto* guard : guards) {
+        for (const char* field : {"SkeletalMesh", "AdditionalSkeletalMesh"}) {
+            const auto path = apt::property(guard->cdo, field).as<ScriptArray>(PropKind::Str);
+            if (path.data && path.num > 1) meshes.insert(lk.find(str_get(path)));
+        }
+        meshes.insert(weapon_mesh(lk, guard, false));
+    }
+    meshes.erase(nullptr);
+    animtree_decode_ahead(lk, {meshes.begin(), meshes.end()}, false);
+    const auto work = animtree_ahead_work(lk);
+    if (work.asked)
+        streaming->record_publication("decode ahead f" + std::to_string(scene.world.frame()) + " " + name + " guards=" +
+            std::to_string(guards.size()) + " meshes=" + std::to_string(meshes.size()) + " asked=" +
+            std::to_string(work.asked) + " taken=" + std::to_string(work.taken) + " late=" + std::to_string(work.late) +
+            " waiting_bytes=" + std::to_string(work.waiting_bytes) + " thread_us=" + std::to_string(work.thread_us));
 }
 
 // The game already stands still for the collection of the levels that left.
@@ -2290,6 +2338,7 @@ bool Session::tick(const PadSample& pad) {
         input_ = std::move(*pt2_input_);
         pt2_input_.reset();
     }
+    decode_bot_meshes();
     const bool active = input_.tick(scene, pad);
     if (white_fades_off && reloads_scripts() && !finish_checkpoint_reload()) return false;
     if (changes.size() > first_change)

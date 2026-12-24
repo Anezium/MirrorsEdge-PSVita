@@ -402,7 +402,7 @@ Quat decode_quat_float32no(uint32_t bits) {
 }
 
 // --- sequence decoder -------------------------------------------------------
-bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error) {
+bool describe_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error) {
     auto* out = &source->metadata;
     out->ok = false;
     auto fail = [&](const std::string& why) {
@@ -447,14 +447,35 @@ bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::st
         std::memcpy(&v, static_cast<uint8_t*>(offsets->data) + size_t(i) * 4, 4);
         track_offsets.push_back(v);
     }
-
-    CookedBody body;
-    if (!read_cooked_body(*sequence->package, size_t(sequence->export_index), &body))
-        return fail(body.error);
-    source->cooked = std::move(body.owned);
-    source->tail = body.tail;
     source->package_version = sequence->package->summary().version;
     return true;
+}
+
+bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error) {
+    if (!describe_anim_sequence(sequence, source, error)) return false;
+    CookedBody body;
+    if (!read_cooked_body(*sequence->package, size_t(sequence->export_index), &body)) {
+        source->metadata.error = body.error;
+        if (error) *error = body.error;
+        return false;
+    }
+    source->cooked = std::move(body.owned);
+    source->tail = body.tail;
+    return true;
+}
+
+bool same_anim_description(const AnimSequence& a, const AnimSequence& b) {
+    const auto same = [](float x, float y) { return !std::memcmp(&x, &y, sizeof x); };
+    return a.object == b.object && a.object_name == b.object_name && a.name == b.name &&
+           a.num_frames == b.num_frames && same(a.length, b.length) && same(a.rate_scale, b.rate_scale) &&
+           a.additive == b.additive && a.additive_built_looping == b.additive_built_looping &&
+           a.no_looping_interpolation == b.no_looping_interpolation && a.trans_format == b.trans_format &&
+           a.rot_format == b.rot_format && a.key_format == b.key_format && a.track_count == b.track_count;
+}
+
+bool same_anim_description(const AnimSequenceSource& a, const AnimSequenceSource& b) {
+    return same_anim_description(a.metadata, b.metadata) && a.track_offsets == b.track_offsets &&
+           a.package_version == b.package_version;
 }
 
 // PC streams are contiguous, with 4-byte alignment after each rotation array.

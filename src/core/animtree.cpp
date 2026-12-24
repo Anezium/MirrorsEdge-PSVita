@@ -28,13 +28,16 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "anim.h"
 #include "anim_sampling.h"
+#include "decode_ahead.h"
 #include "detmath.h"
 #include "linker.h"
 #include "mesh.h"
@@ -381,6 +384,7 @@ struct AnimCache : LinkerExtension {
     std::map<Object*, MeshEntry> meshes;
     std::map<Object*, SocketSkeleton> socket_skeletons;
     std::map<Object*, SeqEntry> sequences;
+    DecodeReader ahead;  // clips and meshes on their way into the two maps
     std::map<Object*, std::vector<std::string>> set_bones;
     SequenceSets seq_set;
     bool measure_deferred_decodes = false;
@@ -667,14 +671,39 @@ bool decode_native_asset(const AnimCache& c, Object& object, std::string& error,
     return ok;
 }
 
+// What the reader decoded, if all that it was told is still true. The result is that of `load`, bit for bit.
+// Else nothing, and the kept bytes are there for `load`.
+template<class Asset, class Load>
+bool take_decoded(AnimCache& c, Object& object, Asset DecodeOutput::*part, Asset& asset, Load load) {
+    auto decoded = c.ahead.take(&object);
+    if (!decoded || !decoded->ok) return false;
+    auto& result = (*decoded).*part;
+    if constexpr (std::is_same_v<Asset, AnimSequence>) {
+        AnimSequenceSource now;
+        if (!describe_anim_sequence(&object, &now, nullptr) || !same_anim_description(now, decoded->clip_source))
+            return false;
+    } else if (!name_skeletal_mesh(*c.lk, &object, &result)) return false;
+    if (decode_ahead_check) {
+        std::string error;
+        if (!load(&asset, &error) || !same_decode(asset, result))
+            throw std::logic_error("not the decode of the game thread: " + object.path());
+    }
+    asset = std::move(result);
+    object.package->drop_native_export(size_t(object.export_index));
+    return true;
+}
+
 bool ensure_mesh(AnimCache& c, Object* mesh_object, MeshEntry** out) {
     auto& e = c.meshes[mesh_object];
     if (!e.attempted && mesh_object) {
         e.source = mesh_object;
         e.attempted = true;
-        e.ok = decode_native_asset(c, *mesh_object, e.error, c.largest_deferred_mesh, [&] {
-            return load_skeletal_mesh(*c.lk, mesh_object, &e.mesh, &e.error);
-        });
+        const auto load = [&](SkelMesh* mesh, std::string* error) {
+            return load_skeletal_mesh(*c.lk, mesh_object, mesh, error);
+        };
+        e.ok = take_decoded(c, *mesh_object, &DecodeOutput::mesh, e.mesh, load) ||
+               decode_native_asset(c, *mesh_object, e.error, c.largest_deferred_mesh,
+                                   [&] { return load(&e.mesh, &e.error); });
         for (size_t i = 0; i < e.mesh.bones.size(); ++i)
             e.bone_by_name.emplace(e.mesh.bones[i].name, int(i));
     }
@@ -720,9 +749,10 @@ SeqEntry& decode_sequence(AnimCache& c, Object* object) {
     SeqEntry& entry = it->second;
     if (!entry.attempted && object) {
         entry.attempted = true;
-        entry.ok = decode_native_asset(c, *object, entry.error, c.largest_deferred_sequence, [&] {
-            return load_anim_sequence(object, &entry.seq, &entry.error);
-        });
+        const auto load = [&](AnimSequence* clip, std::string* error) { return load_anim_sequence(object, clip, error); };
+        entry.ok = take_decoded(c, *object, &DecodeOutput::clip, entry.seq, load) ||
+                   decode_native_asset(c, *object, entry.error, c.largest_deferred_sequence,
+                                       [&] { return load(&entry.seq, &entry.error); });
     }
     return entry;
 }
@@ -7861,6 +7891,24 @@ const SocketSkeleton* particle_socket_skeleton(Linker& lk, Object* mesh) {
 }
 } // namespace
 
+void animtree_decode_ahead(Linker& lk, const std::vector<Object*>& assets, bool soon) {
+    auto& c = cache(lk);
+    for (auto* asset : assets) {
+        const auto clip = c.sequences.find(asset);
+        const auto mesh = c.meshes.find(asset);
+        if ((clip != c.sequences.end() && clip->second.attempted) || (mesh != c.meshes.end() && mesh->second.attempted))
+            continue;
+        c.ahead.ask(asset, soon);
+    }
+}
+
+bool animtree_decoded_ahead(Linker& lk, bool wait) { return cache(lk).ahead.settled(wait); }
+
+AheadWork animtree_ahead_work(const Linker& lk) {
+    const auto* c = find_cache(lk);
+    return c ? c->ahead.work() : AheadWork{};
+}
+
 const AnimSequence* animtree_cached_sequence(Linker& lk, Object* clip, std::string& error) {
     auto& entry = decode_sequence(cache(lk), clip);
     if (entry.ok) return &entry.seq;
@@ -8676,6 +8724,7 @@ void animtree_remove_level(World& world, const ObjectSet& removed) {
     }
     for (World* other : live_worlds())
         if (other != &world && &other->linker() == &world.linker()) animtree_release_world(*other);
+    c.ahead.drop(removed);
     erase_keys(c.meshes, removed);
     erase_keys(c.socket_skeletons, removed);
     erase_keys(c.sequences, removed);

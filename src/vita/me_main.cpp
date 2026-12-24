@@ -28,6 +28,7 @@
 #include "core/body_blob.h"
 #include "core/card_writer.h"
 #include "core/config.h"
+#include "core/decode_ahead.h"
 #include "core/exit_step.h"
 #include "core/me_hud.h"
 #include "core/me_post.h"
@@ -1128,6 +1129,8 @@ int main() {
         std::fprintf(file, "ME npc_scan_slow=%d\n", amr::vita::npc_scan_slow);
         amr::mesh_frame_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mesh_frame_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mesh_frame_slow=%d\n", amr::mesh_frame_slow);
+        amr::decode_ahead_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/decode_ahead_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME decode_ahead_slow=%d\n", amr::decode_ahead_slow);
         amr::mover_bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_bind_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_bind_slow=%d\n", amr::mover_bind_slow);
         amr::window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/window_slow.flag", &mode_stat) == 0;

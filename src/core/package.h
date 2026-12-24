@@ -377,6 +377,15 @@ public:
     size_t retained_native_export_bytes(size_t index) const;
     // The first `size` bytes of a retained export, which stays retained.
     bool peek_native_export(size_t index, size_t size, std::vector<uint8_t>& bytes) const;
+    // The retained bytes as they are stored, for a decode on another thread. They stay retained, and stay valid
+    // as long as somebody holds them. Compressed when they are fewer than `size`.
+    struct KeptExport {
+        std::shared_ptr<const std::vector<uint8_t>> bytes;
+        size_t size = 0, omitted_prefix = 0;
+    };
+    KeptExport share_native_export(size_t index) const;
+    // The export is in use now, decoded from shared bytes. This ends its retention, as a full read does.
+    void drop_native_export(size_t index) const;
     // Reads one export into caller-owned memory. Released packages only serve
     // retained data and report misses through the scenario's script-error gate.
     bool read_native_export(size_t index, std::vector<uint8_t>& bytes,
@@ -462,7 +471,9 @@ private:
     std::vector<ExportEntry> exports_;
     mutable std::optional<bool> holds_level_;
     struct RetainedNativeExport {
-        std::vector<uint8_t> bytes;
+        explicit RetainedNativeExport(std::vector<uint8_t> stored, size_t omitted = 0)
+            : bytes(std::make_shared<std::vector<uint8_t>>(std::move(stored))), omitted_prefix(omitted) {}
+        std::shared_ptr<std::vector<uint8_t>> bytes;
         size_t omitted_prefix = 0;
     };
     mutable std::unordered_map<size_t, RetainedNativeExport> retained_native_exports_;

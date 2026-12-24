@@ -967,6 +967,8 @@ struct Streaming::Slice {
     unsigned pass = 0;
     bool started = false, progress = false, synthesized = false;
     bool visible = false, rebound = false, binding = false;
+    bool ready = true, held_up = false;  // see ArrivalHooks::ready. held_up: the last visit stopped there
+    uint64_t asked = 0;                  // when it was asked, on the clock of the streaming
     uint64_t revision = 0, waiting = 0;
     LevelStreamGate::Ticket gate = 0;
     size_t pending_clear = size_t(-1);
@@ -1538,6 +1540,8 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
         const bool resume = slice_->binding || player_held_;
         if (resume || visits_.eligible()) {
             publish_slice(slice_units_, deadline);
+            // The visit is not over: it goes on as soon as the other thread is ready.
+            if (slice_ && slice_->held_up) return;
             // The final private batch may use the whole budget after the
             // interval has elapsed. Keep startup eligible for the next tick.
             if (!resume || !slice_ || slice_->phase > Slice::Startup) visits_.consume();
@@ -1641,7 +1645,20 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     // in. All of them in one tick would stop the picture. The visit waits, not its turn.
     if (room_end_ && deadline && !held && lk_.by_path_.unsettled()) return;
     publish_slice(units, deadline);
-    visits_.consume();
+    if (!slice_ || !slice_->held_up) visits_.consume();
+}
+
+// The start of a level waits for the other thread between two visits, which costs nothing, and for a short time
+// after that. Then it goes on: all that is not there is done in the tick, as it was before.
+bool Streaming::startup_ready(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline) {
+    constexpr uint64_t kPatienceUs = 2'000'000;
+    job.held_up = false;
+    if (job.ready) return true;
+    // Without a deadline the arrival is one step, and the tick is the same whatever the speed of the thread.
+    job.ready = arrivals_.ready(levels, false, !deadline || model_) || !deadline || model_ ||
+                clock() - job.asked > kPatienceUs;
+    job.held_up = !job.ready;
+    return job.ready;
 }
 
 void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, bool patient) {
@@ -1981,10 +1998,14 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             } else arrivals_.prepare(levels);
             log_slice("collision", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
+            if (arrivals_.ready) {
+                job.asked = clock();
+                job.ready = arrivals_.ready(levels, true, false);
+            }
             if (deadline && !visits_.eligible() && !player_held_) remaining = 0;
             job.next();
         }
-        if (job.phase == Slice::Startup && remaining) {
+        if (job.phase == Slice::Startup && remaining && startup_ready(job, levels, deadline)) {
             if (job.pending_clear < state_.size()) {
                 const auto& prior = state_.levels()[job.pending_clear];
                 if (prior.loaded && !prior.visible && !state_.wants_loaded(prior.name)) {
