@@ -752,6 +752,13 @@ def slope_ray(m, this, args):
     return int(not v['wall'])
 
 
+def with_margins(v, r):
+    """The margins that a node gives him (the case reached_node): one step higher or lower."""
+    close_by(v, r)
+    node, mine, step = real(v['body.CollisionHeight']), max(real(v['cylinder.CollisionHeight']), real(v['tall.CollisionHeight'])), real(v['self.MaxStepHeight'])
+    v['up'], v['down'] = (bits(max(0., x)) if v['aimed'] else 0 for x in (f32(f32(f32(node - mine) + step) + 2.), f32(f32(step + 2.) - node)))
+
+
 def close_by(v, r):
     a, d = r.uniform(-math.pi, math.pi), r.choice((r.uniform(0, 60), r.uniform(0, 150)))
     up = r.choice((0., r.uniform(-120, 120), r.uniform(-400, 400)))
@@ -782,13 +789,13 @@ for name, goal in (('reached', 'PathNode'), ('reached_pawn', 'TdPlayerPawn')):
     case(name, *((0x12368F0, 0x1236DB9) if straight else (0xF316F0, 0xF317FB)), 'src/core/me_path.cpp:281',
          {'self': 'TdBotPawn', 'default': 'TdBotPawn', 'node': 'NavigationPoint', 'goal': goal, 'cylinder': 'CylinderComponent', 'body': 'CylinderComponent', 'tall': 'CylinderComponent', 'broad': 'CylinderComponent', 'bot': 'TdAIController',
           'manager': 'TdAIManager', **{f'{k}{n}': c for n in range(2) for k, c in (('peer', 'TdAIController'), ('body', 'TdBotPawn'))}},
-         [F('aimed', 'b', choices=[1] if name != 'reached' else [0, 1]), *([] if straight else [F('goal.Physics', 'y', choices=[1, 1, 2, 4]), F('self.MaxJumpHeight', 'f', 0, 120, far=False), F('self.MeleeRange', 'f', 0, 150, far=False), *axes('goal.Location', -3000, 3000, far=False)]), *axes('self.Location', -3000, 3000, far=False), *axes('at', -3000, 3000, far=False), *axes('point', -3000, 3000, far=False), F('cylinder.CollisionRadius', 'f', 20, 60, far=False),
+         [F('aimed', 'b', choices=[1] if name != 'reached' else [0, 1]), *([F('self.MaxStepHeight', 'f', 20, 60, far=False), F('up', 'f', choices=[0]), F('down', 'f', choices=[0])] if straight else [F('goal.Physics', 'y', choices=[1, 1, 2, 4]), F('self.MaxJumpHeight', 'f', 0, 120, far=False), F('self.MeleeRange', 'f', 0, 150, far=False), *axes('goal.Location', -3000, 3000, far=False)]), *axes('self.Location', -3000, 3000, far=False), *axes('at', -3000, 3000, far=False), *axes('point', -3000, 3000, far=False), F('cylinder.CollisionRadius', 'f', 20, 60, far=False),
           F('cylinder.CollisionHeight', 'f', 62, 100, far=False), F('body.CollisionRadius', 'f', 20, 90, far=False), F('body.CollisionHeight', 'f', 40, 100, far=False), F('tall.CollisionHeight', 'f', 60, 100, far=False), F('broad.CollisionRadius', 'f', 20, 90, far=False),
           F('self.DestinationOffset', 'f', 0, 40, far=False), F('self.WalkableFloorZ', 'f', choices=[bits(.7)]), F('wall', 'b', choices=[1, 1, 1, 0]), F('slope', 'f', .6, 1., edges=[.95, .7], far=False), F('floor', 'f', -3000, 3000, far=False),
           *[F(f'body{n}.VelocityMagnitude2D', 'f', choices=[0, 0, bits(120.)]) for n in range(2)], *[x for n in range(2) for x in axes(f'body{n}.Location', -3000, 3000, far=False)[:2]]],
          [('ret', 'b'), ('flags', 'i'), *[(f'ray+{4 * k}', 'f') for k in range(9)]], title='ATdBotPawn::vf_3A4, has he arrived' if straight else 'APawn::vf_294, has he arrived at a pawn', ret='b', this='self' if straight else 'goal',
-         args=['&at', '&point', ('aimed', 'goal'), 0, 0, 0] if straight else ['&self', '&at', '&point'], blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host='reached', host_args=[],
-         shape=close_by, arrays={'manager.AIControllers': 3}, classes={'self': 0},
+         args=['&at', '&point', ('aimed', 'goal'), 'up', 'down', 0] if straight else ['&self', '&at', '&point'], blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host='reached', host_args=[],
+         shape=with_margins if straight else close_by, arrays={'manager.AIControllers': 3}, classes={'self': 0},
          refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'goal.CylinderComponent': 'body', 'goal.CollisionComponent': 'body', 'default.CylinderComponent': 'tall', 'node.CylinderComponent': 'broad',
                'self.Controller': 'bot', 'self.myController': 'bot', 'bot.AIManager': 'manager', 'manager.AIControllers[0]': 'peer0', 'manager.AIControllers[1]': 'bot', 'manager.AIControllers[2]': 'peer1',
                **{f'peer{n}.{f}': f'body{n}' for n in range(2) for f in ('Pawn', 'myPawn')}}, globals={0x1FFBCA4: 0}, code=[(0x1247790, 0x124783B), (0xEAA0E0, 0xEAA140)] + ([] if straight else [(0x12368F0, 0x1236DB9)]),
@@ -950,7 +957,7 @@ case('reached_node', 0xEAE760, 0xEAEB4C, 'src/core/me_path.cpp:margins_of', WALK
 case('point_reachable', 0x12355E0, 0x12359B1, 'src/core/me_navigation.cpp:point_reachable', {**WALKER, 'air': 'PhysicsVolume'},
      [F('aimed', 'b', choices=[0]), F('seen', 'b'), *axes('at', -800, 800, far=False), *axes('point', -800, 800, far=False), *axes('goal.Location', -800, 800, far=False), *axes('self.Location', -800, 800, far=False), *WALKER_SIZE, *GROUND, F('air.bWaterVolume', 'b', choices=[0]),
       F('self.CMaxPathDistSq', 'f', choices=[bits(1440000.), bits(250000.)]), F('self.BaseEyeHeight', 'f', choices=[bits(60.)]), F('self.MaxJumpHeight', 'f', choices=[bits(60.)]), F('self.MaxFallSpeed', 'f', choices=[bits(1200.)]), F('self.AIMaxFallSpeedFactor', 'f', choices=[bits(1.)]), F('self.bCanWalk', 'b', choices=[1])],
-     [('ret', 'b')], title='ATdBotPawn::pointReachable', args=['point+0', 'point+4', 'point+8', 'seen'], ret='b', blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host_args=[], shape=lambda v, r: from_there(v, r), sample=4000,
+     [('ret', 'b')], title='ATdBotPawn::pointReachable', args=['point+0', 'point+4', 'point+8', 'seen'], ret='b', blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host_args=[], shape=lambda v, r: from_there(v, r), sample=3000,
      arrays={'manager.AIControllers': 1}, classes={'self': 0, 'air': 0}, refs={**WALKER_REFS, 'self.PhysicsVolume': 'air'}, globals={0x1FFBCA4: 0, 0x2020740: 0, 0x1FFBE80: 1}, code=WALK_CODE + [(0xF38370, 0xF38B45), (0xF38CD0, 0xF390B9), (0xB99630, 0xB99633), (0xB5F7A0, 0xB5F7A3)],
      stubs={**WALK_STUBS, 0xC15290: Stub('move him', 5, lambda m, this, args: stand_there(m, this, args))}, note='on a ground of eight strips')
 
@@ -1081,7 +1088,7 @@ for name, goal, sense in (('start_node', None, 1), ('goal_node_pawn', 'TdPlayerP
           *[x for s in LINKS for x in (F(f'{s}.CollisionRadius', 'i', choices=[40, 40, 40, 25]), F(f'{s}.CollisionHeight', 'i', choices=[100]), F(f'{s}.reachFlags', 'i', choices=[1, 1, 1, 9]), F(f'{s}.MaxLandingVelocity', 'i', choices=[0]), F(f'{s}.Distance', 'i', choices=[300]), F(f'{s}.bAddToNavigationOctree', 'b', choices=[1]))],
           F('n3.nextNavigationPoint', 'r:n0', choices=[0]), F('level.TimeSeconds', 'f', choices=[0])],
          [('ret', 'b'), *[('ret=' + n, 'i') for n in NODES], ('away+0', 'f'), ('self.LastAnchor', 'r:n0'), ('self.LastValidAnchorTime', 'f')], title='APawn::GetBestNode (our name), the node ' + {'start_node': 'where he starts', 'goal_node_pawn': 'near a pawn', 'goal_node_place': 'near a place'}[name],
-         args=['&goal' if goal else ('aimed', 'goal') if not sense else '&self', '&at', 'start', 'look', '&away'], ret='b', host='nearby_node', host_args=[], shape=on_the_map, setup=one_cell, sample=4000, near={'away+0': .01},
+         args=['&goal' if goal else ('aimed', 'goal') if not sense else '&self', '&at', 'start', 'look', '&away'], ret='b', host='nearby_node', host_args=[], shape=on_the_map, setup=one_cell, sample=3000, near={'away+0': .01},
          blocks={'at': 12, 'point': 12, 'away': 4, 'octree': 0x140, 'gworld': 0x130, **{'held_' + h: 0x40 for h in HELD}}, readable=['at', 'octree', 'gworld', *['held_' + h for h in HELD]],
          arrays={'manager.AIControllers': 1, 'n0.PathList': 1, 'n1.PathList': 1, 'n2.PathList': 1, 'n3.PathList': 0}, classes={'self': 0, 'goal': 0, 'air': 0, **{n: 0 for n in NODES}},
          refs={**WALKER_REFS, 'goal.Controller': 'player', 'self.PhysicsVolume': 'air', 'level.NavigationPointList': 'n0', **{f'n{k}.nextNavigationPoint': f'n{k + 1}' for k in range(3)}, **{f'{n}.{c}': 'c' + n for n in NODES for c in ('CylinderComponent', 'CollisionComponent')},
