@@ -78,6 +78,8 @@ struct Sp01VitaOptions {
     bool hud = true;
     std::string chapter = "SP01a";
     bool continue_to_next = false;
+    // Vm::set_strict. The program of the player turns it off.
+    bool strict_scripts = true;
     // A preload hint only. resume_checkpoint still validates and restores the save.
     std::string audio_checkpoint;
     // Where the mixer says which voices can be heard, for a record. It must outlive the session.
@@ -247,6 +249,8 @@ public:
     bool take_row(size_t slot, TakenRow& taken, bool* keep_light) const;
     // Null when the vertices of this row are already in their place.
     const Mat4* draw_carry(size_t slot) const;
+    // How red a weapon is, 0 to 1: the sign that she can take it. 0 for every other row.
+    float draw_red(size_t slot) const;
     // Bots and cinematic actors with a mesh that this pack cannot draw, one line each.
     // Anything here is missing from the picture.
     const std::vector<std::string>& undrawn() const { return undrawn_; }

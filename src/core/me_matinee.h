@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "anim.h"
+#include "pose_plan.h"
 
 namespace amr {
 class World;
@@ -14,6 +15,10 @@ class World;
 using MeGroupActors = std::map<std::string, std::vector<Object*>>;
 MeGroupActors me_group_actors(Object* op);
 Object* me_bone_parent(Object* actor);
+// USkeletalMeshComponent::UpdateTransform 0x00d1d770: what hangs on a bone of this component goes where the bone is, and
+// what hangs on that goes with it. `attached` is the Attached list of the owner. Null component: any of its components.
+bool me_place_on_bone(World& world, Object* child, const Object* component);
+void me_place_attached(World& world, const ScriptArray& attached, const Object* component, int depth = 0);
 Object* me_cast_mesh(Object* component);
 bool me_first_person_rig(const Object* mesh);
 Object* me_matinee_clip(Object* group, Name name, const Object* mesh);
@@ -57,9 +62,6 @@ public:
     float time() const { return time_; }
     bool looping() const { return looping_; }
     int bone_index(Name name) const;
-    // The local pose can already include the entire motion of its carrier.
-    // In that case both the renderer and world bone queries use the
-    // original level frame, even when Kismet has since attached the prop.
     bool mesh_matrix(World& world, Mat4& result) const;
     bool bone_transform(World& world, Name name, int space, BoneXform& out) const;
 
@@ -72,9 +74,12 @@ private:
         float start = 0, first = 0, last = 0, rate = 1;
         bool looping = false, reverse = false;
         float trim = 0;
+        Name name;
         MeClipEvents events, body_events;  // of the clip here, and of the one of her whole body
     };
     void play_events(World& world, Object* track, float from, float to, Object* pawn) const;
+    static const Key& key_at(const std::vector<Key>& keys, float position);
+    static float clock(const Key& key, float position, bool& looping);
     bool prepare_track(Linker& lk, Object* track, const std::vector<Object*>& channels, std::string& error);
     Object* component_ = nullptr;
     std::string level_;
@@ -84,11 +89,8 @@ private:
     std::map<Object*, std::vector<Key>> tracks_;
     std::vector<BoneXform> pose_;
     std::vector<Object*> bone_children_;
-    Mat4 placed_frame_;
-    Quat placed_rotation_;
-    bool shared_motion_ = false;
-    int root_track_ = -1;
-    void follow_player_bone();
+    Property* attached_ = nullptr;
+    RootRules rules_;  // of its clip node
     const AnimSequence* sequence_ = nullptr;
     float time_ = 0;
     bool looping_ = false;
@@ -109,6 +111,10 @@ public:
     const MeMatineeActor* celeste() const { return celeste_; }
     void begin_player(Object* rig, Object* pawn);
     void end_player();
+    // The scene is at a new time: her own body, arms and all, shows the clip of her track (GOG 00E50E20, 00E501A0).
+    void pose_player(World& world, Object* actor, Object* track, float time);
+    // The pawn that plays the clip of this rig, until her body is given back.
+    Object* player_of(Object* rig) const;
     const MeMatineeActor* player_track(Object* mesh) const {
         return mesh == player_mesh_ ? player_track_ : nullptr;
     }

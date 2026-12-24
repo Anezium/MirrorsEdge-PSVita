@@ -34,6 +34,9 @@ public:
     struct SceneSample {
         const void* pixels;
         int width, height;
+        // The light that the last pass added to it, as square roots of linear light (added_light.h). Null without it.
+        const void* light;
+        int light_width, light_height;
 
         float luminance(float gain) const {
             if (!pixels || width <= 0 || height <= 0 || !(gain > 0)) return .25f;
@@ -48,6 +51,13 @@ public:
                     std::memcpy(&word, rgba + (y*width + x)*4, sizeof word);
                     for (int k = 0; k < 3; ++k)
                         sum[k] += xbox_gamma_to_linear_fast(((word >> (8*k)) & 255) / 255.f);
+                    if (!light) continue;
+                    const size_t place = (y*light_height/height)*light_width + x*light_width/width;
+                    std::memcpy(&word, static_cast<const uint8_t*>(light) + place*4, sizeof word);
+                    for (int k = 0; k < 3; ++k) {
+                        const float root = ((word >> (8*k)) & 255) / 255.f;
+                        sum[k] += root * root;
+                    }
                 }
             }
             // SM3 0x6a0575e substitutes neutral 0.25 for an empty red sample.
@@ -64,15 +74,21 @@ public:
             peak = std::max(peak, s.highlights[k] * (1 + s.shadows[k]));
         return peak;
     }
+    // Above 0: the scene is stored low enough to hold this much light before the exposure, whatever the exposure is. The
+    // glare needs it. The table then follows the exposure in steps.
+    float room = 0, peak = 1;
+
     bool rebuild_me(const MePostSettings& s, float g) {
         if (!(g >= 1 && g <= 4) || !s.valid()) return false;
-        if (me_curves && gamma == g && built_contrast_ == contrast && same_grade(s, cached)) {
+        const float need = room * camera.exposure();
+        const bool fits = !(room > 0) || (need <= peak && peak <= std::max(range(s), need * 1.12f));
+        if (me_curves && gamma == g && built_contrast_ == contrast && fits && same_grade(s, cached)) {
             cached.desaturation = s.desaturation;
             return false;
         }
         // All 633 WorldInfos and 168 campaign volumes have zero desaturation.
         // The separable GXM resolve cannot mix channels (see me_grade).
-        const float peak = range(s);
+        peak = std::max(range(s), need * 1.04f);
         // Share the expensive exponent across channels with identical levels.
         const auto same_levels = [&](int k) {
             return s.highlights[k] == s.highlights[0] && s.midtones[k] == s.midtones[0] &&
@@ -120,7 +136,7 @@ public:
     }
     void build_me(const MePost& post, float g, float& linear_gain, float& vertex_gain) {
         build_me(post, g);
-        linear_gain = camera.exposure() / range(cached);
+        linear_gain = camera.exposure() / peak;
         vertex_gain = std::pow(linear_gain, 1.f / 2.2f);
     }
     bool update_me(float x, float y, float z, uint64_t now_us, float g,
@@ -135,7 +151,7 @@ public:
         last_us = now_us;
         camera.adapt(dt, dt > 0 ? frame.luminance(linear_gain) : .25f);
         const bool changed = rebuild_me(camera.settings(), g);
-        const float gain = camera.exposure() / range(cached);
+        const float gain = camera.exposure() / peak;
         if (gain != linear_gain) {
             linear_gain = gain;
             vertex_gain = std::pow(gain, 1.f/2.2f);
@@ -168,7 +184,7 @@ public:
         if (me_curves && cached.desaturation > 0) {
             float linear[3];
             for (int k = 0; k < 3; ++k)
-                linear[k] = xbox_gamma_to_linear_fast(in[k]) * range(cached);
+                linear[k] = xbox_gamma_to_linear_fast(in[k]) * peak;
             me_grade(cached, linear, out, gamma);
             return;
         }

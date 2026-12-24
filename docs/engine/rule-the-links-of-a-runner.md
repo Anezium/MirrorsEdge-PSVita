@@ -42,7 +42,7 @@ grab on all of them or on all that meet a wall.
 None in speed: this changes the game, not played yet.
 
 ## Limits and reuse
-NOT PROVEN: no pursuit was played, and nothing shows that the moves 67 and 68 and the slide run to their end in a level.
-On this branch alone the scripts of a landing miss three natives that me/chapters has (IsForcedToWalkToNextNode,
-PointsLeftInPath, CalculateLandingStretch): merge both. UReachSpec 0x00fa1fd0, which looks for something in the way of a
-link and goes around it, does not exist in ours.
+In a level the jumps and the runs along a wall end where they should (rule-what-a-landing-asks.md). NOT PROVEN there:
+moves 67 and 68 and the slide. The jumps need me/guard-moves (1777590d): without his turn in the run a cop who lands
+facing the wrong way falls off the roof. UReachSpec 0x00fa1fd0, which looks for something in the way of a link, has no
+effect in this game.

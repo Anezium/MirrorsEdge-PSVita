@@ -685,13 +685,7 @@ void td_bot_td_set_rotation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     vm.finish(f);
-    auto& w = *vm.world;
-    const auto& math = UeMath::get();
-    const float flat = math.cos_u(rotation.pitch);
-    w.set_vec(self, "DirectionOfMovement", {flat * math.cos_u(rotation.yaw), flat * math.sin_u(rotation.yaw),
-                                            math.sin_u(rotation.pitch)});
-    write_int(w, self, "CurrentRotationSpeed", 0);
-    w.set_rot(self, "Rotation", rotation);
+    me_bot_set_rotation(*vm.world, self, rotation);
     const uint32_t applied = 1;
     if (result) std::memcpy(result, &applied, sizeof applied);
 }
@@ -1541,7 +1535,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     for (const auto& level : levels)
         if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
     state_.matinee_cast = matinee_cast_.get();
-    if (chapter_->id != "SP01a") {
+    {  // how levels come and go: all of a request together, their classes too
         unsigned units = 0;
 #ifdef __vita__
         std::ifstream setting(root + "/stream-units.txt");
@@ -1554,6 +1548,8 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         if (const char* setting = std::getenv("AMR_STREAM_HELD_US"))
             streaming->set_held_slice_time(unsigned(std::strtoul(setting, nullptr, 10)));
 #endif
+        // The display of the first chapter changes a whole zone at once, so its levels come in one tick.
+        if (chapter_->id == "SP01a") units = 0;
         streaming->set_slice_units(units);
         // Same first candidate as read_collision, independent of the order
         // used to select the UPK. Other field roots use the checked fallback.
@@ -1592,47 +1588,6 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     }
     for (const auto& pkg : lk.packages())
         if (!me_menu_package(pkg->name())) pkg->release_bytes();
-    // After_Intro moves the listener to a different roof. Its first ambient
-    // update, music and both sides of the run would otherwise read compressed
-    // waves on the game thread. Warm after releasing package storage.
-    if (auto* audio = audio_instance(vm); audio && audio->ready() && chapter_->id == "SP01a") {
-        audio->preload_optional_cues({
-            "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
-            "Edge_Pt1_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_2_1_Merc_Cue",
-            "Edge_Pt1_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_2_2_Merc_Cue",
-            "Edge_Pt1_Aud.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_3_1_Merc_Cue",
-            "Edge_Pt1_Aud.A_Ambience_Wind.Wind.WindHard",
-            "Edge_Pt1_Aud.A_Ambience_Volumes.City.08",
-            "Edge_Pt1_Aud.A_Ambience_Construction.Hammering.Hammering_01",
-            "Edge_Pt1_Aud.A_Ambience_Construction.JackHammer.JackHammer_01",
-            "Edge_Pt1_Aud.A_Ambience_Construction.MetalBults.MetalBults_01",
-            "Edge_Pt1_Aud.A_Ambience_Vehicles.TruckReverse.TruckReverse_01",
-            "Edge_Pt1_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_01",
-            "Edge_Pt1_Aud.A_Prop_AC.A_Prop_ACLargeRattle",
-            "Edge_Pt1.A_Prop_AC.A_Prop_ACLargeRattle",
-            "Edge_Pt1.A_Prop_AC.A_Prop_ACAiry",
-            "Edge_Pt1.A_Prop_AC.A_Prop_ACPipey",
-            "Edge_Pt1.A_Prop_AC.A_Prop_FanLarge200",
-            "Edge_Pt1.A_Prop_AirValve.A_Prop_AirValve",
-            "Edge_Pt1.A_Prop_AirVent.A_Prop_AirVentRattle",
-            "Edge_Pt1_Art.A_Prop_AC.A_Prop_ACSmallRattle",
-            "Edge_Pt1_Art.A_Prop_AirVent.A_Prop_AirVent",
-            "Edge_Pt1_Art.A_Prop_AirVent.A_Prop_AirVentRattle",
-            "Edge_Pt1_Art.A_Prop_AirVent.A_Prop_AirVentTonal",
-            "Edge_Pt1_Art.A_Prop_ElecHum.A_Prop_ElecTransformer",
-            // The first strides, slide and respawn now fire animation notifies.
-            "TdGame.A_Character_Female_01.Body.BodyFall",
-            "TdGame.A_Character_Female_01.Cloth.Run",
-            "TdGame.A_Character_Female_01.Cloth.Walk",
-            "TdGame.A_Material_Footstep.Metal._03_Female_FootStepRun",
-            "TdGame.A_Material_Footstep.Metal._05_Female_FootStepSprintRelease",
-            "TdGame.A_Material_Footstep.Concrete._01_Female_FootStepSneak",
-            "TdGame.A_Material_Footstep.Concrete._05_Female_FootStepSprintRelease",
-            "TdGame.A_Character_Female_01.Oral_Impact.Hard",
-            "TdGame.A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
-            "TdGame.A_Material_Footstep.Concrete._11_Female_FootStepSlide",
-        });
-    }
     streaming->set_event_sink([this](const StreamingEvent& change) { stream_changed(change); });
     w.kismet()->set_action_observer([this](Object* op, int pin) {
         if (op->package == scene.world.world_info()->package) {
@@ -1706,8 +1661,7 @@ void Session::stream_changed(const StreamingEvent& change) {
         return;
     }
     if (scene.collision.level(name)) return;  // visibility change
-    if (chapter_->id != "SP01a") throw std::logic_error("unprepared story arrival " + name);
-    publish_level(name);
+    throw std::logic_error("unprepared story arrival " + name);
 }
 
 // The game already stands still for the collection of the levels that left.
@@ -1817,7 +1771,9 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
             work.load = std::make_unique<CollisionLoad>();
             work.load->ahead = streaming->take_collision(name);
         }
-        if (!read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_,
+        // Without folders per zone, the levels of the start lie in the first one.
+        const char* folder = contains(chapter_->zones.front(), name) ? "/zone0" : "/zone2";
+        if (!read_collision(*chapter_, scene, hashes_, name, root_ + folder, zone_roots_,
                             *work.load, &providers, deadline)) return false;
         auto prepared = std::move(work.load->ahead);
         images.push_back(std::move(work.load->result));
@@ -1844,60 +1800,6 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
     arrival_.reset();
     step_watch.mark("attach");
     return true;
-}
-
-void Session::publish_level(const std::string& name) {
-    auto& w = scene.world;
-    auto& lk = w.linker();
-    const auto start = activation_clock();
-    size_t index = 0;
-    while (index < lk.packages().size() && lk.packages()[index]->name() != name) ++index;
-    if (index == lk.packages().size()) throw std::runtime_error("missing streamed package " + name);
-    auto* pkg = lk.packages()[index].get();
-    const auto& objects = lk.package_exports(index);
-    const auto count = objects.size();
-    // Recycled linker slots need not be in export order. Preserve the old
-    // slot order for newly allocated inherited mesh instances only.
-    std::vector<Object*> inherited, volumes;
-    const auto* volume = lk.find_class("Engine.Volume");
-    const auto* skeletal = lk.find_class("Engine.SkeletalMeshActorMAT");
-    bool needs_cast = contains(chapter_->cast_levels, name);
-    for (auto* object : objects) {
-        if (!object || (object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
-        if (object->archetype && (object->archetype->flags & RF_ArchetypeObject) &&
-            me_placed_actor(object)) inherited.push_back(object);
-        if (object->is_a(volume)) volumes.push_back(object);
-        if (!needs_cast && object->is_a(skeletal)) needs_cast = true;
-    }
-    std::sort(inherited.begin(), inherited.end(),
-              [](const Object* a, const Object* b) { return a->id < b->id; });
-    instance_me_meshes(w, inherited);
-    retain_story_animations(lk, {name}, &templates_);
-    const auto meshes = activation_clock();
-    // A script level of the start zone comes back at a respawn.
-    const char* folder = contains(chapter_->zones.front(), name) ? "/zone0" : "/zone2";
-    const auto cost = adopt_collision(*chapter_, scene, hashes_, name, root_ + folder, zone_roots_);
-    const auto collision = activation_clock();
-    if (!volumes.empty()) w.capture_volume_model_bounds(volumes);
-    const auto bounds = activation_clock();
-    std::string why;
-    if (needs_cast && !matinee_cast_->prepare_level(w, name, why)) throw std::runtime_error(why);
-    const auto matinee = activation_clock();
-    pkg->release_bytes();
-    const auto released = activation_clock();
-    using std::to_string;
-    streaming->record_publication("activation sink " + name +
-        " exports=" + to_string(count) +
-        " mesh_candidates=" + to_string(inherited.size()) +
-        " volume_candidates=" + to_string(volumes.size()) +
-        " cast=" + to_string(needs_cast) +
-        " meshes_us=" + to_string(meshes - start) +
-        " collision_us=" + to_string(collision - meshes) +
-        " bounds_us=" + to_string(bounds - collision) +
-        " matinee_us=" + to_string(matinee - bounds) +
-        " release_us=" + to_string(released - matinee) +
-        " hash_bytes=" + to_string(cost.package_bytes) +
-        " sample_bytes=" + to_string(cost.sample_bytes));
 }
 
 MeHudLiveTelemetry Session::hud_telemetry() {
@@ -2005,6 +1907,14 @@ void Session::enable_menus(MeProfile* profile, const std::string& save_dir, cons
     if (!chapter_->checkpoint(going_to_)) going_to_.clear();
 }
 
+// LoadMap 0x011c6a70 sends both kinds, in the order of the events of the checkpoint. On a reload
+// TdSPStoryGame.TriggerEventsOnLevelReload does the same.
+static bool checkpoint_event(const Object* ev) {
+    if (!ev || !ev->cls) return false;
+    const auto name = ev->cls->name;
+    return name == names().make("SeqEvt_TdCheckpointActivated") || name == names().make("SeqEvt_TdCheckpointLoaded");
+}
+
 GameStartup Session::start() {
     if (!streaming || (player_ && !menus_) || state_.manager) throw std::logic_error("expected a prepared story world");
     auto& w = scene.world;
@@ -2035,8 +1945,7 @@ GameStartup Session::start() {
     if (menus_) menus_->login();
     if (game.player_start == start && game.pawn) {
         for (auto* ev : w.kismet()->events())
-            if (ev->cls->name == names().make("SeqEvt_TdCheckpointLoaded") &&
-                w.get_object(ev, "Originator") == start)
+            if (checkpoint_event(ev) && w.get_object(ev, "Originator") == start)
                 w.kismet()->activate_event(ev, start, game.pawn);
     }
     return game;
@@ -2108,11 +2017,8 @@ bool Session::load_levels(const Levels& levels, std::string& error) {
             return false;
         }
         if (!scene.collision.level(level)) {
-            if (chapter_->id != "SP01a") {
-                error = "missing collision " + level;
-                return false;
-            }
-            publish_level(level);
+            error = "missing collision " + level;
+            return false;
         }
     }
     return true;
@@ -2122,13 +2028,7 @@ bool Session::load_levels(const Levels& levels, std::string& error) {
 // its metadata. Such a level stays, and the script reset does what it can.
 bool Session::level_can_unload(const std::string& level) {
     std::string why;
-    if (!streaming->preflight_unload(level, why)) return false;
-    if (chapter_->id != "SP01a") return true;
-    const auto& lk = scene.world.linker();  // no detach of classes there
-    for (size_t i = 0; i < lk.packages().size(); ++i)
-        if (lk.packages()[i]->name() == level)
-            return !lk.package_has_fields(i) && !lk.package_has_metadata_dependency(i);
-    return false;
+    return streaming->preflight_unload(level, why);
 }
 
 // UTdGameEngine::Tick 0x011c8150 answers bReloadScriptLevels with 0x011c6360:
@@ -2236,9 +2136,8 @@ namespace {
 // sequence. These bits are the pending activations: Kismet only queues
 // delayed inputs when it consumes them on the first sequence tick.
 void clear_checkpoint_impulses(World& w) {
-    const auto loaded = names().make("SeqEvt_TdCheckpointLoaded");
     for (auto* ev : w.kismet()->events()) {
-        if (!ev || ev->package != w.world_info()->package || !ev->cls || ev->cls->name != loaded) continue;
+        if (!ev || ev->package != w.world_info()->package || !checkpoint_event(ev)) continue;
         auto* links = w.prop_of(ev, "OutputLinks");
         auto* inner = links && links->pk == PropKind::Array ? prop_inner(links) : nullptr;
         auto* row = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
@@ -2431,15 +2330,16 @@ bool Session::tick(const PadSample& pad) {
     }
     const bool active = input_.tick(scene, pad);
     if (white_fades_off && reloads_scripts() && !finish_checkpoint_reload()) return false;
-    if (changes.size() > first_change && chapter_->id != "SP01a")
+    if (changes.size() > first_change)
         streaming->record_arrival(changes.back().frame, tick.finish());
     return active;
 }
 
 bool Session::player_view(PlayerCameraPOV& view, std::string& error) const {
     auto& w = scene.world;
-    if (!w.event_errors().empty()) error = w.event_errors().begin()->first;
-    else if (!w.vm().missing_natives().empty()) error = "missing " + *w.vm().missing_natives().begin();
+    const bool strict = w.vm().strict();
+    if (strict && !w.event_errors().empty()) error = w.event_errors().begin()->first;
+    else if (strict && !w.vm().missing_natives().empty()) error = "missing " + *w.vm().missing_natives().begin();
     else if (auto failures = take_native_export_errors(); !failures.empty()) error = failures.front();
     else if (!player_ || w.local_player() != player_.get() || !player_->camera_pov(&view) ||
              !std::isfinite(near_clip()) || near_clip() <= 0) error = "invalid story camera";
@@ -2447,6 +2347,14 @@ bool Session::player_view(PlayerCameraPOV& view, std::string& error) const {
     return false;
 }
 }  // namespace amr::sp01
+
+void amr::me_bot_set_rotation(World& w, Object* pawn, Rot3 rotation) {
+    const auto& math = UeMath::get();
+    const float flat = math.cos_u(rotation.pitch);
+    w.set_vec(pawn, "DirectionOfMovement", {flat * math.cos_u(rotation.yaw), flat * math.sin_u(rotation.yaw), math.sin_u(rotation.pitch)});
+    sp01::write_int(w, pawn, "CurrentRotationSpeed", 0);
+    w.set_rot(pawn, "Rotation", rotation);
+}
 
 bool amr::me_bot_busy_crouching(World& w, Object* pawn) { return sp01::busy_crouching(w, pawn) != 0; }
 

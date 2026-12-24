@@ -27,7 +27,15 @@ VOICES=$(languages voices "$C/game"); LETTERS=$(languages letters "$C/game")
 # the bank of Flight, for a commit whose cook writes the plans of each zone (me/opt-2 and later)
 if [ -n "${COOK_AUDIO:-}" ]; then for l in $VOICES; do room; rm -rf $O/sp01b/audio/$l audio-$l
  ( $H/me_cook_audio "$C" "$S/audio-$l" --plain "$S/audio-plain" --loc "$S/audio-plain" --chapter sp01b --sets all --format vap --lang $l >audio-$l.log 2>&1
-   mv audio-$l/$l $O/sp01b/audio/$l; echo audio-$l-ok ) & pids+=($!); done; fi
+   mv audio-$l/$l $O/sp01b/audio/$l; echo audio-$l-ok ) & pids+=($!); done
+ # The bank of the tutorial has the plan of its one zone.
+ for l in $VOICES; do room; rm -rf $O/audio/$l tutorial-audio-$l
+ ( $H/me_cook_audio "$T/sp00" "$S/tutorial-audio-$l" --loc "$S/audio-plain" --format vap --lang $l >tutorial-audio-$l.log 2>&1
+   mkdir -p $O/audio; mv tutorial-audio-$l/$l $O/audio/$l; echo tutorial-audio-$l-ok ) & pids+=($!); done
+ # The two banks of the Edge have their plans from the same cook.
+ for z in 0 2; do for l in $VOICES; do room; rm -rf $O/sp01_z$z/audio/$l edge-audio-$z-$l
+ ( $H/me_cook_audio "$T" "$S/edge-audio-$z-$l" --levels "$T/sp01_z0/zone$z.levels" --format vap --lang $l >edge-audio-$z-$l.log 2>&1
+   mkdir -p $O/sp01_z$z/audio; mv edge-audio-$z-$l/$l $O/sp01_z$z/audio/$l; echo edge-audio-$z-$l-ok ) & pids+=($!); done; done; fi
 # the pictures of the menus, from the player's packages of the interface; the scenes and their scripts are read as they are
 room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menus" $(ls $C/game/TdGame/CookedPC/{UI/*,EngineFonts,EngineResources}.upk | grep -vE "_(CHS|CHT|CZE|HUN|JPN|KOR|POL|RUS)") $C/game/TdGame/CookedPC/{IpDrv,Fp,TdMenuContent}.u \
     $(for l in $LETTERS; do echo "$C/game/TdGame/CookedPC/UI/UI_Fonts_Final_$l.upk"; done)

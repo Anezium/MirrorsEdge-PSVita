@@ -13,6 +13,7 @@
 #include "core/linker.h"
 #include "core/me_matinee.h"
 #include "core/me_sp01.h"
+#include "core/me_weapon_tick.h"
 #include "core/me_world.h"
 #include "core/particle_source.h"
 #include "core/player.h"
@@ -185,6 +186,7 @@ Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& bo
         return nullptr;
     auto* asset = w.get_object(component, "SkeletalMesh");
     if (!asset) return nullptr;
+    red = me_weapon_red(w, actor);
     if (!refresh) {
         if (saved_component != component || asset_ != asset) return nullptr;
         component_ = component;

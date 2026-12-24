@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "read_progress.h"
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
@@ -92,9 +93,12 @@ TEST(me_fall_death_hud_covers_prompts_and_releases_after_respawn) {
 namespace {
 struct AudioOptionsScope {
     AudioRuntimeOptions previous = audio_options();
-    explicit AudioOptionsScope(const std::string& path) {
+    // `reader`: the thread that reads the sounds, as on the console. Without it the whole score of the tutorial is read first,
+    // and the end of its plan has no room.
+    explicit AudioOptionsScope(const std::string& path, bool reader = false) {
         AudioRuntimeOptions options;
         options.asset_dir = path;
+        options.threaded = reader;
         audio_set_options(options);
     }
     ~AudioOptionsScope() { audio_set_options(previous); }
@@ -181,7 +185,7 @@ TEST(me_fall_death_sp00_first_gap) {
     const char* alc = std::getenv("ME_SIM_PERF_ALC");
     if (!data || !alc) return;
     const char* banks = std::getenv("ME_AUDIO_BANKS");
-    AudioOptionsScope options(banks ? std::string(banks) + "/FRA" : "");
+    AudioOptionsScope options(banks ? std::string(banks) + "/FRA" : "", banks != nullptr);
     FallTrace trace;
     MeRuntime rt;
     if (!rt.boot(data, "FRA", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
@@ -197,6 +201,7 @@ TEST(me_fall_death_sp00_first_gap) {
     if (banks) {
         CHECK(audio && audio->ready());
         if (audio) trace.observe_audio(*audio);
+        CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
     }
     auto step = [&](int frames, uint32_t buttons = 0, uint8_t ly = 128, float dt = .025f) {
         PadSample pad;
@@ -233,6 +238,7 @@ TEST(me_fall_death_sp00_first_gap) {
     step(12);
     const auto checkpoint = position();
     size_t warm_bytes = 0;
+    size_t late_sounds = 0;
     // Run, jump too early and fall. The PC with the same stick at 30 ticks a second passes the trim of the far wall (top
     // at 5413) without a hold: at tick 158 she is at -381.57 -7914.59 5023.23, still in the plain fall (state 2).
     auto fall_past_the_trim = [&](bool as_on_pc) {
@@ -241,6 +247,7 @@ TEST(me_fall_death_sp00_first_gap) {
         else for (int i = 0; i < 200 && position().x < -1700.f; ++i) step(1, 0, 0, dt);
         CHECK(position().x > -1700.f && position().x < -1670.f);
         warm_bytes = banks ? audio->mixer().encoded_bytes() : 0;
+        late_sounds = banks ? audio->cold_waves().size() : 0;
         step(9, MeL1, 0, dt);
         bool hung = false;
         for (int tick = 101; tick < 220 && !(trace.uncontrolled && trace.loop); ++tick) {
@@ -266,6 +273,12 @@ TEST(me_fall_death_sp00_first_gap) {
         CHECK(trace.fall_sound && trace.impact_sound);
         // Only a few new sounds of her steps, clothes and breath come in during the fall, 2 to 24 KB each.
         CHECK(audio->mixer().encoded_bytes() - warm_bytes < 256 * 1024 && !audio->stats().errors);
+        // They come from what was read ahead: no sound of the fall waits for the card.
+        audio->flush_output();
+        const auto& late = audio->cold_waves();
+        for (size_t i = late_sounds; i < late.size(); ++i) std::printf("    read late: %s\n", late[i].c_str());
+        CHECK_EQ(late.size(), late_sounds);
+        CHECK_EQ(audio->stats().game_thread_reads, 0);
     }
     std::printf("    SP00 checkpoint %.1f %.1f %.1f respawn %.1f %.1f %.1f\n",
                 checkpoint.x, checkpoint.y, checkpoint.z, position().x, position().y, position().z);

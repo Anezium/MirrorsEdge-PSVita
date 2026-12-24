@@ -22,6 +22,7 @@
 #include "core/cache_hash.h"
 #include "core/world.h"
 #include "me_ad_material.h"
+#include "me_decal_cook.h"
 #include "me_diffuse_material.h"
 #include "me_lightmaps.h"
 #include "me_scene_writer.h"
@@ -201,13 +202,16 @@ struct Cook {
     std::map<Object*, RenderMesh> meshes;
     std::map<Object*, MaterialInfo> materials;
     std::vector<float> emission;
-    std::map<std::tuple<Object*, bool, Object*>, int> slots;
+    std::map<std::tuple<Object*, bool, Object*, bool>, int> slots;
     std::map<std::string, int> textures;
     std::map<Sha256Digest, int> texture_hashes;
     int texture_dedups = 0;
     int placed = 0, hidden = 0, absent = 0, overrides = 0, vertex_lit = 0, atlas_lit = 0;
     int models = 0, bsp_faces = 0, num_views = 0, starts = 0, override_lists = 0;
     int override_slots = 0, non_null_slots = 0, loi_actors = 0, loi_draws = 0;
+
+    LevelDecals<Cook, Transform> decals{*this};  // me_decal_cook.h
+    std::map<int, MaterialCoordinates> baked_uv;  // of the materials with a picture of their own
 
     int max_diffuse = 256;
     int max_backdrop = 256;
@@ -243,6 +247,7 @@ struct Cook {
         views << std::setprecision(9);
         manifest.open(dst / "materials.tsv");
         manifest << "material\tflags\ttexture\trule\n";
+        decals.open(dst / "decals.tsv");
     }
 
     TextureData source(Object* obj, int limit = -1) {
@@ -321,13 +326,39 @@ struct Cook {
         return idx;
     }
 
-    int material(Object* obj, bool lit, Object* loi_actor, const RenderMesh* mesh) {
+    MaterialInfo& look_of(Object* obj) {
         auto [entry, added] = materials.try_emplace(obj);
-        auto& info = entry->second;
-        if (added) info = resolve_material(lk, obj);
+        if (added) entry->second = resolve_material(lk, obj);
+        return entry->second;
+    }
+
+    // The picture of a decal that multiplies the frame.
+    std::string decal_picture(Object* obj, const RenderMesh& mesh, vita::SceneMaterial& mat) {
+        const auto program = graph::Compiler(obj, graph::Settings{}).compile(MaterialBlend::Modulate);
+        const auto load = [&](Object* layer) { return source(layer); };
+        std::string rule, why;
+        const auto factor = bake_decal_factor(program, load, max_diffuse, &mesh, 0, unsigned(mesh.indices.size()), rule);
+        if (!factor.valid) throw std::runtime_error(mat.name + ": decal not baked" + rule);
+        const auto name = "Graph-" + sha256_hex(texture_digest(factor.image)) + ".vtex";
+        auto [id, insert] = textures.emplace(name, int(scene.textures.size()));
+        if (insert) {
+            if (!write_vita_texture(factor.image, (dst / name).string(), &why)) throw std::runtime_error(why);
+            scene.textures.push_back(name);
+        }
+        const int at = int(scene.materials.size());
+        baked_uv.emplace(at, factor.uv);
+        if (factor.brightens) decals.brightening.insert(at);
+        decal_look(mat);
+        mat.texture_index = id->second;
+        return rule;
+    }
+
+    int material(Object* obj, bool lit, Object* loi_actor, const RenderMesh* mesh) {
+        auto& info = look_of(obj);
+        const bool multiplies = decals.drawing && info.blend == MaterialBlend::Modulate;
         const bool loi = loi_actor && info.has_loi_strength && info.has_loi_color;
         if (loi) ++loi_draws;
-        auto [it, fresh] = slots.emplace(std::make_tuple(obj, lit, loi ? loi_actor : nullptr), int(scene.materials.size()));
+        auto [it, fresh] = slots.emplace(std::make_tuple(obj, lit, loi ? loi_actor : nullptr, multiplies), int(scene.materials.size()));
         if (!fresh) return it->second;
         const auto ad = ad_material(info);
         emission.push_back(ad.emission);
@@ -361,6 +392,8 @@ struct Cook {
             mat.texture_index = int(scene.textures.size());
             scene.textures.push_back(filename);
             info.rule = "emissive cloud and dome vertex gradient";
+        } else if (multiplies) {
+            info.rule = decal_picture(obj, *mesh, mat);
         } else {
             mat.texture_index = texture(info, mat.name, ad);
             if (ad.mask) info.rule = "UV1 billboard colour, dirt, metal and emissive";
@@ -380,9 +413,11 @@ struct Cook {
         case MaterialBlend::Modulate: mat.flags |= vita::kMaterialModulate; break;
         case MaterialBlend::Opaque: break;
         }
-        vita::apply_me_opacity(mat, obj);
-        vita::apply_me_runner_lighting(mat, info);
-        if (!ad.mask) me::apply_diffuse_tint(mat, info);
+        if (!multiplies) {
+            vita::apply_me_opacity(mat, obj);
+            vita::apply_me_runner_lighting(mat, info);
+            if (!ad.mask) me::apply_diffuse_tint(mat, info);
+        }
         manifest << mat.name << '\t' << mat.flags << '\t'
                  << (mat.texture_index < 0 ? "-" : scene.textures[mat.texture_index]) << '\t' << info.rule << '\n';
         scene.materials.push_back(std::move(mat));
@@ -402,7 +437,8 @@ struct Cook {
         draw.index_count = count;
         draw.material_index = material(mat, vertex, loi_actor, mesh);
         const auto& info = materials.at(mat);
-        const auto coord = info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 0);
+        const auto baked = baked_uv.find(draw.material_index);
+        const auto coord = baked == baked_uv.end() ? info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 0) : baked->second;
         if (coord.channel && (!mesh || unsigned(coord.channel) >= mesh->num_tex_coords))
             throw std::runtime_error(info.name + ": missing cutout or colour UV channel");
         std::vector<int32_t> local(verts.size(), -1);
@@ -521,6 +557,7 @@ struct Cook {
                             first_vertex, first_draw, emission);
             ++atlas_lit;
         }
+        decals.follow(obj, first_draw, mobile ? int32_t(scene.bindings.size()) - 1 : -1);
         ++placed;
     }
 
@@ -557,6 +594,7 @@ struct Cook {
     }
 
     void finish() {
+        decals.rest();
         levels.close(); views.close(); manifest.close();
         std::printf("placements=%d absent=%d hidden=%d overrides=%d atlas=%d vertex=%d BSP=%d/%d views=%d\n",
                     placed, absent, hidden, overrides, atlas_lit, vertex_lit, models, bsp_faces, num_views);
@@ -656,10 +694,14 @@ int main(int argc, char** argv) try {
         if (file.is_regular_file() && amr::NameTable::lower(file.path().extension().string()) == ".upk")
             cook.owners.add_pc_owner(file.path().stem().string(), file.path().string());
     }
-    for (size_t n = 0; n < runtime.linker.packages().size(); ++n) {
-        if (runtime.linker.packages()[n]->name().compare(0, 9, "Tutorial_") != 0) continue;
-        for (auto* obj : runtime.linker.package_exports(n)) cook.collect(obj);
-    }
+    const auto each = [&](auto&& visit) {
+        for (size_t n = 0; n < runtime.linker.packages().size(); ++n) {
+            if (runtime.linker.packages()[n]->name().compare(0, 9, "Tutorial_") != 0) continue;
+            for (auto* obj : runtime.linker.package_exports(n)) visit(obj);
+        }
+    };
+    each([&](auto* obj) { cook.decals.find(obj); });
+    each([&](auto* obj) { cook.collect(obj); });
     cook.finish();
     return 0;
 } catch (const std::exception& e) {

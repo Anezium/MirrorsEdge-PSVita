@@ -103,10 +103,25 @@ void n_GetGlobalPlayRate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     if (r) put_float(r, runtime(vm, self) ? runtime(vm, self)->global_play_rate(self) : 0.0f);
 }
+// 0x00cf32a0: how the root moves on each axis, for the clip that the slot plays. Child 0 is no clip of the slot.
 void n_SetRootBoneAxisOption(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    for (int i = 0; i < 3; ++i) vm.get_byte(f);
+    uint8_t axis[3];
+    for (auto& option : axis) option = vm.get_byte(f);
     vm.finish(f);
-    (void)self;
+    if (vm.linker().profile() != GameProfile::MirrorsEdge) return;
+    const Property *index = prop(self, "CustomChildIndex"), *children = prop(self, "Children");
+    if (!index || !children || children->pk != PropKind::Array) return;
+    int32_t child = 0;
+    std::memcpy(&child, self->props + index->offset, sizeof child);
+    const auto* list = reinterpret_cast<const ScriptArray*>(self->props + children->offset);
+    const auto* row = static_cast<const Property*>(children->ref);
+    const auto* type = row && row->pk == PropKind::Struct ? static_cast<const Struct*>(row->ref) : nullptr;
+    const Property* anim = type ? type->find_prop(names().make("Anim")) : nullptr;
+    if (!anim || child <= 0 || child >= list->num) return;
+    Object* clip = nullptr;
+    std::memcpy(&clip, static_cast<const uint8_t*>(list->data) + size_t(child) * row->elem_size + anim->offset, sizeof clip);
+    if (const Property* option = prop(clip, "RootBoneOption"); option && option->size() == sizeof axis)
+        std::memcpy(clip->props + option->offset, axis, sizeof axis);
 }
 void n_SetRootBoneRotationOption(Vm& vm, Frame& f, Object* self, uint8_t*) {
     for (int i = 0; i < 3; ++i) vm.get_byte(f);

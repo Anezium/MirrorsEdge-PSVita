@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "audio_data.h"
+#include "audio_limit.h"
 #include "audio_prefetch.h"
 #include "audio_stream.h"
 #include "scripted_sound.h"
@@ -505,6 +506,7 @@ struct AudioRuntimeStats {
     int ambient_started = 0;
     int requests = 0;
     int finishes = 0;
+    int limited = 0;  // stopped by the limit of their cue
     int stops = 0;
     int native_calls = 0;
     uint64_t frames = 0;
@@ -565,6 +567,8 @@ public:
     // Native surface.
     Object* actor_play_sound(Object* actor, Object* cue, const Vec3* location, bool use_location,
                              bool* started, SoundTie tie = SoundTie::Unknown);
+    // PlayerController.HearSound (PC 0x00ef4480): a sound out of the reach of its cue does not start at all.
+    bool hears(Object* actor, Object* cue, const Vec3& from);
     void play_ui_sound(Object* cue);
     // Listener-relative unless a Matinee actor supplies the source.
     uint32_t play_director_cue(Object* cue, float volume, float pitch, Object* source = nullptr,
@@ -605,6 +609,15 @@ public:
     void restore_checkpoint_music(Object* cue);
     void kismet_music(Object* op);
     void adjust_music(float duration, float level);
+    // The track that a SeqAct_CrossFadeMusicTracks plays, in music_tracks.cpp. Each action has its own.
+    bool music_has_track(const Object* op) const;
+    bool music_plays(const Object* op, const Object* cue) const;
+    void music_queued(const Object* op);
+    struct MusicFade { float in_time, in_level, out_time, out_level; };
+    void music_start(Object* op, Object* cue, const MusicFade& fade);
+    void music_fade_out(const Object* op, float duration, float level);
+    void music_adjust(const Object* op, float duration, float level);
+    void collect_music();
     void kismet_sound_mode(Object* op);
 
     void tick(float dt, bool paused = false);
@@ -686,6 +699,7 @@ private:
     struct CueEntry {
         AudioCueInfo info;
         std::vector<uint8_t> random_used;
+        CueVoices voices;
         bool captured = false;
     };
     struct Binding {
@@ -762,6 +776,9 @@ private:
     void trace_line(const std::string& line);
     void on_audio_event(const AudioMixer::Event& e);
     void finish_binding(uint32_t instance);
+    static uint64_t voice_key(const Object* component, uint32_t instance);
+    bool count_voice(CueEntry& entry, uint64_t key);
+    void end_voice(Object* cue, Object* component, uint32_t instance);
     void stop_binding(uint32_t instance, bool stopped);
     void apply_action(Object* op, Object* cue, float volume, float pitch, bool spatial,
                       const Vec3* location);
@@ -780,13 +797,35 @@ private:
     std::map<Object*, CueEntry> cues_;
     std::map<Object*, ComponentState> components_;
     std::map<uint32_t, Binding> bindings_;
+    // The three volumes of a component, which the PC multiplies (0x00b6f570). Times in seconds of playing, -1: no fade.
+    struct MusicVolume {
+        float time = 0.f;
+        bool fresh = true;  // the first update leaves the time at 0
+        float in_stop = -1.f, in_level = 1.f;
+        float out_start = 0.f, out_stop = -1.f, out_level = 1.f;
+        float adjust_start = 0.f, adjust_stop = -1.f, adjust_level = 1.f, adjust_from = 1.f;
+        float next(float dt);
+        bool over() const { return out_stop != -1.f && out_stop < time; }
+    };
+    struct MusicTrack {
+        const Object* op;  // null: no action refers to it
+        bool last;         // the level of its action left, but WorldInfo.LastMusicAction still holds it
+        std::string cue;
+        uint32_t instance;
+        MusicVolume volume;
+        float heard;  // the last volume that the mixer got
+    };
+    std::vector<MusicTrack> music_;
+    const Object* last_music_ = nullptr;  // WorldInfo.LastMusicAction
+    bool last_music_left_ = false;        // that action went with its level
+    void music_level_leaves(const ObjectSet& removed);
+    void update_music(float dt);
     std::vector<uint32_t> deferred_finishes_;
     bool paused_ = false;
     mutable std::map<std::string, AudioAsset> assets_;
     const AudioAsset* asset_by_key(const std::string& key) const;
     bool start_warm_plan(std::vector<AudioAsset> plan, bool priority);
-    bool warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority,
-                   const std::vector<std::string>& spare = {});
+    bool warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority);
     std::set<std::string> loaded_assets_;
     std::vector<std::string> cold_reads_;
     std::vector<std::string> trace_lines_;
@@ -796,6 +835,7 @@ private:
     bool level_music_checked_ = false;
     uint64_t ambient_actor_revision_ = 0;
     std::vector<Object*> ranged_ambients_;
+    double real_time_ = 0;
     int frame_ = 0;
     AudioMixer::OutputSink sink_;
     CaptionObserver caption_observer_;
@@ -824,6 +864,8 @@ void audio_remove_level(const World& world, const ObjectSet& removed);
 size_t audio_release_waves(const World& world, const std::unordered_set<std::string>& left);
 bool audio_output_rests(const World& world);  // a release would not wait for the mix
 void audio_visit_objects(const World& world, const std::function<void(Object*)>& visit);
+// At the collection after levels have left: the music that ended or lost its action.
+void audio_collect_music(const World& world);
 void audio_collect_dead(const World& world, const std::function<bool(Object*)>& dead);
 void audio_forget_native_objects(const ObjectSet& removed);
 void audio_poll_kismet();                           // natives_audio.cpp

@@ -35,6 +35,8 @@ kept the default of the class.
   is of 1,452, 45,000 per second.
 - `me_flight_policemen_turn_at_the_speed_of_their_template`: the full turns of ours are of 2,000 units at 30 Hz, none of
   1,500. A vault nearby slows them to a tenth, and five seconds later the speed is back.
+  With me/guard-controller 5a051447 (three recordings of the PC, rule-guard-controller) they reach her sooner and turn more in the
+  run (move 44): 7 full turns in 4 s, 13 before. The test measures 10 s and asks for more than 25: MEASURED 33, none of 1,500.
 - `me_flight_policeman_answers_a_grenade_area`.
 - Policemen who circle, come back or spin, per 100 s of life, 8 seeds, with [the hips](rule-policeman-hips.md):
 
@@ -44,6 +46,9 @@ kept the default of the class.
 | Lift | 0.00 | 0.14 | 0.14, one return trip |
 
 ## Limits and reuse
+Bench case `bot_rotation` (0x01232af0): the rows that differ have a tick of 1,000,000 s, where the turn no longer fits an int.
+No game has such a tick; the pilot accepted the case on 2026-12-24.
+
 - Chapter 1 has two grenade areas and neither has a place to throw from. The manager drops both on its first tick, so
   there only scripts throw.
 - The rows of the policemen in the recordings of a human player are two ticks apart: row 1 is tick 12 of the player, row 0

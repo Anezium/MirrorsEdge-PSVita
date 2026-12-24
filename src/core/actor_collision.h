@@ -195,6 +195,7 @@ struct ActorLineTrace {
     uint32_t flags = 0;
     float latest = 1.f;       // the caller has a hit at this time: a later one is of no use
     bool skip_pawns = false;  // flags lack kTracePawns: only kTraceOthers with bStationary hits a pawn
+    const std::vector<Object*>* among = nullptr;  // from actor_trace_candidates, when many rays of one moment share it
 
     bool accepts(Object* actor, Object* component, CollisionSource geometry) const;
     LineTraceQuery geometry_query(std::vector<CollisionHit>* hits = nullptr) const;
@@ -224,6 +225,9 @@ CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t
 bool actor_trace(World& world, Object* self, const Vec3& start, const Vec3& end,
                  const Vec3& extent, bool only_blocking, CollisionHit* hit,
                  const ActorLineTrace* script = nullptr);
+// The actors that a ray with this policy can hit inside a box, in the order of actor_trace. True as long as no actor changes.
+std::vector<Object*> actor_trace_candidates(World& world, Object* self, bool only_blocking, const ActorLineTrace& script,
+                                            const Vec3& centre, const Vec3& half);
 
 // Volume.Encompasses (SUB_826AE0F8). Contact brushes refine the model
 // bounds against cooked convex planes when available. PhysicsVolume
@@ -242,5 +246,13 @@ bool volume_contains_point(World& world, Object* volume, Vec3 point);
 // ranges) and by SeqEvent_Used.
 std::vector<Object*> overlapping_actors(World& world, Object* self, Class* base, float radius,
                                         const Vec3* loc, bool ignore_hidden);
+
+// SeqAct_CauseDamageRadial, 0x00e2a7a0: what one centre does to the actors around it.
+struct RadialHit {
+    Object* actor = nullptr;
+    int32_t damage = 0;
+    Vec3 momentum{};
+};
+std::vector<RadialHit> radial_hits(World& world, Object* centre, float radius, float amount, float momentum, bool falloff);
 
 }  // namespace amr

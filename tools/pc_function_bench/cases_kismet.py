@@ -1,7 +1,7 @@
 """The actions of the sequences. Addresses, field names and names of script functions only."""
 import struct
 from bench import Case, F, bits, real
-from cases_nodes import ALLOCATOR
+from cases_nodes import ALLOCATOR, ROOM
 from pcfn import BenchFailure, Stub
 
 CASES = []
@@ -97,7 +97,7 @@ def action(name, pc, end, cls, title, links, labels, inputs=(), outputs=(), name
     CASES.append(Case(name, pc, end, ours, {'self': cls, **{x: CLASSES[x] for x in labels}, **k.pop('more', {})}, [*fields, *flags, *out, *inputs],
                       [*outputs, *seen, *[(f'self.OutputLinks[{n}].bHasImpulse', 'b') for n in range(outs)]], title=title, refs=refs or {},
                       arrays={**({'self.InputLinks': pins} if pins else {}), **({'self.OutputLinks': outs} if outs else {}), **(arrays or {})},
-                      elements={'self.InputLinks': IN, 'self.OutputLinks': OUT, **(elements or {})}, blocks={'vars': 256, **(blocks or {})}, readable=['vars'],
+                      elements={'self.InputLinks': IN, 'self.OutputLinks': OUT, **(elements or {})}, blocks={'vars': 256, **(blocks or {})}, readable=['vars', *k.pop('readable', ())],
                       stubs={0xE25E30: Stub('USequenceOp::GetObjectVars', 2, object_vars), 0xE12820: Stub('USequenceAction::Activated', 0, lambda *a: 0),
                              **CASTS, **answers, **FREE, **(stubs or {})},
                       globals={**ALLOCATOR['globals'], 0x2020740: 0, **table, **(globals or {})}, tables=ALLOCATOR['tables'], shape=one_pin, host=k.pop('host', 'action'), **k))
@@ -304,3 +304,100 @@ action('animation_starts', 0x1259360, 0x12596C1, 'SeqAct_TdAIPlayAnimation', 'US
        [('self.bStartedAnimation', 'b'), ('self.bStoppedAnimation', 'b'), *[(f'bot.{k}', 'i') for k in (*TURN, 'LegRotation')], ('event.OnStartCustomAnimation', 'i'),
         *[(f'event.OnStartCustomAnimation.{k}', 'i') for k in STARTS]], pins=0, arrays={'self.Targets': 1, 'self.AdditionalAnimSets': 0}, more={'mesh': 'TdSkeletalMeshComponent'}, host='animation_starts', ours='src/core/me_training.cpp:start_me_action_anim',
        stubs={0xD18FA0: Stub('update the animations', 0, lambda *a: 0), 0xC12050: Stub('UWorld::MoveActor', 5, turned), 0x12553D0: Stub('OnStartCustomAnimation', 10, starts)}, note='not compared: a new place and the collision of the guard', blocks=IS_BOT['blocks'], lists=IS_BOT['lists'], globals={**IS_BOT['globals'], 0x1FFBCA4: 0})
+
+
+def sign_store(m, this, args):
+    """The map of the subtitles that run: takes the record with its lines, one more place is kept for the end."""
+    room, lines = m.spans_by_label['shown'], m.spans_by_label['lines']
+    m.uc.mem_write(room, bytes(m.uc.mem_read(args[1], 0xC)) + struct.pack('<3iI', lines, m.log['lines'], 8, 0))
+    m.log['event.shown'] = 1
+    return room
+
+
+def sign_copy(m, this, args):
+    at, count, _ = struct.unpack('<Iii', m.uc.mem_read(args[0], 12))
+    m.log['lines'], lines = count, m.spans_by_label['lines']
+    m.uc.mem_write(lines, bytes(m.uc.mem_read(at, 16 * count)))
+    m.uc.mem_write(this, struct.pack('<Iii', lines, count, count))
+    return this
+
+
+def sign_end(m, this, args):
+    m.uc.mem_write(this + 4, struct.pack('<i', m.log['lines'] + 1))
+    return m.log['lines']
+
+
+def sign_shown(m):
+    if not m.log.get('event.shown'):
+        return
+    _, m.log['event.priority'], wrap, _, count, _, m.log['event.translation'] = struct.unpack('<7I', m.uc.mem_read(m.spans_by_label['shown'], 28))
+    m.log['event.wrap'] = wrap & 1
+    for n in range(count):
+        m.log[f'event.time.{n}'] = struct.unpack('<I', m.uc.mem_read(m.spans_by_label['lines'] + 16 * n + 12, 4))[0]
+
+
+def in_order(v, r):
+    times = sorted((v[f'self.Subtitles[{n}].Time'] for n in range(3)), key=lambda x: real(x))
+    for n, t in enumerate(times):
+        v[f'self.Subtitles[{n}].Time'] = t if n else 0
+
+
+action('sign_subtitle', 0x125F060, 0x125F319, 'SeqAct_TdTriggerSubtitle', 'USeqAct_TdTriggerSubtitle::Activated', {}, [],
+       [F('language', 'i', choices=[0, 1]), F('engine.bSubtitlesEnabled', 'b'), F('engine.bSubtitlesForcedOff', 'b', choices=[0]), F('self.Priority', 'f', .1, 5, edges=[0], far=False),
+        F('self.Duration', 'f', .5, 9, edges=[0], far=False), F('self.bManualWordWrap', 'b'), *[F(f'self.Subtitles[{n}].Time', 'f', 0, 8, edges=[0], far=False) for n in range(3)]],
+       [('event.shown', 'i'), ('event.priority', 'f'), ('event.wrap', 'i'), ('event.translation', 'i'), *[(f'event.time.{n}', 'f') for n in range(4)]], pins=0, arrays={'self.Subtitles': 3}, near={'event.time.2': 1e-6, 'event.time.3': 1e-6},
+       elements={'self.Subtitles': 'Engine.SoundNodeWave.SubtitleCue'}, more={'engine': 'GameEngine'}, blocks={'manager': 64, 'shown': 64, 'lines': 128}, readable=['shown', 'lines'], scratch={'shown': 64, 'lines': 128, 0: 4}, code=[(0xF94E60, 0xF95016)], after=sign_shown, shape=in_order,
+       globals={0x1FF8B20: lambda m: m.objects['engine'], 0x1FFBCA4: 0, 0x1A8B850: 0x1311750}, host='sign_subtitle', ours='src/core/kismet.cpp:trigger_subtitle',
+       stubs={0xF95CA0: Stub('the subtitles', 0, lambda m, *a: m.spans_by_label['manager']), 0xCAAF90: Stub('read the name of a text', 2, lambda *a: 0), 0xCA9030: Stub('forget it', 0, lambda *a: 0),
+              0x1101AD0: Stub('the language of the game', 0, lambda m, *a: 0x7000 + m.log['values']['language']), 0x1311750: Stub('compare texts', 0, lambda m, *a: int(m.log['values']['language'] != 0)),
+              0xF93A00: Stub('copy the lines', 1, sign_copy), 0x86BCF0: Stub('forget the lines', 0, lambda *a: 0), 0xB83190: Stub('the time of the world', 0, lambda *a: 0., 'f'), 0xF94D10: Stub('keep it', 2, sign_store),
+              0x40ADC0: Stub('one more line', 3, sign_end), 0x412520: Stub('make a text', 1, lambda m, this, a: m.uc.mem_write(this, bytes(12)) or this), 0x44D910: Stub('take a text', 1, lambda *a: 0)},
+       note='the texts and the clock are not compared, a line that has no time is; the first line is at 0 as in the 36 signs of the game')
+
+
+def next_room(m, this=0, args=()):
+    if args and args[0]:
+        return args[0]
+    at = m.log['room'] = m.log.get('room', m.spans_by_label['room'] - 64) + 64
+    return at
+
+
+MORE = {**ROOM, 0x10DC290: Stub('room for an array', 1, lambda *a: 16), 0x404330: Stub('more room', 3, next_room)}
+
+
+# 0125c030 as a whole: the clock of the action from the cue. What it tells the controller is the case sound_places and a unit case.
+WAVES = [f'wave{n}' for n in range(3)]
+PLAYED = ['FadeInTime', 'VolumeMultiplier', 'PitchMultiplier', 'LowPassMultiplier', 'OcclusionCheckInterval', 'OcclusionVolumeDuckLevel', 'OcclusionFilterDuckLevel', 'OcclusionFadeTime']
+action('play_sound', 0x125C030, 0x125C6FA, 'SeqAct_TdPlaySound', 'USeqAct_TdPlaySound::Activated, how long it lasts', {'Target': [PLAYER, NONE]}, ['pawn', 'pc', 'other'],
+       [F('self.PlaySound', 'r:cue', choices=[1]), F('self.ExtraDelay', 'f', 0, 5, edges=[0], far=False), F('self.SoundDuration', 'f', 0, 9), F('self.bSuppressSubtitles', 'b'), F('self.bStopped', 'b'), *[F(f'self.{k}', 'f', 0, 2) for k in PLAYED], F('level.TimeDilation', 'f', .05, 1, edges=[1], far=False),
+        F('cue.FirstNode', 'r:mixer', choices=[1, 1, 1, 0]), *[F(f'mixer.ChildNodes[{n}]', f'r:{w}', choices=[1, 1, 0]) for n, w in enumerate(WAVES)], *[F(f'{w}.Duration', 'f', 0, 60, far=False) for w in WAVES],
+        F('pc.myPawn', 'r:pawn', choices=[1, 1, 0]), F('pc.Pawn', 'r:pawn', choices=[1, 1, 0]), F('level.ControllerList', 'r:pc', choices=[1, 1, 0]), F('pc.NextController', 'r:pc', choices=[0]), LIVE], [('self.SoundDuration', 'f'), ('self.bStopped', 'b')], outs=1, pins=1,
+       arrays={'mixer.ChildNodes': 3, **{f'{w}.ChildNodes': 0 for w in WAVES}}, more={'cue': 'SoundCue', 'mixer': 'SoundNodeMixer', 'level': 'WorldInfo', **{w: 'SoundNodeWave' for w in WAVES}}, shape=lambda v, r: v.update({'self.InputLinks[0].bHasImpulse': 1}), host='play_sound', ignored={'self.InputLinks[0].bHasImpulse': 'the sequence clears the inputs of an action in ours'}, ours='src/core/kismet.cpp:td_play_sound_activated',
+       code=[(0x125BE60, 0x125C025), (0x1259910, 0x1259A34), (0x1259A40, 0x1259A56)], blocks={'pc class': 64, 'actor class': 64, 'room': 512}, readable=['room', 'pc class', 'actor class'], lists={'pc.Class': ('pc class', 0), 'pawn.Class': ('actor class', 0), 'other.Class': ('actor class', 0)}, scratch={'room': 512, 0: 4},
+       globals={0x1FFBCA4: 0, 0x2055570: 1, 0x2055574: 0, 0x1FFBE4C: lambda m: m.spans_by_label['pc class']},
+       stubs={0xB822C0: Stub('GetWorldInfo', 0, lambda m, *a: m.objects['level']), 0xE1BFA0: Stub('USequenceOp::GetVectorVars', 2, lambda *a: 0), 0x42DB40: Stub('cast to an actor', 0, lambda m, this, a: struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ESP) + 4, 4))[0]),
+              0xB5F780: Stub('its player controller', 0, lambda *a: 0), 0xBA4980: Stub('its player controller', 0, lambda m, this, a: this), FIND: Stub('find a script function', 3, lambda *a: 1), RUN_ACTOR: Stub('run a script function', 3, lambda *a: 0),
+              **MORE, 0x4DF380: Stub('cast to a wave', 0, lambda m, this, a: next((m.objects[w] for w in WAVES if m.objects[w] == struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ESP) + 4, 4))[0]), 0)), 0x10DE6C0: Stub('FArray::Remove', 4, drop_list)})
+
+
+def sound_list(m):
+    """GetObjectVars gives the place of each value: here the places in the list of the action."""
+    at = struct.unpack('<I', m.uc.mem_read(m.objects['self'] + m.layout.fields('SeqAct_TdPlaySound')['Targets'][0], 4))[0]
+    room = m.spans_by_label['places']
+    m.uc.mem_write(room, struct.pack('<Iii3I', room + 12, 3, 3, *[at + 4 * n for n in range(3)]))
+    m.uc.mem_write(m.spans_by_label['list'], bytes(12))
+
+
+def sound_places(m):
+    at, count, _ = struct.unpack('<Iii', m.uc.mem_read(m.spans_by_label['list'], 12))
+    found = [x for x in struct.unpack(f'<{count}I', m.uc.mem_read(at, 4 * count)) if x]  # the caller leaves out what is not an actor
+    for n in range(3):
+        m.log[f'place.{n}'] = next((i + 1 for i, label in enumerate(('pawn', 'pc', 'ctrl', 'other')) if n < len(found) and m.objects[label] == found[n]), 0)
+
+
+CASES.append(Case('sound_places', 0x1259A40, 0x1259A56, 'src/core/audio_runtime.cpp:sound_targets', {'self': 'SeqAct_TdPlaySound', 'pawn': 'TdPlayerPawn', 'pc': 'TdPlayerController', 'ctrl': 'TdAIController', 'other': 'TdPickup'},
+    [F(f'self.Targets[{n}]', f'r:{x}', choices=[1, 1, 1, 0]) for n, x in enumerate(('pc', 'ctrl', 'other'))] + [F('pc.Pawn', 'r:pawn', choices=[1, 0]), F('ctrl.Pawn', 'r:pawn', choices=[1, 0])], [(f'place.{n}', 'i') for n in range(3)],
+    title='USeqAct_TdPlaySound::vf_188, on whom the sound is', args=[lambda m: m.spans_by_label['places'], lambda m: m.spans_by_label['list']], host_args=[], setup=sound_list, after=sound_places, code=[(0x1259910, 0x1259A34)],
+    arrays={'self.Targets': 3}, blocks={'places': 24, 'list': 12, 'room': 256, 'controller class': 64, 'actor class': 64}, readable=['places', 'list', 'room', 'controller class', 'actor class'], scratch={'list': 12, 'room': 256},
+    lists={'pc.Class': ('controller class', 0), 'ctrl.Class': ('controller class', 0), 'other.Class': ('actor class', 0)}, stubs=MORE, tables=ALLOCATOR['tables'],
+    globals={**ALLOCATOR['globals'], 0x1FFBE4C: lambda m: m.spans_by_label['controller class']}))

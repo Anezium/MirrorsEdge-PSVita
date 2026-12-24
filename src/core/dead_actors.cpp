@@ -31,6 +31,7 @@ namespace amr {
 World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, const DeadHolder& holder) {
     DeadActors out;
     if (!delete_me_ || !actor_class_ || iterating_me_actors_ || !vm_.at_unload_safe_point()) return out;
+    audio_collect_music(*this);
 
     // What a destroyed actor owns: every object made by script beneath it.
     // An object of a package stays with its package.

@@ -1760,14 +1760,15 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                      dz = double(v.source.z) - listener_.z;
         char line[2048];
         std::snprintf(line, sizeof line,
-            "level voice tick=%llu id=%u leaf=%d asset=%s graph=%.9g instance=%.9g class=%.9g base=%.9g "
+            "level voice tick=%llu id=%u leaf=%d asset=%s graph=%.9g instance=%.9g class=%.9g base=%.9g group=%.9g "
             "attenuate=%d spatial=%d radius_min=%.9g radius_max=%.9g db_at_max=%.9g model=%d "
             "distance=%.9g attenuation=%.9g pan=%.9g pan_l=%.9g pan_r=%.9g fade_min=%.9g fade_max=%.9g master=%.9g "
             "frames=%llu rms_l=%.9g rms_r=%.9g peak_l=%.9g peak_r=%.9g",
             static_cast<unsigned long long>(frame_counter_), v.instance, v.leaf, v.asset_key.c_str(),
             double(v.volume), double(instances_.at(v.instance).volume),
             double(sound_class_volume(instances_.at(v.instance).sound_class)), double(v.base_gain * v.velocity_gain),
-            int(v.attenuate), int(v.spatial), double(v.radius_min), double(v.radius_max), double(v.db_at_max), v.distance_model,
+            v.pc_audio ? double(group_gains_[v.group_index]) : 1.0, int(v.attenuate), int(v.spatial),
+            double(v.radius_min), double(v.radius_max), double(v.db_at_max), v.distance_model,
             v.has_source ? std::sqrt(dx*dx+dy*dy+dz*dz) : 0.0, double(distance_gain(v)), double(pan),
             double(left), double(right),
             double(fade_min), double(fade_max), double(master_), static_cast<unsigned long long>(frames),
@@ -2446,13 +2447,6 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     stats_.encoded_bytes = mixer_.stats().encoded_bytes;
     stats_.assets_resident = stats_.assets;
     ready_ = parsed > 0;
-    // Load the standalone training score during preparation, before live
-    // output starts. Reuse the registered bank and its existing byte cap.
-    auto* info = world_.world_info();
-    if (ready_ && mix_ && info && info->package && info->package->name() == "Tutorial_p") {
-        const auto* score = lookup_asset("A_M_Menu", "RAW.A_M_Menu");
-        if (score && score->bytes <= AudioPrefetch::kMaxBankWarm) load_encoded(*score);
-    }
     if (!options.test_cue.empty()) set_test_cue(options.test_cue, options.test_frame);
     test_request_ = options.test_request;
     if (test_request_) test_frame_ = options.test_frame;
@@ -2462,6 +2456,12 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     if (ready_ && options.threaded && mixer_.bank_ && !sound_inline && !options.level_trace &&
         !mixer_.start_feed(options.wait_for_sound))
         world_.note_once("audio: no read thread; the game reads late sounds");
+    // Without the reader, load the training score during preparation. With it the plan of the zone has it, as a stream.
+    auto* info = world_.world_info();
+    if (ready_ && mix_ && !mixer_.feed_ && info && info->package && info->package->name() == "Tutorial_p") {
+        const auto* score = lookup_asset("A_M_Menu", "RAW.A_M_Menu");
+        if (score && score->bytes <= AudioPrefetch::kMaxBankWarm) load_encoded(*score);
+    }
     if (options.capture) set_capture(true);
     if (!ready_) {
         error_ = "audio-manifest.txt has no wave rows";
@@ -2635,6 +2635,7 @@ void AudioRuntime::finish_binding(uint32_t instance) {
     if (it == bindings_.end()) return;
     Binding b = it->second;
     bindings_.erase(it);
+    end_voice(b.cue, b.component, instance);
     if (b.ambient && !b.component) {
         // Rearm from the end of the sample, including the other placements.
         // Otherwise another nearby actor can immediately repeat the sound.
@@ -2677,6 +2678,8 @@ void AudioRuntime::stop_binding(uint32_t instance, bool stopped) {
     if (it == bindings_.end()) return;
     Binding b = it->second;
     bindings_.erase(it);
+    // A placed sound out of reach goes on in silence on the PC, and counts.
+    if (!b.ambient) end_voice(b.cue, b.component, instance);
     if (b.component) {
         components_[b.component].instance = 0;
         world_.set_bool(b.component, "bIsPlaying", false);
@@ -2939,7 +2942,42 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     if (owner) world_.set_bool(owner, "bIsPlaying", true);
     ++stats_.requests;
     (void)label;
+    // A placed sound counts from the start of its level, heard or not.
+    if (!ambient && !count_voice(*entry, voice_key(component, id))) return 0;
     return id;
+}
+
+// A component is one sound, however often it plays.
+uint64_t AudioRuntime::voice_key(const Object* component, uint32_t instance) {
+    return component ? uint64_t(reinterpret_cast<uintptr_t>(component)) : uint64_t(1) << 63 | instance;
+}
+
+// False when the limit of the cue stops the sound that starts here.
+bool AudioRuntime::count_voice(CueEntry& entry, uint64_t key) {
+    if (lk_.profile() != GameProfile::MirrorsEdge) return true;
+    const auto& info = entry.info;
+    const auto over = entry.voices.play(key, float(real_time_), info.max_concurrent, info.time_to_live, info.never_above);
+    if (!over) return true;
+    entry.voices.end(over);
+    ++stats_.limited;
+    trace_line("audio f" + std::to_string(frame_) + " limit of cue=" + info.package + "." + info.path +
+               " playing=" + std::to_string(entry.voices.playing() + 1) + (over == key ? " new" : " first"));
+    if (over >> 63) {
+        const auto id = uint32_t(over);
+        if (auto it = bindings_.find(id); it != bindings_.end()) it->second.op = nullptr;
+        mixer_.stop(id);
+        stop_binding(id, false);
+    } else {
+        auto* component = reinterpret_cast<Object*>(uintptr_t(over));
+        component_stop(component);
+        // Nothing starts a placed sound again, near or far.
+        ranged_ambients_.erase(std::remove(ranged_ambients_.begin(), ranged_ambients_.end(), component), ranged_ambients_.end());
+    }
+    return over != key;
+}
+
+void AudioRuntime::end_voice(Object* cue, Object* component, uint32_t instance) {
+    if (auto it = cues_.find(cue); it != cues_.end()) it->second.voices.end(voice_key(component, instance));
 }
 
 void AudioRuntime::scan_ambients() {
@@ -2965,6 +3003,9 @@ void AudioRuntime::scan_ambients() {
         ComponentState& state = components_[comp];
         if (state.ambient_checked) continue;
         state.ambient_checked = true;
+        state.cue = cue;
+        auto* entry = cue_entry(cue);
+        if (entry && entry->captured && !count_voice(*entry, voice_key(comp, 0))) continue;
         Vec3 loc = world_.get_vec(actor, "Location");
         const float volume = obj_float(comp, "VolumeMultiplier", 1.0f);
         const uint32_t id = start_cue(cue, actor, comp, nullptr, &loc, volume, 1.0f, true, true,
@@ -3157,6 +3198,9 @@ void AudioRuntime::tick(float dt, bool paused) {
     }
     frame_ = world_.frame() > 0 ? world_.frame() - 1 : 0;
     paused_ = paused;
+    // WorldInfo.RealTimeSeconds of the PC: the length of the frame before the dilation.
+    const float slower = obj_float(world_.world_info(), "TimeDilation", 1.f);
+    real_time_ += slower > 0.f ? dt / slower : dt;
     if (paused) {
         mixer_.tick(dt, true);
         stats_.frames = mixer_.stats().frames;
@@ -3306,6 +3350,7 @@ void AudioRuntime::tick(float dt, bool paused) {
             trace_line(line);
         }
     }
+    update_music(dt);
     mixer_.tick(dt);
     if (caption_observer_) caption_observer_(mixer_, world_.kismet());
     stats_.frames = mixer_.stats().frames;
@@ -3360,13 +3405,14 @@ bool AudioRuntime::preload_cue(Object* cue) {
 // A zone swap replaces the mixer while the music sequence survives. Both
 // warming and playback must use the selected track, which can differ from
 // the default for a direct start at the same checkpoint.
-static Object* resumed_music_track(Linker& lk, World& world) {
+static Object* resumed_music_track(Linker& lk, World& world, Object** action = nullptr) {
     auto* info = world.world_info();
     if (world.frame() <= 1 || !info || !info->package || info->package->name() != "Edge_p")
         return nullptr;
     auto* op = lk.find("Edge_SB01_Mus_.TheWorld.PersistentLevel.Main_Sequence.SeqAct_CrossFadeMusicTracks_2");
-    if (!op || !op->props || world.get_float(op, "NextTrackToPlayAt") >= 0.f ||
+    if (!op || !op->props || float(world.time()) <= world.get_float(op, "NextTrackToPlayAt") ||
         world.get_name(op, "CurrTrackType").none()) return nullptr;
+    if (action) *action = op;
     auto* track = prop_of(op, "NextTrackToPlay");
     auto* type = track && track->pk == PropKind::Struct ? prop_struct_type(track) : nullptr;
     auto* field = type ? type->find_prop(names().make("TheSoundCue")) : nullptr;
@@ -3378,47 +3424,12 @@ static Object* resumed_music_track(Linker& lk, World& world) {
 
 void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
     if (!ready_) return;
-    if (!level_music_checked_)
-        if (auto* cue = resumed_music_track(lk_, world_)) labels.insert(cue_label(cue));
     if (mixer_.bank_) {
-        std::vector<std::string> keys, breath;
-        // Both SP01 zones request Faith's body/cloth set on registration.
-        // Include the SkillRoll and vault notifies in that same worker plan.
-        // A second preload while the plan is live would read them inline.
-        if (labels.count("TdGame.A_Character_Female_01.Body.BodyFall")) {
-            labels.emplace("TdGame.A_Character_Female_01.Body.Roll");
-            labels.emplace("TdGame.A_Character_Effects.Movement.Vault");
-            // Her breath starts with the first tick and follows her speed.
-            for (const char* level : {"Soft", "Medium"})
-                for (const char* length : {"_Short", "_Long"})
-                    for (const char* way : {"_In", "_Out"}) {
-                        const std::string group = std::string("Breath_") + level;
-                        mixer_.bank_->cue("TdGame.A_Character_Female_01." + group + "." + group + length + way, breath);
-                    }
-            labels.emplace("TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk");
-        }
-        // Edge_Start fires both of these on the second tick. Include the
-        // initial burst in the roof warm plan, leaving room for checkpoint
-        // variants under the same cap when Continue bypasses the opening.
-        if (!level_music_checked_ && labels.count("Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01")) {
-            mixer_.bank_->cue("Edge_Pt1_CS.A_SP01A_Intro.Intro.Intro_Part_01", keys);
-            mixer_.bank_->cue("Edge_Pt1_CS.A_VO_CS01_CUE.Single.A_VO_CS01B_Faith_Cue", keys);
-        }
+        std::vector<std::string> keys;
         for (const auto& label : labels) {
             if (!mixer_.bank_->cue(label, keys)) world_.note_once("optional audio preload missed " + label);
-            // Landing intensity depends on the approach and fall speed. Keep
-            // all random variants for the same surface warm across the jump.
-            constexpr std::string_view soft = "._08_Female_FootStepLandSoft";
-            const auto at = label.rfind(soft);
-            if (at != label.npos && at + soft.size() == label.size()) {
-                const auto surface = label.substr(0, at);
-                mixer_.bank_->cue(surface + "._09_Female_FootStepLandMedium", keys);
-                mixer_.bank_->cue(surface + "._10_Female_FootStepLandHard", keys);
-            }
         }
-        // A plan over the cap loses its largest wave, the music of the level:
-        // the breath takes only the room that the others leave.
-        warm_bank(std::move(keys), {}, false, breath);
+        warm_bank(std::move(keys), {}, false);
         return;
     }
     // The linker indexes object paths without the cooked package name.
@@ -3521,13 +3532,12 @@ size_t AudioRuntime::release_waves(const std::unordered_set<std::string>& left) 
     return bytes;
 }
 
-bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority,
-                             const std::vector<std::string>& spare) {
+bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority) {
     std::sort(keys.begin(), keys.end());
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
     auto& warm = mixer_.warm_;
     retire_warm_plans(warm);
-    std::vector<AudioAsset> plan, last;
+    std::vector<AudioAsset> plan;
     // The feed keeps one copy of a payload, whatever its names.
     const bool share = bool(mixer_.feed_);
     const auto held = share ? mixer_.payloads() : std::unordered_set<uint64_t>{};
@@ -3543,10 +3553,6 @@ bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string
             else plan.push_back(planned(*a));
         }
     }
-    for (const auto& key : spare)
-        if (auto* a = warmed(key) ? nullptr : asset_by_key(key); a && !held.count(a->payload()))
-            last.push_back(planned(*a));
-    AudioPrefetch::fill_room(plan, last, mixer_.encoded_bytes(), share);
     if (!AudioPrefetch::plan_bank(plan, required, mixer_.encoded_bytes(), share)) return false;
     return start_warm_plan(std::move(plan), priority);
 }
@@ -3579,6 +3585,16 @@ Object* AudioRuntime::find_cue(const std::string& name) const {
         if (path == want || full == want || short_name == want) return o;
     }
     return nullptr;
+}
+
+bool AudioRuntime::hears(Object* actor, Object* cue, const Vec3& from) {
+    auto* player = world_.local_player();
+    auto* controller = player ? player->controller() : nullptr;
+    if (!controller || controller == actor) return true;
+    const auto* entry = cue_entry(cue);
+    if (!entry || !entry->captured) return true;
+    auto* view = world_.get_object(controller, "ViewTarget");
+    return sound_in_reach(entry->info.max_audible_distance, from, world_.get_vec(view ? view : controller, "Location"));
 }
 
 Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* location,
@@ -3868,6 +3884,7 @@ void AudioRuntime::component_stop(Object* component) {
     if (it == components_.end()) return;
     it->second.ambient_pending = false;
     stop_cycles(it->second);
+    end_voice(it->second.cue, component, 0);
     if (it->second.instance == 0) return;
     const uint32_t id = it->second.instance;
     mixer_.stop(id);
@@ -4168,8 +4185,13 @@ void AudioRuntime::start_level_music() {
         // Keep the training prompts clear over the fallback score.
         mixer_.fade_in(id, 5.f, .5f);
         ++stats_.requests;
-    } else if (auto* cue = resumed_music_track(lk_, world_)) {
-        restore_checkpoint_music(cue);
+    } else {
+        Object* action = nullptr;
+        auto* cue = resumed_music_track(lk_, world_, &action);
+        if (!cue) return;
+        // The action believes that its track plays, and later fades it.
+        collect_music();
+        music_start(action, cue, {0.f, 1.f, 0.f, 0.f});
     }
 }
 
@@ -4515,8 +4537,10 @@ void AudioRuntime::remove_level(const ObjectSet& removed) {
             if (!removed.count(comp) && !removed.count(state.owner) && !removed.count(state.cue))
                 return false;
             stop_cycles(state);
+            end_voice(state.cue, comp, 0);
             return true;
         }), ranged_ambients_.end());
+    music_level_leaves(removed);
     std::vector<uint32_t> stop;
     for (auto& kv : bindings_) {
         auto& b = kv.second;

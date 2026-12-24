@@ -15,6 +15,7 @@
 #else
 #include <unistd.h>
 #endif
+#include "core/me_parkour.h"
 #include "core/player.h"
 #include "vita/me_sp01_vita.h"
 
@@ -36,9 +37,14 @@ inline route::View observe(Sp01VitaSession& game, bool film = false) {
     const bool live = pawn && w.is_live(pawn);
     const auto p = live ? w.get_vec(pawn,"Location") : Vec3{};
     const auto view = w.get_rot(pc,"Rotation");
-    return {p.x,p.y,p.z,view.yaw,live ? w.get_byte(pawn,"MovementState") : 0,
+    const int move = live ? w.get_byte(pawn,"MovementState") : 0;
+    float lean = 0;
+    if (move == 29)
+        if (auto* beam = me_move_at(w,pawn,uint8_t(move))) lean = w.get_float(beam,"BalanceFactor");
+    return {p.x,p.y,p.z,view.yaw,move,
             !live || apt::property(pawn,"Health").as<int>(PropKind::Int) <= 0,game.story().active_checkpoint(),
-            view.pitch,film && film_to_skip(w,pc)};
+            view.pitch,film && film_to_skip(w,pc),
+            game.hud() && game.hud()->state().menu == MeHudMenu::Complete,lean};
 }
 
 inline PadSample controls(route::Pad p) {

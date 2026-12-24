@@ -43,6 +43,7 @@
 #include "core/world.h"
 #include "me_ad_material.h"
 #include "me_beam_material.h"
+#include "me_decal_cook.h"
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
 #include "me_lightmaps.h"
@@ -424,6 +425,7 @@ struct Cook {
         strip::Box box;
     };
     std::map<std::string, std::vector<Panel>> panels;  // by level
+    LevelDecals<Cook, Transform> decals{*this};  // me_decal_cook.h
     bool joining = false;  // the next draw becomes a part of the last one
     std::vector<std::string> draw_levels;  // the level of each draw
 
@@ -467,6 +469,7 @@ struct Cook {
         views << std::setprecision(9);
         provenance.exceptions(std::ios::failbit | std::ios::badbit);
         provenance.open(dst / "material-graph.tsv");
+        decals.open(dst / "decals.tsv");
         provenance << "draw\tlevel\tpackage\texport\tslot\tuv\tu\tv\ttranslucent\tfresnel\treflection\trecipe_v1\n";
         manifest.open(dst / "materials.tsv");
         manifest << "material\tflags\ttexture\trule\n";
@@ -782,6 +785,19 @@ struct Cook {
         return true;
     }
 
+    bool lower_decal(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
+                     unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
+        const auto load = [&](Object* tex) { return source(tex, max_diffuse); };
+        const auto factor = bake_decal_factor(p, load, max_diffuse, mesh, first, count, rule);
+        if (!factor.valid) return false;
+        const int at = int(scene.materials.size());
+        baked_uv.emplace(at, factor.uv);
+        if (factor.brightens) decals.brightening.insert(at);
+        decal_look(mat);
+        mat.texture_index = store(factor.image, "Graph-" + sha256_hex(texture_digest(factor.image)) + ".vtex", info, false);
+        return true;
+    }
+
     // Any other additive surface that does not depend on the eye: its light is an image.
     bool lower_added(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
                      unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
@@ -821,6 +837,12 @@ struct Cook {
         return true;
     }
 
+    const MaterialInfo& look_of(Object* obj) {
+        auto [entry, added] = materials.try_emplace(obj);
+        if (added) entry->second = resolve(obj);
+        return entry->second;
+    }
+
     int material(Object* obj, bool lit, bool shaded, Object* loi_actor, const RenderMesh* mesh,
                  unsigned first, unsigned count) {
         auto [entry, added] = materials.try_emplace(obj);
@@ -848,10 +870,11 @@ struct Cook {
         }
         const auto& p = prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
+        const bool multiplies = decals.drawing && info.blend == MaterialBlend::Modulate;
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
         // The renderer shows a surface without light at full brightness.
         const bool lightless = !lit && !shaded && !special && takes_light(obj);
-        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used,mixed ? mesh : nullptr,mixed ? first : 0);
+        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (multiplies ? 1u << 31 : 0u),mixed ? mesh : nullptr,mixed ? first : 0);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
         if (ad.mask) ads.insert(obj);
@@ -897,6 +920,9 @@ struct Cook {
             mat.texture_index = int(scene.textures.size());
             scene.textures.push_back(filename);
             info.rule = "emissive cloud and dome vertex gradient";
+        } else if (multiplies) {
+            compiled = lower_decal(info,p,mesh,first,count,mat,rule);
+            if (!compiled) throw std::runtime_error(mat.name + ": decal not baked" + rule);
         } else if (gain) {
             compiled = true;
             mat.flags = vita::SceneMaterial::kBaseTint;  // no light, no texture
@@ -1188,6 +1214,7 @@ struct Cook {
                 if (glows(scene.draws[j])) scene.draws[j].lightmap_index = -1;
             ++atlas_lit;
         }
+        decals.follow(obj, first_draw, bound ? int32_t(scene.bindings.size()) - 1 : -1);
         ++placed;
     }
 
@@ -1660,6 +1687,7 @@ struct Cook {
     void finish(size_t map_count) {
         survey.run(stem, "scene", "strip doors", [&] { emit_strip_doors(); });
         emit_wire_meshes();
+        decals.rest();
         // One row for each draw of the scene, so only now: a fence joins several panels.
         if (draw_levels.size() != scene.draws.size()) throw std::runtime_error("a draw without its level");
         for (size_t i = 0; i < draw_levels.size(); ++i)
@@ -2111,6 +2139,11 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
                           limit, start, stem, story, catalog);
     cook.chapter = lights;
     cook.pages.limit(light_side);
+    for (size_t n = 0; n < lk.packages().size(); ++n) {
+        if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
+        for (auto* obj : lk.package_exports(n))
+            survey.run(lk.packages()[n]->name(), "decal", obj ? obj->path() : "", [&] { cook.decals.find(obj); });
+    }
     for (size_t n = 0; n < lk.packages().size(); ++n) {
         if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
         for (auto* obj : lk.package_exports(n))

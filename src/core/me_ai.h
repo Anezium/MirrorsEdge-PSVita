@@ -2,7 +2,9 @@
 #include <functional>
 
 namespace amr {
+struct Rot3;
 struct Vec3;
+struct Rot3;
 class Vm;
 class World;
 struct Object;
@@ -23,6 +25,7 @@ void me_set_last_seen(World& world, Object* manager, Object* enemy, Vec3 place);
 bool me_bot_may_see(World& world, Object* controller, Object* target);
 bool me_bot_crouches(World& world, Object* pawn);
 bool me_bot_busy_crouching(World& world, Object* pawn); // only on his way
+void me_bot_set_rotation(World& world, Object* pawn, Rot3 rotation); // ATdBotPawn::TdSetRotation
 void me_tick_bot_aim(World& world, Object* controller, float dt);
 // AController::CanHear (00FA67E0) and the one of the policemen (011E86C0): theirs hears nothing while he has an enemy, and
 // leaves his alertness out. `clear`: no wall of the level between his eyes and the noise.
@@ -34,6 +37,8 @@ void me_tick_bot_sight(World& world, Object* controller);
 void me_tick_pilot_sight(World& world, Object* controller);
 // AController::LineOfSightTo, from his eyes or from a given place.
 bool me_line_of_sight(World& world, Object* controller, Object* other, const Vec3* from = nullptr);
+// AController::CanSeeByPoints: from a place with a look, by the sight of his pawn.
+bool me_can_see_by_points(World& world, Object* controller, Vec3 from, Vec3 to, Rot3 look);
 // EnemyDistance, EnemyDir and EnemyDot for the training partner, who has no Team.
 void me_track_player_without_team(World& world, Object* controller);
 void me_update_route_distance(World& world, Object* controller);

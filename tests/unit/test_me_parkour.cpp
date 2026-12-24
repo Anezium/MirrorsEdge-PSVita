@@ -19,6 +19,7 @@
 #include "core/me_trace.h"
 #include "core/movement.h"
 #include "core/ue_math.h"
+#include "me_opening_locks.h"
 #include "test.h"
 
 using namespace amr;
@@ -46,6 +47,7 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
     if (!game.error.empty() || !pawn || !game.player_input) return;
@@ -182,7 +184,7 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
 }
 }  // namespace
 
-TEST(me_parkour_sp00_component_reactivates_motion_candidate) {
+TEST(me_parkour_sp00_component_switched_off_keeps_its_owner) {
     const char* data = std::getenv("ME_SP00_DATA");
     const char* alc = std::getenv("ME_SP00_ALC");
     if (!data && !alc) return;
@@ -216,12 +218,13 @@ TEST(me_parkour_sp00_component_reactivates_motion_candidate) {
         frame.code = args;
         frame.code_size = sizeof args;
         native(*runtime.vm, frame, cylinder, nullptr);
-        CHECK(w.get_bool(pawn, "bCollideActors") == enabled);
+        CHECK(w.get_bool(cylinder, "CollideActors") == enabled);
+        CHECK(w.get_bool(pawn, "bCollideActors"));  // PC 0x00d32520 writes the component alone
         const auto& candidates = w.motion_candidates();
-        CHECK((std::find(candidates.begin(), candidates.end(), pawn) != candidates.end()) == enabled);
+        CHECK(std::find(candidates.begin(), candidates.end(), pawn) != candidates.end());
     };
-    toggle(false);  // Populate the snapshot while the owner is excluded.
-    toggle(true);   // No tick, spawn or Kismet activation to refresh it.
+    toggle(false);
+    toggle(true);
 }
 
 TEST(me_parkour_sp00_mesh_offset_recovery) {
@@ -236,6 +239,7 @@ TEST(me_parkour_sp00_mesh_offset_recovery) {
         std::string why;
         if (!session.prepare(alc, why)) throw std::runtime_error(why);
         auto* pawn = session.start().pawn;
+        me_keep_tutorial_input(session.world);
         auto& w = session.world;
         auto* first = apt::property(pawn, "Mesh1p").object();
         auto* third = apt::property(pawn, "Mesh3p").object();
@@ -294,6 +298,7 @@ static void check_coil_boost(const char* data, const char* alc, int hz, bool cei
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     if (!pawn || !game.error.empty()) throw std::runtime_error("SP00 coil start failed");
@@ -326,8 +331,12 @@ static void check_coil_boost(const char* data, const char* alc, int hz, bool cei
         GeometryCollisionWorld barrier;
         const auto start = pos();
         const float gap = 2.f;
+        Object* owner = nullptr;
+        for (auto* a : w.actors())
+            if (!owner && a && w.get_bool(a, "bWorldGeometry") && w.get_bool(a, "bCollideActors") && !w.get_bool(a, "bDeleteMe")) owner = a;
+        CHECK(owner);
         barrier.geometry.add_box({start.x, start.y, start.z + actor_shape(w, pawn).half_extent.z + gap + 5},
-                                 {90, 90, 5});
+                                 {90, 90, 5}, owner, nullptr, CollisionSource::Box);
         barrier.geometry.finalize();
         struct Restore {
             CollisionWorld* prev = collision_world();
@@ -336,7 +345,9 @@ static void check_coil_boost(const char* data, const char* alc, int hz, bool cei
         set_collision_world(&barrier);
         const float vz = w.get_vec(pawn, "Velocity").z;
         me_tick_player_move(w, pawn, pad.dt);
-        CHECK(pos().z > start.z && pos().z <= start.z + gap + .001f);
+        // MoveActor (00C12050) stops a tenth of the step before the simple body of a mesh (00DBB00E).
+        std::printf("    ceiling, %d ticks a second: rose %.3f\n", hz, double(pos().z - start.z));
+        CHECK_NEAR(pos().z - start.z, gap - rise * .1f, .002f);
         CHECK_NEAR(w.get_float(move, "HeightBoostLeft"), 60.f - rise * 2, .001f);
         CHECK_NEAR(w.get_vec(pawn, "Velocity").z, vz, .001f);
         return;
@@ -374,6 +385,7 @@ static void check_sp00_air_turn(const char* data, const char* alc, int hz, AirTu
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     if (!pawn || !game.error.empty()) throw std::runtime_error("SP00 turn start failed");
@@ -475,6 +487,7 @@ static void check_sp00_run_input(const char* data, const char* alc, int hz) {
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     auto* pc = game.player_controller;
     if (!game.error.empty() || !pawn || !game.player_input || !pc) throw std::runtime_error("SP00 run start failed");
@@ -576,6 +589,7 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     if (!game.error.empty() || !pawn || !game.player_input) throw std::runtime_error("SP00 ledge start failed");
     auto& w = session.world;
@@ -702,7 +716,12 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
                 CHECK(before.z < 5801.f - 92.8f - 2.f); // below the alignment tolerance
                 // The failed approach still consumes just the remaining XY
                 // distance, even when less than one unit remains at 60 Hz.
-                const float target = w.get_vec(pawn, "MoveLedgeLocation").x - 30.f;
+                // 0x011f3c40 makes her cylinder wider for a wall that is not along an axis, in 32-bit steps (0x011f3f05).
+                // At 30 Hz the normal of this wall is one step short of 1, and she stops 0.0086 before the 30 units.
+                const auto wall = w.get_vec(pawn, "MoveNormal");
+                const float m = std::max(std::fabs(wall.x), std::fabs(wall.y)), square = m * m;
+                const double wider = 30. * std::sqrt(1. - std::min(square, 1.f)) * m * .8284270167350769;
+                const float target = float(w.get_vec(pawn, "MoveLedgeLocation").x - 30. - wider);
                 CHECK_NEAR(pos.x, target, .02f);
                 CHECK_NEAR(w.get_vec(pawn, "Velocity").x, (target - before.x) / pad.dt, .05f);
                 missed = true;
@@ -775,6 +794,7 @@ TEST(me_parkour_sp00_volume_underside) {
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     if (!game.error.empty() || !pawn) throw std::runtime_error("SP00 ledge start failed");
     auto& w = session.world;
@@ -811,6 +831,7 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     if (!game.error.empty() || !pawn || !game.player_input) throw std::runtime_error("SP00 gap start failed");
     auto& w = session.world;
@@ -961,6 +982,7 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
     if (!game.error.empty() || !pawn || !game.player_input) return;
@@ -1071,6 +1093,7 @@ static void check_sp00_traversal(const char* data, const char* alc, int hz, int 
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
@@ -1175,6 +1198,7 @@ static void check_sp00_curb(const char* data, const char* alc, int hz) {
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
@@ -1455,6 +1479,14 @@ TEST(me_parkour_combat_edges_use_exported_commands) {
                                               "PressedSwitchWeapon", "PressedSwitchWeapon"}));
 }
 
+// The first tick of the chapter starts the intro, which hangs her on a helicopter (0x00d1d770 puts her on its bone). A test of
+// the roof plays without it.
+static void without_intro(World& w) {
+    for (auto* seq : w.kismet()->sequences())
+        for (auto* op : w.kismet()->sequence_objects(seq))
+            if (op && apt::is_a(op, "SeqEvent_RemoteEvent") && w.get_name(op, "EventName") == names().make("IntroCS")) w.set_bool(op, "bEnabled", false);
+}
+
 static void check_story_inputs(int hz) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -1471,6 +1503,8 @@ static void check_story_inputs(int hz) {
     CHECK(game.error.empty() && game.pawn && game.player_controller);
     if (!game.error.empty() || !game.pawn || !game.player_controller) return;
     auto& w = session.scene.world;
+    without_intro(w);
+    me_keep_story_input(w);
     PadSample pad{};
     pad.dt = 1.f / hz;
     auto& k = *w.kismet();
@@ -1556,6 +1590,8 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
     CHECK(game.error.empty() && game.pawn && game.player_controller);
     if (!game.error.empty() || !game.pawn || !game.player_controller) return;
     auto& w = session.scene.world;
+    without_intro(w);
+    me_keep_story_input(w);
     const auto start = w.get_vec(game.pawn, "Location");
     auto pos = start;
     bool jumped = false, crouched = false, slid = false;
@@ -1590,7 +1626,7 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
             CHECK(std::fabs(next.z - pos.z) < 40);
             if (w.get_byte(game.pawn, "Physics") == PHYS_Walking) {
                 landed = i;
-                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, hz == 30 ? 340.1473f : 323.6479f, .01f);
+                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, hz == 30 ? 340.1473f : 323.2951f, .01f);  // from a stand, without the drop that the intro gave her
             }
         }
         pos = next;

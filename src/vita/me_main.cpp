@@ -49,6 +49,7 @@
 #include "core/scene_binding.h"
 #include "core/thread_layout.h"
 #include "core/vita_paths.h"
+#include "vita/decal.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_film_gxm.h"
 #include "vita/me_hud_gxm.h"
@@ -689,6 +690,13 @@ struct GeometryRead {
     }
 };
 
+// The runs of a trial and of a release count every name as a failure (perf_check.py, quick_console.py).
+void report_script_errors(FILE* file, const amr::World& world) {
+    const auto errors = world.script_errors();
+    report(file, "script errors at the end: " + std::to_string(errors.size()));
+    for (const auto& text : errors) report(file, "script error: " + text);
+}
+
 bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                   const std::vector<amr::MeChapter>& chapters,
                   amr::MeHudAction* exit_action, amr::vita::LoadingFrame& loading,
@@ -702,6 +710,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     boot.root = root;
     boot.chapter = amr::me_chapter_id(chapter);
     boot.heard = device_record.heard();
+    boot.strict_scripts = false;
     const auto& spec = *amr::campaign::chapter_for_id(boot.chapter);
     amr::MeChapter following{};
     const auto* next_spec = amr::campaign::chapter_for_map(spec.completion.map);
@@ -1017,6 +1026,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         report(file, boot.chapter + " zone swap committed: " + options.scene_path);
         swapped = true;
     }
+    report_script_errors(file, session.story().scene.world);
     session.audio().shutdown();
     const auto out = session.audio().stats().output;
     report(file, "SP01 audio played=" + std::to_string(out.frames_played) +
@@ -1115,6 +1125,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     GeometryRead initial;
     if (live) {
         initial.start(file, options.scene_path, true);
+        runtime.vm->set_strict(false);
         session = std::make_unique<amr::MeWorld>(runtime);
         session->world.filter_static_ticks(!experiments.tick_all);
         const auto voices = amr::me_voice_dir(std::string(root) + "/audio", profile.language);
@@ -1168,6 +1179,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
     scene_log = nullptr;
     if (live) {
+        report_script_errors(file, session->world);
         audio.shutdown();
         const auto out = audio.stats().output;
         report(file, "SP00 audio played=" + std::to_string(out.frames_played) +
@@ -1266,10 +1278,22 @@ int main() {
         SceIoStat mode_stat{};
         amr::me_names_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
+        amr::vita::decals = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_decals.flag", &mode_stat) != 0;
+        std::fprintf(file, "ME decals=%d\n", amr::vita::decals);
         amr::vita::beam_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
+        amr::vita::sun_haze = sceIoGetstat(AMR_VITA_DATA_ROOT "/sun_haze.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME sun_haze=%d\n", amr::vita::sun_haze);
+        amr::speed_blur = sceIoGetstat(AMR_VITA_DATA_ROOT "/speed_blur.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME speed_blur=%d\n", amr::speed_blur);
+        amr::vita::bloom = sceIoGetstat(AMR_VITA_DATA_ROOT "/bloom.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
+        amr::hit_pictures = sceIoGetstat(AMR_VITA_DATA_ROOT "/hit_pictures.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME hit_pictures=%d\n", amr::hit_pictures);
+        amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
         amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
         amr::death_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/death_flat.flag", &mode_stat) == 0;
@@ -1325,6 +1349,8 @@ int main() {
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
         amr::particle_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_order_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
+        amr::particle_hits_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_particle_hits.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME no_particle_hits=%d\n", amr::particle_hits_off);
         amr::template_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/template_list_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME template_list_slow=%d\n", amr::template_list_slow);
         amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
@@ -1489,7 +1515,21 @@ int main() {
     auto chapter = amr::MeChapter::SP00;
     for (const auto installed : chapters)
         if (amr::vita::chapter_live_flag_present(root, amr::me_chapter_id(installed))) chapter = installed;
-    if (route_boot) chapter = amr::MeChapter::SP01b;
+#ifdef ME_AUTO_PLAYER
+    if (route_boot) {
+        std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
+        route::Window window;
+        try {
+            route::read(input, &window);
+            if (!amr::me_chapter_for_id(window.chapter, chapter)) throw std::runtime_error("unknown route chapter");
+        } catch (const std::exception& e) {
+            log(std::string("Flight route refused: ") + e.what());
+            std::fclose(file);
+            return 1;
+        }
+        log("route chapter: " + window.chapter);
+    }
+#endif
     const bool direct_story = chapter != amr::MeChapter::SP00;
     const bool direct_sp00 = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &st) == 0;
     const bool direct_qual = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/qual.flag", &st) == 0;

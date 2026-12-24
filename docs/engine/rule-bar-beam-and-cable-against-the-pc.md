@@ -3,7 +3,7 @@ title: On a bar, a beam, a ledge walk and a cable she moves by the numbers of th
 kind: rule
 scope: game
 status: host-proven
-commits: [3e5096e2, 976d6dd8, aa6d482c]
+commits: [3e5096e2, 976d6dd8, aa6d482c, c330f61b, 73438162]
 files: [src/core/me_swing.cpp, src/core/me_zipline.cpp, src/core/me_parkour.cpp, src/core/natives_engine.cpp, tools/pc_function_bench/cases_moves.py]
 games: [Mirror's Edge]
 ---
@@ -29,6 +29,11 @@ instance: 0x011f3f40 replaces it by its plain material, and 0x011f9fc0 then look
 - `update_balance` (0x0120a280), `finish_balance` (0x011fa570), `advance_ledgewalk` (0x0120a530), `me_tick_zipline`
   (0x01209400) and `me_zipline_step`, in the order of the PC.
 - `tick_move` calls the tick of the class above where each function calls it.
+
+- c330f61b: the normal of each further target of a barge (0x011fa370) is flattened by the common function of the PC, with its rounding. Ours
+  had a root and a division of its own. The game changes by last bits.
+- 73438162: the tick of a blow (0x01208a10) sends `TriggerDamage` by `event_parms`, as the other events, so the bench can see it. The script gets
+  the same pawn, or nobody. The event has that one argument.
 
 ## Why it is safe
 For the beam and the ledge walk only the last bits of the numbers change. The walk already limits the speed on a beam.

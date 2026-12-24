@@ -60,7 +60,7 @@ struct SceneAppOptions {
     bool global_batch = false;
     bool spatial_cull = true;
     int draw_percent = 100;
-    float render_scale = 1.f, display_gamma = 2.2f;
+    float render_scale = 1.f, display_gamma = kDisplayGamma;
     const MePost* me_post = nullptr;
 #ifdef ME_VITA
     MeWorld* me_world = nullptr;

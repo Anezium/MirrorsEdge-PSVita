@@ -90,6 +90,8 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
                   FramePipeline* lane = nullptr, FrameRecord* cost = nullptr) {
     PlayerCameraPOV view;
     std::string error;
+    auto& world = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
+    for (const auto& text : world.take_script_errors()) log_line(log, "script error: %s", text.c_str());
     if (options.me_sp01) {
         {
             perf::FrameTimer timer(cost ? &cost->timers.view : nullptr);
@@ -991,6 +993,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                             if (sp01_cast.take_row(i, sp01_rows[i], &keep_light))
                                 renderer.set_npc_dynamic_mesh(i, mesh, keep_light);
                             renderer.set_npc_carry(i, sp01_cast.draw_carry(i));
+                            renderer.set_npc_red(i, sp01_cast.draw_red(i));
                             sp01_npc_vis[i] = 1;
                             ++visible_now;
                         } else {
@@ -1009,6 +1012,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     snapshot_log("SP00 live pose capture failed");
                     return 1;
                 }
+                for (size_t i = 1; i < cast.visible.size(); ++i) renderer.set_npc_red(i, cast.draw_red(i));
                 if (sp00_visible != cast.visible) {
                     if (sp00_visible[0] != cast.visible[0])
                         snapshot_log("SP00 Celeste visible=%d frame=%d", int(cast.visible[0]), frames + 1);
@@ -1030,11 +1034,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const auto logged = cost ? cost->logging : 0;
             const auto telemetry = options.me_sp01 ? options.me_sp01->story().hud_telemetry()
                                                    : options.me_world->hud_telemetry();
-            hud->set_health_ratio(telemetry.health_ratio);
-            hud->set_hit_flash(telemetry.hit_flash);
+            // With the pictures of the PC, the red border that stood for them goes.
+            const bool pictures = renderer.set_hit_picture(telemetry.hit);
+            hud->set_health_ratio(pictures ? 1.f : telemetry.health_ratio);
+            hud->set_hit_flash(pictures ? 0.f : telemetry.hit_flash);
             hud->set_reaction_ratio(telemetry.reaction_active ? telemetry.reaction_ratio : 0.f);
             hud->set_screen_fade(telemetry.fade);
             renderer.set_screen_fade(telemetry.fade);
+            renderer.set_speed_blur(telemetry.speed_blur);
+            renderer.set_display_gamma(telemetry.display_gamma);  // refuses the 0 of "not said"
             hud->set_enemy_targeted(telemetry.enemy_targeted);
             if (telemetry.reticle >= 0)
                 hud->set_reticle(telemetry.reticle ? MeHudState::Reticle::Dot : MeHudState::Reticle::Off);

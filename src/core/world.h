@@ -286,6 +286,10 @@ public:
     // Script errors raised while running events are logged and counted
     // instead of stopping the world.
     const std::map<std::string, int>& event_errors() const { return event_errors_; }
+    // Every distinct script error so far, and every native that a script asked for and that is not here.
+    std::vector<std::string> script_errors() const;
+    // Those that no earlier call has given: one line of a log for each.
+    std::vector<std::string> take_script_errors();
 
     // One log line per distinct text, for the parts of a subsystem this
     // runtime does not simulate (the same wording as the natives' log_once).
@@ -343,6 +347,7 @@ private:
     friend AnimTreeRuntime* animtree_runtime_for_object(World&, Object*);
     friend void animtree_reset_component(World&, Object*);
     friend void animtree_release_world(World&);
+    friend void animtree_world_tick(World&, float, Object*);
     friend void animtree_remove_level(World&, const ObjectSet&);
     friend size_t animtree_runtime_count(const World&);
     friend bool animtree_visual_socket(World&, const Object*, Name, Vec3*, Rot3*);
@@ -423,6 +428,7 @@ private:
     Class* td_hud_class_ = nullptr;
     Class* td_weapon_class_ = nullptr;
     Class* td_voice_manager_class_ = nullptr;
+    Class* flare_class_ = nullptr;
     std::vector<Object*> actors_;
     mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;
     mutable std::vector<Class*> actor_classes_;  // parallel to actors_, kept in step
@@ -486,6 +492,7 @@ private:
     std::vector<Object*> tick_list_;  // full snapshot for the current iteration
     std::vector<uint64_t> tick_awake_;  // a bit for each slot of it to visit: neither static nor asleep
     std::vector<std::pair<Object*, bool>> tick_moves_;  // what joined or left since, for the next tick
+    std::vector<size_t> tick_late_;  // the slots of the actors that tick after the walk
     size_t tick_holes_ = 0;
     size_t watched_stores_ = 0;
     void rouse(Object* actor);
@@ -512,6 +519,7 @@ private:
     SlomoSubmission last_slomo_submission_;
     uint64_t slomo_submissions_ = 0;
     std::map<std::string, int> event_errors_;
+    std::set<std::string> told_errors_;
     std::set<std::string> notes_;
     std::map<std::string, std::string> native_gaps_;
     std::function<void(const std::string&)> native_gap_sink_;

@@ -259,6 +259,15 @@ public:
     // streamed levels keep their number.
     void forget_decoded();
     const std::set<std::string>& missing_natives() const { return missing_; }
+    // What a script error does. Strict, as every test and tool wants it: a call of a native that
+    // is not here throws, and the first error of a script ends the view of the player. The program
+    // of the player turns this off: such a native takes its arguments and answers nothing, and the
+    // game goes on. World::script_errors() has the names in both.
+    void set_strict(bool strict) { strict_ = strict; }
+    bool strict() const { return strict_; }
+    // A script may ask such a native again and again until it answers. More calls than this in one
+    // tick stop the function. The PC has no limit of its own (0x0113FEF0 only jumps).
+    static constexpr int kAbsentCalls = 10000;
     std::vector<std::string>& log() { return log_; }
 
     // --- Interface used by natives (the P_GET family) ---
@@ -366,7 +375,9 @@ private:
     [[gnu::noinline]] void missing_assignment(Frame& f, Object* ctx);
     [[gnu::noinline]] void copy_struct_member(Frame& f, Object* ctx, uint8_t* result,
                                              const Struct* type, Property* member);
-    [[noreturn, gnu::cold, gnu::noinline]] void missing_indexed_native(Frame& f, int index);
+    [[gnu::cold, gnu::noinline]] void missing_indexed_native(Frame& f, Object* self, int index, uint8_t* result);
+    [[gnu::cold, gnu::noinline]] void missing_native(const Frame* f, const Function* fn);
+    [[gnu::cold, gnu::noinline]] void answer_nothing(Frame& f, Object* self, const Function* fn, uint8_t* result);
     [[noreturn, gnu::cold, gnu::noinline]] void missing_virtual(Frame& f, Object* self, Name name);
     [[noreturn, gnu::cold, gnu::noinline]] void synthesized_operand(Frame& f, const Object* o);
     void call_function(Frame& caller, Object* self, Function* fn, uint8_t* result);
@@ -501,6 +512,9 @@ private:
     ScriptArray* length_target_ = nullptr;
     Property* length_inner_ = nullptr;
     std::set<std::string> missing_;
+    bool strict_ = true;
+    double absent_at_ = -1;  // the tick of the calls that absent_calls_ counts
+    int absent_calls_ = 0;
     std::vector<std::string> log_;
     std::vector<std::pair<uint32_t, UnloadListener>> unload_listeners_;
     uint32_t next_unload_listener_ = 1;

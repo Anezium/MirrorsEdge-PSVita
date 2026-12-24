@@ -124,7 +124,13 @@ bool me_receiver(const std::string& cls) {
            cls == "TdGame.SeqAct_AIFireAt" || cls == "TdGame.SeqAct_AIForceWalking" ||
            cls == "TdGame.SeqAct_AIImmobile" || cls == "TdGame.SeqAct_TdAIStasis" ||
            cls == "TdGame.SeqAct_SetCombatRange" || cls == "TdGame.SeqAct_AIThrowGrenade" ||
-           cls == "Engine.SeqAct_SetMaterial" || cls == "Engine.SeqAct_CauseDamage";
+           cls == "Engine.SeqAct_SetMaterial" || cls == "Engine.SeqAct_CauseDamage" ||
+           cls == "Engine.SeqAct_Toggle" || cls == "Engine.SeqAct_SetSkeletalMesh" ||
+           cls == "Engine.SeqAct_SetParticleSysParam" || cls == "Engine.SeqAct_PlayFaceFXAnim" ||
+           cls == "Engine.SeqAct_ForceFeedback" || cls == "TdGame.SeqAct_TdPlayerFail" ||
+           cls == "TdGame.SeqAct_TdDisableReactionTime" || cls == "TdGame.SeqAct_TdEnableReactionTime" ||
+           cls == "TdGame.SeqAct_TdPauseTimer" || cls == "TdGame.SeqAct_TdFallOnBack" ||
+           cls == "TdGame.SeqAct_SetHeliSpeed" || cls == "TdGame.SeqAct_AISetSniperBlindAimSpot";
 }
 
 bool uses_stock_action_handler(const Object* op, GameProfile profile) {
@@ -222,6 +228,9 @@ bool uses_stock_action_handler(const Object* op, GameProfile profile) {
     X(ClassProximityTypes)            \
     X(Controller)                     \
     X(CurrentCloseCount)              \
+    X(CurrentIdx)                     \
+    X(SwitchDelay)                    \
+    X(NextLinkTime)                   \
     X(CurrentContextActor)            \
     X(DefaultValue)                   \
     X(Duration)                       \
@@ -299,12 +308,14 @@ enum KUpdateKind : uint8_t {
     KindOther, KindDelay, KindMultiLevelStreaming, KindLevelStreaming,
     KindWaitForLevelsVisible, KindPlaySound, KindInterp, KindCameraFade,
     KindChapterpoint, KindActorFactory, KindAIMoveToActor, KindPlayBink, KindTdFade,
-    KindCrossFadeMusic, KindTdAIPlayAnimation, KindCrowd, KindDummyFire, KindGrenade
+    KindCrossFadeMusic, KindTdAIPlayAnimation, KindCrowd, KindDummyFire, KindGrenade, KindDelaySwitch,
+    KindForceMips
 };
 
 struct KClassFields {
     Property* fields[KFieldCount]{};
     uint8_t update_kind = KindOther;
+    uint32_t ignores_off = 0;  // outputs that fire even if they are switched off
 };
 std::unordered_map<Class*, KClassFields> g_kismet_classes;
 Class* g_kismet_last_class = nullptr;
@@ -317,6 +328,24 @@ KClassEntry g_kismet_cache[64];
 
 uint64_t g_kismet_generation = 0;
 void kismet_fields_reset();
+
+// The original sets these outputs without a look at bDisabled. One bit for each output.
+uint32_t outputs_that_ignore_off(const std::string& path) {
+    static const std::unordered_map<std::string, uint32_t> table = {
+        {"Engine.SeqCond_CompareFloat", 0x1f},   {"Engine.SeqCond_CompareInt", 0x1f},
+        {"Engine.SeqCond_Increment", 0x1f},      {"Engine.SeqCond_IncrementFloat", 0x1f},
+        {"Engine.SeqCond_GetServerType", 7},     {"Engine.SeqCond_IsLoggedIn", 3},
+        {"Engine.SeqCond_IsSameTeam", 3},        {"Engine.SeqCond_IsInCombat", 3},
+        {"Engine.SeqAct_AddFloat", 1},           {"Engine.SeqAct_AddInt", 1},
+        {"Engine.SeqAct_SubtractFloat", 1},      {"Engine.SeqAct_SubtractInt", 1},
+        {"Engine.SeqAct_MultiplyFloat", 1},      {"Engine.SeqAct_MultiplyInt", 1},
+        {"Engine.SeqAct_DivideFloat", 1},        {"Engine.SeqAct_DivideInt", 1},
+        {"Engine.SeqAct_CastToFloat", 1},        {"Engine.SeqAct_CastToInt", 1},
+        {"Engine.SeqAct_CrossFadeMusicTracks", 1}, {"Engine.SeqAct_AIMoveToActor", 4},
+    };
+    const auto it = table.find(path);
+    return it == table.end() ? 0 : it->second;
+}
 
 const KClassFields& kismet_class(Class* cls) {
     // A destroyed linker frees its classes; a later one can reuse those
@@ -337,7 +366,10 @@ const KClassFields& kismet_class(Class* cls) {
         for (int i = 0; i < KFieldCount; ++i)
             fields.fields[i] = cls->find_prop(name_table.make(kFieldNames[i]));
         const std::string path = cls->path();
+        fields.ignores_off = outputs_that_ignore_off(path);
         if (path == "Engine.SeqAct_Delay") fields.update_kind = KindDelay;
+        else if (path == "Engine.SeqAct_DelaySwitch") fields.update_kind = KindDelaySwitch;
+        else if (path == "Engine.SeqAct_ForceMaterialMipsResident") fields.update_kind = KindForceMips;
         else if (path == "Engine.SeqAct_MultiLevelStreaming") fields.update_kind = KindMultiLevelStreaming;
         else if (path == "Engine.SeqAct_LevelStreaming") fields.update_kind = KindLevelStreaming;
         else if (path == "Engine.SeqAct_WaitForLevelsVisible") fields.update_kind = KindWaitForLevelsVisible;
@@ -1217,7 +1249,9 @@ bool Kismet::fire_output(Object* op, int index) {
     const int32_t es = stride_of(p);
     if (!arr->data || es <= 0 || index >= arr->num) return false;
     uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
-    if (bool_at(n_.ol_disabled, e)) return false;
+    if (bool_at(n_.ol_disabled, e) &&
+        !(lk_.profile() == GameProfile::MirrorsEdge && kismet_class(op->cls).ignores_off >> index & 1))
+        return false;
     bool_put(n_.ol_impulse, e, true);
     ++output_epoch_;
     if (chained() && op != executing_) {
@@ -1456,18 +1490,22 @@ bool Kismet::activate_input(Object* op, int input_index) {
     // running Matinee immediately; they are not queued like other latent ops.
     if (interp_class_ && op->is_a(interp_class_)) {
         Object* seq = sequence_of(op);
-        populate_variables(op);
-        kset_bool(op, KbActive, true);
-        if (Property* ac = kprop(op, KActivateCount))
-            if (ac->pk == PropKind::Int) {
-                int32_t v = 0;
-                std::memcpy(&v, op->props + ac->offset, 4);
-                v += 1;
-                std::memcpy(op->props + ac->offset, &v, 4);
-            }
-        ++activations_;
-        ++op_class_counts_[op->cls ? op->cls->path() : "?"];
-        if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+        // 0x00e11d1c: an action that runs takes the input without a new activation.
+        const bool me = lk_.profile() == GameProfile::MirrorsEdge;
+        if (!me || !running(seq, op)) {
+            populate_variables(op);
+            kset_bool(op, KbActive, true);
+            if (Property* ac = kprop(op, KActivateCount))
+                if (ac->pk == PropKind::Int) {
+                    int32_t v = 0;
+                    std::memcpy(&v, op->props + ac->offset, 4);
+                    v += 1;
+                    std::memcpy(op->props + ac->offset, &v, 4);
+                }
+            ++activations_;
+            ++op_class_counts_[op->cls ? op->cls->path() : "?"];
+            if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+        }
         if (!matinee_) return false;
         if (!matinee_->has_data(op)) {
             stop(op, "SeqAct_Interp has no InterpData; the outputs fire at once");
@@ -1477,11 +1515,21 @@ bool Kismet::activate_input(Object* op, int input_index) {
             kset_bool(op, KbActive, false);
             return true;
         }
-        // One update of the PC reads Play and Reverse before Stop (0x00e522e0)
-        // and clears them all: a restart of this frame wins over a Reset.
-        if (uint8_t* halt = input_link(op, 2); halt && input_index <= 2) bool_put(n_.il_impulse, halt, false);
         LockedFloor floor(world_);
-        matinee_->activate(op, input_index);
+        if (me) {
+            // One update of the PC reads all the inputs (0x00e522e0) and clears them: a
+            // restart of this frame wins over the Stop that a Reset has set.
+            unsigned pulses = 1u << std::min(input_index, 31);
+            for (int i = 0; i < 5; ++i)
+                if (uint8_t* link = input_link(op, i); link && bool_at(n_.il_impulse, link)) {
+                    pulses |= 1u << i;
+                    bool_put(n_.il_impulse, link, false);
+                }
+            matinee_->activate_all(op, pulses);
+        } else {
+            if (uint8_t* halt = input_link(op, 2); halt && input_index <= 2) bool_put(n_.il_impulse, halt, false);
+            matinee_->activate(op, input_index);
+        }
         floor.carry();
         if (matinee_->wants_update(op) && seq) {
             bool listed = false;
@@ -1540,7 +1588,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
                 // supersedes a Stop before the latent update publishes it.
                 if (me && kind == KindPlaySound && input_index <= 1) {
                     if (input_index == 0) populate_variables(op);
-                    td_play_sound_activated(op, input_index);
+                    td_play_sound_activated(op, input_index, false);
+                    a.sound_again = input_index == 0;
                     return true;
                 }
                 if (input_index == 1 && kismet_class(op->cls).update_kind == KindTdAIPlayAnimation &&
@@ -1562,14 +1611,6 @@ bool Kismet::activate_input(Object* op, int input_index) {
             }
     }
 
-    if (me && kind == KindDelay && input_index != 0) return true;
-    if (me && kind == KindPlaySound && input_index == 1) {
-        // A tail can outlive the latent action. Silence it without a new
-        // activation or a synthetic Stopped pulse.
-        if (auto* audio = audio_instance(vm_)) audio->kismet_stop_sound(op);
-        world_.set_float(op, "SoundDuration", 0.f);
-        return true;
-    }
     populate_variables(op);
     kset_bool(op, KbActive, true);
     if (Property* ac = kprop(op, KActivateCount))
@@ -1625,7 +1666,10 @@ bool Kismet::activate_input(Object* op, int input_index) {
     }
     if (kind == KindGrenade && !apt::property(op, "Targets").array().num) {
         if (auto* area = world_.get_object(op, "GrenadeTargetArea")) world_.event(area, "ThrowGrenade");
-    } else if (!bink && uses_stock_action_handler(op, lk_.profile())) dispatch_action_handlers(op);
+    } else if (!bink && uses_stock_action_handler(op, lk_.profile())) {
+        if (me && op->cls->path() == "Engine.SeqAct_Toggle") toggle_links(op);
+        dispatch_action_handlers(op);
+    }
     else if (!scripted) run_native_activated(op, input_index);
     if (uint8_t* in = input_link(op, input_index)) bool_put(n_.il_impulse, in, false);
 
@@ -1688,6 +1732,26 @@ std::vector<Object*> Kismet::target_objs(Object* op) {
     return out;
 }
 
+// 00e1c7d0, before it calls the handlers: the linked bools and events. The first active input decides.
+void Kismet::toggle_links(Object* op) {
+    const auto active = [&](int i) {
+        const uint8_t* in = input_link(op, i);
+        return in && bool_at(n_.il_impulse, in);
+    };
+    const int pin = active(0) ? 0 : active(1) ? 1 : active(2) ? 2 : -1;
+    const auto next = [&](bool now) { return pin < 0 ? now : pin == 2 ? !now : pin == 0; };
+    for (Object* var : named_variables(op, "Bool")) {
+        bool ok = false;
+        const bool now = var_bool(var, &ok);
+        if (ok) set_var_bool(var, next(now));
+    }
+    for (Object* event : event_link_events(op)) {
+        if (!event) continue;
+        kset_bool(event, KbEnabled, next(kbool(event, KbEnabled)));
+        world_.event(event, "Toggled");
+    }
+}
+
 void Kismet::dispatch_action_handlers(Object* op) {
     if (!kbool(op, KbCallHandler)) return;
     Name handler = world_.get_name(op, "HandlerName");
@@ -1741,6 +1805,11 @@ void Kismet::dispatch_action_handlers(Object* op) {
         }
     }
     if (targets.empty()) return;
+    const auto skipped = [&](Object* target) {
+        if (lk_.profile() == GameProfile::MirrorsEdge)
+            world_.note_once("Kismet " + cls + ": no " + names().str(handler) + " on " + target->cls->path() +
+                             ", the target is skipped as on the PC");
+    };
     auto* controller_class = lk_.find_class("Engine.Controller");
     const auto handler_name = names().str(handler);
     auto valid = [&](Object* o) {
@@ -1749,17 +1818,24 @@ void Kismet::dispatch_action_handlers(Object* op) {
     };
     for (Object* receiver : targets) {
         if (!valid(receiver)) continue;
+        auto* const target = receiver;
         Function* fn = vm_.find_function(receiver, handler);
         if (!fn && !retail) {
             if (receiver->is_a(world_.pawn_class()))
                 receiver = world_.get_object(receiver, "Controller");
             else if (receiver->is_a(controller_class))
                 receiver = world_.get_object(receiver, "Pawn");
-            else continue;
+            else {
+                skipped(target);
+                continue;
+            }
             if (!valid(receiver)) continue;
             fn = vm_.find_function(receiver, handler);
         }
-        if (!fn) continue;
+        if (!fn) {
+            skipped(target);
+            continue;
+        }
 
         Property* action = nullptr;
         unsigned num_parms = 0;
@@ -1772,7 +1848,10 @@ void Kismet::dispatch_action_handlers(Object* op) {
         }
         if (num_parms != 1 || !action || !action->ref ||
             action->ref->kind != ObjKind::Class ||
-            !op->is_a(static_cast<Class*>(action->ref))) continue;
+            !op->is_a(static_cast<Class*>(action->ref))) {
+            skipped(target);
+            continue;
+        }
         if (trace_on_)
             if (trace_on_) trace("f" + std::to_string(frame_) + " handler " + handler_name + " " + receiver->path());
         if (!world_.event_parms(receiver, handler_name.c_str(), [&](Function*, uint8_t* parms) {
@@ -1924,14 +2003,15 @@ bool copy_music_track(Property* dst_prop, uint8_t* dst, const uint8_t* src, Stru
 
 }  // namespace
 
-void Kismet::td_play_sound_activated(Object* op, int input_index) {
+// 0x00e27ea0 and 0x0125c030 start the action, 0x00e282e0 is its step. A Stop starts an action that has ended too: Out and
+// Stopped follow at once, and the maps chain the next line of a talk on them.
+void Kismet::td_play_sound_activated(Object* op, int input_index, bool starts) {
     if (!op) return;
     if (input_index == 1) {
-        // Stop is edge-triggered. The latent update publishes Stopped on the
-        // following sequence update; the Stop input itself has no impulse.
         kset_bool(op, KbStopped, true);
         world_.set_float(op, "SoundDuration", 0.f);
         if (auto* audio = audio_instance(vm_)) audio->kismet_stop_sound(op);
+        if (starts) fire_output(op, 0);
         return;
     }
 
@@ -1943,7 +2023,7 @@ void Kismet::td_play_sound_activated(Object* op, int input_index) {
     auto* info = world_.world_info();
     const float dilation = info ? world_.get_float(info, "TimeDilation") : 1.f;
     duration = (duration + kfloat(op, KExtraDelay)) * dilation;
-    world_.set_float(op, "SoundDuration", std::max(0.f, duration));
+    if (cue) world_.set_float(op, "SoundDuration", std::max(0.f, duration));
     kset_bool(op, KbStopped, false);
     // Keep the action as the subtitle policy source even for latent subclasses.
     std::vector<Vec3> offsets;
@@ -1961,10 +2041,71 @@ void Kismet::td_play_sound_activated(Object* op, int input_index) {
     fire_output(op, 0);
 }
 
+// The track of an action: the one linked to CustomMusicTrack, or the one of this type in its bank.
+const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*& type) {
+    if (custom) {
+        for (Object* variable : named_variables(op, "CustomMusicTrack")) {
+            if (Object* named = resolve_named(variable)) variable = named;
+            if (!variable || !variable->props) continue;
+            Property* p = world_.prop_of(variable, "MusicTrack");
+            if (!p || p->pk != PropKind::Struct) continue;
+            type = prop_struct_type(p);
+            return variable->props + p->offset;
+        }
+        return nullptr;
+    }
+    Object* bank = nullptr;
+    Property* bank_prop = nullptr;
+    auto accept_bank = [&](Object* candidate) {
+        if (!candidate || !candidate->props) return false;
+        Property* p = world_.prop_of(candidate, "MusicTrackBank");
+        if (!p || p->pk != PropKind::Array) return false;
+        bank = candidate;
+        bank_prop = p;
+        return true;
+    };
+    for (Object* variable : named_variables(op, "MusicTrackBank"))
+        if (!bank && accept_bank(variable)) break;
+    const Name wanted_bank = world_.get_name(op, "TrackBankName");
+    if (!bank && !wanted_bank.none()) {
+        perf::FrameTimer timer(&perf::FrameTimers::music);
+        bank = music_banks_.find(lk_.objects(), lk_.binding_revision(), lk_.freed_slots(), wanted_bank);
+        if (bank) bank_prop = world_.prop_of(bank, "MusicTrackBank");
+#ifndef __vita__
+        if (std::getenv("ME_CHECK_MUSIC")) {
+            Object* expected = nullptr;
+            for (auto* candidate : lk_.objects()) {
+                if (!candidate || !candidate->props || !candidate->cls) continue;
+                auto* tracks = world_.prop_of(candidate, "MusicTrackBank");
+                if (!tracks || tracks->pk != PropKind::Array) continue;
+                auto* name = world_.prop_of(candidate, "VarName");
+                if (!name || name->pk != PropKind::Name) continue;
+                Name value;
+                std::memcpy(&value, candidate->props + name->offset, sizeof value);
+                if (value == wanted_bank) {
+                    expected = candidate;
+                    break;
+                }
+            }
+            if (bank != expected) throw VmError{"music bank mismatch"};
+        }
+#endif
+    }
+    if (!bank || !bank_prop || wanted.none()) return nullptr;
+    Property* inner = prop_inner(bank_prop);
+    type = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+    const int32_t stride = inner ? prop_element_stride(inner) : 0;
+    const auto* arr = reinterpret_cast<const ScriptArray*>(bank->props + bank_prop->offset);
+    for (int32_t i = 0; type && arr->data && stride > 0 && i < arr->num; ++i) {
+        const uint8_t* track = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(stride);
+        if (music_track_type(track, type) == wanted) return track;
+    }
+    return nullptr;
+}
+
 void Kismet::crossfade_music_activated(Object* op, int input_index) {
     if (!op || !op->props) return;
     AudioRuntime* audio = audio_instance(vm_);
-    const auto music_group = names().make(lk_.profile() == GameProfile::MirrorsEdge ? "Music" : "GameMusic");
     Property* next_prop = world_.prop_of(op, "NextTrackToPlay");
     Struct* next_type = next_prop && next_prop->pk == PropKind::Struct ? prop_struct_type(next_prop) : nullptr;
     uint8_t* next = next_prop ? op->props + next_prop->offset : nullptr;
@@ -1989,6 +2130,45 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
         return std::string();
     };
 
+    const auto wanted_type = [&] {
+        const auto text = linked_string("TrackTypeToFadeTo");
+        return text.empty() ? Name{} : names().make_split(text);
+    };
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        // 0x00fbb200. The action has its own track and leaves every other sound alone. What it starts here
+        // begins in crossfade_music_update, not before the next tick.
+        Struct* type = nullptr;
+        if (input_index <= 1) {
+            const uint8_t* track = music_track(op, input_index == 1, input_index == 1 ? Name{} : wanted_type(), type);
+            if (!track) {
+                log_once("kismet-musictrack:" + op->path(), "Kismet CrossFadeMusicTracks found no matching music track");
+                return;
+            }
+            if (audio && audio->music_plays(op, music_track_cue(track, type))) return;
+            if (!copy_music_track(next_prop, next, track, type)) return;
+            remember_references(op);
+            float at = float(world_.time());
+            if (audio && audio->music_has_track(op)) at += music_param(next, next_type, "DelayBetweenOldAndNewTrack", 0.f);
+            world_.set_float(op, "NextTrackToPlayAt", at);
+            if (audio) audio->music_queued(op);
+        } else if (input_index == 2) {
+            // 0x00fbb0d0, then the script ClientFadeOutMusicTrack.
+            const uint8_t* track = music_track(op, false, world_.get_name(op, "CurrTrackType"), type);
+            if (!track || !audio || !audio->music_has_track(op)) return;
+            audio->music_fade_out(op, music_param(track, type, "FadeOutTime", 0.f),
+                                  music_param(track, type, "FadeOutVolumeLevel", 0.f));
+            world_.set_name(op, "CurrTrackType", Name{});
+        } else {
+            // ClientAdjustMusicTrackVolume. Both values are 0 without a variable (0x00fbb572, 0x00fbb5c2).
+            const float duration = linked_float("AdjustVolumeDuration", 0.f), level = linked_float("AdjustVolumeLevel", 0.f);
+            world_.set_float(op, "AdjustVolumeDuration", duration);
+            world_.set_float(op, "AdjustVolumeLevel", level);
+            if (audio) audio->music_adjust(op, duration, level);
+        }
+        return;
+    }
+    const Name music_group = names().make("GameMusic");
+
     if (input_index == 3) {
         const float duration = linked_float("AdjustVolumeDuration", world_.get_float(op, "AdjustVolumeDuration"));
         const float level = linked_float("AdjustVolumeLevel", world_.get_float(op, "AdjustVolumeLevel"));
@@ -2011,70 +2191,9 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
         return;
     }
 
-    bool copied = false;
-    if (input_index == 1) {
-        for (Object* variable : named_variables(op, "CustomMusicTrack")) {
-            if (Object* named = resolve_named(variable)) variable = named;
-            if (!variable || !variable->props) continue;
-            Property* custom_prop = world_.prop_of(variable, "MusicTrack");
-            if (!custom_prop || custom_prop->pk != PropKind::Struct) continue;
-            copied = copy_music_track(next_prop, next, variable->props + custom_prop->offset,
-                                      prop_struct_type(custom_prop));
-            if (copied) break;
-        }
-    } else {
-        Object* bank = nullptr;
-        Property* bank_prop = nullptr;
-        auto accept_bank = [&](Object* candidate) {
-            if (!candidate || !candidate->props) return false;
-            Property* p = world_.prop_of(candidate, "MusicTrackBank");
-            if (!p || p->pk != PropKind::Array) return false;
-            bank = candidate;
-            bank_prop = p;
-            return true;
-        };
-        for (Object* variable : named_variables(op, "MusicTrackBank"))
-            if (!bank && accept_bank(variable)) break;
-        const Name wanted_bank = world_.get_name(op, "TrackBankName");
-        if (!bank && !wanted_bank.none()) {
-            perf::FrameTimer timer(&perf::FrameTimers::music);
-            bank = music_banks_.find(lk_.objects(), lk_.binding_revision(), lk_.freed_slots(), wanted_bank);
-            if (bank) bank_prop = world_.prop_of(bank, "MusicTrackBank");
-#ifndef __vita__
-            if (std::getenv("ME_CHECK_MUSIC")) {
-                Object* expected = nullptr;
-                for (auto* candidate : lk_.objects()) {
-                    if (!candidate || !candidate->props || !candidate->cls) continue;
-                    auto* tracks = world_.prop_of(candidate, "MusicTrackBank");
-                    if (!tracks || tracks->pk != PropKind::Array) continue;
-                    auto* name = world_.prop_of(candidate, "VarName");
-                    if (!name || name->pk != PropKind::Name) continue;
-                    Name value;
-                    std::memcpy(&value, candidate->props + name->offset, sizeof value);
-                    if (value == wanted_bank) {
-                        expected = candidate;
-                        break;
-                    }
-                }
-                if (bank != expected) throw VmError{"music bank mismatch"};
-            }
-#endif
-        }
-        const std::string wanted_type = linked_string("TrackTypeToFadeTo");
-        if (bank && bank_prop && !wanted_type.empty()) {
-            Property* inner = prop_inner(bank_prop);
-            Struct* track_type = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
-            const int32_t stride = inner ? prop_element_stride(inner) : 0;
-            const auto* arr = reinterpret_cast<const ScriptArray*>(bank->props + bank_prop->offset);
-            for (int32_t i = 0; arr && arr->data && stride > 0 && i < arr->num; ++i) {
-                const uint8_t* track = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(stride);
-                if (!track_type || names().str(music_track_type(track, track_type)) != wanted_type) continue;
-                copied = copy_music_track(next_prop, next, track, track_type);
-                break;
-            }
-        }
-    }
-
+    Struct* found_type = nullptr;
+    const uint8_t* found = music_track(op, input_index == 1, input_index == 1 ? Name{} : wanted_type(), found_type);
+    const bool copied = found && copy_music_track(next_prop, next, found, found_type);
     if (copied) remember_references(op);
     Object* cue = next && next_type ? music_track_cue(next, next_type) : nullptr;
     if (!cue) {
@@ -2102,6 +2221,20 @@ bool Kismet::crossfade_music_update(Object* op, bool* produced_output) {
     Struct* next_type = next_prop && next_prop->pk == PropKind::Struct ? prop_struct_type(next_prop) : nullptr;
     uint8_t* next = next_prop ? op->props + next_prop->offset : nullptr;
     Object* cue = next && next_type ? music_track_cue(next, next_type) : nullptr;
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        // 0x00fba0d0, in every tick of the action, that of its activation included. It asks for the track of
+        // NextTrackToPlay each time; the one that the action has already does not start again.
+        if (float(world_.time()) <= play_at) return false;
+        AudioRuntime* audio = audio_instance(vm_);
+        if (cue && audio)
+            audio->music_start(op, cue, {music_param(next, next_type, "FadeInTime", 0.f),
+                                         music_param(next, next_type, "FadeInVolumeLevel", 0.f),
+                                         music_param(next, next_type, "FadeOutTime", 0.f),
+                                         music_param(next, next_type, "FadeOutVolumeLevel", 0.f)});
+        if (next && next_type) world_.set_name(op, "CurrTrackType", music_track_type(next, next_type));  // 0x00fba980
+        if (fire_output(op, 0)) *produced_output = true;
+        return true;
+    }
     if (play_at >= 0.f && cue && world_.time() + 0.0001 < double(play_at)) return false;
 
     if (play_at >= 0.f && cue) {
@@ -2123,12 +2256,19 @@ bool Kismet::subtitles_forced_off() const {
     return world_.get_bool(world_.game_engine(), "bSubtitlesForcedOff");
 }
 
+// 00F95A47 asks for a higher priority: of two equal signs the first stays until its end.
 const Kismet::Subtitle* Kismet::subtitle() const {
     const Subtitle* current = nullptr;
     for (const auto& cue : subtitles_)
         if (cue.start <= subtitle_time_ && subtitle_time_ < cue.start + cue.duration &&
-            (!current || current->priority <= cue.priority)) current = &cue;
+            (!current || current->priority < cue.priority)) current = &cue;
     return current;
+}
+
+// The PC config overlay retains the selected translation's extension.
+static std::string game_language(const ConfigDb* db) {
+    const auto* file = db ? db->localization_file("TdGame") : nullptr;
+    return file ? NameTable::lower(file->name.substr(file->name.rfind('.') + 1)) : "int";
 }
 
 // 0125f060 resolves each Strings data-store reference before queuing the
@@ -2136,18 +2276,20 @@ const Kismet::Subtitle* Kismet::subtitle() const {
 void Kismet::trigger_subtitle(Object* op) {
     auto entries = apt::property(op, "Subtitles");
     auto* engine = world_.game_engine();
-    if (!entries.array().num || !world_.get_bool(engine, "bSubtitlesEnabled") ||
-        world_.get_bool(engine, "bSubtitlesForcedOff")) return;
     const auto* db = world_.game_config();
+    // 0125F2AA: in another language than English this is what a sign says, and the option for subtitles does not hide it.
+    const bool translation = game_language(db) != "int";
+    if (!entries.array().num || (!translation && (!world_.get_bool(engine, "bSubtitlesEnabled") ||
+                                                  world_.get_bool(engine, "bSubtitlesForcedOff")))) return;
     const float duration = world_.get_float(op, "Duration");
     const float priority = world_.get_float(op, "Priority");
     const bool wrap = world_.get_bool(op, "bManualWordWrap");
     // FSubtitleManager::SetSubtitle (00f94eb0) replaces the sequence by ID.
     if (!std::isfinite(priority) || priority <= 0.f ||
         !std::isfinite(duration) || duration <= 0.f) return;
-    subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
-        return cue.source == op;
-    }), subtitles_.end());
+    const auto same = [&](const Subtitle& cue) { return cue.source == op; };
+    auto place = std::find_if(subtitles_.begin(), subtitles_.end(), same) - subtitles_.begin();
+    subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), same), subtitles_.end());
     if (subtitles_.empty()) subtitle_time_ = 0.f;
     for (int i = 0; i < entries.array().num; ++i) {
         const auto entry = entries.element(i);
@@ -2168,7 +2310,7 @@ void Kismet::trigger_subtitle(Object* op) {
         const float start = std::min(duration, entry.field("Time").as<float>(PropKind::Float));
         const float end = std::min(duration, entries.element(i + 1).field("Time").as<float>(PropKind::Float, duration));
         if (text.find_first_not_of(" \t\r\n") != std::string::npos && end > start)
-            subtitles_.push_back({std::move(text), subtitle_time_ + start, end - start, priority, wrap, op});
+            subtitles_.insert(subtitles_.begin() + place++, {std::move(text), subtitle_time_ + start, end - start, priority, wrap, op, translation});
     }
 }
 
@@ -2292,14 +2434,17 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             world_.event(pawn, input_index ? "DisableHairRagdoll" : "EnableHairRagdoll");
         return;
     }
-    if (cls == "Engine.SeqCond_IncrementFloat" && lk_.profile() == GameProfile::MirrorsEdge) {
+    if ((cls == "Engine.SeqCond_IncrementFloat" || cls == "Engine.SeqCond_CompareFloat") &&
+        lk_.profile() == GameProfile::MirrorsEdge) {
         // 00e19c70 uses addss, exact comparisons and five independent pins.
+        // 00e19750 compares alone.
+        const bool adds = cls == "Engine.SeqCond_IncrementFloat";
         kset_bool(op, KbAutoActivateOutputLinks, false);
-        const float a = world_.get_float(op, "ValueA") + kfloat(op, KIncrementAmount);
+        const float a = world_.get_float(op, "ValueA") + (adds ? kfloat(op, KIncrementAmount) : 0.f);
         const float b = world_.get_float(op, "ValueB");
-        world_.set_float(op, "ValueA", a);
+        if (adds) world_.set_float(op, "ValueA", a);
         // 00e0e300 -> 00e1d200 publishes to every A, including read links.
-        for (auto* var : named_variables(op, "A")) {
+        for (auto* var : adds ? named_variables(op, "A") : std::vector<Object*>{}) {
             if (!kprop(var, KFloatValue)) var = resolve_named(var);
             if (var && var->props) float_put(kprop(var, KFloatValue), var->props, a);
         }
@@ -2311,12 +2456,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         return;
     }
     if (cls == "TdGame.SeqCond_TdCaseLanguage") {
-        // The PC config overlay retains the selected translation's extension.
-        const auto* db = world_.game_config();
-        const auto* file = db ? db->localization_file("TdGame") : nullptr;
-        const auto lang = file ? NameTable::lower(file->name.substr(file->name.rfind('.') + 1)) : "int";
         kset_bool(op, KbAutoActivateOutputLinks, false);
-        fire_output(op, td_language_output(lang));
+        fire_output(op, td_language_output(game_language(world_.game_config())));
         return;
     }
     if (lk_.profile() == GameProfile::MirrorsEdge && cls == "Engine.SeqAct_SetMatInstScalarParam") {
@@ -2509,7 +2650,14 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     if (cls == "Engine.SeqAct_ActivateRemoteEvent") {
         const auto tag = kname(op, KEventName);
         if (tag.none()) return;
-        send_remote(tag, kobject(op, KInstigator));
+        Object* instigator = kobject(op, KInstigator);
+        Object* world = nullptr;
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            // 0x00e36500: the world is the originator, and the instigator too if there is none.
+            world = world_.world_info();
+            if (!instigator) kset_object(op, KInstigator, instigator = world);
+        }
+        send_remote(tag, instigator, world);
     } else if (retail_extent_enabled() && (cls == "Engine.SeqAct_AddInt" ||
                                            cls == "Engine.SeqAct_SubtractInt")) {
         const auto sum = [&](const char* connector, int32_t fallback) {
@@ -2928,7 +3076,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                  "update");
     } else if ((cls == "Engine.SeqAct_PlaySound" && lk_.profile() == GameProfile::MirrorsEdge) ||
                cls == "TdGame.SeqAct_TdPlaySound" || cls == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
-        td_play_sound_activated(op, input_index);
+        td_play_sound_activated(op, input_index, true);
     } else if (cls == "Engine.SeqAct_PlaySound" || cls == "AliceGame.SeqAct_Speak") {
         play_sound();
     } else if (cls == "Engine.SeqAct_CrossFadeMusicTracks") {
@@ -2948,6 +3096,12 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 if (Property* target = kprop(variable, KStrValue); target && target->pk == PropKind::Str)
                     str_set(*reinterpret_cast<ScriptArray*>(variable->props + target->offset), stored);
         }
+    } else if (cls == "Engine.SeqAct_DelaySwitch" && lk_.profile() == GameProfile::MirrorsEdge) {
+        delay_switch_activated(op);
+    } else if (cls == "Engine.SeqAct_ForceMaterialMipsResident" && lk_.profile() == GameProfile::MirrorsEdge) {
+        float_put(kprop(op, KRemainingTime), op->props, world_.get_float(op, "ForceDuration"));
+    } else if (cls == "Engine.SeqAct_CauseDamageRadial" && lk_.profile() == GameProfile::MirrorsEdge) {
+        radial_damage(op);
     } else if (cls == "Engine.SeqAct_Delay" || cls == "Engine.SeqAct_WaitForLevelsVisible") {
         // The action starts on activation; the wait or countdown runs in Update.
     } else if (cls == "AliceGame.SeqAct_Checkpoint") {
@@ -3040,7 +3194,9 @@ void Kismet::run_native_activated(Object* op, int input_index) {
               (in_impulse ? " (In impulse)" : ""));
         if (kbool(op, KbOpen) && in_impulse) {
             fire_output(op, 0);
-            if (auto_close > 0 && activate_count >= kint(op, KCurrentCloseCount))
+            // The class of Mirror's Edge has no CurrentCloseCount: the limit is AutoCloseCount itself.
+            const int32_t limit = lk_.profile() == GameProfile::MirrorsEdge ? auto_close : kint(op, KCurrentCloseCount);
+            if (auto_close > 0 && activate_count >= limit)
                 kset_bool(op, KbOpen, false);  // closed due to autocount exceeded
         }
     } else if (retail_extent_enabled() && cls == "Engine.SeqCond_SwitchClass") {
@@ -3534,8 +3690,13 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             });
         }
     } else if (cls.rfind("Engine.SeqAct_", 0) == 0 || cls.rfind("AliceGame.SeqAct_", 0) == 0 ||
-               cls.rfind("TdGame.SeqAct_", 0) == 0 ||
-               cls.rfind("Kynapse.SeqAct_", 0) == 0) {
+               cls.rfind("TdGame.SeqAct_", 0) == 0 || cls.rfind("Kynapse.SeqAct_", 0) == 0 ||
+               (lk_.profile() == GameProfile::MirrorsEdge && cls.find(".UIAction_") != std::string::npos)) {
+        // Whatever else the PC does for this class, a target with a handler gets it (00e12820).
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            world_.note_native_gap(cls, "action without native code of ours", op->path());
+            dispatch_action_handlers(op);
+        }
         stop(op, "action " + cls + " is not simulated");
     }
 }
@@ -3704,7 +3865,9 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
             *finished = true;
             break;
         }
-        float left = kfloat(op, KSoundDuration) - dt;
+        auto* a = chained() ? running(sequence_of(op), op) : nullptr;
+        const bool again = a && std::exchange(a->sound_again, false);
+        float left = kfloat(op, KSoundDuration) - (again || (a && !kobject(op, KPlaySound)) ? 0.f : dt);
         if (uint8_t* a = kaddr(op, KSoundDuration)) std::memcpy(a, &left, 4);
         if (left <= 0.f) {
             fire_output(op, 1);
@@ -3827,6 +3990,22 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         kset_bool(op, KbAborted, false);
         break;
     }
+    case KindDelaySwitch:
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            *finished = delay_switch_update(op, dt, produced_output);
+            break;
+        }
+        [[fallthrough]];
+    case KindForceMips:
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            // 0x00e0bbe0, then 0x00e08420 sends Finished. The textures themselves need nothing here.
+            const float left = kfloat(op, KRemainingTime) - dt;
+            float_put(kprop(op, KRemainingTime), op->props, left);
+            *finished = left <= 0.f;
+            if (*finished) *produced_output = fire_output(op, 0);
+            break;
+        }
+        [[fallthrough]];
     case KindOther:
     default:
         if (op->cls->name == names().make("SeqAct_TdTutorialCompleted")) {
@@ -4202,27 +4381,24 @@ void Kismet::tick_chains(float dt) {
         if (work.active) {
             auto& list = *work.active;
             list.erase(std::remove_if(list.begin(), list.end(), [](const ActiveOp& a) { return !a.op; }), list.end());
-            for (size_t i = list.size(); i-- > 0;) {
-                Queued next{list[i].op, 0};
-                for (auto it = chain.begin(); it != chain.end(); ++it)
-                    if (it->op == next.op) {
-                        next.inputs = it->inputs;
-                        chain.erase(it);
-                        break;
-                    }
-                chain.push_back(next);
-            }
+            for (size_t i = list.size(); i-- > 0;) queue_op(work.seq, list[i].op, -1, true);
         }
         run_chain(work.seq, chain, dt);
     }
 }
 
 void Kismet::run_chain(Object* seq, std::vector<Queued>& chain, float dt) {
+    // 00e11ae0: what still runs is kept once, at the place of its first step, and waits on top for the next tick.
+    std::vector<Object*> kept;
     for (int steps = 0; !chain.empty() && steps < 999; ++steps) {
         const Queued next = chain.back();
         chain.pop_back();
         run_queued(seq, next, dt);
+        if (running(seq, next.op) && std::find(kept.begin(), kept.end(), next.op) == kept.end())
+            kept.push_back(next.op);
     }
+    for (size_t i = kept.size(); i-- > 0;)
+        if (running(seq, kept[i])) queue_op(seq, kept[i], -1, true);
 }
 
 void Kismet::give_impulses(Object* op, uint64_t inputs) {
@@ -4239,11 +4415,12 @@ void Kismet::give_impulses(Object* op, uint64_t inputs) {
     if (op->is_a(seq_class_) || kind == KindActorFactory || kind == KindCrowd || kind == KindDummyFire ||
         kind == KindPlaySound || kind == KindPlayBink) {
         clear();
+        // Play is asked first. The sound that it starts forgets a Stop of the same step, unless the action starts too.
+        if (kind == KindPlaySound && first == 0 && chained() && (running(sequence_of(op), op) || !kobject(op, KPlaySound))) inputs = 1;
         for (int i = first; i < 64; ++i)
             if (inputs >> i & 1) activate_input(op, i);
         return;
     }
-    if (interp_class_ && op->is_a(interp_class_)) clear();
     activate_input(op, first);
     clear();
 }
@@ -5561,7 +5738,7 @@ std::vector<std::string> Kismet::spawned_report(int frame) {
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
-bool Kismet::send_remote(Name tag, Object* instigator) {
+bool Kismet::send_remote(Name tag, Object* instigator, Object* originator) {
     if (tag.none()) return false;
     const auto name = names().str(tag);
     const auto receivers = remote_events_.find(name);
@@ -5571,7 +5748,7 @@ bool Kismet::send_remote(Name tag, Object* instigator) {
         return false;
     }
     for (Object* receiver : receivers->second)
-        activate_event(receiver, instigator, instigator);
+        activate_event(receiver, originator ? originator : instigator, instigator);
     return true;
 }
 
@@ -5609,7 +5786,8 @@ bool Kismet::activate_event(Object* ev, Object* originator, Object* instigator,
         if (bEnable->pk == PropKind::Bool && !bool_get(bEnable, ev->props + bEnable->offset)) return false;
     const int max_trigger = kint(ev, KMaxTriggerCount);
     const int triggers = kint(ev, KTriggerCount);
-    if (max_trigger > 0 && triggers >= max_trigger) return false;
+    // 0x00e06849: only 0 has no limit. A count of -1 never runs.
+    if ((lk_.profile() == GameProfile::MirrorsEdge ? max_trigger != 0 : max_trigger > 0) && triggers >= max_trigger) return false;
     const float delay = kfloat(ev, KReTriggerDelay);
     if (delay > 0.f && triggers > 0) {
         const float last = kfloat(ev, KActivationTime);
@@ -5729,6 +5907,8 @@ bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
         }
         fire_output(ev, idx);
     }
+    // 00e123d0: an event waits in the queue even if each of its outputs is switched off.
+    if (chained() && ev != executing_) queue_op(sequence_of(ev), ev, -1, false);
     publish_variables(ev);
     return true;
 }
@@ -6266,6 +6446,94 @@ std::vector<Object*> Kismet::named_variables(Object* op, const char* desc) {
     return out;
 }
 
+namespace {
+
+// The published value of these is the sum of all the floats of the link.
+bool adds_floats(const Object* op) {
+    const auto path = op->cls->path();
+    return path == "Engine.SeqCond_IncrementFloat" || path == "Engine.SeqCond_CompareFloat";
+}
+
+float read_float_variable(World& world, Object* v, Property* field, GameProfile profile) {
+    float f = 0;
+    if (profile == GameProfile::MirrorsEdge && v->cls->path() == "Engine.SeqVar_RandomFloat") {
+        // v536 0xe0cec0 samples and stores FloatValue on each read. Its
+        // cooked zero is only the initial value.
+        const float low = world.get_float(v, "Min");
+        const float high = world.get_float(v, "Max");
+        const float unit = float(core_natives_crt_rand()) * (1.f / 32767.f);
+        f = low + (high - low) * unit;
+        float_put(field, v->props, f);
+    } else {
+        std::memcpy(&f, v->props + field->offset, 4);
+    }
+    return f;
+}
+
+}  // namespace
+
+// 0x00e1ebf0. The time between two outputs is the sum of the linked floats; a random one is drawn once here.
+void Kismet::delay_switch_activated(Object* op) {
+    float delay = 0.f;
+    for (Object* v : named_variables(op, "Delay")) {
+        if (!kprop(v, KFloatValue))
+            if (Object* named = resolve_named(v)) v = named;
+        if (Property* field = kprop(v, KFloatValue)) delay += read_float_variable(world_, v, field, lk_.profile());
+    }
+    int_put(kprop(op, KCurrentIdx), op->props, 0);
+    float_put(kprop(op, KSwitchDelay), op->props, delay);
+    float_put(kprop(op, KNextLinkTime), op->props, delay);
+}
+
+// 0x00e2a7a0. Each linked target is a centre and is not hurt itself. The place of the hit is the centre.
+void Kismet::radial_damage(Object* op) {
+    Object* instigator = kobject(op, KInstigator);
+    if (instigator && !has_class(instigator, controller_class_))
+        instigator = instigator->is_a(world_.pawn_class()) ? kobject(instigator, KController) : nullptr;
+    Object* const type = world_.get_object(op, "DamageType");
+    for (Object* centre : var_objects(op, "Target")) {
+        if (!has_class(centre, world_.actor_class()) || !world_.is_live(centre)) continue;
+        const Vec3 place = world_.get_vec(centre, "Location");
+        for (const RadialHit& hit : radial_hits(world_, centre, world_.get_float(op, "DamageRadius"), world_.get_float(op, "DamageAmount"),
+                                                world_.get_float(op, "Momentum"), world_.get_bool(op, "bDamageFalloff"))) {
+            if (trace_on_) trace("f" + std::to_string(frame_) + " radial damage " + std::to_string(hit.damage) + " " + hit.actor->path());
+            world_.event_parms(hit.actor, "TakeDamage", [&](Function* fn, uint8_t* parms) {
+                const auto put = [&](const char* name, const auto& value) {
+                    if (Property* p = fn->find_prop(names().make(name))) std::memcpy(parms + p->offset, &value, sizeof value);
+                };
+                put("DamageAmount", hit.damage);
+                put("EventInstigator", instigator);
+                put("HitLocation", place);
+                put("Momentum", hit.momentum);
+                put("DamageType", type);
+            });
+        }
+    }
+}
+
+// 0x00e1ecd0. One output each time the clock runs out, the first one too. An output that is switched off keeps its
+// turn, so the action stays there.
+bool Kismet::delay_switch_update(Object* op, float dt, bool* produced_output) {
+    Property* links = kprop(op, KOutputLinks);
+    if (!links || !kprop(op, KCurrentIdx) || !kprop(op, KSwitchDelay) || !kprop(op, KNextLinkTime)) return true;
+    const int32_t count = reinterpret_cast<const ScriptArray*>(op->props + links->offset)->num;
+    int32_t index = kint(op, KCurrentIdx);
+    float left = kfloat(op, KNextLinkTime);
+    if (left <= 0.f) {
+        if (index < count && fire_output(op, index)) {
+            *produced_output = true;
+            ++index;
+            for (Object* v : named_variables(op, "Active Link")) set_var_int(v, index);
+            int_put(kprop(op, KCurrentIdx), op->props, index);
+        }
+        left = kfloat(op, KSwitchDelay);
+    } else {
+        left -= dt;
+    }
+    float_put(kprop(op, KNextLinkTime), op->props, left);
+    return index >= count;
+}
+
 void Kismet::populate_variables(Object* op) {
     if (!op || !op->props) return;
     Property* p = kprop(op, KVariableLinks);
@@ -6320,23 +6588,10 @@ void Kismet::populate_variables(Object* op) {
                 bool b = var_bool(v, &ok);
                 if (ok) ints.push_back(b ? 1 : 0);
             } else if (dst->pk == PropKind::Float) {
-                if (!kprop(v, KFloatValue) && op->cls->path() == "Engine.SeqCond_IncrementFloat")
+                if (!kprop(v, KFloatValue) && adds_floats(op))
                     if (auto* named = resolve_named(v)) v = named;
                 if (Property* fv = kprop(v, KFloatValue)) {
-                    float f = 0;
-                    if (lk_.profile() == GameProfile::MirrorsEdge &&
-                        v->cls->path() == "Engine.SeqVar_RandomFloat") {
-                        // v536 0xe0cec0 samples and stores FloatValue on
-                        // each read. Its cooked zero is only the initial value.
-                        const float low = world_.get_float(v, "Min");
-                        const float high = world_.get_float(v, "Max");
-                        const float unit = float(core_natives_crt_rand()) * (1.f / 32767.f);
-                        f = low + (high - low) * unit;
-                        float_put(fv, v->props, f);
-                    } else {
-                        std::memcpy(&f, v->props + fv->offset, 4);
-                    }
-                    floats.push_back(f);
+                    floats.push_back(read_float_variable(world_, v, fv, lk_.profile()));
                 } else {
                     bool ok = false;
                     bool b = var_bool(v, &ok);
@@ -6390,7 +6645,7 @@ void Kismet::write_link_property(Object* op, Property* dst, const std::vector<Ob
         else std::memcpy(a, &ints.front(), 4);
     } else if (dst->pk == PropKind::Float && !floats.empty()) {
         float value = floats.front();
-        if (op->cls->path() == "Engine.SeqCond_IncrementFloat")
+        if (adds_floats(op))
             for (size_t i = 1; i < floats.size(); ++i) value += floats[i];
         std::memcpy(a, &value, 4);
     } else if (dst->pk == PropKind::Name && !strings.empty()) {
