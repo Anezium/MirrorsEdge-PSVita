@@ -168,7 +168,8 @@ struct PoseSampler {
 
 // One clip at one time on one skeleton: a UAnimNodeSequence without its node.
 // UTdAnimNodePoseOffset::vf_198 012104E0. What the pose of a weapon changes in
-// a clip made for all the weapons, bone by bone, in the space of the parent.
+// a clip made for all the weapons, bone by bone. The turn is in the space of the bone: the PC works on the
+// stored keys, whose rotation is the opposite of the bone's, and turns those in the space of the parent.
 struct PoseOffset {
     struct Row { Quat turn; Vec3 move; };
     std::vector<int16_t> row;  // of each bone, -1 for a bone that stays
@@ -177,7 +178,7 @@ struct PoseOffset {
     void apply(size_t bone, BoneXform& x) const {
         if (bone >= row.size() || row[bone] < 0) return;
         const Row& r = rows[size_t(row[bone])];
-        x.rot = quat_normalize(quat_mul(r.turn, x.rot));
+        x.rot = quat_normalize(quat_mul(x.rot, r.turn));
         x.pos = {x.pos.x + r.move.x, x.pos.y + r.move.y, x.pos.z + r.move.z};
     }
 };

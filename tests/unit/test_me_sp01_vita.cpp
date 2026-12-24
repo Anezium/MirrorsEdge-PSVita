@@ -7200,6 +7200,95 @@ TEST(me_flight_chase_starts_with_a_step_of_her_legs) {
     CHECK_EQ(legs(), 26608);
 }
 
+// A clip made for all the weapons takes the grip of the weapon in hand (0121BBF0, 012104E0): on the stored keys, which hold
+// the opposite of the turn of a bone, it adds what the pose of this weapon has over the pose of the shared set. The formula is
+// read from the machine code. No PC value: the recordings with bones only have the FNSCARL, whose pose is the shared one.
+TEST(me_flight_shared_clips_take_the_grip_of_the_weapon) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    for (const char* name : {"TdWeapon_Shotgun_Remington870", "TdWeapon_Machinegun_FNMinimi"}) {
+        Sp01VitaSession session;
+        flight_at(session, data, stage, "Office_AfterCS");
+        FlightLift game{session};
+        auto& w = game.w;
+        game.ticks(66);
+        auto* gun = w.linker().find_class("TdSharedContent." + std::string(name));
+        w.event_parms(game.pawn(), "CreateInventory", [gun](Function* fn, uint8_t* parms) {
+            for (Property* p : fn->own_props)
+                if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) && names().str(p->name) == "NewInvClass")
+                    std::memcpy(parms + p->offset, &gun, sizeof gun);
+        });
+        for (int tick = 0; tick < 70; ++tick) {
+            w.set_float(game.pawn(), "Health", 100.f);
+            game.ticks(1);
+        }
+        auto* held = w.get_object(game.pawn(), "Weapon");
+        CHECK(held && held->cls == gun);
+        auto* tree = animtree_runtime(w, w.get_object(game.pawn(), "Mesh3p"));
+        Object *ready = nullptr, *offset = nullptr;
+        for (auto* node : tree->nodes()) {
+            if (w.prop_of(node, "WeaponPoseProfiles")) offset = node;
+            if (apt::is_a(node, "AnimNodeSequence") && w.get_name(node, "AnimSeqName") == names().make("standready") &&
+                tree->node_weight(node) > .999f) ready = node;
+        }
+        CHECK(ready && offset);
+        if (!ready || !offset) return;
+        auto* clip = w.get_object(ready, "AnimSeq");
+        CHECK(w.get_bool(clip->outer, "bIsCommonAnimSet"));
+        const auto profile = apt::property(offset, "WeaponPoseProfiles")
+                                 .element(apt::property(offset, "ActivePoseProfileIndex").as<int32_t>(PropKind::Int));
+        const auto pose_in = [&](const char* set) -> Object* {
+            const auto clips = apt::property(profile.field(set).object(), "Sequences");
+            for (int i = 0; i < clips.array().num; ++i)
+                if (auto* q = clips.element(i).object();
+                    q && w.get_name(q, "SequenceName") == profile.field("AnimationPoseName").as<Name>(PropKind::Name)) return q;
+            return nullptr;
+        };
+        Object *shared = pose_in("AnimationSet"), *own = pose_in("WeaponAnimationSet");
+        CHECK(shared && own && shared != own);
+        if (!shared || !own) return;
+        const auto& bones = tree->mesh()->bones;
+        // The key of the file: the opposite of the turn of the bone.
+        const auto key = [&](Object* q, const std::string& bone, float time) {
+            std::string why;
+            const auto* sequence = animtree_cached_sequence(w.linker(), q, why);
+            if (!sequence) throw std::runtime_error(why);
+            const auto tracks = apt::property(q->outer, "TrackBoneNames");
+            for (int i = 0; i < tracks.array().num; ++i)
+                if (names().str(tracks.element(i).as<Name>(PropKind::Name)) == bone) {
+                    Vec3 at{};
+                    Quat turn{0, 0, 0, 1};
+                    sample_track(sequence->tracks[size_t(i)], time, sequence->length, true, &at, &turn, sequence->basis(1));
+                    return Quat{-turn.x, -turn.y, -turn.z, turn.w};
+                }
+            throw std::runtime_error("no track " + bone);
+        };
+        const auto opposite = [](Quat q) { return Quat{-q.x, -q.y, -q.z, q.w}; };
+        const auto degrees = [](Quat a, Quat b) {
+            return 114.59156f * std::acos(std::min(1.f, std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w)));
+        };
+        std::vector<BoneXform> pose;
+        CHECK(tree->component_bones(&pose));
+        float moved = 0.f;
+        // Not the wrists: other nodes turn them too.
+        for (const char* bone : {"RightWeapon", "RightHandIndex1", "RightHandThumb1", "LeftHandIndex1", "LeftHandThumb1"}) {
+            const size_t b = size_t(std::find_if(bones.begin(), bones.end(), [&](const auto& x) { return x.name == bone; }) - bones.begin());
+            CHECK(b < bones.size());
+            const Quat got = quat_mul(opposite(pose[size_t(bones[b].parent)].rot), pose[b].rot);
+            const Quat played = key(clip, bone, w.get_float(ready, "CurrentTime"));
+            const Quat want = opposite(quat_mul(quat_mul(key(own, bone, 0.f), opposite(key(shared, bone, 0.f))), played));
+            std::printf("    %s %s: %.2f degrees off, the shared clip alone %.2f\n", name, bone, double(degrees(got, want)),
+                        double(degrees(got, opposite(played))));
+            CHECK(degrees(got, want) < .5f);
+            moved = std::max(moved, degrees(want, opposite(played)));
+        }
+        CHECK(moved > 10.f);  // the two weapons are not held as the FNSCARL
+    }
+}
+
 // 012133D0, 01213540, 01210020. Faith stands with a rifle and looks away: her legs step after her. In the recording of the
 // PC the clip of the step comes in and goes out over 0.2 s, a sixth of its weight in each tick.
 TEST(me_flight_armed_step_fades_in_and_out) {

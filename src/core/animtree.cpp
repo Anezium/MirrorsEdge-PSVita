@@ -4780,7 +4780,7 @@ std::shared_ptr<const PoseOffset> build_weapon_pose(AnimTreeRuntime::Impl* im, c
     for (size_t b = 0; b < mesh.bones.size(); ++b) {
         if (!listed[b]) continue;
         const BoneXform x = common.clip_bone(b, from, nullptr), y = weapon.clip_bone(b, to, nullptr);
-        const PoseOffset::Row row{quat_normalize(quat_mul(y.rot, {-x.rot.x, -x.rot.y, -x.rot.z, x.rot.w})),
+        const PoseOffset::Row row{quat_normalize(quat_mul({-x.rot.x, -x.rot.y, -x.rot.z, x.rot.w}, y.rot)),
                                   {y.pos.x - x.pos.x, y.pos.y - x.pos.y, y.pos.z - x.pos.z}};
         offset->stretch += bone_length(row.move);
         offset->row[b] = int16_t(offset->rows.size());
