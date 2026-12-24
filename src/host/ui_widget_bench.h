@@ -13,4 +13,6 @@ int ui_widget_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
 int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
 // The same for lists that keep their elements from one order to the next, for tools/ui_tree_bench/lists.py. ui_list_bench.cpp
 int ui_list_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
+// Random calls to a provider whose fields the scripts make, for tools/ui_tree_bench/fields.py. ui_field_bench.cpp
+int ui_field_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
 }  // namespace amr

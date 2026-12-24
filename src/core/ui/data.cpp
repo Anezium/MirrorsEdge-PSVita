@@ -205,6 +205,7 @@ void stop_data(Runtime& rt) {
 void add_data(Runtime& rt) {
     add_stores(rt);
     add_resources(rt);
+    add_fields(rt);
     add_profile(rt);
     add_online(rt);
     add_styles(rt);

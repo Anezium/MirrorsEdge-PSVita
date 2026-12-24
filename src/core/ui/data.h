@@ -133,6 +133,7 @@ bool style_in_state(Runtime&, const uint8_t* reference, const Object* state, Sty
 // Each file adds its classes.
 void add_stores(Runtime&);
 void add_resources(Runtime&);
+void add_fields(Runtime&);
 void add_profile(Runtime&);
 void add_online(Runtime&);
 void add_styles(Runtime&);

@@ -216,30 +216,6 @@ void BindingsChanged(Vm& vm, Frame& f, Object*, uint8_t*) {
     if (state->hud) state->hud->set_shoulders_swapped(state->input->shoulders_swapped());
 }
 
-// 00cb1280...: a scene hands its questions to a provider of named fields.
-class SceneStore : public Provider {
-    Object* default_provider(Runtime& rt, Object* self) const override {
-        return rt.world.get_object(self, "SceneDataProvider");
-    }
-    void initialize(Runtime& rt, Object* self) const override {  // 00cd7550
-        if (rt.world.get_object(self, "SceneDataProvider")) return;
-        auto* data = make(rt, "Engine.UIDynamicFieldProvider", self);
-        rt.world.set_object(self, "SceneDataProvider", data);
-        rt.world.event(data, "InitializeRuntimeFields");
-    }
-    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {
-        if (auto* data = default_provider(rt, self)) provider(data).fields(rt, data, out);
-    }
-    bool get(Runtime& rt, Object* self, const std::string& field, int32_t index, FieldValue& out) const override {
-        auto* data = default_provider(rt, self);
-        return data && provider(data).get(rt, data, field, index, out);
-    }
-    bool set(Runtime& rt, Object* self, const std::string& field, int32_t index, const FieldValue& value) const override {
-        auto* data = default_provider(rt, self);
-        return data && provider(data).set(rt, data, field, index, value);
-    }
-};
-
 }  // namespace
 
 std::string bound_text(Runtime& rt, Object* store, const Object* input, const std::string& command) {
@@ -491,7 +467,6 @@ void add_stores(Runtime& rt) {
     provider_class("UIDataStore_TdStringAliasMap", std::make_unique<GameAliasMap>());
     provider_class("UIDataStore_TdStringAliasBindingsMap", std::make_unique<BindingsMap>());
     rt.vm.register_native("TdGame.UIDataStore_TdStringAliasBindingsMap.ClearBoundKeyCache", BindingsChanged);
-    provider_class("SceneDataStore", std::make_unique<SceneStore>());
 }
 
 // 00ccd750: the stores of the configuration, in its order. The players' ones wait for a player.
