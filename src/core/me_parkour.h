@@ -23,6 +23,7 @@ Vec3 me_safe_normal(Vec3 v, bool planar = false);
 Rot3 me_vector_rotation(Vec3 v);  // FVector::Rotation, 0x0116e670
 // The same with the square of the length from the caller: the order of its sum decides the last bit.
 Vec3 me_normal(Vec3 v, float square);
+Vec3 me_safe_normal_zyx(Vec3 v);  // the length adds z, y, x
 // `batch` is the caller's group of sweeps. Its rays join the group, and it comes
 // back as 0 when script ran.
 Vec3 me_check_ledge(World& world, Object* pawn, Vec3 delta, uint64_t* batch = nullptr);
@@ -48,6 +49,7 @@ inline float me_fall_step = 0.f;
 inline bool me_edge_push_stops_grab = true;
 void me_advance_coil(World& world, Object* pawn, Object* move, float dt);
 void me_tick_bot_move(World& world, Object* pawn, float dt);
+void me_prepare_bot_path(World& world, Object* bot, Object* pawn, Object* spec, Object* goal);
 
 // ME-only mask; L2 and R2 are logical triggers, not physical Vita key codes.
 enum MeButton : uint32_t {
@@ -107,5 +109,7 @@ private:
     uint32_t held_ = 0;  // those whose press was sent and whose release was not
 };
 
+// What ATdPawn (012baa50) sets on a clip after a slot has started it.
+void me_set_custom_anim_options(World& world, Object* slot, Object* sequence, bool root_motion, bool root_rotation);
 void register_me_parkour_natives(World& world, Vm& vm);
 }  // namespace amr

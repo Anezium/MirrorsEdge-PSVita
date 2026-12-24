@@ -39,8 +39,10 @@ float me_death_amount(World& w, Object* hud);
 // ATdHUD::TickSpecial 0x012679d0, the parts that move the fade and the death.
 void me_tick_hud(Vm& vm, Object* hud, float dt);
 MeScreenFade me_screen_fade(World& w);
-// True when a SeqAct_TdFadeEffect ends with the fade of the HUD, and not after its own FadeTime.
-bool me_fade_node_follows_hud(World& w, Object* node);
+// True when each SeqAct_TdFadeEffect ends with the fade of the HUD, and not after its own FadeTime.
+bool me_fade_nodes_follow_hud(World& w);
+// 01258da0: a node without a player or a HUD does not wait.
+bool me_fade_node_ended(World& w, Object* node);
 // The fade of a HUD that starts, for a checkpoint that the PC enters through LoadMap.
 void me_restart_start_fade(World& w);
 

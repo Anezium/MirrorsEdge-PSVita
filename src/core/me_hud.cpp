@@ -261,19 +261,21 @@ void MeHud::observe_captions(AudioRuntime& audio) {
 
 void MeHud::sync_captions(const AudioMixer& mixer, const Kismet* sequence) {
     if (legacy_instance_ && legacy_instance_ < mixer.first_caption_instance()) retire_cues();
-    if ((profile_ && !profile_->subtitles_enabled) || (sequence && sequence->subtitles_forced_off())) {
+    const auto* action = sequence ? sequence->subtitle() : nullptr;
+    // FSubtitleManager 00F95B34: the option hides all but the translation of a sign.
+    const bool off = (profile_ && !profile_->subtitles_enabled) || (sequence && sequence->subtitles_forced_off());
+    if (off && !(action && action->translation)) {
         stop_subtitles();
         return;
     }
     const auto language = state_.language == MeHudLanguage::FRA ? "FRA" : "INT";
     const auto bank = mixer.captions().language();
-    const auto wave = bank == language ? mixer.caption() : AudioMixer::Caption{};
+    const auto wave = bank == language && !off ? mixer.caption() : AudioMixer::Caption{};
     std::string_view text = wave.text;
     float remaining = wave.remaining;
     // Explicit actions win ties. Their clock is the sequence clock, not the
     // voice clock. A covered voice can become visible again at its current key.
     if (sequence && (bank.empty() || bank == language)) {
-        const auto* action = sequence->subtitle();
         if (action && action->priority >= wave.priority &&
             action->text.find_first_not_of(" \t\r\n") != std::string::npos) {
             text = action->text;

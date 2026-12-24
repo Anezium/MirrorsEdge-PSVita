@@ -232,6 +232,12 @@ struct ParticleLife::TrailNotifies {
 
 struct ParticleLife::Programs {
     std::unordered_map<const Object*, std::shared_ptr<const Program>> by_system;
+    // The template that read_step is in the middle of.
+    struct Reading {
+        const Object* system = nullptr;
+        std::unique_ptr<Decoder> decoder;
+        std::shared_ptr<Program> program;
+    } reading;
     std::unordered_map<const Object*, uint32_t> records;  // component -> serial
 };
 
@@ -1087,9 +1093,50 @@ void ParticleLife::detached(Object* component) {
 
 bool begin_slow = std::getenv("ME_BEGIN_SLOW") != nullptr;
 
-void ParticleLife::prepare(Object* component) {
-    if (!begin_slow && owns(component)) program(get_ref(component, "Template"));
+bool templates_together = std::getenv("ME_TEMPLATES_TOGETHER") != nullptr;
+
+bool ParticleLife::read_step(Object* system) {
+    if (templates_together || world_.linker().particle_image(system->package)) {
+        program(system);
+        return true;
+    }
+    auto& r = programs_->reading;
+    if (r.system != system) r = {system, std::make_unique<Decoder>(system, false), nullptr};
+    if (!r.decoder->step()) return false;
+    if (!r.program) {
+        r.program = std::make_shared<Program>(r.decoder->take());
+        if (config_.visual) {
+            r.decoder = std::make_unique<Decoder>(system, true);
+            return false;
+        }
+    } else r.program->visual = std::make_shared<const Program>(r.decoder->take());
+    programs_->by_system[system] = std::move(r.program);
+    r = {};
+    return true;
 }
+
+bool ParticleLife::prepare(const std::vector<Object*>& objects, size_t& cursor, const std::function<bool()>& over) {
+    while (cursor < objects.size()) {
+        Object* o = objects[cursor];
+        Object* system = !begin_slow && owns(o) ? get_ref(o, "Template") : nullptr;
+        bool look = false;
+        if (system && !programs_->by_system.count(system)) {
+            const bool done = read_step(system);
+            cursor += done;
+            // To read an emitter takes as long as to pass hundreds of objects, and the components of a level lie side by
+            // side.
+            look = !templates_together;
+            if (!done) {
+                if (over()) return false;
+                continue;
+            }
+        } else ++cursor;
+        if ((look || cursor % 16 == 0) && over()) return false;
+    }
+    return true;
+}
+
+size_t ParticleLife::templates() const { return programs_->by_system.size(); }
 
 const std::vector<int32_t>& ParticleLife::component_fields(const Class* cls) {
     refresh_bindings();
@@ -1159,6 +1206,7 @@ void ParticleLife::remove(const ObjectSet& removed) {
             r->program.reset();
         }
     }
+    programs_->reading = {};
     for (auto it = programs_->by_system.begin(); it != programs_->by_system.end();)
         it = removed.count(const_cast<Object*>(it->first)) ? programs_->by_system.erase(it) : std::next(it);
     pools_.erase(std::remove_if(pools_.begin(), pools_.end(), [&](Object* p) { return removed.count(p) > 0; }),

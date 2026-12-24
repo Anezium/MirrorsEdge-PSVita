@@ -48,6 +48,13 @@ public:
     virtual void stop() = 0;
 };
 
+// SeqAct_TdSetTdTimeDilation, 01258d20. Only the speed blur reads WorldInfo.TdTimeDilation (012d4424). The clock of the game
+// is TimeDilation.
+void td_set_blur_time(World& world, Object* info, Object* op);
+
+// The output of SeqCond_TdCaseLanguage for the extension of the language of the game: int, fra...
+int td_language_output(const std::string& language);
+
 class Kismet {
 public:
     Kismet(Linker& lk, Vm& vm, World& world);
@@ -95,6 +102,7 @@ public:
         float start = 0.f, duration = 0.f, priority = 0.f;
         bool manual_wrap = false;
         Object* source = nullptr;
+        bool translation = false;  // shown with the subtitles off as well
     };
     const Subtitle* subtitle() const;
     bool subtitles_forced_off() const;
@@ -396,6 +404,7 @@ private:
     bool td_setup_phase(Object* op, Object* actor, Object* tmpl, bool give_inventory);
     void td_set_ammo_drop(Object* op, Object* pawn);
     void actor_factory_ended(Object* op);
+    bool find_cutscene_actors(Object* op);  // 01259da0
     Object* td_factory_team(Object* op);
     Object* take_recycle_bot(Object* op, Class*& template_class);
     Object* factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,

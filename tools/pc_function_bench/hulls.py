@@ -44,8 +44,9 @@ def read_hulls():
     for n in range(40):
         x, y, z, lean = 8. + 13 * n, 400. - 9 * n, 20. + 7 * n, (n % 4) * .2
         up = unit([-lean, 0, 1])
+        n = 4 if lean else 3  # a straight box has three pairs of sides
         out.append(([[sx * x, sy * y, z + lean * sx * x if sz > 0 else -z] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)],
-                    [[1, 0, 0], [0, 1, 0], [0, 0, 1], up], [[1, 0, 0], [0, 1, 0], [0, 0, 1], unit([1, 0, lean])]))
+                    [[1, 0, 0], [0, 1, 0], [0, 0, 1], up][:n], [[1, 0, 0], [0, 1, 0], [0, 0, 1], unit([1, 0, lean])][:n]))
     return out
 
 

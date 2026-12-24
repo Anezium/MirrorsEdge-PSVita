@@ -1421,8 +1421,8 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
             CHECK(w.get_bool(pawn, "bCollideWorld"));
             CHECK(w.get_bool(pawn, "bBlockActors"));
         }
-        // A Stop during playback has exactly one terminal edge (Aborted).
-        // This reaches the patrol switch and must not reach the roof switch.
+        // A Stop during playback fires Aborted from the update (012596d0), then Finished from the end of the action
+        // (00e08420). The patrol switch gets both on one input, which count once; the roof switch gets Finished.
         for (int id : {8182, 8178}) CHECK(k.activate_input(pt2(w, id), 0));
         ticks(hz / 2);
         for (int id : {8182, 8178}) {
@@ -1431,7 +1431,7 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
         }
         ticks(hz / 2);
         CHECK_EQ(patrol_ends, 5);
-        CHECK_EQ(swat_ends, 4);
+        CHECK_EQ(swat_ends, 5);
         for (int id : {8182, 8178}) CHECK(!w.get_bool(pt2(w, id), "bStartedAnimation"));
         s.set_action_observer({});
     });

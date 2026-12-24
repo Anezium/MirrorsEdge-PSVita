@@ -302,6 +302,16 @@ float interpolate(const std::vector<CurvePoint>& points, float x) {
     return points.back().out;
 }
 
+// FInterpCurve::Eval (00D4A1D0) on the x87: only the fraction and the result round to a float.
+float interpolate_x87(const std::vector<CurvePoint>& points, float x) {
+    if (x <= points.front().in) return points.front().out;
+    for (size_t i = 1; i < points.size(); ++i) {
+        const auto a = points[i-1], b = points[i];
+        if (x < b.in) return float(a.out + (double(b.out) - a.out) * ((x - a.in) / (b.in - a.in)));
+    }
+    return points.back().out;
+}
+
 // The PC speed curves are linear. AccelCurve_* is transient, so reconstruct
 // it on the private pawn, never on its class default or the shared template.
 struct PawnCurve {
@@ -352,8 +362,11 @@ struct PawnCurve {
         }
         const int samples = speed.points->num * steps;
         for (int i = 0; i <= samples; ++i) {
-            const float t = float(i) * source.back().in / float(samples);
-            inverse.push_back({interpolate(source, t), t});
+            const float t = float(i * double(source.back().in) / samples);
+            const CurvePoint point{interpolate_x87(source, t), t};
+            // FInterpCurve::AddPoint (00DE4980) puts a point before those of the same place.
+            inverse.insert(std::lower_bound(inverse.begin(), inverse.end(), point.in,
+                                            [](const CurvePoint& p, float in) { return p.in < in; }), point);
         }
         array_resize(*points, steps + 1, stride);
         if (points->num != steps + 1) throw VmError{"pawn curve allocation failed"};
@@ -421,44 +434,49 @@ Vec3 player_acceleration(World& w, Object* pawn, float forward, float strafe, in
                          float dt, bool sprint) {
     const auto rot = w.get_rot(pawn, "Rotation");
     float x[3], y[3], z[3];
-    rot_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
+    matrix_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
     Vec3 direction{forward*x[0] + strafe*y[0], forward*x[1] + strafe*y[1], forward*x[2] + strafe*y[2]};
-    const float size2 = length_squared(direction);
-    Vec3 acc{};
-    if (size2 < 1.e-8f) {
+    direction = me_safe_normal_zyx(direction);
+    const auto nothing = [](float v) { return std::fabs(v) < 1.e-4f; };
+    if (nothing(direction.x) && nothing(direction.y) && nothing(direction.z)) {
         w.set_float(pawn, "SpeedSprintEnergy", 0.f);
-    } else {
-        const float scale = 1.f / detmath::sqrt(size2);
-        direction = {direction.x*scale, direction.y*scale, direction.z*scale};
-        const Vec3 v = w.get_vec(pawn, "Velocity");
-        if (sprint) return sprint_acceleration(w, pawn, direction, turn, dt);
-        auto dot = [](const float* axis, Vec3 v) { return axis[0]*v.x + axis[1]*v.y + axis[2]*v.z; };
-        const float along = dot(x, direction);
-        const float base = w.get_float(pawn, "SpeedMaxBaseVelocity");
-        const float minimum = w.get_float(pawn, "SpeedMinBaseVelocity");
-        float energy = w.get_float(pawn, "SpeedSprintEnergy");
-        if (energy > 0.f) {
-            const auto decay = w.get_float(pawn, "SpeedEnergyDecelerationTime");
-            if (!(decay > 0.f)) throw VmError{"invalid sprint deceleration time"};
-            const float alignment = std::clamp(along, 0.f, .9f);
-            const float loss = 1.f - detmath::pow(alignment, w.get_float(pawn, "SpeedEnergyDecelerationExponent"));
-            energy = std::max(0.f, energy - (w.get_float(pawn, "GroundSpeed") - base) * loss / decay * dt);
-            w.set_float(pawn, "SpeedSprintEnergy", energy);
-        }
-        // Keep the minimum speed in the normalized direction; scale only
-        // the remaining speed by stick deflection. Ground drag is absent in air.
-        const float extra = base - minimum + energy;
-        const float ax = (along*minimum + forward*extra - dot(x, v)) *
-                         w.get_float(pawn, "SpeedWalkVelocityAccelerationFactor");
-        const float ay = (dot(y, direction)*minimum + strafe*extra - dot(y, v)) *
-                         w.get_float(pawn, "SpeedStrafeVelocityAccelerationFactor");
-        const float drag = w.get_byte(pawn, "Physics") == PHYS_Falling ? 0.f : .1f * ground_friction(w, pawn);
-        auto axis = [&](int i, float speed) {
-            return quantize(ax*x[i] + ay*y[i] + drag*speed);
-        };
-        acc = {axis(0, v.x), axis(1, v.y), axis(2, v.z)};
+        return {};
     }
-    return acc;
+    if (sprint) return sprint_acceleration(w, pawn, direction, turn, dt);
+    // 0x012b57f0. The order of the sums and the double of the energy are those of the PC.
+    const Vec3 v = w.get_vec(pawn, "Velocity");
+    auto dot = [](const float* axis, Vec3 v) { return (v.z*axis[2] + v.y*axis[1]) + v.x*axis[0]; };
+    const float along = dot(x, direction);
+    const float base = w.get_float(pawn, "SpeedMaxBaseVelocity");
+    const float minimum = w.get_float(pawn, "SpeedMinBaseVelocity");
+    float energy = w.get_float(pawn, "SpeedSprintEnergy");
+    if (energy > 0.f) {
+        const float alignment = std::clamp(along, 0.f, .9f);
+        const double kept = detmath::pow_double(alignment, w.get_float(pawn, "SpeedEnergyDecelerationExponent"));
+        energy = float(energy - (1. - kept) * (double(w.get_float(pawn, "GroundSpeed")) - base) /
+                                    w.get_float(pawn, "SpeedEnergyDecelerationTime") * dt);
+        if (!(energy >= 0.f)) energy = 0.f;
+        w.set_float(pawn, "SpeedSprintEnergy", energy);
+    }
+    // Keep the minimum speed in the normalized direction; scale only
+    // the remaining speed by stick deflection. Ground drag is absent in air.
+    const float extra = (base - minimum) + energy;
+    const float ax = along*minimum + extra*forward, ay = dot(y, direction)*minimum + extra*strafe;
+    const float vx = dot(x, v), vy = dot(y, v);
+    const float walk = w.get_float(pawn, "SpeedWalkVelocityAccelerationFactor");
+    const float side = w.get_float(pawn, "SpeedStrafeVelocityAccelerationFactor");
+    const bool falls = w.get_byte(pawn, "Physics") == PHYS_Falling;
+    const float friction = falls ? 0.f : ground_friction(w, pawn);
+    const float speed[] = {v.x, v.y, v.z};
+    float acc[3];
+    for (int i = 0; i < 3; ++i) {
+        acc[i] = (y[i]*ay - y[i]*vy)*side + (x[i]*ax - x[i]*vx)*walk;
+        if (!falls) acc[i] += speed[i]*friction*.1f;
+        // The PC rounds the tenths to a float for y and z only.
+        const double tenths = i ? double(acc[i]*10.f) : double(acc[i])*10.;
+        acc[i] = float(std::floor(tenths + .5)) * .1f;
+    }
+    return {acc[0], acc[1], acc[2]};
 }
 
 template<bool sprint>
@@ -1517,6 +1535,29 @@ void td_ai_get_combat_distance(Vm& vm, Frame& f, Object* controller, uint8_t* re
     if (result) std::memcpy(result, &distance, sizeof distance);
 }
 }  // namespace
+
+void me_pawn_begin(World& w, Object* pawn) {
+    // ATdPawn::PostBeginPlay 012C34E0. The history starts as one full window in which nobody moved.
+    for (const char* weapon : {"LightWeapon", "HeavyWeapon"}) {
+        const PawnCurve speed(pawn, (std::string("SpeedCurve_") + weapon).c_str());
+        if (speed.points->num) PawnCurve(pawn, (std::string("AccelCurve_") + weapon).c_str()).derive(speed);
+    }
+    auto* slots = w.prop_of(pawn, "ASPollSlots");
+    int32_t count = 0;
+    std::memcpy(&count, pawn->props + slots->offset, sizeof count);
+    count = std::max(count, 10);
+    std::memcpy(pawn->props + slots->offset, &count, sizeof count);
+    const float window = std::max(w.get_float(pawn, "ASFilterTime"), 1.f), interval = window / float(count);
+    w.set_float(pawn, "ASFilterTime", window);
+    w.set_float(pawn, "ASPollInterval", interval);
+    for (const char* key : {"ASTimeData", "ASDistanceData"}) {
+        auto& a = *reinterpret_cast<ScriptArray*>(pawn->props + w.prop_of(pawn, key)->offset);
+        array_resize(a, 0, sizeof(float));
+        array_resize(a, count, sizeof(float));
+        if (a.num != count) throw VmError{"cannot allocate TdPawn speed history"};
+        std::fill_n(static_cast<float*>(a.data), count, key[2] == 'T' ? interval : 0.f);
+    }
+}
 
 void me_track_player_without_team(World& w, Object* controller) {
     auto* pawn = w.get_object(controller, "myPawn");

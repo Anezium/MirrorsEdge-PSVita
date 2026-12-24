@@ -58,7 +58,7 @@ struct StoryRetention {
 };
 // False when the time was `over` before the last step.
 bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates& templates, StoryRetention& work,
-                             const std::function<bool()>& over);
+                             const std::function<bool(const char*)>& over);
 extern bool retain_whole;  // trial switch: all of an arrival in one step
 Object* checkpoint(World& world, const std::string& name);
 bool is_pt2_checkpoint(const std::string& name);

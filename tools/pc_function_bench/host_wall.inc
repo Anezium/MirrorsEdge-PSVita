@@ -1,8 +1,4 @@
-// The physics of the run and the climb along a wall. The file is included, not linked, to reach its local functions.
-#include "core/movement.cpp"
-#include "core/me_parkour.h"
-
-#include "host.h"
+// The physics of the run and the climb along a wall. Part of host_movement.cpp: a program can hold movement.cpp once.
 
 using namespace amr;
 using pcbench::Bench;
@@ -162,6 +158,16 @@ const pcbench::Register flight("flight_blows", [](Bench& b) -> std::function<voi
         me_fly(b.world, pawn, b.number("dt"));
         b.loose("event.moves") = uint32_t(world->moves);
         b.loose("event.traces") = uint32_t(world->traces);
+    };
+});
+// The links of a guard. Object "spec" is the link and "goal" the node where it ends.
+const pcbench::Register link("guard_link", [](Bench& b) {
+    auto world = std::make_shared<CannedWorld>(b);
+    set_collision_world(world.get());
+    return [&b, world] {
+        world->moves = world->traces = 0;
+        me_prepare_bot_path(b.world, b.object("bot"), b.object("pawn"), b.object("spec"), b.object("goal"));
+        if (b.has("event.traces")) b.loose("event.traces") = uint32_t(world->traces);
     };
 });
 }  // namespace

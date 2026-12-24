@@ -7,7 +7,7 @@ from cases_moves import FLIGHT, angles, axes, off
 
 
 # The same flight with a wall in the way: what physFlying does after the blow.
-STEP_REPAIRED = False  # True when me/pawn-functions cc301b7b is merged: it holds stepUp on a wall that leans, and the last bits between two walls
+STEP_REPAIRED = True  # True when me/pawn-functions cc301b7b is merged: it holds stepUp on a wall that leans, and the last bits between two walls
 
 
 def against(values, r):

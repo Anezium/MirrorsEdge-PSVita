@@ -56,6 +56,18 @@ class Layout:
             self.cache[name] = out
         return self.cache[name]
 
+    def struct_fields(self, name):
+        """The fields of a script structure, and its size."""
+        name = name.removeprefix('struct ')
+        if name not in self.structs:
+            raise BenchFailure(f'no PC structure {name}')
+        out = {}
+        for off, size, dim, kind, field in self.structs[name]['fields']:
+            bits = re.findall(r'(\w+):(\d+)', field)
+            for f, b in bits or [(field, 0)]:
+                out[f] = (off, size, 'bool' if bits else kind, int(b))
+        return out, self.structs[name]['size']
+
     def name_at(self, name, offset):
         for f, (off, size, _, bit) in self.fields(name).items():
             if off <= offset < off + size:
@@ -153,7 +165,8 @@ class Code:
 
 
 class Stub:
-    """An answer to a call: `args` is the number of stack words that the callee removes."""
+    """An answer to a call: `args` is the number of stack words that the callee removes. Kind 'x87': a function of the
+    two numbers on the x87 stack, the last one on top."""
     def __init__(self, name, args, answer, kind='i'):
         self.name, self.args, self.answer, self.kind = name, args, answer, kind
 
@@ -175,6 +188,7 @@ def our_estimate(value, root):
 
 class Machine:
     guessed = False
+    thread = False
     same_estimate = False  # both sides get the same root: the rest of the arithmetic is compared bit for bit
 
     def __init__(self, layout, image, estimate_dll):
@@ -204,6 +218,15 @@ class Machine:
         self.stubs = {}
         for n, (address, stub) in enumerate((stubs or {}).items()):
             thunk, answer = THUNKS + n * 32, THUNKS + 0x8000 + n * 8
+            if stub.kind == 'x87':  # two doubles from the x87 stack, one back
+                x, y = THUNKS + 0xC000 + n * 24, THUNKS + 0xC008 + n * 24
+                code = b'\xdd\x1d' + struct.pack('<I', y) + b'\xdd\x1d' + struct.pack('<I', x)
+                uc.mem_write(thunk, code + b'\xdd\x05' + struct.pack('<I', x) + b'\xc3')
+                uc.mem_write(address, b'\xe9' + struct.pack('<i', thunk - address - 5))
+                self.ranges.append((address, address + 5))
+                uc.hook_add(unicorn.UC_HOOK_CODE, lambda uc, at, size, _, f=stub.answer, x=x: uc.mem_write(
+                    x, struct.pack('<d', f(*struct.unpack('<2d', uc.mem_read(x, 16))))), begin=thunk + 12, end=thunk + 12)
+                continue
             # 'f' returns a float, 'd' a double. '1' and '2' take one or both numbers of the x87 stack and return a double.
             load = {'f': b'\xd9\x05', 'd': b'\xdd\x05', '1': b'\xdd\xd8\xdd\x05', '2': b'\xdd\xd8\xdd\xd8\xdd\x05'}.get(stub.kind, b'\xa1')
             uc.mem_write(thunk, load + struct.pack('<I', answer) + b'\xc2' + struct.pack('<H', stub.args * 4))
@@ -226,8 +249,7 @@ class Machine:
             for at in c.estimates:
                 uc.hook_add(unicorn.UC_HOOK_CODE, self.on_estimate, begin=at, end=at)
         if any(c.handler for c in self.codes):  # the segment of the thread starts at 0 here
-            uc.mem_map(0, 0x1000)
-            uc.hook_add(unicorn.UC_HOOK_MEM_READ | unicorn.UC_HOOK_MEM_WRITE, self.on_thread, begin=4, end=0xFFF)
+            self.map_thread()
         uc.hook_add(unicorn.UC_HOOK_BLOCK, self.on_block)
         uc.hook_add(unicorn.UC_HOOK_MEM_READ, self.on_read, begin=HEAP, end=HEAP + HEAP_SIZE - 1)
         uc.hook_add(unicorn.UC_HOOK_MEM_WRITE, self.on_write, begin=HEAP, end=HEAP + HEAP_SIZE - 1)
@@ -243,6 +265,13 @@ class Machine:
         self.spans.append((at, at + size, label, cls))
         self.starts.append(at)
         return at
+
+    def map_thread(self):
+        """The first word of the thread is its list of exception handlers. Any other address near 0 is still an error."""
+        if not self.thread:
+            self.thread = True
+            self.uc.mem_map(0, 0x1000)
+            self.uc.hook_add(unicorn.UC_HOOK_MEM_READ | unicorn.UC_HOOK_MEM_WRITE, self.on_thread, begin=4, end=0xFFF)
 
     def object(self, label, cls):
         info, _ = self.layout.of(cls)
@@ -313,7 +342,8 @@ class Machine:
             self.written.setdefault(at + k, old[k])
 
     def on_thread(self, uc, access, at, size, value, user):
-        self.stop(f'touches {at:08x}, a field of no object')
+        if at not in self.readable:  # a case can give one word there, for a pointer that stays None and is only handed on
+            self.stop(f'touches {at:08x}, a field of no object')
 
     def on_invalid(self, uc, access, at, size, value, user):
         self.stop(f'touches {at:08x}, an address that does not exist')
@@ -355,10 +385,11 @@ class Machine:
             self.uc.mem_write(at, bytes((b,)))
         self.written.clear()
 
-    def run(self, this, args, kind):
-        """One call. `args` are 32-bit words, `kind` the return: 'f' (ST0), 'i' (EAX) or None."""
+    def run(self, this, args, kind, start=None):
+        """One call. `args` are 32-bit words, `kind` the return: 'f' (ST0), 'xmm0', 'i' (EAX) or None. `start` is another
+        function, of `code`, that runs on what the first one left."""
         uc = self.uc
-        if self.written:
+        if self.written and not start:
             raise BenchFailure('restore() was not called after the last run')
         self.fail = self.last = None
         esp = STACK + STACK_SIZE - 0x1000
@@ -371,7 +402,7 @@ class Machine:
         uc.reg_write(ux.UC_X86_REG_FPCW, X87_CONTROL)
         uc.reg_write(ux.UC_X86_REG_MXCSR, MXCSR)
         try:
-            uc.emu_start(self.main.start, STOP, count=200000)
+            uc.emu_start(start or self.main.start, STOP, count=200000)
         except unicorn.UcError as e:
             self.fail = self.fail or f'{e} (at {uc.reg_read(ux.UC_X86_REG_EIP):08x})'
         if self.fail:
@@ -379,8 +410,10 @@ class Machine:
         if uc.reg_read(ux.UC_X86_REG_EIP) != STOP:
             raise BenchFailure('did not come back within 200000 instructions')
         left = uc.reg_read(ux.UC_X86_REG_ESP) - esp - 4 - 4 * len(args)
-        if left:
+        if left and left != -4 * len(args):  # a C function leaves its arguments
             raise BenchFailure(f'the case gives {len(args)} stack words, the function removes {len(args) + left // 4}')
+        if kind == 'xmm0':
+            return uc.reg_read(ux.UC_X86_REG_XMM0) & 0xFFFFFFFF
         if kind == 'f':
             # Read it the way the callers do, through a store of 32 bits.
             uc.mem_write(STOP + 0x100, b'\xd9\x1d' + struct.pack('<I', STOP + 0x200))

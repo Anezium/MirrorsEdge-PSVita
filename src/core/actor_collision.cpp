@@ -83,13 +83,13 @@ enum FieldId {
     BlockingDesiredNPC, SkipDesiredVolumeBlock, PawnController, IsPlayer, BlockNPCOnly,
     Health, IgnoreAIBlocking, MovementState, BrushComponent, BrushAggGeom,
     Rotation, DrawScale, DrawScale3D, PrePivot, PainCausing, Stationary,
-    IgnoreForAITraces, TransparentToAI, BoneName, FieldCount
+    IgnoreForAITraces, TransparentToAI, BoneName, ActorCylinder, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
     InterpActor, BrushActor, DynamicBlockingVolume, BlockingVolume, TriggerPawnsOnly,
     KActor, KAsset, KActorFromStatic, PlayerController, Projectile, Vehicle, AlicePawn, KynapseExclusionVolume,
-    TdAIPawnBlocking, TdAIBlocking, TdAIKeepMoving, TdCoverGroup, TdPathLimits, TdBot, TdScout, ClassCount
+    TdAIPawnBlocking, TdAIBlocking, TdAIKeepMoving, TdCoverGroup, TdPathLimits, TdBot, TdScout, TdPawnClass, TdPlayer, ClassCount
 };
 struct CollisionClass {
     Property* fields[FieldCount]{};
@@ -145,7 +145,8 @@ CollisionClass make_collision_class(Class* cls) {
         "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn", "Controller", "bIsPlayer", "bBlockNPCOnly",
         "Health", "bIgnoreAIPawnBlockingVolumes", "MovementState", "BrushComponent", "BrushAggGeom",
         "Rotation", "DrawScale", "DrawScale3D", "PrePivot", "bPainCausing", "bStationary",
-        "bIgnoreForAITraces", "bIsTransparentToPlayerAndAI", "BoneName"
+        "bIgnoreForAITraces", "bIsTransparentToPlayerAndAI", "BoneName",
+        "ActorCylinderComponent"
     };
     static const char* const classes[] = {
         "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
@@ -153,7 +154,8 @@ CollisionClass make_collision_class(Class* cls) {
         "DynamicBlockingVolume", "BlockingVolume", "Trigger_PawnsOnly", "KActor", "KAsset",
         "KActorFromStatic", "PlayerController", "Projectile", "Vehicle", "AlicePawn", "KynapseExclusionVolume",
         "TdAIPawnBlockingVolume", "TdAIBlockingVolume", "TdAIKeepMovingVolume",
-        "TdCoverGroupVolume", "TdPathLimitsVolume", "TdBotPawn", "TdScout"
+        "TdCoverGroupVolume", "TdPathLimitsVolume", "TdBotPawn", "TdScout",
+        "TdPawn", "TdPlayerPawn"
     };
     for (int i = 0; i < Owner; ++i)
         access.fields[i] = cls->find_prop(names().make(fields[i]));
@@ -1256,6 +1258,7 @@ private:
 struct CylinderPlace {
     const Class* cylinder = nullptr;
     uint16_t location = 0, component = 0, radius = 0, height = 0;
+    uint16_t second = 0;  // where a TdPawn keeps his second cylinder, 0 without one
     bool pawn = false;
     bool no_script = false;  // a BlockingVolume, which the level holds
     // The flags that can make a projectile target of an actor who is not a pawn:
@@ -1275,7 +1278,7 @@ struct CylinderPlace {
 
     bool operator==(const CylinderPlace& o) const {
         return cylinder == o.cylinder && location == o.location && component == o.component && radius == o.radius &&
-               height == o.height && pawn == o.pawn && no_script == o.no_script && flagged == o.flagged &&
+               height == o.height && second == o.second && pawn == o.pawn && no_script == o.no_script && flagged == o.flagged &&
                std::equal(flag_at, flag_at + 2, o.flag_at) && std::equal(flag_mask, flag_mask + 2, o.flag_mask);
     }
 
@@ -1313,6 +1316,10 @@ struct CylinderPlace {
         out.radius = uint16_t(r->offset);
         out.height = uint16_t(h->offset);
         out.pawn = cls.types[Pawn];
+        if (const auto* second = cls.fields[ActorCylinder]; cls.types[TdPawnClass] && second) {
+            if (!fits(second)) return {};
+            out.second = uint16_t(second->offset);
+        }
         return out;
     }
 
@@ -1325,6 +1332,18 @@ struct CylinderPlace {
         std::memcpy(&r, comp->props + radius, 4);
         std::memcpy(&h, comp->props + height, 4);
         if (!(r > 0.01f && h > 0.01f)) return false;
+        if (second) {
+            const Object* wide;
+            std::memcpy(&wide, actor->props + second, sizeof wide);
+            if (wide) {
+                if (wide->cls != cylinder || !wide->props) return false;
+                float wide_r, wide_h;
+                std::memcpy(&wide_r, wide->props + radius, 4);
+                std::memcpy(&wide_h, wide->props + height, 4);
+                r = std::max(r, wide_r);
+                h = std::max(h, wide_h);
+            }
+        }
         Vec3 at;
         std::memcpy(&at, actor->props + location, 12);
         const auto outside = [](float a, float b, float center, float limit) {
@@ -4427,6 +4446,26 @@ bool sweep_cylinder_component(const ActorShape& shape, const Vec3& start, const 
     return true;
 }
 
+// The second cylinder of a TdPawn, his ActorCylinderComponent, wider than the one he moves with.
+// ATdPawn::ShouldTrace (PC 0x012c3800) shows it to the sweep of a TdPawn alone, and ATdBotPawn's
+// (0x012c3e00) to that of a TdPlayerPawn alone. Empty for every other source.
+ActorShape second_cylinder(const Object* actor, const Object* source, bool ray) {
+    ActorShape s;
+    if (!source || !actor->props || !class_contains(actor, TdPawnClass) ||
+        !class_contains(source, class_contains(actor, TdBot) ? TdPlayer : TdPawnClass)) return s;
+    auto* component = object_prop(actor, ActorCylinder);
+    if (!class_contains(component, CylinderComp) || !trace_flag(component, ComponentCollides) ||
+        !trace_flag(component, ray ? BlockZeroExtent : BlockNonZeroExtent)) return s;
+    const float r = float_prop(component, own_prop(component, CollisionRadius), 0.f);
+    const float h = float_prop(component, own_prop(component, CollisionHeight), 0.f);
+    if (!(r > 0.01f && h > 0.01f)) return s;
+    s.kind = ActorShape::Kind::Cylinder;
+    s.component = component;
+    s.location = live_field(actor, Location).as<Vec3>(PropKind::Struct);
+    s.half_extent = {r, r, h};
+    return s;
+}
+
 bool line_check_movement_shape(World& w, Object* actor, const ActorShape& shape, const Vec3& start,
                                const Vec3& end, const Vec3& extent, const ActorLineTrace* script,
                                CollisionHit* hit) {
@@ -4451,10 +4490,19 @@ bool line_check_movement_shape(World& w, Object* actor, const ActorShape& shape,
            script_shape_enabled(actor, shape.component, extent, script);
 }
 
-bool line_check_actor_shape(World& w, Object* actor, const Vec3& start, const Vec3& end,
+bool line_check_actor_shape(World& w, Object* actor, Object* source, const Vec3& start, const Vec3& end,
                             const Vec3& extent, const ActorLineTrace* script, CollisionHit* hit,
                             float latest = 1.f) {
-    const bool found = line_check_movement_shape(w, actor, actor_shape(w, actor), start, end, extent, script, hit);
+    bool found = line_check_movement_shape(w, actor, actor_shape(w, actor), start, end, extent, script, hit);
+    const bool ray = extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
+    if (const auto second = second_cylinder(actor, script ? script->source : source, ray); second.valid()) {
+        CollisionHit h;
+        if (line_check_movement_shape(w, actor, second, start, end, extent, script, &h) &&
+            (!found || h.time < hit->time)) {
+            *hit = h;
+            found = true;
+        }
+    }
     if (!script || script->targets != ActorTraceTargets::Projectile ||
         extent.x || extent.y || extent.z || w.linker().profile() != GameProfile::MirrorsEdge ||
         !class_contains(actor, Pawn) || !apt::is_a(actor, "TdPawn")) return found;
@@ -4515,28 +4563,32 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
         if (in_world_geometry(other, cls) || is_volume(other) || is_based_on(other, self)) return;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid() || os.kind == ActorShape::Kind::Bounds) return;
-        if (retail_extent && actor_physics(self) == PHYS_Slide &&
-            !retail_move_blocker(self, other, os.component)) return;
-        CollisionHit h;
-        if (moving_pawn && cls.types[Pawn]) {
-            // The sweep is pure. A miss needs no ownership or blocking policy.
-            const float width = td ? radius : (retail_extent ? r : radius) * 1.001f;
-            const bool blocked = os.kind == ActorShape::Kind::Cylinder
-                ? sweep_cylinder_component(os, start, end, {width, width, half_height}, &h)
-                : shape_sweep(os, start, end, extent, &h);
-            if (!blocked) return;
-            if (perf::on) perf::bump(perf::kTraceCandidate);
-            if (!bool_prop(self, CollideActors) || !blocks_source(self, other, os.component) ||
-                !trace_flag(os.component, ComponentCollides) ||
-                !trace_flag(os.component, BlockNonZeroExtent) ||
-                is_owned_by(other, self) || is_owned_by(self, other)) return;
-        } else if (!shape_sweep(os, start, end, extent, &h)) {
-            return;
-        }
-        if (found && h.time >= best.time) return;
-        h.actor = other;
-        best = h;
-        found = true;
+        const auto test = [&](const ActorShape& body) {
+            if (retail_extent && actor_physics(self) == PHYS_Slide &&
+                !retail_move_blocker(self, other, body.component)) return;
+            CollisionHit h;
+            if (moving_pawn && cls.types[Pawn]) {
+                // The sweep is pure. A miss needs no ownership or blocking policy.
+                const float width = td ? radius : (retail_extent ? r : radius) * 1.001f;
+                const bool blocked = body.kind == ActorShape::Kind::Cylinder
+                    ? sweep_cylinder_component(body, start, end, {width, width, half_height}, &h)
+                    : shape_sweep(body, start, end, extent, &h);
+                if (!blocked) return;
+                if (perf::on) perf::bump(perf::kTraceCandidate);
+                if (!bool_prop(self, CollideActors) || !blocks_source(self, other, body.component) ||
+                    !trace_flag(body.component, ComponentCollides) ||
+                    !trace_flag(body.component, BlockNonZeroExtent) ||
+                    is_owned_by(other, self) || is_owned_by(self, other)) return;
+            } else if (!shape_sweep(body, start, end, extent, &h)) {
+                return;
+            }
+            if (found && h.time >= best.time) return;
+            h.actor = other;
+            best = h;
+            found = true;
+        };
+        test(os);
+        if (const auto second = second_cylinder(other, self, false); second.valid()) test(second);
     };
     if (const auto* gates = TouchBroadphase::blockers(w, true)) {
         // Only a pawn against the cylinder of a pawn takes the cylinder sweep.
@@ -4549,8 +4601,11 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
                 if (check_actor_scan()) {
                     CollisionHit h;
                     const ActorShape shape = actor_shape(w, gate.actor);
+                    const ActorShape second = second_cylinder(gate.actor, self, false);
                     audit_actor_scan(gate.actor, shape.kind == ActorShape::Kind::Cylinder &&
-                                                     !sweep_cylinder_component(shape, start, end, wide, &h));
+                                                     !sweep_cylinder_component(shape, start, end, wide, &h) &&
+                                                     !(second.valid() &&
+                                                       sweep_cylinder_component(second, start, end, wide, &h)));
                 }
 #endif
                 continue;
@@ -4573,7 +4628,7 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
         if (filter && !filter(other)) continue;
         CollisionHit h;
-        if (!line_check_actor_shape(w, other, start, end, extent, script, &h)) continue;
+        if (!line_check_actor_shape(w, other, self, start, end, extent, script, &h)) continue;
         h.actor = other;
         out.push_back(h);
     }
@@ -4591,6 +4646,9 @@ bool me_trace::WalkBlockers::trace(World& w, Object* pawn, Vec3 start, Vec3 end,
             if (!trace_actor_candidate(w, actor, pawn, true, &policy)) return;
             const auto shape = actor_shape(w, actor);
             if (shape.valid()) actors_.push_back({actor, shape});
+            // The walk only sweeps: a ray asks actor_trace.
+            const auto second = second_cylinder(actor, policy.source, false);
+            if (second.valid()) actors_.push_back({actor, second});
         };
         if (const auto* gates = TouchBroadphase::blockers(w, false)) {
             for (const auto& gate : *gates)
@@ -4631,7 +4689,7 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         if (filter && !filter(other)) return false;
         CollisionHit h;
         const float latest = std::min(script ? script->latest : 1.f, found ? best.time : 1.f);
-        if (!line_check_actor_shape(w, other, start, end, extent, script, &h, latest)) return false;
+        if (!line_check_actor_shape(w, other, self, start, end, extent, script, &h, latest)) return false;
         if (found && !(h.time < best.time)) return false;
         h.actor = other;
         best = h;
@@ -4657,7 +4715,7 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         if (check_actor_scan()) {
             CollisionHit h;
             audit_actor_scan(other, !trace_actor_candidate(w, other, self, only_blocking, script) ||
-                                        !line_check_actor_shape(w, other, start, end, extent, script, &h));
+                                        !line_check_actor_shape(w, other, self, start, end, extent, script, &h));
         }
 #endif
         if (perf::on) perf::bump(perf::kTraceCandidate);

@@ -39,6 +39,8 @@ void me_walk_off_ledge(World& w, Object* pawn);
 // TdHeadFocusHandler.Tick: the head and the eyes of a policeman.
 void me_tick_head_focus(World& w, Object* focus);
 double me_move_speed_scale(World& w, Object* pawn, Object* move);  // unrounded: the PC multiplies it by a speed first
+// What ATdPawn::PostBeginPlay does after the script event.
+void me_pawn_begin(World& w, Object* pawn);
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 velocity, Vec3 acceleration,
                       Vec3 floor, float ground_speed, float dt, bool bot);
 bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 end, Vec3 start,
