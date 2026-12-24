@@ -107,6 +107,7 @@ void one_map(const std::string& map, const std::string& data, const std::string&
                 const bool ran = runs(kismet, from, handler_of(op), target) > 0;
                 c.ran += ran;
                 if (ran) ++c.types[target->cls->path()];
+                else std::printf("    %s %s did not reach %s\n", map.c_str(), op->path().c_str(), target->path().c_str());
             }
         }
     }
