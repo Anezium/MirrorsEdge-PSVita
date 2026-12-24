@@ -163,7 +163,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 129)
+## Behaviour of the original engine (`rule`, 132)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -274,6 +274,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Before he walks, a policeman stands up and lets go the nodes he has passed](rule-guard-orders-before-the-walk.md) | game | host-proven | A crouched policeman with a move order slid along in his crouch. |
 | [Faith's body follows her aim, her turns, her landings and her moves](rule-faith-pose-nodes.md) | game | host-proven | In a turn on the spot Faith's hips and feet turned with the view: her feet slid on the ground. |
 | [Faith's hands reach the weapon, the wall, the ledge and the place of the script](rule-hand-controls.md) | game | host-proven | Faith's left hand floated up to 7 units beside her rifle, and a policeman held his with one hand. |
+| [LineOfSightTo looks at the middle, the head and two corners of a body](rule-controller-line-of-sight.md) | game | host-proven | The pilot of a helicopter saw the player later than on the PC when she was partly hidden. |
 | [Policemen aim with their chest and arms](rule-policeman-chest-aim.md) | game | host-proven | A policeman held his rifle level, wherever the player was. |
 | [Policemen turn at the speed of their template](rule-policeman-turning-speed.md) | game | host-proven | Policemen turned a quarter slower than on the PC. |
 | [Policemen wait upright, not on guard like boxers](rule-policeman-standing-pose.md) | game | host-proven | A policeman who stopped to shoot or to wait stood with his fists up, his rifle 56 degrees beside the player. |
@@ -290,12 +291,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [The fades of the HUD are drawn in the final colour pass, and a respawn opens from white](rule-hud-fades-in-the-colour-pass.md) | game | host-proven | The PC opens a respawn, a chapter and many cuts from white. |
 | [The hands take the pose of the weapon in the clips made for all weapons](rule-weapon-pose.md) | game | host-proven | The hands did not close on a shotgun or a machine gun; repaired from the machine code, not compared with a PC recording. |
 | [The hips of a policeman stay over his legs](rule-policeman-hips.md) | game | host-proven | When a policeman starts or stops, his body already looks at the player while his legs still turn. |
+| [The node a wall of riot shields walks to is the one beside the player whose links are wide enough](rule-shield-wall-node.md) | game | host-proven | A fight with riot policemen (chapters 4 and 5) stopped the tick of the AI manager with a script error. |
 | [The node of a place is one from which a policeman can walk](rule-guard-node-on-foot.md) | game | host-proven | A path search begins and ends at the node near a place. |
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The picture of a death goes dark over three seconds, as the effect of the PC](rule-death-goes-dark-in-three-seconds.md) | game | host-proven | A death took 0.75 s to a black screen, with a red tint. |
 | [The squad looks for her on the ground, not at a place in the air](rule-guards-last-seen-place.md) | game | host-proven | Policemen who noticed, heard or touched her while she jumped, climbed or crossed an obstacle ran to her place in the air. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 | [What a link costs a policeman who looks for a way](rule-link-cost-guards.md) | game | host-proven | A policeman could choose another way than on the PC when floors, cover or colleagues count. |
+| [Whether a policeman can walk to an actor is the whole question of the PC](rule-guard-can-walk-to-an-actor.md) | game | host-proven | A policeman asked for a path to somebody he could walk to, or walked straight at somebody he could not reach. |
 
 ## File formats (`format`, 13)
 

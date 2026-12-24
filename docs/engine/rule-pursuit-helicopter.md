@@ -3,7 +3,7 @@ title: A pursuit helicopter can change its target between air nodes
 kind: rule
 scope: game
 status: host-proven
-commits: [6e8c515b, 289cbdc8, 83b09d42, ecdc247f, d1347786, 64585450, ac148c8c, 20c2dc0a, 470e48f3, 40c786ac, e717bb3c, 544f3562]
+commits: [6e8c515b, 289cbdc8, 83b09d42, ecdc247f, d1347786, 64585450, ac148c8c, 20c2dc0a, 470e48f3, 40c786ac, e717bb3c, 544f3562, 0238d8a9]
 files: [src/core/me_helicopter.cpp, src/core/me_helicopter_route.cpp, src/core/me_ai.cpp, src/core/me_path.cpp, src/core/natives_engine.cpp, src/core/world.cpp, src/core/kismet.cpp, tools/me_route_aircraft.h, tests/unit/test_me_helicopter.cpp, tests/unit/test_me_sp01_kismet_ai.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -33,6 +33,8 @@ towards the target. On station it damps the velocity and adds drift. Move hard-a
 after the turn. See [the drawing rule](rule-list-every-animated-actor.md) for the aircraft body,
 crew and transform between skin updates, and [the native report](rule-name-missing-native-ticks.md)
 for partial implementations.
+
+The flight and the way keep the order and the rounding of the PC sums (0238d8a9).
 
 ## Why it is safe
 Only the helicopter uses the air search. The cache release applies to every controller that calls
@@ -124,6 +126,9 @@ the host spent 14.57 s in range against 15.30 s and fired 21 + 11 rounds against
 The mean interval within groups was 0.118 s against 0.110 s. The higher rate here came
 from more rounds per group and a shorter exposure. The PC script chooses a random length
 in TdBotPawn.StartNewBurst. These runs do not establish equal random sequences.
+
+The PC functions run beside ours: the way (0122F8A0) is the same bit for bit on 4000 drawn inputs, where 780 of 3000 differed by up to
+0.005 unit; the flight (01230990) differs by 0.00003 or less on its acceleration, and once by one step on its turn rate; the arctangent of the emulator is a likely cause, not a proven one.
 
 ## Limits and reuse
 When several links qualify the PC takes the first in octree order. This implementation tries the
