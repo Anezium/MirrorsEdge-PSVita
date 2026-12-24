@@ -1,0 +1,367 @@
+"""Compare one of our functions with the same function of the PC game, on chosen inputs.
+
+    python bench.py [case ...] [--rows N] [--tsv FILE] [--expect red|green]
+
+A case (cases.py) names the inputs, the outputs and the calls that are answered. The PC function runs in pcfn.Machine,
+ours in host.cpp. Both sides get the same bits by the same field names. The comparison is of bits first; the size of a
+difference is in units in the last place (ulp).
+"""
+import argparse, itertools, os, pathlib, random, re, struct, subprocess, sys, time
+import numpy as np
+import pcfn
+from pcfn import BenchFailure, Machine, Image, Layout
+
+HERE = pathlib.Path(__file__).resolve().parent
+WORK = pathlib.Path(os.environ.get('PC_BENCH_WORK', HERE.parents[2] / 'pc-function-bench-work'))
+HOST = os.environ.get('PC_BENCH_HOST', 'wsl -d alice-gates -- /home/gates/pc-function-bench/build/pc_function_host')
+SEED = 20261224
+PRESET = {'f': 0x42F68000, 'i': 0x5A5A5A5A, 'y': 0x5A, 'b': 0, 'r': 0}  # what an output holds before the call
+
+
+def bits(x):
+    return struct.unpack('<I', struct.pack('<f', x))[0]
+
+
+def real(b):
+    return struct.unpack('<f', struct.pack('<I', b))[0]
+
+
+def around(x):
+    """The float of x and its two neighbours."""
+    f = np.float32(x)
+    return [float(np.nextafter(f, np.float32(-np.inf))), float(f), float(np.nextafter(f, np.float32(np.inf)))]
+
+
+class F:
+    """One input. `lo`..`hi` is what the game can give; the edges go outside it on purpose."""
+    def __init__(self, key, kind='f', lo=0., hi=1., edges=(), choices=None, far=True):
+        self.key, self.kind, self.lo, self.hi, self.choices = key, kind, lo, hi, choices
+        self.given, self.far, self.edges = list(edges), far, []
+
+    def prepare(self, constants):
+        if self.choices is not None:
+            self.edges = list(self.choices)
+        elif self.kind == 'f':
+            out = [0., -0., self.lo, self.hi, *around(self.lo), *around(self.hi)]
+            for c in self.given:
+                out += around(c)
+            for c in constants:
+                if np.isfinite(c) and abs(c) < 1e30:
+                    out += around(c) + around(-c)
+            if self.far:
+                out += [1e-8, -1e-8, 1e6, -1e6, -self.hi, 2 * self.hi]
+            else:
+                out = [x for x in out if self.lo <= x <= self.hi]
+            self.edges = [bits(x) for x in dict.fromkeys(out)]
+        elif self.kind == 'i':
+            out = [int(self.lo), int(self.hi)] + [int(c) + d for c in self.given for d in (-1, 0, 1)]
+            if self.far:
+                out += [0, 1, -1, 0x7FFF, 0x8000, 0xFFFF, 0x10000, -0x8000]
+            self.edges = [x & 0xFFFFFFFF for x in dict.fromkeys(out)]
+        elif self.kind == 'y':
+            self.edges = list(range(int(self.lo), int(self.hi) + 1))
+        else:
+            self.edges = [0, 1]
+
+    def draw(self, r):
+        if self.choices is not None or self.kind in 'yb' or self.kind[0] == 'r':
+            return r.choice(self.edges)
+        if self.kind == 'i':
+            return r.randint(int(self.lo), int(self.hi)) & 0xFFFFFFFF
+        return bits(r.uniform(self.lo, self.hi))
+
+    def natural(self, v):
+        if self.kind == 'f' and self.choices is None:
+            return self.lo <= real(v) <= self.hi
+        if self.kind == 'i' and self.choices is None:
+            return self.lo <= (v ^ 0x80000000) - 0x80000000 <= self.hi
+        return True
+
+
+class Case:
+    def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
+                 blocks=None, code=(), stubs=None, globals=None, scratch=None, title='', this='self', thresholds=(), shape=None,
+                 note=''):
+        self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
+        self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
+        # 'A:B' is a class A of the executable, for a class B that only the scripts know.
+        self.objects = {k: v.split(':')[0] for k, v in objects.items()}
+        self.host_objects = {k: v.split(':')[-1] for k, v in objects.items()}
+        self.blocks, self.stubs, self.globals = blocks or {}, stubs or {}, globals or {}
+        self.scratch = scratch or {}  # global memory that the function may write, not compared
+
+
+class PcSide:
+    """Places the memory of a case and runs its rows."""
+    def __init__(self, case, layout, image):
+        self.case = case
+        m = self.m = Machine(layout, image, WORK / 'estimate.dll')
+        m.load(case.pc, case.end, case.code, case.stubs)
+        self.memory, self.arrays = {}, {}
+        for label, cls in case.objects.items():
+            m.object(label, cls)
+        for label, size in case.blocks.items():
+            self.memory[label] = m.block(size, label)
+        for key, count in case.arrays.items():
+            at, _, _ = self.address(key)
+            data = m.block(4 * count, key) if count else 0
+            m.uc.mem_write(at, struct.pack('<Iii', data, count, count))
+            m.allow(at, 12)
+            self.arrays[key] = data
+        for key, label in case.refs.items():
+            at, _, _ = self.address(key)
+            m.uc.mem_write(at, struct.pack('<I', m.objects[label]))
+            m.allow(at, 4)
+        for va, value in case.globals.items():
+            m.uc.mem_write(va, struct.pack('<I', value & 0xFFFFFFFF))
+            m.allow(va, 4)
+        for va, size in case.scratch.items():
+            m.compare(va, size)
+        self.noise = {}
+        given = {f.key for f in case.inputs}
+        self.columns = [(f.key, f.kind) for f in case.inputs] + [(k, t) for k, t in case.outputs if k not in given and self.stored(k)]
+        self.inputs = len(case.inputs)
+        self.where = {}
+        for n, (key, kind) in enumerate(self.columns):
+            if not self.stored(key):
+                continue
+            at, size, bit = self.where[key] = self.address(key)
+            if kind == 'b':
+                self.noise[at] = self.noise.get(at, 0) | 1 << bit
+            if n < self.inputs:
+                m.allow(at, size)
+        for key, kind in case.outputs:
+            if self.stored(key):
+                at, size, _ = self.address(key)
+                m.compare(at, size)
+        self.rng = random.Random(SEED + 1)
+        self.log = {}
+
+    def stored(self, key):
+        """In memory, and not an argument, the return or a record of a call."""
+        return key.split('.')[0].split('[')[0].split('+')[0] in (*self.case.objects, *self.case.blocks)
+
+    def address(self, key):
+        path, _, plus = key.partition('+')
+        path, _, index = path.partition('[')
+        if path in self.memory:
+            return self.memory[path] + int(plus or 0), 4, 0
+        label, _, field = path.partition('.')
+        cls = self.case.objects[label]
+        fields = self.m.layout.fields(cls)
+        if field not in fields:
+            raise BenchFailure(f'{cls} has no field {field}')
+        off, size, kind, bit = fields[field]
+        if index:
+            n = int(index.rstrip(']'))
+            if kind == 'FScriptArray':
+                return self.arrays[path] + 4 * n, 4, 0
+            return self.m.objects[label] + off + n, 1, 0
+        return self.m.objects[label] + off + int(plus or 0), 4 if size > 4 else size, bit
+
+    def run(self, row):
+        m, case, uc = self.m, self.case, self.m.uc
+        m.restore()
+        for at, mask in self.noise.items():
+            word = self.rng.getrandbits(32) & ~mask
+            uc.mem_write(at, struct.pack('<I', word))
+        values = {}
+        for (key, kind), v in zip(self.columns, row):
+            values[key] = v
+            if key not in self.where:
+                continue
+            at, size, bit = self.where[key]
+            if kind == 'b':
+                word = struct.unpack('<I', uc.mem_read(at, 4))[0]
+                uc.mem_write(at, struct.pack('<I', word & ~(1 << bit) | (v & 1) << bit))
+            elif kind[0] == 'r':
+                uc.mem_write(at, struct.pack('<I', m.objects[kind[2:]] if v else 0))
+            else:
+                uc.mem_write(at, v.to_bytes(4, 'little')[:size])
+        before = {at: struct.unpack('<I', uc.mem_read(at, 4))[0] for at in self.noise}
+        self.log = {'values': values}
+        m.log = self.log
+        args = [values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
+                for a in case.args]
+        ret = m.run(m.objects.get(case.this, 0), args, case.ret and ('f' if case.ret == 'f' else 'i'))
+        for at, mask in self.noise.items():
+            now = struct.unpack('<I', uc.mem_read(at, 4))[0]
+            if (now ^ before[at]) & ~mask:
+                raise BenchFailure(f'changes a flag of {m.place(at)} that the case does not name: {(now ^ before[at]) & ~mask:08x}')
+        out = []
+        for key, kind in case.outputs:
+            if key == 'ret':
+                v = int(ret != 0) if kind == 'b' else ret & 0xFF if kind == 'y' else ret
+            elif not self.stored(key):
+                v = self.log.get(key, PRESET[kind[0]])
+            else:
+                at, size, bit = self.address(key)
+                v = int.from_bytes(uc.mem_read(at, size), 'little')
+                if kind == 'b':
+                    v = v >> bit & 1
+                elif kind[0] == 'r':
+                    v = int(v != 0)
+            out.append(v & 0xFFFFFFFF)
+        return out
+
+
+def make_rows(case, pc, count):
+    r = random.Random(SEED)
+    constants = set(case.thresholds)
+    for c in pc.m.codes:
+        constants |= c.constants
+    for f in case.inputs:
+        f.prepare(sorted(constants))
+    floats = [n for n, f in enumerate(case.inputs) if f.kind == 'f' and f.choices is None]
+    rows = []
+    for n, f in enumerate(case.inputs):
+        for e in f.edges:
+            for _ in range(3):
+                row = [g.draw(r) for g in case.inputs]
+                row[n] = e
+                rows.append(row)
+    while len(rows) < count:
+        row = [r.choice(f.edges) if r.random() < .15 else f.draw(r) for f in case.inputs]
+        if len(floats) > 1 and r.random() < .1:
+            a, b = r.sample(floats, 2)  # two fields that hold the same number
+            if case.inputs[a].far:
+                row[a] = row[b]
+        rows.append(row)
+    tail = [PRESET[k[0]] for _, k in pc.columns[pc.inputs:]]
+    names = [f.key for f in case.inputs]
+    if case.shape:
+        for x in rows:
+            values = dict(zip(names, x))
+            case.shape(values, r)
+            x[:] = [values[k] for k in names]
+    return [x + tail for x in rows]
+
+
+def run_host(case, pc, rows):
+    lines = [f'fn {case.host}']
+    lines += [f'obj {a} {b}' for a, b in case.host_objects.items()]
+    lines += [f'arr {a} {n}' for a, n in case.arrays.items()]
+    lines += [f'ref {a} {b}' for a, b in case.refs.items()]
+    lines += [f'in {k} {t}' for k, t in pc.columns]
+    lines += [f'out {k} {t}' for k, t in case.outputs]
+    data = np.array(rows, dtype='<u4')
+    head = '\n'.join(lines + [f'rows {len(rows)}', '']).encode()
+    got = subprocess.run(HOST.split(), input=head + data.tobytes(), capture_output=True)
+    if got.returncode:
+        raise BenchFailure('host: ' + got.stderr.decode(errors='replace').strip()[-400:])
+    return np.frombuffer(got.stdout, dtype='<u4').reshape(len(rows), len(case.outputs))
+
+
+def ulps(a, b):
+    """Distance in the order of the floats. Two NaN are the same."""
+    x, y = real(a), real(b)
+    if x != x or y != y:
+        return 0 if x != x and y != y else 1 << 32
+    order = lambda v: v if v < 0x80000000 else 0x80000000 - v
+    return abs(order(a) - order(b))
+
+
+def show(kind, v):
+    return f'{real(v):.9g}' if kind == 'f' else str((v ^ 0x80000000) - 0x80000000)
+
+
+class Result:
+    pass
+
+
+def run_case(case, layout, image, count):
+    out = Result()
+    out.case, t0 = case, time.time()
+    pc = PcSide(case, layout, image)
+    out.library = sorted({n for c in pc.m.codes for _, n in c.library})
+    rows = make_rows(case, pc, count)
+    pc_rows = [pc.run(x) for x in rows]
+    out.pc_seconds = time.time() - t0
+    out.edges, out.reached = pc.m.edges, pc.m.reached
+    ours = run_host(case, pc, rows).tolist()
+    out.rows, out.worst, out.first, out.bad, out.natural_bad, out.natural = len(rows), {}, None, 0, 0, 0
+    for x, p, o in zip(rows, pc_rows, ours):
+        natural = all(f.natural(v) for f, v in zip(case.inputs, x))
+        out.natural += natural
+        differs = []
+        for (key, kind), a, b in zip(case.outputs, p, o):
+            if a == b or kind == 'f' and ulps(a, b) == 0 and real(a) != real(a):
+                continue
+            size = ulps(a, b) if kind == 'f' else 1 << 32
+            gap = abs(real(a) - real(b)) if kind == 'f' else abs(a - b)
+            differs.append((key, kind, a, b))
+            w = out.worst.setdefault(key, [0, 0, 0., 0])
+            w[0] += 1
+            w[1], w[2], w[3] = max(w[1], size), max(w[2], gap if gap == gap else float('inf')), w[3] + natural
+        if differs:
+            out.bad += 1
+            out.natural_bad += natural
+            if out.first is None or natural and not out.first[0]:
+                out.first = natural, x[:len(case.inputs)], differs
+    out.seconds = time.time() - t0
+    return out
+
+
+def report(r):
+    c = r.case
+    print(f'{c.name}  PC {c.pc:08x} {c.title}  ours {c.ours}')
+    print(f'  inputs {r.rows} ({r.natural} inside the range of the game), branches {len(r.reached)}/{len(r.edges)}, {r.seconds:.1f} s')
+    for a, b in sorted(r.edges - r.reached):
+        print(f'  never reached: {a:08x} -> {b:08x}')
+    if r.library:
+        print(f'  x87 library instructions, computed by the emulator and not by a processor: {" ".join(r.library)}')
+    if not r.bad:
+        print('  SAME, bit for bit')
+        return
+    print(f'  DIFFERS on {r.bad} inputs, {r.natural_bad} inside the range of the game')
+    for key, (n, size, gap, natural) in r.worst.items():
+        print(f'    {key}: {n} inputs ({natural} in range), largest {size if size < 1 << 32 else "not comparable"} ulp, {gap:.6g}')
+    print('  first: ' + first_text(r))
+
+
+def first_text(r):
+    _, row, differs = r.first
+    given = ' '.join(f'{f.key}={show(f.kind, v)}' for f, v in zip(r.case.inputs, row))
+    return f'{given} => ' + ', '.join(f'{k}: PC {show(t, a)} ours {show(t, b)}' for k, t, a, b in differs)
+
+
+COLUMNS = 'address name ours inputs branches verdict largest_difference first_failing_input note'.split()
+
+
+def table_row(r):
+    c = r.case
+    worst = '; '.join(f'{k} {w[1] if w[1] < 1 << 32 else "-"} ulp {w[2]:.6g} on {w[0]} ({w[3]} in range)' for k, w in r.worst.items())
+    return [f'0x{c.pc:08x}', c.title, c.ours, str(r.rows), f'{len(r.reached)}/{len(r.edges)}',
+            'differs' if r.bad else 'same', worst or '0', first_text(r) if r.first else '', c.note]
+
+
+def main():
+    from cases import CASES
+    ap = argparse.ArgumentParser()
+    ap.add_argument('names', nargs='*')
+    ap.add_argument('--rows', type=int, default=4000)
+    ap.add_argument('--tsv')
+    ap.add_argument('--expect', choices=['red', 'green'], help='exit code 0 only if every case has this result')
+    a = ap.parse_args()
+    layout, image, table, ok = Layout(), Image(), [], True
+    for case in CASES:
+        if a.names and case.name not in a.names:
+            continue
+        try:
+            r = run_case(case, layout, image, a.rows)
+            report(r)
+            table.append(table_row(r))
+            ok &= bool(r.bad) == (a.expect == 'red')
+        except BenchFailure as e:
+            ok = False
+            print(f'{case.name}  PC {case.pc:08x}  CANNOT RUN: {e}')
+            table.append([f'0x{case.pc:08x}', case.title, case.ours, '0', '0/0', 'cannot run alone', '', '', str(e)])
+    if len(table) < len(a.names):
+        sys.exit('a named case does not exist')
+    if a.tsv:
+        pathlib.Path(a.tsv).write_text('\n'.join('\t'.join(x) for x in [COLUMNS] + table) + '\n', encoding='utf-8')
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == '__main__':
+    main()
